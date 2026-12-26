@@ -1,13 +1,13 @@
-import type { CommandSandbox } from '@gitspace/protocol/deployment';
+import type { CommandSandboxReport } from '@gitspace/protocol/deployment';
 
 /** `machineStatus`: what `/health` says of the machine beside the server's own state: the release it runs and its
- * command sandbox (`commandSandbox`). */
+ * command sandbox (`commandSandboxReport`). */
 export interface GitSpaceRpcHttpServerOptions {
   handler: (request: Request) => Promise<Response>;
   hostname?: string;
   port?: number;
   additionalFetch?: (request: Request) => Response | null | Promise<Response | null>;
-  machineStatus?: () => { machineRelease: string | null; commandSandbox: CommandSandbox };
+  machineStatus?: () => { machineRelease: string | null; commandSandbox: CommandSandboxReport };
 }
 
 export interface GitSpaceRpcHttpServer {

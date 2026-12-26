@@ -1,3 +1,4 @@
+import { testGateway } from './gateway-support.js';
 import { afterEach, expect, test } from 'bun:test';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -96,7 +97,7 @@ async function fleet(workspaceDeadlineMs = 60_000) {
     override async publishCheckpoint() {}
   }
   const clock = new ManualWorktreeClock();
-  const runtime: MachineExecutorRuntime = await createMachineExecutor({ environmentRevision: async () => null,
+  const runtime: MachineExecutorRuntime = await createMachineExecutor({ gateway: testGateway, environmentRevision: async () => null,
     environmentRoot: join(root, 'runtime'), managedSpaceRoot: spaces, machineId: 'machine',
     cloud: new FleetCloud({ baseUrl: 'https://assignments.invalid', userId: 'account', machineId: 'machine', signingPrivateKey: new Uint8Array(32) }),
     gitRemote: new LocalGitRemote({ credentials: unavailable }), prepareAttachment: async () => {}, lifecycleRetired: async () => false,

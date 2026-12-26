@@ -26,7 +26,7 @@ describe('Settings as a full page', () => {
   const unused = async (): Promise<never> => { throw new Error('Not used by these pages'); };
   const props: SettingsPageProps = {
     settings, machines: [], runtimeSettings: [], runtimeGeneration: 1, inferenceSetup: null, inferenceGate: 'ready', teamGitIdentity: null,
-    onChange: () => undefined, onSave: noop, onSetRuntimeSetting: noop, onUpdateMachine: noop, onSetMachineAgentAttach: noop, onCreateSandbox: noop,
+    onChange: () => undefined, onSave: noop, onSetRuntimeSetting: noop, onUpdateMachine: noop, onSetMachineAgentAttach: noop, onSetMachineCommandSandbox: noop, onCreateSandbox: noop,
     cloudImages: [], cloudImageDefault: null, cloudImageError: null, onChangeCloudImage: noop, onRecoverCloudImage: noop, onSetCloudImageDefault: noop,
     onControlMachine: noop, onDestroyMachine: noop, onRemoveMachine: noop, machineViewer: null, machinePeople: [], onSetMachineOwner: noop, devices: [], onRevokeDevice: noop, onSignOut: noop,
     composioSetup: null, onPutComposioSetup: noop, onDeleteComposioSetup: noop,

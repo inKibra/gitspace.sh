@@ -12,13 +12,15 @@ import type { CloudRuntimeClient } from './cloud-runtime-client.js';
 import { Database } from 'bun:sqlite';
 import { IncrementalGitSnapshots, createGitIntermediateCheckpoint, gitCheckoutUnsyncedWork, gitRefsBeyond, gitTreeChanges, gitTreePatch, readGitCheckpointInputStamp, readGitWorktreeSnapshot, resetGitWorktree, mergeGitBackupIntoWorktree, deleteGitRef, restoreGitIntermediateCheckpoint, applyGitCacheCheckpoint, gitCheckpointIncludes, readGitCacheBase, saveGitCacheBase } from './git-checkpoint.js';
 import { GitCheckpointError } from './git-command.js';
+import { writeCheckoutConfig } from './shared-git-identity.js';
 import { waitingFiles } from './git-waiting-files.js';
 import type { GitIntermediateCheckpoint, GitTreeChange, KeptGitFile } from './git-checkpoint.js';
 import { artifactsPublicationRejection, repositoryBindingOf, type ArtifactsGitRemote } from './artifacts-git-remote.js';
 import { spaceGitCheckpointRef } from '@gitspace/protocol-workspace';
 import type { LocalAttachment, ExecutorOperationHandler, ExecutorContent, MachineToolOptions } from '@gitspace/runtime-machine';
 import { createArtifactsCredentialHelper } from './artifacts-credential-helper.js';
-import { daemonClientForProject } from '@gitspace/supervisor';
+import { commandSandbox, gitSpaceClientFor, stopProjectBrokers } from '@gitspace/supervisor';
+import type { WorkspaceGateway } from './workspace-gateway.js';
 import { checkoutGitLfs, gitLfsPointerFiles, gitLfsRestoreReceipt, hydrateGitLfs, requireGitLfs, type MachineGitLfsAccess } from './git-lfs.js';
 import { gitWorktreeClock, gitWorktreeEvents, watchGitWorktree, type GitWorktreeClock, type GitWorktreeEvents } from './git-worktree-watch.js';
 import { coalesced } from './coalesced.js';
@@ -86,6 +88,8 @@ export async function createMachineExecutor(options: {
   environmentRoot: string; machineId: string; cloud: CloudRuntimeClient;
   managedSpaceRoot?: string;
   gitRemote: ArtifactsGitRemote;
+  /** Serves each workspace's commands and git their credentials. */
+  gateway: WorkspaceGateway;
   lfs?: MachineGitLfsAccess;
   operations?: Record<string, ExecutorOperationHandler>;
   /** The project's current saved Environment revision's command environment, for agent commands. */
@@ -99,7 +103,7 @@ export async function createMachineExecutor(options: {
    * (`workspaceLifecycleRetired`). */
   lifecycleRetired(local: LocalAttachment): Promise<boolean>;
   /** How Git reaches remotes other than Artifacts from one repository of a checkout (its origin, its submodules). */
-  originEnvironment(checkout: LocalAttachment, target: CheckoutRepository): Promise<Record<string, string>>;
+  originEnvironment(checkout: LocalAttachment, target: CheckoutRepository, submodules?: boolean): Promise<Record<string, string>>;
   artifactFsBinary?: string;
   checkpointClock?: GitWorktreeClock;
   checkpointEvents?: GitWorktreeEvents;
@@ -118,7 +122,7 @@ export async function createMachineExecutor(options: {
   await mkdir(directory, { recursive: true, mode: 0o700 });
   await chmod(directory, 0o700);
   const journal = new ExecutorJournal(join(directory, 'attempts.sqlite'));
-  const credentialHelper = await createArtifactsCredentialHelper(join(directory, 'credentials'), options.cloud);
+  const credentialHelper = createArtifactsCredentialHelper(options.gateway, options.cloud);
   const stopping = new AbortController();
   const deadlines = options.assignmentsReadDeadlines ?? ASSIGNMENTS_READ_DEADLINES;
   const forceRetireArchived = options.forceRetireArchived ?? process.env.GITSPACE_FORCE_RETIRE_ARCHIVED === '1';
@@ -1043,12 +1047,15 @@ export async function createMachineExecutor(options: {
       // Another user's folder under that name holds nothing of this workspace.
       const tmpDir = await isOwnFolder(workspaceTmpRoot) ? workspaceTempDir(item.workspaceId, workspaceTmpRoot) : null;
       const removal = (async () => {
+        await stopProjectBrokers(root);
         const killed = await killPathsProcesses(tmpDir === null ? [root] : [root, tmpDir], { signal: stopping.signal }).catch(() => []);
         if (killed.length) console.log('[runtime-retire]', `killed ${killed.length} lingering process(es) in ${root}`);
         const movedCheckout = await moveToTrash(root, checkoutTrashRoots, item.workspaceId);
         if (movedCheckout === 'cross-device') await rm(root, { recursive: true, force: true });
         await rmdir(dirname(root)).catch(() => undefined);
         if (tmpDir !== null) await moveToTrash(tmpDir, [tmpTrashRoot], item.workspaceId).catch(() => null);
+        const own = commandSandbox()?.privateFolder(item.workspaceId);
+        if (own !== undefined) await moveToTrash(own, checkoutTrashRoots, item.workspaceId).catch(() => null);
         for (const other of journal.attachments()) {
           if (other.rootPath !== root) continue;
           for (const target of checkpointRepositories(other)) {
@@ -1118,11 +1125,11 @@ export async function createMachineExecutor(options: {
     const deadlineAt = new Date(Date.now() + attachMs).toISOString();
     const grant: LocalAttachment = { ...assignment.grant, rootPath: canonicalPath, prerequisitesComplete: false, repositories };
     /** Each repository's Artifacts credential environment, for the remote the assignment sent it (none without one). */
-    const environments = new Map(checkpointRepositories(grant).map(target => {
+    const environments = new Map(await Promise.all(checkpointRepositories(grant).map(async (target): Promise<[string, Record<string, string>]> => {
       const remote = offerOf(assignment, grant, target).source?.remote;
       const extra = extraRepoId(grant, target) !== undefined;
-      return [target.repo.repoId, remote ? credentialHelper.environment(grant, remote, extra ? repositoryBindingOf(grant, target.repo).repository : undefined) : {}];
-    }));
+      return [target.repo.repoId, remote ? await credentialHelper.environment(grant, remote, extra ? repositoryBindingOf(grant, target.repo).repository : undefined) : {}];
+    })));
     let setupFailure: unknown = null;
     // Each phase is logged as it starts, with the time since the attach started.
     const started = Date.now();
@@ -1160,17 +1167,14 @@ export async function createMachineExecutor(options: {
             host: {
               binary: options.artifactFsBinary, gitEnvironment: async () => env,
               ensureDaemon: async (spec: { binary: string; args: string[]; env: Record<string, string> }) => {
-                const client = await daemonClientForProject(canonicalPath);
+                const client = await gitSpaceClientFor(canonicalPath);
                 await client.request({ op: 'start', owner: attachment.attachmentId, spec: { name: daemon, application: spec.binary, args: spec.args, cwd: canonicalPath, inheritEnv: true, visibility: 'private', env: spec.env, pty: false, restart: 'on-failure', persist: true, detached: false } });
               },
             },
             hydrateLfs: async (path: string) => {
               if (repoSource.origin) {
-                // The settings are idempotent, so each preparation runs them under its own attempt.
-                const run = crypto.randomUUID();
                 for (const [name, value] of [['remote.origin.url', repoSource.origin], ['remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*']]) {
-                  const result = await runSupervisorCommand({ application: 'git', args: ['config', name, value], cwd: path, env, signal, deadlineAt, attemptId: `origin-${attachment.attachmentId}-${run}-${name}`, sequence: 0 });
-                  if (result.exitCode !== 0) throw new Error(result.output);
+                  await writeCheckoutConfig(path, [name, value]);
                 }
               }
               await hydrateGitLfs(path, [repoSource.commit], restore?.lfs, await lfs?.read(grant, target), signal);
@@ -1182,7 +1186,7 @@ export async function createMachineExecutor(options: {
                 await gitLfsRestoreReceipt(path, [...merged.values()].sort((a, b) => a.path.localeCompare(b.path)));
               }
             },
-            submoduleEnvironment: (path: string) => options.originEnvironment(grant, { repo: target.repo, root: path }),
+            submoduleEnvironment: (path: string) => options.originEnvironment(grant, { repo: target.repo, root: path }, true),
             originCache: originCachePath(options.environmentRoot, attachment.projectId, extraRepoId(grant, target)),
           }];
         }),
@@ -1452,7 +1456,7 @@ export async function createMachineExecutor(options: {
         ]);
         await browser.close();
       } finally {
-        await credentialHelper.close();
+        credentialHelper.close();
         snapshots.close();
         journal.close();
       }

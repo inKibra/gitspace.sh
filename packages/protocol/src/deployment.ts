@@ -331,35 +331,60 @@ export const SCRIPT_PROMPTS_FEATURE = 'script-prompts';
 /** What this build of the machine reports in `features`. `repositories`: its acquisition checks out each of a
  * workspace's repositories in its folder, so it takes workspaces whose layout needs it (`layoutNeeds`). */
 export const MACHINE_FEATURES: readonly string[] = ['repositories', COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE, SECRET_SHELL_FEATURE, MCP_HOST_FEATURE, MCP_TEST_FEATURE, PROJECT_ENVIRONMENT_FEATURE, MCP_MACHINE_ENV_FEATURE, APPROVED_SCRIPTS_FEATURE, SCRIPT_PROMPTS_FEATURE];
-/** Whether a machine could confine the commands it runs for a workspace (#173): `landlock-abi-N` on Linux, N the
- * kernel's Landlock ABI version; `seatbelt` on macOS with `sandbox-exec`; `unavailable` otherwise. The machine measures
- * it when it starts and reports it in `features` as `command-sandbox:<value>` (`commandSandboxFeature`), after its
- * build's `MACHINE_FEATURES`. Nothing enforces a sandbox yet. */
-export type CommandSandbox = `landlock-abi-${number}` | 'seatbelt' | 'unavailable';
+/** What keeps a workspace's commands on a machine to their own workspace (#173), as the machine reports it:
+ * - `full`: its files, the programs it can see and the services it can reach are its own and the system's;
+ * - `partial`: the same for files and services, with the gaps `commandSandboxDetail` names;
+ * - `none`: the computer can apply no sandbox, and commands run as the machine's user;
+ * - `off`: an Owner or Admin turned it off;
+ * - `refused`: the computer can apply none, and the machine is set to refuse commands without one.
+ * The machine reports it in `features` as `command-sandbox:<value>`, after its build's `MACHINE_FEATURES`. */
+export const COMMAND_SANDBOX_REPORTS = ['full', 'partial', 'none', 'off', 'refused'] as const;
+export type CommandSandboxReport = (typeof COMMAND_SANDBOX_REPORTS)[number];
 const COMMAND_SANDBOX_FEATURE = 'command-sandbox:';
-export function commandSandboxFeature(sandbox: CommandSandbox): string {
+export function commandSandboxFeature(sandbox: CommandSandboxReport): string {
   return `${COMMAND_SANDBOX_FEATURE}${sandbox}`;
 }
-/** `value` as a command sandbox; null when it names none. */
-export function parseCommandSandbox(value: string): CommandSandbox | null {
-  if (value === 'seatbelt' || value === 'unavailable') return value;
-  const landlock = /^landlock-abi-([1-9][0-9]{0,3})$/u.exec(value);
-  return landlock?.[1] ? `landlock-abi-${Number(landlock[1])}` : null;
+/** `value` as a command sandbox; null when it names none. A release that only measured what the kernel offers reported
+ * that (`landlock-abi-7`, `seatbelt`, `unavailable`) and applied nothing: `none`. */
+export function parseCommandSandbox(value: string): CommandSandboxReport | null {
+  if (value === 'seatbelt' || value === 'unavailable' || /^landlock-abi-\d{1,4}$/u.test(value)) return 'none';
+  return COMMAND_SANDBOX_REPORTS.find(report => report === value) ?? null;
 }
-/** The command sandbox a machine's `features` report; null from a machine that reports none, as one older than the
- * report does. */
-export function reportedCommandSandbox(features: readonly string[]): CommandSandbox | null {
+/** The command sandbox a machine's `features` report; null from a machine that reports none. */
+export function reportedCommandSandbox(features: readonly string[]): CommandSandboxReport | null {
   for (const feature of features) if (feature.startsWith(COMMAND_SANDBOX_FEATURE)) return parseCommandSandbox(feature.slice(COMMAND_SANDBOX_FEATURE.length));
   return null;
 }
-/** A command sandbox as a person reads it: `Landlock ABI 7`, `Seatbelt`, `unavailable`, or `unknown` when the machine
- * reports none. */
-export function commandSandboxLabel(sandbox: CommandSandbox | null): string {
-  if (sandbox === null) return 'unknown';
-  if (sandbox === 'seatbelt') return 'Seatbelt';
-  if (sandbox === 'unavailable') return 'unavailable';
-  return `Landlock ABI ${sandbox.slice('landlock-abi-'.length)}`;
+/** A command sandbox as a person reads it. */
+export function commandSandboxLabel(sandbox: CommandSandboxReport | null): string {
+  switch (sandbox) {
+    case null: return 'Unknown';
+    case 'full': return 'Full';
+    case 'partial': return 'Partial';
+    case 'none': return 'Not sandboxed';
+    case 'off': return 'Off';
+    case 'refused': return 'Commands refused';
+  }
 }
+/** What the label means for the people whose work is on the machine. */
+export function commandSandboxDetail(sandbox: CommandSandboxReport | null): string {
+  switch (sandbox) {
+    case null: return 'This machine doesn’t say whether it keeps projects apart. Treat it as not sandboxed.';
+    case 'full': return 'Commands in one workspace can’t reach other projects, logins or GitSpace’s keys on this machine.';
+    case 'partial': return 'Commands can’t reach other projects’ files, logins or GitSpace’s keys. They can still see other programs’ names and command lines, open the same user’s other terminals and shared memory, on older systems stop the same user’s programs, and change their own .git/config and hooks.';
+    case 'none': return 'This computer can’t keep projects apart: commands in any workspace can read and change every project, login and key here. Updating its system may allow it.';
+    case 'off': return 'An Owner or Admin turned the sandbox off: commands in any workspace can read and change every project, login and key here.';
+    case 'refused': return 'This computer can’t keep projects apart, and an Owner or Admin set it to run no commands without a sandbox.';
+  }
+}
+/** Whether people should be warned: commands here run with nothing around them. */
+export function commandSandboxWarns(sandbox: CommandSandboxReport | null): boolean {
+  return sandbox === 'none' || sandbox === 'off' || sandbox === null;
+}
+/** A machine's setting: `on` (the default) sandboxes commands where the computer can and runs them without where it
+ * can't, `required` refuses them there, `off` never sandboxes. */
+export const commandSandboxSettingSchema = z.enum(['on', 'required', 'off']);
+export type CommandSandboxSetting = z.infer<typeof commandSandboxSettingSchema>;
 /** A machine's admission to agent execution, as the machine reads it (`deploy.machineProtocol` and its enrollment).
  * Machines on older releases read these names, so they stay: `state` is the execution protocol's, `ready` meaning the
  * machine speaks the protocol this account requires, not that it runs `releaseSha`, the release it is asked to follow.

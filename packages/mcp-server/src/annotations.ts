@@ -62,6 +62,12 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "idempotentHint": true,
     "openWorldHint": false
   },
+  "machine.updateCommandSandbox": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
   "machine.createSandbox": {
     "readOnlyHint": false,
     "destructiveHint": false,

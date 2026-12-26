@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { constants } from 'node:fs';
 import { mkdir, open, rename, rm, type FileHandle } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { artifactObjectKey, DRIVE_FILE_MAX_BYTES, driveUploadObjectKey } from '@gitspace/protocol';
 import { RuntimeDriveTransferArgumentsSchema } from '@gitspace/protocol-runtime';
-import { machineFilePath, type ExecutorOperationHandler } from '@gitspace/runtime-machine';
+import { machineFile, openContained, type ExecutorOperationHandler } from '@gitspace/runtime-machine';
 import type { BlobHash, StreamingBlobStore } from './checkpoint-blobs.js';
 
 const limit = `Drive files are limited to ${DRIVE_FILE_MAX_BYTES / 1024 / 1024 / 1024} GiB`;
@@ -31,7 +32,8 @@ async function* fileBytes(file: FileHandle, size: number): AsyncGenerator<Uint8A
 export function driveTransferOperation(options: { blobs: StreamingBlobStore; accountId: string }): ExecutorOperationHandler {
   return async (dispatch, local) => {
     const args = RuntimeDriveTransferArgumentsSchema.parse(dispatch.args);
-    const path = await machineFilePath(local.rootPath, args.path);
+    const target = await machineFile(local.rootPath, args.path);
+    const { path } = target;
     const workspace = { projectId: dispatch.projectId, workspaceId: dispatch.workspaceId };
     if (args.direction === 'toMachine') {
       if (args.size > DRIVE_FILE_MAX_BYTES) throw new Error(limit);
@@ -56,7 +58,7 @@ export function driveTransferOperation(options: { blobs: StreamingBlobStore; acc
       }
       return [{ type: 'text', text: JSON.stringify({ path: args.path, size: args.size }) }];
     }
-    const file = await open(path, 'r');
+    const file = await openContained(target, constants.O_RDONLY);
     try {
       const stat = await file.stat();
       if (!stat.isFile()) throw new Error(`${args.path} is not a file`);

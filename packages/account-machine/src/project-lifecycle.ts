@@ -6,6 +6,7 @@ import { normalizeRemoteRepositoryUrl, projectRepositories, replacedBaseRef, typ
 import type { ProjectCopyOperation } from '@gitspace/protocol/rpc-contract';
 import { ArtifactsRefDivergedError, type ArtifactsGitRemote } from './artifacts-git-remote.js';
 import { atomicJson } from './machine-update.js';
+import { checkoutGitCommand } from '@gitspace/supervisor';
 import { hardenedGitEnvironment } from './git-hardening.js';
 
 /** The origin refused a commit asked for by id: none of its refs reaches it. */
@@ -36,9 +37,8 @@ type GitRun = {
 
 async function runGit(args: string[], run: GitRun): Promise<string> {
   run.signal?.throwIfAborted();
-  const child = Bun.spawn(['git', ...args], {
-    ...(run.cwd ? { cwd: run.cwd } : {}),
-    env: hardenedGitEnvironment({
+  // Filling a cache from a checkout reads that checkout: the cache is what it may write besides.
+  const command = await checkoutGitCommand(run.cwd, args, hardenedGitEnvironment({
       ...process.env,
       ...run.environment,
       GIT_TERMINAL_PROMPT: '0',
@@ -47,7 +47,10 @@ async function runGit(args: string[], run: GitRun): Promise<string> {
       SSH_ASKPASS: '',
       SSH_ASKPASS_REQUIRE: 'never',
       GIT_SSH_COMMAND: `${run.environment.GIT_SSH_COMMAND ?? process.env.GIT_SSH_COMMAND ?? 'ssh'} -o BatchMode=yes`,
-    }),
+    }), run.cwd === undefined ? [] : [run.cwd]);
+  const child = Bun.spawn(command.argv, {
+    ...(run.cwd ? { cwd: run.cwd } : {}),
+    env: command.env,
     stdin: 'ignore',
     stdout: 'pipe',
     stderr: 'pipe',

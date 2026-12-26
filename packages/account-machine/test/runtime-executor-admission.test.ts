@@ -1,3 +1,4 @@
+import { testGateway } from './gateway-support.js';
 import { afterEach, expect, test } from 'bun:test';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -70,7 +71,7 @@ async function attachExisting(change: (checkout: string) => Promise<void>) {
   }
   const unavailable = async (): Promise<never> => { throw new Error('External service forbidden'); };
   const clock = new ManualWorktreeClock();
-  const runtime = await createMachineExecutor({ environmentRevision: async () => null,
+  const runtime = await createMachineExecutor({ gateway: testGateway, environmentRevision: async () => null,
     environmentRoot: join(root, 'runtime'), managedSpaceRoot: join(root, 'spaces'), machineId: 'machine',
     cloud: new LocalCloud({ baseUrl: 'https://admission.invalid', userId: 'account', machineId: 'machine', signingPrivateKey: new Uint8Array(32) }),
     gitRemote: new LocalGitRemote({ credentials: unavailable }), prepareAttachment: async () => {}, lifecycleRetired: async () => false,

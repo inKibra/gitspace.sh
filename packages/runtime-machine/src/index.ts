@@ -2,7 +2,7 @@ export * from './executor.js';
 export * from './journal.js';
 export * from './commands.js';
 export * from './tools.js';
-export { checkoutPath } from './checkout-path.js';
+export { checkoutPath, openContained } from './checkout-path.js';
 export * from './command-environment.js';
 export * from './attachments.js';
 export * from './artifactfs.js';

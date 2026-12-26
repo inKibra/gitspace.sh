@@ -11,6 +11,7 @@ import { createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { commandSandbox } from '@gitspace/supervisor';
 import { scriptContentHash } from '@gitspace/protocol/approved-scripts';
 import { redactKnown } from '@gitspace/protocol/redact';
 import { RuntimeScriptDispatchArgumentsSchema, RuntimeScriptInputSchema, RuntimeScriptPromptInputSchema, SECURE_INPUT_TTL_MS, type RuntimeScriptInput, type RuntimeScriptPromptInput, type RuntimeScriptPromptLink, type RuntimeToolDispatch } from '@gitspace/protocol-runtime';
@@ -247,7 +248,8 @@ export async function runApprovedScript(dispatch: RuntimeToolDispatch, local: Lo
   }
   const secrets = await options.secrets(local.attachment, dispatch.attemptId);
   for (const value of Object.values(secrets)) options.delivered.add(value);
-  const directory = await mkdtemp(join(tmpdir(), 'gitspace-script-'));
+  // Where commands are confined, a folder the workspace reads and can't change: what runs is what was approved.
+  const directory = commandSandbox()?.applies ? await mkdtemp(join(await commandSandbox()?.handoff(local.attachment.workspaceId) ?? tmpdir(), 's-')) : await mkdtemp(join(tmpdir(), 'gitspace-script-'));
   const stopped = new AbortController();
   let stopReason: string | null = null;
   let closePrompts: (() => Promise<void>) | null = null;
@@ -259,7 +261,7 @@ export async function runApprovedScript(dispatch: RuntimeToolDispatch, local: Lo
     const shim = join(directory, 'gitspace-prompt.mjs');
     await writeFile(shim, SHIM, { mode: 0o600 });
     await writeFile(join(bin, 'gitspace'), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(shim)} "$@"\n`, { mode: 0o700 });
-    const socketPath = join(directory, 'prompt.sock');
+    const socketPath = join(directory, 'p.sock');
     closePrompts = await servePrompts({
       socketPath, dispatch, local, runId: args.runId, label: `${args.name} v${args.n}`, declared: args.prompts ?? [], options,
       stop: reason => { stopReason ??= reason; stopped.abort(new Error(reason)); },

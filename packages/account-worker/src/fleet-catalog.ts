@@ -1135,7 +1135,7 @@ export class FleetCatalogDO extends BudgetedDurableObject {
     if (current && current.label === input.label && current.state === input.state && current.rpcEndpoint === input.rpcEndpoint
       && current.kind === input.kind && current.notes === input.notes && current.provider === input.provider
       && current.desiredState === input.desiredState && current.lifecycleRevision === input.lifecycleRevision
-      && current.operationId === input.operationId && current.error === input.error && (current.agentsMayAttach ?? true) === (input.agentsMayAttach ?? true)
+      && current.operationId === input.operationId && current.error === input.error && (current.agentsMayAttach ?? true) === (input.agentsMayAttach ?? true) && (current.commandSandbox ?? 'on') === (input.commandSandbox ?? 'on')
       && current.owner === input.owner) return current;
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec(`

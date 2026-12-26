@@ -400,6 +400,8 @@ export const FleetMachineViewCodec = wire.object({
   error: wire.nullable(wire.string),
   /** Agents may attach this machine to a workspace on their own; absent means allowed. */
   agentsMayAttach: wire.optional(wire.boolean),
+  /** Whether workspaces' commands run in a sandbox here (`CommandSandboxSetting`); absent means `on`. */
+  commandSandbox: wire.optional(wire.enum(['on', 'required', 'off'])),
   /** The principal whose machine this is (TEAMS-DESIGN §7, P5): it joins a workspace only while they hold it and uses
    * their SSH key. Absent means the team's. */
   owner: wire.optional(wire.string),
@@ -1197,6 +1199,13 @@ export const updateMachineNotesContract = gitspaceRpc
 export const updateMachineAgentAttachContract = gitspaceRpc
   .procedure()
   .input(wire.object({ machineId: wire.string, agentsMayAttach: wire.boolean }))
+  .output(FleetMachineViewCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+export const updateMachineCommandSandboxContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ machineId: wire.string, commandSandbox: wire.enum(['on', 'required', 'off']) }))
   .output(FleetMachineViewCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
@@ -4514,6 +4523,7 @@ export const gitspaceContract = gitspaceRpc.contract({
   machine: {
     updateNotes: updateMachineNotesContract,
     updateAgentAttach: updateMachineAgentAttachContract,
+    updateCommandSandbox: updateMachineCommandSandboxContract,
     createSandbox: createSandboxMachineContract,
     sleep: sleepMachineContract,
     resume: resumeMachineContract,

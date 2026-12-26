@@ -1,3 +1,5 @@
+import { useSandboxWarning } from './sandbox-warning.js';
+import type { CommandSandboxSetting } from '@gitspace/protocol/deployment';
 import { RuntimeIdentitySchema, type RuntimeAccountBrowserRelayStatus } from '@gitspace/protocol-runtime';
 import { runtimeLfsHeldBack, useLfsTransition, type ConfirmLfsTransition } from './LfsTransition.js';
 import { BrowsersSettings, useBrowserPlugins, type BrowserPluginsState } from './BrowserPlugins.js';
@@ -827,6 +829,7 @@ function GitSpaceProduct() {
   const setRuntimeSetting = useResultMutation(rpcClient.settings.runtime.set);
   const updateMachineNotes = useResultMutation(rpcClient.machine.updateNotes);
   const updateMachineAgentAttach = useResultMutation(rpcClient.machine.updateAgentAttach);
+  const updateMachineCommandSandbox = useResultMutation(rpcClient.machine.updateCommandSandbox);
   const ensureStarterProject = useResultMutation(rpcClient.project.ensureGitSpace);
   const createSandboxMachine = useResultMutation(rpcClient.machine.createSandbox);
   const sleepMachine = useResultMutation(rpcClient.machine.sleep);
@@ -967,6 +970,11 @@ function GitSpaceProduct() {
   };
   const setMachineAgentAttach = async (machineId: string, agentsMayAttach: boolean): Promise<void> => {
     const result = await updateMachineAgentAttach.mutateAsync({ machineId, agentsMayAttach });
+    if (result.status === 'error') throw result.error;
+    await machinesQuery.refetch();
+  };
+  const setMachineCommandSandbox = async (machineId: string, commandSandbox: CommandSandboxSetting): Promise<void> => {
+    const result = await updateMachineCommandSandbox.mutateAsync({ machineId, commandSandbox });
     if (result.status === 'error') throw result.error;
     await machinesQuery.refetch();
   };
@@ -1293,6 +1301,7 @@ function GitSpaceProduct() {
     onSetRuntimeSetting: updateRuntime,
     onUpdateMachine: saveMachineNotes,
     onSetMachineAgentAttach: setMachineAgentAttach,
+    onSetMachineCommandSandbox: setMachineCommandSandbox,
     onCreateSandbox: createSandbox,
     cloudImages: cloudImagesValue ?? [],
     cloudImageDefault: imageDefaultValue ?? null,
@@ -2031,6 +2040,11 @@ function AccountProductRoute() {
   // The person's presence says which workspace this tab shows: a project's own space when no workspace is named.
   const shownWorkspace = isGlobalView(route) ? null : location.searchParams.get('workspace') ?? (route === 'agent' ? location.searchParams.get('project') : null);
   useEffect(() => liveNotices.reportWhere(shownWorkspace), [shownWorkspace]);
+  const viewer = useViewer();
+  const manager = viewer !== null && whyAccount(viewer.accountRole, 'account.resources') === null;
+  const fleet = useAccountDirectorySnapshot().value?.machines ?? [];
+  const deployment = useRetainedQueryValue(useResultQuery(rpcClient.deployment.status, {}), 'deployment');
+  const sandboxWarning = useSandboxWarning({ manager, machines: fleet, features: deployment?.machineFeatures, onOpenMachines: () => navigateProductUrl(setProductRoute(new URL(window.location.href), 'machines')) });
   const page = projectSettings ? <AccountProjectSettings projectId={projectSettings.projectId} page={projectSettings.page} />
     : route === 'projects' ? <AccountWork />
       : route === 'board' ? location.searchParams.has('project') ? <GitSpaceProduct /> : null
@@ -2041,7 +2055,7 @@ function AccountProductRoute() {
       : route === 'automations' ? <AccountAutomations />
         : route === 'monitoring' ? <MonitoringPage />
           : <GitSpaceProduct />;
-  useToasts([updated ? { key: 'app-updated', tone: 'info', persistent: true, message: 'GitSpace was updated. Reload to load the new version.', action: { label: 'Reload', onClick: () => window.location.reload() } } : null]);
+  useToasts([sandboxWarning, updated ? { key: 'app-updated', tone: 'info', persistent: true, message: 'GitSpace was updated. Reload to load the new version.', action: { label: 'Reload', onClick: () => window.location.reload() } } : null]);
   return page;
 }
 

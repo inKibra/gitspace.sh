@@ -1,3 +1,4 @@
+import { notifyMachines } from './machine-notices.js';
 import { accountObject, personalObjectName, principalObject } from './account-objects.js';
 import { accountRpcAuthority, rpcCallTarget } from '@gitspace/protocol/account-rpc';
 import { DEVICE_AUTHORITY_UNAVAILABLE, DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority, withDeviceAuthority, type DeviceVerdict, type DeviceVerifier } from './device-authority.js';
@@ -14,7 +15,7 @@ import {
 import {
   gitspaceContract, getUserSettingsContract, updateUserSettingsContract, reserveUserHandleContract,
   getGitIdentityContract, getRuntimeSettingsContract, setRuntimeSettingContract, settingsStateContract, getAgentPreferencesContract, setAgentPreferencesContract, listMachinesContract,
-  createSandboxMachineContract, updateMachineNotesContract, updateMachineAgentAttachContract,
+  createSandboxMachineContract, updateMachineNotesContract, updateMachineAgentAttachContract, updateMachineCommandSandboxContract,
   sleepMachineContract, resumeMachineContract, destroyMachineContract, removeMachineContract, setMachineOwnerContract,
   listCloudImagesContract, getCloudImageDefaultContract, setCloudImageDefaultContract,
   setCloudImageContract, retryCloudImageContract, cancelCloudImageContract, recoverCloudImageContract,
@@ -330,6 +331,15 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
       if (!machine) throw new Error('Machine does not exist');
       return ok(await catalog.putMachine({ ...machine, agentsMayAttach: input.agentsMayAttach }));
     } catch (error) { return err(errors.OperationFailed({ operation: 'update machine agent attach', message: message(error) })); }
+  });
+  const updateCommandSandbox = server.implement(updateMachineCommandSandboxContract).handler(async ({ input, errors }) => {
+    try {
+      const machine = await catalog.getMachine(input.machineId);
+      if (!machine) throw new Error('Machine does not exist');
+      const updated = await catalog.putMachine({ ...machine, commandSandbox: input.commandSandbox });
+      await notifyMachines(env, [input.machineId], ['settings']);
+      return ok(updated);
+    } catch (error) { return err(errors.OperationFailed({ operation: 'update machine command sandbox', message: message(error) })); }
   });
   const setOwner = server.implement(setMachineOwnerContract).handler(async ({ input, errors }) => {
     try {
@@ -648,7 +658,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
     chatter: chatterCloudProcedures(env, userId, deviceId, viewer),
     mail: mailCloudProcedures(env, userId, viewer, currentDevice),
     settings: { get: getSettings, update: updateSettings, reserveHandle, git: { get: getGit }, runtime: { get: getRuntime, set: setRuntime }, state: settingsState, agent: { get: getAgentPreferences, set: setAgentPreferences } },
-    machines, machine: { createSandbox, updateNotes, updateAgentAttach, sleep, resume, destroy, remove, setOwner, image: { list: images, set: setImage, retry: retryImage, cancel: cancelImage, recover: recoverImage, defaults: { get: imageDefault, set: setImageDefault } }, profiles: machineProfileCloudProcedures(env, userId, viewer, through, confirmation) }, project: { list: projects, create: createProject, ensureGitSpace, remote: { refresh: refreshRemote, checkInterval, setCheckInterval, setFollowRewrites, setAutoUpdateBase }, ...lifecycle.project },
+    machines, machine: { createSandbox, updateNotes, updateAgentAttach, updateCommandSandbox, sleep, resume, destroy, remove, setOwner, image: { list: images, set: setImage, retry: retryImage, cancel: cancelImage, recover: recoverImage, defaults: { get: imageDefault, set: setImageDefault } }, profiles: machineProfileCloudProcedures(env, userId, viewer, through, confirmation) }, project: { list: projects, create: createProject, ensureGitSpace, remote: { refresh: refreshRemote, checkInterval, setCheckInterval, setFollowRewrites, setAutoUpdateBase }, ...lifecycle.project },
     space: { view: spaceView }, workspace: { setRelations, leaveStack, disbandStack, undoStackChange, rename, stackStatus, handle: handleCloudProcedures(env, userId, viewer), notes: notesCloudProcedures(env, userId, deviceId, viewer), ...lifecycle.workspace }, incidents: { record: recordIncident },
     devices: { list: devices, revoke }, deployment: { status: deploymentStatus, checkCanonical: deploymentCheckCanonical, discardLaunch: deploymentDiscardLaunch, backToDefault: deploymentBackToDefault, launchPublished: deploymentLaunchPublished },
     providers: providerCloudProcedures(env, userId, managesEveryone ? null : principalId), credits: creditsCloudProcedures(env),

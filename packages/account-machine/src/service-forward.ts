@@ -1,3 +1,4 @@
+import { createHmac, randomBytes } from 'node:crypto';
 import { createRelayAuthorization, sendSigned } from '@gitspace/protocol';
 import { SERVICE_FORWARD_ORIGIN_HEADER } from '@gitspace/protocol/service-access';
 import { z } from 'zod';
@@ -60,7 +61,8 @@ export async function openServiceForward(options: { hostname: string; fetch(requ
 }
 export interface OidcTokenBroker {
   readonly url: string;
-  readonly requestToken: string;
+  /** The bearer a workspace's commands send, which mints for that workspace alone. */
+  requestToken(workspaceId: string): string;
   close(): Promise<void>;
 }
 
@@ -92,9 +94,8 @@ export async function openOidcTokenBroker(options: {
   mint(workspaceId: string, body: { subject?: string; audience?: string; ttlSeconds?: number; scopes?: string[] }): Promise<CachedOidcGrant>;
   now?: () => number;
 }): Promise<OidcTokenBroker> {
-  const bytes = new Uint8Array(32);
-  crypto.getRandomValues(bytes);
-  const requestToken = `gsoidc_${[...bytes].map(b => b.toString(16).padStart(2, '0')).join('')}`;
+  const key = randomBytes(32);
+  const requestToken = (workspaceId: string) => `gsoidc_${createHmac('sha256', key).update(workspaceId).digest('hex')}`;
   const now = options.now ?? (() => Date.now());
   const cache = new Map<string, CachedOidcGrant>();
   const REFRESH_MARGIN_MS = 90_000;
@@ -105,9 +106,8 @@ export async function openOidcTokenBroker(options: {
     async fetch(request) {
       const auth = request.headers.get('authorization') ?? '';
       const bearer = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
-      if (!bearer || !constantTimeEqual(bearer, requestToken)) {
-        return Response.json({ error: 'OIDC_BROKER_UNAUTHORIZED', message: 'Valid GITSPACE_OIDC_REQUEST_TOKEN bearer header required' }, { status: 401, headers: { 'cache-control': 'no-store' } });
-      }
+      const unauthorized = () => Response.json({ error: 'OIDC_BROKER_UNAUTHORIZED', message: 'Valid GITSPACE_OIDC_REQUEST_TOKEN bearer header of this workspace required' }, { status: 401, headers: { 'cache-control': 'no-store' } });
+      if (!bearer) return unauthorized();
       if (request.method !== 'POST' && request.method !== 'GET') {
         return Response.json({ error: 'METHOD_NOT_ALLOWED' }, { status: 405, headers: { 'cache-control': 'no-store' } });
       }
@@ -128,6 +128,7 @@ export async function openOidcTokenBroker(options: {
       if (!workspaceId) {
         return Response.json({ error: 'MISSING_WORKSPACE_ID', message: 'workspaceId path parameter or body field required' }, { status: 400, headers: { 'cache-control': 'no-store' } });
       }
+      if (!constantTimeEqual(bearer, requestToken(workspaceId))) return unauthorized();
       const subject = parsedBody.subject ?? url.searchParams.get('subject') ?? undefined;
       const audience = parsedBody.audience ?? url.searchParams.get('audience') ?? undefined;
       const ttlSeconds = parsedBody.ttlSeconds;

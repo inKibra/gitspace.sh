@@ -1,4 +1,5 @@
-import { dirname, join } from 'node:path';
+import { homedir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
 import {
   CloudDataCheckpointBlobStore,
   CloudSpaceCheckpointAuthority,
@@ -15,7 +16,9 @@ import {
 import { installDefaultGitSpaceSkills } from './default-skills.js';
 import { WorkspaceServiceManager } from './workspace-services.js';
 import { rehydrateServiceRoutes } from './cache-services.js';
-import { commandSandbox } from './command-sandbox.js';
+import { applyCommandSandboxSetting, commandSandboxReport, startCommandSandbox } from './command-sandbox.js';
+import { WorkspaceGateway } from './workspace-gateway.js';
+import { serveSsh } from './ssh-relay.js';
 import { createServiceAccessClient } from './service-forward.js';
 import { WorkspaceEnvironmentManager } from './workspace-environment.js';
 import { createServerClock, credentialProtocolBase64, machineLiveNoticeSchema, machineLiveResource, projectRepositories, relayNoticeSchema, type MachineLiveNotice, type RelayNoticeTopic } from '@gitspace/protocol';
@@ -23,6 +26,7 @@ import { checkoutRootOf, workspaceRepositories } from '@gitspace/protocol/worksp
 import { coalesced } from './coalesced.js';
 import { createNoticeRetries, receiveMachineNotices, type MachineNoticeTargets } from './machine-notices.js';
 import { appendFileSync, existsSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { DeviceRegistry } from './device-registry.js';
 import { createSignedRpcHandler } from './signed-rpc.js';
 import { DeploymentLauncher } from './deployment-launcher.js';
@@ -44,8 +48,9 @@ import { driveTransferOperation } from './drive-transfer.js';
 import { machineImageStore } from './machine-images.js';
 import { createGitHubCredentialHelper } from './github-credential-helper.js';
 import { RuntimeSnapshotCommitInputSchema, RuntimeSnapshotCommitResultSchema } from '@gitspace/protocol-runtime';
-import { checkpointRepository, type CheckoutRepository, type LocalAttachment } from '@gitspace/runtime-machine';
-import { reconcileBrokers } from '@gitspace/supervisor';
+import { checkpointRepositories, checkpointRepository, configureTokenBroker, prepareWorkspaceTempDir, type CheckoutRepository, type LocalAttachment } from '@gitspace/runtime-machine';
+import { ServiceTokenRequestSchema } from '@gitspace/protocol-environment';
+import { commandSandbox, reconcileBrokers } from '@gitspace/supervisor';
 import { ProjectCopies, readProjectOriginBranches, type ProjectCopyOptions } from './project-lifecycle.js';
 
 function requiredEnvironment(name: string): string {
@@ -77,6 +82,32 @@ export async function startMachineRuntime() {
   // for children spawned from process.env (OMP sessions, terminals, lifecycle scripts).
   Object.assign(process.env, machineToolEnvironment(process.env, native));
   startup('native-tools');
+  const environmentRoot = requiredEnvironment('GITSPACE_ENVIRONMENT_ROOT');
+  let executorRuntime: MachineExecutorRuntime | null = null;
+  // Every checkout this machine holds: a command's boundary, and a service's answer, is its own checkout's.
+  const machineCheckouts = () => executorRuntime?.journal.attachments() ?? [];
+  // Before anything can start a command.
+  const bundleRoot = process.env.GITSPACE_BUNDLE_ROOT;
+  await startCommandSandbox({
+    environmentRoot,
+    workspaceOf: path => {
+      const local = machineCheckouts().filter(entry => path === entry.rootPath || path.startsWith(`${entry.rootPath}/`)).toSorted((left, right) => right.attachment.generation - left.attachment.generation)[0];
+      return local ? { workspaceId: local.attachment.workspaceId, rootPath: local.rootPath, repositories: checkpointRepositories(local).map(target => target.root) } : null;
+    },
+    temporaryFolder: async workspaceId => {
+      const folder = await prepareWorkspaceTempDir(workspaceId);
+      if (folder === null) throw new Error('This workspace’s temporary folder belongs to another user of the computer');
+      return folder;
+    },
+    // The machine's programs, the `gitspace` command's, and the hooks commits run through.
+    shared: [
+      ...packaged ? [nativeRoot] : [join(import.meta.dir, '../../..')],
+      ...bundleRoot ? [basename(dirname(bundleRoot)) === 'runtimes' ? dirname(bundleRoot) : join(bundleRoot, 'bin')] : [],
+      dirname(process.execPath), ...native.gitLfs ? [dirname(native.gitLfs)] : [], ...native.ripgrep ? [dirname(native.ripgrep)] : [],
+      join(homedir(), '.local/share/gitspace/releases'), join(environmentRoot, 'commit-hooks'), join(environmentRoot, 'lifecycle-runs/tools'),
+    ],
+  });
+  startup('command-sandbox');
   // Process brokers outlive machine processes: keep those running something, end the rest before any is used.
   const brokers = await reconcileBrokers();
   if (brokers.length) {
@@ -89,7 +120,6 @@ export async function startMachineRuntime() {
     }));
   }
   startup('process-brokers');
-  const environmentRoot = requiredEnvironment('GITSPACE_ENVIRONMENT_ROOT');
   const machineId = requiredEnvironment('GITSPACE_MACHINE_ID');
   const controlOptions = {
     baseUrl: requiredEnvironment('GITSPACE_CONTROL_URL'),
@@ -101,13 +131,11 @@ export async function startMachineRuntime() {
   };
   const serviceAccess = createServiceAccessClient(controlOptions);
   const oidcBroker = await serviceAccess.oidcBroker();
-  process.env.GITSPACE_OIDC_BROKER_URL = oidcBroker.url;
-  process.env.GITSPACE_OIDC_REQUEST_TOKEN = oidcBroker.requestToken;
+  configureTokenBroker(oidcBroker);
   const authority = new CloudSpaceCheckpointAuthority(controlOptions);
   const checkpointBlobs = new CloudDataCheckpointBlobStore(controlOptions);
   const cloudRuntime = new CloudRuntimeClient(controlOptions);
   const bootstrapProjectId = process.env.GITSPACE_BOOTSTRAP_PROJECT_ID;
-  let executorRuntime: MachineExecutorRuntime | null = null;
   const readyCheckout = (spaceId: string): LocalAttachment | null =>
     executorRuntime?.journal.attachments().find(local => local.attachment.workspaceId === spaceId && local.attachment.state === 'ready') ?? null;
   const checkouts: WorkspaceCheckouts = {
@@ -122,10 +150,41 @@ export async function startMachineRuntime() {
     environmentRevision: projectId => authority.environmentRevision(projectId),
     signedCallers: projectId => authority.signedCallers(projectId),
   };
-  // Every checkout this machine holds, so a covered origin's credential helper answers only for a live grant.
-  const machineCheckouts = () => executorRuntime?.journal.attachments() ?? [];
-  const github = await createGitHubCredentialHelper(join(environmentRoot, 'github-credentials'), cloudRuntime, machineCheckouts);
-  startup('github-credentials');
+  const gateway = await WorkspaceGateway.open(join(environmentRoot, 'workspace-gateway.key'), async workspaceId => {
+    const folder = await commandSandbox()?.handoff(workspaceId);
+    if (folder === undefined) throw new Error('This machine has no folder for its workspaces');
+    return folder;
+  });
+  // Credential folders of releases without gateways: nothing answers there.
+  await Promise.all(['github-credentials', 'executor/credentials'].map(folder => rm(join(environmentRoot, folder), { recursive: true, force: true })));
+  const github = createGitHubCredentialHelper(gateway, cloudRuntime, machineCheckouts);
+  /** The workspace's checkout here, its newest attachment. */
+  const heldCheckout = (workspaceId: string): LocalAttachment => {
+    const local = machineCheckouts().filter(entry => entry.attachment.workspaceId === workspaceId && entry.attachment.state !== 'detached').toSorted((left, right) => right.attachment.generation - left.attachment.generation)[0];
+    if (!local) throw new Error('This machine holds no checkout of that workspace');
+    return local;
+  };
+  gateway.serve('service-token', async ({ workspaceId, request, response }) => {
+    if (request.method !== 'POST') { response.writeHead(405).end(); return; }
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    const grant = await authority.mintServiceToken(heldCheckout(workspaceId).attachment.projectId, workspaceId, ServiceTokenRequestSchema.parse(JSON.parse(Buffer.concat(chunks).toString('utf8'))));
+    response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(grant));
+  });
+  const workspaceSsh = serveSsh(gateway, {
+    // From the account, not from the checkout's own configuration.
+    repositories: async workspaceId => {
+      const local = heldCheckout(workspaceId);
+      const project = await authority.getProject(local.attachment.projectId);
+      const held = new Set(checkpointRepositories(local).map(target => target.repo.repoId));
+      return project ? projectRepositories(project).flatMap(repository => repository.url && held.has(repository.id) ? [repository.url] : []) : [];
+    },
+    command: async workspaceId => {
+      const access = await github.access(heldCheckout(workspaceId).attachment);
+      return gitIdentity.sshWords(access.kind === 'ssh' && access.holderPush !== undefined);
+    },
+  });
+  startup('workspace-gateway');
   const gitIdentity = new SharedGitIdentityCoordinator(
     authority,
     environmentRoot,
@@ -133,6 +192,7 @@ export async function startMachineRuntime() {
     // their origin the way the account decides.
     () => machineCheckouts().filter(local => local.attachment.state !== 'detached'),
     github,
+    workspaceSsh,
   );
   await gitIdentity.refresh();
   const commitHooks = await CommitHooks.install(join(environmentRoot, 'commit-hooks'));
@@ -167,6 +227,7 @@ export async function startMachineRuntime() {
     (userSettings) => gitIdentity.apply(userSettings),
   );
   const existingMachine = (await authority.listMachineDefinitions()).find((machine) => machine.id === machineId);
+  if (existingMachine) await applyCommandSandboxSetting(existingMachine.commandSandbox ?? 'on');
   startup('machine-definition');
   const browserEnabled = existingMachine?.kind === 'physical' && existingMachine.provider === 'physical';
   const browserRelay = new BrowserRelaySupervisor({
@@ -240,6 +301,11 @@ export async function startMachineRuntime() {
     stateRoot: join(environmentRoot, 'lifecycle-runs'),
     services: serviceManager,
   });
+  /** Applies what an Owner or Admin set for commands on this machine, and tells the account what applies now. */
+  const readSandboxSetting = async () => {
+    const definition = (await authority.listMachineDefinitions()).find((machine) => machine.id === machineId);
+    if (definition && await applyCommandSandboxSetting(definition.commandSandbox ?? 'on')) await releases.nudge();
+  };
   /** Re-leases routes after a restart: the attachments' running services, workspace URLs as their stored pointers say. */
   const rehydrateServices = async () => {
     await serviceManager.rehydrate();
@@ -268,7 +334,7 @@ export async function startMachineRuntime() {
     devices: () => devices.invalidate(),
     // A holder change names its workspace: only that workspace's checkouts apply their new holder's profile and route.
     settings: async workspaceIds => {
-      if (workspaceIds === null) return settled('settings', settings.refresh());
+      if (workspaceIds === null) return settled('settings', (async () => { await readSandboxSetting(); await settings.refresh(); })());
       const held = machineCheckouts().filter(local => local.attachment.state !== 'detached' && workspaceIds.has(local.attachment.workspaceId));
       if (held.length > 0) await gitIdentity.apply(await settings.getUserSettings(), held);
     },
@@ -360,7 +426,7 @@ export async function startMachineRuntime() {
       finally { activeRpcRequests -= 1; }
     },
     hostname: process.env.GITSPACE_RPC_HOST ?? '127.0.0.1',
-    machineStatus: () => ({ machineRelease: machineReleaseSha, commandSandbox: commandSandbox() }),
+    machineStatus: () => ({ machineRelease: machineReleaseSha, commandSandbox: commandSandboxReport() }),
     port: Number(process.env.GITSPACE_RPC_PORT ?? 0),
     additionalFetch: async (request) => {
       const service = preparingReplacement ? null : await serviceManager.proxy(request);
@@ -422,7 +488,7 @@ export async function startMachineRuntime() {
   });
   startup('rpc-server');
   executorRuntime = await createMachineExecutor({
-    environmentRoot, managedSpaceRoot, machineId, cloud: cloudRuntime, gitRemote, lfs,
+    environmentRoot, managedSpaceRoot, machineId, cloud: cloudRuntime, gitRemote, lfs, gateway,
     environmentRevision: projectId => authority.environmentRevision(projectId),
     browser: { enabled: true, services: {
       serviceHostname: hostname => hostname.endsWith(`--${process.env.GITSPACE_SERVICE_NAMESPACE}-srv.${process.env.GITSPACE_SERVICE_DOMAIN}`),
@@ -430,6 +496,7 @@ export async function startMachineRuntime() {
       serviceForward: serviceAccess.forward,
     } },
     prepareAttachment: async (local, signal, progress) => {
+      await gateway.directory(local.attachment.workspaceId);
       await gitIdentity.apply(await settings.getUserSettings(), [local]);
       await environments.prepareAttachment(local, signal, progress);
     },
@@ -443,7 +510,7 @@ export async function startMachineRuntime() {
       drive_transfer: driveTransferOperation({ blobs: checkpointBlobs, accountId: controlOptions.userId }),
     },
     storeImage: machineImageStore({ blobs: checkpointBlobs, accountId: controlOptions.userId }),
-    originEnvironment: (checkout, target) => gitIdentity.originEnvironment(checkout, target),
+    originEnvironment: (checkout, target, submodules) => gitIdentity.originEnvironment(checkout, target, submodules),
     commitSnapshot: async (local, checkpoint, previousWorktreeCommit, signal, repoId) => {
       const accepted = await cloudRuntime.call('runtime.snapshot.commit', RuntimeSnapshotCommitInputSchema.parse({
         projectId: local.attachment.projectId, workspaceId: local.attachment.workspaceId,
@@ -453,6 +520,8 @@ export async function startMachineRuntime() {
     },
   });
   startup('executor');
+  // Commands kept from before the restart, and new ones, find their workspace's services again.
+  await Promise.all([...new Set(machineCheckouts().filter(local => local.attachment.state !== 'detached').map(local => local.attachment.workspaceId))].map(workspaceId => gateway.directory(workspaceId)));
   // Copies a stop cut short continue from the origin cache, once checkouts that can fill one are known.
   void projectCopies.resume().catch((error: unknown) => console.error('[gitspace-project-copy] copies were not resumed', error));
   // After the journal is restored: checkouts that survived a restart get the account's Git identity and origin access
@@ -481,7 +550,7 @@ export async function startMachineRuntime() {
     await serviceManager.dispose();
     await executorRuntime?.close();
     await oidcBroker.close();
-    await github.close();
+    await gateway.close();
     await http.stop();
   };
   const shutdown = (): void => {

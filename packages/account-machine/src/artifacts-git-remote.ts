@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { artifactsPushRefusal, smallerArtifactsPush } from '@gitspace/protocol-workspace';
 import { artifactsRepositoryOf, workspaceRepositories, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import type { LocalAttachment } from '@gitspace/runtime-machine';
+import { checkoutGitCommand } from '@gitspace/supervisor';
 import { gitCommandName, hardenedGitEnvironment } from './git-hardening.js';
 
 /** `workspaceId`: the workspace whose repository it is, sent for a name that does not say (an extra repository's
@@ -74,7 +75,9 @@ export class ArtifactsRefDivergedError extends ArtifactsGitError {
 
 async function git(repositoryPath: string, args: string[], environment: Record<string, string> = {}, watch: ArtifactsWatch & { input?: string } = {}): Promise<string> {
   watch.signal?.throwIfAborted();
-  const child = Bun.spawn(['git', ...args], { cwd: repositoryPath, env: hardenedGitEnvironment({ ...Bun.env, ...environment, GIT_NO_REPLACE_OBJECTS: '1' }), stdin: watch.input === undefined ? 'ignore' : new Blob([watch.input]), stdout: 'pipe', stderr: 'pipe' });
+  const command = await checkoutGitCommand(repositoryPath, args, hardenedGitEnvironment({ ...Bun.env, ...environment, GIT_NO_REPLACE_OBJECTS: '1' }));
+  watch.signal?.throwIfAborted();
+  const child = Bun.spawn(command.argv, { cwd: repositoryPath, env: command.env, stdin: watch.input === undefined ? 'ignore' : new Blob([watch.input]), stdout: 'pipe', stderr: 'pipe' });
   const kill = () => child.kill();
   watch.signal?.addEventListener('abort', kill, { once: true });
   const readStderr = async () => {
@@ -324,8 +327,9 @@ async function pushBlobsInParts(input: ArtifactsPush, [commit, ...parents]: stri
   }
   const author = { GIT_AUTHOR_NAME: 'GitSpace', GIT_AUTHOR_EMAIL: 'staging@gitspace.invalid', GIT_COMMITTER_NAME: 'GitSpace', GIT_COMMITTER_EMAIL: 'staging@gitspace.invalid' };
   for (let part = parts.shift(); part; part = parts.shift()) {
-    const mktree = Bun.spawn(['git', 'mktree', '-z'], {
-      cwd: repository, env: hardenedGitEnvironment({ ...Bun.env, ...input.shallow }), stdout: 'pipe', stderr: 'pipe',
+    const command = await checkoutGitCommand(repository, ['mktree', '-z'], hardenedGitEnvironment({ ...Bun.env, ...input.shallow }));
+    const mktree = Bun.spawn(command.argv, {
+      cwd: repository, env: command.env, stdout: 'pipe', stderr: 'pipe',
       stdin: new Blob([part.map(oid => `100644 blob ${oid}\t${oid}\0`).join('')]),
     });
     const [exitCode, tree, stderr] = await Promise.all([mktree.exited, new Response(mktree.stdout).text(), new Response(mktree.stderr).text()]);
@@ -393,7 +397,8 @@ export class ArtifactsGitRemote {
     await checkCurrentLayers(input.repositoryPath, commit, input.headCommit, {}, watch);
     let boundary = input.headCommit;
     if (boundary !== null && input.remoteHead !== null) {
-      const ancestry = Bun.spawn(['git', 'merge-base', '--is-ancestor', input.remoteHead, boundary], { cwd: input.repositoryPath, env: hardenedGitEnvironment(Bun.env), stdout: 'ignore', stderr: 'ignore' });
+      const command = await checkoutGitCommand(input.repositoryPath, ['merge-base', '--is-ancestor', input.remoteHead, boundary], hardenedGitEnvironment(Bun.env));
+      const ancestry = Bun.spawn(command.argv, { cwd: input.repositoryPath, env: command.env, stdout: 'ignore', stderr: 'ignore' });
       // Only the new commits are listed; git's size filter reports oversized files with a `~` prefix.
       const oversizedHistory = await ancestry.exited === 0 && (await git(input.repositoryPath, ['rev-list', '--objects', '--no-object-names', `--filter=blob:limit=${MAX_BLOB_BYTES + 1}`, '--filter-print-omitted', boundary, '--not', input.remoteHead], {}, { signal: watch.signal })).split('\n').some(line => line.startsWith('~'));
       // A boundary at a commit the remote holds would make it record that commit as having no parents.
@@ -469,7 +474,8 @@ export class ArtifactsGitRemote {
     await withShallowBoundary(input.from, own, async shallow => {
       watch.progress?.(`Checking that ${input.commit.slice(0, 7)} builds on ${input.from.slice(0, 7)}`);
       watch.signal?.throwIfAborted();
-      const ancestry = Bun.spawn(['git', 'merge-base', '--is-ancestor', input.from, input.commit], { cwd: input.repositoryPath, env: hardenedGitEnvironment({ ...Bun.env, ...shallow }), stdout: 'ignore', stderr: 'ignore' });
+      const command = await checkoutGitCommand(input.repositoryPath, ['merge-base', '--is-ancestor', input.from, input.commit], hardenedGitEnvironment({ ...Bun.env, ...shallow }));
+      const ancestry = Bun.spawn(command.argv, { cwd: input.repositoryPath, env: command.env, stdout: 'ignore', stderr: 'ignore' });
       const kill = () => ancestry.kill();
       watch.signal?.addEventListener('abort', kill, { once: true });
       const exitCode = await ancestry.exited;

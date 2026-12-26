@@ -409,8 +409,8 @@ const workspaceWrite = { project: 'workspace.claim' } as const satisfies Procedu
 const resources = { account: 'account.resources' } as const satisfies ProcedurePolicy;
 const inference = { account: 'account.inference' } as const satisfies ProcedurePolicy;
 /** Opening, typing into or stopping a terminal: a holder of the workspace, and on a team machine, or someone else's,
- * an Owner or Admin. A shell runs unsandboxed as the machine's user, which reads the machine's key, the team SSH key and
- * every checkout on it; on their own machine (`ownedMachineOf`) the holder alone (`drive`). */
+ * an Owner or Admin. A shell runs in the workspace's command sandbox, which a machine may lack or have off, and there it reads the
+ * machine's key, the team SSH key and every checkout; on their own machine (`ownedMachineOf`) the holder alone (`drive`). */
 const terminalDrive = { account: 'account.resources', project: 'workspace.claim', drive: true } as const satisfies ProcedurePolicy;
 const source = { account: 'account.source' } as const satisfies ProcedurePolicy;
 const settings = { project: 'project.settings' } as const satisfies ProcedurePolicy;
@@ -471,6 +471,8 @@ export const PROCEDURE_POLICY = {
   'machines': view,
   'machine.updateNotes': resources,
   'machine.updateAgentAttach': resources,
+  // Owners' and Admins' even on someone's own machine: it holds the team's projects, and this keeps them apart.
+  'machine.updateCommandSandbox': resources,
   'machine.createSandbox': resources,
   'machine.sleep': resources,
   'machine.resume': resources,

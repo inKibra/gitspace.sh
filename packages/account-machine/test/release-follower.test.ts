@@ -12,7 +12,7 @@ import { NATIVE_UPSTREAMS, nativeMirrorKey, portableFileKey, type MachineNativeF
 import { currentDistributionPlatform } from '@gitspace/deployment/distribution';
 import { bunFixture } from '../../deployment/test/bun-fixture.js';
 import { ReleaseFollower, UPDATE_HOLD_LIMIT_MS, type LongOperations } from '../src/release-follower.js';
-import { commandSandbox } from '../src/command-sandbox.js';
+import { commandSandboxReport } from '../src/command-sandbox.js';
 import type { GitWorktreeClock } from '../src/git-worktree-watch.js';
 import { releaseObjectKeys } from '../src/release-objects.js';
 import type { EnvironmentLaunchRequest, EnvironmentStatus } from '../src/replacement-environment.js';
@@ -233,7 +233,7 @@ describe('release follower', () => {
         // This build checks out each repository of a workspace in its folder.
         if (!input.features?.includes('repositories')) throw new Error('The machine did not report the repositories feature');
         // It reports its command sandbox after its build's features.
-        if (reportedCommandSandbox(input.features) !== commandSandbox()) throw new Error('The machine did not report its command sandbox');
+        if (reportedCommandSandbox(input.features) !== commandSandboxReport()) throw new Error('The machine did not report its command sandbox');
         status.desired.machine = sha;
         status.releases = [release(sha, artifact, null)];
         return { version: input.version, required: 1 as const, state: 'ready' as const, releaseSha: sha, error: null };

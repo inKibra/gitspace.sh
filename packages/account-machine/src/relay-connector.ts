@@ -39,6 +39,8 @@ export interface MachineRelayConnectorOptions {
   machineGrant: SignedCredentialAuthorityGrant;
   signingPrivateKey: Uint8Array;
   localOrigin: string;
+  /** What the machine reports in `machineFeatures`, read for each connection; this process's own when absent. */
+  features?: () => string[];
   /** Receives coalesced notices; the next batch waits for this one. Every opened connection first delivers all topics,
    * the catch-up for anything missed while disconnected. */
   onNotice?: (notices: RelayNotice[]) => Promise<void>;
@@ -65,11 +67,11 @@ interface RelayDisconnect {
   reason?: string;
 }
 
-function socketUrl(relayUrl: string, machineId: string): URL {
+function socketUrl(relayUrl: string, machineId: string, features: readonly string[]): URL {
   const url = new URL(relayUrl);
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
   url.pathname = `${url.pathname.replace(/\/+$/u, '')}/ws`;
-  url.search = new URLSearchParams({ role: 'machine', id: machineId, heartbeat: RELAY_HEARTBEAT_MODE, notices: RELAY_NOTICE_MODE, machineProtocol: String(MACHINE_EXECUTION_PROTOCOL_VERSION), machinePlatform: machineNativePlatformSchema.parse(`${process.platform}-${process.arch}`), machineFeatures: reportedMachineFeatures().join(',') }).toString();
+  url.search = new URLSearchParams({ role: 'machine', id: machineId, heartbeat: RELAY_HEARTBEAT_MODE, notices: RELAY_NOTICE_MODE, machineProtocol: String(MACHINE_EXECUTION_PROTOCOL_VERSION), machinePlatform: machineNativePlatformSchema.parse(`${process.platform}-${process.arch}`), machineFeatures: features.join(',') }).toString();
   return url;
 }
 
@@ -118,7 +120,7 @@ export class MachineRelayConnector {
   private connect(): void {
     if (this.stopped) return;
     try {
-      const url = socketUrl(this.options.relayUrl, this.options.machineId);
+      const url = socketUrl(this.options.relayUrl, this.options.machineId, this.options.features?.() ?? reportedMachineFeatures());
       const target = `${url.pathname}${url.search}`;
       const headers = {
         authorization: createRelayAuthorization(this.options.signingPrivateKey, target, this.clock.now()),

@@ -1,0 +1,141 @@
+// SSH for git inside a workspace's commands. The machine's key reaches every repository it is registered on (on a team
+// machine, the team's), so commands never read it: git runs a small `ssh` that asks this machine, which runs the real
+// one with the key only for the repositories of the workspace that asked.
+import { chmod, mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { z } from 'zod';
+import type { WorkspaceGateway } from './workspace-gateway.js';
+
+/** The `ssh` git runs. Frames back: one byte (1 stdout, 2 stderr, 3 the exit code), a 4-byte length, the bytes. */
+const CLIENT = `import { readFileSync } from 'node:fs';
+import { request } from 'node:http';
+import { join } from 'node:path';
+const directory = process.argv[2];
+const args = Buffer.from(JSON.stringify({ args: process.argv.slice(3), protocol: process.env.GIT_PROTOCOL ?? null })).toString('base64url');
+const authorization = readFileSync(join(directory, 'authorization'), 'utf8').trim().slice('authorization: '.length);
+const fail = text => { process.stderr.write('GitSpace SSH: ' + text + '\\n'); process.exit(255); };
+const call = request({ socketPath: join(directory, 'gateway.sock'), path: '/ssh', headers: { authorization, connection: 'Upgrade', upgrade: 'gitspace-ssh', 'x-gitspace-ssh': args } });
+call.on('error', error => fail(error.message));
+call.on('response', response => fail('refused (' + response.statusCode + ')'));
+call.on('upgrade', (_response, socket, head) => {
+  let pending = head;
+  let code = 255;
+  const read = () => {
+    while (pending.length >= 5) {
+      const length = pending.readUInt32BE(1);
+      if (pending.length < 5 + length) return;
+      const kind = pending[0], body = pending.subarray(5, 5 + length);
+      pending = pending.subarray(5 + length);
+      if (kind === 1) { if (!process.stdout.write(body)) { socket.pause(); process.stdout.once('drain', () => socket.resume()); } }
+      else if (kind === 2) process.stderr.write(body);
+      else if (kind === 3) code = body[0];
+    }
+  };
+  socket.on('data', bytes => { pending = Buffer.concat([pending, bytes]); read(); });
+  socket.on('close', () => { process.stdout.write('', () => process.exit(code)); });
+  socket.on('error', error => fail(error.message));
+  read();
+  process.stdin.on('data', bytes => {
+    const frame = Buffer.alloc(4);
+    frame.writeUInt32BE(bytes.length);
+    if (!socket.write(Buffer.concat([frame, bytes]))) { process.stdin.pause(); socket.once('drain', () => process.stdin.resume()); }
+  });
+  process.stdin.on('end', () => socket.write(Buffer.alloc(4)));
+});
+call.end();
+`;
+
+const CallSchema = z.object({ args: z.array(z.string().max(4096)).max(32), protocol: z.string().regex(/^version=\d$/u).nullable() });
+
+/** `host/path` of a repository address, however it is written; null for one SSH can't reach. */
+export function sshRepository(address: string): string | null {
+  const scp = /^(?:[\w.-]+@)?([\w.-]+):(?!\/\/)(.+)$/u.exec(address);
+  const url = scp ? null : URL.parse(address);
+  if (!scp && (!url || !['ssh:', 'https:', 'git+ssh:'].includes(url.protocol))) return null;
+  const host = scp?.[1] ?? url?.host, path = scp?.[2] ?? url?.pathname;
+  if (!host || !path) return null;
+  return `${host.toLowerCase()}/${path.replace(/^\/+/u, '').replace(/\/+$/u, '').replace(/\.git$/u, '')}`;
+}
+
+/** What git asks SSH to run, and where: git-upload-pack, git-receive-pack or Git LFS's authentication for one
+ * repository. Null for anything else. */
+export function sshRequest(args: readonly string[]): { host: string; port: string | null; command: string; repository: string } | null {
+  const rest = [...args];
+  let port: string | null = null;
+  for (;;) {
+    if (rest[0] === '-o' && rest[1] === 'SendEnv=GIT_PROTOCOL') { rest.splice(0, 2); continue; }
+    if (rest[0] === '-p' && /^\d{1,5}$/u.test(rest[1] ?? '')) { port = rest[1] ?? null; rest.splice(0, 2); continue; }
+    if (rest[0] === '-4' || rest[0] === '-6' || rest[0] === '--') { rest.shift(); continue; }
+    break;
+  }
+  const [host, ...words] = rest;
+  if (!host || !/^(?:[\w.-]+@)?\w[\w.-]*$/u.test(host)) return null;
+  const command = words.join(' ');
+  const path = /^git[ -](?:upload-pack|receive-pack) '([\w./~@+ -]+)'$/u.exec(command)?.[1] ?? /^git-lfs-authenticate '?([\w./~@+-]+)'? (?:download|upload)$/u.exec(command)?.[1];
+  if (path === undefined) return null;
+  const name = host.replace(/^.*@/u, '');
+  const repository = sshRepository(port === null || port === '22' ? `${name}:${path}` : `ssh://${name}:${port}/${path.replace(/^\/+/u, '')}`);
+  return repository === null ? null : { host, port, command, repository };
+}
+
+/** Serves `ssh` on the gateway. `repositories`: the addresses of a workspace's own repositories. `command`: the real
+ * SSH command with the machine's key for that workspace, as words. Returns the `core.sshCommand` of a workspace. */
+export function serveSsh(gateway: WorkspaceGateway, options: { repositories: (workspaceId: string) => Promise<readonly string[]>; command: (workspaceId: string) => Promise<readonly string[]> }): (workspaceId: string) => Promise<string> {
+  gateway.stream('ssh', async ({ workspaceId, request, socket, head }) => {
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: gitspace-ssh\r\n\r\n');
+    const frame = (kind: number, body: Uint8Array) => {
+      const header = Buffer.alloc(5);
+      header[0] = kind;
+      header.writeUInt32BE(body.length, 1);
+      return socket.write(Buffer.concat([header, body]));
+    };
+    const refuse = (text: string) => { frame(2, Buffer.from(`${text}\n`)); frame(3, Uint8Array.of(128)); socket.end(); };
+    const call = CallSchema.safeParse((() => { try { return JSON.parse(Buffer.from(String(request.headers['x-gitspace-ssh'] ?? ''), 'base64url').toString()); } catch { return null; } })());
+    const asked = call.success ? sshRequest(call.data.args) : null;
+    if (!call.success || asked === null) { refuse('GitSpace runs SSH here only for git, on this workspace’s own repositories.'); return; }
+    const own = (await options.repositories(workspaceId)).map(sshRepository);
+    if (!own.includes(asked.repository)) { refuse(`${asked.repository} is not one of this workspace’s repositories, so GitSpace did not use the machine’s SSH key for it. Ask a person to add it to the project.`); return; }
+    const [program = 'ssh', ...words] = await options.command(workspaceId);
+    const child = Bun.spawn([program, ...words, '-o', 'SendEnv=GIT_PROTOCOL', ...asked.port === null ? [] : ['-p', asked.port], asked.host, asked.command], {
+      env: { ...Object.fromEntries(['PATH', 'HOME', 'USER', 'LOGNAME', 'LANG'].flatMap(name => process.env[name] === undefined ? [] : [[name, process.env[name]]])), ...call.data.protocol === null ? {} : { GIT_PROTOCOL: call.data.protocol } },
+      stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
+    });
+    socket.on('close', () => { child.kill(); });
+    let pending = Buffer.alloc(0);
+    let feeding = Promise.resolve();
+    const feed = (bytes: Buffer) => {
+      pending = Buffer.concat([pending, bytes]);
+      while (pending.length >= 4) {
+        const length = pending.readUInt32BE(0);
+        if (pending.length < 4 + length) return;
+        const body = pending.subarray(4, 4 + length);
+        pending = pending.subarray(4 + length);
+        socket.pause();
+        feeding = feeding.then(async () => {
+          if (length === 0) await child.stdin.end(); else { child.stdin.write(body); await child.stdin.flush(); }
+          socket.resume();
+        }).catch(() => undefined);
+      }
+    };
+    socket.on('data', feed);
+    if (head.length) feed(head);
+    const pump = async (kind: number, stream: ReadableStream<Uint8Array>) => {
+      for await (const bytes of stream) if (!frame(kind, bytes)) await new Promise<void>(resolve => { socket.once('drain', resolve); socket.once('close', resolve); });
+    };
+    await Promise.all([pump(1, child.stdout), pump(2, child.stderr)]);
+    frame(3, Uint8Array.of(await child.exited & 0xff));
+    socket.end();
+  });
+  return async workspaceId => {
+    const directory = await gateway.directory(workspaceId);
+    const bin = join(directory, 'git');
+    await mkdir(bin, { recursive: true, mode: 0o700 });
+    await writeFile(join(bin, 'ssh.mjs'), CLIENT, { mode: 0o600 });
+    // Named `ssh`, so git speaks to it as to OpenSSH.
+    const script = join(bin, 'ssh');
+    const word = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+    await writeFile(script, `#!/bin/sh\nexec ${word(process.execPath)} ${word(join(bin, 'ssh.mjs'))} ${word(directory)} "$@"\n`, { mode: 0o700 });
+    await chmod(script, 0o700);
+    return word(script);
+  };
+}

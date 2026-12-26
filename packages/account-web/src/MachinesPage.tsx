@@ -1,6 +1,6 @@
 import type { DeploymentStatusView, SpacePlacementView } from '@gitspace/protocol';
 import type { AccountDirectorySnapshot, FleetMachineDefinition } from '@gitspace/protocol/account-directory';
-import { commandSandboxLabel, reportedCommandSandbox } from '@gitspace/protocol/deployment';
+import { commandSandboxDetail, commandSandboxLabel, commandSandboxWarns, reportedCommandSandbox } from '@gitspace/protocol/deployment';
 import { Badge, Button, Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@gitspace/ui';
 import { Monitor01, Server01, Settings01 } from '@untitledui/icons';
 import { Fragment, useState, type ReactElement, type ReactNode } from 'react';
@@ -150,6 +150,7 @@ export function MachinesPage({ machines, placements, workspaces, projects, serve
               const Icon = machine.kind === 'sandbox' ? Server01 : Monitor01;
               const isOnline = online.includes(machine);
               const telemetry = machine.telemetry;
+              const sandbox = reportedCommandSandbox(deployment?.machineFeatures?.[machine.id] ?? []);
               return <Card key={machine.id} size="compact" data-machine={machine.id} className={!isOnline ? 'opacity-75' : undefined}>
                 <CardHeader>
                   <CardTitle><span className="inline-flex min-w-0 items-center gap-2"><Icon width={16} height={16} strokeWidth={1.5} /><span className="truncate">{machine.label}</span></span></CardTitle>
@@ -165,7 +166,7 @@ export function MachinesPage({ machines, placements, workspaces, projects, serve
                   <div className="flex flex-col gap-1 text-caption">
                     {machine.error ? <span role="alert" className="text-destructive">{machine.error}</span> : null}
                     <span role={release.tone === 'warning' ? 'alert' : undefined} className={release.tone === 'warning' ? 'text-warning' : 'text-muted-foreground'}>{release.text}</span>
-                    <span className="text-muted-foreground">Command sandbox: {commandSandboxLabel(reportedCommandSandbox(deployment?.machineFeatures?.[machine.id] ?? []))}</span>
+                    <span role={commandSandboxWarns(sandbox) ? 'alert' : undefined} className={commandSandboxWarns(sandbox) ? 'text-warning' : 'text-muted-foreground'}>Command sandbox: {commandSandboxLabel(sandbox)}. {commandSandboxDetail(sandbox)}</span>
                     {telemetry ? <div data-machine-telemetry="" className="my-1.5 flex flex-col gap-2 rounded-lg bg-surface-2 p-2.5 shadow-[inset_0_0_0_1px_var(--border)]">
                       <div className="grid grid-cols-3 gap-2.5">
                         <ResourceGauge label="CPU" percent={telemetry.cpu.percent} detail={`${telemetry.cpu.load1m.toFixed(2)} · ${telemetry.cpu.cores}c`} />

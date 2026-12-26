@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
-import { access, mkdir, readFile, rm } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { daemonClientForProject } from '@gitspace/supervisor';
+import { commandSandbox, daemonClientForProject } from '@gitspace/supervisor';
 import type { DaemonBrokerClient, DaemonResponse, DaemonSnapshot } from '@gitspace/supervisor';
 import { TOOL_RESULT_MAX_BYTES } from '@gitspace/protocol-runtime';
 import { inheritedCommandEnvironment } from './command-environment.js';
@@ -17,6 +17,15 @@ export type RunExecutorCommand = (command: ExecutorCommand) => Promise<ExecutorC
  * (its exit code, a timeout or cut note), so the whole text reaches the workspace's result store. */
 export const COMMAND_OUTPUT_MAX_BYTES = TOOL_RESULT_MAX_BYTES - 4096;
 
+/** A kept-output file's text, null when it is gone. A broker inside a workspace's boundary reads and removes its own: the
+ * workspace could have put a link where the file was. */
+async function readKept(client: DaemonBrokerClient, name: string, path: string, remove: boolean): Promise<string | null> {
+  if (client.stateDir === client.runtimeDir) return readFile(path, 'utf8').catch(() => null);
+  const kept = await client.request({ op: 'output', name, remove });
+  if (kept.op !== 'output') throw new Error('Supervisor returned an invalid output response');
+  return kept.text;
+}
+
 /** The command's output from its `keepOutput` file, ending with a line naming what was cut when it passed the limit. */
 async function keptOutput(client: DaemonBrokerClient, name: string, path: string, daemon: DaemonSnapshot): Promise<string> {
   const kept = daemon.keptOutput;
@@ -27,7 +36,8 @@ async function keptOutput(client: DaemonBrokerClient, name: string, path: string
     if (logs.op !== 'logs') throw new Error('Supervisor returned an invalid logs response');
     return logs.text;
   }
-  const text = await readFile(path, 'utf8');
+  const text = await readKept(client, name, path, true);
+  if (text === null) throw new Error('The command’s kept output is gone');
   if (kept.droppedBytes === 0) return text;
   return `${text}${text.endsWith('\n') || !text ? '' : '\n'}[Output cut: the command wrote ${((kept.bytes + kept.droppedBytes) / 1024 / 1024).toFixed(1)} MB; its first ${(kept.bytes / 1024 / 1024).toFixed(1)} MB is kept and the rest was dropped${daemon.failure ? ` (${daemon.failure})` : ''}]\n`;
 }
@@ -39,21 +49,21 @@ async function keptOutput(client: DaemonBrokerClient, name: string, path: string
  * A kept process that ended and whose file is gone was already read and returned, so the command runs again: the
  * broker's `start` replaces an ended process of the same name. */
 export const runSupervisorCommand: RunExecutorCommand = async command => {
-  const client = await daemonClientForProject(command.project ?? command.cwd);
+  const project = command.project ?? command.cwd;
+  const client = await daemonClientForProject(project);
   const name = `exec-${createHash('sha256').update(`${command.attemptId}:${command.sequence}`).digest('hex').slice(0, 40)}`;
   const deadline = Date.parse(command.deadlineAt);
   const limit = command.timeoutMs === undefined ? deadline : Math.min(deadline, Date.now() + command.timeoutMs);
   const remaining = () => Math.max(1, Math.min(2_147_483_647, limit - Date.now()));
   if (command.signal.aborted || Date.parse(command.deadlineAt) <= Date.now()) throw new Error('Command canceled or deadline expired before launch');
-  const outputs = join(client.runtimeDir, 'outputs');
+  const outputs = join(client.stateDir, 'outputs');
   const path = join(outputs, `${name}.log`);
-  await mkdir(outputs, { recursive: true, mode: 0o700 });
   try {
     const kept = await client.request({ op: 'describe', name }).catch(() => null);
     const ended = kept?.op === 'describe' && (kept.daemon.state === 'exited' || kept.daemon.state === 'failed');
-    const alreadyRead = ended && kept.daemon.keptOutput !== undefined && await access(path).then(() => false, () => true);
+    const alreadyRead = ended && kept.daemon.keptOutput !== undefined && await readKept(client, name, path, false) === null;
     if (kept?.op !== 'describe' || kept.daemon.owner !== command.attemptId || alreadyRead) {
-      await client.request({ op: 'start', owner: command.attemptId, spec: { name, application: command.application, args: command.args, cwd: command.cwd, inheritEnv: false, env: { ...inheritedCommandEnvironment(), ...command.env }, pty: false, restart: 'no', persist: true, detached: false, keepOutput: { path, maxBytes: COMMAND_OUTPUT_MAX_BYTES } } });
+      await client.request({ op: 'start', owner: command.attemptId, spec: { name, application: command.application, args: command.args, cwd: command.cwd, inheritEnv: false, env: { ...inheritedCommandEnvironment(), ...await commandSandbox()?.environment(project), ...command.env }, pty: false, restart: 'no', persist: true, detached: false, keepOutput: { path, maxBytes: COMMAND_OUTPUT_MAX_BYTES } } });
     }
     let abortStop: Promise<DaemonResponse> | undefined;
     const abort = () => { abortStop = client.request({ op: 'stop', name, timeoutMs: 5000 }); void abortStop.catch(() => {}); };
@@ -74,5 +84,5 @@ export const runSupervisorCommand: RunExecutorCommand = async command => {
       if (waited.daemon.exitCode === null) throw new Error(waited.daemon.failure ?? 'Process exited without an exit code');
       return { exitCode: waited.daemon.exitCode, output: await keptOutput(client, name, path, waited.daemon) };
     } finally { command.signal.removeEventListener('abort', abort); }
-  } finally { await rm(path, { force: true }); }
+  } finally { if (client.stateDir === client.runtimeDir) await rm(path, { force: true }); }
 };

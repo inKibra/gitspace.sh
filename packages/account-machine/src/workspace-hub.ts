@@ -12,7 +12,9 @@ import { workspaceCommandEnvironment } from '@gitspace/runtime-machine';
 import { gitPersonEnvironment } from './github-credential-helper.js';
 import type { EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
 import {
+  commandSandbox,
   daemonClientForProject,
+  gitSpaceClientFor,
   type DaemonBrokerClient,
 } from '@gitspace/supervisor';
 import type {
@@ -145,6 +147,7 @@ export class WorkspaceHubTerminalCoordinator {
     private readonly checkouts: WorkspaceCheckouts,
     private readonly clientForProject: HubClientFactory = daemonClientForProject,
     private readonly notify?: TerminalLiveNotify,
+    private readonly ownClientFor: HubClientFactory = gitSpaceClientFor,
   ) {}
 
   async list(spaceId: string): Promise<WorkspaceTerminalView[]> {
@@ -268,9 +271,9 @@ export class WorkspaceHubTerminalCoordinator {
   }
 
   /** A user shell in the space's ready checkout on this machine, with the workspace's command environment
-   * (`workspaceCommandEnvironment`) over the rest of the machine's, which its supervisor adds: it is the person's own
-   * interactive shell, where their tools (`SSH_AUTH_SOCK`) belong. `deviceId`: the browser or client that opened it,
-   * whose person git in it pushes as on a team machine (`gitPersonEnvironment`); null from a caller that names none. */
+   * (`workspaceCommandEnvironment`) over its supervisor's. It runs in the workspace's boundary like an agent's command;
+   * where the machine applies none, it is the person's own shell with the machine's environment. `deviceId`: the
+   * browser or client that opened it, whose person git in it pushes as on a team machine (`gitPersonEnvironment`); null from a caller that names none. */
   async createShell(spaceId: string, deviceId: string | null): Promise<WorkspaceTerminalView> {
     await this.checkouts.use(spaceId);
     const scope = await this.scope(spaceId);
@@ -343,13 +346,16 @@ export class WorkspaceHubTerminalCoordinator {
     phase: LifecycleRunPhase,
     steps: readonly WorkspaceLifecyclePlanStep[],
     env: Record<string, string>,
-    options: { interactive?: boolean; runId?: string; deadlineAt?: string; redactNames?: readonly string[]; onStarted?: () => Promise<void>; onOutput?: (output: string) => Promise<void>; directory?: string } = {},
+    options: { interactive?: boolean; runId?: string; deadlineAt?: string; redactNames?: readonly string[]; onStarted?: () => Promise<void>; onOutput?: (output: string) => Promise<void>; directory?: string; machineSetup?: boolean } = {},
   ): Promise<WorkspaceLifecyclePlanResult> {
     if (options.interactive && options.directory && options.directory !== this.checkouts.path(spaceId)) throw new Error('Interactive lifecycle execution cannot run in a detached recovery checkout');
     if (options.interactive && (!['linux', 'darwin'].includes(process.platform) || steps.some((step) => step.kind !== 'script'))) throw new Error('Protected interactive lifecycle execution requires a POSIX script phase');
-    const scope = options.directory
+    const at = options.directory
       ? { space: { rootPath: options.directory }, client: await this.clientForProject(options.directory) }
       : await this.scope(spaceId);
+    // Setup its machine's owner approved for the machine itself changes the machine, so it runs as GitSpace's own work.
+    const scope = options.machineSetup ? { ...at, client: await this.ownClientFor(at.space.rootPath) } : at;
+    const scratch = options.machineSetup ? tmpdir() : await commandSandbox()?.scratchRoot(spaceId) ?? tmpdir();
     const name = `life-${options.runId ?? crypto.randomUUID()}`;
     const marker = (kind: 'START' | 'END', id: string) => `__GITSPACE_${kind}__${Buffer.from(id).toString('base64url')}`;
     const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
@@ -369,11 +375,11 @@ export class WorkspaceHubTerminalCoordinator {
       ];
     }).join('\n');
     const ownSpool = !env.GITSPACE_LIFECYCLE_OUTPUT;
-    const spoolRoot = ownSpool ? await mkdtemp(join(tmpdir(), 'gitspace-lifecycle-log-')) : dirname(env.GITSPACE_LIFECYCLE_OUTPUT!);
+    const spoolRoot = ownSpool ? await mkdtemp(join(scratch, 'gitspace-lifecycle-log-')) : dirname(env.GITSPACE_LIFECYCLE_OUTPUT!);
     const spoolPath = join(spoolRoot, 'runner.log');
     const spool = await open(spoolPath, 'wx+', 0o600);
     const deadline = options.deadlineAt ? Date.parse(options.deadlineAt) : Date.now() + DEFAULT_LIFECYCLE_TIMEOUT_MS;
-    const privateRoot = options.interactive ? await mkdtemp(join(tmpdir(), 'gitspace-pty-')) : null;
+    const privateRoot = options.interactive ? await mkdtemp(join(scratch, 'gitspace-pty-')) : null;
     const socketPath = privateRoot ? join(privateRoot, 'live.sock') : null;
     // Forward the caller's machine-user environment snapshot and explicit overrides,
     // not additional bootstrap credentials inherited by Hub. Redact granted secrets before spooling.
@@ -491,10 +497,15 @@ export class WorkspaceHubTerminalCoordinator {
     // Recovery runs name their checkout; others run in the held checkout.
     const root = directory ?? this.checkouts.path(spaceId);
     if (!root) throw new WorkspaceHubSpaceUnavailable(spaceId);
-    const client = await this.clientForProject(root);
-    const listed = await client.request({ op: 'list' });
-    if (listed.op !== 'list') throw new Error('Unable to verify lifecycle runner existence');
-    if (!listed.daemons.some((daemon) => daemon.name === terminalName)) return;
+    for (const factory of [this.clientForProject, this.ownClientFor]) {
+      const client = await factory(root);
+      const listed = await client.request({ op: 'list' });
+      if (listed.op !== 'list') throw new Error('Unable to verify lifecycle runner existence');
+      if (listed.daemons.some((daemon) => daemon.name === terminalName)) return this.stopLifecycleRunner(spaceId, terminalName, client);
+    }
+  }
+
+  private async stopLifecycleRunner(spaceId: string, terminalName: string, client: DaemonBrokerClient): Promise<void> {
     const described = await client.request({ op: 'describe', name: terminalName });
     if (described.op !== 'describe' || !described.daemon.owner?.startsWith(`${ownerFor(spaceId, 'lifecycle')}:`)) {
       throw new Error('Cannot prove lifecycle runner ownership; explicit recovery is required');

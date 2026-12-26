@@ -67,11 +67,12 @@ const READ_ONLY = 0o555;
 const LOGGED_DIFFERENCES = 10;
 
 /**
- * GitSpace's wrapper hooks, the `core.hooksPath` of every attributed agent command. Agent commands run as the machine's
- * user, so they can write wherever GitSpace can, and a hook planted beside the wrappers would run for every agent git
- * command in every workspace on the machine. The set lives in a read-only directory named for its digest, and
+ * GitSpace's wrapper hooks, the `core.hooksPath` of every attributed agent command. Without a command
+ * sandbox agent commands can write wherever GitSpace can, and a hook planted beside the wrappers would run for every
+ * agent git command in every workspace on the machine; a sandbox only lets them read it. The set lives in a read-only directory named for its digest, and
  * `verified` compares that directory with the set before each command that names it, replacing it on any difference.
- * Same-user code can still make the directory writable and change it between that check and the command.
+ * Without a sandbox, same-user code can still make the directory writable and change it between that check and the
+ * command.
  */
 export class CommitHooks {
   /** The directory `core.hooksPath` names. */

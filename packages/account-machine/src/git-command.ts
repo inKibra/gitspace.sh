@@ -1,3 +1,4 @@
+import { checkoutGitCommand } from '@gitspace/supervisor';
 import { gitCommandName, hardenedGitEnvironment } from './git-hardening.js';
 
 export class GitCheckpointError extends Error {
@@ -17,9 +18,11 @@ interface CommandResult {
 export async function runGit(repositoryPath: string, args: string[], options: { env?: Record<string, string>; input?: string; raw?: boolean; allowMissingRef?: boolean; signal?: AbortSignal } = {}): Promise<CommandResult> {
   const { signal } = options;
   signal?.throwIfAborted();
-  const child = Bun.spawn(['git', ...args], {
+  const command = await checkoutGitCommand(repositoryPath, args, hardenedGitEnvironment({ ...Bun.env, ...options.env }));
+  signal?.throwIfAborted();
+  const child = Bun.spawn(command.argv, {
     cwd: repositoryPath,
-    env: hardenedGitEnvironment({ ...Bun.env, ...options.env }),
+    env: command.env,
     stdin: options.input === undefined ? 'ignore' : new Blob([options.input]),
     stdout: 'pipe',
     stderr: 'pipe',

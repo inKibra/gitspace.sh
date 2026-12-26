@@ -32,10 +32,17 @@ describe('openOidcTokenBroker', () => {
       });
       expect(wrongAuth.status).toBe(401);
 
+      // Another workspace's bearer, and this one's for another workspace, mint nothing
+      for (const [workspaceId, bearer] of [['ws-orders', 'ws-menu'], ['ws-menu', 'ws-orders']] as const) {
+        const foreign = await fetch(`${broker.url}/oidc/token/${workspaceId}`, { method: 'POST', headers: { authorization: `Bearer ${broker.requestToken(bearer)}` } });
+        expect(foreign.status).toBe(401);
+      }
+      expect(mintCalls).toBe(0);
+
       // 2. First authorized request mints (cache miss)
       const r1 = await fetch(`${broker.url}/oidc/token/ws-orders`, {
         method: 'POST',
-        headers: { authorization: `Bearer ${broker.requestToken}`, 'content-type': 'application/json' },
+        headers: { authorization: `Bearer ${broker.requestToken('ws-orders')}`, 'content-type': 'application/json' },
         body: JSON.stringify({ subject: 'orders-console' }),
       });
       expect(r1.status).toBe(200);
@@ -47,7 +54,7 @@ describe('openOidcTokenBroker', () => {
       clock += 5 * 60 * 1000;
       const r2 = await fetch(`${broker.url}/oidc/token/ws-orders`, {
         method: 'POST',
-        headers: { authorization: `Bearer ${broker.requestToken}`, 'content-type': 'application/json' },
+        headers: { authorization: `Bearer ${broker.requestToken('ws-orders')}`, 'content-type': 'application/json' },
         body: JSON.stringify({ subject: 'orders-console' }),
       });
       expect(r2.status).toBe(200);
@@ -59,7 +66,7 @@ describe('openOidcTokenBroker', () => {
       clock += 9 * 60 * 1000;
       const r3 = await fetch(`${broker.url}/oidc/token/ws-orders`, {
         method: 'POST',
-        headers: { authorization: `Bearer ${broker.requestToken}`, 'content-type': 'application/json' },
+        headers: { authorization: `Bearer ${broker.requestToken('ws-orders')}`, 'content-type': 'application/json' },
         body: JSON.stringify({ subject: 'orders-console' }),
       });
       expect(r3.status).toBe(200);

@@ -1,3 +1,4 @@
+import { commandSandboxSettingSchema, type CommandSandboxSetting } from '@gitspace/protocol/deployment';
 import { installDomains } from './install-domains.js';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { INSTALL_UPGRADES_SENTENCE, type AvailableModel, type ComposioSetupRpcView, type DeploymentStatusView, type DeviceCapability, type DeviceView, type RuntimeSettingValue, type UserSettings } from '@gitspace/protocol';
@@ -79,7 +80,7 @@ import { StepUpPrompt, stepUpErrorMessage, TAP, useRenewing, useStepUp } from '.
 type OnboardingSection = 'profile' | 'runtime' | 'runtime-providers' | 'voice' | 'git' | 'machines' | 'defaults';
 const SETTINGS_TABS = ['Models', 'Providers', 'Services', 'Advanced'] as const;
 export type SettingsTab = (typeof SETTINGS_TABS)[number];
-export interface SettingsMachineView { id: string; label: string; state: 'provisioning' | 'online' | 'sleeping' | 'offline' | 'resuming' | 'deleting' | 'error'; kind: 'physical' | 'sandbox'; provider: 'physical' | 'cloudflare-sandbox'; notes: string; desiredState: 'online' | 'offline' | 'removed'; lifecycleRevision: number; operationId: string | null; error: string | null; agentsMayAttach?: boolean; owner?: string }
+export interface SettingsMachineView { id: string; label: string; state: 'provisioning' | 'online' | 'sleeping' | 'offline' | 'resuming' | 'deleting' | 'error'; kind: 'physical' | 'sandbox'; provider: 'physical' | 'cloudflare-sandbox'; notes: string; desiredState: 'online' | 'offline' | 'removed'; lifecycleRevision: number; operationId: string | null; error: string | null; agentsMayAttach?: boolean; commandSandbox?: CommandSandboxSetting; owner?: string }
 export interface RuntimeSettingView {
   path: string;
   tab: string;
@@ -108,6 +109,7 @@ export interface SettingsPageProps extends BrowserConnectionActions, McpAccessAc
   onSetRuntimeSetting: (path: string, value: RuntimeSettingValue) => Promise<void>;
   onUpdateMachine: (machineId: string, notes: string) => Promise<void>;
   onSetMachineAgentAttach: (machineId: string, agentsMayAttach: boolean) => Promise<void>;
+  onSetMachineCommandSandbox: (machineId: string, commandSandbox: CommandSandboxSetting) => Promise<void>;
   onCreateSandbox: (image?: CloudImageSelection) => Promise<void>;
   cloudImages: readonly CloudImageState[];
   cloudImageDefault: CloudImageChoice | null;
@@ -1023,7 +1025,7 @@ function CloudImagePicker({ value, onChange }: { value: CloudImageSelection; onC
 
 /** Settings › Machines: the team's (`team`), with every person's own under Everyone for Owners and Admins, or the
  * viewer's own (`yours`). */
-export function MachineSettings({ whose, machines, onUpdateMachine, onSetMachineAgentAttach, onCreateSandbox, onControlMachine, onDestroyMachine, onRemoveMachine, cloudImages, cloudImageDefault, cloudImageError, onChangeCloudImage, onRecoverCloudImage, onSetCloudImageDefault, machineViewer, machinePeople, onSetMachineOwner, machineProfileDecisions, deployment }: Pick<SettingsPageProps, 'machines' | 'onUpdateMachine' | 'onSetMachineAgentAttach' | 'onCreateSandbox' | 'onControlMachine' | 'onDestroyMachine' | 'onRemoveMachine' | 'cloudImages' | 'cloudImageDefault' | 'cloudImageError' | 'onChangeCloudImage' | 'onRecoverCloudImage' | 'onSetCloudImageDefault' | 'machineViewer' | 'machinePeople' | 'onSetMachineOwner' | 'machineProfileDecisions' | 'deployment'> & { whose: 'team' | 'yours' }) {
+export function MachineSettings({ whose, machines, onUpdateMachine, onSetMachineAgentAttach, onSetMachineCommandSandbox, onCreateSandbox, onControlMachine, onDestroyMachine, onRemoveMachine, cloudImages, cloudImageDefault, cloudImageError, onChangeCloudImage, onRecoverCloudImage, onSetCloudImageDefault, machineViewer, machinePeople, onSetMachineOwner, machineProfileDecisions, deployment }: Pick<SettingsPageProps, 'machines' | 'onUpdateMachine' | 'onSetMachineAgentAttach' | 'onSetMachineCommandSandbox' | 'onCreateSandbox' | 'onControlMachine' | 'onDestroyMachine' | 'onRemoveMachine' | 'cloudImages' | 'cloudImageDefault' | 'cloudImageError' | 'onChangeCloudImage' | 'onRecoverCloudImage' | 'onSetCloudImageDefault' | 'machineViewer' | 'machinePeople' | 'onSetMachineOwner' | 'machineProfileDecisions' | 'deployment'> & { whose: 'team' | 'yours' }) {
   const shape = useShape();
   const [setup, setSetup] = useState(false);
   const [sandboxSetup, setSandboxSetup] = useState(false);
@@ -1082,6 +1084,7 @@ export function MachineSettings({ whose, machines, onUpdateMachine, onSetMachine
             <CardDescription>{machine.kind === 'sandbox' ? 'Temporary cloud machine' : <span className="font-mono">{machine.id}</span>}{machine.notes ? <> · {machine.notes}</> : null}</CardDescription>
             {machine.error ? <p role="alert" className="text-caption text-destructive">{machine.error}</p> : null}
             {deployment ? <p role={release.tone === 'warning' ? 'alert' : undefined} className={`text-caption ${release.tone === 'warning' ? 'text-warning' : 'text-muted-foreground'}`}>{release.text}</p> : null}
+            {machine.commandSandbox === 'off' ? <p role="alert" className="text-caption text-warning">Command sandbox off: any workspace’s commands can reach every project on this machine.</p> : null}
             {machine.kind === 'sandbox' ? <div className="space-y-1 text-caption">
               <p className="break-all">Last confirmed image: <span className="font-mono">{image?.currentImage ?? 'Not yet confirmed'}</span></p>
               {image?.desiredImage && image.desiredImage !== image.currentImage ? <p className="break-all">Desired image: <span className="font-mono">{image.desiredImage}</span></p> : null}
@@ -1104,6 +1107,11 @@ export function MachineSettings({ whose, machines, onUpdateMachine, onSetMachine
             {manager ? <Button variant="ghost" disabled={busy} onClick={() => { setGiving(machine.id); setRecipient(machine.owner ?? 'team'); }}>Give to …</Button> : null}
             {manages ? <Button variant="ghost" onClick={() => { setEditing(machine.id); setNotes(machine.notes); }}>Notes</Button> : null}
             {manages ? <Switch label="Agents may attach" checked={machine.agentsMayAttach !== false} disabled={busy} onToggle={() => void run(machine.id, () => onSetMachineAgentAttach(machine.id, machine.agentsMayAttach === false))} /> : null}
+            {manager ? <Select value={machine.commandSandbox ?? 'on'} disabled={busy} onValueChange={(value) => {
+              const next = commandSandboxSettingSchema.parse(value);
+              if (next === 'off' && !window.confirm(`Turn the command sandbox off on ${machine.label}?\n\nCommands in any workspace there could then read and change every project, login and key on it.`)) return;
+              void run(machine.id, () => onSetMachineCommandSandbox(machine.id, next));
+            }}><SelectTrigger aria-label={`Command sandbox on ${machine.label}`} />{selectOptions([{ value: 'on', label: 'Sandbox: on' }, { value: 'required', label: 'Sandbox: required' }, { value: 'off', label: 'Sandbox: off' }])}</Select> : null}
             {manager && machine.kind === 'sandbox' ? <Button variant="ghost" disabled={active || busy || pending.has('image') || machine.state !== 'online'} onClick={() => { setImageTarget(machine.id); setImageRecovery(null); setSelection({ kind: 'platform-default' }); }}>Change image</Button> : null}
             {manages && machine.provider !== 'physical' && (machine.state === 'online' || machine.state === 'offline' || machine.state === 'error') ? <Button variant="ghost" disabled={active || busy} onClick={() => {
               if (machine.state === 'online' && !window.confirm(`Stop ${machine.label}?\n\nGitSpace saves supported workspace state before stopping. If saving fails, the machine stays online.\n\nStopping discards installed packages, machine-local configuration, ignored files, and other files GitSpace has not captured, including files in the machine's home directory. Start restores saved workspaces in a fresh machine environment, not the old disk.`)) return;

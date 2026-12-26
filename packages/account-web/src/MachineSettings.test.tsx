@@ -10,7 +10,7 @@ import { MachineSettings } from './SettingsPage.js';
 
 const noop = async () => {};
 function render(overrides: Partial<ComponentProps<typeof MachineSettings>> = {}) {
-  return act(() => root.render(<MachineSettings whose="team" machines={[]} onUpdateMachine={noop} onSetMachineAgentAttach={noop} onCreateSandbox={noop} onControlMachine={noop} onDestroyMachine={noop} onRemoveMachine={noop} cloudImages={[]} cloudImageDefault={null} cloudImageError={null} onChangeCloudImage={noop} onRecoverCloudImage={noop} onSetCloudImageDefault={noop} machineViewer={overrides.machineViewer ?? null} machinePeople={[]} onSetMachineOwner={noop} deployment={null} {...overrides} />));
+  return act(() => root.render(<MachineSettings whose="team" machines={[]} onUpdateMachine={noop} onSetMachineAgentAttach={noop} onSetMachineCommandSandbox={noop} onCreateSandbox={noop} onControlMachine={noop} onDestroyMachine={noop} onRemoveMachine={noop} cloudImages={[]} cloudImageDefault={null} cloudImageError={null} onChangeCloudImage={noop} onRecoverCloudImage={noop} onSetCloudImageDefault={noop} machineViewer={overrides.machineViewer ?? null} machinePeople={[]} onSetMachineOwner={noop} deployment={null} {...overrides} />));
 }
 
 let container: HTMLDivElement;

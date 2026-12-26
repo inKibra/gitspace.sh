@@ -98,19 +98,22 @@ it('lists the MCP servers pinned to each machine: whose they are and, for the te
 
 it('shows the command sandbox each machine reports, and unknown for one whose release reports none', async () => {
   await act(() => root.render(<MachinesPage servers={[]} viewerId={null} people={[]} placements={[]} workspaces={[]} projects={[]}
-    machines={[machine('linux', 'Linux desk', 'online', 'physical'), machine('mac', 'Mac laptop', 'online', 'physical'), machine('cloud', 'Cloud', 'online', 'sandbox'), machine('older', 'Older desk', 'online', 'physical')]}
-    deployment={{ ...deploymentStatusFixture, machineFeatures: { linux: ['repositories', 'command-sandbox:landlock-abi-7'], mac: ['command-sandbox:seatbelt'], cloud: ['command-sandbox:unavailable'], older: ['repositories'] } }}
+    machines={[machine('linux', 'Linux desk', 'online', 'physical'), machine('mac', 'Mac laptop', 'online', 'physical'), machine('cloud', 'Cloud', 'online', 'sandbox'), machine('off', 'Docker desk', 'online', 'physical'), machine('older', 'Older desk', 'online', 'physical')]}
+    deployment={{ ...deploymentStatusFixture, machineFeatures: { linux: ['repositories', 'command-sandbox:full'], mac: ['command-sandbox:partial'], cloud: ['command-sandbox:none'], off: ['command-sandbox:off'], older: ['repositories'] } }}
     error={null} onOpenWorkspace={vi.fn()} onConfigure={vi.fn()} />));
   const card = (id: string) => container.querySelector<HTMLElement>(`[data-machine="${id}"]`)!.textContent;
-  expect(card('linux')).toContain('Command sandbox: Landlock ABI 7');
-  expect(card('mac')).toContain('Command sandbox: Seatbelt');
-  expect(card('cloud')).toContain('Command sandbox: unavailable');
-  expect(card('older')).toContain('Command sandbox: unknown');
+  const warned = (id: string) => container.querySelector(`[data-machine="${id}"] [role="alert"]`)?.textContent ?? '';
+  expect(card('linux')).toContain('Command sandbox: Full.');
+  expect(card('mac')).toContain('Command sandbox: Partial.');
+  expect([warned('linux'), warned('mac')]).toEqual(['', '']);
+  expect(warned('cloud')).toContain('Command sandbox: Not sandboxed.');
+  expect(warned('off')).toContain('Command sandbox: Off. An Owner or Admin turned the sandbox off');
+  expect(warned('older')).toContain('Command sandbox: Unknown.');
 });
 
 it('shows a machine that failed its release update with the reason, in warning style, and one taking it as updating', async () => {
   const render = (deployment: MachinesPageProps['deployment']) => act(() => root.render(<MachinesPage servers={[]} viewerId={null} people={[]} machines={[machine('studio', 'Studio desk', 'online', 'physical')]} placements={[]} workspaces={[]} projects={[]}
-    deployment={deployment} error={null} onOpenWorkspace={vi.fn()} onConfigure={vi.fn()} />));
+    deployment={deployment && { ...deployment, machineFeatures: { studio: ['command-sandbox:full'] } }} error={null} onOpenWorkspace={vi.fn()} onConfigure={vi.fn()} />));
   await render(failedUpdateFixture);
   const release = container.querySelector<HTMLElement>('[data-machine="studio"] [role="alert"]');
   expect(release?.textContent).toBe('On v0.2.0-rc.94 · Update to v0.2.0-rc.95 failed: This release runs on Bun 1.4.4; this machine runs Bun 1.4.0');

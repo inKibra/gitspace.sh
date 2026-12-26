@@ -175,6 +175,7 @@ export const PROCEDURE_AUDIT = {
   'machines': null,
   'machine.updateNotes': resource,
   'machine.updateAgentAttach': resource,
+  'machine.updateCommandSandbox': resource,
   'machine.createSandbox': resource,
   'machine.sleep': resource,
   'machine.resume': resource,

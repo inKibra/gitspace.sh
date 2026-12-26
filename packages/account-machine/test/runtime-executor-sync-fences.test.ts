@@ -1,3 +1,4 @@
+import { testGateway } from './gateway-support.js';
 import { expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
@@ -121,6 +122,7 @@ async function setupSyncTest(opts?: {
 
   const unavailable = async (): Promise<never> => { throw new Error('External service forbidden'); };
   const runtime: MachineExecutorRuntime = await createMachineExecutor({
+    gateway: testGateway,
     environmentRevision: async () => null,
     checkpointEvents: (_root, changed) => { triggerWatch = changed; return () => { triggerWatch = null; }; },
     environmentRoot: join(root, 'runtime'),

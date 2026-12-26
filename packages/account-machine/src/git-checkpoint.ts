@@ -7,6 +7,7 @@ import { RuntimeGitCheckpointSchema } from '@gitspace/protocol-runtime';
 import { captureGitLfs, checkoutGitLfs, gitLfsRestoreReceipt, gitLfsWorktreeTree, hydrateGitLfs, restoredGitLfsPaths, type MachineGitLfs, type MachineGitLfsPublication } from './git-lfs.js';
 import { gitWorktreeClock, gitWorktreeDelay, type GitWorktreeClock } from './git-worktree-watch.js';
 import { artifactsPublicationRejection } from './artifacts-git-remote.js';
+import { checkoutGitCommand } from '@gitspace/supervisor';
 import { hardenedGitEnvironment } from './git-hardening.js';
 import { GitCheckpointError, runGit } from './git-command.js';
 import { holdExposedFiles, settleWaitingFiles, waitingFiles, waitingListing } from './git-waiting-files.js';
@@ -153,7 +154,8 @@ export async function createGitIntermediateCheckpoint(input: {
     const portablePaths = [...new Set(discovered.map((path) => portablePath(input.repositoryPath, path)))].sort();
     for (const path of portablePaths) {
       signal?.throwIfAborted();
-      const ignored = Bun.spawn(['git', 'check-ignore', '-q', '--', path], { cwd: input.repositoryPath, env: hardenedGitEnvironment(Bun.env), stdout: 'ignore', stderr: 'ignore' });
+      const check = await checkoutGitCommand(input.repositoryPath, ['check-ignore', '-q', '--', path], hardenedGitEnvironment(Bun.env));
+      const ignored = Bun.spawn(check.argv, { cwd: input.repositoryPath, env: check.env, stdout: 'ignore', stderr: 'ignore' });
       if (await ignored.exited === 0) throw new GitCheckpointError('portable path', `${path} is ignored and may contain machine-local or secret state`);
     }
     const existingPaths = async (paths: string[]): Promise<string[]> => {

@@ -1,8 +1,9 @@
 // The base environment of every command a machine starts for a workspace: an agent's `bash` (and the approved scripts
 // that run through it), a `proc start` process, a declared service and a person's hub terminal. Each starts with it
-// alone (`inheritEnv: false`) except the hub terminal, whose supervisor adds the rest of the machine's environment
-// beneath it: that is a person's interactive shell, and their own tools (`SSH_AUTH_SOCK`) belong there. Lifecycle scripts
-// keep their own wider environment and add only `machinePlatformEnvironment`.
+// alone (`inheritEnv: false`) except the hub terminal, whose supervisor adds its own environment beneath it. Inside a
+// workspace's boundary that is this same small environment; where commands run unconfined it is the rest of the machine's,
+// and their own tools (`SSH_AUTH_SOCK`) work there. Lifecycle scripts keep their own environment and add only
+// `machinePlatformEnvironment`.
 import { createHash } from 'node:crypto';
 import { chmod, lstat, mkdir, readFile, realpath } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
@@ -11,6 +12,7 @@ import { bundleTerminalSection, terminalEnvironment } from '@gitspace/protocol-e
 import { machineNativePlatformSchema } from '@gitspace/protocol/deployment';
 import type { EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
 import { checkoutPath } from './checkout-path.js';
+import { commandSandbox } from '@gitspace/supervisor';
 
 /** Machine variables a supervised command may inherit; everything else is explicit. */
 export function inheritedCommandEnvironment(): Record<string, string> {
@@ -58,29 +60,38 @@ export async function checkoutTerminalEnvironment(roots: CheckoutRoots, revision
   return terminalEnvironment({ checkoutRoot: root, home: home ?? '', inherited, bundle: { ...bundle, path } });
 }
 
+/** Where a command finds its workspace's own services on this machine (`WorkspaceGateway` in `account-machine`). */
+export function workspaceGatewayEnvironment(workspaceId: string): Record<string, string> {
+  const folder = commandSandbox()?.handoffFolder(workspaceId);
+  return folder === undefined ? {} : { GITSPACE_WORKSPACE_GATEWAY: folder };
+}
+
 /** Whose command it is: the checkout's roots, the project's current saved Environment revision's `terminal` (null with
  * none), and the project (null for a checkout with none) and workspace. */
 export type WorkspaceCommandScope = { roots: CheckoutRoots; revision: EnvironmentRevisionTerminal | null; projectId: string | null; workspaceId: string };
 
-/** Space API and OIDC endpoint variables derived from `GITSPACE_CONTROL_URL` (and loopback `GITSPACE_OIDC_BROKER_URL` when active). */
+/** The machine's own token service: `requestToken` answers the bearer that mints for one workspace alone. */
+export interface WorkspaceTokenBroker { readonly url: string; requestToken(workspaceId: string): string }
+let tokenBroker: WorkspaceTokenBroker | null = null;
+export function configureTokenBroker(broker: WorkspaceTokenBroker | null): void { tokenBroker = broker; }
+
+/** Space API and OIDC endpoint variables derived from `GITSPACE_CONTROL_URL` (and the machine's token service when it
+ * runs one). */
 export function spaceApiCommandEnvironment(
   workspaceId: string,
   controlUrl = process.env.GITSPACE_CONTROL_URL,
-  brokerUrl = process.env.GITSPACE_OIDC_BROKER_URL,
-  brokerToken = process.env.GITSPACE_OIDC_REQUEST_TOKEN,
+  broker = tokenBroker,
 ): Record<string, string> {
   const trimmed = controlUrl?.trim().replace(/\/+$/u, '');
   if (!trimmed) return {};
   const encoded = encodeURIComponent(workspaceId);
-  const cleanBroker = brokerUrl?.trim().replace(/\/+$/u, '');
-  const cleanToken = brokerToken?.trim();
   return {
     GITSPACE_SPACE_API_URL: `${trimmed}/api/spaces/${encoded}/api`,
     GITSPACE_OIDC_DISCOVERY_URL: `${trimmed}/api/spaces/${encoded}/.well-known/openid-configuration`,
-    GITSPACE_OIDC_TOKEN_URL: cleanBroker && cleanToken
-      ? `${cleanBroker}/oidc/token/${encoded}`
+    GITSPACE_OIDC_TOKEN_URL: broker
+      ? `${broker.url.replace(/\/+$/u, '')}/oidc/token/${encoded}`
       : `${trimmed}/api/spaces/${encoded}/oidc/token`,
-    ...(cleanBroker && cleanToken ? { GITSPACE_OIDC_REQUEST_TOKEN: cleanToken } : {}),
+    ...(broker ? { GITSPACE_OIDC_REQUEST_TOKEN: broker.requestToken(workspaceId) } : {}),
   };
 }
 
@@ -123,15 +134,20 @@ export async function prepareWorkspaceTempDir(workspaceId: string, root = worksp
  * workspace's own `TMPDIR`/`TMP`/`TEMP` (`prepareWorkspaceTempDir`; the machine's without one), `GITSPACE_PROJECT_ID`
  * (with a project), `GITSPACE_WORKSPACE_ID`, Space API / OIDC URLs when `GITSPACE_CONTROL_URL` is set, and the machine's
  * platform (`machinePlatformEnvironment`), with the project's command environment applied
- * (`checkoutTerminalEnvironment`). */
+ * (`checkoutTerminalEnvironment`). Where commands are confined, `HOME` and the `XDG_*` folders are the workspace's own. */
 export async function workspaceCommandEnvironment(scope: WorkspaceCommandScope): Promise<Record<string, string>> {
   const temporary = await prepareWorkspaceTempDir(scope.workspaceId);
-  return checkoutTerminalEnvironment(scope.roots, scope.revision, {
+  const base: Record<string, string> = {
     ...inheritedCommandEnvironment(),
     ...(temporary === null ? {} : { TMPDIR: temporary, TMP: temporary, TEMP: temporary }),
     ...(scope.projectId === null ? {} : { GITSPACE_PROJECT_ID: scope.projectId }),
     GITSPACE_WORKSPACE_ID: scope.workspaceId,
+    ...workspaceGatewayEnvironment(scope.workspaceId),
     ...spaceApiCommandEnvironment(scope.workspaceId),
     ...machinePlatformEnvironment(),
-  });
+  };
+  const environment = await checkoutTerminalEnvironment(scope.roots, scope.revision, base);
+  // The workspace's own home, over the machine's but not over what the project sets.
+  for (const [name, value] of Object.entries(await commandSandbox()?.environment(scope.roots.workspace) ?? {})) if (environment[name] === base[name]) environment[name] = value;
+  return environment;
 }

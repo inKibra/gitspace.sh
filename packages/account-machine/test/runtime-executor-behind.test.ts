@@ -1,3 +1,4 @@
+import { testGateway } from './gateway-support.js';
 import { afterEach, expect, spyOn, test } from 'bun:test';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -83,6 +84,7 @@ async function twoMachines() {
   const clock = new ManualWorktreeClock();
   let changed: (path: string) => Promise<void> = async () => { throw new Error('The checkout is not watched'); };
   const start = () => createMachineExecutor({
+    gateway: testGateway,
     environmentRevision: async () => null, environmentRoot: join(root, 'runtime'), managedSpaceRoot: join(root, 'spaces'), machineId: 'machine',
     checkpointClock: clock, checkpointEvents: (_root, event) => { changed = event; return () => {}; },
     cloud: new Cloud({ baseUrl: 'https://behind.invalid', userId: 'account', machineId: 'machine', signingPrivateKey: new Uint8Array(32) }),

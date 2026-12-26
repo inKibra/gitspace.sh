@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { chmod, mkdir, readFile, readdir, rm, open, stat, writeFile, type FileHandle } from 'node:fs/promises';
+import { chmod, mkdir, readFile, readdir, realpath, rm, open, stat, writeFile, type FileHandle } from 'node:fs/promises';
 import { dirname, join, resolve, relative, isAbsolute } from 'node:path';
 import { Browser, detectBrowserPlatform, getInstalledBrowsers, install, resolveBuildId } from '@puppeteer/browsers';
-import { ProcessSupervisor, DaemonStartSpecSchema, DaemonSpecSchema, ProcessIdentitySchema, processIdentity, sameProcess } from '@gitspace/supervisor';
+import { commandSandbox, confinedCommand, ProcessSupervisor, DaemonStartSpecSchema, DaemonSpecSchema, ProcessIdentitySchema, processIdentity, sameProcess } from '@gitspace/supervisor';
 import { RuntimeBrowserArgumentsSchema, RuntimeBrowserGrantSchema, canonicalJson, type RuntimeBrowserAuthorization, type RuntimeBrowserAuthorizationBody, type RuntimeBrowserGrant, type RuntimeBrowserSignedGrant, type RuntimeBrowserPreparation, type RuntimeBrowserPreview, type RuntimeToolDispatch } from '@gitspace/protocol-runtime';
 import { z } from 'zod';
 import { browserOriginMatches } from '@gitspace/protocol-environment';
@@ -165,14 +165,20 @@ export class MachineBrowser {
     const installed = (await getInstalledBrowsers({ cacheDir })).find(item => item.browser === Browser.CHROME && item.platform === platform);
     return installed?.executablePath ?? (await install({ browser: Browser.CHROME, platform, buildId: await resolveBuildId(Browser.CHROME, platform, 'stable'), cacheDir })).executablePath;
   }
-  private async profile(dispatch: RuntimeToolDispatch, signal: AbortSignal) {
+  private async profile(dispatch: RuntimeToolDispatch, checkout: string, signal: AbortSignal) {
     const key = this.profileKey(dispatch), existing = this.profiles.get(key);
     if (existing) return existing;
     if ([...this.records.values()].some(item => (item.projectId === 'unknown' || item.projectId === dispatch.projectId) && (item.workspaceId === 'unknown' || item.workspaceId === dispatch.workspaceId) && item.state === 'uncertain')) throw new Error('Workspace browser profile requires recovery');
     const profile = join(this.options.directory, 'profiles', key), name = `browser-${randomUUID()}`;
     await mkdir(profile, { recursive: true, mode: 0o700 });
     await chmod(profile, 0o700);
-    const record = ManagedRecord.parse({ owner: `runtime:${dispatch.projectId}:${dispatch.workspaceId}`, projectId: dispatch.projectId, workspaceId: dispatch.workspaceId, profile, spec: { name, application: await this.executable(), args: ['--headless=new', '--remote-debugging-pipe', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', 'about:blank'], cwd: this.options.directory, env: {}, pty: false, visibility: 'private', persist: true, detached: false, restart: 'no' } });
+    const executable = await this.executable();
+    // In its workspace's boundary, with its own profile: a page can be a file, and it reads the workspace's alone. A
+    // `partial` boundary has no /dev/shm, which other workspaces' programs share, so its shared memory is in its folder.
+    const [application = executable, ...args] = await confinedCommand(checkout, [executable, '--headless=new', '--remote-debugging-pipe', '--disable-dev-shm-usage', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', 'about:blank'], {
+      extra: [{ kind: 'write', path: await realpath(profile) }, { kind: 'read', path: dirname(await realpath(executable)) }],
+    });
+    const record = ManagedRecord.parse({ owner: `runtime:${dispatch.projectId}:${dispatch.workspaceId}`, projectId: dispatch.projectId, workspaceId: dispatch.workspaceId, profile, spec: { name, application, args, cwd: profile, env: { ...await commandSandbox()?.environment(checkout) }, pty: false, visibility: 'private', persist: true, detached: false, restart: 'no' } });
     const path = join(this.options.directory, 'launches', `${name}.json`);
     await durableWrite(path, record);
     try {
@@ -459,7 +465,7 @@ export class MachineBrowser {
         const opened = await this.options.relay.open(signed, args, signal); channel = opened; targetId = opened.targetId;
       } else {
         if (args.action !== 'open') throw new Error('Browser target unavailable');
-        const profile = await this.profile(dispatch, signal); channel = profile.connection; profileKey = this.profileKey(dispatch);
+        const profile = await this.profile(dispatch, local.rootPath, signal); channel = profile.connection; profileKey = this.profileKey(dispatch);
         if (args.targetId) {
           if (!tab) throw new Error('Headless target outside group');
           targetId = tab.targetId;

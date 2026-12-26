@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { checkCommandSandbox, describeSandboxCheck } from '@gitspace/supervisor';
 import { DEFAULT_SERVICE_DOMAIN, serviceDomainOfRelayUrl } from '@gitspace/protocol-environment/domains';
 import { chmod, mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { closeSync, existsSync, openSync, statSync } from 'node:fs';
@@ -6,7 +7,7 @@ import { homedir, hostname } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { ed25519, x25519 } from '@noble/curves/ed25519.js';
 import { MACHINE_PAIRING_TTL_MS, createRelayAuthorization, createServerClock, decodeMachinePairingToken, releaseTargetSchema, sendSigned, signRpcRequest, type MachineDeploymentStatus } from '@gitspace/protocol';
-import { commandSandboxLabel, parseCommandSandbox, type CommandSandbox } from '@gitspace/protocol/deployment';
+import { commandSandboxDetail, commandSandboxLabel, commandSandboxWarns, parseCommandSandbox, type CommandSandboxReport } from '@gitspace/protocol/deployment';
 import { credentialProtocolBase64, type SignedCredentialAuthorityGrant } from '@gitspace/protocol/credential-vault';
 import { Command } from 'commander';
 import openBrowser from 'open';
@@ -328,6 +329,15 @@ function releaseName(sha: string | null, status: MachineDeploymentStatus | null)
   const label = status?.releases.find(release => release.sha === sha)?.label;
   return label ? `${label} (${sha.slice(0, 12)})` : sha.slice(0, 12);
 }
+machine.command('check-sandbox').description('Try to leave a workspace\'s command sandbox on this computer, and say what held').action(async () => {
+  // An installed command tries the supervisor of the runtime it runs on; one from a source checkout, that checkout's.
+  const installed = join(dirname(dirname(process.execPath)), 'machine', 'machine-worker.js');
+  if (existsSync(installed)) process.env.GITSPACE_SUPERVISOR_WORKER_ENTRY = installed;
+  const programs = [existsSync(installed) ? dirname(installed) : join(import.meta.dir, '../../..'), dirname(process.execPath)];
+  const { text, held } = describeSandboxCheck(await checkCommandSandbox({ programs }));
+  console.log(text);
+  if (!held) process.exitCode = 1;
+});
 machine.command('status').description('Show local runtime, relay status, and the running and desired releases').action(async () => {
   const config = await requireConfig();
   const host = await runningHost();
@@ -339,7 +349,7 @@ machine.command('status').description('Show local runtime, relay status, and the
   };
   /** What the daemon's machine process says of itself in its health answer: the release it runs (undefined when it
    * gives none) and its command sandbox (null when it reports none, as a release older than the report does). */
-  const runningHealth = async (url: string): Promise<{ release: string | null | undefined; sandbox: CommandSandbox | null }> => {
+  const runningHealth = async (url: string): Promise<{ release: string | null | undefined; sandbox: CommandSandboxReport | null }> => {
     try {
       const body: unknown = await (await fetch(new URL('/health', url), { signal: AbortSignal.timeout(5_000) })).json();
       if (typeof body !== 'object' || body === null) return { release: undefined, sandbox: null };
@@ -370,7 +380,7 @@ machine.command('status').description('Show local runtime, relay status, and the
     `Machine: ${config.machine.label}`,
     `Daemon: ${host ? `running (pid ${host.pid}${host.url ? `, rpc ${host.url}` : ''})` : 'stopped'}`,
     `Running release: ${!host ? 'none (daemon stopped)' : running?.release === undefined ? 'unknown (the daemon did not answer)' : releaseName(running.release, status)}`,
-    ...(running ? [`Command sandbox: ${commandSandboxLabel(running.sandbox)}`] : []),
+    ...(running ? [`Command sandbox: ${commandSandboxLabel(running.sandbox)}. ${commandSandboxDetail(running.sandbox)}`, ...commandSandboxWarns(running.sandbox) ? ['Warning: this machine does not keep projects apart.'] : []] : []),
     `Desired release: ${!status ? `unknown (${deployment.error})` : desired === null ? 'none selected' : releaseName(desired, status)}`,
     ...(failed ? [`Release update failed: ${failed.machineErrors?.[config.machine.id] ?? 'no reason recorded'}`] : []),
     `Relay service: ${relay}`,
@@ -469,6 +479,16 @@ service.command('token <service>').description('Mint a GitSpace-signed token for
     const workspaceId = options.workspace ?? process.env.GITSPACE_WORKSPACE_ID;
     if (!projectId || !workspaceId) throw new Error('No workspace: run this in a workspace terminal or agent command, or pass both --project and --workspace');
     const request = ServiceTokenRequestSchema.parse({ service: name, subject: options.sub, ...(options.port === undefined ? {} : { port: options.port }), ...(ttlSeconds === undefined ? {} : { ttlSeconds }), ...(options.refresh ? { refresh: true } : {}) });
+    // Inside a workspace's command the machine mints it, for that workspace alone: the machine's key is out of reach.
+    const gateway = process.env.GITSPACE_WORKSPACE_GATEWAY;
+    if (gateway && workspaceId === process.env.GITSPACE_WORKSPACE_ID) {
+      const [name = '', value = ''] = (await readFile(join(gateway, 'authorization'), 'utf8')).trim().split(': ');
+      const response = await fetch('http://localhost/service-token', { method: 'POST', unix: join(gateway, 'gateway.sock'), headers: { [name]: value, 'content-type': 'application/json' }, body: JSON.stringify(request) });
+      const text = await response.text();
+      if (!response.ok) throw new Error(text || `The machine answered ${response.status}`);
+      console.log(JSON.stringify(JSON.parse(text), null, 2));
+      return;
+    }
     const config = await requireConfig();
     const authority = new CloudSpaceCheckpointAuthority({ baseUrl: config.apiUrl, userId: config.userId, machineId: config.machine.id, signingPrivateKey: credentialProtocolBase64.decode(config.machine.signingPrivateKey), clock: accountClock });
     const grant = await authority.mintServiceToken(projectId, workspaceId, request);

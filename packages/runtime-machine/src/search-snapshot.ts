@@ -3,23 +3,28 @@ import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { checkoutGitCommand } from '@gitspace/supervisor';
 import type { RuntimeGitCheckpoint } from '@gitspace/protocol-runtime';
 
 const pending = new Map<string, Promise<string>>();
 async function git(root: string, args: string[]): Promise<Buffer> {
+  const inherited = Object.fromEntries(Object.entries(process.env).flatMap(([name, value]) => value === undefined ? [] : [[name, value]]));
+  const command = await checkoutGitCommand(root, args, { ...inherited, GIT_NO_LAZY_FETCH: '1' });
+  const [program = 'git', ...words] = command.argv;
   const result = Promise.withResolvers<Buffer>();
-  execFile('git', args, { cwd: root, encoding: 'buffer', maxBuffer: 128 * 1024 * 1024, env: { ...process.env, GIT_NO_LAZY_FETCH: '1' } }, (error, stdout, stderr) => {
+  execFile(program, words, { cwd: root, encoding: 'buffer', maxBuffer: 128 * 1024 * 1024, env: command.env }, (error, stdout, stderr) => {
     if (error) result.reject(new Error(`Canonical search Git read failed: ${stderr.toString() || error.message}`));
     else result.resolve(stdout);
   });
   return result.promise;
 }
 
-/** Raw Git bytes, never checkout filters or hydrated LFS. Keep only the last canonical search tree per checkout. */
-export async function materializeSearchSnapshot(root: string, checkpoint: RuntimeGitCheckpoint): Promise<string> {
+/** Raw Git bytes, never checkout filters or hydrated LFS. Keep only the last canonical search tree per checkout, in `folder`,
+ * which the search can read. */
+export async function materializeSearchSnapshot(root: string, checkpoint: RuntimeGitCheckpoint, folder = tmpdir()): Promise<string> {
   const canonical = await realpath(root);
   const key = createHash('sha256').update(canonical).digest('hex');
-  const cache = join(tmpdir(), 'gitspace-search-snapshots', key);
+  const cache = join(folder, 'gitspace-search-snapshots', key);
   const prior = pending.get(cache) ?? Promise.resolve('');
   const operation = prior.catch(() => '').then(async () => {
     await mkdir(cache, { recursive: true, mode: 0o700 });

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
 import { RuntimeAttachmentSchema, RuntimeToolDispatchSchema } from '@gitspace/protocol-runtime';
 import { runBashCommand, type MachineToolOptions } from './tools.js';
-import { checkoutTerminalEnvironment, prepareWorkspaceTempDir, workspaceCommandEnvironment, workspaceTempDir, workspaceTempRoot } from './command-environment.js';
+import { checkoutTerminalEnvironment, prepareWorkspaceTempDir, configureTokenBroker, workspaceCommandEnvironment, workspaceTempDir, workspaceTempRoot } from './command-environment.js';
 
 const roots: string[] = [];
 /** What the cloud answers `project.environment.revision` with; null: the project has no saved revision. */
@@ -133,8 +133,6 @@ test('bash runs with the workspace command environment: the machine variables it
 test('workspaceCommandEnvironment injects Space API and OIDC URLs (preferring loopback broker when configured)', async () => {
   const root = await checkout(null);
   process.env.GITSPACE_CONTROL_URL = 'https://studio.crumbco.example/';
-  delete process.env.GITSPACE_OIDC_BROKER_URL;
-  delete process.env.GITSPACE_OIDC_REQUEST_TOKEN;
   try {
     const env = await workspaceCommandEnvironment({ roots: { workspace: root, firstRepository: root }, revision: null, projectId: 'proj-1', workspaceId: 'ws-orders-1' });
     expect(env.GITSPACE_SPACE_API_URL).toBe('https://studio.crumbco.example/api/spaces/ws-orders-1/api');
@@ -142,15 +140,13 @@ test('workspaceCommandEnvironment injects Space API and OIDC URLs (preferring lo
     expect(env.GITSPACE_OIDC_TOKEN_URL).toBe('https://studio.crumbco.example/api/spaces/ws-orders-1/oidc/token');
     expect(env.GITSPACE_OIDC_REQUEST_TOKEN).toBeUndefined();
 
-    process.env.GITSPACE_OIDC_BROKER_URL = 'http://127.0.0.1:43210/';
-    process.env.GITSPACE_OIDC_REQUEST_TOKEN = 'gsoidc_test_secret';
+    configureTokenBroker({ url: 'http://127.0.0.1:43210/', requestToken: workspaceId => `bearer-of-${workspaceId}` });
     const brokerEnv = await workspaceCommandEnvironment({ roots: { workspace: root, firstRepository: root }, revision: null, projectId: 'proj-1', workspaceId: 'ws-orders-1' });
     expect(brokerEnv.GITSPACE_OIDC_TOKEN_URL).toBe('http://127.0.0.1:43210/oidc/token/ws-orders-1');
-    expect(brokerEnv.GITSPACE_OIDC_REQUEST_TOKEN).toBe('gsoidc_test_secret');
+    expect(brokerEnv.GITSPACE_OIDC_REQUEST_TOKEN).toBe('bearer-of-ws-orders-1');
   } finally {
     delete process.env.GITSPACE_CONTROL_URL;
-    delete process.env.GITSPACE_OIDC_BROKER_URL;
-    delete process.env.GITSPACE_OIDC_REQUEST_TOKEN;
+    configureTokenBroker(null);
   }
 });
 

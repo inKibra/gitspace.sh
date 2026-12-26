@@ -37,7 +37,7 @@ beforeAll(() => {
         if (verified.status !== 'ok' || request.headers.get('x-gitspace-machine-grant') !== encodedGrant) return new Response(null, { status: 401 });
       }
       if (url.pathname === '/v1/control') return Response.json({ status: 'ok', value: deployment });
-      if (url.pathname === '/health') return Response.json({ status: 'ok', machineRelease: runningRelease, commandSandbox: 'landlock-abi-7' });
+      if (url.pathname === '/health') return Response.json({ status: 'ok', machineRelease: runningRelease, commandSandbox: 'partial' });
       return new Response('ok');
     },
   });
@@ -137,7 +137,7 @@ it('shows the release the daemon runs, its command sandbox, the release the acco
   const result = await gitspace(root, 'machine', 'status');
   expect(result.stderr).toBe('');
   expect(result.stdout).toContain(`Running release: v0.2.0-rc.78 (${running.slice(0, 12)})`);
-  expect(result.stdout).toContain('Command sandbox: Landlock ABI 7');
+  expect(result.stdout).toContain('Command sandbox: Partial. Commands can’t reach other projects’ files');
   expect(result.stdout).toContain(`Desired release: v0.2.0-rc.79 (${wanted.slice(0, 12)})`);
   expect(result.stdout).toContain('Release update failed: Complete successor host failed readiness');
 });

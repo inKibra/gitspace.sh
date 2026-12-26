@@ -1,3 +1,4 @@
+import { testGateway } from './gateway-support.js';
 import { afterEach, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -68,7 +69,7 @@ async function editAndSync() {
   }
   const unavailable = async (): Promise<never> => { throw new Error('External service forbidden'); };
   const clock = new ManualWorktreeClock();
-  const runtime = await createMachineExecutor({ environmentRevision: async () => null,
+  const runtime = await createMachineExecutor({ gateway: testGateway, environmentRevision: async () => null,
     environmentRoot: join(root, 'runtime'), managedSpaceRoot: join(root, 'spaces'), machineId: 'machine',
     cloud: new LocalCloud({ baseUrl: 'https://repositories.invalid', userId: 'account', machineId: 'machine', signingPrivateKey: new Uint8Array(32) }),
     gitRemote: new LocalGitRemote({ credentials: unavailable }), prepareAttachment: async () => {}, lifecycleRetired: async () => false,
@@ -151,7 +152,7 @@ test('a repository whose publication fails leaves another repository of the chec
   }
   const unavailable = async (): Promise<never> => { throw new Error('External service forbidden'); };
   const clock = new ManualWorktreeClock();
-  const runtime = await createMachineExecutor({ environmentRevision: async () => null,
+  const runtime = await createMachineExecutor({ gateway: testGateway, environmentRevision: async () => null,
     environmentRoot: join(root, 'runtime'), managedSpaceRoot: join(root, 'spaces'), machineId: 'machine',
     cloud: new LocalCloud({ baseUrl: 'https://repositories.invalid', userId: 'account', machineId: 'machine', signingPrivateKey: new Uint8Array(32) }),
     gitRemote: new LocalGitRemote({ credentials: unavailable }), prepareAttachment: async () => {}, lifecycleRetired: async () => false,
@@ -241,7 +242,7 @@ test('a checkout of two repositories admits each at its own cloud checkpoint, an
   await writeFile(join(root, '.trash', 'holiday.jpg'), 'a person\'s own');
   const unavailable = async (): Promise<never> => { throw new Error('External service forbidden'); };
   const clock = new ManualWorktreeClock();
-  const runtime = await createMachineExecutor({ environmentRevision: async () => null,
+  const runtime = await createMachineExecutor({ gateway: testGateway, environmentRevision: async () => null,
     environmentRoot: join(root, 'runtime'), managedSpaceRoot: join(root, 'spaces'), machineId: 'machine',
     cloud: new LocalCloud({ baseUrl: 'https://repositories.invalid', userId: 'account', machineId: 'machine', signingPrivateKey: new Uint8Array(32) }),
     gitRemote: new LocalGitRemote({ credentials: unavailable }), prepareAttachment: async () => {}, lifecycleRetired: async () => false,
@@ -313,7 +314,7 @@ async function retireDeclaringDematerialize(lifecycleRetired: boolean): Promise<
   const unavailable = async (): Promise<never> => { throw new Error('External service forbidden'); };
   const asked = Promise.withResolvers<void>();
   const clock = new ManualWorktreeClock();
-  const runtime = await createMachineExecutor({ environmentRevision: async () => null,
+  const runtime = await createMachineExecutor({ gateway: testGateway, environmentRevision: async () => null,
     environmentRoot: join(root, 'runtime'), managedSpaceRoot: join(root, 'spaces'), machineId: 'machine',
     cloud: new LocalCloud({ baseUrl: 'https://dematerialize.invalid', userId: 'account', machineId: 'machine', signingPrivateKey: new Uint8Array(32) }),
     gitRemote: new LocalGitRemote({ credentials: unavailable }), prepareAttachment: async () => {},

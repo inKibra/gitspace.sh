@@ -6,6 +6,7 @@ import { z } from 'zod';
 import type { ControlOperation } from '@gitspace/protocol';
 import { RuntimeAttachmentSchema } from '@gitspace/protocol-runtime';
 import { CloudRuntimeClient } from '../src/cloud-runtime-client.js';
+import { WorkspaceGateway } from '../src/workspace-gateway.js';
 import { createArtifactsCredentialHelper } from '../src/artifacts-credential-helper.js';
 
 test('a checkout reuses its repository lease until git reports that the remote refused it', async () => {
@@ -19,10 +20,11 @@ test('a checkout reuses its repository lease until git reports that the remote r
       return schema.parse({ remote, plaintext: `token-${leases}`, expiresAt: new Date(Date.now() + 900_000).toISOString() });
     }
   }
-  const helper = await createArtifactsCredentialHelper(join(root, 'credentials'), new LeasingCloud({ baseUrl: 'https://proof.invalid', userId: 'account', machineId: 'machine', signingPrivateKey: new Uint8Array(32) }));
+  const gateway = await WorkspaceGateway.open(join(root, 'gateway.key'), async () => root);
+  const helper = createArtifactsCredentialHelper(gateway, new LeasingCloud({ baseUrl: 'https://proof.invalid', userId: 'account', machineId: 'machine', signingPrivateKey: new Uint8Array(32) }));
   try {
     const attachment = RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', machineId: 'machine', attachmentId: 'checkout', generation: 0, checkout: { kind: 'shared', branch: 'main' }, state: 'attaching', capabilities: [], updatedAt: new Date().toISOString() });
-    const env = { ...Bun.env, ...helper.environment({ attachment, rootPath: root, executionSecret: 'secret', prerequisitesComplete: false }, remote) };
+    const env = { ...Bun.env, ...await helper.environment({ attachment, rootPath: root, executionSecret: 'secret', prerequisitesComplete: false }, remote) };
     const credential = async (action: 'fill' | 'reject', input: string) => {
       const child = Bun.spawn(['git', 'credential', action], { cwd: root, env, stdin: new TextEncoder().encode(input), stdout: 'pipe', stderr: 'pipe' });
       const [status, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
@@ -38,7 +40,7 @@ test('a checkout reuses its repository lease until git reports that the remote r
     expect(await password()).toBe('token-2');
     expect(leases).toBe(2);
   } finally {
-    await helper.close();
+    await gateway.close();
     await rm(root, { recursive: true, force: true });
   }
 });

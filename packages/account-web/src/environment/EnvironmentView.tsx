@@ -178,7 +178,7 @@ export function EnvironmentView(props: EnvironmentViewProps) {
           <div className="flex flex-col gap-2 pt-1 text-muted-foreground text-pretty">
             {model.notes ? <p>{model.notes}</p> : null}
             {Object.keys(model.bindings).length ? <dl aria-label="Resource bindings" className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-x-3 gap-y-1">{Object.entries(model.bindings).map(([name, value]) => <div className="contents" key={name}><dt className="break-all font-mono">{name}</dt><dd className="break-all font-mono text-foreground">{value}</dd></div>)}</dl> : null}
-            <p>Approved scripts run as your user on the machine and can use its existing credentials. Secret grants control only the secrets GitSpace injects. This is not a sandbox.</p>
+            <p>Approved scripts run in this workspace’s command sandbox, with its own home folder and the secrets GitSpace gives them. On a machine without a sandbox (its card says so) they run as its user and can use every login there. A machine profile’s setup always runs as the machine’s user.</p>
           </div>
         </details>
       </Section>

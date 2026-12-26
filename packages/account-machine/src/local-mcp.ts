@@ -90,7 +90,7 @@ export class MachineMcpCoordinator {
       const cwd = resolve(root, configured);
       const relativeCwd = relative(root, cwd);
       if (connection.target.kind !== 'machine' && (relativeCwd === '..' || relativeCwd.startsWith('../') || isAbsolute(relativeCwd))) throw new Error('MCP cwd escapes its assigned checkout');
-      run = () => executeMcpStdio({ ...operation, command: transport.command, args: transport.args, cwd, env: bound });
+      run = () => executeMcpStdio({ ...operation, command: transport.command, args: transport.args, cwd, env: bound, ...input.workspacePath === null || connection.target.kind === 'machine' ? { server: connection.id } : {} });
     } else {
       run = () => executeMcpNetwork({ ...operation, type: transport.type, url: transport.url, headers: bound });
     }
@@ -190,7 +190,7 @@ export async function testMcpCall(request: Request, options: { machineId: string
     const { start, timeoutMs } = await options.claim({ ...parsed.data, machineId: options.machineId });
     const operation = { timeoutMs, operation: 'discover' as const, signal: request.signal, authorize: async () => {} };
     const { value } = start.type === 'stdio'
-      ? await executeMcpStdio({ ...operation, command: start.command, args: start.args, cwd: start.cwd ?? homedir(), env: {} })
+      ? await executeMcpStdio({ ...operation, command: start.command, args: start.args, cwd: start.cwd ?? homedir(), env: {}, server: `test:${crypto.randomUUID()}` })
       : await executeMcpNetwork({ ...operation, type: start.type, url: start.url, headers: {} });
     return Response.json({ value: discoveredMcpTools(z.array(z.object({ name: z.string() }).passthrough()).parse(value), undefined) });
   } catch (error) {

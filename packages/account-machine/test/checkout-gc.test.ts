@@ -1,3 +1,4 @@
+import { testGateway } from './gateway-support.js';
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -150,6 +151,7 @@ describe('checkout-gc', () => {
     }
 
     const runtime = await createMachineExecutor({
+    gateway: testGateway,
       environmentRoot: join(base, 'env'),
       managedSpaceRoot: spacesRoot,
       workspaceTmpRoot: tmpRoot,

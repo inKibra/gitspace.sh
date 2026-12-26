@@ -1,3 +1,4 @@
+import type { CommandSandboxSetting } from '@gitspace/protocol/deployment';
 import { machineDeploymentStatusSchema, machineExecutionAdmissionSchema, releaseRecordSchema, tenantDesiredSchema, type LaunchProgress, type LauncherStartedInput, type MachineDeploymentStatus, type machineProtocolInputSchema, type MachineExecutionAdmission } from '@gitspace/protocol/deployment';
 import { z } from 'zod';
 import type { ProjectCopyReport } from './project-lifecycle.js';
@@ -446,6 +447,7 @@ export interface FleetMachineDefinition {
   lifecycleRevision: number;
   operationId: string | null;
   error: string | null;
+  commandSandbox?: CommandSandboxSetting;
 }
 
 

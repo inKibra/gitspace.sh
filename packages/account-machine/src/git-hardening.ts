@@ -1,6 +1,7 @@
 // GitSpace runs its own git (checkpoints, Git LFS, imports and publications, origin caches, Artifacts pushes) in
-// checkouts an agent can write, outside any sandbox. A repository's `.git/config` and `.git/hooks` are the agent's to
-// change, so this git reads configuration that keeps code they plant from running.
+// checkouts an agent can write. Where the machine applies a command sandbox, that git runs inside the checkout's
+// workspace (`checkoutGitCommand`), so what an agent plants there reaches nothing else. Where it applies none, or one
+// that leaves `.git/config` and `.git/hooks` the agent's to change, this configuration keeps code they plant from running.
 //
 // Git reads `GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n` over every configuration file, the repository's included; only
 // `-c` on the command line is read after them. What it cannot do: unset a key it does not name. A planted

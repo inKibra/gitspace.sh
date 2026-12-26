@@ -7,6 +7,8 @@ import type { ControlOperation, GitIdentityDocument, UserSettings } from '@gitsp
 import { RuntimeAttachmentSchema } from '@gitspace/protocol-runtime';
 import { checkpointRepositories, checkpointRepository, type LocalAttachment } from '@gitspace/runtime-machine';
 import { SharedGitIdentityCoordinator, type GitIdentityCloud } from '../src/shared-git-identity.js';
+import { serveSsh } from '../src/ssh-relay.js';
+import { WorkspaceGateway } from '../src/workspace-gateway.js';
 import { createGitHubCredentialHelper, gitPersonEnvironment, type GitHubCheckoutAccess } from '../src/github-credential-helper.js';
 import { personGitHubEnvironment } from '../src/commit-attribution.js';
 import { CloudControlError } from '../src/cloud-runtime-client.js';
@@ -38,6 +40,7 @@ function checkout(rootPath: string, state: 'attaching' | 'ready' = 'ready', gene
     rootPath, executionSecret: 'secret', prerequisitesComplete: true,
   };
 }
+const workspaceSsh = async (workspaceId: string) => `'/handoff/${workspaceId}/git/ssh'`;
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
@@ -52,7 +55,7 @@ describe('shared Git identity', () => {
     mkdirSync(repository, { recursive: true });
     await git(repository, 'init', '-q');
     const cloud = new FakeGitCloud();
-    const coordinator = new SharedGitIdentityCoordinator(cloud, root, () => [checkout(repository)], sshOrigins);
+    const coordinator = new SharedGitIdentityCoordinator(cloud, root, () => [checkout(repository)], sshOrigins, workspaceSsh);
     await coordinator.refresh();
     expect(cloud.identity?.publicKey).toStartWith('ssh-ed25519 ');
     expect(statSync(join(root, 'git-identity', 'id_ed25519')).mode & 0o777).toBe(0o600);
@@ -72,7 +75,7 @@ describe('shared Git identity', () => {
 
     const secondRoot = mkdtempSync(join(tmpdir(), 'gitspace-git-identity-second-'));
     roots.push(secondRoot);
-    const second = new SharedGitIdentityCoordinator(cloud, secondRoot, () => [], sshOrigins);
+    const second = new SharedGitIdentityCoordinator(cloud, secondRoot, () => [], sshOrigins, workspaceSsh);
     await second.refresh();
     if (!cloud.identity) throw new Error('Expected the shared Git identity to be retained');
     expect(readFileSync(join(secondRoot, 'git-identity', 'id_ed25519.pub'), 'utf8').trim()).toBe(cloud.identity.publicKey);
@@ -84,7 +87,7 @@ describe('shared Git identity', () => {
     const repository = join(root, 'repo');
     mkdirSync(repository, { recursive: true });
     await git(repository, 'init', '-q');
-    const coordinator = new SharedGitIdentityCoordinator(new FakeGitCloud(), root, () => [checkout(repository)], sshOrigins);
+    const coordinator = new SharedGitIdentityCoordinator(new FakeGitCloud(), root, () => [checkout(repository)], sshOrigins, workspaceSsh);
     await coordinator.refresh();
     const settings = (authorName: string): UserSettings => ({
       version: 1,
@@ -106,7 +109,7 @@ describe('shared Git identity', () => {
     const root = mkdtempSync(join(tmpdir(), 'gitspace-git-identity-owner-'));
     roots.push(root);
     const cloud = new FakeGitCloud();
-    const coordinator = new SharedGitIdentityCoordinator(cloud, root, () => [], sshOrigins);
+    const coordinator = new SharedGitIdentityCoordinator(cloud, root, () => [], sshOrigins, workspaceSsh);
     await coordinator.refresh();
     const team = cloud.identity;
     if (!team) throw new Error('Expected the team key');
@@ -114,7 +117,7 @@ describe('shared Git identity', () => {
     const other = mkdtempSync(join(tmpdir(), 'gitspace-git-identity-owner-other-'));
     roots.push(other);
     const theirs = new FakeGitCloud();
-    await new SharedGitIdentityCoordinator(theirs, other, () => [], sshOrigins).refresh();
+    await new SharedGitIdentityCoordinator(theirs, other, () => [], sshOrigins, workspaceSsh).refresh();
     if (!theirs.identity) throw new Error('Expected the owner\'s key');
     cloud.identity = theirs.identity;
     const publicKeyPath = join(root, 'git-identity', 'id_ed25519.pub');
@@ -135,7 +138,7 @@ describe('shared Git identity', () => {
     await git(source, 'add', 'proof.txt');
     await git(source, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', 'commit', '-m', 'Source');
     const cloud = new FakeGitCloud();
-    const coordinator = new SharedGitIdentityCoordinator(cloud, root, () => [], sshOrigins);
+    const coordinator = new SharedGitIdentityCoordinator(cloud, root, () => [], sshOrigins, workspaceSsh);
     await coordinator.refresh();
     const ssh = join(bin, 'ssh');
     writeFileSync(ssh, `#!${process.execPath}
@@ -237,9 +240,14 @@ async function coveredFixture() {
       throw new Error(`Unexpected control operation ${operation}`);
     },
   };
-  const github = await createGitHubCredentialHelper(join(root, 'github-credentials'), cloud, () => state.held);
-  cleanups.push(() => github.close());
-  const coordinator = new SharedGitIdentityCoordinator(new FakeGitCloud(), root, () => state.held, github);
+  const gateway = await WorkspaceGateway.open(join(root, 'gateway.key'), async workspaceId => { const folder = join(root, workspaceId); mkdirSync(folder, { recursive: true }); return folder; });
+  const github = createGitHubCredentialHelper(gateway, cloud, () => state.held);
+  cleanups.push(() => gateway.close());
+  const ssh = serveSsh(gateway, {
+    repositories: async () => ['git@github.com:Owner/Repo.git', 'https://git.example.com/team/repo.git'],
+    command: async () => coordinator.sshWords(state.team),
+  });
+  const coordinator: SharedGitIdentityCoordinator = new SharedGitIdentityCoordinator(new FakeGitCloud(), root, () => state.held, github, ssh);
   await coordinator.refresh();
   return {
     root, store, repository, state, coordinator, run, github,
@@ -297,7 +305,7 @@ describe('checkout origin routes', () => {
     const f = await coveredFixture();
     f.state.covered = false;
     await f.coordinator.apply(settings);
-    expect(await f.local('core.sshCommand')).toEqual([expect.stringMatching(/^ssh -i /u)]);
+    expect(await f.local('core.sshCommand')).toEqual([`'${join(f.root, 'workspace', 'git', 'ssh')}'`]);
     expect(await f.local('url.git@github.com:.insteadOf')).toEqual(['https://github.com/']);
     expect(await f.local('credential.https://github.com.helper')).toEqual([]);
 
@@ -324,7 +332,7 @@ describe('checkout origin routes', () => {
     // Coverage removed: back to exactly the SSH route, with no helper left behind.
     f.state.covered = false;
     await f.coordinator.apply(settings);
-    expect(await f.local('core.sshCommand')).toEqual([expect.stringMatching(/^ssh -i /u)]);
+    expect(await f.local('core.sshCommand')).toEqual([`'${join(f.root, 'workspace', 'git', 'ssh')}'`]);
     expect(await f.local('url.git@github.com:.insteadOf')).toEqual(['https://github.com/']);
     expect(await f.local('credential.https://github.com.helper')).toEqual([]);
     expect(await f.local('credential.https://github.com.useHttpPath')).toEqual([]);
@@ -380,7 +388,7 @@ describe('checkout origin routes', () => {
 
     f.state.covered = false;
     const uncovered = await f.coordinator.originEnvironment(held, checkpointRepository(held));
-    expect(uncovered.GIT_SSH_COMMAND).toStartWith('ssh -i ');
+    expect(uncovered.GIT_SSH_COMMAND).toBe(`'${join(f.root, 'workspace', 'git', 'ssh')}'`);
     expect(Object.values(uncovered).some(value => value.includes('git-credential-github'))).toBe(false);
   });
 
@@ -414,7 +422,7 @@ describe('checkout origin routes', () => {
     f.state.covered = false;
     await f.coordinator.apply(settings);
     const local = async (cwd: string, key: string) => (await f.run(cwd, ['config', '--local', '--get-all', key])).stdout.split('\n').slice(0, -1);
-    expect(await local(api, 'core.sshCommand')).toEqual([expect.stringMatching(/^ssh -i /u)]);
+    expect(await local(api, 'core.sshCommand')).toEqual([`'${join(f.root, 'workspace', 'git', 'ssh')}'`]);
     expect(await local(api, 'remote.origin.url')).toEqual(['git@github.com:Owner/Repo.git']);
     expect(await local(api, 'credential.https://github.com.helper')).toEqual([]);
     expect(await local(api, 'user.name')).toEqual(['Brad']);
@@ -443,7 +451,12 @@ function fakeSsh(root: string): { PATH: string; calls: () => string[] } {
   mkdirSync(bin);
   const log = join(root, 'ssh-calls');
   writeFileSync(join(bin, 'ssh'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexit 1\n`, { mode: 0o755 });
-  return { PATH: `${bin}:${process.env.PATH ?? ''}`, calls: () => existsSync(log) ? readFileSync(log, 'utf8').split('\n').slice(0, -1) : [] };
+  // The machine's own SSH, which a workspace's git asks for, finds it there too.
+  const PATH = `${bin}:${process.env.PATH ?? ''}`;
+  const previous = process.env.PATH;
+  process.env.PATH = PATH;
+  cleanups.push(async () => { process.env.PATH = previous; });
+  return { PATH, calls: () => existsSync(log) ? readFileSync(log, 'utf8').split('\n').slice(0, -1) : [] };
 }
 
 const lease = { projectId: 'project', workspaceId: 'workspace', machineId: 'machine', attachmentId: 'attachment', generation: 3 };

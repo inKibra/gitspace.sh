@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
-import { watch, type FSWatcher } from 'node:fs';
+import { constants, watch, type FSWatcher } from 'node:fs';
 import {
   executionHash, loadEnvironmentBundle, parseEnvironmentBundleJson, parseLifecycleBindingsJson, resolveEnvironmentProfile,
   resolveExecutionApproval, deriveLifecycleExecutions, applyMachineProfiles, PROFILE_EXECUTION_PREFIX, isInteractiveLifecycleScript, skippedInteractiveScriptLine,
@@ -16,7 +16,8 @@ import { redactKnown } from '@gitspace/protocol/redact';
 import type { WorkspaceCheckouts, WorkspaceLifecyclePlanResult, WorkspaceLifecyclePlanStep } from './workspace-hub.js';
 import type { CloudSpaceCheckpointAuthority, SecretUse } from './cloud-space-authority.js';
 import { parseServiceDefinitions, readServicesJson, serviceUrlEnvironment, type WorkspaceServiceManager } from './workspace-services.js';
-import { checkpointRepository, machinePlatformEnvironment, type LocalAttachment } from '@gitspace/runtime-machine';
+import { commandSandbox } from '@gitspace/supervisor';
+import { checkpointRepository, inheritedCommandEnvironment, machinePlatformEnvironment, openContained, workspaceGatewayEnvironment, type LocalAttachment } from '@gitspace/runtime-machine';
 import { gitPersonEnvironment } from './github-credential-helper.js';
 import type { RuntimeCacheObservation } from '@gitspace/protocol-runtime';
 
@@ -61,9 +62,15 @@ interface LifecycleRunOptions {
   accepted: (run: LifecycleRun) => void;
 }
 export interface EnvironmentLifecycleRunner {
-  runLifecyclePlan(spaceId: string, phase: LifecycleRunPhase, steps: readonly WorkspaceLifecyclePlanStep[], env: Record<string, string>, options?: { runId?: string; interactive?: boolean; deadlineAt?: string; redactNames?: readonly string[]; onStarted?: () => Promise<void>; onOutput?: (output: string) => Promise<void>; directory?: string }): Promise<WorkspaceLifecyclePlanResult>;
+  runLifecyclePlan(spaceId: string, phase: LifecycleRunPhase, steps: readonly WorkspaceLifecyclePlanStep[], env: Record<string, string>, options?: { runId?: string; interactive?: boolean; deadlineAt?: string; redactNames?: readonly string[]; onStarted?: () => Promise<void>; onOutput?: (output: string) => Promise<void>; directory?: string; machineSetup?: boolean }): Promise<WorkspaceLifecyclePlanResult>;
   cancelLifecycleRun?(spaceId: string, terminalName: string, directory?: string): Promise<void>;
 }
+/** A file a run's scripts wrote in the folder made for it, never one they linked to. */
+async function readScratch(directory: string, name: string): Promise<string> {
+  const file = await openContained({ path: join(directory, name), area: directory }, constants.O_RDONLY);
+  try { return await file.readFile('utf8'); } finally { await file.close(); }
+}
+
 export class WorkspaceEnvironmentManager {
   private readonly accepting = new Map<string, { phase: LifecycleRunPhase; interactive?: boolean; promise: Promise<LifecycleRun> }>();
   /** Runs executing in this process; `update` hands a run the cloud's current record. */
@@ -333,7 +340,13 @@ export class WorkspaceEnvironmentManager {
       return acceptedRun.results.flatMap((result) => result.exitCode === null ? [] : [{ id: result.id, hash: planned.find((entry) => entry.id === result.id)?.hash ?? '', exitCode: result.exitCode, stdout: result.output, stderr: '' }]);
     }
     if (state.claim?.status !== 'claimed') throw new EnvironmentError('RunConflict', state.claim?.reason ?? 'Lifecycle execution is awaiting approval');
-    const directory = await mkdtemp(join(tmpdir(), 'gitspace-lifecycle-'));
+    // A machine profile's setup, which Owners and Admins approve for team machines and a machine's owner for their own,
+    // sets up the machine for every workspace. Everything else here is the workspace's: a repository's scripts are
+    // approved by its project's members.
+    const machineSetup = phase === 'machine/prepare' && planned.length > 0 && planned.every((execution) => execution.id.startsWith(PROFILE_EXECUTION_PREFIX));
+    const sandbox = commandSandbox();
+    const confined = !machineSetup && sandbox?.applies ? sandbox : null;
+    const directory = await mkdtemp(join(confined ? await confined.scratchRoot(spaceId) : tmpdir(), 'gitspace-lifecycle-'));
     // `cloud/provision` and `workspace/materialize` scripts register signed callers, and in a project with a saved
     // revision (whose workspaces may no longer run those phases) `machine/prepare` does too.
     const ingressFile = phase === 'cloud/provision' || phase === 'workspace/materialize' || (signedCallers !== null && phase === 'machine/prepare') ? join(directory, 'ingress.json') : null;
@@ -385,17 +398,19 @@ export class WorkspaceEnvironmentManager {
       retainedLogCharacters = Math.max(256, ...redactions.map((value) => value.length));
       if (secretNames.some((name) => secretValues[name] === undefined)) throw new EnvironmentError('MissingSecret', 'Project secret materialization is unavailable');
       await writeFile(join(directory, 'output.json'), JSON.stringify({ bindings: {} }), { mode: 0o600 });
-      const tools = join(this.options.stateRoot, 'tools');
-      await mkdir(join(tools, 'bin'), { recursive: true, mode: 0o700 });
-      const inherited = Object.fromEntries(Object.entries(process.env).filter(
+      // Tools a workspace's scripts install are its own; the machine's shared ones stay on its `PATH` after them.
+      const shared = join(this.options.stateRoot, 'tools');
+      const tools = confined ? confined.toolsFolder(spaceId) : shared;
+      await Promise.all([shared, tools].map(folder => mkdir(join(folder, 'bin'), { recursive: true, mode: 0o700 })));
+      const inherited = confined ? { ...inheritedCommandEnvironment(), ...await confined.environment(checkout) } : Object.fromEntries(Object.entries(process.env).filter(
         (entry): entry is [string, string] => entry[1] !== undefined && !entry[0].startsWith('GITSPACE_'),
       ));
       const env = {
         ...inherited, ...current.values.effective, ...secretValues,
         HOME: inherited.HOME ?? homedir(),
-        PATH: `${join(tools, 'bin')}${inherited.PATH ? `:${inherited.PATH}` : ''}`,
+        PATH: [...new Set([join(tools, 'bin'), join(shared, 'bin')]), ...inherited.PATH ? [inherited.PATH] : []].join(':'),
         GITSPACE_MACHINE_TOOLS: tools,
-        GIT_TERMINAL_PROMPT: '0', ...machinePlatformEnvironment(),
+        GIT_TERMINAL_PROMPT: '0', ...machinePlatformEnvironment(), ...workspaceGatewayEnvironment(spaceId),
         GITSPACE_PROJECT_ID: current.projectId, GITSPACE_WORKSPACE_ID: spaceId, GITSPACE_MACHINE_ID: this.options.machineId,
         GITSPACE_WORKSPACE_GENERATION: '', GITSPACE_ENVIRONMENT_PROFILE: current.selectedProfile,
         GITSPACE_WORKSPACE_SOURCE_COMMIT: definition?.sourceCommit ?? '',
@@ -433,7 +448,7 @@ export class WorkspaceEnvironmentManager {
       scheduleDeadline();
       started = true;
       const execution = this.runner!.runLifecyclePlan(spaceId, phase, steps, env, {
-        runId: terminalId, deadlineAt: acceptedRun.deadlineAt, redactNames: Object.keys(secretValues), ...(workingDirectory ? { directory: workingDirectory } : {}),
+        runId: terminalId, deadlineAt: acceptedRun.deadlineAt, redactNames: Object.keys(secretValues), ...(workingDirectory ? { directory: workingDirectory } : {}), ...(machineSetup ? { machineSetup } : {}),
         interactive: acceptedRun.interactive ?? false,
         onStarted: async () => { launched = true; await enforceStop(); },
         onOutput: async (output) => {
@@ -495,7 +510,7 @@ export class WorkspaceEnvironmentManager {
 
 
   private async readBindings(directory: string, secrets: readonly string[]): Promise<LifecycleBindingUpdates> {
-    const source = await readFile(join(directory, 'output.json'), 'utf8').catch((error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? '{"bindings":{}}' : Promise.reject(error));
+    const source = await readScratch(directory, 'output.json').catch((error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? '{"bindings":{}}' : Promise.reject(error));
     return parseLifecycleBindingsJson(source, secrets);
   }
 
@@ -510,7 +525,7 @@ export class WorkspaceEnvironmentManager {
    */
   private async registerIngress(input: { current: WorkspaceEnvironmentView; spaceId: string; runId: string; checkout: string; ingressFile: string; secretValues: Readonly<Record<string, string>>; signedCallers: readonly ServiceIngressGroup[] | null }): Promise<void> {
     const { current, spaceId, signedCallers } = input;
-    const source = await readFile(input.ingressFile, 'utf8').catch((error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? null : Promise.reject(error));
+    const source = await readScratch(dirname(input.ingressFile), basename(input.ingressFile)).catch((error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? null : Promise.reject(error));
     const credentials = source === null ? null : parseIngressFile(source).credentials;
     const services = await readServicesJson(input.checkout);
     const declaredIn = signedCallers === null ? '.gitspace/services.json' : 'the project’s Environment revision';

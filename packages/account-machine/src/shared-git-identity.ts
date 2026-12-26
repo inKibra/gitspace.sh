@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { chmod, lstat, mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { GitIdentityDocument, UserSettings } from '@gitspace/protocol';
@@ -9,6 +10,7 @@ import { CloudSpaceAuthorityError } from './cloud-space-authority.js';
 import { CloudControlError } from './cloud-runtime-client.js';
 import { WORKSPACE_PAUSED_CODE } from '@gitspace/protocol/storage-breaker';
 import type { GitHubCheckoutAccess } from './github-credential-helper.js';
+import { commandSandbox } from '@gitspace/supervisor';
 import { forEachConcurrent } from './release-objects.js';
 
 const SSH_REWRITE = 'url.git@github.com:.insteadOf';
@@ -81,11 +83,43 @@ async function git(args: string[]): Promise<{ code: number; stdout: string; stde
   return { code, stdout: stdout.trim(), stderr: stderr.trim() };
 }
 
+/** `git config args` on the checkout's own configuration, written into the file that is there. Git replaces the file,
+ * and a workspace's boundary keeps the file, not its name, from being written: a new one would lose that. */
+async function editConfig(repository: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+  const directory = join(repository, '.git');
+  if (!(await lstat(directory)).isDirectory()) throw new Error(`${directory} is not a folder`);
+  const lock = join(directory, 'config.lock');
+  // Git's own lock, so a git writing meanwhile waits for this one as for another git.
+  const held = await open(lock, 'wx', 0o600).catch((error: unknown) => {
+    if (error instanceof Error && 'code' in error && error.code === 'EEXIST') return null;
+    throw error;
+  });
+  if (!held) return { code: 255, stdout: '', stderr: `could not lock config file ${join(directory, 'config')}: File exists` };
+  const scratch = await mkdtemp(join(tmpdir(), 'gitspace-config-'));
+  try {
+    const file = await open(join(directory, 'config'), constants.O_RDWR | constants.O_NOFOLLOW);
+    try {
+      const edited = join(scratch, 'config');
+      await writeFile(edited, await file.readFile(), { mode: 0o600 });
+      const result = await git(['config', '--file', edited, ...args]);
+      if (result.code !== 0) return result;
+      const bytes = await readFile(edited);
+      await file.write(bytes, 0, bytes.length, 0);
+      await file.truncate(bytes.length);
+      return result;
+    } finally { await file.close(); }
+  } finally {
+    await held.close();
+    await rm(lock, { force: true });
+    await rm(scratch, { recursive: true, force: true });
+  }
+}
+
 /** Runs one `git config` write, retrying the `.git/config.lock` collision git raises when another writer (a workspace
  *  agent, the machine's own concurrent apply, a stale lock) is mid-write. */
-async function writeConfig(repository: string, args: string[]): Promise<void> {
+export async function writeCheckoutConfig(repository: string, args: string[]): Promise<void> {
   for (let attempt = 0; ; attempt += 1) {
-    const result = await git(['-C', repository, 'config', ...args]);
+    const result = commandSandbox()?.applies ? await editConfig(repository, args) : await git(['-C', repository, 'config', ...args]);
     // 5: `--unset-all` found nothing to remove.
     if (result.code === 0 || (result.code === 5 && args[0] === '--unset-all')) return;
     const locked = /could not lock config file/u.test(result.stderr);
@@ -98,7 +132,7 @@ async function writeConfig(repository: string, args: string[]): Promise<void> {
 async function setConfig(repository: string, key: string, value: string): Promise<void> {
   const current = await git(['-C', repository, 'config', '--get', key]);
   if (current.code === 0 && current.stdout === value) return;
-  await writeConfig(repository, [key, value]);
+  await writeCheckoutConfig(repository, [key, value]);
 }
 
 /** Writes every value of a multi-valued key in the checkout's own config in order, skipping when they already match. */
@@ -106,12 +140,12 @@ async function setConfigValues(repository: string, key: string, values: readonly
   const current = await git(['-C', repository, 'config', '--local', '--null', '--get-all', key]);
   if (current.code === 0 && current.stdout.split('\0').slice(0, -1).join('\0') === values.join('\0')) return;
   await unsetConfig(repository, key);
-  for (const value of values) await writeConfig(repository, ['--add', key, value]);
+  for (const value of values) await writeCheckoutConfig(repository, ['--add', key, value]);
 }
 
 async function unsetConfig(repository: string, key: string): Promise<void> {
   if ((await git(['-C', repository, 'config', '--local', '--get-all', key])).code !== 0) return;
-  await writeConfig(repository, ['--unset-all', key]);
+  await writeCheckoutConfig(repository, ['--unset-all', key]);
 }
 
 /** Where a checkout records the value GitSpace last wrote to each author key, so a value someone set by hand is told
@@ -160,6 +194,9 @@ export class SharedGitIdentityCoordinator {
     private readonly root: string,
     private readonly checkouts: () => readonly LocalAttachment[],
     private readonly github: GitHubCheckoutAccess,
+    /** The `ssh` a workspace's git runs: it asks this machine, which uses its key for that workspace's repositories
+     * alone (`serveSsh`). */
+    private readonly workspaceSsh: (workspaceId: string) => Promise<string>,
   ) {
     const directory = join(root, 'git-identity');
     this.privateKeyPath = join(directory, 'id_ed25519');
@@ -205,30 +242,34 @@ export class SharedGitIdentityCoordinator {
   /** What a transient fetch through the `origin` of a checkout's repository (`target`: ref imports, LFS, submodules)
    *  runs with. A covered origin: HTTPS with only the repository's installation-token helper, scp-style and ssh://
    *  GitHub addresses rewritten to HTTPS, no SSH command, so LFS authenticates with git credentials rather than
-   *  `git-lfs-authenticate`. Any other origin: the machine's SSH key, fetch-only on a team machine. Never one, then the
-   *  other. */
-  async originEnvironment(checkout: LocalAttachment, target: CheckoutRepository): Promise<Record<string, string>> {
+   *  `git-lfs-authenticate`. Any other origin: SSH through the machine (`workspaceSsh`), fetch-only on a team machine.
+   *  Never one, then the other. `submodules`: with the machine's key itself, for GitSpace's first clone of a checkout,
+   *  whose submodules are other repositories. */
+  async originEnvironment(checkout: LocalAttachment, target: CheckoutRepository, submodules = false): Promise<Record<string, string>> {
     const repoId = extraRepoId(checkout, target);
     const access = await this.github.access(checkout.attachment, repoId);
     if (access.kind === 'ssh') {
       const origin = await git(['-C', target.root, 'remote', 'get-url', 'origin']);
       if (origin.code !== 0) throw new Error(`The checkout's origin is unavailable: ${origin.stderr}`);
-      return this.gitEnvironment(origin.stdout, access.holderPush !== undefined);
+      const environment = this.gitEnvironment(origin.stdout, access.holderPush !== undefined);
+      return submodules ? environment : { ...environment, GIT_SSH_COMMAND: await this.workspaceSsh(checkout.attachment.workspaceId) };
     }
     return {
       GIT_TERMINAL_PROMPT: '0',
       ...configEnvironment([
-        [GITHUB_HELPER, ''], [GITHUB_HELPER, this.github.helper(checkout.attachment, repoId)], [GITHUB_HTTP_PATH, 'true'],
+        [GITHUB_HELPER, ''], [GITHUB_HELPER, await this.github.helper(checkout.attachment, repoId)], [GITHUB_HTTP_PATH, 'true'],
         ['url.https://github.com/.insteadOf', 'git@github.com:'], ['url.https://github.com/.insteadOf', 'ssh://git@github.com/'],
       ]),
     };
   }
 
   /** `ssh` with the machine's key, or, `fetchOnly`, through the team machine's command that refuses pushes. */
+  sshWords(fetchOnly: boolean): string[] {
+    return [fetchOnly ? this.fetchOnlySshPath : 'ssh', '-i', this.privateKeyPath, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', `UserKnownHostsFile=${JSON.stringify(this.knownHostsPath)} ~/.ssh/known_hosts`];
+  }
+
   private sshCommand(fetchOnly: boolean): string {
-    const quote = (path: string) => `'${path.replaceAll("'", "'\\''")}'`;
-    const knownHosts = quote(`${JSON.stringify(this.knownHostsPath)} ~/.ssh/known_hosts`);
-    return `${fetchOnly ? quote(this.fetchOnlySshPath) : 'ssh'} -i ${quote(this.privateKeyPath)} -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${knownHosts}`;
+    return this.sshWords(fetchOnly).map(word => /^[\w=-]+$/u.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`).join(' ');
   }
 
   private applying: Promise<void> = Promise.resolve();
@@ -279,16 +320,16 @@ export class SharedGitIdentityCoordinator {
       await unsetConfig(repository, PUSH_REWRITE);
       const origin = await git(['-C', repository, 'config', '--local', '--get', 'remote.origin.url']);
       const url = `https://github.com/${access.repository}.git`;
-      if (origin.code === 0 && origin.stdout !== url) await writeConfig(repository, ['remote.origin.url', url]);
-      await setConfigValues(repository, GITHUB_HELPER, ['', this.github.helper(checkout.attachment, repoId)]);
+      if (origin.code === 0 && origin.stdout !== url) await writeCheckoutConfig(repository, ['remote.origin.url', url]);
+      await setConfigValues(repository, GITHUB_HELPER, ['', await this.github.helper(checkout.attachment, repoId)]);
       await setConfig(repository, GITHUB_HTTP_PATH, 'true');
       return access;
     }
-    await setConfig(repository, 'core.sshCommand', this.sshCommand(access.holderPush !== undefined));
+    await setConfig(repository, 'core.sshCommand', await this.workspaceSsh(checkout.attachment.workspaceId));
     await setConfig(repository, SSH_REWRITE, 'https://github.com/');
     if (access.holderPush?.repository) {
       await setConfigValues(repository, PUSH_REWRITE, HOLDER_PUSH);
-      await setConfigValues(repository, GITHUB_HELPER, ['', this.github.helper(checkout.attachment, repoId)]);
+      await setConfigValues(repository, GITHUB_HELPER, ['', await this.github.helper(checkout.attachment, repoId)]);
       await setConfig(repository, GITHUB_HTTP_PATH, 'true');
     } else {
       await unsetConfig(repository, PUSH_REWRITE);

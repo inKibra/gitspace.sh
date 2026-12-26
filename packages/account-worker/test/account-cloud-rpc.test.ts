@@ -2199,7 +2199,11 @@ describe('the account policy by account role', () => {
       expect(await call(member, 'machine.updateNotes', notes(team))).toEqual(forbidden);
       expect(await call(member, 'machine.updateNotes', notes(theirs))).toEqual(forbidden);
       expect(await call(member, 'machine.remove', { machineId: theirs })).toEqual(forbidden);
-      // A shell runs unsandboxed as the machine's user: opening, typing into or stopping a terminal on a team machine, or
+      // The command sandbox keeps projects apart on a machine, a person's own included: Owners and Admins set it.
+      expect(await call(member, 'machine.updateCommandSandbox', { machineId: team, commandSandbox: 'off' })).toEqual(forbidden);
+      expect(await call(member, 'machine.updateCommandSandbox', { machineId: own, commandSandbox: 'off' })).toEqual(forbidden);
+      expect(parse((await call(admin, 'machine.updateCommandSandbox', { machineId: team, commandSandbox: 'off' })).text)).toMatchObject({ status: 'ok', value: { id: team, commandSandbox: 'off' } });
+      // A shell acts for its person with the workspace's rights: opening, typing into or stopping a terminal on a team machine, or
       // someone else's, is Owners' and Admins'; on their own machine only the workspace's handle decides.
       const terminal = (machineId: string) => ({ spaceId: `space-${crypto.randomUUID()}`, machineId });
       expect(await call(member, 'terminals.create', terminal(team))).toEqual(forbidden);
