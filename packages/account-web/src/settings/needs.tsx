@@ -29,6 +29,18 @@ export function useSettingsNeeds(): SettingsNeeds {
   return useMemo(() => read === undefined ? NOTHING
     : { rows: read.settings.filter(({ waitsFor }) => waitsFor === null), waiting: read.settings.filter(({ waitsFor }) => waitsFor !== null), unread: read.unread }, [read]);
 }
+/** Calls `read` when another row of `pages` came or one went: what this page read is from before. */
+export function useNeedsChange(pages: readonly NeedPage[], read: () => void): void {
+  const { rows, waiting } = useSettingsNeeds();
+  const now = [...rows, ...waiting].filter(({ page }) => pages.includes(page)).map(({ id }) => id).sort().join('\n');
+  const seen = useRef(now), latest = useRef(read);
+  latest.current = read;
+  useEffect(() => {
+    if (seen.current === now) return;
+    seen.current = now;
+    latest.current();
+  }, [now]);
+}
 /** Whether a row is about `project`: one about no project in particular is about each. */
 export const needIn = ({ projectIds }: SettingsNeed, project: string | null): boolean => project === null || projectIds === null || projectIds.includes(project);
 

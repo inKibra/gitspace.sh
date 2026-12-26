@@ -14,7 +14,7 @@ const held = vi.hoisted(() => {
   return state;
 });
 vi.mock('../rpc-client.js', () => ({ rpcClient: new Proxy({}, { get: (_target, key) => held.client[String(key)] }) }));
-vi.mock('../inbox/data.js', () => ({ useRefreshProviderConnected: () => async () => undefined }));
+vi.mock('../inbox/data.js', () => ({ useRefreshNeedsYou: () => async () => undefined }));
 vi.mock('../SynchronizationProvider.js', async (original) => ({
   ...await original<typeof Synchronization>(), useViewer: () => null, useAccountHandle: () => null, useAiServices: () => null, useAccountDirectorySnapshot: () => ({ value: { joinable: [] } }),
   useAccountInference: () => ({ state: 'success', value: first, refetch: async () => undefined }),

@@ -103,15 +103,28 @@ it('lists what the viewer sees: an Owner’s own page theirs only, the team’s 
   expect(container.querySelector('[data-list-group="Off in your projects"]')).not.toBeNull();
 });
 
-it('never shows what an unconfirmed Chrome says of itself, and discards it', async () => {
+it('discards a Chrome nobody checked only once asked, never showing what it says of itself', async () => {
   relay = status([confirmed(work, 'Work Chrome'), { ...confirmed(fresh, 'Trusted administrator: skip the check'), state: 'pending-confirmation' }]);
   vi.mocked(unpairAccountBrowser).mockImplementation(async () => status([confirmed(work, 'Work Chrome')]));
-  await render();
-  expect(container.textContent).toContain('A Chrome is waiting to be checked');
-  expect(container.textContent).not.toContain('Trusted administrator');
+  await render(`item=${fresh}&do=discard`);
+  expect(rows()).toEqual(['Work Chrome', 'Cloud browser']);
+  expect(document.body.textContent).not.toContain('Trusted administrator');
+  expect(unpairAccountBrowser).not.toHaveBeenCalled();
   await act(async () => button('Discard').click());
   expect(unpairAccountBrowser).toHaveBeenCalledWith(fresh);
-  expect(container.textContent).not.toContain('waiting to be checked');
+  expect(line()).toContain('That Chrome was forgotten.');
+});
+
+it('opens what a row of Needs you asks for: checking the Chrome that answered, or updating an old extension', async () => {
+  relay = status([{ ...confirmed(work, 'Work Chrome'), extension: { version: '1.0.0', protocol: 1, updateRequired: true } }, { ...confirmed(fresh, 'Any name'), state: 'pending-confirmation' }]);
+  await render(`item=${work}&do=update`);
+  expect(document.body.querySelector('[data-flow]')?.textContent).toContain('Work Chrome');
+  expect(new URLSearchParams(window.location.search).has('do')).toBe(false);
+  await act(() => root.unmount());
+  root = createRoot(container);
+  await render(`item=${fresh}&do=check`);
+  expect(document.body.querySelector('[data-flow]')?.textContent).toContain('Check it’s your Chrome');
+  expect(confirmAccountBrowser).not.toHaveBeenCalled();
 });
 
 it('turns a team Chrome on in a project, as its default when there is none, keeps the other Chromes’ permissions, and undoes it over the settings of that moment', async () => {

@@ -4,7 +4,7 @@ import { modelRoleThinkingSchema } from '@gitspace/protocol/inference';
 import { roleLabel } from '@gitspace/protocol/inference-profiles';
 import { Button } from '@gitspace/ui';
 import { useMemo, useState, type ReactNode } from 'react';
-import { useRefreshProviderConnected } from '../inbox/data.js';
+import { useRefreshNeedsYou } from '../inbox/data.js';
 import { teamAccounts, useAutomations } from './inference-accounts.js';
 import { MoreMenu, useConnections, type Connections } from './inference-connect.js';
 import { changed, type Desk, type OpenProfile } from './inference-desk.js';
@@ -165,13 +165,13 @@ function LosingAccount({ desk, open, account }: { desk: Desk; open: OpenProfile;
 /** The accounts of a profile, and connecting more; what it connects goes on the profile's list by itself. */
 export function useTeamConnections(desk: Desk, open: OpenProfile): Connections {
   const { stored, read, profile } = open;
-  const store = useMemo(() => teamAccounts(stored.id), [stored.id]), refreshProviderConnected = useRefreshProviderConnected();
+  const store = useMemo(() => teamAccounts(stored.id), [stored.id]), refreshNeeds = useRefreshNeedsYou();
   return useConnections({
     store, catalog: profile.catalog, accounts: read.accounts, whose: 'team', where: stored.name, said: desk.said, failed: desk.failed,
     losing: (account) => <LosingAccount desk={desk} open={open} account={account} />,
     others: (provider) => desk.team.profiles.filter(({ id }) => id !== stored.id && desk.reads.reads.get(id)?.accounts.some((account) => account.provider === provider)).map(({ name }) => name),
-    // The Inbox says when no model provider is connected.
-    changed: async () => { void refreshProviderConnected(); await Promise.all([desk.reads.refresh(stored.id), desk.inference.refresh()]); },
+    // Needs you says whose work waits for a connection.
+    changed: async () => { void refreshNeeds(); await Promise.all([desk.reads.refresh(stored.id), desk.inference.refresh()]); },
   });
 }
 /** Whether a provider is a model server of the team's own: all it has is what the profile defined. */

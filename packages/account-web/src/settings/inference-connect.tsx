@@ -121,6 +121,8 @@ function useCreditsLine(shown: boolean): string | null {
 export interface Connections {
   /** Opens what connects a provider. */
   connect(provider: string): void;
+  /** Opens signing in to an account again, or replacing its key. */
+  fix(account: Account): void;
   /** An account's row. `more`: further menu entries. `note`: what else to say. `warn`: what its fault stops. `offList`:
    * the profile allows nothing of its provider, so it can only be disconnected. */
   row(account: Account, options?: { more?: readonly MoreAction[]; note?: ReactNode; warn?: string | null; offList?: boolean }): ReactElement;
@@ -241,5 +243,5 @@ export function useConnections({ store, catalog, accounts, whose, where = null, 
   const usageLine = !reports ? null : <p className="text-caption text-muted-foreground">
     {times.length ? `Usage as of ${new Date(Math.min(...times)).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : reading ? 'Reading usage…' : 'No usage was reported'} · <button type="button" className="rounded-sm underline underline-offset-2 disabled:opacity-60" disabled={reading} onClick={() => void readUsage(true)}>Check again</button>
   </p>;
-  return { connect, row, usageLine, dialogs };
+  return { connect, fix, row, usageLine, dialogs };
 }

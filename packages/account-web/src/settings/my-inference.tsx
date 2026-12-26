@@ -6,7 +6,7 @@ import { whyAccount } from '@gitspace/protocol/teams';
 import { Button } from '@gitspace/ui';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { EmptyState } from '../GitSpaceShell.js';
-import { useRefreshProviderConnected } from '../inbox/data.js';
+import { useRefreshNeedsYou } from '../inbox/data.js';
 import { useInference } from '../InferenceContext.js';
 import { rpcClient } from '../rpc-client.js';
 import type { SettingsPageProps } from './props.js';
@@ -72,6 +72,14 @@ function OwnConnections({ client, bot, projects, picked, choices, accounts, refr
     return lost.length ? <LostList title="What happens next" lost={lost} /> : <Hint>Nothing runs on it now.</Hint>;
   };
   const connections = useConnections({ store, catalog, accounts, whose: bot === null ? 'you' : 'bot', losing, said, failed, changed: refresh });
+  useNeedAction((does) => {
+    const [what, id = ''] = [does.slice(0, does.indexOf(':')), does.slice(does.indexOf(':') + 1)];
+    if (bot !== null || (what !== 'account' && what !== 'connect')) return false;
+    if (what === 'connect') { connections.connect(id); return true; }
+    const account = accounts.find((entry) => entry.id === id);
+    if (account && accountState(account).kind === 'refused') connections.fix(account);
+    return true;
+  });
   const shown = picked === null ? projects : projects.filter(({ id }) => id === picked);
   const providers = uniqueBy(shown.flatMap(({ profile }) => listedProviders(profile).map(({ provider }) => provider)), ({ id }) => id).sort((left, right) => catalog.providers.findIndex(({ id }) => id === left.id) - catalog.providers.findIndex(({ id }) => id === right.id));
   // A bot takes keys only: a provider somebody can only sign in to is no use to it.
@@ -184,8 +192,8 @@ function Loading({ error, retry }: { error: string | null; retry(): void }) {
 export function MyInferencePage({ heading, projects }: Pick<SettingsPageProps, 'projects'> & { heading: SettingsHeading }) {
   const { project, picker } = useSettingsProject(projects);
   const { line, said, failed } = useChangeLine((error) => refusalOf(error, 'Undo the change'));
-  const own = useOwn(rpcClient, projects), { choices, error, keep } = usePersonModels(rpcClient), viewer = useViewer(), refreshProviderConnected = useRefreshProviderConnected();
-  const refresh = async () => { await own.refresh(); void refreshProviderConnected(); };
+  const own = useOwn(rpcClient, projects), { choices, error, keep } = usePersonModels(rpcClient), viewer = useViewer(), refreshNeeds = useRefreshNeedsYou();
+  const refresh = async () => { await own.refresh(); void refreshNeeds(); };
   return <SettingsCanvas {...heading} picker={picker} line={line}>
     {own.loading || own.accounts === null ? <Loading error={own.error} retry={() => void own.refresh()} /> : <div className="flex flex-col gap-9">
       <OwnConnections client={rpcClient} bot={null} projects={own.projects} picked={project} choices={choices} accounts={own.accounts} refresh={refresh} said={said} failed={failed} />

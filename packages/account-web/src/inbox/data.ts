@@ -1,12 +1,10 @@
 // Where the Inbox's rows come from in the tab, and what its actions call. One `InboxProvider` reads the sources once for
 // every row, count and badge under it: the status rows the directory socket keeps, the directory, the storage
-// incidents, each live project's Chatter topics, the viewer's Needs-you rows and notices, and who has none of a secret
-// they asked for, each read again on its own live notice, whether any model provider is connected (read again when
-// Settings changes a provider), and the bots' sponsors the handle read.
+// incidents, each live project's Chatter topics, and what needs the viewer with their notices, each read again on its
+// own live notice, and the bots' sponsors the handle read.
 import { createContext, createElement, useContext, useMemo, useSyncExternalStore, type ReactNode } from 'react';
 import { accountLiveKey, projectLiveKey } from '@gitspace/protocol/live-notice';
 import { whyAccount } from '@gitspace/protocol/teams';
-import type { ScriptAsks } from '@gitspace/protocol/approved-scripts';
 import type { ChatterTopic, ChatterTopicAction } from '@gitspace/protocol/chatter-contract';
 import { RuntimeIdentitySchema, type RuntimeLifecycleApprovalAnswer } from '@gitspace/protocol-runtime';
 import type { WaitingItem } from '@gitspace/protocol-workspace';
@@ -22,34 +20,14 @@ export const InboxSourcesContext = createContext<InboxSources | null>(null);
 const NO_SPONSORS: ReadonlyMap<string, string | null> = new Map();
 
 const incidentsSource = liveState('inbox:storage-incidents', [accountLiveKey('storage-incidents')], signal => rpcClient.storageIncidents.list({}, { signal }));
-const NO_SCRIPT_ASKS: ScriptAsks = { asks: [], stuck: [], blocked: [] };
-const scriptAsksSource = liveState('inbox:script-asks', [accountLiveKey('needs-you')], signal => rpcClient.scripts.asks({}, { signal }));
-const noScriptAsksSource = liveState('inbox:no-script-asks', [], async () => ({ status: 'ok', value: NO_SCRIPT_ASKS }));
 const NEEDS_YOU = 'inbox:needs-you';
-const needsYouSource = liveState(NEEDS_YOU, [accountLiveKey('needs-you')], signal => rpcClient.needsYou.list({}, { signal }));
+/** A changed inference profile may stop work, or let it go on. */
+const needsYouSource = liveState(NEEDS_YOU, [accountLiveKey('needs-you'), accountLiveKey('inference')], signal => rpcClient.needsYou.list({}, { signal }));
 const NOTHING_WAITS: InboxSources['needsYou'] = { items: [], notices: [], settings: [], unread: [] };
 /** Reads again what needs the viewer, after they dealt with some of it here. */
 export function useRefreshNeedsYou(): () => Promise<void> {
   const owner = useSynchronizationOwner();
   return () => owner.channel(NEEDS_YOU, needsYouSource).refresh();
-}
-/** Whether the team's default inference profile or the viewer's own accounts have a provider signed in. A provider change
- * sends no live notice: the Settings pages that change one refresh this (`useRefreshProviderConnected`). */
-const PROVIDER_CONNECTED = 'inbox:provider-connected';
-const providerConnectedSource = liveState(PROVIDER_CONNECTED, [accountLiveKey('inference')], async signal => {
-  const own = await rpcClient.personal.providers.list({}, { signal });
-  if (own.status === 'error') return own;
-  if (own.value.providers.some(provider => provider.hasAuth)) return { status: 'ok', value: true };
-  const inference = await rpcClient.inference.team({}, { signal });
-  if (inference.status === 'error') return inference;
-  const team = await rpcClient.providers.list({ profileId: inference.value.defaultProfileId }, { signal });
-  return team.status === 'error' ? team : { status: 'ok', value: team.value.providers.some(provider => provider.hasAuth) };
-});
-
-/** Reads again whether a provider is connected, after Settings connected or removed one. */
-export function useRefreshProviderConnected(): () => Promise<void> {
-  const owner = useSynchronizationOwner();
-  return () => owner.channel(PROVIDER_CONNECTED, providerConnectedSource).refresh();
 }
 
 /** Machines whose offline row the person dismissed, kept in this browser until the machine is online again. */
@@ -83,10 +61,6 @@ export function InboxProvider({ children }: { children: ReactNode }) {
   const directory = useAccountDirectorySnapshot().value ?? null;
   const incidents = useSynchronizedResource('inbox:storage-incidents', incidentsSource).value;
   const needsYou = useSynchronizedResource(NEEDS_YOU, needsYouSource).value;
-  // Read only while a script waits for the viewer.
-  const scripts = needsYou?.items.some(item => item.kind === 'script') === true;
-  const scriptAsks = useSynchronizedResource(scripts ? 'inbox:script-asks' : 'inbox:no-script-asks', scripts ? scriptAsksSource : noScriptAsksSource).value;
-  const providerConnected = useSynchronizedResource(PROVIDER_CONNECTED, providerConnectedSource).value;
   const projectIds = (directory?.projects ?? []).filter(project => project.archivedAt === null && project.lifecycle === 'active').map(project => project.id).sort();
   const resource = `inbox:issues:${projectIds.join(',')}`;
   const topicsSource = useMemo(() => liveState(resource, projectIds.map(projectId => projectLiveKey(projectId, 'chatter')), async signal => {
@@ -105,8 +79,7 @@ export function InboxProvider({ children }: { children: ReactNode }) {
   const sponsors = useHandle()?.sponsors ?? NO_SPONSORS;
   const value = useMemo((): InboxSources => ({
     rows, directory, incidents: incidents ?? [], topics: new Map(topics ?? []), dismissedMachines: dismissed, viewer: principalId, managesStorage, needsYou: needsYou ?? NOTHING_WAITS, sponsors,
-    providerConnected: providerConnected ?? null, scriptAsks: scriptAsks ?? NO_SCRIPT_ASKS,
-  }), [rows, directory, incidents, topics, dismissed, principalId, managesStorage, needsYou, sponsors, providerConnected, scriptAsks]);
+  }), [rows, directory, incidents, topics, dismissed, principalId, managesStorage, needsYou, sponsors]);
   return createElement(InboxSourcesContext.Provider, { value }, children);
 }
 

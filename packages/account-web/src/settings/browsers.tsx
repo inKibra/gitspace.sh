@@ -14,6 +14,7 @@ import { formatRelativeTime } from '../relative-time.js';
 import type { SettingsPageProps } from './props.js';
 import { SettingsCanvas, Term, useChangeLine, useSettingsProject, type SettingsHeading } from './frame.js';
 import { ItemList, ListBar, ListFilter, ListTabs, PanelSection, SidePanel, useOpenItem, type ListColumn, type ListItem } from './list.js';
+import { useNeedAction, useNeedsChange } from './needs.js';
 import { PairChromeDialog, shortFingerprint, UpdateExtensionDialog } from './pair-chrome.js';
 import { ScopeBadge } from './scope.js';
 import { ActionDialog, Callout, Field, FlowError, Hint, refusalOf, Row, Rows, Summary } from './team-kit.js';
@@ -83,7 +84,18 @@ export function BrowsersPage({ whose, heading, projects }: Pick<SettingsPageProp
     { id: 'on', label: 'On in', width: 160, cell: onText, by: onText },
   ];
   const pair = <Button variant="primary" leadingIcon={glyph(Plus)} onClick={() => setPairing({ projectId: project })}>Pair a Chrome…</Button>;
-  const started = listed.filter((entry) => entry.state !== 'confirmed' && entry.canManage);
+  // One that answered and waits to be checked is a row of Needs you, over the page.
+  const started = listed.filter((entry) => entry.state === 'awaiting-key' && entry.canManage);
+  const [discarding, setDiscarding] = useState<string | null>(null);
+  useNeedAction((does, item) => {
+    if (!['check', 'discard', 'update'].includes(does)) return false;
+    const entry = listed.find(({ pairingId, canManage }) => pairingId === item && canManage);
+    if (does === 'check' && entry?.state === 'pending-confirmation') setPairing({ projectId: null, pairingId: entry.pairingId });
+    if (does === 'discard' && entry?.state === 'pending-confirmation') setDiscarding(entry.pairingId);
+    if (does === 'update' && entry?.state === 'confirmed') setFlow({ kind: 'update', chrome: entry });
+    return true;
+  }, relay !== null);
+  useNeedsChange(['browsers', 'my-browsers'], () => void browsers.refresh());
   const at = [...items, cloud].find(({ id }) => id === openId);
   const discard = async (pairingId: string) => {
     try { await browsers.forget(pairingId); said('That Chrome was forgotten. Nothing can use it.'); }
@@ -93,16 +105,11 @@ export function BrowsersPage({ whose, heading, projects }: Pick<SettingsPageProp
     panel={at && relay ? at.chrome ? <ChromePanel key={at.id} chrome={at.chrome} projects={projects} picked={project} browsers={browsers} onFlow={setFlow} said={said} failed={failed} line={line} onClose={close} />
       : <CloudPanel workspaces={relay.cloudWorkspaces} onClose={close} /> : null}>
     {browsers.error ? <div className="mb-3 flex flex-wrap items-center gap-2"><FlowError>{browsers.error}</FlowError><Button variant="tertiary" size="compact" onClick={() => void browsers.refresh()}>Try again</Button></div> : null}
-    {started.length ? <section aria-label="Needs you" className="mb-6"><Rows label="Chromes waiting to be paired">{started.map((entry, index) => {
-      const team = entry.owner === null;
-      const answered = entry.state === 'pending-confirmation';
-      // Nothing an unconfirmed Chrome says of itself is shown: its name could claim anything.
-      return <Row key={entry.pairingId} index={index} title={answered ? team ? 'Check a Chrome for the team' : 'A Chrome is waiting to be checked' : `A Chrome${team ? ' for the team' : ''} hasn’t answered yet`}
-        description={answered ? 'Nothing can use it until you compare its fingerprint.' : 'It answers once its code is typed into the extension.'}>
-        <Button variant="ghost" size="compact" onClick={() => void discard(entry.pairingId)}>Discard</Button>
-        <Button variant="primary" size="compact" onClick={() => setPairing({ projectId: null, pairingId: entry.pairingId })}>{answered ? 'Check it…' : 'Continue…'}</Button>
-      </Row>;
-    })}</Rows></section> : null}
+    {started.length ? <section aria-label="Pairing" className="mb-6"><Rows label="Chromes being paired">{started.map((entry, index) => <Row key={entry.pairingId} index={index}
+      title={`A Chrome${entry.owner === null ? ' for the team' : ''} hasn’t answered yet`} description="It answers once its code is typed into the extension.">
+      <Button variant="ghost" size="compact" onClick={() => void discard(entry.pairingId)}>Discard</Button>
+      <Button variant="primary" size="compact" onClick={() => setPairing({ projectId: null, pairingId: entry.pairingId })}>Continue…</Button>
+    </Row>)}</Rows></section> : null}
     {!manager && relay && scope === 'all' && project === null && !filter && !items.some(({ chrome }) => chrome?.yours) ? <div className="mb-3"><Hint>You haven’t paired a Chrome. Agents use the cloud browser until they need a site you’re signed in to.</Hint></div> : null}
     <ListBar>
       {relay && scopes.length ? <ListTabs<Scope> label="Belongs to" tabs={scopes.map((id) => ({ id, label: SCOPE_LABEL[id], count: within(id).length }))} current={scope} onPick={setPicked} /> : null}
@@ -129,6 +136,12 @@ export function BrowsersPage({ whose, heading, projects }: Pick<SettingsPageProp
       said(`${flow.chrome.name} is unpaired.`);
       return null;
     }}><p className="text-body text-foreground">Agents stop using it in every project{flow.chrome.agentsUsing ? `, ${flow.chrome.agentsUsing} ${flow.chrome.agentsUsing === 1 ? 'agent' : 'agents'} right now` : ''}. Using it again means pairing it again.</p></ActionDialog> : null}
+    {discarding ? <ActionDialog id="discard-chrome" title="Discard this Chrome?" label="Discard" onClose={() => setDiscarding(null)} act={async () => {
+      try { await browsers.forget(discarding); } catch (cause) { return refusalOf(cause, 'Forget the Chrome'); }
+      setDiscarding(null);
+      said('That Chrome was forgotten. Nothing can use it.');
+      return null;
+    }}><p className="text-body text-foreground">Nobody compared its fingerprint yet. Using it means pairing it again.</p></ActionDialog> : null}
   </SettingsCanvas>;
 }
 

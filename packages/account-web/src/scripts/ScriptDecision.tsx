@@ -11,6 +11,7 @@ import { formatRelativeTime } from '../relative-time.js';
 import { settingsUrl } from '../routes.js';
 import { TextArea } from '../settings/fields.js';
 import { PanelSection } from '../settings/list.js';
+import { useNeedAction } from '../settings/needs.js';
 import { PasskeyDialog } from '../settings/passkey-dialog.js';
 import { ActionDialog, Callout, ChoiceCards, Hint } from '../settings/team-kit.js';
 import type { ApproveInput, AskInput, ScriptActions, ScriptTarget } from './script-actions.js';
@@ -124,6 +125,16 @@ export function ScriptDecision({ read, review, version, actions, onDone, childre
     const answered = await actions.answer({ askId: ask.id, answer: says, ...(note === null ? {} : { note }) });
     return typeof answered === 'string' ? answered : done(text, null);
   };
+  // A row of Needs you asks for one of these, once what surrounds the version is read.
+  useNeedAction((does, item) => {
+    if (item !== script.id || !['help', 'where', 'refuse'].includes(does)) return false;
+    const value = toMe.find((ask) => ask.kind === 'value');
+    if (does === 'help' && stuck?.helpers.length && helpSent?.state !== 'open') setDialog({ kind: 'help' });
+    if (does === 'where' && value) setDialog({ kind: 'where', ask: value });
+    const [first] = toMe;
+    if (does === 'refuse' && first) setDialog({ kind: 'refuse', ask: first });
+    return true;
+  }, standing !== null);
 
   const callouts = <>
     {toMe.map((ask) => ask.kind === 'help' ? <Callout key={ask.id} warn title={`${ask.from.name} asks for your help.`} actions={<Button variant="secondary" size="compact" onClick={() => setDialog({ kind: 'refuse', ask })}>Say no…</Button>}>

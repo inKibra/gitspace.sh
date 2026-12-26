@@ -16,6 +16,7 @@ import { InferenceDialogs, moveProject, profileChoices } from './inference-flows
 import { Choose, ModelSelect, ModelText, Warned } from './inference-kit.js';
 import { allowedModels, allows, connectionFault, defaultProfile, listedProviders, mainModel, places, plural, profileFault, profileOfProject, providerOf, roleIds, runsOn } from '@gitspace/protocol/inference-model';
 import { AllowedModels, ConnectionRows, PAYS_TEAM, RolesTable, ownServer, roleAnchor, useTeamConnections, type InferenceFlow } from './inference-parts.js';
+import { useNeedAction } from './needs.js';
 import { OtherModels, useServiceSpending } from './inference-services.js';
 import { ItemList, useOpenItem, type ListColumn, type ListItem } from './list.js';
 import { Callout, FlowError, Note, refusalOf, Row, Rows, Section } from './team-kit.js';
@@ -160,9 +161,17 @@ export function InferencePage({ heading, projects }: Pick<SettingsPageProps, 'pr
   const inference = useInference();
   const [flow, setFlow] = useState<InferenceFlow | null>(null);
   const part = useAddressParam(SETTINGS_PART_PARAM), shown = useRef(false), listed = desk !== null && item === null, defaultId = desk?.team.defaultProfileId ?? null;
+  // A row of Needs you names the part of the profile that fixes it.
+  useNeedAction((does) => {
+    if (!PROFILE_PARTS.includes(does)) return false;
+    const url = new URL(window.location.href);
+    url.searchParams.set(SETTINGS_PART_PARAM, does);
+    navigateProductUrl(url, 'replace');
+    return true;
+  });
   useEffect(() => {
     if (!listed || part === null) return;
-    // A part without a profile (the Inbox's “Connect a provider”, an old `?tab=providers`) is the default profile's.
+    // A part without a profile (an old `?tab=providers`) is the default profile's.
     if (PROFILE_PARTS.includes(part) && defaultId !== null) {
       const url = new URL(window.location.href);
       url.searchParams.set(SETTINGS_ITEM_PARAM, defaultId);

@@ -20,6 +20,7 @@ import { useDifference } from './difference.js';
 import { TextArea } from './fields.js';
 import { SettingsCanvas, Term, useChangeLine, useSettingsProject, type SettingsHeading } from './frame.js';
 import { ItemList, ListBar, ListFilter, ListTabs, PanelSection, SidePanel, useOpenItem, type ListColumn, type ListItem } from './list.js';
+import { useNeedsChange } from './needs.js';
 import { Fold } from './page-parts.js';
 import { PasskeyDialog } from './passkey-dialog.js';
 import { ScopeBadge } from './scope.js';
@@ -91,6 +92,7 @@ type Flow = { kind: 'edit' | 'stop' | 'promote'; script: ApprovedScriptView; rev
 export function ScriptsPage({ whose, projects, heading, actions = liveScriptActions }: Pick<SettingsPageProps, 'projects'> & { whose: 'yours' | 'team' | { bot: string; name: string }; heading: SettingsHeading; actions?: ScriptActions }) {
   const viewer = useViewer();
   const { library, error, reload, keep } = useLibrary(actions);
+  useNeedsChange(['approved-scripts', 'my-scripts'], () => void reload());
   const { project, picker } = useSettingsProject(projects);
   const { item: openId, open, close } = useOpenItem();
   const { line, said } = useChangeLine((cause) => refusalOf(cause, 'Undo the change'));

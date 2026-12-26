@@ -9,8 +9,6 @@ import type { SettingsNeed } from '@gitspace/protocol/needs-you';
 import { emptyWorkspaceStatus, type WaitingItem } from '@gitspace/protocol-workspace';
 import { AccountRows, InboxRows, InboxSourcesContext } from './index.js';
 import { UNDO_MS } from './held.js';
-import type { ScriptAsk, ScriptAsks } from '@gitspace/protocol/approved-scripts';
-import { askOf } from '../scripts/script-fixture.js';
 import { approvalGroups, inboxCount, needsYou, workspaceItems, type InboxSources } from './model.js';
 
 const rpc = vi.hoisted(() => ({
@@ -19,10 +17,9 @@ const rpc = vi.hoisted(() => ({
   topicAct: vi.fn(async (_input: unknown) => ({ status: 'ok', value: {} })),
   clear: vi.fn(async (_input: unknown) => ({ status: 'ok', value: { cleared: 1 } })),
   retryRun: vi.fn(async (_input: unknown) => ({ status: 'ok', value: {} })),
-  reassign: vi.fn(async (_input: unknown) => ({ status: 'ok', value: {} })),
   decide: vi.fn(async (_input: unknown) => ({ status: 'ok', value: {} })),
 }));
-vi.mock('../rpc-client.js', () => ({ rpcClient: { runtime: { session: rpc.session, answer: rpc.answer }, chatter: { topicAct: rpc.topicAct }, needsYou: { clear: rpc.clear }, automations: { retryRun: rpc.retryRun }, bots: { reassign: rpc.reassign, secretRequests: { decide: rpc.decide } } }, stepUpRpcClient: () => ({}) }));
+vi.mock('../rpc-client.js', () => ({ rpcClient: { runtime: { session: rpc.session, answer: rpc.answer }, chatter: { topicAct: rpc.topicAct }, needsYou: { clear: rpc.clear }, automations: { retryRun: rpc.retryRun }, bots: { secretRequests: { decide: rpc.decide } } }, stepUpRpcClient: () => ({}) }));
 
 const NOW = Date.parse('2026-11-23T12:00:00.000Z');
 const minutesAgo = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
@@ -44,7 +41,7 @@ function sources(rows: WorkspaceStatusRow[], changes: Partial<Omit<InboxSources,
       placements: [],
       machines: [],
     },
-    incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: null, managesStorage: true, sponsors: new Map(), providerConnected: true, scriptAsks: { asks: [], stuck: [], blocked: [] }, ...changes, needsYou: { items: [], notices: [], settings: [], unread: [], ...changes.needsYou },
+    incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: null, managesStorage: true, sponsors: new Map(), ...changes, needsYou: { items: [], notices: [], settings: [], unread: [], ...changes.needsYou },
   };
 }
 function lifecycle(key: string, scripts: { hash: string; fileName: string }[]): WaitingItem {
@@ -349,20 +346,6 @@ it('lists a kind that Settings settles only as its Settings row, and not twice',
   expect(`${window.location.pathname}${window.location.search}`).toBe('/settings?page=team-slack&do=update');
 });
 
-it('asks to connect a model provider while none is signed in, in every scope, and Connect a provider opens Inference › Connections', () => {
-  const value = sources([], { providerConnected: false });
-  render(value, <AccountRows scope={null} onOpen={() => {}} />);
-  const card = container.querySelector('[data-account-row="inference"]')?.textContent;
-  expect(card).toContain('Connect a model provider');
-  expect(card).toContain('neither the team’s default profile nor you have a provider connected, so agents on that profile can’t run until one is');
-  expect(inboxCount(value, new Set(['other']), () => false, NOW)).toBe(1);
-  act(() => button('Connect a provider').click());
-  const opened = new URLSearchParams(window.location.search);
-  expect([window.location.pathname, opened.get('page'), opened.get('part')]).toEqual(['/settings', 'inference', 'connections']);
-  // Unknown (not read yet, or the read failed) and connected show nothing.
-  for (const providerConnected of [null, true]) expect(inboxCount(sources([], { providerConnected }), null, () => false, NOW)).toBe(0);
-});
-
 it('shows an Environment proposal in its project’s scope, naming the proposer, base and sections, and Review opens its diff', () => {
   const row = { id: 'row-8', kind: 'environment' as const, projectId: 'crumb', since: minutesAgo(20), updatedAt: minutesAgo(20), count: 1,
     environment: { n: 4, baseN: 3, summary: 'Tests use bun run test', by: { principalId: 'p-theo', name: 'Theo' }, sections: ['Base', 'Browser origins'] } };
@@ -378,50 +361,13 @@ it('shows an Environment proposal in its project’s scope, naming the proposer,
   expect([opened.get('project'), opened.get('page'), opened.get('revision')]).toEqual(['crumb', 'environment', '4']);
 });
 
-it('shows an approved-script request in its project’s scope, naming the scope and submitter, and Review opens its /approve page', () => {
-  const row = { id: 'row-9', kind: 'script' as const, projectId: 'crumb', since: minutesAgo(5), updatedAt: minutesAgo(5), count: 1,
-    script: { scriptId: 'script-1', n: 2, name: 'seed-staging-db', description: 'Seeds the staging database', scope: 'project' as const, workspaceId: 'slot-holds', by: { principalId: 'p-theo', name: 'Theo' }, forwarded: true, refusal: null } };
-  const value = sources([], { needsYou: { items: [row], notices: [] } });
-  const assign = vi.spyOn(window.location, 'assign').mockImplementation(() => {});
-  render(value, <AccountRows scope={null} onOpen={() => {}} />);
-  const card = container.querySelector('[data-needs-you="row-9"]')?.textContent;
-  expect(card).toContain('Approve script seed-staging-db v2');
-  expect(card).toContain('Crumb · for Crumb · Seeds the staging database · submitted by Theo in slot-holds · forwarded to you');
-  expect(inboxCount(value, new Set(['crumb']), () => false, NOW)).toBe(1);
-  expect(inboxCount(value, new Set(['other']), () => false, NOW)).toBe(0);
-  act(() => button('Review').click());
-  expect(String(assign.mock.calls[0]?.[0])).toBe(`${window.location.origin}/approve/script-1/2`);
-  assign.mockRestore();
-});
-
-it('says what somebody asks the viewer about a script, whom to ask when their own agent is stuck, and what was answered', () => {
-  const at = { id: 'row-9', kind: 'script' as const, projectId: 'crumb', since: minutesAgo(5), updatedAt: minutesAgo(5), count: 1,
-    script: { scriptId: 'script-1', n: 2, name: 'seed', description: 'Seeds the menu', scope: 'project' as const, workspaceId: 'slot-holds', by: { principalId: 'p-theo', name: 'Theo' }, forwarded: true, refusal: 'Only a Lead approves' } };
-  const ines = { principalId: 'p-ines', name: 'Ines' };
-  const ask = (change: Partial<ScriptAsk>) => askOf({ scriptId: 'script-1', n: 2, from: ines, to: [{ principalId: 'p-maya', name: 'Maya' }], ...change });
-  const card = (scriptAsks: Partial<ScriptAsks>) => {
-    render(sources([], { viewer: 'p-maya', needsYou: { items: [at], notices: [] }, scriptAsks: { asks: [], stuck: [], blocked: [], ...scriptAsks } }), <AccountRows scope={null} onOpen={() => {}} />);
-    return container.querySelector('[data-needs-you="row-9"]')?.closest('section')?.textContent ?? '';
-  };
-  expect(card({ asks: [ask({ note: 'Is it safe?' })] })).toContain('Check seed for Ines');
-  expect(card({ asks: [ask({ kind: 'value', about: 'VENDOR_CODE' })] })).toContain('Ines has no VENDOR_CODE for seed');
-  const stuck = [{ scriptId: 'script-1', n: 2, why: 'needs DATABASE_URL, which Designers can’t use', helpers: [ines] }];
-  const own = card({ stuck });
-  expect(own).toContain('Your agent is stuck on seed');
-  expect(own).toContain('It needs DATABASE_URL, which Designers can’t use.');
-  expect(own).toContain('Ask Ines…');
-  const sent = ask({ kind: 'help', from: { principalId: 'p-maya', name: 'Maya' }, to: [ines] });
-  expect(card({ stuck, asks: [sent] })).toContain('Asked Ines. Your agent waits until then.');
-  expect(card({ stuck, asks: [{ ...sent, state: 'no', by: ines, answer: 'Use the export' }] })).toContain('Ines said no: “Use the export”');
-});
-
 it('counts a script waiting in a workspace once, as its approver’s row, and marks that workspace for them; its holder who can’t approve it gets no row', () => {
   const waiting: WaitingItem = { kind: 'script', key: 'script:script-1@2', since: minutesAgo(5), title: 'seed-staging-db v2 is waiting for approval to run by name.', characters: 57, conversation: main, scriptId: 'script-1', n: 2, name: 'seed-staging-db' };
   const approval = { id: 'row-9', kind: 'script' as const, projectId: 'crumb', since: minutesAgo(5), updatedAt: minutesAgo(5), count: 1,
     script: { scriptId: 'script-1', n: 2, name: 'seed-staging-db', description: 'Seeds the staging database', scope: 'project' as const, workspaceId: 'slot-holds', by: { principalId: 'p-theo', name: 'Theo' }, forwarded: false, refusal: null } };
   const held = { ...row('crumb', 'slot-holds', [waiting]), holders: ['p-maya'] };
   // The approver: one row (the approval's), and the workspace is among those that need them.
-  const approver = sources([held], { viewer: 'p-sam', needsYou: { items: [approval], notices: [] } });
+  const approver = sources([held], { viewer: 'p-sam', needsYou: { items: [approval], settings: [{ ...NEED, id: 'script:script-1@2', page: 'my-scripts', item: 'script-1', projectIds: ['crumb'], title: 'Approve seed-staging-db v2' }] } });
   expect(inboxCount(approver, new Set(['crumb']), () => false, NOW)).toBe(1);
   expect([...needsYou(approver, () => false, NOW)]).toEqual(['slot-holds']);
   // Its holder, who can't approve it: the workspace's open item is no row of theirs.

@@ -13,7 +13,7 @@ const held = vi.hoisted(() => {
   return state;
 });
 vi.mock('../rpc-client.js', () => ({ rpcClient: new Proxy({}, { get: (_target, key) => held.client[String(key)] }) }));
-vi.mock('../inbox/data.js', () => ({ useRefreshProviderConnected: () => async () => undefined }));
+vi.mock('../inbox/data.js', () => ({ useRefreshNeedsYou: () => async () => undefined }));
 vi.mock('../live-notices.js', async (original) => ({ ...await original<object>(), liveTicks: async function* () { yield 0; yield 1; } }));
 vi.mock('../SynchronizationProvider.js', () => ({
   useViewer: () => ({ principalId: 'maya', accountRole: held.role, owner: { principalId: 'maya', name: 'Maya' } }),
@@ -288,4 +288,17 @@ it('connects the viewer’s own key, and says what stops when it goes', async ()
   expect(line()).toContain('Your OpenAI API key is connected.');
   await fromMenu('More for OpenAI API key', 'Disconnect…');
   expect(dialog()?.textContent).toContain('Main in Storefrontstops');
+});
+
+it('opens the part of the profile a row of Needs you names, and connecting or replacing the viewer’s own', async () => {
+  await open('/settings?page=inference&item=shop&do=connections');
+  expect(window.location.search).toBe('?page=inference&item=shop&part=connections');
+  expect(container.querySelector('h1')?.textContent).toBe('Ovens and shop');
+  await open('/settings?page=my-inference&do=connect:openai', { accounts: {} }, 'yours');
+  expect(dialog()?.textContent).toContain('Connect your OpenAI API key');
+  await act(() => root.unmount());
+  root = createRoot(container);
+  await open('/settings?page=my-inference&do=account:own-key', { accounts: { personal: { openai: [account('own-key', 'api_key', 'API key', { outReason: 'HTTP 401' })] } } }, 'yours');
+  expect(dialog()?.textContent).toContain('Replace the OpenAI API key');
+  expect(server.world.calls.filter(({ path }) => path.endsWith('.set'))).toEqual([]);
 });

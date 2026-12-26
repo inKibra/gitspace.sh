@@ -184,3 +184,15 @@ it('lists a project’s scripts in its Environment, each leading to its panel', 
   expect(links).toHaveLength(1);
   expect([...new URLSearchParams(links[0])]).toEqual(expect.arrayContaining([['page', 'my-scripts'], ['for', 'crumb'], ['item', 's-photos']]));
 });
+
+it('opens what a row of Needs you asks for once it knows what was asked, and sends nothing by itself', async () => {
+  const asked: unknown[] = [];
+  const waits = scriptView('photos', 'project', 'crumb', [scriptVersion(2, 'pending', 'echo two')]);
+  const helpers = [{ principalId: 'theo', name: 'Theo' }];
+  await show('yours', [waits], { query: 'item=s-photos&do=help', standing: async () => standingOf({ viewer: 'sam', stuck: { why: 'needs DATABASE_URL', helpers } }), ask: async (input) => { asked.push(input); return 'Not now'; } });
+  expect(document.body.querySelector('[data-flow]')?.textContent).toContain('Ask for help with photos');
+  expect(asked).toEqual([]);
+  expect(new URLSearchParams(window.location.search).has('do')).toBe(false);
+  await show('yours', [waits], { query: 'item=s-photos&do=refuse', standing: async () => standingOf({ viewer: 'sam', asks: [askOf({ scriptId: 's-photos', kind: 'help', to: [{ principalId: 'sam', name: 'Sam' }] })] }) });
+  expect(document.body.querySelector('[data-flow]')?.textContent).toContain('Say no to Maya?');
+});
