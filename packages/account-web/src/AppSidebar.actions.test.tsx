@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs';
 import { SidebarProvider } from '@gitspace/ui';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -550,4 +551,30 @@ it('opens a workspace from its chip keeping the stack collapsed; opening a hidde
   expect(pile()).toBeNull();
   expect(container.querySelector('[data-workspace="receipts"] button')?.getAttribute('aria-current')).toBe('page');
   expect(window.localStorage.getItem('gitspace.sidebar.collapsedStacks')).toBe('[]');
+});
+
+it('keeps every row’s menu on screen where nothing can hover, with room for a fingertip', async () => {
+  const styles = document.createElement('style');
+  styles.textContent = `.opacity-0 { opacity: 0; } ${readFileSync(`${import.meta.dirname}/styles.css`, 'utf8')}`;
+  document.head.append(styles);
+  await act(() => root.render(<SidebarProvider persist={false}><AppSidebar
+    view="projects" onView={() => undefined} selected={null} machines={[]}
+    projects={[{ id: 'project', name: 'Project', workspaces: [saved, { ...saved, id: 'other', name: 'Other workspace' }] }]}
+    onSelectWorkspace={() => undefined} onArchive={() => undefined} onNewWorkspace={() => undefined}
+  /></SidebarProvider>));
+  const menus = [...container.querySelectorAll<HTMLElement>('button[aria-label^="Space actions for"]')];
+  expect(menus.map((menu) => menu.getAttribute('aria-label'))).toEqual(['Space actions for Project', 'Space actions for Saved workspace', 'Space actions for Other workspace']);
+  const shown = () => menus.map((menu) => menu.closest('[data-sidebar="menu-actions"]')).map((actions) => actions ? getComputedStyle(actions).opacity : null);
+  // With a mouse they wait for the row to be hovered.
+  expect(shown()).toEqual(['0', '0', '0']);
+  const points = vi.spyOn(navigator, 'maxTouchPoints', 'get').mockReturnValue(5);
+  // The test DOM works its styles out again only once a stylesheet changes.
+  await act(async () => document.head.append(styles));
+  expect(shown()).toEqual(['1', '1', '1']);
+  const target = [...styles.sheet?.cssRules ?? []].flatMap((rule) => rule instanceof CSSMediaRule && rule.conditionText.includes('hover: none') ? [...rule.cssRules] : [])
+    .find((rule) => rule instanceof CSSStyleRule && rule.selectorText.endsWith('::after'));
+  expect(target instanceof CSSStyleRule ? target.style.minWidth : null).toBe('40px');
+  expect(target instanceof CSSStyleRule ? menus.every((menu) => menu.matches(target.selectorText.replaceAll('::after', ''))) : false).toBe(true);
+  points.mockRestore();
+  styles.remove();
 });

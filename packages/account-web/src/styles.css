@@ -112,6 +112,23 @@ body:has(.gitspace-shell) { overflow: hidden; }
 [data-comment-marked="note"]::before { background: #8b5cf6; }
 [data-comment-marked][data-comment-active] { box-shadow: none; background-color: color-mix(in oklab, #f59e0b 22%, transparent); }
 
+/* ── No hover ── An action drawn only while its row, card or entry is hovered (`opacity-0` with a `group-hover` or
+ * `peer-hover` class that shows it) is always there on a screen that can't hover, in its own colour, and takes a
+ * fingertip: 40 px around its middle, however small it is drawn; `--touch-height` is less where two are stacked closer. The base layer leaves an action's own position alone. */
+@layer base {
+  @media (hover: none) {
+    .opacity-0:is([class*="group-hover"], [class*="peer-hover"])[class*=":opacity-100"]:is(button, a),
+    .opacity-0:is([class*="group-hover"], [class*="peer-hover"])[class*=":opacity-100"] :is(button, a) { position: relative; }
+  }
+}
+@media (hover: none) {
+  .opacity-0:is([class*="group-hover"], [class*="peer-hover"])[class*=":opacity-100"]:is(button, a, :has(button, a)) { opacity: 1; pointer-events: auto; }
+  .opacity-0:is([class*="group-hover"], [class*="peer-hover"])[class*=":opacity-100"]:is(button, a)::after,
+  .opacity-0:is([class*="group-hover"], [class*="peer-hover"])[class*=":opacity-100"] :is(button, a)::after {
+    content: ''; position: absolute; left: 50%; top: 50%; width: 100%; min-width: 40px; height: 100%; min-height: var(--touch-height, 40px); transform: translate(-50%, -50%);
+  }
+}
+
 /* ── Ghosts ── The ghost's window: frosted, lavender-edged, lit softly from above (ghost/GhostWindow.tsx). */
 .ghost-glass {
   --ghost: #9a8cff;

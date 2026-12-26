@@ -59,13 +59,13 @@ export function GhostEntry({ ordinal, compaction, children }: { ordinal: number;
   }, [workspace, ordinal]);
   if (!workspace || !main) return children;
   const entry = Math.floor(ordinal / GHOST_ENTRY_ORDINALS);
-  return <div className="ghost-entry relative min-w-0" data-ghost-entry={entry}>
+  return <div className="group/ghost-entry relative min-w-0 [@media(hover:none)]:min-h-[52px]" data-ghost-entry={entry}>
     {children}
     {compaction ? <Tooltip side="left" content={<span className="block max-w-[240px] whitespace-normal leading-snug">A ghost that reads this conversation only up to here, and the drive as it was then: what did the agent know, and what did this summary leave out?</span>}>
       <button type="button" aria-label="Ask a ghost from here" onClick={() => summonGhost({ ...workspace, until: entry })}
         className="ghost-ask absolute right-0 top-0 inline-flex h-6 items-center gap-1 rounded-full px-2 text-[11px] font-medium"><ClockRewind width={12} height={12} strokeWidth={1.75} />Ghost from here</button>
     </Tooltip> : null}
-    <div className="ghost-entry-ask absolute -right-7 top-0.5 flex flex-col items-center gap-0.5">
+    <div className="absolute -right-7 top-0.5 flex flex-col items-center gap-0.5 opacity-0 transition-opacity duration-100 [--touch-height:26px] group-hover/ghost-entry:opacity-100 group-focus-within/ghost-entry:opacity-100">
       <Tooltip side="left" content={copied ? 'Link copied' : 'Copy link to message'}>
         <button type="button" aria-label={copied ? 'Link copied' : 'Copy link to message'} onClick={copyLink}
           className={`flex size-6 items-center justify-center rounded-full hover:bg-foreground/[0.07] ${copied ? 'text-emerald-600 dark:text-emerald-400' : 'text-muted-foreground hover:text-foreground'}`}>

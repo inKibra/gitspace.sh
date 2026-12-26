@@ -514,7 +514,7 @@ function WorkspaceRow({ item, kin, selected, inset, guides, caption, meta, overr
   const released = summary?.holder.kind === 'released';
   const freshness = summary?.freshness ?? (summary?.status ? 'fresh' : 'unknown');
   const source = target?.role === 'source';
-  const className = `${ROW} ${target ? 'pr-8' : 'pr-2 group-hover/menu-sub-item:pr-8'} ${target ? target.role === 'refused' ? 'opacity-45' : 'cursor-pointer hover:bg-hover' : `${selected ? 'bg-active' : 'hover:bg-hover'} ${kin === 'unrelated' || dimmed ? 'opacity-40' : ''}`}`;
+  const className = `${ROW} ${target ? 'pr-8' : 'pr-2 group-hover/menu-sub-item:pr-8 [@media(hover:none)]:pr-9'} ${target ? target.role === 'refused' ? 'opacity-45' : 'cursor-pointer hover:bg-hover' : `${selected ? 'bg-active' : 'hover:bg-hover'} ${kin === 'unrelated' || dimmed ? 'opacity-40' : ''}`}`;
   const style = { paddingLeft: inset, ...(source ? { background: `color-mix(in oklab, ${ACCENT} 12%, transparent)`, boxShadow: `inset 0 0 0 1px color-mix(in oklab, ${ACCENT} 45%, transparent)` } : {}) };
   const body = <>
     {guides.map(x => <span key={x} aria-hidden className="pointer-events-none absolute inset-y-0 w-px bg-border" style={{ left: x }} />)}
@@ -546,7 +546,7 @@ function WorkspaceRow({ item, kin, selected, inset, guides, caption, meta, overr
         className={className} style={style}>{body}</button>}
     {renaming || target ? null : volume}
     {renaming || target ? null : fold}
-    {renaming || target ? null : <SidebarMenuActions showOnHover className="top-1/2 -translate-y-1/2 rounded-md bg-gradient-to-l from-background via-background/95 to-transparent pl-4 pr-0.5">{actions}</SidebarMenuActions>}
+    {renaming || target ? null : <SidebarMenuActions showOnHover className="top-1/2 -translate-y-1/2 rounded-md bg-gradient-to-l from-background via-background/95 to-transparent pl-4 pr-0.5 [@media(hover:none)]:bg-none">{actions}</SidebarMenuActions>}
   </SidebarMenuSubItem>;
 }
 
@@ -704,7 +704,7 @@ function ProjectRows({ project, archived: projectArchived, collapsed, onCollapse
   const spot = stacking && source && picker.hover ? landing(items, source, picker.hover, filter, groupBy, projectFolded) : null;
   const ghost = spot && source ? <Ghost key={`ghost-${picker.hover}`} source={source} parent={byId.get(picker.hover ?? '')} carried={stackBelow(items, source.id).length} stacked={spot.stacked} /> : null;
   return <SidebarMenuItem>
-    <SidebarMenuButton className={projectArchived ? 'opacity-60' : undefined} aria-description={project.error ?? undefined}
+    <SidebarMenuButton className={`[@media(hover:none)]:!pr-9 ${projectArchived ? 'opacity-60' : ''}`} aria-description={project.error ?? undefined}
       title={stacking ? 'Move to the top level' : [project.name, project.error].filter(Boolean).join(' · ')}
       onClick={() => { if (stacking) picker.pick('top'); else onCollapse(project.id, open); }}
       onMouseEnter={() => { if (stacking) picker.setHover('top'); }} onMouseLeave={() => { if (stacking) picker.setHover(null); }}
@@ -714,9 +714,10 @@ function ProjectRows({ project, archived: projectArchived, collapsed, onCollapse
       {stacking ? <span className="ml-1.5 text-[11px] font-normal" style={{ color: ACCENT }}>top level</span> : <StateCounts items={items} />}
       {project.operations?.length ? <ProjectOperationsGlyph operations={project.operations} /> : null}{project.remote?.behind ? <BehindOriginGlyph branch={base?.branch ?? null} /> : null}
     </SidebarMenuButton>
-    <SidebarMenuActions showOnHover={open} className="rounded-md bg-gradient-to-l from-background via-background/95 to-transparent pl-3">
-      <SidebarMenuAction aria-label={`${open ? 'Collapse' : 'Expand'} ${project.name}`} aria-expanded={open} onClick={() => onCollapse(project.id, open)}><ChevronRight width={16} height={16} strokeWidth={1.5} className={open ? 'rotate-90 transition-[rotate] duration-80' : 'transition-[rotate] duration-80'} /></SidebarMenuAction>
-      {createWorkspace ? <Tooltip content="New workspace" side="top"><SidebarMenuAction className={open ? undefined : FOLDED_ACTION_REVEAL} aria-label={`New workspace in ${project.name}`} onClick={createWorkspace}><Plus width={16} height={16} strokeWidth={1.5} /></SidebarMenuAction></Tooltip> : null}
+    {/* Without hover only the menu stays, so the name keeps its room: the row itself folds, and the menu has New workspace. */}
+    <SidebarMenuActions showOnHover={open} className="rounded-md bg-gradient-to-l from-background via-background/95 to-transparent pl-3 [@media(hover:none)]:bg-none">
+      <SidebarMenuAction className="[@media(hover:none)]:hidden" aria-label={`${open ? 'Collapse' : 'Expand'} ${project.name}`} aria-expanded={open} onClick={() => onCollapse(project.id, open)}><ChevronRight width={16} height={16} strokeWidth={1.5} className={open ? 'rotate-90 transition-[rotate] duration-80' : 'transition-[rotate] duration-80'} /></SidebarMenuAction>
+      {createWorkspace ? <Tooltip content="New workspace" side="top"><SidebarMenuAction className={`[@media(hover:none)]:hidden ${open ? '' : FOLDED_ACTION_REVEAL}`} aria-label={`New workspace in ${project.name}`} onClick={createWorkspace}><Plus width={16} height={16} strokeWidth={1.5} /></SidebarMenuAction></Tooltip> : null}
       <SpaceMenu space={base ?? project} projectId={project.id} kind="project" summary={baseSummary} deployment={deployment} onReleaseMachines={onReleaseMachines} releasePendingSpaceId={releasePendingSpaceId} onArchive={onArchive} onRestore={onRestore} onInspect={onSelectProject ? () => onSelectProject(project.id) : undefined} onNewWorkspace={createWorkspace} onOpenProjectSettings={onOpenProjectSettings ? () => onOpenProjectSettings(project.id) : undefined} onOpenAutomations={onOpenProjectAutomations ? () => onOpenProjectAutomations(project.id) : undefined} triggerClassName={open ? undefined : FOLDED_ACTION_REVEAL} />
     </SidebarMenuActions>
     <SidebarMenuSub open={open} className="ml-0 gap-0 border-l-0 pl-1">
@@ -1158,7 +1159,7 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
                   target={null}
                   onHover={() => {}}
                   onClick={() => onSelectWorkspace(item.workspace)}
-                  caption={active.length > 1 ? <span className="shrink-0 truncate text-[10.5px] text-muted-foreground/75">{projectName}</span> : null}
+                  caption={active.length > 1 ? <span className="min-w-0 shrink-[1000] truncate text-[10.5px] text-muted-foreground/75">{projectName}</span> : null}
                   meta={<><PhaseTag phase={item.phase} /><PrChips pulls={pulls} /></>}
                   override={null}
                   flags={<>{item.workspace.definition?.remote?.behind ? <BehindOriginGlyph branch={item.branch} /> : null}{launchedFrom(deployment, item.id) ? <LaunchedGlyph /> : null}</>}
@@ -1203,7 +1204,7 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
                   target={null}
                   onHover={() => {}}
                   onClick={() => onSelectWorkspace(item.workspace)}
-                  caption={active.length > 1 ? <span className="shrink-0 truncate text-[10.5px] text-muted-foreground/75">{projectName}</span> : null}
+                  caption={active.length > 1 ? <span className="min-w-0 shrink-[1000] truncate text-[10.5px] text-muted-foreground/75">{projectName}</span> : null}
                   meta={<><PhaseTag phase={item.phase} /><PrChips pulls={pulls} /></>}
                   override={null}
                   flags={<>{item.workspace.definition?.remote?.behind ? <BehindOriginGlyph branch={item.branch} /> : null}{launchedFrom(deployment, item.id) ? <LaunchedGlyph /> : null}</>}

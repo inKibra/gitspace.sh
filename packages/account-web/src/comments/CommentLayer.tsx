@@ -575,7 +575,7 @@ export function ItemComment({ path, label, quote }: { path: string; label: strin
   const name = `${block.kind} ${label}`;
   return <span className="inline-flex shrink-0 items-center gap-0.5 align-middle" data-comment-ui="">
     <CommentCount notes={notes} />
-    {scope.editable ? <GutterTrigger anchor="[data-comment-item]" label={name} quote={quote} inlineClassName="opacity-0 focus-visible:opacity-100 group-hover/item:opacity-100 [@media(hover:none)]:opacity-60"
+    {scope.editable ? <GutterTrigger anchor="[data-comment-item]" label={name} quote={quote} inlineClassName="opacity-0 focus-visible:opacity-100 group-hover/item:opacity-100"
       targetFor={() => ({ kind: 'item', block: block.key, path, label: name.slice(0, 120) })} /> : null}
   </span>;
 }
@@ -612,7 +612,7 @@ export function CallComment({ id, tool, target }: { id: string; tool: string; ta
   if (!layer || (!editable && notes.length === 0)) return null;
   return <CommentScope.Provider value={scope}><span data-comment-ui="" className="absolute right-16 top-0 flex h-7 items-center gap-0.5">
     <CommentCount notes={notes} />
-    {editable ? <GutterTrigger anchor="[data-call]" label={`${tool} call`} quote={target ? `${tool} ${target}` : tool} inlineClassName="bg-surface-2 opacity-0 focus-visible:opacity-100 group-hover/item:opacity-100 [@media(hover:none)]:opacity-60"
+    {editable ? <GutterTrigger anchor="[data-call]" label={`${tool} call`} quote={target ? `${tool} ${target}` : tool} inlineClassName="bg-surface-2 opacity-0 focus-visible:opacity-100 group-hover/item:opacity-100"
       targetFor={() => ({ kind: 'entity', ref: `tool-call:${id}` })} /> : null}
   </span></CommentScope.Provider>;
 }
