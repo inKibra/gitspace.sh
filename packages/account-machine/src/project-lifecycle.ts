@@ -1,13 +1,13 @@
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, rm } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import { normalizeRemoteRepositoryUrl, projectRepositories, replacedBaseRef, type BaseRewrite, type ProjectRepository } from '@gitspace/protocol';
 import type { ProjectCopyOperation } from '@gitspace/protocol/rpc-contract';
-import { ArtifactsRefDivergedError, type ArtifactsGitRemote } from './artifacts-git-remote.js';
+import { ArtifactsRefDivergedError, repositoryBoundaries, type ArtifactsGitRemote } from './artifacts-git-remote.js';
 import { atomicJson } from './machine-update.js';
-import { checkoutGitCommand } from '@gitspace/supervisor';
-import { hardenedGitEnvironment } from './git-hardening.js';
+import { checkoutGit, ownGit } from '@gitspace/supervisor';
+import { runGit as gitInCheckout } from './git-command.js';
 
 /** The origin refused a commit asked for by id: none of its refs reaches it. */
 class OriginCommitMissingError extends Error {}
@@ -33,27 +33,18 @@ type GitRun = {
   signal?: AbortSignal;
   /** Receives each line git prints on stderr, progress meter included, as it prints it. */
   progress?(line: string): void;
+  input?: ReadableStream<Uint8Array>;
 };
 
+/** Runs git in this machine's own cache of an origin, or on an origin alone. */
 async function runGit(args: string[], run: GitRun): Promise<string> {
   run.signal?.throwIfAborted();
-  // Filling a cache from a checkout reads that checkout: the cache is what it may write besides.
-  const command = await checkoutGitCommand(run.cwd, args, hardenedGitEnvironment({
-      ...process.env,
-      ...run.environment,
-      GIT_TERMINAL_PROMPT: '0',
-      GCM_INTERACTIVE: 'never',
-      GIT_ASKPASS: '',
-      SSH_ASKPASS: '',
-      SSH_ASKPASS_REQUIRE: 'never',
+  const child = await ownGit(run.cwd ?? null, args, {
+    env: {
+      ...run.environment, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_ASKPASS: '', SSH_ASKPASS: '', SSH_ASKPASS_REQUIRE: 'never',
       GIT_SSH_COMMAND: `${run.environment.GIT_SSH_COMMAND ?? process.env.GIT_SSH_COMMAND ?? 'ssh'} -o BatchMode=yes`,
-    }), { write: run.cwd === undefined ? [] : [run.cwd] });
-  const child = Bun.spawn(command.argv, {
-    ...(run.cwd ? { cwd: run.cwd } : {}),
-    env: command.env,
-    stdin: 'ignore',
-    stdout: 'pipe',
-    stderr: 'pipe',
+    },
+    input: run.input,
   });
   const kill = () => child.kill();
   run.signal?.addEventListener('abort', kill, { once: true });
@@ -101,7 +92,7 @@ async function runGit(args: string[], run: GitRun): Promise<string> {
 
 /** Whether git exits 0: a question such as `merge-base --is-ancestor`, whose no is exit 1. */
 async function gitSucceeds(args: string[], cwd: string): Promise<boolean> {
-  return await Bun.spawn(['git', ...args], { cwd, env: hardenedGitEnvironment(process.env), stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' }).exited === 0;
+  return await (await ownGit(cwd, args)).exited === 0;
 }
 
 /** Bytes per unit of git's progress meter. */
@@ -174,6 +165,19 @@ async function createCache(path: string, repositoryUrl: string): Promise<void> {
   await runGit(['config', 'gitspace.origin', repositoryUrl], { cwd: path, environment: {} });
 }
 
+/** Gives a new, empty cache what a checkout has, so the first fetch brings only the rest. The checkout's own git writes
+ * a pack inside its workspace; the cache's reads it as a stream, works out every object's id anew and refuses one that
+ * lacks something. A checkout copied in from a tip is shallow: its boundaries become the cache's. */
+async function fillFromCheckout(cache: string, checkout: string, signal: AbortSignal, progress: (line: string) => void): Promise<void> {
+  const { stdout: head } = await gitInCheckout(checkout, ['rev-parse', '--verify', 'HEAD^{commit}'], { signal });
+  const boundaries = await repositoryBoundaries({ repositoryPath: checkout });
+  if (boundaries.length) await writeFile(join(cache, 'shallow'), boundaries.map(commit => `${commit}\n`).join(''));
+  const packing = await checkoutGit(checkout, ['pack-objects', '-q', '--revs', '--stdout'], { input: `${head}\n` });
+  try { await runGit(['index-pack', '-v', '--strict', '--stdin'], { cwd: cache, environment: {}, signal, progress, input: packing.stdout }); }
+  finally { packing.kill(); }
+  await runGit(['update-ref', 'refs/gitspace/fill/head', head], { cwd: cache, environment: {}, signal });
+}
+
 /** Removes what a git killed mid-run leaves in a repository: partial packs (`objects/pack/tmp_*`), quarantined
  * objects (`objects/incoming-*`) and lock files. Runs only while no git uses the repository. */
 async function clearInterruptedGit(path: string): Promise<void> {
@@ -219,22 +223,20 @@ export async function seedProjectRepository(input: SeedProjectRepositoryInput): 
   const binding = { projectId: input.projectId, repository: `project-${input.projectId}` };
   /** The publication's steps, and git's own progress lines, reach the copy; aborting kills its git. */
   const watch = { signal, progress: (step: string) => report({ progress: step }) };
-  const previous = await input.projectRepository.readRef({ binding, repositoryPath: cache, ref, watch });
+  const previous = await input.projectRepository.readRef({ binding, repositoryPath: cache, own: true, ref, watch });
   report({ previous, progress: previous === null ? `${binding.repository} has no ${ref} yet` : `${binding.repository} holds ${baseBranch} at ${previous}` });
   if (previous === head) return { state: 'current', baseBranch, previous, commit: head };
   if (created) {
     report({ phase: 'filling-cache' });
     for (const checkout of input.checkouts) {
       try {
-        // A checkout copied in from a tip is shallow; its boundaries become the cache's.
-        await runGit(['fetch', '--progress', '--no-tags', '--update-shallow', '--', checkout, '+HEAD:refs/gitspace/fill/head'], {
-          cwd: cache, environment: {}, signal, progress: line => report(PROGRESS_LINE.test(line) ? { progress: line } : {}),
-        });
+        await fillFromCheckout(cache, checkout, signal, line => report(PROGRESS_LINE.test(line) ? { progress: line } : {}));
         report({ filledFrom: checkout });
         break;
       } catch (error) {
         signal.throwIfAborted();
         console.warn('[gitspace-project-copy] the cache was not filled from a checkout', { checkout, error: error instanceof Error ? error.message : String(error) });
+        await createCache(cache, repositoryUrl);
       }
     }
   }
@@ -283,7 +285,7 @@ export async function seedProjectRepository(input: SeedProjectRepositoryInput): 
     if (!resets) return diverged(commit);
     const kept = replacedBaseRef(baseBranch, Date.now());
     report({ phase: 'publishing', commit, progress: `Resetting ${baseBranch} in ${binding.repository} to origin's rewritten ${commit.slice(0, 7)}, keeping ${from.slice(0, 7)} as ${kept}` });
-    try { await input.projectRepository.resetRef({ binding, repositoryPath: cache, ref, from, commit, kept, watch }); }
+    try { await input.projectRepository.resetRef({ binding, repositoryPath: cache, own: true, ref, from, commit, kept, watch }); }
     catch (error) { if (error instanceof ArtifactsRefDivergedError) return diverged(commit); throw error; }
     return { state: 'reset', baseBranch, previous: from, commit, kept };
   };
@@ -292,11 +294,11 @@ export async function seedProjectRepository(input: SeedProjectRepositoryInput): 
   if (previous === tip) return { state: 'current', baseBranch, previous, commit: tip };
   // A publication cut short (a stopped copy, a killed machine) leaves staging refs only the next one deletes.
   report({ phase: 'publishing' });
-  await input.projectRepository.clearStaging({ binding, repositoryPath: cache, watch });
+  await input.projectRepository.clearStaging({ binding, watch });
   if (previous === null) {
     const objects = await runGit(['rev-list', '--objects', '--count', '--no-walk', tip], { cwd: cache, environment: {}, signal });
     report({ phase: 'publishing', commit: tip, progress: `Publishing ${baseBranch} at ${tip.slice(0, 7)} into ${binding.repository}, its tree alone: ${objects} objects` });
-    await input.projectRepository.publishRef({ binding, repositoryPath: cache, ref, commit: tip, watch });
+    await input.projectRepository.publishRef({ binding, repositoryPath: cache, own: true, ref, commit: tip, watch });
     return { state: 'moved', baseBranch, previous, commit: tip };
   }
   if (!await gitSucceeds(['merge-base', '--is-ancestor', previous, tip], cache)) {
@@ -317,7 +319,7 @@ export async function seedProjectRepository(input: SeedProjectRepositoryInput): 
   }
   const objects = await runGit(['rev-list', '--objects', '--count', tip, '--not', previous], { cwd: cache, environment: {}, signal });
   report({ phase: 'publishing', commit: tip, progress: `Publishing ${baseBranch} into ${binding.repository}: ${previous.slice(0, 7)} → ${tip.slice(0, 7)}, ${objects} objects` });
-  try { await input.projectRepository.advanceRef({ binding, repositoryPath: cache, ref, from: previous, commit: tip, watch }); }
+  try { await input.projectRepository.advanceRef({ binding, repositoryPath: cache, own: true, ref, from: previous, commit: tip, watch }); }
   catch (error) { if (error instanceof ArtifactsRefDivergedError) return diverged(tip); throw error; }
   return { state: 'moved', baseBranch, previous, commit: tip };
 }

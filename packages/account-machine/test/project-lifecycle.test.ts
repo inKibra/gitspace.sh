@@ -7,17 +7,13 @@ import type { ProjectCopyOperation } from '@gitspace/protocol/rpc-contract';
 import { ArtifactsGitRemote } from '../src/artifacts-git-remote.js';
 import { originCachePath, ProjectCopies, type ProjectCopyOptions, type ProjectCopyReport } from '../src/project-lifecycle.js';
 import { atomicJson } from '../src/machine-update.js';
+import { redirectArtifacts, restoreGitConfiguration } from './artifacts-redirect.js';
 
 const ORIGIN_URL = 'https://github.com/acme-labs/widgets.git';
 const MOVED_URL = 'https://github.com/acme-labs/gadgets.git';
 const ARTIFACTS_URL = 'https://artifacts.invalid/repository';
 const roots: string[] = [];
-const globalConfig = Bun.env.GIT_CONFIG_GLOBAL;
-afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
-  if (globalConfig === undefined) delete Bun.env.GIT_CONFIG_GLOBAL;
-  else Bun.env.GIT_CONFIG_GLOBAL = globalConfig;
-});
+afterEach(() => { restoreGitConfiguration(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 function git(cwd: string, ...args: string[]): string {
   const result = Bun.spawnSync(['git', ...args], { cwd, env: { ...Bun.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t.invalid' } });
   if (result.exitCode !== 0) throw new Error(result.stderr.toString());
@@ -47,8 +43,7 @@ function fixture() {
   git(artifacts, 'config', 'receive.shallowUpdate', 'true');
   // Artifacts serves any reachable object by id.
   git(artifacts, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
-  writeFileSync(join(root, 'gitconfig'), `[url "${artifacts}"]\n\tinsteadOf = ${ARTIFACTS_URL}\n`);
-  Bun.env.GIT_CONFIG_GLOBAL = join(root, 'gitconfig');
+  redirectArtifacts(artifacts, ARTIFACTS_URL);
   const machine = join(root, 'machine');
   const cache = join(machine, 'origins', 'widgets.git');
   let files = 0;

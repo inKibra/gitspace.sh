@@ -107,7 +107,7 @@ it('gives nothing a checkout configures a token that can write', async () => {
     const binding = { projectId: 'test', repository: 'test' };
     await remote.publishCheckpoint({ repositoryPath: f.root, binding, checkpointRef: f.checkpointRef, headCommit: commit, remoteHead: null });
     await remote.publishRef({ repositoryPath: f.root, binding, ref: 'refs/heads/main', commit });
-    expect(await remote.clearStaging({ repositoryPath: f.root, binding })).toBe(0);
+    expect(await remote.clearStaging({ binding })).toBe(0);
     expect(git(f.remote, 'rev-parse', f.checkpointRef, 'refs/heads/main')).toBe(`${commit}\n${commit}`);
     expect(heard).toEqual([]);
     // A fetch into the checkout does follow it, with what the workspace may have itself.
@@ -301,7 +301,7 @@ it('acquires the assigned commit even after its checkpoint ref moved on', async 
   const directory = join(f.root, 'moved-ref');
   const acquired = await acquireCheckout({
     name: 'moved-ref', directory, source: { remote: 'https://artifacts.invalid/repository', ref: f.checkpointRef, commit: assigned, layers: [] },
-    fixed: true, requiresFiltersOrSubmodules: false, signal: new AbortController().signal, hydrateLfs: async () => {}, submoduleEnvironment: async () => ({}), store: join(f.root, 'stores/origin.git'), seed: null, place: from => rename(from, directory),
+    fixed: true, requiresFiltersOrSubmodules: false, signal: new AbortController().signal, hydrateLfs: async () => {}, submoduleEnvironments: async () => [], store: join(f.root, 'stores/origin.git'), seed: null, place: from => rename(from, directory),
     host: { root: f.root, ensureDaemon: async () => { throw new Error('Git acquisition must not start a daemon'); }, gitEnvironment: async () => ({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.${f.remote}.insteadOf`, GIT_CONFIG_VALUE_0: 'https://artifacts.invalid/repository' }) },
   });
   expect(acquired.commit).toBe(assigned);
@@ -319,7 +319,7 @@ it('checks out a commit carrying gitlinks no .gitmodules declares, leaving them 
   const directory = join(f.root, 'stray-gitlink');
   const acquired = await acquireCheckout({
     name: 'stray-gitlink', directory, source: { remote: 'https://artifacts.invalid/repository', ref: f.checkpointRef, commit, layers: [] },
-    fixed: true, requiresFiltersOrSubmodules: true, signal: new AbortController().signal, hydrateLfs: async () => {}, submoduleEnvironment: async () => ({}), store: join(f.root, 'stores/origin.git'), seed: null, place: from => rename(from, directory),
+    fixed: true, requiresFiltersOrSubmodules: true, signal: new AbortController().signal, hydrateLfs: async () => {}, submoduleEnvironments: async () => [], store: join(f.root, 'stores/origin.git'), seed: null, place: from => rename(from, directory),
     host: { root: f.root, ensureDaemon: async () => { throw new Error('Git acquisition must not start a daemon'); }, gitEnvironment: async () => ({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.${f.remote}.insteadOf`, GIT_CONFIG_VALUE_0: 'https://artifacts.invalid/repository' }) },
   });
   expect(acquired.commit).toBe(commit);
@@ -342,7 +342,7 @@ it('materializes and restores a shallow checkpoint, preserves full caches, and c
   const cache = join(f.root, 'cold-cache');
   await acquireCheckout({
     name: 'cold-cache', directory: cache, source: { remote: 'https://artifacts.invalid/repository', ref: checkpoint.checkpointRef, commit: checkpoint.worktreeCommit, layers: [checkpoint.headCommit!, checkpoint.indexCommit, checkpoint.trackedWorktreeCommit] },
-    fixed: true, requiresFiltersOrSubmodules: false, signal: new AbortController().signal, hydrateLfs: async () => {}, submoduleEnvironment: async () => ({}), store: join(f.root, 'stores/origin.git'), seed: null, place: from => rename(from, cache),
+    fixed: true, requiresFiltersOrSubmodules: false, signal: new AbortController().signal, hydrateLfs: async () => {}, submoduleEnvironments: async () => [], store: join(f.root, 'stores/origin.git'), seed: null, place: from => rename(from, cache),
     host: { root: f.root, ensureDaemon: async () => { throw new Error('Git acquisition must not start a daemon'); }, gitEnvironment: async () => ({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.${f.remote}.insteadOf`, GIT_CONFIG_VALUE_0: 'https://artifacts.invalid/repository' }) },
   });
   await restoreGitIntermediateCheckpoint({ repositoryPath: cache, checkpoint, branch: 'main' });
@@ -409,7 +409,7 @@ it('materializes a checkpoint whose repository lost older history without record
   const cache = join(f.root, 'gap-cache');
   await acquireCheckout({
     name: 'gap-cache', directory: cache, source: { remote: 'https://artifacts.invalid/repository', ref: checkpoint.checkpointRef, commit: checkpoint.worktreeCommit, layers: [checkpoint.headCommit!, checkpoint.indexCommit, checkpoint.trackedWorktreeCommit] },
-    fixed: true, requiresFiltersOrSubmodules: false, signal: new AbortController().signal, hydrateLfs: async () => {}, submoduleEnvironment: async () => ({}), store: join(f.root, 'stores/origin.git'), seed: null, place: from => rename(from, cache),
+    fixed: true, requiresFiltersOrSubmodules: false, signal: new AbortController().signal, hydrateLfs: async () => {}, submoduleEnvironments: async () => [], store: join(f.root, 'stores/origin.git'), seed: null, place: from => rename(from, cache),
     host: { root: f.root, ensureDaemon: async () => { throw new Error('Git acquisition must not start a daemon'); }, gitEnvironment: async () => ({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.${f.remote}.insteadOf`, GIT_CONFIG_VALUE_0: 'https://artifacts.invalid/repository' }) },
   });
   await restoreGitIntermediateCheckpoint({ repositoryPath: cache, checkpoint, branch: 'main' });
@@ -443,47 +443,42 @@ it('sends a push Artifacts refuses for its deltas again as whole objects, and re
   const f = fixture();
   const bin = join(f.root, 'shim'); mkdirSync(bin);
   const attempts = join(f.root, 'attempts');
-  const realGit = Bun.which('git')!;
-  const path = process.env.PATH;
+  const path = process.env.PATH, send = globalThis.fetch;
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase " $* " in *" pack-objects "*) echo "$*" >> '${attempts}' ;; esac\nexec '${Bun.which('git')}' "$@"\n`);
+  chmodSync(join(bin, 'git'), 0o755);
   process.env.PATH = `${bin}:${path}`;
+  const packings = () => readFileSync(attempts, 'utf8').trim().split('\n');
+  const report = (status: string) => {
+    const lines = `${`${(status.length + 5).toString(16).padStart(4, '0')}${status}\n`}0000`;
+    return new Response(`${(lines.length + 5).toString(16).padStart(4, '0')}\u0001${lines}0000`);
+  };
   try {
     // How Artifacts' receive-pack refuses a pack of deltas: HTTP 500 (djmc, 2026-10-19), a delta whose base it says it
     // lacks (inkibra-cell-executor-sandbox-spike, 2026-10-28), or an offset delta whose base it cannot find in the same
     // pack (tonetempo-challenges-and-streaks, 2026-10-27). The same objects sent whole pass.
-    const refusals = [
-      "echo 'error: RPC failed; HTTP 500 curl 22 The requested URL returned error: 500' >&2; echo 'send-pack: unexpected disconnect while reading sideband packet' >&2",
-      "echo 'error: remote unpack failed: receive-pack delta base is missing' >&2; echo ' ! [remote rejected] HEAD -> refs/gitspace/snapshot (receive-pack delta base is missing)' >&2",
-      "echo 'error: remote unpack failed: OFS_DELTA base not found' >&2; echo ' ! [remote rejected] HEAD -> refs/gitspace/snapshot (OFS_DELTA base not found)' >&2",
-    ];
+    const refusals = [() => new Response('', { status: 500 }), () => report('unpack receive-pack delta base is missing'), () => report('unpack OFS_DELTA base not found')];
     for (const [index, refusal] of refusals.entries()) {
-      writeFileSync(join(bin, 'git'), `#!/bin/sh
-case " $* " in
-  *" push "*) echo "$*" >> '${attempts}'
-    case " $* " in *" pack.window=0 "*) ;; *) ${refusal}; exit 1 ;; esac ;;
-esac
-exec '${realGit}' "$@"
-`);
-      chmodSync(join(bin, 'git'), 0o755);
+      globalThis.fetch = Object.assign(async (input: string | URL | Request, init?: RequestInit) => init?.method === 'POST' && !packings().at(-1)?.includes('pack.window=0') ? refusal() : send(input, init), { preconnect: send.preconnect });
       rmSync(attempts, { force: true });
+      const remote = new ArtifactsGitRemote({ credentials: async () => ({ remote: 'https://artifacts.invalid/repository', plaintext: 'offline', expiresAt: new Date(Date.now() + 3_600_000).toISOString() }) });
       writeFileSync(join(f.root, 'file'), `content ${index}`);
       git(f.root, 'add', 'file'); git(f.root, 'commit', '-m', `content ${index}`);
-      git(f.root, 'update-ref', f.checkpointRef, 'HEAD');
-      await f.publish();
-      expect(git(f.remote, 'rev-parse', f.checkpointRef)).toBe(git(f.root, 'rev-parse', 'HEAD'));
-      const pushes = readFileSync(attempts, 'utf8').trim().split('\n');
-      expect(pushes).toHaveLength(2);
-      expect(pushes[1]).toContain('--no-thin');
+      const commit = git(f.root, 'rev-parse', 'HEAD');
+      git(f.root, 'update-ref', f.checkpointRef, commit);
+      await remote.publishCheckpoint({ repositoryPath: f.root, binding: { projectId: 'test', repository: 'test' }, checkpointRef: f.checkpointRef, headCommit: commit, remoteHead: null });
+      expect(git(f.remote, 'rev-parse', f.checkpointRef)).toBe(commit);
+      expect(packings().map(args => args.includes('--thin'))).toEqual([true, false]);
     }
 
     // The remote refusing the update is not Artifacts failing on deltas: it is reported, not retried.
+    globalThis.fetch = send;
     rmSync(attempts);
     rejectPushes(f.remote);
-    writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase " $* " in *" push "*) echo "$*" >> '${attempts}' ;; esac\nexec '${realGit}' "$@"\n`);
     writeFileSync(join(f.root, 'file'), 'changed'); git(f.root, 'commit', '-am', 'changed');
     git(f.root, 'update-ref', f.checkpointRef, 'HEAD');
     await expect(f.publish()).rejects.toThrow('pre-receive hook declined');
-    expect(readFileSync(attempts, 'utf8').trim().split('\n')).toHaveLength(1);
-  } finally { process.env.PATH = path; }
+    expect(packings()).toHaveLength(1);
+  } finally { process.env.PATH = path; globalThis.fetch = send; }
 });
 
 // How Artifacts words a too-large refusal: its error code (2026-10-31), or only the sizes in its status (2026-11-16).
@@ -649,14 +644,14 @@ it('publishes over a checkpoint the remote holds when the new one reaches the ti
   expect(git(f.remote, 'rev-parse', f.checkpointRef)).toBe(checkpoint);
 });
 
-/** Runs `run` with a git whose push fails when its fast-forward check cannot read a commit, as git 2.50 and later do;
- * the git installed here may only print the error. */
+/** Runs `run` with a git that fails to pack where it cannot read a commit, as git 2.50 and later do; the git installed
+ * here may only print the error. */
 async function withStrictGit(root: string, run: () => Promise<void>): Promise<void> {
   const real = Bun.which('git');
   if (real === null) throw new Error('git is not installed');
   const bin = join(root, 'shim'); mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, 'git'), `#!/bin/sh
-case " $* " in *" push "*) '${real}' "$@" 2> "$0.err"; status=$?; cat "$0.err" >&2; if grep -q 'Could not read' "$0.err"; then exit 1; fi; exit $status ;; esac
+case " $* " in *" pack-objects "*) '${real}' "$@" 2> "$0.err"; status=$?; cat "$0.err" >&2; if grep -q 'Could not read' "$0.err"; then exit 1; fi; exit $status ;; esac
 exec '${real}' "$@"
 `);
   chmodSync(join(bin, 'git'), 0o755);
