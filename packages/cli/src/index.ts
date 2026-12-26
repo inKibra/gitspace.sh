@@ -13,12 +13,15 @@ import { Command } from 'commander';
 import openBrowser from 'open';
 import { BrowserRelaySupervisor, CloudDataCheckpointBlobStore, CloudSpaceCheckpointAuthority, listMachineMcpEnv, machineMcpEnvRoot, setMachineMcpEnv, unsetMachineMcpEnv } from '@gitspace/account-machine';
 import { SERVICE_TOKEN_MAX_TTL_S, SERVICE_TOKEN_MIN_TTL_S, ServiceTokenRequestSchema } from '@gitspace/protocol-environment';
+import { allowFullSandbox } from './allow-full-sandbox.js';
 import { installRuntime } from './bootstrap.js';
 import { grantOperatorCredits } from './operator-credits.js';
 
 const CONFIG_ROOT = process.env.GITSPACE_CONFIG_HOME ?? join(homedir(), '.config', 'gitspace');
 const CONFIG_PATH = join(CONFIG_ROOT, 'config.json');
 const HOST_READY_PATH = join(CONFIG_ROOT, 'machine', 'host-ready.json');
+/** Where the machine keeps the launcher of its command sandbox. */
+const LAUNCHERS = join(CONFIG_ROOT, 'machine', 'sandbox');
 const UPDATE_TRANSACTION_PATH = join(CONFIG_ROOT, 'machine', 'machine-update.json');
 /** Legacy mirror of the host pid; authoritative only on installs whose hosts predate host-ready.json. */
 const PID_PATH = join(CONFIG_ROOT, 'machine.pid');
@@ -334,10 +337,17 @@ machine.command('check-sandbox').description('Try to leave a workspace\'s comman
   const installed = join(dirname(dirname(process.execPath)), 'machine', 'machine-worker.js');
   if (existsSync(installed)) process.env.GITSPACE_SUPERVISOR_WORKER_ENTRY = installed;
   const programs = [existsSync(installed) ? dirname(installed) : join(import.meta.dir, '../../..'), dirname(process.execPath)];
-  const { text, held } = describeSandboxCheck(await checkCommandSandbox({ programs }));
+  const { text, held } = describeSandboxCheck(await checkCommandSandbox({ programs, launchers: LAUNCHERS }));
   console.log(text);
   if (!held) process.exitCode = 1;
 });
+machine.command('allow-full-sandbox').description('On Ubuntu: let GitSpace apply the whole command sandbox, once, as an administrator of this computer')
+  .option('--print', 'Only print the AppArmor profile, to load it another way')
+  .action(async (options: { print?: boolean }) => {
+    const { text, done } = await allowFullSandbox(LAUNCHERS, { print: options.print === true });
+    console.log(text);
+    if (!done) process.exitCode = 1;
+  });
 machine.command('status').description('Show local runtime, relay status, and the running and desired releases').action(async () => {
   const config = await requireConfig();
   const host = await runningHost();

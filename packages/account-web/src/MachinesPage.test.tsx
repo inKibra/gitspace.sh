@@ -98,14 +98,18 @@ it('lists the MCP servers pinned to each machine: whose they are and, for the te
 
 it('shows the command sandbox each machine reports, and unknown for one whose release reports none', async () => {
   await act(() => root.render(<MachinesPage servers={[]} viewerId={null} people={[]} placements={[]} workspaces={[]} projects={[]}
-    machines={[machine('linux', 'Linux desk', 'online', 'physical'), machine('mac', 'Mac laptop', 'online', 'physical'), machine('cloud', 'Cloud', 'online', 'sandbox'), machine('off', 'Docker desk', 'online', 'physical'), machine('older', 'Older desk', 'online', 'physical')]}
-    deployment={{ ...deploymentStatusFixture, machineFeatures: { linux: ['repositories', 'command-sandbox:full'], mac: ['command-sandbox:partial'], cloud: ['command-sandbox:none'], off: ['command-sandbox:off'], older: ['repositories'] } }}
+    machines={[machine('linux', 'Linux desk', 'online', 'physical'), machine('mac', 'Mac laptop', 'online', 'physical'), machine('ubuntu', 'Ubuntu desk', 'online', 'physical'), { ...machine('mayas', 'Maya’s laptop', 'online', 'physical'), owner: 'maya' }, machine('cloud', 'Cloud', 'online', 'sandbox'), machine('off', 'Docker desk', 'online', 'physical'), machine('older', 'Older desk', 'online', 'physical')]}
+    deployment={{ ...deploymentStatusFixture, machineFeatures: { linux: ['repositories', 'command-sandbox:full'], mac: ['command-sandbox:partial'], ubuntu: ['command-sandbox:restricted'], mayas: ['command-sandbox:restricted'], cloud: ['command-sandbox:none'], off: ['command-sandbox:off'], older: ['repositories'] } }}
     error={null} onOpenWorkspace={vi.fn()} onConfigure={vi.fn()} />));
   const card = (id: string) => container.querySelector<HTMLElement>(`[data-machine="${id}"]`)!.textContent;
   const warned = (id: string) => container.querySelector(`[data-machine="${id}"] [role="alert"]`)?.textContent ?? '';
   expect(card('linux')).toContain('Command sandbox: Full.');
-  expect(card('mac')).toContain('Command sandbox: Partial.');
-  expect([warned('linux'), warned('mac')]).toEqual(['', '']);
+  // Any project's work can run on a team machine.
+  expect(warned('mac')).toContain('Command sandbox: Not enough for several projects.');
+  expect(warned('ubuntu')).toContain('by running this there: gitspace machine allow-full-sandbox');
+  expect(card('mayas')).toContain('Command sandbox: Partial.');
+  expect(card('mayas')).toContain('by running this there: gitspace machine allow-full-sandbox');
+  expect([warned('linux'), warned('mayas')]).toEqual(['', '']);
   expect(warned('cloud')).toContain('Command sandbox: Not sandboxed.');
   expect(warned('off')).toContain('Command sandbox: Off. An Owner or Admin turned the sandbox off');
   expect(warned('older')).toContain('Command sandbox: Unknown.');

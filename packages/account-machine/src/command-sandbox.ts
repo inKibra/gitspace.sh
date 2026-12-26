@@ -1,7 +1,7 @@
 // This machine's command sandbox (#173): what the computer can apply, measured once when the machine starts, and the
 // setting its Owners and Admins gave it (`commandSandbox` on its definition). `@gitspace/supervisor` applies it.
 import { mkdirSync, readFileSync } from 'node:fs';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { MACHINE_FEATURES, commandSandboxFeature, homeCopiesFeature, parseCommandSandbox, commandSandboxSettingSchema, type CommandSandboxReport, type CommandSandboxSetting } from '@gitspace/protocol/deployment';
 import { CommandSandbox, checkCommandSandbox, commandSandbox, configureCommandSandbox, measureCommandSandbox, type CommandSandboxOptions } from '@gitspace/supervisor';
@@ -19,6 +19,13 @@ const settingFile = (environmentRoot: string) => join(environmentRoot, 'command-
 
 /** What this machine tells its sandbox; what the computer can apply and the setting are found here. */
 export type MachineSandboxOptions = Omit<CommandSandboxOptions, 'measured' | 'setting' | 'expected'>;
+
+/** What every workspace may read of a source checkout the machine runs from: its programs and what they load. Not the
+ * whole: a developer keeps settings with logins beside them. */
+export async function sourcePrograms(root: string): Promise<string[]> {
+  const packages = join(root, 'packages');
+  return [join(root, 'node_modules'), join(root, 'package.json'), ...(await readdir(packages)).flatMap(name => ['src', 'node_modules', 'package.json', 'tsconfig.json'].map(part => join(packages, name, part)))];
+}
 
 /** Measures the computer and applies the sandbox to every command from here on. That it applied one is kept: a later
  * start that can't refuses commands instead of running them with nothing around them. */
@@ -68,13 +75,25 @@ export async function applyCommandSandboxSetting(setting: CommandSandboxSetting)
   return true;
 }
 
+/** Looks whether an administrator has allowed the launcher what this computer kept from it, and applies the whole
+ * sandbox to commands started from then on. Returns whether it changed. */
+export async function allowedCommandSandbox(measure = measureCommandSandbox): Promise<boolean> {
+  const sandbox = commandSandbox();
+  if (!sandbox?.options.measured.restricted) return false;
+  const measured = await measure(join(sandbox.options.environmentRoot, 'sandbox'));
+  // The setting may have changed meanwhile.
+  if (measured.restricted || commandSandbox() !== sandbox) return false;
+  await configure(new CommandSandbox({ ...sandbox.options, measured }));
+  return true;
+}
+
 export function commandSandboxReport(): CommandSandboxReport {
   const sandbox = commandSandbox();
   if (!sandbox) return 'none';
   if (sandbox.options.setting === 'off') return 'off';
-  if (sandbox.level === 'none' && sandbox.options.setting === 'required') return 'refused';
+  if (sandbox.refuses) return 'refused';
   if (sandbox.lost) return 'lost';
-  return sandbox.level;
+  return sandbox.level === 'partial' && sandbox.options.measured.restricted ? 'restricted' : sandbox.level;
 }
 
 /** The folders project homes and workspaces' own homes are kept in: a copy goes from the first to the second. */
@@ -85,7 +104,7 @@ export const homeFolders = (environmentRoot: string) => ({ projects: join(enviro
  * whose answer (`report`) and state folder it passes. */
 export function reportedMachineFeatures(report: CommandSandboxReport = commandSandboxReport(), environmentRoot = commandSandbox()?.options.environmentRoot): string[] {
   const features = [...MACHINE_FEATURES, commandSandboxFeature(report)];
-  if (environmentRoot === undefined || (report !== 'full' && report !== 'partial')) return features;
+  if (environmentRoot === undefined || (report !== 'full' && report !== 'partial' && report !== 'restricted')) return features;
   const { projects, workspaces } = homeFolders(environmentRoot);
   for (const folder of [projects, workspaces]) mkdirSync(folder, { recursive: true, mode: 0o700 });
   return [...features, homeCopiesFeature(clonesFiles(projects, workspaces) ? 'instant' : 'full')];

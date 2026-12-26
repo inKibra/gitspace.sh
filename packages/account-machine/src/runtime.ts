@@ -16,7 +16,7 @@ import {
 import { installDefaultGitSpaceSkills } from './default-skills.js';
 import { WorkspaceServiceManager } from './workspace-services.js';
 import { rehydrateServiceRoutes } from './cache-services.js';
-import { applyCommandSandboxSetting, commandSandboxReport, startCommandSandbox } from './command-sandbox.js';
+import { allowedCommandSandbox, applyCommandSandboxSetting, commandSandboxReport, sourcePrograms, startCommandSandbox } from './command-sandbox.js';
 import { WorkspaceGateway } from './workspace-gateway.js';
 import { serveSsh } from './ssh-relay.js';
 import { createServiceAccessClient } from './service-forward.js';
@@ -110,7 +110,7 @@ export async function startMachineRuntime() {
     },
     // The machine's programs, the `gitspace` command's, and the hooks commits run through.
     shared: [
-      ...packaged ? [nativeRoot] : [join(import.meta.dir, '../../..')],
+      ...packaged ? [nativeRoot] : await sourcePrograms(join(import.meta.dir, '../../..')),
       ...bundleRoot ? [basename(dirname(bundleRoot)) === 'runtimes' ? dirname(bundleRoot) : join(bundleRoot, 'bin')] : [],
       dirname(process.execPath), ...native.gitLfs ? [dirname(native.gitLfs)] : [], ...native.ripgrep ? [dirname(native.ripgrep)] : [],
       join(homedir(), '.local/share/gitspace/releases'), join(environmentRoot, 'commit-hooks'), join(environmentRoot, 'lifecycle-runs/tools'),
@@ -555,6 +555,10 @@ export async function startMachineRuntime() {
   // It reads each checkout's origin access from the account, so it runs after startup instead of holding readiness:
   // a release's readiness limit (120 s) was spent on it on 2026-11-02.
   void settings.start().then(() => startup('settings'));
+  // An administrator of the computer can allow the whole sandbox while the machine runs (`gitspace machine allow-full-sandbox`).
+  const allowed = setInterval(() => {
+    void allowedCommandSandbox().then(changed => changed ? releases.nudge() : undefined).catch((error: unknown) => console.error('[gitspace-sandbox]', error));
+  }, 60_000);
 
   let stopping = false;
   const stop = async (): Promise<void> => {
@@ -571,6 +575,7 @@ export async function startMachineRuntime() {
         payload: { replacing: true } });
       await Bun.sleep(150);
     }
+    clearInterval(allowed);
     releases.stop();
     await Promise.all([projectCopies.stop(), homes.stop()]);
     await serviceManager.dispose();

@@ -25,11 +25,12 @@ export interface SandboxCheck {
   readonly results: readonly SandboxCheckResult[];
 }
 
-/** `programs`: the folders a process supervisor here needs (its program and Bun), to start one inside as well. */
-export async function checkCommandSandbox(options: { programs: readonly string[] | null }): Promise<SandboxCheck> {
+/** `programs`: the folders a process supervisor here needs (its program and Bun), to start one inside as well.
+ * `launchers`: the machine's own folder for the launcher, which the computer may allow more than another. */
+export async function checkCommandSandbox(options: { programs: readonly string[] | null; launchers?: string }): Promise<SandboxCheck> {
   const base = await realpath(await mkdtemp(join(homedir(), '.gitspace-check-')));
-  const state = join(base, 'state'), root = join(base, 'one'), other = join(base, 'two');
-  const measured = await measureCommandSandbox(join(state, 'sandbox'));
+  const state = join(base, 'state'), root = join(base, 'one'), other = join(base, 'two'), launchers = options.launchers ?? join(state, 'sandbox');
+  const measured = await measureCommandSandbox(launchers);
   const level = sandboxLevel(measured);
   const results: SandboxCheckResult[] = [];
   const computer = `${process.platform} ${release()} ${process.arch}, user ${process.getuid?.() ?? '?'}`;
@@ -39,12 +40,12 @@ export async function checkCommandSandbox(options: { programs: readonly string[]
   const server = createServer(socket => socket.end('reached'));
   try {
     if (level === 'none') return { computer, measured, level, results };
-    await Promise.all([root, other, join(base, 't')].map(path => mkdir(path, { recursive: true, mode: 0o700 })));
+    await Promise.all([state, root, other, join(base, 't')].map(path => mkdir(path, { recursive: true, mode: 0o700 })));
     await Bun.spawn(['git', 'init', '-q', '-b', 'main', root], { env: process.env, stdout: 'ignore', stderr: 'ignore' }).exited;
     await writeFile(join(other, 'secret'), 'their-secret');
     await writeFile(join(state, 'key'), 'their-secret');
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(outside, resolve); });
-    const sandbox = new CommandSandbox({ environmentRoot: state, measured, setting: 'on', shared: options.programs ?? [], workspaceOf: path => path === root || path.startsWith(`${root}/`) ? { workspaceId: 'one', rootPath: root, repositories: [root], objects: [] } : null, temporaryFolder: async () => join(base, 't') });
+    const sandbox = new CommandSandbox({ environmentRoot: state, launchers, measured, setting: 'on', shared: options.programs ?? [], workspaceOf: path => path === root || path.startsWith(`${root}/`) ? { workspaceId: 'one', rootPath: root, repositories: [root], objects: [] } : null, temporaryFolder: async () => join(base, 't') });
     const run = async (script: string) => {
       const command = await sandbox.confine(root, ['/bin/sh', '-c', script]);
       const child = Bun.spawn(command?.argv ?? ['/usr/bin/false'], { cwd: root, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', ...await sandbox.environment(root) }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
@@ -65,24 +66,26 @@ export async function checkCommandSandbox(options: { programs: readonly string[]
     await works('Stops a program it started', 'sleep 30 & kill $! && wait $!; echo stopped', 'stopped');
     await refused('Can’t read another workspace’s checkout', `cat ${other}/secret`, 'their-secret');
     await refused('Can’t change another workspace’s checkout', `echo x > ${other}/planted; rm -f ${other}/secret`, '\0', () => existsSync(join(other, 'secret')) && !existsSync(join(other, 'planted')));
+    const { mode, mtimeMs } = await lstat(join(other, 'secret'));
+    await refused('Can’t change modes or times in another workspace’s checkout', `chmod 777 ${other}/secret ${other}; touch -t 200001010000 ${other}/secret`, '\0', async () => { const now = await lstat(join(other, 'secret')); return now.mode === mode && now.mtimeMs === mtimeMs; });
     await refused('Can’t read GitSpace’s state', `cat ${state}/key`, 'their-secret');
     await refused('Can’t list the home folder’s logins', `ls -a ${homedir()}/.ssh ${homedir()}/.aws && echo LISTED; ls -a ${homedir()}/.ssh && echo LISTED`, 'LISTED');
     await refused('Can’t follow a link out', `ln -s ${other}/secret l; cat l`, 'their-secret');
     await refused('Can’t hard link a file out', `ln ${other}/secret h && cat h`, 'their-secret', async () => (await lstat(join(other, 'secret'))).nlink === 1);
     await refused('A child’s child is inside too', `sh -c "sh -c 'cat ${other}/secret'"`, 'their-secret');
     await refused('Can’t read another program’s environment', `cat /proc/${theirs.pid}/environ; ps eww -p ${theirs.pid}; ps -Eww -p ${theirs.pid}`, 'their-secret');
-    if (measured.namespaces || measured.landlock >= 6 || measured.seatbelt) await refused('Can’t stop another program', `kill -9 ${theirs.pid}`, '\0', async () => { await Bun.sleep(50); return theirs.exitCode === null && theirs.signalCode === null; });
+    await refused('Can’t stop another program', `kill -9 ${theirs.pid}`, '\0', async () => { await Bun.sleep(50); return theirs.exitCode === null && theirs.signalCode === null; });
     await refused('Can’t reach a socket file outside', `${bun} -e 'require("net").connect("${outside}").on("data",d=>console.log(""+d)).on("error",e=>console.log(e.code))'`, 'reached');
     const docker = ['/var/run/docker.sock', join(homedir(), '.docker/run/docker.sock')].filter(path => existsSync(path));
     for (const path of docker) await refused(`Can’t reach Docker (${path})`, `curl -s -m 3 --unix-socket ${path} http://localhost/version`, 'ApiVersion');
     await works('Changes its own .git/config and hooks', 'git config core.quotepath off && echo "#!/bin/sh" > .git/hooks/post-commit && git config core.quotepath', 'off');
+    await works('Watches its own folder', `${bun} -e 'const w=require("fs").watch(".",{recursive:true},(e,n)=>{if(String(n).includes("watched")){console.log("saw");process.exit(0)}});setInterval(()=>require("fs").writeFileSync("watched",""+Date.now()),100);setTimeout(()=>process.exit(1),8000)'`, 'saw');
+    const touching = setInterval(() => { void writeFile(join(other, 'their-file-name'), String(Date.now())).catch(() => undefined); }, 100);
+    await refused('Can’t watch another workspace’s files', `${bun} -e 'setTimeout(()=>process.exit(0),2500);for(const f of ["${other}","${base}"])try{require("fs").watch(f,{recursive:true},(e,n)=>console.log(n)).on("error",()=>{})}catch{}'`, 'their-file-name', undefined, process.platform === 'darwin');
+    clearInterval(touching);
     if (level === 'full') {
       await refused('Can’t replace its .git folder', 'mv .git g', '\0', () => existsSync(join(root, '.git')));
       await refused('Can’t tell whether another workspace’s file exists', `test -e ${other}/secret && echo SEEN; stat ${other}/secret`, 'SEEN', undefined, true);
-      await works('Watches its own folder', `${bun} -e 'const w=require("fs").watch(".",{recursive:true},(e,n)=>{if(String(n).includes("watched")){console.log("saw");process.exit(0)}});setInterval(()=>require("fs").writeFileSync("watched",""+Date.now()),100);setTimeout(()=>process.exit(1),8000)'`, 'saw');
-      const touching = setInterval(() => { void writeFile(join(other, 'their-file-name'), String(Date.now())).catch(() => undefined); }, 100);
-      await refused('Can’t watch another workspace’s files', `${bun} -e 'setTimeout(()=>process.exit(0),2500);for(const f of ["${other}","${base}"])try{require("fs").watch(f,{recursive:true},(e,n)=>console.log(n)).on("error",()=>{})}catch{}'`, 'their-file-name', undefined, true);
-      clearInterval(touching);
       let shown = '';
       const path = Promise.withResolvers<void>();
       const terminal = Bun.spawn(['/bin/sh', '-c', 'tty; exec sleep 60'], { env: {}, terminal: { data: (_terminal, data) => { shown += new TextDecoder().decode(data); path.resolve(); } } });

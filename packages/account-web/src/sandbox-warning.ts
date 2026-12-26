@@ -1,5 +1,6 @@
-// Machines that run commands with no sandbox though nobody chose that, or that stopped running them because they lost
-// theirs, told once to each Owner and Admin (#173). The machine's card and Settings keep saying it.
+// Machines that run commands with no sandbox though nobody chose that, that stopped running them because they lost
+// theirs, or that the team shares though their sandbox leaves gaps: told once to each Owner and Admin (#173). The
+// machine's card and Settings keep saying it.
 import { reportedCommandSandbox } from '@gitspace/protocol/deployment';
 import { useState } from 'react';
 import type { Toast } from './toasts.js';
@@ -13,14 +14,15 @@ function toldMachines(): string[] {
   } catch { return []; /* private mode or malformed */ }
 }
 
-export function useSandboxWarning(input: { manager: boolean; machines: readonly { id: string; label: string }[]; features: Readonly<Record<string, readonly string[]>> | undefined; onOpenMachines(): void }): Toast | null {
+export function useSandboxWarning(input: { manager: boolean; machines: readonly { id: string; label: string; owner?: string }[]; features: Readonly<Record<string, readonly string[]>> | undefined; onOpenMachines(): void }): Toast | null {
   const [told, setTold] = useState(toldMachines);
   if (!input.manager) return null;
   // A machine that reports nothing hasn't been updated yet: its card says so.
-  const untold = input.machines.flatMap(({ id, label }) => {
+  const untold = input.machines.flatMap(({ id, label, owner }) => {
     const report = reportedCommandSandbox(input.features?.[id] ?? []);
-    const key = report === 'none' ? id : report === 'lost' ? `lost:${id}` : null;
-    return key === null || told.includes(key) ? [] : [{ key, label, lost: report === 'lost' }];
+    const which = report === 'none' ? 'bare' : report === 'lost' ? 'lost' : (report === 'partial' || report === 'restricted') && owner === undefined ? 'short' : null;
+    const key = which === 'bare' ? id : `${which}:${id}`;
+    return which === null || told.includes(key) ? [] : [{ key, label, which }];
   });
   if (!untold.length) return null;
   const dismiss = () => {
@@ -28,13 +30,14 @@ export function useSandboxWarning(input: { manager: boolean; machines: readonly 
     setTold(next);
     try { window.localStorage.setItem(TOLD_KEY, JSON.stringify(next)); } catch { /* private mode: told again next time */ }
   };
-  const named = (lost: boolean) => untold.filter((machine) => machine.lost === lost).map(({ label }) => label).join(', ');
-  const bare = named(false), lost = named(true);
+  const named = (which: 'bare' | 'lost' | 'short') => untold.filter((machine) => machine.which === which).map(({ label }) => label).join(', ');
+  const bare = named('bare'), lost = named('lost'), short = named('short');
   return {
     key: `unsandboxed:${untold.map(({ key }) => key).join(',')}`, tone: 'warning', persistent: true,
     message: [
       ...bare ? [`Not sandboxed: ${bare}. Commands in any workspace there can reach every project on it.`] : [],
       ...lost ? [`Commands stopped: ${lost}. GitSpace can’t sandbox commands there any more, so it runs none.`] : [],
+      ...short ? [`Not enough for several projects: ${short}. Its sandbox leaves gaps between them, and its card says how to close them.`] : [],
     ].join(' '),
     action: { label: 'See machines', onClick: () => { dismiss(); input.onOpenMachines(); } }, onDismiss: dismiss,
   };

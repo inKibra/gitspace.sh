@@ -334,13 +334,17 @@ export const MACHINE_FEATURES: readonly string[] = ['repositories', COMMIT_ATTRI
 /** What keeps a workspace's commands on a machine to their own workspace (#173), as the machine reports it:
  * - `full`: its files, the programs it can see and the services it can reach are its own and the system's;
  * - `partial`: the same for files and services, with the gaps `commandSandboxDetail` names;
+ * - `restricted`: `partial`, because the computer's system keeps the rest from GitSpace until its administrator runs
+ *   `ALLOW_FULL_SANDBOX`;
  * - `none`: the computer can apply no sandbox, and commands run as the machine's user;
  * - `off`: an Owner or Admin turned it off;
- * - `refused`: the computer can apply none, and the machine is set to refuse commands without one;
+ * - `refused`: the computer can't apply the whole of it, and the machine is set to refuse commands without that;
  * - `lost`: the computer applied one before, or could if GitSpace were started elsewhere, and can't now: commands are
  *   refused until it can again or an Owner or Admin turns it off.
  * The machine reports it in `features` as `command-sandbox:<value>`, after its build's `MACHINE_FEATURES`. */
-export const COMMAND_SANDBOX_REPORTS = ['full', 'partial', 'none', 'off', 'refused', 'lost'] as const;
+export const COMMAND_SANDBOX_REPORTS = ['full', 'partial', 'restricted', 'none', 'off', 'refused', 'lost'] as const;
+/** What an administrator of the computer runs there, once, to make a `restricted` sandbox `full`. */
+export const ALLOW_FULL_SANDBOX = 'gitspace machine allow-full-sandbox';
 export type CommandSandboxReport = (typeof COMMAND_SANDBOX_REPORTS)[number];
 const COMMAND_SANDBOX_FEATURE = 'command-sandbox:';
 export function commandSandboxFeature(sandbox: CommandSandboxReport): string {
@@ -357,36 +361,41 @@ export function reportedCommandSandbox(features: readonly string[]): CommandSand
   for (const feature of features) if (feature.startsWith(COMMAND_SANDBOX_FEATURE)) return parseCommandSandbox(feature.slice(COMMAND_SANDBOX_FEATURE.length));
   return null;
 }
-/** A command sandbox as a person reads it. */
-export function commandSandboxLabel(sandbox: CommandSandboxReport | null): string {
+/** A command sandbox as a person reads it. `shared`: on a team machine, where any project's work can run. */
+export function commandSandboxLabel(sandbox: CommandSandboxReport | null, shared = false): string {
   switch (sandbox) {
     case null: return 'Unknown';
     case 'full': return 'Full';
-    case 'partial': return 'Partial';
+    case 'partial':
+    case 'restricted': return shared ? 'Not enough for several projects' : 'Partial';
     case 'none': return 'Not sandboxed';
     case 'off': return 'Off';
     case 'refused': return 'Commands refused';
     case 'lost': return 'Commands stopped';
   }
 }
+const PARTIAL_DETAIL = 'Commands can’t reach other projects’ files, logins or GitSpace’s keys. They can still see other programs’ command lines and whether a file exists, and open the same user’s other terminals and shared memory.';
 /** What the label means for the people whose work is on the machine. */
-export function commandSandboxDetail(sandbox: CommandSandboxReport | null): string {
+export function commandSandboxDetail(sandbox: CommandSandboxReport | null, shared = false): string {
+  const short = shared ? ' Keep this machine to one project until it says Full.' : '';
   switch (sandbox) {
     case null: return 'This machine doesn’t say whether it keeps projects apart. Treat it as not sandboxed.';
     case 'full': return 'Commands in one workspace can’t reach other projects, logins or GitSpace’s keys on this machine.';
-    case 'partial': return 'Commands can’t reach other projects’ files, logins or GitSpace’s keys. Depending on the system they can still see other programs’ names and command lines or other files’ names, open the same user’s other terminals and shared memory, and on older systems stop the same user’s programs.';
+    case 'partial': return `${PARTIAL_DETAIL}${short}`;
+    case 'restricted': return `${PARTIAL_DETAIL}${short} An administrator of the computer makes it Full once, by running this there: ${ALLOW_FULL_SANDBOX}`;
     case 'none': return 'This computer can’t keep projects apart: commands in any workspace can read and change every project, login and key here. Updating its system may allow it.';
     case 'off': return 'An Owner or Admin turned the sandbox off: commands in any workspace can read and change every project, login and key here.';
-    case 'refused': return 'This computer can’t keep projects apart, and an Owner or Admin set it to run no commands without a sandbox.';
+    case 'refused': return `This computer can’t apply the whole sandbox, and an Owner or Admin set it to run no commands without it. On Ubuntu this may allow it, run there once by an administrator of the computer: ${ALLOW_FULL_SANDBOX}`;
     case 'lost': return 'This computer can keep projects apart, but not as GitSpace runs now, so it runs no commands. Restart GitSpace there from an ordinary terminal, not from inside another sandbox. If a system update changed it, an Owner or Admin can turn the sandbox off.';
   }
 }
-/** Whether people should be warned: commands here run with nothing around them, or stopped running. */
-export function commandSandboxWarns(sandbox: CommandSandboxReport | null): boolean {
-  return sandbox === 'none' || sandbox === 'off' || sandbox === 'lost' || sandbox === null;
+/** Whether people should be warned: commands here run with nothing around them, or stopped running, or, on a team
+ * machine (`shared`), with less around them than keeping projects apart takes. */
+export function commandSandboxWarns(sandbox: CommandSandboxReport | null, shared = false): boolean {
+  return sandbox === 'none' || sandbox === 'off' || sandbox === 'lost' || sandbox === null || (shared && (sandbox === 'partial' || sandbox === 'restricted'));
 }
-/** A machine's setting: `on` (the default) sandboxes commands where the computer can and runs them without where it
- * never could, `required` refuses them there, `off` never sandboxes. */
+/** A machine's setting: `on` (the default) sandboxes commands as far as the computer can and runs them without where it
+ * never could, `required` runs them only where it applies the whole sandbox, `off` never sandboxes. */
 export const commandSandboxSettingSchema = z.enum(['on', 'required', 'off']);
 export type CommandSandboxSetting = z.infer<typeof commandSandboxSettingSchema>;
 /** How a machine with a command sandbox copies a project home for each new workspace (`project-home.ts`): `instant`, its

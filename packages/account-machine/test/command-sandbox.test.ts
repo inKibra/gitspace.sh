@@ -1,10 +1,10 @@
 import { afterEach, expect, test } from 'bun:test';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { commandSandboxFeature, commandSandboxLabel, commandSandboxWarns, homeCopiesFeature, MACHINE_FEATURES, reportedCommandSandbox, reportedHomeCopies } from '@gitspace/protocol/deployment';
 import { checkoutGit, CommandSandbox, commandSandbox, configureCommandSandbox, measureCommandSandbox, sandboxLevel, type SandboxMeasurement } from '@gitspace/supervisor';
-import { applyCommandSandboxSetting, commandSandboxReport, hostCommandSandboxReport, reportedMachineFeatures, startCommandSandbox, type MachineSandboxOptions } from '../src/command-sandbox.js';
+import { allowedCommandSandbox, applyCommandSandboxSetting, commandSandboxReport, hostCommandSandboxReport, reportedMachineFeatures, sourcePrograms, startCommandSandbox, type MachineSandboxOptions } from '../src/command-sandbox.js';
 import { clonesFiles } from '../src/project-home-files.js';
 import { startGitSpaceRpcHttpServer } from '../src/rpc-http-server.js';
 
@@ -49,13 +49,39 @@ test('the setting applies at once, stays for a start that can’t read the accou
   expect(commandSandboxReport()).toBe('off');
 });
 
-test('a computer that can apply none says so, or refuses commands when it is set to', async () => {
+test('a computer that can apply none says so, and one set to require the whole sandbox refuses commands without it', async () => {
   const options = await machine();
-  const measured = { namespaces: false, landlock: 0, sockets: false, seatbelt: false };
+  const measured = { namespaces: false, landlock: 0, sockets: false, seatbelt: false }, partial = { ...measured, landlock: 4, sockets: true };
   configureCommandSandbox(new CommandSandbox({ ...options, measured, setting: 'on' }));
   expect(commandSandboxReport()).toBe('none');
-  configureCommandSandbox(new CommandSandbox({ ...options, measured, setting: 'required' }));
-  expect(commandSandboxReport()).toBe('refused');
+  for (const [level, text] of [[measured, 'applies none'], [partial, 'applies only part of it']] as const) {
+    configureCommandSandbox(new CommandSandbox({ ...options, measured: level, setting: 'required' }));
+    expect([commandSandboxReport(), commandSandbox()?.applies]).toEqual(['refused', false]);
+    expect(() => commandSandbox()?.workspace(options.environmentRoot)).toThrow(text);
+  }
+});
+
+test('a machine run from a source checkout shares its programs, not what lies beside them', async () => {
+  const { environmentRoot: root } = await machine();
+  const logins = ['.env', 'packages/menu/.dev.vars', 'packages/.env'], programs = ['packages/menu/src/index.ts', 'packages/menu/package.json', 'node_modules/oven/index.js'];
+  for (const path of [...logins, ...programs]) { await mkdir(dirname(join(root, path)), { recursive: true }); await writeFile(join(root, path), ''); }
+  const shared = await sourcePrograms(root);
+  const reads = (path: string) => shared.some(entry => join(root, path) === entry || join(root, path).startsWith(`${entry}/`));
+  expect([logins.filter(reads), programs.filter(reads)]).toEqual([[], programs]);
+});
+
+test('a computer that keeps part of the sandbox from GitSpace says so, and applies the whole once it is allowed', async () => {
+  const options = await machine();
+  const partial: SandboxMeasurement = { namespaces: false, landlock: 4, sockets: true, seatbelt: false, restricted: true };
+  await startCommandSandbox(options, async () => partial);
+  expect([commandSandboxReport(), hostCommandSandboxReport(options.environmentRoot)]).toEqual(['restricted', 'restricted']);
+  expect(reportedHomeCopies(reportedMachineFeatures())).not.toBeNull();
+  expect(await allowedCommandSandbox(async () => partial)).toBe(false);
+  await applyCommandSandboxSetting('required');
+  expect(await allowedCommandSandbox(async () => ({ namespaces: true, landlock: 4, sockets: true, seatbelt: false }))).toBe(true);
+  expect([commandSandboxReport(), commandSandbox()?.options.setting]).toEqual(['full', 'required']);
+  // Nothing more to look for.
+  expect(await allowedCommandSandbox(async () => { throw new Error('measured again'); })).toBe(false);
 });
 
 test('a computer that could sandbox commands before, or could from elsewhere, runs none without', async () => {
@@ -84,9 +110,11 @@ test('a computer that could sandbox commands before, or could from elsewhere, ru
 
 test('labels say what applies, and a release that only named a kernel feature applied nothing', () => {
   const label = (feature: string) => commandSandboxLabel(reportedCommandSandbox(['repositories', feature]));
-  expect(['full', 'partial', 'none', 'off', 'refused', 'lost'].map(value => label(`command-sandbox:${value}`))).toEqual(['Full', 'Partial', 'Not sandboxed', 'Off', 'Commands refused', 'Commands stopped']);
+  expect(['full', 'partial', 'restricted', 'none', 'off', 'refused', 'lost'].map(value => label(`command-sandbox:${value}`))).toEqual(['Full', 'Partial', 'Partial', 'Not sandboxed', 'Off', 'Commands refused', 'Commands stopped']);
   expect(['landlock-abi-7', 'seatbelt', 'unavailable'].map(value => label(`command-sandbox:${value}`))).toEqual(['Not sandboxed', 'Not sandboxed', 'Not sandboxed']);
   expect(commandSandboxLabel(reportedCommandSandbox(['repositories']))).toBe('Unknown');
-  expect(['full', 'partial', 'refused'].some(value => commandSandboxWarns(reportedCommandSandbox([`command-sandbox:${value}`])))).toBe(false);
+  expect(['full', 'partial', 'restricted', 'refused'].some(value => commandSandboxWarns(reportedCommandSandbox([`command-sandbox:${value}`])))).toBe(false);
   expect(['none', 'off'].every(value => commandSandboxWarns(reportedCommandSandbox([`command-sandbox:${value}`])))).toBe(true);
+  // Where any project's work can run, part of it is not enough.
+  expect((['full', 'partial', 'restricted'] as const).map(value => [commandSandboxLabel(value, true), commandSandboxWarns(value, true)])).toEqual([['Full', false], ['Not enough for several projects', true], ['Not enough for several projects', true]]);
 });

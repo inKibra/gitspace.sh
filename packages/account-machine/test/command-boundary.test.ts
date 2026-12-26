@@ -19,7 +19,7 @@ import { serveSsh } from '../src/ssh-relay.js';
 import { WorkspaceHubTerminalCoordinator } from '../src/workspace-hub.js';
 import { WorkspaceGateway } from '../src/workspace-gateway.js';
 import { expiringTokenRemote } from './artifacts-server.js';
-import { applicable, attachment, boundaries, boundaryFixture, git, missing, removeBoundaryFixtures } from './boundary-fixture.js';
+import { applicable, attachment, boundaries, boundaryFixture, git, launchers, missing, removeBoundaryFixtures } from './boundary-fixture.js';
 
 const linux = process.platform === 'linux';
 // Where the boundary must be tested, a computer that can't apply it fails instead of skipping.
@@ -44,9 +44,10 @@ describe.skipIf(!applicable).each(boundaries)('%s boundary', (name, applied) => 
   test('a machine started inside it is told when the watch on its connections is taken', async () => {
     // The kernel gives a process one: a boundary that checks connections holds it for everything inside.
     await bash('true');
-    const launcher = (await readdir(join(state, 'sandbox'))).find(entry => entry.startsWith('launcher-')) ?? '';
-    await copyFile(join(state, 'sandbox', launcher), join(storefront.rootPath, 'probe'));
-    expect(await bash('chmod +x probe; ./probe --probe; rm -f probe')).toContain(`"watched":${!namespaces || applied.landlock === 0}`);
+    const launcher = (await readdir(launchers)).find(entry => entry.startsWith('launcher-')) ?? '';
+    await copyFile(join(launchers, launcher), join(storefront.rootPath, 'probe'));
+    // Before its sixth version Landlock keeps nobody from sockets without a file, so those connections are checked too.
+    expect(await bash('chmod +x probe; ./probe --probe; rm -f probe')).toContain(`"watched":${!namespaces || applied.landlock < 6}`);
   });
 
   test('a command works in its own checkout, temporary folder and home', async () => {
@@ -195,7 +196,7 @@ describe.skipIf(!applicable).each(boundaries)('%s boundary', (name, applied) => 
     expect(await bash(`echo hello | ${command} git@git.crumbco.example "git-upload-pack 'storefront.git'"`)).toBe('Exit code: 0\nhello\n');
     const refused = await bash(`echo hello | ${command} git@git.crumbco.example "git-upload-pack 'ledger.git'"`);
     expect(refused).toStartWith('Exit code: 128\n');
-    expect(refused).toContain('git.crumbco.example/ledger is not one of this workspace’s repositories');
+    expect(refused).toContain('git@git.crumbco.example:ledger.git is not one of this workspace’s repositories');
     expect(await bash(`${command} -o ProxyCommand=id git@git.crumbco.example "git-upload-pack 'storefront.git'"; ${command} git@git.crumbco.example "id"; true`)).not.toContain('uid=');
     expect((await readFile(join(state, 'git-identity/calls'), 'utf8')).trim().split('\n')).toHaveLength(1);
   });
@@ -497,7 +498,7 @@ test.skipIf(!linux)('a computer without a boundary runs commands as before, or r
   const none = { environmentRoot: folder, measured: { namespaces: false, landlock: 0, sockets: false, seatbelt: false }, shared: [], workspaceOf: () => null, temporaryFolder: async () => folder };
   try {
     expect(new CommandSandbox({ ...none, setting: 'on' }).workspace(folder)).toBeNull();
-    expect(() => new CommandSandbox({ ...none, setting: 'required' }).workspace(folder)).toThrow('set to run commands only in a sandbox');
+    expect(() => new CommandSandbox({ ...none, setting: 'required' }).workspace(folder)).toThrow('set to run commands only in the whole sandbox');
     // Moves between folders fail under Landlock's first version, and its second lets files outside be emptied.
     expect(sandboxLevel({ ...none.measured, landlock: 2, sockets: true })).toBe('none');
     expect(sandboxLevel({ ...none.measured, landlock: 4, sockets: true })).toBe('partial');

@@ -93,15 +93,34 @@ A new workspace's home folder is empty, or a copy of its [project's home](/envir
 | Label | Meaning |
 | --- | --- |
 | Full | The whole sandbox. A Mac tries all of it when its machine starts, and says Full only if every part held. |
-| Partial | Files, logins, keys and sockets are kept apart. On Linux the computer blocks private file views (Ubuntu 24.04 does until its administrator allows them): commands can still see other programs' names and command lines, and open the same user's other terminals and shared memory. On kernels before 6.12 they can also stop the same user's programs. On a Mac, its own check found another terminal, shared memory, an app's preferences or other files' names in reach. |
+| Partial | Files, logins, keys and sockets are kept apart, and commands can't change or signal what belongs to others. They can still see other programs' command lines and whether a file exists, and open the same user's other terminals and shared memory. On Ubuntu [one command](#the-whole-sandbox-on-ubuntu) makes it Full. On a Mac, its own check found one of these in reach. |
+| Not enough for several projects | The same as Partial, on a team machine, where any project's work can run. Keep the machine to one project until it says Full. |
 | Not sandboxed | The computer can apply no sandbox. Commands run as the machine's user and can reach every project, login and key on it. |
 | Off | An Owner or Admin turned it off, with the same effect. |
-| Commands refused | The computer can apply no sandbox, and an Owner or Admin set the machine to require one. |
+| Commands refused | The computer can't apply the whole sandbox, and an Owner or Admin set the machine to require it. |
 | Commands stopped | The computer could sandbox commands before, or could if GitSpace were started elsewhere, and can't now. It runs none until it can again: restart GitSpace from an ordinary terminal, not from inside another sandbox. An Owner or Admin can turn the sandbox off instead. |
 
 Owners and Admins choose **on**, **required** or **off** for a machine in **Settings > Machines**. A change applies to commands started afterwards.
 
+- **on** (the default): commands run in as much of the sandbox as the computer can apply.
+- **required**: commands run only where the label says **Full**. Choose it for a team machine whose projects must never share a computer without the whole sandbox.
+- **off**: no sandbox.
+
 On Linux the sandbox uses user, mount and PID namespaces with Landlock, and on macOS Seatbelt.
+
+### The whole sandbox on Ubuntu
+
+Ubuntu 23.10 and later let a program have its own view of files and processes only when an administrator allows that program. Until then GitSpace applies part of the sandbox. To allow GitSpace's launcher, run this once on the computer, as someone who may use `sudo`:
+
+```sh
+gitspace machine allow-full-sandbox
+```
+
+It writes one AppArmor profile to `/etc/apparmor.d` and loads it. Ubuntu's protection stays on for every other program. A running machine uses the whole sandbox within a minute, for commands started after that, and GitSpace updates keep it. Commands that already run stay as they started: restart a service or terminal to move it.
+
+The profile names the launcher by its folder, `~/.config/gitspace/machine/sandbox`. No workspace's command can write there. Another program of the machine's user could, and would get the same permission.
+
+To see the profile first, or load it with your own tools, use `gitspace machine allow-full-sandbox --print`. The command prints how to undo it.
 
 ### What it does not cover
 
