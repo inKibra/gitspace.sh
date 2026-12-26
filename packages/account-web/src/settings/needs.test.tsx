@@ -7,9 +7,9 @@ import { InboxSourcesContext } from '../inbox/index.js';
 import type { InboxSources } from '../inbox/model.js';
 import { NeedsBand, NeedsYouPage, useNeedAction } from './needs.js';
 
-const rpc = vi.hoisted(() => ({ save: vi.fn(), refresh: vi.fn() }));
+const rpc = vi.hoisted(() => ({ save: vi.fn(), refresh: vi.fn(), read: vi.fn() }));
 vi.mock('../rpc-client.js', () => ({ rpcClient: { secrets: { personal: { set: rpc.save } } }, stepUpRpcClient: vi.fn() }));
-vi.mock('../SynchronizationProvider.js', () => ({ useSynchronizationOwner: () => ({ channel: () => ({ refresh: rpc.refresh }) }), useSynchronizedResource: vi.fn(), useAccountDirectorySnapshot: vi.fn(), useViewer: vi.fn() }));
+vi.mock('../SynchronizationProvider.js', () => ({ useSynchronizationOwner: () => ({ channel: () => ({ refresh: rpc.refresh }) }), useSynchronizedResource: rpc.read, useAccountDirectorySnapshot: vi.fn(), useViewer: vi.fn() }));
 
 const projects = [{ id: 'riverbend', name: 'Riverbend Bakery' }, { id: 'storefront', name: 'Storefront' }, { id: 'ovens', name: 'Oven Ops' }];
 const need = (id: string, changes: Partial<SettingsNeed> = {}): SettingsNeed => ({ id, page: 'secrets', item: null, projectIds: null, since: null, title: id, text: 'It waits.', note: null, action: { label: 'Open…', does: 'read' }, more: null, ask: null, waitsFor: null, ...changes });
@@ -21,6 +21,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   if (!('getAnimations' in Element.prototype)) Object.defineProperty(Element.prototype, 'getAnimations', { configurable: true, value: () => [] });
   for (const mock of Object.values(rpc)) mock.mockReset();
+  rpc.read.mockReturnValue({ value: {} });
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
@@ -85,6 +86,21 @@ it('lists every page’s rows with where each belongs, and says when there are n
   root = createRoot(container);
   await show([], 'needs', '', ['machines', 'GitHub']);
   expect(container.textContent).toContain('GitSpace couldn’t read what waits under machines, GitHub.');
+  expect(container.textContent).not.toContain('Nothing needs you.');
+  await press(button('Try again'));
+  expect(rpc.refresh).toHaveBeenCalledOnce();
+});
+
+it('never says that nothing waits before the list is read, or when it can’t be', async () => {
+  rpc.read.mockReturnValue({});
+  await show([], 'needs');
+  expect(container.textContent).toContain('Loading what needs you…');
+  expect(container.textContent).not.toContain('Nothing needs you.');
+  await act(() => root.unmount());
+  root = createRoot(container);
+  rpc.read.mockReturnValue({ transportError: new Error('The server response could not be read.') });
+  await show([], 'needs');
+  expect(container.textContent).toContain('GitSpace couldn’t read what waits for you.');
   expect(container.textContent).not.toContain('Nothing needs you.');
   await press(button('Try again'));
   expect(rpc.refresh).toHaveBeenCalledOnce();

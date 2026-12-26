@@ -6,7 +6,7 @@ import type { NeedPage, NeedPart, SettingsNeed } from '@gitspace/protocol/needs-
 import { Button } from '@gitspace/ui';
 import { useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { EmptyState } from '../GitSpaceShell.js';
-import { InboxSourcesContext, useRefreshNeedsYou } from '../inbox/data.js';
+import { InboxSourcesContext, useNeedsYouRead, useRefreshNeedsYou } from '../inbox/data.js';
 import { navigateProductUrl, settingsForUrl, SETTINGS_DO_PARAM, SETTINGS_ITEM_PARAM, SETTINGS_PAGE_LABELS } from '../routes.js';
 import { rpcClient } from '../rpc-client.js';
 import { SettingsCanvas, Term, useAddressParam, useChangeLine, useSettingsProject, type SettingsHeading } from './frame.js';
@@ -164,15 +164,17 @@ export function NeedsBand({ page, projects }: { page: NeedPage; projects: Projec
 /** Settings › Needs you: every row, whatever page it belongs to. */
 export function NeedsYouPage({ heading, projects }: { heading: SettingsHeading; projects: Projects }) {
   const { rows, waiting, unread } = useSettingsNeeds();
-  const refresh = useRefreshNeedsYou();
+  const refresh = useRefreshNeedsYou(), read = useNeedsYouRead();
+  const problem = read === 'failed' ? 'GitSpace couldn’t read what waits for you.' : unread.length ? `GitSpace couldn’t read what waits under ${unread.join(', ')}. Something may be missing here.` : null;
   const { project, pick, picker } = useSettingsProject(projects);
   const { line, said } = useChangeLine((error) => refusalOf(error, 'Undo the change'));
   const here = rows.filter((need) => needIn(need, project)), more = rows.length - here.length, asked = waiting.filter((need) => needIn(need, project));
   const name = projects.find(({ id }) => id === project)?.name;
   return <SettingsCanvas {...heading} picker={picker} line={line}>
-    {unread.length ? <div className="mb-4 flex flex-col items-start gap-2"><FlowError>GitSpace couldn’t read what waits under {unread.join(', ')}. Something may be missing here.</FlowError><Button variant="tertiary" size="compact" onClick={() => void refresh()}>Try again</Button></div> : null}
+    {problem ? <div className="mb-4 flex flex-col items-start gap-2"><FlowError>{problem}</FlowError><Button variant="tertiary" size="compact" onClick={() => void refresh()}>Try again</Button></div> : null}
     {here.length ? <NeedList title="Needs you" tone="amber" needs={here} projects={projects} full onSaved={(secret) => said(`Your ${secret} is saved. ${rows.length > 1 ? `${rows.length - 1} left.` : 'Nothing else needs you.'}`)} />
-      : unread.length ? null : <EmptyState title={`Nothing needs you${name === undefined ? '' : ` in ${name}`}.`} description="When an agent or a project waits for you, it appears here." />}
+      : read === 'reading' ? <EmptyState title="Loading what needs you…" />
+      : problem ? null : <EmptyState title={`Nothing needs you${name === undefined ? '' : ` in ${name}`}.`} description="When an agent or a project waits for you, it appears here." />}
     {more ? <p className="my-3 text-caption text-muted-foreground">{more} more in other projects. <button type="button" className="underline underline-offset-2" onClick={() => pick(null)}>Show</button></p> : null}
     {asked.length ? <NeedList title="Waiting for others" tone="gray" needs={asked} projects={projects} full /> : null}
   </SettingsCanvas>;

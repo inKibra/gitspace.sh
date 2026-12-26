@@ -30,6 +30,12 @@ export function useRefreshNeedsYou(): () => Promise<void> {
   return () => owner.channel(NEEDS_YOU, needsYouSource).refresh();
 }
 
+/** Whether what needs the viewer has been read: `failed` when it couldn't be, and nothing is known from before. */
+export function useNeedsYouRead(): 'read' | 'reading' | 'failed' {
+  const { value, transportError } = useSynchronizedResource(NEEDS_YOU, needsYouSource);
+  return value !== undefined ? 'read' : transportError ? 'failed' : 'reading';
+}
+
 /** Machines whose offline row the person dismissed, kept in this browser until the machine is online again. */
 const DISMISSED_KEY = 'gitspace.inbox.dismissed-machines';
 const dismissedListeners = new Set<() => void>();

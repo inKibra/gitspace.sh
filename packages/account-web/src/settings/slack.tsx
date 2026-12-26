@@ -15,7 +15,7 @@ import { useNeedAction } from './needs.js';
 import { dateText, Fold, makeChange, valueOf } from './page-parts.js';
 import type { SettingsPageProps } from './props.js';
 import { CopyManifest, READING_KINDS, SlackDialog, type SlackFlow } from './slack-flows.js';
-import { Callout, FlowError, Hint, Pill, refusalOf, Row, Rows, Section } from './team-kit.js';
+import { FlowError, Hint, Pill, refusalOf, Row, Rows, Section } from './team-kit.js';
 
 /** What GitSpace uses each Slack permission of its manifest for. */
 const SCOPE_REASONS: ReadonlyArray<readonly [string, string]> = [
