@@ -1534,7 +1534,7 @@ function AccountPeople() {
     if (!personId || !viewer) return;
     let current = true;
     const own = personId === viewer.principalId;
-    void Promise.all([rpcClient.people.get({ principalId: personId }), rpcClient.people.connections({ principalId: personId }), own ? rpcClient.people.notices({}) : null]).then(([read, connected, notices]) => {
+    void Promise.all([rpcClient.people.get({ principalId: personId }), rpcClient.people.connections({ principalId: personId }), own ? rpcClient.people.notices({ signInLinks: true }) : null]).then(([read, connected, notices]) => {
       if (!current) return;
       if (read.status === 'error') setPageError(refusalOf(read.error, 'Open this person'));
       else if (connected.status === 'error') setPageError(refusalOf(connected.error, 'Read what they connected'));

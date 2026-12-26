@@ -11,6 +11,10 @@ import { refusalOf } from './team-kit.js';
 export function dateText(at: string | number): string {
   return new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 }
+/** A day with its time, for something that begins or ends within days: 17 Oct, 14:05. */
+export function momentText(at: string | number): string {
+  return new Date(at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+}
 
 /** What few people need: `label` alone until it is pressed. */
 export function Fold({ label, children }: { label: string; children: ReactNode }) {

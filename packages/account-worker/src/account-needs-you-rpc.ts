@@ -20,8 +20,9 @@ import { needsSources } from './needs-you/sources.js';
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
 /** The open rows for `viewer` (an Owner or Admin for `staff`, a Lead of `leadsOf`, or one of `principals`), their
- * notices not yet cleared, and everybody on the team, its bots and those who left. */
-export async function needsYouFor(env: Env, userId: string, viewer: ProjectViewer): Promise<{ items: NeedsYouItem[]; notices: PrincipalNotice[]; people: readonly PersonView[] }> {
+ * notices not yet cleared, those about sign-in links only with `signInLinks`, and everybody on the team, its bots and
+ * those who left. */
+export async function needsYouFor(env: Env, userId: string, viewer: ProjectViewer, signInLinks = false): Promise<{ items: NeedsYouItem[]; notices: PrincipalNotice[]; people: readonly PersonView[] }> {
   const vault = accountObject(env.CREDENTIALS, userId);
   const index = accountObject(env.USER_PROJECTS, userId);
   /** Whether the viewer leads a project (Owners lead every project), read once per project. */
@@ -33,7 +34,7 @@ export async function needsYouFor(env: Env, userId: string, viewer: ProjectViewe
     leads.set(projectId, read);
     return read;
   };
-  const [rows, notices, people] = await Promise.all([vault.openAttention(), vault.principalNotices(viewer.principalId, 'uncleared'), vault.teamPeople()]);
+  const [rows, notices, people] = await Promise.all([vault.openAttention(), vault.principalNotices(viewer.principalId, 'uncleared', signInLinks), vault.teamPeople()]);
   const names = new Map(people.map((person) => [person.principalId, person.displayName ?? person.email ?? person.principalId]));
   // A script row is for whoever could approve its version for the requested scope now (their role there, then every
   // secret it uses), read in one call for the list; for those it was forwarded to or who are asked about it, while they
@@ -103,9 +104,9 @@ export async function needsYouFor(env: Env, userId: string, viewer: ProjectViewe
 export function needsYouCloudProcedures(env: Env, userId: string, viewer: ProjectViewer) {
   const server = serverRpc.context<GitSpaceRpcContext>();
   const vault = accountObject(env.CREDENTIALS, userId);
-  const list = server.implement(listNeedsYouContract).handler(async ({ errors }) => {
+  const list = server.implement(listNeedsYouContract).handler(async ({ input, errors }) => {
     try {
-      const { items, notices, people } = await needsYouFor(env, userId, viewer);
+      const { items, notices, people } = await needsYouFor(env, userId, viewer, input.signInLinks ?? false);
       return ok({ items, notices, ...await settingsNeeds(new NeedsReader(env, userId, viewer, people), needsSources(items)) });
     }
     catch (error) { return err(errors.OperationFailed({ operation: 'read Needs you', message: message(error) })); }

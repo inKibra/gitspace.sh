@@ -2686,8 +2686,10 @@ export const deleteLeftStoredContract = gitspaceRpc
   .mutation();
 /** A link that signs a person of the team who has no passkey left in on one browser, once, within a day
  * (`SIGN_IN_LINK_TTL_MS`), so they can add a new passkey. For Owners. `invite`: a browser invitation the caller's browser
- * signed, as for `invites.create`; it takes a `team.sign-in-link.create` step-up naming the person and its invite id. A new
- * link ends the one before, and so does a passkey added meanwhile. The audit log names who made it. */
+ * signed, as for `invites.create`; it takes a `team.sign-in-link.create` step-up naming the person and its invite id. After
+ * somebody else ended their last passkey it takes another Owner or the recovery key for a while (`SignInLinkWaitCodec`).
+ * A new link ends the one before, and so does a passkey added meanwhile. Every Owner and the person get a notice when it is
+ * made and when it is used; the audit log names who made it, for the browser that joined by it too. */
 export const createSignInLinkContract = gitspaceRpc
   .procedure()
   .input(wire.object({ principalId: wire.string, invite: wire.string }))
@@ -2744,21 +2746,33 @@ export const listPresenceContract = gitspaceRpc
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
 const PersonCredentialKindCodec = wire.enum(['device', 'passkey', 'mcp-client', 'plugin']);
+/** Somebody else ended a person's last passkey: until `until`, a sign-in link for them takes one of `owners`, each another
+ * Owner than `endedBy`, or the recovery key's confirmation. `owners` is empty while nobody counts as a second person: they
+ * and `endedBy` need to have had their team roles for `SIGN_IN_LINK_WAIT_MS`. `endedBy`: null when it wasn't recorded. */
+export const SignInLinkWaitCodec = wire.object({
+  until: wire.string,
+  endedBy: wire.nullable(wire.object({ principalId: wire.string, name: wire.string })),
+  owners: wire.array(wire.object({ principalId: wire.string, name: wire.string })),
+});
+export type SignInLinkWait = InputOf<typeof SignInLinkWaitCodec>;
 /** What a person has connected, each revocable from their page. `devices`: their active browsers and other device
  * grants, `lastUsed` when a tab of theirs last connected, `current` for the device asking. `mcpClients`: their MCP
  * connections (`oauth` when the client signed in through OAuth; `projectIds` its slice, null for the whole account).
- * `pluginSignIns`: their Composio plugins, and plugins holding an OAuth sign-in. */
+ * `pluginSignIns`: their Composio plugins, and plugins holding an OAuth sign-in. `signInLinkWait`: why a sign-in link for
+ * them has to wait, null when it doesn't; only when asked for. */
 export const PersonConnectionsCodec = wire.object({
   devices: wire.array(wire.object({ deviceId: wire.string, kind: wire.enum(['browser', 'client']), label: wire.string, boundAt: wire.string, lastUsed: wire.nullable(wire.string), current: wire.boolean })),
   passkeys: wire.array(wire.object({ credentialId: wire.string, label: wire.string, createdAt: wire.string, lastUsedAt: wire.nullable(wire.string) })),
   mcpClients: wire.array(wire.object({ connectionId: wire.string, label: wire.string, capabilities: wire.array(wire.string), projectIds: wire.nullable(wire.array(wire.string)), createdAt: wire.string, expiresAt: wire.nullable(wire.string), oauth: wire.boolean })),
   pluginSignIns: wire.array(wire.object({ connectionId: wire.string, label: wire.string, via: wire.enum(['composio', 'oauth']), status: wire.string })),
+  signInLinkWait: wire.optional(wire.nullable(SignInLinkWaitCodec)),
 });
 export type PersonConnections = InputOf<typeof PersonConnectionsCodec>;
-/** Anyone reads their own; another person's takes Manage the team. */
+/** Anyone reads their own; another person's takes Manage the team. `signInLink` asks for `signInLinkWait` too, which pages
+ * and clients of the releases before it don't know. */
 export const getPersonConnectionsContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ principalId: wire.string }))
+  .input(wire.object({ principalId: wire.string, signInLink: wire.optional(wire.boolean) }))
   .output(PersonConnectionsCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
@@ -2802,11 +2816,17 @@ export const PrincipalNoticeCodec = wire.union([
   wire.object({ ...noticeBase, kind: wire.literal('chromes.unpaired'), count: wire.integer({ min: 1 }) }),
   /** The actor, an Owner or Admin, unpaired the reader's own Chrome `name`. */
   wire.object({ ...noticeBase, kind: wire.literal('chrome.unpaired'), name: wire.string }),
+  /** To each Owner and to `person` themself (`yours`): the actor made a sign-in link for them, or `browser` signed in as
+   * them with it. */
+  wire.object({ ...noticeBase, kind: wire.literal('sign-in-link.made'), person: wire.object({ principalId: wire.string, name: wire.string }), yours: wire.boolean }),
+  wire.object({ ...noticeBase, kind: wire.literal('sign-in-link.used'), person: wire.object({ principalId: wire.string, name: wire.string }), yours: wire.boolean, browser: wire.string }),
 ]);
 export type PrincipalNotice = InputOf<typeof PrincipalNoticeCodec>;
+/** `signInLinks` asks for the `sign-in-link.*` notices too: pages and clients of the releases before them can't read a
+ * list that holds one, and get the others. */
 export const listPrincipalNoticesContract = gitspaceRpc
   .procedure()
-  .input(wire.object({}))
+  .input(wire.object({ signInLinks: wire.optional(wire.boolean) }))
   .output(wire.array(PrincipalNoticeCodec))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
@@ -2912,10 +2932,10 @@ export type NeedsYouItem = InputOf<typeof NeedsYouItemCodec>;
 /** The caller's Needs-you rows, oldest first, and their notices not yet cleared, newest first. Who a row is for is
  * read against the account's roles and the project's Leads now, so a new Lead sees open rows and a demoted Admin stops.
  * `settings`: what waits for them in Settings (`SettingsNeedCodec`), rows of `items` that are fixed there included.
- * `unread`: the parts of `settings` that could not be read just now. */
+ * `unread`: the parts of `settings` that could not be read just now. `signInLinks` as for `people.notices`. */
 export const listNeedsYouContract = gitspaceRpc
   .procedure()
-  .input(wire.object({}))
+  .input(wire.object({ signInLinks: wire.optional(wire.boolean) }))
   .output(wire.object({ items: wire.array(NeedsYouItemCodec), notices: wire.array(PrincipalNoticeCodec), settings: wire.array(SettingsNeedCodec), unread: wire.array(wire.enum(NEED_PARTS)) }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();

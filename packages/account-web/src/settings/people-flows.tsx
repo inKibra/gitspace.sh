@@ -7,12 +7,12 @@ import type { AutomationView } from '@gitspace/protocol/automations-contract';
 import { botHandleRefusal, botRoleRefusal, handleFor, sponsorRefusal } from '@gitspace/protocol/bots';
 import { GitHubLoginSchema } from '@gitspace/protocol/github';
 import type { CutOff } from '@gitspace/protocol/people-contract';
-import type { PersonConnections, PersonView, ProjectRoleView, TeamInvite } from '@gitspace/protocol/rpc-contract';
+import type { PersonConnections, PersonView, ProjectRoleView, SignInLinkWait, TeamInvite } from '@gitspace/protocol/rpc-contract';
 import { ACCOUNT_ROLES, PUBLIC_EMAIL_DOMAINS, accountChangeNeedsStepUp, accountRoleName, allowedDomainRefusal, allowedEntryLabel, isAccountRole, procedureStepUp, whyAccount, whyChangeMemberRole, type AccountRole } from '@gitspace/protocol/teams';
 import { signSignInLink, signTeamInvitation, type SignedTeamInvitation } from '../browser-enrollment.js';
 import { rpcClient } from '../rpc-client.js';
 import { stepUpErrorMessage } from '../StepUpPrompt.js';
-import { valueOf } from './page-parts.js';
+import { momentText, valueOf } from './page-parts.js';
 import { activePeople, askTeam, isManager, leadsAlone, managesMembers, memberIn, ownersText, projectName, roleView, useSceneChange, whyInProject, type PeopleScene } from './people-scene.js';
 import { AutomationReview, Choose, DialogRows, HeirRows, LinkShown, PickField, ProjectRoles, Tick, choiceOf, runsTheSame, useChromesOf, useHeirs } from './people-parts.js';
 import { inviteSays, joined, plural, projectRole, roleDoes, teamGains, withArticle } from './people-words.js';
@@ -295,10 +295,19 @@ export function RemovePersonDialog({ scene, person, onClose }: DialogProps & { p
   </PasskeyDialog>;
 }
 
+/** Makes a link that signs someone without a passkey in. While it has to wait for the viewer (`signInLinkWait`), it says
+ * until when and offers the two ways that don't: another Owner, and the recovery key. */
 export function SignInLinkDialog({ scene, person, onClose }: DialogProps & { person: PersonView }) {
   const name = firstName(person);
   const signing = useSignedLink(scene, signSignInLink);
   const [link, setLink] = useState<string | null>(null);
+  // Undefined until it is read. The server decides again: when it can't be read, its refusal says the same.
+  const [wait, setWait] = useState<SignInLinkWait | null | undefined>(undefined);
+  useEffect(() => {
+    let live = true;
+    void rpcClient.people.connections({ principalId: person.principalId, signInLink: true }).then((answer) => { if (live) setWait(answer.status === 'ok' ? answer.value.signInLinkWait ?? null : null); });
+    return () => { live = false; };
+  }, [person.principalId]);
   const input = { principalId: person.principalId, invite: signing.signed?.token ?? '' };
   const change = useSceneChange(scene, {
     action: signing.signed ? procedureStepUp('people.signInLink', input)?.action ?? null : null, operation: `Make a sign-in link for ${name}`,
@@ -306,9 +315,25 @@ export function SignInLinkDialog({ scene, person, onClose }: DialogProps & { per
     done: (made) => { setLink(made.link); return { text: `${name} has a sign-in link.` }; },
   });
   if (link !== null) return <LinkShown id="sign-in-link-made" title={`A sign-in link for ${name}`} link={link} hint={`It works once, for one day, and isn’t shown again. ${name} adds a new passkey with it.`} onClose={onClose} />;
-  return <PasskeyDialog id="sign-in-link" title={`Make a sign-in link for ${name}?`} label="Make link" passkey change={change} ready={signing.signed !== null} onClose={onClose}>
+  const about = <>
     <p className="text-body text-foreground">Whoever has the link signs in as {name}, so make sure it reaches them.</p>
+    <Hint>Every Owner is told when you make it and when it is used, and so is {name} once they are in. The audit log records the sign-in as made by you.</Hint>
     {signing.error ? <FlowError>{signing.error}</FlowError> : null}
+  </>;
+  const ended = wait ? `${wait.endedBy === null ? 'Somebody' : wait.endedBy.principalId === scene.viewer.principalId ? 'You' : wait.endedBy.name} ended ${name}’s last passkey` : '';
+  if (wait && !wait.owners.some(({ principalId }) => principalId === scene.viewer.principalId)) return <FlowDialog id="sign-in-link" title={`A sign-in link for ${name}`} onClose={onClose} footer={<Button variant="ghost" onClick={onClose}>Close</Button>}>
+    <Callout warn title={`You can make it from ${momentText(wait.until)}.`}><span>{ended}. For three days after that, it takes two people to sign them in again.</span></Callout>
+    <Facts title="Until then" items={[
+      wait.owners.length ? `Ask ${joined(wait.owners.map((owner) => owner.name), 'or')}: another Owner can make it now` : 'No other Owner can make it now: it takes one who has been an Owner for three days',
+      'Or make it yourself with the team’s recovery key, below',
+    ]} />
+    {about}
+    {change.prompt}
+    {change.error ? <FlowError>{change.error}</FlowError> : null}
+  </FlowDialog>;
+  return <PasskeyDialog id="sign-in-link" title={`Make a sign-in link for ${name}?`} label="Make link" passkey change={change} ready={signing.signed !== null && wait !== undefined} onClose={onClose}>
+    {wait ? <Callout title={`${ended}.`}><span>You are another Owner, so you can make the link now. Ask {name} first whether they need it.</span></Callout> : null}
+    {about}
   </PasskeyDialog>;
 }
 
@@ -322,7 +347,7 @@ export function LostDeviceDialog({ scene, person, connections, onLink, onClose }
   const browsers = connections.devices.filter((device) => device.kind === 'browser' && !device.current);
   const [device, setDevice] = useState('');
   const [ticked, setTicked] = useState<ReadonlySet<string>>(() => new Set());
-  const [link, setLink] = useState(true);
+  const [link, setLink] = useState(false);
   const things: { kind: keyof CutOff; id: string; label: string; what: string }[] = [
     ...connections.devices.filter(({ current }) => !current).map((entry) => ({ kind: 'devices' as const, id: entry.deviceId, label: entry.label, what: entry.kind === 'browser' ? 'Browser' : 'App' })),
     ...connections.passkeys.map((entry) => ({ kind: 'passkeys' as const, id: entry.credentialId, label: entry.label, what: 'Passkey' })),

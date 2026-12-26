@@ -3,7 +3,7 @@ import type { PersonConnections, PersonPresence, PersonView } from '@gitspace/pr
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { PeoplePage, PersonPage, type PersonPageProps } from './PeoplePage.js';
+import { noticeTitle, PeoplePage, PersonPage, type PersonPageProps } from './PeoplePage.js';
 
 let root: Root;
 let container: HTMLDivElement;
@@ -99,4 +99,12 @@ it('shows an Admin an Owner\'s connections with every Revoke refused, and a pers
   await act(() => root.render(<PersonPage {...page({ viewer: { principalId: member.principalId, accountRole: 'member' }, notices: [{ id: 1, at: '2026-11-30T11:00:00Z', actor: 'Ada', kind: 'credential.revoked', credential: { kind: 'device', label: 'Laptop' } }] })} />));
   expect(container.textContent).toContain('Ada revoked your device Laptop');
   expect(revoke('Laptop').disabled).toBe(false);
+});
+
+it('says who made a sign-in link and for whom, to the Owners and to the person it signs in', () => {
+  const link = { id: 1, at: '2026-11-30T11:00:00Z', actor: 'Ines', person: { principalId: 'theo', name: 'Theo' } };
+  expect([false, true].flatMap((yours) => [noticeTitle({ ...link, yours, kind: 'sign-in-link.made' }), noticeTitle({ ...link, yours, kind: 'sign-in-link.used', browser: 'New laptop' })])).toEqual([
+    'Ines made a sign-in link for Theo: it signs one browser in as them', 'New laptop signed in as Theo with the link Ines made',
+    'Ines made a link that signs one browser in as you, for when you have no passkey', 'New laptop signed in as you with the link Ines made; if that wasn’t you, revoke it in Settings › Passkeys and devices',
+  ]);
 });

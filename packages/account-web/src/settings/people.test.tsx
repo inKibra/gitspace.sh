@@ -11,6 +11,7 @@ import { DEFAULT_PROJECT_ROLES, PROJECT_PERMISSIONS, TEAM_INVITE_TTL_MS, type Ac
 import type { BrowserDevice } from '../device.js';
 import type * as LiveNotices from '../live-notices.js';
 import type * as Passkeys from '../passkeys.js';
+import { momentText } from './page-parts.js';
 import { PeopleSettings } from './people.js';
 import { ABILITIES } from './people-words.js';
 
@@ -519,7 +520,11 @@ it('asks no GitHub login while nobody can join with GitHub, or when GitSpace kno
   expect(dialog()?.textContent).toContain('Ines can’t join with GitHub again. An invite still works');
 });
 
-it('cuts off exactly what is ticked of a lost device, and offers a sign-in link when the last passkey went', async () => {
+/** Until when the viewer can't make Mina a sign-in link, who ended her last passkey, and which Owners can now. */
+const linkWait = (endedBy: { principalId: string; name: string } | null, ...owners: { principalId: string; name: string }[]) => ({ until: '2026-12-03T14:05:00.000Z', endedBy, owners });
+const [mayaPark, inesFaro] = [{ principalId: 'maya', name: 'Maya Park' }, { principalId: 'ines', name: 'Ines Faro' }];
+
+it('cuts off exactly what is ticked of a lost device, and goes on to a sign-in link with the recovery key when asked to', async () => {
   answers('people.cutOff', { principalId: 'mina', passkeysLeft: 0, failed: ['minas-laptop'] });
   await render();
   await open('mina');
@@ -529,21 +534,71 @@ it('cuts off exactly what is ticked of a lost device, and offers a sign-in link 
   await tick('Mina’s Chrome');
   await tick('Mina’s passkey');
   expect(dialog()?.textContent).toContain('This is Mina’s last passkey.');
+  expect(dialog()?.textContent).toContain('Since you end it, only another Owner can make Mina a sign-in link in the next three days, or you with the recovery key.');
+  const next = dialog()?.querySelector<HTMLElement>('[role="switch"]');
+  expect(next?.getAttribute('aria-checked')).toBe('false');
+  await press(next);
+  answers('people.connections', { ...connections, passkeys: [], signInLinkWait: linkWait(mayaPark) });
   await click('Cut it off with passkey');
   const cut = { devices: ['d-laptop'], passkeys: ['key-1'], mcpClients: [], machines: ['minas-laptop'], chromes: ['chrome-mina'] };
   expect(rpc.requestStepUp).toHaveBeenCalledWith(expect.objectContaining({ purpose: 'team.device.lost', targets: ['mina', cutOffDigest(cut)] }));
   expect(rpc.calls.find(({ path }) => path === 'people.cutOff')).toEqual({ path: 'people.cutOff', input: { principalId: 'mina', ...cut }, proof: 'proof' });
   expect(line()).toContain('Mina’s laptop could not be');
-  expect(dialog()?.textContent).toContain('Make a sign-in link for Mina?');
+  expect(dialog()?.textContent).toContain('You ended Mina’s last passkey.');
 });
 
-it('makes a sign-in link for one day for somebody without a passkey', async () => {
+it('offers no link after a revoked last passkey unless asked, and tells an Admin who can make one', async () => {
+  answers('people.revoke', { kind: 'passkey', id: 'key-1', revokedAt: stamp });
+  await render();
+  await open('mina');
+  await click('Revoke Mina’s passkey…');
+  expect(dialog()?.textContent).toContain('only another Owner can make Mina a sign-in link in the next three days');
+  await click('Revoke with passkey');
+  expect(dialog()).toBeNull();
+  // The panel stays open.
+  await renderAs('theo', 'admin');
+  await click('Revoke Mina’s passkey…');
+  expect(dialog()?.textContent).toContain('An Owner who didn’t end it can make them a sign-in link.');
+  expect(dialog()?.querySelector('[role="switch"]')).toBeNull();
+});
+
+it('says until when a sign-in link waits for whoever ended the last passkey, and takes the recovery key instead', async () => {
+  answers('people.list', people.map((entry) => entry.principalId === 'mina' ? { ...entry, passkeys: 0 } : entry));
+  answers('people.connections', { ...connections, passkeys: [], signInLinkWait: linkWait(mayaPark, inesFaro) });
+  answers('people.signInLink', { principalId: 'mina', link: 'https://crumbco.gitspace.sh/#enroll=one-day', expiresAt: stamp });
+  rpc.requestStepUp.mockImplementation(async (action: unknown) => ({ action, required: true, passkeyAvailable: true, expiresAt: Date.now() + 120_000, withPasskey: async () => 'proof', withRecoveryKey: async () => 'recovery proof' }));
+  await render();
+  await open('mina');
+  await click('Make a sign-in link…');
+  await vi.waitFor(async () => { await settle(); expect(dialog()?.querySelector('input[type="password"]')).not.toBeNull(); });
+  expect(dialog()?.textContent).toContain(`You can make it from ${momentText('2026-12-03T14:05:00.000Z')}.`);
+  expect(dialog()?.textContent).toContain('You ended Mina’s last passkey.');
+  expect(dialog()?.textContent).toContain('Ask Ines Faro: another Owner can make it now');
+  expect(button('Make link with passkey')).toBeUndefined();
+  await type('Recovery key', 'gsr_key');
+  await click('Confirm with recovery key');
+  expect(rpc.calls.find(({ path }) => path === 'people.signInLink')?.proof).toBe('recovery proof');
+  expect(dialog()?.innerHTML).toContain('#enroll=one-day');
+});
+
+it('lets another Owner make the link at once, saying who ended the last passkey', async () => {
+  answers('people.list', people.map((entry) => entry.principalId === 'mina' ? { ...entry, passkeys: 0 } : entry));
+  answers('people.connections', { ...connections, passkeys: [], signInLinkWait: linkWait(inesFaro, mayaPark) });
+  await render();
+  await open('mina');
+  await click('Make a sign-in link…');
+  await offered('Make link with passkey');
+  expect(dialog()?.textContent).toContain('Ines Faro ended Mina’s last passkey.You are another Owner, so you can make the link now.');
+});
+
+it('makes a sign-in link for one day for somebody without a passkey, saying who is told', async () => {
   answers('people.list', people.map((entry) => entry.principalId === 'mina' ? { ...entry, passkeys: 0 } : entry));
   answers('people.signInLink', { principalId: 'mina', link: 'https://crumbco.gitspace.sh/#enroll=one-day', expiresAt: stamp });
   await render();
   await open('mina');
   await click('Make a sign-in link…');
   await offered('Make link with passkey');
+  expect(dialog()?.textContent).toContain('Every Owner is told when you make it and when it is used, and so is Mina once they are in.');
   await click('Make link with passkey');
   const input = rpc.calls.find(({ path }) => path === 'people.signInLink')?.input;
   const signed = decodeDeviceInviteToken(typeof input === 'object' && input !== null && 'invite' in input && typeof input.invite === 'string' ? input.invite : '');

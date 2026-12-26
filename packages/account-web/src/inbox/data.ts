@@ -22,7 +22,7 @@ const NO_SPONSORS: ReadonlyMap<string, string | null> = new Map();
 const incidentsSource = liveState('inbox:storage-incidents', [accountLiveKey('storage-incidents')], signal => rpcClient.storageIncidents.list({}, { signal }));
 const NEEDS_YOU = 'inbox:needs-you';
 /** A changed inference profile may stop work, or let it go on. */
-const needsYouSource = liveState(NEEDS_YOU, [accountLiveKey('needs-you'), accountLiveKey('inference')], signal => rpcClient.needsYou.list({}, { signal }));
+const needsYouSource = liveState(NEEDS_YOU, [accountLiveKey('needs-you'), accountLiveKey('inference')], signal => rpcClient.needsYou.list({ signInLinks: true }, { signal }));
 const NOTHING_WAITS: InboxSources['needsYou'] = { items: [], notices: [], settings: [], unread: [] };
 /** Reads again what needs the viewer, after they dealt with some of it here. */
 export function useRefreshNeedsYou(): () => Promise<void> {

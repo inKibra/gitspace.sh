@@ -176,8 +176,8 @@ import { hostnameServesWorkspace } from './service-access.js';
 import { accountChangeNeedsStepUp, allowedDomainRefusal, allowedEntryLabel, credentialRevokeNeedsStepUp, inviteEmailRefusal, isAccountRole, lastOwnerRefusal, seesMachine, TEAM_INVITE_TTL_MS, whyAccount, whyChangeAccountRole, whyRevokeCredential, type AccountRole, type PersonCredentialKind } from '@gitspace/protocol/teams';
 import { API_CLIENT_CUTOVER_MS, API_CLIENTS_ENDED, BLOCKED_SIGNIN_TTL_MS, BLOCKED_WARNING_MS, apiClientCutoverStage, botAccountRoleRefusal, botHandleRefusal, botSignInRefusal, botSignInStage, sponsorLapse, sponsorRefusal, SponsorUseSchema, type BotBlockReason } from '@gitspace/protocol/bots';
 import { AuditDetailSchema, auditEntry, isAuditAction, SYSTEM_ACTOR, type AuditChange, type AuditEntry } from '@gitspace/protocol/audit';
-import { CUT_OFF_KINDS, cutOffDigest, LEFT_STEPS, SIGN_IN_LINK_TTL_MS, type CutOff, type LeftStep } from '@gitspace/protocol/people-contract';
-import type { AllowedDomain, PersonConnections, PersonView, PrincipalNotice, TeamInvite } from '@gitspace/protocol/rpc-contract';
+import { CUT_OFF_KINDS, cutOffDigest, LEFT_STEPS, SIGN_IN_LINK_TTL_MS, SIGN_IN_LINK_WAIT_MS, type CutOff, type LeftStep } from '@gitspace/protocol/people-contract';
+import type { AllowedDomain, PersonConnections, PersonView, PrincipalNotice, SignInLinkWait, TeamInvite } from '@gitspace/protocol/rpc-contract';
 import { applyTeamJoins } from './account-team-rpc.js';
 import { machineProviderFor } from './machine-providers.js';
 import { releaseMachineAttachments } from './runtime-machine-loss.js';
@@ -427,6 +427,8 @@ const profileDeclinedNoticeDetailSchema = z.object({ profile: z.object({ name: z
 const chromesUnpairedNoticeDetailSchema = z.object({ count: z.number().int().positive() });
 /** A `chrome.unpaired` notice's detail: the name of the reader's Chrome that was unpaired. */
 const chromeUnpairedNoticeDetailSchema = z.object({ name: z.string() });
+/** A `sign-in-link.made` or `sign-in-link.used` notice's detail: whom the link signs in, and the browser it did on. */
+const signInLinkNoticeDetailSchema = z.object({ person: z.object({ principalId: z.string(), name: z.string() }), browser: z.string().nullable() });
 /** A handle or note notice's detail, by kind (TEAMS-DESIGN §6). */
 const handleNoticeDetailSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('handle.requested'), workspace: noticeWorkspaceSchema, note: z.string() }),
@@ -1047,6 +1049,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       if (!principalColumns.some(column => column.name === 'former_sponsor')) this.ctx.storage.sql.exec('ALTER TABLE principals ADD COLUMN former_sponsor TEXT');
       if (!principalColumns.some(column => column.name === 'blocked_at')) this.ctx.storage.sql.exec('ALTER TABLE principals ADD COLUMN blocked_at INTEGER');
       if (!principalColumns.some(column => column.name === 'blocked_reason')) this.ctx.storage.sql.exec('ALTER TABLE principals ADD COLUMN blocked_reason TEXT');
+      // When they got the account role they have (`signInLinkWait`); null for whoever had theirs before this was kept.
+      if (!principalColumns.some(column => column.name === 'role_since')) this.ctx.storage.sql.exec('ALTER TABLE principals ADD COLUMN role_since INTEGER');
       this.ctx.storage.sql.exec('CREATE UNIQUE INDEX IF NOT EXISTS principals_handle ON principals(handle)');
       this.seedOwnerPrincipal();
       // Passkeys, browser invitations and secure-input audit rows name a principal; older rows hold none (owner, or the device's).
@@ -1054,6 +1058,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         const tableColumns = this.ctx.storage.sql.exec<{ name: string }>(`PRAGMA table_info(${table})`).toArray();
         if (!tableColumns.some(column => column.name === 'principal_id')) this.ctx.storage.sql.exec(`ALTER TABLE ${table} ADD COLUMN principal_id TEXT`);
       }
+      if (!this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(passkeys)').toArray().some(column => column.name === 'ended_by_principal')) this.ctx.storage.sql.exec('ALTER TABLE passkeys ADD COLUMN ended_by_principal TEXT');
       // The audit table became the audit log's outbox.
       const auditColumns = this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(account_audit)').toArray();
       if (!auditColumns.some(column => column.name === 'context_json')) this.ctx.storage.sql.exec('ALTER TABLE account_audit ADD COLUMN context_json TEXT');
@@ -1761,14 +1766,14 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       if (next === 'removed') {
         sql.exec("UPDATE principals SET status = 'removed' WHERE principal_id = ?", principalId);
         passkeys = this.passkeys.activeFor(config.user_id, principalId);
-        sql.exec('UPDATE passkeys SET revoked_at = ? WHERE COALESCE(principal_id, ?) = ? AND revoked_at IS NULL', Date.now(), config.user_id, principalId);
+        sql.exec('UPDATE passkeys SET revoked_at = ?, ended_by_principal = ? WHERE COALESCE(principal_id, ?) = ? AND revoked_at IS NULL', Date.now(), by, config.user_id, principalId);
         // Somebody a person removes can't join with GitHub again; somebody who left their organization can, once back in it.
         if (actor !== null) this.githubJoin.bar(principalId, this.githubJoin.accountsOf(principalId));
         logins = [...new Set(sql.exec<{ login: string }>('DELETE FROM github_person_tokens WHERE principal_id = ? RETURNING login', principalId).toArray().map((token) => token.login))];
         this.profiles.forgetPerson(principalId);
         sql.exec("UPDATE browser_invitations SET status = 'cancelled' WHERE principal_id = ? AND status = 'pending'", principalId);
       } else {
-        sql.exec('UPDATE principals SET account_role = ? WHERE principal_id = ?', next, principalId);
+        sql.exec('UPDATE principals SET account_role = ?, role_since = ? WHERE principal_id = ?', next, Date.now(), principalId);
       }
       if (current === 'owner') this.cancelSignInLinks('created_by', principalId);
       if (actor === null) this.audit({ actor: by, action: 'github.leave', subject: principalId, detail: { from: current, organization: leaving?.organization ?? '' } });
@@ -2027,8 +2032,9 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   }
 
   /** What `principalId` connected that the vault holds: their active device grants other than MCP clients, their
-   * active passkeys, and their MCP connections whose client grant is active. `askingDeviceId` is marked current. */
-  personConnections(principalId: string, askingDeviceId: string): Omit<PersonConnections, 'pluginSignIns'> {
+   * active passkeys, and their MCP connections whose client grant is active. `askingDeviceId` is marked current.
+   * `signInLink`: with why a sign-in link for them has to wait (`signInLinkWait`). */
+  personConnections(principalId: string, askingDeviceId: string, signInLink = false): Omit<PersonConnections, 'pluginSignIns'> {
     const config = this.config();
     if (!config) throw new Error('Vault is not configured');
     const { sql } = this.ctx.storage;
@@ -2048,6 +2054,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         const record = this.deviceGrant(row.device_id);
         return record ? [{ connectionId: row.id, label: row.label, capabilities: [...record.invite.invite.capabilities], projectIds: sliceProjectIds(record.invite.invite.scope)?.slice() ?? null, createdAt: row.created_at, expiresAt: iso(deviceGrantExpiresAt(record)), oauth: row.oauth_json !== null }] : [];
       }),
+      ...(signInLink ? { signInLinkWait: this.signInLinkWait(principalId) } : {}),
     };
   }
 
@@ -2084,7 +2091,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       }
       const revokedAt = Date.now();
       if (input.kind === 'passkey') {
-        const label = this.passkeys.revokeFor(config.user_id, input.principalId, input.id);
+        const label = this.passkeys.revokeFor(config.user_id, input.principalId, input.id, input.actor.principalId);
         if (label === null) return notFound;
         this.recordCredentialRevocation({ ...input, actor: input.actor.principalId, label, confirmedWith, via: input.actor.via ?? null, viaDevice: input.actor.viaDevice ?? null });
         return { status: 'ok', value: { revokedAt, deviceId: null } };
@@ -2168,7 +2175,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       const by = { actor: actor.principalId, confirmedWith, via: actor.via ?? null, viaDevice: actor.viaDevice ?? null };
       this.audit({ ...by, action: 'device.lost', subject: principalId, detail: { count: String(count) } });
       for (const id of new Set(cut.passkeys)) {
-        const label = this.passkeys.revokeFor(config.user_id, principalId, id);
+        const label = this.passkeys.revokeFor(config.user_id, principalId, id, actor.principalId);
         if (label !== null) this.recordCredentialRevocation({ ...by, principalId, kind: 'passkey', id, label });
       }
       for (const client of clients) {
@@ -2245,14 +2252,26 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     this.needsYouChanged();
   }
 
+  /** Tells every Owner, and `principalId` themself for when they are in, that `actor` made a sign-in link for them, or that
+   * it signed `browser` in. Runs in the caller's transaction. */
+  private leaveSignInLinkNotices(actor: string, principalId: string, browser: string | null): void {
+    const [person] = this.personRows(principalId);
+    const detail = JSON.stringify(signInLinkNoticeDetailSchema.parse({ person: { principalId, name: person?.displayName ?? person?.email ?? principalId }, browser }));
+    for (const reader of new Set([...this.activeOwners(), principalId])) {
+      this.ctx.storage.sql.exec('INSERT INTO principal_notices(principal_id, at, kind, actor_principal, detail_json) VALUES (?, ?, ?, ?, ?)', reader, Date.now(), browser === null ? 'sign-in-link.made' : 'sign-in-link.used', actor, detail);
+    }
+    this.needsYouChanged();
+  }
+
   /** `principalId`'s notices, newest first, or only those not cleared; the actor is named by display name, else email,
-   * else id, and GitSpace's own changes (`SYSTEM_ACTOR`) as GitSpace. */
-  principalNotices(principalId: string, only: 'all' | 'uncleared' = 'all'): PrincipalNotice[] {
+   * else id, and GitSpace's own changes (`SYSTEM_ACTOR`) as GitSpace. Those about sign-in links only with `signInLinks`:
+   * a page of an earlier release can't read a list with a kind it doesn't know. */
+  principalNotices(principalId: string, only: 'all' | 'uncleared' = 'all', signInLinks = false): PrincipalNotice[] {
     return this.ctx.storage.sql.exec<{ id: number; at: number; kind: string; detail_json: string; actor: string }>(`
       SELECT n.id, n.at, n.kind, n.detail_json, CASE WHEN n.actor_principal = ? THEN 'GitSpace' ELSE COALESCE(p.display_name, p.email, n.actor_principal) END AS actor
       FROM principal_notices n LEFT JOIN principals p ON p.principal_id = n.actor_principal
-      WHERE n.principal_id = ? AND (? = 'all' OR n.cleared_at IS NULL) ORDER BY n.id DESC LIMIT 100
-    `, SYSTEM_ACTOR, principalId, only).toArray().map((row): PrincipalNotice => {
+      WHERE n.principal_id = ? AND (? = 'all' OR n.cleared_at IS NULL) AND (? = 1 OR n.kind NOT IN ('sign-in-link.made', 'sign-in-link.used')) ORDER BY n.id DESC LIMIT 100
+    `, SYSTEM_ACTOR, principalId, only, signInLinks ? 1 : 0).toArray().map((row): PrincipalNotice => {
       const base = { id: row.id, at: new Date(row.at).toISOString(), actor: row.actor };
       const detail: unknown = JSON.parse(row.detail_json);
       if (row.kind === 'credential.revoked') {
@@ -2264,6 +2283,11 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       if (row.kind === 'machine-profile.declined') return { ...base, kind: 'machine-profile.declined', ...profileDeclinedNoticeDetailSchema.parse(detail) };
       if (row.kind === 'chromes.unpaired') return { ...base, kind: 'chromes.unpaired', ...chromesUnpairedNoticeDetailSchema.parse(detail) };
       if (row.kind === 'chrome.unpaired') return { ...base, kind: 'chrome.unpaired', ...chromeUnpairedNoticeDetailSchema.parse(detail) };
+      if (row.kind === 'sign-in-link.made' || row.kind === 'sign-in-link.used') {
+        const { person, browser } = signInLinkNoticeDetailSchema.parse(detail);
+        const link = { ...base, person, yours: person.principalId === principalId };
+        return browser === null ? { ...link, kind: 'sign-in-link.made' } : { ...link, kind: 'sign-in-link.used', browser };
+      }
       return { ...base, ...handleNoticeDetailSchema.parse({ ...z.object({}).loose().parse(detail), kind: row.kind }) };
     });
   }
@@ -2598,11 +2622,39 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     }
   }
 
+  /** The active Owners. */
+  private activeOwners(): string[] {
+    return this.ctx.storage.sql.exec<{ principal_id: string }>("SELECT principal_id FROM principals WHERE kind = 'person' AND COALESCE(account_role, 'owner') = 'owner' AND COALESCE(status, 'active') = 'active' ORDER BY created_at, principal_id").toArray().map((row) => row.principal_id);
+  }
+
+  /**
+   * Why a sign-in link for `principalId` has to wait: somebody else ended their last passkey less than
+   * `SIGN_IN_LINK_WAIT_MS` ago. Until then no one person both ends somebody's last passkey and makes the link that signs
+   * in as them: the link takes one of `owners`, confirming with their own passkey, or the recovery key. `owners` leaves
+   * out whoever ended the passkey, and is empty unless both sides have had their team role for that long, since somebody
+   * given it now is no second person yet. Null when nothing waits: they have a passkey, never had one, or ended it themself.
+   */
+  private signInLinkWait(principalId: string): SignInLinkWait | null {
+    const config = this.config();
+    const ended = config ? this.passkeys.lastEnded(config.user_id, principalId) : null;
+    const now = Date.now();
+    if (ended === null || ended.by === principalId || ended.at + SIGN_IN_LINK_WAIT_MS <= now) return null;
+    const name = (id: string): string => this.ctx.storage.sql.exec<{ name: string }>('SELECT COALESCE(display_name, email, principal_id) AS name FROM principals WHERE principal_id = ?', id).toArray()[0]?.name ?? id;
+    const settled = (id: string): boolean => this.ctx.storage.sql.exec('SELECT 1 FROM principals WHERE principal_id = ? AND COALESCE(role_since, 0) <= ?', id, now - SIGN_IN_LINK_WAIT_MS).toArray().length > 0;
+    const owners = ended.by !== null && settled(ended.by) ? this.activeOwners().filter((id) => id !== ended.by && id !== principalId && settled(id)) : [];
+    return {
+      until: new Date(ended.at + SIGN_IN_LINK_WAIT_MS).toISOString(),
+      endedBy: ended.by === null ? null : { principalId: ended.by, name: ended.by === SYSTEM_ACTOR ? 'GitSpace' : name(ended.by) },
+      owners: owners.map((id) => ({ principalId: id, name: name(id) })),
+    };
+  }
+
   /**
    * Registers a sign-in link: `invite`, a link the actor's browser signed, signs `principalId` in on one browser, once,
    * within a day, so a person with no passkey left can add one. Only an Owner makes one, for an active person who has no
-   * passkey and is not themself, and it spends the `team.sign-in-link.create` step-up naming both. A link made for them
-   * before ends, and so does this one when they add a passkey or leave (`cancelSignInLinks`).
+   * passkey and is not themself, and it spends the `team.sign-in-link.create` step-up naming both. While it has to wait
+   * (`signInLinkWait`), only another Owner's passkey or the recovery key makes one. Every Owner and the person are told. A
+   * link made for them before ends, and so does this one when they add a passkey or leave (`cancelSignInLinks`).
    */
   createSignInLink(input: { principalId: string; invite: SignedDeviceInvite; actor: TeamActor }): CredentialVaultResult<{ expiresAt: string }> {
     const config = this.config();
@@ -2626,11 +2678,18 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         if (stepped.status === 'error') return stepped;
         confirmedWith = stepUpConfirmation(stepped.value);
       }
+      const wait = this.signInLinkWait(principalId);
+      if (wait !== null && confirmedWith !== 'root' && !wait.owners.some((owner) => owner.principalId === actor.principalId)) {
+        const ended = wait.endedBy === null ? `${name}’s last passkey was ended` : wait.endedBy.principalId === actor.principalId ? `You ended ${name}’s last passkey` : `${wait.endedBy.name} ended ${name}’s last passkey`;
+        const others = wait.owners.map((owner) => owner.name).join(' or ');
+        return publicError('SIGN_IN_LINK_WAITS', `${ended}: you can make them a sign-in link from ${wait.until.slice(0, 16).replace('T', ' ')} UTC. Until then ${others ? `${others}, another Owner, can make it, or you ` : 'you '}confirm it with the recovery key`);
+      }
       this.cancelSignInLinks('principal_id', principalId);
       sql.exec("INSERT INTO browser_invitations(invite_id, creator_device_id, invite_payload, expires_at, status, principal_id) VALUES (?, ?, ?, ?, 'pending', ?)",
         invite.inviteId, actor.deviceId, credentialProtocolBase64.encode(deviceInvitePayload(invite)), invite.expiresAt, principalId);
       sql.exec('INSERT INTO sign_in_links(invite_id, principal_id, created_by, created_at) VALUES (?, ?, ?, ?)', invite.inviteId, principalId, actor.principalId, Date.now());
       this.audit({ actor: actor.principalId, action: 'sign-in-link.create', subject: principalId, detail: { inviteId: invite.inviteId }, confirmedWith, via: actor.via ?? null, viaDevice: actor.viaDevice ?? null });
+      this.leaveSignInLinkNotices(actor.principalId, principalId, null);
       return { status: 'ok', value: { expiresAt: new Date(invite.expiresAt).toISOString() } };
     });
   }
@@ -3612,8 +3671,13 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         const principalId = (invitation ? invitation.principal_id : input.principalId) ?? config.user_id;
         if (principalId !== config.user_id) this.ctx.storage.sql.exec('INSERT INTO device_principal(device_id, principal_id) VALUES (?, ?)', input.binding.deviceId, principalId);
         // Only a team invitation admits an invited principal: redeeming it makes them a person of the account.
-        this.ctx.storage.sql.exec("UPDATE principals SET status = 'active' WHERE principal_id = ? AND status = 'invited'", principalId);
-        if (invitation) this.audit({ actor: principalId, action: 'device.join', subject: principalId, detail: { inviteId: invite.inviteId, deviceId: input.binding.deviceId, label: input.binding.label } });
+        this.ctx.storage.sql.exec("UPDATE principals SET status = 'active', role_since = ? WHERE principal_id = ? AND status = 'invited'", now, principalId);
+        if (invitation) {
+          // A browser that joins by a sign-in link is the act of the Owner who made it.
+          const maker = this.ctx.storage.sql.exec<{ created_by: string }>('SELECT created_by FROM sign_in_links WHERE invite_id = ?', invite.inviteId).toArray()[0]?.created_by ?? null;
+          this.audit({ actor: maker ?? principalId, action: 'device.join', subject: principalId, detail: { inviteId: invite.inviteId, deviceId: input.binding.deviceId, label: input.binding.label, ...(maker === null ? {} : { signInLink: invite.inviteId }) } });
+          if (maker !== null) this.leaveSignInLinkNotices(maker, principalId, input.binding.label);
+        }
       });
     } catch {
       return publicError('DEVICE_INVITE_USED', 'Device invite was already redeemed');

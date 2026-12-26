@@ -41,6 +41,10 @@ describe('auditSentence', () => {
   const cases: ReadonlyArray<readonly [string, AuditChange, { actor: string; text: string }]> = [
     ['an account role change', { actor: 'maya', action: 'person.role', subject: 'theo', detail: { from: 'member', to: 'admin' } },
       { actor: 'Maya Chen', text: 'Changed Theo Park’s team role: Member → Admin' }],
+    ['a browser that joined by an invitation', { actor: 'theo', action: 'device.join', subject: 'theo', detail: { inviteId: 'i-1', label: 'New laptop' } },
+      { actor: 'Theo Park', text: 'Connected New laptop' }],
+    ['a browser that joined by a sign-in link, as the act of whoever made it', { actor: 'maya', action: 'device.join', subject: 'theo', detail: { inviteId: 'i-1', label: 'New laptop', signInLink: 'i-1' } },
+      { actor: 'Maya Chen', text: 'Made the sign-in link that signed New laptop in as Theo Park' }],
     ['a project role change, naming the project', { actor: 'maya', action: 'project.member.role', subject: 'rina', detail: { projectId: 'ledger', from: 'engineer', to: 'lead' } },
       { actor: 'Maya Chen', text: 'Changed Rina Ortiz’s project role in Ledger: Engineer → Lead' }],
     ['an invitation with its projects', { actor: 'maya', action: 'invite.create', subject: 'p-jules', detail: { email: 'jules@crumbco.example', accountRole: 'member', projects: ['crumb:contributor'] }, confirmedWith: 'cred-1' },

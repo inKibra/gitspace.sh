@@ -53,6 +53,8 @@ const DIRECT_ACTIONS = {
   'project-role.delete': 'team',
   'passkey.enroll': 'team',
   'passkey.revoke': 'team',
+  /** A browser joined by an invitation, as the person themself; by a sign-in link (`signInLink`: its id) it is the act of
+   * the Owner who made the link, and `subject` the person it signs in. */
   'device.join': 'team',
   'device.revoke': 'team',
   'mcp-token.create': 'team',
@@ -836,7 +838,7 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'project-role.delete': said = `Deleted project role ${role('roleId')}`; break;
     case 'passkey.enroll': said = `Added a passkey${text(detail, 'label') ? ` (${text(detail, 'label')})` : ''}`; break;
     case 'passkey.revoke': said = `Removed a passkey${text(detail, 'label') ? ` (${text(detail, 'label')})` : ''}`; break;
-    case 'device.join': said = `Connected ${text(detail, 'label') || 'a device'}`; break;
+    case 'device.join': said = text(detail, 'signInLink') ? `Made the sign-in link that signed ${text(detail, 'label') || 'a browser'} in as ${subject}` : `Connected ${text(detail, 'label') || 'a device'}`; break;
     case 'device.revoke': said = `Signed out ${text(detail, 'label') || 'a device'}`; break;
     case 'mcp-token.create': said = `Created an MCP token${text(detail, 'label') ? ` for ${text(detail, 'label')}` : ''}`; break;
     case 'mcp-oauth.grant': said = `Connected ${text(detail, 'label') || 'an MCP client'}`; break;

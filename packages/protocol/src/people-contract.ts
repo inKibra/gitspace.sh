@@ -66,6 +66,9 @@ export function cutOffDigest(cut: CutOff): string {
 }
 /** A sign-in link lasts a day. */
 export const SIGN_IN_LINK_TTL_MS = 24 * 60 * 60_000;
+/** How long after somebody else ended a person's last passkey a sign-in link for them takes a second Owner or the recovery
+ * key, and how long someone must have had their team role to be that second person. */
+export const SIGN_IN_LINK_WAIT_MS = 3 * 24 * 60 * 60_000;
 
 // ── Joining with GitHub ──
 

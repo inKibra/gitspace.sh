@@ -248,6 +248,28 @@ that project.
 day, and a new link or passkey ends it. **Lost a device** cuts off the browsers, passkeys, clients, computers and Chromes
 picked, with one passkey confirmation.
 
+**After somebody else ended a person's last passkey**, by Lost a device, by revoking it or by removing the person, a
+sign-in link for them takes two people for three days (`SIGN_IN_LINK_WAIT_MS`):
+
+- another Owner than who ended the passkey makes it at once, confirming with their own passkey; or
+- any Owner confirms it with the team's recovery key; or
+- it waits until the three days are over.
+
+There is no request to approve: the one who makes the link is the second Owner. Whoever ended the passkey can't make it
+without the recovery key; the page names them the other Owners to ask, and one of those makes it with their own passkey. So
+two people have confirmed: one that the passkey ends, the other that the person is signed in again. When an Admin ended the
+passkey, any Owner is that second person. Both must have had their team role for three days (`principals.role_since`);
+somebody given it since doesn't count yet. Who ended a passkey is kept with the passkey
+(`passkeys.ended_by_principal`), so changes to the person's role, browsers or membership leave the wait as it is; while it
+isn't known who ended it (an earlier release didn't keep it), every Owner waits. A person who ended their own last passkey,
+or never had one, is not covered. The vault decides (`signInLinkWait`), and the page reads the same
+(`people.connections` with `signInLink`).
+
+**Who is told.** Every Owner, and the person once they are in, gets a notice when a link is made and when it is used
+(`sign-in-link.made`, `sign-in-link.used`). Pages and clients ask for these kinds (`signInLinks`), so a tab of an earlier
+release keeps the notices it can read. The audit log records the browser that joins by a link as the act of the Owner who
+made it, with the person as its subject and the link's id (`device.join`).
+
 ### First steps (built 2026-12-26)
 
 One list in Settings (`?page=start`), above Needs you, replaces the wizard that ran for the first Owner only. It can be

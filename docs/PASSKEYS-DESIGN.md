@@ -90,14 +90,14 @@ An account with no active passkey may enroll its first passkey and create browse
 
 ## Storage (credential vault)
 
-- `passkeys(credential_id, registration_json, sign_count, last_used_at, revoked_at)`: the signed registration, the last signature counter, and revocation. Revoked rows stay so their history and the credential id stay reserved.
+- `passkeys(credential_id, registration_json, sign_count, last_used_at, revoked_at, principal_id, ended_by_principal)`: the signed registration, the last signature counter, whose it is, and its revocation with who did it. Revoked rows stay so their history and the credential id stay reserved.
 - `passkey_challenges(challenge_id, device_id, payload_json, challenge, expires_at, used_at)`: one-time challenges, at most 16 open per browser; rows two minutes past expiry are deleted when new ones are issued.
 - Passkey-certified browsers are ordinary `device_grants` rows whose `record_json` carries the registration and assertion.
 
 ## Recovery
 
 - Lost a browser: sign in on another one with a passkey (synced, or a security key).
-- Lost every passkey: connect a browser with the recovery key, then revoke the lost passkeys and enroll new ones, answering their step-ups with the recovery key.
+- Lost every passkey: connect a browser with the recovery key, then revoke the lost passkeys and enroll new ones, answering their step-ups with the recovery key. On a team, an Owner makes the person a sign-in link instead; for three days after somebody else ended their last passkey, that takes another Owner or the recovery key, whose `team.sign-in-link.create` step-up is read as `root` (TEAMS-DESIGN.md, "A lost passkey or device").
 - Lost every passkey, every browser and the recovery key: no way back in. Settings nudges accounts with one passkey to add a second, preferably from another provider (a security key, or another platform), or to keep the recovery key.
 
 ## Signup

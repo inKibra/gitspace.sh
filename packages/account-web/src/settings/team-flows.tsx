@@ -87,8 +87,8 @@ export function PasskeyDialog({ id, title, description, label, change, ready = t
 export function LastPasskey({ name, own, link, onLink }: { name: string; own: boolean; link?: boolean; onLink(link: boolean): void }) {
   if (own) return <Callout warn title="This is your last passkey."><span>Add another one first, or you can’t sign in on a new browser.</span></Callout>;
   return <>
-    <Callout warn title={`This is ${name}’s last passkey.`}><span>{name} can’t sign in again without one, and an invite doesn’t work for someone who is on the team.{link === undefined ? ' An Owner can make them a sign-in link.' : ''}</span></Callout>
-    {link === undefined ? null : <div className="flex flex-col gap-1"><Switch label={`Then make a sign-in link for ${name}`} checked={link} onToggle={() => onLink(!link)} /><Hint>Works once, for one day. Send it yourself.</Hint></div>}
+    <Callout warn title={`This is ${name}’s last passkey.`}><span>{name} can’t sign in again without one, and an invite doesn’t work for someone who is on the team. {link === undefined ? 'An Owner who didn’t end it can make them a sign-in link.' : `Since you end it, only another Owner can make ${name} a sign-in link in the next three days, or you with the recovery key.`}</span></Callout>
+    {link === undefined ? null : <div className="flex flex-col gap-1"><Switch label={`Then make a sign-in link for ${name} with the recovery key`} checked={link} onToggle={() => onLink(!link)} /><Hint>Works once, for one day. Send it yourself.</Hint></div>}
   </>;
 }
 
@@ -102,7 +102,7 @@ export function RevokeCredentialDialog({ person, target, own, last, makesLinks =
   person: PersonView; target: RevokeTarget; own: boolean; last: boolean; makesLinks?: boolean; onClose(): void; onChanged(makeLink: boolean): void; onRefused?(refusal: string): void;
 }) {
   const name = firstName(person);
-  const [link, setLink] = useState(true);
+  const [link, setLink] = useState(false);
   const stepUp = credentialRevokeNeedsStepUp(target.kind);
   const change = useConfirmedChange(stepUp ? { purpose: 'team.credential.revoke', targets: [person.principalId, target.kind, target.id] } : null, async (proof) => {
     const result = await (proof ? stepUpRpcClient(proof) : rpcClient).people.revoke({ principalId: person.principalId, kind: target.kind, id: target.id });

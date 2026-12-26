@@ -273,7 +273,7 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
       const why = input.principalId === actor.principalId ? null : whyAccount(actor.accountRole, 'account.team');
       if (why) throw new Error(why);
       await principal(input.principalId);
-      const [held, plugins] = await Promise.all([vault.personConnections(input.principalId, actor.deviceId), principalObject(env.USER_MCP_CONNECTIONS, input.principalId).list(input.principalId, 'personal')]);
+      const [held, plugins] = await Promise.all([vault.personConnections(input.principalId, actor.deviceId, input.signInLink ?? false), principalObject(env.USER_MCP_CONNECTIONS, input.principalId).list(input.principalId, 'personal')]);
       const signedIn = new Set(await vault.mcpSignedIn(plugins.filter((plugin) => plugin.transport.type === 'http' || plugin.transport.type === 'sse').map((plugin) => plugin.id)));
       return ok({ ...held, pluginSignIns: plugins.flatMap((plugin) => {
         const via: 'composio' | 'oauth' | null = plugin.transport.type === 'composio' ? 'composio' : signedIn.has(plugin.id) ? 'oauth' : null;
@@ -300,8 +300,8 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
       return ok({ kind: input.kind, id: input.id, revokedAt: new Date().toISOString() });
     } catch (error) { return err(errors.OperationFailed({ operation: 'revoke', message: message(error) })); }
   });
-  const notices = server.implement(listPrincipalNoticesContract).handler(async ({ errors }) => {
-    try { return ok(await vault.principalNotices(actor.principalId)); }
+  const notices = server.implement(listPrincipalNoticesContract).handler(async ({ input, errors }) => {
+    try { return ok(await vault.principalNotices(actor.principalId, 'all', input.signInLinks ?? false)); }
     catch (error) { return err(errors.OperationFailed({ operation: 'read notices', message: message(error) })); }
   });
   const stars = server.implement(listPersonalStarsContract).handler(async ({ errors }) => {
