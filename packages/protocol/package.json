@@ -13,6 +13,7 @@
     "./release-channel": "./src/release-channel.ts",
     "./inference": "./src/inference.ts",
     "./inference-profiles": "./src/inference-profiles.ts",
+    "./inference-model": "./src/inference-model.ts",
     "./device-grant": "./src/device-grant.ts",
     "./passkey": "./src/passkey.ts",
     "./passkey-access": "./src/passkey-access.ts",

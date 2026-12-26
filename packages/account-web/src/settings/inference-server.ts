@@ -4,7 +4,7 @@
 import { isRecord } from '@gitspace/protocol/inference';
 import { rootSettings, type ProfileForm } from '@gitspace/protocol/inference-profiles';
 import { z } from 'zod';
-import type { ProfileChange } from './inference-model.js';
+import type { ProfileChange } from '@gitspace/protocol/inference-model';
 
 type Json = ProfileForm['settings'][string];
 const amount = z.number().nonnegative();

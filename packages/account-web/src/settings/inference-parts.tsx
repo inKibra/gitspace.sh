@@ -12,7 +12,7 @@ import { AllowList, AutomationsNote, Choose, FindModel, LostList, ModelSelect, W
 import {
   afterLosing, aliasOf, allowedModels, allowing, allows, automationNames, connectionFault, credentialName, isBuiltInRole, limitChoices, limitOf, listed, listedProvider, listedProviders, lostTo, providerOf, roleIds, roleNote, roleOf, roleSelector,
   runsOn, selectorName, stopsIn, tokensText, tries, withRoleBack, withRoleLimit, withRoleModel, withRoleThinking, type Account, type Held, type Lost, type ProfileChange, type RoleAutomation, type Thinking,
-} from './inference-model.js';
+} from '@gitspace/protocol/inference-model';
 import { serverOf, withServer } from './inference-server.js';
 import { Hint, Note, Row, Rows } from './team-kit.js';
 

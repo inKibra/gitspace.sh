@@ -5,7 +5,7 @@ import { useState, type ReactNode } from 'react';
 import { StatusDot } from '../GitSpaceShell.js';
 import { ModelCombobox } from '../ModelCombobox.js';
 import type { AutomationsRead } from './inference-accounts.js';
-import { places, ticked, tokensText, type Catalog, type ListedProvider, type Lost, type NamedModel } from './inference-model.js';
+import { places, ticked, tokensText, type Catalog, type ListedProvider, type Lost, type NamedModel } from '@gitspace/protocol/inference-model';
 import { Callout, FlowError, Hint, Note, RowField } from './team-kit.js';
 
 /** A line of text that something is wrong, its dot beside the first line. */

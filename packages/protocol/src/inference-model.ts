@@ -2,10 +2,10 @@
 // each a model with what it falls back to, a thinking level and a context limit; and what runs once some of that
 // changes. Nothing here asks the server. A change is a function from a profile's form to the next, so it can be made
 // again on whatever the form is by then.
-import type { ProviderView } from '@gitspace/protocol';
-import { BUILT_IN_MODEL_ROLES, MIN_CONTEXT_LIMIT, contextLimitsSchema, isRecord, parseModelRoleSelector, type ModelRoleSelector } from '@gitspace/protocol/inference';
-import { BUILT_IN_ROLE_NOTES, SAME_AS_PROJECT, allowsModel, patternAllows, roleLabel, rootSettings, type ModelProvider, type PersonModel, type ProfileForm, type TeamInference, type TeamProfile } from '@gitspace/protocol/inference-profiles';
-import { GITSPACE_PROVIDER } from '@gitspace/protocol/credits';
+import type { ProviderView } from './index.js';
+import { BUILT_IN_MODEL_ROLES, MIN_CONTEXT_LIMIT, contextLimitsSchema, isRecord, parseModelRoleSelector, type ModelRoleSelector } from './inference.js';
+import { BUILT_IN_ROLE_NOTES, SAME_AS_PROJECT, allowsModel, patternAllows, roleLabel, rootSettings, type ModelProvider, type PersonModel, type ProfileForm, type TeamInference, type TeamProfile } from './inference-profiles.js';
+import { GITSPACE_PROVIDER } from './credits.js';
 import { MODEL_PROVIDER_NAMES, companyProvider, connectionProvider } from '@gitspace/protocol-runtime/model-providers';
 
 type Settings = ProfileForm['settings'];

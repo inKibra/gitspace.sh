@@ -11,7 +11,7 @@ import { aiServiceOptions, serviceModelName } from './inference-settings.js';
 import { rpcClient } from './rpc-client.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
 import { Choose, Labelled } from './settings/inference-kit.js';
-import { withService } from './settings/inference-model.js';
+import { withService } from '@gitspace/protocol/inference-model';
 import { FlowDialog, FlowError, Note, RowField } from './settings/team-kit.js';
 
 /** What a sample says. */

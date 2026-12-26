@@ -4,7 +4,7 @@ import { PROVIDERS, account, profile, providerViews, team } from './inference-fi
 import {
   accountState, accountsIn, afterLosing, all, allowing, catalogOf, connectedBy, connectionFault, credentialName, held, limitChoices, listedProvider, listedProviders, lostTo, outWhy, roleIdOf, roleOf, runsOn, stopsIn, ticked, tries, triesFor, undoing,
   withModels, withRoleBack, withRoleLimit, withRoleModel, withRoleNote, withRoleThinking, type RoleAutomation,
-} from './inference-model.js';
+} from '@gitspace/protocol/inference-model';
 
 const catalog = catalogOf(PROVIDERS);
 const formOf = (enabledModels: string[], modelRoles: Record<string, string | string[]> = {}, more: ProfileForm['settings'] = {}): ProfileForm => ({ settings: { enabledModels, modelRoles, ...more }, roleNotes: {}, ownModels: true });

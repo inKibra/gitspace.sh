@@ -11,7 +11,7 @@ import { useAutomations } from './inference-accounts.js';
 import { useDesk, type Desk, type OpenProfile } from './inference-desk.js';
 import { InferenceDialogs } from './inference-flows.js';
 import { ModelSelect } from './inference-kit.js';
-import { all, allowedModels, allowing, listedProviders, roleOf, runsOn, withRoleModel } from './inference-model.js';
+import { all, allowedModels, allowing, listedProviders, roleOf, runsOn, withRoleModel } from '@gitspace/protocol/inference-model';
 import { AllowedModels, ConnectionRows, PAYS_TEAM, useTeamConnections, type InferenceFlow } from './inference-parts.js';
 import { FlowError, Hint, refusalOf, Row, Rows, Section } from './team-kit.js';
 

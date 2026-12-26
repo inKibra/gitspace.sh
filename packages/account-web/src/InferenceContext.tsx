@@ -7,7 +7,7 @@ import type { ProfileForm, TeamInference, TeamProfile } from '@gitspace/protocol
 import { rpcErrors } from '@gitspace/protocol/rpc-contract';
 import { rpcClient } from './rpc-client.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
-import type { ProfileChange } from './settings/inference-model.js';
+import type { ProfileChange } from '@gitspace/protocol/inference-model';
 import { useAccountInference, useAiServices } from './SynchronizationProvider.js';
 
 export interface InferenceController {

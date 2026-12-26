@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { liveTicks } from '../live-notices.js';
 import { forgetProviderLogin, readProviderLogin, saveProviderLogin, type RecoverableProviderLogin } from '../provider-login-recovery.js';
 import { rpcClient } from '../rpc-client.js';
-import { accountsIn, catalogOf, type Account, type Catalog, type RoleAutomation } from './inference-model.js';
+import { accountsIn, catalogOf, type Account, type Catalog, type RoleAutomation } from '@gitspace/protocol/inference-model';
 import { refusalOf } from './team-kit.js';
 
 type Answer<T> = { status: 'ok'; value: T } | { status: 'error'; error: unknown };

@@ -19,7 +19,8 @@ import { LostList, ModelSelect, ModelText, Warned } from './inference-kit.js';
 import {
   accountState, accountsIn, allowedModels, allows, catalogOf, connectedBy, credentialName, held, listed, listedProviders, places, profileOfProject, providerOf, roleIds, tries, triesFor, untilText,
   type Account, type Connected, type Held, type Lost,
-} from './inference-model.js';
+} from '@gitspace/protocol/inference-model';
+import { useNeedAction } from './needs.js';
 import { Callout, FlowError, Hint, Note, refusalOf, Row, Rows, Section } from './team-kit.js';
 
 /** A project as this page works with it: its profile, and what the team connected there. */

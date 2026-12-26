@@ -12,7 +12,7 @@ import { StatusDot } from '../GitSpaceShell.js';
 import { UsageMeter } from '../provider-usage.js';
 import { rpcClient } from '../rpc-client.js';
 import { useSignIn, type AccountStore, type SignIn, type SignInControl } from './inference-accounts.js';
-import { accountState, credentialName, listed, outWhy, stateText, type Account, type Catalog } from './inference-model.js';
+import { accountState, credentialName, listed, outWhy, stateText, type Account, type Catalog } from '@gitspace/protocol/inference-model';
 import { ActionDialog, ChoiceCards, FlowDialog, FlowError, Hint, refusalOf, Row } from './team-kit.js';
 
 /** A menu entry of a row. */

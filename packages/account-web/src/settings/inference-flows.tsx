@@ -10,7 +10,7 @@ import { AllowList, AutomationsNote, Choose, FindModel, Labelled, LostList, Mode
 import {
   all, aliasOf, allowedModels, allowing, defaultProfile, held, isBuiltInRole, limitChoices, limitOf, listed, listedProvider, listedProviders, mainModel, places, plural, profileOfProject, roleIdOf, roleIds, roleNote, roleOf, roleSelector, runsOn, sameElsewhere, stopsIn,
   withRoleBack, withRoleLimit, withRoleModel, withRoleNote, withRoleThinking, type ProfileChange, type RoleAutomation, type Running, type Thinking,
-} from './inference-model.js';
+} from '@gitspace/protocol/inference-model';
 import { ConnectionRows, PAYS_TEAM, THINKING, backChoices, limitLabel, thinkingOf, usesOf, useTeamConnections, type InferenceFlow } from './inference-parts.js';
 import { SERVER_APIS, serverConfig, serverForm, serverOf, withServer, type ServerErrors, type ServerForm } from './inference-server.js';
 import { ActionDialog, ChipPicker, ChoiceCards, Facts, Field, FlowDialog, FlowError, Hint, refusalOf, Row, Rows } from './team-kit.js';

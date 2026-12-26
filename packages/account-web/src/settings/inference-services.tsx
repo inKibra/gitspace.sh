@@ -10,7 +10,7 @@ import { rpcClient } from '../rpc-client.js';
 import { SpeechServicePicker } from '../SpeechSettings.js';
 import type { ProfileRead } from './inference-accounts.js';
 import { ModelSelect, Warned } from './inference-kit.js';
-import { allowedModels, allows, connectedBy, providerOf, withService, type Held, type ProfileChange } from './inference-model.js';
+import { allowedModels, allows, connectedBy, providerOf, withService, type Held, type ProfileChange } from '@gitspace/protocol/inference-model';
 import { Note, Row, Rows } from './team-kit.js';
 
 /** Days the services' spending is added up over. */

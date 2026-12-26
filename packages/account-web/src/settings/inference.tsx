@@ -14,7 +14,7 @@ import { useAutomations } from './inference-accounts.js';
 import { useDesk, type Desk, type OpenProfile } from './inference-desk.js';
 import { InferenceDialogs, moveProject, profileChoices } from './inference-flows.js';
 import { Choose, ModelSelect, ModelText, Warned } from './inference-kit.js';
-import { allowedModels, allows, connectionFault, defaultProfile, listedProviders, mainModel, places, plural, profileFault, profileOfProject, providerOf, roleIds, runsOn } from './inference-model.js';
+import { allowedModels, allows, connectionFault, defaultProfile, listedProviders, mainModel, places, plural, profileFault, profileOfProject, providerOf, roleIds, runsOn } from '@gitspace/protocol/inference-model';
 import { AllowedModels, ConnectionRows, PAYS_TEAM, RolesTable, ownServer, roleAnchor, useTeamConnections, type InferenceFlow } from './inference-parts.js';
 import { OtherModels, useServiceSpending } from './inference-services.js';
 import { ItemList, useOpenItem, type ListColumn, type ListItem } from './list.js';

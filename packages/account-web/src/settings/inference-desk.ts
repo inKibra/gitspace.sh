@@ -6,7 +6,7 @@ import { useInference, type InferenceController } from '../InferenceContext.js';
 import { rpcClient } from '../rpc-client.js';
 import { useAccountDirectorySnapshot } from '../SynchronizationProvider.js';
 import { useProfileReads, type ProfileRead, type ProfileReads } from './inference-accounts.js';
-import { connectedBy, held, profileNamed, undoing, type Held, type ProfileChange, type Running } from './inference-model.js';
+import { connectedBy, held, profileNamed, undoing, type Held, type ProfileChange, type Running } from '@gitspace/protocol/inference-model';
 import { refusalOf } from './team-kit.js';
 
 /** A profile with what it can have and what the team connected in it, once that is read. */
