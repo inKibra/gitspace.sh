@@ -39,6 +39,7 @@ import { SpaceContextDO } from '../src/space-context.js';
 import { CredentialVaultDO } from '../src/application.js';
 import { UserProjectIndexDO } from '../src/project-authority.js';
 import { AccountAuditDO } from '../src/audit-log.js';
+import { FleetCatalogDO } from '../src/fleet-catalog.js';
 import { actAs } from './principals.js';
 import { listComputers } from './machines.js';
 import { delegatedClient } from './fixtures/delegated-client.js';
@@ -1248,6 +1249,15 @@ describe('account routing of machine work', () => {
     answers({ launchId: 'launch-2' });
     expect(await ask('deployment.launch', launch, 'machine-c')).toEqual([]);
     expect(await tasks('machine-c')).toEqual([]);
+  });
+
+  it('asks a person to wait while the fleet catalog cannot record what they ask a team machine, which never hears of it', async () => {
+    const { fixture, held, reached } = await fleet();
+    vi.spyOn(FleetCatalogDO.prototype, 'beginMachineTask').mockImplementation(() => { throw new TypeError('The RPC receiver does not implement the method "beginMachineTask".'); });
+    const response = await SELF.fetch(fixture.request(single('deployment.launch', { machineId: 'machine-b', source: { kind: 'workspace', workspaceId: held.spaceId }, targets: ['worker'] })));
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ error: { code: 'RELEASE_UPDATING', message: 'GitSpace is finishing an update. Try again in a minute.' } });
+    expect(reached).toEqual([]);
   });
 
   it('rejects mixed cloud and explicit machine work before either authority acts', async () => {

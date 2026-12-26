@@ -6,7 +6,7 @@ import type { McpConnection } from '@gitspace/protocol/mcp-contract';
 import { isLifecycleRunActive } from '@gitspace/protocol-environment';
 import { accountObject, principalObject } from './account-objects.js';
 import type { AdmittedMachine } from './machine-access.js';
-import { acrossRelease } from './release-worker.js';
+import { onEitherRelease } from './release-worker.js';
 import { hasWork, noWork } from './team-machine-access.js';
 
 /** One request for values. `workspaceId`: null for the project's own space. `principalId`: whom the machine named; none
@@ -59,11 +59,12 @@ export async function machineSecretRefusal(env: Env, machine: AdmittedMachine, u
   const { principalId } = use;
   if (principalId !== undefined && principalId === machine.owner?.principalId) return null;
   const space = () => accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${workspaceId}`);
+  const runsHere = async () => (await space().getLifecycleState({ projectId: use.projectId, workspaceId })).runs.some((run) => run.machineId === machine.id && isLifecycleRunActive(run));
   if (principalId === undefined) {
     // Setup a machine runs by itself names no one: its run is claimed in the workspace before its secrets are asked for.
-    if (machine.owner !== null || (await space().getLifecycleState({ projectId: use.projectId, workspaceId })).runs.some((run) => run.machineId === machine.id && isLifecycleRunActive(run))) return null;
+    if (machine.owner !== null || await runsHere()) return null;
     return `${machine.label} runs no setup or script here now, so it gets no secrets.`;
   }
-  const sent = await acrossRelease(() => space().runtimeRunsFor({ projectId: use.projectId, workspaceId, machineId: machine.id, principalId }));
+  const sent = await onEitherRelease<boolean>(() => space().runtimeRunsFor({ projectId: use.projectId, workspaceId, machineId: machine.id, principalId }), runsHere);
   return sent ? null : `${machine.label} runs nothing here now that GitSpace sent it for the person it named, so it gets none of their secrets.`;
 }

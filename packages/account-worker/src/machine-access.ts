@@ -15,10 +15,10 @@ import type { CredentialVaultResult } from './application.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, DeviceVerifier, deviceAuthority, snapshotRegistry, withDeviceAuthority, type DeviceVerdict } from './device-authority.js';
 import type { MachineAdmission } from './fleet-catalog.js';
 import type { ProjectViewer } from './project-authority.js';
-import { acrossRelease } from './release-worker.js';
+import { objectFailed, onEitherRelease, repeatedRead } from './release-worker.js';
 import { projectRefusal } from './runtime-access.js';
 import { sha256Hex } from './service-tokens.js';
-import { hasWork, teamMachineRefusal } from './team-machine-access.js';
+import { hasWork, teamMachineRefusal, wasAsked } from './team-machine-access.js';
 import { tenantNamespace } from './tenant-store.js';
 
 /** The person or bot whose own computer a machine is, with their role on the team. */
@@ -199,11 +199,22 @@ export function machineOwner(view: Pick<DeviceVerifier, 'registry'>, principalId
   return { status: 'ok', value: { principalId, accountRole: principal.accountRole ?? 'owner', name } };
 }
 
+/** The machine as the fleet catalog holds it, null when it holds none. For minutes after a release the catalog can run
+ * the former release: the machine's workspaces and owner are then read the way that one offers, and what it was asked to
+ * do is unknown (`wasAsked`). */
+async function readMachine(env: Env, machineId: string): Promise<MachineAdmission | null> {
+  const catalog = () => accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID);
+  return repeatedRead(() => onEitherRelease<MachineAdmission | null>(() => catalog().machineAdmission(machineId), async () => {
+    const machine = await onEitherRelease<Pick<MachineAdmission, 'label'> & { owner?: string | null } | null>(() => catalog().machineEntry(machineId), () => catalog().getMachine(machineId));
+    return machine && { label: machine.label, owner: machine.owner ?? null, workspaces: await catalog().machineWorkspaces(machineId), tasks: null };
+  }));
+}
+
 /** The machine as the fleet catalog and the team know it now: refused when the catalog holds no such machine, or its
  * owner is not an active principal, which is recorded as a refusal of `ask`. Its credential was checked by the caller.
  * One object call. */
 export async function machineStanding(env: Env, machineId: string, ask: MachineAsk): Promise<CredentialVaultResult<AdmittedMachine>> {
-  const entry = await acrossRelease(() => accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).machineAdmission(machineId));
+  const entry = await readMachine(env, machineId);
   if (entry === null) {
     recordMachineRefusal(env, { id: machineId, label: machineId }, ask, NOT_ENROLLED);
     return { status: 'error', error: { code: MACHINE_ACCESS_DENIED, message: NOT_ENROLLED } };
@@ -277,7 +288,7 @@ export async function ownComputerRefusal(env: Env, machine: { label: string; own
 /** `ownComputerRefusal` for a machine known by its id. One the catalog lacks is no one's computer: it has no attachment
  * and gets none (`attachMachineWorkspace`). */
 export async function machineWorkRefusal(env: Env, machineId: string, place: { projectId: string; workspaceId: string }, asker: string | null): Promise<string | null> {
-  const entry = await acrossRelease(() => accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).machineAdmission(machineId));
+  const entry = await readMachine(env, machineId);
   return entry === null ? null : ownComputerRefusal(env, entry, place, asker);
 }
 
@@ -345,7 +356,9 @@ export function recordMachineRefusal(env: Env, machine: { readonly id: string; r
       actor: SYSTEM_ACTOR, action: 'machine.refused', subject: null, projectId, workspaceId,
       detail: { machine: machine.label, machineId: machine.id, operation, workspace: workspaceId, why: why.slice(0, 1_024) },
     });
-    if (!await accountObject(env.AUDIT_LOG, env.ACCOUNT_ID).appendMachineRefusal(entry, series)) recorded.add(series);
+    const audit = accountObject(env.AUDIT_LOG, env.ACCOUNT_ID);
+    const open = await onEitherRelease<boolean>(() => audit.appendMachineRefusal(entry, series), async () => { await audit.append([entry]); return true; });
+    if (!open) recorded.add(series);
   })().catch((error: unknown) => {
     recorded.delete(refusal);
     console.error(JSON.stringify({ event: 'machine_refusal_unrecorded', machineId: machine.id, operation, message: error instanceof Error ? error.message : String(error) }));
@@ -356,9 +369,10 @@ export function recordMachineRefusal(env: Env, machine: { readonly id: string; r
  * failed request is, and recorded (`recordFailedAsk`). */
 export class MachineRefusal extends Error {}
 
-/** Whether an object failed by itself (a reset, an overload, a paused workspace), so what it threw decides nothing. */
+/** Whether an object failed by itself (a reset, an overload, a release's restart, a paused workspace), so what it threw
+ * decides nothing. */
 function isObjectFailure(error: unknown): boolean {
-  return isStorageQuarantined(error) || (error instanceof Error && (('retryable' in error && error.retryable === true) || ('overloaded' in error && error.overloaded === true)));
+  return isStorageQuarantined(error) || objectFailed(error);
 }
 
 /** For a check another object makes: what it threw is why the machine is refused, unless the object itself failed. */
@@ -374,7 +388,7 @@ export function recordFailedAsk(env: Env, machine: AdmittedMachine, ask: Machine
   if (error instanceof z.ZodError || isObjectFailure(error)) return;
   const failure = environmentFailure(error);
   const { projectId, workspaceId } = placeOf(ask);
-  const outside = machine.owner === null && projectId !== null && !hasWork(machine, projectId, workspaceId ?? undefined) && !machine.tasks.some((task) => task.projectId === projectId);
+  const outside = machine.owner === null && projectId !== null && !hasWork(machine, projectId, workspaceId ?? undefined) && !wasAsked(machine, (task) => task.projectId === projectId);
   if (!(error instanceof MachineRefusal) && failure?.code !== 'PermissionDenied' && !outside) return;
   recordMachineRefusal(env, machine, ask, failure?.message ?? (error instanceof Error ? error.message : String(error)));
 }

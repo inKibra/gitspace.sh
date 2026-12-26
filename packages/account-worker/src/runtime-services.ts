@@ -10,7 +10,7 @@ import type { WorkspaceEnvironment } from './space-environment.js';
 import { lifecycleApprovalRequest } from './lifecycle-approval-card.js';
 import type { DocumentMarkdown } from './document-markdown.js';
 import { CHATTER_PROJECT_STRIP, chatterDigestText, chatterPersonName, toolingChatterTopic, type ChatterAuthor, type ChatterLink, type ChatterPost, type ChatterTopic, type ChatterTopicAction } from '@gitspace/protocol/chatter-contract';
-import { acrossRelease } from './release-worker.js';
+import { acrossRelease, onEitherRelease } from './release-worker.js';
 import { readWorkspaceMetadata } from './workspace-metadata.js';
 import { ArtifactsCodeStore, artifactsWorkspaceRepository, locateCloudPath, readCurrentCheckpoint, textPage, snapshotEntries, readConflict, readSnapshotText, resolveSnapshotConflictText, unsettledConflict, CloudPublicationUncertain, isAttachmentOnline, isAttachmentReady, type WorkspaceRuntime, type WorkspaceRuntimeOptions } from '@gitspace/runtime-workspace-do';
 import { workspacePathOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
@@ -186,7 +186,7 @@ export function mcpHostFor(storage: DurableObjectStorage, env: Env, identity: Se
   return async (machineId, call, signal) => {
     const callId = crypto.randomUUID();
     const task = { kind: 'mcp', projectId: identity.projectId, ref: callId } as const;
-    await acrossRelease(() => accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).beginMachineTask(machineId, task));
+    await onEitherRelease<void>(() => accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).beginMachineTask(machineId, task), () => {});
     storage.sql.exec('INSERT INTO runtime_mcp_host_calls(call_id,machine_id,call) VALUES(?,?,?)', callId, machineId, JSON.stringify(call));
     try {
       // A call with no signal of its own ends when its server's timeout on the machine does, or at this bound.

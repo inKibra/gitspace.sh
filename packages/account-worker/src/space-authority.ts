@@ -1638,10 +1638,10 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   }
   /** `by`: who asks. Starting a service on someone's own computer takes its owner's handle (`machineWorkRefusal`), which
    * listing, reading logs and stopping do not. */
-  async runtimeServices(raw: unknown, by: TurnActor) {
+  async runtimeServices(raw: unknown, by: TurnActor | undefined) {
     const input = RuntimeServiceInputSchema.parse(raw), { command } = input;
     if (command.op === 'start' || command.op === 'restart' || command.op === 'startAll') {
-      const refused = await machineWorkRefusal(this.env, command.machineId, input, by.principalId);
+      const refused = await machineWorkRefusal(this.env, command.machineId, input, by?.principalId ?? null);
       if (refused !== null) throw new Error(refused);
     }
     return runtimeServiceControl(await this.getRuntime(input), input);
@@ -1909,10 +1909,11 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     await this.clearAssignmentsAlarm();
   }
 
-  /** Attaches a machine for `by`, the only way one joins a workspace; an attached one answers its attachment. The RPC
-   * layer writes the audit row of a person's own call (`recorded`), this the others'. */
-  async runtimeCacheAttachmentRequest(raw: unknown, by: TurnActor, recorded = false) {
-    const input = RuntimeCacheAttachmentRequestInputSchema.parse(raw);
+  /** Attaches a machine for `asker`, the only way one joins a workspace; an attached one answers its attachment. The RPC
+   * layer writes the audit row of a person's own call (`recorded`), this the others'. A Worker on a release that does not
+   * name the asker sends none, as `runtimeServices`'s can: the system asks then. */
+  async runtimeCacheAttachmentRequest(raw: unknown, asker: TurnActor | undefined, recorded = false) {
+    const input = RuntimeCacheAttachmentRequestInputSchema.parse(raw), by = asker ?? SYSTEM_TURN_ACTOR;
     const workspace = await this.runtimeAccess(input, true);
     const joined = (await this.runtimeAttachmentRecords(input)).some(item => item.machineId === input.machineId && item.state !== 'detached');
     if (!joined) {

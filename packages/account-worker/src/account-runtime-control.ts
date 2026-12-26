@@ -15,7 +15,7 @@ import { requireWorkspaceAccess } from './runtime-access.js';
 import { ensureProjectCodeRepository, ensureRuntimeCodeRepository } from './account-runtime-host.js';
 import { originAccess } from './origin-access.js';
 import { recordMachineDivergence, updateCloudProjectBase } from './cloud-workspace-lifecycle.js';
-import { acrossRelease } from './release-worker.js';
+import { acrossRelease, onEitherRelease } from './release-worker.js';
 import { deliverScriptRunSecrets, deliverShellSecrets } from './secret-delivery.js';
 import { workspaceHolders } from './acting-person.js';
 import { personGitIdentity, SYSTEM_TURN_ACTOR } from './turn-starters.js';
@@ -205,7 +205,7 @@ async function dispatchMachineControl(env: Env, request: SignedControlRequest, {
     for (const { projectId, workspaceId } of input.checkouts) byProject.set(projectId, [...byProject.get(projectId) ?? [], workspaceId]);
     const retired = (await Promise.all([...byProject].map(async ([projectId, workspaceIds]) => (await accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`).retiredWorkspaces(workspaceIds)).map(workspaceId => ({ projectId, workspaceId }))))).flat();
     // A person's own computer reads what its owner may; a team machine only what cleaning these up takes.
-    if (owner === null) await acrossRelease(() => accountObject(env.FLEET_CATALOG, userId).beginMachineCleanups(machine, retired));
+    if (owner === null) await onEitherRelease<void>(() => accountObject(env.FLEET_CATALOG, userId).beginMachineCleanups(machine, retired), () => {});
     return { retired: retired.map(({ workspaceId }) => workspaceId) };
   }
   if (operation === 'runtime.repository.credentials') {

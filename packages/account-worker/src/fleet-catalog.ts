@@ -94,13 +94,14 @@ export interface MachineTask {
  * waits before it asks about one it kept again. */
 const MACHINE_CLEANUP_MS = 60 * 60_000;
 /** A machine as every signed request of its key is judged by (`machine-access.ts`). `workspaces`: those it has work from,
- * an attachment that is not detached, or one being made. `tasks`: what it was asked to do now. */
+ * an attachment that is not detached, or one being made. `tasks`: what it was asked to do now; null where the catalog
+ * runs a release that does not record it (`readMachine`). */
 export interface MachineAdmission {
   readonly label: string;
   /** Whose own computer it is; null for a team machine. */
   readonly owner: string | null;
   readonly workspaces: readonly MachineWorkspace[];
-  readonly tasks: readonly MachineTask[];
+  readonly tasks: readonly MachineTask[] | null;
 }
 
 export interface PortableSpaceDefinition {
@@ -1353,6 +1354,13 @@ export class FleetCatalogDO extends BudgetedDurableObject {
   profileMachine(machineId: string): { label: string; personal: boolean } | null {
     const machine = this.storedMachine(machineId);
     return machine ? { label: machine.label, personal: (machine.owner ?? null) !== null } : null;
+  }
+
+  /** Whose machine this is, without asking the relay for its presence. Releases before `machineAdmission` ask it for
+   * every signed request, and a team can go back to one; `readMachine` asks it of a catalog that runs one. */
+  machineEntry(machineId: string): Pick<MachineAdmission, 'label' | 'owner'> | null {
+    const machine = this.storedMachine(machineId);
+    return machine ? { label: machine.label, owner: machine.owner ?? null } : null;
   }
 
   /** What every signed request of the machine's key is judged by (`machine-access.ts`), read without asking the relay for

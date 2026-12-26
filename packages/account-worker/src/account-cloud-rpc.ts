@@ -74,7 +74,7 @@ import { STEP_UP_HEADER } from '@gitspace/protocol/device-grant';
 import { STEP_UP_CONFIRM, type ConfirmationRequired } from '@gitspace/protocol/confirmations';
 import { stepUpConfirmation } from './passkeys.js';
 import type { ConfirmedCall } from './pending-confirmations.js';
-import { acrossRelease } from './release-worker.js';
+import { acrossRelease, ReleaseUpdatingError } from './release-worker.js';
 import { slackDeviceUser } from './slack-app.js';
 import { sha256Hex } from './service-tokens.js';
 
@@ -1105,7 +1105,12 @@ export async function handleAccountCloudRpc(request: Request, env: Env, userId: 
     }
     if (machine.owner !== undefined) return answer(machine);
     // A team machine may have no checkout in the project: its key works there for what it is asked here, while that runs.
-    const tasks = await openMachineTasks(env, machine.id, items);
+    // Asked while the catalog cannot record it, it would be refused once the catalog can: whoever asks waits instead.
+    const tasks = await openMachineTasks(env, machine.id, items).catch((error: unknown) => {
+      if (error instanceof ReleaseUpdatingError) return error;
+      throw error;
+    });
+    if (tasks instanceof ReleaseUpdatingError) return reject(503, 'RELEASE_UPDATING', tasks.message);
     const route = await answer(machine);
     return route.kind === 'machine' ? { ...route, settle: async (response) => { await Promise.all([route.settle(response), tasks.settle(response)]); } } : route;
   }

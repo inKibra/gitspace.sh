@@ -5,7 +5,7 @@
 import type { ControlOperation, SignedControlRequest } from '@gitspace/protocol';
 import { LifecycleMutationSchema } from '@gitspace/protocol-environment';
 import { accountObject } from './account-objects.js';
-import type { MachineAdmission, MachineTaskKind } from './fleet-catalog.js';
+import type { MachineAdmission, MachineTask, MachineTaskKind } from './fleet-catalog.js';
 import { tenantNamespace } from './tenant-store.js';
 
 /** A team machine as its requests are judged. */
@@ -147,6 +147,12 @@ export function noWork(machine: Pick<MachineWork, 'label'>, place: 'project' | '
   return `${machine.label} has no work from this ${place}, so its key does not reach it. Whoever holds ${place === 'workspace' ? 'the workspace' : 'one of its workspaces'} can attach the machine on the workspace’s page.`;
 }
 
+/** Whether someone asked the machine for what `matches`. One whose catalog cannot say yet (`tasks` null) counts as asked:
+ * the machine is at work, and nobody can ask it again until the catalog can. */
+export function wasAsked(machine: Pick<MachineWork, 'tasks'>, matches: (task: MachineTask) => boolean): boolean {
+  return machine.tasks === null || machine.tasks.some(matches);
+}
+
 /** Why a team machine may not make `request`, or null. */
 export function teamMachineRefusal(machine: MachineWork, request: Pick<SignedControlRequest, 'operation' | 'payload'>): string | null {
   const rule = TEAM_MACHINE_RULES[request.operation](request.payload);
@@ -154,13 +160,13 @@ export function teamMachineRefusal(machine: MachineWork, request: Pick<SignedCon
     case 'own':
     case 'handled': return null;
     case 'person': return `${machine.label} is a team machine. ${rule.why}`;
-    case 'launch': return machine.tasks.some((task) => task.kind === 'launch') ? null
+    case 'launch': return wasAsked(machine, (task) => task.kind === 'launch') ? null
       : `Nobody asked ${machine.label} to launch a release. An Owner launches from Settings › Source, or from their own computer.`;
     case 'work': {
       const { projectId, tasks = [] } = rule;
       const named = 'workspaceId' in rule;
       if (named ? typeof rule.workspaceId === 'string' && hasWork(machine, projectId, rule.workspaceId) : hasWork(machine, projectId)) return null;
-      return machine.tasks.some((task) => tasks.includes(task.kind) && task.projectId === projectId) ? null : noWork(machine, named ? 'workspace' : 'project');
+      return tasks.length > 0 && wasAsked(machine, (task) => tasks.includes(task.kind) && task.projectId === projectId) ? null : noWork(machine, named ? 'workspace' : 'project');
     }
   }
 }

@@ -203,8 +203,9 @@ describe('a team machine’s key in a project the machine has no work from', () 
     await expect(secret(null)).rejects.toThrow('runs no setup or script here now');
     await expect(secret('p-mina')).rejects.toThrow('runs nothing here now');
     await expect(team.call('runtime.repository.originAccess', { ...place, generation: place.generation + 7 })).rejects.toThrow('current assigned checkout');
-    // What can't be read refuses nothing.
+    // What can't be read refuses nothing, about its own workspace as about another's.
     await expect(team.call('runtime.repository.originAccess', { ...place, generation: 'two' })).rejects.toThrow();
+    await expect(team.call('runtime.repository.credentials', { ...till, scope: 'all' })).rejects.toThrow();
     await vi.waitFor(async () => {
       expect(await texts('runtime.repository.credentials')).toEqual([`${STOREFRONT}/${TILL}: Repository lease requires current checkout ownership`]);
       expect(await texts('runtime.snapshot')).toEqual([expect.stringContaining(`${STOREFRONT}/proofing-ws: `), `${STOREFRONT}/${TILL}: Machine has no active assignment in this workspace`]);

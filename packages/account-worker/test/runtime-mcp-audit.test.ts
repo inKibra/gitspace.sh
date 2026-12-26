@@ -1,6 +1,7 @@
 import { env } from 'cloudflare:workers';
 import { runInDurableObject } from 'cloudflare:test';
 import { claimMcpHostCall, mcpHostFor } from '../src/runtime-services.js';
+import { FleetCatalogDO } from '../src/fleet-catalog.js';
 import { UserRelayDO } from '../src/index.js';
 import { listComputers } from './machines.js';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -261,4 +262,16 @@ test('the fleet holds that a machine was asked to host a call for as long as the
   expect(during).toEqual([[{ kind: 'mcp', projectId: 'oven-ops', ref: expect.any(String) }], [{ kind: 'mcp', projectId: 'oven-ops', ref: expect.any(String) }]]);
   expect(answers).toEqual([]);
   expect((await env.FLEET_CATALOG.getByName(env.ACCOUNT_ID).machineAdmission('oven-pi'))?.tasks).toEqual([]);
+});
+
+test('a hosted call runs while the fleet catalog runs a release that does not record what a machine is asked', async () => {
+  await listComputers(['oven-pi']);
+  const identity = { projectId: RuntimeProjectIdSchema.parse('oven-ops'), workspaceId: RuntimeWorkspaceIdSchema.parse('oven-ops-timers') };
+  vi.spyOn(UserRelayDO.prototype, 'fetch').mockImplementation(async () => Response.json({ value: 'picked' }));
+  for (const method of ['beginMachineTask', 'endMachineTask'] as const) vi.spyOn(FleetCatalogDO.prototype, method).mockImplementation(() => { throw new TypeError(`The RPC receiver does not implement the method "${method}".`); });
+  const picked = await runInDurableObject(env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:hosts-${crypto.randomUUID()}`), async (_instance, state) => {
+    state.storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_mcp_host_calls (call_id TEXT PRIMARY KEY, machine_id TEXT NOT NULL, call TEXT NOT NULL)');
+    return mcpHostFor(state.storage, env, identity)('oven-pi', { operation: 'invoke', owner: env.ACCOUNT_ID, workspaceId: identity.workspaceId, args: { connectionId: 'ledger', name: 'pick', arguments: {} } });
+  });
+  expect(picked).toBe('picked');
 });

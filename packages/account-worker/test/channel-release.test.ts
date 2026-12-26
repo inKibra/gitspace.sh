@@ -14,6 +14,7 @@ import { network } from './network.js';
 import { askLaunch, listComputers } from './machines.js';
 import { tenantRootPrivateKey } from './setup.js';
 import { BudgetedDurableObject, WORKER_VERSION } from '../src/storage-quarantine.js';
+import { TenantReleasesDO } from '../src/tenant-releases.js';
 
 // The fixture platform swaps no code: every object already runs the code under test, so none restarts for a launch
 // (`release-rollout.test.ts` covers the restart).
@@ -288,6 +289,10 @@ it('launches a published release by its tag to every target with no machine, and
   const own = await worker.fetch(new Request(`${origin}/assets/app-1.js`), runtime);
   expect([own.headers.get('x-gitspace-frontend-release'), own.headers.get('x-gitspace-frontend-releases-behind')]).toEqual([next.commit, '0']);
   for (const missing of ['assets/part-v0.9.0.js', 'part-v1.0.0.js']) expect((await worker.fetch(new Request(`${origin}/${missing}`), runtime)).status).toBe(404);
+  // While the releases object runs a release that keeps no former ones, their files are missing, as they were there.
+  const outdated = vi.spyOn(TenantReleasesDO.prototype, 'formerFrontends').mockImplementation(() => { throw new TypeError('The RPC receiver does not implement the method "formerFrontends".'); });
+  expect((await worker.fetch(new Request(`${origin}/assets/part-v1.0.0.js`), runtime)).status).toBe(404);
+  outdated.mockRestore();
 });
 
 it('launches a published commit the account already built as the release it holds, from its own files', async () => {
