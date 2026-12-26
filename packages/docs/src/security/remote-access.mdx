@@ -163,6 +163,8 @@ After that `docker`, `docker compose` and `docker build` work in every workspace
 
 An engine starts with the first request, in about a second, and uses about 120 MB of memory. It ends 15 minutes after the last request unless a container runs, and when the project's last open workspace on the machine closes. Images and volumes stay, and containers start again by `docker compose up` or `docker start`. When a workspace is archived, the containers and volumes Compose made from its checkout go with it. When the project's last checkout leaves the machine, so does everything its Docker kept there.
 
+Containers outlive an update of GitSpace. `gitspace machine stop` leaves those that run running, too: stop them first with `docker compose down` or `docker stop`.
+
 Logs are kept to 30 MB a container and the build cache to about 10 GB. When less than a twentieth of the disk is free (at most 5 GB), engines stop and say why.
 
 ### What it does not cover

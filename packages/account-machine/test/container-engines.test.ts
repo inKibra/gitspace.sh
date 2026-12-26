@@ -70,8 +70,9 @@ describe.skipIf(!possible || !required)('a project’s container engine', () => 
     return { code, output: output + errors };
   };
   const docker = (...argv: string[]) => run(['docker', ...argv]);
-  /** A shell in the engine itself, as a container with every right gets one: its processes, network and files. */
-  const engineRoot = (script: string) => docker('run', '--rm', '--privileged', '--pid=host', '--net=host', '--ipc=host', '--cgroupns=host', '--security-opt', 'seccomp=unconfined', '--security-opt', 'apparmor=unconfined', ALPINE, 'nsenter', '-t', '1', '-m', 'sh', '-c', script);
+  /** A shell in the engine itself, as a container with every right gets one: its processes, its network and a copy of its
+   * view, so that the engine stays whole for the tests after. */
+  const engineRoot = (script: string) => docker('run', '--rm', '--privileged', '--pid=host', '--net=host', '--ipc=host', '--cgroupns=host', '--security-opt', 'seccomp=unconfined', '--security-opt', 'apparmor=unconfined', ALPINE, 'nsenter', '-t', '1', '-m', 'unshare', '-m', 'sh', '-c', script);
   const engineFolder = async (projectId: string) => {
     for (const name of await readdir(join(state, 'engines'))) {
       const path = join(state, 'engines', name);
