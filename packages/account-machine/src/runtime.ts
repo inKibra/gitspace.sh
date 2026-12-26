@@ -15,7 +15,7 @@ import {
 } from './index.js';
 import { installDefaultGitSpaceSkills } from './default-skills.js';
 import { WorkspaceServiceManager } from './workspace-services.js';
-import { rehydrateServiceRoutes } from './cache-services.js';
+import { cacheServiceOperation, rehydrateServiceRoutes } from './cache-services.js';
 import { BoundaryRenewal } from './boundary-renewal.js';
 import { allowedCommandSandbox, applyCommandSandboxSetting, commandSandboxReport, sourcePrograms, startCommandSandbox } from './command-sandbox.js';
 import { ContainerEngines } from './container-engines.js';
@@ -206,9 +206,11 @@ export async function startMachineRuntime() {
       const held = new Set(checkpointRepositories(local).map(target => target.repo.repoId));
       return project ? projectRepositories(project).flatMap(repository => repository.url && held.has(repository.id) ? [repository.url] : []) : [];
     },
-    command: async workspaceId => {
+    command: async (workspaceId, { host }) => {
       const access = await github.access(heldCheckout(workspaceId).attachment);
-      return gitIdentity.sshWords(access.kind === 'ssh' && access.holderPush !== undefined);
+      const team = access.kind === 'ssh' && access.holderPush !== undefined;
+      // A team machine offers an origin off GitHub no key but the team's.
+      return gitIdentity.sshWords(team, team && !/(?:^|@)github\.com$/iu.test(host));
     },
   });
   startup('workspace-gateway');
@@ -328,7 +330,14 @@ export async function startMachineRuntime() {
     services: serviceManager,
   });
   const renewal = new BoundaryRenewal({
-    environmentRoot, terminals, services: serviceManager,
+    environmentRoot, terminals,
+    services: {
+      start: (workspaceId, name) => serviceManager.start(workspaceId, name),
+      startAttached: async (workspaceId, name) => {
+        const local = readyCheckout(workspaceId);
+        if (local) await cacheServiceOperation(serviceManager, local, { op: 'start', name });
+      },
+    },
     checkouts: () => machineCheckouts().map(({ attachment, rootPath }) => ({ workspaceId: attachment.workspaceId, rootPath })),
     endBrowsers: async wanted => { await executorRuntime?.endBrowsers(wanted); },
     changed: () => { void releases.nudge(); },
@@ -348,13 +357,12 @@ export async function startMachineRuntime() {
     if (definition.endEarlierAt !== endEarlierAt) renewal.endNow();
     endEarlierAt = definition.endEarlierAt;
   };
+  const rehydrateRoutes = (local: LocalAttachment) => rehydrateServiceRoutes(serviceManager, local)
+    .catch((error: unknown) => console.error('[gitspace-services]', local.attachment.workspaceId, error));
   /** Re-leases routes after a restart: the attachments' running services, workspace URLs as their stored pointers say. */
   const rehydrateServices = async () => {
     await serviceManager.rehydrate();
-    for (const local of machineCheckouts()) {
-      if (local.attachment.state !== 'ready') continue;
-      await rehydrateServiceRoutes(serviceManager, local).catch((error: unknown) => console.error('[gitspace-services]', local.attachment.workspaceId, error));
-    }
+    for (const local of machineCheckouts()) if (local.attachment.state === 'ready') await rehydrateRoutes(local);
   };
   // Pinned at enrollment, never fetched from the worker: every device grant is
   // verified against this key locally, so the control plane cannot mint callers.
@@ -418,6 +426,7 @@ export async function startMachineRuntime() {
         const list = workspaceRepositories(local);
         return list.some(repo => repo.repoId === repoId) ? [checkoutRootOf(list, local.rootPath, repoId)] : [];
       }),
+    // A copy only ever fetches, whichever machine makes it.
     gitEnvironment: repositoryUrl => gitIdentity.gitEnvironment(repositoryUrl), projectRepository: gitRemote,
     updateBase: async (projectId, copied) => (await authority.updateProjectBase(projectId, copied)).operationId,
   };
@@ -554,6 +563,8 @@ export async function startMachineRuntime() {
     },
     homes: { open: (projectId, workspaceId) => homes.open(projectId, workspaceId), keep: projectId => homes.keep(projectId) },
     engines,
+    // The services an earlier attachment of the workspace left running here get their URLs back.
+    attached: local => { if (!preparingReplacement) void rehydrateRoutes(local); },
     lifecycleRetired: local => environments.lifecycleRetired(local.attachment.projectId, local.attachment.workspaceId),
     ...(process.env.GITSPACE_ARTIFACTFS_BINARY ? { artifactFsBinary: process.env.GITSPACE_ARTIFACTFS_BINARY } : {}),
     operations: {

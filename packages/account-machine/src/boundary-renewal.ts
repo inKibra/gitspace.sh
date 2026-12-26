@@ -3,10 +3,10 @@
 // them. Commands and terminals get a moment first; declared services start again, inside. Until all of it is gone the
 // machine reports what still runs outside instead of its sandbox (`commandSandboxReport`).
 import { brokersBehind, commandSandbox, endBroker, endPrograms, mcpServersBehind, noteEnded, programsLeft, type BoundaryStrength, type BrokerBehind, type ProgramLeft } from '@gitspace/supervisor';
+import { ATTACHMENT_SERVICE } from './cache-services.js';
 import { coalesced } from './coalesced.js';
 import { allInside, everythingInside, showOutside } from './command-sandbox.js';
 import type { WorkspaceHubTerminalCoordinator } from './workspace-hub.js';
-import type { WorkspaceServiceManager } from './workspace-services.js';
 
 const STARTED_BEFORE = 'This was started before this machine’s sandbox applied to it, so it ran outside.';
 /** What a terminal says that is about to be ended. */
@@ -19,7 +19,9 @@ export interface BoundaryRenewalOptions {
   /** Every checkout this machine holds. */
   readonly checkouts: () => readonly { workspaceId: string; rootPath: string }[];
   readonly terminals: Pick<WorkspaceHubTerminalCoordinator, 'announceEnding' | 'keepLast'>;
-  readonly services: Pick<WorkspaceServiceManager, 'start'>;
+  /** `start`: a service a person's terminals hold. `startAttached`: one of the workspace's attachment here, as its Services
+   * list and its agent start them. */
+  readonly services: Readonly<Record<'start' | 'startAttached', (workspaceId: string, name: string) => Promise<unknown>>>;
   /** Ends the managed browsers started in less of a boundary. */
   readonly endBrowsers: (wanted: BoundaryStrength) => Promise<void>;
   /** The machine's report changed: the account is to hear it. */
@@ -37,8 +39,9 @@ const TRIES = 3;
 const failed = (step: string, workspaceId: string) => (error: unknown) => console.error(JSON.stringify({ event: 'sandbox_renewal_failed', step, workspaceId, message: error instanceof Error ? error.message : String(error) }));
 
 export class BoundaryRenewal {
-  /** Declared services that were ended and start again once nothing of their workspace runs outside. */
-  private readonly restart = new Map<string, Set<string>>();
+  /** Declared services that were ended and start again, as they were started, once nothing of their workspace runs
+   * outside. */
+  private readonly restart = new Map<string, Map<string, 'start' | 'startAttached'>>();
   private until = 0;
   private wake: (() => void) | undefined;
   private stopped = false;
@@ -96,12 +99,15 @@ export class BoundaryRenewal {
   }
 
   private async end({ workspaceId, brokers, terminals }: Outside): Promise<void> {
-    const service = `gitspace:${workspaceId}:service:`;
+    const service = `gitspace:${workspaceId}:service:`, services = this.restart.get(workspaceId) ?? new Map<string, 'start' | 'startAttached'>();
+    this.restart.set(workspaceId, services);
     await Promise.all(brokers.map(async broker => {
       const { client } = broker;
       await Promise.all(broker.live.map(async ({ id, name, owner }) => {
         noteEnded(id, ENDED);
-        if (owner?.startsWith(service)) this.restart.set(workspaceId, (this.restart.get(workspaceId) ?? new Set()).add(owner.slice(service.length)));
+        const attached = ATTACHMENT_SERVICE.exec(name)?.[1];
+        if (owner?.startsWith(service)) services.set(owner.slice(service.length), 'start');
+        else if (attached !== undefined && owner?.startsWith('workspace:')) services.set(attached, 'startAttached');
         if (terminals.includes(name)) {
           await this.options.terminals.keepLast(workspaceId, client, name, ENDED).catch(failed('terminal', workspaceId));
           // A shell keeps its history on this one, and an editor what was not saved, if they get to it.
@@ -116,10 +122,10 @@ export class BoundaryRenewal {
   }
 
   private async startServices(outside: readonly Outside[]): Promise<void> {
-    for (const [workspaceId, names] of this.restart) {
+    for (const [workspaceId, services] of this.restart) {
       if (outside.some(entry => entry.workspaceId === workspaceId)) continue;
       this.restart.delete(workspaceId);
-      for (const name of names) await this.options.services.start(workspaceId, name).catch(failed(`service ${name}`, workspaceId));
+      for (const [name, how] of services) await this.options.services[how](workspaceId, name).catch(failed(`service ${name}`, workspaceId));
     }
   }
 }

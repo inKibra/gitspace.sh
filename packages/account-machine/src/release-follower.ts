@@ -79,7 +79,7 @@ interface MachineCandidate { path: string; hash: ExecutableArtifactManifest['tre
  * a copy or an attach cut short continues in the next process, so past this the update goes ahead. */
 export const UPDATE_HOLD_LIMIT_MS = 30 * 60_000;
 
-/** How often in a row a release may end while it waits for the account before that is reported as its failure. */
+/** How often in a row a release may fail for a reason that says nothing about it before that is reported as its failure. */
 const UNANSWERED_UPDATES = 3;
 /** The wait before a pass the account did not answer is repeated; twice as long each time, a minute at most. */
 const AGAIN_MS = 2_000;
@@ -218,7 +218,8 @@ export class ReleaseFollower {
           });
         }
       } catch (error) {
-        await this.reportFailure(machineRecord.sha, 'machine', error instanceof Error ? error.message : String(error));
+        // A release the account did not send says nothing about itself: the pass is repeated.
+        if (!accountUnanswered(error)) await this.reportFailure(machineRecord.sha, 'machine', error instanceof Error ? error.message : String(error));
         throw error;
       }
     }

@@ -56,8 +56,9 @@ afterEach(async () => {
 function alive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch { return false; }
 }
-function liveProcess(): Subprocess {
-  const child = Bun.spawn(['sleep', '60'], { stdout: 'ignore', stderr: 'ignore' });
+/** A process of the machine configured at `root` as far as its records and environment say; without one, another's. */
+function liveProcess(root?: string): Subprocess {
+  const child = Bun.spawn(['sleep', '60'], { stdout: 'ignore', stderr: 'ignore', env: { ...process.env, ...(root === undefined ? {} : { GITSPACE_ENVIRONMENT_ROOT: join(root, 'machine') }) } });
   processes.push(child);
   return child;
 }
@@ -110,6 +111,62 @@ async function gitspace(root: string, ...args: string[]): Promise<{ exitCode: nu
   return { exitCode, stdout, stderr };
 }
 
+it('takes no other process for the machine\'s, whichever record names its pid', async () => {
+  const root = await configRoot();
+  const other = liveProcess();
+  const lost = await deadPid();
+  await writeHostReady(root, other.pid);
+  await writeFile(join(root, 'machine.pid'), String(other.pid));
+  await writeFile(join(root, 'machine', 'host-waiting.json'), JSON.stringify({ pid: other.pid, at: new Date().toISOString(), why: 'no answer' }));
+  await writeFile(join(root, 'machine', 'machine-update.json'), JSON.stringify({ version: 1, pid: other.pid, successorPid: other.pid, hostPid: lost, machinePid: lost, phase: 'rollback' }));
+  expect((await gitspace(root, 'machine', 'status')).stdout).toContain('Daemon: stopped');
+  expect((await gitspace(root, 'machine', 'stop')).stdout).toContain('Machine is stopped');
+  await rm(join(root, 'machine', 'host-ready.json'));
+  await writeFile(join(root, 'machine.pid'), String(other.pid));
+  expect((await gitspace(root, 'machine', 'stop')).stdout).toContain('Machine is stopped');
+  expect(alive(other.pid)).toBe(true);
+});
+
+it('says why the machine does not start, and what to do', async () => {
+  const root = await configRoot();
+  await installRuntime(root, `throw new Error('no space left on device');`);
+  const failed = await gitspace(root, 'machine', 'start');
+  expect(failed.exitCode).toBe(1);
+  expect(failed.stderr).toContain(`Machine failed to start: no space left on device. Run gitspace machine start again; if that fails too, gitspace doctor checks this computer, and ${join(root, 'machine.log')} has the details.`);
+});
+
+it('gives the commands that replace a machine whose files are damaged, and they do', async () => {
+  const root = await configRoot();
+  // The installed runtime's own machine starts once the damaged release is out of the way.
+  await installRuntime(root, `
+import { existsSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+const machine = process.env.GITSPACE_ENVIRONMENT_ROOT;
+if (existsSync(join(machine, 'host-selection.json'))) throw new Error('Complete machine artifact integrity mismatch');
+const ready = join(machine, 'host-ready.json');
+writeFileSync(ready + '.tmp', JSON.stringify({ pid: process.pid, hash: 'sha256:test', url: '${READY_URL}' }));
+renameSync(ready + '.tmp', ready);
+// Keeps the fake host alive until the test kills it.
+setInterval(() => {}, 60_000);
+`);
+  const damaged = join(root, 'machine', 'candidates', 'machine-new');
+  await mkdir(damaged, { recursive: true });
+  await writeFile(join(damaged, 'machine-native.json'), '{}');
+  await writeFile(join(root, 'machine', 'host-selection.json'), JSON.stringify({ version: 1, path: damaged, hash: `sha256:${'0'.repeat(64)}`, releaseSha: 'new' }));
+  const failed = await gitspace(root, 'machine', 'start');
+  expect(failed.stderr).toContain(`Machine failed to start: the files of its release at ${damaged} are damaged.`);
+  const remove = failed.stderr.split('\n').find((line) => line.startsWith('  rm -rf '));
+  if (!remove) throw new Error(`No command in: ${failed.stderr}`);
+  expect(await Bun.spawn(['sh', '-c', remove]).exited).toBe(0);
+  expect(existsSync(damaged)).toBe(false);
+  expect(existsSync(join(root, 'runtime-selection.json'))).toBe(true);
+  const started = await gitspace(root, 'machine', 'start');
+  const ready: unknown = JSON.parse(await readFile(join(root, 'machine', 'host-ready.json'), 'utf8'));
+  if (typeof ready !== 'object' || ready === null || !('pid' in ready) || typeof ready.pid !== 'number') throw new Error('The runtime did not record readiness');
+  detachedPids.push(ready.pid);
+  expect(started.stdout).toContain(`Machine runtime ready (pid ${ready.pid})`);
+});
+
 it('authenticates machine status health through the private tunnel', async () => {
   const result = await gitspace(await configRoot(), 'machine', 'status');
   expect(result.exitCode).toBe(0);
@@ -118,7 +175,7 @@ it('authenticates machine status health through the private tunnel', async () =>
 
 it('shows the release the daemon runs, its command sandbox, the release the account wants it on, and why this machine failed that one', async () => {
   const root = await configRoot();
-  const host = liveProcess();
+  const host = liveProcess(root);
   await writeFile(join(root, 'machine', 'host-ready.json'), JSON.stringify({ pid: host.pid, hash: 'sha256:test', url: `http://127.0.0.1:${server.port}` }));
   const running = '9'.repeat(40);
   const wanted = 'e'.repeat(40);
@@ -144,7 +201,7 @@ it('shows the release the daemon runs, its command sandbox, the release the acco
 
 it('reports the host from host-ready.json as running while machine.pid is stale', async () => {
   const root = await configRoot();
-  const host = liveProcess();
+  const host = liveProcess(root);
   await writeHostReady(root, host.pid);
   await writeFile(join(root, 'machine.pid'), String(await deadPid()));
   const result = await gitspace(root, 'machine', 'status');
@@ -155,14 +212,14 @@ it('reports the host from host-ready.json as running while machine.pid is stale'
 it('reports stopped when the host-ready pid is dead even if machine.pid names a live process', async () => {
   const root = await configRoot();
   await writeHostReady(root, await deadPid());
-  await writeFile(join(root, 'machine.pid'), String(liveProcess().pid));
+  await writeFile(join(root, 'machine.pid'), String(liveProcess(root).pid));
   const result = await gitspace(root, 'machine', 'status');
   expect(result.stdout).toContain('Daemon: stopped');
 });
 
 it('refuses to start a second host while the host-ready host is alive', async () => {
   const root = await configRoot();
-  const host = liveProcess();
+  const host = liveProcess(root);
   await writeHostReady(root, host.pid);
   await writeFile(join(root, 'machine.pid'), String(await deadPid()));
   const result = await gitspace(root, 'machine', 'start');
@@ -226,7 +283,7 @@ setInterval(() => {}, 60_000);
 
 it('stops the host named by host-ready.json, not the process in a stale machine.pid', async () => {
   const root = await configRoot();
-  const host = liveProcess();
+  const host = liveProcess(root);
   const unrelated = liveProcess();
   await writeHostReady(root, host.pid);
   await writeFile(join(root, 'machine.pid'), String(unrelated.pid));
@@ -239,7 +296,7 @@ it('stops the host named by host-ready.json, not the process in a stale machine.
 
 it('reports and stops a legacy machine.pid-only host', async () => {
   const root = await configRoot();
-  const host = liveProcess();
+  const host = liveProcess(root);
   await writeFile(join(root, 'machine.pid'), String(host.pid));
   expect((await gitspace(root, 'machine', 'status')).stdout).toContain(`Daemon: running (pid ${host.pid})`);
   const result = await gitspace(root, 'machine', 'stop');
@@ -250,7 +307,7 @@ it('reports and stops a legacy machine.pid-only host', async () => {
 
 it('says that a machine waits for GitSpace, starts no second one, and stops it', async () => {
   const root = await configRoot();
-  const host = liveProcess();
+  const host = liveProcess(root);
   await installRuntime(root, `throw new Error('a second machine was started')`);
   await writeFile(join(root, 'machine', 'host-waiting.json'), JSON.stringify({ pid: host.pid, at: new Date().toISOString(), why: 'GitSpace is finishing an update' }));
   expect((await gitspace(root, 'machine', 'status')).stdout).toContain(`Daemon: starting (pid ${host.pid}): GitSpace does not answer yet (GitSpace is finishing an update); it asks again until it does`);
@@ -262,8 +319,8 @@ it('says that a machine waits for GitSpace, starts no second one, and stops it',
 
 it('stops an updater that is bringing the machine back, and the host it was starting', async () => {
   const root = await configRoot();
-  const updater = liveProcess();
-  const host = liveProcess();
+  const updater = liveProcess(root);
+  const host = liveProcess(root);
   await writeFile(join(root, 'machine', 'machine-update.json'), JSON.stringify({ version: 1, pid: updater.pid, successorPid: host.pid, phase: 'rollback' }));
   expect((await gitspace(root, 'machine', 'status')).stdout).toContain('Daemon: starting (an update is under way)');
   expect((await gitspace(root, 'machine', 'stop')).stdout).toContain('Machine stopped');

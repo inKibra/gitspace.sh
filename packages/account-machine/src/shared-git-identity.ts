@@ -3,7 +3,7 @@ import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { GitIdentityDocument, UserSettings } from '@gitspace/protocol';
-import type { MachineOriginAccess } from '@gitspace/protocol/github';
+import { githubRepositoryOf, type MachineOriginAccess } from '@gitspace/protocol/github';
 import { checkpointRepositories, extraRepoId, type CheckoutRepository, type LocalAttachment } from '@gitspace/runtime-machine';
 import { CloudSpaceAuthorityError } from './cloud-space-authority.js';
 import { CloudControlError } from './cloud-runtime-client.js';
@@ -189,11 +189,12 @@ export class SharedGitIdentityCoordinator {
     return { generation, publicKey, fingerprint, updatedAt, updatedBy };
   }
 
-  /** What reads an origin into this machine's own cache of it runs with: the same identity that apply() installs for a
-   *  checkout's Git operations. */
+  /** What reads an origin into this machine's own cache of it runs with: the machine's key, which never pushes there, and
+   *  off GitHub no other. */
   gitEnvironment(repositoryUrl: string): Record<string, string> {
     if (!this.identity) throw new Error('Shared Git identity is not initialized');
-    const environment: Record<string, string> = { GIT_SSH_COMMAND: this.sshCommand(), GIT_TERMINAL_PROMPT: '0' };
+    const ssh = this.sshWords(true, githubRepositoryOf(repositoryUrl) === null).map(word => /^[\w=-]+$/u.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`).join(' ');
+    const environment: Record<string, string> = { GIT_SSH_COMMAND: ssh, GIT_TERMINAL_PROMPT: '0' };
     return repositoryUrl.startsWith('https://github.com/') ? withGitConfig(environment, [[SSH_REWRITE, 'https://github.com/']]) : environment;
   }
 
@@ -225,13 +226,11 @@ export class SharedGitIdentityCoordinator {
     return GIT_SSH_COMMAND === undefined ? [environment] : [environment, { GIT_SSH_COMMAND, GIT_TERMINAL_PROMPT: '0' }];
   }
 
-  /** `ssh` with the machine's key, or, `fetchOnly`, through the team machine's command that refuses pushes. */
-  sshWords(fetchOnly: boolean): string[] {
-    return [fetchOnly ? this.fetchOnlySshPath : 'ssh', '-i', this.privateKeyPath, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', `UserKnownHostsFile=${JSON.stringify(this.knownHostsPath)} ~/.ssh/known_hosts`];
-  }
-
-  private sshCommand(): string {
-    return this.sshWords(false).map(word => /^[\w=-]+$/u.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`).join(' ');
+  /** `ssh` with the machine's key, or, `fetchOnly`, through the command that refuses pushes. `IdentitiesOnly` keeps the
+   *  computer's agent and default keys out, but a key its ssh configuration names is still offered: `onlyKey` reads no
+   *  configuration, so the machine's key is the only one the host sees. */
+  sshWords(fetchOnly: boolean, onlyKey: boolean): string[] {
+    return [fetchOnly ? this.fetchOnlySshPath : 'ssh', ...onlyKey ? ['-F', 'none'] : [], '-i', this.privateKeyPath, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', `UserKnownHostsFile=${JSON.stringify(this.knownHostsPath)} ~/.ssh/known_hosts`];
   }
 
   private applying: Promise<void> = Promise.resolve();
@@ -270,7 +269,8 @@ export class SharedGitIdentityCoordinator {
 
   /** The origin route of one repository of a checkout: a covered origin over HTTPS with installation tokens only, any
    *  other through the machine SSH key. On a team machine (`holderPush`) that key only fetches: a GitHub origin pushes
-   *  over HTTPS with the holder's token, and any other push is refused. Answers the access it applied. */
+   *  over HTTPS with the holder's token, and any other push is refused; an origin off GitHub is offered no other key.
+   *  Answers the access it applied. */
   private async route(checkout: LocalAttachment, target: CheckoutRepository): Promise<MachineOriginAccess> {
     const repository = target.root;
     const repoId = extraRepoId(checkout, target);

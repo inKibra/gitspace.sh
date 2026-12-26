@@ -44,7 +44,7 @@ const STARTS: Readonly<Record<string, string>> = {
 const STARTING = /\bBun\.spawn(?:Sync)?\(|(?<![\w.])(?:spawn|spawnSync|execFile|execFileSync|exec|execSync|fork)\(|\bgitSpaceClientFor\(|new ProcessSupervisor\(|\bcheckout(?:Git|Program)\(|\bownGit\b(?!,|\s*\})/u;
 
 /** Every use of a git outside all boundaries (`ownGit`, `own: true`), how many there are, and what it reads. It opens
- * nothing a workspace can write: no checkout, no configuration, no folder of objects. Entry 617 of
+ * nothing a workspace can write: no checkout, no configuration, no folder of objects. Entry 623 of
  * `docs/SIMPLIFICATION.md` lists the same. */
 const OUTSIDE: Readonly<Record<string, readonly [count: number, reads: string]>> = {
   'account-machine/src/artifacts-git-remote.ts': [3, 'what a cloud repository advertises, and its shallow commits, fetched into an empty repository'],

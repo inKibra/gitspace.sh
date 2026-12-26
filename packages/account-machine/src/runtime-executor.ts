@@ -62,8 +62,8 @@ const SYNC_RETRY_MAX_MS = 300_000;
 const SYNC_RETRY_ATTEMPTS = 8;
 /** Checkout states no retry can change; sync waits for the edit (or explicit sync) that repairs them. */
 const PERMANENT_SYNC_FAILURES = [/\bunmerged\b/u, /ref HEAD is not a symbolic ref/u, /HEAD must name a branch/u];
-/** How long a released checkout that stayed (its workspace still active, or work in it unsent) goes before the machine
- * asks about it again. */
+/** How long a released checkout that stayed goes before the machine asks about it again: one kept for work in it unsent,
+ * or one whose workspace was still active when no machine-wide read comes first. */
 const RETIRE_RECHECK_MS = 60 * 60_000;
 /** How long an assignments read may take: the machine's, and one workspace's. Inside the machine-wide read the cloud
  * gives each workspace 15 s and reports one that misses it unavailable. */
@@ -105,6 +105,8 @@ export async function createMachineExecutor(options: {
   homes?: Pick<ProjectHomes, 'open' | 'keep'>;
   /** Each project's container engine: ended when none of its workspaces is open here, deleted with its last checkout. */
   engines?: Pick<ContainerEngines, 'settle' | 'leave' | 'remove'>;
+  /** Called each time the cloud takes an attached checkout as ready, never waited for. */
+  attached?(local: LocalAttachment): void;
   /** Whether the checkout's workspace no longer runs its repository's `.gitspace/lifecycle` scripts
    * (`workspaceLifecycleRetired`). */
   lifecycleRetired(local: LocalAttachment): Promise<boolean>;
@@ -972,7 +974,7 @@ export async function createMachineExecutor(options: {
     const current = journal.attachment(local.attachment.attachmentId) ?? local;
     journal.installAttachment({ ...current, attachment: { ...current.attachment, state: 'detached', updatedAt: new Date().toISOString() } });
     // Clear any cached "not retired" timestamp so archiving right after detach removes the checkout immediately.
-    retireAskedAt.delete(local.rootPath);
+    retireAsked.delete(local.rootPath);
     void settleEngines();
   };
   /** Why a released checkout stays on disk, or null when everything in each of its repositories reached the cloud: its
@@ -1008,9 +1010,12 @@ export async function createMachineExecutor(options: {
     }
     return null;
   };
-  /** When each released checkout was last asked about: one the cloud keeps (its workspace active elsewhere) or this
-   * machine keeps (`keepReason`) is asked about again after RETIRE_RECHECK_MS. */
-  const retireAskedAt = new Map<string, number>();
+  /** When each released checkout was last asked about, and whether its workspace was `retired` then. A checkout this
+   * machine keeps (`keepReason`) is checked again after RETIRE_RECHECK_MS; one whose workspace was active is asked about
+   * again then, or by the next machine-wide read (`askActive`), which the cloud asks for once it has deleted a workspace
+   * or a project. */
+  const retireAsked = new Map<string, { at: number; retired: boolean }>();
+  let askActive = false;
   /** Checkouts being removed; an assignment for one waits for its removal before preparing it again. */
   const removals = new Map<string, Promise<void>>();
   /** Removes released checkouts whose workspaces are archived or deleted, plus each one's temp folder
@@ -1026,10 +1031,16 @@ export async function createMachineExecutor(options: {
       else if ((newest.get(local.rootPath)?.attachment.generation ?? -1) < local.attachment.generation) newest.set(local.rootPath, local);
     }
     const now = Date.now();
+    const active = askActive;
+    askActive = false;
+    const answered = (root: string) => {
+      const asked = retireAsked.get(root);
+      return asked !== undefined && now - asked.at < RETIRE_RECHECK_MS && (asked.retired || !active);
+    };
     type RetireCandidate = { projectId: string; workspaceId: string; rootPath: string; local: LocalAttachment | null };
     const candidates = new Map<string, RetireCandidate>();
     for (const [root, local] of newest) {
-      if (live.has(root) || lanes.has(root) || now - (retireAskedAt.get(root) ?? 0) < RETIRE_RECHECK_MS) continue;
+      if (live.has(root) || lanes.has(root) || answered(root)) continue;
       if (await stat(root).then(() => true, () => false)) {
         candidates.set(root, { projectId: local.attachment.projectId, workspaceId: local.attachment.workspaceId, rootPath: root, local });
       }
@@ -1037,7 +1048,7 @@ export async function createMachineExecutor(options: {
     // Checkouts on disk the journal does not know (e.g. from older daemon generations), so the archived ones are logged.
     for (const disk of await discoverDiskCheckouts(spacesRoot)) {
       if (candidates.has(disk.rootPath) || live.has(disk.rootPath) || lanes.has(disk.rootPath)) continue;
-      if (now - (retireAskedAt.get(disk.rootPath) ?? 0) < RETIRE_RECHECK_MS) continue;
+      if (answered(disk.rootPath)) continue;
       candidates.set(disk.rootPath, { ...disk, local: null });
     }
     const held = [...candidates.values()];
@@ -1045,7 +1056,7 @@ export async function createMachineExecutor(options: {
     const { retired } = await options.cloud.call('runtime.checkouts.retired', {
       machineId: options.machineId, checkouts: held.map(({ projectId, workspaceId }) => ({ projectId, workspaceId })),
     }, RuntimeRetiredCheckoutsResultSchema, stopping.signal);
-    for (const item of held) retireAskedAt.set(item.rootPath, now);
+    for (const item of held) retireAsked.set(item.rootPath, { at: now, retired: retired.includes(item.workspaceId) });
     for (const item of held) {
       if (!retired.includes(item.workspaceId)) continue;
       const root = item.rootPath;
@@ -1090,7 +1101,7 @@ export async function createMachineExecutor(options: {
           }
           journal.removeAttachment(other.attachment.attachmentId);
         }
-        retireAskedAt.delete(root);
+        retireAsked.delete(root);
         trashReaper.kick();
         console.log('[runtime-retire]', `retired ${root}`);
       })();
@@ -1116,6 +1127,7 @@ export async function createMachineExecutor(options: {
     journal.installAttachment(updated);
     observe(updated);
     for (const { root } of checkpointRepositories(local)) await gitLfsRestoreReceipt(root, 'clear');
+    if (updated.attachment.state === 'ready') options.attached?.(updated);
     return updated;
   };
   const processAssignment = async (assignment: RuntimeAssignment) => {
@@ -1419,6 +1431,7 @@ export async function createMachineExecutor(options: {
     if (workspace) workspaceReading.set(workspace.workspaceId, read);
     else reading = read;
     await Promise.all(await read);
+    if (!workspace) askActive = true;
     void retireCheckouts().catch(error => console.error('[runtime-retire]', message(error))).then(settleEngines);
   };
   /** Waits for this workspace's read in flight and the work on its checkouts, never for another workspace's read or

@@ -4944,8 +4944,9 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return { status: 'ok', value: { credentialId: row.id, provider: credential.provider, expiresAt: credential.expires, revision: row.revision, envelope } };
   }
 
-  /** The 32-byte key that encrypts one storage scope's objects at rest (R2 SSE-C). Created on first use, stored only
-   * wrapped under this vault's root wrap key and bound to its scope; every caller gets the stored row's key. */
+  /** The 32-byte key one storage scope's objects are stored with (R2 encrypts them with it, SSE-C; `TenantStore`). Created
+   * on first use, stored only wrapped under this vault's root wrap key and bound to its scope; every caller gets the
+   * stored row's key. */
   async scopeKey(scope: string): Promise<Uint8Array> {
     if (!scope || scope.length > 256) throw new Error('Storage scope is invalid');
     if (!this.scopeKeyRow(scope)) {
@@ -4971,7 +4972,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return new Uint8Array(key);
   }
 
-  /** Deleting a workspace or project forgets its scopes' keys: whatever their objects still hold is unreadable. */
+  /** Deleting a workspace or project forgets its scopes' keys: on R2, whatever their objects still hold is unreadable. */
   forgetScope(scope: string): void {
     this.ctx.storage.sql.exec('DELETE FROM scope_keys WHERE scope = ?', scope);
   }
@@ -5191,18 +5192,20 @@ async function launchRefusal(env: Env, machine: AdmittedMachine, request: Signed
 
 /** A Worker target must reach its account-owned platform script; an unavailable platform is a failed release. A direct
  * install refuses a Worker or frontend target (`InstallManagedReleases`) and launches to machines only. */
-async function launchRelease(env: Env, userId: string, payload: Record<string, unknown>): Promise<LaunchResult> {
+async function launchRelease(env: Env, userId: string, machineId: string, payload: Record<string, unknown>): Promise<LaunchResult> {
   const input = launchReleaseInputSchema.parse(payload);
   requireLaunchable(accountHost(env), input.targets);
   const releases = tenantReleases(env, userId);
-  const launched = await releases.launch(input);
+  const launched = await releases.launch(input, machineId);
   if (!launched) throw new ReleaseNotFoundError(input.sha);
   if (!input.targets.includes('worker')) { await releases.finishLaunch(launched.record, input.targets); return launched; }
   const outcome = await deployReleaseWorker(env, userId, launched.record);
   const record = await releases.setWorkerStatus(input.sha, outcome) ?? launched.record;
   await releases.finishLaunch(record, input.targets);
-  if (outcome.status === 'applied') await restartObjectsForRelease(env, userId, input.sha);
-  return { ...launched, record };
+  if (outcome.status !== 'applied') return { record, desired: (await releases.status(userId, { sha: null, version: null, startupTimeMs: null })).desired };
+  await restartObjectsForRelease(env, userId, input.sha);
+  // Its other targets were selected as the Worker went live.
+  return { record, desired: { ...launched.desired, ...Object.fromEntries(input.targets.map((target) => [target, input.sha])) } };
 }
 
 const FRONTEND_CONTENT_TYPES: Record<string, string> = {
@@ -6757,7 +6760,7 @@ const worker = {
             case 'deploy.launch': {
               const refused = await launchRefusal(env, machine, body, launchReleaseInputSchema.parse(body.payload).sha);
               if (refused) return refused;
-              value = await launchRelease(env, body.userId, body.payload);
+              value = await launchRelease(env, body.userId, body.machineId, body.payload);
               break;
             }
             case 'deploy.status':

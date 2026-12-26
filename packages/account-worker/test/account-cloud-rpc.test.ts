@@ -1,4 +1,5 @@
 import { env, runInDurableObject, SELF } from 'cloudflare:test';
+import { TenantReleasesDO } from '../src/tenant-releases.js';
 import { creditRefusalSentence } from '@gitspace/protocol/credits';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { createDeviceBinding, createSignedRpcFetch, credentialProtocolBase64, decodeDeviceInviteToken, DEVICE_SOCKET_PROTOCOL, encodeApiKey, encodeDeviceInviteToken, encodeStepUpProof, passkeyChallengePayload, RPC_DEVICE_HEADER, signDeviceInvite, signRpcRequest, STEP_UP_HEADER, type DeviceCapability, type DeviceScope } from '@gitspace/protocol';
@@ -28,6 +29,7 @@ import { tenantRootPrivateKey } from './setup.js';
 import { HttpResponse, http } from 'msw';
 import { network } from './network.js';
 import { ArtifactsCodeStore, AttachmentStore } from '@gitspace/runtime-workspace-do';
+import { createMcpHandler, Server } from '@modelcontextprotocol/server';
 import { artifactsRepositoryOf } from '@gitspace/protocol/workspace-repositories';
 import type { ProjectRepository } from '@gitspace/protocol/project-authority';
 import { personalCredentialsId } from '@gitspace/protocol/inference';
@@ -728,6 +730,34 @@ describe('account cloud RPC without machines', () => {
     expect(await env.FLEET_CATALOG.getByName(fixture.userId).listMachines()).toEqual([]);
   });
 
+  it('discovers the tools of the plugins on in a project\'s space by name and short description, and one tool with its schemas', async () => {
+    const fixture = await account();
+    const { projectId } = await inspectorWorkspace(fixture.userId);
+    const rpc = async (path: string, input: unknown = {}) => parse(await (await SELF.fetch(fixture.request(single(path, input)))).text());
+    const inputSchema = { type: 'object', properties: { tray: { type: 'string' } }, required: ['tray'] };
+    const handler = createMcpHandler(() => {
+      const oven = new Server({ name: 'oven', version: '1.0.0' }, { capabilities: { tools: {} } });
+      oven.setRequestHandler('tools/list', async () => ({ tools: [{ name: 'bake', description: 'Bakes a tray', inputSchema: { type: 'object' as const, properties: { tray: { type: 'string' } }, required: ['tray'] }, annotations: { readOnlyHint: false } }, { name: 'timer', inputSchema: { type: 'object' as const } }] }));
+      return oven;
+    });
+    const real = globalThis.fetch;
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const request = new Request(input, init);
+      return request.url.startsWith('https://oven.example/') ? handler.fetch(request) : real(request);
+    });
+    await rpc('mcp.connections.create', { scope: 'team', connection: { id: 'oven', label: 'Oven', enabled: true, target: { kind: 'workspace' }, transport: { type: 'http', url: 'https://oven.example/mcp', headers: [] }, timeoutMs: 5_000 } });
+    await rpc('mcp.grants.put', { projectId, connectionId: 'oven', enabled: true, projectSpaceEnabled: true, workspacesEnabled: false, expectedRevision: 0 });
+    const listed = { connectionId: 'oven', connectionLabel: 'Oven', serverName: 'oven', inputSchema: null, outputSchema: null, readOnly: null, destructive: null, idempotent: null, openWorld: null };
+    expect(await rpc('mcp.discover', { projectId, requestId: 'discover-1' })).toEqual({ v: 1, status: 'ok', value: [
+      { ...listed, name: 'bake', ompToolName: 'oven.bake', description: 'Bakes a tray' },
+      { ...listed, name: 'timer', ompToolName: 'oven.timer', description: null },
+    ] });
+    expect(await rpc('mcp.discover', { projectId, requestId: 'discover-2', tool: { connectionId: 'oven', name: 'bake' } })).toEqual({ v: 1, status: 'ok', value: [
+      { ...listed, name: 'bake', ompToolName: 'oven.bake', description: 'Bakes a tray', inputSchema, readOnly: false },
+    ] });
+    expect(await rpc('mcp.discover', { projectId, requestId: 'discover-3', tool: { connectionId: 'elsewhere', name: 'bake' } })).toMatchObject({ status: 'error', error: { data: { message: 'Connection elsewhere is not turned on in this project\'s space' } } });
+  });
+
   it('turns a server pinned to an offline machine on in a project only with confirmOffline', async () => {
     const fixture = await account();
     const { projectId } = await inspectorWorkspace(fixture.userId);
@@ -1165,6 +1195,21 @@ describe('account routing of machine work', () => {
       expect(await refused.json()).toMatchObject({ error: { code } });
     }
     expect(reached.map((entry) => entry.machine)).toEqual(['machine-c']);
+  });
+
+  it('refuses a launch while another runs, before any machine builds it', async () => {
+    const { fixture, held, reached } = await fleet();
+    const controls = await account(['rpc.read', 'rpc.write', 'deployment.control']);
+    const running = vi.spyOn(TenantReleasesDO.prototype, 'launchRunning').mockReturnValue(true);
+    const launch = single('deployment.launch', { source: { kind: 'workspace', workspaceId: held.spaceId }, machineId: 'machine-c', targets: ['machine'] });
+    for (const request of [fixture.request(launch), controls.request(single('deployment.backToDefault', {})), controls.request(single('deployment.launchPublished', { tag: 'v1.0.0' }))]) {
+      const refused = await SELF.fetch(request);
+      expect([refused.status, await refused.json()]).toMatchObject([409, { error: { code: 'LAUNCH_RUNNING', message: expect.stringContaining('Another launch is running') } }]);
+    }
+    expect(reached).toEqual([]);
+    // A releases object still on the code of a release before that question lets it go.
+    running.mockImplementation(() => { throw new TypeError('The RPC receiver does not implement the method "launchRunning".'); });
+    expect(await (await SELF.fetch(fixture.request(launch))).json()).toEqual({ machine: 'machine-c' });
   });
 
   /** The account's environment as a direct install's: no platform bound, so the account runs under the direct host. */
@@ -4324,7 +4369,7 @@ describe('driving needs the handle', () => {
       expect(await answers(theo, lettingGo)).toEqual(new Set(['reached']));
     });
 
-    it('someone’s own computer copies a project in for its owner, and for others only once it is attached to the project’s own space', async () => {
+    it('someone’s own computer copies a project in for its owner while they hold the project’s own space or nobody does, and for others only once it is attached there', async () => {
       const owner = await account(capabilities);
       const { projectId } = await inspectorWorkspace(owner.userId);
       const [mina, theo] = await Promise.all([member(projectId, 'lead'), member(projectId, 'lead')]);
@@ -4337,6 +4382,13 @@ describe('driving needs the handle', () => {
       expect(await copy(theo)).toContain(refused);
       expect(await copy({ ...owner, principalId: owner.userId })).toContain(refused);
       expect(await copy(mina)).toContain('Invalid URL');
+      // Held by someone else, the project's space is not Mina's to bring her computer into.
+      expect(parse((await call(theo, 'workspace.handle.claim', { workspaceId: projectId })).text)).toMatchObject({ status: 'ok' });
+      expect(await copy(mina)).toContain(`${laptop} is `);
+      expect(await copy(mina)).toContain('own computer: it joins only workspaces');
+      // Following a copy already running there stays hers.
+      const follow = await call(mina, 'project.seedOperation', { projectId, machineId: laptop, operationId: 'copy-1' }).then(({ text }) => text, (error: unknown) => String(error));
+      expect(follow).toContain('Invalid URL');
       attached.mockResolvedValue([RuntimeAttachmentSchema.parse({ projectId, workspaceId: projectId, attachmentId: 'checkout-1', machineId: laptop, generation: 1, state: 'ready', checkout: { kind: 'shared', branch: 'main' }, capabilities: [], updatedAt: new Date().toISOString() })]);
       expect(await copy(theo)).toContain('Invalid URL');
     });

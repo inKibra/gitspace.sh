@@ -245,7 +245,7 @@ async function coveredFixture() {
   cleanups.push(() => gateway.close());
   const ssh = serveSsh(gateway, {
     repositories: async () => ['git@github.com:Owner/Repo.git', 'https://git.example.com/team/repo.git'],
-    command: async () => coordinator.sshWords(state.team),
+    command: async (_workspaceId, { host }) => coordinator.sshWords(state.team, state.team && !host.endsWith('github.com')),
   });
   const coordinator: SharedGitIdentityCoordinator = new SharedGitIdentityCoordinator(new FakeGitCloud(), root, () => state.held, github, ssh);
   await coordinator.refresh();
@@ -525,7 +525,8 @@ describe('team machines\' fetch-only SSH key', () => {
     mkdirSync(off);
     await f.run(off, ['init', '-q']);
     await f.run(off, ['remote', 'add', 'origin', 'git@git.example.com:team/repo.git']);
-    f.state.held = [checkout(off, 'ready', 3, 'offgithub')];
+    const held = checkout(off, 'ready', 3, 'offgithub');
+    f.state.held = [held];
     f.state.team = true;
     await f.coordinator.apply(settings);
     await f.run(off, ['commit', '-q', '--allow-empty', '-m', 'first']);
@@ -541,7 +542,9 @@ describe('team machines\' fetch-only SSH key', () => {
     expect(byUrl.stderr).toContain('Pushing to git@git.example.com:team/repo.git needs a person\'s credentials');
     expect(ssh.calls()).toEqual([]);
     await f.run(off, ['fetch', 'origin'], { PATH: ssh.PATH });
-    expect(ssh.calls()).toEqual([expect.stringMatching(/ git@git\.example\.com git-upload-pack 'team\/repo\.git'$/u)]);
+    // The key the computer's own ssh configuration names is no key of the team's: none of it is read.
+    expect(ssh.calls()).toEqual([expect.stringMatching(/^-F none -i .* git@git\.example\.com git-upload-pack 'team\/repo\.git'$/u)]);
+    expect((await f.coordinator.originEnvironment(held, { repo: { repoId: 'origin', path: '.' }, root: off })).GIT_SSH_COMMAND).toBe((await local('core.sshCommand'))[0] ?? '');
 
     // A person's own machine pushes with its owner's key.
     f.state.team = false;

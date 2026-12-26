@@ -408,6 +408,14 @@ describe('signed checkout origin access', () => {
     expect((await f.token('write', { attemptId: 'attempt-ada' })).status).toBe(400);
     expect(person).toHaveBeenCalledTimes(2);
     expect(f.tokens).not.toHaveBeenCalled();
+    // Its machine answered, or its deadline passed: whatever it left running gets no token, and is told why.
+    await keep(f, 'attempt-late', { principal: ada, github: { mode: 'person' }, deadlineAt: '2026-01-01T00:00:00.000Z' });
+    await runInDurableObject(f.authority, (_instance, state) => { state.storage.sql.exec('UPDATE runtime_host_dispatch SET ended_at = ? WHERE id = ?', Date.now(), 'attempt-ada'); });
+    for (const attemptId of ['attempt-ada', 'attempt-late']) {
+      const refused = await f.token('read', { attemptId });
+      expect({ attemptId, status: refused.status, text: JSON.stringify(await refused.json()) }).toEqual({ attemptId, status: 400, text: expect.stringContaining('This command has ended, so it gets no GitHub token any more') });
+    }
+    expect(person).toHaveBeenCalledTimes(2);
   });
 
   it('gives a command whose person has no GitHub of their own the installation token', async () => {

@@ -16,6 +16,8 @@ export interface WorkerSwap {
   status: ReleaseStatus;
   error: string | null;
   startupTimeMs: number | null;
+  /** The release the host left running when neither this Worker nor the one from before passed its health check. */
+  runs?: string;
 }
 
 /** The parts an account host may provide. */
@@ -88,7 +90,13 @@ async function deployOnce(env: PlatformEnv, body: PlatformDeployRequest & { acco
     const result = platformDeployResponseSchema.parse(await response.json());
     const startupTimeMs = result.startupTimeMs ?? null;
     if (result.revertedTo !== null) return { swap: { status: 'failed', error: `Platform reverted to ${result.revertedTo}: ${result.sha} did not pass its health probe`, startupTimeMs }, startupRejected: false };
-    if (!result.healthy) return { swap: { status: 'failed', error: `Platform reported ${result.sha} unhealthy`, startupTimeMs }, startupRejected: false };
+    if (!result.healthy) {
+      const { sha, leftRunning } = result;
+      const error = leftRunning === undefined ? `Platform reported ${sha} unhealthy`
+        : leftRunning === sha ? `${sha} did not pass its health check, and the Worker from before could not be put back, so ${sha} is what runs now. Launch a release again`
+          : `${sha} did not pass its health check, and neither did ${leftRunning}, which was put back. Launch a release again`;
+      return { swap: { status: 'failed', error, startupTimeMs, ...(leftRunning === undefined ? {} : { runs: leftRunning }) }, startupRejected: false };
+    }
     return { swap: { status: 'applied', error: null, startupTimeMs }, startupRejected: false };
   } catch (error) {
     return { swap: { status: 'failed', error: error instanceof Error ? error.message : 'Platform /deploy failed', startupTimeMs: null }, startupRejected: false };

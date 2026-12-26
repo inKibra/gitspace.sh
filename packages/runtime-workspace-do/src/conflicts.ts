@@ -1,7 +1,7 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { ConversationId, Harness } from '@earendil-works/pi-durable';
 import type { WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
-import { hasSnapshotConflictMarkers, readSnapshotText } from './artifacts-merge.js';
+import { hasSnapshotConflictMarkers, MACHINE_COPY, readSnapshotText } from './artifacts-merge.js';
 import type { ArtifactsCodeStore } from './artifacts.js';
 import { appendNotice, CacheNoticesDoc } from './notices.js';
 
@@ -25,7 +25,7 @@ export async function readConflict(paths: Iterable<string>, text: (path: string)
   let present = false, sibling: string | null = null;
   for (const other of paths) {
     if (other === path) present = true;
-    else if (sibling === null && other.startsWith(`${path}.gitspace-machine-`)) sibling = other;
+    else if (sibling === null && MACHINE_COPY.exec(other)?.[1] === path) sibling = other;
   }
   const [current, machineCopy] = await Promise.all([present ? text(path) : null, sibling === null ? null : text(sibling)]);
   const settled = current !== null && hasSnapshotConflictMarkers(current) ? 'markers' : machineCopy !== null && (!present || current !== null) ? 'sides' : null;

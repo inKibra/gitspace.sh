@@ -461,7 +461,7 @@ async function swap(env: Env, tenant: string, records: DeploymentRecords, state:
   }
 
   const fallback = autoRevert ? await loadFallback(env, state, candidate.sha) : null;
-  let revertedTo: string | null = null;
+  let revertedTo: string | null = null, leftRunning = candidate.sha;
   if (fallback) {
     const fallbackDelta = migrationDelta(fallback.metadata.migrations, appliedMigrationTag);
     const fallbackUploaded = await uploadScript(env, tenant, fallback.sha, fallback.workerKey, scriptUploadMetadata(
@@ -473,6 +473,7 @@ async function swap(env: Env, tenant: string, records: DeploymentRecords, state:
     if (fallbackUploaded.status === 'error') {
       console.error(JSON.stringify({ event: 'deploy-revert-rejected', tenant, sha: candidate.sha, message: fallbackUploaded.error.message }));
     } else {
+      leftRunning = fallback.sha;
       const fallbackProbe = await probeHealth(env, tenant, fallback.sha);
       const fallbackSha = fallbackProbe.version ?? fallback.sha;
       if (fallbackProbe.healthy) {
@@ -490,7 +491,7 @@ async function swap(env: Env, tenant: string, records: DeploymentRecords, state:
     }
   }
   await records.recordDeploy({ sha: candidate.sha, workerKey: candidate.workerKey, metadata: candidate.metadata, healthy: false, revertedTo, appliedMigrationTag, startupTimeMs });
-  return { status: 'ok', value: { sha: candidate.sha, healthy: false, revertedTo, appliedMigrationTag, startupTimeMs } };
+  return { status: 'ok', value: { sha: candidate.sha, healthy: false, revertedTo, appliedMigrationTag, startupTimeMs, ...(revertedTo === null ? { leftRunning } : {}) } };
 }
 
 /** One swap the tenant's deployment object runs under its lease: a staged tenant release, a revert to the previous

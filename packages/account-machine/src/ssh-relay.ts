@@ -90,8 +90,9 @@ export function sshServes(address: string, { host, port, path, lfs }: SshRequest
 }
 
 /** Serves `ssh` on the gateway. `repositories`: the addresses of a workspace's own repositories. `command`: the real
- * SSH command with the machine's key for that workspace, as words. Returns the `core.sshCommand` of a workspace. */
-export function serveSsh(gateway: WorkspaceGateway, options: { repositories: (workspaceId: string) => Promise<readonly string[]>; command: (workspaceId: string) => Promise<readonly string[]> }): (workspaceId: string) => Promise<string> {
+ * SSH command with the machine's key for what that workspace asked, as words. Returns the `core.sshCommand` of a
+ * workspace. */
+export function serveSsh(gateway: WorkspaceGateway, options: { repositories: (workspaceId: string) => Promise<readonly string[]>; command: (workspaceId: string, asked: SshRequest) => Promise<readonly string[]> }): (workspaceId: string) => Promise<string> {
   gateway.stream('ssh', async ({ workspaceId, request, socket, head }) => {
     socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: gitspace-ssh\r\n\r\n');
     const frame = (kind: number, body: Uint8Array) => {
@@ -105,7 +106,7 @@ export function serveSsh(gateway: WorkspaceGateway, options: { repositories: (wo
     const asked = call.success ? sshRequest(call.data.args) : null;
     if (!call.success || asked === null) { refuse('GitSpace runs SSH here only for git, on this workspace’s own repositories.'); return; }
     if (!(await options.repositories(workspaceId)).some(address => sshServes(address, asked))) { refuse(`${asked.host}:${asked.path} is not one of this workspace’s repositories, so GitSpace did not use the machine’s SSH key for it. To read it, use its HTTPS address with a token a person gave you as a secret.`); return; }
-    const [program = 'ssh', ...words] = await options.command(workspaceId);
+    const [program = 'ssh', ...words] = await options.command(workspaceId, asked);
     const child = Bun.spawn([program, ...words, '-o', 'SendEnv=GIT_PROTOCOL', ...asked.port === null ? [] : ['-p', asked.port], '--', asked.host, asked.command], {
       env: { ...Object.fromEntries(['PATH', 'HOME', 'USER', 'LOGNAME', 'LANG'].flatMap(name => process.env[name] === undefined ? [] : [[name, process.env[name]]])), ...call.data.protocol === null ? {} : { GIT_PROTOCOL: call.data.protocol } },
       stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',

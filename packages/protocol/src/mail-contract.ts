@@ -101,7 +101,8 @@ export function extractVerificationHints(text: string): { codes: string[]; links
 export const MAIL_NOT_SET_UP = 'Email is not set up on this GitSpace, so workspaces have no mailboxes. Whoever runs this install sets it up with a mail domain.';
 
 /** The receiving servers whose `Authentication-Results` count: a server puts its own above every line the message came
- * with, so only the first line is read, and only from one of these. A sender can write any other. */
+ * with, so only the first line is read, and only from one of these. A sender can write any other.
+ * `resend.com` joins them once every Cell install's runtime writes that line itself (inKibra/core#1678), or a marker no sender can write names the adapter. */
 const RECEIVING_SERVERS: readonly string[] = ['mx.cloudflare.net', 'amazonses.com'];
 
 /**

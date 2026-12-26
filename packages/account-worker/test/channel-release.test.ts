@@ -1,5 +1,5 @@
 import { beforeAll, expect, it, vi } from 'vitest';
-import { env } from 'cloudflare:test';
+import { env, runInDurableObject } from 'cloudflare:test';
 import { HttpResponse, http } from 'msw';
 import { z } from 'zod';
 import { ed25519, x25519 } from '@noble/curves/ed25519.js';
@@ -9,7 +9,7 @@ import { NATIVE_UPSTREAMS, PORTABLE_ENTRYPOINTS, PORTABLE_MANIFEST_FILE, portabl
 import { CHANNEL_CATALOG } from '@gitspace/protocol/release-channel';
 import worker from '../src/index.js';
 import { launchPublishedRelease, readTenantDeployment } from '../src/application.js';
-import { publishedFrontendTreeHash } from '../src/channel.js';
+import { publishedFrontendTreeHash, publishedRelease } from '../src/channel.js';
 import { network } from './network.js';
 import { askLaunch, listComputers } from './machines.js';
 import { tenantRootPrivateKey } from './setup.js';
@@ -321,6 +321,26 @@ it('launches a published commit the account already built as the release it hold
   expect(deploys).toEqual([expect.objectContaining({ manifestKey: `users/${userId}/${own(WORKER_MANIFEST_FILE).key}` })]);
   expect(finished.releases.find(record => record.sha === release.commit)).toMatchObject({ source, label: 'develop @ aaaaaaaaaaaa' });
   expect(downloads).toEqual([]);
+});
+
+it('a version that starts names the frontend of the published release being launched by its tree hash before that launch counts', async () => {
+  const { userId, releases } = await account();
+  const release = await published('b'.repeat(40), 'v1.2.0');
+  const { runtime } = channel([release]);
+  const artifact = (hash: string): ReleaseArtifact => ({ key: `releases/${release.commit}/frontend`, hash: `sha256:${hash}`, size: 1 });
+  await releases.stage({ sha: release.commit, label: 'v1.2.0', inferenceVersion: 1, source: { kind: 'release', tag: 'v1.2.0', pin: release.pin }, worker: WORKER_METADATA,
+    artifacts: { worker: artifact('c'.repeat(64)), machine: null, frontend: artifact(release.pin.slice(41)) } }, 'machine-a');
+  await runInDurableObject(releases, async (instance, state) => {
+    await instance.launch({ sha: release.commit, targets: ['worker', 'frontend'] });
+    state.storage.sql.exec('DELETE FROM announced_version');
+    const started = new TenantReleasesDO(state, runtime);
+    const { manifest } = await publishedRelease(runtime, { pin: release.pin });
+    const hash = await publishedFrontendTreeHash(runtime, manifest.frontend.files);
+    await vi.waitFor(async () => {
+      const read = await started.status(userId, { sha: null, version: null, startupTimeMs: null });
+      expect(read).toMatchObject({ desired: { frontend: null }, releases: [{ artifacts: { frontend: { hash } } }] });
+    });
+  });
 });
 
 it('names a published frontend by the tree hash a machine computes over the files it writes', async () => {

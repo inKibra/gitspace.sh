@@ -92,11 +92,16 @@ The **Reached** row shows how GitSpace reaches a repository:
 | Reached | Meaning |
 | --- | --- |
 | **GitSpace Cloud** | Public, or through your GitHub App. |
-| **Through** a machine | A machine with the team SSH key fetches it. Origin sync pauses while that machine is offline. |
-| **Needs a machine** | Attach a machine with the team SSH key to sync the origin. |
+| **Through** a machine | A machine fetches it with that machine's SSH key. Origin sync pauses while that machine is offline. |
+| **Needs a machine** | Attach a machine whose SSH key can read it to sync the origin. |
 | **Not reachable** | Install or request the GitHub App, or copy the repository in through an online machine. |
 
-An SSH origin that isn't on GitHub needs a machine.
+An SSH origin that isn't on GitHub (`git@host:path` or `ssh://…`) needs a machine: GitSpace Cloud never reads it. On the project page, choose the machine that copies it in. It then stays attached to the project's own space and syncs the origin.
+
+- **A team machine** reads it with the team SSH key. Add its public key, from **Settings › GitHub**, to the repository as a read-only deploy key.
+- **Your own computer** reads it with your SSH key, from **Settings › Git identity**. You need to hold the project's own space, or be able to edit the project's settings while nobody holds it.
+
+The copy offers the Git host that key and no other: keys and settings in the computer's `~/.ssh/config` aren't used. The computer must already trust the host, so connect to it once with `ssh` in a terminal there and check the key it shows.
 
 ### Submodules
 

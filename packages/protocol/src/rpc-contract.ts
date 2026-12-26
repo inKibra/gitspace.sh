@@ -2106,9 +2106,10 @@ export const deleteProjectMcpGrantContract = gitspaceRpc
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, McpNotFound: rpcErrors.mcpNotFound, McpRevisionConflict: rpcErrors.mcpRevisionConflict, OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
+/** `tool`: that one tool, its schemas included, instead of every tool's name and short description. */
 export const discoverProjectMcpToolsContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ projectId: wire.string, requestId: wire.string }))
+  .input(wire.object({ projectId: wire.string, requestId: wire.string, tool: wire.optional(wire.object({ connectionId: wire.string, name: wire.string })) }))
   .output(wire.array(DiscoveredMcpToolViewCodec))
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
   .mutation();

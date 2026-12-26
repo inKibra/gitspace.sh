@@ -67,6 +67,7 @@ import { handleCloudProcedures } from './account-handle-rpc.js';
 import { needsYouCloudProcedures } from './account-needs-you-rpc.js';
 import { notesCloudProcedures } from './account-notes-rpc.js';
 import { namedTargets, openBatchAudit, type AuditConfirmation } from './audit-batch.js';
+import { machineWorkRefusal } from './machine-access.js';
 import { openMachineTasks } from './machine-tasks.js';
 import { WorkspacePhaseSchema } from '@gitspace/protocol-workspace';
 import { appendAuditBestEffort, phaseRefusal } from './turn-starters.js';
@@ -75,7 +76,8 @@ import { STEP_UP_HEADER } from '@gitspace/protocol/device-grant';
 import { STEP_UP_CONFIRM, type ConfirmationRequired } from '@gitspace/protocol/confirmations';
 import { stepUpConfirmation } from './passkeys.js';
 import type { ConfirmedCall } from './pending-confirmations.js';
-import { acrossRelease, ReleaseUpdatingError } from './release-worker.js';
+import { acrossRelease, onEitherRelease, ReleaseUpdatingError } from './release-worker.js';
+import { LAUNCH_RUNNING } from './tenant-releases.js';
 import { slackDeviceUser } from './slack-app.js';
 import { sha256Hex } from './service-tokens.js';
 
@@ -869,6 +871,14 @@ function installLaunchRefusal(env: Env, items: readonly { path: string; input: u
   return null;
 }
 
+/** One launch runs at a time: of two at once the platform swaps one Worker, and the computers would follow the other.
+ * Asked here, before a computer builds for minutes; `TenantReleasesDO.launch` holds to it. */
+async function launchRunningRefusal(env: Env, userId: string, items: readonly { path: string }[]): Promise<Refusal | null> {
+  if (!items.some(({ path }) => path === 'deployment.launch' || path === 'deployment.backToDefault' || path === 'deployment.launchPublished')) return null;
+  const running = await onEitherRelease<boolean>(() => accountObject(env.TENANT_RELEASES, userId).launchRunning(), () => false);
+  return running ? { code: 'LAUNCH_RUNNING', message: LAUNCH_RUNNING } : null;
+}
+
 /** A signed batch is answered by cloud authority or forwarded untouched to the
  * one machine explicitly named by every call. There is no default machine. A forwarded batch's audit rows are written
  * ahead; `settle` confirms them from the machine's answer. */
@@ -1053,6 +1063,8 @@ export async function handleAccountCloudRpc(request: Request, env: Env, userId: 
   if (refused) return reject(403, refused.code, refused.message);
   const managed = installLaunchRefusal(env, items);
   if (managed) return reject(409, managed.code, managed.message);
+  const second = await launchRunningRefusal(env, userId, items);
+  if (second) return reject(409, second.code, second.message);
   // A `PROCEDURE_STEP_UP` call (TEAMS-DESIGN §8) runs for a browser whose proof it spends here, alone in its batch: one
   // proof names one change. Any other device's call waits for its person as a pending confirmation.
   const stepped = await resolveStepUp(env, userId, items, caller);
@@ -1111,18 +1123,22 @@ export async function handleAccountCloudRpc(request: Request, env: Env, userId: 
     const machine = await accountObject(env.FLEET_CATALOG, userId).getMachine(target.machineId);
     if (!machine || machine.desiredState === 'removed') return reject(409, 'LAUNCH_MACHINE_NOT_ENROLLED', `Machine ${target.machineId} is not enrolled in this team`);
     if (machine.state !== 'online' || machine.desiredState !== 'online' || !machine.rpcEndpoint) return reject(503, 'LAUNCH_MACHINE_OFFLINE', `Machine ${machine.label || target.machineId} is not online; start it or choose another machine`);
-    // A project's origin is read with that machine's own Git access. On someone's own computer that is its owner's to ask,
-    // or anyone's the project's policy allows once the computer is attached to the project's own space.
-    if (machine.owner !== undefined && machine.owner !== caller.principalId) {
-      const copied = new Set(items.flatMap((item) => item.path.startsWith('project.') ? namedTargets(item.input).projects : []));
-      for (const projectId of copied) {
-        const attached = await accountObject(env.SPACE_AUTHORITY, `${userId}:${projectId}`).runtimeAttachmentRecords({ projectId, workspaceId: projectId });
-        if (!attached.some((item) => item.machineId === machine.id && item.state !== 'detached')) {
-          return reject(403, 'MACHINE_ACCESS_DENIED', `${machine.label} is someone’s own computer, which copies a project in only when its owner asks. Use a team machine or one of your own.`);
-        }
+    // A project's origin is read with that machine's own Git access. Someone's own computer does it for anyone the
+    // project's policy allows once it is attached to the project's own space; before that only its owner asks, while they
+    // hold that space. Following a copy (`project.seedOperation`) asks nothing new of it.
+    if (machine.owner !== undefined) {
+      const own = machine.owner === caller.principalId;
+      const asked = new Set(items.flatMap((item) => item.path.startsWith('project.') && !(own && item.path === 'project.seedOperation') ? namedTargets(item.input).projects : []));
+      for (const projectId of asked) {
+        const space = { projectId, workspaceId: projectId };
+        const attached = await accountObject(env.SPACE_AUTHORITY, `${userId}:${projectId}`).runtimeAttachmentRecords(space);
+        if (attached.some((item) => item.machineId === machine.id && item.state !== 'detached')) continue;
+        const refusal = own ? await machineWorkRefusal(env, machine.id, space, caller.principalId)
+          : `${machine.label} is someone’s own computer, which copies a project in only when its owner asks. Use a team machine or one of your own.`;
+        if (refusal !== null) return reject(403, 'MACHINE_ACCESS_DENIED', refusal);
       }
+      return answer(machine);
     }
-    if (machine.owner !== undefined) return answer(machine);
     // A team machine may have no checkout in the project: its key works there for what it is asked here, while that runs.
     // Asked while the catalog cannot record it, it would be refused once the catalog can: whoever asks waits instead.
     const tasks = await openMachineTasks(env, machine.id, items).catch((error: unknown) => {

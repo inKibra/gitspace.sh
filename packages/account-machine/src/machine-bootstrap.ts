@@ -7,7 +7,7 @@ import {
   parseExecutableArtifactManifest,
   validateExecutableArtifact,
 } from '@gitspace/deployment/manifest';
-import { alive, readJson, useSelectionRuntime, verifyMachine } from './machine-update.js';
+import { readJson, settleInterruptedUpdate, useSelectionRuntime, verifyMachine } from './machine-update.js';
 import type { MachineSelection } from './machine-update.js';
 
 /** Distribution trust anchors are compiled into host.js, not downloaded runtime code. */
@@ -20,11 +20,11 @@ export async function startMachineHost(): Promise<void> {
   const bundleRoot = environment.GITSPACE_BUNDLE_ROOT ?? import.meta.dir;
   environment.GITSPACE_BUNDLE_ROOT = bundleRoot;
   environment.GITSPACE_INITIAL_MACHINE_MANIFEST_HASH ??= process.env.GITSPACE_INITIAL_MACHINE_MANIFEST_HASH;
-  const transaction = await readJson<{ pid: number; candidate: MachineSelection }>(join(root, 'machine-update.json'));
-  if (transaction) {
-    if (alive(transaction.pid)) return;
-    await verifyMachine(transaction.candidate);
-    const updater = await import(join(transaction.candidate.path, 'machine-update.js'));
+  const update = await settleInterruptedUpdate(root);
+  if (update === 'running') return;
+  if (update === 'interrupted') {
+    const { candidate } = JSON.parse(await readFile(join(root, 'machine-update.json'), 'utf8')) as { candidate: MachineSelection };
+    const updater = await import(join(candidate.path, 'machine-update.js'));
     await updater.runMachineUpdate();
     return;
   }

@@ -391,6 +391,23 @@ describe('workspaces', () => {
     expect(await copy()).toMatchObject({ http: 200, value: lease });
     expect(await update()).toMatchObject({ http: 400, code: 'BAD_REQUEST' });
   });
+
+  it('a person’s own computer copies a project in unattached only while its owner holds the project’s own space or nobody does', async () => {
+    vi.spyOn(ArtifactsCodeStore.prototype, 'awaitsMachineSeed').mockResolvedValue(true);
+    await role('p-mina', 'lead', CRUMB);
+    await index().putWorkspaceLocation(CRUMB, CRUMB);
+    const copy = () => control('mina-laptop', 'runtime.repository.credentials', { projectId: CRUMB, repository: `project-${CRUMB}`, scope: 'write' });
+    expect(await copy()).toMatchObject({ http: 200, value: lease });
+    await index().claimHandle({ workspaceId: CRUMB, principalId: 'p-ana', via: 'claim' });
+    expect(await copy()).toMatchObject({ http: 400, message: expect.stringContaining('own computer: it joins only workspaces Mina holds') });
+    await index().assignHandle({ workspaceId: CRUMB, principalId: 'p-mina', by: 'p-ana' });
+    expect(await copy()).toMatchObject({ http: 200, value: lease });
+    // Once let go, the computer copies nothing more in, unless it was attached there first.
+    await index().releaseHandle({ workspaceId: CRUMB, principalId: 'p-mina' });
+    expect(await copy()).toMatchObject({ http: 400 });
+    await attach('mina-laptop', CRUMB, CRUMB);
+    expect(await copy()).toMatchObject({ http: 200, value: lease });
+  });
 });
 
 describe('the environment', () => {

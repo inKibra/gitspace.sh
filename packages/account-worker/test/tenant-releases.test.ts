@@ -12,6 +12,7 @@ import {
 import {
   workerModuleKey,
   deploymentStatusSchema,
+  launchProgressSchema,
   INSTALL_UPGRADES_SENTENCE,
   MACHINE_EXECUTION_PROTOCOL_VERSION,
   machineExecutionAdmissionSchema,
@@ -22,6 +23,7 @@ import {
   tenantDesiredSchema,
   type PlatformDeployRequest,
   type ReleaseRecord,
+  type ReleaseTarget,
   type StageReleaseInput,
   type TenantDesired,
 } from '@gitspace/protocol/deployment';
@@ -210,6 +212,14 @@ async function tenant() {
   return { userId, handle, control, origin: `https://${handle}.gitspace.sh` };
 }
 
+/** What the machines are told from here on: after the release object has told them of its first start. */
+async function noticesFrom(releases: DurableObjectStub<TenantReleasesDO>) {
+  await vi.waitFor(() => runInDurableObject(releases, (_instance, state) => { state.storage.sql.exec('SELECT 1 FROM announced_version').one(); }));
+  const notices = vi.spyOn(UserRelayDO.prototype, 'notifyMachines');
+  onTestFinished(() => { notices.mockRestore(); });
+  return notices;
+}
+
 /** The account's status once its latest launch has ended, read from the release object, not through a browser. */
 async function launchEnded(userId: string) {
   const releases = env.TENANT_RELEASES.getByName(userId);
@@ -286,9 +296,17 @@ describe('tenant releases', () => {
     // The launch call deploys the Worker and is cut off before it records anything.
     await releases.launch({ sha: input.sha, targets: ['worker', 'frontend'] });
     await releases.certifyOwnLaunch('some-other-version');
-    expect(deploymentStatusSchema.parse(await control('deploy.status', {})).launch).toMatchObject({ status: 'running', phase: 'launch' });
+    // It starts to answer the platform's probe, which rolls it back: the platform never runs it.
+    const waits = vi.spyOn(scheduler, 'wait').mockResolvedValue(undefined);
+    onTestFinished(() => { waits.mockRestore(); });
     await releases.certifyOwnLaunch(input.sha);
-    expect(deploymentStatusSchema.parse(await control('deploy.status', {})).launch).toMatchObject({ launchId: launching.launchId, phase: 'launched', status: 'succeeded', message: 'worker=applied machine=skipped frontend=applied' });
+    expect(deploymentStatusSchema.parse(await control('deploy.status', {}))).toMatchObject({ launch: { status: 'running', phase: 'launch' }, desired: { frontend: null } });
+    network.use(http.get(`${env.PLATFORM_URL}/__platform/tenants/${env.TENANT_ID}/state`, () => HttpResponse.json({ control: { status: 'active' }, deployment: { active: input.sha } })));
+    await releases.certifyOwnLaunch(input.sha);
+    expect(await releases.status(userId, { sha: null, version: null, startupTimeMs: null })).toMatchObject({
+      launch: { launchId: launching.launchId, phase: 'launched', status: 'succeeded', message: 'worker=applied machine=skipped frontend=applied' },
+      desired: { worker: input.sha, frontend: input.sha },
+    });
   });
 
   it('keeps each machine\'s reason it failed a release, which the Worker applying it does not clear, until that machine applies it or the release is launched to machines again', async () => {
@@ -299,7 +317,7 @@ describe('tenant releases', () => {
     await releases.machineApplied('machine-a', { sha: input.sha, target: 'machine', generation: 'generation-a', status: 'failed', error: 'Executable platform linux is incompatible with host darwin' });
     await releases.machineApplied('machine-b', { sha: input.sha, target: 'machine', generation: 'generation-b', status: 'failed', error: 'This release runs on Bun 1.4.0; this machine runs Bun 1.3.2' });
     await releases.launch({ sha: input.sha, targets: ['worker'] });
-    await releases.certifyOwnLaunch(input.sha);
+    await releases.setWorkerStatus(input.sha, { status: 'applied', error: null, startupTimeMs: null });
     const record = async () => deploymentStatusSchema.parse(await releases.status(userId, { sha: null, version: null, startupTimeMs: null })).releases.find(release => release.sha === input.sha);
     expect((await record())?.machineErrors).toEqual({ 'machine-a': 'Executable platform linux is incompatible with host darwin', 'machine-b': 'This release runs on Bun 1.4.0; this machine runs Bun 1.3.2' });
     await releases.machineApplied('machine-a', { sha: input.sha, target: 'machine', generation: 'generation-a2', status: 'applied' });
@@ -454,7 +472,10 @@ describe('tenant releases', () => {
     await releases.adoptDeployed('trial');
     expect(await read()).toMatchObject({ defaultRelease: 'first-deploy', desired: { worker: null, machine: 'trial', frontend: 'trial' } });
 
+    // A launch still waiting for its Worker is over: the platform naming that Worker later selects nothing.
+    await releases.launch({ sha: 'next', targets: ['worker', 'machine'] });
     await releases.adoptDeployed(RUNNING);
+    await releases.status(userId, { sha: 'next', version: null, startupTimeMs: null });
     const adopted = await read();
     expect(adopted).toMatchObject({ defaultRelease: RUNNING, desired: { worker: null, machine: null, frontend: null } });
     expect(adopted.releases.find(release => release.sha === RUNNING)?.status).toMatchObject({ worker: 'applied', frontend: 'applied' });
@@ -538,7 +559,7 @@ describe('tenant releases', () => {
       ...input, artifacts: { worker: null, frontend: null, machine: input.artifacts.machine }, worker: null,
     }, 'machine-a');
     const launched = await releases.launch({ sha: input.sha, targets: ['worker', 'frontend'] });
-    expect(launched!.desired).toMatchObject({ worker: input.sha, frontend: input.sha });
+    expect(launched!.desired).toMatchObject({ worker: input.sha });
   });
 
   it('keeps the deployed frontend and Worker launchable when machine recovery stages the same revision', async () => {
@@ -563,25 +584,291 @@ describe('tenant releases', () => {
     expect(relaunched?.record.status.worker).toBe('pending');
   });
 
-  it('keeps other targets launchable but fails the Worker target when platform deployment is unavailable', async () => {
-    const { control } = await tenant();
+  it('a Worker the platform refuses leaves the computers and the web app where they are, and its error says so', async () => {
+    const { userId, control } = await tenant();
+    const releases = env.TENANT_RELEASES.getByName(userId);
     network.use(http.post(`${env.PLATFORM_URL}/__platform/tenants/${env.TENANT_ID}/deploy`, () => new HttpResponse(null, { status: 503 })));
     const staged = releaseRecordSchema.parse(await control('deploy.stage', stageInput('abc123')));
     expect(staged).toMatchObject({ sha: 'abc123', builtBy: 'machine-a', status: { worker: 'skipped', frontend: 'skipped', machines: {} }, error: null });
+    await releases.stage(stageInput('running'), 'machine-a');
+    const notices = await noticesFrom(releases);
+    await releases.launch({ sha: 'running', targets: ['machine'] });
+    await vi.waitFor(() => expect(notices).toHaveBeenCalledOnce());
+    notices.mockClear();
+    const launching = { launchId: crypto.randomUUID(), source: { kind: 'workspace', workspaceId: 'workspace-a' }, targets: ['worker', 'machine', 'frontend'], sha: 'abc123', phase: 'launch', message: 'launching', status: 'running', error: null, startedAt: '2026-10-09T10:00:00.000Z', updatedAt: '2026-10-09T10:01:00.000Z' };
+    await control('deploy.launchProgress', launching);
 
-    const launched = await control('deploy.launch', { sha: 'abc123', targets: ['worker', 'machine', 'frontend'] }) as { record: ReleaseRecord; desired: TenantDesired };
-    expect(releaseRecordSchema.parse(launched.record).status).toEqual({ worker: 'failed', frontend: 'applied', machines: {} });
-    expect(launched.desired).toMatchObject({ worker: 'abc123', machine: 'abc123', frontend: 'abc123' });
+    const launched = z.object({ record: releaseRecordSchema, desired: tenantDesiredSchema }).parse(await control('deploy.launch', { sha: 'abc123', targets: ['worker', 'machine', 'frontend'] }));
+    expect(launched.record.status).toEqual({ worker: 'failed', frontend: 'skipped', machines: {} });
+    expect(launched.desired).toMatchObject({ worker: null, machine: 'running', frontend: null });
+    expect(notices).not.toHaveBeenCalled();
 
     const status = deploymentStatusSchema.parse(await control('deploy.status', {}));
-    expect(status.desired).toMatchObject({ worker: 'abc123', machine: 'abc123', frontend: 'abc123' });
+    expect(status.desired).toMatchObject({ worker: null, machine: 'running', frontend: null });
     expect(status.current).toEqual({
       worker: { sha: RUNNING, version: RUNNING },
       platformWorker: { sha: null, version: null }, machines: {},
     });
-    expect(status.releases.map((release) => release.sha)).toEqual(['abc123']);
-    expect(status.releases[0]!.status.worker).toBe('failed');
-    expect(status.releases[0]!.error).toContain('HTTP 503');
+    const refused = status.releases.find((release) => release.sha === 'abc123');
+    expect(refused?.status.worker).toBe('failed');
+    expect(refused?.error).toMatch(/HTTP 503.*Nothing else changed\. Still on the release from before: the computers and the web app\.$/);
+    // The person who launched it reads the same.
+    expect(status.launch).toMatchObject({ status: 'failed', error: refused?.error });
+  });
+
+  it('selects the computers and the web app of a Worker launch, and tells the machines, once the Worker is live', async () => {
+    const { userId } = await tenant();
+    const releases = env.TENANT_RELEASES.getByName(userId);
+    await releases.stage(canonicalInput('whole'), 'machine-a');
+    const notices = await noticesFrom(releases);
+    expect((await releases.launch({ sha: 'whole', targets: ['worker', 'machine', 'frontend'] }))?.desired).toMatchObject({ worker: 'whole', machine: null, frontend: null });
+    expect(notices).not.toHaveBeenCalled();
+    await releases.setWorkerStatus('whole', { status: 'applied', error: null, startupTimeMs: null });
+    expect(await releases.status(userId, { sha: null, version: null, startupTimeMs: null })).toMatchObject({ defaultRelease: 'whole', desired: { worker: 'whole', machine: 'whole', frontend: 'whole' } });
+    await vi.waitFor(() => expect(notices).toHaveBeenCalledWith('all', { topics: ['release'] }));
+  });
+
+  it('a Worker recorded as failed because the platform\'s answer was lost is applied once the platform says it runs, and its launch with it', async () => {
+    const { userId, control } = await tenant();
+    const releases = env.TENANT_RELEASES.getByName(userId);
+    await releases.stage(stageInput('lost-answer'), 'machine-a');
+    await control('deploy.launchProgress', { launchId: crypto.randomUUID(), source: { kind: 'workspace', workspaceId: 'workspace-a' }, targets: ['worker', 'machine'], sha: 'lost-answer', phase: 'launch', message: 'launching', status: 'running', error: null, startedAt: '2026-10-09T10:00:00.000Z', updatedAt: '2026-10-09T10:01:00.000Z' });
+    await releases.launch({ sha: 'lost-answer', targets: ['worker', 'machine'] });
+    const failed = await releases.setWorkerStatus('lost-answer', { status: 'failed', error: 'Platform /deploy failed', startupTimeMs: null });
+    await releases.finishLaunch(releaseRecordSchema.parse(failed), ['worker', 'machine']);
+    expect(await releases.status(userId, { sha: 'other', version: null, startupTimeMs: null })).toMatchObject({ desired: { worker: null, machine: null }, launch: { status: 'failed' } });
+    const live = deploymentStatusSchema.parse(await releases.status(userId, { sha: 'lost-answer', version: null, startupTimeMs: null }));
+    expect(live).toMatchObject({ desired: { worker: 'lost-answer', machine: 'lost-answer' }, launch: { status: 'succeeded', error: null } });
+    expect(live.releases[0]).toMatchObject({ status: { worker: 'applied' }, error: null });
+  });
+
+  it('a machine that reads the status as the version it launched starts is answered once the platform says that version runs', async () => {
+    const { userId } = await tenant();
+    const releases = env.TENANT_RELEASES.getByName(userId);
+    await releases.stage(stageInput(RUNNING), 'machine-a');
+    await releases.launch({ sha: RUNNING, targets: ['worker', 'machine'] });
+    // The platform's probe has not ended when the version starts. It ends once the machine's read waits for it.
+    let asked = 0;
+    const waiting = Promise.withResolvers<void>();
+    network.use(http.get(`${env.PLATFORM_URL}/__platform/tenants/${env.TENANT_ID}/state`, async () => {
+      if (++asked > 1) await waiting.promise;
+      return HttpResponse.json({ control: { status: 'active' }, deployment: { active: asked > 1 ? RUNNING : 'former' } });
+    }));
+    // The wait between two questions passes at once; the bound on the machine's wait never does.
+    const waits = vi.spyOn(scheduler, 'wait').mockImplementation(delay => {
+      if (delay !== 10_000) return Promise.resolve();
+      waiting.resolve();
+      return new Promise(() => {});
+    });
+    onTestFinished(() => { waiting.resolve(); waits.mockRestore(); });
+    await runInDurableObject(releases, async (_instance, state) => {
+      const started = new TenantReleasesDO(state, env);
+      const read = await started.status(userId, { sha: 'former', version: null, startupTimeMs: null }, 'machine-a');
+      expect(read).toMatchObject({ desired: { worker: RUNNING, machine: RUNNING } });
+      expect(read.releases[0]).toMatchObject({ status: { worker: 'applied' }, error: null });
+    });
+  });
+
+  it.each(['selected', 'followed as the default'])('a refused relaunch of the Worker that already runs, %s, leaves the computers and that Worker as they are; only the launch failed', async (how) => {
+    const { userId, control } = await tenant();
+    const releases = env.TENANT_RELEASES.getByName(userId);
+    const sha = how === 'selected' ? 'again' : RUNNING;
+    await releases.stage(canonicalInput(sha), 'machine-a');
+    if (how === 'selected') {
+      await releases.launch({ sha, targets: ['worker'] });
+      await releases.setWorkerStatus(sha, { status: 'applied', error: null, startupTimeMs: null });
+    } else await releases.adoptDeployed(sha);
+    const read = async () => deploymentStatusSchema.parse(await releases.status(userId, { sha, version: null, startupTimeMs: null }));
+    const before = await read();
+    await control('deploy.launchProgress', { launchId: crypto.randomUUID(), source: { kind: 'workspace', workspaceId: 'workspace-a' }, targets: ['worker', 'machine'], sha, phase: 'launch', message: 'launching', status: 'running', error: null, startedAt: '2026-10-09T10:00:00.000Z', updatedAt: '2026-10-09T10:01:00.000Z' });
+    await releases.launch({ sha, targets: ['worker', 'machine'] });
+    // A page reads the status meanwhile: that this Worker runs says nothing about its launch.
+    expect(await read()).toMatchObject({ desired: { machine: null }, launch: { status: 'running' } });
+    // The machine that launched it is told that its launch failed.
+    expect(await releases.setWorkerStatus(sha, { status: 'failed', error: 'upload refused', startupTimeMs: null })).toMatchObject({ status: { worker: 'failed' }, error: expect.stringContaining('upload refused') });
+    const after = await read();
+    expect(after).toMatchObject({ desired: { worker: before.desired.worker, machine: null }, launch: { status: 'failed', error: expect.stringContaining('upload refused') } });
+    expect(after.releases[0]).toMatchObject({ status: { worker: 'applied' }, error: null });
+  });
+
+  it('a Worker the platform could not replace again is the one selected, though its launch failed, and the computers stay', async () => {
+    const { userId } = await tenant();
+    const releases = env.TENANT_RELEASES.getByName(userId);
+    for (const sha of ['before', 'stuck']) await releases.stage(stageInput(sha), 'machine-a');
+    await releases.launch({ sha: 'before', targets: ['worker', 'machine'] });
+    await releases.setWorkerStatus('before', { status: 'applied', error: null, startupTimeMs: null });
+    await releases.launch({ sha: 'stuck', targets: ['worker', 'machine'] });
+    await releases.setWorkerStatus('stuck', { status: 'failed', error: 'stuck is what runs now', startupTimeMs: null, runs: 'stuck' });
+    // The platform still records the Worker from before as its last healthy one.
+    for (const sha of ['before', RUNNING]) {
+      const read = deploymentStatusSchema.parse(await releases.status(userId, { sha, version: null, startupTimeMs: null }));
+      expect(read.desired).toMatchObject({ worker: 'stuck', machine: 'before' });
+      expect(read.releases.find(release => release.sha === 'stuck')).toMatchObject({ status: { worker: 'failed' }, error: 'stuck is what runs now. Nothing else changed. Still on the release from before: the computers.' });
+    }
+    // The one that was put back, unhealthy too, is not this launch's.
+    await releases.launch({ sha: 'before', targets: ['worker'] });
+    await releases.setWorkerStatus('before', { status: 'failed', error: 'neither passed', startupTimeMs: null, runs: 'other' });
+    expect((await releases.status(userId, { sha: null, version: null, startupTimeMs: null })).desired).toMatchObject({ worker: 'stuck', machine: 'before' });
+  });
+
+  it('while a machine\'s launch runs, another machine\'s is refused and leaves its record and its selection alone', async () => {
+    const { userId } = await tenant();
+    await runInDurableObject(env.TENANT_RELEASES.getByName(userId), async (releases) => {
+      for (const sha of ['first', 'second']) await releases.stage(stageInput(sha), 'machine-a');
+      const progress = (sha: string) => launchProgressSchema.parse({ launchId: crypto.randomUUID(), source: { kind: 'workspace', workspaceId: 'workspace-a' }, targets: ['worker', 'machine'], sha, phase: 'launch', message: 'launching', status: 'running', error: null, startedAt: '2026-10-09T10:00:00.000Z', updatedAt: '2026-10-09T10:01:00.000Z' });
+      const first = progress('first');
+      expect(releases.launchRunning()).toBe(false);
+      releases.recordLaunchProgress('machine-a', first, true);
+      expect(releases.launchRunning()).toBe(true);
+      await releases.launch({ sha: 'first', targets: ['worker', 'machine'] }, 'machine-a');
+      expect(() => releases.recordLaunchProgress('machine-b', progress('second'), true)).toThrow('Another launch is running');
+      for (const targets of [['worker', 'machine'], ['machine']] satisfies ReleaseTarget[][]) await expect(releases.launch({ sha: 'second', targets }, 'machine-b')).rejects.toThrow('Another launch is running');
+      releases.finishLaunch(releaseRecordSchema.parse(await releases.setWorkerStatus('first', { status: 'applied', error: null, startupTimeMs: null })), ['worker', 'machine']);
+      expect(await releases.status(userId, { sha: null, version: null, startupTimeMs: null })).toMatchObject({ desired: { worker: 'first', machine: 'first' }, launch: { launchId: first.launchId, status: 'succeeded' } });
+      // It has ended: the next one goes.
+      releases.recordLaunchProgress('machine-b', progress('second'), true);
+      expect((await releases.launch({ sha: 'second', targets: ['machine'] }, 'machine-b'))?.desired).toMatchObject({ machine: 'second' });
+    });
+  });
+
+  it('a later launch keeps what it selected while an earlier Worker goes live or is refused', async () => {
+    const { userId } = await tenant();
+    const releases = env.TENANT_RELEASES.getByName(userId);
+    const desired = async () => (await releases.status(userId, { sha: null, version: null, startupTimeMs: null })).desired;
+    for (const sha of ['runs', 'first', 'second', 'trial']) await releases.stage(stageInput(sha), 'machine-a');
+    await releases.launch({ sha: 'runs', targets: ['worker'] });
+    await releases.setWorkerStatus('runs', { status: 'applied', error: null, startupTimeMs: null });
+    // The computers were launched to another release while the Worker was being replaced.
+    await releases.launch({ sha: 'first', targets: ['worker', 'machine', 'frontend'] });
+    await releases.launch({ sha: 'trial', targets: ['machine'] });
+    await releases.launch({ sha: 'second', targets: ['worker', 'frontend'] });
+    await releases.setWorkerStatus('first', { status: 'failed', error: 'refused', startupTimeMs: null });
+    expect(await desired()).toMatchObject({ worker: 'second', machine: 'trial', frontend: null });
+    // Refused too: the Worker selected is the one that runs, not the first that never did.
+    await releases.setWorkerStatus('second', { status: 'failed', error: 'refused', startupTimeMs: null });
+    expect(await desired()).toMatchObject({ worker: 'runs', machine: 'trial', frontend: null });
+
+    await releases.launch({ sha: 'first', targets: ['worker', 'machine', 'frontend'] });
+    await releases.launch({ sha: 'trial', targets: ['machine'] });
+    await releases.setWorkerStatus('first', { status: 'applied', error: null, startupTimeMs: null });
+    expect(await desired()).toMatchObject({ worker: 'first', machine: 'trial', frontend: 'first' });
+  });
+
+  it('a Worker launch over one whose Worker is not live keeps the computers where they were, not where that one would move them', async () => {
+    const { userId } = await tenant();
+    const releases = env.TENANT_RELEASES.getByName(userId);
+    for (const sha of ['runs', 'first', 'second']) await releases.stage(stageInput(sha), 'machine-a');
+    await releases.launch({ sha: 'runs', targets: ['machine'] });
+    await releases.launch({ sha: 'first', targets: ['worker', 'machine', 'frontend'] });
+    await releases.launch({ sha: 'second', targets: ['worker', 'frontend'] });
+    await releases.setWorkerStatus('second', { status: 'applied', error: null, startupTimeMs: null });
+    expect((await releases.status(userId, { sha: null, version: null, startupTimeMs: null })).desired).toMatchObject({ worker: 'second', machine: 'runs', frontend: 'second' });
+  });
+
+  it('a refused Worker launch gives the release back its web app status and the failures of its computers, except what changed since', async () => {
+    const { userId } = await tenant();
+    const releases = env.TENANT_RELEASES.getByName(userId);
+    const read = async (sha: string) => {
+      const { desired, releases: records } = deploymentStatusSchema.parse(await releases.status(userId, { sha: null, version: null, startupTimeMs: null }));
+      return { desired, record: records.find(release => release.sha === sha) };
+    };
+    const refuse = (sha: string) => releases.setWorkerStatus(sha, { status: 'failed', error: 'refused', startupTimeMs: null });
+    for (const sha of ['again', 'other']) await releases.stage(stageInput(sha), 'machine-a');
+    await releases.launch({ sha: 'again', targets: ['machine'] });
+    for (const machineId of ['machine-a', 'machine-b']) await releases.machineApplied(machineId, { sha: 'again', target: 'machine', generation: 'generation-a', status: 'failed', error: `${machineId} is out of space` });
+    const before = await read('again');
+
+    // Launched twice before the platform refuses it: the second launch does not take the first one's marks for its own.
+    await releases.launch({ sha: 'again', targets: ['worker', 'machine', 'frontend'] });
+    await releases.launch({ sha: 'again', targets: ['worker', 'machine', 'frontend'] });
+    await refuse('again');
+    const { status, machineErrors, machineLaunchedAt } = before.record ?? {};
+    expect((await read('again')).record).toMatchObject({ status: { ...status, worker: 'failed' }, machineErrors, machineLaunchedAt, error: expect.stringContaining('refused') });
+
+    // Another Worker's launch takes its place.
+    await releases.launch({ sha: 'again', targets: ['worker', 'machine', 'frontend'] });
+    await releases.launch({ sha: 'other', targets: ['worker'] });
+    expect((await read('again')).record).toMatchObject({ status: { ...status, worker: 'skipped' }, machineErrors, machineLaunchedAt });
+    await refuse('other');
+
+    // What a computer reports, and what a person launches, while the Worker is being replaced stays.
+    await releases.launch({ sha: 'again', targets: ['worker', 'machine', 'frontend'] });
+    await releases.machineApplied('machine-b', { sha: 'again', target: 'machine', generation: 'generation-b', status: 'applied' });
+    await releases.launch({ sha: 'again', targets: ['frontend'] });
+    await refuse('again');
+    expect(await read('again')).toMatchObject({
+      desired: { worker: null, machine: 'again', frontend: 'again' },
+      record: { status: { worker: 'failed', frontend: 'applied', machines: { 'machine-a': 'failed', 'machine-b': 'applied' } }, machineErrors: { 'machine-a': 'machine-a is out of space' } },
+    });
+  });
+
+  it('the code of a former release that starts before the platform\'s answer is recorded finds every target of its launch selected, and what it selects later stands', async () => {
+    const { userId } = await tenant();
+    await runInDurableObject(env.TENANT_RELEASES.getByName(userId), async (releases, state) => {
+      const asked = { sha: null, version: null, startupTimeMs: null };
+      const stored = () => state.storage.sql.exec('SELECT worker_sha, machine_sha, frontend_sha FROM release_selection').one();
+      for (const sha of ['newer', 'former', 'trial']) await releases.stage(stageInput(sha), 'machine-a');
+      await releases.launch({ sha: 'newer', targets: ['worker', 'machine', 'frontend'] });
+      await releases.setWorkerStatus('newer', { status: 'applied', error: null, startupTimeMs: null });
+
+      await releases.launch({ sha: 'former', targets: ['worker', 'machine', 'frontend'] });
+      expect(stored()).toEqual({ worker_sha: 'former', machine_sha: 'former', frontend_sha: 'former' });
+      expect((await releases.status(userId, asked)).desired).toMatchObject({ worker: 'former', machine: 'newer', frontend: 'newer' });
+      // Refused: nothing of it stays stored for whatever code reads it next.
+      await releases.setWorkerStatus('former', { status: 'failed', error: 'refused', startupTimeMs: null });
+      expect(stored()).toEqual({ worker_sha: 'newer', machine_sha: 'newer', frontend_sha: 'newer' });
+
+      // The former release's code records its Worker as applied, and later selects another; it knows no waiting launch.
+      await releases.launch({ sha: 'former', targets: ['worker', 'machine', 'frontend'] });
+      state.storage.sql.exec("UPDATE releases SET record_json = json_set(record_json, '$.status.worker', 'applied') WHERE sha = 'former'");
+      state.storage.sql.exec("UPDATE release_selection SET worker_sha = 'trial'");
+      expect((await new TenantReleasesDO(state, env).status(userId, asked)).desired).toMatchObject({ worker: 'trial', machine: 'former', frontend: 'former' });
+    });
+  });
+
+  it.each(['answered', 'answered to its code', 'cut off'])('a former release\'s Worker that recorded itself as applied during the probe and was rolled back moves nothing: launch %s', async (ended) => {
+    const { userId } = await tenant();
+    await runInDurableObject(env.TENANT_RELEASES.getByName(userId), async (releases, state) => {
+      const all: ReleaseTarget[] = ['worker', 'machine', 'frontend'];
+      for (const sha of [RUNNING, 'former']) await releases.stage(canonicalInput(sha), 'machine-a');
+      await releases.launch({ sha: RUNNING, targets: all });
+      await releases.setWorkerStatus(RUNNING, { status: 'applied', error: null, startupTimeMs: null });
+      const launching = { launchId: crypto.randomUUID(), source: { kind: 'release', sha: 'former' }, targets: all, sha: 'former', phase: 'launch', message: 'launching', status: 'running', error: null, startedAt: '2026-10-09T10:00:00.000Z', updatedAt: '2026-10-09T10:01:00.000Z' };
+      releases.recordLaunchProgress('account', launchProgressSchema.parse(launching), true);
+      await releases.launch({ sha: 'former', targets: all });
+      // What the former release's code records as it starts, before the probe of its Worker has ended.
+      state.storage.sql.exec("UPDATE releases SET record_json = json_set(record_json, '$.status.worker', 'applied') WHERE sha = 'former'");
+      state.storage.sql.exec("UPDATE default_release SET sha = 'former'");
+      state.storage.sql.exec("UPDATE latest_launch SET record_json = json_set(record_json, '$.status', 'succeeded', '$.phase', 'launched')");
+      if (ended === 'answered to its code') state.storage.sql.exec("UPDATE releases SET record_json = json_set(record_json, '$.status.worker', 'failed', '$.error', 'The platform rolled it back') WHERE sha = 'former'");
+
+      const again = new TenantReleasesDO(state, env);
+      const kept = { defaultRelease: RUNNING, desired: { machine: RUNNING, frontend: RUNNING } };
+      expect(await again.status(userId, { sha: null, version: null, startupTimeMs: null })).toMatchObject(kept);
+      if (ended === 'answered') await again.setWorkerStatus('former', { status: 'failed', error: 'The platform rolled it back', startupTimeMs: null });
+      const read = await again.status(userId, { sha: RUNNING, version: RUNNING, startupTimeMs: null });
+      expect(read).toMatchObject({ defaultRelease: RUNNING, desired: { worker: RUNNING, machine: RUNNING, frontend: RUNNING }, launch: { status: 'failed', error: expect.stringContaining('Still on the release from before: the computers and the web app.') } });
+      expect(read.releases.find(release => release.sha === 'former')?.status).toMatchObject({ worker: 'failed', frontend: 'skipped' });
+      // The code of any release that reads what is stored finds the same.
+      expect(state.storage.sql.exec('SELECT worker_sha, machine_sha, frontend_sha, (SELECT sha FROM default_release) AS default_sha FROM release_selection').one()).toEqual({ worker_sha: RUNNING, machine_sha: RUNNING, frontend_sha: RUNNING, default_sha: RUNNING });
+    });
+  });
+
+  it('a launch made before that rollback is read keeps the default from before both', async () => {
+    const { userId } = await tenant();
+    await runInDurableObject(env.TENANT_RELEASES.getByName(userId), async (releases, state) => {
+      for (const sha of ['runs', 'former', 'next']) await releases.stage(canonicalInput(sha), 'machine-a');
+      await releases.adoptDefault('runs');
+      await releases.launch({ sha: 'former', targets: ['worker', 'machine', 'frontend'] });
+      state.storage.sql.exec("UPDATE releases SET record_json = json_set(record_json, '$.status.worker', 'applied') WHERE sha = 'former'");
+      state.storage.sql.exec("UPDATE default_release SET sha = 'former'");
+
+      const again = new TenantReleasesDO(state, env);
+      await again.launch({ sha: 'next', targets: ['worker', 'frontend'] });
+      expect(await again.status(userId, { sha: null, version: null, startupTimeMs: null })).toMatchObject({ defaultRelease: 'runs', desired: { worker: 'next', machine: null, frontend: null } });
+      await again.setWorkerStatus('next', { status: 'failed', error: 'refused', startupTimeMs: null });
+      expect(await again.status(userId, { sha: null, version: null, startupTimeMs: null })).toMatchObject({ defaultRelease: 'runs', desired: { worker: null, machine: null, frontend: null } });
+    });
   });
 
   it('swaps the worker through the platform and surfaces auto-reverts', async () => {
@@ -613,13 +900,13 @@ describe('tenant releases', () => {
 
     await control('deploy.stage', stageInput('bad222'));
     const bad = await control('deploy.launch', { sha: 'bad222', targets: ['worker', 'frontend'] }, platform) as { record: ReleaseRecord; desired: TenantDesired };
-    expect(bad.record.status).toEqual({ worker: 'failed', frontend: 'applied', machines: {} });
-    expect(bad.record.error).toContain('reverted to good111');
-    expect(bad.desired.worker).toBe('bad222');
+    expect(bad.record.status).toEqual({ worker: 'failed', frontend: 'skipped', machines: {} });
+    expect(bad.record.error).toMatch(/reverted to good111.*Still on the release from before: the web app\.$/);
+    expect(bad.desired).toMatchObject({ worker: 'good111', frontend: null });
     await control('deploy.stage', stageInput('machine333'));
     await control('deploy.launch', { sha: 'machine333', targets: ['machine'] });
     const status = deploymentStatusSchema.parse(await control('deploy.status', {}, platform));
-    expect(status.desired).toMatchObject({ worker: 'bad222', machine: 'machine333', frontend: 'bad222' });
+    expect(status.desired).toMatchObject({ worker: 'good111', machine: 'machine333', frontend: null });
     expect(status.current.worker).toEqual({ sha: RUNNING, version: RUNNING });
     expect(status.current.platformWorker).toEqual({ sha: 'good111', version: 'good111' });
   });

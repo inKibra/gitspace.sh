@@ -5,15 +5,22 @@ import type { z } from 'zod';
 import { parseServiceDefinitions, readServicesJson, serviceStartBatches, type AllocatedServicePorts, type LocalHttpService, type WorkspaceServiceDefinition, type WorkspaceServiceManager } from './workspace-services.js';
 import { workspaceProcessRestart, workspaceProcessVisible } from './workspace-process.js';
 
-/** A declared service or visible ad hoc process of the attachment, with its `http` ports (port numbers once known). */
+/** A declared service or visible ad hoc process of the attachment, with its `http` ports (port numbers once known).
+ * `processNames` are its processes, a running one first, then the newest; `terminalName` is the first of them, or the
+ * name its first start uses. */
 interface LocalServiceEntry {
   name: string;
   source: RuntimeService['source'];
   terminalName: string;
+  processNames: string[];
   state: RuntimeService['state'];
   portNames: string[];
   ports: LocalHttpService['ports'];
 }
+
+const ENDED: Record<RuntimeService['state'], boolean> = { stopped: true, exited: true, failed: true, starting: false, running: false, ready: false, restarting: false, stopping: false };
+/** A declared service's process is named for the attachment that first started it, then for the service. */
+export const ATTACHMENT_SERVICE = /^gitspace-svc-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}-(.+)$/u;
 
 async function inventory(manager: WorkspaceServiceManager, local: LocalAttachment) {
   const { attachment } = local;
@@ -31,17 +38,20 @@ async function inventory(manager: WorkspaceServiceManager, local: LocalAttachmen
     if (!await workspaceProcessVisible(local.rootPath, described)) continue;
     processes.push(described);
   }
-  const terminalName = (name: string) => `gitspace-svc-${attachment.attachmentId}-${name}`;
+  // A declared service outlives its attachment: what an earlier attachment of this workspace left in the checkout is
+  // the service's process too, under the name that attachment gave it.
   const declared = await Promise.all(definitions.map(async (definition): Promise<LocalServiceEntry> => {
-    const name = terminalName(definition.name);
-    const process = processes.find(item => item.daemon.name === name);
-    if (!process && listed.daemons.some(item => item.name === name)) throw new Error('Service process is private or outside this attachment');
+    const name = `gitspace-svc-${attachment.attachmentId}-${definition.name}`;
+    const own = processes
+      .filter(item => item.daemon.name === name || ATTACHMENT_SERVICE.exec(item.daemon.name)?.[1] === definition.name)
+      .toSorted((left, right) => Number(ENDED[left.daemon.state]) - Number(ENDED[right.daemon.state]) || right.daemon.createdAt.localeCompare(left.daemon.createdAt));
+    if (listed.daemons.some(item => item.name === name) && !own.some(item => item.daemon.name === name)) throw new Error('Service process is private or outside this attachment');
     const ports = (await manager.definitionPorts(attachment.workspaceId, definition)).filter(port => port.protocol === 'http').map(port => ({ name: port.name, port: port.port }));
-    return { name: definition.name, source: 'declared', terminalName: name, state: process?.daemon.state ?? 'stopped', portNames: definition.ports.filter(port => port.protocol === 'http').map(port => port.name), ports };
+    return { name: definition.name, source: 'declared', terminalName: own[0]?.daemon.name ?? name, processNames: own.map(item => item.daemon.name), state: own[0]?.daemon.state ?? 'stopped', portNames: definition.ports.filter(port => port.protocol === 'http').map(port => port.name), ports };
   }));
-  const agent = processes.filter(process => !declared.some(service => service.terminalName === process.daemon.name)).map((process): LocalServiceEntry => {
+  const agent = processes.filter(process => !declared.some(service => service.processNames.includes(process.daemon.name))).map((process): LocalServiceEntry => {
     const port = process.spec.ready?.port;
-    return { name: process.daemon.name, source: 'process', terminalName: process.daemon.name, state: process.daemon.state, portNames: port ? ['http'] : [], ports: port ? [{ name: 'http', port }] : [] };
+    return { name: process.daemon.name, source: 'process', terminalName: process.daemon.name, processNames: [process.daemon.name], state: process.daemon.state, portNames: port ? ['http'] : [], ports: port ? [{ name: 'http', port }] : [] };
   });
   return { definitions, client, owner, processes, services: [...declared, ...agent] };
 }
@@ -95,7 +105,7 @@ export async function cacheServiceOperation(manager: WorkspaceServiceManager, lo
       if (http.length > 0) await manager.registerService(localHttpService(local, { ...entry, ports: http }));
       return entry.state;
     }
-    if (restartIfRunning && entry.state !== 'stopped') await client.request({ op: 'stop', name: entry.terminalName });
+    if (restartIfRunning) for (const name of entry.processNames) await client.request({ op: 'stop', name });
     const cwd = await checkoutPath(local.rootPath, definition.cwd);
     const env = await manager.serviceEnvironment({ workspace: local.rootPath, firstRepository: checkpointRepository(local).root }, attachment.projectId, attachment.workspaceId, definitions, definition, ports, allAllocated);
     const ready = ports[0] ? { port: ports[0].port, host: '127.0.0.1', timeoutMs: 30_000 } : undefined;
@@ -127,7 +137,7 @@ export async function cacheServiceOperation(manager: WorkspaceServiceManager, lo
       await Promise.all(wave.map(async (definition) => {
         const entry = services.find(item => item.source === 'declared' && item.name === definition.name);
         if (!entry) return;
-        if (entry.state !== 'stopped' && entry.state !== 'exited' && entry.state !== 'failed') await client.request({ op: 'stop', name: entry.terminalName });
+        if (!ENDED[entry.state]) for (const name of entry.processNames) await client.request({ op: 'stop', name });
         await manager.releaseService(attachment.workspaceId, 'declared', definition.name);
       }));
     }
@@ -148,7 +158,7 @@ export async function cacheServiceOperation(manager: WorkspaceServiceManager, lo
     return { name: current.name, text: logs.text };
   }
   if (operation.op === 'stop') {
-    if (current.state !== 'stopped') await client.request({ op: 'stop', name: current.terminalName });
+    for (const name of current.processNames) await client.request({ op: 'stop', name });
     await manager.releaseService(attachment.workspaceId, current.source, current.name);
     return view('stopped');
   }

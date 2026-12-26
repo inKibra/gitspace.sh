@@ -586,7 +586,7 @@ describe('POST /__platform/tenants/:tenant/deploy', () => {
     await publishDefault('a'.repeat(40), ['v1']);
     const token = await mintToken('golf');
     const result = await deploy('golf', token, 'unhealthy', ['v1'], 'nope');
-    expect(result).toEqual({ sha: 'unhealthy', healthy: false, revertedTo: null, appliedMigrationTag: 'v1', startupTimeMs: null });
+    expect(result).toEqual({ sha: 'unhealthy', healthy: false, revertedTo: null, appliedMigrationTag: 'v1', startupTimeMs: null, leftRunning: 'unhealthy' });
     expect(uploads).toHaveLength(1);
   });
 

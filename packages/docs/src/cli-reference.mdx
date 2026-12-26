@@ -17,8 +17,8 @@ Cloud-only use does not require this client.
 | --- | --- |
 | `gitspace machine setup --pair <token>` | Pair through browser approval, download the verified runtime, and start it. |
 | `gitspace machine setup --pair <token> --label <label>` | Pair with a custom machine name. |
-| `gitspace machine start` | Start the installed team-managed runtime, or finish its initial download if setup was interrupted. |
-| `gitspace machine stop` | Ask the local runtime to stop. It does not force-kill a process that takes too long. |
+| `gitspace machine start` | Start the installed team-managed runtime, or finish its initial download if setup was interrupted. An update that a restart of the computer cut short is finished or undone. When the machine can't start, it says why and what to do. |
+| `gitspace machine stop` | Ask the local runtime to stop. It does not force-kill a process that takes too long, and never ends a process that isn't GitSpace's. |
 | `gitspace machine check-sandbox` | Try to leave a workspace's command sandbox on this computer and print what held. It works in folders of its own and removes them. |
 | `gitspace machine allow-full-sandbox [--print]` | On Ubuntu: let GitSpace apply the [whole command sandbox](/security/remote-access#the-whole-sandbox-on-ubuntu). Run it once, as someone who may use `sudo`. `--print` only shows the AppArmor profile. |
 | `gitspace machine allow-docker [--print]` | On Linux: set the computer up so that [each project gets a Docker of its own](/security/remote-access#docker-for-each-project). Run it once, as the user GitSpace runs as; it asks for `sudo` where the system needs an administrator. `--print` only shows what an administrator would run. |

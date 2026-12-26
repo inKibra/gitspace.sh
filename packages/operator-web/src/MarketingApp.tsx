@@ -165,7 +165,7 @@ export function MarketingApp() {
       <Card className="bg-surface-2 shadow-surface-3"><CardContent className="p-7 lg:p-9">
         <Badge color="gray">Cryptographic authority</Badge>
         <h2 className="mt-5 text-balance text-display font-semibold tracking-tight">Every device proves who authorized it.</h2>
-        <p className="mt-5 text-pretty text-body leading-relaxed text-muted-foreground">Your root Ed25519 key signs grants for machines and browsers. Browser keys are non-extractable, requests are signed, credentials are sealed to machine keys, and artifact blobs are encrypted before storage.</p>
+        <p className="mt-5 text-pretty text-body leading-relaxed text-muted-foreground">Your root Ed25519 key signs grants for machines and browsers. Browser keys are non-extractable, requests are signed, credentials are sealed to machine keys, and GitSpace’s own service encrypts your drive files at rest with keys your team’s vault holds.</p>
         <a href={`${DOCS_URL}/security/remote-access`} className="mt-8 inline-flex min-h-10 items-center gap-2 text-body font-medium">Read the security boundaries <ArrowRight width={16} height={16} /></a>
       </CardContent></Card>
       <Card className="bg-foreground text-background shadow-surface-3"><CardContent className="p-7 lg:p-9">

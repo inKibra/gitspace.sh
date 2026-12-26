@@ -19,6 +19,7 @@ import { readSourceCheckpoint, readWorkspaceMetadata } from '../src/workspace-me
 import { spaceContextName } from '../src/account-objects.js';
 import { artifactsRepositoryOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import { GitHubAppDO } from '../src/github-app.js';
+import { UserRelayDO } from '../src/index.js';
 import { MAX_CONCURRENT_WORKSPACE_OPERATIONS, ProjectAuthorityDO, selectRunnableOperations, UserProjectIndexDO } from '../src/project-authority.js';
 import { FleetCatalogDO } from '../src/fleet-catalog.js';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
@@ -485,6 +486,16 @@ describe('cloud workspace lifecycle with no machines', () => {
     } finally { importRef.mockRestore(); }
   });
 
+  it('imports a branch of an SSH origin off GitHub through that machine at once, never asking the origin itself', async () => {
+    const { client, project, ready } = await cloudProject('SSH branches', 'git@gitlab.example:crumb/menu.git');
+    const importRef = vi.spyOn(ArtifactsCodeStore.prototype, 'importSourceRef');
+    const machine = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeImportRef').mockRejectedValue(new Error('No machine is attached'));
+    const created = await ready(client.workspace.create({ projectId: project.id, name: 'Staging work', branch: 'work', sourceKind: 'branch', sourceRef: 'staging' }));
+    expect(created.operation).toMatchObject({ state: 'failed', error: expect.stringContaining('No machine is attached') });
+    expect(machine).toHaveBeenCalledWith({ projectId: project.id, workspaceId: project.id }, 'refs/heads/staging');
+    expect(importRef).not.toHaveBeenCalled();
+  });
+
   it('reads a covered origin only with an installation token and never asks a machine when it refuses', async () => {
     const { client, project, authority, ready } = await cloudProject('Covered branches', 'git@github.com:acme/private.git');
     const tokens = coveredRepositories();
@@ -660,7 +671,11 @@ describe('cloud workspace lifecycle with no machines', () => {
     expect(await client.workspace.delete({ workspaceId: project.id })).toMatchObject({ status: 'error', error: { data: { message: expect.stringContaining('base workspace') } } });
 
     expect(await archive()).toMatchObject({ state: 'succeeded' });
+    const machinesTold = vi.spyOn(UserRelayDO.prototype, 'notifyMachines'), recorded = vi.spyOn(ProjectAuthorityDO.prototype, 'commitWorkspaceLifecycle');
     expect(await run(client.workspace.delete({ workspaceId }))).toMatchObject({ kind: 'workspace.delete', state: 'succeeded' });
+    // Every machine reads its assignments once the project counts the workspace deleted, and then asks about checkouts.
+    expect(machinesTold).toHaveBeenLastCalledWith('all', { topics: ['assignments'] });
+    expect(machinesTold.mock.invocationCallOrder.at(-1)).toBeGreaterThan(recorded.mock.invocationCallOrder.at(-1) ?? Infinity);
     expect((await authority.listWorkspaces()).some(workspace => workspace.id === workspaceId)).toBe(false);
     expect(await authority.retiredWorkspaces([workspaceId])).toEqual([workspaceId]);
     // A project this account no longer has retires every checkout of it.
@@ -1252,7 +1267,12 @@ describe('cloud workspace lifecycle with no machines', () => {
     await expect(child.runtimeAccess(childIdentity, true)).resolves.toMatchObject({ projectLifecycle: 'active' });
     expect(await run(client.project.archive({ projectId: project.id, expectedRevision: await revision() }))).toMatchObject({ state: 'succeeded' });
     const workspaces = (await authority.listWorkspaces()).map(workspace => workspace.id);
+    const machinesTold = vi.spyOn(UserRelayDO.prototype, 'notifyMachines'), tombstoned = vi.spyOn(ProjectAuthorityDO.prototype, 'deleteProject');
     expect(await run(client.project.delete({ projectId: project.id, expectedRevision: await revision() }))).toMatchObject({ kind: 'project.delete', state: 'succeeded' });
+    // Every machine reads its assignments once the project counts as deleted, and then asks about its checkouts.
+    expect(machinesTold).toHaveBeenLastCalledWith('all', { topics: ['assignments'] });
+    expect(machinesTold.mock.invocationCallOrder.at(-1)).toBeGreaterThan(tombstoned.mock.invocationCallOrder.at(-1) ?? Infinity);
+    expect(await authority.retiredWorkspaces([created.workspace.id])).toEqual([created.workspace.id]);
     expect((await index.list()).some(entry => entry.id === project.id)).toBe(false);
     expect(await index.locateWorkspace(created.workspace.id, { principalId: env.ACCOUNT_ID, accountRole: 'owner' })).toBeNull();
     expect((await authority.getProject())?.lifecycle).toBe('deleting');
@@ -1297,10 +1317,15 @@ describe('cloud workspace lifecycle with no machines', () => {
     expect(notices.mock.calls.at(-1)?.[1]).toBe("Base branch main already holds origin's 2222222.");
   });
 
-  it('says an origin the cloud cannot read is read only through a machine when Update base reads it from the cloud', async () => {
-    const { client, project, artifacts, run } = await cloudProject('Unread base', 'https://github.com/acme/private-app.git');
-    vi.spyOn(ArtifactsCodeStore.prototype, 'fetchOriginBranch').mockRejectedValue(new GitDiscoveryError(401));
-    expect(await run(client.project.updateBase({ projectId: project.id }))).toMatchObject({ state: 'failed', error: expect.stringContaining('only through a machine with the account SSH key: Check origin and Update base on the project page') });
+  it.each([['https://github.com/acme/private-app.git', "Install the team's GitHub App on it"], ['git@gitlab.example:acme/private-app.git', null]])('says %s is read only through a machine when Update base reads it from the cloud', async (url, app) => {
+    const { client, project, artifacts, run } = await cloudProject('Unread base', url);
+    const read = vi.spyOn(ArtifactsCodeStore.prototype, 'fetchOriginBranch').mockRejectedValue(new GitDiscoveryError(401));
+    const failed = await run(client.project.updateBase({ projectId: project.id }));
+    expect(failed).toMatchObject({ state: 'failed', error: expect.stringContaining(`GitSpace reads ${url} only through a machine, with that machine's SSH key: Check origin and Update base on the project page`) });
+    // The App covers GitHub only, and the cloud never contacts an SSH address.
+    expect(read).toHaveBeenCalledTimes(app === null ? 0 : 1);
+    if (app === null) expect(failed.error).not.toContain('GitHub');
+    else expect(failed.error).toContain(app);
     expect(artifacts.refs.get(`project-${project.id} refs/heads/main`)).toBe(commit('1'));
   });
 
