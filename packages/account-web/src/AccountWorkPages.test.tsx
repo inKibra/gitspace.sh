@@ -13,6 +13,7 @@ import { CreateWorkspaceDialog, type ProjectLifecycleView } from './GitSpaceShel
 import type { Directory } from './useAccountDirectory.js';
 import { Toasts } from './toasts.js';
 import { MachineRefusalsContext } from './machine-refusals.js';
+import { ProjectPermissionContext } from './project-permission.js';
 import { workspaceStatuses } from './workspace-statuses.js';
 import { emptyWorkspaceStatus } from '@gitspace/protocol-workspace';
 const rpc = vi.hoisted(() => ({
@@ -133,6 +134,21 @@ it('releases a workspace’s machines only for who holds it', async () => {
   expect(container.querySelector<HTMLButtonElement>('[aria-label="Release machine caches for beta-release"]')?.disabled).toBe(true);
   // No status row yet: the server decides.
   expect(container.querySelector<HTMLButtonElement>('[aria-label="Release machine caches for alpha-work"]')?.disabled).toBe(false);
+});
+
+it('offers changing a project or its workspaces only to a role that may', async () => {
+  const none = vi.fn();
+  const offered = async (...actions: string[]) => {
+    await act(() => root.render(<ProjectPermissionContext.Provider value={(projectId, action) => projectId === 'beta' && actions.includes(action)}><Toasts>
+      <AccountWorkPages projects={projects} directory={directory} loading={false} onRefresh={vi.fn()} onOpenWorkspace={onOpenWorkspace} onOpenProject={onOpenProject}
+        actions={{ onArchiveProject: none, onDeleteProject: none, onArchiveWorkspace: none, onRestoreWorkspace: none, onDeleteWorkspace: none }} />
+    </Toasts></ProjectPermissionContext.Provider>));
+    return [...container.querySelectorAll('button')].map((button) => button.getAttribute('aria-label') ?? button.textContent ?? '').filter((label) => /^(?:Archive|Delete|Restore)/u.test(label));
+  };
+  expect(await offered()).toEqual([]);
+  expect(await offered('project.settings')).toEqual(['Archive', 'Delete']);
+  expect(await offered('workspace.delete')).toEqual(['Delete beta-release', 'Delete beta-archive']);
+  expect(await offered('workspace.archive')).toEqual(['Archive beta-release', 'Restore beta-archive']);
 });
 
 it.each([['admin', 1], ['member', 0], ['owner', 0]] as const)('shows the name-only cards of projects they aren’t in to an Admin only: %s sees %i', async (accountRole, cards) => {

@@ -7,6 +7,7 @@ import { verticalSliceFixture } from './App.js';
 import { emptyWorkspaceStatus, type StackRestack } from '@gitspace/protocol-workspace';
 import { AppSidebar, type AppSidebarProps, type SidebarArchive, type SidebarProject, type SidebarWorkspace } from './AppSidebar.js';
 import { MachineRefusalsContext } from './machine-refusals.js';
+import { ProjectPermissionContext } from './project-permission.js';
 import { workspaceStatuses } from './workspace-statuses.js';
 import type { GraphRelations } from './sidebar/project-graph.js';
 
@@ -73,6 +74,21 @@ it('releases a workspace’s machines only for who holds it, and says why not', 
   await act(() => document.querySelector<HTMLElement>('[role="menuitem"][aria-label="Release machine caches"]')?.click());
   expect(document.body.textContent).toContain(held);
   expect(onReleaseMachines).not.toHaveBeenCalled();
+});
+
+it('offers archiving and deleting a workspace only to a role that may', async () => {
+  const offered = async (...actions: string[]) => {
+    await act(() => root.render(<ProjectPermissionContext.Provider value={(projectId, action) => projectId === 'project' && actions.includes(action)}><SidebarProvider persist={false}><AppSidebar
+      key={actions.join()} view="projects" onView={() => undefined} selected={null}
+      projects={[{ id: 'project', name: 'Project', workspaces: [saved] }]} machines={[]}
+      onSelectWorkspace={() => undefined} onArchive={() => undefined} onDelete={() => undefined} onRename={() => undefined}
+    /></SidebarProvider></ProjectPermissionContext.Provider>));
+    await act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Space actions for Saved workspace"]')?.click());
+    return [...document.querySelectorAll('[role="menuitem"]')].map((item) => item.getAttribute('aria-label')).filter((label) => label?.startsWith('Archive') || label?.startsWith('Delete'));
+  };
+  expect(await offered()).toEqual([]);
+  expect(await offered('workspace.archive')).toEqual(['Archive workspace']);
+  expect(await offered('workspace.archive', 'workspace.delete')).toEqual(['Archive workspace', 'Delete workspace']);
 });
 
 it('renames a workspace in place from its menu or by double-clicking its name; Escape keeps the old name', async () => {
