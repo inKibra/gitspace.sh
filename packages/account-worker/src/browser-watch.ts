@@ -419,6 +419,8 @@ export class CloudWatch {
     if (cast) {
       if (cast.sessionId && (cast.size.width !== size.width || cast.size.height !== size.height)) {
         cast.size = size;
+        // Chrome refuses a second screencast in one session.
+        await cast.client.send('Page.stopScreencast', {}, cast.sessionId);
         await cast.client.send('Page.startScreencast', { format: 'jpeg', quality: CLOUD_FRAME_QUALITY, maxWidth: size.width, maxHeight: size.height, everyNthFrame: 1 }, cast.sessionId);
       }
       return;

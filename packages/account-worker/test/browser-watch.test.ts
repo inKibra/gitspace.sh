@@ -265,6 +265,10 @@ test('a cloud tab in the Watch dialog: its own screencast for the viewers, your 
     expect(await laptop.next('page')).toEqual({ type: 'page', ...page, width: 1280, height: 720 });
     expect(await laptop.next('frame')).toEqual({ type: 'frame', data: jpeg(1280, 720), width: 1280, height: 720 });
     expect(await run.next('Page.screencastFrameAck')).toMatchObject({ params: { sessionId: 1 }, sessionId: watching });
+    // A new size starts it again, once the one that runs has stopped.
+    await session.webSocketMessage(laptop.server, JSON.stringify({ type: 'size', width: 800, height: 600 }));
+    expect(await run.next('Page.startScreencast')).toMatchObject({ params: { maxWidth: 800, maxHeight: 600 }, sessionId: watching });
+    expect(run.commands.filter(command => /ScreenCast$/iu.test(command.method)).map(command => command.method)).toEqual(['Page.startScreencast', 'Page.stopScreencast', 'Page.startScreencast']);
 
     // While the agent holds the tab, input reaches nothing.
     await session.webSocketMessage(laptop.server, JSON.stringify(click));
