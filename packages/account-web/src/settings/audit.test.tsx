@@ -53,6 +53,7 @@ async function open(viewerId: string, role: AccountRole) {
 }
 const click = (element: Element | null | undefined) => act(async () => { if (element instanceof HTMLElement) element.click(); });
 const button = (text: string) => [...document.body.querySelectorAll<HTMLButtonElement>('button')].findLast((entry) => entry.textContent?.trim() === text);
+const entry = (id: number) => document.body.querySelector(`[data-item="${id}"]`);
 const option = (text: string) => [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].findLast((entry) => entry.textContent === text);
 const trigger = (label: string) => document.body.querySelector<HTMLElement>(`[aria-label="${label}"]`);
 const lastFilter = () => rpc.list.mock.calls.at(-1)?.[0]?.filter;
@@ -96,21 +97,35 @@ it('filters the log by person, kind, project, date range and text, and clears th
   vi.useRealTimers();
 });
 
-it('shows an Admin a project they are not in as a hidden row, and a removed person by their kept name', async () => {
+it('shows an Admin a project they are not in as a hidden row, in the list and its panel, and a removed person by their kept name', async () => {
   rpc.list.mockResolvedValue(ok({ entries: [
     row(2, { actorId: null, actor: '', group: 'prompt', action: 'prompt.submit', projectId: 'crumb', text: 'Activity in Crumb, a project you’re not in', redacted: true }),
     row(1, { actorId: 'cleo', actor: 'Cleo Park', via: 'Claude Code', text: 'Connected Claude Code', outcome: 'unknown' }),
   ], cursor: null }));
   await open('ben', 'admin');
-  const hidden = document.body.querySelector('[data-audit-row="2"]');
-  expect(hidden?.hasAttribute('data-redacted')).toBe(true);
-  expect(hidden?.textContent).toBe('HiddenPromptCrumb');
-  expect(container.textContent).toContain('Activity in Crumb, a project you’re not in');
-  const removed = document.body.querySelector('[data-audit-row="1"] [data-user-name="cleo"]');
-  expect(removed?.textContent).toBe('Cleo ParkRemoved');
-  expect(document.body.querySelector('[data-audit-row="1"]')?.textContent).toContain('MCP');
-  expect(document.body.querySelector('[data-audit-row="1"] [data-outcome="unknown"]')?.textContent).toBe('Outcome unknown');
-  expect(hidden?.querySelector('[data-outcome]')).toBeNull();
+  expect(document.body.querySelector('[data-audit-row="2"]')?.hasAttribute('data-redacted')).toBe(true);
+  expect(entry(2)?.textContent).toContain('Hidden');
+  expect(entry(2)?.textContent).toContain('Prompt · Crumb');
+  expect(entry(2)?.querySelector('[data-user-name]')).toBeNull();
+  await click(entry(2));
+  expect(container.textContent).toContain('You’re not in this project.');
+  expect([...document.body.querySelectorAll('button')].filter((candidate) => candidate.textContent?.startsWith('Everything by'))).toEqual([]);
+  expect(entry(1)?.querySelector('[data-user-name="cleo"]')?.textContent).toBe('Cleo ParkRemoved');
+  expect(entry(1)?.textContent).toContain('via Claude Code');
+  expect(entry(1)?.querySelector('[data-outcome="unknown"]')?.textContent).toContain('outcome unknown');
+  expect(entry(2)?.querySelector('[data-outcome]')).toBeNull();
+});
+
+it('says everything about an entry in its panel, and from there shows only that person’s', async () => {
+  rpc.list.mockResolvedValue(ok({ entries: [row(3, { actorId: 'ben', actor: 'Ben Ortiz', projectId: 'docs', group: 'approval', text: 'Approved a script', confirmedWith: 'passkey', outcome: 'unknown' })], cursor: null }));
+  await open('ada', 'owner');
+  await click(entry(3));
+  expect(container.textContent).toContain('With a passkey');
+  expect(container.textContent).toContain('GitSpace asked for this and never heard whether it finished.');
+  await click(button('Everything in Docs'));
+  expect(lastFilter()).toEqual({ projectId: 'docs' });
+  await click(button('Everything by Ben Ortiz'));
+  expect(lastFilter()).toEqual({ actor: 'ben', projectId: 'docs' });
 });
 
 it('counts a project in the address that the viewer doesn’t see as none', async () => {
@@ -125,7 +140,7 @@ it('counts a project in the address that the viewer doesn’t see as none', asyn
 it('names the viewer as you, and lists a removed person in the person filter', async () => {
   rpc.list.mockResolvedValue(ok({ entries: [row(3, {})], cursor: null }));
   await open('ada', 'owner');
-  expect(document.body.querySelector('[data-audit-row="3"] [data-user-name="ada"]')?.textContent).toBe('Ada Vance (you)');
+  expect(entry(3)?.querySelector('[data-user-name="ada"]')?.textContent).toBe('Ada Vance (you)');
   await click(trigger('Person'));
   expect(option('Cleo Park (removed)')).toBeDefined();
 });
@@ -133,12 +148,10 @@ it('names the viewer as you, and lists a removed person in the person filter', a
 it('marks a change confirmed with a passkey or the recovery key, and nothing for one that took no step-up', async () => {
   rpc.list.mockResolvedValue(ok({ entries: [row(3, { confirmedWith: 'passkey' }), row(2, { confirmedWith: 'recovery-key' }), row(1, {})], cursor: null }));
   await open('ada', 'owner');
-  const text = (id: number) => document.body.querySelector(`[data-audit-row="${id}"]`)?.textContent ?? '';
-  expect(text(3)).toContain('Passkey');
-  expect(text(3)).not.toContain('Recovery key');
-  expect(text(2)).toContain('Recovery key');
-  expect(text(2)).not.toContain('Passkey');
-  expect(text(1)).not.toMatch(/Passkey|Recovery key/u);
+  const text = (id: number) => entry(id)?.textContent ?? '';
+  expect(text(3)).toContain('confirmed with a passkey');
+  expect(text(2)).toContain('confirmed with the recovery key');
+  expect(text(1)).not.toContain('confirmed');
 });
 
 it('tells a Member they cannot read the log and never asks for it', async () => {
@@ -171,10 +184,10 @@ it('exports the filtered view from the page as a file', async () => {
   await open('ada', 'owner');
   expect(container.textContent).toContain('Nothing recorded yet.');
   await click(button('Prompt'));
-  await click(button('Export'));
-  await click(button('JSON'));
+  await click(button('Export…'));
+  await click(document.body.querySelector('[data-choice="json"]'));
   await click([...document.body.querySelectorAll<HTMLButtonElement>('[data-flow="export-audit"] button')].find((entry) => entry.textContent === 'Export'));
   expect(rpc.export).toHaveBeenCalledWith({ filter: { group: 'prompt' }, format: 'json', cursor: null });
   expect(created).toHaveBeenCalledTimes(1);
-  expect(document.body.querySelector('[data-flow="export-audit"]')?.textContent).toContain('Exported 0 rows.');
+  expect(document.body.querySelector('[data-flow="export-audit"]')?.textContent).toContain('Exported 0 rows');
 });
