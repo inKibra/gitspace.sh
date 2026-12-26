@@ -4335,7 +4335,7 @@ describe('driving needs the handle', () => {
       expect(await answers(theo, lettingGo)).toEqual(new Set(['reached']));
     });
 
-    it('someone’s own computer copies a project in for its owner, and for others only once it is attached to the project’s own space', async () => {
+    it('someone’s own computer copies a project in for its owner while they hold the project’s own space or nobody does, and for others only once it is attached there', async () => {
       const owner = await account(capabilities);
       const { projectId } = await inspectorWorkspace(owner.userId);
       const [mina, theo] = await Promise.all([member(projectId, 'lead'), member(projectId, 'lead')]);
@@ -4348,6 +4348,13 @@ describe('driving needs the handle', () => {
       expect(await copy(theo)).toContain(refused);
       expect(await copy({ ...owner, principalId: owner.userId })).toContain(refused);
       expect(await copy(mina)).toContain('Invalid URL');
+      // Held by someone else, the project's space is not Mina's to bring her computer into.
+      expect(parse((await call(theo, 'workspace.handle.claim', { workspaceId: projectId })).text)).toMatchObject({ status: 'ok' });
+      expect(await copy(mina)).toContain(`${laptop} is `);
+      expect(await copy(mina)).toContain('own computer: it joins only workspaces');
+      // Following a copy already running there stays hers.
+      const follow = await call(mina, 'project.seedOperation', { projectId, machineId: laptop, operationId: 'copy-1' }).then(({ text }) => text, (error: unknown) => String(error));
+      expect(follow).toContain('Invalid URL');
       attached.mockResolvedValue([RuntimeAttachmentSchema.parse({ projectId, workspaceId: projectId, attachmentId: 'checkout-1', machineId: laptop, generation: 1, state: 'ready', checkout: { kind: 'shared', branch: 'main' }, capabilities: [], updatedAt: new Date().toISOString() })]);
       expect(await copy(theo)).toContain('Invalid URL');
     });

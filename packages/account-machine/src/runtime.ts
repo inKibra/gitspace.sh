@@ -306,7 +306,8 @@ export async function startMachineRuntime() {
         const list = workspaceRepositories(local);
         return list.some(repo => repo.repoId === repoId) ? [checkoutRootOf(list, local.rootPath, repoId)] : [];
       }),
-    gitEnvironment: repositoryUrl => gitIdentity.gitEnvironment(repositoryUrl), projectRepository: gitRemote,
+    // A copy only ever fetches, whichever machine makes it.
+    gitEnvironment: repositoryUrl => gitIdentity.gitEnvironment(repositoryUrl, true), projectRepository: gitRemote,
     updateBase: async (projectId, copied) => (await authority.updateProjectBase(projectId, copied)).operationId,
   };
   const projectCopies = new ProjectCopies(projectCopy);

@@ -104,11 +104,14 @@ export function projectCode(projectId: string, repository?: { list: readonly Wor
   return { projectId, repository: artifactsRepositoryOf(repository.list, projectId, repository.repoId) };
 }
 
-export type ProjectImportRequiresMachineReason = 'private' | 'too-large' | 'pending';
+/** An SSH address of a repository, `ssh://…` or scp-style (`git@host:path`), which is no URL. */
+const SSH_ADDRESS = /^(?:ssh:\/\/|(?:[^/:@\s]+@)?[^/:@\s]+:(?![/:]))/iu;
+export type ProjectImportRequiresMachineReason = 'private' | 'too-large' | 'pending' | 'ssh';
 const PROJECT_IMPORT_REQUIRES_MACHINE_MESSAGES: Record<ProjectImportRequiresMachineReason, string> = {
   private: "This repository is private and your GitHub App doesn't cover it. On this project's page, install the GitSpace App on the repository's owner, or copy it in through one of your machines that can read it.",
   'too-large': "This repository is larger than Cloudflare Artifacts' 40 MB import limit. On this project's page, copy it in through one of your machines that can read it.",
   pending: "This repository hasn't been copied into GitSpace yet. On this project's page, copy it in through one of your machines that can read it, or install the GitSpace App on the repository's owner.",
+  ssh: "GitSpace doesn't read an SSH address off GitHub itself. On this project's page, copy this repository in through one of your machines that can read it: a team machine uses the team's SSH key, your own computer uses yours.",
 };
 /** Artifacts cannot import this origin itself: one of the account's machines copies the base branch into the project
  * repository. A refused import leaves that repository empty as the machine's target (`ensureMachineSeedTarget`). */
@@ -412,22 +415,27 @@ export class ArtifactsCodeStore {
   /** The project-level repository with its origin's history. Artifacts' native import reads a public origin and cannot
    * send credentials, so a covered origin's repository is created empty and its base branch streamed in over
    * authenticated smart HTTP; an empty repository whose branch never landed (an interrupted import) is filled the same
-   * way, unless a covered import was refused as too large, which only a machine's copy fills. */
+   * way, unless a covered import was refused as too large, which only a machine's copy fills. An SSH origin is never
+   * read here: its repository is created empty, for a machine's copy. */
   async importProject(project: ProjectCode, source: { url: string; branch?: string }, credentials: OriginCredentials) {
     const name = project.repository;
+    const ssh = SSH_ADDRESS.test(source.url) && !URL.parse(source.url)?.password;
     const state = await this.importState(project, source.branch);
     if (state !== 'absent') {
       if (state === 'pending') {
         const description = (await this.find(name))?.description ?? '';
         if (description.includes(TOO_LARGE_TO_COPY)) throw new ProjectImportRequiresMachineError('too-large', tooLargeToCopyMessage(artifactsPushSize(description)));
-        if (credentials === null) throw new ProjectImportRequiresMachineError('pending');
+        if (credentials === null) throw new ProjectImportRequiresMachineError(ssh ? 'ssh' : 'pending');
         await this.importCoveredProject(project, source, credentials, true);
       }
       return this.info(name);
     }
-    // An scp-style address (`git@host:path`) is no URL at all.
+    if (ssh) {
+      await this.ensureMachineSeedTarget(project, source.branch ?? 'HEAD');
+      throw new ProjectImportRequiresMachineError('ssh');
+    }
     const url = URL.parse(source.url);
-    if (url?.protocol !== 'https:' || url.username || url.password) throw new Error("GitSpace copies a repository in only from an https:// address with no credentials in it. On this project's page, change Repository to its https:// address, such as https://gitlab.com/owner/repository.git. If the repository is private, then copy it in through one of your machines whose Git can read that address.");
+    if (url?.protocol !== 'https:' || url.username || url.password) throw new Error("GitSpace can't copy a repository in from this address. On this project's page, change Repository to its https:// address or its SSH address (git@host:owner/repository.git), with no password in it.");
     if (credentials !== null) {
       await this.importCoveredProject(project, source, credentials, false);
       return this.info(name);

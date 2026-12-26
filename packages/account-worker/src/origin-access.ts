@@ -2,15 +2,15 @@ import { accountObject } from './account-objects.js';
 import { githubRepositoryOf, type GitHubRepositoryAccess } from '@gitspace/protocol/github';
 import type { GitHttpAuth, OriginCredentials } from '@gitspace/runtime-workspace-do';
 
-/** The remotes the cloud reads itself: HTTP(S). Only a machine holding the account SSH key reads any other, such as an
- * SSH remote off GitHub (`git@host:path`, `ssh://`). */
+/** The remotes the cloud reads itself: HTTP(S). Only a machine reads any other, such as an SSH remote off GitHub
+ * (`git@host:path`, `ssh://`): with the team's SSH key on a team machine, its owner's on someone's own computer. */
 export const CLOUD_READ_REMOTE = /^https?:\/\//iu;
 
 /** How the cloud reaches a project's origin. A repository an installation of the account's GitHub App covers is
  * reached only with an installation token for that repository; any other origin is read without credentials (a
- * private one then needs a machine holding the account SSH key). Never one path, then the other. `remote` is the
+ * private one then needs a machine whose SSH key reads it). Never one path, then the other. `remote` is the
  * address the cloud reads: the HTTPS root for any GitHub form, otherwise the reference as stored (an SSH remote on
- * another host stays SSH, which only a machine can read). */
+ * another host stays SSH, which only a machine can read, `cloudRemote`). */
 export type OriginAccess =
   | { kind: 'github-app'; repository: string; remote: string; auth(access: GitHubRepositoryAccess): Promise<GitHttpAuth> }
   | { kind: 'public'; remote: string };
@@ -36,10 +36,16 @@ export function originReadCredentials(access: OriginAccess): OriginCredentials {
 }
 
 /** The cloud cannot read this origin: a private repository no installation covers, or an SSH origin off GitHub. Only a
- * machine with the account SSH key reads it. */
+ * machine whose SSH key reads it does. */
 export class OriginNeedsMachineError extends Error {
   constructor(reference: string) {
-    super(`GitSpace reads ${reference} only through a machine with the account SSH key: Check origin and Update base on the project page go through the machine attached to its base workspace. Install the account's GitHub App on it to read it from the cloud.`);
+    super(`GitSpace reads ${reference} only through a machine, with that machine's SSH key: Check origin and Update base on the project page go through the machine attached to its base workspace.${githubRepositoryOf(reference) === null ? '' : " Install the team's GitHub App on it to read it from the cloud."}`);
     this.name = 'OriginNeedsMachineError';
   }
+}
+
+/** The address the cloud reads an origin at. One only a machine reads is refused (`OriginNeedsMachineError`). */
+export function cloudRemote(access: OriginAccess, reference: string): string {
+  if (!CLOUD_READ_REMOTE.test(access.remote)) throw new OriginNeedsMachineError(reference);
+  return access.remote;
 }

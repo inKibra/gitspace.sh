@@ -66,6 +66,7 @@ import { handleCloudProcedures } from './account-handle-rpc.js';
 import { needsYouCloudProcedures } from './account-needs-you-rpc.js';
 import { notesCloudProcedures } from './account-notes-rpc.js';
 import { namedTargets, openBatchAudit, type AuditConfirmation } from './audit-batch.js';
+import { machineWorkRefusal } from './machine-access.js';
 import { openMachineTasks } from './machine-tasks.js';
 import { WorkspacePhaseSchema } from '@gitspace/protocol-workspace';
 import { appendAuditBestEffort, phaseRefusal } from './turn-starters.js';
@@ -1092,18 +1093,22 @@ export async function handleAccountCloudRpc(request: Request, env: Env, userId: 
     const machine = await accountObject(env.FLEET_CATALOG, userId).getMachine(target.machineId);
     if (!machine || machine.desiredState === 'removed') return reject(409, 'LAUNCH_MACHINE_NOT_ENROLLED', `Machine ${target.machineId} is not enrolled in this team`);
     if (machine.state !== 'online' || machine.desiredState !== 'online' || !machine.rpcEndpoint) return reject(503, 'LAUNCH_MACHINE_OFFLINE', `Machine ${machine.label || target.machineId} is not online; start it or choose another machine`);
-    // A project's origin is read with that machine's own Git access. On someone's own computer that is its owner's to ask,
-    // or anyone's the project's policy allows once the computer is attached to the project's own space.
-    if (machine.owner !== undefined && machine.owner !== caller.principalId) {
-      const copied = new Set(items.flatMap((item) => item.path.startsWith('project.') ? namedTargets(item.input).projects : []));
-      for (const projectId of copied) {
-        const attached = await accountObject(env.SPACE_AUTHORITY, `${userId}:${projectId}`).runtimeAttachmentRecords({ projectId, workspaceId: projectId });
-        if (!attached.some((item) => item.machineId === machine.id && item.state !== 'detached')) {
-          return reject(403, 'MACHINE_ACCESS_DENIED', `${machine.label} is someone’s own computer, which copies a project in only when its owner asks. Use a team machine or one of your own.`);
-        }
+    // A project's origin is read with that machine's own Git access. Someone's own computer does it for anyone the
+    // project's policy allows once it is attached to the project's own space; before that only its owner asks, while they
+    // hold that space. Following a copy (`project.seedOperation`) asks nothing new of it.
+    if (machine.owner !== undefined) {
+      const own = machine.owner === caller.principalId;
+      const asked = new Set(items.flatMap((item) => item.path.startsWith('project.') && !(own && item.path === 'project.seedOperation') ? namedTargets(item.input).projects : []));
+      for (const projectId of asked) {
+        const space = { projectId, workspaceId: projectId };
+        const attached = await accountObject(env.SPACE_AUTHORITY, `${userId}:${projectId}`).runtimeAttachmentRecords(space);
+        if (attached.some((item) => item.machineId === machine.id && item.state !== 'detached')) continue;
+        const refusal = own ? await machineWorkRefusal(env, machine.id, space, caller.principalId)
+          : `${machine.label} is someone’s own computer, which copies a project in only when its owner asks. Use a team machine or one of your own.`;
+        if (refusal !== null) return reject(403, 'MACHINE_ACCESS_DENIED', refusal);
       }
+      return answer(machine);
     }
-    if (machine.owner !== undefined) return answer(machine);
     // A team machine may have no checkout in the project: its key works there for what it is asked here, while that runs.
     const tasks = await openMachineTasks(env, machine.id, items);
     const route = await answer(machine);

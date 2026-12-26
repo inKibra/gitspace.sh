@@ -486,6 +486,16 @@ describe('cloud workspace lifecycle with no machines', () => {
     } finally { importRef.mockRestore(); }
   });
 
+  it('imports a branch of an SSH origin off GitHub through that machine at once, never asking the origin itself', async () => {
+    const { client, project, ready } = await cloudProject('SSH branches', 'git@gitlab.example:crumb/menu.git');
+    const importRef = vi.spyOn(ArtifactsCodeStore.prototype, 'importSourceRef');
+    const machine = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeImportRef').mockRejectedValue(new Error('No machine is attached'));
+    const created = await ready(client.workspace.create({ projectId: project.id, name: 'Staging work', branch: 'work', sourceKind: 'branch', sourceRef: 'staging' }));
+    expect(created.operation).toMatchObject({ state: 'failed', error: expect.stringContaining('No machine is attached') });
+    expect(machine).toHaveBeenCalledWith({ projectId: project.id, workspaceId: project.id }, 'refs/heads/staging');
+    expect(importRef).not.toHaveBeenCalled();
+  });
+
   it('reads a covered origin only with an installation token and never asks a machine when it refuses', async () => {
     const { client, project, authority, ready } = await cloudProject('Covered branches', 'git@github.com:acme/private.git');
     const tokens = coveredRepositories();
@@ -1307,10 +1317,15 @@ describe('cloud workspace lifecycle with no machines', () => {
     expect(notices.mock.calls.at(-1)?.[1]).toBe("Base branch main already holds origin's 2222222.");
   });
 
-  it('says an origin the cloud cannot read is read only through a machine when Update base reads it from the cloud', async () => {
-    const { client, project, artifacts, run } = await cloudProject('Unread base', 'https://github.com/acme/private-app.git');
-    vi.spyOn(ArtifactsCodeStore.prototype, 'fetchOriginBranch').mockRejectedValue(new GitDiscoveryError(401));
-    expect(await run(client.project.updateBase({ projectId: project.id }))).toMatchObject({ state: 'failed', error: expect.stringContaining('only through a machine with the account SSH key: Check origin and Update base on the project page') });
+  it.each([['https://github.com/acme/private-app.git', "Install the team's GitHub App on it"], ['git@gitlab.example:acme/private-app.git', null]])('says %s is read only through a machine when Update base reads it from the cloud', async (url, app) => {
+    const { client, project, artifacts, run } = await cloudProject('Unread base', url);
+    const read = vi.spyOn(ArtifactsCodeStore.prototype, 'fetchOriginBranch').mockRejectedValue(new GitDiscoveryError(401));
+    const failed = await run(client.project.updateBase({ projectId: project.id }));
+    expect(failed).toMatchObject({ state: 'failed', error: expect.stringContaining(`GitSpace reads ${url} only through a machine, with that machine's SSH key: Check origin and Update base on the project page`) });
+    // The App covers GitHub only, and the cloud never contacts an SSH address.
+    expect(read).toHaveBeenCalledTimes(app === null ? 0 : 1);
+    if (app === null) expect(failed.error).not.toContain('GitHub');
+    else expect(failed.error).toContain(app);
     expect(artifacts.refs.get(`project-${project.id} refs/heads/main`)).toBe(commit('1'));
   });
 

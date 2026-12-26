@@ -107,9 +107,22 @@ describe('project import classification', () => {
     await expect(artifacts.code.importProject(target, origin, null)).resolves.toEqual(info);
   });
 
-  it.each(['git@gitlab.example:crumb/menu.git', 'ssh://git@gitlab.example/crumb/menu.git', 'http://gitlab.example/crumb/menu.git'])('says how to copy in %s, an address the cloud reads no repository from', async (url) => {
+  it.each(['git@gitlab.example:crumb/menu.git', 'gitlab.example:crumb/menu.git', 'ssh://git@gitlab.example:2222/crumb/menu.git'])('leaves an empty copy target for a machine for %s, which the cloud never contacts', async (url) => {
     const artifacts = namespace();
-    await expect(artifacts.code.importProject(target, { url, branch: 'main' }, null)).rejects.toThrow("change Repository to its https:// address, such as https://gitlab.com/owner/repository.git. If the repository is private, then copy it in through one of your machines");
+    const imported = () => artifacts.code.importProject(target, { url, branch: 'main' }, null);
+    await expect(imported()).rejects.toMatchObject({ _tag: 'ProjectImportRequiresMachineError', reason: 'ssh', message: expect.stringContaining("a team machine uses the team's SSH key, your own computer uses yours") });
+    expect(await artifacts.code.awaitsMachineSeed(target, 'main')).toBe(true);
+    // Asked again while it waits: the App, which covers GitHub only, is no way in.
+    await expect(imported()).rejects.toMatchObject({ reason: 'ssh' });
+    artifacts.refs.add('main');
+    await expect(imported()).resolves.toEqual(info);
+  });
+
+  it.each(['http://gitlab.example/crumb/menu.git', 'https://mina:secret@gitlab.example/crumb/menu.git', 'ssh://mina:secret@gitlab.example/crumb/menu.git', 'file:///srv/menu.git', 'ext::sh -c menu'])('refuses %s with what to change, creating nothing', async (url) => {
+    const artifacts = namespace();
+    const refused = await artifacts.code.importProject(target, { url, branch: 'main' }, null).then(() => '', (error: unknown) => String(error));
+    expect(refused).toContain('change Repository to its https:// address or its SSH address');
+    expect(refused).not.toContain('secret');
     expect(artifacts.repositories.size).toBe(0);
   });
 

@@ -66,7 +66,7 @@ import { assertPhaseMove, PHASE_LABEL, type GitLfsConfirmedObject, type Workspac
 import { RetainedLfsSnapshotSchema } from './git-lfs-retention.js';
 import { LifecycleRunRequestSchema, LifecycleRunSchema, environmentFailure, isLifecycleRunActive, lifecyclePhaseRetired, lifecycleRunOutcome, recordedLifecycleBindings, retiredLifecyclePhaseError, type EnvironmentFailure, type LifecycleActor, type LifecycleMutation, type LifecycleRun, type LifecycleRunLog, type LifecycleState } from '@gitspace/protocol-environment';
 import { forwardPosition } from './cloud-stack-status.js';
-import { originAccess, originReadCredentials } from './origin-access.js';
+import { cloudRemote, originAccess, originReadCredentials } from './origin-access.js';
 import { BudgetedDurableObject, WORKER_VERSION, type ReleaseRestart } from './storage-quarantine.js';
 import { createRuntimeStarts, RuntimeStartWaiting, START_SETTLE_MS, type RuntimeStarts } from './runtime-starts.js';
 import { SpaceApiController, type SpaceApiInvokeRequest, type SpaceApiInvokeResult, type SpaceApiDryRunResult, type VerifiedOidcCaller } from './space-api.js';
@@ -680,7 +680,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     step('project-repository');
     const reference = project.repositoryReference;
     const head = await code.resolveRef(source, `refs/heads/${branch}`)
-      ?? (reference === null ? null : await originAccess(this.env, reference).then(access => code.importSourceRef(projectCode(project.id), access.remote, `refs/heads/${branch}`, originReadCredentials(access))));
+      ?? (reference === null ? null : await originAccess(this.env, reference).then(access => code.importSourceRef(projectCode(project.id), cloudRemote(access, reference), `refs/heads/${branch}`, originReadCredentials(access))));
     if (!head) throw new Error(`Branch ${branch} does not exist in the project repository`);
     step('head');
     const metadata = await code.readCommit(source, head);
