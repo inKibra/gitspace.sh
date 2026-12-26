@@ -8,7 +8,7 @@ import { cloudRepositoryDiff, guideCommits, withGuideCheckout } from './cloud-re
 import { projectRepositories } from '@gitspace/protocol/project-authority';
 import { locate, workspaceRepositories, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import { base64url, GitHubApiError, githubRequest } from './github-api.js';
-import { ANOTHER_REPOSITORY, GITHUB_UNREACHABLE, NO_GITHUB_SIGN_IN } from './service-shares.js';
+import { GITHUB_UNREACHABLE, NO_GITHUB_SIGN_IN, NOT_BY_REPOSITORY, repositoryUnreadText } from './service-shares.js';
 import { acrossRelease } from './release-worker.js';
 
 /** A stored share holds its guide; SQLite rows stay well under their 2 MB limit. */
@@ -82,13 +82,14 @@ export async function createGuideShare(env: Env, source: InspectorCloudContext, 
   if (baseCommit === null) throw new Error('This Review Guide predates recorded base commits. Regenerate it to share it.');
   const repositories = guideRepositories(source, guide);
   const github = accountObject(env.GITHUB_APP, env.ACCOUNT_ID);
-  // Refused when a repository's name is another one's now.
-  await acrossRelease(() => github.checkRepositories(source.project.id, repositories));
+  // Refused when a repository's name is another one's now, and for readers who sign in, when GitSpace can't tell.
+  const unread = await acrossRelease(() => github.checkRepositories(source.project.id, repositories));
   const visibility = await Promise.all(repositories.map(repository => github.repositoryIsPublic(repository)));
   const access = visibility.every(Boolean) ? 'public' : 'github';
   if (access === 'github' && await github.readerClientId() === null) {
     throw new Error('Readers of a private repository’s guide sign in through the team’s GitHub App, and this team has none. An Owner sets it up in Settings › GitHub.');
   }
+  if (access === 'github' && unread !== null) throw new Error(repositoryUnreadText(unread));
   const record = await source.authority.createGuideShare({
     token: base64url(crypto.getRandomValues(new Uint8Array(32))), workspaceId: source.workspace.id,
     access, guideRevision: guide.revision,
@@ -113,8 +114,9 @@ function cookie(request: Request, name: string): string | null {
 }
 
 /** Null when the signed-in reader can read every one of a guide's `repositories` on GitHub; else the first they cannot, or
- * `another` when one of their names is another repository's now than the project's. */
-async function readerDenied(request: Request, env: Env, projectId: string, repositories: readonly string[], sharePath: string): Promise<SharedGuideDenied | 'another' | null> {
+ * `another` when one of their names is another repository's now than the project's, `unchecked` when GitSpace does not know
+ * which that is. */
+async function readerDenied(request: Request, env: Env, projectId: string, repositories: readonly string[], sharePath: string): Promise<SharedGuideDenied | keyof typeof NOT_BY_REPOSITORY | null> {
   const sealed = cookie(request, READER_COOKIE);
   const reader = sealed ? await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).openGitHubReader(sealed) : null;
   const signIn = `/v1${sharePath}/sign-in`;
@@ -123,7 +125,8 @@ async function readerDenied(request: Request, env: Env, projectId: string, repos
   for (const repository of repositories) {
     try {
       const { id } = await githubRequest(`/repos/${repository}`, { token: reader.token, schema: z.object({ id: z.number().int().positive() }) });
-      if (!await acrossRelease(() => accountObject(env.GITHUB_APP, env.ACCOUNT_ID).isSharedRepository({ projectId }, repository, id))) return 'another';
+      const whose = await acrossRelease(() => accountObject(env.GITHUB_APP, env.ACCOUNT_ID).sharedRepository({ projectId }, repository, id));
+      if (whose !== 'own') return whose === 'another' ? 'another' : 'unchecked';
     } catch (error) {
       if (!(error instanceof GitHubApiError)) throw error;
       // GitHub hides a repository the reader cannot see; a revoked or expired token must sign in again.
@@ -165,13 +168,13 @@ export async function serveGuideShare(request: Request, env: Env, url: URL): Pro
   const covered = sharedRepositories(record);
   if (record.access === 'github') {
     if (clientId === null) return Response.json({ error: NO_GITHUB_SIGN_IN }, { status: 503, headers: NO_STORE });
-    let denied: SharedGuideDenied | 'another' | null;
+    let denied: SharedGuideDenied | keyof typeof NOT_BY_REPOSITORY | null;
     try { denied = await readerDenied(request, env, projectId, covered, sharePath); }
     catch (error) {
       console.warn(JSON.stringify({ event: 'github_reader_check_failed', message: error instanceof Error ? error.message : String(error) }));
       return Response.json({ error: GITHUB_UNREACHABLE }, { status: 503, headers: NO_STORE });
     }
-    if (denied === 'another') return Response.json({ error: ANOTHER_REPOSITORY }, { status: 403, headers: NO_STORE });
+    if (denied === 'another' || denied === 'unchecked') return Response.json({ error: NOT_BY_REPOSITORY[denied] }, { status: 403, headers: NO_STORE });
     if (denied) return Response.json(denied, { status: denied.denied === 'sign-in' ? 401 : 403, headers: NO_STORE });
   }
   if (match[3] === undefined) return Response.json(record.guide, { headers: NO_STORE });

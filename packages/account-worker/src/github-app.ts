@@ -17,7 +17,7 @@ import type { TeamActor } from './application.js';
 import { GitHubApiError, base64url, githubRequest } from './github-api.js';
 import type { GitHubRead } from './github-access.js';
 import { GITHUB_JOINING_TABLES, GitHubJoining, JOIN_COOKIE, type InstalledOrganization, type JoinStarted, type NumberedRepository, type RepositoryPlace } from './github-joining.js';
-import { CHANGED_REPOSITORIES_TABLE, RepositoryNumbers } from './github-repositories.js';
+import { CHANGED_REPOSITORIES_TABLE, RepositoryNumbers, type RepositoryIdentity } from './github-repositories.js';
 import { serviceCookie } from './service-sessions.js';
 import { completeGuideReaderSignIn } from './guide-shares.js';
 import { completeServiceGitHubSignIn } from './service-shares.js';
@@ -1551,15 +1551,18 @@ export class GitHubAppDO extends BudgetedDurableObject {
     this.issued.clear();
     await this.joining.projectsChanged();
   }
-  /** Refuses a share by `projectId`'s `repositories` when GitHub answers one of their names with another repository now. */
-  async checkRepositories(projectId: string, repositories: readonly string[]): Promise<void> {
-    for (const repository of repositories) await this.numbers.checkNow(projectId, repository);
+  /** Refuses a share by `projectId`'s `repositories` when GitHub answers one of their names with another repository now.
+   * Answers the first whose number GitSpace can't read, by which nobody could be let in; null when there is none. */
+  async checkRepositories(projectId: string, repositories: readonly string[]): Promise<string | null> {
+    let unread: string | null = null;
+    for (const repository of repositories) if (await this.numbers.checkNow(projectId, repository) === null) unread ??= repository;
+    return unread;
   }
   /** Whether the repository numbered `number`, which a visitor of a share can read as `repository`, is the one that was
    * shared: the one the project means, or the project of the workspace, by that name. */
-  async isSharedRepository(of: { projectId: string } | { workspaceId: string }, repository: string, number: number): Promise<boolean> {
+  async sharedRepository(of: { projectId: string } | { workspaceId: string }, repository: string, number: number): Promise<RepositoryIdentity> {
     const projectId = 'projectId' in of ? of.projectId : await accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).locateWorkspace(of.workspaceId, { principalId: this.env.ACCOUNT_ID, accountRole: 'owner' });
-    return projectId === null || this.numbers.is(projectId, repository, number);
+    return projectId === null ? 'unknown' : this.numbers.whose(projectId, repository, number);
   }
   joinState(): Promise<JoinState> { return this.joining.state(); }
   unseenOrganizations(): Promise<{ organizationId: number; login: string; people: string[] }[]> { return this.joining.unseen(); }

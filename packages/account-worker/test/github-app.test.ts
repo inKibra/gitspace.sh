@@ -979,6 +979,13 @@ describe('GitHub App', () => {
     // No guide is shared by a repository that only has the name.
     network.use(http.get(`${API}/repos/:owner/:name`, () => HttpResponse.json({ id: 1, private: true }), { once: true }));
     await expect(share(pantry.id)).rejects.toThrow('is a different repository now');
+    // While GitSpace can't tell which repository the project's is, its name lets no reader in.
+    const kept = await share(pantry.id);
+    await runInDurableObject(env.USER_PROJECTS.getByName(env.ACCOUNT_ID), (_instance, state) => { state.storage.sql.exec('DELETE FROM project_repository_numbers'); });
+    await runInDurableObject(github(), (_instance, state) => { state.storage.sql.exec('UPDATE installation_repositories SET repository_number = NULL'); });
+    network.use(http.get(`${API}/repos/:owner/:name`, ({ request }) => bearer(request).startsWith('user-token') ? undefined : HttpResponse.json({ message: 'Not Found' }, { status: 404 })));
+    const unchecked = await read(new URL(kept.url).pathname, member);
+    expect([unchecked.status, await unchecked.json()]).toEqual([403, { error: expect.stringContaining('can’t check which repository on GitHub it goes by') }]);
     vi.spyOn(GitHubAppDO.prototype, 'readerClientId').mockReturnValue(null);
     await expect(share(pantry.id)).rejects.toThrow('Readers of a private repository’s guide sign in through the team’s GitHub App, and this team has none');
   });
@@ -1005,7 +1012,7 @@ describe('GitHub App', () => {
         close: async () => {},
       };
     });
-    // `open` and `docs` are public; GitHub shows `pantry` only to a reader it lets read it.
+    // `open` and `docs` are public, so GitHub shows them to anyone; it shows `pantry` only to a reader it lets read it.
     const publicRepositories: Record<string, true> = { 'inkibra/open': true, 'inkibra/docs': true };
     const readers: Record<string, { token: string; login: string; reads: string[] }> = {
       'code-both': { token: 'user-token-both', login: 'both', reads: ['inkibra/pantry'] },
@@ -1018,7 +1025,7 @@ describe('GitHub App', () => {
       http.get(`${API}/repos/:owner/:name`, ({ params, request }) => {
         const repository = `${String(params.owner)}/${String(params.name)}`.toLowerCase();
         const reader = Object.values(readers).find((candidate) => candidate.token === bearer(request));
-        return reader && (Object.hasOwn(publicRepositories, repository) || reader.reads.includes(repository))
+        return Object.hasOwn(publicRepositories, repository) || reader?.reads.includes(repository)
           ? HttpResponse.json({ id: numberOf(repository), private: !Object.hasOwn(publicRepositories, repository) })
           : HttpResponse.json({ message: 'Not Found' }, { status: 404 });
       }),

@@ -14,7 +14,8 @@ import { GitHubApiError, githubRequest } from './github-api.js';
  * this one (`changed_repositories`, on People & roles).
  *
  * A repository gets its number when it is set. Projects from before get theirs once, on the object's alarm
- * (`repository_number_reads`), or when one is first used. Until then nobody joins by it.
+ * (`repository_number_reads`), or when one is first used. Until then nobody is let in by it: nobody joins, and a share by
+ * GitHub access waits for the number.
  */
 export const CHANGED_REPOSITORIES_TABLE = `
   CREATE TABLE IF NOT EXISTS changed_repositories (project_id TEXT NOT NULL, repository TEXT NOT NULL, number INTEGER NOT NULL, since INTEGER NOT NULL, PRIMARY KEY (project_id, repository));
@@ -27,6 +28,9 @@ const UNREAD_MS = 10 * 60_000;
 
 /** A GitHub repository of a project: its name in lowercase, and its number as far as it is known. */
 export interface ProjectRepositoryNumber { projectId: string; repository: string; number: number | null }
+/** What a repository that answers to a project's name is to it: its `own`, `another`, or `unknown` while GitSpace does not
+ * know which one the project means. */
+export type RepositoryIdentity = 'own' | 'another' | 'unknown';
 /** What the App's object lends this module. */
 export interface RepositoryNumbersHost {
   env: Env;
@@ -93,15 +97,15 @@ export class RepositoryNumbers {
     return number;
   }
 
-  /** Whether the repository `found` that answers to a name is the one the project means by it; true while GitSpace does not
-   * know which that is. */
-  async is(projectId: string, repository: string, found: number): Promise<boolean> {
+  /** Whether the repository numbered `found` that answers to a name is the one the project means by it. */
+  async whose(projectId: string, repository: string, found: number): Promise<RepositoryIdentity> {
     const number = await this.of(projectId, repository, null);
-    if (number !== null) this.compared(projectId, repository, number, found);
-    return number === null || number === found;
+    if (number === null) return 'unknown';
+    this.compared(projectId, repository, number, found);
+    return number === found ? 'own' : 'another';
   }
 
-  /** `check` against what GitHub says now, for what gives people outside the team access. */
+  /** `check` against what GitHub says now, for what gives people outside the team access: null where it can't be given. */
   async checkNow(projectId: string, repository: string): Promise<number | null> {
     const found = await this.now(repository, true).catch((error: unknown) => {
       console.error(JSON.stringify({ event: 'github_repository_number_unread', projectId, repository, message: error instanceof Error ? error.message : String(error) }));

@@ -242,8 +242,11 @@ GitHub decides, and the events that move a project. A renamed or moved repositor
 When another repository has the name, nobody gets a place by it and nobody loses one, and GitSpace makes no token and no
 link by it. The Owners and Admins read so in **Needs you** on this page: they point the project at the right repository, or
 confirm this one. A project from before numbers were kept gets them once, in the background
-(`account-worker/src/github-repositories.ts`). Until then nobody joins by it, nobody loses it, and its tokens and links go
-on. A repository GitSpace can't read there gets its number when it is first used.
+(`account-worker/src/github-repositories.ts`). An unknown number lets nobody in: until then nobody joins by it and nobody
+loses it, a new service or Review Guide link for people who sign in with GitHub is refused, and one from before lets nobody
+in. Its tokens go on, since the number is known wherever the App covers the repository, and elsewhere a person's own access
+decides. A repository GitSpace can't read there gets its number when it is first used and GitSpace can see it, so a link
+from before goes on with its first visitor.
 
 **The App's permission.** It takes **Members** (read only). A new App asks for it; an older one is changed by its owner,
 and each organization approves that. Until then its row says so and can't be turned on.
