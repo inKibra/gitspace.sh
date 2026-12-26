@@ -449,6 +449,54 @@ static void map_same(pid_t process, const char *map, const char *range) {
 /** How many ports of this computer one project's containers may hold. */
 #define MOST_PORTS 512
 
+/** What the disk gives the files below `folder`, which it closes; other file systems are left out, links not followed. */
+static uint64_t bytes_below(int folder, dev_t device, int depth) {
+  DIR *names = depth < 128 ? fdopendir(folder) : NULL;
+  if (!names) { close(folder); return 0; }
+  uint64_t total = 0;
+  for (struct dirent *entry; (entry = readdir(names));) {
+    struct stat info;
+    if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..") || fstatat(folder, entry->d_name, &info, AT_SYMLINK_NOFOLLOW) || info.st_dev != device) continue;
+    total += (uint64_t)info.st_blocks * 512 / (S_ISDIR(info.st_mode) || !info.st_nlink ? 1 : info.st_nlink);
+    int below = S_ISDIR(info.st_mode) ? openat(folder, entry->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) : -1;
+    if (below >= 0) total += bytes_below(below, device, depth + 1);
+  }
+  closedir(names);
+  return total;
+}
+
+/** Answers on `answer` how much of the disk the project holds: the engine's storage and the checkouts. The keeper is root
+ * of every id files there belong to. */
+static void add_up(int answer) {
+  uint64_t total = 0;
+  prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0);
+  signal(SIGPIPE, SIG_DFL);
+  // At most five minutes, and only what nobody else wants of the disk and the processors.
+  alarm(300);
+  if (nice(19) == -1) errno = 0;
+  syscall(SYS_ioprio_set, 1 /* this process */, 0, 3 << 13 /* idle */);
+  int root = open("/", O_PATH | O_DIRECTORY | O_CLOEXEC);
+  for (size_t index = 0; index < entry_count; index++) {
+    int place = entries[index].kind == WRITE ? open_beneath(root, entries[index].path, O_DIRECTORY) : -1;
+    struct stat info;
+    int folder = place >= 0 && !fstat(place, &info) ? openat(place, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC) : -1;
+    if (folder >= 0) total += bytes_below(folder, info.st_dev, 0);
+    if (place >= 0) close(place);
+  }
+  _exit(write(answer, &total, sizeof total) != sizeof total);
+}
+
+/** What only the process outside answers on, and the lock that keeps a second engine from the same storage. */
+static int held[3];
+
+/** Closes all of that in a helper of the keeper's: the next engine may start before the kernel has ended the last one's
+ * helpers. */
+static void leave_outside(int channel, int docker) {
+  close(channel);
+  close(docker);
+  for (int index = 0; index < 3; index++) close(held[index]);
+}
+
 static void keep_engine(int channel, int docker, int log, char **program) {
   struct message message;
   pid_t starter = getppid();
@@ -460,6 +508,7 @@ static void keep_engine(int channel, int docker, int log, char **program) {
   if (!getrlimit(RLIMIT_NOFILE, &files)) { files.rlim_cur = files.rlim_max; setrlimit(RLIMIT_NOFILE, &files); }
   char group[4096];
   own_cgroup(group, sizeof group);
+  unsigned budget = namespace_budget();
   if (unshare(CLONE_NEWUSER)) die("a user namespace");
   if (send_message(channel, 'u', group, -1, -1) || receive_message(channel, &message, 30) != 'u') _exit(125);
   if (setgroups(0, NULL) || setresgid(0, 0, 0) || setresuid(0, 0, 0)) die("its root user");
@@ -468,14 +517,16 @@ static void keep_engine(int channel, int docker, int log, char **program) {
   prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0);
   if (getppid() != starter) _exit(125);
   // A network that stays empty: its /sys is what the engine's own lies over.
-  if (unshare(CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWNET)) die("its namespaces");
+  limit_namespaces(budget);
+  if (unshare(CLONE_NEWNS | CLONE_NEWNET)) die("its namespaces");
   if (mount(NULL, "/", NULL, MS_REC | MS_SLAVE, NULL)) die("private mounts");
   int steps[2];
   if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, steps)) die("channel");
   sigset_t blocked, open_signals;
   struct sigaction action = { .sa_handler = on_child };
   sigaction(SIGCHLD, &action, NULL);
-  pid_t first = fork();
+  // The only one in the engine's process list: what the keeper starts later stays out of it.
+  pid_t first = (pid_t)syscall(SYS_clone, CLONE_NEWPID | SIGCHLD, 0, 0, 0, 0);
   if (first < 0) die("process");
   if (!first) first_process(docker, program, steps[1]);
   close(steps[1]);
@@ -515,17 +566,26 @@ static void keep_engine(int channel, int docker, int log, char **program) {
       int failed = attach_checkout(message.text, frame, view);
       sigprocmask(SIG_BLOCK, &blocked, NULL);
       send_message(channel, failed ? 'e' : 'a', "", -1, -1);
+      size_t known = 0;
+      while (known < entry_count && (entries[known].kind != WRITE || strcmp(entries[known].path, message.text))) known++;
+      if (known == entry_count) { char entry[4200]; snprintf(entry, sizeof entry, "write?\t%s", message.text); add_entry(entry); }
     }
     if ((kind == 'p' || kind == 'd') && message.descriptors[0] >= 0) {
       pid_t forwarder = forwarders < MOST_PORTS ? fork() : -1;
       if (!forwarder) {
-        close(channel);
-        close(docker);
+        leave_outside(channel, docker);
         sigprocmask(SIG_SETMASK, &open_signals, NULL);
         if (setns(network, CLONE_NEWNET)) die("the engine's network");
         (kind == 'd' ? forward_datagrams : forward_port)(message.descriptors[0], message.descriptors[1]);
       }
       if (forwarder > 0) forwarders++;
+      close(message.descriptors[0]);
+      close(message.descriptors[1]);
+    }
+    if (kind == 'm' && message.descriptors[0] >= 0) {
+      pid_t counting = fork();
+      if (!counting) { leave_outside(channel, docker); sigprocmask(SIG_SETMASK, &open_signals, NULL); add_up(message.descriptors[0]); }
+      if (counting > 0) forwarders++;
       close(message.descriptors[0]);
       close(message.descriptors[1]);
     }
@@ -602,20 +662,13 @@ static void forget_engine(void) {
   *running.group = 0;
 }
 
-/** Whether so little of the disk is left that images and volumes would take what the computer needs. */
-static int disk_is_full(void) {
-  struct statvfs disk;
-  if (statvfs(engine_folder, &disk)) return 0;
-  uint64_t keep = (uint64_t)disk.f_blocks * disk.f_frsize / 20, most = 5ULL << 30;
-  return (uint64_t)disk.f_bavail * disk.f_frsize < (keep < most ? keep : most);
-}
-
 static int start_engine(int docker, char **program) {
   struct message message;
   int channel[2];
   running.began = running.used = time(NULL);
   if (ftruncate(running.log, 0) || lseek(running.log, 0, SEEK_SET) < 0) return -1;
-  if (disk_is_full()) { dprintf(running.log, "its disk is nearly full\n"); return -1; }
+  struct statvfs whole;
+  if (!statvfs(engine_folder, &whole) && (uint64_t)whole.f_bavail * whole.f_frsize < 100ULL << 20) { dprintf(running.log, "there is no room left on its disk\n"); return -1; }
   if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, channel)) return -1;
   running.keeper = fork();
   if (!running.keeper) { close(channel[0]); keep_engine(channel[1], docker, running.log, program); }
@@ -658,6 +711,71 @@ static int in_use(const char *path) {
   }
   if (file) fclose(file);
   return connected;
+}
+
+// ---- Who fills the disk ----
+//
+// Nearly full is a twentieth of the disk or 5 GB, whichever is less. Then only an engine whose own project took most of
+// the room that went is ended; the others go on, whoever took it, as long as they can write. What a project had is known
+// from while there was still twice as much room.
+
+static struct { int answer, guard, filled; uint64_t asked, left, had; time_t at, looked, told, spared; } disk = { .answer = -1 };
+
+/** The room left on the engine's disk; `nearly`: below what it is nearly full. */
+static uint64_t room_left(uint64_t *nearly) {
+  struct statvfs whole;
+  *nearly = 0;
+  if (statvfs(engine_folder, &whole)) return UINT64_MAX;
+  uint64_t part = (uint64_t)whole.f_blocks * whole.f_frsize / 20, most = 5ULL << 30;
+  *nearly = part < most ? part : most;
+  return (uint64_t)whole.f_bavail * whole.f_frsize;
+}
+
+/** Has the keeper add up what the project holds, when that is due: hourly while there is room, and when there is none. */
+static void watch_disk(time_t now) {
+  uint64_t nearly, left = room_left(&nearly);
+  int full = left < nearly, ends[2];
+  if (disk.answer >= 0 || now < disk.spared) return;
+  if (full && disk.at ? disk.guard && now - disk.looked < 120 : disk.at && (now - disk.at < 3600 || left < 2 * nearly)) return;
+  if (pipe2(ends, O_CLOEXEC)) return;
+  disk.guard = full && disk.at;
+  disk.asked = left;
+  disk.looked = now;
+  disk.answer = ends[0];
+  if (send_message(running.channel, 'm', "", ends[1], ends[1])) { close(ends[0]); disk.answer = -1; }
+  close(ends[1]);
+}
+
+/** Takes the keeper's answer. Whether the disk is nearly full and most of the room that went is in this project. */
+static int filled_the_disk(void) {
+  uint64_t holds = 0, nearly, left = room_left(&nearly);
+  int known = read(disk.answer, &holds, sizeof holds) == sizeof holds;
+  close(disk.answer);
+  disk.answer = -1;
+  // More than it could add up in its time: not again at once. An engine that ended meanwhile is asked when it is back.
+  if (!known && running.keeper > 0) disk.spared = time(NULL) + 3600;
+  if (!known) return 0;
+  if (!disk.guard) {
+    disk.left = disk.asked;
+    disk.had = holds;
+    // Looked at with little room, it is looked at again as soon as there is more.
+    disk.at = disk.asked >= 2 * nearly ? disk.looked : 1;
+    return 0;
+  }
+  uint64_t took = holds > disk.had ? holds - disk.had : 0, went = disk.left > left ? disk.left - left : 0;
+  return left < nearly && took > nearly / 2 && took > went / 2;
+}
+
+/** Whether a request may start the engine: at once, but for one ended for the disk, whose project is told first. */
+static int may_start_again(void) {
+  time_t now = time(NULL);
+  if (!disk.filled) return 1;
+  if (!disk.told) disk.told = now;
+  // One command of Docker's asks more than once.
+  if (now - disk.told < 10) return 0;
+  disk.filled = 0;
+  disk.spared = now + 600;
+  return 1;
 }
 
 /** Tells the clients that wait why there is no engine, as its own answer would be read. */
@@ -722,7 +840,7 @@ static int engine(const char *folder, const char *policy, char **program) {
   errno = 0;
   if (!geteuid()) die("it never runs as the computer's administrator");
   engine_path(path, sizeof path, "lock");
-  int lock = open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+  int lock = held[0] = open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
   if (lock < 0) die("%s", path);
   if (flock(lock, LOCK_EX | LOCK_NB)) _exit(75);
   parse_policy(policy);
@@ -733,9 +851,9 @@ static int engine(const char *folder, const char *policy, char **program) {
   engine_path(docker_path, sizeof docker_path, "socket/docker.sock");
   int docker = listen_at(docker_path);
   engine_path(path, sizeof path, "ports.sock");
-  int ports = listen_at(path);
+  int ports = held[1] = listen_at(path);
   engine_path(path, sizeof path, "control.sock");
-  int control = listen_at(path);
+  int control = held[2] = listen_at(path);
   fcntl(docker, F_SETFL, O_NONBLOCK);
   setsid();
   signal(SIGPIPE, SIG_IGN);
@@ -750,8 +868,8 @@ static int engine(const char *folder, const char *policy, char **program) {
 
   while (!stopping) {
     int up = running.keeper > 0;
-    struct pollfd waiting[] = { { .fd = control, .events = POLLIN }, { .fd = up ? -1 : docker, .events = POLLIN }, { .fd = up ? ports : -1, .events = POLLIN }, { .fd = running.channel, .events = POLLIN } };
-    int ready = poll(waiting, 4, up ? 1000 * (idle_seconds < 60 ? idle_seconds : 30) : -1);
+    struct pollfd waiting[] = { { .fd = control, .events = POLLIN }, { .fd = up ? -1 : docker, .events = POLLIN }, { .fd = up ? ports : -1, .events = POLLIN }, { .fd = running.channel, .events = POLLIN }, { .fd = disk.answer, .events = POLLIN } };
+    int ready = poll(waiting, 5, up ? 1000 * (idle_seconds < 60 ? idle_seconds : 30) : -1);
     if (ready < 0) continue;
     if (waiting[3].revents) {
       // It ended by itself.
@@ -761,13 +879,21 @@ static int engine(const char *folder, const char *policy, char **program) {
       continue;
     }
     if (waiting[0].revents && !answer_control(control)) break;
-    if (waiting[1].revents && start_engine(docker, program)) { forget_engine(); refuse_clients(docker); sleep(1); }
+    if (waiting[1].revents && !may_start_again()) refuse_clients(docker);
+    else if (waiting[1].revents && start_engine(docker, program)) { forget_engine(); refuse_clients(docker); sleep(1); }
     if (waiting[2].revents) open_port(ports, running.channel);
+    if (waiting[4].revents && filled_the_disk()) {
+      stop_engine();
+      if (!ftruncate(running.log, 0)) dprintf(running.log, "this project took most of the room that was left on its disk, so its containers were stopped. Delete what it doesn't need. From ten seconds after this message a request starts the engine again for ten minutes, so that docker can delete images and volumes\n");
+      disk.told = 0;
+      disk.filled = 1;
+    }
     if (running.keeper > 0) {
       time_t now = time(NULL);
       if (in_use(docker_path)) running.used = now;
-      // Without its network, or with the disk nearly full, containers can't go on either.
-      if (now - running.used >= idle_seconds || waitpid(running.network, NULL, WNOHANG) == running.network || disk_is_full()) stop_engine();
+      // Without its network containers can't go on either.
+      if (now - running.used >= idle_seconds || waitpid(running.network, NULL, WNOHANG) == running.network) stop_engine();
+      else watch_disk(now);
     }
   }
   stop_engine();

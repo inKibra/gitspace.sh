@@ -60,7 +60,7 @@ export function sandboxLevel(measured: SandboxMeasurement): SandboxLevel {
 
 /** Raised when a boundary keeps in what one of the same level didn't before: a machine then ends what runs in an older
  * one (`programsBehind`). */
-const SANDBOX_RULES = 1;
+const SANDBOX_RULES = 2;
 export const BoundaryStrengthSchema = z.object({ level: z.enum(['partial', 'full']), rules: z.number().int() });
 export type BoundaryStrength = z.infer<typeof BoundaryStrengthSchema>;
 /** Whether a boundary of strength `held` (null: none) keeps in less than one of strength `wanted`. */

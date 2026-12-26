@@ -1,6 +1,7 @@
 // Docker for each project, with real engines and containers: what a container with every right reaches, what the
 // project's workspaces share, and when an engine ends. Needs a computer set up by `gitspace machine allow-docker` and
-// the network; elsewhere it is skipped, and with GITSPACE_REQUIRE_CONTAINERS=1 it fails instead.
+// the network; elsewhere it is skipped, and with GITSPACE_REQUIRE_CONTAINERS=1 it fails instead. The tests that fill the
+// disk also need GITSPACE_MAY_FILL_DISK=1.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
@@ -9,7 +10,7 @@ import { dirname, join } from 'node:path';
 import { ContainedFiles, sandboxLevel } from '@gitspace/supervisor';
 import { ContainerEngines } from '../src/container-engines.js';
 import { containerSystem, installContainerPrograms, type ContainerPrograms } from '../src/container-programs.js';
-import { applicable, attachment, boundaryFixture, measured, removeBoundaryFixtures } from './boundary-fixture.js';
+import { applicable, attachment, boundaryFixture, HOLD_NAMESPACES, measured, removeBoundaryFixtures, TAKE_LEASE } from './boundary-fixture.js';
 
 const required = process.env.GITSPACE_REQUIRE_CONTAINERS === '1';
 const system = await containerSystem();
@@ -117,6 +118,18 @@ describe.skipIf(!possible || !required)('a project’s container engine', () => 
     expect(output).toMatch(/^dockerd$/mu);
     expect(output.match(/can't open|cannot access|No such file/gu)?.length).toBeGreaterThanOrEqual(2);
     expect(output).toMatch(/core_pattern: Permission denied/u);
+    // A socket to a virtual machine's host (on WSL, Windows).
+    expect((await engineRoot(`python3 -c 'import socket; socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)'`)).output).toContain('Address family not supported');
+  }, 3 * MINUTES);
+
+  test('what GitSpace runs for a project’s ports isn’t in its engine’s list of processes, nor is the computer’s list of disks', async () => {
+    const port = 20_000 + Math.floor(Math.random() * 10_000);
+    expect(await docker('run', '-d', '--name', 'counter', '-p', `${port}:80`, ALPINE, 'sleep', '3600')).toMatchObject({ code: 0 });
+    const root = (await readFile('/proc/self/mountinfo', 'utf8')).split('\n').map(line => line.split(' ')).find(line => line[4] === '/')?.[2] ?? '';
+    const { output } = await engineRoot(`cat /proc/[0-9]*/mountinfo | awk '$5 == "/" { print $3 }' | sort -u`);
+    expect(output).toMatch(/^\d+:\d+$/mu);
+    expect(output.split('\n')).not.toContain(root);
+    expect(await docker('rm', '-f', 'counter')).toMatchObject({ code: 0 });
   }, 3 * MINUTES);
 
   test('it can change neither GitSpace’s programs nor Docker’s, which other projects run too', async () => {
@@ -189,6 +202,50 @@ describe.skipIf(!possible || !required)('a project’s container engine', () => 
     await rm(join(storefront.rootPath, 'data'), { recursive: true });
   }, 5 * MINUTES);
 
+  test('one project’s containers leave the others what every command starts with, and Docker’s programs to open', async () => {
+    const { engine, client } = await programs, marker = join(storefront.rootPath, 'holding');
+    const holding = engineRoot(`python3 -c '${HOLD_NAMESPACES}' ${marker}`);
+    try {
+      expect(await eventually(async () => existsSync(marker))).toBe(true);
+      expect(await bash('echo open', ledger)).toBe('Exit code: 0\nopen\n');
+      expect(await run(['docker', 'images', '-q'], ledger)).toMatchObject({ code: 0 });
+    } finally { await rm(marker, { force: true }); }
+    const held = Number(/^held (\d+)$/mu.exec((await holding).output)?.[1]);
+    expect(held).toBeGreaterThan(8);
+    expect(held).toBeLessThanOrEqual(512);
+    const shared = [join(engine, 'runc'), join(engine, 'dockerd')];
+    expect((await engineRoot(`python3 -c '${TAKE_LEASE}' ${shared.join(' ')}`)).output).toBe(shared.map(path => `${path} 22\n`).join(''));
+    expect(await run(['python3', '-c', TAKE_LEASE, join(client, 'docker')])).toEqual({ code: 0, output: `${join(client, 'docker')} 22\n` });
+  }, 5 * MINUTES);
+
+  // Leaves 300 MB of the disk these tests run on: only where that is asked for.
+  test.skipIf(process.env.GITSPACE_MAY_FILL_DISK !== '1').each(['its checkout', 'a volume, as another user'])('a project that fills the disk in %s loses its engine and is told; another’s go on', async place => {
+    // A new engine for the project, which has not been told yet.
+    for (const local of checkouts) if (local !== ledger) local.attachment.state = 'detached';
+    await engines.settle();
+    for (const local of checkouts) local.attachment.state = 'ready';
+    await engines.start('riverbend-bakery');
+    expect(await run(['docker', 'run', '-d', '--name', 'register', REDIS], ledger)).toMatchObject({ code: 0 });
+    expect(await docker('run', '-d', '--name', 'oven', '-v', 'flour:/flour', ALPINE, 'sleep', '3600')).toMatchObject({ code: 0 });
+    const fill = (path: string) => `fallocate -l $(( ($(df -k ${path} | tail -1 | awk '{print $4}') - 300000) * 1024 )) ${path}/big`;
+    try {
+      if (place === 'its checkout') expect(await bash(fill('.'))).toStartWith('Exit code: 0');
+      else expect(await docker('exec', 'oven', 'sh', '-c', `${fill('/flour')} && chown -R 999 /flour && chmod 700 /flour`)).toMatchObject({ code: 0 });
+      let told = '';
+      expect(await eventually(async () => { told = (await docker('ps')).output; return told.includes('most of the room'); })).toBe(true);
+      expect(told).toContain('this project took most of the room that was left on its disk, so its containers were stopped');
+      // The other project's container never stopped, and it can start more.
+      expect(await run(['docker', 'inspect', '-f', '{{.State.Running}}', 'register'], ledger)).toEqual({ code: 0, output: 'true\n' });
+      expect(await run(['docker', 'run', '--rm', REDIS, 'echo', 'open'], ledger)).toEqual({ code: 0, output: 'open\n' });
+      // Told once, the project gets its engine back to delete what it doesn't need.
+      expect(await eventually(async () => (await docker('rm', '-f', 'oven')).code === 0)).toBe(true);
+      expect(await docker('volume', 'rm', '-f', 'flour')).toMatchObject({ code: 0 });
+    } finally {
+      await rm(join(storefront.rootPath, 'big'), { force: true });
+      await run(['docker', 'rm', '-f', 'register'], ledger);
+    }
+  }, 8 * MINUTES);
+
   test('an engine nothing uses ends by itself, one with a container doesn’t, and a request starts it again', async () => {
     const folder = await engineFolder('crumb-co');
     for (const local of checkouts) if (local === ledger) local.attachment.state = 'detached';
@@ -197,6 +254,8 @@ describe.skipIf(!possible || !required)('a project’s container engine', () => 
     idle.seconds = 5;
     engines = make();
     await engines.look();
+    // A boundary made in the last five seconds is used again as it is, without asking for the engine.
+    await engines.start('crumb-co');
     const running = async () => await Bun.spawn(['pgrep', '-f', `^dockerd --rootless --config-file ${folder}/`], { stdout: 'ignore' }).exited === 0;
     expect(await run(['docker', 'run', '-d', '--name', 'oven', '-v', 'crumbs:/data', REDIS], ledger)).toMatchObject({ code: 0 });
     // The kernel's clock and a real process decide: more than twice as long as an unused engine gets.

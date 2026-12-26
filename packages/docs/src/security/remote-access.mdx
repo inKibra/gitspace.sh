@@ -181,7 +181,7 @@ An engine starts with the first request, in about a second, and uses about 120 M
 
 Containers outlive an update of GitSpace. `gitspace machine stop` leaves those that run running, too: stop them first with `docker compose down` or `docker stop`.
 
-Logs are kept to 30 MB a container and the build cache to about 10 GB. When less than a twentieth of the disk is free (at most 5 GB), engines stop and say why.
+Logs are kept to 30 MB a container and the build cache to about 10 GB. When less than a twentieth of the disk is free (at most 5 GB), the engine of the project that took most of the room stops, and its next `docker` command says so. Ten seconds later Docker starts again for ten minutes, so that you can delete images and volumes. Other projects' containers go on.
 
 ### What it does not cover
 

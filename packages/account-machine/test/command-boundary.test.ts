@@ -19,7 +19,7 @@ import { serveSsh } from '../src/ssh-relay.js';
 import { WorkspaceHubTerminalCoordinator } from '../src/workspace-hub.js';
 import { WorkspaceGateway } from '../src/workspace-gateway.js';
 import { expiringTokenRemote } from './artifacts-server.js';
-import { applicable, attachment, boundaries, boundaryFixture, git, launchers, missing, removeBoundaryFixtures } from './boundary-fixture.js';
+import { applicable, attachment, boundaries, boundaryFixture, git, HOLD_NAMESPACES, launchers, missing, removeBoundaryFixtures, TAKE_LEASE } from './boundary-fixture.js';
 
 const linux = process.platform === 'linux';
 // Where the boundary must be tested, a computer that can't apply it fails instead of skipping.
@@ -329,6 +329,17 @@ for name, call in (('add_key', 217 if arm else 248), ('request_key', 218 if arm 
     print(name, libc.syscall(call, 0, -4, 0, 0, 0), ctypes.get_errno())
 END`);
     expect(output).toBe('Exit code: 0\nAF_VSOCK 97\nAF_ALG 97\nAF_PACKET 97\nAF_BLUETOOTH 97\nadd_key -1 38\nrequest_key -1 38\nkeyctl -1 38\nio_uring_setup -1 38\n');
+  });
+
+  test('it holds no more of the kernel’s namespaces than its share, and takes no lease on a file others open', async () => {
+    if (namespaces) {
+      const held = Number(/^held (\d+)$/mu.exec(await bash(`python3 -c '${HOLD_NAMESPACES}'`))?.[1]);
+      // Enough for a browser with many pages or a run of tests at once.
+      expect(held).toBeGreaterThan(8);
+      expect(held).toBeLessThanOrEqual(512);
+    }
+    // Its own file, which it could take one on anywhere else; what else the call does goes on.
+    expect(await bash(`python3 -c '${TAKE_LEASE}' prices.txt`)).toBe('Exit code: 0\nprices.txt 22\n');
   });
 
   test('it runs programs a package manager installed for the machine’s user and sees none of its cached packages', async () => {

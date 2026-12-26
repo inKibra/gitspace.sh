@@ -247,12 +247,12 @@ export class ContainerEngines {
 }
 
 /** Asks the process that keeps the engine in `folder`; null when there is none. It ends an engine for `stop`, which
- * gives containers time to end. */
+ * gives containers time to end. One that is there and doesn't answer in time is an error. */
 function ask(folder: string, request: string): Promise<string | null> {
-  const { promise, resolve } = Promise.withResolvers<string | null>();
+  const { promise, resolve, reject } = Promise.withResolvers<string | null>();
   const socket = connect(join(folder, 'control.sock'));
   let answer = '';
-  socket.setTimeout(90_000, () => socket.destroy());
+  socket.setTimeout(90_000, () => { reject(new Error('the project’s container engine did not answer')); socket.destroy(); });
   socket.on('connect', () => socket.write(`${request}\n`));
   socket.on('data', part => { answer += part.toString(); });
   socket.on('error', () => undefined);

@@ -34,6 +34,37 @@ if (missing.length) console.warn('SKIPPED: boundaries this computer can’t appl
 /** For a test file's last `afterAll`. */
 export const removeBoundaryFixtures = async (): Promise<void> => { if (base) await rm(base, { recursive: true, force: true }); };
 
+/** Python that asks for up to 600 user namespaces, says how many it got, and holds them for as long as the file it makes
+ * at its first argument is there. */
+export const HOLD_NAMESPACES = `
+import ctypes, os, sys, time
+libc, held = ctypes.CDLL(None), []
+while len(held) < 600:
+    ready, made = os.pipe()
+    child = os.fork()
+    if not child:
+        os.write(made, b"1" if libc.unshare(0x10000000) == 0 else b"0")
+        time.sleep(60)
+    got = os.read(ready, 1) == b"1"
+    os.close(ready); os.close(made)
+    if got: held.append(os.open("/proc/%d/ns/user" % child, os.O_RDONLY))
+    os.kill(child, 9); os.waitpid(child, 0)
+    if not got: break
+print("held", len(held), flush=True)
+if len(sys.argv) > 1:
+    open(sys.argv[1], "w").close()
+    while os.path.exists(sys.argv[1]): time.sleep(0.2)
+`;
+/** Python that asks for a lease on each file named, and prints the error's number, or 0. */
+export const TAKE_LEASE = `
+import fcntl, sys
+for path in sys.argv[1:]:
+    file = open(path)
+    fcntl.fcntl(file, fcntl.F_SETFD, fcntl.fcntl(file, fcntl.F_GETFD))
+    try: fcntl.fcntl(file, 1024, fcntl.F_RDLCK); print(path, 0)
+    except OSError as error: print(path, error.errno)
+`;
+
 export async function git(cwd: string, ...args: string[]): Promise<string> {
   const child = Bun.spawn(['git', '-c', 'user.name=Maya', '-c', 'user.email=maya@crumbco.example', ...args], { cwd, stdout: 'pipe', stderr: 'pipe' });
   const [code, output, error] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);

@@ -365,10 +365,36 @@ static void write_file(const char *path, const char *text) {
   close(file);
 }
 
+/** How many namespaces of a kind one boundary or container engine may hold. The kernel counts them for the machine's user
+ * as a whole, and every command needs some: one workspace may not take what the others' start with. */
+static unsigned namespace_budget(void) {
+  unsigned long all = 0;
+  FILE *file = fopen("/proc/sys/user/max_user_namespaces", "re");
+  if (file && fscanf(file, "%lu", &all) != 1) all = 0;
+  if (file) fclose(file);
+  return !all || all > 512 * 16 ? 512 : all < 16 * 16 ? 16 : (unsigned)(all / 16);
+}
+
+/** Sets that budget for the user namespace this process has just made. Its programs are never this namespace's root, and
+ * one below it can't raise it. Where the system keeps its settings read-only there is none. */
+static void limit_namespaces(unsigned budget) {
+  const char *const kinds[] = { "user", "mnt", "pid", "net", "ipc", "uts", "cgroup", "time" };
+  for (size_t index = 0; index < sizeof kinds / sizeof *kinds; index++) {
+    char path[64];
+    snprintf(path, sizeof path, "/proc/sys/user/max_%s_namespaces", kinds[index]);
+    int file = open(path, O_WRONLY | O_CLOEXEC);
+    if (file < 0) continue;
+    dprintf(file, "%u\n", budget);
+    close(file);
+  }
+}
+
 static int enter_namespaces(void) {
   uid_t uid = geteuid();
   gid_t gid = getegid();
+  unsigned budget = namespace_budget();
   if (unshare(CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWIPC)) return -1;
+  limit_namespaces(budget);
   char map[64];
   write_file("/proc/self/setgroups", "deny");
   snprintf(map, sizeof map, "%u %u 1\n", uid, uid);
@@ -453,9 +479,10 @@ static void rule(struct sock_filter filter) {
 }
 #define RULE(...) rule((struct sock_filter)__VA_ARGS__)
 
-/** Rules for one kind of program: `refused` calls answer that they don't exist, and a socket is of a family that stays
- * on this computer's network or in files. */
-static void rules_for(uint32_t arch, uint32_t socket_call, const uint32_t *refused, size_t count) {
+/** Rules for one kind of program: `refused` calls answer that they don't exist, a socket is of a family that stays on
+ * this computer's network or in files, and `fcntl` and `fcntl64` take no lease on a file. */
+static void rules_for(uint32_t arch, uint32_t socket_call, uint32_t fcntl_call, uint32_t fcntl64_call, const uint32_t *refused, size_t count) {
+  const uint32_t controls[] = { fcntl_call, fcntl64_call };
   RULE(LOAD(arch));
   unsigned short skip = rule_count;
   RULE(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, arch, 0, 0));
@@ -467,6 +494,14 @@ static void rules_for(uint32_t arch, uint32_t socket_call, const uint32_t *refus
   for (size_t index = 0; index < count; index++) {
     RULE(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, refused[index], 0, 1));
     RULE(ANSWER(SECCOMP_RET_ERRNO | ENOSYS));
+  }
+  for (int index = 0; index < 2; index++) {
+    RULE(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, controls[index], 0, 5));
+    RULE(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[1])));
+    RULE(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 1024 /* F_SETLEASE */, 1, 0));
+    RULE(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 1040 /* F_SETDELEG */, 0, 1));
+    RULE(ANSWER(SECCOMP_RET_ERRNO | EINVAL));
+    RULE(ANSWER(SECCOMP_RET_ALLOW));
   }
   RULE(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, socket_call, 1, 0));
   RULE(ANSWER(SECCOMP_RET_ALLOW));
@@ -482,7 +517,8 @@ static void rules_for(uint32_t arch, uint32_t socket_call, const uint32_t *refus
 
 /** What no program of a boundary may do, whatever else holds it. A virtual socket reaches a virtual machine's host (on
  * WSL, Windows). The kernel's keys are kept per user, not per boundary. io_uring makes sockets and connections without
- * a system call these rules see. fanotify watches whole folders by names no rule of Landlock covers. */
+ * a system call these rules see. fanotify watches whole folders by names no rule of Landlock covers. A lease has others
+ * wait to open a file, and programs every project runs belong to this user. */
 static int install_rules(void) {
   // add_key, request_key, keyctl, io_uring_setup, fanotify_init; for 32-bit x86 also socketcall, whose arguments no
   // filter can read.
@@ -490,12 +526,12 @@ static int install_rules(void) {
   // For a container engine, whose containers may hold every right in its own user namespace, also perf_event_open,
   // open_by_handle_at (a file by its number, not its name), bpf and userfaultfd.
   const uint32_t native[] = { 248, 249, 250, 425, 300, 298, 304, 321, 323 }, compatible[] = { 286, 287, 288, 425, 338, 102, 336, 342, 357, 374 };
-  rules_for(AUDIT_ARCH_X86_64, SYS_socket, native, as_engine ? 9 : 5);
-  rules_for(AUDIT_ARCH_I386, 359, compatible, as_engine ? 10 : 6);
+  rules_for(AUDIT_ARCH_X86_64, SYS_socket, SYS_fcntl, SYS_fcntl, native, as_engine ? 9 : 5);
+  rules_for(AUDIT_ARCH_I386, 359, 55, 221, compatible, as_engine ? 10 : 6);
 #elif defined(__aarch64__)
   const uint32_t native[] = { 217, 218, 219, 425, 262, 241, 265, 280, 282 }, compatible[] = { 309, 310, 311, 425, 367, 364, 371, 386, 388 };
-  rules_for(AUDIT_ARCH_AARCH64, SYS_socket, native, as_engine ? 9 : 5);
-  rules_for(AUDIT_ARCH_ARM, 281, compatible, as_engine ? 9 : 5);
+  rules_for(AUDIT_ARCH_AARCH64, SYS_socket, SYS_fcntl, SYS_fcntl, native, as_engine ? 9 : 5);
+  rules_for(AUDIT_ARCH_ARM, 281, 55, 221, compatible, as_engine ? 9 : 5);
 #endif
   RULE(ANSWER(SECCOMP_RET_ERRNO | ENOSYS));
   struct sock_fprog filter = { .len = rule_count, .filter = rules };
