@@ -5,7 +5,7 @@
 // each person has of their own. Someone who manages a bot gets "Settings for" above them (Q-B9): picking a bot shows its
 // own pages in place of yours (`bot-settings.tsx`), addressed as `/settings?page=<id>&bot=<principal id>`.
 import { Button, type IconComponent } from '@gitspace/ui';
-import { BookOpen01, ClipboardCheck, Code02, GitPullRequest, Globe02, Key01, LayersThree01, Lock01, Mail01, MessageTextSquare01, Monitor01, PuzzlePiece01, Rocket02, Server01, Settings02, Stars01, Terminal, User01, Users01 } from '@untitledui/icons';
+import { BookOpen01, ClipboardCheck, Code02, GitPullRequest, Globe02, Key01, LayersThree01, Lock01, Mail01, MessageChatCircle, MessageTextSquare01, Monitor01, PuzzlePiece01, Rocket02, Server01, Settings02, Stars01, Terminal, User01, Users01 } from '@untitledui/icons';
 import { useEffect, type ComponentType, type ReactNode } from 'react';
 import { EmptyState, PageCanvas } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
@@ -30,6 +30,7 @@ import { MyAgentPreferences } from './agent-preferences.js';
 import { ProfilePage } from './profile.js';
 import { PluginsSettings } from './plugins.js';
 import { AccountMailPage } from './mail-contacts.js';
+import { SlackPage } from './slack.js';
 import { useTeamTitle, useYouTitle } from './scope.js';
 import { SkillsSettings } from './skills.js';
 import { InvitePeopleAction, PeopleAndRolesPage } from './team.js';
@@ -105,15 +106,16 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>>
   browsers: { group: 'team', icon: glyph(Monitor01), surface: 'browsers' },
   skills: { group: 'team', noun: 'skills', icon: glyph(BookOpen01), description: 'Instructions agents follow when a task calls for them.', learnMore: '/agent-workflow#configure-team-and-project-access', Canvas: (props) => <SkillsSettings {...props} whose="team" /> },
   secrets: { group: 'team', noun: 'secrets & values', icon: glyph(Lock01), description: 'Passwords, tokens and plain settings for agents. Nobody can view a secret after it is saved.', learnMore: '/environment#secrets', Canvas: (props) => <SecretsPage {...props} whose="team" /> },
-  mail: { group: 'team', icon: glyph(Mail01), description: 'The team’s inbound mailbox domain, outbound send_email transport, and default-deny Contacts inherited by every project.', Page: AccountMailSettings, Actions: NoActions },
   'approved-scripts': { group: 'team', icon: glyph(Code02), ...SCRIPTS, Page: ({ projects }) => <TeamScriptsPage projects={projects} />, Actions: NoActions },
   machines: { group: 'team', noun: 'machines', icon: glyph(Server01), description: <>Where <Term of="workspace">workspaces</Term> run. A person’s own machine runs only workspaces they’re {DRIVING}.</>, learnMore: '/remote-access#connect-a-machine', Canvas: (props) => <MachinesSettings {...props} whose="team" /> },
   'machine-profiles': { group: 'team', icon: glyph(LayersThree01), description: 'What a machine needs for a kind of work: checks, and a script that sets it up. A project’s Environment names the profiles its work needs.', learnMore: '/environment#machine-profiles', Page: () => <MachineProfilesPage />, Actions: NoActions },
+  'team-slack': { group: 'team', icon: glyph(MessageChatCircle), description: 'Where GitSpace posts in Slack, and what it reads.', learnMore: '/slack', Canvas: SlackPage },
   github: { group: 'team', icon: glyph(GitPullRequest), description: 'How GitSpace reads your repositories, hears about changes, and pushes. The team has one GitHub App, which you install on each organization.', Page: GitHubSettings, Actions: SaveState },
   domains: { group: 'team', icon: glyph(Globe02), description: 'The team’s address on GitSpace, and the ones made from it.', Page: DomainsSettings, Actions: SaveChanges },
   source: { group: 'team', icon: glyph(Rocket02), description: 'The release of GitSpace the team runs: what runs now, and how to go back.', Page: SourceSettings, Actions: SaveState },
   runtime: { group: 'team', icon: glyph(Settings02), description: 'How every agent in the team runs, whichever inference profile it uses. Models and accounts are under Inference.', Page: RuntimeAdvanced, Actions: RuntimeActions },
   audit: { group: 'team', icon: glyph(ClipboardCheck), action: 'account.audit', description: 'Who did what in the team, newest first. Kept for a year.', learnMore: '/teams#audit-log', Canvas: AuditLogPage },
+  mail: { group: 'team', icon: glyph(Mail01), description: 'The team’s inbound mailbox domain, outbound send_email transport, and default-deny Contacts inherited by every project.', Page: AccountMailSettings, Actions: NoActions },
 };
 
 /** Settings: its nav beside the page the URL names, for the viewer or a bot they manage. */

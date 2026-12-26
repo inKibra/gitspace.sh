@@ -388,7 +388,7 @@ function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: Held
         </div>
       </div>
       <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
-        <Button variant="primary" size="compact" onClick={() => navigateProductUrl(settingsUrl('plugins'))}>Open Slack settings</Button>
+        <Button variant="primary" size="compact" onClick={() => navigateProductUrl(settingsUrl('team-slack'))}>Open Slack settings</Button>
       </div>
     </Held></ColumnCard>;
   }

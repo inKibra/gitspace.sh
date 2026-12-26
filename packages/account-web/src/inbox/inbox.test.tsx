@@ -360,7 +360,7 @@ it('shows the Slack app update an Owner or Admin is sent in every project’s sc
   expect(card).toContain('Team · Slack · open the app’s settings in Slack, paste the new manifest, then reinstall it · its install lacks channels:history, im:history');
   expect(inboxCount(value, new Set(['other']), () => false, NOW)).toBe(1);
   act(() => button('Open Slack settings').click());
-  expect(new URLSearchParams(window.location.search).get('page')).toBe('plugins');
+  expect(new URLSearchParams(window.location.search).get('page')).toBe('team-slack');
 });
 
 it('asks to connect a model provider while none is signed in, in every scope, and Connect a provider opens Inference › Providers', () => {

@@ -61,7 +61,7 @@ export function SlackLinks({ onSaid }: { onSaid(text: string): void }) {
       : links === null || installed === null ? <Row title="Loading…" />
       : installed ? <Row title="No Slack links" description="@GitSpace also knows you when your Slack account’s confirmed email is your email here." />
       : <Row title="Your team hasn’t connected Slack yet." description={maySetUp ? undefined : `${viewer?.owner.name ?? 'An Owner'} can set it up.`}>
-        {maySetUp ? <Button variant="tertiary" size="compact" onClick={() => navigateProductUrl(settingsForUrl('plugins', null))}>Set it up</Button> : null}
+        {maySetUp ? <Button variant="tertiary" size="compact" onClick={() => navigateProductUrl(settingsForUrl('team-slack', null))}>Set it up</Button> : null}
       </Row>}</Rows>
     {offer && token !== null ? <SlackLinkConfirm offer={offer} token={token} onLinked={(next) => { setLinks(next); setOffer(null); onSaid(`@${offer.slackName} is linked to you.`); }} onClose={() => setOffer(null)} /> : null}
   </Section>;

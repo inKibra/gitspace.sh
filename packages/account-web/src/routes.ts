@@ -40,7 +40,7 @@ const PATH_BY_ROUTE: Record<ProductRoute, string> = {
 
 /** Settings' pages, in the order its nav lists them: the viewer's own (`my-*` the personal half of a resource the team
  * also has), then the team's. `/settings?page=<id>` opens one. */
-export const SETTINGS_PAGE_IDS = ['profile', 'agent', 'my-inference', 'my-plugins', 'my-browsers', 'my-skills', 'my-secrets', 'my-scripts', 'my-machines', 'passkeys', 'mcp', 'people', 'inference', 'plugins', 'browsers', 'skills', 'secrets', 'mail', 'approved-scripts', 'machines', 'machine-profiles', 'github', 'domains', 'source', 'runtime', 'audit'] as const;
+export const SETTINGS_PAGE_IDS = ['profile', 'agent', 'my-inference', 'my-plugins', 'my-browsers', 'my-skills', 'my-secrets', 'my-scripts', 'my-machines', 'passkeys', 'mcp', 'people', 'inference', 'plugins', 'browsers', 'skills', 'secrets', 'approved-scripts', 'machines', 'machine-profiles', 'team-slack', 'github', 'domains', 'source', 'runtime', 'audit', 'mail'] as const;
 export type SettingsPageId = (typeof SETTINGS_PAGE_IDS)[number];
 export const SETTINGS_PAGE_LABELS: Record<SettingsPageId, string> = {
   profile: 'Profile',
@@ -65,6 +65,7 @@ export const SETTINGS_PAGE_LABELS: Record<SettingsPageId, string> = {
   'approved-scripts': 'Approved scripts',
   machines: 'Machines',
   'machine-profiles': 'Machine profiles',
+  'team-slack': 'Slack',
   runtime: 'Runtime',
   domains: 'Domains',
   source: 'Releases',
@@ -89,10 +90,10 @@ const LEGACY_SCOPE_PARAM = 'whose';
 const YOUR_PAGES: Partial<Readonly<Record<SettingsPageId, SettingsPageId>>> = { inference: 'my-inference', plugins: 'my-plugins', browsers: 'my-browsers', skills: 'my-skills', secrets: 'my-secrets', 'approved-scripts': 'my-scripts', machines: 'my-machines' };
 /** What a Settings page reads from its own URL; each leaves with its page. Any page: `part` and `item`. Inference:
  * `profile` and `tab`. People & roles: `tab`, and `new-bot`, a name Create bot opens with. Plugins: `tab`, `pair`,
- * `resume`, `manage` and `setup`. GitHub: `github` and `message`, its callbacks' outcome. Profile: `github-sign-in`, a
- * GitHub sign-in to finish, and `github` and `message`. Project Environment: `revision`, whose diff it opens with. An
- * old `whose`. */
-const SETTINGS_PAGE_STATE = [SETTINGS_PART_PARAM, SETTINGS_ITEM_PARAM, 'profile', 'tab', NEW_BOT_PARAM, 'pair', 'resume', 'manage', 'setup', 'github', 'message', 'github-sign-in', 'revision', LEGACY_SCOPE_PARAM] as const;
+ * `resume`, `manage` and `setup`. Slack: `slack` and `message`, its install's outcome. GitHub: `github` and `message`, its
+ * callbacks' outcome. Profile: `github-sign-in`, a GitHub sign-in to finish, and `github` and `message`. Project
+ * Environment: `revision`, whose diff it opens with. An old `whose`. */
+const SETTINGS_PAGE_STATE = [SETTINGS_PART_PARAM, SETTINGS_ITEM_PARAM, 'profile', 'tab', NEW_BOT_PARAM, 'pair', 'resume', 'manage', 'setup', 'slack', 'github', 'message', 'github-sign-in', 'revision', LEGACY_SCOPE_PARAM] as const;
 /** The paths these pages had before Settings held them. They open the page in Settings. */
 const LEGACY_PAGE_PATHS: Readonly<Record<string, SettingsPageId>> = { '/inference': 'inference', '/plugins': 'plugins', '/skills': 'skills', '/secrets': 'secrets' };
 /** Names other pages had, in `?page=` and in `?section=`, which named Settings' tabs before its pages and still does in
@@ -162,6 +163,8 @@ function namedSettingsPage(pathname: string, params: URLSearchParams): SettingsP
   // The link @GitSpace sends a Slack user it doesn't know.
   if (params.has(SLACK_LINK_PARAM)) return 'profile';
   const named = params.get(SETTINGS_PAGE_PARAM) ?? params.get('section');
+  // Slack's install came back to Plugins while the app was set up there; an account that isn't updated yet still does.
+  if (named === 'plugins' && params.has('slack')) return 'team-slack';
   if (named !== null && Object.hasOwn(FORMER_PAGES, named)) return FORMER_PAGES[named]!;
   return isSettingsPageId(named) ? named : 'profile';
 }

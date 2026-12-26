@@ -599,7 +599,7 @@ export class SlackApp {
     const channels = this.updateChannels(input.projectId);
     const describe = (list: readonly SlackUpdateChannel[]) => list.map((ch) => ch.description ? `#${ch.name} (${ch.description})` : `#${ch.name}`).join(', ');
     if (channels.length === 0) {
-      return { status: 'none', channels, message: 'No Slack channels have Workspace updates enabled for this project. Turn on Workspace updates on a channel in Settings › Plugins › Slack app.' };
+      return { status: 'none', channels, message: 'No Slack channels have Workspace updates enabled for this project. Turn on Workspace updates on a channel in Settings › Slack.' };
     }
     let targets: SlackUpdateChannel[];
     const wanted = input.channel?.trim().replace(/^#/u, '').toLowerCase();
@@ -1212,7 +1212,7 @@ async function slackEvents(request: Request, env: Env): Promise<Response> {
   return new Response(null, { status: 200, headers });
 }
 
-/** `GET /slack/oauth/callback`: Slack's redirect after the install, back to Settings › Plugins with the outcome.
+/** `GET /slack/oauth/callback`: Slack's redirect after the install, back to Settings › Slack with the outcome.
  * `POST /slack/events`: Slack's events (`slackEvents`). `POST /slack/interactivity`: button clicks (`slack-actions.ts`). */
 export async function slackRoute(request: Request, env: Env, url: URL): Promise<Response | null> {
   if (request.method === 'POST' && url.pathname === INTERACTIVITY_PATH) {
@@ -1227,7 +1227,7 @@ export async function slackRoute(request: Request, env: Env, url: URL): Promise<
   const denied = accountAccessResponse(await activeAccount(env, env.ACCOUNT_ID));
   if (denied) return denied;
   const target = new URL('/settings', env.ACCOUNT_URL);
-  target.searchParams.set('page', 'plugins');
+  target.searchParams.set('page', 'team-slack');
   try {
     const refused = url.searchParams.get('error');
     if (refused !== null) throw new Error(refused === 'access_denied' ? 'The install was cancelled in Slack.' : `Slack refused the install: ${refused}`);
