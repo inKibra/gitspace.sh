@@ -16,6 +16,7 @@ import { navigateProductUrl, newBotUrl } from '../routes.js';
 import { stepUpErrorMessage } from '../StepUpPrompt.js';
 import { useViewer } from '../SynchronizationProvider.js';
 import { SettingsCanvas, useChangeLine, type SettingsHeading } from './frame.js';
+import { OwnLostDevice } from './own-lost-device.js';
 import { dateText, Fold, makeChange, PageLink } from './page-parts.js';
 import { AddPasskeyDialog, RevokePasskeyDialog } from './passkey-flows.js';
 import type { SettingsPageProps } from './props.js';
@@ -37,9 +38,9 @@ export function deviceScopeName(scope: string): string {
   return scope === 'user' ? 'Whole team' : scope;
 }
 
-type Flow = { kind: 'add' | 'connect' } | { kind: 'passkey'; passkey: PasskeyView } | { kind: 'device' | 'sign-out'; device: DeviceView };
+type Flow = { kind: 'add' | 'connect' | 'lost' } | { kind: 'passkey'; passkey: PasskeyView } | { kind: 'device' | 'sign-out'; device: DeviceView };
 
-export function PasskeysPage({ heading, devices, onRevokeDevice, onSignOut, ...connection }: Pick<SettingsPageProps, 'devices' | 'onRevokeDevice' | 'onSignOut' | 'canConnectBrowser' | 'onPrepareBrowserInvitation' | 'onCreateBrowserInvitation' | 'onBrowserInvitationStatus' | 'onCancelBrowserInvitation' | 'onBrowserConnected'> & { heading: SettingsHeading }) {
+export function PasskeysPage({ heading, devices, machines, onRevokeDevice, onSignOut, ...connection }: Pick<SettingsPageProps, 'devices' | 'machines' | 'onRevokeDevice' | 'onSignOut' | 'canConnectBrowser' | 'onPrepareBrowserInvitation' | 'onCreateBrowserInvitation' | 'onBrowserInvitationStatus' | 'onCancelBrowserInvitation' | 'onBrowserConnected'> & { heading: SettingsHeading }) {
   const viewer = useViewer();
   const [list, setList] = useState<PasskeyListView | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -60,9 +61,10 @@ export function PasskeysPage({ heading, devices, onRevokeDevice, onSignOut, ...c
   const makesBots = viewer !== null && whyAccount(viewer.accountRole, 'account.bots') === null;
   const addedBy = (passkey: PasskeyView) => own?.find((device) => device.deviceId === passkey.enrolledBy)?.label ?? 'a browser no longer listed';
   const none = list !== null && active.length === 0;
-  const add = <Button variant="primary" leadingIcon={glyph(Plus)} disabled={!supported || list === null} onClick={() => setFlow({ kind: 'add' })}>{none ? 'Enroll this device…' : 'Add a passkey…'}</Button>;
+  const actions = <><Button variant="secondary" disabled={viewer === null} onClick={() => setFlow({ kind: 'lost' })}>Lost a device?</Button>
+    <Button variant="primary" leadingIcon={glyph(Plus)} disabled={!supported || list === null} onClick={() => setFlow({ kind: 'add' })}>{none ? 'Enroll this device…' : 'Add a passkey…'}</Button></>;
   const close = () => setFlow(null);
-  return <SettingsCanvas {...heading} line={line} actions={add}>
+  return <SettingsCanvas {...heading} line={line} actions={actions}>
     <div className="flex flex-col gap-8">
       <Section title={list === null ? 'Passkeys' : `Passkeys · ${active.length}`} description="Your fingerprint, your face or a security key. They sign you in on new browsers and confirm what matters: adding a browser, changing passkeys, approving.">
         {error ? <FlowError>{error}</FlowError> : null}
@@ -111,5 +113,7 @@ export function PasskeysPage({ heading, devices, onRevokeDevice, onSignOut, ...c
       <p className="text-body text-foreground">Browsers and clients you connected from this one are signed out too.</p>
       {none ? <Callout warn title="You have no passkey."><span>To come back you need your recovery key, or a link from another browser.</span></Callout> : null}
     </ActionDialog> : null}
+    {flow?.kind === 'lost' && viewer ? <OwnLostDevice viewer={viewer} machines={machines} line={{ said, failed }} onClose={close}
+      onCutOff={() => { void refresh(); connection.onBrowserConnected().catch((cause: unknown) => failed(refusalOf(cause, 'Read your signed-in browsers'))); }} /> : null}
   </SettingsCanvas>;
 }
