@@ -259,7 +259,12 @@ export class GitHubJoining {
   private async join(identity: GitHubIdentity, visit: VisitRow, binding: DeviceBinding): Promise<JoinAnswer> {
     const principalIds = this.host.peopleCalled(identity.login);
     const [rules, standing] = await Promise.all([this.vault.githubJoinRules(), this.vault.githubJoinStanding(identity, principalIds)]);
-    if (standing.status === 'member') return refusal('member', identity.login);
+    if (standing.status === 'member') {
+      // This visit's own browser, let in by a finish whose answer was lost: it is in.
+      const here = await this.vault.githubJoinerOn(binding.deviceId);
+      if (here === null || !(await this.vault.githubJoiners()).some((joiner) => joiner.principalId === here && joiner.githubId === identity.id)) return refusal('member', identity.login);
+      return { status: 'in', name: identity.name?.trim() || identity.login, projects: await this.held(here) };
+    }
     const open = rules.filter((rule) => rule.on);
     if (open.length === 0) return refusal('off', identity.login);
     const look = new Look(this.host, await this.projects(), false);
@@ -309,10 +314,15 @@ export class GitHubJoining {
       if (written.status !== 'ok') throw new Error('Their settings changed while they joined');
     }
     this.host.savePersonLogin(principalId, identity.login);
-    const [held, roles] = await Promise.all([this.index.principalProjects(principalId), this.index.projectRoles()]);
-    await this.vault.githubJoinApplied(principalId, held.map((project) => ({ projectId: project.projectId, roleId: project.roleId })));
+    await this.vault.githubJoinApplied(principalId, (await this.index.principalProjects(principalId)).map((project) => ({ projectId: project.projectId, roleId: project.roleId })));
     const joiner = (await this.vault.githubJoiners()).find((candidate) => candidate.principalId === principalId);
     if (joiner) await this.schedule(joiner.organizationId, Date.now() + DAY_MS);
+    return this.held(principalId);
+  }
+
+  /** The projects somebody is in, as the joining page shows them. */
+  private async held(principalId: string): Promise<Extract<JoinAnswer, { status: 'in' }>['projects']> {
+    const [held, roles] = await Promise.all([this.index.principalProjects(principalId), this.index.projectRoles()]);
     return held.map((project) => ({ projectId: project.projectId, project: project.project, role: project.role, allowed: [...roles.find((role) => role.roleId === project.roleId)?.allowed ?? []] }));
   }
 
@@ -557,7 +567,7 @@ export class GitHubJoining {
     }
     return {
       organizationId: organization.id, writers: input.writers, people: gets.size, everywhere: [...gets.values()].filter((count) => count === projects.length).length, projects,
-      onTeam: members.filter((_, position) => standings[position] === 'member').map(shown),
+      elsewhere: [], onTeam: members.filter((_, position) => standings[position] === 'member').map(shown),
     };
   }
 

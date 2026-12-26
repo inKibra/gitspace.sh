@@ -28,10 +28,13 @@ export function joinCloudProcedures(env: Env, userId: string, viewer: ProjectVie
   const preview = server.implement(previewTeamJoinContract).handler(async ({ input, errors }) => {
     try {
       const shown = await acrossRelease(() => github.previewJoin(input));
-      // An Admin sees the projects they are in: of the others, that they are there and what nobody could join them by.
+      // An Admin sees who gets the projects they are in; of the others, their names and how many.
       if (viewer.accountRole === 'owner') return ok(shown);
       const seen = new Set((await index.visibleProjects(viewer)).map((project) => project.id));
-      return ok({ ...shown, projects: shown.projects.filter((project) => seen.has(project.projectId)) });
+      return ok({
+        ...shown, projects: shown.projects.filter((project) => seen.has(project.projectId)),
+        elsewhere: shown.projects.filter((project) => !seen.has(project.projectId)).map((project) => ({ project: project.project, people: project.people.length })),
+      });
     } catch (error) { return err(errors.OperationFailed({ operation: 'read who could join', message: message(error) })); }
   });
   const prepareKey = server.implement(prepareTeamJoinKeyContract).handler(async ({ errors }) => {

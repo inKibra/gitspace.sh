@@ -29,10 +29,11 @@ let owner: TestBrowser;
 let bakery: string;
 let storefront: string;
 
-async function project(name: string, remote: string): Promise<string> {
+async function project(name: string, remote: string, ...others: string[]): Promise<string> {
   const id = crypto.randomUUID();
   const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${id}`);
-  const created = await authority.bootstrap({ id, name, repositoryReference: remote, baseBranch: 'main', createdBy: 'user' });
+  const repositories = others.length === 0 ? {} : { repositories: [{ id: 'origin', url: remote, path: 'app', baseBranch: 'main' }, ...others.map((url, at) => ({ id: `other-${at}`, url, path: `other-${at}`, baseBranch: 'main' }))] };
+  const created = await authority.bootstrap({ id, name, repositoryReference: remote, baseBranch: 'main', ...repositories, createdBy: 'user' });
   await index().put(await authority.setProjectLifecycle(created.revision, 'active'));
   return id;
 }
@@ -127,7 +128,7 @@ describe('joining with GitHub', () => {
     const admin = await browser();
     await actAs(admin.deviceId, 'p-sam', 'admin');
     await index().putProjectMember({ projectId: storefront, principalId: 'p-sam', roleId: 'viewer', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
-    expect(z.custom<JoinPreview>().parse(await value(admin, 'team.join.preview', { organizationId: ORGANIZATION, writers: false })).projects.map((entry) => entry.project)).toEqual(['Storefront']);
+    expect(await value(admin, 'team.join.preview', { organizationId: ORGANIZATION, writers: false })).toMatchObject({ projects: [{ project: 'Storefront' }], elsewhere: [{ project: 'Riverbend Bakery', people: 2 }] });
   });
 
   it('gives each their projects: Contributor who can write, Viewer who can read, never Lead, and tells the Owners', async () => {
@@ -150,13 +151,20 @@ describe('joining with GitHub', () => {
   it('gives a project only with every repository of it, and a public one only to who is listed on it', async () => {
     hub.repository('crumbco/recipes', { [THEO]: 'read' }, true);
     const recipes = await project('Oven Ops', 'https://github.com/crumbco/recipes.git');
+    // One project of two repositories, and one with a repository GitSpace can't see.
+    await project('Menu press', 'https://github.com/crumbco/storefront.git', 'https://github.com/crumbco/recipes.git');
+    const labels = await project('Labels', 'https://github.com/crumbco/storefront.git', 'https://github.com/ovenworks/labels.git');
     await hub.tell('installation_repositories', { action: 'added' });
+    hub.repositories[1]?.people.set(MINA, 'write');
     await letIn();
+    expect(z.custom<JoinPreview>().parse(await value(owner, 'team.join.preview', { organizationId: ORGANIZATION, writers: false })).projects.find((entry) => entry.projectId === labels)).toMatchObject({ people: [], outside: ['ovenworks/labels'] });
     const mina = await joined(MINA, 'minasato');
-    expect(await placesOf(mina.principalId)).toEqual({ 'Riverbend Bakery': 'viewer' });
+    expect(await placesOf(mina.principalId)).toEqual({ 'Riverbend Bakery': 'viewer', Storefront: 'contributor' });
     const theo = await joined(THEO, 'theolind');
-    expect((await placesOf(theo.principalId))['Oven Ops']).toBe('viewer');
+    // The repository they can only read decides.
+    expect(await placesOf(theo.principalId)).toEqual({ 'Riverbend Bakery': 'contributor', Storefront: 'contributor', 'Oven Ops': 'viewer', 'Menu press': 'viewer' });
     expect((await index().projectMembers(recipes)).map((member) => member.principalId)).toEqual([theo.principalId]);
+    expect(await index().projectMembers(labels)).toEqual([]);
   });
 
   it('says why somebody gets nothing, and names this team’s Owners only to somebody in the organization', async () => {
@@ -241,6 +249,9 @@ describe('the visit to GitHub', () => {
   it('answers a finish asked again the same, takes no other page’s request, and keeps to its ten minutes', async () => {
     await letIn();
     const { answer, browser: theirs } = await joinAs({ id: THEO });
+    expect(await theirs.finish()).toEqual(answer);
+    // Even when GitSpace stopped right after letting them in.
+    await runInDurableObject(github(), (_instance, state) => { state.storage.sql.exec('UPDATE github_join_visits SET admitted_json = NULL'); });
     expect(await theirs.finish()).toEqual(answer);
     expect(await theirs.finish(crypto.randomUUID())).toMatchObject({ status: 'refused' });
     expect((await vault().teamPeople()).filter((person) => person.github)).toHaveLength(1);

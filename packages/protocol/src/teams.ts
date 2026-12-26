@@ -399,7 +399,7 @@ export function inviteEmailRefusal(email: string, allowed: readonly string[]): s
   if (allowed.includes(email)) return null;
   if (allowed.length === 0) return 'Add an allowed email domain or address first: invitations go only to addresses allowed there';
   if (!allowed.includes(domain)) return PUBLIC_EMAIL_DOMAINS.includes(domain)
-    ? `@${domain} is a public email provider: an Owner or Admin allows the one address ${email} first, under Invites`
+    ? `@${domain} is a public email provider: an Owner or Admin allows the one address ${email} first, under Who can join`
     : `@${domain} isn’t an allowed email domain: an Owner or Admin adds it first`;
   return null;
 }

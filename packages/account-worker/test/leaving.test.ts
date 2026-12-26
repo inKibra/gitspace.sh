@@ -425,6 +425,9 @@ describe('a lost device', () => {
     expect(await refused(theo, theo.principalId, { devices: [theo.deviceId] })).toContain('the browser you’re using');
     expect(await refused(owner, theo.principalId, { devices: [theo.deviceId, sam.deviceId] })).toContain('nothing was cut off');
     expect(await refused(owner, theo.principalId, { devices: [theo.deviceId], machines: ['sam-laptop'] })).toContain('nothing was cut off');
+    const sams = await softwareAuthenticator();
+    expect((await enrollPasskey(sam, sams)).status).toBe(200);
+    expect(await refused(owner, theo.principalId, { devices: [theo.deviceId], passkeys: [sams.credentialId] })).toContain('nothing was cut off');
     expect((await call(owner, 'people.cutOff', { principalId: theo.principalId, ...nothing, devices: [theo.deviceId] }, false)).ok).toBe(false);
     for (const person of [theo, sam]) expect((await call(person, 'people.stars')).ok).toBe(true);
     expect(await audited('device.lost')).toEqual([]);

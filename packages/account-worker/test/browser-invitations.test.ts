@@ -355,7 +355,7 @@ describe('team invitations', () => {
     const email = `ada@${DOMAIN}`;
     expect(await create(laptop, env.ACCOUNT_ID, { email })).toMatchObject({ error: { code: 'INVITE_EMAIL_REFUSED', message: 'Add an allowed email domain or address first: invitations go only to addresses allowed there' } });
     await vault().addAllowedDomain({ domain: DOMAIN, actor: env.ACCOUNT_ID });
-    expect(await create(laptop, env.ACCOUNT_ID, { email: 'ada@gmail.com' })).toMatchObject({ error: { code: 'INVITE_EMAIL_REFUSED', message: '@gmail.com is a public email provider: an Owner or Admin allows the one address ada@gmail.com first, under Invites' } });
+    expect(await create(laptop, env.ACCOUNT_ID, { email: 'ada@gmail.com' })).toMatchObject({ error: { code: 'INVITE_EMAIL_REFUSED', message: '@gmail.com is a public email provider: an Owner or Admin allows the one address ada@gmail.com first, under Who can join' } });
     expect(await vault().addAllowedDomain({ domain: 'gmail.com', actor: env.ACCOUNT_ID })).toMatchObject({ error: { code: 'DOMAIN_REFUSED' } });
     expect(await create(laptop, env.ACCOUNT_ID, { email: 'ada' })).toMatchObject({ error: { code: 'INVITE_EMAIL_REFUSED', message: '“ada” isn’t an email address' } });
     expect(await create(admin, 'p-admin-ledger', { email, accountRole: 'owner' })).toMatchObject({ error: { code: 'ACCOUNT_ROLE_FORBIDDEN', message: 'Your team role (Admin) can\'t change Owners' } });
