@@ -2157,7 +2157,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
 
 
   async runtimeDiscoverMcp(raw: unknown) {
-    const input = RuntimeIdentitySchema.extend({ requestId: z.string().min(1), args: z.object({ connectionId: z.string().min(1) }) }).parse(raw);
+    const input = RuntimeIdentitySchema.extend({ requestId: z.string().min(1), args: z.object({ connectionId: z.string().min(1), name: z.string().min(1).optional() }) }).parse(raw);
     await this.runtimeAccess(input, true);
     return (await this.getRuntime(input)).manage({ tool: 'mcp_discover', requestId: input.requestId, args: input.args });
   }
