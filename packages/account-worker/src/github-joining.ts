@@ -660,10 +660,10 @@ export class GitHubJoining {
     };
   }
 
-  /** Who is not on the team and could join `project` with its (first) repository at `repositoryUrl`, and can't with the ones
-   * it has; and GitHub's number of that repository, null where nobody can join. Throws while GitHub doesn't say, and where
-   * GitSpace can't see a repository of an organization that is let in. */
-  async couldJoin(project: CloudProjectSummary, repositoryUrl: string): Promise<{ number: number | null; people: RepositoryChangePreview['people'] }> {
+  /** Who is not on the team and could join `project` with its (first) repository at `repositoryUrl`, and can't as it is: by
+   * the repositories it has, or at all while it is archived; and GitHub's number of that repository, null where nobody can
+   * join. Throws while GitHub doesn't say, and where GitSpace can't see a repository of an organization that is let in. */
+  async couldJoin(project: CloudProjectSummary, repositoryUrl: string | null): Promise<{ number: number | null; people: RepositoryChangePreview['people'] }> {
     const rules = this.host.app() === null ? [] : (await this.vault.githubJoinRules()).filter((rule) => rule.on);
     if (rules.length === 0) return { number: null, people: [] };
     const names = projectRepositories(project).map((entry, position) => position === 0 ? repositoryUrl : entry.url).map((url) => url === null ? null : githubRepositoryOf(url));

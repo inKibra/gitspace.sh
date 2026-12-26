@@ -87,7 +87,7 @@ export function workspaceLifecycleCloudProcedures(env: Env, userId: string, view
     }
   });
   const restoreProject = server.implement(restoreProjectContract).handler(async ({ input, errors }) => {
-    try { await inProject(input.projectId); return ok(operationView(await restoreCloudProject(env, userId, input.projectId, input.expectedRevision))); }
+    try { await inProject(input.projectId); return ok(operationView(await restoreCloudProject(env, userId, viewer, input.projectId, input.expectedRevision))); }
     catch (error) {
       if (error instanceof CloudLifecycleTargetMissing) return err(errors.ProjectNotFound({ projectId: input.projectId }));
       return err(errors.OperationFailed({ operation: 'restore project', message: message(error) }));
@@ -153,7 +153,7 @@ export function workspaceLifecycleCloudProcedures(env: Env, userId: string, view
     }
   });
   const retryOperation = server.implement(retryProjectOperationContract).handler(async ({ input, errors }) => {
-    try { await inProject(input.projectId); return ok(operationView(await retryCloudOperation(env, userId, input.projectId, input.operationId))); }
+    try { await inProject(input.projectId); return ok(operationView(await retryCloudOperation(env, userId, viewer, input.projectId, input.operationId))); }
     catch (error) {
       if (error instanceof CloudLifecycleTargetMissing) return err(errors.ProjectNotFound({ projectId: input.projectId }));
       return err(errors.OperationFailed({ operation: 'retry project operation', message: message(error) }));

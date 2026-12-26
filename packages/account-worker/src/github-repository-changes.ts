@@ -10,7 +10,8 @@ import { accountObject } from './account-objects.js';
  * repository, and people who are not on the team could then join it, the project keeps the repository it has, and everybody
  * their place, until an Owner or Admin says yes. It waits too while GitHub does not say who they would be. One change of a
  * project waits at a time: a newer one, or a repository set meanwhile, takes its place. One that was declined stays for the
- * project's own settings, until somebody there puts it away.
+ * project's own settings, until somebody there puts it away. Restoring an archived project can let people in the same way:
+ * then only an Owner or Admin restores it (`restoring`).
  */
 export const WAITING_REPOSITORY_CHANGES_TABLE = `
   CREATE TABLE IF NOT EXISTS waiting_repository_changes (project_id TEXT PRIMARY KEY, change_id TEXT NOT NULL, repository_url TEXT NOT NULL, people INTEGER, asked_by TEXT NOT NULL, asked_at INTEGER NOT NULL, declined_by TEXT);
@@ -26,7 +27,7 @@ export interface RepositoryChangesHost {
   sql: SqlStorage;
   /** Who is not on the team and could join `project` with its repository at `repositoryUrl`, and can't as it is now
    * (`GitHubJoining.couldJoin`). Throws while GitHub does not say. */
-  couldJoin(project: CloudProjectSummary, repositoryUrl: string): Promise<Pick<RepositoryChangePreview, 'number' | 'people'>>;
+  couldJoin(project: CloudProjectSummary, repositoryUrl: string | null): Promise<Pick<RepositoryChangePreview, 'number' | 'people'>>;
   changed(): void;
 }
 
@@ -45,12 +46,22 @@ export class RepositoryChanges {
   async preview(project: CloudProjectSummary, repositoryUrl: string): Promise<RepositoryChangePreview> {
     const [before, after] = [project.repositoryReference, repositoryUrl].map((url) => url === null ? null : githubRepositoryOf(url)?.toLowerCase() ?? null);
     // Another address of the same name is the repository the project has.
-    if (after === null || after === before) return { known: true, number: null, people: [] };
+    return after === null || after === before ? { known: true, number: null, people: [] } : this.read(project, repositoryUrl);
+  }
+
+  private async read(project: CloudProjectSummary, repositoryUrl: string | null): Promise<RepositoryChangePreview> {
     try { return { known: true, ...await this.host.couldJoin(project, repositoryUrl) }; }
     catch (error) {
       console.error(JSON.stringify({ event: 'repository_change_unread', projectId: project.id, message: error instanceof Error ? error.message : String(error) }));
       return { known: false, number: null, people: [] };
     }
+  }
+
+  /** What keeps somebody who is no Owner or Admin from restoring `project`, which is archived: the people who are not on the
+   * team and could join it then. Null when there are none. */
+  async restoring(project: CloudProjectSummary): Promise<RepositoryChangeAnswer['waits']> {
+    const { known, people } = await this.read(project, project.repositoryReference);
+    return known && people.length === 0 ? null : { people: known ? people.length : null, deciders: (await this.names()).deciders };
   }
 
   /** `by`, who is no Owner or Admin, wants `project`'s repository at `repositoryUrl`: answers whether that waits, and

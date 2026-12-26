@@ -670,12 +670,23 @@ async function runProjectArchive({ env, userId, authority, operation, advance }:
   await accountObject(env.USER_PROJECTS, userId).put(await authority.setProjectLifecycle(archiving.revision, 'archived'));
 }
 
-/** Queues restoring an archived project. */
-export async function restoreCloudProject(env: Env, userId: string, projectId: string, expectedRevision: number): Promise<CloudProjectOperation> {
+/** Queues restoring an archived project, asked by `by`. Where people who are not on the team could then join it with GitHub,
+ * or GitHub doesn't say, only an Owner or Admin restores it: turning joining on showed them the active projects only. */
+export async function restoreCloudProject(env: Env, userId: string, by: ProjectViewer, projectId: string, expectedRevision: number): Promise<CloudProjectOperation> {
   const authority = await requireProject(env, userId, projectId);
   const project = await requireProjectAt(authority, projectId, expectedRevision);
   if (project.lifecycle !== 'archived' && project.lifecycle !== 'restoring') throw new Error(`Project ${projectId} is ${project.lifecycle}; only an archived project can be restored`);
+  if (whyAccount(by.accountRole, 'account.team') !== null) {
+    const kept = await acrossRelease(() => accountObject(env.GITHUB_APP, userId).whatKeepsFromRestoring(project));
+    if (kept !== null) throw new Error(`Only an Owner or Admin can restore ${project.name} now${kept.deciders.length ? `: ask ${kept.deciders.join(', ')}` : ''}. ${couldJoinText(project.name, kept.people)}`);
+  }
   return queueOperation(authority, { projectId, workspaceId: null, kind: 'project.restore', steps: labelled(['Restore workspaces', 'Restore project']), summary: project.name });
+}
+
+/** Who could join a project with GitHub after a change to it, `people` of them; null when GitHub did not say. */
+function couldJoinText(project: string, people: number | null): string {
+  if (people === null) return `GitHub didn’t say who could then join ${project}.`;
+  return `${people === 1 ? '1 person who isn’t' : `${people} people who aren’t`} on the team could then join ${project} with GitHub.`;
 }
 
 /** Every workspace object accepts writes again before the project turns active, so an interrupted restore stays
@@ -737,8 +748,7 @@ export async function setCloudProjectRepository(env: Env, userId: string, by: Pr
   const { number, waits } = await acrossRelease(() => accountObject(env.GITHUB_APP, userId).askRepositoryChange(project, repositoryUrl, by.principalId));
   if (waits === null) return moveProjectRepository(env, userId, project, repositoryUrl, number);
   const repository = githubRepositoryOf(repositoryUrl) ?? repositoryUrl;
-  const why = waits.people === null ? `GitHub didn’t say who could then join ${project.name}.` : `${waits.people === 1 ? '1 person who isn’t' : `${waits.people} people who aren’t`} on the team could then join ${project.name} with GitHub.`;
-  throw new Error(`${project.name} keeps its repository for now: using ${repository} waits for an Owner or Admin${waits.deciders.length ? ` (${waits.deciders.join(', ')})` : ''}. ${why} They find it in Needs you.`);
+  throw new Error(`${project.name} keeps its repository for now: using ${repository} waits for an Owner or Admin${waits.deciders.length ? ` (${waits.deciders.join(', ')})` : ''}. ${couldJoinText(project.name, waits.people)} They find it in Needs you.`);
 }
 
 /** The project's origin moves to `repositoryUrl`; its workspaces keep their branches and the base space reads from the new
@@ -1117,14 +1127,15 @@ export async function settleCopiedProject(env: Env, projectId: string): Promise<
   await importedProjectRepository(env, project);
 }
 
-/** Queues a failed operation again with the request it was given; its own checks run again first. */
-export async function retryCloudOperation(env: Env, userId: string, projectId: string, operationId: string): Promise<CloudProjectOperation> {
+/** Queues a failed operation again with the request it was given, asked by `by`; its own checks run again first. */
+export async function retryCloudOperation(env: Env, userId: string, by: ProjectViewer, projectId: string, operationId: string): Promise<CloudProjectOperation> {
   const authority = await requireProject(env, userId, projectId);
   const failed = await projectOperationOf(authority, projectId, operationId);
   if (failed.state !== 'failed') throw new Error(`Operation ${operationId} is ${failed.state}; only a failed operation can be retried`);
   const kind = OperationKindSchema.safeParse(failed.kind);
   if (!kind.success) throw new Error(`Operation ${failed.kind} cannot be retried`);
   if (kind.data === 'workspace.create') return (await retryCloudWorkspaceCreation(env, userId, failed.workspaceId ?? '')).operation;
+  if (kind.data === 'project.restore') return restoreCloudProject(env, userId, by, projectId, (await authority.getProject())?.revision ?? 0);
   const steps = failed.steps.map(step => ({ id: step.id, label: step.label }));
   const request = await authority.operationRequest(operationId);
   // The views drop a failure a later operation of its kind on its target followed (`visibleOperations`).

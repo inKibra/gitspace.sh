@@ -173,6 +173,46 @@ it('is made at once by an Owner or Admin, who reads first who could join, and pu
   expect(await waiting()).toEqual([]);
 });
 
+it('leaves restoring an archived project to an Owner or Admin where people who are not on the team could then join it', async () => {
+  const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${storefront}`);
+  const archive = async () => { await index().put(await authority.setProjectLifecycle((await authority.getProject())?.revision ?? 0, 'archived')); };
+  const restore = async (from: TestBrowser) => call(from, 'project.restore', { projectId: storefront, expectedRevision: (await authority.getProject())?.revision });
+  const restored = () => vi.waitFor(async () => expect((await current())?.id).toBe(storefront), { timeout: 10_000 });
+  // Nobody joins with GitHub: a Lead restores it, as before.
+  await archive();
+  const first = await restore(lead);
+  expect(first.ok).toBe(true);
+  await restored();
+
+  // Theo is in the organization and can use its repository; turning joining on showed the active projects only.
+  await archive();
+  await letIn();
+  const refused = await restore(lead);
+  expect(refused.ok).toBe(false);
+  expect(refused.text).toContain('Only an Owner or Admin can restore Storefront now');
+  expect(refused.text).toContain('1 person who isn’t on the team could then join Storefront with GitHub');
+  hub.down = true;
+  expect((await restore(lead)).text).toContain('GitHub didn’t say who could then join Storefront');
+  hub.down = false;
+  expect((await authority.getProject())?.lifecycle).toBe('archived');
+  // Trying one again that failed is restoring it.
+  const { id } = z.object({ id: z.string() }).parse(first.value);
+  await vi.waitFor(async () => expect((await authority.getOperation(id)).state).toBe('succeeded'));
+  await authority.updateOperation({ id, state: 'failed', steps: [], error: 'It stopped' });
+  expect((await call(lead, 'project.operations.retry', { projectId: storefront, operationId: id })).text).toContain('Only an Owner or Admin can restore Storefront now');
+  const admin = await browser();
+  await actAs(admin.deviceId, 'p-theo', 'admin');
+  await index().putProjectMember({ projectId: storefront, principalId: 'p-theo', roleId: 'lead', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+  expect(await restore(admin)).toMatchObject({ ok: true });
+  await restored();
+
+  // Everybody who can use it is on the team.
+  await joinAs({ id: THEO }, owner);
+  await archive();
+  expect(await restore(lead)).toMatchObject({ ok: true });
+  await restored();
+});
+
 it('gives an object from the release before its table', async () => {
   await runInDurableObject(github(), (_instance, state) => {
     state.storage.sql.exec('DROP TABLE waiting_repository_changes');

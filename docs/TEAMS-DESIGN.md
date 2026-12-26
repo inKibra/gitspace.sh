@@ -256,7 +256,9 @@ or through a client), GitSpace asks GitHub the same: where nobody new could join
 their place. It waits too when GitHub doesn't say, or when GitSpace can't see a repository of an organization that is let
 in. The Owners and Admins find it in **Needs you**, read who they would be, and accept or decline; accepting names the
 repository they were shown, by its number. The project's settings say for whom it waits and what was declined, and
-**Withdraw** takes it back. With joining off everywhere, nothing waits. The code:
+**Withdraw** takes it back. With joining off everywhere, nothing waits. Restoring an archived project
+(`project.restore`) lets people in the same way: where people who aren't on the team could then join it, or GitHub doesn't
+say, only an Owner or Admin restores it, and anybody else reads whom to ask. The code:
 `account-worker/src/github-repository-changes.ts`.
 
 **The App's permission.** It takes **Members** (read only). A new App asks for it; an older one is changed by its owner,

@@ -1578,6 +1578,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
   askRepositoryChange(project: CloudProjectSummary, repositoryUrl: string, by: string): Promise<RepositoryChangeAnswer> { return this.changes.ask(project, repositoryUrl, by); }
   previewRepositoryChange(project: CloudProjectSummary, repositoryUrl: string): Promise<RepositoryChangePreview> { return this.changes.preview(project, repositoryUrl); }
   waitingRepositoryChanges(): Promise<WaitingRepositoryChange[]> { return this.changes.waiting(); }
+  whatKeepsFromRestoring(project: CloudProjectSummary): Promise<RepositoryChangeAnswer['waits']> { return this.changes.restoring(project); }
   repositoryChangeOf(projectId: string): Promise<{ change: WaitingRepositoryChange | null; deciders: string[] }> { return this.changes.of(projectId); }
   decideRepositoryChange(project: CloudProjectSummary, input: { changeId: string; accept: boolean; number: number | null }, by: string): Promise<{ repositoryUrl: string; number: number | null } | null> { return this.changes.decide(project, input, by); }
   endRepositoryChange(projectId: string, changeId: string): void { this.changes.end(projectId, changeId); }
