@@ -122,8 +122,9 @@ export function PluginsSettings({ whose, heading, projects, machines, machineVie
   const badge = (plugin: Plugin) => <ScopeBadge whose={plugin.mine ? 'yours' : 'team'} />;
   const columns: ListColumn<PluginItem>[] = [
     ...(scopes.length ? [{ id: 'whose', label: 'Belongs to', width: 110, cell: ({ plugin }: PluginItem) => badge(plugin), by: ({ plugin }: PluginItem) => plugin.mine ? 0 : 1 }] : []),
-    // A narrow list has no Belongs to column, so whose it is sits under the status there.
-    { id: 'status', label: 'Status', width: 200, stays: true, cell: (item) => <><StatusText status={item.status} />{scopes.length ? <div className="hidden pt-1 @max-[620px]:block">{badge(item.plugin)}</div> : null}</>, by: ({ status }) => status.text },
+    // A narrow list has room for the status column alone, so whose it is and where it is on sit under the status there.
+    { id: 'status', label: 'Status', width: 200, stays: true, by: ({ status }) => status.text, cell: (item) => <><StatusText status={item.status} />
+      <div className="hidden flex-wrap items-center gap-x-2 gap-y-1 pt-1 @max-[620px]:flex">{scopes.length ? badge(item.plugin) : null}{item.plugin.connection.enabled ? onInText(projects, item.on) : null}</div></> },
     { id: 'on', label: 'On in', width: 170, cell: (item) => item.plugin.connection.enabled ? onInText(projects, item.on) : 'Off', by: (item) => item.plugin.connection.enabled ? onInText(projects, item.on) : 'Off' },
   ];
   const groups = [{ title: null, items: shown }, ...(off.length && project !== null ? [{ title: `Off in ${projectName(project)}`, items: off }] : [])];
