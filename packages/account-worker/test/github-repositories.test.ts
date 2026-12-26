@@ -61,6 +61,11 @@ async function placesOf(login: string): Promise<Record<string, string>> {
   const { projects } = z.object({ projects: z.array(z.object({ project: z.string(), roleId: z.string() })) }).parse(await value(owner, 'people.get', { principalId: person?.principalId }));
   return Object.fromEntries(projects.map((place) => [place.project, place.roleId]));
 }
+/** GitSpace's next read of the installation after GitHub said something changed there, now. */
+async function settled(): Promise<void> {
+  await runInDurableObject(github(), (_instance, state) => { state.storage.sql.exec('UPDATE installation_reads SET due_at = 0'); });
+  await runInDurableObject(github(), (instance) => instance.alarm());
+}
 /** GitSpace's next look at everybody who joined, now. */
 async function look(): Promise<void> {
   await runInDurableObject(github(), (_instance, state) => { state.storage.sql.exec('UPDATE github_join_checks SET due_at = 0'); });
@@ -77,6 +82,7 @@ async function nameTaken(): Promise<{ first: number; other: number }> {
   expect(await hub.tell('repository', { action: 'renamed' })).toBe(202);
   const other = hub.repository('crumbco/storefront', { [SAM]: 'admin' });
   expect(await hub.tell('repository', { action: 'created' })).toBe(202);
+  await settled();
   return { first: first.id, other: other.id };
 }
 
@@ -118,6 +124,7 @@ describe('joining', () => {
     if (!repository) throw new Error('No repository');
     hub.rename(repository, 'crumbco/storefront-core');
     await hub.tell('repository', { action: 'renamed' });
+    await settled();
     hub.member(15, 'inesfaro');
     repository.people.set(15, 'read');
     expect((await joinAs({ id: 15 })).answer).toMatchObject({ status: 'in', projects: [{ project: 'Storefront', role: 'Viewer' }] });
@@ -134,6 +141,7 @@ describe('joining', () => {
     hub.rename(other, 'crumbco/sams-storefront');
     hub.rename(first, 'crumbco/storefront');
     await hub.tell('repository', { action: 'renamed' });
+    await settled();
     expect(await changed()).toEqual([]);
   });
 
@@ -142,6 +150,7 @@ describe('joining', () => {
     expect(await changed()).toHaveLength(1);
     hub.repositories.pop();
     await hub.tell('repository', { action: 'deleted' });
+    await settled();
     expect(await changed()).toEqual([]);
   });
 });
@@ -183,6 +192,7 @@ describe('tokens', () => {
     if (!repository) throw new Error('No repository');
     hub.rename(repository, 'crumbco/storefront-core');
     await hub.tell('repository', { action: 'renamed' });
+    await settled();
     const access = await originAccess(env, 'git@github.com:crumbco/storefront.git', storefront);
     expect(access).toMatchObject({ kind: 'github-app', repository: 'crumbco/storefront', remote: 'https://github.com/crumbco/storefront-core.git' });
     if (access.kind === 'github-app') await access.auth('read');
@@ -224,6 +234,38 @@ it('a push to another repository that has the name moves nothing in the project'
   expect(await push(first, 'crumbco/storefront-core')).toContain('for 1 project');
 });
 
+it('reads an installation once for the events of a moment, and a few times more when GitHub does not answer', async () => {
+  const reads = () => runInDurableObject(github(), async (_instance, state) => ({ waiting: state.storage.sql.exec<{ due_at: number; failures: number }>('SELECT due_at, failures FROM installation_reads').toArray(), alarm: await state.storage.getAlarm() }));
+  const [, repository] = hub.repositories;
+  if (!repository) throw new Error('No repository');
+  const before = hub.lists;
+  hub.rename(repository, 'crumbco/storefront-core');
+  const from = Date.now();
+  for (const action of ['edited', 'renamed', 'privatized', 'publicized']) await hub.tell('repository', { action });
+  const { waiting: [first], alarm } = await reads();
+  expect(hub.lists).toBe(before);
+  expect(alarm).toBe(first?.due_at);
+  expect((first?.due_at ?? 0) - from).toBeLessThanOrEqual(5_000 + (Date.now() - from));
+  await settled();
+  expect(hub.lists).toBe(before + 1);
+  expect((await reads()).waiting).toEqual([]);
+  expect((await github().state()).installations[0]?.projects).toContainEqual({ id: storefront, name: 'Storefront', repository: 'crumbco/storefront-core' });
+
+  hub.down = true;
+  await hub.tell('repository', { action: 'renamed' });
+  const delays: number[] = [];
+  for (let failures = 1; failures < 8; failures += 1) {
+    const now = Date.now();
+    await settled();
+    const { waiting: [again] } = await reads();
+    expect(again?.failures).toBe(failures);
+    delays.push(Math.floor(((again?.due_at ?? 0) - now) / 60_000));
+  }
+  expect(delays).toEqual([1, 2, 4, 8, 16, 32, 64]);
+  await settled();
+  expect(await reads()).toEqual({ waiting: [], alarm: null });
+});
+
 describe('projects from the release before', () => {
   /** The objects as the release before stored them, and started again on this one. */
   async function former(): Promise<void> {
@@ -233,7 +275,7 @@ describe('projects from the release before', () => {
       await state.blockConcurrencyWhile(async () => {});
     });
     await runInDurableObject(github(), async (_instance, state) => {
-      for (const table of ['changed_repositories', 'repository_number_reads']) state.storage.sql.exec(`DROP TABLE ${table}`);
+      for (const table of ['changed_repositories', 'repository_number_reads', 'installation_reads']) state.storage.sql.exec(`DROP TABLE ${table}`);
       for (const table of ['installation_repositories', 'deliveries']) state.storage.sql.exec(`ALTER TABLE ${table} DROP COLUMN repository_number`);
       new GitHubAppDO(state, env);
       await state.blockConcurrencyWhile(async () => {});

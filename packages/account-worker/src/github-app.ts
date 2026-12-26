@@ -39,6 +39,12 @@ const UNCLAIMED_GRACE_MS = 10 * 60_000;
 /** How long an installation that may answer a request of unknown organization waits for the account to confirm it. */
 const CONFIRM_MS = 7 * 24 * 60 * 60_000;
 const UNINSTALL_RETRY_MS = 5 * 60_000;
+/** What GitHub says changed in an installation is read this much later, so several events at once are one read. */
+const INSTALLATION_SETTLE_MS = 5_000;
+/** The first repeat of a read GitHub did not answer; each later one waits twice as long, and the last failure ends it: the
+ * next event reads the installation again. */
+const INSTALLATION_RETRY_MS = 60_000;
+const INSTALLATION_READ_FAILURES = 8;
 /** What GitHub says of the App itself, or of a repository that moved, is asked again after this long. */
 const APP_READ_MS = 10 * 60_000;
 /** An installation token is reused while more than this remains of its hour. */
@@ -385,6 +391,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
         projects_json TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS automation_defaults (project_id TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS installation_reads (installation_id INTEGER PRIMARY KEY, due_at INTEGER NOT NULL, failures INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS person (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), login TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS person_sign_ins (state TEXT PRIMARY KEY, principal_id TEXT NOT NULL, code TEXT, expires_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS deliveries (
@@ -874,9 +881,11 @@ export class GitHubAppDO extends BudgetedDurableObject {
     this.changed();
   }
 
-  /** Numbers the repositories that have no number yet; looks at the people who joined with GitHub whose look is due; and
-   * uninstalls installations nobody claimed or confirmed before their deadline, and lists each one removed. */
+  /** Reads the installations GitHub said something changed in; numbers the repositories that have no number yet; looks at
+   * the people who joined with GitHub whose look is due; and uninstalls installations nobody claimed or confirmed before
+   * their deadline, and lists each one removed. */
   async alarm(): Promise<void> {
+    await this.readInstallations();
     if (await this.numbers.runDue()) await this.joining.projectsChanged();
     await this.joining.runDue();
     const due = this.ctx.storage.sql.exec<UnclaimedRow>('SELECT * FROM unclaimed_installations WHERE deadline <= ?', Date.now()).toArray();
@@ -1256,9 +1265,11 @@ export class GitHubAppDO extends BudgetedDurableObject {
     }
     if (!claimed) return 'recorded: installation not kept';
     if (event === 'repository' || event === 'installation_target' || (event === 'organization' && action === 'renamed')) {
-      // A repository or the organization itself may have another name, or another owner.
-      await this.syncInstallation(installationId, false);
-      return `${event} read again`;
+      // A repository or the organization itself may have another name, or another owner. The first of several events sets
+      // when it is read.
+      this.ctx.storage.sql.exec('INSERT INTO installation_reads(installation_id, due_at) VALUES (?, ?) ON CONFLICT(installation_id) DO UPDATE SET due_at = MIN(due_at, excluded.due_at)', installationId, Date.now() + INSTALLATION_SETTLE_MS);
+      await this.armAlarm();
+      return `${event}: the installation is read again`;
     }
     if (ACCESS_EVENTS.includes(event)) {
       // What the event says is not taken for granted: it only says when to look.
@@ -1366,6 +1377,20 @@ export class GitHubAppDO extends BudgetedDurableObject {
     if (autoUpdates > 0) parts.push(`base update queued in ${autoUpdates} ${autoUpdates === 1 ? 'project' : 'projects'}`);
     const recorded = parts.join('; ');
     return failures.length === 0 ? recorded : `${recorded}; ${failures.length} failed: ${failures[0]}`;
+  }
+
+  /** The installations whose read is due, for the object's alarm. An event that comes while one is read has it read again. */
+  private async readInstallations(): Promise<void> {
+    for (const { installation_id: id, failures } of this.ctx.storage.sql.exec<{ installation_id: number; failures: number }>('SELECT installation_id, failures FROM installation_reads WHERE due_at <= ?', Date.now()).toArray()) {
+      this.ctx.storage.sql.exec('DELETE FROM installation_reads WHERE installation_id = ?', id);
+      if (!this.installation(id)) continue;
+      try { await this.syncInstallation(id, false); }
+      catch (error) {
+        console.error(JSON.stringify({ event: 'github_installation_unread', installationId: id, failures: failures + 1, message: error instanceof Error ? error.message : String(error) }));
+        if (failures + 1 >= INSTALLATION_READ_FAILURES) continue;
+        this.ctx.storage.sql.exec('INSERT INTO installation_reads(installation_id, due_at, failures) VALUES (?, ?, ?) ON CONFLICT(installation_id) DO UPDATE SET failures = excluded.failures', id, Date.now() + INSTALLATION_RETRY_MS * 2 ** failures, failures + 1);
+      }
+    }
   }
 
   /** Reads the installation and its repositories from GitHub and stores them. `claim` records a new installation;
@@ -1680,7 +1705,8 @@ export class GitHubAppDO extends BudgetedDurableObject {
 
   private async armAlarm(): Promise<void> {
     const unclaimed = this.ctx.storage.sql.exec<{ deadline: number | null }>('SELECT MIN(deadline) AS deadline FROM unclaimed_installations').one().deadline;
-    const next = Math.min(unclaimed ?? Infinity, this.joining.nextCheck() ?? Infinity, this.numbers.nextRead() ?? Infinity);
+    const read = this.ctx.storage.sql.exec<{ due: number | null }>('SELECT MIN(due_at) AS due FROM installation_reads').one().due;
+    const next = Math.min(unclaimed ?? Infinity, read ?? Infinity, this.joining.nextCheck() ?? Infinity, this.numbers.nextRead() ?? Infinity);
     if (next === Infinity) await this.ctx.storage.deleteAlarm();
     else await this.ctx.storage.setAlarm(next);
   }

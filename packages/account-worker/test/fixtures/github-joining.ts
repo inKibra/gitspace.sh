@@ -39,6 +39,8 @@ export class GitHubStandIn {
   singleSignOn = false;
   /** What each installation token GitSpace asked for was narrowed to. */
   readonly minted: { repositories?: string[]; repository_ids?: number[] }[] = [];
+  /** How often GitSpace listed the installation's repositories. */
+  lists = 0;
   private lastNumber = 7000;
 
   person(id: number, login: string, name: string | null = null): Person {
@@ -99,7 +101,10 @@ export class GitHubStandIn {
         this.minted.push(narrowed);
         return HttpResponse.json({ token: `installation:${Object.keys(permissions).join('+')}`, expires_at: new Date(Date.now() + 3_600_000).toISOString() }, { status: 201 });
       }),
-      http.get(`${API}/installation/repositories`, answer(false, () => HttpResponse.json({ total_count: this.repositories.length, repositories: this.repositories.map(({ id, name }) => ({ id, full_name: name })) }))),
+      http.get(`${API}/installation/repositories`, answer(false, () => {
+        this.lists += 1;
+        return HttpResponse.json({ total_count: this.repositories.length, repositories: this.repositories.map(({ id, name }) => ({ id, full_name: name })) });
+      })),
       http.get(`${API}/orgs/:organization/members`, answer(true, (params, url) => organization(params) ? page([...this.members].flatMap((id) => this.people.get(id) ?? []).map(({ id, login }) => ({ id, login })), url) : missing())),
       http.get(`${API}/orgs/:organization/memberships/:login`, answer(true, (params) => {
         const person = this.called(params.login);

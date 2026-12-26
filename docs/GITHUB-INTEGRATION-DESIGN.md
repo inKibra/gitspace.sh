@@ -52,6 +52,10 @@ Default permissions: `metadata: read`, `contents: write`, `workflows: write`, `p
   own (`TEAMS-DESIGN.md`, "Joining with GitHub"). An event counts for the projects whose repository has its number, and by
   name only where a number isn't known. Installation tokens are narrowed by `repository_ids`, and the App reads a project's
   repository at `/repositories/<number>`, the address GitHub itself redirects a renamed one to.
+- **One read for a moment's events.** GitHub sends several events for one change of a repository or its organization. The
+  first sets a read of the installation five seconds later, on the object's alarm, and the others are part of it. When
+  GitHub doesn't answer, it is read again after a minute, then two, up to eight times; after that the next event, or
+  somebody using it, does. No alarm is kept with nothing due.
 
 ## 5. Project automations
 
