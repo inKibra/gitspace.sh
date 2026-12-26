@@ -93,6 +93,15 @@ it('beside the board, the sidebar toggle folds the board back to the list and âœ
   expect(sidebarState()).toBe('collapsed');
 });
 
+it('on a phone, where nothing shows beside it, a workspace opened from the board keeps the toggle that opens the list, and its own name in the bar', async () => {
+  vi.stubGlobal('innerWidth', 390);
+  const onFold = vi.fn();
+  await act(() => root.render(<BoardBesideContext.Provider value={{ onFold, onClose: vi.fn() }}><GitSpaceShell {...verticalSliceFixture} /></BoardBesideContext.Provider>));
+  await act(() => container.querySelector<HTMLButtonElement>('[data-sidebar="trigger"]')?.click());
+  expect(onFold).not.toHaveBeenCalled();
+  expect(container.querySelector('nav[aria-label="Location"] [title="GitSpace"]')?.className).toContain('max-sm:hidden');
+});
+
 it('renders handle menu, notes strip, and note bar on project agents just as on branch workspaces', async () => {
   await act(() => root.render(<GitSpaceShell
     {...verticalSliceFixture}

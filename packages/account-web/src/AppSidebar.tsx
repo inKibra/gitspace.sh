@@ -822,7 +822,12 @@ const BOARD_BESIDE_MIN = 640;
 
 /** The account sidebar. Stack, relation and phase changes made from it report in the stack pill, with Undo. */
 export function AppSidebar(props: AppSidebarProps) {
-  return <StackToasts><SidebarBody {...props} /></StackToasts>;
+  // On a phone the sidebar is a sheet over the page: whatever leaves it, for a page or a dialog, closes it first.
+  const { isMobile, setOpenMobile } = useSidebar();
+  const leaving = <Args extends unknown[]>(act: ((...args: Args) => void) | undefined) => act && isMobile ? (...args: Args): void => { setOpenMobile(false); act(...args); } : act;
+  const { onView, onSelectWorkspace } = props;
+  return <StackToasts><SidebarBody {...props} onView={leaving(onView) ?? onView} onSelectWorkspace={leaving(onSelectWorkspace) ?? onSelectWorkspace} onSelectProject={leaving(props.onSelectProject)} onNewWorkspace={leaving(props.onNewWorkspace)}
+    onNewProject={leaving(props.onNewProject)} onOpenCommandK={leaving(props.onOpenCommandK)} onOpenSettings={leaving(props.onOpenSettings)} onOpenProjectSettings={leaving(props.onOpenProjectSettings)} onOpenProjectAutomations={leaving(props.onOpenProjectAutomations)} /></StackToasts>;
 }
 
 function SidebarBody({ view, onView, selected, selectedSummary, projects, onSelectProject, onSelectWorkspace, onReleaseMachines, releasePendingSpaceId = null, onArchive, onRestore, onDelete, onRename, onNewWorkspace, onNewProject, onOpenCommandK, onOpenSettings, onOpenProjectSettings, onOpenProjectAutomations, failedAutomationRuns = 0, deployment, onSetRelations, onSetPhase, onChangeStack, onUndoStackChange, machineCount, proposedAutomations }: AppSidebarProps) {
@@ -842,7 +847,13 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
   const groupBy = boardLocation?.group ?? storedGroupBy;
   const picked = boardLocation?.projects ?? storedPicked;
   const graphShown = boardLocation?.graph ?? false;
-  const columns = board || reflowing;
+  // A phone has no room for the list beside a page: it is a sheet over the page, and the whole board is the page itself.
+  const { width, setWidth, isResizing, isMobile, setOpenMobile } = useSidebar();
+  const boardPage = isMobile && board && !selected;
+  const columns = isMobile ? boardPage : board || reflowing;
+  // A page that changes under the open sheet (the board, Back) shows.
+  const shownPage = `${view} ${selected?.projectId ?? ''} ${selected?.workspaceId ?? ''}`;
+  useEffect(() => { if (isMobile) setOpenMobile(false); }, [shownPage, isMobile]);
   const [hovered, setHovered] = useState<string | null>(null);
   const [showArchivedProjects, setShowArchivedProjects] = useState(false);
   // Archived projects start folded; the ones the user opened, not stored.
@@ -1037,10 +1048,9 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
   // The board's width: the page's, or what the workspace beside it leaves; the list's, as a drag left it. The edge sets
   // the width live while it moves. The kit provider resets the width to its own prop in its mount effect, which runs after
   // this component's: the width is set once the effects of the render have run.
-  const { width, setWidth, isResizing } = useSidebar();
   const [listWidth, setListWidth] = useState(width);
   const viewport = useViewportWidth();
-  const wanted = board ? `${selected ? Math.max(BOARD_BESIDE_MIN, viewport - BESIDE_WIDTH) : viewport}px` : listWidth;
+  const wanted = boardPage ? '100%' : board ? `${selected ? Math.max(BOARD_BESIDE_MIN, viewport - BESIDE_WIDTH) : viewport}px` : listWidth;
   useEffect(() => { if (!isResizing && width !== wanted) queueMicrotask(() => setWidth(wanted)); });
   // B opens and folds the board; on the board, Escape outside the workspace closes the workspace beside it.
   useEffect(() => {
@@ -1078,11 +1088,11 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
     storeCollapsedGroups(next);
   };
   const rowProps = { selected, deployment, onSelectProject, onSelectWorkspace, onReleaseMachines, releasePendingSpaceId, onArchive: archive, onRestore, onDelete, onRename, onNewWorkspace, onOpenProjectSettings, onOpenProjectAutomations, filter, groupBy, collapsedGroups: foldedGroups, onToggleGroup: toggleGroup, hovered, onHover: setHovered, picker, edit, move, change, folds };
-  return <Sidebar ref={scroller} variant="inset" rail={false}>
-    <SidebarEdge onReflow={setReflowing} onRelease={release} />
+  return <Sidebar ref={scroller} variant="inset" rail={false} collapsible={boardPage ? 'none' : undefined}>
+    {isMobile ? null : <SidebarEdge onReflow={setReflowing} onRelease={release} />}
     <SidebarHeader>
-      <div className={columns ? 'flex items-center gap-3' : undefined}>
-        <div className={columns ? 'relative w-[264px] shrink-0' : 'relative'}>
+      <div className={columns ? 'flex items-center gap-3 max-md:flex-wrap max-md:gap-y-2' : undefined}>
+        <div className={columns ? 'relative w-[264px] shrink-0 max-md:w-full' : 'relative'}>
           <nav aria-label="Navigate" aria-hidden={mode ? true : undefined} className={`flex items-center justify-between gap-1 px-0.5 transition-opacity duration-200 ${mode ? 'pointer-events-none opacity-0' : ''}`}>
             {inboxed ? <InboxBoardRailButton active={board} onClick={toBoard} /> : <BoardRailButton needs={everyItem.filter((item) => item.state === 'needs-you').length} active={board} onClick={toBoard} />}
             {NAV.map((item) => {
@@ -1109,7 +1119,7 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
               onReveal={() => scroller.current?.querySelector(`[data-workspace="${CSS.escape(mode.id)}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' })} /> : null}
           </AnimatePresence>
         </div>
-        {columns ? <BoardHeader workspaces={items.length} projects={scoped.length} reflowing={!board} graph={graphShown} onGraph={board ? (graph) => setBoard({ group: groupBy, projects: picked, graph }) : null} onSidebarView={board && !selected ? toList : null} /> : null}
+        {columns ? <BoardHeader workspaces={items.length} projects={scoped.length} reflowing={!board} graph={graphShown} onGraph={board ? (graph) => setBoard({ group: groupBy, projects: picked, graph }) : null} onSidebarView={board && !selected && !isMobile ? toList : null} /> : null}
       </div>
     </SidebarHeader>
 

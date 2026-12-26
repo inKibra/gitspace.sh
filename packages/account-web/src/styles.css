@@ -83,10 +83,15 @@ body:has(.gitspace-shell) { overflow: hidden; }
 .sequence-progress { transform-origin: left; animation: sequence-progress linear forwards; }
 @keyframes sequence-progress { from { transform: scaleX(0); } to { transform: scaleX(1); } }
 
-/* ── Narrow viewports: inspector overlays the conversation ── */
+/* ── Narrow viewports: inspector overlays the conversation, under the top bar, whose button closes it; on a phone it
+   takes the conversation's place ── */
 @media (max-width: 1100px) {
   .inspector-resize-handle { display: none; }
-  .inspector-pane { position: absolute; inset: 0 0 0 auto; width: min(92vw, 420px); z-index: 25; box-shadow: var(--shadow-5); }
+  .workspace-content { position: relative; }
+  .inspector-pane { position: absolute; inset: 0 0 0 auto; width: min(92vw, 420px); max-width: none; z-index: 25; box-shadow: var(--shadow-5); }
+}
+@media (max-width: 639px) {
+  .inspector-pane { width: 100%; box-shadow: none; }
 }
 
 /* ── Passages with comments (CSS Custom Highlight API, comments/CommentMargin.tsx) ── */

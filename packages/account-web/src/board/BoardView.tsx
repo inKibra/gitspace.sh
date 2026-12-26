@@ -5,6 +5,7 @@ import { STATUS_COLOR, type WorkspaceView } from '../GitSpaceShell.js';
 import { ACCENT } from '../sidebar/parts.js';
 import { relationsOf, type RowItem, type SidebarFilter, type SidebarGroupBy } from '../sidebar/rows.js';
 import { WorkspaceGraph } from '../WorkspaceGraph.js';
+import { PHONE_WIDTH } from './beside.js';
 import { BoardColumns } from './BoardColumns.js';
 import { useInboxCount } from '../inbox/index.js';
 import { TodayStrip, type TodayProject } from './TodayStrip.js';
@@ -65,9 +66,11 @@ export function BoardBody({ filters, projects, narrowed, machines, groupBy, filt
   onSetRelations: ((item: RowItem, relations: WorkspaceView['relations']) => void) | null;
 }) {
   const items = projects.flatMap((project) => project.items);
+  // Open, the strip leaves a phone's columns no room.
+  const phone = useViewportWidth() < PHONE_WIDTH;
   return <div className="flex min-h-0 flex-1 flex-col">
     {filters}
-    {preview ? <div className="h-1" /> : <TodayStrip key={selectedId ? 'beside' : 'whole'} projects={projects} narrowed={narrowed} machines={machines} defaultOpen={!selectedId} />}
+    {preview ? <div className="h-1" /> : <TodayStrip key={selectedId ? 'beside' : 'whole'} projects={projects} narrowed={narrowed} machines={machines} defaultOpen={!selectedId && !phone} />}
     {graph ? <div className="min-h-0 flex-1 px-2 pb-2">
       <WorkspaceGraph height="100%" selectedId={selectedId} onSelect={(id) => { const target = items.find((item) => item.id === id); if (target) onOpen(target); }}
         onSetRelations={onSetRelations ? (id, relations) => { const target = items.find((item) => item.id === id); if (target) onSetRelations(target, relations); } : undefined}

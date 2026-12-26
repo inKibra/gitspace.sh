@@ -134,7 +134,7 @@ function ToastStack({ store }: { store: ToastStore }): ReactElement | null {
       <div className="max-h-40 min-w-0 flex-1 overflow-y-auto whitespace-pre-wrap py-1 [overflow-wrap:anywhere]">{toast.message}</div>
       {/* The label stays readable while the action runs (a spinner would replace it); a long label is cut at the cap and
           keeps its full text as the button's name and tooltip. */}
-      {toast.action ? <Button variant="ghost" size="compact" className="max-w-56 shrink-0 [&_span_span]:block [&_span_span]:overflow-x-clip [&_span_span]:text-ellipsis [&_span_span]:whitespace-nowrap" title={toast.action.label} aria-label={toast.action.label} aria-busy={toast.action.pending || undefined} disabled={toast.action.pending} onClick={toast.action.onClick}>{toast.action.label}</Button> : null}
+      {toast.action ? <Button variant="ghost" size="compact" className="max-w-56 shrink-0 max-sm:max-w-[40%] [&_span_span]:block [&_span_span]:overflow-x-clip [&_span_span]:text-ellipsis [&_span_span]:whitespace-nowrap" title={toast.action.label} aria-label={toast.action.label} aria-busy={toast.action.pending || undefined} disabled={toast.action.pending} onClick={toast.action.onClick}>{toast.action.label}</Button> : null}
       <Button variant="ghost" size="icon-compact" className="shrink-0" aria-label="Dismiss" onClick={() => { store.dismiss(toast.key); toast.onDismiss?.(); }}><XClose width={14} height={14} strokeWidth={1.5} /></Button>
     </div>)}
     {hidden > 0 ? <p className="pointer-events-auto rounded-lg bg-surface-3 px-3 py-1 text-caption text-muted-foreground shadow-surface-3">{hidden} more</p> : null}

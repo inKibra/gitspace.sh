@@ -235,13 +235,13 @@ function ProjectsView({ projects, workspaces, directory, operations, joinable, o
           return operation && operation.state !== 'succeeded' ? operation : null;
         };
         return <section key={project.id} className="flex flex-col gap-3">
-          <div className="flex items-center justify-between gap-3">
-            <button type="button" className="flex min-h-10 min-w-0 items-center gap-2 text-left" onClick={() => onOpenProject?.(project.id)}>
+          <div className="flex flex-wrap items-center justify-between gap-x-3">
+            <button type="button" className="flex min-h-10 min-w-0 max-w-full items-center gap-2 text-left" onClick={() => onOpenProject?.(project.id)}>
               <span className="truncate text-title font-semibold text-foreground">{project.name}</span>
               <Badge variant="dot" size="compact" color={project.lifecycle === 'active' ? 'green' : project.lifecycle === 'archived' || project.lifecycle === 'cloud-only' ? 'gray' : 'amber'}>{project.lifecycle === 'cloud-only' ? 'Cloud only' : project.lifecycle}</Badge>
               {project.role === 'gitspace-source' ? <Badge size="compact" color="gray">Built in</Badge> : null}
             </button>
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1 max-sm:-ml-2">
               {project.lifecycle !== 'deleting' ? <Button variant="ghost" size="compact" aria-label={`Settings for ${project.name}`} onClick={() => navigateProductUrl(projectSettingsUrl(project.id, 'repositories'))}>Settings</Button> : null}
               {project.lifecycle === 'active' && onCreateWorkspace ? <Button variant="secondary" size="compact" onClick={() => setWorkspaceDialog(project.id)} leadingIcon={glyph(Plus)}>Workspace</Button> : null}
               {!busy && managed && project.role !== 'gitspace-source' && project.lifecycle === 'active' && onArchiveProject ? <Button variant="ghost" size="compact" disabled={pending} onClick={() => setConfirming({ kind: 'archive', projectId: project.id })} leadingIcon={glyph(Archive)}>Archive</Button> : null}
