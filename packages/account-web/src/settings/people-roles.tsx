@@ -6,9 +6,10 @@ import { useState, type ReactNode } from 'react';
 import type { ProjectRoleView } from '@gitspace/protocol/rpc-contract';
 import { ACCOUNT_ROLES, accountRoleName } from '@gitspace/protocol/teams';
 import { rpcClient } from '../rpc-client.js';
+import { valueOf } from './page-parts.js';
 import type { PeopleFlow } from './people-dialogs.js';
 import { PickField, Tick } from './people-parts.js';
-import { activePeople, askTeam, memberIn, personOf, undone, type PeopleScene } from './people-scene.js';
+import { activePeople, askTeam, memberIn, personOf, type PeopleScene } from './people-scene.js';
 import { ABILITIES, TEAM_CAN, TEAM_ROLE_TEXT, countPeople, joined, plural, sentence, withArticle } from './people-words.js';
 import { ActionDialog, Field, FlowDialog, FlowError, Hint, Row, Rows, Section } from './team-kit.js';
 
@@ -114,9 +115,9 @@ export function RoleDialog({ scene, role, onFlow, onClose }: { scene: PeopleScen
       : await scene.run(key, `Change ${role.name}`, () => rpcClient.projectRoles.update({ roleId: role.roleId, name: role.name, description: role.description, allowed: next }), () => {
         onClose();
         return { text: `${role.name}s can do what you chose.`, undo: async () => {
-          const now = (await undone(rpcClient.projectRoles.list({}))).find(({ roleId }) => roleId === role.roleId);
+          const now = (await valueOf(rpcClient.projectRoles.list({}))).find(({ roleId }) => roleId === role.roleId);
           if (now === undefined || now.allowed.toSorted().join() !== next.toSorted().join()) throw new Error(`Someone changed ${role.name} since. Open it to see what it allows now.`);
-          await undone(rpcClient.projectRoles.update({ roleId: now.roleId, name: now.name, description: now.description, allowed: role.allowed }));
+          await valueOf(rpcClient.projectRoles.update({ roleId: now.roleId, name: now.name, description: now.description, allowed: role.allowed }));
           scene.reload();
         } };
       });

@@ -9,15 +9,15 @@ import { whyAccount, whyChangeMemberRole, whyMembers, whyProject, type AccountRo
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useLiveChanges } from '../live-notices.js';
 import { rpcClient, stepUpRpcClient } from '../rpc-client.js';
-import type { SettingsMachineView } from '../SettingsPage.js';
 import { useAccountDirectorySnapshot } from '../SynchronizationProvider.js';
 import { workspaceStatuses } from '../workspace-statuses.js';
 import type { StepUpAction } from '@gitspace/protocol/device-grant';
+import type { Answer } from './page-parts.js';
 import { joined, LEAD, projectRole } from './people-words.js';
+import type { SettingsMachineView } from './props.js';
 import { firstName, personName, useConfirmedChange, type ConfirmedChange, type InviteProject } from './team-flows.js';
 import { refusalOf } from './team-kit.js';
 
-export type Answer<T> = { status: 'ok'; value: T } | { status: 'error'; error: unknown };
 export interface PeopleViewer { principalId: string; accountRole: AccountRole }
 
 /** The page as read. `people` holds everyone, those who left and those invited too. `members`: who is in each project the
@@ -160,15 +160,8 @@ export function usePeopleScene(page: Pick<PeopleScene, 'viewer' | 'view' | 'proj
 
 /** A dialog's change, with the viewer's passkey when `action` names one: `call` makes it through the client it is given,
  * and `done` closes the dialog and says what it did. A refusal shows in the dialog and on the page's line. */
-export function useSceneChange<T>(scene: PeopleScene, { action, operation, call, done }: { action: StepUpAction | null; operation: string; call(client: typeof rpcClient): Promise<Answer<T>>; done(value: T): Told }): ConfirmedChange {
+export function useSceneChange<T>(scene: Pick<PeopleScene, 'run'>, { action, operation, call, done }: { action: StepUpAction | null; operation: string; call(client: typeof rpcClient): Promise<Answer<T>>; done(value: T): Told }): ConfirmedChange {
   return useConfirmedChange(action, (proof) => scene.run(operation, operation, () => call(proof ? stepUpRpcClient(proof) : rpcClient), done));
-}
-
-/** An Undo's calls: the change's answer, or its refusal thrown for the change line to say. */
-export async function undone<T>(call: Promise<Answer<T>>): Promise<T> {
-  const answer = await call;
-  if (answer.status === 'error') throw answer.error;
-  return answer.value;
 }
 
 // ── Who somebody is, and what the viewer may change ──

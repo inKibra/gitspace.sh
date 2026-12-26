@@ -8,8 +8,9 @@ import { allowedEntryLabel, procedureStepUp, whyAccount } from '@gitspace/protoc
 import { signJoinKey } from '../passkeys.js';
 import { navigateProductUrl, settingsForUrl } from '../routes.js';
 import { rpcClient } from '../rpc-client.js';
+import type { Answer } from './page-parts.js';
 import type { PeopleFlow } from './people-dialogs.js';
-import { useSceneChange, type Answer, type PeopleScene } from './people-scene.js';
+import { useSceneChange, type PeopleScene } from './people-scene.js';
 import { countPeople, joined, withArticle } from './people-words.js';
 import { PasskeyDialog, firstName } from './team-flows.js';
 import { ActionDialog, Act, Callout, FlowDialog, FlowError, Hint, Pill, Row, Rows, Section, refusalOf } from './team-kit.js';
@@ -107,7 +108,7 @@ export function JoinDialog({ scene, organization, onFlow, onClose }: { scene: Pe
       if (prepared.status === 'error') return prepared;
       const { registration } = prepared.value;
       const key: Answer<string | undefined> = registration === null ? { status: 'ok', value: undefined }
-        : await signJoinKey(registration).then((value): Answer<string> => ({ status: 'ok', value }), (error: unknown): Answer<string> => ({ status: 'error', error }));
+        : await signJoinKey(registration).then((value): Answer<string> => ({ status: 'ok', value }), (error: unknown): Answer<string> => ({ status: 'error', error: error instanceof Error ? error : new Error(String(error)) }));
       return key.status === 'error' ? key : client.team.join.set({ ...input, ...(key.value === undefined ? {} : { key: key.value }) });
     },
     done: () => { onClose(); return { text: on ? `Joining from @${login} is changed.` : `${countPeople(count)} from @${login} can join.` }; },

@@ -11,9 +11,10 @@ import { navigateProductUrl, settingsForUrl, settingsItemUrl } from '../routes.j
 import { rpcClient } from '../rpc-client.js';
 import { Term } from './frame.js';
 import { PanelSection, SidePanel } from './list.js';
+import { dateText, valueOf } from './page-parts.js';
 import type { PeopleFlow } from './people-dialogs.js';
 import { Choose, NONE, choiceOf, useChromesOf } from './people-parts.js';
-import { activePeople, askLead, askOwner, callOf, changesRole, isManager, leadsAlone, memberIn, personOf, projectName, roleView, undone, type PeopleScene } from './people-scene.js';
+import { activePeople, askLead, askOwner, callOf, changesRole, isManager, leadsAlone, memberIn, personOf, projectName, roleView, type PeopleScene } from './people-scene.js';
 import { LEAD, TEAM_ROLE_TEXT, daysLeft, inviteEnds, inviteSays, plural, projectRole, roleDoes, sentence, withArticle } from './people-words.js';
 import { firstName, personName, type RevokeTarget } from './team-flows.js';
 import { Act, Callout, FlowError, Hint, Pill, Summary, refusalOf } from './team-kit.js';
@@ -46,11 +47,11 @@ function useProjectRole(scene: PeopleScene, person: PersonView, onFlow: (flow: P
       text: `${name} is ${withArticle(role.name)} in ${project}, and can ${roleDoes(role, isManager(person.accountRole))}.`,
       undo: async () => {
         // It is pressed later: a role somebody else gave meanwhile stays.
-        const now = (await undone(rpcClient.projects.members.list({ projectId }))).find((member) => member.principalId === principalId);
+        const now = (await valueOf(rpcClient.projects.members.list({ projectId }))).find((member) => member.principalId === principalId);
         if (now?.roleId !== to) throw new Error(`Someone changed ${name}’s role in ${project} since. It stays as it is now.`);
-        if (before === undefined) await undone(rpcClient.projects.members.remove({ projectId, principalId }));
-        else if (before.source?.follows) await undone(rpcClient.projects.members.followGitHub({ projectId, principalId }));
-        else await undone(rpcClient.projects.members.setRole({ projectId, principalId, roleId: before.roleId }));
+        if (before === undefined) await valueOf(rpcClient.projects.members.remove({ projectId, principalId }));
+        else if (before.source?.follows) await valueOf(rpcClient.projects.members.followGitHub({ projectId, principalId }));
+        else await valueOf(rpcClient.projects.members.setRole({ projectId, principalId, roleId: before.roleId }));
         scene.reload();
       },
     }));
@@ -142,7 +143,7 @@ function Driving({ scene, principalId, of }: { scene: PeopleScene; principalId: 
 }
 
 const used = (at: string | null): string => at === null ? 'not used yet' : `used ${formatRelativeTime(new Date(at))}`;
-const since = (at: string): string => `since ${new Date(at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`;
+const since = (at: string): string => `since ${dateText(at)}`;
 
 /** What someone has and is signed in on, for Owners and Admins (`people.connections`). */
 function Connected({ scene, person, onFlow }: { scene: PeopleScene; person: PersonView; onFlow(flow: PeopleFlow): void }) {
@@ -227,9 +228,9 @@ export function giveBot(scene: PeopleScene, bot: PersonView, sponsorId: string):
   return scene.run(bot.principalId, before === null ? `Take over ${name}` : `Give ${name} to somebody else`, () => reassign(sponsorId), () => ({
     text: `${sentence(callOf(scene, sponsorId))} ${own ? 'answer' : 'answers'} for ${name} now.${before === null ? ' It can work again.' : ''}`,
     ...(before === null ? {} : { undo: async () => {
-      const now = (await undone(rpcClient.people.list({}))).find(({ principalId }) => principalId === bot.principalId);
+      const now = (await valueOf(rpcClient.people.list({}))).find(({ principalId }) => principalId === bot.principalId);
       if (now?.bot?.sponsor?.principalId !== sponsorId) throw new Error(`Someone gave ${name} to somebody else since. It stays as it is now.`);
-      await undone(reassign(before));
+      await valueOf(reassign(before));
       scene.reload();
     } }),
   }));

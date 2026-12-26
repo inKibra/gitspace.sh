@@ -12,7 +12,8 @@ import { ACCOUNT_ROLES, PUBLIC_EMAIL_DOMAINS, accountChangeNeedsStepUp, accountR
 import { signSignInLink, signTeamInvitation, type SignedTeamInvitation } from '../browser-enrollment.js';
 import { rpcClient } from '../rpc-client.js';
 import { stepUpErrorMessage } from '../StepUpPrompt.js';
-import { activePeople, askTeam, isManager, leadsAlone, managesMembers, memberIn, ownersText, projectName, roleView, undone, useSceneChange, whyInProject, type PeopleScene } from './people-scene.js';
+import { valueOf } from './page-parts.js';
+import { activePeople, askTeam, isManager, leadsAlone, managesMembers, memberIn, ownersText, projectName, roleView, useSceneChange, whyInProject, type PeopleScene } from './people-scene.js';
 import { AutomationReview, Choose, DialogRows, HeirRows, LinkShown, PickField, ProjectRoles, Tick, choiceOf, runsTheSame, useChromesOf, useHeirs } from './people-parts.js';
 import { inviteSays, joined, plural, projectRole, roleDoes, teamGains, withArticle } from './people-words.js';
 import { LastPasskey, PasskeyDialog, firstName, personName, type InviteProject } from './team-flows.js';
@@ -144,7 +145,7 @@ export function AddMemberDialog({ scene, projectId: first, onClose }: DialogProp
   return <ActionDialog id="add-member" title={led.length > 1 || !projectId ? 'Add someone to a project' : `Add someone to ${project}`} label="Add" ready={person !== undefined && role !== undefined} onClose={onClose}
     act={async () => person === undefined || role === undefined ? null : scene.run(`${projectId}|${person.principalId}`, `Add ${personName(person)} to ${project}`, () => rpcClient.projects.members.add({ projectId, principalId: person.principalId, roleId }), () => {
       onClose();
-      return { text: `${firstName(person)} is ${withArticle(role.name)} in ${project}.`, undo: async () => { await undone(rpcClient.projects.members.remove({ projectId, principalId: person.principalId })); scene.reload(); } };
+      return { text: `${firstName(person)} is ${withArticle(role.name)} in ${project}.`, undo: async () => { await valueOf(rpcClient.projects.members.remove({ projectId, principalId: person.principalId })); scene.reload(); } };
     })}>
     {led.length > 1 ? <PickField label="Project" value={projectId} onChange={(id) => { setProjectId(id); setWho(''); }} options={led.map(({ id, name }) => ({ id, label: name }))} /> : null}
     {free.length ? <>
@@ -314,7 +315,7 @@ export function SignInLinkDialog({ scene, person, onClose }: DialogProps & { per
 const ANOTHER = 'another';
 /** Cuts off, at once, what a lost device held. GitSpace doesn't know which passkey, app or computer was on which device, so
  * picking a browser ticks that browser, and the rest is ticked by hand. `onLink`: the person wants a sign-in link next. */
-export function LostDeviceDialog({ scene, person, connections, onLink, onClose }: DialogProps & { person: PersonView; connections: PersonConnections; onLink(): void }) {
+export function LostDeviceDialog({ scene, person, connections, onLink, onClose }: { scene: Pick<PeopleScene, 'viewer' | 'machines' | 'run'>; person: PersonView; connections: PersonConnections; onLink(): void; onClose(): void }) {
   const own = person.principalId === scene.viewer.principalId;
   const name = firstName(person);
   const chromes = useChromesOf(person.principalId);
@@ -325,7 +326,7 @@ export function LostDeviceDialog({ scene, person, connections, onLink, onClose }
   const things: { kind: keyof CutOff; id: string; label: string; what: string }[] = [
     ...connections.devices.filter(({ current }) => !current).map((entry) => ({ kind: 'devices' as const, id: entry.deviceId, label: entry.label, what: entry.kind === 'browser' ? 'Browser' : 'App' })),
     ...connections.passkeys.map((entry) => ({ kind: 'passkeys' as const, id: entry.credentialId, label: entry.label, what: 'Passkey' })),
-    ...connections.mcpClients.map((entry) => ({ kind: 'mcpClients' as const, id: entry.connectionId, label: entry.label, what: 'App that acts as them' })),
+    ...connections.mcpClients.map((entry) => ({ kind: 'mcpClients' as const, id: entry.connectionId, label: entry.label, what: `App that acts as ${own ? 'you' : 'them'}` })),
     ...scene.machines.filter(({ owner, kind }) => owner === person.principalId && kind !== 'sandbox').map((entry) => ({ kind: 'machines' as const, id: entry.id, label: entry.label, what: 'Computer. It is removed from GitSpace' })),
     ...chromes.list.map((entry) => ({ kind: 'chromes' as const, id: entry.id, label: entry.name, what: 'Chrome. It is unpaired' })),
   ];
@@ -342,7 +343,7 @@ export function LostDeviceDialog({ scene, person, connections, onLink, onClose }
       onClose();
       if (passkeysLeft === 0 && !own && makesLinks && link && last) onLink();
       const kept = things.filter(({ id }) => failed.includes(id)).map(({ label }) => label);
-      return { text: `${own ? 'Your' : `${name}’s`} device is cut off.${kept.length ? ` ${joined(kept)} could not be: revoke ${kept.length === 1 ? 'it' : 'them'} from the panel.` : ''}` };
+      return { text: `${own ? 'Your' : `${name}’s`} device is cut off.${kept.length ? ` ${joined(kept)} could not be: try ${kept.length === 1 ? 'it' : 'them'} again.` : ''}` };
     },
   });
   const current = connections.devices.find((entry) => entry.current);
