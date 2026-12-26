@@ -25,6 +25,7 @@ import { gitWorktreeClock, gitWorktreeEvents, watchGitWorktree, type GitWorktree
 import { coalesced } from './coalesced.js';
 import { originCachePath } from './project-lifecycle.js';
 import type { ProjectHomes } from './project-home.js';
+import type { ContainerEngines } from './container-engines.js';
 
 type RuntimeAssignment = z.infer<typeof RuntimeAssignmentSchema>;
 const PendingSnapshotSchema = z.object({ checkpoint: RuntimeGitCheckpointSchema, base: z.string().nullable() });
@@ -101,6 +102,8 @@ export async function createMachineExecutor(options: {
   prepareAttachment(local: LocalAttachment, signal: AbortSignal, progress: (step: RuntimeCacheObservation['setup'][number]) => Promise<void>): Promise<void>;
   /** Gives each workspace's own home folder its start: a copy of its project's (`project-home.ts`). */
   homes?: Pick<ProjectHomes, 'open' | 'keep'>;
+  /** Each project's container engine: ended when none of its workspaces is open here, deleted with its last checkout. */
+  engines?: Pick<ContainerEngines, 'settle' | 'leave' | 'remove'>;
   /** Whether the checkout's workspace no longer runs its repository's `.gitspace/lifecycle` scripts
    * (`workspaceLifecycleRetired`). */
   lifecycleRetired(local: LocalAttachment): Promise<boolean>;
@@ -959,6 +962,7 @@ export async function createMachineExecutor(options: {
     journal.installAttachment({ ...current, attachment: { ...current.attachment, state: 'detached', updatedAt: new Date().toISOString() } });
     // Clear any cached "not retired" timestamp so archiving right after detach removes the checkout immediately.
     retireAskedAt.delete(local.rootPath);
+    void options.engines?.settle().catch(error => console.error('[gitspace-containers]', message(error)));
   };
   /** Why a released checkout stays on disk, or null when everything in each of its repositories reached the cloud: its
    * HEAD, branch, index and files equal its last synced version, no capture of it is unconfirmed, no stash exists, and
@@ -1056,11 +1060,13 @@ export async function createMachineExecutor(options: {
         await stopProjectBrokers(root);
         const killed = await killPathsProcesses(tmpDir === null ? [root] : [root, tmpDir], { signal: stopping.signal }).catch(() => []);
         if (killed.length) console.log('[runtime-retire]', `killed ${killed.length} lingering process(es) in ${root}`);
+        await options.engines?.leave(item.projectId, root);
         const movedCheckout = await moveToTrash(root, checkoutTrashRoots, item.workspaceId);
         if (movedCheckout === 'cross-device') await new ContainedFiles(dirname(root)).remove(root);
         // The project's last checkout here is gone: nothing borrows from its object stores any more.
         const last = await rmdir(dirname(root)).then(() => true, () => false);
         if (last) await moveToTrash(objectStoresPath(spacesRoot, item.projectId), checkoutTrashRoots, item.projectId).catch(() => null);
+        if (last) await options.engines?.remove(item.projectId, folder => moveToTrash(folder, checkoutTrashRoots, item.projectId));
         if (tmpDir !== null) await moveToTrash(tmpDir, [tmpTrashRoot], item.workspaceId).catch(() => null);
         const own = commandSandbox()?.privateFolder(item.workspaceId);
         if (own !== undefined) await moveToTrash(own, checkoutTrashRoots, item.workspaceId).catch(() => null);
@@ -1402,7 +1408,7 @@ export async function createMachineExecutor(options: {
     if (workspace) workspaceReading.set(workspace.workspaceId, read);
     else reading = read;
     await Promise.all(await read);
-    void retireCheckouts().catch(error => console.error('[runtime-retire]', message(error)));
+    void retireCheckouts().catch(error => console.error('[runtime-retire]', message(error))).then(() => options.engines?.settle()).catch(error => console.error('[gitspace-containers]', message(error)));
   };
   /** Waits for this workspace's read in flight and the work on its checkouts, never for another workspace's read or
    * long setup. */

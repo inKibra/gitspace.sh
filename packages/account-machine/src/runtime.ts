@@ -17,6 +17,7 @@ import { installDefaultGitSpaceSkills } from './default-skills.js';
 import { WorkspaceServiceManager } from './workspace-services.js';
 import { rehydrateServiceRoutes } from './cache-services.js';
 import { allowedCommandSandbox, applyCommandSandboxSetting, commandSandboxReport, sourcePrograms, startCommandSandbox } from './command-sandbox.js';
+import { ContainerEngines } from './container-engines.js';
 import { WorkspaceGateway } from './workspace-gateway.js';
 import { serveSsh } from './ssh-relay.js';
 import { createServiceAccessClient } from './service-forward.js';
@@ -92,6 +93,10 @@ export async function startMachineRuntime() {
   let executorRuntime: MachineExecutorRuntime | null = null;
   // Every checkout this machine holds: a command's boundary, and a service's answer, is its own checkout's.
   const machineCheckouts = () => executorRuntime?.journal.attachments() ?? [];
+  const engines = new ContainerEngines({
+    environmentRoot, sandbox: commandSandbox,
+    checkouts: () => executorRuntime?.journal.attachments().map(({ attachment, rootPath }) => ({ projectId: attachment.projectId, rootPath, open: attachment.state !== 'detached' })) ?? null,
+  });
   // Before anything can start a command.
   const bundleRoot = process.env.GITSPACE_BUNDLE_ROOT;
   await startCommandSandbox({
@@ -101,6 +106,7 @@ export async function startMachineRuntime() {
       return local ? {
         workspaceId: local.attachment.workspaceId, rootPath: local.rootPath, repositories: checkpointRepositories(local).map(target => target.root),
         objects: checkpointRepositories(local).map(target => objectStorePath(managedSpaceRoot, local.attachment.projectId, target.repo.repoId)),
+        containers: engines.of(local.attachment.projectId),
       } : null;
     },
     temporaryFolder: async workspaceId => {
@@ -120,8 +126,11 @@ export async function startMachineRuntime() {
         const store = workspace.objects[index];
         if (store !== undefined) await moveLinkedObjects({ checkout, store, busy: () => hasLiveBroker(workspace.rootPath) });
       }
+      const local = machineCheckouts().find(entry => entry.rootPath === workspace.rootPath);
+      if (local) await engines.open(local.attachment.projectId);
     },
   });
+  await engines.look();
   startup('command-sandbox');
   // Process brokers outlive machine processes: keep those running something, end the rest before any is used.
   const brokers = await reconcileBrokers();
@@ -526,6 +535,7 @@ export async function startMachineRuntime() {
       await environments.prepareAttachment(local, signal, progress);
     },
     homes: { open: (projectId, workspaceId) => homes.open(projectId, workspaceId), keep: projectId => homes.keep(projectId) },
+    engines,
     lifecycleRetired: local => environments.lifecycleRetired(local.attachment.projectId, local.attachment.workspaceId),
     ...(process.env.GITSPACE_ARTIFACTFS_BINARY ? { artifactFsBinary: process.env.GITSPACE_ARTIFACTFS_BINARY } : {}),
     operations: {
@@ -557,7 +567,9 @@ export async function startMachineRuntime() {
   void settings.start().then(() => startup('settings'));
   // An administrator of the computer can allow the whole sandbox while the machine runs (`gitspace machine allow-full-sandbox`).
   const allowed = setInterval(() => {
-    void allowedCommandSandbox().then(changed => changed ? releases.nudge() : undefined).catch((error: unknown) => console.error('[gitspace-sandbox]', error));
+    void allowedCommandSandbox().then(changed => changed ? releases.nudge() : undefined).catch((error: unknown) => console.error('[gitspace-sandbox]', error))
+      // The same for `gitspace machine allow-docker`.
+      .then(() => engines.look()).then(changed => changed ? releases.nudge() : undefined).catch((error: unknown) => console.error('[gitspace-containers]', error));
   }, 60_000);
 
   let stopping = false;

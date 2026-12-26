@@ -6,6 +6,8 @@ import { join } from 'node:path';
  * `confinedCommand`, or, for GitSpace's git on a checkout, `checkoutGit`. */
 const STARTS: Readonly<Record<string, string>> = {
   'account-machine/src/artifacts-git-remote.ts': 'checkoutGit, or ownGit in a repository of GitSpace’s own',
+  'account-machine/src/container-engines.ts': 'the launcher, which starts a project’s container engine in walls of its own, and the system’s find and chown in the same',
+  'account-machine/src/container-programs.ts': 'the system’s tar, on a download whose digest was checked',
   'account-machine/src/deployment-launcher.ts': 'builds the account’s own release from GitSpace’s source, which only Owners and Admins launch',
   'account-machine/src/git-checkpoint.ts': 'checkoutGit',
   'account-machine/src/git-command.ts': 'checkoutGit',

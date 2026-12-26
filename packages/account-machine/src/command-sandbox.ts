@@ -3,7 +3,7 @@
 import { mkdirSync, readFileSync } from 'node:fs';
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { MACHINE_FEATURES, commandSandboxFeature, homeCopiesFeature, parseCommandSandbox, commandSandboxSettingSchema, type CommandSandboxReport, type CommandSandboxSetting } from '@gitspace/protocol/deployment';
+import { CONTAINERS_REPORTS, MACHINE_FEATURES, commandSandboxFeature, containersFeature, homeCopiesFeature, parseCommandSandbox, commandSandboxSettingSchema, type CommandSandboxReport, type CommandSandboxSetting } from '@gitspace/protocol/deployment';
 import { CommandSandbox, checkCommandSandbox, commandSandbox, configureCommandSandbox, measureCommandSandbox, type CommandSandboxOptions } from '@gitspace/supervisor';
 import { clonesFiles } from './project-home-files.js';
 
@@ -99,12 +99,19 @@ export function commandSandboxReport(): CommandSandboxReport {
 /** The folders project homes and workspaces' own homes are kept in: a copy goes from the first to the second. */
 export const homeFolders = (environmentRoot: string) => ({ projects: join(environmentRoot, 'project-homes'), workspaces: join(environmentRoot, 'workspaces') });
 
+/** Whether projects here get a Docker of their own (`ContainerEngines.look`): a containers report, or nothing. */
+export const containersReportFile = (environmentRoot: string) => join(environmentRoot, 'containers-report');
+
 /** What this machine reports in `features`: its build's (`MACHINE_FEATURES`), then its command sandbox and, where that
- * applies, how it copies project homes, tried on their folders each time. The host reports for the machine it started,
- * whose answer (`report`) and state folder it passes. */
+ * applies, whether projects get a Docker of their own and how it copies project homes, tried on their folders each time.
+ * The host reports for the machine it started, whose answer (`report`) and state folder it passes. */
 export function reportedMachineFeatures(report: CommandSandboxReport = commandSandboxReport(), environmentRoot = commandSandbox()?.options.environmentRoot): string[] {
   const features = [...MACHINE_FEATURES, commandSandboxFeature(report)];
   if (environmentRoot === undefined || (report !== 'full' && report !== 'partial' && report !== 'restricted')) return features;
+  let written = '';
+  try { written = readFileSync(containersReportFile(environmentRoot), 'utf8'); } catch { /* Not looked at yet. */ }
+  const containers = CONTAINERS_REPORTS.find(value => value === written);
+  if (containers) features.push(containersFeature(containers));
   const { projects, workspaces } = homeFolders(environmentRoot);
   for (const folder of [projects, workspaces]) mkdirSync(folder, { recursive: true, mode: 0o700 });
   return [...features, homeCopiesFeature(clonesFiles(projects, workspaces) ? 'instant' : 'full')];

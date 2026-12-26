@@ -413,6 +413,22 @@ export function homeCopiesDetail(copies: HomeCopies): string {
   return copies === 'instant' ? 'Project home copies: instant. A new workspace’s copy takes almost no time or disk space.'
     : 'Project home copies: slow. Each new workspace gets a full copy, which GitSpace makes ahead of time when it can. For instant copies, keep GitSpace’s folder on an XFS, btrfs or APFS disk.';
 }
+/** Whether each project on a machine gets a Docker of its own (`container-engines.ts`): `ready`, or `setup` until an
+ * administrator of the computer ran `ALLOW_DOCKER` there. Reported as `containers:<value>` in `features`; a machine that
+ * can't, or doesn't know, reports none. */
+export const CONTAINERS_REPORTS = ['ready', 'setup'] as const;
+export type ContainersReport = (typeof CONTAINERS_REPORTS)[number];
+export const ALLOW_DOCKER = 'gitspace machine allow-docker';
+const CONTAINERS_FEATURE = 'containers:';
+export function containersFeature(containers: ContainersReport): string { return `${CONTAINERS_FEATURE}${containers}`; }
+export function reportedContainers(features: readonly string[]): ContainersReport | null {
+  return CONTAINERS_REPORTS.find((containers) => features.includes(containersFeature(containers))) ?? null;
+}
+/** What it means, as a person reads it. */
+export function containersDetail(containers: ContainersReport): string {
+  return containers === 'ready' ? 'Docker: each project has its own here. Its containers open that project’s folders and no other’s.'
+    : `Docker: not set up. An administrator of the computer sets it up once, by running this there: ${ALLOW_DOCKER}`;
+}
 /** A machine's admission to agent execution, as the machine reads it (`deploy.machineProtocol` and its enrollment).
  * Machines on older releases read these names, so they stay: `state` is the execution protocol's, `ready` meaning the
  * machine speaks the protocol this account requires, not that it runs `releaseSha`, the release it is asked to follow.

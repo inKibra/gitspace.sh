@@ -16,3 +16,5 @@ export * from './shared-git-identity.js';
 export * from './artifacts-git-remote.js';
 export * from './workspace-services.js';
 export * from './workspace-hub.js';
+export { containerSystem, freeIds, IDS_NEEDED, installContainerPrograms, installedContainerPrograms, type ContainerSystem } from './container-programs.js';
+export { tryContainerEngine } from './container-engines.js';

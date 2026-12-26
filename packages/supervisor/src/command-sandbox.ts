@@ -101,6 +101,9 @@ export interface SandboxWorkspace {
   readonly repositories: readonly string[];
   /** The stores its repositories borrow Git objects from, made if absent: read-only inside. */
   readonly objects: readonly string[];
+  /** The project's container engine (`ContainerEngines`): the folder of its socket, Docker's command and its plugins.
+   * `setup`: an administrator of the computer can give projects one. Absent where the computer can't. */
+  readonly containers?: 'setup' | { readonly socket: string; readonly client: string; readonly plugins: string };
 }
 
 /** One path a program inside may use. `pin`: it stays where it is, where the boundary can express it. */
@@ -283,11 +286,14 @@ export class CommandSandbox {
   async environment(path: string): Promise<Record<string, string>> {
     const workspace = this.workspace(path);
     if (!workspace) return {};
-    const [{ home, tools }, temporary] = await Promise.all([this.prepare(workspace), this.options.temporaryFolder(workspace.workspaceId)]);
+    const [{ home, tools, handoff }, temporary] = await Promise.all([this.prepare(workspace), this.options.temporaryFolder(workspace.workspaceId)]);
+    const { containers } = workspace;
     return {
       TMPDIR: temporary, TMP: temporary, TEMP: temporary,
       HOME: home, XDG_CONFIG_HOME: join(home, '.config'), XDG_CACHE_HOME: join(home, '.cache'), XDG_DATA_HOME: join(home, '.local/share'),
       GITSPACE_WORKSPACE_TOOLS: tools, GITSPACE_COMMAND_SANDBOX: this.level,
+      ...containers === undefined ? {} : { PATH: [containers === 'setup' ? join(handoff, 'no-docker') : containers.client, process.env.PATH ?? '/usr/bin:/bin'].join(':') },
+      ...typeof containers === 'object' ? { DOCKER_HOST: `unix://${join(containers.socket, 'docker.sock')}` } : {},
     };
   }
 
@@ -296,13 +302,13 @@ export class CommandSandbox {
     // GitSpace's git runs many short programs in a row on one checkout.
     const known = this.prepared.get(workspace.workspaceId);
     if (known && Date.now() - known.at < RECENT_MS) return known.folders;
-    const folders = this.makeFolders(workspace.workspaceId);
+    const folders = this.makeFolders(workspace);
     this.prepared.set(workspace.workspaceId, { at: Date.now(), folders });
     void folders.catch(() => this.prepared.delete(workspace.workspaceId));
     return folders;
   }
 
-  private async makeFolders(workspaceId: string): Promise<WorkspaceFolders> {
+  private async makeFolders({ workspaceId, containers }: SandboxWorkspace): Promise<WorkspaceFolders> {
     const folders = this.folders(workspaceId);
     await Promise.all(Object.values(folders).map(path => mkdir(path, { recursive: true, mode: 0o700 })));
     // Both are the workspace's to write. What it put in the way of these is its own to live with.
@@ -325,6 +331,19 @@ export class CommandSandbox {
       await rename(`${shared}.next`, shared);
     }
     await writeFile(join(folders.home, '.gitconfig'), `[include]\n\tpath = ${JSON.stringify(shared)}\n`, { flag: 'wx', mode: 0o600 }).catch(() => undefined);
+    if (typeof containers === 'object') {
+      // Docker finds its parts there. A link of GitSpace's to an earlier version is made anew; the workspace's own stay.
+      for (const name of ['docker-compose', 'docker-buildx']) {
+        const place = join('.docker/cli-plugins', name), target = join(containers.plugins, name);
+        const linked = await home.readLink(place).catch(() => null);
+        if (linked !== target && linked?.startsWith(`${this.options.environmentRoot}/`)) await home.remove(place).catch(() => undefined);
+        await home.makeLink(place, target).catch(() => undefined);
+      }
+    } else if (containers === 'setup') {
+      const folder = join(folders.handoff, 'no-docker'), command = join(folder, 'docker');
+      await mkdir(folder, { recursive: true, mode: 0o700 });
+      await writeFile(command, `#!/bin/sh\necho 'Docker is not set up on this machine. An administrator of the computer sets it up once, by running this there: gitspace machine allow-docker' >&2\nexit 127\n`, { flag: 'wx', mode: 0o500 }).catch(() => undefined);
+    }
     return folders;
   }
 
@@ -438,6 +457,7 @@ export class CommandSandbox {
       if (real !== null) grants.push({ kind: 'read', path: real });
     }
     grants.push({ kind: 'read', path: await realpath(handoff) });
+    if (typeof workspace.containers === 'object') for (const path of [workspace.containers.socket, workspace.containers.client, workspace.containers.plugins]) grants.push({ kind: 'read', path, optional: true });
     for (const path of [home, tools]) grants.push({ kind: 'write', path: await realpath(path) });
     grants.push({ kind: 'write', path: temporary }, { kind: 'write', path: root }, ...extra);
     for (const store of workspace.objects) {
@@ -495,7 +515,8 @@ export class CommandSandbox {
     return { argv: [launcher, '--join', host.socket, cwd, ...lines, '--', ...argv], cwd: '/' };
   }
 
-  private launcherPath(): Promise<string> {
+  /** The launcher, put in place first where it isn't. */
+  launcherPath(): Promise<string> {
     this.launcher ??= installLauncher(this.options.launchers ?? join(this.options.environmentRoot, 'sandbox')).catch((error: unknown) => { this.launcher = undefined; throw error; });
     return this.launcher;
   }
@@ -558,7 +579,7 @@ export class CommandSandbox {
     const notes: string[] = [];
     for (const target of [...named].slice(0, 5)) notes.push(`${target} is outside this workspace: its commands may not reach it.`);
     for (const target of [...readOnly].slice(0, 5)) notes.push(`${target} is read-only for this workspace’s commands.`);
-    if (/docker\.sock|docker (?:daemon|API)|docker: (?:command )?not found|docker.*Permission denied/iu.test(output)) notes.push('Docker is not available to this workspace’s commands: it can open every file on the computer, other projects’ included. An Owner or Admin can turn the sandbox off for this machine.');
+    if (workspace.containers === undefined && /docker\.sock|docker (?:daemon|API)|docker: (?:command )?not found|docker.*Permission denied/iu.test(output)) notes.push('Docker is not available to this workspace’s commands: the computer’s own can open every file on it, other projects’ included, and this computer can’t give projects one of their own.');
     if (/no new privileges|sudo: (?:effective uid|unable|\/)|must be setuid/u.test(output)) notes.push('sudo does not work in this workspace’s commands: they never get more rights than they start with. Ask a person to install what needs it.');
     if (!notes.length) return '';
     return `\n[GitSpace sandbox]\n${notes.map(note => `- ${note}`).join('\n')}\n- Trying again won’t change this. Ask a person if the work needs it.\n`;

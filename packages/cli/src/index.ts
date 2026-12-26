@@ -11,8 +11,9 @@ import { commandSandboxDetail, commandSandboxLabel, commandSandboxWarns, parseCo
 import { credentialProtocolBase64, type SignedCredentialAuthorityGrant } from '@gitspace/protocol/credential-vault';
 import { Command } from 'commander';
 import openBrowser from 'open';
-import { BrowserRelaySupervisor, CloudDataCheckpointBlobStore, CloudSpaceCheckpointAuthority, listMachineMcpEnv, machineMcpEnvRoot, setMachineMcpEnv, unsetMachineMcpEnv } from '@gitspace/account-machine';
+import { BrowserRelaySupervisor, CloudDataCheckpointBlobStore, CloudSpaceCheckpointAuthority, listMachineMcpEnv, machineMcpEnvRoot, setMachineMcpEnv, tryContainerEngine, unsetMachineMcpEnv } from '@gitspace/account-machine';
 import { SERVICE_TOKEN_MAX_TTL_S, SERVICE_TOKEN_MIN_TTL_S, ServiceTokenRequestSchema } from '@gitspace/protocol-environment';
+import { allowDocker } from './allow-docker.js';
 import { allowFullSandbox } from './allow-full-sandbox.js';
 import { installRuntime } from './bootstrap.js';
 import { grantOperatorCredits } from './operator-credits.js';
@@ -345,6 +346,14 @@ machine.command('allow-full-sandbox').description('On Ubuntu: let GitSpace apply
   .option('--print', 'Only print the AppArmor profile, to load it another way')
   .action(async (options: { print?: boolean }) => {
     const { text, done } = await allowFullSandbox(LAUNCHERS, { print: options.print === true });
+    console.log(text);
+    if (!done) process.exitCode = 1;
+  });
+machine.command('allow-docker').description('Set this computer up, once, so that each project here gets a Docker of its own; asks for an administrator where the system does')
+  .option('--print', 'Only print what an administrator would run')
+  .action(async (options: { print?: boolean }) => {
+    const environmentRoot = join(CONFIG_ROOT, 'machine');
+    const { text, done } = await allowDocker(environmentRoot, LAUNCHERS, { print: options.print === true, attempt: () => tryContainerEngine(environmentRoot, LAUNCHERS) });
     console.log(text);
     if (!done) process.exitCode = 1;
   });

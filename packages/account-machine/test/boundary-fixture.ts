@@ -8,6 +8,7 @@ import { RuntimeAttachmentSchema, RuntimeToolDispatchSchema } from '@gitspace/pr
 import { executeMachineTool, runBashCommand, runSupervisorCommand, type LocalAttachment, type MachineToolOptions } from '@gitspace/runtime-machine';
 import { CommandSandbox, closeDaemonClients, configureCommandSandbox, measureCommandSandbox, sandboxLevel, stopProjectBrokers, type SandboxMeasurement } from '@gitspace/supervisor';
 import { sourcePrograms } from '../src/command-sandbox.js';
+import type { ContainerEngines } from '../src/container-engines.js';
 
 const linux = process.platform === 'linux';
 // Beside the checkouts and not in /tmp, which every boundary replaces with the workspace's own folder.
@@ -47,8 +48,9 @@ export function attachment(projectId: string, workspaceId: string, rootPath: str
   };
 }
 
-/** `storefront` is the workspace commands try to leave; `secret` is a file of `ledger`, a workspace of another project. */
-export function boundaryFixture(name: string, applied: SandboxMeasurement) {
+/** `storefront` is the workspace commands try to leave; `secret` is a file of `ledger`, a workspace of another project.
+ * `engines`: the projects' container engines, for a test of those. */
+export function boundaryFixture(name: string, applied: SandboxMeasurement, engines?: Pick<ContainerEngines, 'of' | 'open'>) {
   const root = join(base, name.replace(/\B\w|\s/gu, ''));
   const state = join(root, 'state');
   const storefront = attachment('riverbend-bakery', 'storefront', join(root, 'spaces/riverbend-bakery/storefront'));
@@ -65,9 +67,13 @@ export function boundaryFixture(name: string, applied: SandboxMeasurement) {
     environmentRoot: state, launchers, measured: applied, setting: 'on', shared,
     workspaceOf: path => {
       const local = checkouts.find(entry => path === entry.rootPath || path.startsWith(`${entry.rootPath}/`));
-      return local ? { workspaceId: local.attachment.workspaceId, rootPath: local.rootPath, repositories: [local.rootPath], objects: [join(root, 'spaces/.gitspace-objects', local.attachment.projectId)] } : null;
+      return local ? { workspaceId: local.attachment.workspaceId, rootPath: local.rootPath, repositories: [local.rootPath], objects: [join(root, 'spaces/.gitspace-objects', local.attachment.projectId)], containers: engines?.of(local.attachment.projectId) } : null;
     },
     temporaryFolder,
+    beforeUse: async workspace => {
+      const local = checkouts.find(entry => entry.rootPath === workspace.rootPath);
+      if (local) await engines?.open(local.attachment.projectId);
+    },
   });
   return {
     root, state, storefront, ledger, checkouts, secret: join(ledger.rootPath, 'prices.txt'), options, dispatch, sandbox, temporaryFolder,
