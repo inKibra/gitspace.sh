@@ -10,7 +10,7 @@ import type { ProjectHomeFinishInput, ProjectHomeScript, ProjectHomeStart, Proje
 import { CommandSandbox, configureCommandSandbox, measureCommandSandbox, sandboxLevel, type SandboxMeasurement } from '@gitspace/supervisor';
 import { trickleRemoveTree } from '../src/checkout-gc.js';
 import { ProjectHomes, type ProjectHomesOptions } from '../src/project-home.js';
-import { clonesFiles, copyFolder, moveInto, removeFolder, takeOutPrivate } from '../src/project-home-files.js';
+import { clonesFiles, copyFolder, moveInto, removeFolder, removeOwn, takeOutPrivate } from '../src/project-home-files.js';
 
 const linux = process.platform === 'linux';
 // Not in /tmp, which a boundary replaces with the workspace's own folder.
@@ -56,8 +56,9 @@ async function machine(level: SandboxMeasurement = measured, more: Partial<Proje
     temporaryFolder: async workspaceId => { const folder = join(root, 't', workspaceId.replace(/\W/gu, '-')); await mkdir(folder, { recursive: true, mode: 0o700 }); return folder; },
   });
   configureCommandSandbox(sandbox);
-  /** `body`: the approved one, null with none; `sent`: what the account hands out in its place. */
-  const account: { body: string | null; sent: string | null; unreachable: boolean; n: number; secrets: Record<string, string>; starts: ProjectHomeStartInput[]; ends: ProjectHomeFinishInput[] } = { body: null, sent: null, unreachable: false, n: 1, secrets: {}, starts: [], ends: [] };
+  /** `body`: the approved one, null with none; `sent`: what the account hands out in its place. `second`: where a second
+   * repository lies in the checkout. */
+  const account: { body: string | null; sent: string | null; second: string | null; unreachable: boolean; n: number; secrets: Record<string, string>; starts: ProjectHomeStartInput[]; ends: ProjectHomeFinishInput[] } = { body: null, sent: null, second: null, unreachable: false, n: 1, secrets: {}, starts: [], ends: [] };
   const approved = async (): Promise<ProjectHomeScript | null> => {
     if (account.unreachable) throw new Error('The account did not answer');
     return account.body === null ? null : { scriptId: 'script', n: account.n, contentHash: await scriptContentHash(account.body) };
@@ -72,7 +73,8 @@ async function machine(level: SandboxMeasurement = measured, more: Partial<Proje
         if (script === null || account.body === null) return { state: 'none' };
         account.starts.push(input);
         if (input.last?.contentHash === script.contentHash && input.last.commits.origin === await git(base, 'rev-parse', 'HEAD')) return { state: 'current' };
-        return { state: 'run', runId: crypto.randomUUID(), script: { ...script, body: account.sent ?? account.body }, secrets: account.secrets, repositories: [{ repoId: 'origin', path: '.', ref: 'refs/heads/main', remote: 'https://code.example/origin', plaintext: 'token', expiresAt: new Date().toISOString() }] };
+        const repositories = ['.', ...account.second === null ? [] : [account.second]].map((path, index) => ({ repoId: index === 0 ? 'origin' : 'second', path, ref: 'refs/heads/main', remote: 'https://code.example/origin', plaintext: 'token', expiresAt: new Date().toISOString() }));
+        return { state: 'run', runId: crypto.randomUUID(), script: { ...script, body: account.sent ?? account.body }, secrets: account.secrets, repositories };
       },
       finishProjectHome: async input => { account.ends.push(input); },
     },
@@ -93,7 +95,7 @@ async function machine(level: SandboxMeasurement = measured, more: Partial<Proje
   const home = (workspaceId: string) => join(sandbox.privateFolder(workspaceId), 'home');
   const project = async () => { const [name] = await readdir(join(state, 'project-homes')); return join(state, 'project-homes', name ?? 'none'); };
   return {
-    root, state, account, clock, commit, sandbox, run, home, project, checkouts,
+    root, state, base, account, clock, commit, sandbox, run, home, project, checkouts,
     get homes() { return homes; },
     /** Another process of the machine takes over; `clean` when the first stopped as it should. */
     restart: async (clean = true) => { if (clean) await homes.stop(); homes = new ProjectHomes(options); await homes.start(); },
@@ -515,6 +517,30 @@ describe.skipIf(sandboxLevel(measured) !== 'full')('keeping project homes', () =
     m.account.unreachable = true;
     expect(await m.workspace('three')).toEqual({ state: 'empty', why: 'failed' });
   }, 60_000);
+
+  test('a run whose home folder can’t be copied whole changes nothing', async () => {
+    const m = await machine();
+    m.account.body = `${FILL} && echo recipe > ~/unreadable && chmod 000 ~/unreadable`;
+    await m.workspace('one');
+    await m.homes.keep(PROJECT);
+    expect(m.account.ends[0]?.result).toMatchObject({ made: null, error: expect.stringContaining('its home folder could not be copied') });
+    expect([await versions(await m.project()), await copies(await m.project())]).toEqual([0, 0]);
+    expect(await readdir(join(await m.project(), 'making'))).toEqual([]);
+  }, 60_000);
+
+  test('a link in the base branch leads a run’s checkout nowhere outside', async () => {
+    const m = await machine();
+    const outside = join(m.root, 'outside');
+    await mkdir(outside);
+    await symlink(outside, join(m.base, 'apps'));
+    await m.commit('rye');
+    m.account.second = 'apps/shop';
+    m.account.body = FILL;
+    await m.workspace('one');
+    await m.homes.keep(PROJECT);
+    expect(m.account.ends[0]?.result.error).toContain('the base branch could not be checked out');
+    expect(await readdir(outside)).toEqual([]);
+  }, 60_000);
 });
 
 describe('copying folders', () => {
@@ -532,6 +558,10 @@ describe('copying folders', () => {
     const [original, copy] = await Promise.all([from, to].map(folder => lstat(join(folder, 'deps/locked/file'))));
     expect(copy?.ino).not.toBe(original?.ino ?? 0);
     expect([copy?.mode, copy?.mtimeMs, copy?.nlink]).toEqual([original?.mode, original?.mtimeMs, 2]);
+    const again = join(root, 'again');
+    await copyFolder(from, again, false);
+    await removeOwn(again);
+    expect(existsSync(again)).toBe(false);
     const home = join(root, 'home');
     await mkdir(join(home, 'deps'), { recursive: true });
     await writeFile(join(home, 'link'), 'its own');
@@ -543,6 +573,26 @@ describe('copying folders', () => {
     await trickleRemoveTree(from, { pauseMs: 0, loadBackoffMs: 0 });
     expect(existsSync(from)).toBe(false);
   });
+
+  test('moving a copy into a home folder follows no link there, and joins what is made in it meanwhile', async () => {
+    const root = await mkdtemp(join(scratch, 'c-'));
+    const outside = join(root, 'outside'), home = join(root, 'home'), from = join(root, 'from');
+    await mkdir(outside);
+    await mkdir(join(from, 'linked'), { recursive: true });
+    await writeFile(join(from, 'linked/file'), 'copy');
+    await mkdir(home);
+    await symlink(outside, join(home, 'linked'));
+    await moveInto(from, home);
+    expect([await readdir(outside), await readlink(join(home, 'linked'))]).toEqual([[], outside]);
+    for (let round = 0; round < 100; round++) {
+      const [copy, own] = [join(root, `copy-${round}`), join(root, `own-${round}`)];
+      const folders = Array.from({ length: 8 }, (_, n) => `folder-${n}`);
+      await mkdir(own);
+      for (const name of folders) { await mkdir(join(copy, name), { recursive: true }); await writeFile(join(copy, name, 'copied'), ''); }
+      await Promise.all([moveInto(copy, own), ...folders.map(async name => { await mkdir(join(own, name), { recursive: true }); await writeFile(join(own, name, 'made'), ''); })]);
+      for (const name of folders) expect((await readdir(join(own, name))).sort()).toEqual(['copied', 'made']);
+    }
+  }, 30_000);
 
   test('a copy that fails leaves nothing; an instant one is refused where the disk can’t make it', async () => {
     const root = await mkdtemp(join(scratch, 'c-'));

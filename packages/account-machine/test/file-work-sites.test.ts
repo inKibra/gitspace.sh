@@ -27,7 +27,7 @@ const FILE_WORK: Readonly<Record<string, readonly [count: number, reason: string
   'account-machine/src/machine-mcp-env.ts': [6, 'GitSpace’s state'],
   'account-machine/src/machine-telemetry.ts': [1, '/proc/meminfo'],
   'account-machine/src/machine-update.ts': [34, 'GitSpace’s state and programs'],
-  'account-machine/src/project-home-files.ts': [23, 'project homes and copies no program runs in; `cp` on a run’s home folder runs inside its boundary'],
+  'account-machine/src/project-home-files.ts': [24, 'project homes and copies no program runs in; `cp` on a run’s home folder runs inside its boundary'],
   'account-machine/src/project-home.ts': [18, 'GitSpace’s state, and a workspace’s private folder around its home; a run’s checkout before anything is in it'],
   'account-machine/src/project-lifecycle.ts': [23, 'the origin caches, in GitSpace’s state'],
   'account-machine/src/protected-lifecycle.ts': [4, 'text of a runner that runs inside, or in GitSpace’s folder for approved setup'],

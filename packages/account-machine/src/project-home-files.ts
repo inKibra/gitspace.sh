@@ -37,7 +37,7 @@ export function copyCommand(from: string, to: string, clone: 'always' | 'auto'):
 export async function copyFolder(from: string, to: string, clone: boolean, signal?: AbortSignal): Promise<void> {
   await mkdir(to, { mode: 0o700 });
   try { await run(copyCommand(from, to, clone ? 'always' : 'auto'), signal); }
-  catch (error) { await removeFolder(to).catch(() => undefined); throw error; }
+  catch (error) { await removeOwn(to).catch(() => undefined); throw error; }
 }
 
 /** Has the disk hold everything written to `folder`: what a power cut leaves of a copy isn't one. */
@@ -47,6 +47,12 @@ export async function flushFolder(folder: string): Promise<void> {
 
 /** Deletes `folder` with everything in it, following no link: a program that used it may still change what is there. */
 export function removeFolder(folder: string): Promise<void> { return new ContainedFiles(dirname(folder)).remove(basename(folder)); }
+
+/** Deletes `folder`, which only GitSpace changes: ten times as fast, and nothing waits long for a home of many files.
+ * One with folders that their tool made read-only takes the other way. */
+export async function removeOwn(folder: string): Promise<void> {
+  await rm(folder, { recursive: true, force: true }).catch(() => removeFolder(folder));
+}
 
 const busy = (error: unknown): boolean => error instanceof Error && 'code' in error && (error.code === 'ENOTEMPTY' || error.code === 'EEXIST' || error.code === 'ENOTDIR' || error.code === 'EISDIR');
 
@@ -72,7 +78,7 @@ export async function moveInto(from: string, home: string): Promise<void> {
     }
   };
   await move('');
-  await removeFolder(from);
+  await removeOwn(from);
 }
 
 /** Every form a value is looked for in: itself, each long line of one with several (a key), and those as base64

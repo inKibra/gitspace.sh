@@ -30,7 +30,7 @@ import { coalesced } from './coalesced.js';
 import { homeFolders } from './command-sandbox.js';
 import { hardenedGitEnvironment } from './git-hardening.js';
 import { atomicJson } from './machine-update.js';
-import { clonesFiles, copyCommand, copyFolder, flushFolder, moveInto, removeFolder, SHORTEST_SECRET, takeOutPrivate } from './project-home-files.js';
+import { clonesFiles, copyCommand, copyFolder, flushFolder, moveInto, removeFolder, removeOwn, SHORTEST_SECRET, takeOutPrivate } from './project-home-files.js';
 
 const GIB = 1024 ** 3;
 export const PROJECT_HOME_LIMITS = {
@@ -138,17 +138,17 @@ export class ProjectHomes {
         const folder = join(this.folders.projects, name);
         const state = await readFile(join(folder, 'state.json'), 'utf8').then(text => StateSchema.parse(JSON.parse(text)), () => null);
         for (const run of await names(join(folder, 'runs'))) await this.clearRun(folder, run);
-        await removeFolder(join(folder, 'making'));
-        if (state === null) { await removeFolder(folder); continue; }
+        await removeOwn(join(folder, 'making'));
+        if (state === null) { await removeOwn(folder); continue; }
         this.states.set(state.projectId, state);
         if (this.now() - state.usedAt > this.limits.unusedMs && !this.inUse(state.projectId)) state.current = null;
-        for (const run of await names(join(folder, 'versions'))) if (run !== state.current?.runId) await removeFolder(join(folder, 'versions', run));
+        for (const run of await names(join(folder, 'versions'))) if (run !== state.current?.runId) await removeOwn(join(folder, 'versions', run));
         if (state.current !== null && !existsSync(this.version(state.projectId, state.current.runId))) state.current = null;
         for (const copy of await names(join(folder, 'ready'))) {
           const [runId = '', at = ''] = copy.split('.');
           const path = join(folder, 'ready', copy);
           if (runId === state.current?.runId && Number(at) > booted) this.ready.set(state.projectId, [...this.ready.get(state.projectId) ?? [], { runId, path }]);
-          else await removeFolder(path);
+          else await removeOwn(path);
         }
         await this.save(state.projectId, {});
       }
@@ -336,8 +336,8 @@ export class ProjectHomes {
     const runId = this.states.get(projectId)?.current?.runId;
     const old = (this.ready.get(projectId) ?? []).filter(copy => copy.runId !== runId);
     this.ready.set(projectId, (this.ready.get(projectId) ?? []).filter(copy => copy.runId === runId));
-    for (const { path } of old) await removeFolder(path);
-    for (const name of await names(join(this.folder(projectId), 'versions'))) if (name !== runId) await removeFolder(this.version(projectId, name));
+    for (const { path } of old) await removeOwn(path);
+    for (const name of await names(join(this.folder(projectId), 'versions'))) if (name !== runId) await removeOwn(this.version(projectId, name));
   }
 
   private async disk(): Promise<{ free: number; total: number }> {
@@ -355,7 +355,7 @@ export class ProjectHomes {
     const others = [...this.states.values()].filter(({ projectId }) => projectId !== except).sort((left, right) => left.usedAt - right.usedAt);
     for (const { projectId } of others) {
       const copies = this.ready.get(projectId)?.splice(0) ?? [];
-      for (const { path } of copies) await removeFolder(path);
+      for (const { path } of copies) await removeOwn(path);
       if (copies.length > 0 && await enough()) return true;
     }
     const homes = others.filter(({ current }) => current !== null);
@@ -461,7 +461,7 @@ export class ProjectHomes {
     // A stopped machine makes it when it is next due, as if this had not run.
     if (result.made === null && !this.stopping.signal.aborted) await this.save(projectId, { last: { contentHash: script.contentHash, commits: result.commits, at, ok: false } });
     await this.clearRun(this.folder(projectId), runId).catch(failed(projectId));
-    if (staged !== null) await removeFolder(staged).catch(failed(projectId));
+    if (staged !== null) await removeOwn(staged).catch(failed(projectId));
     await this.options.cloud.finishProjectHome({ projectId, runId, exitCode: result.error === null ? exitCode : null, result }).catch(failed(projectId));
   }
 
