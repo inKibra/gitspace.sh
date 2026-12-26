@@ -641,6 +641,14 @@ before execution; there is no silent legacy alias.
   nothing about the release, so the machine tries it again and reports it as
   failed the third time in a row. The way back is repeated, up to a minute apart,
   until the predecessor runs.
+- An update runs in the updater of the release it goes to. It writes that
+  release's files to the disk before it stops anything. A former release's
+  updater gives up after 150 s, and any can be killed; the host it started would
+  then refuse every request, as it does until its update is finished. So a host
+  that an update started looks every 10 s whether the updater still holds the
+  update lock, and when none does starts its own generation's
+  (`replaceGoneUpdater`): it finishes the update once this host serves, and goes
+  back when this host fails. A host of a release before this one doesn't.
 - After an account release, a Durable Object can run the former code for some
   minutes. What a machine asks is then answered at once from the methods that
   code has (`onEitherRelease`, `release-worker.ts`), logged as

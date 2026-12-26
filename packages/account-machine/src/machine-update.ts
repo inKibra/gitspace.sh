@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { cp, mkdir, open, readFile, rename, rm } from 'node:fs/promises';
+import { cp, mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises';
 import { closeSync, existsSync, openSync, readFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { hashArtifactPath, DeploymentSqliteConnection, prepareBootstrapMigration } from '@gitspace/deployment';
@@ -91,12 +91,31 @@ export async function atomicJson(path: string, value: unknown): Promise<void> {
     await file.close();
   }
   await rename(temporary, path);
-  const directory = await open(dirname(path), 'r');
+  await syncEntry(dirname(path));
+}
+async function syncEntry(path: string): Promise<void> {
+  const entry = await open(path, 'r');
   try {
-    await directory.sync();
+    await entry.sync();
   } finally {
-    await directory.close();
+    await entry.close();
   }
+}
+async function syncTree(path: string): Promise<void> {
+  for (const entry of await readdir(path, { withFileTypes: true })) {
+    if (entry.isDirectory()) await syncTree(join(path, entry.name));
+    else if (entry.isFile()) await syncEntry(join(path, entry.name));
+  }
+  await syncEntry(path);
+}
+/** Writes a generation's files to the disk, where the release that fetched them may not have them yet: a power cut
+ * during the update could otherwise leave it naming files that are empty. */
+async function syncSelection(selection: MachineSelection): Promise<void> {
+  const runtime = selectionRuntime(selection);
+  await syncTree(runtime ?? selection.path);
+  const manifest = executableManifestPath(selection.path);
+  if (!runtime && existsSync(manifest)) await syncEntry(manifest);
+  await syncEntry(dirname(runtime ?? selection.path));
 }
 export function alive(pid: number): boolean {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
@@ -236,6 +255,31 @@ export async function machineUpdatePending(root: string): Promise<boolean> {
   } finally {
     release();
   }
+}
+
+/** For the host an update started: hands the update to a new updater, this generation's own, when the one that started
+ * it is gone. It held the update lock, which ends with its process. The new one finishes the update when this host
+ * serves, and goes back otherwise. An update this host itself follows next is another's. */
+export async function replaceGoneUpdater(root: string, selection: MachineSelection): Promise<void> {
+  const path = join(root, 'machine-update.json');
+  let release: () => void;
+  try {
+    release = acquireMachineLock(root, 'update');
+  } catch {
+    return;
+  }
+  try {
+    const transaction = await readJson<UpdateTransaction>(path);
+    if (transaction?.successorPid !== process.pid) return;
+    // Its pid may be another process's by now, and would keep the new updater out.
+    await atomicJson(path, { ...transaction, pid: 0 } satisfies UpdateTransaction);
+  } finally {
+    release();
+  }
+  const environment = { ...process.env };
+  delete environment.GITSPACE_UPDATE_HANDOFF;
+  delete environment.GITSPACE_UPDATE_MACHINE_URL;
+  updateEvent('updater-replaced', { updater: await detached(join(selection.path, 'machine-update.js'), environment, selection.bun) });
 }
 
 /** Secrets never enter the update journal; recovery reads the private host control credential. A candidate naming a
@@ -456,6 +500,12 @@ async function restore(root: string, checkpoint: string): Promise<void> {
     if (existsSync(join(checkpoint, file))) await cp(join(checkpoint, file), join(root, file));
   }
 }
+/** Whether the host `pid` serves `selection`. */
+async function serves(root: string, selection: MachineSelection, pid: number): Promise<boolean> {
+  const ready = await readJson<{ pid: number; hash: string; url: string }>(join(root, 'host-ready.json'));
+  if (ready?.pid !== pid || ready.hash !== selection.hash || !alive(pid)) return false;
+  return (await fetch(`${ready.url}/health`, { signal: AbortSignal.timeout(5_000) }).catch(() => null))?.ok === true;
+}
 async function startHost(
   root: string,
   selection: MachineSelection,
@@ -489,15 +539,11 @@ async function startHost(
   const started = performance.now();
   let deadline = started + limits.readyMs, waitedAt: string | null = null;
   while (alive(pid)) {
-    const ready = legacy
-      ? await readJson<HostMachine>(join(root, 'host-machine.json')).then((machine) =>
-          machine?.hostPid === pid ? { pid, hash: machine.hash, url: machine.url } : null,
-        )
-      : await readJson<{ pid: number; hash: string; url: string }>(join(root, 'host-ready.json'));
-    if (ready?.pid === pid && ready.hash === selection.hash) {
-      const response = await fetch(`${ready.url}/health`, { signal: AbortSignal.timeout(5_000) }).catch(() => null);
-      if (response?.ok) return pid;
-    }
+    if (legacy) {
+      const machine = await readJson<HostMachine>(join(root, 'host-machine.json'));
+      if (machine?.hostPid === pid && machine.hash === selection.hash
+        && (await fetch(`${machine.url}/health`, { signal: AbortSignal.timeout(5_000) }).catch(() => null))?.ok) return pid;
+    } else if (await serves(root, selection, pid)) return pid;
     const waiting = hostWaitingSchema.nullable().catch(null).parse(await readJson(join(root, 'host-waiting.json')));
     if (waiting?.pid === pid && waiting.at !== waitedAt && performance.now() - started < limits.waitMs) {
       waitedAt = waiting.at;
@@ -535,7 +581,7 @@ export async function runMachineUpdate(limits = UPDATE_LIMITS): Promise<void> {
     try {
       release = acquireMachineLock(root, 'update');
     } catch (error) {
-      if (process.env.GITSPACE_UPDATE_HANDOFF !== '1' || performance.now() > lockDeadline) throw error;
+      if (performance.now() > lockDeadline) throw error;
       await Bun.sleep(50);
     }
   }
@@ -557,7 +603,10 @@ export async function runMachineUpdate(limits = UPDATE_LIMITS): Promise<void> {
         })
       : null;
     try {
+      // The updater before this one ended after the host it started came to serve.
+      const started = transaction.phase === 'starting' && transaction.successorPid !== undefined && await serves(root, transaction.candidate, transaction.successorPid);
       if (transaction.phase === 'prepared') {
+        await syncSelection(transaction.candidate);
         if (!transaction.stopRequested && alive(transaction.machinePid)) {
           const machine = await readJson<HostMachine>(join(root, 'host-machine.json'));
           const url = process.env.GITSPACE_UPDATE_MACHINE_URL ?? machine?.url;
@@ -585,14 +634,16 @@ export async function runMachineUpdate(limits = UPDATE_LIMITS): Promise<void> {
         await atomicJson(path, transaction);
         updateEvent('checkpointed');
       }
-      if (transaction.phase === 'starting' || transaction.phase === 'rollback')
+      if ((transaction.phase === 'starting' && !started) || transaction.phase === 'rollback')
         throw new Error(transaction.error ?? 'Recovering interrupted complete machine activation');
       if (transaction.phase !== 'committed') {
-        transaction.phase = 'starting';
-        await atomicJson(path, transaction);
-        await atomicJson(join(root, 'machine-selection.json'), transaction.candidate);
-        updateEvent('starting');
-        await startHost(root, transaction.candidate, transaction, limits);
+        if (!started) {
+          transaction.phase = 'starting';
+          await atomicJson(path, transaction);
+          await atomicJson(join(root, 'machine-selection.json'), transaction.candidate);
+          updateEvent('starting');
+          await startHost(root, transaction.candidate, transaction, limits);
+        }
         await atomicJson(join(root, 'host-selection.json'), transaction.candidate);
         await migration?.commit();
         transaction.phase = 'committed';
@@ -641,6 +692,8 @@ export async function runMachineUpdate(limits = UPDATE_LIMITS): Promise<void> {
       // Nothing else brings this machine back, so the way back is repeated until the predecessor runs.
       for (let againInMs = limits.againMs; ; againInMs = Math.min(againInMs * 2, 60_000)) {
         try {
+          // The updater before this one gave up, or ended, before the predecessor it started came to serve.
+          if (transaction.successorPid && await serves(root, transaction.predecessor, transaction.successorPid)) break;
           if (transaction.successorPid) await stopHost(root, transaction.successorPid, undefined, true);
           await atomicJson(path, transaction);
           if (transaction.checkpointComplete) await restore(root, transaction.checkpoint);

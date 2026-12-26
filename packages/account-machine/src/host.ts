@@ -7,7 +7,7 @@ import { signedCredentialAuthorityGrantSchema } from '@gitspace/protocol/credent
 import { MachineRelayConnector } from './relay-connector.js';
 import { sampleMachineTelemetry } from './machine-telemetry.js';
 import { commandSandbox } from './command-sandbox.js';
-import { acquireMachineLock, alive, atomicJson, readJson, verifyMachine } from './machine-update.js';
+import { acquireMachineLock, alive, atomicJson, readJson, replaceGoneUpdater, verifyMachine } from './machine-update.js';
 import type { MachineSelection } from './machine-update.js';
 
 function requiredEnvironment(name: string): string {
@@ -115,12 +115,18 @@ let relay: MachineRelayConnector | null = null;
 process.once('SIGINT', stop);
 process.once('SIGTERM', stop);
 const channelPath = existsSync(join(bundleRoot, 'machine')) ? join(bundleRoot, 'machine') : selection.path;
-await environment.bootMachine(
-  channelPath,
-  channelPath === selection.path ? undefined : process.env.GITSPACE_INITIAL_MACHINE_MANIFEST_HASH,
-  selection,
-);
-await environment.restoreFrontend();
+try {
+  await environment.bootMachine(
+    channelPath,
+    channelPath === selection.path ? undefined : process.env.GITSPACE_INITIAL_MACHINE_MANIFEST_HASH,
+    selection,
+  );
+  await environment.restoreFrontend();
+} catch (error) {
+  // The updater that started this host goes back. When it is gone, nothing else would.
+  if (owner && !stopping) await replaceGoneUpdater(environmentRoot, selection);
+  throw error;
+}
 if (!owner) await atomicJson(join(environmentRoot, 'host-selection.json'), selection);
 const relayUrl = process.env.GITSPACE_RELAY_URL;
 relay = relayUrl
@@ -164,6 +170,16 @@ if (process.env.GITSPACE_MACHINE_PID_PATH) await atomicJson(process.env.GITSPACE
 console.log(
   `GitSpace host ready pid=${process.pid} rpc=${environment.options.rpcHost}:${environment.options.rpcPort} control=${environment.hostUrl} release=${environment.status().machineReleaseSha ?? 'channel'} sandbox=${commandSandbox()}`,
 );
+/** This host refuses every request until the update that started it is finished. Its updater can be gone by then: a
+ * former release's gives up after 150 s on a machine that waits for the account, and any can be killed. It is replaced
+ * after this long: `gitspace machine stop` ends the updater first and this host right after. */
+const UPDATER_GONE_MS = 10_000;
+if (owner) void (async () => {
+  while (existsSync(join(environmentRoot, 'machine-update.json'))) {
+    await Bun.sleep(UPDATER_GONE_MS);
+    if (!stopping) await replaceGoneUpdater(environmentRoot, selection).catch((error: unknown) => console.error('[gitspace-host] the updater was not replaced', error));
+  }
+})();
 /** The host prunes what releases and earlier versions left on disk once the update that started it, if any, has
  * committed (`machine-update.json` stays until then, and pruning never runs during an update), and once a day after. */
 const PRUNE_EVERY_MS = 24 * 60 * 60_000;

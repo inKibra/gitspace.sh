@@ -61,9 +61,20 @@ async function artifact(root: string, label: string, healthy = true, paused = fa
   await writeFile(
     join(path, 'machine-update.js'),
     `
+    import { open, appendFile, readlink } from 'node:fs/promises';
     import { runMachineUpdate } from ${JSON.stringify(source('machine-update.ts'))};
     export { runMachineUpdate };
-    if (import.meta.main) await runMachineUpdate(process.env.FIXTURE_UPDATE_LIMITS ? JSON.parse(process.env.FIXTURE_UPDATE_LIMITS) : undefined);
+    if (import.meta.main) {
+      // On Linux, what this updater writes to the disk is named in \`synced\`, in order with what stops and starts.
+      const self = await open(import.meta.path, 'r');
+      const files = Object.getPrototypeOf(self), sync = files.sync;
+      await self.close();
+      if (process.platform === 'linux') files.sync = async function () {
+        await appendFile(process.env.GITSPACE_ENVIRONMENT_ROOT + '/lifecycle', 'sync ' + await readlink('/proc/self/fd/' + this.fd) + '\\n');
+        return sync.call(this);
+      };
+      await runMachineUpdate(process.env.FIXTURE_UPDATE_LIMITS ? JSON.parse(process.env.FIXTURE_UPDATE_LIMITS) : undefined);
+    }
   `,
   );
   await writeFile(
@@ -319,6 +330,81 @@ it('stops at once while its machine waits for the account, leaving no process', 
   host.kill('SIGTERM');
   await host.exited;
   expect(alive(machine)).toBe(false);
+}, 60_000);
+
+it.skipIf(process.platform !== 'linux')('has the candidate\'s files on the disk before it stops the running machine', async () => {
+  const { root, next, ready } = await fixture();
+  await request(ready, next.selection);
+  await eventually(async () => (await readJson<Ready>(join(root, 'host-ready.json')))?.hash === next.selection.hash && !(await readJson(join(root, 'machine-update.json'))), 'the update');
+  const lines = (await readFile(join(root, 'lifecycle'), 'utf8')).trim().split('\n');
+  const synced = lines.slice(0, lines.findIndex((line) => line.startsWith('stop initial'))).filter((line) => line.startsWith('sync ')).map((line) => line.slice(5));
+  const files = (await readdir(next.selection.path)).map((name) => join(next.selection.path, name));
+  expect(files.length).toBeGreaterThan(5);
+  expect(synced).toEqual(expect.arrayContaining([...files, next.selection.path, `${next.selection.path}.manifest.json`, dirname(next.selection.path)]));
+}, 60_000);
+
+/** The host an update has started and whose machine waits for the account, once its updater is killed. */
+async function waitsAlone(root: string, phase: 'starting' | 'rollback') {
+  const update = await eventually(async () => {
+    const pending = await readJson<{ pid: number; phase: string; successorPid?: number }>(join(root, 'machine-update.json'));
+    const waiting = await readJson<{ pid: number }>(join(root, 'host-waiting.json'));
+    return pending?.phase === phase && pending.successorPid !== undefined && waiting?.pid === pending.successorPid && pending;
+  }, 'the wait');
+  process.kill(update.pid, 'SIGKILL');
+  await eventually(async () => !alive(update.pid), 'the updater to end');
+  return update.successorPid!;
+}
+const finished = (root: string, selection: MachineSelection) => eventually(async () => {
+  const current = await readJson<Ready>(join(root, 'host-ready.json'));
+  return current?.hash === selection.hash && alive(current.pid) && !(await readJson(join(root, 'machine-update.json'))) && current;
+}, 'the update to finish');
+
+it('serves after going back when the updater gave up while the predecessor waited for the account', async () => {
+  const { root, initial, next, ready } = await fixture(undefined, { readyMs: 20_000, waitMs: 60_000, againMs: 50 });
+  // As a former release does: the candidate ends when it gets no answer, and its updater does not outlast the wait.
+  await writeFile(join(root, 'ends-next'), '1');
+  await writeFile(join(root, 'unanswered-initial'), '');
+  await request(ready, next.selection);
+  const host = await waitsAlone(root, 'rollback');
+  await rm(join(root, 'unanswered-initial'));
+  const current = await finished(root, initial.selection);
+  expect(current.pid).toBe(host);
+  expect(await (await fetch(`${current.url}/fixture/state`)).json()).toMatchObject({ label: 'initial', value: 'user-work' });
+  expect(await readJson<MachineSelection>(join(root, 'host-selection.json'))).toMatchObject(initial.selection);
+}, 60_000);
+
+it('finishes an update whose updater ended once the candidate serves', async () => {
+  const { root, next, ready } = await fixture(async (root) => { await writeFile(join(root, 'unanswered-next'), ''); });
+  await request(ready, next.selection);
+  const host = await waitsAlone(root, 'starting');
+  await rm(join(root, 'unanswered-next'));
+  const current = await finished(root, next.selection);
+  expect(current.pid).toBe(host);
+  expect(await (await fetch(`${current.url}/fixture/state`)).json()).toMatchObject({ label: 'next', value: 'user-work' });
+  expect(await readJson<MachineSelection>(join(root, 'host-selection.json'))).toEqual(next.selection);
+  expect(await readJson(join(root, 'machine-update-failure.json'))).toBeNull();
+}, 60_000);
+
+it('goes back when the updater ended and the candidate then fails to start', async () => {
+  const { root, initial, next, ready } = await fixture(async (root) => { await writeFile(join(root, 'unanswered-next'), ''); });
+  await request(ready, next.selection);
+  await waitsAlone(root, 'starting');
+  const machine = Number((await readFile(join(root, 'lifecycle'), 'utf8')).trim().split('\n').findLast((line) => line.startsWith('start next'))?.split(' ')[2]);
+  process.kill(machine, 'SIGKILL');
+  const current = await finished(root, initial.selection);
+  expect(await (await fetch(`${current.url}/fixture/state`)).json()).toMatchObject({ label: 'initial', value: 'user-work' });
+}, 60_000);
+
+it('leaves alone the next update, which another updater is about to take', async () => {
+  const { root, next, ready } = await fixture();
+  await request(ready, next.selection);
+  await finished(root, next.selection);
+  const following = { version: 1, pid: 1, phase: 'prepared' };
+  await atomicJson(join(root, 'machine-update.json'), following);
+  // Real time: the host looks every ten seconds.
+  await Bun.sleep(12_000);
+  expect(await readJson<typeof following>(join(root, 'machine-update.json'))).toEqual(following);
+  await rm(join(root, 'machine-update.json'));
 }, 60_000);
 
 it('recovers an updater crash after the candidate starts without admitting two writers', async () => {
