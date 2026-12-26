@@ -547,6 +547,8 @@ describe('account lifecycle authorization', () => {
       expect({ attemptId, answer: await pull(attemptId) }).toMatchObject({ attemptId, answer: { status: 'error', error: { message: 'This command was not sent with cleared shells' } } });
     }
     expect(await pull('attempt-shell', { generation: 0 })).toMatchObject({ status: 'error', error: { message: 'Cleared shells reach only a current assigned checkout' } });
+    await keep('attempt-over', { shells: [shell.id], deadlineAt: '2026-01-01T00:00:00.000Z' });
+    expect(await pull('attempt-over')).toMatchObject({ status: 'error', error: { message: 'This command has ended, so it gets no secrets any more' } });
     // Dropped: the same command's shell is no longer live.
     await secrets.dropShell({ workspaceId, principalId: a.userId, id: shell.id });
     expect(await pull('attempt-shell')).toEqual({ status: 'ok', value: {} });

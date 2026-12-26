@@ -1,18 +1,20 @@
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { cp, mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises';
-import { closeSync, existsSync, openSync, readFileSync } from 'node:fs';
+import { closeSync, existsSync, openSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { hashArtifactPath, DeploymentSqliteConnection, prepareBootstrapMigration } from '@gitspace/deployment';
 import { prepareMachineNativeRuntime } from '../../deployment/src/native-runtime.js';
 import { executableManifestPath, sha256 } from '@gitspace/deployment/manifest';
 import { assembleMachineGenerationFrom, MACHINE_ASSEMBLY_COMMAND } from '@gitspace/deployment/machine-assembly';
 import { z } from 'zod';
+import { alive, isMachineProcess, startedWith } from './machine-process.js';
 
+const UPDATE_FAILURE = 'machine-update-failure.json';
 /** `machine-update-failure.json`: the release an update failed to apply and why, which the next generation's release
  * follower reports to the account. Updaters older than `at` wrote it without one. `unanswered`: how many times in a row
- * the release's start ended while it waited for the account, which says nothing about the release: the follower tries it
- * again before it reports it (`UNANSWERED_UPDATES`). */
+ * the release's update ended for a reason that says nothing about the release: the account did not answer while it
+ * started, or it was cut short before that. The follower tries it again before it reports it (`UNANSWERED_UPDATES`). */
 export const machineUpdateFailureSchema = z.object({
   sha: z.string().nullable(),
   hash: z.string(),
@@ -21,6 +23,17 @@ export const machineUpdateFailureSchema = z.object({
   unanswered: z.number().int().positive().optional(),
 });
 type MachineUpdateFailure = z.infer<typeof machineUpdateFailureSchema>;
+
+async function updateFailure(root: string): Promise<MachineUpdateFailure | null> {
+  return machineUpdateFailureSchema.nullable().catch(null).parse(await readJson(join(root, UPDATE_FAILURE)));
+}
+
+/** `candidate`'s failure for a reason that says nothing about its release, counted on from the last one. */
+async function countedFailure(root: string, candidate: MachineSelection, error: string): Promise<MachineUpdateFailure> {
+  const before = await updateFailure(root);
+  return { sha: candidate.releaseSha, hash: candidate.hash, error, at: new Date().toISOString(), unanswered: (before?.hash === candidate.hash ? before.unanswered ?? 0 : 0) + 1 };
+}
+
 /** `host-waiting.json`: the host whose machine waits for the account to answer before it is ready, since when it last
  * asked and why it asks again. */
 const hostWaitingSchema = z.object({ pid: z.number().int(), at: z.string(), why: z.string() });
@@ -117,20 +130,6 @@ async function syncSelection(selection: MachineSelection): Promise<void> {
   if (!runtime && existsSync(manifest)) await syncEntry(manifest);
   await syncEntry(dirname(runtime ?? selection.path));
 }
-export function alive(pid: number): boolean {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    if (process.platform === 'linux') {
-      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-      if (stat.slice(stat.lastIndexOf(')') + 2).startsWith('Z')) return false;
-    }
-    return true;
-  } catch (error) {
-    if (['ESRCH', 'ENOENT'].includes((error as NodeJS.ErrnoException).code ?? '')) return false;
-    throw error;
-  }
-}
 export async function readJson<T>(path: string): Promise<T | null> {
   try {
     return JSON.parse(await readFile(path, 'utf8')) as T;
@@ -140,10 +139,13 @@ export async function readJson<T>(path: string): Promise<T | null> {
   }
 }
 export async function verifyMachine(selection: MachineSelection): Promise<void> {
-  if ((await hashArtifactPath(selection.path)) !== selection.hash)
-    throw new Error('Complete machine artifact integrity mismatch');
+  const hash = await hashArtifactPath(selection.path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (hash !== selection.hash) throw new Error(`The machine files at ${selection.path} are damaged`);
   for (const file of ['host-runtime.js', 'machine-update.js', 'machine-bootstrap.js', 'machine.js', 'machine-worker.js']) {
-    if (!existsSync(join(selection.path, file))) throw new Error(`Complete machine artifact missing ${file}`);
+    if (!existsSync(join(selection.path, file))) throw new Error(`The machine files at ${selection.path} lack ${file}`);
   }
 }
 
@@ -183,50 +185,6 @@ async function detached(entry: string, environment: NodeJS.ProcessEnv, bun = pro
   }
 }
 
-async function parentEnvironment(pid: number): Promise<{ args: string[]; environment: NodeJS.ProcessEnv }> {
-  let args: string[];
-  let entries: string[];
-  if (process.platform === 'linux') {
-    args = (await readFile(`/proc/${pid}/cmdline`, 'utf8')).split('\0').filter(Boolean);
-    entries = (await readFile(`/proc/${pid}/environ`, 'utf8')).split('\0').filter(Boolean);
-  } else if (process.platform === 'darwin') {
-    // KERN_PROCARGS2 returns the actual argv and environment, without ps quoting/truncation.
-    const { dlopen, FFIType, ptr } = await import('bun:ffi');
-    const libc = dlopen('/usr/lib/libSystem.B.dylib', {
-      sysctl: {
-        args: [FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.u64],
-        returns: FFIType.i32,
-      },
-    });
-    try {
-      const mib = new Int32Array([1, 49, pid]);
-      const bytes = new Uint8Array(2 * 1024 * 1024);
-      const size = new BigUint64Array([BigInt(bytes.length)]);
-      if (libc.symbols.sysctl(ptr(mib), 3, ptr(bytes), ptr(size), null, 0) !== 0)
-        throw new Error('Cannot read legacy macOS host process environment');
-      const count = new DataView(bytes.buffer).getInt32(0, true);
-      const end = Number(size[0]);
-      let offset = 4;
-      while (offset < end && bytes[offset] !== 0) offset++;
-      while (offset < end && bytes[offset] === 0) offset++;
-      const parts = new TextDecoder().decode(bytes.subarray(offset, end)).split('\0');
-      args = parts.slice(0, count);
-      entries = parts.slice(count).filter(Boolean);
-    } finally {
-      libc.close();
-    }
-  } else throw new Error(`Legacy host discovery is unsupported on ${process.platform}`);
-  return {
-    args,
-    environment: Object.fromEntries(
-      entries.map((entry) => {
-        const split = entry.indexOf('=');
-        return [entry.slice(0, split), entry.slice(split + 1)];
-      }),
-    ),
-  };
-}
-
 /** Whether a machine update is pending: running, or interrupted after it stopped anything, which bootstrap recovery
  * finishes when the host next starts. An update whose updater ended before it stopped anything left the running
  * machine as it was: its transaction is cleared, and its failure recorded for the release follower to report, so the
@@ -244,13 +202,9 @@ export async function machineUpdatePending(root: string, byHost = false): Promis
   try {
     const transaction = await readJson<UpdateTransaction>(path);
     if (!transaction) return false;
-    if ((alive(transaction.pid) && !(byHost && transaction.pid === process.pid)) || transaction.phase !== 'prepared' || (transaction.stopRequested && !byHost) || transaction.migration) return true;
-    await atomicJson(join(root, 'machine-update-failure.json'), {
-      sha: transaction.candidate.releaseSha,
-      hash: transaction.candidate.hash,
-      error: 'The updater ended before it stopped the running machine, which kept running unchanged',
-      at: new Date().toISOString(),
-    } satisfies MachineUpdateFailure);
+    const updaterRuns = transaction.pid === process.pid ? !byHost : await isMachineProcess(root, transaction.pid);
+    if (updaterRuns || transaction.phase !== 'prepared' || (transaction.stopRequested && !byHost) || transaction.migration) return true;
+    await atomicJson(join(root, UPDATE_FAILURE), await countedFailure(root, transaction.candidate, 'The updater ended before it stopped the running machine, which kept running unchanged'));
     await rm(path, { force: true });
     return false;
   } finally {
@@ -287,6 +241,62 @@ export async function replaceGoneUpdater(root: string, selection: MachineSelecti
   updateEvent('updater-replaced', { updater: await detached(join(selection.path, 'machine-update.js'), environment, selection.bun) });
 }
 
+/** A pid no process has, on Linux or macOS. */
+const NO_PROCESS = 2 ** 30;
+
+/** What whoever starts the machine finds of an update. `running`: an updater runs, or its host does, and brings the
+ * machine up. `interrupted`: the candidate's updater is to go on; the pids the update recorded that are no longer this
+ * machine's are cleared, so that no release's updater waits for or signals another process. `none`: the selected release
+ * starts; an interrupted update whose candidate's files are damaged is undone here, and fetched anew when it is tried
+ * again. The update lock says whether an updater runs; one just started holds it a moment later than the update names it. */
+export async function settleInterruptedUpdate(root: string): Promise<'running' | 'interrupted' | 'none'> {
+  const path = join(root, 'machine-update.json');
+  if (!existsSync(path)) return 'none';
+  let release: () => void;
+  try {
+    release = acquireMachineLock(root, 'update');
+  } catch {
+    return 'running';
+  }
+  try {
+    const recorded = await readJson<UpdateTransaction>(path);
+    if (!recorded) return 'none';
+    if (await isMachineProcess(root, recorded.pid) || await isMachineProcess(root, recorded.hostPid)) return 'running';
+    const { successorPid, ...rest } = recorded;
+    const transaction: UpdateTransaction = {
+      ...rest, pid: NO_PROCESS, hostPid: NO_PROCESS, machinePid: await isMachineProcess(root, recorded.machinePid) ? recorded.machinePid : NO_PROCESS,
+      ...(successorPid !== undefined && await isMachineProcess(root, successorPid) ? { successorPid } : {}),
+    };
+    const damage = await verifyMachine(transaction.candidate).then(() => null, (error: unknown) => error);
+    if (damage === null) {
+      await atomicJson(path, transaction);
+      return 'interrupted';
+    }
+    // The computer's runtime is the candidate's by then, or its host is from before complete updates.
+    if (transaction.migration || (transaction.phase === 'committed' && transaction.runtimeSelection)) throw damage;
+    updateEvent('damaged', { phase: transaction.phase, candidate: transaction.candidate.releaseSha, error: String(damage) });
+    if (transaction.successorPid) await stopHost(root, transaction.successorPid, undefined, true);
+    if (transaction.checkpointComplete) await restore(root, transaction.checkpoint);
+    await atomicJson(join(root, 'host-selection.json'), transaction.predecessor);
+    await atomicJson(join(root, UPDATE_FAILURE), await countedFailure(root, transaction.candidate, `The update was interrupted: ${String(damage)}`));
+    await removeCandidate(root, transaction);
+    await rm(path, { force: true });
+    await rm(transaction.checkpoint, { recursive: true, force: true });
+    return 'none';
+  } finally {
+    release();
+  }
+}
+
+/** Removes a candidate that was downloaded, or built with its own runtime. Nothing runs from it. */
+async function removeCandidate(root: string, { candidate, predecessor }: UpdateTransaction): Promise<void> {
+  if (candidate.path === predecessor.path) return;
+  if (dirname(candidate.path) === join(root, 'candidates')) {
+    await rm(executableManifestPath(candidate.path), { force: true });
+    await rm(candidate.path, { recursive: true, force: true });
+  } else if (dirname(dirname(candidate.path)) === join(dirname(root), 'runtimes')) await rm(dirname(candidate.path), { recursive: true, force: true });
+}
+
 /** Secrets never enter the update journal; recovery reads the private host control credential. A candidate naming a
  * Bun (`MachineSelection.bun`) is checked to start on it before anything stops. */
 export async function requestMachineUpdate(candidate: MachineSelection, hostUrl: string, token: string): Promise<void> {
@@ -298,7 +308,7 @@ export async function requestMachineUpdate(candidate: MachineSelection, hostUrl:
   try {
     const pending = await readJson<UpdateTransaction>(join(root, 'machine-update.json'));
     if (pending) {
-      if (alive(pending.pid)) return;
+      if (await isMachineProcess(root, pending.pid)) return;
       throw new Error('An interrupted complete-machine update requires bootstrap recovery');
     }
     let environment = { ...process.env };
@@ -306,7 +316,7 @@ export async function requestMachineUpdate(candidate: MachineSelection, hostUrl:
     let legacyHostEntry: string | undefined;
     if (!hostPid) {
       hostPid = process.ppid;
-      const parent = await parentEnvironment(hostPid);
+      const parent = await startedWith(hostPid);
       legacyHostEntry = parent.args.find((arg) => arg.endsWith('/host.js'));
       if (
         !legacyHostEntry ||
@@ -597,7 +607,7 @@ export async function runMachineUpdate(limits = UPDATE_LIMITS): Promise<void> {
   try {
     const transaction = await readJson<UpdateTransaction>(path);
     if (!transaction) return;
-    if (transaction.pid !== process.pid && alive(transaction.pid))
+    if (transaction.pid !== process.pid && await isMachineProcess(root, transaction.pid))
       throw new Error('An updater still owns the transaction');
     await verifyMachine(transaction.candidate);
     updateEvent('begin', { phase: transaction.phase, candidate: transaction.candidate.releaseSha, predecessor: transaction.predecessor.releaseSha });
@@ -611,6 +621,7 @@ export async function runMachineUpdate(limits = UPDATE_LIMITS): Promise<void> {
           initialMachineManifestHash: process.env.GITSPACE_INITIAL_MACHINE_MANIFEST_HASH!,
         })
       : null;
+    let startingCandidate = false;
     try {
       // The updater before this one ended after the host it started came to serve.
       const started = transaction.phase === 'starting' && transaction.successorPid !== undefined && await serves(root, transaction.candidate, transaction.successorPid);
@@ -644,13 +655,14 @@ export async function runMachineUpdate(limits = UPDATE_LIMITS): Promise<void> {
         updateEvent('checkpointed');
       }
       if ((transaction.phase === 'starting' && !started) || transaction.phase === 'rollback')
-        throw new Error(transaction.error ?? 'Recovering interrupted complete machine activation');
+        throw new Error(transaction.error ?? 'The update was cut short while the release started');
       if (transaction.phase !== 'committed') {
         if (!started) {
           transaction.phase = 'starting';
           await atomicJson(path, transaction);
           await atomicJson(join(root, 'machine-selection.json'), transaction.candidate);
           updateEvent('starting');
+          startingCandidate = true;
           await startHost(root, transaction.candidate, transaction, limits);
         }
         await atomicJson(join(root, 'host-selection.json'), transaction.candidate);
@@ -663,20 +675,19 @@ export async function runMachineUpdate(limits = UPDATE_LIMITS): Promise<void> {
       // commit writes it too. Before the commit is durable it names the predecessor's, which a rollback keeps.
       if (transaction.phase === 'committed' && transaction.runtimeSelection) await atomicJson(join(dirname(root), 'runtime-selection.json'), transaction.runtimeSelection);
       if (transaction.phase === 'committed' && (!transaction.successorPid || !alive(transaction.successorPid))) {
+        startingCandidate = true;
         await startHost(root, transaction.candidate, transaction, limits);
       }
+      // What an earlier update counted is over.
+      await rm(join(root, UPDATE_FAILURE), { force: true });
     } catch (error) {
       transaction.error = String(error);
       updateEvent('failed', { phase: transaction.phase, error: transaction.error });
       // Retirement failure must never turn a still-running predecessor into a second writer.
       if (transaction.phase === 'prepared' && !transaction.stopRequested) {
         await migration?.rollback();
-        await atomicJson(join(root, 'machine-update-failure.json'), {
-          sha: transaction.candidate.releaseSha,
-          hash: transaction.candidate.hash,
-          error: String(error),
-          at: new Date().toISOString(),
-        } satisfies MachineUpdateFailure);
+        // The machine runs on as it was: nothing of the release was tried.
+        await atomicJson(join(root, UPDATE_FAILURE), await countedFailure(root, transaction.candidate, String(error)));
         await rm(path, { force: true });
         return;
       }
@@ -685,17 +696,14 @@ export async function runMachineUpdate(limits = UPDATE_LIMITS): Promise<void> {
       const goingBack = transaction.phase === 'rollback';
       const waiting = hostWaitingSchema.nullable().catch(null).parse(await readJson(join(root, 'host-waiting.json')));
       const waitedFor = waiting !== null && waiting.pid === transaction.successorPid ? waiting.why : null;
-      const failurePath = join(root, 'machine-update-failure.json');
-      const recorded = machineUpdateFailureSchema.nullable().catch(null).parse(await readJson(failurePath));
-      const before = recorded?.hash === transaction.candidate.hash ? recorded : null;
-      // An interrupted way back recorded the failure already.
-      const failure: MachineUpdateFailure = goingBack && before !== null ? before : {
-        sha: transaction.candidate.releaseSha,
-        hash: transaction.candidate.hash,
-        error: waitedFor === null ? String(error) : `GitSpace did not answer while the release started: ${waitedFor}`,
-        at: new Date().toISOString(),
-        ...(waitedFor === null ? {} : { unanswered: (before?.unanswered ?? 0) + 1 }),
-      };
+      const { candidate } = transaction;
+      const recorded = await updateFailure(root);
+      // An interrupted way back recorded the failure already. Only a release that was started and did not come up failed
+      // by itself.
+      const failure: MachineUpdateFailure = goingBack && recorded?.hash === candidate.hash ? recorded
+        : waitedFor !== null ? await countedFailure(root, candidate, `GitSpace did not answer while the release started: ${waitedFor}`)
+          : startingCandidate ? { sha: candidate.releaseSha, hash: candidate.hash, error: String(error), at: new Date().toISOString() }
+            : await countedFailure(root, candidate, String(error));
       transaction.phase = 'rollback';
       updateEvent('rollback');
       // Nothing else brings this machine back, so the way back is repeated until the predecessor runs.
@@ -709,7 +717,7 @@ export async function runMachineUpdate(limits = UPDATE_LIMITS): Promise<void> {
           await migration?.rollback();
           if (transaction.legacyHostEntry) await rm(join(root, 'host-selection.json'), { force: true });
           else await atomicJson(join(root, 'host-selection.json'), transaction.predecessor);
-          await atomicJson(failurePath, failure);
+          await atomicJson(join(root, UPDATE_FAILURE), failure);
           await startHost(root, transaction.predecessor, transaction, { readyMs: limits.readyMs, waitMs: Infinity }, Boolean(transaction.legacyHostEntry));
           break;
         } catch (again) {

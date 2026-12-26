@@ -1,7 +1,7 @@
 import { Result, TaggedError } from 'better-result';
 import { RuntimeGitCheckpointSchema } from '@gitspace/protocol-runtime/workspace-controls';
 import { z } from 'zod';
-import { hasSnapshotConflictMarkers, isCleanSnapshotContent, isSnapshotTextEntry, readSnapshotText } from './artifacts-merge.js';
+import { hasSnapshotConflictMarkers, isCleanSnapshotContent, isSnapshotTextEntry, MACHINE_COPY, readSnapshotText } from './artifacts-merge.js';
 import { artifactsPushRefusal, collectBytes, sameGitLfsSnapshot, smallerArtifactsPush, streamBytes } from '@gitspace/protocol-workspace';
 
 export type RuntimeGitCheckpoint = z.infer<typeof RuntimeGitCheckpointSchema>;
@@ -706,6 +706,17 @@ export async function writeArtifactsSnapshot(repo: Pick<ArtifactsRepo, 'readComm
       input.objects?.keepTree(oid, entries);
       return entries;
     };
+    /** Whether a file of this snapshot, one written here or one the repository holds, has conflict markers. */
+    const marked = async (hash: string, type: 'blob' | 'commit', mode: string): Promise<boolean> => {
+      if (!isSnapshotTextEntry({ type, mode })) return false;
+      input.signal?.throwIfAborted();
+      const blob = oids.has(hash)
+        ? new Blob([Uint8Array.from((await git.readBlob({ fs, dir, oid: hash })).blob)])
+        : await repo.readBlob(hash);
+      if (!blob) throw new Error(`Missing snapshot blob ${hash}`);
+      const content = await readSnapshotText(blob);
+      return content !== null && hasSnapshotConflictMarkers(content);
+    };
     const editTree = async (oid: string | undefined, edits: SnapshotMutation[], tracked: boolean, prefix = ''): Promise<string> => {
       const entries = new Map((oid ? await loadTree(oid) : []).map(entry => [entry.name, { mode: entry.mode, path: entry.name, oid: entry.hash, type: entry.type === 'tree' ? 'tree' as const : entry.type === 'gitlink' ? 'commit' as const : 'blob' as const }]));
       const groups = new Map<string, SnapshotMutation[]>();
@@ -745,6 +756,15 @@ export async function writeArtifactsSnapshot(repo: Pick<ArtifactsRepo, 'readComm
           else entries.set(name, { mode: '40000', path: name, oid: child, type: 'tree' });
         }
       }
+      // Deleting the last copy of the machine's version keeps the cloud's: the conflict is settled, unless the file
+      // itself holds markers.
+      if (!input.machine && !tracked) for (const edit of edits) {
+        const name = edit.content === null && !edit.oid ? MACHINE_COPY.exec(edit.path)?.[1] : undefined;
+        if (name === undefined || name.includes('/') || prefix + name === 'HEAD' || !markerConflicts.has(prefix + name)) continue;
+        if ([...entries.keys()].some(other => MACHINE_COPY.exec(other)?.[1] === name)) continue;
+        const kept = entries.get(name);
+        if (!kept || kept.type === 'tree' || !await marked(kept.oid, kept.type, kept.mode)) markerConflicts.delete(prefix + name);
+      }
       const tree = await git.writeTree({ fs, dir, tree: [...entries.values()] });
       if (tree !== oid) oids.add(tree);
       const listed = [...entries.values()].map((entry): ArtifactsTreeEntry => ({ name: entry.path, hash: entry.oid, mode: entry.mode, type: entry.type === 'tree' ? 'tree' : entry.type === 'commit' ? 'gitlink' : entry.mode === '120000' ? 'symlink' : entry.mode === '100755' ? 'exec' : 'blob' }));
@@ -766,14 +786,7 @@ export async function writeArtifactsSnapshot(repo: Pick<ArtifactsRepo, 'readComm
           for (const entry of await loadTree(tree)) {
             const path = prefix + entry.name;
             if (entry.type === 'tree') { await scan(entry.hash, `${path}/`, ancestors); continue; }
-            if (path === 'HEAD' || !isSnapshotTextEntry({ type: entry.type === 'gitlink' ? 'commit' : 'blob', mode: entry.mode })) continue;
-            input.signal?.throwIfAborted();
-            const blob = oids.has(entry.hash)
-              ? new Blob([Uint8Array.from((await git.readBlob({ fs, dir, oid: entry.hash })).blob)])
-              : await repo.readBlob(entry.hash);
-            if (!blob) throw new Error(`Missing snapshot blob ${entry.hash}`);
-            const content = await readSnapshotText(blob);
-            if (content !== null && hasSnapshotConflictMarkers(content)) markerConflicts.add(path);
+            if (path !== 'HEAD' && await marked(entry.hash, entry.type === 'gitlink' ? 'commit' : 'blob', entry.mode)) markerConflicts.add(path);
           }
         } finally { ancestors.delete(tree); }
       };

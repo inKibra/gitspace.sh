@@ -139,6 +139,19 @@ describe('platformHost', () => {
     });
   });
 
+  test('an unhealthy Worker the platform could not put back is named as what runs', async () => {
+    const unhealthy = { sha: 'release-sha', healthy: false, revertedTo: null, appliedMigrationTag: null, startupTimeMs: 40 };
+    const answer = async (body: Record<string, unknown>) => {
+      const bound: PlatformEnv = { ...env, TENANT_ID: TENANT, PLATFORM_URL: PLATFORM, PLATFORM_TOKEN: TOKEN };
+      bound.PLATFORM_SERVICE = { fetch: () => Promise.resolve(Response.json(body)), connect: () => { throw new Error('unused'); } };
+      return platformHost(bound).releases.swap(deploy);
+    };
+    expect(await answer({ ...unhealthy, leftRunning: 'release-sha' })).toEqual({ status: 'failed', startupTimeMs: 40, runs: 'release-sha', error: 'release-sha did not pass its health check, and the Worker from before could not be put back, so release-sha is what runs now. Launch a release again' });
+    expect(await answer({ ...unhealthy, leftRunning: 'before' })).toEqual({ status: 'failed', startupTimeMs: 40, runs: 'before', error: 'release-sha did not pass its health check, and neither did before, which was put back. Launch a release again' });
+    // A platform that does not say.
+    expect(await answer(unhealthy)).toEqual({ status: 'failed', startupTimeMs: 40, error: 'Platform reported release-sha unhealthy' });
+  });
+
   test('inbound is the platform token', () => {
     expect(platform(true).host.inbound).toEqual({ token: TOKEN });
   });

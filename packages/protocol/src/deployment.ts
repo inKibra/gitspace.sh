@@ -505,6 +505,9 @@ export const platformDeployResponseSchema = z.object({
   /** Startup Cloudflare measured for the uploaded `sha` (`result.startup_time_ms`); null when it did not report one.
    * Absent from platforms that predate it and from outcomes they stored. */
   startupTimeMs: z.number().nonnegative().nullable().optional(),
+  /** The script left running when `sha` is unhealthy and nothing healthy was restored: `sha` itself when the previous
+   * script could not be uploaded, else the previous one. Absent from platforms that predate it. */
+  leftRunning: z.string().optional(),
 });
 export type PlatformDeployResponse = z.infer<typeof platformDeployResponseSchema>;
 

@@ -28,7 +28,7 @@ import { approvedBrowserSites, browserOriginHash, browserOriginMatches } from '@
 import { secureFillTab, type SecureInputRecord } from './secure-input.js';
 import { createAccountWorkspaceRuntime, dispatchRuntimeAttachment, ensureProjectCodeRepository } from './account-runtime-host.js';
 import { CreditSettleOutbox, createCreditSettleTable } from './gitspace-credits.js';
-import { claimMcpHostCall, savedToolDispatch, sentLifecycleRuns } from './runtime-services.js';
+import { claimMcpHostCall, savedToolDispatch, sentLifecycleRuns, toolDispatchOver } from './runtime-services.js';
 import { RuntimeMcpHostCallInputSchema, type RuntimeMcpHostCall } from '@gitspace/protocol-runtime/machine-controls';
 import { runtimeFailureReporter } from './runtime-failures.js';
 import { RuntimeSessionInputSchema, type PendingAskAnswer } from '@gitspace/protocol-runtime/session-controls';
@@ -66,7 +66,7 @@ import { assertPhaseMove, PHASE_LABEL, type GitLfsConfirmedObject, type Workspac
 import { RetainedLfsSnapshotSchema } from './git-lfs-retention.js';
 import { LifecycleRunRequestSchema, LifecycleRunSchema, emptyLifecycleState, environmentFailure, isLifecycleRunActive, lifecyclePhaseRetired, lifecycleRunOutcome, recordedLifecycleBindings, retiredLifecyclePhaseError, type EnvironmentFailure, type LifecycleActor, type LifecycleMutation, type LifecycleRun, type LifecycleRunLog, type LifecycleState } from '@gitspace/protocol-environment';
 import { forwardPosition } from './cloud-stack-status.js';
-import { originAccess, originReadCredentials } from './origin-access.js';
+import { cloudRemote, originAccess, originReadCredentials } from './origin-access.js';
 import { BudgetedDurableObject, WORKER_VERSION, type ReleaseRestart } from './storage-quarantine.js';
 import { createRuntimeStarts, RuntimeStartWaiting, START_SETTLE_MS, type RuntimeStarts } from './runtime-starts.js';
 import { SpaceApiController, type SpaceApiInvokeRequest, type SpaceApiInvokeResult, type SpaceApiDryRunResult, type VerifiedOidcCaller } from './space-api.js';
@@ -683,7 +683,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     step('project-repository');
     const reference = project.repositoryReference;
     const head = await code.resolveRef(source, `refs/heads/${branch}`)
-      ?? (reference === null ? null : await originAccess(this.env, reference).then(access => code.importSourceRef(projectCode(project.id), access.remote, `refs/heads/${branch}`, originReadCredentials(access))));
+      ?? (reference === null ? null : await originAccess(this.env, reference).then(access => code.importSourceRef(projectCode(project.id), cloudRemote(access, reference), `refs/heads/${branch}`, originReadCredentials(access))));
     if (!head) throw new Error(`Branch ${branch} does not exist in the project repository`);
     step('head');
     const metadata = await code.readCommit(source, head);
@@ -955,7 +955,8 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   }
 
   /** Permanent deletion of this workspace's runtime, attachments and placement. The tombstone is written before and
-   * survives the erase, so nothing reopens what this removes and an interrupted deletion resumes. */
+   * survives the erase, so nothing reopens what this removes and an interrupted deletion resumes. Its machines can no
+   * longer read its assignments: they are told by the deletion that runs this, once the project records it. */
   private async erase(tombstone: WorkspaceMetadata): Promise<void> {
     writeWorkspaceMetadata(this.ctx.storage, tombstone);
     await this.retireBrowsers({ projectId: tombstone.projectId, workspaceId: tombstone.workspaceId });
@@ -981,7 +982,6 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     writeWorkspaceMetadata(this.ctx.storage, tombstone);
     this.cloudRuntime = null;
     this.cloudRuntimePublished = false;
-    await notifyMachines(this.env, attached, ['assignments'], tombstone);
   }
 
   /** The worktree a lifecycle change acts on, current with the project definition the caller read: a workspace whose
@@ -1692,9 +1692,9 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     return { algorithm, publicKey };
   }
 
-  /** Whose GitHub a machine's command uses (`runtime.repository.githubToken` with `attemptId`), for a dispatch this
-   * workspace keeps for that machine's attachment at its generation, sent with `github`: its `principal`, or null for a
-   * turn no person started, which is the team's. */
+  /** Whose GitHub a machine's command uses while it runs (`runtime.repository.githubToken` with `attemptId`), for a
+   * dispatch this workspace keeps for that machine's attachment at its generation, sent with `github`: its `principal`,
+   * or null for a turn no person started, which is the team's. */
   async runtimeAttemptPerson(raw: unknown): Promise<string | null> {
     const input = RuntimeIdentitySchema.extend({ machineId: z.string(), attachmentId: z.string(), generation: z.number().int().nonnegative(), attemptId: z.string().min(1) }).parse(raw);
     // Opening the runtime opens the kept dispatches.
@@ -1703,11 +1703,12 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     if (!dispatch?.github || dispatch.machineId !== input.machineId || dispatch.attachmentId !== input.attachmentId || dispatch.generation !== input.generation) {
       throw new Error('This command was not sent to reach GitHub by its attempt');
     }
+    if (toolDispatchOver(this.ctx.storage, dispatch)) throw new Error('This command has ended, so it gets no GitHub token any more');
     return dispatch.principal?.principalId ?? null;
   }
 
-  /** The person and cleared shells a machine's command was sent with (`runtime.dispatch.secrets`): the `principal` and
-   * `shells` of a dispatch this workspace keeps for that machine's attachment at its generation. */
+  /** The person and cleared shells a machine's command was sent with (`runtime.dispatch.secrets`), while it runs: the
+   * `principal` and `shells` of a dispatch this workspace keeps for that machine's attachment at its generation. */
   async runtimeAttemptShells(raw: unknown): Promise<{ principalId: string; shells: string[] }> {
     const input = RuntimeIdentitySchema.extend({ machineId: z.string(), attachmentId: z.string(), generation: z.number().int().nonnegative(), attemptId: z.string().min(1) }).parse(raw);
     // Opening the runtime opens the kept dispatches.
@@ -1716,6 +1717,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     if (!dispatch?.shells || !dispatch.principal || dispatch.machineId !== input.machineId || dispatch.attachmentId !== input.attachmentId || dispatch.generation !== input.generation) {
       throw new Error('This command was not sent with cleared shells');
     }
+    if (toolDispatchOver(this.ctx.storage, dispatch)) throw new Error('This command has ended, so it gets no secrets any more');
     return { principalId: dispatch.principal.principalId, shells: dispatch.shells };
   }
 
@@ -2195,7 +2197,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
 
   /** The tools a plugin has for `principalId`, whose own connections it may be one of, or for the team. */
   async runtimeDiscoverMcp(raw: unknown) {
-    const input = RuntimeIdentitySchema.extend({ requestId: z.string().min(1), principalId: z.string().min(1).optional(), args: z.object({ connectionId: z.string().min(1) }) }).parse(raw);
+    const input = RuntimeIdentitySchema.extend({ requestId: z.string().min(1), principalId: z.string().min(1).optional(), args: z.object({ connectionId: z.string().min(1), name: z.string().min(1).optional() }) }).parse(raw);
     await this.runtimeAccess(input, true);
     const runtime = await this.getRuntime(input);
     const asker = discoveryAskerKey(input.requestId);

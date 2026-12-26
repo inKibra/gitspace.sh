@@ -132,6 +132,10 @@ export function hasSnapshotConflictMarkers(text: string): boolean {
   return /^(?:<<<<<<< cloud|\|\|\|\|\|\|\| base|>>>>>>> machine)\r?$/mu.test(text);
 }
 
+/** The name a merge gives the machine's version of a file it cannot mark, beside the cloud's: the conflicted path, then
+ * the machine's snapshot. */
+export const MACHINE_COPY = /^(.+)\.gitspace-machine-[^/]+$/u;
+
 /** Replaces every conflict region written by `mergeSnapshotText` with one side. Text outside regions is kept. */
 export function resolveSnapshotConflictText(text: string, keep: 'cloud' | 'machine'): string {
   let section: 'outside' | 'cloud' | 'base' | 'machine' = 'outside';
@@ -219,6 +223,19 @@ export async function planSnapshotMerge(repo: Reader, base: RuntimeGitCheckpoint
     if (path === 'HEAD') return;
     if (marked) introduced.add(path);
     else if (conflicts.has(path)) resolved.add(path);
+  };
+  /** A recorded conflict whose copies of the machine's version the machine deleted keeps the cloud's version, so it is
+   * resolved: once no copy is left beside the file, and the file itself holds no markers. */
+  const settleDeletedCopies = async (changes: ReadonlyArray<{ path: string; before?: Entry; after?: Entry }>) => {
+    const deleted = changes.filter(change => !change.after && conflicts.has(MACHINE_COPY.exec(change.path)?.[1] ?? ''));
+    if (!deleted.length) return;
+    const held = new Map(await inventory(cloud.worktreeTree));
+    // A copy the cloud changed since stays, as a conflict of its own.
+    for (const { path, before } of deleted) if (same(before, held.get(path))) held.delete(path);
+    const copied = new Set([...held.keys()].map(path => MACHINE_COPY.exec(path)?.[1]));
+    for (const target of new Set(deleted.map(change => MACHINE_COPY.exec(change.path)?.[1] ?? ''))) {
+      if (!copied.has(target) && !introduced.has(target)) updateMarkers(target, await entryHasMarkers(held.get(target)));
+    }
   };
   /** What a layer merge reads: full inventories when every path is rescanned (a forced publication), otherwise only the
    * paths that changed from the base on either side, each with its entry on all three sides. */
@@ -313,6 +330,7 @@ export async function planSnapshotMerge(repo: Reader, base: RuntimeGitCheckpoint
     if (!tracked) throw new Error('Missing tracked merge snapshot');
     const changes = await changedSnapshotEntries(repo, base.worktreeTree, machine.worktreeTree);
     await eachLimited(changes, READ_CONCURRENCY, async change => updateMarkers(change.path, await machineHasMarkers(change.path, change.after)));
+    await settleDeletedCopies(changes);
     for (const path of resolved) conflicts.delete(path);
     for (const path of introduced) conflicts.add(path);
     return { forcePublication: false, mutations: [], conflicts: [...conflicts].sort(), adopt: { worktreeTree: machine.worktreeTree, indexTree: machine.indexTree, trackedTree: tracked.treeHash }, machine: merged };
@@ -320,6 +338,7 @@ export async function planSnapshotMerge(repo: Reader, base: RuntimeGitCheckpoint
   const trackedTrees = await Promise.all([base, cloud, machine].map(checkpoint => repo.readCommit(checkpoint.trackedWorktreeCommit)));
   if (!trackedTrees[0] || !trackedTrees[1] || !trackedTrees[2]) throw new Error('Missing tracked merge snapshot');
   const mutations = await layer(base.worktreeTree, cloud.worktreeTree, machine.worktreeTree, true);
+  if (conflicts.size) await settleDeletedCopies(await changedSnapshotEntries(repo, base.worktreeTree, machine.worktreeTree));
   const indexMutations = await layer(base.indexTree, cloud.indexTree, machine.indexTree);
   const trackedMutations = await layer(trackedTrees[0].treeHash, trackedTrees[1].treeHash, trackedTrees[2].treeHash);
   for (const path of resolved) conflicts.delete(path);

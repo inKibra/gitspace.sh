@@ -10,7 +10,7 @@ import { commandSandboxLabel, parseCommandSandbox, type CommandSandbox } from '@
 import { credentialProtocolBase64, type SignedCredentialAuthorityGrant } from '@gitspace/protocol/credential-vault';
 import { Command } from 'commander';
 import openBrowser from 'open';
-import { BrowserRelaySupervisor, CloudDataCheckpointBlobStore, CloudSpaceCheckpointAuthority, listMachineMcpEnv, machineMcpEnvRoot, setMachineMcpEnv, unsetMachineMcpEnv } from '@gitspace/account-machine';
+import { BrowserRelaySupervisor, CloudDataCheckpointBlobStore, CloudSpaceCheckpointAuthority, isMachineProcess, listMachineMcpEnv, machineMcpEnvRoot, setMachineMcpEnv, settleInterruptedUpdate, unsetMachineMcpEnv, verifyMachine } from '@gitspace/account-machine';
 import { SERVICE_TOKEN_MAX_TTL_S, SERVICE_TOKEN_MIN_TTL_S, ServiceTokenRequestSchema } from '@gitspace/protocol-environment';
 import { installRuntime } from './bootstrap.js';
 import { grantOperatorCredits } from './operator-credits.js';
@@ -82,9 +82,7 @@ async function savePrivateJson(path: string, value: unknown): Promise<void> {
 }
 /** The account's clock for every request this process signs. */
 const accountClock = createServerClock();
-function processIsRunning(pid: number): boolean {
-  try { process.kill(pid, 0); return true; } catch { return false; }
-}
+const ENVIRONMENT_ROOT = join(CONFIG_ROOT, 'machine');
 /** `url` and `waiting`: null for a host that serves (its URL is known since `host-ready.json`), else why its machine
  * still waits for the account. */
 interface RunningHost { pid: number; url: string | null; waiting: string | null }
@@ -105,19 +103,19 @@ async function runningHost(): Promise<RunningHost | null> {
       throw error;
     });
     const pid = Number(legacyRecord?.trim());
-    return Number.isSafeInteger(pid) && pid > 0 && processIsRunning(pid) ? { pid, url: null, waiting: null } : null;
+    return await isMachineProcess(ENVIRONMENT_ROOT, pid) ? { pid, url: null, waiting: null } : null;
   }
   const ready: unknown = JSON.parse(readyRecord);
   if (typeof ready !== 'object' || ready === null || !('pid' in ready) || !('url' in ready) || typeof ready.url !== 'string' || typeof ready.pid !== 'number' || !Number.isSafeInteger(ready.pid) || ready.pid <= 0) {
     throw new Error(`Invalid host readiness record ${HOST_READY_PATH}; no process was signalled.`);
   }
-  return processIsRunning(ready.pid) ? { pid: ready.pid, url: ready.url, waiting: null } : waitingHost();
+  return await isMachineProcess(ENVIRONMENT_ROOT, ready.pid) ? { pid: ready.pid, url: ready.url, waiting: null } : waitingHost();
 }
 /** The host whose machine waits for the account to answer before it serves (`host-waiting.json`). */
 async function waitingHost(): Promise<RunningHost | null> {
   const record: unknown = await Bun.file(HOST_WAITING_PATH).json().catch(() => null);
   if (typeof record !== 'object' || record === null || !('pid' in record) || typeof record.pid !== 'number' || !('why' in record) || typeof record.why !== 'string') return null;
-  return processIsRunning(record.pid) ? { pid: record.pid, url: null, waiting: record.why } : null;
+  return await isMachineProcess(ENVIRONMENT_ROOT, record.pid) ? { pid: record.pid, url: null, waiting: record.why } : null;
 }
 /** The live process of an update: its updater, which launches the successor host even after the bootstrap that found it
  * has exited, else the host it was starting when it ended. */
@@ -129,8 +127,10 @@ async function updateProcess(): Promise<number | null> {
   if (record === null) return null;
   const transaction: unknown = JSON.parse(record);
   if (typeof transaction !== 'object' || transaction === null) return null;
-  const pids = ['pid' in transaction ? transaction.pid : null, 'successorPid' in transaction ? transaction.successorPid : null];
-  return pids.find((pid): pid is number => typeof pid === 'number' && pid > 0 && processIsRunning(pid)) ?? null;
+  for (const pid of ['pid' in transaction ? transaction.pid : null, 'successorPid' in transaction ? transaction.successorPid : null]) {
+    if (typeof pid === 'number' && await isMachineProcess(ENVIRONMENT_ROOT, pid)) return pid;
+  }
+  return null;
 }
 async function selectedMachineRoot(runtimeRoot: string): Promise<string> {
   let source: string;
@@ -141,6 +141,25 @@ async function selectedMachineRoot(runtimeRoot: string): Promise<string> {
   const selected = JSON.parse(source) as { version?: number; path?: string };
   if (selected.version !== 1 || typeof selected.path !== 'string' || selected.path.length === 0) throw new Error('Invalid complete machine selection; your workspace data has not been changed.');
   return selected.path;
+}
+/** What to do when the files of the machine at `path` are damaged: the next start goes back to the installed runtime, or
+ * builds it anew when it is the damaged one, and the computer then follows its team's release again. */
+function damagedFiles(path: string): string {
+  const remove = [
+    // A machine built with its runtime is replaced with it, and any other alone.
+    ...(existsSync(join(dirname(path), 'host.js')) ? [dirname(path), join(CONFIG_ROOT, 'runtime-selection.json')] : [path, `${path}.manifest.json`]),
+    join(ENVIRONMENT_ROOT, 'host-selection.json'), UPDATE_TRANSACTION_PATH,
+  ];
+  return `the files of its release at ${path} are damaged. These three commands install it again; your workspaces and checkouts stay:\n  gitspace machine stop\n  rm -rf ${remove.map((file) => `'${file}'`).join(' ')}\n  gitspace machine start`;
+}
+/** Why the machine did not start, and what to do. `why`: what its processes said. */
+async function startProblem(why: string | undefined): Promise<string> {
+  const selection: unknown = await Bun.file(join(ENVIRONMENT_ROOT, 'host-selection.json')).json().catch(() => null);
+  if (typeof selection === 'object' && selection !== null && 'path' in selection && typeof selection.path === 'string' && 'hash' in selection && typeof selection.hash === 'string') {
+    const intact = await verifyMachine({ version: 1, path: selection.path, hash: selection.hash, releaseSha: null }).then(() => true, () => false);
+    if (!intact) return damagedFiles(selection.path);
+  }
+  return `${why ?? 'it gave no reason'}. Run gitspace machine start again; if that fails too, gitspace doctor checks this computer, and ${LOG_PATH} has the details.`;
 }
 const GIT_LFS_SETUP = 'Install Git LFS (https://git-lfs.com: `sudo apt install git-lfs`, `brew install git-lfs`, or the release binary) and run `git lfs install` once.';
 /** Whether Git LFS is set up the standard way for this user: the binary on PATH and its filter configured. GitSpace
@@ -170,9 +189,12 @@ async function startMachine(): Promise<void> {
   }
   const { path: runtimeRoot } = JSON.parse(await readFile(selectionPath, 'utf8')) as { path: string };
   const bun = join(runtimeRoot, 'bin', 'bun');
-  if (!existsSync(bun) || !existsSync(join(await selectedMachineRoot(runtimeRoot), 'machine-native.json'))) throw new Error('The selected machine runtime is incomplete. Run gitspace doctor to inspect the installation; your workspace data has not been changed.');
-  const environmentRoot = join(CONFIG_ROOT, 'machine');
-  await mkdir(environmentRoot, { recursive: true, mode: 0o700 });
+  await mkdir(ENVIRONMENT_ROOT, { recursive: true, mode: 0o700 });
+  // Before the runtime's own bootstrap reads the update: that one can be as old as this computer's installation.
+  await settleInterruptedUpdate(ENVIRONMENT_ROOT);
+  if (!existsSync(bun)) throw new Error(`Machine failed to start: ${damagedFiles(join(runtimeRoot, 'machine'))}`);
+  const selected = await selectedMachineRoot(runtimeRoot);
+  if (!existsSync(join(selected, 'machine-native.json'))) throw new Error(`Machine failed to start: ${damagedFiles(selected)}`);
   await rm(PID_PATH, { force: true });
   const log = openSync(LOG_PATH, 'a', 0o600);
   let offset = statSync(LOG_PATH).size;
@@ -181,7 +203,7 @@ async function startMachine(): Promise<void> {
     env: {
       ...process.env,
       PATH: `${join(runtimeRoot, 'bin')}${delimiter}${process.env.PATH ?? ''}`,
-      GITSPACE_ENVIRONMENT_ROOT: environmentRoot,
+      GITSPACE_ENVIRONMENT_ROOT: ENVIRONMENT_ROOT,
       GITSPACE_BUNDLE_ROOT: runtimeRoot,
       GITSPACE_MACHINE_PID_PATH: PID_PATH,
       GITSPACE_MACHINE_ID: config.machine.id,
@@ -212,7 +234,7 @@ async function startMachine(): Promise<void> {
     const deadline = Date.now() + 180_000;
     while (Date.now() < deadline) {
       // Sample the bootstrap first: a recovery successor becomes ready before the bootstrap that launched it exits.
-      const starting = processIsRunning(child.pid) || await updateProcess() !== null;
+      const starting = (child.exitCode === null && child.signalCode === null) || await updateProcess() !== null;
       const host = await runningHost();
       const { bytesRead } = await reader.read(bytes, 0, bytes.length, offset);
       offset += bytesRead;
@@ -222,7 +244,7 @@ async function startMachine(): Promise<void> {
         console.log(`Machine runtime ready (pid ${host.pid}). Check its connection in ${config.accountUrl}`);
         return;
       }
-      if (!host && !starting) throw new Error(`Machine failed to start. See ${LOG_PATH}`);
+      if (!host && !starting) throw new Error(`Machine failed to start: ${await startProblem(/^error: (.+)$/mu.exec(recent)?.[1])}`);
       await Bun.sleep(500);
     }
     const waiting = (await runningHost())?.waiting;
@@ -230,7 +252,12 @@ async function startMachine(): Promise<void> {
       console.log(`The machine is starting, and GitSpace does not answer yet (${waiting}). It asks again until it does; gitspace machine status shows when it runs.`);
       return;
     }
-    throw new Error(`The machine is still starting. Check gitspace machine status and ${LOG_PATH}; no process was killed.`);
+    // The way back is repeated until it works; its last failure says what stands in its way.
+    const again = /"stage":"rollback-again","error":"(?:Error: )?((?:[^"\\]|\\.)*)"/gu;
+    const last = [...recent.matchAll(again)].at(-1)?.[1];
+    throw new Error(last === undefined
+      ? `The machine is still starting. gitspace machine status shows when it runs. If it does not, run gitspace machine stop, then gitspace machine start; the log is ${LOG_PATH}. No process was killed.`
+      : `The machine has not started yet and tries again by itself: ${await startProblem(last)}`);
   } finally { await reader.close(); }
 }
 async function stopMachine(): Promise<void> {
@@ -244,9 +271,8 @@ async function stopMachine(): Promise<void> {
     if (pid === null) break;
     if (Date.now() >= deadline) throw new Error(`Machine ${pid} has not stopped. Inspect ${LOG_PATH}; it has not been force-killed.`);
     if (!signalled.has(pid)) {
-      try { process.kill(pid, 'SIGTERM'); } catch (error) {
-        if (!(error instanceof Error && 'code' in error && error.code === 'ESRCH')) throw error;
-      }
+      // Asked just before: the process seen a moment ago can have ended, and its pid be another's.
+      if (await isMachineProcess(ENVIRONMENT_ROOT, pid)) process.kill(pid, 'SIGTERM');
       signalled.add(pid);
     }
     await Bun.sleep(250);

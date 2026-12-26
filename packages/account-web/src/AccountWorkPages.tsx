@@ -421,14 +421,14 @@ export function ProjectRepositories({ project, operations, onSetBaseBranch, mach
               <ProjectRepositoryRow project={project} url={repository.url} />
               <ProjectBaseBranchRow project={project} operations={operations} onSetBaseBranch={onSetBaseBranch} />
             </>}
-        {repository.url === null ? null : <SettingRow label="Reached" hint="How GitSpace reads this repository: itself (public, or through your GitHub App), through one of your machines with the team SSH key, or not yet."
+        {repository.url === null ? null : <SettingRow label="Reached" hint="How GitSpace reads this repository: itself (public, or through your GitHub App), through one of your machines with that machine’s SSH key, or not yet."
           value={access.state === 'ready'
             ? <span className="flex items-center gap-2"><Badge variant="dot" size="compact" color="green">GitSpace Cloud</Badge><span className="text-caption text-muted-foreground">Public, or through your GitHub App</span></span>
             : bridged
-              ? <span className="flex items-center gap-2"><Badge variant="dot" size="compact" color={bridged.online ? 'green' : 'amber'}>Through {bridged.label}</Badge><span className="text-caption text-muted-foreground">{bridged.online ? 'A machine with the team SSH key' : `Origin sync paused: ${bridged.label} is offline`}</span></span>
+              ? <span className="flex items-center gap-2"><Badge variant="dot" size="compact" color={bridged.online ? 'green' : 'amber'}>Through {bridged.label}</Badge><span className="text-caption text-muted-foreground">{bridged.online ? 'With that machine’s SSH key' : `Origin sync paused: ${bridged.label} is offline`}</span></span>
               : walled
                 ? <Badge variant="dot" size="compact" color="amber">Not reachable</Badge>
-                : <span className="flex items-center gap-2"><Badge variant="dot" size="compact" color="amber">Needs a machine</Badge><span className="text-caption text-muted-foreground">Attach a machine with the team SSH key to sync its origin</span></span>}
+                : <span className="flex items-center gap-2"><Badge variant="dot" size="compact" color="amber">Needs a machine</Badge><span className="text-caption text-muted-foreground">Attach a machine whose SSH key can read it to sync its origin</span></span>}
           actions={!walled && !bridged && access.state === 'needs-machine' ? <Button variant="ghost" size="compact" onClick={onAttachMachine}>Attach a machine</Button> : null} />}
         {walled ? <div className="py-3"><RepositoryAccessCard access={walled} copy={{ machines, onCopy: async (machineId, progress) => { await copyProjectInAndAttach(project.id, machineId, progress); setReads((count) => count + 1); } }}
           onInstall={() => startProjectGitHubInstall(project.id)} onOpenSettings={() => navigateProductUrl(settingsUrl('github'))} onAttachMachine={onAttachMachine} /></div> : null}

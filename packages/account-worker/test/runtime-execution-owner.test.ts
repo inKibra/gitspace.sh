@@ -8,7 +8,7 @@ import { PROCESS_CONTROL_UNADMITTED, RuntimeAttachmentSchema, RuntimeGitCheckpoi
 import { credentialProtocolBase64 } from '@gitspace/protocol';
 import { ArtifactsCodeStore, createToolResultStore, createWorkspaceRuntime, type WorkspaceRuntime, type WorkspaceRuntimeOptions } from '@gitspace/runtime-workspace-do';
 import { z } from 'zod';
-import { createRuntimeServices } from '../src/runtime-services.js';
+import { createRuntimeServices, savedToolDispatch, toolDispatchOver } from '../src/runtime-services.js';
 import { spaceContextName } from '../src/account-objects.js';
 import type { WorkspaceEnvironment } from '../src/space-environment.js';
 import { InspectorCloudArtifacts, readInspectorContext } from '../src/account-inspector-data.js';
@@ -752,6 +752,44 @@ test('every bash dispatch reaches GitHub by its attempt, whoever holds it, only 
       await recordPrompt(ctx.storage, runtime, { requestId: 'automation:nightly', text: 'Nightly run', steer: false, actor: SYSTEM_TURN_ACTOR, ...identity }, () => run(String(root.id), 'automation:nightly'));
       expect(await sent()).toEqual({ person: undefined, github: { mode: 'person' } });
     } finally { machine.mockRestore(); await runtime.snapshot(); await runtime.harness.close(BACKGROUND_CONTEXT); }
+  });
+});
+
+test('a bash command is over once its machine answers, it is told to stop, or its deadline passes; one whose machine stopped answering is not', async () => {
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`command-over:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, services, root, identity } = await ownerFixture(instance, ctx);
+    const cache = RuntimeAttachmentSchema.parse({ ...identity, attachmentId: 'over-cache', machineId: 'over-machine', generation: 1, state: 'ready', checkout: { kind: 'shared', branch: 'main' }, capabilities: ['bash'], updatedAt: new Date().toISOString(), online: true });
+    ctx.storage.sql.exec('INSERT OR REPLACE INTO runtime_attachments(id,record,secret) VALUES(?,?,?)', cache.attachmentId, JSON.stringify(cache), 'fixture');
+    const over = (attemptId: string) => {
+      const dispatch = savedToolDispatch(ctx.storage, attemptId);
+      return dispatch && toolDispatchOver(ctx.storage, dispatch);
+    };
+    const controller = new AbortController();
+    const whileRunning: Array<boolean | null> = [];
+    const machine = vi.spyOn(runtime.attachments, 'execute').mockImplementation(async (dispatch, signal) => {
+      const answer = { requestId: dispatch.requestId, attemptId: dispatch.attemptId, content: [] };
+      if (!['answered', 'refused', 'lost', 'stopped'].includes(dispatch.attemptId)) return { ...answer, status: 'completed' };
+      whileRunning.push(over(dispatch.attemptId));
+      if (dispatch.attemptId === 'refused') return { ...answer, status: 'failed', error: { code: 'EXIT', message: 'Exit code: 1' } };
+      if (dispatch.attemptId === 'lost') return { ...answer, status: 'interrupted' };
+      if (dispatch.attemptId === 'stopped') { controller.abort(new Error('Cancelled')); signal.throwIfAborted(); }
+      return { ...answer, status: 'completed' };
+    });
+    const bash = async (attemptId: string, signal?: AbortSignal) => (await services.tools.invoke({ tool: 'bash', args: { command: 'git push' }, conversationId: String(root.id), taskId: 'proof', requestId: attemptId, attemptId, replay: 'unsafe', signal })).status;
+    try {
+      expect([await bash('answered'), await bash('refused'), await bash('lost'), await bash('stopped', controller.signal)]).toEqual(['completed', 'failed', 'interrupted', 'interrupted']);
+      expect(whileRunning).toEqual([false, false, false, false]);
+      expect(['answered', 'refused', 'lost', 'stopped'].map(over)).toEqual([true, true, false, true]);
+      // Its machine stops it at its deadline.
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.parse(savedToolDispatch(ctx.storage, 'lost')?.deadlineAt ?? '') - 1 });
+      expect(over('lost')).toBe(false);
+      vi.setSystemTime(Date.now() + 1);
+      expect(over('lost')).toBe(true);
+      vi.useRealTimers();
+      expect(over('lost')).toBe(false);
+      await services.operations.cancel('lost');
+      expect(over('lost')).toBe(true);
+    } finally { vi.useRealTimers(); machine.mockRestore(); await runtime.harness.close(BACKGROUND_CONTEXT); }
   });
 });
 

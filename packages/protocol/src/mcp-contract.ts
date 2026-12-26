@@ -367,6 +367,8 @@ export const ProjectMcpGrantViewCodec = wire.object({
   updatedAt: wire.date,
 });
 const JsonObjectCodec = wire.serializable((value): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value), { id: 'gitspace/mcp-json-object/v1', jsonSchema: richObjectJsonSchema });
+/** A tool `mcp.discover` found. Its schemas and hints are null in a listing, which holds names and short descriptions
+ * only: discovering that one tool (`tool`) reads them. */
 export const DiscoveredMcpToolViewCodec = wire.object({
   connectionId: wire.string,
   connectionLabel: wire.string,
@@ -374,7 +376,7 @@ export const DiscoveredMcpToolViewCodec = wire.object({
   name: wire.string,
   ompToolName: wire.string,
   description: wire.nullable(wire.string),
-  inputSchema: JsonObjectCodec,
+  inputSchema: wire.nullable(JsonObjectCodec),
   outputSchema: wire.nullable(JsonObjectCodec),
   readOnly: wire.nullable(wire.boolean),
   destructive: wire.nullable(wire.boolean),

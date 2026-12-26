@@ -586,8 +586,16 @@ describe('POST /__platform/tenants/:tenant/deploy', () => {
     await publishDefault('a'.repeat(40), ['v1']);
     const token = await mintToken('golf');
     const result = await deploy('golf', token, 'unhealthy', ['v1'], 'nope');
-    expect(result).toEqual({ sha: 'unhealthy', healthy: false, revertedTo: null, appliedMigrationTag: 'v1', startupTimeMs: null });
+    expect(result).toEqual({ sha: 'unhealthy', healthy: false, revertedTo: null, appliedMigrationTag: 'v1', startupTimeMs: null, leftRunning: 'unhealthy' });
     expect(uploads).toHaveLength(1);
+  });
+
+  it('names the previous script as what it left running when that one, put back, fails its probe too', async () => {
+    const token = await mintToken('sierra');
+    expect((await deploy('sierra', token, 'good', ['v1'])).healthy).toBe(true);
+    probeVersions.set(`${env.DISPATCH_NAMESPACE}-tenant-sierra`, Array<string>(100).fill('stale'));
+    expect(await deploy('sierra', token, 'bad', ['v1'])).toMatchObject({ sha: 'bad', healthy: false, revertedTo: null, leftRunning: 'good' });
+    expect(scripts.get(`${env.DISPATCH_NAMESPACE}-tenant-sierra`)).toBe(bundleSource('good'));
   });
 
   it('records the startup Cloudflare measured for each upload, shows it in status, and warns from 700 ms', async () => {

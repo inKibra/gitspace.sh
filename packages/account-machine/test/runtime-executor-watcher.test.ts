@@ -44,6 +44,8 @@ async function watcherProof(run: (proof: {
   release(retired: boolean): Promise<void>;
   /** The workspaces of each retired-checkouts question the machine asked. */
   retiredAsked(): string[][];
+  /** The attachments the executor's `attached` hook named, each with its state. */
+  readyTold(): string[];
 }) => Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), 'gitspace-watcher-proof-'));
   const checkout = join(root, 'spaces', 'project', 'workspace');
@@ -104,12 +106,14 @@ async function watcherProof(run: (proof: {
     const lfs = async () => ({ store: { has: unavailable, put: unavailable, get: unavailable }, originEnvironment: async () => ({}) });
     // Every capture sets up its LFS publication while it runs; the human edit lands there.
     const publish = async () => { const action = captureAction; captureAction = undefined; await action?.(); return lfs(); };
+    const readyTold: string[] = [];
     const start = () => createMachineExecutor({ environmentRevision: async () => null,
       checkpointClock: clock,
       checkpointEvents: (_root, changed) => { watchers++; event = changed; return () => { watchers--; }; },
       environmentRoot: join(root, 'runtime'), managedSpaceRoot: join(root, 'spaces'), machineId: 'machine',
       cloud: new LocalCloud({ baseUrl: 'https://proof.invalid', userId: 'account', machineId: 'machine', signingPrivateKey: new Uint8Array(32) }),
       gitRemote: new LocalGitRemote({ credentials: unavailable }), prepareAttachment: async () => {}, lifecycleRetired: async () => false, originEnvironment: async () => ({}),
+      attached: local => { readyTold.push(`${local.attachment.attachmentId}:${local.attachment.state}`); },
       lfs: { read: lfs, publish },
       commitSnapshot: async (_local, candidate, previous) => {
         attempts.push(clock.now);
@@ -128,7 +132,7 @@ async function watcherProof(run: (proof: {
     runtime = await start();
     await clock.until(runtime.sync());
     uploads.length = 0; publications.length = 0; attempts.length = 0;
-    await run({ root, checkout, uploads, publications, runtime, clock, watcherCount: () => watchers, event: path => event(path), duringCapture: action => { captureAction = action; }, failCommits: (count, reason = 'internal error; reference = proof') => { refusals = count; refusal = reason; }, commitTimes: () => attempts, reattach: count => { readyRefusals = count; attachment = { ...attachment, state: 'attaching' }; }, attachmentState: () => attachment.state, retiredAsked: () => retiredAsked, release: async archived => {
+    await run({ root, checkout, uploads, publications, runtime, clock, watcherCount: () => watchers, event: path => event(path), duringCapture: action => { captureAction = action; }, failCommits: (count, reason = 'internal error; reference = proof') => { refusals = count; refusal = reason; }, commitTimes: () => attempts, reattach: count => { readyRefusals = count; attachment = { ...attachment, state: 'attaching' }; }, attachmentState: () => attachment.state, retiredAsked: () => retiredAsked, readyTold: () => readyTold, release: async archived => {
       listed = false; retired = archived;
       if (!runtime) throw new Error('The executor is not running');
       await clock.until(runtime.sync());
@@ -541,6 +545,41 @@ test('a released checkout whose workspace is still active stays on disk', () => 
   await Bun.sleep(50);
   expect(existsSync(join(checkout, 'tracked.txt'))).toBe(true);
   expect(runtime.journal.attachments().map(local => local.attachment.state)).toEqual(['detached']);
+}), 20_000);
+
+test('a released checkout whose workspace was active is asked about again by the next machine-wide read, and removed once the workspace is deleted', () => watcherProof(async ({ checkout, runtime, clock, release, retiredAsked }) => {
+  await release(false);
+  await eventually(() => retiredAsked().length === 1);
+  // One workspace's read, as each use of a workspace makes, asks nothing more.
+  await clock.until(runtime.sync({ projectId: 'project', workspaceId: 'workspace' }));
+  // Nothing signals a question that is not asked.
+  await Bun.sleep(50);
+  expect(retiredAsked()).toHaveLength(1);
+  await release(true);
+  await eventually(() => !existsSync(checkout));
+  expect(retiredAsked()).toHaveLength(2);
+}), 20_000);
+
+test('a released checkout kept for unsent work is not checked again by the next machine-wide read', () => watcherProof(async ({ checkout, release, retiredAsked }) => {
+  const warn = spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    await writeFile(join(checkout, 'notes.txt'), 'never synced\n');
+    await release(true);
+    await eventually(() => retiredAsked().length === 1);
+    await release(true);
+    await Bun.sleep(100);
+    expect(retiredAsked()).toHaveLength(1);
+  } finally { warn.mockRestore(); }
+}), 20_000);
+
+test('the attached hook is told of a checkout each time it is attached, and of nothing by a read that attaches none', () => watcherProof(async ({ clock, reattach, restart, readyTold }) => {
+  readyTold().length = 0;
+  reattach(0);
+  const runtime = await restart();
+  expect(new Set(readyTold())).toEqual(new Set(['watch-cache:ready']));
+  readyTold().length = 0;
+  await clock.until(runtime.sync());
+  expect(readyTold()).toEqual([]);
 }), 20_000);
 
 /** A commit on a new local branch `side`, off HEAD; HEAD and the files stay as synced. */

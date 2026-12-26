@@ -166,6 +166,13 @@ export function savedToolDispatch(storage: DurableObjectStorage, attemptId: stri
   return row ? RuntimeToolDispatchSchema.parse(JSON.parse(row.dispatch)) : null;
 }
 
+/** Whether a kept dispatch's command is over: its machine answered, was told to stop it, or has reached the deadline it
+ * stops the command at. */
+export function toolDispatchOver(storage: DurableObjectStorage, dispatch: RuntimeToolDispatch): boolean {
+  return Date.now() >= Date.parse(dispatch.deadlineAt)
+    || storage.sql.exec('SELECT 1 FROM runtime_host_dispatch WHERE id = ? AND ended_at IS NOT NULL', dispatch.attemptId).toArray().length > 0;
+}
+
 /** The lifecycle runs kept dispatches sent `machineId` for `principalId`, by their ids. A dispatch is kept long after its
  * run ended (`DISPATCH_KEEP_MS`). */
 export function sentLifecycleRuns(storage: DurableObjectStorage, machineId: string, principalId: string): string[] {
@@ -381,6 +388,10 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
   if (!ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(runtime_host_dispatch)').toArray().some(column => column.name === 'state_json')) {
     ctx.storage.sql.exec('ALTER TABLE runtime_host_dispatch ADD COLUMN state_json TEXT');
   }
+  // `ended_at`: when the machine answered the call, or was told to stop it (`toolDispatchOver`); null until then.
+  if (!ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(runtime_host_dispatch)').toArray().some(column => column.name === 'ended_at')) {
+    ctx.storage.sql.exec('ALTER TABLE runtime_host_dispatch ADD COLUMN ended_at INTEGER');
+  }
   ctx.storage.sql.exec('DELETE FROM runtime_host_dispatch WHERE expires_at < ?', Date.now());
   const selections = createDispatchSelector({ storage: ctx.storage, env, identity, runtime: options.runtime, environment: options.environment });
   const savedDispatch = (attemptId: string) => savedToolDispatch(ctx.storage, attemptId);
@@ -392,6 +403,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     ctx.storage.sql.exec('INSERT OR IGNORE INTO runtime_host_dispatch(id,dispatch,expires_at,state_json) VALUES(?,?,?,?)', dispatch.attemptId, JSON.stringify(dispatch), origin ? null : Date.parse(dispatch.deadlineAt) + DISPATCH_KEEP_MS, pin === null ? null : JSON.stringify(pin));
     ctx.storage.sql.exec('DELETE FROM runtime_host_dispatch WHERE expires_at < ?', Date.now());
   };
+  const dispatchEnded = (attemptId: string) => { ctx.storage.sql.exec('UPDATE runtime_host_dispatch SET ended_at = ? WHERE id = ? AND ended_at IS NULL', Date.now(), attemptId); };
   /** Replays follow the admitted dispatch; a new grep needs a ready machine. */
   function requireGrepMachine(attemptId: string): void {
     if (savedDispatch(attemptId) || selections.load(attemptId)) return;
@@ -637,7 +649,10 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       } else if (dispatch.requestId !== input.requestId || dispatch.conversationId !== input.conversationId || dispatch.taskId !== input.taskId || dispatch.replay !== input.replay || dispatch.tool !== (input.tool === 'checkpoint_code' ? 'checkpoint' : input.tool) || canonicalJson(dispatch.args) !== canonicalJson(input.args)) {
         throw new Error('Attempt identity was reused for a different operation');
       }
-      return settle(await options.runtime().attachments.execute(dispatch, controller.signal));
+      const result = await options.runtime().attachments.execute(dispatch, controller.signal);
+      // A machine that stopped answering may still run it, until its deadline.
+      if (result.status !== 'interrupted') dispatchEnded(input.attemptId);
+      return settle(result);
     } catch (error) {
       if (controller.signal.aborted) {
         // A command outlives the request that sent it: stopping the call stops the command on its machine explicitly.
@@ -652,8 +667,9 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       active.delete(input.attemptId);
     }
   }
-  /** Stops a bash command on its machine. */
+  /** Stops a bash command on its machine. It gets nothing more from here, whether or not the machine hears it. */
   function cancelMachineCommand(dispatch: RuntimeToolDispatch): Promise<RuntimeToolResult> {
+    dispatchEnded(dispatch.attemptId);
     const id = `job-cancel:${dispatch.attemptId}:${crypto.randomUUID()}`;
     return options.runtime().attachments.execute({ ...dispatch, requestId: id, attemptId: id, args: { op: 'cancel', attemptId: dispatch.attemptId }, deadlineAt: new Date(Date.now() + 30_000).toISOString(), replay: 'unsafe' }, AbortSignal.timeout(30_000));
   }

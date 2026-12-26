@@ -755,7 +755,7 @@ describe('GitHub App', () => {
     expect((await authority.getProject())?.remote).toBeNull();
 
     // Check origin from the cloud says who reads it.
-    await expect(refreshProjectRemote(env, env.ACCOUNT_ID, vault.id)).rejects.toThrow('only through a machine with the account SSH key');
+    await expect(refreshProjectRemote(env, env.ACCOUNT_ID, vault.id)).rejects.toThrow('only through a machine, with that machine\'s SSH key');
     // The branches a machine read are recorded without the cloud reading the origin; tracked ones it lacks are absent.
     const gone = `space-${crypto.randomUUID()}`;
     await authority.putWorkspace({ id: gone, projectId: vault.id, kind: 'worktree', name: 'Gone', branch: 'gone', phase: 'code', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });

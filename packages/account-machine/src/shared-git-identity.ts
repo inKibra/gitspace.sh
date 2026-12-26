@@ -3,7 +3,7 @@ import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { GitIdentityDocument, UserSettings } from '@gitspace/protocol';
-import type { MachineOriginAccess } from '@gitspace/protocol/github';
+import { githubRepositoryOf, type MachineOriginAccess } from '@gitspace/protocol/github';
 import { checkpointRepositories, extraRepoId, type CheckoutRepository, type LocalAttachment } from '@gitspace/runtime-machine';
 import { CloudSpaceAuthorityError } from './cloud-space-authority.js';
 import { CloudControlError } from './cloud-runtime-client.js';
@@ -195,10 +195,11 @@ export class SharedGitIdentityCoordinator {
   }
 
   /** First clone has no repository config yet; use the same account identity
-   *  that apply() installs for subsequent Git operations. `fetchOnly`: a team machine's, whose key never pushes. */
+   *  that apply() installs for subsequent Git operations. `fetchOnly`: a team machine's, whose key never pushes, and a
+   *  project copy's; off GitHub it offers the origin no key but this one. */
   gitEnvironment(repositoryUrl: string, fetchOnly = false): Record<string, string> {
     if (!this.identity) throw new Error('Shared Git identity is not initialized');
-    const environment: Record<string, string> = { GIT_SSH_COMMAND: this.sshCommand(fetchOnly), GIT_TERMINAL_PROMPT: '0' };
+    const environment: Record<string, string> = { GIT_SSH_COMMAND: this.sshCommand(fetchOnly, fetchOnly && githubRepositoryOf(repositoryUrl) === null), GIT_TERMINAL_PROMPT: '0' };
     return repositoryUrl.startsWith('https://github.com/') ? { ...environment, ...configEnvironment([[SSH_REWRITE, 'https://github.com/']]) } : environment;
   }
 
@@ -224,11 +225,13 @@ export class SharedGitIdentityCoordinator {
     };
   }
 
-  /** `ssh` with the machine's key, or, `fetchOnly`, through the team machine's command that refuses pushes. */
-  private sshCommand(fetchOnly: boolean): string {
+  /** `ssh` with the machine's key, or, `fetchOnly`, through the command that refuses pushes. `IdentitiesOnly` keeps the
+   *  computer's agent and default keys out, but a key its ssh configuration names is still offered: `onlyKey` reads no
+   *  configuration, so the machine's key is the only one the host sees. */
+  private sshCommand(fetchOnly: boolean, onlyKey: boolean): string {
     const quote = (path: string) => `'${path.replaceAll("'", "'\\''")}'`;
     const knownHosts = quote(`${JSON.stringify(this.knownHostsPath)} ~/.ssh/known_hosts`);
-    return `${fetchOnly ? quote(this.fetchOnlySshPath) : 'ssh'} -i ${quote(this.privateKeyPath)} -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${knownHosts}`;
+    return `${fetchOnly ? quote(this.fetchOnlySshPath) : 'ssh'}${onlyKey ? ' -F none' : ''} -i ${quote(this.privateKeyPath)} -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${knownHosts}`;
   }
 
   private applying: Promise<void> = Promise.resolve();
@@ -267,7 +270,8 @@ export class SharedGitIdentityCoordinator {
 
   /** The origin route of one repository of a checkout: a covered origin over HTTPS with installation tokens only, any
    *  other through the machine SSH key. On a team machine (`holderPush`) that key only fetches: a GitHub origin pushes
-   *  over HTTPS with the holder's token, and any other push is refused. Answers the access it applied. */
+   *  over HTTPS with the holder's token, and any other push is refused; an origin off GitHub is offered no other key.
+   *  Answers the access it applied. */
   private async route(checkout: LocalAttachment, target: CheckoutRepository): Promise<MachineOriginAccess> {
     const repository = target.root;
     const repoId = extraRepoId(checkout, target);
@@ -284,7 +288,7 @@ export class SharedGitIdentityCoordinator {
       await setConfig(repository, GITHUB_HTTP_PATH, 'true');
       return access;
     }
-    await setConfig(repository, 'core.sshCommand', this.sshCommand(access.holderPush !== undefined));
+    await setConfig(repository, 'core.sshCommand', this.sshCommand(access.holderPush !== undefined, access.holderPush?.repository === null));
     await setConfig(repository, SSH_REWRITE, 'https://github.com/');
     if (access.holderPush?.repository) {
       await setConfigValues(repository, PUSH_REWRITE, HOLDER_PUSH);

@@ -75,7 +75,7 @@ export interface ReleaseFollowerOptions {
 /** A machine generation ready to launch: its path, tree hash, and the Bun to run it on when it is not the host's. */
 interface MachineCandidate { path: string; hash: ExecutableArtifactManifest['treeHash']; bun?: string }
 
-/** How often in a row a release may end while it waits for the account before that is reported as its failure. */
+/** How often in a row a release may fail for a reason that says nothing about it before that is reported as its failure. */
 const UNANSWERED_UPDATES = 3;
 /** The wait before a pass the account did not answer is repeated; twice as long each time, a minute at most. */
 const AGAIN_MS = 2_000;
@@ -212,7 +212,8 @@ export class ReleaseFollower {
           });
         }
       } catch (error) {
-        await this.reportFailure(machineRecord.sha, 'machine', error instanceof Error ? error.message : String(error));
+        // A release the account did not send says nothing about itself: the pass is repeated.
+        if (!accountUnanswered(error)) await this.reportFailure(machineRecord.sha, 'machine', error instanceof Error ? error.message : String(error));
         throw error;
       }
       // This pass's report was sent before the wait began.

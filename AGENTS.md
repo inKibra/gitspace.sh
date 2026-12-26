@@ -103,7 +103,7 @@ Follow existing package boundaries and typed contracts.
 
 - Before repository setup or lifecycle work, read the `workspace-lifecycle` skill. Use `.gitspace/bundle.json` and the existing `.gitspace/lifecycle/` phases, not the old pre/setup/select/remove hooks.
 - Preserve content approvals, durable run identities, machine/placement fencing, cancellation, and uncertain-effect recovery. Authentication or user input does not approve code or authorize a cloud rerun.
-- Checkpoints preserve supported Git changes, references to cloud conversation state, and GitSpace evidence. Code repositories use Artifacts; encrypted `local://` evidence is separate. Checkpoints do not preserve installed packages, ignored files, arbitrary home-directory state, or machine credentials.
+- Checkpoints preserve supported Git changes, references to cloud conversation state, and GitSpace evidence. Code repositories use Artifacts; `drive://` evidence is separate. Checkpoints do not preserve installed packages, ignored files, arbitrary home-directory state, or machine credentials.
 - Do not assume a workspace move copies the machine disk. Keep project state separate from disposable machine state.
 - Use the `workspace-services` skill for services and `space-artifacts` for artifact publication. Do not substitute legacy CLI commands for these interfaces.
 - Pi session state, inference, login, refresh and account selection belong to the cloud. Machines execute authorized effects; do not add a machine inference fallback. Preserve bounded history and durable recovery when modifying these paths.
@@ -114,7 +114,7 @@ Follow existing package boundaries and typed contracts.
 
 The current production RPC path is not fully end-to-end encrypted. Account Worker, relay, and machine hosts are part of the documented trust boundary. Do not repeat the legacy claim that the relay cannot decrypt any application traffic.
 
-Device signatures authorize requests. Artifact/checkpoint blobs are encrypted and machine credentials are sealed to machine keys. Check the actual capability and project/workspace scope for each operation; transport encryption alone is not authorization.
+Device signatures authorize requests. Machine credentials are sealed to machine keys. Stored files are encrypted with the account's scope keys on Cloudflare only: a Cell install ignores those keys (`docs/FLEET.md` §10), so never say stored files are encrypted, or unreadable after a deletion, without saying where. Check the actual capability and project/workspace scope for each operation; transport encryption alone is not authorization.
 
 See the current [security documentation](https://docs.gitspace.sh/security/remote-access). The local client stores identity/runtime state under `~/.config/gitspace/`; use current code and docs for specific paths rather than the old `~/gitspace/.identity/` layout.
 

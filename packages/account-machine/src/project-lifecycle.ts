@@ -83,14 +83,14 @@ async function runGit(args: string[], run: GitRun): Promise<string> {
     const said = gitSaid(stderr);
     const remote = args[0] === 'ls-remote' || args[0] === 'fetch';
     const detail = /Permission denied \(publickey\)/iu.test(stderr)
-      ? ' SSH authentication failed. Add the public key from Settings → Profile to a GitHub account that can access this repository.'
+      ? " SSH authentication failed. The machine's SSH key needs read access to this repository on its Git host: a team machine's public key is in Settings › GitHub, your own computer's in Settings › Profile."
       : /Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED/iu.test(stderr)
-        ? ' SSH host verification failed. Check the repository host and its trusted host key; host verification has not been disabled.'
+        ? " SSH host verification failed: this machine does not trust the host's key. Connect to the host with ssh once in a terminal on this machine, check the key it shows and accept it; host verification has not been disabled."
         : /Repository not found|repository .* does not exist/iu.test(stderr)
           ? ' Repository not found or your account lacks access. Check the repository root address and SSH key permissions.'
           : /Remote branch .* not found/iu.test(stderr)
             ? ' The requested base branch was not found. Leave Base branch empty to detect the repository default.'
-            : remote ? ' Check the repository address, branch, and shared SSH key access.' : '';
+            : remote ? " Check the repository address, the branch, and that the machine's SSH key can read it." : '';
     throw new Error(`git ${args[0]} failed (exit ${exitCode}).${detail}${said ? ` Git said: ${said}` : ''}`);
   }
   return stdout.trim();

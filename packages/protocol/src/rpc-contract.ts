@@ -2246,10 +2246,11 @@ export const deleteProjectMcpGrantContract = gitspaceRpc
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, McpNotFound: rpcErrors.mcpNotFound, McpRevisionConflict: rpcErrors.mcpRevisionConflict, OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
-/** The tools the project agent gets from the plugins on for it, asked of each now, or of the one `connectionId` names. */
+/** The tools the project agent gets from the plugins on for it, asked of each now, or of the one `connectionId` names:
+ * each tool's name and short description. `tool`: that one tool instead, its schemas included. */
 export const discoverProjectMcpToolsContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ projectId: wire.string, requestId: wire.string, connectionId: wire.optional(wire.string) }))
+  .input(wire.object({ projectId: wire.string, requestId: wire.string, connectionId: wire.optional(wire.string), tool: wire.optional(wire.object({ connectionId: wire.string, name: wire.string })) }))
   .output(wire.array(DiscoveredMcpToolViewCodec))
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
   .mutation();

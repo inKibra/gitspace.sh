@@ -413,7 +413,8 @@ resources a turn uses.
 - **Someone's own computer** (`ownComputerRefusal`) joins only workspaces its owner holds, and starts work only there,
   whoever asks: a person, an agent, an automation or the computer itself. In the project's own space, while nobody holds
   it, its owner brings it in when they may edit the project's settings. Once its owner lets go it stays attached: syncing,
-  reading and stopping go on, and nothing new starts on it.
+  reading and stopping go on, and nothing new starts on it. Copying a project's repository in on a computer not attached
+  there follows the same rule, and only its owner asks for it.
 - **A team machine** works in the projects of the workspaces it is attached to, and where someone asked it to launch a
   release, copy a project in, read a project's origin or run a plugin server (`TEAM_MACHINE_RULES`). A person or an
   agent attaches it; it only asks again for an attachment it has.
@@ -566,6 +567,8 @@ that acts as the whole account): clean cutover, one concept.
   installation token. The chosen token also sets `GH_TOKEN` and the git credential helper.
 - **Bots:** the App by default, or the bot's own machine-user fine-grained token (section 10).
 - **Personal machines** use their owner's own SSH key and GitHub setup, never the team key.
+- **Off GitHub, a copy and a team machine's fetches offer that one key:** `ssh` runs with `-F none`, so no key the
+  computer's own configuration names reaches the host. Someone's checkouts on their own computer keep its configuration.
 - **Team machines' SSH key is read-only.** It fetches origins the App does not cover and never pushes: Owners and
   Admins register it as a read-only deploy key on each repository, or on a machine user that can only read, never on a
   person's GitHub account. A team machine's push to such an origin goes as the workspace's holder: the acting person

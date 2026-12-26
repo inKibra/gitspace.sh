@@ -6,7 +6,8 @@ import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createExecutableArtifactManifest, nativeHostAbi } from '@gitspace/deployment/manifest';
 import { ACCOUNT_WAIT_EVENT } from '../src/account-wait.js';
-import { alive, atomicJson, readJson, type MachineSelection, type runMachineUpdate } from '../src/machine-update.js';
+import { alive } from '../src/machine-process.js';
+import { atomicJson, readJson, type MachineSelection, type runMachineUpdate } from '../src/machine-update.js';
 
 const source = (name: string) => pathToFileURL(resolve(import.meta.dir, '../src', name)).href;
 const fixtures: Array<{ base: string; root: string; child: Bun.Subprocess }> = [];
@@ -310,7 +311,13 @@ it('goes back from a candidate that is never answered, and counts how often in a
   expect(first.failure).toMatchObject({ unanswered: 1, error: 'GitSpace did not answer while the release started: GitSpace is finishing an update' });
   await rm(join(root, 'host-ready.json'));
   await request(first.current, next.selection);
-  expect((await wentBack(root, initial.selection, next.selection)).failure.unanswered).toBe(2);
+  const second = await wentBack(root, initial.selection, next.selection);
+  expect(second.failure.unanswered).toBe(2);
+  // Once the release runs, the count is over.
+  await rm(join(root, 'unanswered-next'));
+  await request(second.current, next.selection);
+  await finished(root, next.selection);
+  expect(await readJson(join(root, 'machine-update-failure.json'))).toBeNull();
 }, 60_000);
 
 it('starts the predecessor again until it runs, when it fails too', async () => {
@@ -420,7 +427,7 @@ async function untouched(root: string, ready: Ready, selection: MachineSelection
   await eventually(async () => (await readFile(join(root, 'lifecycle'), 'utf8')).includes('notice {"notices":[{"topics":["release"]}]}'), 'the notice to report the update');
   expect(await (await fetch(`${ready.url}/fixture/state`)).json()).toMatchObject({ label: 'initial', value: 'user-work' });
   expect(await readJson(join(root, 'machine-update.json'))).toBeNull();
-  expect(await readJson<{ sha: string }>(join(root, 'machine-update-failure.json'))).toMatchObject({ sha: selection.releaseSha });
+  expect(await readJson<{ sha: string }>(join(root, 'machine-update-failure.json'))).toMatchObject({ sha: selection.releaseSha, unanswered: 1 });
   expect(alive(ready.pid)).toBe(true);
   return answer;
 }
@@ -465,6 +472,24 @@ it('serves on when the updater cannot be started', async () => {
   expect(await untouched(root, ready, next.selection)).toMatchObject({ status: 'failed' });
 }, 60_000);
 
+it('counts an update the running machine did not acknowledge, which leaves it running, as no fault of the release', async () => {
+  const { root, next } = await fixture();
+  const machine = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => Response.json({ stopMode: 'stop' }) });
+  const updater = async () => {
+    await atomicJson(join(root, 'machine-update.json'), {
+      version: 1, pid: 0, hostPid: process.pid, machinePid: process.pid, predecessor: next.selection, candidate: next.selection, phase: 'prepared', checkpoint: join(root, 'checkpoints', 'refused'),
+    });
+    const run = Bun.spawn([process.execPath, join(next.selection.path, 'machine-update.js')], { env: { ...process.env, GITSPACE_ENVIRONMENT_ROOT: root, GITSPACE_UPDATE_MACHINE_URL: machine.url.origin }, stdout: 'ignore', stderr: 'inherit' });
+    expect(await run.exited).toBe(0);
+    return readJson<object>(join(root, 'machine-update-failure.json'));
+  };
+  try {
+    expect(await updater()).toMatchObject({ sha: next.selection.releaseSha, unanswered: 1, error: 'Error: Machine did not acknowledge retained ownership' });
+    expect(await updater()).toMatchObject({ unanswered: 2 });
+    expect(await readJson(join(root, 'machine-update.json'))).toBeNull();
+  } finally { await machine.stop(true); }
+}, 60_000);
+
 it('recovers an updater crash after the candidate starts without admitting two writers', async () => {
   const { root, initial, ready, environment } = await fixture();
   const interrupted = await artifact(root, 'interrupted', false, true);
@@ -502,6 +527,66 @@ it('recovers an updater crash after the candidate starts without admitting two w
     value: 'user-work',
   });
   expect(await readFile(join(root, 'host-code'), 'utf8')).toBe('initial');
+  // That says nothing about the release.
+  expect(await readJson(join(root, 'machine-update-failure.json'))).toMatchObject({ sha: interrupted.selection.releaseSha, unanswered: 1, error: 'Error: The update was cut short while the release started' });
+}, 60_000);
+
+/** A machine whose power went while its update started `candidate`: every process ended at once. */
+async function powerCut(candidatePath: (root: string) => string) {
+  const { root, initial, ready, environment } = await fixture();
+  const candidate = await artifact(root, 'cut', false, true, candidatePath(root));
+  await request(ready, candidate.selection);
+  const update = await eventually(async () => {
+    const pending = await readJson<{ pid: number; phase: string; successorPid?: number }>(join(root, 'machine-update.json'));
+    const machine = Number(await readFile(join(root, 'candidate-waiting'), 'utf8').catch(() => '0'));
+    return pending?.phase === 'starting' && pending.successorPid && machine ? { pid: pending.pid, host: pending.successorPid, machine } : null;
+  }, 'the candidate to start');
+  const pids = [update.pid, update.host, update.machine];
+  for (const pid of pids) process.kill(pid, 'SIGKILL');
+  await eventually(async () => pids.every((pid) => !alive(pid)), 'every process to end');
+  /** `gitspace machine start` up to the bootstrap, which is this release's. */
+  const start = async () => {
+    const host = Bun.spawn([process.execPath, join(initial.selection.path, 'machine-bootstrap.js')], { cwd: root, env: environment, stdout: 'ignore', stderr: Bun.file(join(root, 'start.log')) });
+    fixtures.push({ base: dirname(root), root, child: host });
+    const current = await finished(root, initial.selection);
+    expect(await (await fetch(`${current.url}/fixture/state`)).json()).toMatchObject({ label: 'initial', value: 'user-work' });
+  };
+  return { root, candidate: candidate.selection, start };
+}
+
+it('goes back by itself from a release whose files a power cut damaged, and removes them', async () => {
+  const { root, candidate, start } = await powerCut((root) => join(root, 'candidates', 'machine-cut'));
+  await writeFile(join(candidate.path, 'machine-worker.js'), '');
+  await start();
+  expect(await readJson<{ sha: string; error: string }>(join(root, 'machine-update-failure.json'))).toMatchObject({ sha: 'cut', unanswered: 1, error: `The update was interrupted: Error: The machine files at ${candidate.path} are damaged` });
+  // The release is fetched anew when it is tried again.
+  expect(await readdir(join(root, 'candidates'))).toEqual([]);
+}, 60_000);
+
+it('starts after a power cut when other processes have the pids the update recorded, and ends none of them', async () => {
+  const { root, start } = await powerCut((root) => join(root, 'candidates', 'machine-cut'));
+  const others = [0, 1, 2, 3].map(() => Bun.spawn(['sleep', '60'], { env: { PATH: process.env.PATH ?? '' } }));
+  try {
+    const [pid, hostPid, machinePid, successorPid] = others.map((other) => other.pid);
+    await atomicJson(join(root, 'machine-update.json'), { ...await readJson<object>(join(root, 'machine-update.json')), pid, hostPid, machinePid, successorPid });
+    await start();
+    expect(others.map((other) => alive(other.pid))).toEqual([true, true, true, true]);
+  } finally { for (const other of others) other.kill(); }
+}, 60_000);
+
+it('starts after a power cut without an update when other processes have the pids its last host recorded', async () => {
+  const { base, root, initial, ready, environment } = await fixture();
+  const { pid: machine } = (await readJson<{ pid: number }>(join(root, 'host-machine.json')))!;
+  for (const pid of [ready.pid, machine]) process.kill(pid, 'SIGKILL');
+  await eventually(async () => !alive(ready.pid) && !alive(machine), 'every process to end');
+  const other = Bun.spawn(['sleep', '60'], { env: { PATH: process.env.PATH ?? '' } });
+  try {
+    await atomicJson(join(root, 'host-machine.json'), { ...await readJson<object>(join(root, 'host-machine.json')), pid: other.pid, hostPid: other.pid });
+    const child = Bun.spawn([process.execPath, join(initial.selection.path, 'machine-bootstrap.js')], { cwd: root, env: environment, stdout: 'ignore', stderr: Bun.file(join(root, 'start.log')) });
+    fixtures.push({ base, root, child });
+    expect((await finished(root, initial.selection)).pid).toBe(child.pid);
+    expect(alive(other.pid)).toBe(true);
+  } finally { other.kill(); }
 }, 60_000);
 
 /** A machine runtime in `<base>/runtimes/<label>`: the generation at `machine/`, a `host.js`, and as `bin/bun` the

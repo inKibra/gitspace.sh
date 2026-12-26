@@ -53,14 +53,27 @@ Anonymous extension connections require a live invitation awaiting a key. Limits
 
 ## Encrypted data
 
-Current package code encrypts these data classes:
+GitSpace itself encrypts these, on every install:
 
-- GitSpace drive files (`drive://base/` and `drive://workspace/`) use AES-GCM with scope keys derived from the team's artifact key. Checkpoint blobs also use AES-GCM. Authorized cloud services and machines can decrypt this data; the managed credential vault is part of the trust boundary.
-- Machine credential envelopes use ephemeral X25519 key agreement, HKDF-SHA256 key derivation, and AES-GCM authenticated encryption.
+- **Secrets and provider credentials** are encrypted with AES-GCM in the team's Durable Objects.
+- **Machine credential envelopes** use ephemeral X25519 key agreement, HKDF-SHA256 key derivation, and AES-GCM authenticated encryption.
 
 These are scoped guarantees. They do not imply that every request or terminal byte uses the same encryption boundary.
 
-Cloudflare Artifacts repositories store code separately from these encrypted evidence files. The account Worker accesses repositories through its Artifacts binding and issues repository-scoped read or write tokens to machine checkouts. Evidence encryption does not make code repositories or cloud conversation state end-to-end encrypted.
+### Stored files
+
+Drive files, conversation images, Git LFS objects and checkpoints are stored in the install's bucket. GitSpace makes a random key for each workspace's files and each project's LFS objects, keeps it in the credential vault, and sends it with every file. What the bucket does with it depends on the install:
+
+| Install | How files are encrypted at rest | After a workspace or project is deleted |
+| --- | --- | --- |
+| GitSpace's own service, or your own install on Cloudflare | R2 encrypts each file with its key and can't read it without. | GitSpace deletes the keys, so files left in the bucket can't be read. |
+| An install on inkibra Cell | The keys are not applied. Files have only the encryption of the install's own store. | Drive files and images left in the bucket can still be read there until the install's operator deletes them. |
+
+Workspace mail and its attachments have only the store's own encryption on every install; they are deleted when their workspace is archived or deleted.
+
+Files travel between a machine and the account Worker in plain text inside TLS, and the account Worker reads them. The Worker and its credential vault are part of the trust boundary: this is not zero-knowledge storage.
+
+Cloudflare Artifacts repositories store code separately from these files. The account Worker accesses repositories through its Artifacts binding and issues repository-scoped read or write tokens to machine checkouts. None of this makes code repositories or cloud conversation state end-to-end encrypted.
 
 ## Cloud runtime and credentials
 
@@ -103,4 +116,5 @@ A full encrypted RPC transport exists in package library and test code, but it i
 | Account, machine, and browser signing | Ed25519 |
 | Machine credential key agreement | X25519 |
 | Key derivation for sealed credentials | HKDF-SHA256 |
-| Evidence artifact, checkpoint blob, and credential encryption | AES-GCM |
+| Secrets and credentials | AES-GCM |
+| Stored files on Cloudflare | R2's encryption with a customer-provided key (SSE-C) |
