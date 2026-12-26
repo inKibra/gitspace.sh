@@ -6,11 +6,13 @@
 // passkey), Promote (the approved version for a wider scope) and the approval page of a pending version.
 import { Button } from '@gitspace/ui';
 import { Building07, Code02, Fingerprint01, FolderClosed } from '@untitledui/icons';
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { SCRIPT_USAGE_MAX, undeclaredVariables, widerScope, type ApprovedScriptView, type ScriptReview, type ScriptScopeKind, type ScriptUsage, type ScriptVersionView } from '@gitspace/protocol/approved-scripts';
+import { PROJECT_HOME_SCRIPT, type ProjectHomeResult } from '@gitspace/protocol/project-home';
 import type { PersonView } from '@gitspace/protocol/rpc-contract';
 import { procedureStepUp, whyAccount, type AccountRole } from '@gitspace/protocol/teams';
 import { glyph } from '../glyph.js';
+import { formatBytes } from '../inspector/artifact-upload.js';
 import { rpcClient, stepUpRpcClient } from '../rpc-client.js';
 import { scriptApprovalUrl } from '../routes.js';
 import { liveScriptActions, type ScriptCardActions } from '../scripts/ScriptApprovalCard.js';
@@ -206,6 +208,19 @@ function duration(run: ScriptUsage): string {
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
+/** What a run made for the project home: its size and the commits it ran on, or that new workspaces keep the last one;
+ * what was left out for holding a secret; and the end of what it printed. */
+function HomeResult({ result }: { result: ProjectHomeResult }) {
+  const { made, leftOut, leftOutMore } = result;
+  const commits = Object.values(result.commits).map((commit) => commit.slice(0, 7)).join(', ');
+  return <div className="flex flex-col gap-1">
+    <span>{made ? `New workspaces there start with ${formatBytes(made.bytes)} in ${made.files.toLocaleString()} ${made.files === 1 ? 'file' : 'files'}, made from ${commits}.`
+      : `Changed nothing: new workspaces there keep what the last good run made, if there was one.${result.error ? ` Why: ${result.error}` : ''}`}</span>
+    {leftOut.length ? <span className="break-all">Not shared, because they held a secret or were private to their owner: {leftOut.join(', ')}{leftOutMore ? ` and ${leftOutMore} more` : ''}.</span> : null}
+    {result.output ? <details><summary className="cursor-pointer">Output</summary><pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-[8px] bg-muted px-2 py-1 font-mono text-[11px]">{result.output}</pre></details> : null}
+  </div>;
+}
+
 /** A script's usage history: its last runs in projects the viewer sees, newest first. */
 function ScriptUsageTable({ scriptId, actions }: { scriptId: string; actions: ScriptLibraryActions }) {
   const [runs, setRuns] = useState<readonly ScriptUsage[] | string | null>(null);
@@ -221,13 +236,16 @@ function ScriptUsageTable({ scriptId, actions }: { scriptId: string; actions: Sc
       : runs.length === 0 ? <Hint>No runs yet in the projects you can see.</Hint>
       : <>
         <table className="w-full text-left text-[12px]"><thead className="text-muted-foreground"><tr>
-          <th className="py-1 pr-2 font-normal">Who</th><th className="pr-2 font-normal">Workspace</th><th className="pr-2 font-normal">Version</th><th className="pr-2 font-normal">State</th><th className="pr-2 font-normal">Exit code</th><th className="pr-2 font-normal">Started</th><th className="font-normal">Duration</th>
+          <th className="py-1 pr-2 font-normal">Who</th><th className="pr-2 font-normal">Where</th><th className="pr-2 font-normal">Version</th><th className="pr-2 font-normal">State</th><th className="pr-2 font-normal">Exit code</th><th className="pr-2 font-normal">Started</th><th className="font-normal">Duration</th>
         </tr></thead>
-          <tbody>{runs.map((run) => <tr key={run.runId} data-script-run={run.runId} className="border-t border-border">
-            <td className="py-1 pr-2">{run.by.name}</td><td className="pr-2">{run.workspace.name}</td><td className="pr-2">v{run.n}</td>
-            <td className="pr-2"><Pill tone={run.state === 'ended' && run.exitCode === 0 ? 'blue' : run.state === 'failed' || run.state === 'refused' || (run.exitCode ?? 0) !== 0 ? 'amber' : 'gray'}>{RUN_STATE[run.state]}</Pill></td>
-            <td className="pr-2 font-mono">{run.exitCode ?? '—'}</td><td className="pr-2">{new Date(run.startedAt).toLocaleString()}</td><td>{duration(run)}</td>
-          </tr>)}</tbody></table>
+          <tbody>{runs.map((run) => <Fragment key={run.runId}>
+            <tr data-script-run={run.runId} className="border-t border-border">
+              <td className="py-1 pr-2">{run.home ? `GitSpace, as ${run.by.name}` : run.by.name}</td><td className="pr-2">{run.home ? run.home.machine : run.workspace.name}</td><td className="pr-2">v{run.n}</td>
+              <td className="pr-2"><Pill tone={run.state === 'ended' && run.exitCode === 0 ? 'blue' : run.state === 'failed' || run.state === 'refused' || (run.exitCode ?? 0) !== 0 ? 'amber' : 'gray'}>{RUN_STATE[run.state]}</Pill></td>
+              <td className="pr-2 font-mono">{run.exitCode ?? '—'}</td><td className="pr-2">{new Date(run.startedAt).toLocaleString()}</td><td>{duration(run)}</td>
+            </tr>
+            {run.home?.result ? <tr data-script-home={run.runId}><td colSpan={7} className="pb-2 pr-2 text-muted-foreground"><HomeResult result={run.home.result} /></td></tr> : null}
+          </Fragment>)}</tbody></table>
         {runs.length >= SCRIPT_USAGE_MAX ? <Hint>Showing the last {SCRIPT_USAGE_MAX} runs.</Hint> : null}
       </>}
   </div>;
@@ -434,5 +452,7 @@ export function ProjectScriptsSection({ projectId, projectName, actions = liveLi
   return <Section title="Approved scripts" scope="Project" description={`Approved for ${projectName} by its Leads, Owners or Admins, each only with secrets they may use themselves. ${HOW}`}>
     {placeholder !== null || context === null ? placeholder
       : list.length ? <ScriptRows scripts={list} label={`${projectName} scripts`} context={context} onChanged={library.replace} /> : <Note>No scripts approved for {projectName} yet.</Note>}
+    {placeholder !== null || list.some((script) => script.name === PROJECT_HOME_SCRIPT) ? null
+      : <Note>To give new workspaces a head start, ask an agent for a script named <code className="font-mono">{PROJECT_HOME_SCRIPT}</code> that downloads what {projectName} installs. GitSpace runs it once you approve it, and each new workspace starts with a copy of what it downloaded.</Note>}
   </Section>;
 }

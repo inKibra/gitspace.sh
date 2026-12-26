@@ -21,6 +21,8 @@ const RUN_DOT: Record<ScriptRun['status'], WorkspaceStatusColor> = { succeeded: 
 const RUN_TEXT: Record<Exclude<ScriptRun['status'], 'succeeded' | 'failed'>, string> = { running: 'running', interrupted: 'interrupted', 'not-started': 'waiting', never: 'not run' };
 const SETUP_TEXT = { pending: 'waiting', 'waiting-for-approval': 'needs approval', running: 'running', succeeded: 'succeeded', failed: 'failed' } as const;
 const SETUP_DOT = { pending: 'dim', 'waiting-for-approval': 'orange', running: 'blue', succeeded: 'green', failed: 'red' } as const;
+/** Why a workspace got no copy of the project home (`RuntimeWorkspaceHome`). */
+const EMPTY_HOME = { slow: 'the copy of the project home wasn’t ready in 20 seconds', disk: 'this machine’s disk is nearly full', failed: 'the project home could not be copied' } as const;
 
 function Section({ title, label, action, children }: { title: ReactNode; label: string; action?: ReactNode; children: ReactNode }) {
   return <section aria-label={label} className="flex flex-col gap-2">
@@ -98,6 +100,9 @@ function MachineCard({ machine, index, busy, props }: { machine: EnvironmentMach
           <span className={`min-w-0 flex-1 truncate text-right ${step.state === 'failed' ? 'text-destructive' : 'text-muted-foreground'}`}>{SETUP_TEXT[step.state]}{step.error && step.state === 'failed' ? ` · ${step.error}` : ''}</span>
           {step.runId ? <Button variant="ghost" size="compact" onClick={() => props.onOpenLog(step.runId!, { id: step.phase, label: STEP_LABEL[step.phase] })}>Log</Button> : null}
         </li>) : <li className="text-caption text-muted-foreground">Setup has not run on this machine yet.</li>}</ul>
+        {machine.home ? <p aria-label="Home folder" className="text-caption text-muted-foreground">{machine.home.state === 'copying' ? 'Getting a copy of the project home…'
+          : machine.home.state === 'copied' ? `Its home folder started as a copy of the project home made ${new Date(machine.home.madeAt).toLocaleString()}.`
+            : `Its home folder started empty, so its first install downloads everything: ${EMPTY_HOME[machine.home.why]}.`}</p> : null}
         {failed && !running ? <div className="flex"><Button variant="secondary" size="compact" leadingIcon={PlayIcon} disabled={busy || !machine.online} onClick={() => props.onRunPhase(machine.id, failed.phase, { rerun: true })}>Run setup again</Button></div> : null}
         <div aria-label="Sync" className="flex flex-col gap-1 text-caption">
           <p className="tabular-nums text-muted-foreground">{sync.unsent === null ? 'Unsent changes not reported yet' : `${sync.unsent} unsent ${sync.unsent === 1 ? 'change' : 'changes'}`}{sync.unapplied ? ' · cloud changes not yet on this machine' : ''}</p>

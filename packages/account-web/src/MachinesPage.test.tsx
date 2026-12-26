@@ -111,6 +111,20 @@ it('shows the command sandbox each machine reports, and unknown for one whose re
   expect(warned('older')).toContain('Command sandbox: Unknown.');
 });
 
+it('says whether a machine copies project homes instantly or slowly, and how to make them instant', async () => {
+  await act(() => root.render(<MachinesPage servers={[]} viewerId={null} people={[]} placements={[]} workspaces={[]} projects={[]}
+    machines={[machine('fast', 'Linux desk', 'online', 'physical'), machine('slow', 'Mac laptop', 'online', 'physical'), machine('off', 'Docker desk', 'online', 'physical')]}
+    deployment={{ ...deploymentStatusFixture, machineFeatures: { fast: ['command-sandbox:full', 'home-copies:instant'], slow: ['command-sandbox:partial', 'home-copies:full'], off: ['command-sandbox:off'] } }}
+    error={null} onOpenWorkspace={vi.fn()} onConfigure={vi.fn()} />));
+  const copies = (id: string) => container.querySelector(`[data-machine="${id}"] [data-home-copies]`);
+  expect(copies('fast')?.textContent).toContain('Project home copies: instant.');
+  expect(copies('fast')?.querySelector('a')).toBeNull();
+  expect(copies('slow')?.textContent).toContain('Project home copies: slow.');
+  expect(copies('slow')?.textContent).toContain('keep GitSpace’s folder on an XFS, btrfs or APFS disk');
+  expect(copies('slow')?.querySelector('a')?.getAttribute('href')).toBe('https://docs.gitspace.sh/environment#instant-copies');
+  expect(copies('off')).toBeNull();
+});
+
 it('shows a machine that failed its release update with the reason, in warning style, and one taking it as updating', async () => {
   const render = (deployment: MachinesPageProps['deployment']) => act(() => root.render(<MachinesPage servers={[]} viewerId={null} people={[]} machines={[machine('studio', 'Studio desk', 'online', 'physical')]} placements={[]} workspaces={[]} projects={[]}
     deployment={deployment && { ...deployment, machineFeatures: { studio: ['command-sandbox:full'] } }} error={null} onOpenWorkspace={vi.fn()} onConfigure={vi.fn()} />));

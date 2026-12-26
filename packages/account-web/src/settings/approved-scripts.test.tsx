@@ -7,7 +7,7 @@ import type { StepUpAction } from '@gitspace/protocol/device-grant';
 import type { PersonView } from '@gitspace/protocol/rpc-contract';
 import type { AccountRole } from '@gitspace/protocol/teams';
 import type { StepUp } from '../passkeys.js';
-import { PrincipalScriptsPage, TeamScriptsPage, type ScriptLibraryActions } from './approved-scripts.js';
+import { PrincipalScriptsPage, ProjectScriptsSection, TeamScriptsPage, type ScriptLibraryActions } from './approved-scripts.js';
 
 // Step-ups the pages ask for: each proof names its purpose and targets.
 const stepUps = vi.hoisted(() => ({ requested: new Array<StepUpAction>() }));
@@ -252,4 +252,33 @@ it('shows a script’s usage: each run’s who, workspace, version, state, exit 
   await click(button('Open'));
   expect(document.body.querySelectorAll('[data-script-run]')).toHaveLength(SCRIPT_USAGE_MAX);
   expect(document.body.textContent).toContain(`Showing the last ${SCRIPT_USAGE_MAX} runs.`);
+});
+
+it('shows what GitSpace’s runs of a project-home script made, left out and why one changed nothing', async () => {
+  library = [script('s-home', 'project-home', 'project', 'crumb', [version(1, 'approved', 'fetch-packages')])];
+  const run = (runId: string, state: ScriptUsage['state'], exitCode: number | null, result: NonNullable<ScriptUsage['home']>['result']): ScriptUsage => ({
+    runId, n: 1, by: { principalId: 'theo', name: 'Theo Park' }, projectId: 'crumb', workspace: { id: 'crumb', name: 'Crumb' }, state, exitCode, startedAt: stamp, endedAt: result ? '2026-11-30T00:01:12.000Z' : null, home: { machine: 'Studio desk', result },
+  });
+  const result = { commits: { origin: 'abc1234'.padEnd(40, '0') }, leftOut: [], leftOutMore: 0, error: null, output: '' };
+  actions.usage = async () => [
+    run('new', 'running', null, null),
+    run('failed', 'failed', null, { ...result, commits: {}, made: null, error: 'the machine’s disk was nearly full', output: 'fetching' }),
+    run('good', 'ended', 0, { ...result, made: { bytes: 3 * 1024 ** 3, files: 93_539 }, leftOut: ['.toolrc'], leftOutMore: 2 }),
+  ];
+  await act(async () => root.render(<ProjectScriptsSection projectId="crumb" projectName="Crumb" actions={actions} />));
+  await settle();
+  expect(document.body.textContent).not.toContain('head start');
+  await click(button('Open'));
+  const cells = (id: string) => [...document.body.querySelectorAll(`[data-script-run="${id}"] td`)].slice(0, 4).map((cell) => cell.textContent);
+  const made = (id: string) => document.body.querySelector(`[data-script-home="${id}"]`)?.textContent ?? null;
+  expect(cells('good')).toEqual(['GitSpace, as Theo Park', 'Studio desk', 'v1', 'Ended']);
+  expect(made('good')).toBe(`New workspaces there start with 3 GiB in ${(93_539).toLocaleString()} files, made from abc1234.Not shared, because they held a secret or were private to their owner: .toolrc and 2 more.`);
+  expect(made('failed')).toBe('Changed nothing: new workspaces there keep what the last good run made, if there was one. Why: the machine’s disk was nearly fullOutputfetching');
+  expect(made('new')).toBeNull();
+});
+
+it('a project without a project-home script is offered one, as a head start and not a fault', async () => {
+  await act(async () => root.render(<ProjectScriptsSection projectId="crumb" projectName="Crumb" actions={actions} />));
+  await settle();
+  expect(document.body.textContent).toContain('To give new workspaces a head start, ask an agent for a script named project-home that downloads what Crumb installs.');
 });

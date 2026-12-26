@@ -42,6 +42,7 @@ export interface EnvironmentMachine {
   sync: MachineStatus['sync'];
   kept: MachineStatus['kept'];
   waiting: MachineStatus['waiting'];
+  home: MachineStatus['home'];
   /** `terminalName` is set while an interactive run is running in that terminal. */
   runs: readonly { id: string; phase: LifecycleRunPhase; status: string; startedAt: string; active: boolean; terminalName: string | null }[];
 }
