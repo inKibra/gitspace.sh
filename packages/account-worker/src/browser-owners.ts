@@ -11,6 +11,7 @@ import { accountObject } from './account-objects.js';
 import { browserShareAccount } from './browser-share.js';
 import { actingFor, workspaceHolders } from './acting-person.js';
 import { projectRefusal } from './runtime-access.js';
+import { needsYouChanged } from './needs-you/reader.js';
 
 /** What an Owner or Admin may do with team Chromes, and what Settings › Browsers' Team pairing takes: the account action
  * of `runtime.browserTrust`, the trust root a pairing is minted under. */
@@ -19,13 +20,14 @@ export const TEAM_BROWSER_ACTION = PROCEDURE_POLICY['runtime.browserTrust'].acco
 /** A person or bot of the account as the relay names Chrome owners, with their account role. */
 export interface BrowserPerson { principalId: string; name: string; bot: boolean; accountRole: AccountRole }
 
-/** What the relay reads of the team, and tells it: its people; the one notice of the Chromes this release unpaired; and
+/** What the relay reads of the team, and tells it: its people; the one notice of the Chromes this release unpaired;
  * each Chrome unpaired, by `actor`, of `owner` (null: the team's), named `name`, audited and, when the actor is not
- * its owner, told to the owner. */
+ * its owner, told to the owner; and that a Chrome waits for whoever manages it, or no longer does. */
 export interface BrowserTeam {
   people(): Promise<readonly BrowserPerson[]>;
   chromesUnpaired(count: number): Promise<void>;
   chromeUnpaired(unpaired: { actor: string; owner: string | null; name: string; pairingId: string }): Promise<void>;
+  chromeWaits(): Promise<void>;
 }
 
 /** A signed-in person acting on Chromes from GitSpace: their principal and account role. */
@@ -137,5 +139,6 @@ export function browserTeam(env: Env): BrowserTeam {
     },
     chromesUnpaired: async (count) => { await vault().leaveChromesUnpairedNotice(count); },
     chromeUnpaired: async (unpaired) => { await vault().recordChromeUnpaired(unpaired); },
+    chromeWaits: () => needsYouChanged(env),
   };
 }

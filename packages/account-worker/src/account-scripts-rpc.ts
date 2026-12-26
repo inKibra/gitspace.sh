@@ -88,13 +88,11 @@ export async function syncScriptAttention(env: Env, userId: string, script: Appr
   }
 }
 
-export function scriptCloudProcedures(env: Env, userId: string, viewer: ProjectViewer, through: { via: string | null; viaDevice: string | null }, confirmation: AuditConfirmation | null) {
-  const server = serverRpc.context<GitSpaceRpcContext>();
+/** What `viewer` reads of the team's scripts, for its procedures and for Needs you. */
+export function scriptReads(env: Env, userId: string, viewer: ProjectViewer) {
   const library = accountObject(env.PROJECT_SECRETS, userId);
   const index = accountObject(env.USER_PROJECTS, userId);
-  const vault = accountObject(env.CREDENTIALS, userId);
   const namesOf = (people: readonly PersonView[]): Record<string, string> => Object.fromEntries(people.map((person) => [person.principalId, person.displayName ?? person.email ?? person.principalId]));
-
   const deciderIn = (people: readonly PersonView[], principalId: string, place: { projectId: string; workspaceId: string | null }) => scriptDeciderIn(env, userId, people, principalId, place);
   /** The scripts the caller sees: the team's, their projects' (every project's for Owners and Admins), those of
    * `scriptPrincipals`, and one somebody asks them about, whosever it is. */
@@ -110,6 +108,62 @@ export function scriptCloudProcedures(env: Env, userId: string, viewer: ProjectV
     const asked = new Map(others.flatMap((script): [string, ApprovedScriptView][] => script === null ? [] : [[script.id, script]]));
     return [...listed, ...asked.values()];
   };
+  /** Everyone active who could approve: people only, bots never. */
+  const candidates = (people: readonly PersonView[], place: { projectId: string; workspaceId: string | null }) =>
+    Promise.all(people.filter((person) => person.kind === 'person' && person.status === 'active').map((person) => deciderIn(people, person.principalId, place)));
+  const named = (names: Readonly<Record<string, string>>, principalId: string) => ({ principalId, name: names[principalId] ?? principalId });
+  /** `asks` as their people read them. */
+  const askViews = async (asks: readonly ScriptAskRecord[], names: Readonly<Record<string, string>>): Promise<ScriptAsk[]> => {
+    const places = new Map<string, Promise<string | null>>();
+    const placeName = (projectId: string, workspaceId: string | null) => {
+      const key = JSON.stringify([projectId, workspaceId]);
+      const authority = accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`);
+      const found = places.get(key) ?? (workspaceId === null ? authority.getProject().then((project) => project?.name ?? null) : authority.getWorkspace(workspaceId).then((workspace) => workspace?.name ?? null));
+      places.set(key, found);
+      return found;
+    };
+    return Promise.all(asks.map(async ({ workspaceId, from, to, by, ...ask }) => ({
+      ...ask, projectName: await placeName(ask.projectId, null) ?? ask.projectId, workspaceName: workspaceId === null ? null : await placeName(ask.projectId, workspaceId) ?? workspaceId,
+      from: named(names, from), to: to.map((principalId) => named(names, principalId)), by: by === null ? null : named(names, by),
+    })));
+  };
+  const once = <T,>(known: Map<string, Promise<T>>, place: { projectId: string; workspaceId: string | null }, read: () => Promise<T>): Promise<T> => {
+    const key = JSON.stringify([place.projectId, place.workspaceId]);
+    const found = known.get(key) ?? read();
+    known.set(key, found);
+    return found;
+  };
+  /** The caller's requests, and the waiting versions of `scripts` their agents are stuck on. `mine`: the caller in each
+   * place a version came from, read once per place. */
+  const waits = async (people: readonly PersonView[], scripts: readonly ApprovedScriptView[], mine = new Map<string, Promise<ScriptDeciderContext>>()): Promise<Pick<ScriptAsks, 'asks' | 'stuck'>> => {
+    const names = namesOf(people), everyone = new Map<string, Promise<ScriptDeciderContext[]>>();
+    const waiting = scripts.flatMap((script) => script.versions.filter((version) => version.state === 'pending').map((version) => ({ script, version })));
+    const [asks, stuck] = await Promise.all([library.scriptAsksOf(viewer.principalId).then((found) => askViews(found, names)), Promise.all(waiting.map(async ({ script, version }) => {
+      const by = await once(mine, version, () => deciderIn(people, viewer.principalId, version));
+      if (by.decider.personalFor === null) return [];
+      const found = await library.scriptStuck({ scriptId: script.id, n: version.n, by, candidates: await once(everyone, version, () => candidates(people, version)), people: names });
+      return found === null ? [] : [{ scriptId: script.id, n: version.n, why: found.why, helpers: found.helpers.map((principalId) => named(names, principalId)) }];
+    }))]);
+    return { asks, stuck: stuck.flat() };
+  };
+  /** `waits`, and the project scripts in use that a secret keeps the caller's agents from running there. */
+  const asksFor = async (people: readonly PersonView[]): Promise<ScriptAsks> => {
+    const scripts = await visibleScripts(people), mine = new Map<string, Promise<ScriptDeciderContext>>();
+    const waiting = await waits(people, scripts, mine);
+    const entries = await Promise.all(scripts.filter((script) => script.scope === 'project' && script.revokedAt === null && script.versions.some((version) => version.state === 'approved' && version.manifest.secrets.length > 0)).map(async (script) => {
+      const place = { projectId: script.scopeId, workspaceId: null };
+      return { scriptId: script.id, by: await once(mine, place, () => deciderIn(people, viewer.principalId, place)) };
+    }));
+    return { ...waiting, blocked: entries.length === 0 ? [] : await library.scriptsBlocked({ entries, people: namesOf(people) }) };
+  };
+  return { namesOf, deciderIn, visibility, visibleScripts, candidates, named, askViews, waits, asksFor };
+}
+
+export function scriptCloudProcedures(env: Env, userId: string, viewer: ProjectViewer, through: { via: string | null; viaDevice: string | null }, confirmation: AuditConfirmation | null) {
+  const server = serverRpc.context<GitSpaceRpcContext>();
+  const library = accountObject(env.PROJECT_SECRETS, userId);
+  const vault = accountObject(env.CREDENTIALS, userId);
+  const { namesOf, deciderIn, visibility, visibleScripts, candidates, named, askViews, asksFor } = scriptReads(env, userId, viewer);
   const visibleScript = async (scriptId: string, people: readonly PersonView[]): Promise<ApprovedScriptView> => {
     const script = (await visibleScripts(people)).find((entry) => entry.id === scriptId);
     if (script === undefined) throw new Error('No approved script you can see has that id');
@@ -129,9 +183,6 @@ export function scriptCloudProcedures(env: Env, userId: string, viewer: ProjectV
     ({ scriptId: input.scriptId, scope: input.scope, ...(input.projectId === undefined ? {} : { projectId: input.projectId }) });
   const audit = (action: Extract<DirectAuditAction, `script.${string}`>, projectId: string | null, detail: AuditDetail) =>
     appendAuditBestEffort(env, { actor: viewer.principalId, action, subject: null, projectId, detail, ...(confirmation ?? through) });
-  /** Everyone active who could approve: people only, bots never. */
-  const candidates = (people: readonly PersonView[], place: { projectId: string; workspaceId: string | null }) =>
-    Promise.all(people.filter((person) => person.kind === 'person' && person.status === 'active').map((person) => deciderIn(people, person.principalId, place)));
 
   const list = server.implement(listApprovedScriptsContract).handler(async ({ errors }) => {
     try { return ok(await visibleScripts(await vault.teamPeople())); }
@@ -278,49 +329,6 @@ export function scriptCloudProcedures(env: Env, userId: string, viewer: ProjectV
       return ok(edited.script);
     } catch (error) { return err(errors.OperationFailed({ operation: 'edit script', message: message(error) })); }
   });
-  const named = (names: Readonly<Record<string, string>>, principalId: string) => ({ principalId, name: names[principalId] ?? principalId });
-  /** `asks` as their people read them. */
-  const askViews = async (asks: readonly ScriptAskRecord[], names: Readonly<Record<string, string>>): Promise<ScriptAsk[]> => {
-    const places = new Map<string, Promise<string | null>>();
-    const placeName = (projectId: string, workspaceId: string | null) => {
-      const key = JSON.stringify([projectId, workspaceId]);
-      const authority = accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`);
-      const found = places.get(key) ?? (workspaceId === null ? authority.getProject().then((project) => project?.name ?? null) : authority.getWorkspace(workspaceId).then((workspace) => workspace?.name ?? null));
-      places.set(key, found);
-      return found;
-    };
-    return Promise.all(asks.map(async ({ workspaceId, from, to, by, ...ask }) => ({
-      ...ask, projectName: await placeName(ask.projectId, null) ?? ask.projectId, workspaceName: workspaceId === null ? null : await placeName(ask.projectId, workspaceId) ?? workspaceId,
-      from: named(names, from), to: to.map((principalId) => named(names, principalId)), by: by === null ? null : named(names, by),
-    })));
-  };
-  /** The caller's requests, the waiting versions their agents are stuck on, and the project scripts in use that a secret
-   * keeps them from running there. */
-  const asksFor = async (people: readonly PersonView[]): Promise<ScriptAsks> => {
-    const names = namesOf(people);
-    const [asks, scripts] = await Promise.all([library.scriptAsksOf(viewer.principalId), visibleScripts(people)]);
-    // The caller, and everyone, in each place a version came from, read once per place.
-    const mine = new Map<string, Promise<ScriptDeciderContext>>();
-    const everyone = new Map<string, Promise<ScriptDeciderContext[]>>();
-    const in_ = <T,>(known: Map<string, Promise<T>>, place: { projectId: string; workspaceId: string | null }, read: () => Promise<T>): Promise<T> => {
-      const key = JSON.stringify([place.projectId, place.workspaceId]);
-      const found = known.get(key) ?? read();
-      known.set(key, found);
-      return found;
-    };
-    const waiting = scripts.flatMap((script) => script.versions.filter((version) => version.state === 'pending').map((version) => ({ script, version })));
-    const stuck = await Promise.all(waiting.map(async ({ script, version }) => {
-      const by = await in_(mine, version, () => deciderIn(people, viewer.principalId, version));
-      if (by.decider.personalFor === null) return [];
-      const found = await library.scriptStuck({ scriptId: script.id, n: version.n, by, candidates: await in_(everyone, version, () => candidates(people, version)), people: names });
-      return found === null ? [] : [{ scriptId: script.id, n: version.n, why: found.why, helpers: found.helpers.map((principalId) => named(names, principalId)) }];
-    }));
-    const entries = await Promise.all(scripts.filter((script) => script.scope === 'project' && script.revokedAt === null && script.versions.some((version) => version.state === 'approved' && version.manifest.secrets.length > 0)).map(async (script) => {
-      const place = { projectId: script.scopeId, workspaceId: null };
-      return { scriptId: script.id, by: await in_(mine, place, () => deciderIn(people, viewer.principalId, place)) };
-    }));
-    return { asks: await askViews(asks, names), stuck: stuck.flat(), blocked: entries.length === 0 ? [] : await library.scriptsBlocked({ entries, people: names }) };
-  };
   const standing = server.implement(scriptStandingContract).handler(async ({ input, errors }) => {
     try {
       const people = await vault.teamPeople();

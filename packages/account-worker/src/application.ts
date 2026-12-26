@@ -94,6 +94,8 @@ import {
   type InferenceProfile, type InferenceState,
 } from '@gitspace/protocol/inference';
 import { assistantInferenceInputSchema, type ModelProvider, type PersonModel, type ProfileForm, type TeamInference } from '@gitspace/protocol/inference-profiles';
+import { accountsIn } from '@gitspace/protocol/inference-model';
+import type { InferenceAccounts } from './needs-you/inference.js';
 import { MODEL_PROVIDER_NAMES, companyProvider, connectionProvider, providersNamed } from '@gitspace/protocol-runtime/model-providers';
 import { InferenceProfileStore, inferenceProfileTables, type ProfileWrite } from './inference-profile-store.js';
 import { HostedIngressRegistrationSchema, LifecycleMutationSchema, SERVICE_TOKEN_MAX_TTL_S, ServiceTokenRequestSchema, authorizeLifecycleMachineMutation, environmentFailure, executionHash, parseServiceIngressContent, serviceIngressGroupsContent, type LifecycleState } from '@gitspace/protocol-environment';
@@ -4191,16 +4193,15 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return z.array(z.string()).catch([]).parse((providers as Record<string, unknown>).personal ?? []);
   }
 
-  /** What `principalId`'s first steps read here, in one call: whether anybody was invited or joined, whether the Default
-   * profile and the person's own accounts have a sign-in, and which of `projectIds` let a person's own account pay. */
-  async firstStepFacts(principalId: string, projectIds: readonly string[]): Promise<{ invited: boolean; teamSignedIn: boolean; ownSignedIn: boolean; ownPaysIn: string[] }> {
-    const [team, own] = await Promise.all([this.cloudProviders(DEFAULT_INFERENCE_PROFILE_ID), this.cloudProviders(personalCredentialsId(principalId))]);
-    const { profiles, assignments } = this.inferenceState();
-    const pays: Record<string, boolean> = Object.fromEntries(profiles.map(({ id, settings }) => [id, this.personalProviderKinds(settings).length > 0]));
+  /** What says for whom inference doesn't run, in one call and without the models the providers have: the team's
+   * profiles with the accounts in each, `principalId`'s own accounts and the models they chose. `names`: each company's
+   * provider as `providers.*` names it. */
+  async inferenceAccounts(principalId: string): Promise<InferenceAccounts> {
+    const team = await this.teamInference();
+    const [own, ...views] = await Promise.all([personalCredentialsId(principalId), ...team.profiles.map(({ id }) => id)].map((id) => this.cloudProviders(id)));
     return {
-      invited: this.teamInvites().length > 0 || this.teamPeople().filter(({ kind, status }) => kind === 'person' && status === 'active').length > 1,
-      teamSignedIn: team.some(({ hasAuth }) => hasAuth), ownSignedIn: own.some(({ hasAuth }) => hasAuth),
-      ownPaysIn: projectIds.filter((projectId) => pays[assignments.find((assignment) => assignment.projectId === projectId)?.profileId ?? DEFAULT_INFERENCE_PROFILE_ID] === true),
+      team, accounts: Object.fromEntries(team.profiles.map(({ id }, at) => [id, accountsIn(views[at] ?? [])])), own: accountsIn(own ?? []), choices: this.personModels(principalId),
+      names: Object.fromEntries(views.flat().map(({ credentialProvider, name }) => [credentialProvider, name])),
     };
   }
 
@@ -4545,12 +4546,13 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     const owner = personalCredentialsOwner(profileId);
     const refused = this.ctx.storage.sql.exec<{ signin_reason: string | null }>('SELECT signin_reason FROM cloud_account_health WHERE profile_id = ? AND credential_id = ?', profileId, credentialId).toArray()[0]?.signin_reason;
     this.ctx.storage.sql.exec('INSERT INTO cloud_account_health(profile_id, credential_id, signin_reason) VALUES (?, ?, ?) ON CONFLICT(profile_id, credential_id) DO UPDATE SET signin_reason = excluded.signin_reason', profileId, credentialId, reason.slice(0, 200) || 'refused');
-    if (owner === null || refused) return;
+    if (refused) return;
+    this.needsYouChanged();
+    if (owner === null) return;
     const account = this.ctx.storage.sql.exec<{ provider: string; account_json: string | null }>('SELECT provider, account_json FROM inference_credentials WHERE profile_id = ? AND rowid = ?', profileId, Number(credentialId)).toArray()[0];
     if (!account) return;
     const detail = { provider: account.provider, label: accountLabel(credentialId, account.account_json ? SignedInAccountSchema.parse(JSON.parse(account.account_json)) : null) };
     this.ctx.storage.sql.exec("INSERT INTO principal_notices(principal_id, at, kind, actor_principal, detail_json) VALUES (?, ?, 'provider.signin-refused', ?, ?)", owner, Date.now(), SYSTEM_ACTOR, JSON.stringify(detail));
-    this.needsYouChanged();
   }
 
   /** Takes an account out until the provider's reset when it named one, up to a week (a used-up weekly window), else
@@ -5172,6 +5174,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   private credentialsChanged(profileId = DEFAULT_INFERENCE_PROFILE_ID): void {
     this.ctx.storage.sql.exec('UPDATE inference_profiles SET credential_generation = MAX(credential_generation + 1, ?) WHERE profile_id = ?', Date.now(), profileId);
     if (profileId === DEFAULT_INFERENCE_PROFILE_ID) this.ctx.storage.sql.exec('UPDATE credential_snapshot SET generation = MAX(generation + 1, ?) WHERE id = 1', Date.now());
+    this.needsYouChanged();
   }
 
   private assertProfileAccess(profileId: string): void {

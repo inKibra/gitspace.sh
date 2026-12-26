@@ -85,6 +85,9 @@ const standing = async (by: Caller, scriptId: string, n: number): Promise<Script
 const asksOf = async (by: Caller): Promise<ScriptAsks> => ScriptAsksSchema.parse(await value(by, 'scripts.asks', {}));
 const Rows = z.object({ items: z.array(z.object({ kind: z.string(), script: z.object({ scriptId: z.string(), refusal: z.string().nullable() }).optional() })) });
 const needs = async (by: Caller, scriptId: string): Promise<boolean> => Rows.parse(await value(by, 'needsYou.list', {})).items.some((item) => item.script?.scriptId === scriptId);
+const Needs = z.object({ settings: z.array(z.object({ page: z.string(), item: z.string().nullable(), title: z.string(), text: z.string(), note: z.string().nullable(), action: z.object({ does: z.string() }), more: z.object({ does: z.string() }).nullable(), waitsFor: z.string().nullable() })) });
+/** Its row in Settings, as `by` reads it. */
+const inSettings = async (by: Caller, scriptId: string) => Needs.parse(await value(by, 'needsYou.list', {})).settings.find((row) => row.item === scriptId);
 const unique = (name: string) => `${name}-${crypto.randomUUID().slice(0, 8)}`;
 
 it('is approved only by someone who opened every file it runs, as each is in that version', async () => {
@@ -155,6 +158,7 @@ it('lets someone who may approve ask a colleague to check it: the colleague sees
   await value(holder, 'scripts.ask', ask);
   // The colleague now sees this one script of somebody else's, may read its files, and can't decide it.
   expect(await needs(colleague, scriptId)).toBe(true);
+  expect(await inSettings(colleague, scriptId)).toMatchObject({ page: 'my-scripts', title: expect.stringContaining(`Check ${name} for `), note: '“Is this safe on staging?”' });
   expect(await needs(other, scriptId)).toBe(false);
   await value(colleague, 'scripts.openFile', { scriptId, n: 1, path: 'load.sh' });
   expect(await approve(colleague, scriptId, 1, 'personal', place.projectId)).not.toContain('"approved"');
@@ -166,6 +170,7 @@ it('lets someone who may approve ask a colleague to check it: the colleague sees
   expect(await call(colleague, 'scripts.answer', { askId, answer: 'no' })).toContain('Say why');
   await value(colleague, 'scripts.answer', { askId, answer: 'yes' });
   expect((await asksOf(holder)).asks).toEqual([expect.objectContaining({ state: 'yes', by: expect.objectContaining({ principalId: colleague.principalId }) })]);
+  expect(await inSettings(holder, scriptId)).toMatchObject({ title: `Approve ${name}`, note: expect.stringContaining('checked it: it looks right.') });
   expect(await needs(colleague, scriptId)).toBe(false);
   expect((await auditOutbox()).filter((row) => row.detail.scriptId === scriptId).map((row) => row.action)).toEqual(['script.ask', 'script.answer']);
   // Someone who left the project sees it no longer.
@@ -206,15 +211,22 @@ it('tells someone whose agent is stuck why and whom to ask, and passes the reque
   expect(stuck).toMatchObject({ scriptId, n: 1, why: 'needs DATABASE_URL, which Designers can’t use' });
   expect(stuck?.helpers.map((person) => person.principalId)).toContain(lead.principalId);
   expect(stuck?.helpers.map((person) => person.principalId)).not.toContain(engineer.principalId);
+  expect(await inSettings(holder, scriptId)).toMatchObject({ page: 'my-scripts', title: expect.stringContaining('Your agent is stuck on photos'), text: 'It needs DATABASE_URL, which Designers can’t use.', action: { does: 'help' }, waitsFor: null });
+  expect([await inSettings(lead, scriptId), await inSettings(engineer, scriptId)]).toEqual([undefined, undefined]);
   const ask = { scriptId, n: 1, kind: 'help' };
   expect(await call(holder, 'scripts.ask', { ...ask, to: [engineer.principalId] })).toContain('can’t approve');
   expect(await call(lead, 'scripts.ask', { ...ask, to: [engineer.principalId] })).toContain('No approved script you can see has that id');
   await value(holder, 'scripts.ask', { ...ask, to: [lead.principalId] });
   expect(await needs(lead, scriptId)).toBe(true);
+  // Whoever is asked decides; whoever asked waits, in gray.
+  expect(await inSettings(lead, scriptId)).toMatchObject({ page: 'my-scripts', title: expect.stringContaining('’s agent is stuck on photos'), action: { does: 'read' }, more: { does: 'refuse' }, waitsFor: null });
+  expect(await inSettings(holder, scriptId)).toMatchObject({ title: expect.stringContaining('Your agent is stuck on photos'), waitsFor: lead.principalId });
   const askId = (await asksOf(lead)).asks[0]?.id ?? '';
   expect(await call(lead, 'scripts.answer', { askId, answer: 'yes' })).toContain('Approve the script to help with it');
   await value(lead, 'scripts.answer', { askId, answer: 'no', note: 'Use the export instead' });
   expect((await asksOf(holder)).asks).toEqual([expect.objectContaining({ kind: 'help', state: 'no', answer: 'Use the export instead' })]);
+  expect(await inSettings(holder, scriptId)).toMatchObject({ note: expect.stringContaining('said no: “Use the export instead”'), waitsFor: null, action: { does: 'help' } });
+  expect(await inSettings(lead, scriptId)).toBeUndefined();
   expect(await approve(lead, scriptId, 1, 'project', place.projectId)).toContain('"approved"');
   expect(await asksOf(holder)).toMatchObject({ asks: [], stuck: [] });
 }, 60_000);

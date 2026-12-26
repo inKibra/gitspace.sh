@@ -1,6 +1,7 @@
 import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { createDeviceBinding, credentialProtocolBase64, signDeviceInvite, signRpcRequest, type DeviceCapability } from '@gitspace/protocol';
+import { personalCredentialsId } from '@gitspace/protocol/inference';
 import { parse, stringify } from 'devalue';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -261,6 +262,46 @@ describe('Needs you in Settings', () => {
     expect(await inSettings(owner, bot)).toEqual([]);
     await call(owner, 'people.remove', { principalId: sponsor.principalId });
     expect([await inSettings(owner, bot), await inSettings(admin, bot), await inSettings(lead, bot)]).toEqual([['people: Release bot is blocked'], ['people: Release bot is blocked'], []]);
+  });
+
+  it('asks a person to connect what their work needs or fix their own account, and the Owners and Admins to fix the team’s profile', async () => {
+    const projectId = await project(), vault = env.CREDENTIALS.getByName(env.ACCOUNT_ID);
+    const [owner, mina, omar] = await Promise.all([browser(), browser({ name: 'Mina', accountRole: 'member' }), browser({ name: 'Omar', accountRole: 'member' })]);
+    await join(projectId, mina, 'engineer');
+    const about = async (person: Person) => Settings.parse(await call(person, 'needsYou.list', {})).settings.filter((row) => row.projectIds?.includes(projectId) || row.id.startsWith('account:')).map((row) => `${row.page}: ${row.title}`);
+    const form = (model: string, main = model) => ({ settings: { enabledModels: [model], modelRoles: { default: main } }, roleNotes: {}, ownModels: true });
+    const { profileId } = await vault.createProfile({ name: 'Kitchen', form: form('openai/gpt-6'), projectIds: [projectId] });
+    expect([await about(owner), await about(mina), await about(omar)]).toEqual([['inference: Connect OpenAI API'], ['my-inference: Connect OpenAI API'], []]);
+
+    const own = personalCredentialsId(mina.principalId);
+    await vault.cloudSetApiKey({ profileId: own, providerId: 'openai', key: 'an-invented-key' });
+    expect([await about(owner), await about(mina)]).toEqual([['inference: Connect OpenAI API'], []]);
+    const [account] = await vault.cloudCredentialAccounts(own);
+    await vault.cloudCredentialFailure({ profileId: own, credentialId: account?.id ?? '', kind: 'signIn', reason: 'HTTP 401' });
+    // Nobody else hears of it.
+    expect([await about(owner), await about(mina)]).toEqual([['inference: Connect OpenAI API'], ['my-inference: Replace your OpenAI API key']]);
+
+    await vault.cloudSetApiKey({ profileId, providerId: 'openai', key: 'another-invented-key' });
+    expect(await about(owner)).toEqual([]);
+    const [team] = await vault.cloudCredentialAccounts(profileId);
+    await vault.cloudCredentialFailure({ profileId, credentialId: team?.id ?? '', kind: 'signIn', reason: 'HTTP 401' });
+    expect([await about(owner), await about(mina)]).toEqual([['inference: The team’s OpenAI API is out in Kitchen'], ['my-inference: Replace your OpenAI API key']]);
+
+    const revision = (await vault.teamInference()).profiles.find(({ id }) => id === profileId)?.revision ?? 0;
+    await vault.saveProfile({ profileId, expectedRevision: revision, name: 'Kitchen', form: form('google/gemini-3', 'openai/gpt-6') });
+    expect((await about(owner))[0]).toMatch(/^inference: .*isn’t allowed any more in Kitchen$/u);
+  });
+
+  it('asks whoever manages a Chrome to check it or update its extension, and repeats nothing an unchecked one says', async () => {
+    const [owner, admin, mina] = await Promise.all([browser(), browser({ name: 'Ada', accountRole: 'admin' }), browser({ name: 'Mina', accountRole: 'member' })]);
+    const trust = { algorithm: 'Ed25519', accountId: env.ACCOUNT_ID, publicKey: env.AUTH_PUBLIC_KEY }, [unchecked, old] = [crypto.randomUUID(), crypto.randomUUID()];
+    const key = credentialProtocolBase64.encode(new Uint8Array(32).fill(9)), extension = { version: '1.0.0', protocol: 1, updateRequired: true };
+    await runInDurableObject(env.RELAY.getByName(env.RELAY_NAME), (_instance, state) => state.storage.put('browser.relay.pairings', { pairings: [
+      { pairingId: unchecked, generation: 1, trust, name: 'Trust me', note: '', ownerPrincipal: null, state: 'pending-confirmation', code: null, expiresAt: null, publicKey: key },
+      { pairingId: old, generation: 1, trust, extension, name: 'Counter Chrome', note: '', ownerPrincipal: mina.principalId, state: 'confirmed', code: null, expiresAt: null, publicKey: key },
+    ] }));
+    expect([await inSettings(owner, unchecked), await inSettings(admin, unchecked), await inSettings(mina, unchecked)]).toEqual([['browsers: Check a Chrome for the team'], ['browsers: Check a Chrome for the team'], []]);
+    expect([await inSettings(owner, old), await inSettings(mina, old)]).toEqual([[], ['my-browsers: Update the extension in Counter Chrome']]);
   });
 
   it('leaves out the rows of a part that fails or takes too long, names it, and lists the others', async () => {

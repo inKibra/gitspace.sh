@@ -2,12 +2,14 @@
 // was is stored, with their settings; whether a step is done is read from what it is about, each time it is asked. A
 // fact that can't be read leaves its step open, and the others still show.
 import type { FirstStep, FirstStepsView, FirstStepView } from '@gitspace/protocol/first-steps';
+import { connectedBy, defaultProfile, listedProviders, profileOfProject, runsOn } from '@gitspace/protocol/inference-model';
 import { getFirstStepsContract, setFirstStepsContract } from '@gitspace/protocol/rpc-contract';
 import type { GitSpaceRpcContext } from '@gitspace/protocol';
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import { accountObject, principalObject } from './account-objects.js';
 import { secretAskReads } from './account-secrets-rpc.js';
+import { readProfile } from './needs-you/inference.js';
 import { joined } from './needs-you/reader.js';
 import type { ProjectViewer } from './project-authority.js';
 import { acrossRelease } from './release-worker.js';
@@ -31,13 +33,20 @@ export async function firstSteps(env: Env, userId: string, viewer: ProjectViewer
   if (record === null) return null;
   const first = principalId === userId;
   const vault = accountObject(env.CREDENTIALS, userId);
-  const [projects, settings, machines, people, asks, skills, plugins, browsers, installed] = await Promise.all([
+  const [projects, settings, machines, people, asks, skills, plugins, browsers, installed, accounts, invites] = await Promise.all([
     fact('projects', accountObject(env.USER_PROJECTS, userId).viewerProjects(viewer)), fact('settings', own.get('first-steps')), fact('machines', accountObject(env.FLEET_CATALOG, userId).listMachines()),
     fact('people', vault.teamPeople()), fact('secrets', secretAskReads(env, userId, viewer).read()), fact('skills', personalSkills(env, userId, principalId).list()),
     fact('plugins', principalObject(env.USER_MCP_CONNECTIONS, principalId).list(principalId, 'personal')), fact('browsers', env.RELAY.getByName(env.RELAY_NAME).browserRelayStatus(viewer)),
-    first ? fact('github', accountObject(env.GITHUB_APP, userId).isInstalled()) : null,
+    first ? fact('github', accountObject(env.GITHUB_APP, userId).isInstalled()) : null, fact('inference', vault.inferenceAccounts(principalId)), first ? fact('invites', vault.teamInvites()) : null,
   ]);
-  const facts = await fact('inference', vault.firstStepFacts(principalId, (projects ?? []).map(({ id }) => id)));
+  // The team's default profile runs once something it allows is connected. A person's own account pays for their work
+  // wherever the project's profile allows a provider that isn't GitSpace's credits.
+  const standard = accounts === null ? undefined : defaultProfile(accounts.team);
+  const runs = accounts !== null && standard !== undefined && runsOn(readProfile(standard, accounts.names), connectedBy(accounts.accounts[standard.id] ?? [])) !== null;
+  const ownPaysIn = accounts === null ? [] : (projects ?? []).filter(({ id }) => {
+    const profile = profileOfProject(accounts.team, id);
+    return profile !== undefined && listedProviders(readProfile(profile, accounts.names)).some(({ provider }) => !provider.connect.credits);
+  });
   const nameOf = (projectId: string): string => projects?.find(({ id }) => id === projectId)?.name ?? projectId;
   const step = (whose: FirstStepView['whose']) => (id: FirstStep, done: boolean, { optional = false, about = null }: { optional?: boolean; about?: string | null } = {}): FirstStepView => ({ id, whose, done, optional, about });
   const team = step('team'), yours = step('yours');
@@ -52,15 +61,15 @@ export async function firstSteps(env: Env, userId: string, viewer: ProjectViewer
   const code = first || (projects ?? []).some(({ allowed }) => allowed.includes('secrets.edit'));
   const steps: FirstStepView[] = [
     ...(first ? [
-      team('name', settings !== null && settings.profile.handle !== null), team('github', installed === true), team('inference', facts?.teamSignedIn === true),
-      team('machine', machines !== null && machines.length > 0), team('invite', facts?.invited === true, { optional: true }),
+      team('name', settings !== null && settings.profile.handle !== null), team('github', installed === true), team('inference', runs), team('machine', machines !== null && machines.length > 0),
+      team('invite', (invites?.length ?? 0) > 0 || (people?.filter(({ kind, status }) => kind === 'person' && status === 'active').length ?? 0) > 1, { optional: true }),
     ] : []),
     ...(code ? [yours('git', record.kept.includes('git') || (settings !== null && settings.git.authorEmail !== ''))] : []),
     yours('passkey', (people?.find((person) => person.principalId === principalId)?.passkeys ?? 0) > 0),
     ...(asked.length ? [yours('secrets', asked.every(({ done }) => done), { about: `${joined(asked.map(({ name }) => name))}, for ${joined([...new Set(asked.map(({ projectId }) => nameOf(projectId)))])}` })] : []),
     yours('skill', skills?.some(({ source }) => source === 'user') === true), yours('plugin', plugins !== null && plugins.length > 0),
     ...(code ? [yours('chrome', browsers?.pairings.some(({ owner }) => owner?.principalId === principalId) === true, { optional: true })] : []),
-    ...(facts?.ownPaysIn.length ? [yours('account', facts.ownSignedIn, { optional: true, about: `For your work in ${joined(facts.ownPaysIn.map(nameOf))}` })] : []),
+    ...(ownPaysIn.length ? [yours('account', accounts !== null && accounts.own.length > 0, { optional: true, about: `For your work in ${joined(ownPaysIn.map(({ name }) => name))}` })] : []),
   ];
   return steps.every(({ done }) => done) ? null : { steps, code, machine: teamMachine?.label ?? null };
 }

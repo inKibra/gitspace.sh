@@ -13,10 +13,9 @@ import { accountObject } from './account-objects.js';
 import type { ProjectViewer } from './project-authority.js';
 import type { ScriptDeciderContext } from './project-secrets.js';
 import { scriptDeciderIn } from './account-scripts-rpc.js';
-import { approvalNeeds } from './needs-you/approvals.js';
 import { NeedsReader } from './needs-you/reader.js';
 import { settingsNeeds } from './needs-you/settings-needs.js';
-import { NEEDS_SOURCES } from './needs-you/sources.js';
+import { needsSources } from './needs-you/sources.js';
 
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
@@ -107,7 +106,7 @@ export function needsYouCloudProcedures(env: Env, userId: string, viewer: Projec
   const list = server.implement(listNeedsYouContract).handler(async ({ errors }) => {
     try {
       const { items, notices, people } = await needsYouFor(env, userId, viewer);
-      return ok({ items, notices, ...await settingsNeeds(new NeedsReader(env, userId, viewer, people), [...NEEDS_SOURCES, approvalNeeds(items)]) });
+      return ok({ items, notices, ...await settingsNeeds(new NeedsReader(env, userId, viewer, people), needsSources(items)) });
     }
     catch (error) { return err(errors.OperationFailed({ operation: 'read Needs you', message: message(error) })); }
   });

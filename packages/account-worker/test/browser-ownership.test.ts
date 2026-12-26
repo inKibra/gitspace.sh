@@ -58,7 +58,7 @@ async function fixture(run: (fixture: Fixture) => Promise<void>, team?: BrowserT
       },
     }) };
     const relay = new AccountBrowserRelay(state, { ACCOUNT_ID: env.ACCOUNT_ID, SPACE_AUTHORITY: workspaces, USER_PROJECTS: env.USER_PROJECTS }, identity => workspaceDrive(env, identity), browserShareAccount(env), async () => {}, async () => true,
-      team ?? { people: async () => PEOPLE, chromesUnpaired: async count => { notices.push(count); }, chromeUnpaired: async () => {} });
+      team ?? { people: async () => PEOPLE, chromesUnpaired: async count => { notices.push(count); }, chromeUnpaired: async () => {}, chromeWaits: async () => {} });
     const chrome: Fixture['chrome'] = async (owner, confirmer) => {
       const code = await relay.pair({ algorithm: 'Ed25519', accountId: env.ACCOUNT_ID, publicKey: root.publicKey }, owner);
       const redeemed = await relay.redeemPairingCode(code.code, '198.51.100.1', 'wss://account.test/api/browser-relay/extension');
@@ -194,7 +194,7 @@ test('a notice the team could not be given at the first start is given at the ne
   await state.storage.put('browser.relay.pairings', { pairings: [{ pairingId: crypto.randomUUID(), generation: 1, state: 'confirmed', code: null, expiresAt: null, publicKey: 'b'.repeat(43), trust: { algorithm: 'Ed25519', accountId: env.ACCOUNT_ID, publicKey: 'a'.repeat(43) }, note: '' }] });
   const told: number[] = [];
   let fails = true;
-  const team: BrowserTeam = { people: async () => PEOPLE, chromesUnpaired: async (count: number) => { if (fails) throw new Error('The vault is down'); told.push(count); }, chromeUnpaired: async () => {} };
+  const team: BrowserTeam = { people: async () => PEOPLE, chromesUnpaired: async (count: number) => { if (fails) throw new Error('The vault is down'); told.push(count); }, chromeUnpaired: async () => {}, chromeWaits: async () => {} };
   const relay = () => new AccountBrowserRelay(state, { ACCOUNT_ID: env.ACCOUNT_ID, SPACE_AUTHORITY: env.SPACE_AUTHORITY, USER_PROJECTS: env.USER_PROJECTS }, identity => workspaceDrive(env, identity), browserShareAccount(env), async () => {}, async () => true, team);
   await relay().start();
   await expect.poll(() => state.storage.get('browser.relay.unpaired-notice')).toBe(1);
@@ -257,7 +257,7 @@ test('a Chrome whose unpairing cannot be audited stays paired, and the caller is
   const { pairingId } = await chrome('brad', brad);
   expect(await relay.unpair(ada, pairingId)).toMatchObject({ ok: false, status: 503, code: 'UNPAIR_UNRECORDED', message: expect.stringContaining('is still paired') });
   expect((await relay.status(brad)).pairings.map(pairing => pairing.pairingId)).toContain(pairingId);
-}, { people: async () => PEOPLE, chromesUnpaired: async () => {}, chromeUnpaired: async () => { throw new Error('The vault is down'); } }));
+}, { people: async () => PEOPLE, chromesUnpaired: async () => {}, chromeUnpaired: async () => { throw new Error('The vault is down'); }, chromeWaits: async () => {} }));
 
 /** A project of the account with one active workspace, as the account's directory lists it. */
 async function project(name: string, workspace: string) {

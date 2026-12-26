@@ -731,6 +731,7 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
     if (!confirmed) return { ok: false, status: 409, code: 'PAIRING_FINGERPRINT_MISMATCH', message: 'Browser fingerprint mismatch' };
     // A Chrome confirmed while connected hears about itself now, not at its next hello.
     this.ctx.waitUntil(this.inform(pairingId));
+    this.ctx.waitUntil(this.team.chromeWaits());
     return { ok: true, value: await this.status(viewer) };
   }
   /** The Chrome a relay call of a workspace uses for `use` (`browser-owners.ts`): `pairingId`, else among the approved
@@ -820,6 +821,7 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
     });
     await this.shareLinks.endPairing(pairingId);
     this.watches.endPairing(pairingId);
+    this.ctx.waitUntil(this.team.chromeWaits());
     return null;
   }
   /** A confirmed Chrome's name, its extension's protocol and whose it is; undefined for one not paired. */
@@ -965,6 +967,7 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
           if (Date.parse(pairing.expiresAt) <= Date.now() || !proof.code || !equalSecret(pairing.code, proof.code)) return false;
           registry.pairings = registry.pairings.map(item => item === pairing ? { ...pairing, state: 'pending-confirmation', publicKey: proof.publicKey, code: null, expiresAt: null } : item);
           await this.ctx.storage.put('browser.relay.pairings', registry);
+          this.ctx.waitUntil(this.team.chromeWaits());
         } else if (!equalSecret(pairing.publicKey, proof.publicKey)) return false;
         // The same key on a new socket is the same Chrome reconnecting: the socket it left is closed and forgotten.
         const previous = this.bound(pairing.pairingId);
@@ -1040,6 +1043,7 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
     await this.ctx.blockConcurrencyWhile(async () => {
       const registry = await this.registry(), pairing = registry.pairings.find(item => item.pairingId === pairingId);
       if (!pairing) return;
+      if ((pairing.extension?.updateRequired === true) !== hello.extension.updateRequired) this.ctx.waitUntil(this.team.chromeWaits());
       pairing.extension = hello.extension;
       if (hello.chromeVersion) pairing.chromeVersion = hello.chromeVersion;
       if (hello.platform) pairing.platform = hello.platform;
