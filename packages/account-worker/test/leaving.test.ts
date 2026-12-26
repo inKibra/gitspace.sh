@@ -253,12 +253,13 @@ describe('leaving the team', () => {
     const secrets = env.PROJECT_SECRETS.getByName(env.ACCOUNT_ID);
     await secrets.bootstrap({ userId: env.ACCOUNT_ID, vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(9)) });
     await secrets.putBotSecret({ bot: theo.principalId, name: 'OVEN_KEY', description: 'Opens the oven', value: 'crumble-crumble', updatedBy: theo.principalId });
+    await personalSkills(env, env.ACCOUNT_ID, theo.principalId).create({ id: 'oven-notes', description: 'How the oven runs', text: 'Preheat it.' }, { standard: { projectSpaceEnabled: true, workspacesEnabled: true }, assignments: [] }, theo.principalId);
     expect((await call(owner, 'people.left.deleteStored', { principalId: theo.principalId })).text).toContain('Theo is on the team');
     await value(owner, 'people.remove', { principalId: theo.principalId });
-    expect((await leftBy(owner, theo.principalId))?.stored).toEqual({ scripts: [], skills: [], secrets: ['OVEN_KEY'] });
-    expect(await value(owner, 'people.left.deleteStored', { principalId: theo.principalId })).toEqual({ principalId: theo.principalId, deleted: 1 });
-    expect((await leftBy(owner, theo.principalId))?.stored.secrets).toEqual([]);
-    expect((await audited('person.stored-delete')).map((row) => [row.actor, row.subject, row.detail])).toEqual([[env.ACCOUNT_ID, theo.principalId, { count: '1' }]]);
+    expect((await leftBy(owner, theo.principalId))?.stored).toEqual({ scripts: [], skills: ['oven-notes'], secrets: ['OVEN_KEY'] });
+    expect(await value(owner, 'people.left.deleteStored', { principalId: theo.principalId })).toEqual({ principalId: theo.principalId, deleted: 2 });
+    expect((await leftBy(owner, theo.principalId))?.stored).toEqual({ scripts: [], skills: [], secrets: [] });
+    expect((await audited('person.stored-delete')).map((row) => [row.actor, row.subject, row.detail])).toEqual([[env.ACCOUNT_ID, theo.principalId, { count: '2' }]]);
     // With nothing left to decide or stored, they are listed for 30 days.
     const leftDaysAgo = (days: number) => runInDurableObject(vault(), (_instance, state) => { state.storage.sql.exec('UPDATE team_leavings SET left_at = ?', Date.now() - days * 24 * 60 * 60_000); });
     await leftDaysAgo(29);
