@@ -62,7 +62,7 @@ export type MachineChannelAppliedInput = z.infer<typeof machineChannelAppliedInp
 const workerLaunchSchema = z.object({
   sha: z.string(),
   targets: z.array(releaseTargetSchema),
-  previous: tenantDesiredSchema.omit({ updatedAt: true }).extend({ frontendStatus: releaseStatusSchema }),
+  previous: tenantDesiredSchema.omit({ updatedAt: true }).extend({ frontendStatus: releaseStatusSchema, defaultRelease: z.string().nullable() }),
 });
 type WorkerLaunch = z.infer<typeof workerLaunchSchema>;
 
@@ -189,16 +189,25 @@ export class TenantReleasesDO extends BudgetedDurableObject {
       }
     }
     migrateReleaseSources(ctx.storage);
-    // Code of a release without this table recorded that Worker as applied: its launch waits no more.
-    ctx.storage.sql.exec("DELETE FROM worker_launch WHERE sha IN (SELECT sha FROM releases WHERE json_extract(record_json, '$.status.worker') = 'applied')");
+    // Code of a release without this table recorded that Worker as applied and selected another since: its launch is
+    // over. While it is still selected, the platform may have rolled it back (`status`, `setWorkerStatus`).
+    ctx.storage.sql.exec("DELETE FROM worker_launch WHERE sha IN (SELECT sha FROM releases WHERE json_extract(record_json, '$.status.worker') = 'applied') AND sha IS NOT (SELECT worker_sha FROM release_selection)");
     this.ownLaunch = this.certifyOwnLaunch(WORKER_VERSION ?? null).catch((error: unknown) => console.error(JSON.stringify({ event: 'own_launch_unconfirmed', message: error instanceof Error ? error.message : String(error) })));
     ctx.waitUntil(this.ownLaunch);
     this.announceVersion(WORKER_VERSION ?? null);
   }
 
-  /** The release the GitSpace project runs; a target with no selection, and every new computer, follows it. */
+  /** The release the GitSpace project runs; a target with no selection, and every new computer, follows it. While the
+   * launch of a Worker waits, it is the one from before, whatever the code of a former release recorded since. */
   defaultRelease(): string | null {
-    return this.ctx.storage.sql.exec<{ sha: string }>('SELECT sha FROM default_release WHERE id = 1').toArray()[0]?.sha ?? null;
+    const sha = this.ctx.storage.sql.exec<{ sha: string }>('SELECT sha FROM default_release WHERE id = 1').toArray()[0]?.sha ?? null;
+    const waiting = this.workerLaunch();
+    return waiting !== null && waiting.sha === sha ? waiting.previous.defaultRelease : sha;
+  }
+
+  private saveDefault(sha: string | null): void {
+    if (sha === null) this.ctx.storage.sql.exec('DELETE FROM default_release');
+    else this.ctx.storage.sql.exec('INSERT INTO default_release(id, sha) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET sha = excluded.sha', sha);
   }
 
   /** An account with no default yet takes `sha`, the published release it was created from; one with a default keeps
@@ -206,7 +215,7 @@ export class TenantReleasesDO extends BudgetedDurableObject {
   adoptDefault(sha: string): void {
     if (this.defaultRelease() !== null) return;
     if (!this.findRelease(sha)) throw new ReleaseNotFoundError(sha);
-    this.ctx.storage.sql.exec('INSERT INTO default_release(id, sha) VALUES (1, ?) ON CONFLICT(id) DO NOTHING', sha);
+    this.saveDefault(sha);
     this.ctx.waitUntil(notifyMachines(this.env, 'all', ['release']));
   }
 
@@ -236,7 +245,7 @@ export class TenantReleasesDO extends BudgetedDurableObject {
       for (const target of ALL_TARGETS) if (desired[target] !== sha) desired[target] = null;
       this.saveDesired({ ...desired, updatedAt: new Date().toISOString() });
     }
-    this.ctx.storage.sql.exec('INSERT INTO default_release(id, sha) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET sha = excluded.sha', sha);
+    this.saveDefault(sha);
     this.ctx.storage.sql.exec('INSERT INTO deployed_release(id, sha) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET sha = excluded.sha', sha);
     this.ctx.waitUntil(notifyMachines(this.env, 'all', ['release']));
   }
@@ -247,7 +256,7 @@ export class TenantReleasesDO extends BudgetedDurableObject {
     const desired = this.desired();
     if (record.source?.kind !== 'canonical' && record.source?.kind !== 'release') return;
     if (record.status.worker !== 'applied' || ALL_TARGETS.some(target => desired[target] !== record.sha)) return;
-    this.ctx.storage.sql.exec('INSERT INTO default_release(id, sha) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET sha = excluded.sha', record.sha);
+    this.saveDefault(record.sha);
   }
 
   hasRelease(sha: string): boolean {
@@ -437,9 +446,10 @@ export class TenantReleasesDO extends BudgetedDurableObject {
     // not run would ask the running one for what it lacks. So its other targets are stored now, for the code of any
     // release that may answer next, and count once the Worker is live (`desired`).
     record.status.worker = 'pending';
-    const before = this.desired();
+    const before = this.desired(), defaultRelease = this.defaultRelease();
     if (waiting !== null && waiting.sha === before.worker) before.worker = waiting.previous.worker;
-    this.saveWorkerLaunch({ sha: record.sha, targets: targets.filter(target => target !== 'worker'), previous: { worker: before.worker, machine: before.machine, frontend: before.frontend, frontendStatus: record.status.frontend } });
+    this.saveWorkerLaunch({ sha: record.sha, targets: targets.filter(target => target !== 'worker'), previous: { worker: before.worker, machine: before.machine, frontend: before.frontend, frontendStatus: record.status.frontend, defaultRelease } });
+    this.saveDefault(defaultRelease);
     this.store(record, targets, before);
     return { record, desired: this.desired() };
   }
@@ -521,19 +531,29 @@ export class TenantReleasesDO extends BudgetedDurableObject {
     record.status.worker = status;
     record.error = swap.error;
     const waiting = this.workerLaunch();
-    if (waiting?.sha === sha) {
-      const kept = waiting.targets.map(target => target === 'machine' ? 'the computers' : 'the web app');
-      if (kept.length > 0) {
-        const reason = (swap.error ?? 'The Worker was not replaced').slice(0, 3_900).replace(/[.\s]+$/, '');
-        record.error = `${reason}. Nothing else changed. Still on the release from before: ${kept.join(' and ')}.`;
-      }
-      record.status.frontend = waiting.previous.frontendStatus;
-      this.saveDesired({ ...this.desired(), worker: waiting.previous.worker, updatedAt: new Date().toISOString() });
-      // Kept for `workerRuns`, unless the platform ran this Worker before too: then its running proves nothing.
-      if (waiting.previous.worker === sha) this.ctx.storage.sql.exec('DELETE FROM worker_launch');
-    }
-    this.saveRecord(record);
+    if (waiting?.sha === sha) this.putBack(record, waiting);
+    else this.saveRecord(record);
     return record;
+  }
+
+  /** The platform does not run the Worker of `record`, as its status and error say: what was selected before its launch
+   * is selected again, the error names the parts that stayed, and the launch failed. */
+  private putBack(record: ReleaseRecord, waiting: WorkerLaunch): void {
+    const { previous } = waiting;
+    const kept = waiting.targets.map(target => target === 'machine' ? 'the computers' : 'the web app');
+    if (kept.length > 0) {
+      const reason = (record.error ?? 'The Worker was not replaced').slice(0, 3_900).replace(/[.\s]+$/, '');
+      record.error = `${reason}. Nothing else changed. Still on the release from before: ${kept.join(' and ')}.`;
+    }
+    record.status.frontend = previous.frontendStatus;
+    this.saveRecord(record);
+    const defaultRelease = this.defaultRelease();
+    this.saveDesired({ ...this.desired(), worker: previous.worker, updatedAt: new Date().toISOString() });
+    this.saveDefault(defaultRelease);
+    // Kept for `workerRuns`, unless the platform ran this Worker before too: then its running proves nothing.
+    if (previous.worker === record.sha) this.ctx.storage.sql.exec('DELETE FROM worker_launch');
+    const launch = this.latestLaunch();
+    if (launch?.sha === record.sha && launch.status !== 'failed' && launch.targets.includes('worker')) this.recordLaunchEnd(launch, record);
   }
 
   /**
@@ -682,6 +702,17 @@ export class TenantReleasesDO extends BudgetedDurableObject {
     // The platform records a Worker as active once it answered with its version. A swap that replaced this object, or
     // whose answer was lost, is known only from there.
     if (platformWorker.sha !== null) this.workerRuns(platformWorker.sha, cutover);
+    // The code of a former release records its Worker as applied while the platform still probes it. This version
+    // running again says that the probe failed, also when the launch that would have recorded so was cut off.
+    const waiting = this.workerLaunch();
+    if (waiting !== null && waiting.sha !== platformWorker.sha && platformWorker.sha === WORKER_VERSION) {
+      const record = this.findRelease(waiting.sha);
+      if (record?.status.worker === 'applied') {
+        record.status.worker = 'failed';
+        record.error = `The platform went back to ${platformWorker.sha}`;
+        this.putBack(record, waiting);
+      }
+    }
     const desired = this.desired();
     if (requestingMachineId && desired.machine === null) {
       await this.resolveMachineDefault(requestingMachineId);

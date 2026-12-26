@@ -12,6 +12,7 @@ import {
 import {
   workerModuleKey,
   deploymentStatusSchema,
+  launchProgressSchema,
   INSTALL_UPGRADES_SENTENCE,
   MACHINE_EXECUTION_PROTOCOL_VERSION,
   machineExecutionAdmissionSchema,
@@ -22,6 +23,7 @@ import {
   tenantDesiredSchema,
   type PlatformDeployRequest,
   type ReleaseRecord,
+  type ReleaseTarget,
   type StageReleaseInput,
   type TenantDesired,
 } from '@gitspace/protocol/deployment';
@@ -720,11 +722,55 @@ describe('tenant releases', () => {
       await releases.setWorkerStatus('former', { status: 'failed', error: 'refused', startupTimeMs: null });
       expect(stored()).toEqual({ worker_sha: 'newer', machine_sha: 'newer', frontend_sha: 'newer' });
 
-      // The former release's code records its Worker as applied and later moves the web app; it knows no waiting launch.
+      // The former release's code records its Worker as applied, and later selects another; it knows no waiting launch.
       await releases.launch({ sha: 'former', targets: ['worker', 'machine', 'frontend'] });
       state.storage.sql.exec("UPDATE releases SET record_json = json_set(record_json, '$.status.worker', 'applied') WHERE sha = 'former'");
-      state.storage.sql.exec("UPDATE release_selection SET frontend_sha = 'trial'");
-      expect((await new TenantReleasesDO(state, env).status(userId, asked)).desired).toMatchObject({ worker: 'former', machine: 'former', frontend: 'trial' });
+      state.storage.sql.exec("UPDATE release_selection SET worker_sha = 'trial'");
+      expect((await new TenantReleasesDO(state, env).status(userId, asked)).desired).toMatchObject({ worker: 'trial', machine: 'former', frontend: 'former' });
+    });
+  });
+
+  it.each(['answered', 'cut off'])('a former release\'s Worker that recorded itself as applied during the probe and was rolled back moves nothing: launch %s', async (ended) => {
+    const { userId } = await tenant();
+    await runInDurableObject(env.TENANT_RELEASES.getByName(userId), async (releases, state) => {
+      const all: ReleaseTarget[] = ['worker', 'machine', 'frontend'];
+      for (const sha of [RUNNING, 'former']) await releases.stage(canonicalInput(sha), 'machine-a');
+      await releases.launch({ sha: RUNNING, targets: all });
+      await releases.setWorkerStatus(RUNNING, { status: 'applied', error: null, startupTimeMs: null });
+      const launching = { launchId: crypto.randomUUID(), source: { kind: 'release', sha: 'former' }, targets: all, sha: 'former', phase: 'launch', message: 'launching', status: 'running', error: null, startedAt: '2026-10-09T10:00:00.000Z', updatedAt: '2026-10-09T10:01:00.000Z' };
+      releases.recordLaunchProgress('account', launchProgressSchema.parse(launching), true);
+      await releases.launch({ sha: 'former', targets: all });
+      // What the former release's code records as it starts, before the probe of its Worker has ended.
+      state.storage.sql.exec("UPDATE releases SET record_json = json_set(record_json, '$.status.worker', 'applied') WHERE sha = 'former'");
+      state.storage.sql.exec("UPDATE default_release SET sha = 'former'");
+      state.storage.sql.exec("UPDATE latest_launch SET record_json = json_set(record_json, '$.status', 'succeeded', '$.phase', 'launched')");
+
+      const again = new TenantReleasesDO(state, env);
+      const kept = { defaultRelease: RUNNING, desired: { machine: RUNNING, frontend: RUNNING } };
+      expect(await again.status(userId, { sha: null, version: null, startupTimeMs: null })).toMatchObject(kept);
+      if (ended === 'answered') await again.setWorkerStatus('former', { status: 'failed', error: 'The platform rolled it back', startupTimeMs: null });
+      const read = await again.status(userId, { sha: RUNNING, version: RUNNING, startupTimeMs: null });
+      expect(read).toMatchObject({ defaultRelease: RUNNING, desired: { worker: RUNNING, machine: RUNNING, frontend: RUNNING }, launch: { status: 'failed', error: expect.stringContaining('Still on the release from before: the computers and the web app.') } });
+      expect(read.releases.find(release => release.sha === 'former')?.status).toMatchObject({ worker: 'failed', frontend: 'skipped' });
+      // The code of any release that reads what is stored finds the same.
+      expect(state.storage.sql.exec('SELECT worker_sha, machine_sha, frontend_sha, (SELECT sha FROM default_release) AS default_sha FROM release_selection').one()).toEqual({ worker_sha: RUNNING, machine_sha: RUNNING, frontend_sha: RUNNING, default_sha: RUNNING });
+    });
+  });
+
+  it('a launch made before that rollback is read keeps the default from before both', async () => {
+    const { userId } = await tenant();
+    await runInDurableObject(env.TENANT_RELEASES.getByName(userId), async (releases, state) => {
+      for (const sha of ['runs', 'former', 'next']) await releases.stage(canonicalInput(sha), 'machine-a');
+      await releases.adoptDefault('runs');
+      await releases.launch({ sha: 'former', targets: ['worker', 'machine', 'frontend'] });
+      state.storage.sql.exec("UPDATE releases SET record_json = json_set(record_json, '$.status.worker', 'applied') WHERE sha = 'former'");
+      state.storage.sql.exec("UPDATE default_release SET sha = 'former'");
+
+      const again = new TenantReleasesDO(state, env);
+      await again.launch({ sha: 'next', targets: ['worker', 'frontend'] });
+      expect(await again.status(userId, { sha: null, version: null, startupTimeMs: null })).toMatchObject({ defaultRelease: 'runs', desired: { worker: 'next', machine: null, frontend: null } });
+      await again.setWorkerStatus('next', { status: 'failed', error: 'refused', startupTimeMs: null });
+      expect(await again.status(userId, { sha: null, version: null, startupTimeMs: null })).toMatchObject({ defaultRelease: 'runs', desired: { worker: null, machine: null, frontend: null } });
     });
   });
 
