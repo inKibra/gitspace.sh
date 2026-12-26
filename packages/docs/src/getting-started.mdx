@@ -120,7 +120,7 @@ Open **Project settings › Environment** to review the Instructions GitSpace pr
 
 Ask the agent to make a small change. Review its diff, comment on its reply, answer any questions, open a terminal, and save a file to the drive. Close and reopen the workspace, then continue the conversation.
 
-Controlled workspace close, cloud machine Stop, and provider replacement publish durable checkpoints. These save supported Git state, including commits, staged and unstaged tracked changes, and non-ignored untracked files. GitSpace's encrypted drive files remain separate from the Cloudflare Artifacts repositories that hold code. Pi conversation and task state live in cloud storage rather than depending on a machine checkpoint.
+Controlled workspace close, cloud machine Stop, and provider replacement publish durable checkpoints. These save supported Git state, including commits, staged and unstaged tracked changes, and non-ignored untracked files. GitSpace's drive files remain separate from the Cloudflare Artifacts repositories that hold code. Pi conversation and task state live in cloud storage rather than depending on a machine checkpoint.
 
 After unexpected disk loss, the last completed checkpoint limits checkout recovery; uncheckpointed files may be lost. Cloud conversation recovery does not recover those files or prove whether an interrupted command finished. Automatic recovery from unclean disk loss and a returning-machine recovery ZIP are not implemented yet.
 

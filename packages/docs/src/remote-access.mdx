@@ -87,7 +87,7 @@ GitSpace records worker-request usage in the background on a best-effort basis. 
 
 Signed requests provide device authentication and tamper detection. They do not, by themselves, hide the RPC body from the Worker or relay that routes it.
 
-GitSpace encrypts artifact and checkpoint blobs with AES-GCM. Machine credentials are sealed to machine keys with ephemeral X25519, HKDF-SHA256, and AES-GCM. These are scoped protections. Browser and terminal RPC bodies are not currently encrypted end to end.
+Machine credentials are sealed to machine keys with ephemeral X25519, HKDF-SHA256, and AES-GCM. How stored files are encrypted depends on the install: see [Stored files](/security/remote-access#stored-files). These are scoped protections. Browser and terminal RPC bodies are not currently encrypted end to end.
 
 Read [Security boundaries](/security/remote-access) for the implemented guarantees and limits.
 

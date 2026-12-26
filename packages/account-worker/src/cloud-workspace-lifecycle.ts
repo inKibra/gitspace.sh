@@ -631,7 +631,7 @@ async function runWorkspaceDelete({ env, userId, authority, operation, advance }
   await advance();
   if (definition) await authority.removeWorkspace(workspaceId);
   await accountObject(env.USER_PROJECTS, userId).removeWorkspaceLocation(workspaceId);
-  // Its drive and workspace objects become unreadable with their key.
+  // On R2 its drive and workspace objects become unreadable with their key (`TenantStore`).
   await forgetTenantScope(env, `space:${workspaceId}`);
 }
 
@@ -1041,7 +1041,7 @@ async function runProjectDelete({ env, userId, authority, operation, advance }: 
   // Its Chatter goes with it: posts, topics and the expiry alarm.
   await accountObject(env.PROJECT_CHATTER, `${userId}:${projectId}`).erase();
   await accountObject(env.USER_PROJECTS, userId).remove(projectId);
-  // Every drive, workspace and LFS object of the project becomes unreadable with its scope's key.
+  // On R2 every drive, workspace and LFS object of the project becomes unreadable with its scope's key (`TenantStore`).
   for (const scope of [`lfs:${projectId}`, `space:${projectId}`, ...workspaces.map(workspace => `space:${workspace.id}`)]) await forgetTenantScope(env, scope);
 }
 
