@@ -62,18 +62,30 @@ describe('mail-contract helpers', () => {
   });
 
   it('takes a sender as proven only from the receiving server, and only for the From address’s own domain', () => {
-    const proven = (header: string | null, from = 'noreply@dev.example.com') => parseAuthenticationResults(header, from).authenticated;
+    const proven = (header: string | null, from = 'noreply@dev.example.com') => parseAuthenticationResults(header, from, from).authenticated;
     expect(proven('mx.cloudflare.net; dmarc=pass header.from=dev.example.com policy.dmarc=none')).toBe(true);
     expect(proven('mx.cloudflare.net; dkim=pass header.d=example.com header.s=s1 header.b=abc')).toBe(true);
     expect(proven('amazonses.com; spf=pass (spfCheck: ok) client-ip=192.0.2.1; envelope-from=x@dev.example.com; helo=mail')).toBe(true);
     // Anyone passes for a domain of their own, or writes a header of their own.
-    expect(parseAuthenticationResults('mx.cloudflare.net; dkim=pass header.d=attacker.example; spf=pass smtp.mailfrom=attacker.example', 'noreply@dev.example.com'))
+    expect(parseAuthenticationResults('mx.cloudflare.net; dkim=pass header.d=attacker.example; spf=pass smtp.mailfrom=attacker.example', 'noreply@dev.example.com', 'mina@attacker.example'))
       .toEqual({ authenticated: false, summary: 'DKIM pass for another domain · SPF pass for another domain' });
     expect(proven('mail.attacker.example; dmarc=pass header.from=dev.example.com')).toBe(false);
     expect(proven('mx.cloudflare.net; spf=pass smtp.mailfrom="a; dkim=pass header.d=dev.example.com"@attacker.example')).toBe(false);
     expect(proven('mx.cloudflare.net; dkim=pass header.d=notexample.com', 'noreply@example.com')).toBe(false);
     expect(proven('mx.cloudflare.net; spf=fail smtp.mailfrom=dev.example.com; dkim=none')).toBe(false);
     expect(proven(null)).toBe(false);
+  });
+
+  it('takes Resend’s DKIM and DMARC, which name no domain, as about the From address Resend read, and its SPF as about none', () => {
+    const through = (results: string, sender = 'noreply@dev.example.com') => parseAuthenticationResults(`resend.com; ${results}`, 'noreply@dev.example.com', sender);
+    expect(through('spf=pass; dkim=pass; dmarc=pass')).toEqual({ authenticated: true, summary: 'DKIM + DMARC pass' });
+    expect(through('spf=fail; dkim=pass; dmarc=none').authenticated).toBe(true);
+    expect(through('spf=pass; dkim=none; dmarc=none')).toEqual({ authenticated: false, summary: 'SPF pass for a domain Resend doesn’t name · DKIM none · DMARC none' });
+    expect(through('spf=pass; dkim=none; dmarc=fail').authenticated).toBe(false);
+    expect(through('spf=pass; dkim=pass; dmarc=pass', 'mina@attacker.example').authenticated).toBe(false);
+    expect(through('spf=pass; dkim=pass; dmarc=pass', '').authenticated).toBe(false);
+    // Another server's DKIM still has to name its domain.
+    expect(parseAuthenticationResults('amazonses.com; dkim=pass', 'noreply@dev.example.com', 'noreply@dev.example.com').authenticated).toBe(false);
   });
 });
 
@@ -214,6 +226,22 @@ describe('MailboxRegistryDO + WorkspaceMailboxDO + handleInboundEmail lifecycle 
     const detail = await mb.readMessage(waited.matched!.id, true);
     expect(detail?.extractedCodes).toContain('482910');
     expect(detail?.raw).toContain('482910');
+
+    // Through Resend: its results are on top of the message, and the sender is the From address Resend read. One it read
+    // otherwise than the mailbox does is not taken.
+    const throughResend = (sender: string) => makeInbound([
+      'Authentication-Results: resend.com; spf=pass; dkim=pass; dmarc=pass',
+      'From: noreply@dev.example.com',
+      `To: ${primary.address}`,
+      'Subject: Oven is on',
+      '',
+      'Bake at noon',
+    ].join('\r\n'), sender, primary.address);
+    const resent = throughResend('noreply@dev.example.com'), misread = throughResend('mina@attacker.example');
+    await handleInboundEmail(resent.msg, mailEnv);
+    expect(resent.rejected()).toBeNull();
+    await handleInboundEmail(misread.msg, mailEnv);
+    expect(misread.rejected()).toContain('SPF/DKIM');
 
     // 6. Outbound allowlist check: allowlisted passes, unlisted blocked
     const okOut = await registry.checkOutbound({

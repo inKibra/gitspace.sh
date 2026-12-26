@@ -102,14 +102,19 @@ export const MAIL_NOT_SET_UP = 'Email is not set up on this GitSpace, so workspa
 
 /** The receiving servers whose `Authentication-Results` count: a server puts its own above every line the message came
  * with, so only the first line is read, and only from one of these. A sender can write any other. */
-const RECEIVING_SERVERS: readonly string[] = ['mx.cloudflare.net', 'amazonses.com'];
+const RECEIVING_SERVERS: readonly string[] = ['mx.cloudflare.net', 'amazonses.com', 'resend.com'];
 
 /**
  * Reads the first RFC 8601 `Authentication-Results` line of a message from `from`: `authenticated` when it proves the
  * From address. DMARC does; DKIM does for a signature of the From address's domain, and SPF for an envelope sender of
  * it. A pass for another domain proves only that domain, which anyone has.
+ *
+ * Resend's line names no domain. A Cell install writes it on top of the message from the results Resend's API gives,
+ * whose DKIM and DMARC are about the From domain Resend read; the install gives that address as `sender`, the message's
+ * envelope sender. So those two prove `sender`'s domain, and the From address only when it is of it. Resend says of no
+ * domain that SPF passed.
  */
-export function parseAuthenticationResults(headerValue: string | null, from: string): { authenticated: boolean; summary: string } {
+export function parseAuthenticationResults(headerValue: string | null, from: string, sender: string): { authenticated: boolean; summary: string } {
   const domain = bareEmailAddress(from).split('@').at(-1) ?? '';
   // Comments and quoted strings can hold what the sender wrote.
   const segments = (headerValue ?? '').toLowerCase().replace(/"[^"]*"/gu, '').replace(/\([^()]*\)/gu, '').split(';').map((part) => part.trim());
@@ -124,13 +129,17 @@ export function parseAuthenticationResults(headerValue: string | null, from: str
   }
   const names: Readonly<Record<string, RegExp>> = { spf: /(?:smtp\.mailfrom|envelope-from)=(\S+)/u, dkim: /header\.(?:d|i)=(\S+)/u, dmarc: /header\.from=(\S+)/u };
   const proves = ({ method, result, properties }: (typeof results)[number]): boolean => {
-    const named = names[method]!.exec(properties)?.[1]?.split('@').at(-1);
+    const named = names[method]!.exec(properties)?.[1]?.split('@').at(-1)
+      ?? (server === 'resend.com' && method !== 'spf' ? bareEmailAddress(sender).split('@').at(-1) ?? '' : undefined);
     if (result !== 'pass' || (named === undefined && method !== 'dmarc')) return false;
     return named === undefined || named === domain || domain.endsWith(`.${named}`) || named.endsWith(`.${domain}`);
   };
   const proving = [...new Set(results.filter(proves).map(({ method }) => method.toUpperCase()))];
   if (proving.length) return { authenticated: true, summary: `${proving.join(' + ')} pass` };
-  return { authenticated: false, summary: results.map(({ method, result }) => `${method.toUpperCase()} ${result}${result === 'pass' ? ' for another domain' : ''}`).join(' · ') || 'Unverified' };
+  return { authenticated: false, summary: results.map(({ method, result }) => {
+    const whose = result !== 'pass' ? '' : server === 'resend.com' && method === 'spf' ? ' for a domain Resend doesn’t name' : ' for another domain';
+    return `${method.toUpperCase()} ${result}${whose}`;
+  }).join(' · ') || 'Unverified' };
 }
 
 // ---- Wire codecs & RPC contracts -------------------------------------------------------------------------------
