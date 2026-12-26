@@ -659,7 +659,7 @@ export function requiredAdministrativeCapability(path: string, input?: unknown):
     'slack.credentials.set', 'slack.install', 'slack.disconnect', 'slack.channels.set', 'slack.channels.remove', 'slack.assistantView.set', 'slack.model.set',
     'storageIncidents.resume', 'storageIncidents.pause', 'storageIncidents.inspect',
     'people.setAccountRole', 'people.remove', 'people.left.leaveWorkspaces', 'people.left.leaveProject', 'people.left.deleteStored', 'people.signInLink', 'projects.members.add', 'projects.members.setRole', 'projects.members.remove', 'projects.members.join', 'projects.members.followGitHub',
-    'projectRoles.create', 'projectRoles.update', 'projectRoles.delete', 'team.domains.add', 'team.domains.remove', 'team.join.prepareKey', 'team.join.set', 'team.join.keepPeople', 'invites.create', 'invites.resend', 'invites.revoke',
+    'projectRoles.create', 'projectRoles.update', 'projectRoles.delete', 'team.name.set', 'team.domains.add', 'team.domains.remove', 'team.join.prepareKey', 'team.join.set', 'team.join.keepPeople', 'invites.create', 'invites.resend', 'invites.revoke',
     'bots.create', 'bots.update', 'bots.reassign', 'machine.setOwner'].includes(path)) return 'account.admin';
   if (['environment.approve', 'environment.revokeApproval', 'environment.cancelRun'].includes(path)) return 'lifecycle.control';
   if (path === 'environment.runPhase' && input && typeof input === 'object' && (input as Record<string, unknown>).phase === 'cloud/destroy') return 'lifecycle.control';

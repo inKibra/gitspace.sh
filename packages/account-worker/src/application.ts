@@ -6932,8 +6932,11 @@ const worker = {
       }
       const { inviter, ...invitation } = preview.value;
       // The vault holds no name for the account's first Owner: their profile does.
-      const name = inviter.name ?? ((await principalObject(env.USER_SETTINGS, inviter.principalId).get('team-invite')).profile.displayName || null);
-      return Response.json({ status: 'ok', value: { team: account.value.handle, ...invitation, inviter: name } }, { headers: cors });
+      const [name, teamName] = await Promise.all([
+        inviter.name ?? principalObject(env.USER_SETTINGS, inviter.principalId).get('team-invite').then(({ profile }) => profile.displayName || null),
+        accountObject(env.USER_SETTINGS, env.ACCOUNT_ID).teamName(),
+      ]);
+      return Response.json({ status: 'ok', value: { team: account.value.handle, teamName, ...invitation, inviter: name } }, { headers: cors });
     }
     const joining = await joinRoute(request, env, url);
     if (joining) return joining;

@@ -3109,6 +3109,22 @@ describe('team management', () => {
     expect(await audit()).toEqual([['domain.add', admin.principalId, null], ['domain.remove', env.ACCOUNT_ID, null]]);
   });
 
+  it('lets an Owner or Admin name the team, for everybody on it, and records each change', async () => {
+    const [owner, admin, member] = [await account(capabilities), await person('admin'), await person('member')];
+    const audit = await auditFrom();
+    const seen = async (by: Parameters<typeof value>[0]) => z.object({ teamName: z.string().nullable(), owner: z.object({ handle: z.string().nullable() }) }).parse(await value(by, 'settings.state'));
+    const { owner: { handle } } = await seen(owner);
+    expect(await call(member, 'team.name.set', { name: 'Riverbend Bakery' })).toMatchObject({ status: 403, text: expect.stringContaining('Your team role (Member) can\'t manage the team') });
+    expect((await call(admin, 'team.name.set', { name: 'x'.repeat(61) })).text).toContain('at most 60 characters');
+    expect(await value(admin, 'team.name.set', { name: ' Crumb & Co ' })).toEqual({ name: 'Crumb & Co' });
+    expect(await seen(member)).toEqual({ teamName: 'Crumb & Co', owner: { handle } });
+    // The same name again changes nothing, so the log says nothing.
+    await value(admin, 'team.name.set', { name: 'Crumb & Co' });
+    expect(await value(owner, 'team.name.set', { name: null })).toEqual({ name: null });
+    expect(await seen(member)).toEqual({ teamName: null, owner: { handle } });
+    expect(await audit()).toEqual([['team.name', admin.principalId, null], ['team.name', env.ACCOUNT_ID, null]]);
+  });
+
   it('refuses an Owner\'s API client team changes without account.admin', async () => {
     const client = await account(['rpc.read', 'rpc.write'], 'client');
     expect(await call(client, 'team.domains.add', { domain: 'studio.crumbco.example' })).toEqual({ status: 403, text: JSON.stringify({ error: { code: 'RPC_FORBIDDEN', message: 'team.domains.add requires team-scoped account.admin' } }) });

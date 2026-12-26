@@ -48,7 +48,7 @@ afterEach(async () => {
 });
 
 async function open(viewerId: string, role: AccountRole) {
-  session.viewer = { principalId: viewerId, accountRole: role, owner: { principalId: 'ada', name: 'Ada Vance' } };
+  session.viewer = { principalId: viewerId, accountRole: role, owner: { principalId: 'ada', name: 'Ada Vance' }, team: null };
   await act(async () => root.render(<AuditLogPage projects={projects} heading={{ kicker: 'Team', title: 'Audit log' }} />));
 }
 const click = (element: Element | null | undefined) => act(async () => { if (element instanceof HTMLElement) element.click(); });

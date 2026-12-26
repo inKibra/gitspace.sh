@@ -343,6 +343,7 @@ Every change here appends a row to the vault's account audit table. Account-scop
 | `projects.members.join` | `rpc.write` + `account.admin` for clients | F | F | F | F | Tool | An Admin joins a project they are not in, as Lead. |
 | `projectRoles.list` | `rpc.read` | T | - | - | F | Tool | Lead, the defaults with their edits, and custom roles, each with its holders. |
 | `projectRoles.create`<br>`projectRoles.update`<br>`projectRoles.delete` | `rpc.write` + `account.admin` for clients | F | F/T/T | F/T/F | F | Tool | Owner or Admin. Lead is fixed; defaults may be edited, not deleted; a custom role is deleted only while no membership holds it. |
+| `team.name.set` | `rpc.write` + `account.admin` for clients | F | F | T | F | Tool | Owner or Admin. Names the team, or takes its name away (null); no address and no handle changes. Audited `team.name`. |
 | `team.domains.list` | `rpc.read` | T | - | - | F | Tool | The email domains invitations may go to. |
 | `team.domains.add`<br>`team.domains.remove` | `rpc.write` + `account.admin` for clients | F | F/T | F | F | Tool | Owner or Admin. Public email providers and duplicates are refused. Removing a domain revokes its pending invitations; the last domain stays while any invitation is pending. |
 | `team.join.get`<br>`team.join.preview` | `rpc.read` | T | - | - | F/T | Tool | Owner or Admin. The GitHub organizations with the App and whether their members may join; who would get what, read from GitHub now. An Admin sees the projects they are in. |

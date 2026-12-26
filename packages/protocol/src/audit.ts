@@ -24,6 +24,8 @@ const DIRECT_ACTIONS = {
   'credential.revoke': 'team',
   'domain.add': 'team',
   'domain.remove': 'team',
+  /** The team named, or its name taken away: `name` and `before`, each null for none. */
+  'team.name': 'team',
   'invite.create': 'team',
   'invite.resend': 'team',
   'invite.revoke': 'team',
@@ -328,6 +330,7 @@ export const PROCEDURE_AUDIT = {
   'projectRoles.create': team,
   'projectRoles.update': team,
   'projectRoles.delete': team,
+  'team.name.set': team,
   'team.domains.list': null,
   'team.domains.add': team,
   'team.domains.remove': team,
@@ -795,6 +798,11 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
       : `Revoked ${possessive(subject)} ${text(detail, 'kind').replace('-', ' ')} ${text(detail, 'label')}`; break;
     case 'domain.add': said = `Allowed invitations to ${allowedEntryLabel(text(detail, 'domain'))}`; break;
     case 'domain.remove': said = `Stopped allowing invitations to ${allowedEntryLabel(text(detail, 'domain'))}`; break;
+    case 'team.name': {
+      const name = text(detail, 'name'), before = text(detail, 'before');
+      said = name ? `Named the team ${name}${before ? `, before that ${before}` : ''}` : `Took the team’s name ${before} away`;
+      break;
+    }
     case 'invite.create': {
       const projects = projectsOf(detail.projects);
       said = `Invited ${text(detail, 'email')} with team role ${accountRoleLabel(text(detail, 'accountRole'))}${projects.map((entry) => ` · ${entry}`).join('')}`;

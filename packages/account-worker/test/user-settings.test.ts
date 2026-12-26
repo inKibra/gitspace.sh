@@ -179,3 +179,19 @@ describe('agent preferences', () => {
     expect(await stub.setAgentPreferences('machine-a', { expectedRevision: 0, text: 'Answer tersely.' })).toMatchObject({ status: 'ok', value: { revision: 1 } });
   });
 });
+
+describe('the team’s name', () => {
+  it('a settings object from before it starts without one and keeps its settings; naming the team leaves their revision', async () => {
+    const stub = settingsStub(`settings-${crypto.randomUUID()}`);
+    await stub.update('machine-a', { expectedRevision: 0, onboardingComplete: true, profile: { displayName: 'Maya', handle: null }, git: { authorName: 'Maya', authorEmail: 'maya@crumbco.example' }, defaults: { machineId: null, enterAction: 'queue', appearance: 'system' } });
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec('DROP TABLE team_name');
+      new UserSettingsDO(state, env);
+    });
+    expect(await stub.snapshot()).toMatchObject({ teamName: null, user: { revision: 1, profile: { displayName: 'Maya' } } });
+    expect(await stub.setTeamName('  Crumb \n & Co ')).toEqual({ name: 'Crumb & Co', before: null });
+    expect(await stub.setTeamName('Crumb & Co')).toEqual({ name: 'Crumb & Co', before: 'Crumb & Co' });
+    expect(await stub.snapshot()).toMatchObject({ teamName: 'Crumb & Co', user: { revision: 1 } });
+    expect(await stub.setTeamName('   ')).toEqual({ name: null, before: 'Crumb & Co' });
+  });
+});

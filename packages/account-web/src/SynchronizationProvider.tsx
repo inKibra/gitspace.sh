@@ -63,15 +63,16 @@ export function useAccountSettings() {
   return readSnapshot(snapshot, (value) => value.user);
 }
 /** The person looking: `principalId`, the principal this browser acts as, their `accountRole` (owner from a worker that
- * predates roles), and the account `owner`'s principal with the name their profile gives (null when it gives none).
- * Null until settings arrive from a worker that names principals. */
-export interface Viewer { principalId: string; accountRole: AccountRole; owner: { principalId: string; name: string | null } }
+ * predates roles), the account `owner`'s principal with the name their profile gives (null when it gives none), and
+ * what the `team` is called (null while nobody named it). Null until settings arrive from a worker that names
+ * principals. */
+export interface Viewer { principalId: string; accountRole: AccountRole; owner: { principalId: string; name: string | null }; team: string | null }
 export function useViewer(): Viewer | null {
   const { value } = useSynchronizedResource('settings', settingsSource, savedSettings);
   if (!value?.principalId || !value.accountId) return null;
   // A worker that sends no `owner` sends the Owner's settings as `user`.
   const owner = value.owner ?? value.user.profile;
-  return { principalId: value.principalId, accountRole: value.accountRole ?? 'owner', owner: { principalId: value.accountId, name: owner.displayName.trim() || owner.handle } };
+  return { principalId: value.principalId, accountRole: value.accountRole ?? 'owner', owner: { principalId: value.accountId, name: owner.displayName.trim() || owner.handle }, team: value.teamName ?? null };
 }
 /** The account's handle, from its Owner's profile: null until settings arrive or while none is reserved. */
 export function useAccountHandle(): string | null {

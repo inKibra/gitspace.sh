@@ -17,11 +17,11 @@ export function useYouTitle(): string {
   return viewerName === null ? 'You' : `You · ${viewerName}`;
 }
 
-/** The title of the team's Settings group and the kicker of its pages: "Team · <name>", the name being the team's
- * display name, else its handle; "Team" when it has neither. */
+/** The title of the team's Settings group and the kicker of its pages: "Team · <name>", the name being the one somebody
+ * gave the team, else its Owner's, else its handle; "Team" when it has none of them. */
 export function useTeamTitle(): string {
   const viewer = useViewer();
   const handle = useAccountHandle();
-  const name = viewer?.owner.name ?? handle ?? null;
+  const name = viewer?.team ?? viewer?.owner.name ?? handle;
   return name === null ? 'Team' : `Team · ${name}`;
 }

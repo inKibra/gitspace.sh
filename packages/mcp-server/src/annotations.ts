@@ -202,6 +202,7 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "projectRoles.create": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
   "projectRoles.update": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
   "projectRoles.delete": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
+  "team.name.set": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
   "team.domains.list": { "readOnlyHint": true, "openWorldHint": false },
   "team.domains.add": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
   "team.domains.remove": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },

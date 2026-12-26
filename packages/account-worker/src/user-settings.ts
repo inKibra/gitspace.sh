@@ -31,7 +31,8 @@ export class SettingsRevisionConflict extends Error {
     super(`${resource} generation changed from ${expected} to ${actual}`); this.name = 'SettingsRevisionConflict';
   }
 }
-export interface SettingsSnapshot { user: UserSettings; runtime: RuntimeConfigDocument; git: Omit<GitIdentityDocument, 'privateKey'> | null; inferenceRevision: number }
+export interface SettingsSnapshot { user: UserSettings; runtime: RuntimeConfigDocument; git: Omit<GitIdentityDocument, 'privateKey'> | null; inferenceRevision: number; teamName: string | null }
+const TEAM_NAME_MAX = 60;
 export type SettingsWriteResult<T> = { status: 'ok'; value: T } | { status: 'conflict'; resource: 'user-settings' | 'runtime-config'; expected: number; actual: number };
 /** A save of agent preferences: written, a revision conflict, or refused for its text (`agentPreferencesError`). */
 export type AgentPreferencesWriteResult = { status: 'ok'; value: AgentPreferences } | { status: 'conflict'; resource: 'agent-preferences'; expected: number; actual: number } | { status: 'refused'; reason: string };
@@ -115,6 +116,7 @@ export class UserSettingsDO extends BudgetedDurableObject {
           updated_at TEXT NOT NULL, updated_by TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS directory_name (id INTEGER PRIMARY KEY CHECK (id = 1), name TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS team_name (id INTEGER PRIMARY KEY CHECK (id = 1), name TEXT NOT NULL);
       `);
       if (!this.ctx.storage.sql.exec('SELECT id FROM runtime_config WHERE id = 1').toArray().length) {
         const legacy = this.readOmp();
@@ -331,10 +333,28 @@ export class UserSettingsDO extends BudgetedDurableObject {
     if (result.status === 'ok') this.changes.wake();
     return result;
   }
+  /** What the team is called, null while nobody named it. Only the account's own settings hold one. */
+  teamName(): string | null {
+    return this.ctx.storage.sql.exec<{ name: string }>('SELECT name FROM team_name WHERE id = 1').toArray()[0]?.name ?? null;
+  }
+  /** Names the team, or takes its name away (null or blank). Answers the name and the one before it. */
+  setTeamName(input: string | null): { name: string | null; before: string | null } {
+    const name = input?.replace(/\s+/gu, ' ').trim() || null;
+    if (name !== null && name.length > TEAM_NAME_MAX) throw new Error(`A team’s name has at most ${TEAM_NAME_MAX} characters`);
+    const before = this.teamName();
+    if (name === before) return { name, before };
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec('DELETE FROM team_name');
+      if (name !== null) this.ctx.storage.sql.exec('INSERT INTO team_name(id, name) VALUES (1, ?)', name);
+      this.changes.mark('settings');
+    });
+    this.changes.wake();
+    return { name, before };
+  }
   snapshot(): SettingsSnapshot {
     const identity = this.getGitIdentity();
     const git = identity ? { generation: identity.generation, publicKey: identity.publicKey, fingerprint: identity.fingerprint, updatedAt: identity.updatedAt, updatedBy: identity.updatedBy } : null;
-    return { user: this.get('uninitialized'), runtime: this.getRuntime(), git, inferenceRevision: this.inferenceRevision() };
+    return { user: this.get('uninitialized'), runtime: this.getRuntime(), git, inferenceRevision: this.inferenceRevision(), teamName: this.teamName() };
   }
   async fetch(request: Request): Promise<Response> {
     if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') return new Response('Expected WebSocket', { status: 426 });

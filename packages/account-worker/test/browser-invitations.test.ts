@@ -315,7 +315,11 @@ describe('team invitations', () => {
     expect(await runInDurableObject(vault(), (_instance: CredentialVaultDO, state) => state.storage.sql
       .exec<{ principal_id: string }>('SELECT principal_id FROM browser_invitations WHERE invite_id = ?', inviteId).one().principal_id)).toBe(value.principalId);
     expect(await vault().teamPeople()).toContainEqual(expect.objectContaining({ principalId: value.principalId, email, accountRole: 'member', status: 'invited' }));
-    expect(await preview(inviteId)).toMatchObject({ status: 200, json: { status: 'ok', value: { team: env.TENANT_ID, email, accountRole: 'member', inviter: 'p-admin-ledger', status: 'pending', expiresAt: value.expiresAt } } });
+    expect(await preview(inviteId)).toMatchObject({ status: 200, json: { status: 'ok', value: { team: env.TENANT_ID, teamName: null, email, accountRole: 'member', inviter: 'p-admin-ledger', status: 'pending', expiresAt: value.expiresAt } } });
+    const settings = env.USER_SETTINGS.getByName(env.ACCOUNT_ID);
+    await settings.setTeamName('Crumb & Co');
+    expect(await preview(inviteId)).toMatchObject({ json: { value: { team: env.TENANT_ID, teamName: 'Crumb & Co' } } });
+    await settings.setTeamName(null);
 
     const joined = await join(invite);
     expect(joined).toMatchObject({ status: 200, json: { status: 'ok' } });

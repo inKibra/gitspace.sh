@@ -152,6 +152,7 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'projectRoles.create': 'cloud',
   'projectRoles.update': 'cloud',
   'projectRoles.delete': 'cloud',
+  'team.name.set': 'cloud',
   'team.domains.list': 'cloud',
   'team.domains.add': 'cloud',
   'team.domains.remove': 'cloud',

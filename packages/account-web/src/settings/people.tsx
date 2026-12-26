@@ -14,7 +14,7 @@ import { formatRelativeTime } from '../relative-time.js';
 import { NEW_BOT_PARAM, SETTINGS_ITEM_PARAM, SETTINGS_TAB_PARAM, navigateProductUrl } from '../routes.js';
 import { rpcClient } from '../rpc-client.js';
 import type { SettingsPageProps } from './props.js';
-import { useAccountDirectorySnapshot, useViewer } from '../SynchronizationProvider.js';
+import { useAccountDirectorySnapshot, useViewer, type Viewer } from '../SynchronizationProvider.js';
 import { SettingsCanvas, useAddressParam, useChangeLine, useSettingsProject, type SettingsHeading } from './frame.js';
 import { ItemList, ListBar, ListFilter, useOpenItem, type ListColumn, type ListItem } from './list.js';
 import { PeopleDialog, type PeopleFlow } from './people-dialogs.js';
@@ -22,10 +22,11 @@ import { InstallAgain, JoinTab, cameFrom } from './people-join.js';
 import { LeftPanel, PausedActions, leftCount, leftWords } from './people-left.js';
 import { BotPanel, InvitePanel, PersonPanel, blockedText, giveBot, lastSeen } from './people-panel.js';
 import { RolesTab } from './people-roles.js';
-import { askLead, askTeam, callOf, managesMembers, memberIn, ownersText, personOf, projectName, roleView, usePeopleData, usePeopleScene, type PeopleScene, type PeopleViewer } from './people-scene.js';
+import { askLead, askTeam, callOf, managesMembers, memberIn, ownersText, personOf, projectName, roleView, usePeopleData, usePeopleScene, type PeopleScene } from './people-scene.js';
 import { LEAD, daysLeft, inviteEnds, joined, sentence } from './people-words.js';
 import { JoinProjectDialog, firstName, personName, type InviteProject } from './team-flows.js';
 import { FlowError, Hint, Note, Row, Rows, refusalOf } from './team-kit.js';
+import { TeamName } from './team-name.js';
 
 type Subject = { kind: 'person' | 'bot'; person: PersonView } | { kind: 'invite'; invite: TeamInvite } | { kind: 'left'; left: LeftBehind };
 interface PeopleItem extends ListItem { subject: Subject; teamRole: string; held: readonly string[]; seen: string; needs: boolean; words: string; inProject(projectId: string): boolean }
@@ -176,7 +177,7 @@ export function PeopleSettings({ whose, ...props }: PageProps & { whose: 'yours'
   return <PeoplePage key={viewer.principalId} viewer={viewer} team={whose === 'team'} {...props} />;
 }
 
-function PeoplePage({ viewer, team, heading, projects, devices, machines }: PageProps & { viewer: PeopleViewer; team: boolean }) {
+function PeoplePage({ viewer, team, heading, projects, devices, machines }: PageProps & { viewer: Viewer; team: boolean }) {
   const directory = useAccountDirectorySnapshot().value;
   // An Admin picks a project they aren't in to join it.
   const outside = team ? (directory?.joinable ?? []).map(({ projectId, name, memberCount }) => ({ id: projectId, name, memberCount })) : [];
@@ -235,7 +236,7 @@ function PeoplePage({ viewer, team, heading, projects, devices, machines }: Page
   const asked = project ?? projects[0]?.id;
   const ledHere = project === null ? led.length > 0 : led.some(({ id }) => id === project);
   const panelProps = { scene, line, onFlow: setFlow, onClose: close };
-  return <SettingsCanvas {...heading} picker={tab === 'people' ? picker : undefined} line={line} actions={actions} panel={at && tab === 'people' ? <Panel key={at.id} subject={at.subject} team={team} {...panelProps} /> : null}>
+  return <SettingsCanvas {...heading} kicker={team ? <>{heading.kicker}<TeamName viewer={viewer} line={{ said, failed }} /></> : heading.kicker} picker={tab === 'people' ? picker : undefined} line={line} actions={actions} panel={at && tab === 'people' ? <Panel key={at.id} subject={at.subject} team={team} {...panelProps} /> : null}>
     {tab === 'people' ? <NeedsBand scene={scene} needs={needsOf(scene, team, setFlow)} onShowAll={() => pick(null)} /> : null}
     {tab !== 'roles' ? <NewsBand scene={{ ...scene, openItem: (id) => { if (tab !== 'people') showTab('people'); scene.openItem(id); } }} openId={openId} /> : null}
     {read.problems.map((problem) => <FlowError key={problem}>{problem}</FlowError>)}

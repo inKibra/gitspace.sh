@@ -31,8 +31,8 @@ const rpc = vi.hoisted(() => {
   return { calls, answers, client, requestStepUp: vi.fn() };
 });
 const session = vi.hoisted(() => {
-  const state: { principalId: string; accountRole: 'owner' | 'admin' | 'member'; device: unknown; driving: Record<string, string[]>; joinable: { projectId: string; name: string; memberCount: number }[] } = { principalId: 'maya', accountRole: 'owner', device: null, driving: {}, joinable: [] };
-  return state;
+  const state: { principalId: string; accountRole: 'owner' | 'admin' | 'member'; device: unknown; driving: Record<string, string[]>; joinable: { projectId: string; name: string; memberCount: number }[]; team: string | null } = { principalId: 'maya', accountRole: 'owner', device: null, driving: {}, joinable: [], team: null };
+  return Object.assign(state, { refetch: vi.fn(async () => undefined) });
 });
 vi.mock('../rpc-client.js', () => ({ rpcClient: rpc.client(null), stepUpRpcClient: (proof: string) => rpc.client(proof) }));
 vi.mock('../passkeys.js', async (importOriginal) => ({ ...await importOriginal<typeof Passkeys>(), requestStepUp: rpc.requestStepUp }));
@@ -41,7 +41,8 @@ vi.mock('../live-notices.js', async (importOriginal) => ({ ...await importOrigin
 vi.mock('../browser-relay-client.js', () => ({ accountBrowserStatus: async () => ({ pairings: [{ pairingId: 'chrome-mina', name: 'Mina’s Chrome', owner: { principalId: 'mina', name: 'Mina Sato' } }], cloudWorkspaces: 0, teamManager: true }) }));
 vi.mock('../workspace-statuses.js', () => ({ workspaceStatuses: { subscribe: () => () => undefined, revision: () => 0, get: (id: string) => session.driving[id] ? { holders: session.driving[id] } : undefined } }));
 vi.mock('../SynchronizationProvider.js', () => ({
-  useViewer: () => ({ principalId: session.principalId, accountRole: session.accountRole, owner: { principalId: 'maya', name: 'Crumb & Co' } }),
+  useViewer: () => ({ principalId: session.principalId, accountRole: session.accountRole, owner: { principalId: 'maya', name: 'Maya Park' }, team: session.team }),
+  useAccountSettings: () => ({ refetch: session.refetch }),
   useAccountDirectorySnapshot: () => ({ value: { projects: [], joinable: session.joinable, workspaces: [{ id: 'winter-menu', projectId: 'riverbend', name: 'Winter menu', archivedAt: null }, { id: 'old-menu', projectId: 'riverbend', name: 'Old menu', archivedAt: '2026-11-01T00:00:00.000Z' }] } }),
 }));
 
@@ -98,7 +99,8 @@ beforeEach(() => {
   if (!('getAnimations' in Element.prototype)) Object.defineProperty(Element.prototype, 'getAnimations', { configurable: true, value: () => [] });
   rpc.calls.length = 0;
   rpc.answers.clear();
-  Object.assign(session, { principalId: 'maya', accountRole: 'owner', device, driving: {}, joinable: [] });
+  Object.assign(session, { principalId: 'maya', accountRole: 'owner', device, driving: {}, joinable: [], team: null });
+  session.refetch.mockClear();
   answers('people.list', people);
   answers('people.presence', [{ principalId: 'theo', online: true, limited: false, since: stamp, where: null, lastSeen: stamp }, { principalId: 'mina', online: false, limited: false, since: null, where: null, lastSeen: new Date(Date.now() - 2 * 3_600_000).toISOString() }]);
   answers('projectRoles.list', roles);
@@ -164,6 +166,41 @@ const tick = (text: string) => press([...document.body.querySelectorAll('label')
 /** Waits for `name` to be offered: signing a link or a key runs on a thread pool. */
 const offered = (name: string) => vi.waitFor(async () => { await settle(); expect(button(name)?.hasAttribute('disabled')).toBe(false); });
 const alerts = (within: ParentNode | null) => [...within?.querySelectorAll('[role="alert"]') ?? []].map((entry) => entry.textContent);
+
+// ── The team's name ──
+
+it('names the team at the top of its page, puts the former name back, and takes the name away when it is emptied', async () => {
+  rpc.answers.set('team.name.set', (input) => ok(input));
+  await render();
+  await click('Name the team…');
+  expect(dialog()?.textContent).toContain('The team’s address stays the same.');
+  expect(button('Save')?.hasAttribute('disabled')).toBe(true);
+  await type('Team name', ' Crumb & Co ');
+  await click('Save');
+  expect(dialog()).toBeNull();
+  expect(line()).toContain('The team is called Crumb & Co.');
+  expect(session.refetch).toHaveBeenCalledOnce();
+  await click('Undo');
+  session.team = 'Crumb & Co';
+  await render();
+  await click('Rename…');
+  expect(dialog()?.textContent).toContain('Leave it empty to use Maya Park.');
+  await type('Team name', '');
+  await click('Save');
+  expect(sent('team.name.set')).toEqual([{ name: 'Crumb & Co' }, { name: null }, { name: null }]);
+});
+
+it('says in the dialog why a name is refused, and offers nobody on You › People a name to change', async () => {
+  rpc.answers.set('team.name.set', () => ({ status: 'error', error: new Error('A team’s name has at most 60 characters') }));
+  await render();
+  await click('Name the team…');
+  await type('Team name', 'x'.repeat(61));
+  await click('Save');
+  expect(alerts(dialog()).join()).toContain('at most 60 characters');
+  await click('Cancel');
+  await renderAs('sam', 'member');
+  expect(button('Name the team…')).toBeUndefined();
+});
 
 // ── Who sees what ──
 

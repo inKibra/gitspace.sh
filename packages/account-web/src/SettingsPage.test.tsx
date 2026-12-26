@@ -13,10 +13,10 @@ import { HandleContext, type HandleApi } from './handle.js';
 vi.mock('./rpc-client.js', () => ({ rpcClient: { people: { list: async () => ({ status: 'ok', value: [] }) } } }));
 /** The viewer `useViewer` answers. */
 const session = vi.hoisted(() => {
-  const state: { role: AccountRole } = { role: 'owner' };
+  const state: { role: AccountRole; team: string | null } = { role: 'owner', team: null };
   return state;
 });
-vi.mock('./SynchronizationProvider.js', () => ({ useViewer: () => ({ principalId: 'robin', accountRole: session.role, owner: { principalId: 'robin', name: 'Robin' } }), useAccountHandle: () => 'meadowlark', useAccountDirectorySnapshot: () => ({ value: undefined }) }));
+vi.mock('./SynchronizationProvider.js', () => ({ useViewer: () => ({ principalId: 'robin', accountRole: session.role, owner: { principalId: 'robin', name: 'Robin' }, team: session.team }), useAccountHandle: () => 'meadowlark', useAccountDirectorySnapshot: () => ({ value: undefined }) }));
 
 describe('Settings as a full page', () => {
   const stamp = '2026-11-30T00:00:00.000Z';
@@ -43,7 +43,7 @@ describe('Settings as a full page', () => {
     root.innerHTML = renderToStaticMarkup(frame('domains'));
     expect(root.querySelector('[data-settings-group="you"] > span')?.textContent).toBe('You · Robin Meadowlark');
     expect(labels(root, 'you')).toEqual(yourPages);
-    // The team's group is titled "Team · " and the team's name (its display name), never "Account".
+    // The team's group is titled "Team · " and, while nobody named the team, its Owner's name, never "Account".
     expect(root.querySelector('[data-settings-group="team"] > span')?.textContent).toBe('Team · Robin');
     expect(labels(root, 'team')).toEqual(teamPages);
     expect(root.querySelector('[aria-current="page"]')?.getAttribute('data-settings-nav')).toBe('domains');
@@ -52,6 +52,13 @@ describe('Settings as a full page', () => {
     // A team page's kicker is its group's title.
     expect(root.querySelector('main')?.textContent).toContain('Team · Robin');
     expect(root.querySelector('main')?.textContent).not.toContain('Account');
+    expect(root.querySelector('main')?.textContent).toContain('meadowlark.');
+    // Once somebody names the team, that name stands there.
+    session.team = 'Crumb & Co';
+    root.innerHTML = renderToStaticMarkup(frame('domains'));
+    session.team = null;
+    expect(root.querySelector('[data-settings-group="team"] > span')?.textContent).toBe('Team · Crumb & Co');
+    expect(root.querySelector('main')?.textContent).toContain('Team · Crumb & Co');
     expect(root.querySelector('main')?.textContent).toContain('meadowlark.');
   });
 

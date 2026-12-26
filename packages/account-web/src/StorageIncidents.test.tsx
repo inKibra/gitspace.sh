@@ -19,7 +19,7 @@ vi.mock('result-rpc/react', () => ({
   useResultQuery: () => ({ state: 'success', value: incidents, fetch: 'idle', refetch: async () => {} }),
 }));
 vi.mock('./SynchronizationProvider.js', async () => ({
-  useViewer: (): Synchronization.Viewer => ({ principalId: 'mina', accountRole: session.role, owner: { principalId: 'maya', name: 'Maya' } }),
+  useViewer: (): Synchronization.Viewer => ({ principalId: 'mina', accountRole: session.role, owner: { principalId: 'maya', name: 'Maya' }, team: null }),
   useEventRefresh: (await vi.importActual<typeof Synchronization>('./SynchronizationProvider.js')).useEventRefresh,
 }));
 vi.mock('./live-notices.js', async (importOriginal) => ({ ...await importOriginal<typeof LiveNotices>(), useLiveChanges: () => null }));

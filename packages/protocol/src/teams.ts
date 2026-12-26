@@ -961,6 +961,7 @@ export const PROCEDURE_POLICY = {
   'projectRoles.create': { account: 'account.roles' },
   'projectRoles.update': { account: 'account.roles' },
   'projectRoles.delete': { account: 'account.roles' },
+  'team.name.set': { account: 'account.team' },
   'team.domains.list': view,
   'team.domains.add': { account: 'account.team' },
   'team.domains.remove': { account: 'account.team' },

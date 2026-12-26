@@ -181,6 +181,7 @@ export function JoinTeamPage({ join, onJoined }: { join: { token: string; invite
     {phase.signIn && passkeysSupported() ? <PasskeySignInCard onSignIn={onJoined} /> : null}
   </JoinFrame>;
   const { preview } = phase;
+  const team = preview.teamName ?? preview.team;
   const revokeFirst = async (first: BrowserDevice, device: BrowserDevice) => {
     setBusy(true);
     setError(null);
@@ -202,9 +203,9 @@ export function JoinTeamPage({ join, onJoined }: { join: { token: string; invite
     } finally { setBusy(false); }
   };
   const summary: ReadonlyArray<readonly [string, string]> = [
-    ['Team', preview.team], ['For', preview.email], ['Team role', accountRoleName(preview.accountRole)], ['Invited by', preview.inviter ?? 'Not named'], ['Expires', new Date(preview.expiresAt).toLocaleString()],
+    ['Team', team], ['For', preview.email], ['Team role', accountRoleName(preview.accountRole)], ['Invited by', preview.inviter ?? 'Not named'], ['Expires', new Date(preview.expiresAt).toLocaleString()],
   ];
-  return <JoinFrame caption={caption} title={`Join ${preview.team}`} step={JOIN_STEP[phase.step]}
+  return <JoinFrame caption={caption} title={`Join ${team}`} step={JOIN_STEP[phase.step]}
     description={`${preview.inviter ?? 'Someone on the team'} invited ${preview.email} as ${accountRoleName(preview.accountRole)}. You join as your own user, signed in with your own passkey.`}>
     {phase.step === 'review' ? <Card>
       <CardHeader><CardTitle>Your invitation</CardTitle><CardDescription>Joining connects this browser as {preview.email}. Then you create a passkey and sign in with it.</CardDescription></CardHeader>
@@ -213,7 +214,7 @@ export function JoinTeamPage({ join, onJoined }: { join: { token: string; invite
           {summary.map(([key, value]) =>
             <div key={key} className="contents"><dt className="text-caption text-muted-foreground">{key}</dt><dd className="min-w-0 break-words text-foreground">{value}</dd></div>)}
         </dl>
-        <Button variant="primary" className={TAP} loading={busy} disabled={busy} onClick={() => { void redeem(); }}>Join {preview.team}</Button>
+        <Button variant="primary" className={TAP} loading={busy} disabled={busy} onClick={() => { void redeem(); }}>Join {team}</Button>
       </CardContent>
     </Card> : null}
     {phase.step === 'passkey' ? <JoinPasskeyCard onCreated={() => setPhase({ step: 'sign-in', preview, first: phase.first })} /> : null}

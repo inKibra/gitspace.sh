@@ -78,6 +78,9 @@ The heading a page sits under says whose it is: nothing personal is under Team, 
   the controls an Owner or Admin has on them (Forget). Team › Inference, Plugins and Skills list no one's own items.
 - **Each page's kicker is its section's title.** User-facing text calls the team "team", never "account"; "account"
   names only a provider, GitHub or Slack account, or the sign-in identity (passkeys, recovery key).
+- **The team's name** is set by an Owner or Admin beside the title of Team › People & roles (`team.name.set`, audited
+  `team.name`). Until somebody does, the team goes by its Owner's name, else its handle; on an invitation, by its
+  handle. The name changes no address and no handle.
 - **Signed-in browsers and paired Chromes are different things.** A signed-in browser is a browser signed in to
   GitSpace with a passkey or a link, with its own device key; `devices.list` returns each with its `principalId`,
   every person's to an Owner or Admin and only the caller's own to anyone else. A paired Chrome is the extension agents

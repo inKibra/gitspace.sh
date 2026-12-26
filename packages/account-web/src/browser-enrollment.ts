@@ -138,12 +138,13 @@ export function joinTokenFromLocation(pageUrl: URL): { token: string; inviteId: 
 const teamInvitePreviewSchema = z.object({
   status: z.literal('ok'),
   value: z.object({
-    team: z.string(), email: z.string(), accountRole: z.enum(['owner', 'admin', 'member']), inviter: z.string().nullable(),
+    team: z.string(), teamName: z.string().nullish(), email: z.string(), accountRole: z.enum(['owner', 'admin', 'member']), inviter: z.string().nullable(),
     status: z.enum(['pending', 'accepted', 'revoked', 'expired']), expiresAt: z.string(),
   }),
 });
 const refusalSchema = z.object({ error: z.object({ code: z.string(), message: z.string() }) });
-/** What a team invitation is for: `team`, the account handle it joins; `inviter`, its sender's name (null when unnamed). */
+/** What a team invitation is for: `team`, the account handle it joins, and `teamName`, what the team is called (null or
+ * absent while nobody named it); `inviter`, its sender's name (null when unnamed). */
 export type TeamInvitePreview = z.infer<typeof teamInvitePreviewSchema>['value'];
 
 /** Reads the invitation `inviteId` from this account host (`GET /v1/team-invites/<id>`), signed in or not. */

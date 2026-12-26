@@ -12,7 +12,7 @@ import {
   listPresenceContract, getPersonConnectionsContract, revokePersonCredentialContract, listPrincipalNoticesContract, listPersonalStarsContract, setPersonalStarContract,
   listProjectMembersContract, addProjectMemberContract, setProjectMemberRoleContract, removeProjectMemberContract, joinProjectContract,
   listProjectRolesContract, createProjectRoleContract, updateProjectRoleContract, deleteProjectRoleContract,
-  listAllowedDomainsContract, addAllowedDomainContract, removeAllowedDomainContract,
+  setTeamNameContract, listAllowedDomainsContract, addAllowedDomainContract, removeAllowedDomainContract,
   listTeamInvitesContract, createTeamInviteContract, resendTeamInviteContract, revokeTeamInviteContract,
   createBotContract, updateBotContract, reassignBotContract,
   type PersonView, type ProjectMember, type TeamInvite,
@@ -29,6 +29,7 @@ import type { AuditConfirmation } from './audit-batch.js';
 import { sponsorRequestProcedures } from './account-sponsor-requests-rpc.js';
 import { joinCloudProcedures } from './account-join-rpc.js';
 import { deleteStored, finishOpenLeavings, leaveProject, leaveTeam, leftBehind, signOutPlugin } from './leaving.js';
+import { appendAuditBestEffort } from './turn-starters.js';
 
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
@@ -436,6 +437,13 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
     } catch (error) { return err(errors.OperationFailed({ operation: 'delete project role', message: message(error) })); }
   });
 
+  const setName = server.implement(setTeamNameContract).handler(async ({ input, errors }) => {
+    try {
+      const { name, before } = await accountObject(env.USER_SETTINGS, userId).setTeamName(input.name);
+      if (name !== before) await appendAuditBestEffort(env, { actor: actor.principalId, action: 'team.name', subject: null, detail: { name, before }, via: vaultActor.via, viaDevice: vaultActor.viaDevice });
+      return ok({ name });
+    } catch (error) { return err(errors.OperationFailed({ operation: 'name the team', message: message(error) })); }
+  });
   const domains = server.implement(listAllowedDomainsContract).handler(async ({ errors }) => {
     try { return ok(await vault.allowedDomains()); }
     catch (error) { return err(errors.OperationFailed({ operation: 'list allowed domains', message: message(error) })); }
@@ -486,7 +494,7 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
     bots: { create: createBot, update: updateBot, reassign: reassignBot, secretRequests: sponsorRequestProcedures(env, userId, viewer, actor.deviceId, confirmation) },
     projects: { members: { list: members, add, setRole, remove: removeMember, join, followGitHub: github.followGitHub } },
     projectRoles: { list: roles, create: createRole, update: updateRole, delete: deleteRole },
-    team: { domains: { list: domains, add: addDomain, remove: removeDomain }, join: github.join },
+    team: { name: { set: setName }, domains: { list: domains, add: addDomain, remove: removeDomain }, join: github.join },
     invites: { list: invites, create: invite, resend, revoke: revokeInvite },
   };
 }

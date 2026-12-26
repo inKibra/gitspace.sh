@@ -2269,7 +2269,8 @@ export const setRuntimeSettingContract = gitspaceRpc
 const AccountRoleCodec = wire.enum(['owner', 'admin', 'member']);
 /** The settings a tab shows; read again on each `settings` live notice. `user` is the requesting principal's own settings
  * (profile, Git author, defaults); `owner` is the profile of the account's Owner, whose principal is `accountId`, and its
- * `handle` is the account's handle. `runtime` is the account's; `git` is the team machines' SSH identity, its
+ * `handle` is the account's handle. `teamName` is the team's name, null until somebody sets it (`team.name.set`) and
+ * absent from workers before it. `runtime` is the account's; `git` is the team machines' SSH identity, its
  * `publicKey` null for a principal who doesn't manage team machines (`account.resources`). `principalId` is the
  * principal the requesting device acts as and `accountRole` its account role. `ai` is what the install's AI binding
  * offers GitSpace's Cloudflare services; it is absent while the binding has answered no listing, and every option is
@@ -2281,7 +2282,7 @@ export const settingsStateContract = gitspaceRpc
   .output(wire.object({
     user: UserSettingsViewCodec, runtime: RuntimeConfigDocumentCodec, git: wire.nullable(TeamGitIdentityViewCodec), inferenceRevision: wire.optional(wire.number),
     accountId: wire.optional(wire.string), principalId: wire.optional(wire.string), accountRole: wire.optional(AccountRoleCodec),
-    owner: wire.optional(wire.object({ displayName: wire.string, handle: wire.nullable(wire.string) })), ai: wire.optional(AiServicesCodec),
+    owner: wire.optional(wire.object({ displayName: wire.string, handle: wire.nullable(wire.string) })), teamName: wire.optional(wire.nullable(wire.string)), ai: wire.optional(AiServicesCodec),
   }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
@@ -3102,6 +3103,14 @@ export const deleteProjectRoleContract = gitspaceRpc
   .procedure()
   .input(wire.object({ roleId: wire.string }))
   .output(wire.object({ roleId: wire.string }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Names the team, or with null takes its name away: GitSpace then calls it by its Owner's name (`settings.state`). It
+ * changes no address and no handle. */
+export const setTeamNameContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ name: wire.nullable(wire.string) }))
+  .output(wire.object({ name: wire.nullable(wire.string) }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
 /** An email domain invitations may go to. */
@@ -4951,6 +4960,7 @@ export const gitspaceContract = gitspaceRpc.contract({
   projects: { members: { list: listProjectMembersContract, add: addProjectMemberContract, setRole: setProjectMemberRoleContract, remove: removeProjectMemberContract, join: joinProjectContract, followGitHub: followGitHubRoleContract } },
   projectRoles: { list: listProjectRolesContract, create: createProjectRoleContract, update: updateProjectRoleContract, delete: deleteProjectRoleContract },
   team: {
+    name: { set: setTeamNameContract },
     domains: { list: listAllowedDomainsContract, add: addAllowedDomainContract, remove: removeAllowedDomainContract },
     join: { get: getTeamJoinContract, preview: previewTeamJoinContract, prepareKey: prepareTeamJoinKeyContract, set: setTeamJoinContract, keepPeople: keepTeamJoinContract },
   },
