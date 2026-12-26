@@ -381,10 +381,12 @@ function releaseName(sha: string | null, status: MachineDeploymentStatus | null)
   return label ? `${label} (${sha.slice(0, 12)})` : sha.slice(0, 12);
 }
 machine.command('check-sandbox').description('Try to leave a workspace\'s command sandbox on this computer, and say what held').action(async () => {
-  // An installed command tries the supervisor of the runtime it runs on; one from a source checkout, that checkout's.
-  const installed = join(dirname(dirname(process.execPath)), 'machine', 'machine-worker.js');
-  if (existsSync(installed)) process.env.GITSPACE_SUPERVISOR_WORKER_ENTRY = installed;
-  const programs = [existsSync(installed) ? dirname(installed) : join(import.meta.dir, '../../..'), dirname(process.execPath)];
+  // An installed command tries the supervisor of the release its machine runs, which updates without the runtime this
+  // command runs on; one from a source checkout, that checkout's.
+  const runtimeRoot = dirname(dirname(process.execPath));
+  const machineRoot = existsSync(join(runtimeRoot, 'machine', 'machine-worker.js')) ? await selectedMachineRoot(runtimeRoot) : null;
+  if (machineRoot !== null) process.env.GITSPACE_SUPERVISOR_WORKER_ENTRY = join(machineRoot, 'machine-worker.js');
+  const programs = [machineRoot ?? join(import.meta.dir, '../../..'), dirname(process.execPath)];
   const { text, held } = describeSandboxCheck(await checkCommandSandbox({ programs, launchers: LAUNCHERS }));
   console.log(text);
   if (!held) process.exitCode = 1;
