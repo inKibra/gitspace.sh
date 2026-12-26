@@ -783,7 +783,8 @@ describe('project homes', () => {
 
   it('only the project’s own approved script fills one, and only a machine that holds a workspace of the project may ask', async () => {
     vi.mocked(ArtifactsCodeStore.prototype.resolveRef).mockResolvedValue(commit);
-    expect(await start('team-mac')).toMatchObject({ http: 400, message: expect.stringContaining('holds no workspace of this project') });
+    expect(await start('team-mac')).toMatchObject({ http: 403, message: expect.stringContaining('has no work from this project') });
+    expect(await start('mina-laptop')).toMatchObject({ http: 400, message: expect.stringContaining('holds no workspace of this project') });
     await attach('team-mac', OVEN, TIMERS);
     expect(await control('team-mac', 'project.home.get', { projectId: OVEN })).toMatchObject({ http: 200, value: null });
     expect(await start('team-mac')).toMatchObject({ http: 200, value: { state: 'none' } });
@@ -816,7 +817,7 @@ describe('project homes', () => {
     // It let go of its last workspace here while the run went on.
     await catalog().detachMachineWorkspace('team-mac', TIMERS);
     expect(await control('team-mac', 'project.home.finish', end)).toMatchObject({ http: 200 });
-    expect(await start('team-mac')).toMatchObject({ http: 400 });
+    expect(await start('team-mac')).toMatchObject({ http: 403 });
     await catalog().attachMachineWorkspace('team-mac', { projectId: OVEN, workspaceId: TIMERS });
     expect(await runs(scriptId)).toEqual([{ state: 'ended', exitCode: 0, principalId: env.ACCOUNT_ID, result: made }]);
     const last = { contentHash, commits: { origin: commit } };
