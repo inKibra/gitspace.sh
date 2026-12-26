@@ -20,7 +20,7 @@ The page has these sections:
 | **Signed callers** | Routes of workspace services that webhook senders and apps may call with a credential. |
 | **Machine profiles** | The [machine profiles](#machine-profiles) the project's work needs, and which machines are ready for them. |
 | **History** | Every saved revision, newest first, with declined proposals. |
-| **Approved scripts** | Scripts approved for this project. See [Approvals](/approvals). |
+| **Approved scripts** | Scripts approved for this project, `project-home` among them. See [Approvals](/approvals) and [Project home](#project-home). |
 | **Workspace setup** | How the project's workspaces are set up today. |
 
 Browser origins, command environment, signed callers and machine profiles appear once a revision is saved. Until then, workspaces read them from the repository's `.gitspace/` files. See [What changes with the first revision](#what-changes-with-the-first-revision).
@@ -106,6 +106,63 @@ A project's Environment names the profiles its work needs (**Edit profiles**, or
 **Run setup** and **Run checks** appear for a machine where the version is approved, the machine is online, and it isn't ready yet. GitSpace places a workspace's work only on machines where the profile isn't declined or undecided, and prefers machines ready for more of the project's profiles.
 
 Who approves a profile version, and where, is in [Approvals › Machine profiles](/approvals#machine-profiles).
+
+## Project home
+
+On a machine with a [command sandbox](/security/remote-access#command-sandbox), each workspace has a home folder of its own. It starts empty, so the first install in it downloads every package. With a **project home**, new workspaces start with a copy of a home folder that already has them.
+
+A project home comes from one [approved script](/approvals) of the project, named `project-home`. It runs the project's install commands. An agent offers to write it when installing took long, or you can ask for it. One approval by a Lead, Owner or Admin is enough.
+
+Without the script nothing is wrong: workspaces start with an empty home folder, as before.
+
+### When it runs
+
+GitSpace runs the script by itself, on each machine where the project is in use:
+
+- as soon as a version is approved;
+- after a workspace is opened, when the base branch has moved and the last run began at least 24 hours ago. A run that failed is tried again after an hour at the earliest.
+
+It runs in a sandbox of its own, on a fresh checkout of the base branch without submodules or Git LFS contents, for at most 30 minutes. It gets no one's logins, and only the secrets its approval lists. What it leaves in its home folder becomes the project's home on that machine. Until a run succeeds, new workspaces keep getting the last good one.
+
+Its runs are listed under **Approved scripts** › `project-home` › **Usage**: when each ran, on which machine and commit, how large the result is, what was left out, and why a run changed nothing.
+
+### What a workspace gets
+
+A copy of its own. Nothing a workspace does changes the project's home or another workspace's copy. Projects never share.
+
+GitSpace keeps one copy ready for the next workspace. If none is ready, it makes one while the workspace opens, and the workspace's setup and first command wait for it until 20 seconds after opening began. After that the workspace starts with an empty home folder and keeps it. The machine's card in the workspace's **Inspector › Environment** says which it got.
+
+### Secrets
+
+If the script used secrets, GitSpace leaves out of the project home:
+
+- every file that contains one of their values, also as base64, hex or percent-encoded;
+- every file that only its owner may read, because tools store logins that way.
+
+It can't find a value inside a compressed or encrypted file. Don't let the script write secrets there.
+
+A secret whose rule is **Only while holding the workspace** can't be used, because nobody holds the run. The run says so under **Usage**.
+
+### Disk space
+
+Old versions are deleted when a new one is made, and a workspace's home folder when the workspace is archived and its checkout removed. A project not opened on a machine for 30 days loses its home there.
+
+When less than a tenth of the disk is free, or less than 20 GB on a large disk, GitSpace starts no run and makes no full copy. It deletes the copies kept ready first, then the homes of projects not in use on the machine, then the others. It never deletes a checkout or an open workspace's home folder for space.
+
+Revoke the script to stop using what it made: new workspaces start empty again, and the project's home is deleted.
+
+### Instant copies
+
+The machine's card on the **Machines** page says how it copies. A disk that lets files share their contents until one changes copies instantly, and a copy takes almost no space. Other disks write a full copy each time.
+
+For instant copies, GitSpace's folder on the machine (`~/.config/gitspace/machine`) must be on an XFS, btrfs or APFS disk. Macs use APFS already. On Linux:
+
+1. Format a disk, a partition or a disk image with XFS or btrfs. XFS made by an old `mkfs.xfs` may need `-m reflink=1`.
+2. Run `gitspace machine stop`.
+3. Move the folder's contents to the new disk, and mount the disk at `~/.config/gitspace/machine`. Add it to `/etc/fstab`, so it is there after a restart.
+4. Run `gitspace machine start`. The card then says **instant**.
+
+GitSpace tries a copy on the folder itself, so the card is right whatever the disk is called. Keeping the checkouts (`~/gitspace`) on the same disk can also make installs faster.
 
 ## Secrets
 

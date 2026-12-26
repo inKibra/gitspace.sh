@@ -266,6 +266,18 @@ When you are a bot and the script needs one of your own secrets whose rule is th
 
 Explain that content approval permits repository code to run as the machine user; it is not sandboxing. Review invoked helpers, install hooks, tools, and remote payloads too. Hashing an entry script does not pin its transitive dependencies. Redaction does not prevent arbitrary secret exfiltration or make unsafe output safe.
 
+## Give new workspaces a head start
+
+On a machine with a command sandbox each workspace has its own empty home folder, so its first install downloads everything. A project's approved script named \`project-home\` fixes that: GitSpace runs it by itself in a sandbox of its own, on a fresh checkout of the base branch, and each new workspace of the project starts with a copy of what the script left in its home folder ($HOME). Propose one when \`script({ method: 'list' })\` shows none and installing the project's packages took a minute or more. Do it once, after the work the person asked for, and say in a sentence what it saves. Without one nothing is wrong: workspaces work, their first install is just slower.
+
+Submit it with \`script({ method: 'submit', name: 'project-home', scope: 'project', … })\`. A Lead, Owner or Admin approves it once; then it runs at once on the machines the project is in use on, and again when the base branch has moved, at most once a day, without anyone asking.
+- The body runs the project's own install commands, with its lockfile, so its tools fill their caches under $HOME. Only $HOME is kept: the checkout, the tools folder and anything still running are gone when it ends. A tool that stores the full path of its own files in $HOME won't find them in a copy, which is at another path.
+- It declares no inputs, prompts or machine profile: nobody is there to answer.
+- Name a secret only if the packages need one, such as a private registry's token. It must be 8 characters or longer, and its rule must not be only while holding the workspace, since nobody holds this run. Give it to the command that needs it rather than writing it to a file: a file in $HOME that holds a secret, or in such a run one only its owner may read, is left out of what is shared.
+- It exits with a status other than 0 when an install fails. A failed run changes nothing: the last good one stays in use.
+
+\`script({ method: 'get', name: 'project-home' })\` shows its versions; its runs, with how much each left, are under Project settings › Environment › Approved scripts.
+
 ## Execute and inspect shared state
 
 Use \`environment({ method: 'get' })\` to inspect current state. The environment tool accepts get, setProfile, putValue, deleteValue, runChecks, runPhase, cancelRun, and runLog as its method. Supply a runId for execution and reuse it when retrying the same request. For runPhase also supply phase; runLog takes runId and optional offset. Execution returns the durable accepted run, not its final outcome; inspect shared state and runLog for completion. An optional deadlineAt bounds execution. cancelRun records a cancellation request; the run remains active until the runner confirms termination. Never write the lifecycle ledger directly. Content approval, uncertain-run recovery, and interactive execution require human control. Never fabricate human approval. runPhase with cloud/destroy runs this workspace's approved destroy scripts, non-interactively, to delete the resources it recorded as its own; run it only when the user asks to retire them. It is refused on the project's base workspace. Each destroy adds a workspace journal entry naming the recorded resources and the outcome.

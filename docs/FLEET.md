@@ -131,6 +131,10 @@ evidence-backed consumer requires it.
 - Built: one boundary per workspace around its process broker, which every
   command inherits (`packages/supervisor/src/command-sandbox.ts`;
   SIMPLIFICATION 604; user documentation: Security, "Command sandbox").
+- Built: a project's new workspaces start with a copy of its home folder,
+  which only an approved `project-home` script fills
+  (`packages/account-machine/src/project-home.ts`; SIMPLIFICATION 605;
+  user documentation: Environment, "Project home").
 - OMP task isolation = CHANGE isolation; the OS sandbox = PROCESS isolation.
   Complementary, both wanted. Enable `task.isolation.mode: apfs` (zero-code
   win for subagent write isolation).

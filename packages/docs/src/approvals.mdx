@@ -27,6 +27,8 @@ An agent submits as the person whose turn it is working in; a turn no person sta
 
 Agents run an approved script by name with their `script` tool, giving a value of the declared type for each input. The machine runs only the approved body, in the agent's working copy, and returns the exit code and the output with secret values redacted. When names collide, the agent's own script wins over the project's, which wins over the team's. A machine whose release can't run approved scripts, or can't relay their prompts, refuses with an update message.
 
+GitSpace runs one script by itself: a project's `project-home`, which makes the home folder the project's new workspaces start with. See [Project home](/environment#project-home).
+
 ### The three scopes and who decides each
 
 | Scope | Who can use it | Who approves it |
