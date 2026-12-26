@@ -97,3 +97,7 @@ The **Reached** row shows how GitSpace reaches a repository:
 | **Not reachable** | Install or request the GitHub App, or copy the repository in through an online machine. |
 
 An SSH origin that isn't on GitHub needs a machine.
+
+### Submodules
+
+A checkout on a machine includes a repository's public submodules, and private ones that are repositories of the same project. GitSpace doesn't use the machine's SSH key for any other private repository, so its submodule stays an empty folder. To fetch it in a workspace, use a token that can read it, as [the project home script does](/environment#submodules).

@@ -91,7 +91,7 @@ async function twoMachines() {
     checkpointClock: clock, checkpointEvents: (_root, event) => { changed = event; return () => {}; },
     cloud: new Cloud({ baseUrl: 'https://behind.invalid', userId: 'account', machineId: 'machine', signingPrivateKey: new Uint8Array(32) }),
     gitRemote: new Remote({ credentials: async () => ({ remote: REMOTE, plaintext: 'offline', expiresAt: new Date(Date.now() + 3_600_000).toISOString() }) }),
-    prepareAttachment: async () => {}, lifecycleRetired: async () => false, originEnvironment: async () => ({}),
+    prepareAttachment: async () => {}, lifecycleRetired: async () => false, submoduleEnvironments: async () => [],
     operations: { bash: async () => [{ type: 'text', text: 'done' }] },
     commitSnapshot: async (_local, candidate, previous) => {
       if (!accepting) throw new Error('The cloud did not answer');

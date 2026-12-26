@@ -111,7 +111,7 @@ async function fleet(workspaceDeadlineMs = 60_000) {
       keep: async project => { steps.push(`keep ${project}`); },
     },
     commitSnapshot: async (_local, candidate) => candidate,
-    originEnvironment: async () => ({}),
+    submoduleEnvironments: async () => [],
     checkpointClock: clock, checkpointEvents: () => () => {},
     assignmentsReadDeadlines: { machine: 60_000, workspace: workspaceDeadlineMs },
   });

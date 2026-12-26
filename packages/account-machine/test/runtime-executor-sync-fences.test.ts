@@ -132,7 +132,7 @@ async function setupSyncTest(opts?: {
     gitRemote: new LocalGitRemote({ credentials: unavailable }),
     prepareAttachment: async () => {},
     lifecycleRetired: async () => false,
-    originEnvironment: async () => ({}),
+    submoduleEnvironments: async () => [],
     operations: {
       bash: async (dispatch) => {
         const cmd = (dispatch.args as { command: string }).command;

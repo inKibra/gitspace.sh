@@ -110,7 +110,7 @@ async function watcherProof(run: (proof: {
       checkpointEvents: (_root, changed) => { watchers++; event = changed; return () => { watchers--; }; },
       environmentRoot: join(root, 'runtime'), managedSpaceRoot: join(root, 'spaces'), machineId: 'machine',
       cloud: new LocalCloud({ baseUrl: 'https://proof.invalid', userId: 'account', machineId: 'machine', signingPrivateKey: new Uint8Array(32) }),
-      gitRemote: new LocalGitRemote({ credentials: unavailable }), prepareAttachment: async () => {}, lifecycleRetired: async () => false, originEnvironment: async () => ({}),
+      gitRemote: new LocalGitRemote({ credentials: unavailable }), prepareAttachment: async () => {}, lifecycleRetired: async () => false, submoduleEnvironments: async () => [],
       lfs: { read: lfs, publish },
       commitSnapshot: async (_local, candidate, previous) => {
         attempts.push(clock.now);
@@ -517,10 +517,11 @@ async function eventually(condition: () => boolean) {
 
 test('a released checkout of an archived or deleted workspace is removed once everything in it has synced', () => watcherProof(async ({ root, checkout, runtime, release, retiredAsked }) => {
   await release(true);
-  await eventually(() => !existsSync(checkout));
+  // The record goes last.
+  await eventually(() => runtime.journal.attachments().length === 0);
   expect(retiredAsked()).toEqual([['workspace']]);
+  expect(existsSync(checkout)).toBe(false);
   expect(existsSync(join(root, 'spaces', 'project'))).toBe(false);
-  expect(runtime.journal.attachments()).toEqual([]);
 }), 20_000);
 
 test('a released checkout holding unsent work stays on disk when its workspace is archived', () => watcherProof(async ({ checkout, release, retiredAsked }) => {

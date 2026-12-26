@@ -109,7 +109,7 @@ async function machine() {
           repositories: Object.entries(sources).map(([repoId, source]) => ({
             repoId, repository: { remote: `https://artifacts.invalid/${repoId}`, ref: 'refs/heads/main', commit: source.commit, layers: [] }, requiresFiltersOrSubmodules: false,
             host: { ensureDaemon: async () => { throw new Error('Git acquisition must not start a daemon'); }, gitEnvironment: async () => ({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.${source.path}.insteadOf`, GIT_CONFIG_VALUE_0: `https://artifacts.invalid/${repoId}` }) },
-            hydrateLfs: async () => {}, submoduleEnvironment: async () => ({}), originCache: options.originCache,
+            hydrateLfs: async () => {}, submoduleEnvironments: async () => [], originCache: options.originCache,
           })),
         },
       }, runGit);

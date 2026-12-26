@@ -9,8 +9,7 @@ import { CloudSpaceAuthorityError } from './cloud-space-authority.js';
 import { CloudControlError } from './cloud-runtime-client.js';
 import { WORKSPACE_PAUSED_CODE } from '@gitspace/protocol/storage-breaker';
 import type { GitHubCheckoutAccess } from './github-credential-helper.js';
-import { checkoutGitCommand } from '@gitspace/supervisor';
-import { hardenedGitEnvironment } from './git-hardening.js';
+import { checkoutGit, withGitConfig } from '@gitspace/supervisor';
 import { forEachConcurrent } from './release-objects.js';
 
 const SSH_REWRITE = 'url.git@github.com:.insteadOf';
@@ -80,8 +79,7 @@ async function validIdentity(identity: GitIdentityDocument): Promise<boolean> {
 /** Runs git in a checkout, inside its workspace's boundary: the configuration it reads and replaces is the workspace's
  * own to write. */
 async function git(repository: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
-  const command = await checkoutGitCommand(repository, args, hardenedGitEnvironment(Bun.env));
-  const child = Bun.spawn(command.argv, { cwd: repository, env: command.env, stdout: 'pipe', stderr: 'pipe' });
+  const child = await checkoutGit(repository, args);
   const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   return { code, stdout: stdout.trim(), stderr: stderr.trim() };
 }
@@ -142,17 +140,6 @@ async function applyAuthor(repository: string, key: 'user.name' | 'user.email', 
   }
 }
 
-/** `GIT_CONFIG_*` entries after those the process already carries; callers spread `process.env` first and keep them. */
-function configEnvironment(entries: ReadonlyArray<readonly [string, string]>): Record<string, string> {
-  const count = Number(process.env.GIT_CONFIG_COUNT ?? 0);
-  const environment: Record<string, string> = { GIT_CONFIG_COUNT: String(count + entries.length) };
-  for (const [index, [key, value]] of entries.entries()) {
-    environment[`GIT_CONFIG_KEY_${count + index}`] = key;
-    environment[`GIT_CONFIG_VALUE_${count + index}`] = value;
-  }
-  return environment;
-}
-
 export class SharedGitIdentityCoordinator {
   private identity: GitIdentityDocument | null = null;
   private readonly privateKeyPath: string;
@@ -202,36 +189,40 @@ export class SharedGitIdentityCoordinator {
     return { generation, publicKey, fingerprint, updatedAt, updatedBy };
   }
 
-  /** First clone has no repository config yet; use the same account identity
-   *  that apply() installs for subsequent Git operations. `fetchOnly`: a team machine's, whose key never pushes. */
-  gitEnvironment(repositoryUrl: string, fetchOnly = false): Record<string, string> {
+  /** What reads an origin into this machine's own cache of it runs with: the same identity that apply() installs for a
+   *  checkout's Git operations. */
+  gitEnvironment(repositoryUrl: string): Record<string, string> {
     if (!this.identity) throw new Error('Shared Git identity is not initialized');
-    const environment: Record<string, string> = { GIT_SSH_COMMAND: this.sshCommand(fetchOnly), GIT_TERMINAL_PROMPT: '0' };
-    return repositoryUrl.startsWith('https://github.com/') ? { ...environment, ...configEnvironment([[SSH_REWRITE, 'https://github.com/']]) } : environment;
+    const environment: Record<string, string> = { GIT_SSH_COMMAND: this.sshCommand(), GIT_TERMINAL_PROMPT: '0' };
+    return repositoryUrl.startsWith('https://github.com/') ? withGitConfig(environment, [[SSH_REWRITE, 'https://github.com/']]) : environment;
   }
 
-  /** What a transient fetch through the `origin` of a checkout's repository (`target`: ref imports, LFS, submodules)
-   *  runs with. A covered origin: HTTPS with only the repository's installation-token helper, scp-style and ssh://
-   *  GitHub addresses rewritten to HTTPS, no SSH command, so LFS authenticates with git credentials rather than
-   *  `git-lfs-authenticate`. Any other origin: SSH through the machine (`workspaceSsh`), fetch-only on a team machine.
-   *  Never one, then the other. `submodules`: with the machine's key itself, for GitSpace's first clone of a checkout,
-   *  whose submodules are other repositories. */
-  async originEnvironment(checkout: LocalAttachment, target: CheckoutRepository, submodules = false): Promise<Record<string, string>> {
+  /** What a transient fetch through the `origin` of a checkout's repository (`target`: ref imports, LFS) runs with. A
+   *  covered origin: HTTPS with only the repository's installation-token helper, scp-style and ssh:// GitHub addresses
+   *  rewritten to HTTPS, no SSH command, so LFS authenticates with git credentials rather than `git-lfs-authenticate`.
+   *  Any other origin: SSH through the machine (`workspaceSsh`), which uses its key for the workspace's own repositories
+   *  alone. Never one, then the other. */
+  async originEnvironment(checkout: LocalAttachment, target: CheckoutRepository): Promise<Record<string, string>> {
     const repoId = extraRepoId(checkout, target);
     const access = await this.github.access(checkout.attachment, repoId);
     if (access.kind === 'ssh') {
       const origin = await git(target.root, ['remote', 'get-url', 'origin']);
       if (origin.code !== 0) throw new Error(`The checkout's origin is unavailable: ${origin.stderr}`);
-      const environment = this.gitEnvironment(origin.stdout, access.holderPush !== undefined);
-      return submodules ? environment : { ...environment, GIT_SSH_COMMAND: await this.workspaceSsh(checkout.attachment.workspaceId) };
+      return { ...this.gitEnvironment(origin.stdout), GIT_SSH_COMMAND: await this.workspaceSsh(checkout.attachment.workspaceId) };
     }
-    return {
-      GIT_TERMINAL_PROMPT: '0',
-      ...configEnvironment([
-        [GITHUB_HELPER, ''], [GITHUB_HELPER, await this.github.helper(checkout.attachment, repoId)], [GITHUB_HTTP_PATH, 'true'],
-        ['url.https://github.com/.insteadOf', 'git@github.com:'], ['url.https://github.com/.insteadOf', 'ssh://git@github.com/'],
-      ]),
-    };
+    return withGitConfig({ GIT_TERMINAL_PROMPT: '0' }, [
+      [GITHUB_HELPER, ''], [GITHUB_HELPER, await this.github.helper(checkout.attachment, repoId)], [GITHUB_HTTP_PATH, 'true'],
+      ['url.https://github.com/.insteadOf', 'git@github.com:'], ['url.https://github.com/.insteadOf', 'ssh://git@github.com/'],
+    ]);
+  }
+
+  /** What fetching a checkout's submodules runs with, each tried until one works: as its origin is reached, and, where
+   *  that is SSH, with GitHub's HTTPS addresses left as they are, which reads public repositories that aren't the
+   *  project's. A submodule names any repository it likes, so none runs with the machine's key itself. */
+  async submoduleEnvironments(checkout: LocalAttachment, target: CheckoutRepository): Promise<Record<string, string>[]> {
+    const environment = await this.originEnvironment(checkout, target);
+    const { GIT_SSH_COMMAND } = environment;
+    return GIT_SSH_COMMAND === undefined ? [environment] : [environment, { GIT_SSH_COMMAND, GIT_TERMINAL_PROMPT: '0' }];
   }
 
   /** `ssh` with the machine's key, or, `fetchOnly`, through the team machine's command that refuses pushes. */
@@ -239,8 +230,8 @@ export class SharedGitIdentityCoordinator {
     return [fetchOnly ? this.fetchOnlySshPath : 'ssh', '-i', this.privateKeyPath, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', `UserKnownHostsFile=${JSON.stringify(this.knownHostsPath)} ~/.ssh/known_hosts`];
   }
 
-  private sshCommand(fetchOnly: boolean): string {
-    return this.sshWords(fetchOnly).map(word => /^[\w=-]+$/u.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`).join(' ');
+  private sshCommand(): string {
+    return this.sshWords(false).map(word => /^[\w=-]+$/u.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`).join(' ');
   }
 
   private applying: Promise<void> = Promise.resolve();

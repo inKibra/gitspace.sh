@@ -132,7 +132,7 @@ async function attach(root: string, checkpoint: GitIntermediateCheckpoint, optio
       signal.addEventListener('abort', () => unanswered.reject(signal.reason), { once: true });
       return unanswered.promise;
     },
-    originEnvironment: async () => ({}),
+    submoduleEnvironments: async () => [],
     checkpointClock: clock, checkpointEvents: (_root, changed) => { edited = changed; return () => {}; },
     ...(options.attachDeadlineMs ? { attachDeadlineMs: options.attachDeadlineMs } : {}),
     ...(options.publishDeadlineMs ? { publishDeadlineMs: options.publishDeadlineMs } : {}),

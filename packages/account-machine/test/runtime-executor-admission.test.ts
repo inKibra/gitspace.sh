@@ -78,7 +78,7 @@ async function attachExisting(change: (checkout: string) => Promise<void>) {
     cloud: new LocalCloud({ baseUrl: 'https://admission.invalid', userId: 'account', machineId: 'machine', signingPrivateKey: new Uint8Array(32) }),
     gitRemote: new LocalGitRemote({ credentials: unavailable }), prepareAttachment: async () => {}, lifecycleRetired: async () => false,
     commitSnapshot: async (_local, candidate) => { published.push(candidate.checkpointRef); return candidate; },
-    originEnvironment: async () => ({}),
+    submoduleEnvironments: async () => [],
     checkpointClock: clock, checkpointEvents: () => () => {},
   });
   cleanups.push(async () => { await runtime.close(); await rm(root, { recursive: true, force: true }); });

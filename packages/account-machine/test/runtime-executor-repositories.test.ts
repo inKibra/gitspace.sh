@@ -78,7 +78,7 @@ async function editAndSync() {
       committed.resolve();
       return candidate;
     },
-    originEnvironment: async () => ({}),
+    submoduleEnvironments: async () => [],
     checkpointClock: clock, checkpointEvents: (_root, changed) => { edited = changed; return () => {}; },
   });
   cleanups.unshift(() => runtime.close());
@@ -161,7 +161,7 @@ test('a repository whose publication fails leaves another repository of the chec
       commits.push(repoId);
       return candidate;
     },
-    originEnvironment: async () => ({}),
+    submoduleEnvironments: async () => [],
     checkpointClock: clock, checkpointEvents: () => () => {},
   });
   cleanups.unshift(() => runtime.close());
@@ -247,7 +247,7 @@ test('a checkout of two repositories admits each at its own cloud checkpoint, an
     cloud: new LocalCloud({ baseUrl: 'https://repositories.invalid', userId: 'account', machineId: 'machine', signingPrivateKey: new Uint8Array(32) }),
     gitRemote: new LocalGitRemote({ credentials: unavailable }), prepareAttachment: async () => {}, lifecycleRetired: async () => false,
     commitSnapshot: async (_local, candidate) => candidate,
-    originEnvironment: async () => ({}),
+    submoduleEnvironments: async () => [],
     checkpointClock: clock, checkpointEvents: () => () => {},
   });
   cleanups.unshift(() => runtime.close());
@@ -320,7 +320,7 @@ async function retireDeclaringDematerialize(lifecycleRetired: boolean): Promise<
     gitRemote: new LocalGitRemote({ credentials: unavailable }), prepareAttachment: async () => {},
     lifecycleRetired: async () => { asked.resolve(); return lifecycleRetired; },
     commitSnapshot: async (_local, candidate) => candidate,
-    originEnvironment: async () => ({}),
+    submoduleEnvironments: async () => [],
     checkpointClock: clock, checkpointEvents: () => () => {},
   });
   cleanups.unshift(() => runtime.close());

@@ -104,8 +104,8 @@ export async function createMachineExecutor(options: {
   /** Whether the checkout's workspace no longer runs its repository's `.gitspace/lifecycle` scripts
    * (`workspaceLifecycleRetired`). */
   lifecycleRetired(local: LocalAttachment): Promise<boolean>;
-  /** How Git reaches remotes other than Artifacts from one repository of a checkout (its origin, its submodules). */
-  originEnvironment(checkout: LocalAttachment, target: CheckoutRepository, submodules?: boolean): Promise<Record<string, string>>;
+  /** What fetching the submodules of one repository of a checkout runs with, each tried until one works. */
+  submoduleEnvironments(checkout: LocalAttachment, target: CheckoutRepository): Promise<Record<string, string>[]>;
   artifactFsBinary?: string;
   checkpointClock?: GitWorktreeClock;
   checkpointEvents?: GitWorktreeEvents;
@@ -1191,7 +1191,7 @@ export async function createMachineExecutor(options: {
                 await gitLfsRestoreReceipt(path, [...merged.values()].sort((a, b) => a.path.localeCompare(b.path)));
               }
             },
-            submoduleEnvironment: (path: string) => options.originEnvironment(grant, { repo: target.repo, root: path }, true),
+            submoduleEnvironments: (path: string) => options.submoduleEnvironments(grant, { repo: target.repo, root: path }),
             origin: repoSource.origin,
             originCache: originCachePath(options.environmentRoot, attachment.projectId, extraRepoId(grant, target)),
           }];

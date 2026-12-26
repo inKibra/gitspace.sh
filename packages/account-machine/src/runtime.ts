@@ -536,7 +536,7 @@ export async function startMachineRuntime() {
       drive_transfer: driveTransferOperation({ blobs: checkpointBlobs, accountId: controlOptions.userId }),
     },
     storeImage: machineImageStore({ blobs: checkpointBlobs, accountId: controlOptions.userId }),
-    originEnvironment: (checkout, target, submodules) => gitIdentity.originEnvironment(checkout, target, submodules),
+    submoduleEnvironments: (checkout, target) => gitIdentity.submoduleEnvironments(checkout, target),
     commitSnapshot: async (local, checkpoint, previousWorktreeCommit, signal, repoId) => {
       const accepted = await cloudRuntime.call('runtime.snapshot.commit', RuntimeSnapshotCommitInputSchema.parse({
         projectId: local.attachment.projectId, workspaceId: local.attachment.workspaceId,

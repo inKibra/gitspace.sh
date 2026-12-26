@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, realpath, rename, rm } from 'node:fs/promises';
+import { mkdir, realpath, rename } from 'node:fs/promises';
 import { resolve, dirname, basename, join } from 'node:path';
 import { RuntimeAttachResultSchema } from '@gitspace/protocol-runtime';
 import { ContainedFiles } from '@gitspace/supervisor';
@@ -19,7 +19,7 @@ export type RepositoryPreparation = {
   host: Omit<ArtifactFsHost, 'root'>;
   requiresFiltersOrSubmodules: boolean;
   hydrateLfs(directory: string): Promise<void>;
-  submoduleEnvironment(directory: string): Promise<Record<string, string>>;
+  submoduleEnvironments(directory: string): Promise<Record<string, string>[]>;
   /** The repository's origin, which the checkout keeps as its own; absent or null: `repository.remote`. */
   origin?: string | null;
   /** This machine's cache of the repository's origin, which a new object store starts from. */
@@ -82,8 +82,8 @@ export async function prepareMachineAttachment(journal: ExecutorJournal, options
     let exists = existing.get(repo.repoId) === true;
     if (exists && await unfinishedAcquisition(files, root, git)) {
       // An acquisition that failed part way (a submodule, LFS) never became a checkout: acquire it again.
-      if (root === rootPath) await rm(root, { recursive: true, force: true });
-      else await files.remove(root);
+      // What an earlier command left running may still change it: no link is followed out of it.
+      await new ContainedFiles(dirname(root)).remove(basename(root));
       exists = false;
     }
     if (exists) {
@@ -95,7 +95,7 @@ export async function prepareMachineAttachment(journal: ExecutorJournal, options
     const source = options.source.repositories.find(entry => entry.repoId === repo.repoId);
     if (!source) throw new Error(`The cloud did not send a source for repository ${repo.repoId} of this workspace checkout`);
     await acquireCheckout({
-      name: basename(root), directory: root, source: source.repository, origin: source.origin, fixed: true, requiresFiltersOrSubmodules: source.requiresFiltersOrSubmodules, host: { ...source.host, root: dirname(root) }, signal: options.signal, hydrateLfs: source.hydrateLfs, submoduleEnvironment: source.submoduleEnvironment,
+      name: basename(root), directory: root, source: source.repository, origin: source.origin, fixed: true, requiresFiltersOrSubmodules: source.requiresFiltersOrSubmodules, host: { ...source.host, root: dirname(root) }, signal: options.signal, hydrateLfs: source.hydrateLfs, submoduleEnvironments: source.submoduleEnvironments,
       store: objectStorePath(options.spacesRoot, attachment.projectId, repo.repoId), seed: source.originCache !== undefined && existsSync(source.originCache) ? source.originCache : null,
       place: from => root === rootPath ? rename(from, root) : files.adopt(from, root),
     });

@@ -4,18 +4,11 @@ import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { copyFile, link, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { ContainedFiles } from '@gitspace/supervisor';
+import { ContainedFiles, gitOutput, ownGit } from '@gitspace/supervisor';
 
 /** Runs git in the store it is given for and returns its output. */
-export type StoreGit = (args: string[], stdin?: string) => Promise<string>;
-
-/** Git in `store`, which no workspace can change, so it runs outside every boundary. */
-const gitIn = (store: string): StoreGit => async (args, stdin) => {
-  const child = Bun.spawn(['git', ...args], { cwd: store, env: process.env, stdin: stdin === undefined ? 'ignore' : new Blob([stdin]), stdout: 'pipe', stderr: 'pipe' });
-  const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
-  if (code !== 0) throw new Error(`git ${args[0]} failed: ${stderr.trim()}`);
-  return stdout.trim();
-};
+type StoreGit = (args: string[], stdin?: string) => Promise<string>;
+const storeGit = (store: string, env?: Record<string, string>, signal?: AbortSignal): StoreGit => (args, stdin) => gitOutput(ownGit(store, args, { env, input: stdin }), args, signal);
 
 /** Where a project's repository `repoId` keeps the Git objects GitSpace fetched for it on this machine. GitSpace alone
  * writes it, so no workspace can change what another's checkout is made of. */
@@ -62,9 +55,9 @@ async function seedObjectStore(seed: string, store: string, git: StoreGit): Prom
 /** Fills under way, by store: two checkouts of one repository acquired at once fetch its objects once. */
 const filling = new Map<string, Promise<void>>();
 
-/** Has `store` hold each of `commits` whole, made and seeded first where it is new. */
-export async function fillObjectStore(input: { store: string; seed: string | null; remote: string; commits: readonly string[]; git: StoreGit; signal: AbortSignal }): Promise<void> {
-  const { store, git } = input;
+/** Has `store` hold each of `commits` whole, made and seeded first where it is new. `env`: what reads `remote`. */
+export async function fillObjectStore(input: { store: string; seed: string | null; remote: string; commits: readonly string[]; env: Record<string, string>; signal: AbortSignal }): Promise<void> {
+  const { store } = input, git = storeGit(store, input.env, input.signal);
   const before = filling.get(store);
   const fill = (async () => {
     await before?.catch(() => undefined);
@@ -101,8 +94,9 @@ const moves = new Map<string, Promise<void>>();
 /**
  * Once for each checkout: moves the packs it shares with others as hardlinks into `store`, borrows from there, and gives
  * it its own copy of each loose object it shares. Checkouts acquired before stores existed were linked to one another,
- * so a command in one could change what another is made of. A pack enters the store only once Git verified it, and
- * nothing does after a checkout was looked at once: from then on its links are its own workspace's. While `busy`,
+ * so a command in one could change what another is made of. What enters the store is a copy, since a workspace may hold
+ * other names of its own file, and Git indexes it there anew, which works out every object's id from its content.
+ * Nothing enters after a checkout was looked at once: from then on its links are its own workspace's. While `busy`,
  * nothing is moved, and the next machine process tries again.
  */
 export function moveLinkedObjects(input: { checkout: string; store: string; busy: () => Promise<boolean> }): Promise<void> {
@@ -115,8 +109,18 @@ export function moveLinkedObjects(input: { checkout: string; store: string; busy
   return move;
 }
 
+/** A pack's length and the checksum of its content it ends with, which Git checks when it indexes one. */
+async function packIdentity(files: ContainedFiles, path: string): Promise<string> {
+  const file = await files.open(path);
+  try {
+    const { size } = await file.stat(), end = Buffer.alloc(20);
+    await file.read(end, 0, end.length, Math.max(0, size - end.length));
+    return `${size}:${end.toString('hex')}`;
+  } finally { await file.close(); }
+}
+
 async function moveOnce({ checkout, store, busy }: Parameters<typeof moveLinkedObjects>[0]): Promise<void> {
-  const git = gitIn(store);
+  const git = storeGit(store);
   const marks = join(dirname(store), 'moved');
   const mark = join(marks, createHash('sha256').update(checkout).digest('hex'));
   if (existsSync(mark)) return;
@@ -128,30 +132,41 @@ async function moveOnce({ checkout, store, busy }: Parameters<typeof moveLinkedO
     return (await files.lstat(path)).nlink > 1 ? [path] : [];
   }))).flat();
   const packed = await linked('objects/pack');
-  const loose = (await Promise.all((await files.list('objects')).filter(entry => entry.isDirectory() && /^[0-9a-f]{2}$/u.test(entry.name)).map(entry => linked(`objects/${entry.name}`)))).flat();
-  if ((packed.length || loose.length) && await busy()) return;
+  const copied = (await Promise.all((await files.list('objects')).filter(entry => entry.isDirectory() && /^[0-9a-f]{2}$/u.test(entry.name)).map(entry => linked(`objects/${entry.name}`)))).flat();
+  if ((packed.length || copied.length) && await busy()) return;
   const packs = packed.filter(path => /\/pack-[0-9a-f]{40}\.pack$/u.test(path)).map(path => path.slice(0, -'.pack'.length)).filter(path => packed.includes(`${path}.idx`));
   if (packs.length) {
     await createStore(store, git);
     const started = Date.now();
     const staging = await mkdtemp(join(dirname(store), 'moving-'));
+    const staged = new ContainedFiles(staging), held = new ContainedFiles(join(store, 'objects', 'pack'));
+    const moved: string[] = [];
     try {
       for (const pack of packs) {
         const name = pack.slice('objects/pack/'.length);
-        const kept = join(store, 'objects', 'pack', name);
-        if (!existsSync(`${kept}.idx`)) {
-          for (const part of ['.pack', '.idx']) await files.linkTo(`${pack}${part}`, join(staging, `${name}${part}`));
-          await git(['verify-pack', join(staging, `${name}.idx`)]);
+        if (!await held.exists(`${name}.idx`)) {
+          const source = await files.open(`${pack}.pack`);
+          try { await staged.write(`${name}.pack`, source.createReadStream({ autoClose: false }), { mode: 0o444 }); } finally { await source.close(); }
+          await git(['index-pack', join(staging, `${name}.pack`)]);
           // Git finds a pack by its index.
-          for (const part of ['.pack', '.idx']) await rename(join(staging, `${name}${part}`), `${kept}${part}`);
+          const parts = (await readdir(staging)).filter(part => part.startsWith(`${name}.`)).toSorted((left, right) => Number(left.endsWith('.idx')) - Number(right.endsWith('.idx')));
+          for (const part of parts) await rename(join(staging, part), join(store, 'objects', 'pack', part));
+        } else if (await packIdentity(held, `${name}.pack`) !== await packIdentity(files, `${pack}.pack`)) {
+          // Another pack under the same name: this checkout keeps what it has.
+          copied.push(...packed.filter(path => path.startsWith(`${pack}.`)));
+          continue;
         }
+        moved.push(pack);
       }
       await borrowFrom(files, store);
-      for (const pack of packs) for (const path of packed.filter(path => path.startsWith(`${pack}.`)).toSorted()) await files.remove(path);
+      for (const pack of moved) for (const path of packed.filter(path => path.startsWith(`${pack}.`)).toSorted()) await files.remove(path);
     } finally { await rm(staging, { recursive: true, force: true }); }
-    console.log(JSON.stringify({ event: 'linked_objects_moved', checkout, store, packs: packs.length, ms: Date.now() - started }));
+    console.log(JSON.stringify({ event: 'linked_objects_moved', checkout, store, packs: moved.length, ms: Date.now() - started }));
   }
-  for (const path of loose) await files.write(path, await files.read(path), { mode: 0o444 });
+  for (const path of copied) {
+    const source = await files.open(path);
+    try { await files.write(path, source.createReadStream({ autoClose: false }), { mode: 0o444 }); } finally { await source.close(); }
+  }
   await markMoved(marks, mark, checkout);
 }
 async function markMoved(marks: string, mark: string, checkout: string): Promise<void> {
