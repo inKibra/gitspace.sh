@@ -4,8 +4,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { DeviceView } from '@gitspace/protocol';
 import type { AutomationView } from '@gitspace/protocol/automations-contract';
-import { BROWSER_GRANT_CAPABILITIES, decodeDeviceInviteToken, deviceProtocolBase64, passkeyRegistrationPayload, signedPasskeyRegistrationSchema, type PasskeyRegistration } from '@gitspace/protocol/device-grant';
-import { SIGN_IN_LINK_TTL_MS, cutOffDigest, type JoinOrganization, type JoinPreview, type LeftBehind, type TeamNews } from '@gitspace/protocol/people-contract';
+import { BROWSER_GRANT_CAPABILITIES, decodeDeviceInviteToken } from '@gitspace/protocol/device-grant';
+import { SIGN_IN_LINK_TTL_MS, cutOffDigest, type LeftBehind } from '@gitspace/protocol/people-contract';
 import { rpcErrors, type PersonConnections, type PersonView, type ProjectMember, type ProjectRoleView, type TeamInvite } from '@gitspace/protocol/rpc-contract';
 import { DEFAULT_PROJECT_ROLES, PROJECT_PERMISSIONS, TEAM_INVITE_TTL_MS, type AccountRole } from '@gitspace/protocol/teams';
 import type { BrowserDevice } from '../device.js';
@@ -57,9 +57,9 @@ const person = (principalId: string, displayName: string, accountRole: AccountRo
 const releaseBot = person('b-release', 'Release bot', 'member', { kind: 'bot', email: null, passkeys: 0, bot: { handle: 'release-bot', description: 'Writes the release notes', sponsor: { principalId: 'theo', name: 'Theo Lind' }, blocked: null } });
 const people = [person('maya', 'Maya Park', 'owner'), person('theo', 'Theo Lind', 'admin'), person('mina', 'Mina Sato', 'member'), person('sam', 'Sam Ode', 'member'), person('ines', 'Ines Faro', 'member'), releaseBot];
 const roles: ProjectRoleView[] = Object.values(DEFAULT_PROJECT_ROLES).map((role) => ({ roleId: role.id, name: role.name, description: role.description, fixed: role.fixed, custom: role.custom, allowed: [...role.allowed], holders: 0 }));
-function member(principalId: string, roleId: string, extra: Partial<ProjectMember> = {}): ProjectMember {
+function member(principalId: string, roleId: string): ProjectMember {
   const known = people.find((entry) => entry.principalId === principalId);
-  return { principalId, displayName: known?.displayName ?? null, accountRole: known?.accountRole ?? 'member', roleId, role: roles.find((role) => role.roleId === roleId)?.name ?? roleId, joinedVia: roleId === 'lead' && known?.accountRole === 'owner' ? 'owner' : 'direct', addedBy: 'maya', addedAt: stamp, ...extra };
+  return { principalId, displayName: known?.displayName ?? null, accountRole: known?.accountRole ?? 'member', roleId, role: roles.find((role) => role.roleId === roleId)?.name ?? roleId, joinedVia: roleId === 'lead' && known?.accountRole === 'owner' ? 'owner' : 'direct', addedBy: 'maya', addedAt: stamp };
 }
 /** Who is in each project: Theo and Mina lead one each, Ines is only in Storefront. */
 const riverbend = [member('maya', 'lead'), member('theo', 'lead'), member('mina', 'engineer'), member('sam', 'viewer'), member('b-release', 'contributor')];
@@ -67,7 +67,7 @@ const storefront = [member('maya', 'lead'), member('mina', 'lead'), member('ines
 const projects = [{ id: 'riverbend', name: 'Riverbend Bakery' }, { id: 'storefront', name: 'Storefront' }];
 const invite = (inviteId: string, email: string, days: number): TeamInvite => ({ inviteId, principalId: `p-${inviteId}`, email, accountRole: 'member', projects: [{ projectId: 'storefront', roleId: 'viewer' }], status: 'pending', createdBy: 'maya', createdAt: stamp, expiresAt: new Date(Date.now() + days * 86_400_000).toISOString() });
 const left = (extra: Partial<LeftBehind> = {}): LeftBehind => ({
-  principalId: 'nora', name: 'Nora Bell', email: 'nora@crumbco.example', leftAt: stamp, by: { principalId: 'maya', name: 'Maya Park' }, organization: null, done: [{ what: 'signed-out', names: [] }, { what: 'plugins', names: ['Linear'] }, { what: 'a-later-step', names: [] }], unfinished: [],
+  principalId: 'nora', name: 'Nora Bell', email: 'nora@crumbco.example', leftAt: stamp, by: { principalId: 'maya', name: 'Maya Park' }, done: [{ what: 'signed-out', names: [] }, { what: 'plugins', names: ['Linear'] }, { what: 'a-later-step', names: [] }], unfinished: [],
   machines: [], automations: [], workspaces: [], withoutLead: [], stored: { scripts: [], skills: [], secrets: [] }, ...extra,
 });
 const automation = (id: string, name: string, extra: Partial<AutomationView> = {}): AutomationView => ({
@@ -80,8 +80,6 @@ const connections: PersonConnections = {
   mcpClients: [{ connectionId: 'mcp-1', label: 'Claude', capabilities: [], projectIds: null, createdAt: stamp, expiresAt: null, oauth: true }],
   pluginSignIns: [{ connectionId: 'plugin-1', label: 'Linear', via: 'oauth', status: 'ready' }],
 };
-const organization = (extra: Partial<JoinOrganization> = {}): JoinOrganization => ({ organizationId: 41, login: 'crumbco', installationId: 9, state: 'ready', appAsks: true, kept: false, on: false, writers: false, joined: 0, ...extra });
-const joinWith = (...organizations: JoinOrganization[]) => ({ app: { name: 'Crumb GitSpace', settingsUrl: 'https://github.com/settings/apps/crumb/permissions' }, organizations });
 
 const ok = <T,>(value: T) => ({ status: 'ok', value });
 const refused = (message: string) => ({ status: 'error', error: rpcErrors.operationFailed({ operation: 'change', message }) });
@@ -89,7 +87,7 @@ const answers = (path: string, value: unknown) => rpc.answers.set(path, () => ok
 const sent = (path: string) => rpc.calls.filter((call) => call.path === path).map(({ input }) => input);
 const membersAnswer = (lists: Readonly<Record<string, readonly ProjectMember[]>>) => rpc.answers.set('projects.members.list', (input) => ok(typeof input === 'object' && input !== null && 'projectId' in input && typeof input.projectId === 'string' ? lists[input.projectId] ?? [] : []));
 
-// This browser may sign links and keys.
+// This browser may sign links.
 const keyPair = await crypto.subtle.generateKey('Ed25519', false, ['sign', 'verify']);
 if (!('privateKey' in keyPair)) throw new Error('Ed25519 generates a key pair');
 const device: BrowserDevice = { deviceId: '00000000-0000-4000-8000-0000000000b1', label: 'Browser', publicKey: '', keyPair, enrolledAt: 0, userId: `u-${'a'.repeat(32)}`, enrollUrl: window.location.origin, canDelegate: true };
@@ -112,11 +110,8 @@ beforeEach(() => {
   answers('invites.list', []);
   answers('team.domains.list', [{ domain: 'crumbco.example', addedBy: 'maya', addedAt: stamp }]);
   answers('people.left.list', []);
-  answers('people.news', []);
-  answers('team.join.get', joinWith());
   answers('automations.list', { automations: [] });
   answers('people.connections', connections);
-  answers('people.get', { person: people[2], projects: [] });
   rpc.requestStepUp.mockReset();
   rpc.requestStepUp.mockImplementation(async (action: unknown) => ({ action, required: true, passkeyAvailable: true, expiresAt: Date.now() + 120_000, withPasskey: async () => 'proof', withRecoveryKey: vi.fn() }));
   window.history.replaceState(null, '', '/settings?page=people');
@@ -246,7 +241,7 @@ it('shows a Member only who works on their projects and nothing to change, and a
   await open('b-release');
   expect(menu('Sponsor')).toBeUndefined();
   expect(button('Open its settings')).toBeUndefined();
-  expect(rpc.calls.map(({ path }) => path).filter((path) => ['invites.list', 'team.domains.list', 'people.left.list', 'people.news', 'team.join.get', 'people.connections'].includes(path))).toEqual([]);
+  expect(rpc.calls.map(({ path }) => path).filter((path) => ['invites.list', 'team.domains.list', 'people.left.list', 'people.connections'].includes(path))).toEqual([]);
 });
 
 it('lets a Lead add a Member to a project they lead and change their role, never an Admin’s or an Owner’s', async () => {
@@ -333,28 +328,6 @@ it('says a refused role on the change line and keeps the role', async () => {
   await pick('Role in Riverbend Bakery', 'Contributor');
   expect(alerts(panel())).toContain('Sam is a member of no team');
   expect(menu('Role in Riverbend Bakery')?.textContent).toContain('Viewer');
-});
-
-it('says who decides the role of somebody who joined with GitHub, and gives it back to GitHub', async () => {
-  const github = { organization: 'crumbco', login: 'samode', joinedAt: stamp };
-  answers('people.list', people.map((entry) => entry.principalId === 'sam' ? { ...entry, github } : entry));
-  answers('people.get', { person: people[3], projects: [], keptOut: [{ projectId: 'storefront', project: 'Storefront', by: 'theo' }] });
-  membersAnswer({ riverbend: riverbend.map((entry) => entry.principalId === 'sam' ? member('sam', 'viewer', { source: { follows: true, by: null } }) : entry), storefront });
-  answers('projects.members.followGitHub', { projectId: 'storefront', principalId: 'sam', roleId: null, role: null });
-  answers('projects.members.setRole', member('sam', 'contributor'));
-  await render();
-  await open('sam');
-  expect(panel()?.textContent).toContain('Joined with GitHub, from @crumbco, as samode.');
-  expect(panel()?.querySelector('[data-project="riverbend"]')?.textContent).toContain('From GitHub');
-  expect(panel()?.querySelector('[data-project="storefront"]')?.textContent).toContain('Set by Theo');
-  await click('Use GitHub’s again in Storefront');
-  expect(sent('projects.members.followGitHub')).toEqual([{ projectId: 'storefront', principalId: 'sam' }]);
-  expect(line()).toContain('Sam is out of Storefront, as on GitHub.');
-  // Undoing a role somebody set over GitHub's gives it back to GitHub, not to a person's choice.
-  await pick('Role in Riverbend Bakery', 'Contributor');
-  membersAnswer({ riverbend: riverbend.map((entry) => entry.principalId === 'sam' ? member('sam', 'contributor', { source: { follows: false, by: 'maya' } }) : entry), storefront });
-  await click('Undo');
-  expect(sent('projects.members.followGitHub').at(-1)).toEqual({ projectId: 'riverbend', principalId: 'sam' });
 });
 
 it('takes someone out of a project, and keeps an automation of theirs only as it was read', async () => {
@@ -482,8 +455,7 @@ it('says an invite is running out, and makes a new link or cancels it', async ()
   expect(sent('invites.revoke')).toEqual([{ inviteId: 'inv-lee' }]);
 });
 
-it('removes someone once their name is typed, with who takes their bots, their agents and their GitHub login, and opens what they left', async () => {
-  answers('team.join.get', joinWith(organization({ on: true })));
+it('removes someone once their name is typed, with who takes their bots and their agents, and opens what they left', async () => {
   answers('people.remove', { principalId: 'theo', revokedDevices: 1, revokedPasskeys: 1 });
   session.driving = { 'winter-menu': ['theo'] };
   await render();
@@ -493,31 +465,10 @@ it('removes someone once their name is typed, with who takes their bots, their a
   expect(dialog()?.textContent).toContain('1 workspace is free for others to take');
   expect(button('Remove Theo')?.hasAttribute('disabled')).toBe(true);
   await type('Type Theo to confirm', 'Theo');
-  await type('Their GitHub login, so they can’t join again with it', 'theo lind');
-  await click('Remove Theo');
-  expect(sent('people.remove')).toEqual([]);
-  await type('Their GitHub login, so they can’t join again with it', '@theolind');
   answers('people.left.list', [left({ principalId: 'theo', name: 'Theo Lind' })]);
   await click('Remove Theo');
-  expect(rpc.calls.find(({ path }) => path === 'people.remove')).toEqual({ path: 'people.remove', input: { principalId: 'theo', stopAgents: true, handBotsTo: { 'b-release': 'maya' }, githubLogin: 'theolind' }, proof: null });
+  expect(rpc.calls.find(({ path }) => path === 'people.remove')).toEqual({ path: 'people.remove', input: { principalId: 'theo', stopAgents: true, handBotsTo: { 'b-release': 'maya' } }, proof: null });
   expect(panel()?.textContent).toContain('What Theo left');
-});
-
-it('asks no GitHub login while nobody can join with GitHub, or when GitSpace knows it', async () => {
-  await render();
-  await open('sam');
-  await click('Remove Sam from the team…');
-  expect(dialog()?.textContent).not.toContain('Their GitHub login');
-  await click('Cancel');
-  answers('team.join.get', joinWith(organization({ on: true })));
-  answers('people.list', people.map((entry) => entry.principalId === 'ines' ? { ...entry, github: { organization: 'crumbco', login: 'inesfaro', joinedAt: stamp } } : entry));
-  await act(() => root.unmount());
-  root = createRoot(container);
-  await render();
-  await open('ines');
-  await click('Remove Ines from the team…');
-  expect(dialog()?.textContent).not.toContain('Their GitHub login');
-  expect(dialog()?.textContent).toContain('Ines can’t join with GitHub again. An invite still works');
 });
 
 /** Until when the viewer can't make Mina a sign-in link, who ended her last passkey, and which Owners can now. */
@@ -752,78 +703,10 @@ it('creates a bot from the name an address gives: its handle free, its roles wit
   expect(new URLSearchParams(window.location.search).get('new-bot')).toBeNull();
 });
 
-// ── Joining with GitHub ──
-
-const preview = (writers: boolean): JoinPreview => ({
-  organizationId: 41, writers, people: writers ? 1 : 4, everywhere: writers ? 1 : 3, onTeam: [{ login: 'minasato', name: 'Mina Sato' }], elsewhere: [{ project: 'Oven Ops', people: 2 }],
-  projects: [
-    { projectId: 'riverbend', project: 'Riverbend Bakery', repositories: ['crumbco/bakery', 'crumbco/design'], outside: [], people: [{ login: 'rosablom', name: 'Rosa Blom', roleId: 'contributor', role: 'Contributor' }], short: [{ login: 'hanaweiss', name: 'Hana Weiss', lacks: ['crumbco/design'] }] },
-    { projectId: 'storefront', project: 'Storefront', repositories: ['crumbco/storefront'], outside: [], people: [{ login: 'kofi', name: null, roleId: 'viewer', role: 'Viewer' }], short: [] },
-  ],
-});
-it('shows who would join an organization’s projects, then lets them in with a key this browser signed', async () => {
-  // The former page's tab.
+it('shows the domains invites may go to under Who can join, also at the former page’s address', async () => {
   window.history.replaceState(null, '', '/settings?page=people&tab=invites');
-  answers('team.join.get', joinWith(organization()));
-  rpc.answers.set('team.join.preview', (input) => ok(preview(typeof input === 'object' && input !== null && 'writers' in input && input.writers === true)));
-  const registration: PasskeyRegistration = { version: 1, userId: device.userId, credentialId: 'join-key-credential', publicKey: 'A'.repeat(43), algorithm: -8, label: 'Join with GitHub', rpId: window.location.hostname, origin: window.location.origin, backupEligible: false, transports: [], createdAt: 1 };
-  answers('team.join.prepareKey', { registration: JSON.stringify({ ...registration, origin: 'https://elsewhere.example' }) });
-  answers('team.join.set', joinWith(organization({ on: true, writers: true })));
   await render();
-  await click('Turn on joining for crumbco…');
-  expect(dialog()?.textContent).toContain('3 of these 4 people get every project here.');
-  expect(dialog()?.textContent).toContain('Hana can’t use crumbco/design, so doesn’t get it.');
-  expect(dialog()?.textContent).toContain('Already on the team, so nothing changes: Mina Sato.');
-  expect(dialog()?.textContent).toContain('Also projects you aren’t in: Oven Ops (2 people).');
-  expect(button('Let 4 people join with passkey')).toBeDefined();
-  await press([...document.body.querySelectorAll<HTMLElement>('[role="switch"]')].at(-1));
-  await click('Let 1 person join with passkey');
-  // A key for another address is not signed.
-  expect(sent('team.join.set')).toEqual([]);
-  expect(alerts(dialog())[0]).toContain('is not for this team’s address');
-  answers('team.join.prepareKey', { registration: JSON.stringify(registration) });
-  await click('Let 1 person join with passkey');
-  await vi.waitFor(async () => { await settle(); expect(sent('team.join.set')).toHaveLength(1); });
-  expect(rpc.requestStepUp).toHaveBeenLastCalledWith({ purpose: 'team.github-join.set', targets: ['41', 'writers'] });
-  const call = rpc.calls.find(({ path }) => path === 'team.join.set');
-  expect(call).toMatchObject({ proof: 'proof', input: { organizationId: 41, on: true, writers: true } });
-  const key = signedPasskeyRegistrationSchema.parse(JSON.parse(typeof call?.input === 'object' && call.input !== null && 'key' in call.input && typeof call.input.key === 'string' ? call.input.key : ''));
-  expect(key).toMatchObject({ registration, signer: { kind: 'device', deviceId: device.deviceId } });
-  expect(await crypto.subtle.verify('Ed25519', device.keyPair.publicKey, Uint8Array.from(deviceProtocolBase64.decode(key.signature)), Uint8Array.from(passkeyRegistrationPayload(registration)))).toBe(true);
-  expect(line()).toContain('1 person from @crumbco can join.');
-});
-
-it('turns joining off without a passkey, and says both steps while the App itself doesn’t ask for Members', async () => {
-  window.history.replaceState(null, '', '/settings?page=people&tab=join');
-  answers('team.join.get', joinWith(organization({ on: true, writers: true, joined: 2 }), organization({ organizationId: 42, login: 'ovenworks', installationId: 77, state: 'approval', appAsks: false })));
-  answers('team.join.preview', preview(true));
-  answers('team.join.set', joinWith());
-  await render();
-  await click('Change joining for crumbco…');
-  await click('Turn off…');
-  await click('Turn off');
-  expect(rpc.calls.find(({ path }) => path === 'team.join.set')).toEqual({ path: 'team.join.set', input: { organizationId: 41, on: false, writers: true }, proof: null });
-  await click('How to fix ovenworks…');
-  expect(dialog()?.innerHTML).toContain('https://github.com/settings/apps/crumb/permissions');
-  expect(dialog()?.innerHTML).toContain('https://github.com/organizations/ovenworks/settings/installations/77');
-});
-
-it('says what GitHub did to who is on the team until Got it, and which organization nobody can see into', async () => {
-  const news: TeamNews = { id: 5, at: stamp, kind: 'joined', principalId: 'ines', name: 'Ines Faro', organization: 'crumbco', projects: [{ projectId: 'storefront', project: 'Storefront', role: 'Contributor' }] };
-  answers('people.news', [news]);
-  answers('people.clearNews', { cleared: 1 });
-  answers('people.list', people.map((entry) => entry.principalId === 'ines' ? { ...entry, github: { organization: 'ovenworks', login: 'inesfaro', joinedAt: stamp } } : entry));
-  answers('team.join.get', joinWith(organization({ organizationId: 42, login: 'ovenworks', state: 'uninstalled', joined: 1 })));
-  answers('team.join.keepPeople', joinWith());
-  await render();
-  expect(container.querySelector('[data-news="5"]')?.textContent).toBe('Ines Faro joined with GitHub, from @crumbco');
-  await click('Got it: Ines Faro joined with GitHub, from @crumbco');
-  expect(sent('people.clearNews')).toEqual([{ ids: [5] }]);
-  await act(() => root.unmount());
-  root = createRoot(container);
-  asked('organization-42', 'keep-people');
-  await render();
-  expect(sent('team.join.keepPeople')).toEqual([]);
-  await click('Leave it');
-  expect(sent('team.join.keepPeople')).toEqual([{ organizationId: 42 }]);
+  expect(container.querySelector('[aria-label="People you invite"]')?.textContent).toContain('crumbco.example');
+  await click('Change the allowed email domains…');
+  expect(dialog()?.textContent).toContain('crumbco.example');
 });

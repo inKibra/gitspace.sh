@@ -88,12 +88,8 @@ export async function createCloudProject(env: Env, userId: string, input: { name
     const project = await index.put(active);
     // A repository the GitHub App already covers gives the project its default automations now.
     if (repositoryReference && githubRepositoryOf(repositoryReference) !== null) {
-      const github = accountObject(env.GITHUB_APP, userId);
-      await github.provideAutomationDefaults()
+      await accountObject(env.GITHUB_APP, userId).provideAutomationDefaults()
         .catch((error: unknown) => console.error('Default automations were not added', { projectId, error }));
-      // Whoever joined with GitHub gets the new project when its repositories say so.
-      await github.joinProjectsChanged()
-        .catch((error: unknown) => console.error('Who joined with GitHub was not looked at', { projectId, error }));
     }
     return { project, operation };
   } catch (error) {

@@ -10,7 +10,7 @@ Issue #238, step 1. Passkeys certify browsers and confirm sensitive actions. OAu
 
 ## Trust chain
 
-Everything that can mint a device is a signature GitSpace's servers do not hold: the root key, a delegating browser's device key, or a passkey. The one exception is the joining key below, which exists only while a team lets people join with GitHub.
+Everything that can mint a device is a signature GitSpace's servers do not hold: the root key, a delegating browser's device key, or a passkey.
 
 ```
 root key ──signs──▶ browser invite ◀──binds── browser device key
@@ -24,7 +24,6 @@ passkey ──WebAuthn assertion over SHA-256(invite)──▶ invite naming the
 - **Time of judgement.** A registration is judged as of its `createdAt`: revoking the browser that enrolled a passkey leaves the passkey working (it is how you recover from losing that browser). A passkey-certified browser keeps working after the passkey is revoked, until it is revoked itself. Unlike a delegating browser, neither link is a live dependency.
 - **What only the vault enforces.** A revoked passkey's new sign-ins are refused by the vault (`/v1/passkeys/sign-in/complete` requires an active passkey and an invite the vault MACed). Offline verifiers do not see passkey revocations; as with withheld device revocations, a vault that misbehaves can only accept signatures it cannot forge.
 - The general enrollment route (`/v1/devices/enroll`) refuses passkey invites (`PASSKEY_SIGN_IN_REQUIRED`); passkey sign-in is the only way in for them.
-- **The joining key.** Somebody joining with GitHub has no passkey yet, and nobody of the team is there to certify their browser, so the vault does (TEAMS-DESIGN.md, "Joining with GitHub"). Turning joining on, the Owner's or Admin's browser signs the registration of an Ed25519 key the vault made (sealed at rest), in the same form as a passkey's, after their passkey confirmed it. The vault signs each joining browser's invite with it, naming that browser's device key, so every verifier checks it like a passkey-certified browser, those on earlier releases included. It is in no list of passkeys, signs nobody in, answers no step-up, and is deleted when joining is off everywhere; browsers it certified stay until revoked. While it exists, GitSpace's servers hold a key that can mint a device: a team that wants none leaves joining with GitHub off.
 - **Depth.** A chain of registrations and invites is at most 16 long (`MAX_DELEGATION_DEPTH`): people invited by invited people, each on their own passkey.
 
 ## Step-up (API for the OAuth task)

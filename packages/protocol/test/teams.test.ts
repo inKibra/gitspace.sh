@@ -320,11 +320,8 @@ describe('procedure policy', () => {
       expect([stepUp?.action, stepUp?.projectId, stepUp?.change('Crumb')]).toEqual([action, projectId, change]);
     }
     expect(Object.keys(PROCEDURE_STEP_UP).sort()).toEqual([
-      'bots.create', 'bots.secretRequests.decide', 'invites.create', 'invites.resend', 'machine.profiles.approve', 'machine.profiles.approveForTeam', 'machine.profiles.machineDecision', 'machine.profiles.save', 'people.cutOff', 'people.remove', 'people.revoke', 'people.setAccountRole', 'people.signInLink', 'project.archive', 'project.delete', 'project.resetBase', 'project.setBaseBranch', 'scripts.approve', 'scripts.revoke', 'secrets.asks.rule.set', 'secrets.rule.set', 'team.join.set',
+      'bots.create', 'bots.secretRequests.decide', 'invites.create', 'invites.resend', 'machine.profiles.approve', 'machine.profiles.approveForTeam', 'machine.profiles.machineDecision', 'machine.profiles.save', 'people.cutOff', 'people.remove', 'people.revoke', 'people.setAccountRole', 'people.signInLink', 'project.archive', 'project.delete', 'project.resetBase', 'project.setBaseBranch', 'scripts.approve', 'scripts.revoke', 'secrets.asks.rule.set', 'secrets.rule.set',
     ]);
-    // Letting an organization's members join takes a passkey naming it and who; stopping it takes none.
-    expect(procedureStepUp('team.join.set', { organizationId: 501, on: true, writers: true })?.action).toMatchObject({ purpose: 'team.github-join.set', targets: expect.arrayContaining(['501']) });
-    expect(procedureStepUp('team.join.set', { organizationId: 501, on: false, writers: true })).toBeNull();
     // What is cut off of a lost device is part of what the passkey signs.
     const cut = { principalId: 'p-1', devices: ['d-1'], passkeys: [], mcpClients: [], machines: [], chromes: [] };
     expect(procedureStepUp('people.cutOff', cut)?.action).not.toEqual(procedureStepUp('people.cutOff', { ...cut, passkeys: ['key-1'] })?.action);

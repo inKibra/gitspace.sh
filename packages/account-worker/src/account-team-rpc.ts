@@ -27,7 +27,6 @@ import type { ProjectViewer } from './project-authority.js';
 import { invalidateDeviceAuthority } from './device-authority.js';
 import type { AuditConfirmation } from './audit-batch.js';
 import { sponsorRequestProcedures } from './account-sponsor-requests-rpc.js';
-import { joinCloudProcedures } from './account-join-rpc.js';
 import { deleteStored, finishOpenLeavings, leaveProject, leaveTeam, leftBehind, signOutPlugin } from './leaving.js';
 import { appendAuditBestEffort } from './turn-starters.js';
 
@@ -81,8 +80,7 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
   const memberRow = async (projectId: string, principalId: string): Promise<ProjectMember> => {
     const [row, target] = await Promise.all([index.projectMembers(projectId).then((rows) => rows.find((candidate) => candidate.principalId === principalId)), principal(principalId)]);
     if (!row) throw new Error(`${nameOf(target)} isn’t a member of this project`);
-    const { source, ...place } = row;
-    return { ...place, displayName: target.displayName, accountRole: target.accountRole, ...(target.github ? { source } : {}) };
+    return { ...row, displayName: target.displayName, accountRole: target.accountRole };
   };
 
   /** The projects an invitation names: each once, in a project where the caller may add a person with `accountRole`
@@ -151,13 +149,9 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
       if (why) throw new Error(why);
       const found = (await vault.teamPeople()).find((candidate) => candidate.principalId === input.principalId);
       if (!found) throw new Error('No such person is on this team');
-      const [projects, visible, out] = await Promise.all([index.principalProjects(input.principalId), actor.accountRole === 'owner' ? null : index.visibleProjects(viewer), found.github ? index.keptOut(input.principalId) : []]);
+      const [projects, visible] = await Promise.all([index.principalProjects(input.principalId), actor.accountRole === 'owner' ? null : index.visibleProjects(viewer)]);
       const seen = visible === null ? null : new Set(visible.map((project) => project.id));
-      const sees = (project: { projectId: string }) => seen === null || seen.has(project.projectId);
-      return ok({
-        person: found, projects: projects.filter(sees).map(({ source, ...project }) => found.github ? { ...project, source } : project),
-        ...(found.github ? { keptOut: out.filter(sees) } : {}),
-      });
+      return ok({ person: found, projects: projects.filter((project) => seen === null || seen.has(project.projectId)) });
     } catch (error) { return err(errors.OperationFailed({ operation: 'read person', message: message(error) })); }
   });
   const setAccountRole = server.implement(setPersonAccountRoleContract).handler(async ({ input, errors }) => {
@@ -171,15 +165,10 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
       return ok(changed);
     } catch (error) { return err(errors.OperationFailed({ operation: 'change team role', message: message(error) })); }
   });
-  /** Removes a person: the vault commits it, then what was theirs ends (`leaveTeam`). They can't come back by joining with
-   * GitHub, as whom GitSpace knows them there or as `githubLogin`. */
+  /** Removes a person: the vault commits it, then what was theirs ends (`leaveTeam`). */
   const remove = server.implement(removePersonContract).handler(async ({ input, errors }) => {
     try {
-      const removed = unwrap(await leaveTeam(env, { principalId: input.principalId, actor: vaultActor, organization: null, stopAgents: input.stopAgents ?? true, handBotsTo: input.handBotsTo ?? {} }));
-      await acrossRelease(() => vault.barFromGitHub({ principalId: input.principalId, login: input.githubLogin?.trim() || null })).catch((error: unknown) => {
-        throw new Error(`They are off the team, but GitSpace could not check who they are on GitHub, so they may be able to join with it again: ${message(error)}`);
-      });
-      return ok(removed);
+      return ok(unwrap(await leaveTeam(env, { principalId: input.principalId, actor: vaultActor, stopAgents: input.stopAgents ?? true, handBotsTo: input.handBotsTo ?? {} })));
     } catch (error) { return err(errors.OperationFailed({ operation: 'remove person', message: message(error) })); }
   });
   /** What the people who left left behind (`leftBehind`), after another try at any step still unfinished. */
@@ -360,9 +349,9 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
       const owners: ProjectMember[] = [...current.values()].filter((entry) => entry.accountRole === 'owner').map((entry) => ({
         principalId: entry.principalId, displayName: entry.displayName, accountRole: entry.accountRole, roleId: DEFAULT_PROJECT_ROLES.lead.id, role: DEFAULT_PROJECT_ROLES.lead.name, joinedVia: 'owner', addedBy: null, addedAt: null,
       }));
-      return ok([...owners, ...rows.flatMap(({ source, ...row }) => {
+      return ok([...owners, ...rows.flatMap((row) => {
         const entry = current.get(row.principalId);
-        return entry ? [{ ...row, displayName: entry.displayName, accountRole: entry.accountRole, ...(entry.github ? { source } : {}) }] : [];
+        return entry ? [{ ...row, displayName: entry.displayName, accountRole: entry.accountRole }] : [];
       })]);
     } catch (error) { return err(errors.OperationFailed({ operation: 'list project members', message: message(error) })); }
   });
@@ -384,7 +373,7 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
       if (target.kind === 'bot') await checkBotRole(input.projectId, input.roleId);
       const held = (await index.projectMembers(input.projectId)).find((row) => row.principalId === input.principalId);
       if (!held) throw new Error(`${nameOf(target)} isn’t a member of ${project}`);
-      await index.putProjectMember({ projectId: input.projectId, principalId: input.principalId, roleId: input.roleId, joinedVia: held.joinedVia, addedBy: held.addedBy, by: actor.principalId });
+      await index.putProjectMember({ projectId: input.projectId, principalId: input.principalId, roleId: input.roleId, joinedVia: held.joinedVia, addedBy: held.addedBy });
       await endLostShares();
       await vault.appendAccountAudit({ actor: actor.principalId, action: 'project.member.role', subject: input.principalId, detail: { projectId: input.projectId, from: held.roleId, to: input.roleId } });
       return ok(await memberRow(input.projectId, input.principalId));
@@ -484,17 +473,15 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
     catch (error) { return err(errors.OperationFailed({ operation: 'revoke invitation', message: message(error) })); }
   });
 
-  const github = joinCloudProcedures(env, userId, viewer, vaultActor, { principal, manageable });
-
   return {
     people: {
-      list, get, setAccountRole, remove, presence, connections, revoke: revokeCredential, notices, stars, setStar, news: github.news, clearNews: github.clearNews,
+      list, get, setAccountRole, remove, presence, connections, revoke: revokeCredential, notices, stars, setStar,
       left: { list: left, leaveWorkspaces, leaveProject: leaveLeaderless, deleteStored: deleteLeftStored }, signInLink, cutOff,
     },
     bots: { create: createBot, update: updateBot, reassign: reassignBot, secretRequests: sponsorRequestProcedures(env, userId, viewer, actor.deviceId, confirmation) },
-    projects: { members: { list: members, add, setRole, remove: removeMember, join, followGitHub: github.followGitHub } },
+    projects: { members: { list: members, add, setRole, remove: removeMember, join } },
     projectRoles: { list: roles, create: createRole, update: updateRole, delete: deleteRole },
-    team: { name: { set: setName }, domains: { list: domains, add: addDomain, remove: removeDomain }, join: github.join },
+    team: { name: { set: setName }, domains: { list: domains, add: addDomain, remove: removeDomain } },
     invites: { list: invites, create: invite, resend, revoke: revokeInvite },
   };
 }
@@ -502,9 +489,8 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
 /**
  * Finishes joins through accepted team invitations (one invitation's, or one person's): puts the person in the
  * invitation's projects, marks their onboarding done, since a person joining a team uses its inference (TEAMS-DESIGN
- * question 23), and gives them their first steps, then marks the invitation applied; and the joining with GitHub of one
- * person whose projects were not applied. Each step is safe to repeat. A failure is logged and the join stays pending, so
- * the person's next request (`handleAccountCloudRpc`) applies it.
+ * question 23), and gives them their first steps, then marks the invitation applied. Each step is safe to repeat. A
+ * failure is logged and the join stays pending, so the person's next request (`handleAccountCloudRpc`) applies it.
  */
 export async function applyTeamJoins(env: Env, userId: string, select: { inviteId: string } | { principalId: string }): Promise<void> {
   const vault = accountObject(env.CREDENTIALS, userId);
@@ -521,7 +507,6 @@ export async function applyTeamJoins(env: Env, userId: string, select: { inviteI
       await settings.beginFirstSteps();
       await vault.completeTeamJoin({ inviteId: join.inviteId, applied });
     }
-    if ('principalId' in select && joins.length === 0) await acrossRelease(() => accountObject(env.GITHUB_APP, userId).resumeJoin(select.principalId));
     // This isolate's registry marked these joins pending (on a person's request, it marked theirs): it reads them again.
     if (joins.length > 0 || 'principalId' in select) invalidateDeviceAuthority();
   } catch (error) {

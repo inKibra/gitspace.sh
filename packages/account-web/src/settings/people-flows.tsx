@@ -5,7 +5,6 @@ import { Button, Switch } from '@gitspace/ui';
 import { useEffect, useState } from 'react';
 import type { AutomationView } from '@gitspace/protocol/automations-contract';
 import { botHandleRefusal, botRoleRefusal, handleFor, sponsorRefusal } from '@gitspace/protocol/bots';
-import { GitHubLoginSchema } from '@gitspace/protocol/github';
 import type { CutOff } from '@gitspace/protocol/people-contract';
 import type { PersonConnections, PersonView, ProjectRoleView, SignInLinkWait, TeamInvite } from '@gitspace/protocol/rpc-contract';
 import { ACCOUNT_ROLES, PUBLIC_EMAIL_DOMAINS, accountChangeNeedsStepUp, accountRoleName, allowedDomainRefusal, allowedEntryLabel, isAccountRole, procedureStepUp, whyAccount, whyChangeMemberRole, type AccountRole } from '@gitspace/protocol/teams';
@@ -262,34 +261,26 @@ export function RemovePersonDialog({ scene, person, onClose }: DialogProps & { p
   const name = firstName(person);
   const heirs = useHeirs(scene, person);
   const [stopAgents, setStopAgents] = useState(true);
-  const [login, setLogin] = useState('');
-  const [loginError, setLoginError] = useState<string | null>(null);
   const [typed, setTyped] = useState('');
   const spaces = scene.driven(person.principalId);
-  // GitSpace knows the login of whoever joined with GitHub. Of anyone else it may not, and they could come back that way.
-  const asksLogin = person.github === undefined && (scene.data.join?.organizations.some(({ on }) => on) ?? false);
-  const githubLogin = login.trim().replace(/^@/u, '');
-  const input = { principalId: person.principalId, stopAgents, ...(heirs.bots.length ? { handBotsTo: heirs.plan } : {}), ...(asksLogin && githubLogin ? { githubLogin } : {}) };
+  const input = { principalId: person.principalId, stopAgents, ...(heirs.bots.length ? { handBotsTo: heirs.plan } : {}) };
   const change = useSceneChange(scene, {
     action: accountChangeNeedsStepUp({ current: person.accountRole, next: 'removed' }) ? procedureStepUp('people.remove', input)?.action ?? null : null, operation: `Remove ${name}`,
     call: (client) => client.people.remove(input),
     done: () => { onClose(); scene.openItem(`left-${person.principalId}`); return { text: `${name} is off the team.` }; },
   });
   const alone = scene.projects.filter(({ id }) => leadsAlone(scene, person.principalId, id)).map((project) => project.name);
-  return <PasskeyDialog id="remove-person" title={`Remove ${name} now?`} label={`Remove ${name}`} change={change} ready={typed.trim() === name} onClose={onClose}
-    check={() => { const wrong = asksLogin && githubLogin !== '' && !GitHubLoginSchema.safeParse(githubLogin).success; setLoginError(wrong ? 'A GitHub login has letters, digits and hyphens, at most 39.' : null); return !wrong; }}>
+  return <PasskeyDialog id="remove-person" title={`Remove ${name} now?`} label={`Remove ${name}`} change={change} ready={typed.trim() === name} onClose={onClose}>
     <p className="text-body text-foreground"><strong className="font-medium">{personName(person)}</strong><span className="block text-caption text-muted-foreground">{[person.email, accountRoleName(person.accountRole)].filter(Boolean).join(' · ')}</span></p>
     {alone.length ? <Callout warn title={`${joined(alone)} will have no Lead.`}><span>{name} is the only Lead now. You can choose another next.</span></Callout> : null}
     <Facts title="Stops at once" items={[
       `${name} is signed out of every browser, passkey and app`,
-      ...(person.github ? [`${name} can’t join with GitHub again. An invite still works`] : []),
       `Automations ${name} turned on are paused`, `${name}’s plugins are signed out, and ${name}’s Chromes unpaired`, `Links ${name} shared stop working`,
       `${name}’s own AI accounts stop paying`, `${name}’s GitHub sign-in is deleted`,
       ...(spaces.length ? [`${plural(spaces.length, 'workspace')} ${spaces.length === 1 ? 'is' : 'are'} free for others to take`] : []),
     ]} />
     <HeirRows scene={scene} heirs={heirs} />
     {spaces.length ? <div className="flex flex-col gap-1"><Switch label={`Stop what ${name}’s agents are doing`} checked={stopAgents} onToggle={() => setStopAgents((now) => !now)} /><Hint>In {joined(spaces.map((workspace) => workspace.name))}. Their work so far is kept.</Hint></div> : null}
-    {asksLogin ? <Field label="Their GitHub login, so they can’t join again with it" placeholder="their-login" value={login} error={loginError} onChange={(value) => { setLogin(value); setLoginError(null); }} hint="Leave it empty if they have none." /> : null}
     <Hint>Next, you sort out what {name} left, in any order. What {name} wrote stays, and nothing of {name}’s is deleted.</Hint>
     <TypedName name={name} value={typed} onChange={setTyped} />
   </PasskeyDialog>;

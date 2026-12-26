@@ -44,9 +44,6 @@ import { ChatterVolumesProvider } from './chatter/ChatterVolume.js';
 import type { StackRestack } from '@gitspace/protocol-workspace';
 import { accountHandleFromUrl, browserInvitationStatus, canConnectBrowser, cancelBrowserInvitation, createBrowserInvitation, enrollmentTokenForLocation, joinTokenFromLocation, prepareBrowserInvitation, recoverAccountBrowser } from './browser-enrollment.js';
 import { AccountConnectPage, JoinTeamPage } from './AccountConnectPage.js';
-import { JOIN_RETURN_PARAM } from '@gitspace/protocol/people-contract';
-import { joinOpen } from './github-join.js';
-import { TeamDoorPage } from './TeamDoorPage.js';
 import { ServiceAccessApproval } from './ServiceAccessApproval.js';
 import { ScriptPromptPage, SecureInputPage } from './SecureInputPage.js';
 import { SCRIPT_PROMPT_PAGE, SECURE_INPUT_PAGE } from '@gitspace/protocol-runtime/secure-input';
@@ -1092,12 +1089,7 @@ type DeviceGateState =
   | { status: 'unenrolled'; error: string | null }
   | { status: 'unavailable'; error: string }
   /** A `#join=` team invitation link, read from the URL and removed from it. */
-  | { status: 'joining'; join: { token: string; inviteId: string } }
-  /** The page people join on with GitHub; `returned`: GitHub just sent this browser back. */
-  | { status: 'door'; team: string; returned: boolean };
-
-/** How long a browser that is not signed in waits to hear whether people may join with GitHub. */
-const JOIN_ASK_MS = 3_000;
+  | { status: 'joining'; join: { token: string; inviteId: string } };
 
 /** Reads what this browser saved of the account's shell and of the workspace the URL opens, before the first enrolled
  * render, so both paint before any request answers. */
@@ -1175,20 +1167,12 @@ function DeviceGate({ children }: { children: ReactNode }) {
       enrolling.current = false;
     }
   };
-  /** Without an identity: the page people join on when joining is open or GitHub just sent this browser back, else the
-   * page that signs people of the team in, which any failure here leads to as well. */
-  const greet = async (returned: boolean): Promise<void> => {
-    const team = accountHandleFromUrl(new URL(window.location.href));
-    const open = returned || (team !== null && await joinOpen(AbortSignal.timeout(JOIN_ASK_MS)).catch(() => false));
-    setState(open ? { status: 'door', team: team ?? window.location.hostname, returned } : { status: 'unenrolled', error: null });
-  };
-  const check = async (returned = false): Promise<void> => {
+  const check = async (): Promise<void> => {
     setState({ status: 'loading' });
     try {
       const device = await currentDevice();
       if (device) await openSavedCopies(device);
-      if (device) setState({ status: 'enrolled' });
-      else await greet(returned);
+      setState(device ? { status: 'enrolled' } : { status: 'unenrolled', error: null });
     } catch (error) {
       setState({ status: 'unavailable', error: error instanceof Error ? error.message : 'This browser’s storage did not answer.' });
     }
@@ -1201,12 +1185,7 @@ function DeviceGate({ children }: { children: ReactNode }) {
       if (token) void redeem(token);
       else {
         const fragment = new URLSearchParams(url.hash.slice(1));
-        const returned = url.searchParams.has(JOIN_RETURN_PARAM);
-        if (returned) {
-          url.searchParams.delete(JOIN_RETURN_PARAM);
-          window.history.replaceState(null, '', url);
-        }
-        if (!fragment.has('join')) void check(returned);
+        if (!fragment.has('join')) void check();
         else {
           // The link is a credential: it leaves the address bar before anything else runs.
           fragment.delete('join');
@@ -1237,7 +1216,6 @@ function DeviceGate({ children }: { children: ReactNode }) {
     return <main className="flex h-dvh items-center justify-center bg-background"><EmptyState icon={<ThinkingIndicator />} title={state.status === 'enrolling' ? 'Connecting this browser…' : 'Checking this browser…'} description="This browser gets its own revocable key. No local machine is required." /></main>;
   }
   if (state.status === 'joining') return <JoinTeamPage join={state.join} onJoined={device => { void signedIn(device); }} />;
-  if (state.status === 'door') return <TeamDoorPage team={state.team} returned={state.returned} onSignedIn={device => { void signedIn(device); }} onOther={() => setState({ status: 'unenrolled', error: null })} />;
   return <AccountConnectPage error={state.error} onRecover={(handle, key) => { void recover(handle, key); }} onEnroll={value => { void redeem(value); }} onPasskeySignIn={device => { void signedIn(device); }} />;
 }
 

@@ -1,11 +1,7 @@
-// What People & roles reads beyond the people themselves: what someone who left the team left behind, and joining with
-// GitHub (docs/TEAMS-DESIGN.md, "Leaving" and "Joining with GitHub"). In an organization on GitHub that has the team's
-// App, an Owner or Admin may let its members join without an invitation. Each gets the projects whose repositories, all
-// of them, they can use on GitHub, and GitHub's changes follow. Pure shapes and rules: the worker decides with them and
-// the web shows the same.
+// What People & roles reads beyond the people themselves: what someone who left the team left behind
+// (docs/TEAMS-DESIGN.md, "Leaving"), and cutting off what a lost device held.
 import { sha256 } from '@noble/hashes/sha2.js';
 import type { InputOf } from 'result-rpc';
-import { z } from 'zod';
 import { wire } from './json-wire.js';
 
 // ── What someone left ──
@@ -18,19 +14,17 @@ export function isLeftStep(value: string): value is LeftStep {
   return LEFT_STEPS.some((step) => step === value);
 }
 const LeftStepDoneCodec = wire.object({ what: wire.string, names: wire.array(wire.string) });
-/** Someone who left the team, and what is theirs still. `by`: who removed them; null when they left `organization` on
- * GitHub and GitSpace ended their access. `done`: what ended; `unfinished`: the steps GitSpace has not finished yet and
- * keeps trying (`LEFT_STEPS`). `machines`: their computers. `automations`: those they had turned on, paused when they
- * left, with what each runs. `workspaces`: those they were driving that nobody drives since. `withoutLead`: projects
- * whose only Lead they were. `stored`: the names of their own scripts, skills and secrets, which nobody can use. An
- * Admin reads what is in the projects they are in. */
+/** Someone who left the team, and what is theirs still. `by`: who removed them. `done`: what ended; `unfinished`: the
+ * steps GitSpace has not finished yet and keeps trying (`LEFT_STEPS`). `machines`: their computers. `automations`: those
+ * they had turned on, paused when they left, with what each runs. `workspaces`: those they were driving that nobody
+ * drives since. `withoutLead`: projects whose only Lead they were. `stored`: the names of their own scripts, skills and
+ * secrets, which nobody can use. An Admin reads what is in the projects they are in. */
 export const LeftBehindCodec = wire.object({
   principalId: wire.string,
   name: wire.string,
   email: wire.nullable(wire.string),
   leftAt: wire.string,
-  by: wire.nullable(wire.object({ principalId: wire.string, name: wire.string })),
-  organization: wire.nullable(wire.string),
+  by: wire.object({ principalId: wire.string, name: wire.string }),
   done: wire.array(LeftStepDoneCodec),
   unfinished: wire.array(wire.string),
   machines: wire.array(wire.object({ machineId: wire.string, label: wire.string, online: wire.boolean })),
@@ -69,96 +63,3 @@ export const SIGN_IN_LINK_TTL_MS = 24 * 60 * 60_000;
 /** How long after somebody else ended a person's last passkey a sign-in link for them takes a second Owner or the recovery
  * key, and how long someone must have had their team role to be that second person. */
 export const SIGN_IN_LINK_WAIT_MS = 3 * 24 * 60 * 60_000;
-
-// ── Joining with GitHub ──
-
-/** Somebody who joined with GitHub: from which organization (its name now) and as whom. */
-export const GitHubJoinerCodec = wire.object({ organization: wire.string, login: wire.string, joinedAt: wire.string });
-export type GitHubJoiner = InputOf<typeof GitHubJoinerCodec>;
-/** Who decides the project role of somebody who joined with GitHub: GitHub (`follows`), or the person who set it (`by`),
- * whose choice stays until someone chooses GitHub's again. */
-export const RoleSourceCodec = wire.object({ follows: wire.boolean, by: wire.nullable(wire.string) });
-
-/** An organization with the team's App. `state`: `ready`; `approval`: it has not approved the App's Members permission,
- * so GitSpace can't see who is in it (`appAsks` false: the App itself does not ask for it yet); `no-projects`: no
- * project has a repository there; `uninstalled`: the App is gone from it, people joined from it, and nothing tells
- * GitSpace who leaves (`kept`: someone chose to leave it so). `on`: its members may join, only those who can write with
- * `writers`. `joined`: how many people on the team joined from it. */
-export const JoinOrganizationCodec = wire.object({
-  organizationId: wire.integer({ min: 1 }), login: wire.string, installationId: wire.nullable(wire.integer({ min: 1 })),
-  state: wire.enum(['ready', 'approval', 'no-projects', 'uninstalled']), appAsks: wire.boolean, kept: wire.boolean,
-  on: wire.boolean, writers: wire.boolean, joined: wire.integer({ min: 0 }),
-});
-export type JoinOrganization = InputOf<typeof JoinOrganizationCodec>;
-/** `app`: the team's App, null before it is created; `settingsUrl` is where its owner changes what it asks for. */
-export const JoinStateCodec = wire.object({
-  app: wire.nullable(wire.object({ name: wire.string, settingsUrl: wire.string })),
-  organizations: wire.array(JoinOrganizationCodec),
-});
-export type JoinState = InputOf<typeof JoinStateCodec>;
-
-const JoinPersonCodec = wire.object({ login: wire.string, name: wire.nullable(wire.string) });
-/** Who would join an organization's projects under a rule, read from GitHub now. `people`: how many could join, those in
- * at least one project. A project's `people` are who would get it and as what (`roleId`, `role`); `short`: those who can
- * use some of its repositories and not all, with the ones they lack. `outside`: repositories of the project GitSpace
- * can't read access of, so nobody gets it. `elsewhere`: the projects an Admin who asks is not in, with how many would get
- * each. `onTeam`: members on the team already, whom joining changes nothing for. */
-export const JoinPreviewCodec = wire.object({
-  organizationId: wire.integer({ min: 1 }), writers: wire.boolean, people: wire.integer({ min: 0 }), everywhere: wire.integer({ min: 0 }),
-  projects: wire.array(wire.object({
-    projectId: wire.string, project: wire.string, repositories: wire.array(wire.string), outside: wire.array(wire.string),
-    people: wire.array(wire.object({ login: wire.string, name: wire.nullable(wire.string), roleId: wire.string, role: wire.string })),
-    short: wire.array(wire.object({ login: wire.string, name: wire.nullable(wire.string), lacks: wire.array(wire.string) })),
-  })),
-  elsewhere: wire.array(wire.object({ project: wire.string, people: wire.integer({ min: 0 }) })),
-  onTeam: wire.array(JoinPersonCodec),
-});
-export type JoinPreview = InputOf<typeof JoinPreviewCodec>;
-
-/** What GitHub did to who is on the team, for the Owners and Admins until each says Got it (`people.clearNews`, by `id`).
- * `joined`: they joined from `organization` with `projects`. `left`: they left it and are off the team. `stays`: they
- * left it, and are an Owner, whom only an Owner removes. `lost` and `gained`: a project GitHub took from them or gave
- * them since. */
-export const TeamNewsCodec = wire.object({
-  id: wire.integer({ min: 1 }), at: wire.string, kind: wire.enum(['joined', 'left', 'stays', 'lost', 'gained']),
-  principalId: wire.string, name: wire.string, organization: wire.string,
-  projects: wire.array(wire.object({ projectId: wire.string, project: wire.string, role: wire.string })),
-});
-export type TeamNews = InputOf<typeof TeamNewsCodec>;
-
-/** What GitHub lets a person do in a repository, as joining reads it. */
-export type RepositoryUse = 'write' | 'read' | null;
-/** The project role a person gets by GitHub: every repository of the project has to be open to them, and the weakest
- * decides. Someone who can write to all of them is a Contributor; someone who can only read one is a Viewer, or, with
- * `writers`, doesn't get the project. A project with no repository on GitHub gives nobody a role. Never Lead. */
-export function githubProjectRole(uses: readonly RepositoryUse[], writers: boolean): 'contributor' | 'viewer' | null {
-  if (uses.length === 0 || uses.some((use) => use === null)) return null;
-  if (uses.every((use) => use === 'write')) return 'contributor';
-  return writers ? null : 'viewer';
-}
-
-/** Why somebody signed in with GitHub can't join, for the page they came to. `none`: they are in no organization that may
- * join; `no-project`: they are in `organization` and can use no project's repositories; `read-only`: they can only read,
- * and only people who can write join; `removed`: somebody removed them from this team; `member`: they are on the team
- * already; `off`: joining is off; `expired`: too long since they signed in with GitHub, or in another browser;
- * `cancelled`: they did not let GitHub say who they are; `unreachable`: GitHub did not answer. */
-export const JOIN_REFUSALS = ['none', 'no-project', 'read-only', 'removed', 'member', 'off', 'expired', 'cancelled', 'unreachable'] as const;
-export type JoinRefusal = (typeof JOIN_REFUSALS)[number];
-
-/** The routes the joining page uses, on the account's own origin. `GET` the first: whether anyone may join. */
-export const JOIN_API_PATH = '/v1/github-join';
-export const JoinOpenSchema = z.object({ open: z.boolean() });
-/** Starting: the new browser's device key goes in, and where to sign in with GitHub comes out, with what the browser
- * binds its key to when it is back. */
-export const JoinStartInputSchema = z.object({ deviceSigningPublicKey: z.string().min(40).max(64) });
-export const JoinStartSchema = z.object({ url: z.url(), inviteId: z.uuid(), userId: z.string(), enrollUrl: z.url() });
-export type JoinStart = z.infer<typeof JoinStartSchema>;
-/** The page GitHub's answer leads back to. */
-export const JOIN_RETURN_PARAM = 'github-join';
-/** What became of it. `in`: the browser is signed in as a new person, with the projects they got and what they may do in
- * each. `refused`: why not; `owners`, whom to ask, is named only to somebody in one of the organizations. */
-export const JoinAnswerSchema = z.discriminatedUnion('status', [
-  z.object({ status: z.literal('in'), name: z.string(), projects: z.array(z.object({ projectId: z.string(), project: z.string(), role: z.string(), allowed: z.array(z.string()) })) }),
-  z.object({ status: z.literal('refused'), reason: z.enum(JOIN_REFUSALS), login: z.string().nullable(), organization: z.string().nullable(), owners: z.array(z.string()) }),
-]);
-export type JoinAnswer = z.infer<typeof JoinAnswerSchema>;

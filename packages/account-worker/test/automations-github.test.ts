@@ -69,7 +69,7 @@ async function installed(writers: readonly string[]) {
       id: 4242, slug: 'gitspace-test', name: 'GitSpace test', html_url: 'https://github.com/apps/gitspace-test',
       owner: { login: 'inKibra', type: 'Organization' }, client_id: 'Iv1.client', client_secret: 'client-secret', webhook_secret: WEBHOOK_SECRET, pem,
     }, { status: 201 })),
-    http.get(`${API}/app/installations/91`, () => HttpResponse.json({ id: 91, account: { id: 501, login: 'inKibra', type: 'Organization' }, repository_selection: 'selected', permissions: { metadata: 'read' }, created_at: '2026-10-17T12:00:00Z' })),
+    http.get(`${API}/app/installations/91`, () => HttpResponse.json({ id: 91, account: { login: 'inKibra', type: 'Organization' }, repository_selection: 'selected', permissions: { metadata: 'read' }, created_at: '2026-10-17T12:00:00Z' })),
     http.post(`${API}/app/installations/91/access_tokens`, () => HttpResponse.json({ token: 'installation-token-91', expires_at: new Date(Date.now() + 3_600_000).toISOString() }, { status: 201 })),
     http.get(`${API}/installation/repositories`, () => HttpResponse.json({ total_count: 1, repositories: [{ full_name: 'inKibra/pantry' }] })),
     http.get(`${API}/repos/inKibra/pantry/collaborators/:login/permission`, ({ params }) => writers.includes(String(params.login))

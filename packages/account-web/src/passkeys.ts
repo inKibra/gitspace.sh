@@ -1,5 +1,5 @@
 import { ed25519 } from '@noble/curves/ed25519.js';
-import { encodeStepUpProof, passkeyChallengePayload, passkeyRegistrationPayload, passkeyRegistrationSchema, deviceProtocolBase64, STEP_UP_HEADER, type PasskeyRegistration, type SignedPasskeyRegistration, type StepUpAction } from '@gitspace/protocol/device-grant';
+import { encodeStepUpProof, passkeyChallengePayload, passkeyRegistrationPayload, deviceProtocolBase64, STEP_UP_HEADER, type PasskeyRegistration, type StepUpAction } from '@gitspace/protocol/device-grant';
 import { decodeBase64Url, encodeBase64Url, PASSKEY_ALGORITHMS, verifyWebAuthnRegistration, type WebAuthnAssertion } from '@gitspace/protocol/passkey';
 import {
   passkeyChallengeViewSchema,
@@ -196,31 +196,10 @@ export async function preparePasskeyEnrollment(): Promise<PasskeyEnrollment> {
         version: 1, userId: device.userId, credentialId: key.credentialId, publicKey: key.publicKey, algorithm: key.algorithm, label: label.trim(),
         rpId: view.rpId, origin: window.location.origin, backupEligible: key.backupEligible, transports: credential.response.getTransports().slice(0, 8), createdAt: Date.now(),
       };
-      return passkeyRoute('register', { challengeId: view.challengeId, registration: await signRegistration(device, record), attestation }, passkeyViewSchema, stepUpProof);
+      const signature = deviceProtocolBase64.encode(new Uint8Array(await crypto.subtle.sign('Ed25519', device.keyPair.privateKey, Uint8Array.from(passkeyRegistrationPayload(record)))));
+      return passkeyRoute('register', { challengeId: view.challengeId, registration: { registration: record, signer: { kind: 'device', deviceId: device.deviceId }, signature }, attestation }, passkeyViewSchema, stepUpProof);
     },
   };
-}
-
-/** A registration signed with this browser's device key. */
-async function signRegistration(device: BrowserDevice, registration: PasskeyRegistration): Promise<SignedPasskeyRegistration> {
-  const signature = deviceProtocolBase64.encode(new Uint8Array(await crypto.subtle.sign('Ed25519', device.keyPair.privateKey, Uint8Array.from(passkeyRegistrationPayload(registration)))));
-  return { registration, signer: { kind: 'device', deviceId: device.deviceId }, signature };
-}
-
-const joinKeySchema = z.string().transform((text, context): unknown => {
-  try { return JSON.parse(text); }
-  catch { context.addIssue({ code: 'custom', message: 'Not JSON' }); return z.NEVER; }
-}).pipe(passkeyRegistrationSchema);
-/** Signs the key GitSpace lets people who join with GitHub in with: `prepared`, the registration `team.join.prepareKey`
- * answered, as `team.join.set` takes it. Only one for this account, on this page's own address, is signed. */
-export async function signJoinKey(prepared: string): Promise<string> {
-  const device = await currentDevice();
-  if (!device) throw new PasskeyError('NOT_ENROLLED', 'Reconnect this browser first.');
-  const registration = joinKeySchema.safeParse(prepared);
-  if (!registration.success || registration.data.userId !== device.userId || registration.data.origin !== window.location.origin || registration.data.rpId !== window.location.hostname) {
-    throw new PasskeyError('JOIN_KEY_MISMATCH', 'The key GitSpace prepared is not for this team’s address, so this browser did not sign it.');
-  }
-  return JSON.stringify(await signRegistration(device, registration.data));
 }
 
 /** Revokes a passkey with its `passkey.revoke` step-up proof. Devices it certified keep working until revoked themselves. */

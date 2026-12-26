@@ -39,7 +39,7 @@ export function LeftPanel({ scene, left, line, onFlow, onClose }: { scene: Peopl
   const stored = [...left.stored.scripts, ...left.stored.skills, ...left.stored.secrets];
   const spaces = left.workspaces;
   const key = `left:${left.principalId}`;
-  const why = left.organization ? `Left @${left.organization} on GitHub` : left.by ? `Removed by ${left.by.principalId === scene.viewer.principalId ? 'you' : left.by.name}` : 'Removed';
+  const why = `Removed by ${left.by.principalId === scene.viewer.principalId ? 'you' : left.by.name}`;
   return <SidePanel id={`left-${left.principalId}`} title={`What ${name} left`} badge={<Pill>Removed</Pill>} detail={<><span>{[left.name, left.email].filter(Boolean).join(' · ')}</span><span>{why}</span></>} line={line} onClose={onClose}
     footer={left.email ? <Button variant="tertiary" size="compact" onClick={() => onFlow({ kind: 'invite', email: left.email ?? '' })}>Invite {name} again…</Button> : null}>
     {unfinished.length ? <Callout title="Still finishing."><span>{unfinished.map((step) => UNFINISHED[step]).join('. ')}. GitSpace keeps trying by itself.</span></Callout> : null}

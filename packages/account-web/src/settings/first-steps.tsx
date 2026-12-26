@@ -26,13 +26,13 @@ const STEP_PAGE: Readonly<Record<FirstStep, { page: SettingsPageId; part?: strin
   git: { page: 'profile', part: 'git' }, passkey: { page: 'passkeys' }, secrets: { page: 'my-secrets' }, skill: { page: 'my-skills' }, plugin: { page: 'my-plugins' }, chrome: { page: 'my-browsers' }, account: { page: 'my-inference' },
 };
 /** A step's title and the line under it, unless the list says what it is about in particular (`about`). */
-function wordsOf({ id, about }: FirstStepView, { steps, code }: FirstStepsView): { title: string; text: string } {
+function wordsOf({ id, about }: FirstStepView, { code }: FirstStepsView): { title: string; text: string } {
   switch (id) {
     case 'name': return { title: 'Name the team', text: 'The address people open it at. It can’t be changed later' };
     case 'github': return { title: 'Connect GitHub', text: 'So agents can read and push to your repositories' };
     case 'inference': return { title: 'Set up the default inference profile', text: 'Which models agents may use, and what connects them' };
     case 'machine': return { title: 'Add a machine', text: 'A cloud machine, or a computer you have' };
-    case 'invite': return { title: steps.some((step) => step.id === 'github' && step.done) ? 'Invite people, or let them join with GitHub' : 'Invite people', text: 'You can do this at any time' };
+    case 'invite': return { title: 'Invite people', text: 'You can do this at any time' };
     case 'git': return { title: 'Check the name and email on your commits', text: 'Agents commit as you' };
     case 'passkey': return { title: 'Add a passkey', text: 'Your fingerprint, face or a security key, so you can approve what agents ask for' };
     case 'secrets': return { title: 'Add the secrets your projects ask you for', text: about ?? '' };
