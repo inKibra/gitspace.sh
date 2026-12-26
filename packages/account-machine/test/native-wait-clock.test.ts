@@ -161,9 +161,10 @@ for (const category of ['owner', 'orphan'] as const) {
         process.env.GITSPACE_HOST_SELECTION = '{}';
         process.env.GITSPACE_MACHINE_ID = 'clock-fixture';
         process.env.GITSPACE_UPDATE_OWNER = category === 'owner' ? '123' : '';
+        const alive = pid => pid === 123 || (pid === 456 && (timeout || sleeps < 3));
+        mock.module(${JSON.stringify(source('machine-process.ts'))}, () => ({ alive, isMachineProcess: async (_root, pid) => alive(pid) }));
         mock.module(${JSON.stringify(source('machine-update.ts'))}, () => ({
-          verifyMachine: async () => {}, acquireMachineLock: () => () => {}, atomicJson: async () => {},
-          alive: pid => pid === 123 || (pid === 456 && (timeout || sleeps < 3)),
+          verifyMachine: async () => {}, acquireMachineLock: () => () => {}, atomicJson: async () => {}, replaceGoneUpdater: async () => {}, UPDATER_GONE_MS: 10_000,
           readJson: async path => {
             if (path.endsWith('machine-update.json'))
               return category === 'owner' && !timeout && sleeps >= 3 ? { pid: 123, successorPid: process.pid } : null;
