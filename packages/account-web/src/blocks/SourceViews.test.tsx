@@ -4,11 +4,12 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { changeSetBlock, commandRunBlock, excerptBlock, testReportBlock } from '@gitspace/protocol/block-builders';
 import { GitSpaceMarkdown } from '../GitSpaceMarkdown.js';
-import { ResourceNavigation, type ResourceRequest } from '../ResourceNavigation.js';
+import { ResourceNavigation } from '../ResourceNavigation.js';
+import type { ViewRequest } from '../viewer/live-view.js';
 
 let container: HTMLDivElement;
 let root: Root;
-let opened: ResourceRequest[];
+let opened: ViewRequest[];
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   container = document.createElement('div');

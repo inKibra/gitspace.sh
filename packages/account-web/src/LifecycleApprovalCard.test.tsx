@@ -28,7 +28,7 @@ beforeEach(() => { container = document.createElement('div'); document.body.appe
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); });
 async function render(questions: RuntimeQuestion[], refusal?: string) {
   const cards: QuestionCards = {
-    questions, async request(command) { if (refusal) throw new Error(refusal); requested.push(command); return { control }; }, watch: () => null,
+    questions, async request(command) { if (refusal) throw new Error(refusal); requested.push(command); return { control }; },
     async answer(questionId, answer) { if (refusal) throw new Error(refusal); answered.push([questionId, answer]); },
   };
   await act(async () => root.render(<QuestionCardsContext.Provider value={cards}><TranscriptItemView item={block} active /></QuestionCardsContext.Provider>));

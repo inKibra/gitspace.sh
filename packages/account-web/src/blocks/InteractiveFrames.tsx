@@ -11,6 +11,7 @@ import { LightboxComments } from '../comments/LightboxComments.js';
 import { useMachineRefusals } from '../machine-refusals.js';
 import { useMediaPin, useResourceFile } from '../resource-files.js';
 import { ServiceShareControls } from '../ServiceShareControls.js';
+import { SealedPage } from '../viewer/PageStage.js';
 
 type HtmlFrameProps = z.output<typeof gitspaceUiCatalog.components.HtmlFrame.props>;
 type ServiceFrameProps = z.output<typeof gitspaceUiCatalog.components.ServiceFrame.props>;
@@ -87,7 +88,7 @@ export function HtmlFrameView({ src, title, caption, height }: HtmlFrameProps): 
   const renderViewport = (fullScreen: boolean) => (
     <div className="relative w-full overflow-hidden bg-background" style={{ height: fullScreen ? '100%' : frameHeight }}>
       {html !== null ? (
-        <iframe title={title} sandbox="allow-scripts" srcDoc={html} className="block size-full border-0 bg-background" />
+        <SealedPage title={title} html={html} className="size-full bg-background" />
       ) : error ? (
         <div role="alert" className="flex size-full items-center justify-center p-4 text-caption text-destructive">{title}: {error}</div>
       ) : (

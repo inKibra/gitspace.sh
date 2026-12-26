@@ -6,7 +6,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GitSpaceMarkdown } from './GitSpaceMarkdown.js';
 import { ResourceFiles, type ResourceFile } from './resource-files.js';
-import { ResourceNavigation, type ResourceRequest } from './ResourceNavigation.js';
+import { ResourceNavigation } from './ResourceNavigation.js';
+import type { ViewRequest } from './viewer/live-view.js';
 import { TurnTranscript } from './chat/TurnTranscript.js';
 
 let root: Root;
@@ -30,9 +31,9 @@ afterEach(async () => {
 
 const opened: string[] = [];
 function Message({ markdown, resolve }: { markdown: string; resolve: ((uri: string) => Promise<ResourceFile>) | null }) {
-  const [, setRequest] = useState<ResourceRequest>();
+  const [, setRequest] = useState<ViewRequest>();
   return <ResourceFiles.Provider value={resolve}>
-    <ResourceNavigation.Provider value={(request) => { opened.push(request.uri); setRequest(request); }}>
+    <ResourceNavigation.Provider value={(request) => { if ('uri' in request) opened.push(request.uri); setRequest(request); }}>
       <GitSpaceMarkdown>{markdown}</GitSpaceMarkdown>
     </ResourceNavigation.Provider>
   </ResourceFiles.Provider>;
@@ -157,7 +158,7 @@ describe('pinned media in stored messages', () => {
       message('older', `Before pins: ![Old dot](${dot})`),
     ] }];
     await act(async () => root.render(<ResourceFiles.Provider value={resolve}>
-      <ResourceNavigation.Provider value={(request) => { opened.push(request.uri); }}><TurnTranscript turns={turns} transport={[]} /></ResourceNavigation.Provider>
+      <ResourceNavigation.Provider value={(request) => { if ('uri' in request) opened.push(request.uri); }}><TurnTranscript turns={turns} transport={[]} /></ResourceNavigation.Provider>
     </ResourceFiles.Provider>));
     const source = (alt: string) => container.querySelector(`img[alt="${alt}"]`)?.getAttribute('src');
     // The block's renderer loads on demand.

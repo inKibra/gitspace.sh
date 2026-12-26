@@ -33,14 +33,13 @@ import { LiveChatter } from './chatter/LiveChatter.js';
 import { useHandle, useHandleHolders } from './handle.js';
 import { HandleRequestsMenu } from './handle-requests.js';
 import { LiveNotesProvider, NoteBar, NotesStrip } from './notes.js';
-import type { ResourceRequest } from './ResourceNavigation.js';
+import type { ViewRequest } from './viewer/live-view.js';
 import type { WorkspaceTerminalMachine } from './WorkspaceTerminals.js';
 import type { RuntimeSessionCommand, SessionControlView } from '@gitspace/protocol-runtime/session-controls';
 import { QuestionCardsContext, type QuestionCards } from './QuestionCards.js';
 import { WorkspaceServicesContext, type WorkspaceServiceRecord, type WorkspaceServicesBridge } from './blocks/InteractiveFrames.js';
 import type { RuntimeServiceResult } from '@gitspace/protocol-runtime/services';
 import { InlineGuideContext, type InlineGuideSource } from './guide/InlineChangeGuide.js';
-import { BrowserWatchDialog } from './BrowserWatchDialog.js';
 import { accountLiveKey } from '@gitspace/protocol/live-notice';
 import { useLiveChanges } from './live-notices.js';
 import { useEventRefresh, useProjectChanges } from './SynchronizationProvider.js';
@@ -66,7 +65,7 @@ export interface RuntimeInspectorContext {
   onCompose?: (text: string) => void;
   onSetRelations?: GitSpaceShellProps['onSetWorkspaceRelations'];
   initialView?: 'environment' | 'browser' | 'goal';
-  resourceRequest?: ResourceRequest;
+  resourceRequest?: ViewRequest;
   /** Open the Review Guide at the section of this guide entity (a block or a comment in the chat asked to). */
   guideSection?: { entity: string; serial: number };
   /** Open the drive file a comment is on, scrolled to its anchor (a comment in the chat asked to). */
@@ -315,8 +314,7 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
     answer: async (questionId, answer) => {
       const response = await rpcClient.runtime.answer({ ...identity, questionId, answer });
       if (response.status === 'error') throw response.error;
-    },
-    watch: (card, onClose) => <BrowserWatchDialog identity={identity} request={sessionCommand} target={{ source: card.source, groupId: card.groupId, targetId: card.targetId, title: card.title, url: card.url, label: card.browser }} focusInChrome={card.source === 'chrome'} takeover onClose={onClose} /> }), [snapshot.questions, sessionCommand, identity]);
+    } }), [snapshot.questions, sessionCommand, identity]);
   const servicesBridge = useMemo<WorkspaceServicesBridge>(() => {
     type ListedMachine = Extract<RuntimeServiceResult, { op: 'list' }>['machines'][number];
     const flatten = (machines: readonly ListedMachine[]): WorkspaceServiceRecord[] =>

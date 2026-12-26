@@ -6,7 +6,9 @@ import type { ToolCallBlock } from '@gitspace/blocks';
 import { SessionControlSchema, type RuntimeSessionCommand } from '@gitspace/protocol-runtime/session-controls';
 import type { RuntimeQuestion, RuntimeTakeoverQuestion } from '@gitspace/protocol-runtime';
 import { QuestionCardsContext, type QuestionCards } from './QuestionCards.js';
+import { ResourceNavigation } from './ResourceNavigation.js';
 import { TranscriptItemView } from './chat/TranscriptItemView.js';
+import type { ViewRequest } from './viewer/live-view.js';
 
 const groupId = '00000000-0000-4000-8000-0000000000a1';
 const control = SessionControlSchema.parse({ sessionId: 'main', role: null, roleLabel: null, roles: [], provider: null, models: [], model: null, thinking: null, fastMode: false, planMode: false, context: null, cost: 0, todos: [], queue: { steering: [], followUp: [] }, historyAnchorId: null, history: [], goal: null, pendingAsk: null });
@@ -17,15 +19,12 @@ const question = (takeover: RuntimeTakeoverQuestion, answer: RuntimeQuestion['an
 let container: HTMLDivElement;
 let root: Root;
 let requested: RuntimeSessionCommand[];
-let watched: string[];
+let watched: ViewRequest[];
 beforeEach(() => { container = document.createElement('div'); document.body.append(container); root = createRoot(container); requested = []; watched = []; });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); });
 async function render(questions: RuntimeQuestion[]) {
-  const cards: QuestionCards = {
-    questions, async request(command) { requested.push(command); return { control }; }, async answer() { throw new Error('A take-over card has no lifecycle answer'); },
-    watch: (card, onClose) => { watched.push(card.targetId); return <button type="button" onClick={onClose}>Watching {card.title}</button>; },
-  };
-  await act(async () => root.render(<QuestionCardsContext.Provider value={cards}><TranscriptItemView item={block} active /></QuestionCardsContext.Provider>));
+  const cards: QuestionCards = { questions, async request(command) { requested.push(command); return { control }; }, async answer() { throw new Error('A take-over card has no lifecycle answer'); } };
+  await act(async () => root.render(<ResourceNavigation.Provider value={(request) => { watched.push(request); }}><QuestionCardsContext.Provider value={cards}><TranscriptItemView item={block} active /></QuestionCardsContext.Provider></ResourceNavigation.Provider>));
 }
 function buttons(): string[] { return [...container.querySelectorAll('button')].map(button => button.textContent?.trim() ?? ''); }
 async function click(text: string) {
@@ -45,14 +44,15 @@ it('shows why the agent asks, the browser and the tab; Take over on Chrome takes
   expect(watched).toEqual([]);
 });
 
-it('Take over on the cloud browser takes the tab and opens its Watch dialog', async () => {
+it('Take over on the cloud browser takes the tab and shows it in the viewer, which Watch opens again', async () => {
   await render([question(cloud)]);
   expect(container.textContent).toContain('Cloud browser· shop.example/pay');
   await click('Take over');
   expect(requested).toEqual([{ type: 'browserTakeOver', groupId, targetId: 'tab-a' }]);
-  expect(watched).toEqual(['tab-a']);
-  await click('Watching Pay');
-  expect(buttons()).not.toContain('Watching Pay');
+  expect(watched).toEqual([{ view: { kind: 'tab', browser: 'cloud', groupId, targetId: 'tab-a', title: 'Pay', url: 'https://shop.example/pay', label: 'Cloud browser' } }]);
+  await render([question({ ...cloud, holder: 'you' })]);
+  await click('Watch');
+  expect(watched).toHaveLength(2);
 });
 
 it('Not now answers the card through the agent\'s question path', async () => {
@@ -97,7 +97,7 @@ it('an ended card is read-only: handed back, or Not now; a call without its ques
 });
 
 it('an action that fails says why on the card', async () => {
-  const failing: QuestionCards = { questions: [question(chrome)], request: vi.fn(async () => { throw new Error('This Chrome is offline'); }), answer: vi.fn(), watch: () => null };
+  const failing: QuestionCards = { questions: [question(chrome)], request: vi.fn(async () => { throw new Error('This Chrome is offline'); }), answer: vi.fn() };
   await act(async () => root.render(<QuestionCardsContext.Provider value={failing}><TranscriptItemView item={block} active /></QuestionCardsContext.Provider>));
   await click('Take over');
   expect(container.querySelector('[role="alert"]')?.textContent).toContain('This Chrome is offline');

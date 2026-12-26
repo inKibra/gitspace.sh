@@ -9,7 +9,7 @@ import type { CloudImageSelection } from '@gitspace/protocol/cloud-image';
 import type { MachineDiscardConfirmation } from '@gitspace/protocol/machine-discard';
 import { rpcErrors, type PersonConnections, type PersonPresence, type PersonView, type PrincipalNotice } from '@gitspace/protocol/rpc-contract';
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, InputField, InputGroup, RegionShown, ScrollArea, Select, SelectContent, SelectItem, SelectTrigger, SidebarInset, SidebarInsetTopbar, SidebarProvider, ThinkingIndicator, Tooltip } from '@gitspace/ui';
-import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ContextType, type ReactNode } from 'react';
+import { createContext, lazy, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ContextType, type ReactNode } from 'react';
 import { ResultRpcProvider, useResultMutation, useResultQuery } from 'result-rpc/react';
 import { CreateWorkspaceDialog, EmptyState, OpenCreateWorkspaceContext, PageCanvas, PageHeader, type CreateWorkspaceLaunch, type GitSpaceShellProps } from './GitSpaceShell.js';
 import { AccountWorkPages } from './AccountWorkPages.js';
@@ -69,7 +69,7 @@ import { useRetainedRead, useRetainedQueryValue } from './useRetainedRead.js';
 import { machinesUpdating } from './release.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
 import { useRepositoryTree } from './useRepositoryTree.js';
-import type { ResourceRequest } from './ResourceNavigation.js';
+import type { ViewRequest } from './viewer/live-view.js';
 import { loadDriveArtifact, loadInspectorResource } from './resource-content.js';
 import { artifactUploadRpcClient } from './artifact-upload-rpc.js';
 import { SynchronizationProvider, useAccountDirectorySnapshot, useAccountSettings, useAccountGitIdentity, useAccountRuntimeConfiguration, useAccountMachines, useAccountCloudImages, useAccountProjects, useEnvironmentSynchronization, useEventRefresh, useProjectChanges, useViewer } from './SynchronizationProvider.js';
@@ -99,7 +99,8 @@ import { PaneContext, type Pane } from './pane.js';
 import { Toasts, useToasts, type Toast } from './toasts.js';
 import { GhostLayer } from './ghost/GhostWindow.js';
 
-
+/** Services, browser tabs and captures in the viewer, loaded with the first one opened (`Inspector` waits for it). */
+const LiveViewPane = lazy(async () => ({ default: (await import('./viewer/LiveViews.js')).LiveViewPane }));
 
 function optionalQueryParameter(name: string): string | null {
   if (typeof window === 'undefined') return null;
@@ -142,7 +143,7 @@ export function LiveInspector({
   runtimeAvailable: boolean;
   onAskAgent?: (text: string) => Promise<void>;
   initialView?: 'environment' | 'browser' | 'goal';
-  resourceRequest?: ResourceRequest;
+  resourceRequest?: ViewRequest;
   runtimeContext: RuntimeInspectorContext;
 }) {
   const request = { spaceId, expectedGeneration: generation };
@@ -307,6 +308,7 @@ export function LiveInspector({
     workspaces={workspaces}
     environment={(openAgentSetup, openBrowser) => <LiveEnvironment projectId={projectId} projectName={scope?.projectName ?? projectId} workspaceName={scope?.name ?? spaceId} spaceId={spaceId} workspace={spaceId !== projectId} onAskAgent={onAskAgent} onOpenAgent={() => selectInspection(projectId, spaceId !== projectId ? spaceId : null)} onOpenAgentSetup={openAgentSetup} browser={browsersActive} onOpenBrowser={openBrowser} runtimeContext={runtimeContext} />}
     browser={openEnvironment => <ScrollArea className="min-h-0 flex-1" viewportClassName="h-full"><RuntimeBrowserTab key={`${runtimeContext.snapshot.projectId}:${runtimeContext.snapshot.workspaceId}`} snapshot={runtimeContext.snapshot} projectName={scope?.projectName ?? projectId} browsers={browsers} machines={(serviceMachineValues ?? []).map(machine => ({ id: machine.id, label: machine.label }))} onOpenEnvironment={openEnvironment} onCompose={runtimeContext.onCompose} /></ScrollArea>}
+    renderLive={(view, frame) => <LiveViewPane view={view} frame={frame} snapshot={runtimeContext.snapshot} browsers={browsers} />}
     browserCount={browsersActive?.open}
     onSelectWorkspace={onSelectWorkspace}
     onSetRelations={onSetRelations}

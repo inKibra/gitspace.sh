@@ -33,7 +33,7 @@ afterEach(async () => { await act(() => root.unmount()); container.remove(); vi.
 
 function questionCards(questions: RuntimeQuestion[], refusal?: string): QuestionCards {
   return {
-    questions, watch: () => null,
+    questions,
     async request(command) { if (refusal) throw new Error(refusal); requested.push(command); return { control }; },
     async answer(questionId, answer) { if (refusal) throw new Error(refusal); answered.push({ questionId, answer }); },
   };
