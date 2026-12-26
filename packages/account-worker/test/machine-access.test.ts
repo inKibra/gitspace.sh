@@ -13,6 +13,7 @@ import { z } from 'zod';
 import { invalidateDeviceAuthority } from '../src/device-authority.js';
 import { GitHubAppDO } from '../src/github-app.js';
 import worker from '../src/index.js';
+import { MachineRefusal, refusedThere } from '../src/machine-access.js';
 import type { SecretUser } from '../src/project-secrets.js';
 import { hostnameServesWorkspace } from '../src/service-access.js';
 import { listComputers } from './machines.js';
@@ -402,7 +403,8 @@ describe('the environment', () => {
     // A run ends on a refusal it reads as an environment failure.
     const configure: LifecycleMutation = { op: 'configure', bundleJson: JSON.stringify({ version: 1, defaultProfile: 'base', profiles: { base: {} } }) };
     expect(await mutate('mina-laptop', configure)).toMatchObject({ http: 403, code: 'PermissionDenied', message: expect.stringContaining('is not attached to this workspace') });
-    for (const machine of ['mina-laptop', 'sam-laptop', 'team-mac'] as const) await attach(machine, OVEN, TIMERS);
+    const attached = [];
+    for (const machine of ['mina-laptop', 'sam-laptop', 'team-mac'] as const) attached.push(await attach(machine, OVEN, TIMERS));
     expect(await mutate('mina-laptop', configure)).toMatchObject({ http: 200 });
     expect(await mutate('sam-laptop', configure)).toMatchObject({ http: 403 });
     expect(await mutate('sam-laptop', claim('sam-run', 'cloud/destroy'))).toMatchObject({ http: 403 });
@@ -421,11 +423,36 @@ describe('the environment', () => {
     await role('p-mina', 'engineer');
     expect(await mutate('mina-laptop', { op: 'cancel', runId: 'team-run' })).toMatchObject({ http: 200 });
     expect(await mutate('mina-laptop', claim('mina-destroy', 'cloud/destroy'))).toMatchObject({ http: 200, value: { claim: { status: 'claimed' } } });
-    // A team machine stops another machine's run only where it has work.
-    await catalog().detachMachineWorkspace('team-mac', TIMERS, true);
-    expect(await mutate('team-mac', { op: 'cancel', runId: 'mina-destroy' })).toMatchObject({ http: 403, message: expect.stringContaining('team-mac has no work from this workspace') });
-    await catalog().attachMachineWorkspace('team-mac', { projectId: OVEN, workspaceId: TIMERS });
+    // A team machine stops another machine's run only while it is attached.
     expect(await mutate('team-mac', { op: 'cancel', runId: 'mina-destroy' })).toMatchObject({ http: 200 });
+    await space(TIMERS).runtimeAttachmentDetachRequest(attached.find((place) => place.machineId === 'team-mac'));
+    expect(await mutate('team-mac', { op: 'cancel', runId: 'mina-destroy' })).toMatchObject({ http: 403, message: expect.stringContaining('team-mac has no work from this workspace') });
+  });
+
+  it('a refusal by a route’s own check is in the audit log too, of anyone’s computer', async () => {
+    const place = await attach('mina-laptop', OVEN, TIMERS);
+    await attach('team-mac', OVEN, TIMERS);
+    expect(await mutate('team-mac', claim('team-run', 'cloud/destroy'))).toMatchObject({ http: 200 });
+    expect(await control('mina-laptop', 'runtime.snapshot', { projectId: OVEN, workspaceId: LABELS })).toMatchObject({ http: 400 });
+    expect(await control('mina-laptop', 'runtime.repository.credentials', { projectId: OVEN, workspaceId: TIMERS, attachmentId: 'someone-elses', generation: place.generation, scope: 'read' })).toMatchObject({ http: 400 });
+    expect(await control('mina-laptop', 'runtime.heartbeat', { projectId: OVEN, workspaceId: TIMERS, machineId: 'mina-laptop', attachmentId: 'someone-elses', generation: place.generation })).toMatchObject({ http: 400 });
+    expect(await mutate('mina-laptop', { op: 'finish', runId: 'team-run', status: 'succeeded', exitCode: 0, results: [], output: '', bindings: {} })).toMatchObject({ http: 409 });
+    expect(await control('team-mac', 'catalog.machine.put', { id: 'mina-laptop' })).toMatchObject({ http: 403 });
+    const rows = async () => (await env.AUDIT_LOG.getByName(env.ACCOUNT_ID).list({ filter: {}, scope: { kind: 'all' }, cursor: null, limit: 200 })).rows
+      .filter((row) => row.action === 'machine.refused').map((row) => `${String(row.detail.machine)} ${String(row.detail.operation)} ${row.workspaceId}: ${String(row.detail.why)}`);
+    await vi.waitFor(async () => expect(await rows()).toEqual(expect.arrayContaining([
+      `mina-laptop runtime.snapshot ${LABELS}: Machine has no active assignment in this workspace`,
+      `mina-laptop runtime.repository.credentials ${TIMERS}: Repository lease requires a current assigned checkout`,
+      `mina-laptop runtime.heartbeat ${TIMERS}: Machine mina-laptop is not attached to this workspace with attachment someone-elses; reattach the machine`,
+      `mina-laptop project.environment.mutate ${TIMERS}: Only the run's machine reports its progress`,
+      'team-mac catalog.machine.put null: A machine credential may only report its own machine.',
+    ])));
+  });
+
+  it('an object’s own failure is no refusal', () => {
+    const reset = Object.assign(new Error('The object was reset'), { retryable: true });
+    expect(() => refusedThere(reset)).toThrow(reset);
+    expect(() => refusedThere(new Error('Not sent to this machine'))).toThrow(MachineRefusal);
   });
 
   it('records a script only under the hash of its content, from any machine', async () => {
@@ -525,8 +552,6 @@ describe('services', () => {
 
   it('a workspace’s OIDC token takes the role its procedure takes, from a browser and a laptop alike', async () => {
     const minaBrowser = await browser('mina-browser', 'p-mina'), mayaBrowser = await browser('maya-browser', null);
-    const draft = { code: 'async () => ({ status: 200 })', description: 'Bakes', routes: ['/bake'] };
-    for (const [projectId, workspaceId] of [[OVEN, TIMERS], [STOREFRONT, TILL]] as const) await space(workspaceId).spaceApiPropose({ projectId, workspaceId }, { draft, proposedBy: 'maya-browser', reason: 'Bakes' });
     const mint = async (machine: Machine, workspaceId: string) => {
       const path = `/api/spaces/${workspaceId}/oidc/token`;
       return answered(await worker.fetch(new Request(`https://auth.test${path}`, { method: 'POST', headers: { 'x-gitspace-machine': machine, authorization: createRelayAuthorization(keyOf(machine), `POST\n${path}`) } }), env));
@@ -542,6 +567,9 @@ describe('services', () => {
       await attach('team-mac', projectId, workspaceId);
       expect(await mint('team-mac', workspaceId)).toMatchObject({ http: 200 });
     }
+    // Neither workspace was opened before. One the team doesn't have is refused to a machine and unknown to the Owner.
+    expect(await mint('team-mac', 'proofing-ws')).toMatchObject({ http: 403, message: expect.stringContaining('team-mac has no work from this workspace') });
+    expect(await mint('maya-laptop', 'proofing-ws')).toMatchObject({ http: 404 });
     await role('p-mina', 'lead');
     expect(await minaBrowser.post(`/api/spaces/${TIMERS}/oidc/token`, {})).toMatchObject({ http: 200 });
     expect(await mint('mina-laptop', TIMERS)).toMatchObject({ http: 200 });

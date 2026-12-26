@@ -28,7 +28,7 @@ import { approvedBrowserSites, browserOriginHash, browserOriginMatches } from '@
 import { secureFillTab, type SecureInputRecord } from './secure-input.js';
 import { createAccountWorkspaceRuntime, dispatchRuntimeAttachment, ensureProjectCodeRepository } from './account-runtime-host.js';
 import { CreditSettleOutbox, createCreditSettleTable } from './gitspace-credits.js';
-import { claimMcpHostCall, savedToolDispatch, sentLifecycleFor } from './runtime-services.js';
+import { claimMcpHostCall, savedToolDispatch, sentLifecycleRuns } from './runtime-services.js';
 import { RuntimeMcpHostCallInputSchema, type RuntimeMcpHostCall } from '@gitspace/protocol-runtime/machine-controls';
 import { runtimeFailureReporter } from './runtime-failures.js';
 import { RuntimeSessionInputSchema, type PendingAskAnswer } from '@gitspace/protocol-runtime/session-controls';
@@ -64,7 +64,7 @@ import { z } from 'zod';
 import { projectRepositories, type CloudProjectSummary, type CloudWorkspaceDefinition, type ProjectLifecycle, type WorkspaceLifecycle } from '@gitspace/protocol';
 import { assertPhaseMove, PHASE_LABEL, type GitLfsConfirmedObject, type WorkspacePhase, type WorkspaceReport, type WorkspaceStatusSummary } from '@gitspace/protocol-workspace';
 import { RetainedLfsSnapshotSchema } from './git-lfs-retention.js';
-import { LifecycleRunRequestSchema, LifecycleRunSchema, environmentFailure, isLifecycleRunActive, lifecyclePhaseRetired, lifecycleRunOutcome, recordedLifecycleBindings, retiredLifecyclePhaseError, type EnvironmentFailure, type LifecycleActor, type LifecycleMutation, type LifecycleRun, type LifecycleRunLog, type LifecycleState } from '@gitspace/protocol-environment';
+import { LifecycleRunRequestSchema, LifecycleRunSchema, emptyLifecycleState, environmentFailure, isLifecycleRunActive, lifecyclePhaseRetired, lifecycleRunOutcome, recordedLifecycleBindings, retiredLifecyclePhaseError, type EnvironmentFailure, type LifecycleActor, type LifecycleMutation, type LifecycleRun, type LifecycleRunLog, type LifecycleState } from '@gitspace/protocol-environment';
 import { forwardPosition } from './cloud-stack-status.js';
 import { originAccess, originReadCredentials } from './origin-access.js';
 import { BudgetedDurableObject, WORKER_VERSION, type ReleaseRestart } from './storage-quarantine.js';
@@ -111,6 +111,9 @@ async function baseCheckoutHolds(code: ArtifactsCodeStore, repositories: readonl
 
 /** A sync failure reaches the conversation only once it has lasted this long. */
 const SYNC_NOTICE_AFTER_MS = 5 * 60_000;
+/** How long a team machine that is no longer attached still reads a run of its own that ended: a machine that was asleep
+ * when the run was stopped learns it. */
+const RELEASED_RUN_MS = 60 * 60_000;
 const SyncFailureRunSchema = z.object({ since: z.number(), noticed: z.boolean() });
 /** At most this many files a machine kept aside are named in the conversation; the machine's card lists them. */
 const KEPT_NOTICE_FILES = 5;
@@ -1202,6 +1205,20 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const { identity, project } = await this.environmentReady(raw);
     return this.environment.get(identity.projectId, identity.workspaceId, await project.environmentShared());
   }
+  /** The environment as a team machine reads it once it is not attached here: its own runs that are active or ended within
+   * `RELEASED_RUN_MS`, so that each is stopped and reported, and while it cleans its checkout up (`cleaning`) whether the
+   * workspace's resources stand. Never the workspace's values, approvals or bindings. Null when it needs nothing here;
+   * `attached` while an attachment stands. */
+  async releasedLifecycleState(raw: unknown): Promise<LifecycleState | 'attached' | null> {
+    const input = RuntimeIdentitySchema.extend({ machineId: z.string().min(1), cleaning: z.boolean() }).parse(raw);
+    const own = (await this.runtimeAttachmentRecords(input)).filter(item => item.machineId === input.machineId);
+    if (own.some(item => item.state !== 'detached')) return 'attached';
+    if (own.length === 0) return null;
+    const state = await this.getLifecycleState(input), since = Date.now() - RELEASED_RUN_MS;
+    const runs = state.runs.filter(run => run.machineId === input.machineId && (run.finishedAt === null || Date.parse(run.finishedAt) >= since));
+    if (runs.length === 0 && !input.cleaning) return null;
+    return { ...emptyLifecycleState(input.projectId, input.workspaceId), revision: state.revision, runs, ...(input.cleaning ? { provisioned: state.provisioned, destroyedAt: state.destroyedAt } : {}) };
+  }
   /** The stored environment, derived again first when the workspace's files or selected profile changed since it was
    * last derived. A workspace with no cloud checkout yet has nothing to derive from. */
   async currentLifecycleState(raw: unknown): Promise<LifecycleState> {
@@ -1703,14 +1720,19 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     return { runId: args.data.runId, principalId: dispatch.principal?.principalId ?? null };
   }
 
-  /** Whether this workspace sent the machine a lifecycle run asked for by `principalId` (`runtimeEnvironmentRun`, an
-   * agent's lifecycle tool), whose dispatch it still keeps: the only person a run's scripts there use secrets as. */
+  /** Whether a lifecycle run this workspace sent the machine for `principalId` (`runtimeEnvironmentRun`, an agent's
+   * lifecycle tool) is running there now: the only person a run's scripts there use secrets as. The phases that prepare
+   * for a run come before it is claimed, as runs of their own named after it (`environmentPreparationPhases`). */
   async runtimeRunsFor(raw: unknown): Promise<boolean> {
     const input = RuntimeIdentitySchema.extend({ machineId: z.string().min(1), principalId: z.string().min(1) }).parse(raw);
     if (await this.ctx.storage.get('runtime.identity') === undefined) return false;
     // Opening the runtime opens the kept dispatches.
     await this.getRuntime(input);
-    return sentLifecycleFor(this.ctx.storage, input.machineId, input.principalId);
+    const sent = sentLifecycleRuns(this.ctx.storage, input.machineId, input.principalId);
+    if (sent.length === 0) return false;
+    const { runs } = await this.getLifecycleState(input);
+    const active = runs.filter(run => run.machineId === input.machineId && isLifecycleRunActive(run));
+    return sent.some(runId => active.some(run => run.id === runId) || (!runs.some(run => run.id === runId) && active.some(run => run.id.startsWith(`${runId}:`))));
   }
 
   /** A call this workspace sent the machine hosting an MCP server (`runtime.mcp.call`), claimed once, with the

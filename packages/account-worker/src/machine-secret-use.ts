@@ -1,7 +1,7 @@
 // Whether a machine may ask for the secrets it names, as the person it names. A machine says itself whom it uses secrets
-// as, so the cloud looks for its own record of that: the lifecycle run it sent the machine for that person, or the
-// person's or team's plugin connection that uses those secrets there. Each secret's rule then decides for the person, and
-// for the owner of a person's own computer (`deliverSecrets`).
+// as, so the cloud looks for its own record of that: the lifecycle run it sent the machine for that person, while it
+// runs, or the person's or team's plugin connection that uses those secrets there. Each secret's rule then decides for
+// the person, and for the owner of a person's own computer (`deliverSecrets`).
 import type { McpConnection } from '@gitspace/protocol/mcp-contract';
 import { isLifecycleRunActive } from '@gitspace/protocol-environment';
 import { accountObject, principalObject } from './account-objects.js';
@@ -65,5 +65,5 @@ export async function machineSecretRefusal(env: Env, machine: AdmittedMachine, u
     return `${machine.label} runs no setup or script here now, so it gets no secrets.`;
   }
   const sent = await acrossRelease(() => space().runtimeRunsFor({ projectId: use.projectId, workspaceId, machineId: machine.id, principalId }));
-  return sent ? null : `GitSpace sent ${machine.label} no run here for the person it named, so it gets none of their secrets.`;
+  return sent ? null : `${machine.label} runs nothing here now that GitSpace sent it for the person it named, so it gets none of their secrets.`;
 }

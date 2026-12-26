@@ -20,7 +20,7 @@ import { deliverScriptRunSecrets, deliverShellSecrets } from './secret-delivery.
 import { workspaceHolders } from './acting-person.js';
 import { personGitIdentity, SYSTEM_TURN_ACTOR } from './turn-starters.js';
 import { deviceAuthority } from './device-authority.js';
-import type { AdmittedMachine } from './machine-access.js';
+import { MachineRefusal, refusedThere, type AdmittedMachine } from './machine-access.js';
 
 /** Who may write `project-<projectId>`. While it is an empty copy target its base branch has not reached (the cloud's
  * import was refused), any of the account's machines copies the base branch in (`project.seed`); otherwise only a
@@ -39,7 +39,7 @@ async function projectRepositoryCredentials(env: Env, userId: string, machine: s
   if (await code.awaitsMachineSeed(target, project.baseBranch)) return code.credentials(target.repository, input.scope);
   const attachments = await access.authority.runtimeAttachmentRecords(base);
   if (!attachments.some(item => item.machineId === machine && item.state !== 'detached'
-    && (input.generation === undefined || item.generation === input.generation))) throw new Error('Project repository lease requires a checkout of the base workspace on this machine');
+    && (input.generation === undefined || item.generation === input.generation))) throw new MachineRefusal('Project repository lease requires a checkout of the base workspace on this machine');
   await code.ensureMachineSeedTarget(target, project.baseBranch);
   return code.credentials(target.repository, input.scope);
 }
@@ -70,7 +70,7 @@ export async function machineProjectBaseUpdate(env: Env, userId: string, machine
   // The same machines the project repository's write lease admits: any not detached from the base workspace. A ready
   // checkout can't be required: a base whose copy is behind may be uncheckable until this update moves it (a branch
   // with stray gitlinks, 2026-11-28).
-  if (!attachments.some(item => item.machineId === machine && item.state !== 'detached')) throw new Error('Update base from a machine requires its attachment to the base workspace');
+  if (!attachments.some(item => item.machineId === machine && item.state !== 'detached')) throw new MachineRefusal('Update base from a machine requires its attachment to the base workspace');
   if (input.copied.diverged !== undefined) {
     await recordMachineDivergence(env, userId, input.projectId, input.copied);
     return { operationId: null };
@@ -94,18 +94,18 @@ async function checkoutOrigin(env: Env, userId: string, machine: string, owner: 
   if (userId !== env.ACCOUNT_ID) throw new Error('Origin access belongs to a different team');
   const token = operation === 'runtime.repository.githubToken' ? RuntimeGitHubTokenInputSchema.parse(payload) : null;
   const input = token ?? RuntimeOriginAccessInputSchema.parse(payload);
-  if (input.machineId !== machine) throw new Error('Origin access target does not match the authenticated machine');
+  if (input.machineId !== machine) throw new MachineRefusal('Origin access target does not match the authenticated machine');
   const write = token?.access === 'write';
   const access = await requireWorkspaceAccess(env, userId, input, write);
   const attachment = (await access.authority.runtimeAttachmentRecords(input))
     .find(item => item.attachmentId === input.attachmentId && item.machineId === machine && item.generation === input.generation);
-  if (!attachment || attachment.state === 'detached') throw new Error('Origin access requires a current assigned checkout');
-  if (write && attachment.state !== 'ready') throw new Error('This attachment cannot push to its origin');
+  if (!attachment || attachment.state === 'detached') throw new MachineRefusal('Origin access requires a current assigned checkout');
+  if (write && attachment.state !== 'ready') throw new MachineRefusal('This attachment cannot push to its origin');
   const project = await accountObject(env.PROJECT_AUTHORITY, `${userId}:${input.projectId}`).getProject();
   if (!project) throw new Error('Runtime project is unavailable');
   const list = workspaceRepositories(access.workspace);
   const repoId = input.repoId ?? list[0]?.repoId;
-  if (!list.some(repo => repo.repoId === repoId)) throw new Error(`Repository ${repoId} is not in the workspace`);
+  if (!list.some(repo => repo.repoId === repoId)) throw new MachineRefusal(`Repository ${repoId} is not in the workspace`);
   const urls = projectRepositories(project);
   const reference = urls.find(entry => entry.id === repoId)?.url ?? null;
   // A team machine's SSH key only fetches (TEAMS-DESIGN §11): its pushes to an origin no installation covers go as a
@@ -114,7 +114,7 @@ async function checkoutOrigin(env: Env, userId: string, machine: string, owner: 
   const holders = token === null || team ? await workspaceHolders(env, input.workspaceId) : [];
   const attemptId = token?.attemptId;
   if (token && attemptId !== undefined) {
-    const starter = await acrossRelease(() => access.authority.runtimeAttemptPerson({ ...input, attemptId }));
+    const starter = await acrossRelease(() => access.authority.runtimeAttemptPerson({ ...input, attemptId })).catch(refusedThere);
     const principalId = owner === null || owner.principalId === starter ? starter : null;
     const origins = list.flatMap(repo => {
       const url = urls.find(entry => entry.id === repo.repoId)?.url;
@@ -123,7 +123,7 @@ async function checkoutOrigin(env: Env, userId: string, machine: string, owner: 
     });
     const asked = token.repository === undefined ? null : GitHubRepositoryNameSchema.parse(token.repository).toLowerCase();
     const repository = asked === null ? (reference === null ? null : githubRepositoryOf(reference)) : origins.find(origin => origin.toLowerCase() === asked) ?? null;
-    if (repository === null) throw new Error(asked === null ? 'This workspace repository\'s origin is not on GitHub' : `${token.repository} is not the origin of a repository in this workspace`);
+    if (repository === null) throw new MachineRefusal(asked === null ? 'This workspace repository\'s origin is not on GitHub' : `${token.repository} is not the origin of a repository in this workspace`);
     return acrossRelease(() => accountObject(env.GITHUB_APP, env.ACCOUNT_ID).personRepositoryToken(principalId, repository, token.access, team ? holders : null));
   }
   const origin = reference === null ? null : await originAccess(env, reference);
@@ -187,10 +187,10 @@ export function runtimeMachineControl(env: Env, request: SignedControlRequest, a
 async function dispatchMachineControl(env: Env, request: SignedControlRequest, { owner, label }: AdmittedMachine): Promise<unknown> {
   const { operation, payload, userId, machineId } = request;
   const machine = RuntimeMachineIdSchema.parse(machineId);
-  if ('machineId' in payload && payload.machineId !== machineId) throw new Error('Machine control identity mismatch');
+  if ('machineId' in payload && payload.machineId !== machineId) throw new MachineRefusal('Machine control identity mismatch');
   if (operation === 'runtime.assignments') {
     const input = RuntimeAssignmentsInputSchema.parse(payload);
-    if (input.machineId !== machine) throw new Error('Assignment target does not match the authenticated machine');
+    if (input.machineId !== machine) throw new MachineRefusal('Assignment target does not match the authenticated machine');
     if (input.workspace) {
       const access = await requireWorkspaceAccess(env, userId, input.workspace, false);
       return access.authority.runtimeAssignments({ ...input.workspace, ...input });
@@ -200,11 +200,13 @@ async function dispatchMachineControl(env: Env, request: SignedControlRequest, {
   }
   if (operation === 'runtime.checkouts.retired') {
     const input = RuntimeRetiredCheckoutsInputSchema.parse(payload);
-    if (input.machineId !== machine) throw new Error('Checkout owner does not match the authenticated machine');
+    if (input.machineId !== machine) throw new MachineRefusal('Checkout owner does not match the authenticated machine');
     const byProject = new Map<string, string[]>();
     for (const { projectId, workspaceId } of input.checkouts) byProject.set(projectId, [...byProject.get(projectId) ?? [], workspaceId]);
-    const retired = await Promise.all([...byProject].map(([projectId, workspaceIds]) => accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`).retiredWorkspaces(workspaceIds)));
-    return { retired: retired.flat() };
+    const retired = (await Promise.all([...byProject].map(async ([projectId, workspaceIds]) => (await accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`).retiredWorkspaces(workspaceIds)).map(workspaceId => ({ projectId, workspaceId }))))).flat();
+    // A person's own computer reads what its owner may; a team machine only what cleaning these up takes.
+    if (owner === null) await acrossRelease(() => accountObject(env.FLEET_CATALOG, userId).beginMachineCleanups(machine, retired));
+    return { retired: retired.map(({ workspaceId }) => workspaceId) };
   }
   if (operation === 'runtime.repository.credentials') {
     const input = RuntimeRepositoryCredentialsInputSchema.parse(payload);
@@ -216,19 +218,19 @@ async function dispatchMachineControl(env: Env, request: SignedControlRequest, {
     const access = await requireWorkspaceAccess(env, userId, identity, input.scope === 'write');
     const list = workspaceRepositories(access.workspace);
     const repo = input.repository === undefined ? list[0] : list.find(entry => artifactsRepositoryOf(list, identity.workspaceId, entry.repoId) === input.repository);
-    if (!repo) throw new Error('Repository does not belong to the requested workspace');
+    if (!repo) throw new MachineRefusal('Repository does not belong to the requested workspace');
     const repository = artifactsRepositoryOf(list, identity.workspaceId, repo.repoId);
     if (input.attachmentId !== undefined) {
       const attachments = await access.authority.runtimeAttachmentRecords(identity);
       const attachment = attachments.find(item => item.attachmentId === input.attachmentId && item.machineId === machine && item.generation === input.generation);
-      if (!attachment || attachment.state === 'detached') throw new Error('Repository lease requires a current assigned checkout');
-      if (input.scope === 'write' && attachment.state !== 'ready') throw new Error('This attachment cannot publish repository changes');
+      if (!attachment || attachment.state === 'detached') throw new MachineRefusal('Repository lease requires a current assigned checkout');
+      if (input.scope === 'write' && attachment.state !== 'ready') throw new MachineRefusal('This attachment cannot publish repository changes');
     } else {
       // Machine git remotes bind only the repository: any machine with a live checkout qualifies, and checkouts
       // publish their baseline before ready.
       const attachments = await access.authority.runtimeAttachmentRecords(identity);
       if (!attachments.some(item => item.machineId === machine && item.state !== 'detached'
-        && (input.generation === undefined || item.generation === input.generation))) throw new Error('Repository lease requires current checkout ownership');
+        && (input.generation === undefined || item.generation === input.generation))) throw new MachineRefusal('Repository lease requires current checkout ownership');
     }
     // Each repository exists after its first lease: only a missing one is created. The first is forked from the project
     // (which may import the origin and asks the GitHub App whether it covers it); a base workspace's other repository
@@ -249,38 +251,38 @@ async function dispatchMachineControl(env: Env, request: SignedControlRequest, {
     // A command's cleared shells (TEAMS-DESIGN §12): only for a dispatch this workspace sent this machine's current
     // checkout with `shells`, as the person it was sent for, each shell open now and its secret allowed by its rule.
     const input = RuntimeDispatchSecretsInputSchema.parse(payload);
-    if (input.machineId !== machine) throw new Error('Cleared shell target does not match the authenticated machine');
+    if (input.machineId !== machine) throw new MachineRefusal('Cleared shell target does not match the authenticated machine');
     const access = await requireWorkspaceAccess(env, userId, input, false);
     const attachment = (await access.authority.runtimeAttachmentRecords(input))
       .find(item => item.attachmentId === input.attachmentId && item.machineId === machine && item.generation === input.generation);
-    if (!attachment || attachment.state === 'detached') throw new Error('Cleared shells reach only a current assigned checkout');
-    const sent = await acrossRelease(() => access.authority.runtimeAttemptShells(input));
-    return deliverShellSecrets(env, userId, { principalId: sent.principalId, machineId: machine, machineOwner: owner?.principalId ?? null, projectId: input.projectId, workspaceId: input.workspaceId, ids: sent.shells, attemptId: input.attemptId });
+    if (!attachment || attachment.state === 'detached') throw new MachineRefusal('Cleared shells reach only a current assigned checkout');
+    const sent = await acrossRelease(() => access.authority.runtimeAttemptShells(input)).catch(refusedThere);
+    return deliverShellSecrets(env, userId, { principalId: sent.principalId, machineId: machine, machineOwner: owner?.principalId ?? null, projectId: input.projectId, workspaceId: input.workspaceId, ids: sent.shells, attemptId: input.attemptId }).catch(refusedThere);
   }
   if (operation === 'runtime.script.secrets') {
     // An approved script run's secrets (TEAMS-DESIGN §14): only for a `script` dispatch this workspace sent this
     // machine's current checkout, while its version is approved and visible to its person, each secret allowed by its
     // rule for that person in this project.
     const input = RuntimeDispatchSecretsInputSchema.parse(payload);
-    if (input.machineId !== machine) throw new Error('Script run target does not match the authenticated machine');
+    if (input.machineId !== machine) throw new MachineRefusal('Script run target does not match the authenticated machine');
     const access = await requireWorkspaceAccess(env, userId, input, false);
     const attachment = (await access.authority.runtimeAttachmentRecords(input))
       .find(item => item.attachmentId === input.attachmentId && item.machineId === machine && item.generation === input.generation);
-    if (!attachment || attachment.state === 'detached') throw new Error('Approved script runs reach only a current assigned checkout');
-    const sent = await acrossRelease(() => access.authority.runtimeAttemptScript(input));
-    return deliverScriptRunSecrets(env, userId, { runId: sent.runId, principalId: sent.principalId, machineId: machine, machineOwner: owner?.principalId ?? null, projectId: input.projectId, workspaceId: input.workspaceId, attemptId: input.attemptId });
+    if (!attachment || attachment.state === 'detached') throw new MachineRefusal('Approved script runs reach only a current assigned checkout');
+    const sent = await acrossRelease(() => access.authority.runtimeAttemptScript(input)).catch(refusedThere);
+    return deliverScriptRunSecrets(env, userId, { runId: sent.runId, principalId: sent.principalId, machineId: machine, machineOwner: owner?.principalId ?? null, projectId: input.projectId, workspaceId: input.workspaceId, attemptId: input.attemptId }).catch(refusedThere);
   }
   if (operation === 'runtime.script.prompt') {
     // An approved script run's prompt (ENVIRONMENT-DESIGN §5): only from a `script` dispatch this workspace sent this
     // machine's current checkout; the run's version must declare the prompt (`askScriptPrompt`).
     const input = RuntimeScriptPromptInputSchema.parse(payload);
-    if (input.machineId !== machine) throw new Error('Script prompt target does not match the authenticated machine');
+    if (input.machineId !== machine) throw new MachineRefusal('Script prompt target does not match the authenticated machine');
     const access = await requireWorkspaceAccess(env, userId, input, false);
     const attachment = (await access.authority.runtimeAttachmentRecords(input))
       .find(item => item.attachmentId === input.attachmentId && item.machineId === machine && item.generation === input.generation);
-    if (!attachment || attachment.state === 'detached') throw new Error('Approved script runs reach only a current assigned checkout');
+    if (!attachment || attachment.state === 'detached') throw new MachineRefusal('Approved script runs reach only a current assigned checkout');
     const lease = { projectId: input.projectId, workspaceId: input.workspaceId, machineId: input.machineId, attachmentId: input.attachmentId, generation: input.generation, attemptId: input.attemptId };
-    const sent = await acrossRelease(() => access.authority.runtimeAttemptScript(lease));
+    const sent = await acrossRelease(() => access.authority.runtimeAttemptScript(lease)).catch(refusedThere);
     if (input.event === 'ask') await askScriptPrompt(env, { ...lease, runId: sent.runId, step: input.step, name: input.name, link: input.link, token: input.token });
     else await endScriptPromptStep(env, { runId: sent.runId, step: input.step, event: input.event });
     return null;
@@ -289,16 +291,16 @@ async function dispatchMachineControl(env: Env, request: SignedControlRequest, {
     // A call to an MCP server this machine hosts (TEAMS-DESIGN §13): only the machine the workspace sent it to claims
     // it, once; the machine needs no checkout of the workspace.
     const input = RuntimeMcpHostCallInputSchema.parse(payload);
-    if (input.machineId !== machine) throw new Error('MCP call target does not match the authenticated machine');
+    if (input.machineId !== machine) throw new MachineRefusal('MCP call target does not match the authenticated machine');
     const access = await requireWorkspaceAccess(env, userId, input, false);
-    return access.authority.runtimeMcpHostCall(input);
+    try { return await access.authority.runtimeMcpHostCall(input); } catch (error) { return refusedThere(error); }
   }
   if (operation === 'runtime.mcp.test') {
     // A test of a server not yet saved (`mcp.connections.test`): only the machine it was queued for claims it, once.
     const input = RuntimeMcpTestInputSchema.parse(payload);
-    if (input.machineId !== machine) throw new Error('MCP test target does not match the authenticated machine');
+    if (input.machineId !== machine) throw new MachineRefusal('MCP test target does not match the authenticated machine');
     const call = await acrossRelease(() => accountObject(env.USER_MCP_CONNECTIONS, userId).claimTest(input.callId, machine));
-    if (!call) throw new Error('This MCP test is not this machine’s, or is over');
+    if (!call) throw new MachineRefusal('This MCP test is not this machine’s, or is over');
     return call;
   }
   const identity = RuntimeIdentitySchema.parse(payload);
@@ -307,14 +309,20 @@ async function dispatchMachineControl(env: Env, request: SignedControlRequest, {
   const by = { principalId: owner?.principalId ?? SYSTEM_TURN_ACTOR.principalId, via: label, deviceId: null };
   if (operation === 'runtime.attachment.cache.request') {
     const input = RuntimeCacheAttachmentRequestInputSchema.parse(payload);
-    if (input.machineId !== machine) throw new Error('Cache request target mismatch');
-    return access.authority.runtimeCacheAttachmentRequest(input, by);
+    if (input.machineId !== machine) throw new MachineRefusal('Cache request target mismatch');
+    return access.authority.runtimeCacheAttachmentRequest(input, by).catch(refusedThere);
   }
   const attachments = await access.authority.runtimeAttachmentRecords(identity);
-  if (!attachments.some(item => item.machineId === machine && item.state !== 'detached')) throw new Error('Machine has no active assignment in this workspace');
+  if (!attachments.some(item => item.machineId === machine && item.state !== 'detached')) throw new MachineRefusal('Machine has no active assignment in this workspace');
+  if (operation !== 'runtime.snapshot') {
+    // The attachment store checks the same again as it writes; its words, so that a machine reads one text.
+    const named = z.object({ attachmentId: z.string(), generation: z.number() }).safeParse(payload).data;
+    const checkout = attachments.find(item => item.attachmentId === named?.attachmentId && item.machineId === machine && item.generation === named?.generation);
+    if (named && !checkout) throw new MachineRefusal(operation === 'runtime.snapshot.commit' ? 'Checkpoint source is not this machine cache' : `Machine ${machine} is not attached to this workspace with attachment ${named.attachmentId}; reattach the machine`);
+    if (checkout?.state === 'detached' && operation !== 'runtime.detach') throw new MachineRefusal(`Machine ${machine} was detached from this workspace; reattach it`);
+  }
   if (operation === 'runtime.browser.authority') {
     const input = RuntimeIdentitySchema.extend({ machineId: z.string(), attachmentId: z.string(), generation: z.number().int().nonnegative() }).parse(payload);
-    if (input.machineId !== machine) throw new Error('Browser authority machine mismatch');
     return access.authority.runtimeBrowserAuthority(input);
   }
   switch (operation) {
@@ -336,12 +344,10 @@ async function dispatchMachineControl(env: Env, request: SignedControlRequest, {
     case 'runtime.process.exited': return access.authority.runtimeProcessExited(RuntimeProcessExitedInputSchema.parse(payload));
     case 'runtime.attachment.ready': {
       const input = RuntimeAttachmentReadyInputSchema.parse(payload);
-      if (input.machineId !== machine) throw new Error('Attachment ready target mismatch');
       return access.authority.runtimeAttachmentReady(input);
     }
     case 'runtime.snapshot.commit': {
       const input = RuntimeSnapshotCommitInputSchema.parse(payload);
-      if (!attachments.some(item => item.attachmentId === input.attachmentId && item.machineId === machine && item.generation === input.generation)) throw new Error('Checkpoint source is not this machine cache');
       return access.authority.runtimeSnapshotCommit(input);
     }
     case 'runtime.heartbeat': return access.authority.runtimeHeartbeat({ ...payload, machineId: machine });

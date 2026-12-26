@@ -1,8 +1,8 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { ed25519, x25519 } from '@noble/curves/ed25519.js';
-import { createRelayAuthorization, credentialProtocolBase64, signCredentialAuthorityGrant, type LaunchProgress } from '@gitspace/protocol';
+import { createRelayAuthorization, createSignedControlRequest, credentialProtocolBase64, signCredentialAuthorityGrant, type LaunchProgress } from '@gitspace/protocol';
 import { auditSentence } from '@gitspace/protocol/audit';
-import type { LifecycleMutation } from '@gitspace/protocol-environment';
+import { emptyLifecycleState, type LifecycleMutation } from '@gitspace/protocol-environment';
 import { RuntimeToolDispatchSchema } from '@gitspace/protocol-runtime';
 import { ArtifactsCodeStore } from '@gitspace/runtime-workspace-do';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -11,6 +11,7 @@ import { CloudDataCheckpointBlobStore, CloudRuntimeClient, CloudSpaceCheckpointA
 import { invalidateDeviceAuthority } from '../src/device-authority.js';
 import { FleetCatalogDO, type MachineTask } from '../src/fleet-catalog.js';
 import worker from '../src/index.js';
+import { ProjectAuthorityDO } from '../src/project-authority.js';
 import { TEAM_MACHINE_RULES } from '../src/team-machine-access.js';
 import { listComputers } from './machines.js';
 import { actAs } from './principals.js';
@@ -52,7 +53,7 @@ async function attach(machine: Machine, projectId: string, workspaceId: string) 
 }
 const NO_WORK = 'team-mac has no work from this';
 const configure: LifecycleMutation = { op: 'configure', bundleJson: JSON.stringify({ version: 1, defaultProfile: 'base', profiles: { base: {} } }) };
-const claim = (runId: string, attachment?: { attachmentId: string; generation: number }): LifecycleMutation => ({ op: 'claim', runId, phase: 'machine/prepare', profile: 'base', executionHashes: [], generation: null, rerun: false, ...(attachment ? { attachment: { attachmentId: attachment.attachmentId, generation: attachment.generation } } : {}) });
+const claim = (runId: string, attachment?: { attachmentId: string; generation: number }, rerun = false): LifecycleMutation => ({ op: 'claim', runId, phase: 'machine/prepare', profile: 'base', executionHashes: [], generation: null, rerun, ...(attachment ? { attachment: { attachmentId: attachment.attachmentId, generation: attachment.generation } } : {}) });
 const finish = (runId: string): LifecycleMutation => ({ op: 'finish', runId, status: 'succeeded', exitCode: 0, results: [], output: '', bindings: {} });
 const asked = (task: Partial<MachineTask> & Pick<MachineTask, 'kind'>): MachineTask => ({ projectId: null, ref: 'asked-1', ...task });
 
@@ -88,6 +89,9 @@ beforeEach(async () => {
   invalidateDeviceAuthority();
 });
 afterEach(() => { vi.restoreAllMocks(); });
+
+/** The refusals an Owner finds in the audit log. */
+const refusals = async () => (await env.AUDIT_LOG.getByName(env.ACCOUNT_ID).list({ filter: {}, scope: { kind: 'all' }, cursor: null, limit: 200 })).rows.filter((row) => row.action === 'machine.refused');
 
 describe('a team machine’s key in a project the machine has no work from', () => {
   /** What the machine's release asks about one workspace and its project. */
@@ -144,7 +148,7 @@ describe('a team machine’s key in a project the machine has no work from', () 
     const open = Object.entries(TEAM_MACHINE_RULES).filter(([, rule]) => rule({ projectId: STOREFRONT, workspaceId: TILL, spaceId: TILL, repository: `project-${STOREFRONT}`, input: configure }).needs === 'own').map(([operation]) => operation).sort();
     expect(open).toEqual([
       'browser.pair', 'catalog.machine.list', 'catalog.machine.put', 'data.get', 'data.head', 'deploy.launcherStarted', 'deploy.machineApplied', 'deploy.machineChannelApplied', 'deploy.machineProtocol', 'deploy.status',
-      'devices.list', 'lfs.release', 'project.environment.retired', 'project.routes.release', 'runtime.assignments', 'runtime.checkouts.retired', 'runtime.mcp.call', 'runtime.mcp.test', 'settings.get', 'settings.git.get', 'settings.subscribe',
+      'devices.list', 'lfs.release', 'project.routes.release', 'runtime.assignments', 'runtime.checkouts.retired', 'runtime.mcp.call', 'runtime.mcp.test', 'settings.get', 'settings.git.get', 'settings.subscribe',
     ]);
   });
 
@@ -171,14 +175,66 @@ describe('a team machine’s key in a project the machine has no work from', () 
     const annex = 'storefront-annex';
     for (let asks = 0; asks < 3; asks++) await expect(team.authority.getProject(annex)).rejects.toThrow(NO_WORK);
     await expect(clients('rack').authority.launchRelease('f'.repeat(40), ['worker'])).rejects.toThrow('Nobody asked rack to launch a release');
-    const rows = async () => (await env.AUDIT_LOG.getByName(env.ACCOUNT_ID).list({ filter: {}, scope: { kind: 'all' }, cursor: null, limit: 100 })).rows.filter((row) => row.action === 'machine.refused');
-    await vi.waitFor(async () => expect(await rows()).toHaveLength(2));
-    const read = (await rows()).find((row) => row.projectId === annex), launch = (await rows()).find((row) => row.projectId === null);
+    await vi.waitFor(async () => expect(await refusals()).toHaveLength(2));
+    const read = (await refusals()).find((row) => row.projectId === annex), launch = (await refusals()).find((row) => row.projectId === null);
     if (!launch || !read) throw new Error('The refusals were not recorded');
     expect(read.detail).toMatchObject({ machine: 'team-mac', machineId: 'team-mac', operation: 'project.get' });
     const names = { person: (id: string) => id, project: () => 'Storefront Annex', projectRole: (id: string) => id };
     expect(auditSentence(read, names).text).toBe('Refused team-mac (project.get) in Storefront Annex: team-mac has no work from this project, so its key does not reach it. Whoever holds one of its workspaces can attach the machine on the workspace’s page.');
     expect(auditSentence(launch, names).text).toContain('Nobody asked rack to launch a release');
+  });
+
+  it('is in the audit log whichever check answers it, by workspace and by reason', async () => {
+    const texts = async (operation: string) => (await refusals()).filter((row) => row.detail.operation === operation).map((row) => `${row.projectId}/${row.workspaceId}: ${String(row.detail.why)}`).sort();
+    const till = { projectId: STOREFRONT, workspaceId: TILL };
+    await expect(team.call('runtime.repository.credentials', { ...till, scope: 'read' })).rejects.toThrow('current checkout ownership');
+    await expect(team.call('runtime.snapshot', till)).rejects.toThrow('no active assignment');
+    await expect(team.call('runtime.snapshot', { projectId: STOREFRONT, workspaceId: 'proofing-ws' })).rejects.toThrow();
+    for (const workspaceId of ['cooling-ws', 'resting-ws']) await expect(team.authority.mutateLifecycleState(STOREFRONT, workspaceId, { op: 'cancel', runId: 'no-such-run' })).rejects.toThrow('team-mac has no work from this workspace');
+    const drive = `accounts/${env.ACCOUNT_ID}/artifacts/space:${TILL}/sha256/${'0'.repeat(64)}`;
+    const signed = createSignedControlRequest({ userId: env.ACCOUNT_ID, machineId: 'team-mac', operation: 'data.get', payload: { key: drive, ...till }, signingPrivateKey: keyOf('team-mac') });
+    expect((await worker.fetch(new Request(`https://auth.test/v1/data/${drive.split('/').map(encodeURIComponent).join('/')}`, { headers: { 'x-gitspace-control': btoa(JSON.stringify(signed)) } }), env)).status).toBe(403);
+    // Attached, it is refused other things, for other reasons.
+    const place = await attach('team-mac', OVEN, TIMERS);
+    const secret = (principalId: string | null) => team.authority.materializeProjectSecrets(OVEN, ['OVEN_KEY'], LABELS, { principalId, channel: 'script', purpose: 'logged' });
+    await expect(secret(null)).rejects.toThrow(NO_WORK);
+    await attach('team-mac', OVEN, LABELS);
+    await team.authority.mutateLifecycleState(OVEN, LABELS, configure);
+    await expect(secret(null)).rejects.toThrow('runs no setup or script here now');
+    await expect(secret('p-mina')).rejects.toThrow('runs nothing here now');
+    await expect(team.call('runtime.repository.originAccess', { ...place, generation: place.generation + 7 })).rejects.toThrow('current assigned checkout');
+    // What can't be read refuses nothing.
+    await expect(team.call('runtime.repository.originAccess', { ...place, generation: 'two' })).rejects.toThrow();
+    await vi.waitFor(async () => {
+      expect(await texts('runtime.repository.credentials')).toEqual([`${STOREFRONT}/${TILL}: Repository lease requires current checkout ownership`]);
+      expect(await texts('runtime.snapshot')).toEqual([expect.stringContaining(`${STOREFRONT}/proofing-ws: `), `${STOREFRONT}/${TILL}: Machine has no active assignment in this workspace`]);
+      expect(await texts('project.environment.mutate')).toEqual(expect.arrayContaining(['cooling-ws', 'resting-ws'].map((workspaceId) => expect.stringContaining(`${STOREFRONT}/${workspaceId}: team-mac has no work`))));
+      expect(await texts('data.get')).toEqual([`${STOREFRONT}/${TILL}: This machine has no checkout of the workspace`]);
+      expect(await texts('secrets.materialize')).toEqual(expect.arrayContaining([expect.stringContaining(`${OVEN}/${LABELS}: team-mac has no work`), expect.stringContaining(`${OVEN}/${LABELS}: team-mac runs no setup`), expect.stringContaining(`${OVEN}/${LABELS}: team-mac runs nothing`)]));
+      expect(await texts('runtime.repository.originAccess')).toEqual([`${OVEN}/${TIMERS}: Origin access requires a current assigned checkout`]);
+    });
+  });
+
+  it('fills no more than twenty rows a day for one operation, however many things it asks for, and the last says so', async () => {
+    for (let asks = 0; asks < 25; asks++) await expect(team.authority.listProjectMcpGrants(`loop-${asks}`)).rejects.toThrow(NO_WORK);
+    const looped = async () => (await refusals()).filter((row) => row.detail.operation === 'project.mcp.grants.list' && row.projectId?.startsWith('loop-'));
+    await vi.waitFor(async () => expect((await looped()).filter((row) => row.detail.last === 'true')).toHaveLength(1));
+    expect((await looped()).length).toBeLessThanOrEqual(20);
+    const last = (await looped()).find((row) => row.detail.last === 'true');
+    expect(last && auditSentence(last, { person: (id) => id, project: (id) => id, projectRole: (id) => id }).text).toContain('Its further refusals of this operation today are not listed.');
+    // Another operation still has its own.
+    await expect(team.authority.listHostedRoutes('loop-routes')).rejects.toThrow(NO_WORK);
+    await vi.waitFor(async () => expect((await refusals()).some((row) => row.projectId === 'loop-routes')).toBe(true));
+  });
+
+  it('is in the audit log when the key itself lacks what the request takes', async () => {
+    await vault().registerDevice(signCredentialAuthorityGrant({
+      version: 1, userId: env.ACCOUNT_ID, machineId: 'rack', generation: 2, capabilities: ['storage.access'],
+      signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(keyOf('rack'))), exchangePublicKey: credentialProtocolBase64.encode(x25519.getPublicKey(keyOf('rack'))),
+    }, tenantRootPrivateKey));
+    invalidateDeviceAuthority();
+    await expect(clients('rack').authority.listMachineDefinitions()).rejects.toThrow('Device lacks space.control');
+    await vi.waitFor(async () => expect((await refusals()).map((row) => [row.detail.machineId, row.detail.operation, row.detail.why])).toContainEqual(['rack', 'catalog.machine.list', 'Device lacks space.control']));
   });
 });
 
@@ -201,6 +257,8 @@ describe('what a team machine does without an attachment', () => {
     // The code has the machine read the key there is, as when two machines made one at once.
     for (const expectedGeneration of [0, 1]) await expect(clients('rack').authority.updateGitIdentity({ ...key('B'), expectedGeneration })).rejects.toMatchObject({ code: 'SETTINGS_CONFLICT' });
     expect(await clients('rack').authority.getGitIdentity()).toMatchObject({ fingerprint: key('A').fingerprint });
+    // One made at the same time is no attempt to replace it; the other is, and is in the log.
+    await vi.waitFor(async () => expect((await refusals()).filter((row) => row.detail.operation === 'settings.git.update').map((row) => row.detail.why)).toEqual(['The team has an SSH key already, and a machine does not replace it.']));
   });
 
   it('sets up its first checkout before it is ready, using secrets only while its own run does', async () => {
@@ -221,17 +279,22 @@ describe('what a team machine does without an attachment', () => {
     await expect(materialize()).rejects.toThrow('team-mac runs no setup or script here now');
   });
 
-  it('after a detach ends its run, lets go of its URLs, and reads what cleaning the checkout up takes, and no more', async () => {
+  it('after a detach ends its run, lets go of its URLs, and reads that run and no more', async () => {
+    const oven = { projectId: OVEN, workspaceId: TIMERS };
     const place = await attach('team-mac', OVEN, TIMERS);
     await team.authority.mutateLifecycleState(OVEN, TIMERS, configure);
-    await team.authority.mutateLifecycleState(OVEN, TIMERS, claim('setup', place));
+    await space(TIMERS).mutateLifecycleState(oven, { op: 'value', scope: 'workspace', name: 'OVEN_HEAT', value: '240' }, { machineId: 'maya-browser', actorId: env.ACCOUNT_ID, kind: 'client', lifecycleControl: true });
+    expect(await team.authority.mutateLifecycleState(OVEN, TIMERS, claim('setup', place))).toMatchObject({ values: { workspace: { OVEN_HEAT: '240' } } });
     await team.authority.mutateLifecycleState(OVEN, TIMERS, { op: 'start', runId: 'setup' });
     await space(TIMERS).runtimeAttachmentDetachRequest(place);
-    await team.authority.mutateLifecycleState(OVEN, TIMERS, { op: 'append', runId: 'setup', output: 'still baking' });
-    await team.authority.mutateLifecycleState(OVEN, TIMERS, finish('setup'));
-    await expect(team.authority.getLifecycleState(OVEN, TIMERS)).rejects.toThrow('no committed source in the cloud yet');
-    expect(await space(TIMERS).getLifecycleState({ projectId: OVEN, workspaceId: TIMERS })).toMatchObject({ runs: [{ id: 'setup', status: 'succeeded' }] });
-    expect(await team.authority.lifecycleRetiredAt(OVEN)).toBeNull();
+    const own = (status: string) => ({ ...emptyLifecycleState(OVEN, TIMERS), revision: expect.any(Number), runs: [expect.objectContaining({ id: 'setup', status })] });
+    expect(await team.authority.mutateLifecycleState(OVEN, TIMERS, { op: 'append', runId: 'setup', output: 'still baking' })).toEqual(own('running'));
+    expect(await team.authority.getLifecycleState(OVEN, TIMERS)).toEqual(own('running'));
+    expect(await team.authority.mutateLifecycleState(OVEN, TIMERS, finish('setup'))).toEqual(own('succeeded'));
+    expect(await team.authority.getLifecycleState(OVEN, TIMERS)).toEqual(own('succeeded'));
+    // Not another machine's, nor a time only cleaning up takes.
+    await expect(clients('rack').authority.getLifecycleState(OVEN, TIMERS)).rejects.toThrow('rack has no work');
+    await expect(team.authority.lifecycleRetiredAt(OVEN)).rejects.toThrow(NO_WORK);
     expect(await team.authority.releaseHostedRoute(OVEN, `web--${TIMERS}--${env.TENANT_ID}-srv.gssh.dev`, 1)).toBe(false);
     // Its own detach, said again, reaches the workspace, which says it is over.
     await expect(team.call('runtime.detach', place)).rejects.toThrow('Machine has no active assignment in this workspace');
@@ -240,6 +303,52 @@ describe('what a team machine does without an attachment', () => {
     await expect(team.call('runtime.repository.credentials', { projectId: OVEN, workspaceId: TIMERS, scope: 'write' })).rejects.toThrow('current checkout ownership');
     await attach('team-mac', OVEN, TIMERS);
     expect(await team.call('runtime.repository.credentials', { projectId: OVEN, workspaceId: TIMERS, scope: 'write' })).toEqual(lease);
+  });
+
+  it('cleans up the checkout of a retired workspace, reading whether its resources stand, and nothing once it has', async () => {
+    const place = await attach('team-mac', OVEN, TIMERS);
+    await space(TIMERS).runtimeAttachmentDetachRequest(place);
+    const ask = (...workspaceIds: string[]) => team.call('runtime.checkouts.retired', { machineId: 'team-mac', checkouts: workspaceIds.map((workspaceId) => ({ projectId: OVEN, workspaceId })) });
+    // Active still: nothing to clean up, whatever it asks.
+    expect(await ask(TIMERS)).toEqual({ retired: [] });
+    await expect(team.authority.getLifecycleState(OVEN, TIMERS)).rejects.toThrow(NO_WORK);
+    vi.spyOn(ProjectAuthorityDO.prototype, 'retiredWorkspaces').mockImplementation((workspaceIds) => [...workspaceIds]);
+    expect(await ask(TIMERS, LABELS)).toEqual({ retired: [TIMERS, LABELS] });
+    expect(await team.authority.getLifecycleState(OVEN, TIMERS)).toEqual({ ...emptyLifecycleState(OVEN, TIMERS), revision: expect.any(Number) });
+    expect(await team.authority.lifecycleRetiredAt(OVEN)).toBeNull();
+    // It never had a checkout of the other, and rack asked about none.
+    await expect(team.authority.getLifecycleState(OVEN, LABELS)).rejects.toThrow(NO_WORK);
+    await expect(clients('rack').authority.lifecycleRetiredAt(OVEN)).rejects.toThrow('rack has no work');
+    // Cleaning up is no work it was asked for in the project.
+    expect((await catalog().machineAdmission('team-mac'))?.tasks).toEqual([]);
+    // The checkout is gone, so its next ask leaves it out.
+    expect(await ask()).toEqual({ retired: [] });
+    await expect(team.authority.getLifecycleState(OVEN, TIMERS)).rejects.toThrow(NO_WORK);
+    await expect(team.authority.lifecycleRetiredAt(OVEN)).rejects.toThrow(NO_WORK);
+    // Or it never asks again.
+    await ask(TIMERS);
+    await runInDurableObject(catalog(), (_instance, state) => { state.storage.sql.exec("UPDATE machine_tasks SET expires_at=? WHERE kind='cleanup'", Date.now() - 1); });
+    await expect(team.authority.getLifecycleState(OVEN, TIMERS)).rejects.toThrow(NO_WORK);
+  });
+
+  it('reads the whole environment while it is attached, also when the fleet’s list lost its row', async () => {
+    await attach('team-mac', OVEN, TIMERS);
+    expect((await catalog().machineAdmission('team-mac'))?.workspaces).toHaveLength(1);
+    await runInDurableObject(catalog(), (_instance, state) => { state.storage.sql.exec('DELETE FROM machine_workspaces'); });
+    await expect(team.authority.getLifecycleState(OVEN, TIMERS)).rejects.toThrow('no committed source in the cloud yet');
+  });
+
+  it('no longer reads its run an hour after that ended', async () => {
+    const place = await attach('team-mac', OVEN, TIMERS);
+    await team.authority.mutateLifecycleState(OVEN, TIMERS, configure);
+    await team.authority.mutateLifecycleState(OVEN, TIMERS, claim('setup', place));
+    await team.authority.mutateLifecycleState(OVEN, TIMERS, { op: 'start', runId: 'setup' });
+    await team.authority.mutateLifecycleState(OVEN, TIMERS, finish('setup'));
+    await space(TIMERS).runtimeAttachmentDetachRequest(place);
+    expect(await team.authority.getLifecycleState(OVEN, TIMERS)).toMatchObject({ runs: [{ id: 'setup' }] });
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now + 61 * 60_000);
+    await expect(team.authority.getLifecycleState(OVEN, TIMERS)).rejects.toThrow(NO_WORK);
   });
 
   it('copies a project in, and reads its origin, only while someone asked it to, and only that project', async () => {
@@ -296,23 +405,43 @@ describe('what a team machine does without an attachment', () => {
 });
 
 describe('whose secrets a machine’s run uses', () => {
-  it('those of the person GitSpace sent it the run for, and of no one else it names', async () => {
+  it('those of the person GitSpace sent it the run for, while that run is active, and of no one else it names', async () => {
     const place = await attach('team-mac', OVEN, TIMERS);
     const as = (principalId: string) => team.authority.materializeProjectSecrets(OVEN, ['OVEN_KEY'], TIMERS, { principalId, channel: 'script', purpose: 'checks' });
-    const send = (tool: string, principalId: string, machineId: string, expiresAt: number) => runInDurableObject(space(TIMERS), (_instance, state) => {
+    const send = (tool: string, runId: string, machineId = 'team-mac', expiresAt = Date.parse('2099-01-02T00:00:00.000Z')) => runInDurableObject(space(TIMERS), (_instance, state) => {
       const attemptId = crypto.randomUUID();
-      const dispatch = RuntimeToolDispatchSchema.parse({ version: 1, ...place, machineId, conversationId: 'conversation', conversationKind: 'main', taskId: 'task', requestId: attemptId, attemptId, principal: { principalId, git: null }, tool, args: tool === 'bash' ? { command: 'bake' } : { runId: attemptId, phase: 'checks' }, deadlineAt: '2099-01-01T00:00:00.000Z', replay: 'unsafe' });
+      const dispatch = RuntimeToolDispatchSchema.parse({ version: 1, ...place, machineId, conversationId: 'conversation', conversationKind: 'main', taskId: 'task', requestId: attemptId, attemptId, principal: { principalId: 'p-mina', git: null }, tool, args: tool === 'bash' ? { command: 'bake', runId } : { runId, phase: 'machine/prepare' }, deadlineAt: '2099-01-01T00:00:00.000Z', replay: 'unsafe' });
       state.storage.sql.exec('INSERT INTO runtime_host_dispatch(id, dispatch, expires_at) VALUES (?, ?, ?)', attemptId, JSON.stringify(dispatch), expiresAt);
     });
-    const later = Date.parse('2099-01-02T00:00:00.000Z');
-    // A command of Mina's, a run of hers sent to another machine, and one long over are no run of hers here.
-    await send('bash', 'p-mina', 'team-mac', later);
-    await send('lifecycle', 'p-mina', 'rack', later);
-    await send('lifecycle', 'p-mina', 'team-mac', Date.now() - 1);
-    await expect(as('p-mina')).rejects.toThrow('GitSpace sent team-mac no run here for the person it named');
-    await send('lifecycle', 'p-mina', 'team-mac', later);
+    const NOT_NOW = 'team-mac runs nothing here now that GitSpace sent it for the person it named';
+    const run = async (runId: string) => expect(await team.authority.mutateLifecycleState(OVEN, TIMERS, claim(runId, place, true))).toMatchObject({ claim: { status: 'claimed' } });
+    const end = async (runId: string) => { for (const input of [{ op: 'start', runId } as const, finish(runId)]) await team.authority.mutateLifecycleState(OVEN, TIMERS, input); };
+    await team.authority.mutateLifecycleState(OVEN, TIMERS, configure);
+    // A command of Mina's, a run of hers sent to another machine, and one no longer kept are no run of hers here.
+    await send('bash', 'by-bash');
+    await send('lifecycle', 'at-rack', 'rack');
+    await send('lifecycle', 'long-over', 'team-mac', Date.now() - 1);
+    for (const runId of ['by-bash', 'at-rack', 'long-over', 'its-own']) {
+      await run(runId);
+      await expect(as('p-mina')).rejects.toThrow(NOT_NOW);
+      await end(runId);
+    }
+    // Sent and not begun, running, and over.
+    await send('lifecycle', 'baking');
+    await expect(as('p-mina')).rejects.toThrow(NOT_NOW);
+    await run('baking');
     expect(await as('p-mina')).toEqual({ OVEN_KEY: 'oven-value' });
-    await expect(as(env.ACCOUNT_ID)).rejects.toThrow('GitSpace sent team-mac no run here for the person it named');
+    await expect(as(env.ACCOUNT_ID)).rejects.toThrow(NOT_NOW);
+    await end('baking');
+    await expect(as('p-mina')).rejects.toThrow(NOT_NOW);
+    // A phase that prepares for a run runs before it, and none does for a run that is over.
+    await send('lifecycle', 'icing');
+    await run('icing:machine-prepare');
+    expect(await as('p-mina')).toEqual({ OVEN_KEY: 'oven-value' });
+    await end('icing:machine-prepare');
+    await expect(as('p-mina')).rejects.toThrow(NOT_NOW);
+    await run('baking:machine-prepare');
+    await expect(as('p-mina')).rejects.toThrow(NOT_NOW);
   });
 });
 

@@ -216,6 +216,7 @@ async function currentMachineAuthority(
   });
   if (result.status === 'ok') return null;
   const { code, message } = result.error;
+  if (code === 'ACCESS_DENIED' || code === MACHINE_ACCESS_DENIED) recordMachineRefusal(env, { id: grant.grant.machineId, label: grant.grant.machineId }, { operation: 'relay' }, message);
   if (code === DEVICE_AUTHORITY_UNAVAILABLE || code === 'ACCOUNT_AUTHORITY_UNAVAILABLE') return jsonError(503, code, message);
   if (code === 'ACCOUNT_UNAVAILABLE' || code === MACHINE_ACCESS_DENIED) return jsonError(403, code, message);
   return jsonError(401, 'MACHINE_GRANT_REJECTED', message);
@@ -307,7 +308,7 @@ async function authorizedMachineRequest(request: Request, env: Env, machineId: s
   if (machineId !== null) return null;
   const rejected = await currentMachineAuthority(env, signedGrant, 'storage.access');
   if (rejected) return rejected;
-  const standing = await machineStanding(env, grant.machineId);
+  const standing = await machineStanding(env, grant.machineId, { operation: 'relay' });
   return standing.status === 'error' ? machineRefusalResponse(standing.error) : null;
 }
 
@@ -890,7 +891,7 @@ export class UserRelayDO extends BudgetedDurableObject {
     if (machineGrant) {
       const rejected = await currentMachineAuthority(this.env, machineGrant, 'space.control');
       if (rejected || authorizedUntil <= Date.now()) return rejected ?? jsonError(401, 'MACHINE_GRANT_REJECTED', 'Machine grant has expired');
-      const standing = await machineStanding(this.env, machineGrant.grant.machineId);
+      const standing = await machineStanding(this.env, machineGrant.grant.machineId, { operation: 'relay' });
       if (standing.status === 'error') return machineRefusalResponse(standing.error);
       owner = standing.value.owner?.principalId;
       const query = new URL(request.url).searchParams;
@@ -1292,37 +1293,39 @@ export default {
       let subjectPrefix: string;
       // Minting a workspace's token takes the project role `spaceApi.mintOidcToken` takes, the machine's owner's on a
       // person's own computer. A team machine mints for the workspaces it has work from.
-      let refusal: (projectId: string) => Promise<string | null> = async () => null;
+      let refusal: string | null = null;
+      // The index says whose the workspace is, opened yet or not; null for none.
+      const located = () => acrossRelease(() => accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).locateWorkspace(workspaceId, { principalId: env.ACCOUNT_ID, accountRole: 'owner' }));
+      let projectId: string | null;
       if (machineId) {
         const auth = await withDeviceAuthority(env, (view, now) => view.authorizeMachineRelay(request.headers.get('authorization'), `POST\n${url.pathname}${url.search}`, machineId, now));
         if (auth.status === 'error') return Response.json(auth, { status: auth.error.code === DEVICE_AUTHORITY_UNAVAILABLE ? 503 : 401 });
-        const standing = await machineStanding(env, machineId);
+        projectId = await located();
+        const ask = { operation: 'spaceApi.mintOidcToken', payload: { projectId, workspaceId } };
+        const standing = await machineStanding(env, machineId, ask);
         if (standing.status === 'error') return machineRefusalResponse(standing.error);
         const machine = standing.value;
-        refusal = async (projectId) => {
-          const why = machine.owner !== null ? await ownerProjectRefusal(env, machine.owner, projectId, 'automations.enable')
-            : hasWork(machine, projectId, workspaceId) ? null : noWork(machine, 'workspace');
-          if (why !== null) recordMachineRefusal(env, machine, 'spaceApi.mintOidcToken', projectId, why);
-          return why;
-        };
+        refusal = machine.owner !== null ? await ownerProjectRefusal(env, machine.owner, projectId, 'automations.enable')
+          : hasWork(machine, projectId, workspaceId) ? null : noWork(machine, 'workspace');
+        if (refusal !== null) recordMachineRefusal(env, machine, ask, refusal);
         subjectPrefix = `machine:${machineId}`;
       } else {
         const auth = await withDeviceAuthority(env, (view, now) => view.authorizeRequest({ header: request.headers.get('x-gitspace-device'), method: 'POST', target: `${url.pathname}${url.search}`, body: rawBytes, capabilities: ['rpc.write'], browserOnly: false, accountScope: true }, now));
         if (auth.status === 'error') return Response.json(auth, { status: auth.error.code === 'RPC_FORBIDDEN' ? 403 : auth.error.code === DEVICE_AUTHORITY_UNAVAILABLE ? 503 : 401 });
+        projectId = await located();
         const viewer: ProjectViewer = { principalId: auth.value.principalId, accountRole: auth.value.accountRole };
-        if (viewer.accountRole !== 'owner') refusal = async (projectId) => projectRefusal(await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).projectAccess(viewer, projectId), 'automations.enable');
+        if (viewer.accountRole !== 'owner' && projectId !== null) refusal = projectRefusal(await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).projectAccess(viewer, projectId), 'automations.enable');
         subjectPrefix = `device:${auth.value.device.deviceId}`;
       }
+      if (refusal !== null) return jsonError(403, 'PROJECT_ROLE_FORBIDDEN', refusal);
+      if (projectId === null) return jsonError(404, 'WORKSPACE_NOT_FOUND', 'This team has no such workspace');
       let parsedBody: { subject?: string; audience?: string; ttlSeconds?: number; scopes?: string[] } = {};
       if (rawBytes.byteLength > 0) {
         try { parsedBody = z.object({ subject: z.string().min(1).max(120).optional(), audience: z.string().min(1).max(200).optional(), ttlSeconds: z.number().int().min(60).max(3_600).optional(), scopes: z.array(z.string().min(1).max(80)).max(16).optional() }).parse(JSON.parse(new TextDecoder().decode(rawBytes))); }
         catch { return jsonError(400, 'INVALID_REQUEST', 'Invalid OIDC token request JSON'); }
       }
       const space = accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${workspaceId}`);
-      const view = JSON.parse(await space.spaceApiView()) as { projectId: string };
-      const refused = await refusal(view.projectId);
-      if (refused !== null) return jsonError(403, 'PROJECT_ROLE_FORBIDDEN', refused);
-      const grant = await space.spaceApiMintOidcToken({ projectId: view.projectId, workspaceId }, {
+      const grant = await space.spaceApiMintOidcToken({ projectId, workspaceId }, {
         issuer: url.origin,
         subject: parsedBody.subject ? `workspace:${workspaceId}:${parsedBody.subject}` : `workspace:${workspaceId}:${subjectPrefix}`,
         ...(parsedBody.audience ? { audience: parsedBody.audience } : {}),
@@ -1668,7 +1671,7 @@ export default {
       const target = `${request.method}\n${url.pathname}${url.search}`;
       const auth = await withDeviceAuthority(env, (view, now) => view.authorizeMachineRelay(request.headers.get('authorization'), target, machineId, now));
       if (auth.status === 'error') return Response.json(auth, { status: auth.error.code === DEVICE_AUTHORITY_UNAVAILABLE ? 503 : 401 });
-      const standing = await machineStanding(env, machineId);
+      const standing = await machineStanding(env, machineId, { operation: url.pathname.endsWith('/trust') ? 'services.trust' : 'services.fetch' });
       if (standing.status === 'error') return machineRefusalResponse(standing.error);
       if (url.pathname.endsWith('/trust')) return Response.json(await accountObject(env.ACCOUNT_STATE, env.ACCOUNT_ID).browserTrust());
       const targetUrl = url.searchParams.get('url');
@@ -1679,7 +1682,7 @@ export default {
       const hostname = URL.canParse(targetUrl) ? new URL(targetUrl).hostname : '';
       const service = machine.owner === null ? await machineService(env, machine, hostname) : await visibleService(env, machine.owner, hostname);
       if (service === null) {
-        recordMachineRefusal(env, machine, 'services.fetch', null, NO_SUCH_SERVICE);
+        recordMachineRefusal(env, machine, { operation: 'services.fetch' }, hostname === '' ? NO_SUCH_SERVICE : `${NO_SUCH_SERVICE} (${hostname.slice(0, 253)})`);
         return jsonError(404, 'SERVICE_ROUTE_NOT_FOUND', NO_SUCH_SERVICE);
       }
       const headers = new Headers(request.headers);

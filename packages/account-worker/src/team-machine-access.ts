@@ -19,14 +19,12 @@ type Payload = Readonly<Record<string, unknown>>;
  * - `handled`: nothing more here. The handler checks the machine's attachment, its run or its request itself.
  * - `work`: the machine has work from the project (and from `workspaceId`, when named), or was asked for one of `tasks`
  *   there.
- * - `held`: as `work`, or the machine was attached to the workspace before: what it needs to clean its checkout up.
  * - `launch`: someone asked it to launch a release, and that launch still runs.
  * - `person`: no team machine; `why` tells what to do instead.
  */
 type TeamRule =
   | { readonly needs: 'own' | 'handled' | 'launch' }
   | { readonly needs: 'work'; readonly projectId: unknown; readonly workspaceId?: unknown; readonly tasks?: readonly MachineTaskKind[] }
-  | { readonly needs: 'held'; readonly projectId: unknown; readonly workspaceId: unknown }
   | { readonly needs: 'person'; readonly why: string };
 type TeamRuleOf = (payload: Payload) => TeamRule;
 
@@ -38,7 +36,7 @@ const inWorkspace = (field: 'workspaceId' | 'spaceId'): TeamRuleOf => (payload) 
 const signedInOnly: TeamRuleOf = () => ({ needs: 'person', why: 'Prompts, answers and session changes come from a signed-in person: use GitSpace in the browser or an MCP client.' });
 const sourceOnly: TeamRuleOf = () => ({ needs: 'person', why: 'This is for whoever manages GitSpace’s source: run it on an Owner’s own computer.' });
 
-/** An LFS object is its project's. A drive's or workspace's needs the machine's checkout of it (`dataScopeDenied`). Any
+/** An LFS object is its project's. A drive's or workspace's needs the machine's checkout of it (`dataScopeRefusal`). Any
  * other name is a release's file: every machine reads those, and one is written only for a launch. */
 function object(access: 'read' | 'write'): TeamRuleOf {
   return (payload) => {
@@ -64,14 +62,14 @@ export const TEAM_MACHINE_RULES: Readonly<Record<ControlOperation, TeamRuleOf>> 
   'mcp.audit.append': (payload) => typeof payload.projectId === 'string' ? inProject('mcp')(payload) : own(payload),
   'project.get': inProject('copy', 'origin'),
   'project.base.update': inProject('copy'),
-  'project.environment.get': (payload) => ({ needs: 'held', projectId: payload.projectId, workspaceId: payload.spaceId }),
+  // The runs and state it needs once its attachment is gone: `SpaceAuthorityDO.releasedLifecycleState`.
+  'project.environment.get': handled,
   'project.environment.mutate': lifecycle,
   'project.environment.runLog': inWorkspace('spaceId'),
   'project.environment.revision': inProject(),
   'project.environment.profiles': inProject(),
   'project.environment.signedCallers': inProject(),
-  // A time, read with `project.environment.get` to clean a checkout up.
-  'project.environment.retired': own,
+  'project.environment.retired': handled,
   'project.workspaces.list': inProject(),
   'project.mcp.grants.list': inProject('mcp'),
   'project.routes.list': inProject(),
@@ -144,19 +142,13 @@ export function hasWork(machine: Pick<MachineWork, 'workspaces'>, projectId: unk
   return machine.workspaces.some((held) => held.projectId === projectId && (workspaceId === undefined || held.workspaceId === workspaceId));
 }
 
-async function wasAttached(env: Env, machineId: string, projectId: unknown, workspaceId: unknown): Promise<boolean> {
-  if (typeof projectId !== 'string' || typeof workspaceId !== 'string') return false;
-  const attachments = await accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${workspaceId}`).runtimeAttachmentRecords({ projectId, workspaceId });
-  return attachments.some((item) => item.machineId === machineId);
-}
-
 /** Why `machine` has nothing to do in the project or workspace, as its people read it. */
 export function noWork(machine: Pick<MachineWork, 'label'>, place: 'project' | 'workspace'): string {
   return `${machine.label} has no work from this ${place}, so its key does not reach it. Whoever holds ${place === 'workspace' ? 'the workspace' : 'one of its workspaces'} can attach the machine on the workspace’s page.`;
 }
 
 /** Why a team machine may not make `request`, or null. */
-export async function teamMachineRefusal(env: Env, machine: MachineWork, request: Pick<SignedControlRequest, 'operation' | 'payload'>): Promise<string | null> {
+export function teamMachineRefusal(machine: MachineWork, request: Pick<SignedControlRequest, 'operation' | 'payload'>): string | null {
   const rule = TEAM_MACHINE_RULES[request.operation](request.payload);
   switch (rule.needs) {
     case 'own':
@@ -170,6 +162,5 @@ export async function teamMachineRefusal(env: Env, machine: MachineWork, request
       if (named ? typeof rule.workspaceId === 'string' && hasWork(machine, projectId, rule.workspaceId) : hasWork(machine, projectId)) return null;
       return machine.tasks.some((task) => tasks.includes(task.kind) && task.projectId === projectId) ? null : noWork(machine, named ? 'workspace' : 'project');
     }
-    case 'held': return hasWork(machine, rule.projectId, rule.workspaceId) || await wasAttached(env, machine.id, rule.projectId, rule.workspaceId) ? null : noWork(machine, 'workspace');
   }
 }

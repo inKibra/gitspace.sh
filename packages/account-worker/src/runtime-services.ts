@@ -163,11 +163,12 @@ export function savedToolDispatch(storage: DurableObjectStorage, attemptId: stri
   return row ? RuntimeToolDispatchSchema.parse(JSON.parse(row.dispatch)) : null;
 }
 
-/** Whether a kept dispatch sent `machineId` a lifecycle run asked for by `principalId`. */
-export function sentLifecycleFor(storage: DurableObjectStorage, machineId: string, principalId: string): boolean {
-  return storage.sql.exec(
-    "SELECT 1 FROM runtime_host_dispatch WHERE expires_at>=? AND json_extract(dispatch,'$.tool')='lifecycle' AND json_extract(dispatch,'$.machineId')=? AND json_extract(dispatch,'$.principal.principalId')=? LIMIT 1", Date.now(), machineId, principalId,
-  ).toArray().length > 0;
+/** The lifecycle runs kept dispatches sent `machineId` for `principalId`, by their ids. A dispatch is kept long after its
+ * run ended (`DISPATCH_KEEP_MS`). */
+export function sentLifecycleRuns(storage: DurableObjectStorage, machineId: string, principalId: string): string[] {
+  return storage.sql.exec<{ run: string }>(
+    "SELECT json_extract(dispatch,'$.args.runId') AS run FROM runtime_host_dispatch WHERE expires_at>=? AND json_extract(dispatch,'$.tool')='lifecycle' AND json_extract(dispatch,'$.machineId')=? AND json_extract(dispatch,'$.principal.principalId')=?", Date.now(), machineId, principalId,
+  ).toArray().map(row => row.run);
 }
 
 /** A call this workspace sent a machine hosting an MCP server (`runtime_mcp_host_calls`), claimed by that machine once

@@ -1,13 +1,15 @@
 // What a computer may ask of the account with its own key. Anyone on the team may pair their own computer, whose key is
 // then on their disk, so a request from a person's own computer may do only what that person may do in the web app. A
-// team machine is no one's own: it reaches the projects it has work from (`team-machine-access.ts`). Every refusal is a
-// row of the audit log.
+// team machine is no one's own: it reaches the projects it has work from (`team-machine-access.ts`). Every refusal of a
+// machine's key is a row of the audit log, whichever check answers it: this gate (`admitMachine`), a route's own check
+// (`MachineRefusal`), or anything else that failed for a team machine outside its work (`recordFailedAsk`).
 import { waitUntil } from 'cloudflare:workers';
 import { deviceGrantDependency, type ControlOperation, type DeviceGrantRecord, type SignedControlRequest } from '@gitspace/protocol';
 import { SYSTEM_ACTOR, auditEntry } from '@gitspace/protocol/audit';
-import { WORKSPACE_PAUSED_CODE } from '@gitspace/protocol/storage-breaker';
+import { WORKSPACE_PAUSED_CODE, isStorageQuarantined } from '@gitspace/protocol/storage-breaker';
 import { HANDLE_ENFORCED_PEOPLE, PROCEDURE_POLICY, ownComputerText, whyAccount, type AccountAction, type ProcedurePolicy, type ProjectAction } from '@gitspace/protocol/teams';
-import { LifecycleMutationSchema } from '@gitspace/protocol-environment';
+import { LifecycleMutationSchema, environmentFailure } from '@gitspace/protocol-environment';
+import { z } from 'zod';
 import { accountObject } from './account-objects.js';
 import type { CredentialVaultResult } from './application.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, DeviceVerifier, deviceAuthority, snapshotRegistry, withDeviceAuthority, type DeviceVerdict } from './device-authority.js';
@@ -15,7 +17,8 @@ import type { MachineAdmission } from './fleet-catalog.js';
 import type { ProjectViewer } from './project-authority.js';
 import { acrossRelease } from './release-worker.js';
 import { projectRefusal } from './runtime-access.js';
-import { teamMachineRefusal } from './team-machine-access.js';
+import { sha256Hex } from './service-tokens.js';
+import { hasWork, teamMachineRefusal } from './team-machine-access.js';
 import { tenantNamespace } from './tenant-store.js';
 
 /** The person or bot whose own computer a machine is, with their role on the team. */
@@ -197,15 +200,21 @@ export function machineOwner(view: Pick<DeviceVerifier, 'registry'>, principalId
 }
 
 /** The machine as the fleet catalog and the team know it now: refused when the catalog holds no such machine, or its
- * owner is not an active principal. Its credential was checked by the caller. One object call. */
-export async function machineStanding(env: Env, machineId: string): Promise<CredentialVaultResult<AdmittedMachine>> {
+ * owner is not an active principal, which is recorded as a refusal of `ask`. Its credential was checked by the caller.
+ * One object call. */
+export async function machineStanding(env: Env, machineId: string, ask: MachineAsk): Promise<CredentialVaultResult<AdmittedMachine>> {
   const entry = await acrossRelease(() => accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).machineAdmission(machineId));
-  if (entry === null) return { status: 'error', error: { code: MACHINE_ACCESS_DENIED, message: NOT_ENROLLED } };
+  if (entry === null) {
+    recordMachineRefusal(env, { id: machineId, label: machineId }, ask, NOT_ENROLLED);
+    return { status: 'error', error: { code: MACHINE_ACCESS_DENIED, message: NOT_ENROLLED } };
+  }
   const { label, owner, workspaces, tasks } = entry;
   const machine = { id: machineId, label, workspaces, tasks };
   if (owner === null) return { status: 'ok', value: { ...machine, owner: null } };
   const known = await withDeviceAuthority(env, (view) => machineOwner(view, owner, label));
-  return known.status === 'ok' ? { status: 'ok', value: { ...machine, owner: known.value } } : known;
+  if (known.status === 'ok') return { status: 'ok', value: { ...machine, owner: known.value } };
+  if (known.error.code === MACHINE_ACCESS_DENIED) recordMachineRefusal(env, machine, ask, known.error.message);
+  return known;
 }
 
 /** Why `owner` may not do `action` in project `projectId`, or null. An Owner leads every project and is not looked up. */
@@ -293,47 +302,100 @@ async function ruleRefusal(env: Env, machine: AdmittedMachine, owner: MachineOwn
   }
 }
 
-/** Refusals this isolate recorded, by their row's `uid`: a machine that asks again each minute appends once. */
+/** What a machine's key asked for. A signed request is one; a route without one names its own `operation`. */
+export interface MachineAsk { readonly operation: string; readonly payload?: Payload }
+
+/** The project and workspace a request is about, as its payload, or the object it names, says. */
+function placeOf({ payload = {} }: MachineAsk): { projectId: string | null; workspaceId: string | null } {
+  const { route, repository, key } = payload;
+  const object = typeof key === 'string' ? tenantNamespace(key) : null;
+  const first = (...named: unknown[]): string | null => {
+    const found = named.find((value) => typeof value === 'string' && value !== '');
+    return typeof found === 'string' ? found.slice(0, 256) : null;
+  };
+  return {
+    projectId: first(payload.projectId, object !== null && 'projectId' in object ? object.projectId : null),
+    workspaceId: first(
+      payload.workspaceId, payload.spaceId, z.object({ workspaceId: z.string() }).safeParse(route).data?.workspaceId,
+      typeof repository === 'string' && repository.startsWith('workspace-') ? repository.slice('workspace-'.length) : null,
+      object?.kind === 'space' ? object.spaceId : null,
+    ),
+  };
+}
+
+/** Refusals this isolate recorded, and the series of them the log takes no more of today: a machine that asks again each
+ * minute appends once, and one that asks for something else each time stops at `MACHINE_REFUSALS_A_DAY`. */
 const recorded = new Set<string>();
 const RECORDED_MAX = 2_000;
 
 /** Records why a machine was refused in the audit log, where an Owner or Admin finds it: one row a day for each machine,
- * operation and project. `machine`: its name, or its id when the fleet lacks it. In the background, best effort. */
-export function recordMachineRefusal(env: Env, machine: { readonly id: string; readonly label: string }, operation: string, projectId: unknown, why: string): void {
-  const project = typeof projectId === 'string' && projectId !== '' ? projectId.slice(0, 256) : null;
+ * operation, project, workspace and reason (`AccountAuditDO.appendMachineRefusal` limits them). `machine`: its name, or
+ * its id when the fleet lacks it. In the background, best effort. */
+export function recordMachineRefusal(env: Env, machine: { readonly id: string; readonly label: string }, ask: MachineAsk, why: string): void {
+  const { operation } = ask;
+  const { projectId, workspaceId } = placeOf(ask);
   const now = Date.now();
-  const uid = `machine.refused:${new Date(now).toISOString().slice(0, 10)}:${machine.id}:${operation}:${project ?? ''}`;
-  if (recorded.has(uid)) return;
+  const series = `machine.refused:${new Date(now).toISOString().slice(0, 10)}:${machine.id}:${operation}:`;
+  const refusal = `${series}${JSON.stringify([projectId, workspaceId, why])}`;
+  if (recorded.has(series) || recorded.has(refusal)) return;
   if (recorded.size >= RECORDED_MAX) recorded.clear();
-  recorded.add(uid);
-  const entry = auditEntry(uid, now, { actor: SYSTEM_ACTOR, action: 'machine.refused', subject: null, projectId: project, detail: { machine: machine.label, machineId: machine.id, operation, why } });
-  waitUntil(accountObject(env.AUDIT_LOG, env.ACCOUNT_ID).append([entry]).catch((error: unknown) => {
-    recorded.delete(uid);
+  recorded.add(refusal);
+  waitUntil((async () => {
+    const entry = auditEntry(`${series}${(await sha256Hex(refusal)).slice(0, 32)}`, now, {
+      actor: SYSTEM_ACTOR, action: 'machine.refused', subject: null, projectId, workspaceId,
+      detail: { machine: machine.label, machineId: machine.id, operation, workspace: workspaceId, why: why.slice(0, 1_024) },
+    });
+    if (!await accountObject(env.AUDIT_LOG, env.ACCOUNT_ID).appendMachineRefusal(entry, series)) recorded.add(series);
+  })().catch((error: unknown) => {
+    recorded.delete(refusal);
     console.error(JSON.stringify({ event: 'machine_refusal_unrecorded', machineId: machine.id, operation, message: error instanceof Error ? error.message : String(error) }));
   }));
 }
 
+/** A route's own check refused the machine: its attachment, its run or its request is not what it says. Answered as any
+ * failed request is, and recorded (`recordFailedAsk`). */
+export class MachineRefusal extends Error {}
+
+/** Whether an object failed by itself (a reset, an overload, a paused workspace), so what it threw decides nothing. */
+function isObjectFailure(error: unknown): boolean {
+  return isStorageQuarantined(error) || (error instanceof Error && (('retryable' in error && error.retryable === true) || ('overloaded' in error && error.overloaded === true)));
+}
+
+/** For a check another object makes: what it threw is why the machine is refused, unless the object itself failed. */
+export function refusedThere(error: unknown): never {
+  if (isObjectFailure(error) || !(error instanceof Error)) throw error;
+  throw new MachineRefusal(error.message);
+}
+
+/** Records a request that failed when that refused the machine: a check said so (`MachineRefusal`, an environment's
+ * `PermissionDenied`), or a team machine asked about a project or workspace it has no work from, whatever answered. A
+ * request that could not be read, and an object's own failure, refuse nothing. */
+export function recordFailedAsk(env: Env, machine: AdmittedMachine, ask: MachineAsk, error: unknown): void {
+  if (error instanceof z.ZodError || isObjectFailure(error)) return;
+  const failure = environmentFailure(error);
+  const { projectId, workspaceId } = placeOf(ask);
+  const outside = machine.owner === null && projectId !== null && !hasWork(machine, projectId, workspaceId ?? undefined) && !machine.tasks.some((task) => task.projectId === projectId);
+  if (!(error instanceof MachineRefusal) && failure?.code !== 'PermissionDenied' && !outside) return;
+  recordMachineRefusal(env, machine, ask, failure?.message ?? (error instanceof Error ? error.message : String(error)));
+}
+
 /** Admits a signed request whose signature, capability and clock `authorizeControl` accepted: the machine is in the
  * fleet catalog, and passes the operation's rule: a team machine's (`TEAM_MACHINE_RULES`), or on a person's own computer,
- * whose owner is an active principal, its owner's (`MACHINE_RULES`). A team machine costs one object call, and one more
- * to read a workspace it was detached from. */
+ * whose owner is an active principal, its owner's (`MACHINE_RULES`). A team machine costs one object call. */
 export async function admitMachine(env: Env, request: SignedControlRequest): Promise<CredentialVaultResult<AdmittedMachine>> {
-  const standing = await machineStanding(env, request.machineId);
-  if (standing.status === 'error') {
-    if (standing.error.code === MACHINE_ACCESS_DENIED) recordMachineRefusal(env, { id: request.machineId, label: request.machineId }, request.operation, request.payload.projectId, standing.error.message);
-    return standing;
-  }
+  const standing = await machineStanding(env, request.machineId, request);
+  if (standing.status === 'error') return standing;
   const machine = standing.value;
-  const why = machine.owner === null ? await teamMachineRefusal(env, machine, request)
+  const why = machine.owner === null ? teamMachineRefusal(machine, request)
     : await ruleRefusal(env, machine, machine.owner, MACHINE_RULES[request.operation](request.payload));
   if (why === null) return standing;
-  recordMachineRefusal(env, machine, request.operation, request.payload.projectId, why);
+  recordMachineRefusal(env, machine, request, why);
   return { status: 'error', error: { code: MACHINE_ACCESS_DENIED, message: why } };
 }
 
 /** Refuses a request its handler judged, and records why (`machineRefusalResponse`). */
 export function refuseMachine(env: Env, machine: AdmittedMachine, request: Pick<SignedControlRequest, 'operation' | 'payload'>, why: string): Response {
-  recordMachineRefusal(env, machine, request.operation, request.payload.projectId, why);
+  recordMachineRefusal(env, machine, request, why);
   return machineRefusalResponse({ code: MACHINE_ACCESS_DENIED, message: why }, request.operation);
 }
 

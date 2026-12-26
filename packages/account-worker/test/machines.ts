@@ -26,7 +26,8 @@ export async function askLaunch(machineId: string, release: string | null = null
   await env.FLEET_CATALOG.getByName(env.ACCOUNT_ID).beginMachineTask(machineId, { kind: 'launch', projectId: null, ref: crypto.randomUUID() }, release);
 }
 
-/** Keeps the dispatch of a lifecycle run the workspace sent `machineId` for `principalId`, whose secrets it then uses. */
+/** Sends `machineId` a lifecycle run for `principalId`, whose secrets it uses while the run, claimed here by the machine,
+ * is active. Runs sent for several people are one run here. */
 export async function sendRun(machineId: string, place: { projectId: string; workspaceId: string }, principalId: string): Promise<void> {
   const space = env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${place.workspaceId}`);
   await space.runtimeSnapshot(place);
@@ -34,8 +35,9 @@ export async function sendRun(machineId: string, place: { projectId: string; wor
     const attemptId = crypto.randomUUID();
     const dispatch = RuntimeToolDispatchSchema.parse({
       version: 1, ...place, machineId, attachmentId: 'attachment', generation: 1, conversationId: 'conversation', conversationKind: 'main', taskId: 'task', requestId: attemptId, attemptId,
-      principal: { principalId, git: null }, tool: 'lifecycle', args: { runId: attemptId, phase: 'checks' }, deadlineAt: '2099-01-01T00:00:00.000Z', replay: 'unsafe',
+      principal: { principalId, git: null }, tool: 'lifecycle', args: { runId: 'sent-run', phase: 'machine/prepare' }, deadlineAt: '2099-01-01T00:00:00.000Z', replay: 'unsafe',
     });
     state.storage.sql.exec('INSERT INTO runtime_host_dispatch(id, dispatch, expires_at) VALUES (?, ?, ?)', attemptId, JSON.stringify(dispatch), Date.parse('2099-01-02T00:00:00.000Z'));
   });
+  await space.mutateLifecycleState(place, { op: 'claim', runId: 'sent-run', phase: 'machine/prepare', profile: 'base', executionHashes: [], generation: null, rerun: false }, { machineId, actorId: machineId, kind: 'machine', lifecycleControl: false });
 }
