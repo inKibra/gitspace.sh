@@ -35,7 +35,7 @@ import { OpenedTrace } from './inspector/SyncedTraceTranscript.js';
 import type { InspectorDrive } from './inspector/DriveSurface.js';
 import { useWorkspaceIssues } from './inspector/useWorkspaceIssues.js';
 import { SpaceApiPanel } from './inspector/SpaceApiPanel.js';
-import { ACCOUNT_DIRECTORY_CHANGED, AUTOMATIONS_PROJECT_PARAM, AUTOMATIONS_RUN_PARAM, PEOPLE_PERSON_PARAM, PRODUCT_ROUTE_LABELS, SETTINGS_BOT_PARAM, automationsUrl, browserPluginsUrl, canonicalSettingsUrl, isGlobalView, leaveProjectSettings, leaveSettings, navigateProductUrl, peopleUrl, productRouteFromLocation, projectSettingsFromLocation, projectSettingsUrl, scriptApprovalFromPath, selectInspection, setProductRoute, settingsForUrl, settingsPageFromLocation, settingsUrl, type AppView, type ProjectSettingsPageId, type SettingsPageId } from './routes.js';
+import { ACCOUNT_DIRECTORY_CHANGED, AUTOMATIONS_PROJECT_PARAM, AUTOMATIONS_RUN_PARAM, PEOPLE_PERSON_PARAM, PRODUCT_ROUTE_LABELS, SETTINGS_BOT_PARAM, automationsUrl, browserPluginsUrl, canonicalSettingsUrl, isGlobalView, leaveProjectSettings, leaveSettings, navigateProductUrl, peopleUrl, productRouteFromLocation, projectSettingsFromLocation, projectSettingsUrl, scriptApprovalFromPath, selectInspection, setProductRoute, settingsAtMenu, settingsForUrl, settingsPageFromLocation, settingsUrl, type AppView, type ProjectSettingsPageId, type SettingsPageId } from './routes.js';
 import { ScriptApprovalPage } from './scripts/ScriptApprovalCard.js';
 import { PersonalStarsProvider } from './personal-stars.js';
 import { RecentSessionsProvider, sessionKey, useRecentSessions } from './recent-sessions.js';
@@ -632,7 +632,7 @@ function AccountFrame({ children }: { children: ReactNode }) {
     {/* Settings covers the frame, which stays mounted and quiet under it, as a hidden pane does. */}
     <PaneContext.Provider value={fullPage ? COVERED_FRAME : null}><RegionShown.Provider value={!fullPage}><SidebarProvider className={fullPage ? 'hidden' : 'gitspace-shell'} inert={fullPage} shortcut={fullPage ? null : undefined} persist={false} width="19rem">
       <ChatterVolumesProvider projectIds={sidebarProjects.map((project) => project.id)}>
-      <AppSidebar {...(live ?? globalSidebar)} view={frameView} onView={navigate} selected={(route === 'agent' || route === 'board') && projectId ? { projectId, workspaceId } : null} projects={sidebarProjects} machines={(machineValues ?? []).filter((machine) => machine.state === 'online' && machine.rpcEndpoint !== null).map(({ id, label }) => ({ id, label }))} onSelectProject={(id) => selectInspection(id, null)} onSelectWorkspace={(workspace) => selectInspection(workspace.projectId, workspace.id)} onOpenCommandK={() => setCommandKOpen(true)} onOpenSettings={(page) => navigateProductUrl(settingsUrl(page ?? 'profile'))}
+      <AppSidebar {...(live ?? globalSidebar)} view={frameView} onView={navigate} selected={(route === 'agent' || route === 'board') && projectId ? { projectId, workspaceId } : null} projects={sidebarProjects} machines={(machineValues ?? []).filter((machine) => machine.state === 'online' && machine.rpcEndpoint !== null).map(({ id, label }) => ({ id, label }))} onSelectProject={(id) => selectInspection(id, null)} onSelectWorkspace={(workspace) => selectInspection(workspace.projectId, workspace.id)} onOpenCommandK={() => setCommandKOpen(true)} onOpenSettings={(page) => navigateProductUrl(settingsUrl(page ?? null))}
         releasePendingSpaceId={releasePendingSpaceId}
         onReleaseMachines={async (spaceId) => {
           if (releasePendingSpaceId) return;
@@ -681,7 +681,7 @@ function AccountFrame({ children }: { children: ReactNode }) {
       onSelectProject={(id) => selectInspection(id, null)}
       onSelectWorkspace={(targetProjectId, targetWorkspaceId) => selectInspection(targetProjectId, targetWorkspaceId)}
       onNavigateView={navigate}
-      onOpenSettings={(page) => navigateProductUrl(settingsUrl(page ?? 'profile'))}
+      onOpenSettings={(page) => navigateProductUrl(settingsUrl(page ?? null))}
     />
   </StackToasts></InboxProvider></HandleProvider></BoardBesideContext.Provider></ProjectGraphsContext.Provider></AccountDirectoryContext.Provider></AccountSidebarContext.Provider></OpenCreateWorkspaceContext.Provider></AccountWorkActionsContext.Provider></ProjectPermissionContext.Provider></PhasePermissionContext.Provider></RecentSessionsProvider></PersonalStarsProvider>;
 }
@@ -762,7 +762,7 @@ const WorkspacePane = memo(function WorkspacePane({ projectId, workspaceId, sear
     onInputCapture={recordInteraction} onSubmitCapture={recordInteraction}
     onClickCapture={(event) => { if (event.target instanceof Element && event.target.closest('button,input,textarea,[role="tab"]')) recordInteraction(); }}>
     <PaneContext.Provider value={pane}><RegionShown.Provider value={active}><AccountSidebarContext.Provider value={active ? setSidebar : noopSetSidebar}>
-      <RuntimeWorkspace projectId={projectId} workspaceId={workspaceId ?? projectId} onOpenSettings={(page) => navigateProductUrl(settingsUrl(page ?? 'profile'))} onSelectProject={(id) => selectInspection(id, null)} onSelectWorkspace={(id) => selectInspection(projectId, id)} renderInspector={(context) => <RuntimeInspector context={context} />}
+      <RuntimeWorkspace projectId={projectId} workspaceId={workspaceId ?? projectId} onOpenSettings={(page) => navigateProductUrl(settingsUrl(page ?? null))} onSelectProject={(id) => selectInspection(id, null)} onSelectWorkspace={(id) => selectInspection(projectId, id)} renderInspector={(context) => <RuntimeInspector context={context} />}
         creation={workspaceId ? <CloudCreationProgress projectId={projectId} workspaceId={workspaceId} onDeleted={() => { if (onScreen.current) selectInspection(projectId, null); }} /> : null}
         projectOperation={operation && operation.state !== 'succeeded' ? operation : null}
         notFound={notFound}
@@ -788,13 +788,13 @@ function GitSpaceProduct() {
   const [draft, setDraft] = useState<UserSettings | null>(null);
   const machineViewer = useViewer();
   const teamTitle = useTeamTitle();
-  // Whom Settings › Machines can give a machine to: the account's active people and bots.
-  const [machinePeople, setMachinePeople] = useState<readonly { principalId: string; name: string }[]>([]);
+  // The account's active people and bots: whom Settings › Machines can give a machine to, and the viewer's own email.
+  const [people, setPeople] = useState<readonly { principalId: string; name: string; email: string | null }[]>([]);
   useEffect(() => {
     if (route !== 'settings') return;
     let current = true;
     void rpcClient.people.list({}).then((listed) => {
-      if (current && listed.status === 'ok') setMachinePeople(listed.value.filter((person) => person.status === 'active').map((person) => ({ principalId: person.principalId, name: person.displayName ?? person.email ?? person.principalId })));
+      if (current && listed.status === 'ok') setPeople(listed.value.filter((person) => person.status === 'active').map((person) => ({ principalId: person.principalId, name: person.displayName ?? person.email ?? person.principalId, email: person.email })));
     });
     return () => { current = false; };
   }, [route]);
@@ -866,7 +866,7 @@ function GitSpaceProduct() {
   useEffect(() => { void currentDevice().then(setBrowserDevice, () => setBrowserDevice(null)); }, []);
   const currentBrowserView = devicesValue?.find(device => device.current);
   const canManageMcp = Boolean(browserDevice && currentBrowserView?.current && currentBrowserView.deviceId === browserDevice.deviceId && currentBrowserView.kind === 'browser' && currentBrowserView.active && currentBrowserView.scope === 'user' && currentBrowserView.capabilities.includes('devices.manage'));
-  // Settings → Source reads the same status entry LiveWorkspace polls, and follows Back to default in it.
+  // Settings → Releases reads the same status entry LiveWorkspace polls, and follows Back to default in it.
   const settingsDeploymentQuery = useResultQuery(rpcClient.deployment.status, {}, { enabled: runtimeMetadataEnabled });
   const settingsDeploymentValue = useRetainedQueryValue(settingsDeploymentQuery, 'deployment');
   const settingsLaunch = useRuntimeLaunch(settingsDeploymentValue, settingsDeploymentQuery.refetch);
@@ -1281,8 +1281,8 @@ function GitSpaceProduct() {
   const workspaceOpen = !forceOnboarding && route !== 'settings' && (onboarded ?? (route === 'agent' && selectedProjectId.length > 0));
   const settingsOpen = !workspaceOpen && !!settingsValue && !!draft;
   const reads = [
-    ['Settings', settingsQuery], ['Runtime settings', runtimeQuery], ['Git identity', gitIdentityQuery], ['Machines', machinesQuery],
-    ['Devices', devicesQuery], ['Source', settingsDeploymentQuery], ['Composio setup', composioSetupQuery], ['GitHub', githubQuery],
+    ['Settings', settingsQuery], ['Runtime settings', runtimeQuery], ['Team SSH key', gitIdentityQuery], ['Machines', machinesQuery],
+    ['Devices', devicesQuery], ['Releases', settingsDeploymentQuery], ['Composio setup', composioSetupQuery], ['GitHub', githubQuery],
     ['Projects', productProjectsQuery], ['Models', modelsQuery],
     ['Cloud images', cloudImagesQuery], ['Cloud image default', imageDefaultQuery],
   ] as const;
@@ -1330,7 +1330,8 @@ function GitSpaceProduct() {
     onRemoveMachine: removeMachine,
     machineViewer,
     machineProfileDecisions: (whose) => <MachineProfileDecisions whose={whose} />,
-    machinePeople,
+    machinePeople: people,
+    viewerEmail: people.find((person) => person.principalId === machineViewer?.principalId)?.email ?? null,
     onSetMachineOwner: setMachineOwner,
     deployment: settingsDeploymentValue ?? null,
     onBackToDefault: backToDefault,
@@ -1375,7 +1376,7 @@ function GitSpaceProduct() {
     skills: <AccountConfiguration view="skills" whose="team" />,
     secrets: <AccountConfiguration view="secrets" whose="team" />,
   };
-  return <SettingsPage {...props} page={settingsPage ?? 'profile'} bot={location.searchParams.get(SETTINGS_BOT_PARAM)} surfaces={surfaces} onOpenPage={(page, bot) => navigateProductUrl(settingsForUrl(page, bot))} onBack={leaveSettings} />;
+  return <SettingsPage {...props} page={settingsPage ?? 'profile'} bot={location.searchParams.get(SETTINGS_BOT_PARAM)} atMenu={settingsAtMenu(location)} surfaces={surfaces} onOpenPage={(page, bot) => navigateProductUrl(settingsForUrl(page, bot))} onBack={leaveSettings} />;
 }
 
 type DeviceGateState =
@@ -1699,7 +1700,7 @@ function AccountWork() {
 /** A project's settings: Repositories and Inference from the account directory, the rest the app's own pages scoped to
  * the project. An Admin outside the project reaches its Environment, whose Instructions Owners and Admins edit in every
  * project (`account.instructions`). */
-function AccountProjectSettings({ projectId, page }: { projectId: string; page: ProjectSettingsPageId }) {
+function AccountProjectSettings({ projectId, page, atMenu }: { projectId: string; page: ProjectSettingsPageId; atMenu: boolean }) {
   const account = useContext(AccountDirectoryContext);
   const actions = useContext(AccountWorkActionsContext);
   const operations = useAccountOperations();
@@ -1729,7 +1730,7 @@ function AccountProjectSettings({ projectId, page }: { projectId: string; page: 
       projectId={projectId} runId={null} onSelectProject={(id) => { if (id) navigateProductUrl(projectSettingsUrl(id, 'automations')); }} onCloseRun={() => undefined}
       onOpenWorkspace={(owner, workspaceId) => selectInspection(owner, workspaceId === owner ? null : workspaceId)} />,
   };
-  return <ProjectSettingsPage projects={account.projects} loading={account.loading} projectId={projectId} page={page} operations={operations} onSetBaseBranch={actions.onSetProjectBaseBranch}
+  return <ProjectSettingsPage projects={account.projects} loading={account.loading} projectId={projectId} page={page} atMenu={atMenu} operations={operations} onSetBaseBranch={actions.onSetProjectBaseBranch}
     machines={(machines ?? []).filter((machine) => machine.state === 'online' && machine.rpcEndpoint !== null).map(({ id, label }) => ({ id, label }))} surfaces={surfaces}
     members={viewer ? { viewer, api: projectMembersApi } : null} joinable={viewer?.accountRole === 'admin' ? joinable : []}
     onOpen={(id, next) => navigateProductUrl(projectSettingsUrl(id, next))} onBack={() => leaveProjectSettings(projectId)} />;
@@ -2059,7 +2060,7 @@ function AccountProductRoute() {
   // The person's presence says which workspace this tab shows: a project's own space when no workspace is named.
   const shownWorkspace = isGlobalView(route) ? null : location.searchParams.get('workspace') ?? (route === 'agent' ? location.searchParams.get('project') : null);
   useEffect(() => liveNotices.reportWhere(shownWorkspace), [shownWorkspace]);
-  const page = projectSettings ? <AccountProjectSettings projectId={projectSettings.projectId} page={projectSettings.page} />
+  const page = projectSettings ? <AccountProjectSettings projectId={projectSettings.projectId} page={projectSettings.page} atMenu={settingsAtMenu(location)} />
     : route === 'projects' ? <AccountWork />
       : route === 'board' ? location.searchParams.has('project') ? <GitSpaceProduct /> : null
       : route === 'people' ? <AccountPeople />

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { BOARD_GROUP_PARAM, BOARD_PROJECTS_PARAM, browserPluginsUrl, canonicalSettingsUrl, leaveProjectSettings, leaveSettings, navigateProductUrl, productPath, productRouteFromLocation, projectSettingsFromLocation, projectSettingsUrl, scriptApprovalFromPath, scriptApprovalUrl, setProductRoute, settingsPageFromLocation, settingsUrl } from './routes.js';
+import { BOARD_GROUP_PARAM, BOARD_PROJECTS_PARAM, browserPluginsUrl, canonicalSettingsUrl, leaveProjectSettings, leaveSettings, navigateProductUrl, productPath, productRouteFromLocation, projectSettingsFromLocation, projectSettingsUrl, scriptApprovalFromPath, scriptApprovalUrl, setProductRoute, settingsAtMenu, settingsPageFromLocation, settingsUrl } from './routes.js';
 
 describe('stable product routes', () => {
   it('maps every durable path to its application view', () => {
@@ -65,6 +65,34 @@ describe('Settings addresses', () => {
     expect(canonical('/settings?page=nothing')).toBe('/settings?page=profile');
   });
 
+  it('leads the pages Profile took in to their part of it, with what they were opened for', () => {
+    expect(canonical('/settings?page=git')).toBe('/settings?page=profile&part=git');
+    expect(canonical('/settings?section=git')).toBe('/settings?page=profile&part=git');
+    expect(canonical('/settings?page=slack')).toBe('/settings?page=profile&part=slack');
+    expect(canonical('/settings?page=git&github-sign-in=state-a')).toBe('/settings?page=profile&github-sign-in=state-a&part=git');
+    expect(canonical('/settings?page=git&bot=b-release')).toBe('/settings?page=profile&bot=b-release&part=git');
+    expect(canonical('/settings?page=profile&part=github')).toBeNull();
+    // A Slack link, from a worker of either release.
+    expect(canonical('/settings?page=slack&slack-link=token-a')).toBe('/settings?page=profile&slack-link=token-a&part=slack');
+    expect(canonical('/settings?page=profile&slack-link=token-a')).toBe('/settings?page=profile&slack-link=token-a&part=slack');
+  });
+
+  it('has a menu of its own, which names no page and stays where it is', () => {
+    expect(settingsUrl(null, new URL('https://gitspace.test/board?project=project-a')).href).toBe('https://gitspace.test/settings');
+    expect(settingsUrl(null, new URL('https://gitspace.test/settings?page=profile&part=git')).href).toBe('https://gitspace.test/settings');
+    expect(canonical('/settings')).toBeNull();
+    const atMenu = (href: string) => settingsAtMenu(new URL(href, 'https://gitspace.test'));
+    expect(['/settings', '/settings?project=project-a', '/settings?page=skills', '/settings?section=git', '/settings?slack-link=token-a', '/board'].map(atMenu)).toEqual([true, true, false, false, false, false]);
+  });
+
+  it('keeps the picked project from page to page, and forgets it outside Settings', () => {
+    const audit = 'https://gitspace.test/settings?page=audit&for=riverbend';
+    expect(settingsUrl('plugins', new URL(audit)).searchParams.get('for')).toBe('riverbend');
+    expect(setProductRoute(new URL(audit), 'board').searchParams.has('for')).toBe(false);
+    // Automations' own pick doesn't come along.
+    expect(settingsUrl('plugins', new URL('https://gitspace.test/automations?for=riverbend')).searchParams.has('for')).toBe(false);
+  });
+
   it('lands the old Inference, Plugins, Skills and Secrets addresses on their Settings page, with what they named', () => {
     expect(productRouteFromLocation({ pathname: '/plugins/', search: '?project=project-a' })).toBe('settings');
     expect(canonical('/inference?profile=client-a')).toBe('/settings?profile=client-a&page=inference');
@@ -85,7 +113,7 @@ describe('Settings addresses', () => {
     expect(canonical('/board?group=phase')).toBeNull();
   });
 
-  it('opens an old Team | Yours side as its You or Team page, Plugins’ Browsers as You › Browsers, and a Slack link on Slack', () => {
+  it('opens an old Team | Yours side as its You or Team page, and Plugins’ Browsers as You › Browsers', () => {
     expect(canonical('/settings?page=my-inference')).toBeNull();
     expect(canonical('/settings?page=inference&whose=yours')).toBe('/settings?page=my-inference');
     expect(canonical('/settings?page=secrets&whose=yours')).toBe('/settings?page=my-secrets');
@@ -98,8 +126,6 @@ describe('Settings addresses', () => {
     expect(canonical('/settings?page=plugins&tab=browsers&pair=project-a')).toBe('/settings?page=my-browsers&pair=project-a');
     expect(canonical('/settings?page=plugins&tab=browsers&whose=team')).toBe('/settings?page=browsers');
     expect(browserPluginsUrl('project-a').search).toBe('?page=my-browsers&pair=project-a');
-    expect(canonical('/settings?page=profile&slack-link=token-a')).toBe('/settings?page=slack&slack-link=token-a');
-    expect(canonical('/settings?page=slack&slack-link=token-a')).toBeNull();
   });
 
   it('leaves a page’s own parameters behind on another page, and keeps them on the same one', () => {

@@ -52,7 +52,7 @@ const MOCK_COPY: MachineCopyProps = {
     const { promise, resolve } = Promise.withResolvers<void>();
     setTimeout(resolve, 800);
     await promise;
-    throw new Error('git ls-remote failed (exit 128): SSH authentication failed. Add the public key from Settings → Git to a GitHub account that can access this repository.');
+    throw new Error('git ls-remote failed (exit 128): SSH authentication failed. Add the public key from Settings → Profile to a GitHub account that can access this repository.');
   },
 };
 

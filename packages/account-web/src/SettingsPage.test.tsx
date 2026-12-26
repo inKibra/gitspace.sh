@@ -28,7 +28,7 @@ describe('Settings as a full page', () => {
     settings, machines: [], runtimeSettings: [], runtimeGeneration: 1, inferenceSetup: null, inferenceGate: 'ready', teamGitIdentity: null,
     onChange: () => undefined, onSave: noop, onSetRuntimeSetting: noop, onUpdateMachine: noop, onSetMachineAgentAttach: noop, onCreateSandbox: noop,
     cloudImages: [], cloudImageDefault: null, cloudImageError: null, onChangeCloudImage: noop, onRecoverCloudImage: noop, onSetCloudImageDefault: noop,
-    onControlMachine: noop, onDestroyMachine: noop, onRemoveMachine: noop, machineViewer: null, machinePeople: [], onSetMachineOwner: noop, devices: [], onRevokeDevice: noop, onSignOut: noop,
+    onControlMachine: noop, onDestroyMachine: noop, onRemoveMachine: noop, machineViewer: null, machinePeople: [], viewerEmail: null, onSetMachineOwner: noop, devices: [], onRevokeDevice: noop, onSignOut: noop,
     composioSetup: null, onPutComposioSetup: noop, onDeleteComposioSetup: noop,
     canManageMcp: false, canCreateMcp: false, onMcpStatus: unused, onMcpCreate: unused, onMcpRotate: unused, onMcpDisable: unused, onMcpRegrant: unused,
     canConnectBrowser: false, onPrepareBrowserInvitation: unused, onCreateBrowserInvitation: unused, onBrowserInvitationStatus: unused, onCancelBrowserInvitation: unused, onBrowserConnected: noop,
@@ -36,19 +36,20 @@ describe('Settings as a full page', () => {
     github: null, onStartGitHubApp: unused, onStartGitHubInstall: unused, onRotateGitHubKey: unused, onGitHubAction: unused, saving: false, error: null,
   };
   const surfaces: SettingsFrameProps['surfaces'] = { 'my-plugins': <p>My plugins surface</p>, 'my-browsers': <p>My browsers surface</p>, 'my-skills': <p>My skills surface</p>, inference: <p>Inference surface</p>, plugins: <p>Plugins surface</p>, browsers: <p>Browsers surface</p>, skills: <p>Skills surface</p>, secrets: <p>Secrets surface</p> };
-  const yourPages = ['Profile', 'Git identity', 'Defaults', 'Agent preferences', 'Inference', 'Plugins', 'Browsers', 'Skills', 'Secrets & values', 'Approved scripts', 'Machines', 'Passkeys and devices', 'MCP clients', 'Slack'];
+  const yourPages = ['Profile', 'Defaults', 'Agent preferences', 'Inference', 'Plugins', 'Browsers', 'Skills', 'Secrets & values', 'Approved scripts', 'Machines', 'Passkeys and devices', 'MCP clients'];
+  const teamPages = ['People & roles', 'Inference', 'Plugins', 'Browsers', 'Skills', 'Secrets & values', 'Mail & Contacts', 'Approved scripts', 'Machines', 'Machine profiles', 'GitHub', 'Domains', 'Releases', 'Runtime', 'Audit log'];
   const handle: HandleApi = { principalId: 'robin', viewerName: 'Robin Meadowlark', nameOf: () => 'Someone', sponsors: new Map(), mayAssign: () => true, claim: async () => [], release: async () => [] };
-  const frame = (page: SettingsFrameProps['page'], overrides: Partial<SettingsFrameProps> = {}) => <HandleContext.Provider value={handle}><SettingsPage {...props} page={page} surfaces={surfaces} onOpenPage={() => undefined} onBack={() => undefined} {...overrides} bot={null} /></HandleContext.Provider>;
+  const frame = (page: SettingsFrameProps['page'], overrides: Partial<SettingsFrameProps> = {}) => <HandleContext.Provider value={handle}><SettingsPage {...props} page={page} atMenu={false} surfaces={surfaces} onOpenPage={() => undefined} onBack={() => undefined} {...overrides} bot={null} /></HandleContext.Provider>;
   const labels = (html: HTMLElement, group: string) => [...html.querySelectorAll(`[data-settings-group="${group}"] [data-settings-nav]`)].map((item) => item.textContent);
 
   it('lists your own pages, then the team’s under its name, beside the page the address names', () => {
     const root = document.createElement('div');
     root.innerHTML = renderToStaticMarkup(frame('domains'));
-    expect(root.querySelector('[data-settings-group="you"] > span')?.textContent).toBe('User · You (Robin Meadowlark)');
+    expect(root.querySelector('[data-settings-group="you"] > span')?.textContent).toBe('You · Robin Meadowlark');
     expect(labels(root, 'you')).toEqual(yourPages);
     // The team's group is titled "Team · " and the team's name (its display name), never "Account".
     expect(root.querySelector('[data-settings-group="team"] > span')?.textContent).toBe('Team · Robin');
-    expect(labels(root, 'team')).toEqual(['People & roles', 'Inference', 'Plugins', 'Browsers', 'Skills', 'Secrets & values', 'Mail & Contacts', 'Approved scripts', 'Machines', 'Machine profiles', 'GitHub', 'Domains', 'Source', 'Runtime', 'Audit log']);
+    expect(labels(root, 'team')).toEqual(teamPages);
     expect(root.querySelector('[aria-current="page"]')?.getAttribute('data-settings-nav')).toBe('domains');
     expect(root.querySelector('[data-settings-nav="machines"]')?.getAttribute('href')).toBe('/settings?page=machines');
     expect(root.querySelector('main h1')?.textContent).toBe('Domains');
@@ -58,17 +59,16 @@ describe('Settings as a full page', () => {
     expect(root.querySelector('main')?.textContent).toContain('meadowlark.');
   });
 
-  it('titles the groups “User · You (<name>)” and “Team · <team name>”, and kicks each page with its group', () => {
+  it('says whose page it is over its title, and in the title of a page both groups have for who sees both', () => {
     const root = document.createElement('div');
-    root.innerHTML = renderToStaticMarkup(frame('profile'));
-    expect(root.querySelector('[data-settings-group="you"] > span')?.textContent).toBe('User · You (Robin Meadowlark)');
-    expect(root.querySelector('[data-settings-group="team"] > span')?.textContent).toBe('Team · Robin');
-    expect(root.querySelector('main')?.textContent).toContain('User · You (Robin Meadowlark)');
-    root.innerHTML = renderToStaticMarkup(frame('my-secrets'));
-    expect(root.querySelector('main')?.textContent).toContain('User · You (Robin Meadowlark)');
-    expect(root.querySelector('main')?.textContent).toContain('Your own values');
-    root.innerHTML = renderToStaticMarkup(frame('domains'));
-    expect(root.querySelector('main')?.textContent).toContain('Team · Robin');
+    const shown = (page: SettingsFrameProps['page']) => {
+      root.innerHTML = renderToStaticMarkup(frame(page));
+      return [root.querySelector('header span')?.textContent, root.querySelector('h1')?.textContent];
+    };
+    expect([shown('profile'), shown('my-machines'), shown('machines')]).toEqual([['You · Robin Meadowlark', 'Profile'], ['You · Robin Meadowlark', 'Your machines'], ['Team · Robin', 'Team machines']]);
+    session.role = 'member';
+    expect(shown('my-machines')).toEqual(['You · Robin Meadowlark', 'Machines']);
+    session.role = 'owner';
   });
 
   it('lists your own pages for every role, and the team’s only to Owners and Admins: a Member’s nav has no Team group', () => {
@@ -78,7 +78,7 @@ describe('Settings as a full page', () => {
       root.innerHTML = renderToStaticMarkup(frame('profile'));
       expect(labels(root, 'you'), role).toEqual(yourPages);
       expect(root.querySelector('[data-settings-group="team"]'), role).toEqual(role === 'member' ? null : expect.anything());
-      expect(labels(root, 'team'), role).toEqual(role === 'member' ? [] : ['People & roles', 'Inference', 'Plugins', 'Browsers', 'Skills', 'Secrets & values', 'Mail & Contacts', 'Approved scripts', 'Machines', 'Machine profiles', 'GitHub', 'Domains', 'Source', 'Runtime', 'Audit log']);
+      expect(labels(root, 'team'), role).toEqual(role === 'member' ? [] : teamPages);
     }
     session.role = 'owner';
   });
@@ -101,10 +101,12 @@ describe('Settings as a full page', () => {
       expect(root.querySelector('main')?.textContent, page).toContain('Owners and Admins manage this');
       expect(root.querySelector('main')?.textContent, page).toContain('Team · Robin');
       expect(root.querySelector('main h1')?.textContent, page).toBe(SETTINGS_PAGE_LABELS[page]);
-      expect(root.querySelector('main button'), page).toBeNull();
+      expect(root.querySelector('[data-settings-page] button'), page).toBeNull();
       expect(root.querySelector('main')?.textContent, page).not.toContain('surface');
     }
-    // Their own half of a team page opens.
+    // A resource they have a page of too leads there.
+    root.innerHTML = renderToStaticMarkup(frame('machines'));
+    expect(root.querySelector('[data-settings-page] a')?.getAttribute('href')).toBe('/settings?page=my-machines');
     root.innerHTML = renderToStaticMarkup(frame('my-browsers'));
     expect(root.querySelector('main')?.textContent).toContain('My browsers surface');
     session.role = 'admin';

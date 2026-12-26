@@ -161,7 +161,7 @@ export function teamMachineRefusal(machine: MachineWork, request: Pick<SignedCon
     case 'handled': return null;
     case 'person': return `${machine.label} is a team machine. ${rule.why}`;
     case 'launch': return wasAsked(machine, (task) => task.kind === 'launch') ? null
-      : `Nobody asked ${machine.label} to launch a release. An Owner launches from Settings › Source, or from their own computer.`;
+      : `Nobody asked ${machine.label} to launch a release. An Owner launches from Settings › Releases, or from their own computer.`;
     case 'work': {
       const { projectId, tasks = [] } = rule;
       const named = 'workspaceId' in rule;

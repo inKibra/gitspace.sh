@@ -78,7 +78,7 @@ async function type(label: string, value: string) {
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
 }
-async function open(page: 'profile' | 'git' | 'defaults' | 'agent' | 'my-inference' | 'passkeys', onChanged = () => {}) {
+async function open(page: 'profile' | 'defaults' | 'agent' | 'my-inference' | 'passkeys', onChanged = () => {}) {
   await act(() => root.render(<BotSettingsPage bot={releaseBot} page={page} projects={projects} machines={[{ id: 'm-1', label: 'Studio Mac' }]} onChanged={onChanged} />));
   await settle();
 }
@@ -113,16 +113,18 @@ it('shows and saves the bot’s own agent preferences, as the bot', async () => 
 
 it('shows the bot’s profile under its own header, and renames it as the viewer', async () => {
   const onChanged = vi.fn();
+  rpc.settingsGet.mockResolvedValue(ok(settings));
+  rpc.githubGet.mockResolvedValue(ok({ tokens: [], login: null, source: null, appName: null }));
   await open('profile', onChanged);
   expect(document.body.querySelector('h1')?.textContent).toBe('Profile');
   expect(document.body.textContent).toContain('Settings for Release bot');
-  expect(document.body.textContent).toContain('Handle: release-bot');
-  expect(document.body.textContent).toContain('Sponsor: Theo Park');
-  expect(document.body.textContent).toContain('CrumbEngineer');
+  for (const fact of ['release-bot', 'Theo Park', 'Crumb', 'Engineer']) expect(document.body.textContent).toContain(fact);
   rpc.updateBot.mockResolvedValue(ok({ ...releaseBot, displayName: 'Ship bot' }));
   await type('Name', 'Ship bot');
   await click(button('Save changes'));
   expect(rpc.updateBot).toHaveBeenCalledWith({ principalId: 'b-release', name: 'Ship bot', description: 'Cuts releases' });
+  // Only what changed is saved.
+  expect(rpc.settingsUpdate).not.toHaveBeenCalled();
   expect(onChanged).toHaveBeenCalledOnce();
   expect(rpc.botRpcClient).toHaveBeenCalledWith('b-release');
 });
@@ -146,8 +148,7 @@ it('offers the bot API keys only, saved through its own client', async () => {
 it('edits the bot’s commit author and sets its fine-grained token, both through its own client', async () => {
   rpc.settingsGet.mockResolvedValue(ok(settings));
   rpc.githubGet.mockResolvedValue(ok({ tokens: [], login: null, source: null, appName: 'Crumb GitSpace' }));
-  await open('git');
-  expect(document.body.querySelector('h1')?.textContent).toBe('Git identity');
+  await open('profile');
   rpc.settingsUpdate.mockImplementation(async (input: { git: UserSettings['git'] }) => ok({ ...settings, revision: 3, git: input.git }));
   await type('Author email', 'releases@crumbco.example');
   await click(button('Save changes'));
@@ -155,7 +156,7 @@ it('edits the bot’s commit author and sets its fine-grained token, both throug
   const token = ['github', 'pat', 'release'].join('_');
   rpc.tokenSet.mockResolvedValue(ok({ tokens: [{ kind: 'fine-grained', login: 'release-machine', expiresAt: null, connectedAt: stamp }], login: 'release-machine', source: 'person', appName: 'Crumb GitSpace' }));
   await type('Fine-grained token', token);
-  await click(button('Save'));
+  await click(button('Connect token'));
   expect(rpc.tokenSet).toHaveBeenCalledWith({ token });
   expect(document.body.textContent).toContain('@release-machine · connected');
   // Signing in to GitHub as a human, and its login, are not a bot's.

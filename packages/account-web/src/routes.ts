@@ -40,11 +40,10 @@ const PATH_BY_ROUTE: Record<ProductRoute, string> = {
 
 /** Settings' pages, in the order its nav lists them: the viewer's own (`my-*` the personal half of a resource the team
  * also has), then the team's. `/settings?page=<id>` opens one. */
-export const SETTINGS_PAGE_IDS = ['profile', 'git', 'defaults', 'agent', 'my-inference', 'my-plugins', 'my-browsers', 'my-skills', 'my-secrets', 'my-scripts', 'my-machines', 'passkeys', 'mcp', 'slack', 'people', 'inference', 'plugins', 'browsers', 'skills', 'secrets', 'mail', 'approved-scripts', 'machines', 'machine-profiles', 'github', 'domains', 'source', 'runtime', 'audit'] as const;
+export const SETTINGS_PAGE_IDS = ['profile', 'defaults', 'agent', 'my-inference', 'my-plugins', 'my-browsers', 'my-skills', 'my-secrets', 'my-scripts', 'my-machines', 'passkeys', 'mcp', 'people', 'inference', 'plugins', 'browsers', 'skills', 'secrets', 'mail', 'approved-scripts', 'machines', 'machine-profiles', 'github', 'domains', 'source', 'runtime', 'audit'] as const;
 export type SettingsPageId = (typeof SETTINGS_PAGE_IDS)[number];
 export const SETTINGS_PAGE_LABELS: Record<SettingsPageId, string> = {
   profile: 'Profile',
-  git: 'Git identity',
   defaults: 'Defaults',
   agent: 'Agent preferences',
   'my-inference': 'Inference',
@@ -56,7 +55,6 @@ export const SETTINGS_PAGE_LABELS: Record<SettingsPageId, string> = {
   'my-machines': 'Machines',
   passkeys: 'Passkeys and devices',
   mcp: 'MCP clients',
-  slack: 'Slack',
   people: 'People & roles',
   audit: 'Audit log',
   inference: 'Inference',
@@ -70,28 +68,38 @@ export const SETTINGS_PAGE_LABELS: Record<SettingsPageId, string> = {
   'machine-profiles': 'Machine profiles',
   runtime: 'Runtime',
   domains: 'Domains',
-  source: 'Source',
+  source: 'Releases',
   github: 'GitHub',
 };
 /** The Settings page the URL shows. */
 export const SETTINGS_PAGE_PARAM = 'page';
 /** The bot whose own pages Settings shows ("Settings for"); absent, the viewer's own. */
 export const SETTINGS_BOT_PARAM = 'bot';
+/** The project picked at the top of a Settings page; absent, every project. It stays from page to page until Settings
+ * closes. */
+export const SETTINGS_PROJECT_PARAM = 'for';
+/** The part of a long page the address opens at. */
+export const SETTINGS_PART_PARAM = 'part';
+/** The row of a list whose panel is open. */
+export const SETTINGS_ITEM_PARAM = 'item';
 /** People & roles opens Create bot with this name (`newBotUrl`). */
 export const NEW_BOT_PARAM = 'new-bot';
 /** `?whose=yours` named the Yours side of a team page's old Team | Yours toggle; it opens that page's You page, and
  * `?whose=team` the team page. */
 const LEGACY_SCOPE_PARAM = 'whose';
 const YOUR_PAGES: Partial<Readonly<Record<SettingsPageId, SettingsPageId>>> = { inference: 'my-inference', plugins: 'my-plugins', browsers: 'my-browsers', skills: 'my-skills', secrets: 'my-secrets', 'approved-scripts': 'my-scripts', machines: 'my-machines' };
-/** What a Settings page reads from its own URL; each leaves with its page. Inference: `profile` and `tab`. People & roles:
- * `tab`, and `new-bot`, a name Create bot opens with. Plugins: `tab`, `pair`, `resume`, `manage` and `setup`. GitHub:
- * `github` and `message`, its callbacks' outcome. Git identity: `github-sign-in`, a GitHub sign-in to finish, and
- * `github` and `message`. Project Environment: `revision`, whose diff it opens with. An old `whose`. */
-const SETTINGS_PAGE_STATE = ['profile', 'tab', NEW_BOT_PARAM, 'pair', 'resume', 'manage', 'setup', 'github', 'message', 'github-sign-in', 'revision', LEGACY_SCOPE_PARAM] as const;
+/** What a Settings page reads from its own URL; each leaves with its page. Any page: `part` and `item`. Inference:
+ * `profile` and `tab`. People & roles: `tab`, and `new-bot`, a name Create bot opens with. Plugins: `tab`, `pair`,
+ * `resume`, `manage` and `setup`. GitHub: `github` and `message`, its callbacks' outcome. Profile: `github-sign-in`, a
+ * GitHub sign-in to finish, and `github` and `message`. Project Environment: `revision`, whose diff it opens with. An
+ * old `whose`. */
+const SETTINGS_PAGE_STATE = [SETTINGS_PART_PARAM, SETTINGS_ITEM_PARAM, 'profile', 'tab', NEW_BOT_PARAM, 'pair', 'resume', 'manage', 'setup', 'github', 'message', 'github-sign-in', 'revision', LEGACY_SCOPE_PARAM] as const;
 /** The paths these pages had before Settings held them. They open the page in Settings. */
 const LEGACY_PAGE_PATHS: Readonly<Record<string, SettingsPageId>> = { '/inference': 'inference', '/plugins': 'plugins', '/skills': 'skills', '/secrets': 'secrets' };
 /** `?section=` named Settings' tabs before its pages, and GitHub's callbacks still name one. Tabs whose page has another id. */
 const LEGACY_SECTION_PAGES: Readonly<Record<string, SettingsPageId>> = { connections: 'passkeys', hostnames: 'domains' };
+/** The pages Profile took in, by the id their addresses still name, each with the part of Profile it became. */
+const PARTS_OF_PROFILE: Readonly<Record<string, string>> = { git: 'git', slack: 'slack' };
 
 /** A project's own settings pages, in the order its nav lists them. `/settings?project=<id>&page=<id>` opens one. */
 export const PROJECT_SETTINGS_PAGE_IDS = ['members', 'repositories', 'inference', 'plugins', 'secrets', 'contacts', 'environment', 'automations'] as const;
@@ -108,7 +116,7 @@ export const PROJECT_SETTINGS_PAGE_LABELS: Record<ProjectSettingsPageId, string>
 };
 
 /** The project chosen on the Automations page; absent, it shows every project. */
-export const AUTOMATIONS_PROJECT_PARAM = 'for';
+export const AUTOMATIONS_PROJECT_PARAM = SETTINGS_PROJECT_PARAM;
 /** The run whose detail the Automations page opens. */
 export const AUTOMATIONS_RUN_PARAM = 'run';
 /** The person whose page the People page opens; absent, it lists everyone. */
@@ -136,9 +144,9 @@ export function productRouteFromLocation(location: Pick<Location, 'pathname' | '
   return PRODUCT_ROUTES.find((route) => PATH_BY_ROUTE[route] === pathname) ?? 'agent';
 }
 
-/** The Settings page a Settings address opens: Slack for a Slack link, `?page=`, an old `?section=` tab, or an old path;
- * Profile otherwise. An old `?whose=yours` opens the page's You page. Plugins on its old Browsers tab (the extension's
- * links) opens You › Browsers, or Team › Browsers with `?whose=team`. */
+/** The Settings page a Settings address opens: Profile for a Slack link, `?page=`, an old `?section=` tab, or an old
+ * path; Profile otherwise. An old `?whose=yours` opens the page's You page. Plugins on its old Browsers tab (the
+ * extension's links) opens You › Browsers, or Team › Browsers with `?whose=team`. */
 export function settingsPageFromLocation(location: Pick<Location, 'pathname' | 'search'>): SettingsPageId {
   const params = new URLSearchParams(location.search);
   const named = namedSettingsPage(trimmedPath(location.pathname), params);
@@ -150,8 +158,8 @@ export function settingsPageFromLocation(location: Pick<Location, 'pathname' | '
 function namedSettingsPage(pathname: string, params: URLSearchParams): SettingsPageId {
   const legacyPath = LEGACY_PAGE_PATHS[pathname];
   if (legacyPath) return legacyPath;
-  // A link @GitSpace sent opened Profile before Slack had its own page.
-  if (params.has(SLACK_LINK_PARAM)) return 'slack';
+  // The link @GitSpace sends a Slack user it doesn't know.
+  if (params.has(SLACK_LINK_PARAM)) return 'profile';
   const page = params.get(SETTINGS_PAGE_PARAM);
   if (isSettingsPageId(page)) return page;
   const section = params.get('section');
@@ -159,14 +167,37 @@ function namedSettingsPage(pathname: string, params: URLSearchParams): SettingsP
   return isSettingsPageId(section) ? section : 'profile';
 }
 
+/** The part of its page a Settings address opens at: Profile's for a Slack link and for a page Profile took in, else
+ * `?part=`; null for none. */
+export function settingsPartFromLocation(location: Pick<Location, 'search'>): string | null {
+  const params = new URLSearchParams(location.search);
+  if (params.has(SLACK_LINK_PARAM)) return 'slack';
+  const named = params.get(SETTINGS_PAGE_PARAM) ?? params.get('section') ?? '';
+  return Object.hasOwn(PARTS_OF_PROFILE, named) ? PARTS_OF_PROFILE[named] ?? null : params.get(SETTINGS_PART_PARAM);
+}
+
+/** The viewer's own page of the resource a team page is about; null for a page only the team has. */
+export function yourSettingsPage(page: SettingsPageId): SettingsPageId | null {
+  return YOUR_PAGES[page] ?? null;
+}
+
+/** Whether a settings address names no page, a project's settings included: a phone then shows the menu alone, a wider
+ * screen the first page beside it. */
+export function settingsAtMenu(location: Pick<Location, 'pathname' | 'search'>): boolean {
+  const params = new URLSearchParams(location.search);
+  return trimmedPath(location.pathname) === PATH_BY_ROUTE.settings && ![SETTINGS_PAGE_PARAM, 'section', SLACK_LINK_PARAM].some((name) => params.has(name));
+}
+
 export function setProductRoute(url: URL, route: ProductRoute): URL {
+  const staysInSettings = route === 'settings' && productRouteFromLocation(url) === 'settings';
   url.pathname = PATH_BY_ROUTE[route];
   url.searchParams.delete('view');
   url.searchParams.delete('gallery');
   if (route !== 'settings') {
     for (const name of [SETTINGS_PAGE_PARAM, SETTINGS_BOT_PARAM, 'section', 'mode', ...SETTINGS_PAGE_STATE]) url.searchParams.delete(name);
   }
-  if (route !== 'automations') { url.searchParams.delete(AUTOMATIONS_PROJECT_PARAM); url.searchParams.delete(AUTOMATIONS_RUN_PARAM); }
+  if (route !== 'automations') url.searchParams.delete(AUTOMATIONS_RUN_PARAM);
+  if (route !== 'automations' && !staysInSettings) url.searchParams.delete(AUTOMATIONS_PROJECT_PARAM);
   if (route !== 'people') url.searchParams.delete(PEOPLE_PERSON_PARAM);
   if (route !== 'board') { url.searchParams.delete(BOARD_GROUP_PARAM); url.searchParams.delete(BOARD_PROJECTS_PARAM); url.searchParams.delete(BOARD_VIEW_PARAM); }
   if (isGlobalView(route)) {
@@ -176,8 +207,9 @@ export function setProductRoute(url: URL, route: ProductRoute): URL {
   return url;
 }
 
-/** `page` in Settings, from the address `url` shows. Another page's own parameters leave; the same page keeps them. */
-export function settingsUrl(page: SettingsPageId, url: URL = new URL(window.location.href)): URL {
+/** `page` in Settings, or its menu (null), from the address `url` shows. Another page's own parameters leave; the same
+ * page keeps them. */
+export function settingsUrl(page: SettingsPageId | null, url: URL = new URL(window.location.href)): URL {
   const samePage = productRouteFromLocation(url) === 'settings' && settingsPageFromLocation(url) === page;
   const inferenceTab = trimmedPath(url.pathname) === '/inference' ? url.searchParams.get('section') : null;
   setProductRoute(url, 'settings');
@@ -185,12 +217,14 @@ export function settingsUrl(page: SettingsPageId, url: URL = new URL(window.loca
   if (!samePage) for (const name of SETTINGS_PAGE_STATE) url.searchParams.delete(name);
   // `/inference?section=providers` opened Inference on Providers.
   if (inferenceTab === 'providers') url.searchParams.set('tab', 'providers');
-  url.searchParams.set(SETTINGS_PAGE_PARAM, page);
+  if (page === null) url.searchParams.delete(SETTINGS_PAGE_PARAM);
+  else url.searchParams.set(SETTINGS_PAGE_PARAM, page);
   return url;
 }
 
-/** `page` in Settings for the bot `bot` ("Settings for"), or for the viewer (null), from the address `url` shows. */
-export function settingsForUrl(page: SettingsPageId, bot: string | null, url: URL = new URL(window.location.href)): URL {
+/** `page` in Settings, or its menu (null), for the bot `bot` ("Settings for"), or for the viewer (null), from the
+ * address `url` shows. */
+export function settingsForUrl(page: SettingsPageId | null, bot: string | null, url: URL = new URL(window.location.href)): URL {
   const next = settingsUrl(page, url);
   if (bot === null) next.searchParams.delete(SETTINGS_BOT_PARAM);
   else next.searchParams.set(SETTINGS_BOT_PARAM, bot);
@@ -205,14 +239,16 @@ export function newBotUrl(name: string, url: URL = new URL(window.location.href)
 }
 
 /** The `/settings?page=` address of a Settings address in an older form (`/inference`, `?section=`, `?view=settings`,
- * `?whose=`, Plugins on its Browsers tab, a Slack link on Profile); null when `url` is not Settings or already has that
- * form. */
+ * `?whose=`, Plugins on its Browsers tab, a page Profile took in, a Slack link that doesn't name its part); null when
+ * `url` is not Settings, is its menu, or already has that form. */
 export function canonicalSettingsUrl(url: URL): URL | null {
-  if (productRouteFromLocation(url) !== 'settings' || projectSettingsFromLocation(url)) return null;
+  if (productRouteFromLocation(url) !== 'settings' || projectSettingsFromLocation(url) || settingsAtMenu(url)) return null;
   const page = url.searchParams.get(SETTINGS_PAGE_PARAM);
   const opens = settingsPageFromLocation(url);
-  if (url.pathname === PATH_BY_ROUTE.settings && page === opens && !url.searchParams.has('section') && !url.searchParams.has(LEGACY_SCOPE_PARAM)) return null;
+  const part = settingsPartFromLocation(url);
+  if (url.pathname === PATH_BY_ROUTE.settings && page === opens && part === url.searchParams.get(SETTINGS_PART_PARAM) && !url.searchParams.has('section') && !url.searchParams.has(LEGACY_SCOPE_PARAM)) return null;
   const next = settingsUrl(opens, new URL(url));
+  if (part !== null) next.searchParams.set(SETTINGS_PART_PARAM, part);
   next.searchParams.delete(LEGACY_SCOPE_PARAM);
   if (opens === 'browsers' || opens === 'my-browsers') next.searchParams.delete('tab');
   return next;
@@ -229,12 +265,13 @@ export function projectSettingsFromLocation(location: Pick<Location, 'pathname' 
   return { projectId, page: PROJECT_SETTINGS_PAGE_IDS.find((id) => id === page) ?? 'repositories' };
 }
 
-/** `page` of `projectId`'s settings, from the address `url` shows. */
-export function projectSettingsUrl(projectId: string, page: ProjectSettingsPageId, url: URL = new URL(window.location.href)): URL {
+/** `page` of `projectId`'s settings, or their menu (null), from the address `url` shows. */
+export function projectSettingsUrl(projectId: string, page: ProjectSettingsPageId | null, url: URL = new URL(window.location.href)): URL {
   setProductRoute(url, 'settings');
   for (const name of ['section', SETTINGS_BOT_PARAM, ...SETTINGS_PAGE_STATE]) url.searchParams.delete(name);
   url.searchParams.set('project', projectId);
-  url.searchParams.set(SETTINGS_PAGE_PARAM, page);
+  if (page === null) url.searchParams.delete(SETTINGS_PAGE_PARAM);
+  else url.searchParams.set(SETTINGS_PAGE_PARAM, page);
   return url;
 }
 

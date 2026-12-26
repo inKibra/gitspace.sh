@@ -10,8 +10,12 @@ import { SettingsPage, type SettingsFrameProps } from './pages.js';
 import { HandleContext, type HandleApi } from '../handle.js';
 
 const rpc = vi.hoisted(() => ({ peopleList: vi.fn(), botRpcClient: vi.fn(), settingsGet: vi.fn(), githubGet: vi.fn(), agentGet: vi.fn(), scriptsList: vi.fn() }));
-// The Profile page lists the viewer's Slack links; Agent preferences reads the viewer's own; Approved scripts the library.
-vi.mock('../rpc-client.js', () => ({ rpcClient: { people: { list: rpc.peopleList }, scripts: { list: rpc.scriptsList }, settings: { agent: { get: rpc.agentGet } }, slack: { links: { get: async () => ({ status: 'ok', value: { links: [] } }) } } }, botRpcClient: rpc.botRpcClient }));
+// The Profile page reads the viewer's GitHub, SSH key and Slack links; Agent preferences the viewer's own; Approved scripts the library.
+vi.mock('../rpc-client.js', () => ({ rpcClient: {
+  people: { list: rpc.peopleList, get: async () => ({ status: 'ok', value: { projects: [] } }) }, scripts: { list: rpc.scriptsList }, github: { person: { get: rpc.githubGet } },
+  settings: { agent: { get: rpc.agentGet }, git: { get: async () => ({ status: 'ok', value: null }) } },
+  slack: { get: async () => ({ status: 'ok', value: { app: null } }), links: { get: async () => ({ status: 'ok', value: { links: [] } }) } },
+}, botRpcClient: rpc.botRpcClient }));
 /** The viewer `useViewer` answers. */
 const session = vi.hoisted(() => {
   const state: { role: AccountRole } = { role: 'admin' };
@@ -28,7 +32,7 @@ const props: SettingsPageProps = {
   settings, machines: [], runtimeSettings: [], runtimeGeneration: 1, inferenceSetup: null, inferenceGate: 'ready', teamGitIdentity: null,
   onChange: () => undefined, onSave: noop, onSetRuntimeSetting: noop, onUpdateMachine: noop, onSetMachineAgentAttach: noop, onCreateSandbox: noop,
   cloudImages: [], cloudImageDefault: null, cloudImageError: null, onChangeCloudImage: noop, onRecoverCloudImage: noop, onSetCloudImageDefault: noop,
-  onControlMachine: noop, onDestroyMachine: noop, onRemoveMachine: noop, machineViewer: null, machinePeople: [], onSetMachineOwner: noop, devices: [], onRevokeDevice: noop, onSignOut: noop,
+  onControlMachine: noop, onDestroyMachine: noop, onRemoveMachine: noop, machineViewer: null, machinePeople: [], viewerEmail: null, onSetMachineOwner: noop, devices: [], onRevokeDevice: noop, onSignOut: noop,
   composioSetup: null, onPutComposioSetup: noop, onDeleteComposioSetup: noop,
   canManageMcp: false, canCreateMcp: false, onMcpStatus: unused, onMcpCreate: unused, onMcpRotate: unused, onMcpDisable: unused, onMcpRegrant: unused,
   canConnectBrowser: false, onPrepareBrowserInvitation: unused, onCreateBrowserInvitation: unused, onBrowserInvitationStatus: unused, onCancelBrowserInvitation: unused, onBrowserConnected: noop,
@@ -76,7 +80,7 @@ async function click(element: Element | null | undefined) {
 }
 async function render(page: SettingsFrameProps['page'], bot: string | null) {
   const handle: HandleApi = { principalId: 'robin', viewerName: 'Robin Meadowlark', nameOf: () => 'Someone', sponsors: new Map(), mayAssign: () => true, claim: async () => [], release: async () => [] };
-  await act(() => root.render(<HandleContext.Provider value={handle}><SettingsPage {...props} page={page} bot={bot} surfaces={surfaces} onOpenPage={onOpenPage} onBack={() => undefined} /></HandleContext.Provider>));
+  await act(() => root.render(<HandleContext.Provider value={handle}><SettingsPage {...props} page={page} bot={bot} atMenu={false} surfaces={surfaces} onOpenPage={onOpenPage} onBack={() => undefined} /></HandleContext.Provider>));
   await settle();
 }
 const labels = (group: string) => [...document.body.querySelectorAll(`[data-settings-group="${group}"] [data-settings-nav]`)].map((item) => item.textContent);
@@ -112,16 +116,16 @@ it('shows a Member their own Agent preferences under You, with no Settings for',
 it('switches Settings to a bot the viewer manages: its own pages in place of yours, then back', async () => {
   await render('mcp', null);
   await click(document.body.querySelector('[aria-label="Settings for"]'));
-  expect(options().map((option) => option.textContent)).toEqual(['Robin Meadowlark (you)', 'Release bot · sponsored by Theo Park']);
+  expect(options().map((option) => option.textContent)).toEqual(['Robin Meadowlark (you)', 'Release bot, a bot of Theo Park’s']);
   // MCP clients are part of a bot's Sign-ins.
   await click(options()[1]);
   expect(onOpenPage).toHaveBeenLastCalledWith('passkeys', 'b-release');
 
-  await render('git', 'b-release');
+  await render('profile', 'b-release');
   expect(document.body.querySelector('[data-settings-group="you"]')).toBeNull();
-  expect(labels('bot')).toEqual(['Profile', 'Git identity', 'Defaults', 'Agent preferences', 'Inference', 'Release bot’s secrets', 'Approved scripts', 'Sign-ins']);
+  expect(labels('bot')).toEqual(['Profile', 'Defaults', 'Agent preferences', 'Inference', 'Release bot’s secrets', 'Approved scripts', 'Sign-ins']);
   expect(document.body.querySelector('[data-settings-group="bot"]')?.textContent).toContain('Bot · Release bot');
-  expect(document.body.querySelector('[data-settings-for-bot="b-release"] h1')?.textContent).toBe('Git identity');
+  expect(document.body.querySelector('[data-settings-for-bot="b-release"] h1')?.textContent).toBe('Profile');
   expect(rpc.botRpcClient).toHaveBeenCalledWith('b-release');
   expect(document.body.querySelector('[data-settings-nav="defaults"]')?.getAttribute('href')).toBe('/settings?page=defaults&bot=b-release');
   // The team's pages stay the team's.
@@ -129,7 +133,7 @@ it('switches Settings to a bot the viewer manages: its own pages in place of you
   expect(onOpenPage).toHaveBeenLastCalledWith('people', null);
   await click(document.body.querySelector('[aria-label="Settings for"]'));
   await click(options()[0]);
-  expect(onOpenPage).toHaveBeenLastCalledWith('git', null);
+  expect(onOpenPage).toHaveBeenLastCalledWith('profile', null);
 });
 
 it('lists a bot’s approved scripts on its Approved scripts page, through the viewer’s own library', async () => {
@@ -166,7 +170,7 @@ it('lists only the viewer’s own approved scripts (and those they may run) on Y
     await render('my-scripts', null);
     // The viewer's own first, then the team's they may run; never another person's.
     expect(rows(), role).toEqual(['s-robin', 's-team']);
-    expect(document.body.querySelector('[data-settings-page="my-scripts"]')?.textContent, role).toContain('User · You (Robin Meadowlark)');
+    expect(document.body.querySelector('[data-settings-page="my-scripts"]')?.textContent, role).toContain('You · Robin Meadowlark');
   }
   session.role = 'owner';
   await act(() => root.unmount());

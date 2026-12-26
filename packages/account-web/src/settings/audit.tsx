@@ -12,6 +12,7 @@ import { glyph } from '../glyph.js';
 import { rpcClient } from '../rpc-client.js';
 import type { SettingsPageProps } from '../SettingsPage.js';
 import { useViewer } from '../SynchronizationProvider.js';
+import { SettingsCanvas, useSettingsProject, type SettingsHeading } from './frame.js';
 import { FlowDialog, FlowError, Hint, Note, Pill, Row, Rows, Section, UserName, refusalOf } from './team-kit.js';
 
 const KIND_LABEL: Readonly<Record<AuditGroup, string>> = {
@@ -23,19 +24,19 @@ const RANGES: ReadonlyArray<{ id: string; label: string; days: number | null }> 
   { id: 'all', label: 'Any time', days: null }, { id: 'today', label: 'Today', days: 0 }, { id: '7d', label: 'Last 7 days', days: 6 }, { id: '30d', label: 'Last 30 days', days: 29 },
 ];
 const ANY_PERSON = 'any-person';
-const ACCOUNT_WIDE = 'none';
 
-interface Filters { actor: string; kind: AuditGroup | 'all'; project: string; range: string; text: string }
-const NO_FILTERS: Filters = { actor: 'all', kind: 'all', project: 'all', range: 'all', text: '' };
+/** `teamWide`: only what belongs to no project; it counts only while no project is picked at the top. */
+interface Filters { actor: string; kind: AuditGroup | 'all'; teamWide: boolean; range: string; text: string }
+const NO_FILTERS: Filters = { actor: 'all', kind: 'all', teamWide: false, range: 'all', text: '' };
 
-/** The log's filter for `filters`, with the date range counted back from `now`'s day. */
-export function auditFilter(filters: Filters, now: Date): AuditFilter {
+/** The log's filter for `filters` and the picked `project`, with the date range counted back from `now`'s day. */
+export function auditFilter(filters: Filters, project: string | null, now: Date): AuditFilter {
   const days = RANGES.find((entry) => entry.id === filters.range)?.days ?? null;
   const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   return {
     ...(filters.actor === 'all' ? {} : filters.actor === ANY_PERSON ? { anyPerson: true } : { actor: filters.actor }),
     ...(filters.kind === 'all' ? {} : { group: filters.kind }),
-    ...(filters.project === 'all' ? {} : { projectId: filters.project === ACCOUNT_WIDE ? null : filters.project }),
+    ...(project !== null ? { projectId: project } : filters.teamWide ? { projectId: null } : {}),
     ...(days === null ? {} : { from: new Date(start - days * DAY_MS).toISOString() }),
     ...(filters.text.trim() ? { text: filters.text.trim() } : {}),
   };
@@ -72,16 +73,17 @@ function download(name: string, body: string, type: string): void {
   URL.revokeObjectURL(url);
 }
 
-export function AuditLogPage({ projects }: Pick<SettingsPageProps, 'projects'>) {
+export function AuditLogPage({ projects, heading }: Pick<SettingsPageProps, 'projects'> & { heading: SettingsHeading }) {
   const viewer = useViewer();
-  if (!viewer) return <Note>Loading who you are…</Note>;
-  const refused = whyAccount(viewer.accountRole, 'account.audit');
-  if (refused) return <Note>{refused}.</Note>;
-  return <AuditLog viewerId={viewer.principalId} projects={projects} />;
+  const { project, pick, picker } = useSettingsProject(projects);
+  const refused = viewer === null ? 'Loading who you are…' : whyAccount(viewer.accountRole, 'account.audit');
+  return <SettingsCanvas {...heading} picker={refused === null ? picker : undefined}>
+    {viewer === null ? <Note>{refused}</Note> : refused !== null ? <Note>{refused}.</Note> : <AuditLog viewerId={viewer.principalId} projects={projects} project={project} onPick={pick} />}
+  </SettingsCanvas>;
 }
 
-/** The log as `viewerId` reads it; `projects`, the projects they see, for the project filter. */
-export function AuditLog({ viewerId, projects }: { viewerId: string; projects: SettingsPageProps['projects'] }) {
+/** The log as `viewerId` reads it. `projects`: the projects they see; `project`: the one picked at the top. */
+function AuditLog({ viewerId, projects, project, onPick }: { viewerId: string; projects: SettingsPageProps['projects']; project: string | null; onPick(projectId: string | null): void }) {
   const [filters, setFilters] = useState<Filters>(() => ({ ...NO_FILTERS, actor: new URLSearchParams(window.location.search).get('actor') ?? 'all' }));
   const [people, setPeople] = useState<readonly PersonView[]>([]);
   const [rows, setRows] = useState<readonly AuditRow[] | null>(null);
@@ -89,7 +91,7 @@ export function AuditLog({ viewerId, projects }: { viewerId: string; projects: S
   const [error, setError] = useState<string | null>(null);
   const [more, setMore] = useState(0);
   const [exporting, setExporting] = useState(false);
-  const filter = auditFilter(filters, new Date());
+  const filter = auditFilter(filters, project, new Date());
   const key = JSON.stringify(filter);
   useEffect(() => {
     let current = true;
@@ -126,11 +128,11 @@ export function AuditLog({ viewerId, projects }: { viewerId: string; projects: S
   const shown = [
     filters.actor === 'all' ? null : filters.actor === ANY_PERSON ? 'any person' : filters.actor === SYSTEM_ACTOR ? 'GitSpace automation' : person.get(filters.actor)?.displayName ?? filters.actor,
     filters.kind === 'all' ? null : KIND_LABEL[filters.kind],
-    filters.project === 'all' ? null : filters.project === ACCOUNT_WIDE ? 'team-wide' : projectName(filters.project),
+    project !== null ? projectName(project) : filters.teamWide ? 'team-wide' : null,
     filters.range === 'all' ? null : RANGES.find((entry) => entry.id === filters.range)?.label ?? null,
     filters.text.trim() ? `“${filters.text.trim()}”` : null,
   ].filter((entry) => entry !== null);
-  return <Section title="Activity" scope="Team" description="Kept for a year. A person’s MCP client is recorded as that person, with the client named. Removed people keep their name here."
+  return <Section title="Activity" description="A person’s MCP client is recorded as that person, with the client named. Removed people keep their name here."
     actions={<Button variant="secondary" leadingIcon={glyph(Download01)} onClick={() => setExporting(true)}>Export</Button>}>
     <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filters">
       <Select value={filters.actor} onValueChange={(actor) => set({ actor })}><SelectTrigger aria-label="Person" /><SelectContent>
@@ -139,11 +141,10 @@ export function AuditLog({ viewerId, projects }: { viewerId: string; projects: S
         <SelectItem value={SYSTEM_ACTOR} index={2}>GitSpace automation</SelectItem>
         {people.map((entry, index) => <SelectItem key={entry.principalId} value={entry.principalId} index={index + 3}>{entry.displayName ?? entry.email ?? entry.principalId}{entry.status === 'removed' ? ' (removed)' : ''}</SelectItem>)}
       </SelectContent></Select>
-      <Select value={filters.project} onValueChange={(project) => set({ project })}><SelectTrigger aria-label="Project" /><SelectContent>
-        <SelectItem value="all" index={0}>Any project</SelectItem>
-        <SelectItem value={ACCOUNT_WIDE} index={1}>Team-wide (no project)</SelectItem>
-        {projects.map((entry, index) => <SelectItem key={entry.id} value={entry.id} index={index + 2}>{entry.name}</SelectItem>)}
-      </SelectContent></Select>
+      {project === null ? <Select value={filters.teamWide ? 'team' : 'all'} onValueChange={(where) => set({ teamWide: where === 'team' })}><SelectTrigger aria-label="Where" /><SelectContent>
+        <SelectItem value="all" index={0}>Projects and team-wide</SelectItem>
+        <SelectItem value="team" index={1}>Team-wide only</SelectItem>
+      </SelectContent></Select> : null}
       <Select value={filters.range} onValueChange={(range) => set({ range })}><SelectTrigger aria-label="Date range" /><SelectContent>
         {RANGES.map((entry, index) => <SelectItem key={entry.id} value={entry.id} index={index}>{entry.label}</SelectItem>)}
       </SelectContent></Select>
@@ -154,7 +155,7 @@ export function AuditLog({ viewerId, projects }: { viewerId: string; projects: S
     </div>
     {shown.length ? <div className="flex flex-wrap items-center gap-2 text-caption text-muted-foreground" data-audit-filters="">
       <span>{shown.join(' · ')}</span>
-      <Button size="compact" variant="ghost" onClick={() => setFilters(NO_FILTERS)}>Clear filters</Button>
+      <Button size="compact" variant="ghost" onClick={() => { setFilters(NO_FILTERS); if (project !== null) onPick(null); }}>Clear filters</Button>
     </div> : null}
     {error ? <FlowError>{error}</FlowError> : rows === null ? <Note>Loading the log…</Note> : rows.length === 0
       ? <Note>{shown.length ? 'Nothing matches. Clear a filter or widen the date range.' : 'Nothing recorded yet.'}</Note>

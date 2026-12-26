@@ -90,7 +90,7 @@ async function click(label: string) {
 const surfaces: ProjectSettingsPageProps['surfaces'] = { plugins: <p>plugins surface</p>, secrets: <p>secrets surface</p>, contacts: <p>contacts surface</p>, environment: <p>environment surface</p>, automations: <p>automations surface</p> };
 /** Renders `page` of `projectId`'s settings beside the account's `projectList`. */
 function settings(projectId: string, page: ProjectSettingsPageProps['page'], projectList: readonly ProjectLifecycleView[], overrides: Partial<ProjectSettingsPageProps> = {}) {
-  return act(() => root.render(<Toasts><ProjectSettingsPage projects={projectList} loading={false} projectId={projectId} page={page} operations={[]} machines={[]} surfaces={surfaces} members={null} joinable={[]} onOpen={vi.fn()} onBack={vi.fn()} {...overrides} /></Toasts>));
+  return act(() => root.render(<Toasts><ProjectSettingsPage projects={projectList} loading={false} projectId={projectId} page={page} atMenu={false} operations={[]} machines={[]} surfaces={surfaces} members={null} joinable={[]} onOpen={vi.fn()} onBack={vi.fn()} {...overrides} /></Toasts>));
 }
 
 it.each([
@@ -448,7 +448,7 @@ it('lists the project\'s settings pages beside the page the address names, each 
   expect(document.body.querySelector('[data-back]')?.textContent).toBe('Back to Alpha');
   await vi.waitFor(() => expect(document.body.querySelector('[data-settings-page="repositories"] [role="group"]')?.textContent).toContain('https://github.com/acme/alpha.git'));
   const inference = { state: null, loading: true, pending: false, error: null, refresh: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), assign: vi.fn() };
-  await act(() => root.render(<InferenceContext.Provider value={inference}><ProjectSettingsPage projects={projects} loading={false} projectId="alpha" page="inference" operations={[]} machines={[]} surfaces={surfaces} members={null} joinable={[]} onOpen={vi.fn()} onBack={vi.fn()} /></InferenceContext.Provider>));
+  await act(() => root.render(<InferenceContext.Provider value={inference}><ProjectSettingsPage projects={projects} loading={false} projectId="alpha" page="inference" atMenu={false} operations={[]} machines={[]} surfaces={surfaces} members={null} joinable={[]} onOpen={vi.fn()} onBack={vi.fn()} /></InferenceContext.Provider>));
   expect(document.body.querySelector('[data-settings-page="inference"] [aria-label="Inference profile for Alpha"]')).not.toBeNull();
   const shown: readonly ProjectSurfaceId[] = ['plugins', 'secrets', 'contacts', 'environment', 'automations'];
   for (const page of shown) {

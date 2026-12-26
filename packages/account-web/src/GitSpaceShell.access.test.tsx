@@ -164,7 +164,7 @@ it('offers to copy a repository whose import was refused through the chosen onli
 });
 
 it('shows why a copy failed, with another machine and the App still offered', async () => {
-  const reason = 'git ls-remote failed (exit 128): SSH authentication failed. Add the public key from Settings → Git to a GitHub account that can access this repository.';
+  const reason = 'git ls-remote failed (exit 128): SSH authentication failed. Add the public key from Settings → Profile to a GitHub account that can access this repository.';
   const onCopy = vi.fn(async (_machineId: string) => { throw new Error(reason); });
   await act(() => root.render(<RepositoryAccessCard access={{ ...needsApp, awaitsCopy: true }} copy={{ machines, onCopy }} onInstall={async () => '#'} onOpenSettings={() => undefined} onAttachMachine={() => undefined} />));
   await act(() => button('Copy through studio-mac').click());

@@ -1,10 +1,10 @@
-// The pieces the team Settings pages draw with: titled sections that say why they read only, outlined rows with their
+// The pieces the Settings pages draw with: titled sections that say why they read only, one box of rows with their
 // controls at the right, actions a viewer may not take (visible, dimmed, saying why), and the dialog frame their
 // changes run in, with an optional step indicator, one-of cards, many-of chips, a summary, an error line and a success
 // panel.
 import {
   Badge, Button, Card, CardDescription, CardFooter, CardGroup, CardHeader, CardTitle, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
-  InputField, InputGroup, Tooltip,
+  InputField, InputGroup, Tooltip, type IconComponent,
 } from '@gitspace/ui';
 import { Check, CheckCircle } from '@untitledui/icons';
 import type { ComponentProps, ComponentType, ReactNode } from 'react';
@@ -12,6 +12,7 @@ import { isTaggedError } from 'result-rpc';
 import type { PersonView } from '@gitspace/protocol/rpc-contract';
 import { rpcErrorMessage } from '../rpc-error-message.js';
 import { refusalMessage } from '../rpc-refusal.js';
+import { partId } from './frame.js';
 
 /** A refusal's own words: the server's message when it gave one, else what failed. */
 export function refusalOf(error: unknown, operation: string): string {
@@ -19,11 +20,12 @@ export function refusalOf(error: unknown, operation: string): string {
   return refusalMessage(error) ?? rpcErrorMessage(error, operation);
 }
 
-export function Section({ title, description, scope, readOnly, actions, children }: { title: ReactNode; description?: ReactNode; scope?: 'Team' | 'Project'; readOnly?: string | null; actions?: ReactNode; children: ReactNode }) {
+/** `part`: the part of a long page this is, which the page's index (`PartIndex`) and its address lead to. */
+export function Section({ title, part, description, scope, readOnly, actions, children }: { title: ReactNode; part?: string; description?: ReactNode; scope?: 'Team' | 'Project'; readOnly?: string | null; actions?: ReactNode; children: ReactNode }) {
   return <section className="flex flex-col gap-3" aria-label={typeof title === 'string' ? title : undefined}>
     <div className="flex flex-wrap items-end justify-between gap-3">
       <div className="flex min-w-0 flex-col gap-1">
-        <h2 className="flex items-center gap-2 text-subtitle font-semibold text-foreground">{title}{scope ? <Badge size="compact" color={scope === 'Project' ? 'teal' : 'gray'}>{scope}</Badge> : null}
+        <h2 id={part === undefined ? undefined : partId(part)} tabIndex={part === undefined ? undefined : -1} className={`flex items-center gap-2 font-semibold text-foreground outline-none ${part === undefined ? 'text-subtitle' : 'scroll-mt-16 text-[18px]'}`}>{title}{scope ? <Badge size="compact" color={scope === 'Project' ? 'teal' : 'gray'}>{scope}</Badge> : null}
           {readOnly ? <Tooltip content={readOnly}><span data-read-only={readOnly}><Badge size="compact" color="amber">Read only</Badge></span></Tooltip> : null}</h2>
         {description ? <p className="max-w-3xl text-caption text-muted-foreground [text-wrap:pretty]">{description}</p> : null}
       </div>
@@ -34,13 +36,13 @@ export function Section({ title, description, scope, readOnly, actions, children
 }
 
 export function Rows({ children, label }: { children: ReactNode; label?: string }) {
-  return <CardGroup orientation="inline" border="outlined" separated proximityHover={false} aria-label={label}>{children}</CardGroup>;
+  return <CardGroup orientation="inline" border="outlined" proximityHover={false} aria-label={label} className="bg-card">{children}</CardGroup>;
 }
 /** A row: its text takes the room it needs and its controls sit at the right, wrapping under the text when narrow. */
 export function Row({ title, description, extra, children, index }: { title: ReactNode; description?: ReactNode; extra?: ReactNode; children?: ReactNode; index?: number }) {
   return <Card size="compact" index={index} className="flex-wrap gap-y-0">
     <CardHeader className="min-w-0 basis-64 grow break-words [overflow-wrap:anywhere]"><CardTitle>{title}</CardTitle>{description ? <CardDescription>{description}</CardDescription> : null}{extra}</CardHeader>
-    {children ? <CardFooter className="flex-wrap justify-end gap-2 py-1.5">{children}</CardFooter> : null}
+    {children ? <CardFooter className="flex-wrap justify-end gap-2 py-1.5 max-md:ml-0 max-md:w-full max-md:justify-start max-md:pb-2.5 max-md:pt-0">{children}</CardFooter> : null}
   </Card>;
 }
 
@@ -122,6 +124,13 @@ export function Field({ label, value, onChange, error, placeholder, hint, onEnte
       onKeyDown={onEnter ? (event) => { if (event.key === 'Enter') { event.preventDefault(); onEnter(); } } : undefined} /></InputGroup>
     {hint ? <Hint>{hint}</Hint> : null}
   </div>;
+}
+/** A one-line field among a row's controls or over a list: `label` is for assistive tech, and its edge always shows. */
+export function RowField({ label, value, onChange, error, className = 'w-60', ...input }: { label: string; value: string; onChange(value: string): void; error?: string | null; className?: string; type?: string; placeholder?: string; icon?: IconComponent }) {
+  return <span className={`flex max-w-full flex-col gap-1 ${className}`}>
+    <InputGroup className="w-full rounded-lg shadow-[inset_0_0_0_1px_var(--border)]"><InputField index={0} label={label} labelHidden autoComplete="off" aria-invalid={error ? true : undefined} value={value} onChange={onChange} {...input} /></InputGroup>
+    {error ? <FlowError>{error}</FlowError> : null}
+  </span>;
 }
 
 export interface Choice { id: string; title: string; detail: ReactNode; icon?: ComponentType<{ width?: number; height?: number; strokeWidth?: number; className?: string }>; disabled?: string | null }

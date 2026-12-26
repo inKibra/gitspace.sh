@@ -49,7 +49,7 @@ afterEach(async () => {
 
 async function open(viewerId: string, role: AccountRole) {
   session.viewer = { principalId: viewerId, accountRole: role, owner: { principalId: 'ada', name: 'Ada Vance' } };
-  await act(async () => root.render(<AuditLogPage projects={projects} />));
+  await act(async () => root.render(<AuditLogPage projects={projects} heading={{ kicker: 'Team', title: 'Audit log' }} />));
 }
 const click = (element: Element | null | undefined) => act(async () => { if (element instanceof HTMLElement) element.click(); });
 const button = (text: string) => [...document.body.querySelectorAll<HTMLButtonElement>('button')].findLast((entry) => entry.textContent?.trim() === text);
@@ -71,12 +71,15 @@ it('filters the log by person, kind, project, date range and text, and clears th
   expect(lastFilter()).toEqual({ anyPerson: true });
   await click(button('Phase'));
   expect(lastFilter()).toEqual({ anyPerson: true, group: 'phase' });
-  await click(trigger('Project'));
-  await click(option('Team-wide (no project)'));
+  await click(trigger('Where'));
+  await click(option('Team-wide only'));
   expect(lastFilter()).toMatchObject({ projectId: null });
-  await click(trigger('Project'));
-  await click(option('Docs'));
+  // The project is picked at the top and kept in the address; what is team-wide is in none, so that filter goes.
+  await click(trigger('Project: All projects'));
+  await click([...document.body.querySelectorAll('[role="menuitemradio"]')].find((entry) => entry.textContent?.includes('Docs')));
   expect(lastFilter()).toMatchObject({ projectId: 'docs' });
+  expect(new URLSearchParams(window.location.search).get('for')).toBe('docs');
+  expect(trigger('Where')).toBeNull();
   await click(trigger('Date range'));
   await click(option('Last 7 days'));
   expect(lastFilter()).toMatchObject({ from: new Date(2026, 10, 24).toISOString() });
@@ -110,6 +113,15 @@ it('shows an Admin a project they are not in as a hidden row, and a removed pers
   expect(hidden?.querySelector('[data-outcome]')).toBeNull();
 });
 
+it('counts a project in the address that the viewer doesn’t see as none', async () => {
+  rpc.list.mockResolvedValue(ok({ entries: [], cursor: null }));
+  window.history.replaceState(null, '', '/settings?page=audit&for=vault');
+  await open('ben', 'admin');
+  expect(lastFilter()).toEqual({});
+  expect(trigger('Where')).not.toBeNull();
+  expect(container.textContent).not.toContain('vault');
+});
+
 it('names the viewer as you, and lists a removed person in the person filter', async () => {
   rpc.list.mockResolvedValue(ok({ entries: [row(3, {})], cursor: null }));
   await open('ada', 'owner');
@@ -131,7 +143,7 @@ it('marks a change confirmed with a passkey or the recovery key, and nothing for
 
 it('tells a Member they cannot read the log and never asks for it', async () => {
   await open('cleo', 'member');
-  expect(container.textContent).toBe('Your team role (Member) can\'t read the audit log.');
+  expect(container.textContent).toContain('Your team role (Member) can\'t read the audit log.');
   expect(rpc.list).not.toHaveBeenCalled();
 });
 

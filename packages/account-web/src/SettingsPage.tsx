@@ -10,13 +10,12 @@ import { CLIENT_CAPABILITIES, MCP_GRANT_TTLS, UNCAPPED_GRANT_TTLS, sliceCapabili
 import { sliceWidens, type SliceCeiling } from '@gitspace/protocol/mcp-slice';
 import type { DeviceScope } from '@gitspace/protocol/device-grant';
 import type { McpAccessView, McpConnectionView } from '@gitspace/protocol/mcp-access';
-import type { GitHubAppManifestForm, GitHubAppOwner, GitHubAppView, GitHubInstallationView, GitHubInstallRequestView, GitHubPerson, GitHubState } from '@gitspace/protocol/github';
+import type { GitHubAppManifestForm, GitHubAppOwner, GitHubAppView, GitHubInstallationView, GitHubInstallRequestView, GitHubState } from '@gitspace/protocol/github';
 import { GITHUB_REMOVED_KEPT, GitHubLoginSchema } from '@gitspace/protocol/github';
 import { CopyStepsButton, OwnerSteps, githubInstallationUrl, githubInstallationsUrl, githubTime, ownerStepsText, rememberGitHubInstall, takeGitHubInstall } from './GitHubAccess.js';
 import { formatRelativeTime } from './relative-time.js';
 import type { McpAccessActions, McpAccessDraft } from './mcp-access.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
-import { rpcClient } from './rpc-client.js';
 import {
   Accordion,
   AccordionContent,
@@ -62,6 +61,7 @@ import { ServiceUsageSection } from './ServiceUsage.js';
 import { ModelCombobox, modelOptions, type ModelOption } from './ModelCombobox.js';
 import { desiredLabel, installManaged, machineReleaseText, machineRollup, RELEASE_STATUS_COLOR, RELEASE_STATUS_LABEL, RELEASE_TARGET_LABEL, RELEASE_TARGETS, releaseSourceText, shortSha, type ReleaseRecordView } from './release.js';
 import { AddMachinePanel } from './AddMachinePanel.js';
+import { GitSetup, YouSection } from './settings/profile.js';
 import { navigateProductUrl, newBotUrl } from './routes.js';
 import { useAccountHandle, useViewer } from './SynchronizationProvider.js';
 import { ScopeBadge } from './settings/scope.js';
@@ -126,6 +126,8 @@ export interface SettingsPageProps extends BrowserConnectionActions, McpAccessAc
   machineProfileDecisions?(whose: 'team' | 'yours'): ReactNode;
   /** The active people and bots a machine can be given to. */
   machinePeople: readonly { principalId: string; name: string }[];
+  /** The viewer's own email on the team; null while unknown, or for a first Owner nobody invited. */
+  viewerEmail: string | null;
   /** Gives a machine to a person or bot, or to the team (null). */
   onSetMachineOwner: (machineId: string, owner: string | null) => Promise<void>;
   /** Enrolled browsers and clients, each with its principal: every person's for an Owner or Admin, else the viewer's
@@ -196,16 +198,6 @@ function subtleTabs(items: readonly string[], value: string, onChange: (value: s
 }
 function replace<T extends keyof UserSettings>(settings: UserSettings, key: T, value: UserSettings[T]): UserSettings { return { ...settings, [key]: value }; }
 function icon(Icon: typeof Check, size = 16): ReactNode { return <Icon width={size} height={size} strokeWidth={1.5} />; }
-
-/** The viewer's own profile: their name and appearance. */
-export function ProfileSettings({ settings, onChange }: Pick<SettingsPageProps, 'settings' | 'onChange'>) {
-  const update = (field: keyof UserSettings['profile'], value: string | null) => onChange(replace(settings, 'profile', { ...settings.profile, [field]: value }));
-  return <Group title="Identity"><SettingRows>
-    <SettingRow title="Display name" description="Shown on your machines and shared work."><TextField label="Display name" value={settings.profile.displayName} placeholder="Your name" onChange={(value) => update('displayName', value)} /></SettingRow>
-    <SettingRow title="Appearance" description="Light, dark, or follow the system. Applies on every machine.">{subtleTabs(['system', 'light', 'dark'], settings.defaults.appearance, (value) => onChange(replace(settings, 'defaults', { ...settings.defaults, appearance: value as UserSettings['defaults']['appearance'] })), 'appearance')}</SettingRow>
-    <SettingRow title="Team storage" description="Settings are canonical in GitSpace Cloud."><Badge color="green"><span className="tabular-nums">Revision {settings.revision}</span></Badge></SettingRow>
-  </SettingRows></Group>;
-}
 
 /** The team's GitSpace handle. Its Owner (the principal `accountId`, or anyone on a worker that names no principals)
  * reserves it; anyone else sees it read only. */
@@ -460,42 +452,6 @@ export function RuntimeSettingsEditor({ runtimeSettings, runtimeGeneration, onSe
 }
 export function RuntimeSyncBadge({ runtimeSync }: Pick<SettingsPageProps, 'runtimeSync'>) {
   return <Badge color={runtimeSync.status === 'synced' ? 'green' : runtimeSync.status === 'offline' || runtimeSync.status === 'connecting' ? 'gray' : 'amber'}>{runtimeSync.status === 'synced' ? <>Synced</> : runtimeSync.message ?? runtimeSync.status}</Badge>;
-}
-
-export function GitSettings({ settings, onChange }: Pick<SettingsPageProps, 'settings' | 'onChange'>) {
-  const update = (field: keyof UserSettings['git'], value: string) => onChange(replace(settings, 'git', { ...settings.git, [field]: value }));
-  return <>
-    <Group title="Commit identity"><SettingRows>
-      <SettingRow title="Author name" description="Authors commits from turns you start, and the checkouts of workspaces you hold."><TextField label="Author name" value={settings.git.authorName} placeholder="Your name" onChange={(value) => update('authorName', value)} /></SettingRow>
-      <SettingRow title="Author email" description="Authors commits from turns you start, and the checkouts of workspaces you hold."><TextField label="Author email" type="email" value={settings.git.authorEmail} placeholder="you@example.com" onChange={(value) => update('authorEmail', value)} /></SettingRow>
-    </SettingRows></Group>
-    <OwnSshKey />
-    <PersonGitHubSettings />
-  </>;
-}
-
-/** The SSH key the viewer's own machines use (`settings.git.get`): their first own machine creates it. Team machines use
- * the team's read-only key, under Settings › GitHub, and push with the GitHub login or token of the workspace's holder. */
-function OwnSshKey() {
-  const [identity, setIdentity] = useState<{ generation: number; publicKey: string; fingerprint: string } | null | undefined>(undefined);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    void rpcClient.settings.git.get({}).then((result) => {
-      if (result.status === 'error') setError(rpcErrorMessage(result.error, 'settings.git.get'));
-      else setIdentity(result.value);
-    });
-  }, []);
-  return <Group title="Your SSH key">
-    <p className="text-caption text-muted-foreground">The key your own machines use to reach Git hosts. Team machines fetch with the team’s read-only key; while you hold a workspace, its pushes from a team machine use your GitHub login or fine-grained token, below.</p>
-    {error ? <p role="alert" className="text-caption text-destructive">{error}</p>
-      : identity === undefined ? <p role="status" className="text-caption text-muted-foreground">Loading your SSH key…</p>
-      : identity === null ? <EmptyState icon={icon(GitBranch01, 20)} title="No SSH key of yours yet" description="Your first own machine creates it. Add a machine as yours under Settings › Machines." />
-      : <div data-own-ssh-key={identity.fingerprint} className="flex flex-col gap-3">
-        <SettingRows><Card size="compact"><CardMedia icon={ICONS.git} /><CardHeader><CardTitle>GitSpace Ed25519</CardTitle><CardDescription><span className="font-mono">{identity.fingerprint}</span> · <span className="tabular-nums">generation {identity.generation}</span></CardDescription></CardHeader><CardFooter><Badge color="blue">Yours</Badge></CardFooter></Card></SettingRows>
-        <InputCopy value={identity.publicKey} label="Copy your public key" />
-        <p className="text-caption text-muted-foreground">Add this public key to <a href="https://github.com/settings/ssh/new" target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">your GitHub account as an authentication key</a>. GitHub imports use it even when you paste an HTTPS browser URL. Your GitHub account still needs access to the repository.</p>
-      </div>}
-  </Group>;
 }
 
 /** The SSH key team machines use: read-only, it only fetches, and a push goes as the workspace's holder. Its public key
@@ -1233,7 +1189,7 @@ function ReleaseRow({ release, desired, index, machineName }: { release: Release
     </CardFooter>
   </Card>;
 }
-/** Settings › Source. A direct install (`upgrades: 'install'`) upgrades by deploying: it shows an Upgrades row in place of
+/** Settings › Releases. A direct install (`upgrades: 'install'`) upgrades by deploying: it shows an Upgrades row in place of
  * Back to default. */
 export function SourceSettings({ deployment, machines, machineViewer, onBackToDefault, onCheckCanonical, saving }: Pick<SettingsPageProps, 'deployment' | 'machines' | 'machineViewer' | 'onBackToDefault' | 'onCheckCanonical' | 'saving'>) {
   if (!deployment) return <Group title="Running"><EmptyState icon={icon(Rocket02, 20)} title="Loading source status…" description="Asking this team what it runs." /></Group>;
@@ -1454,82 +1410,6 @@ export type GitHubAction =
   | { kind: 'clear-removed' }
   /** A request this browser made on GitHub that came back without GitSpace's state; `projectId` when it started there. */
   | { kind: 'record-request'; projectId: string | null };
-/** Git identity › GitHub: the caller's own GitHub (`github.person.*`). GitHub's sign-in returns to this page with
- * `github-sign-in`, which it finishes once (`github.person.connect`), or with `github=error` and `message`. */
-function PersonGitHubSettings() {
-  const [person, setPerson] = useState<GitHubPerson | null>(null);
-  const [login, setLogin] = useState('');
-  const [token, setToken] = useState('');
-  const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const started = useRef(false);
-  const run = async (operation: string, call: () => Promise<{ status: 'ok'; value: GitHubPerson } | { status: 'error'; error: unknown }>, done: string | null = null): Promise<void> => {
-    setBusy(operation);
-    setError(null);
-    setNotice(null);
-    try {
-      const result = await call();
-      if (result.status === 'error') throw result.error;
-      setPerson(result.value);
-      setLogin(result.value.login ?? '');
-      setNotice(done);
-    } catch (cause) { setError(rpcErrorMessage(cause, operation)); }
-    finally { setBusy(null); }
-  };
-  useEffect(() => {
-    if (started.current) return;
-    started.current = true;
-    const url = new URL(window.location.href);
-    const state = url.searchParams.get('github-sign-in');
-    const refused = url.searchParams.get('github') === 'error' ? url.searchParams.get('message') ?? 'GitHub did not finish the sign-in.' : null;
-    for (const name of ['github-sign-in', 'github', 'message']) url.searchParams.delete(name);
-    window.history.replaceState(window.history.state, '', url.href);
-    void run(state ? 'Connect your GitHub' : 'Read your GitHub', () => state ? rpcClient.github.person.connect({ state }) : rpcClient.github.person.get({}), state ? 'GitHub connected' : null)
-      .then(() => { if (refused) setError(refused); });
-  }, []);
-  const signIn = async () => {
-    setBusy('Sign in with GitHub');
-    setError(null);
-    const opened = await rpcClient.github.person.signIn({});
-    if (opened.status === 'error') { setError(rpcErrorMessage(opened.error, 'Sign in with GitHub')); setBusy(null); return; }
-    window.location.assign(opened.value.url);
-  };
-  const appUser = person?.tokens.find((entry) => entry.kind === 'app-user');
-  const fineGrained = person?.tokens.find((entry) => entry.kind === 'fine-grained');
-  const trimmed = login.trim();
-  const invalid = trimmed !== '' && !GitHubLoginSchema.safeParse(trimmed).success;
-  const unchanged = person?.source !== 'app-owner' && trimmed === (person?.login ?? '');
-  const connected = (entry: { login: string; connectedAt: string }) => <>@{entry.login} · connected {formatRelativeTime(new Date(entry.connectedAt))}</>;
-  return <Group title="GitHub">
-    <p className="text-caption text-muted-foreground">Agent commands in turns you start reach GitHub as you, on machines whose release supports it: with your sign-in where the team&apos;s GitHub App is installed, else your fine-grained token where it reaches the repository, else with the App. Your token is also their <code>GH_TOKEN</code>, for <code>gh</code>. Once you connect, a push the App would make for you is refused where your own login can&apos;t push.</p>
-    {person === null && busy !== null ? <EmptyState icon={icon(GitPullRequest, 20)} title="Loading your GitHub…" description="Asking GitSpace Cloud what you connected." /> : <SettingRows>
-      <SettingRow title="Sign in with GitHub" description={appUser ? connected(appUser) : person?.appName ? <>Through {person.appName}, for the repositories it is installed on.</> : 'The team has no GitHub App to sign in with.'}>
-        {appUser
-          ? <Button variant="secondary" size="compact" loading={busy === 'Disconnect your sign-in'} disabled={busy !== null} onClick={() => void run('Disconnect your sign-in', () => rpcClient.github.person.disconnect({ kind: 'app-user' }), 'Sign-in disconnected')}>Disconnect</Button>
-          : <Button variant="secondary" size="compact" loading={busy === 'Sign in with GitHub'} disabled={busy !== null || !person?.appName} onClick={() => void signIn()}>Sign in with GitHub</Button>}
-      </SettingRow>
-      <SettingRow title="Fine-grained token" description={fineGrained ? connected(fineGrained) : 'A fine-grained personal access token (github_pat_…) from GitHub › Settings › Developer settings, for repositories the App does not cover.'}>
-        {fineGrained
-          ? <Button variant="secondary" size="compact" loading={busy === 'Disconnect your token'} disabled={busy !== null} onClick={() => void run('Disconnect your token', () => rpcClient.github.person.disconnect({ kind: 'fine-grained' }), 'Token disconnected')}>Disconnect</Button>
-          : <span className="flex flex-wrap items-center gap-2">
-            <TextField label="Fine-grained token" type="password" value={token} placeholder="github_pat_…" autoComplete="off" onChange={(value) => { setToken(value); setError(null); }} />
-            <Button variant="secondary" size="compact" loading={busy === 'Save your token'} disabled={busy !== null || token.trim() === ''} onClick={() => void run('Save your token', () => rpcClient.github.person.token.set({ token }), 'Token connected').then(() => setToken(''))}>Save</Button>
-          </span>}
-      </SettingRow>
-      <SettingRow title="Your GitHub login" description={<>Agents may post on GitHub as you, so automations never deliver what this login posts. Signing in saves the account you sign in as.{person?.source === 'app-owner' ? <> This one is from your GitHub App&apos;s owner.</> : null}</>}>
-        <span className="flex flex-wrap items-center gap-2">
-          <TextField label="Your GitHub login" value={login} placeholder="your-login" autoComplete="off" onChange={(value) => { setLogin(value); setError(null); }} />
-          <Button variant="secondary" size="compact" loading={busy === 'Save GitHub login'} disabled={busy !== null || invalid || unchanged} onClick={() => void run('Save GitHub login', () => rpcClient.github.person.set({ login: trimmed === '' ? null : trimmed }))}>Save</Button>
-        </span>
-      </SettingRow>
-    </SettingRows>}
-    <p className="text-caption text-muted-foreground">Disconnecting forgets a token here; GitHub keeps its authorization until you revoke it there.</p>
-    {invalid ? <p role="alert" className="text-caption text-destructive">A GitHub login has letters, digits and hyphens, at most 39, and starts with a letter or digit.</p> : null}
-    {error ? <p role="alert" className="text-caption text-destructive">{error}</p> : null}
-    {notice ? <p role="status" className="text-caption text-foreground">{notice}</p> : null}
-  </Group>;
-}
 const GITHUB_TILES = new Map<string, IconComponent>();
 /** An account's tile: its initial, one component per letter so rows keep their icons across renders. */
 function githubTile(login: string | null): IconComponent {
@@ -1751,14 +1631,14 @@ const onboardingInfo: Record<OnboardingSection, { kicker: string; title: string;
   'runtime-providers': { kicker: 'Default inference', title: 'Set up Default inference', description: 'Connect providers and configure the Default profile. The same profile is available under Settings → Inference after setup.' },
   voice: { kicker: 'Voice', title: 'Pick a narration voice', description: 'The voice you hear when an agent narrates a walkthrough, saved to the Default profile’s Speech service.' },
   runtime: { kicker: 'Runtime', title: 'Shared Advanced settings', description: 'Shared runtime configuration for every inference profile. Manage Models, Agents, and Providers under Settings → Inference.' },
-  git: { kicker: 'Git', title: 'Git identity', description: 'How commits from turns you start are authored, the SSH key your own machines use, and your GitHub. Team machines’ SSH key is under Settings › GitHub.' },
+  git: { kicker: 'Git', title: 'Git', description: 'Who signs your commits, your GitHub, and the SSH key your own machines use. Team machines’ SSH key is under Settings › GitHub.' },
   defaults: { kicker: 'Defaults', title: 'Workspace defaults', description: 'Cloud-owned defaults for new work.' },
 };
 export function SaveState({ saving, error }: Pick<SettingsPageProps, 'saving' | 'error'>) {
   if (error) return <span role="alert" className="text-caption text-destructive">{error}</span>;
   return saving ? <span className="text-caption text-muted-foreground">Saving…</span> : null;
 }
-/** Saves the settings draft that Profile, Git identity and Defaults edit. */
+/** Saves the settings draft that Defaults and Domains edit. */
 export function SaveChanges(props: Pick<SettingsPageProps, 'saving' | 'error' | 'settings' | 'onSave'>) {
   return <><SaveState {...props} /><Button variant="primary" disabled={props.saving} onClick={() => settle(props.onSave(props.settings))}>{props.saving ? 'Saving' : 'Save changes'}</Button></>;
 }
@@ -1766,10 +1646,15 @@ function OnboardingContent({ section, ...props }: { section: OnboardingSection }
   if (section === 'runtime') return <RuntimeSettingsEditor {...props} sections={['Advanced']} tab="Advanced" />;
   if (section === 'runtime-providers') return <>{props.inferenceSetup}</>;
   if (section === 'voice') return <VoiceSetup />;
-  if (section === 'git') return <GitSettings {...props} />;
+  if (section === 'git') return <GitSetup {...props} />;
   if (section === 'machines') return <MachineSettings {...props} whose="team" />;
   if (section === 'defaults') return <DefaultsSettings {...props} />;
-  return <><ProfileSettings {...props} /><TeamHandleSettings {...props} /></>;
+  const { settings, onChange } = props;
+  return <>
+    <YouSection settings={settings} name={settings.profile.displayName} nameError={null} onName={(displayName) => onChange(replace(settings, 'profile', { ...settings.profile, displayName }))}
+      onAppearance={(appearance) => onChange(replace(settings, 'defaults', { ...settings.defaults, appearance }))} />
+    <TeamHandleSettings {...props} />
+  </>;
 }
 /** First-run setup: profile, machine, inference, voice, runtime, Git and defaults, one step at a time. */
 export function OnboardingPage(props: SettingsPageProps) {
