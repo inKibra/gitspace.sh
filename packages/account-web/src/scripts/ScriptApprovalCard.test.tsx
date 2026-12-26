@@ -147,3 +147,15 @@ it('shows the facts: the hash, the diff from the approved version, inputs and de
   expect(container.textContent).toContain('Declared, not enforced.');
   expect(container.querySelector('[data-script-submitted]')?.textContent).toContain('submitted by Sam (agent in seed-db) from seed-db in Crumb');
 });
+
+it('says that approving project-home lets this script alone use each secret while nobody holds a workspace, and where it runs', async () => {
+  const review = reviewFor(LEAD_SCOPES);
+  await show({ ...review, script: { ...review.script, name: 'project-home' } });
+  const note = container.querySelector('[data-unheld-secrets]')?.textContent;
+  expect(note).toContain('while nobody holds a workspace. Approving lets it use DATABASE_URL then');
+  expect(note).toContain('for this script only: each secret’s rule stays as it is');
+  expect(container.textContent).toContain('A sandbox of its own with a fresh checkout of the base branch');
+  expect(container.textContent).not.toContain('The agent’s working copy');
+  await show(review);
+  expect(container.querySelector('[data-unheld-secrets]')).toBeNull();
+});

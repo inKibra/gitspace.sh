@@ -197,9 +197,10 @@ export interface SecretActor {
   readonly device: 'browser' | 'client' | 'machine';
 }
 /** One use: its channel, the project and place it is used in, the tab's host for autofill, the minutes asked for a
- * shell, and whether a connection is the team's (it has no holder). */
+ * shell, and whether a connection is the team's (it has no holder). `unheld`: GitSpace itself runs an approved script,
+ * which nobody holds a workspace for; the approval, which names the secret, stands in for holding. Roles still count. */
 export type SecretUse =
-  | { readonly channel: 'script'; readonly projectId: string; readonly place: 'base' | 'workspace' }
+  | { readonly channel: 'script'; readonly projectId: string; readonly place: 'base' | 'workspace'; readonly unheld?: boolean }
   | { readonly channel: 'connection'; readonly projectId: string; readonly place: 'base' | 'workspace'; readonly team: boolean }
   | { readonly channel: 'autofill'; readonly projectId: string; readonly place: 'base' | 'workspace'; readonly origin: string }
   | { readonly channel: 'shell'; readonly projectId: string; readonly place: 'base' | 'workspace'; readonly minutes: number };
@@ -281,7 +282,7 @@ export function secretRefusal(input: {
     }
   }
   if (rule.whileHolding && use.channel === 'connection' && use.team) return `${secret.name}’s rule allows it only while holding the workspace, and ${TEAM_SERVER_HOLDER}`;
-  if (rule.whileHolding && !actor.holding) return `${secret.name}’s rule allows it only while holding the workspace, and ${who === 'You' ? 'you don’t' : `${who} doesn’t`} hold it`;
+  if (rule.whileHolding && !actor.holding && !(use.channel === 'script' && use.unheld === true)) return `${secret.name}’s rule allows it only while holding the workspace, and ${who === 'You' ? 'you don’t' : `${who} doesn’t`} hold it`;
   if (use.channel === 'connection' || use.channel === 'script') return null;
   if (secret.kind === 'value') return `${secret.name} is plain env, not a secret: it isn’t ${use.channel === 'shell' ? 'opened in a shell' : 'filled by the browser'}`;
   if (actor.kind === 'bot') return use.channel === 'shell' ? `A bot has no passkey, so ${secret.name} never opens in its shell` : `A bot’s turns never have the browser fill ${secret.name}`;

@@ -708,7 +708,7 @@ describe('project homes', () => {
     expect((await runs(scriptId)).map(run => run.state)).toEqual(['running', 'failed', 'ended']);
   });
 
-  it('gets the secrets its approval lists as the approver, never a person’s own nor one kept for a holder', async () => {
+  it('gets the secrets its approval names, one kept for a holder too, and never a person’s own', async () => {
     vi.mocked(ArtifactsCodeStore.prototype.resolveRef).mockResolvedValue(commit);
     // Maya holds the project's own space, and the run is still nobody's.
     await index().putWorkspaceLocation(OVEN, OVEN);
@@ -722,12 +722,19 @@ describe('project homes', () => {
     const { scriptId } = await submit('fetch-packages', { secrets: ['REGISTRY_TOKEN'] });
     await approve(scriptId);
     expect(await start('team-mac')).toMatchObject({ value: { state: 'run', secrets: { REGISTRY_TOKEN: 'registry-value' } } });
+    // The approval names it, so this script gets it though nobody holds a workspace; its rule stays for everything else.
     const second = await submit('fetch-more', { secrets: ['HELD_TOKEN'] });
     await approve(scriptId, second.n);
+    expect(await start('team-mac')).toMatchObject({ value: { state: 'run', secrets: { HELD_TOKEN: 'held-value' } } });
+    // Only each person has a value: the run says so instead of starting without one.
+    await secrets().setAsk({ projectId: OVEN, name: 'OWN_TOKEN', description: 'Your own token', updatedBy: env.ACCOUNT_ID });
+    await secrets().putPersonal({ owner: env.ACCOUNT_ID, projectId: OVEN, name: 'OWN_TOKEN', value: 'mayas-second' });
+    const third = await submit('fetch-own', { secrets: ['OWN_TOKEN'] });
+    await approve(scriptId, third.n);
     const refused = await start('team-mac');
-    expect(refused).toMatchObject({ http: 200, value: { state: 'refused', reason: expect.stringContaining('HELD_TOKEN’s rule allows it only while holding the workspace') } });
-    expect(JSON.stringify(refused)).not.toContain('held-value');
-    expect((await runs(scriptId))[0]).toMatchObject({ state: 'failed', result: { made: null, error: expect.stringContaining('HELD_TOKEN') } });
+    expect(refused).toMatchObject({ http: 200, value: { state: 'refused', reason: expect.stringContaining('OWN_TOKEN is set by each person for themselves') } });
+    expect(JSON.stringify(refused)).not.toContain('mayas-second');
+    expect((await runs(scriptId))[0]).toMatchObject({ state: 'failed', result: { made: null, error: expect.stringContaining('OWN_TOKEN') } });
   });
 
   it('a script by that name is refused where it could never run', async () => {

@@ -72,11 +72,11 @@ export interface SecretUser {
   readonly projectName: string;
   readonly roleNames: Readonly<Record<string, string>>;
 }
-/** One delivery's channel: a script's env, an MCP connection's header or env binding (`team`: the connection is the
- * team's, which has no holder), the browser filling a form on `site` (a host, as an autofill rule names it), or a
- * cleared shell of `minutes`. */
+/** One delivery's channel: a script's env (`unheld`: GitSpace's own run of it, as in `SecretUse`), an MCP connection's
+ * header or env binding (`team`: the connection is the team's, which has no holder), the browser filling a form on
+ * `site` (a host, as an autofill rule names it), or a cleared shell of `minutes`. */
 export type DeliveryUse =
-  | { readonly channel: 'script' }
+  | { readonly channel: 'script'; readonly unheld?: boolean }
   | { readonly channel: 'connection'; readonly team: boolean }
   | { readonly channel: 'autofill'; readonly site: string }
   | { readonly channel: 'shell'; readonly minutes: number };
@@ -1164,8 +1164,8 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
    * then each secret its manifest names is delivered to `user` through the `script` channel (`materialize`, each
    * checked against its rule as it reads now in the run's own project, Q-V11; a workspace id equal to the project's is
    * its project space). `user`: null for a run no person's; such a run's version uses no secret. `keeper`: as in
-   * `materialize`. */
-  async scriptRunValues(input: { runId: string; attemptId: string; projectId: string; workspaceId: string; user: SecretUser | null; keeper?: SecretUser; sponsor: SponsoredUse['sponsor'] }): Promise<{ name: string; n: number; delivered: DeliveredSecret[] }> {
+   * `materialize`. `unheld`: GitSpace's own run (`SecretUse`). */
+  async scriptRunValues(input: { runId: string; attemptId: string; projectId: string; workspaceId: string; user: SecretUser | null; keeper?: SecretUser; sponsor: SponsoredUse['sponsor']; unheld?: boolean }): Promise<{ name: string; n: number; delivered: DeliveredSecret[] }> {
     const version = this.scripts.runVersion({
       runId: input.runId, attemptId: input.attemptId, projectId: input.projectId, workspaceId: input.workspaceId,
       principalId: input.user?.actor.principalId ?? null, holding: input.user?.actor.holding ?? false,
@@ -1174,7 +1174,7 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     if (input.user === null) throw new Error(`${version.name} uses secrets, and its run is no person’s`);
     const place = input.workspaceId === input.projectId ? null : input.workspaceId;
     const sponsored: SponsoredUse = { runKey: input.runId, use: { kind: 'script', label: `${version.name} v${version.n}` }, sponsor: input.sponsor };
-    const delivered = await this.materialize({ projectId: input.projectId, names: version.secrets, workspaceId: place, user: input.user, ...(input.keeper === undefined ? {} : { keeper: input.keeper }), sponsored, channel: 'script' });
+    const delivered = await this.materialize({ projectId: input.projectId, names: version.secrets, workspaceId: place, user: input.user, ...(input.keeper === undefined ? {} : { keeper: input.keeper }), sponsored, channel: 'script', unheld: input.unheld === true });
     return { name: version.name, n: version.n, delivered };
   }
 
@@ -1361,7 +1361,7 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
         secret: subject,
         rule,
         actor: user.actor,
-        use: use.channel === 'script' ? { channel: 'script', projectId, place }
+        use: use.channel === 'script' ? { channel: 'script', projectId, place, unheld: use.unheld === true }
           : use.channel === 'autofill' ? { channel: 'autofill', projectId, place, origin: use.site }
           : use.channel === 'shell' ? { channel: 'shell', projectId, place, minutes: use.minutes }
           : { channel: 'connection', projectId, place, team: use.team },

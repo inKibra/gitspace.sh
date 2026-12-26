@@ -127,7 +127,7 @@ export async function deliverShellSecrets(env: Env, accountId: string, input: { 
  * pulled by machine `machineId` for the dispatch it was sent as `attemptId`. On someone else's own computer its owner
  * must pass each secret's rule too (`machineOwner`). A `secret.use` row per value names the script channel and the
  * script's name. `unheld`: GitSpace started the run and nobody holds a workspace for it, so it gets no one's own
- * values, and no secret whose rule is for whoever holds the workspace. */
+ * values; a secret whose rule is only while holding it gets, because the approval names it. */
 export async function deliverScriptRunSecrets(env: Env, accountId: string, input: { runId: string; principalId: string | null; machineId: string; machineOwner: string | null; projectId: string; workspaceId: string; attemptId: string; unheld?: boolean }): Promise<Record<string, string>> {
   const place = input.workspaceId === input.projectId ? null : input.workspaceId;
   const people = await accountObject(env.CREDENTIALS, accountId).teamPeople();
@@ -135,9 +135,10 @@ export async function deliverScriptRunSecrets(env: Env, accountId: string, input
     input.principalId === null ? null : secretUserAmong(env, accountId, people, { principalId: input.principalId, projectId: input.projectId, workspaceId: place }),
     keeperAmong(env, accountId, people, { ...input, workspaceId: place }),
   ]);
-  const user = as !== null && input.unheld === true ? { ...as, actor: { ...as.actor, holding: false } } : as;
+  const unheld = input.unheld === true;
+  const user = as !== null && unheld ? { ...as, actor: { ...as.actor, holding: false } } : as;
   const run = await accountObject(env.PROJECT_SECRETS, accountId).scriptRunValues({
-    runId: input.runId, attemptId: input.attemptId, projectId: input.projectId, workspaceId: input.workspaceId, user, ...(keeper === null ? {} : { keeper }), sponsor: input.principalId === null ? null : sponsorOf(people, input.principalId),
+    runId: input.runId, attemptId: input.attemptId, projectId: input.projectId, workspaceId: input.workspaceId, user, ...(keeper === null ? {} : { keeper }), sponsor: input.principalId === null ? null : sponsorOf(people, input.principalId), unheld,
   });
   if (input.principalId !== null) {
     await recordUses(env, accountId, { actor: { principalId: input.principalId, via: null, deviceId: input.machineId }, projectId: input.projectId, workspaceId: place, channel: 'script', purpose: run.name }, run.delivered);

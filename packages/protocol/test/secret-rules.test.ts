@@ -92,6 +92,11 @@ describe('delivery by channel', () => {
     expect(secretRefusal({ secret: project, rule: rule(DELIVERIES.scripts), actor: engineer, use: USES.connection, names })).toBeNull();
     expect(secretRefusal({ secret: project, rule: rule(DELIVERIES.scripts, { whileHolding: false }), actor: notHolding, use: USES.script, names })).toBeNull();
   });
+  it('while holding: GitSpace’s own run of an approved script needs no holder, only the role', () => {
+    const unheld: SecretUse = { channel: 'script', projectId: 'crumb', place: 'base', unheld: true };
+    expect(secretRefusal({ secret: project, rule: rule(DELIVERIES.scripts), actor: { ...engineer, holding: false }, use: unheld, names })).toBeNull();
+    expect(secretRefusal({ secret: project, rule: rule(DELIVERIES.scripts), actor: { ...engineer, projectRole: 'designer', holding: false }, use: unheld, names })).toContain('Your project role in Crumb (Designer) can’t use STAGING_LOGIN');
+  });
   it('a team server never takes a secret given only while holding, even when its maker holds', () => {
     const teamServer: SecretUse = { channel: 'connection', projectId: 'crumb', place: 'workspace', team: true };
     expect(secretRefusal({ secret: project, rule: rule(DELIVERIES.scripts), actor: engineer, use: teamServer, names }))

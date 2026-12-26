@@ -58,6 +58,8 @@ async function start(env: Env, userId: string, machine: AdmittedMachine, { proje
     const secrets = await deliverScriptRunSecrets(env, userId, {
       runId: run.runId, principalId: run.principalId, machineId: machine.id, machineOwner: machine.owner?.principalId ?? null, projectId, workspaceId: projectId, attemptId, unheld: true,
     });
+    const missing = home.version.manifest.secrets.find((name) => secrets[name] === undefined);
+    if (missing !== undefined) throw new Error(`${missing} is set by each person for themselves, and nobody’s own value is used in this run: set it for the project or the team`);
     const repositories = await Promise.all(present.map(async ({ repoId, path, ref, repository }) => ({ repoId, path, ref, ...await code.credentials(repository, 'read') })));
     return { state: 'run', runId: run.runId, script: { scriptId: run.scriptId, n: run.n, contentHash: run.contentHash, body: home.version.body }, secrets, repositories };
   } catch (error) {
