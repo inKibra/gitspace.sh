@@ -87,7 +87,7 @@ function Secrets({ whose, heading, projects, access }: { whose: 'yours' | 'team'
   const missing = asks.filter(({ entry, asked }) => entry.value === null && asked.wanted);
   const toAdd = missing.filter(({ asked }) => asked.told === null || asked.told.answer !== null), waiting = missing.filter(({ entry, asked }) => asked.told !== null && asked.told.answer === null && here(entry));
   const told = shared ? data.told : [];
-  const needs = toAdd.filter(({ entry }) => here(entry)).length + told.filter(here).length;
+  const needs = toAdd.filter(({ entry }) => here(entry)).length + told.filter(here).length, elsewhere = toAdd.length + told.length - needs;
   const mine = data.mine.filter((entry) => entry.value !== null && here(entry) && [entry.name, entry.description, nameOf(entry.projectId)].join(' ').toLowerCase().includes(words));
 
   const actions = <AddButton access={access} projects={projects} team={whose === 'team'} onOpen={flows.open} />;
@@ -100,14 +100,14 @@ function Secrets({ whose, heading, projects, access }: { whose: 'yours' | 'team'
     description={own && !access.team ? 'Passwords, tokens and plain settings for agents. Nobody can view a secret after it is saved.' : heading.description}
     panel={at && shared ? <ItemPanel key={at.id} item={at} items={data.items} access={access} projects={projects} picked={project} roles={data.roles} flows={flows} line={line} onClose={close} /> : null}>
     {data.failures.length ? <div className="mb-4 flex flex-col items-start gap-2">{data.failures.map((failure) => <FlowError key={failure}>{failure}</FlowError>)}<Button variant="tertiary" size="compact" onClick={() => void data.refresh()}>Try again</Button></div> : null}
-    {toAdd.length + told.length > 0 ? <section aria-label="Needs you" className="mb-6 flex flex-col gap-4 rounded-xl bg-[color-mix(in_oklab,var(--warning)_10%,transparent)] px-4 py-3.5 shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--warning)_45%,transparent)]">
+    {needs + elsewhere > 0 ? <section aria-label="Needs you" className="mb-6 flex flex-col gap-4 rounded-xl bg-[color-mix(in_oklab,var(--warning)_10%,transparent)] px-4 py-3.5 shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--warning)_45%,transparent)]">
       {needs ? <h2 className="text-body font-semibold text-foreground">Needs you · {needs}</h2> : null}
       {toAdd.filter(({ entry }) => here(entry)).map(({ entry, asked }) => <AddMine key={`${entry.projectId}:${entry.name}`} entry={entry} asked={asked} project={nameOf(entry.projectId)} viewerId={access.viewerId} flows={flows} />)}
       {told.filter(here).map((entry) => <Told key={`${entry.projectId}:${entry.name}:${entry.person.principalId}`} told={entry} project={nameOf(entry.projectId)} onAnswer={() => flows.open({ kind: 'answer', told: entry })} />)}
-      {toAdd.length + told.length > needs ? <p className="text-caption text-muted-foreground">{toAdd.length + told.length - needs} {needs ? 'more ' : ''}in other projects. <button type="button" className="underline underline-offset-2" onClick={() => pick(null)}>Show</button></p> : null}
+      {elsewhere ? <p className="text-caption text-muted-foreground">{needs ? `${elsewhere} more` : `${elsewhere} ${elsewhere === 1 ? 'needs' : 'need'} you`} in other projects. <button type="button" className="underline underline-offset-2" onClick={() => pick(null)}>Show</button></p> : null}
     </section> : null}
     {waiting.length ? <div className="mb-6"><Section title={`Waiting for others · ${waiting.length}`}><Rows label="Waiting for others">{waiting.map(({ entry, asked }, index) => <Row key={`${entry.projectId}:${entry.name}`} index={index}
-      title={<>Your <code className="font-mono">{entry.name}</code></>} description={`${nameOf(entry.projectId)} · You told ${answerer(asked)} you have none · ${asked.told ? formatRelativeTime(new Date(asked.told.at)) : ''}`}>
+      title={<>Your <span className="font-mono">{entry.name}</span></>} description={`${nameOf(entry.projectId)} · You told ${answerer(asked)} you have none · ${asked.told ? formatRelativeTime(new Date(asked.told.at)) : ''}`}>
       <Button variant="tertiary" size="compact" aria-label={`Add your ${entry.name}`} onClick={() => flows.open({ kind: 'mine', entry })}>Add it…</Button>
     </Row>)}</Rows></Section></div> : null}
     <ListBar>
@@ -120,7 +120,7 @@ function Secrets({ whose, heading, projects, access }: { whose: 'yours' | 'team'
           : <Note>{words ? 'None match.' : project === null ? 'You haven’t saved one.' : `You haven’t saved one for ${nameOf(project)}.`}</Note>}
       </Section> : toAdd.length || waiting.length ? null : <EmptyState title="Nothing is waiting on you." description="When a project needs a secret from you, it appears here." />}
       {!shared ? null : own ? items.length === 0 ? null : <Section title={`From your projects · ${shown.length}`} description={rightsText(access, projects)}>{list ?? nothing}</Section> : list ?? nothing}
-      {off.length ? <div><Button variant="ghost" size="compact" aria-expanded={showOff} onClick={() => setShowOff((now) => !now)}>{showOff ? 'Hide those' : 'Show'} not given to {project === null ? '' : nameOf(project)} · {off.length}</Button></div> : null}
+      {off.length && project !== null ? <div><Button variant="ghost" size="compact" aria-expanded={showOff} onClick={() => setShowOff((now) => !now)}>{showOff ? 'Hide' : 'Show'} {off.length} not given to {nameOf(project)}</Button></div> : null}
     </div>}
     {flows.dialogs}
   </SettingsCanvas>;
@@ -185,7 +185,7 @@ function AddMine({ entry, asked, project, viewerId, flows }: Asked & { project: 
     setSaving(false);
   };
   return <form className="flex flex-col gap-1 text-caption text-foreground [overflow-wrap:anywhere]" aria-label={`Add your ${entry.name}`} onSubmit={(event) => void save(event)}>
-    <span className="text-body font-medium">Add your <code className="font-mono">{entry.name}</code></span>
+    <span className="text-body font-medium">Add your <span className="font-mono">{entry.name}</span></span>
     <span className="text-muted-foreground">{project}</span>
     {asked.told?.answer ? <span>{asked.told.answer.by} answered: “{asked.told.answer.text}”</span> : null}
     <span>{entry.description}</span>
@@ -193,7 +193,7 @@ function AddMine({ entry, asked, project, viewerId, flows }: Asked & { project: 
     <div className="flex flex-wrap items-start gap-2 py-1">
       <RowField className="min-w-52 flex-1" type="password" label={`Your ${entry.name}`} placeholder="Paste it here" value={value} onChange={(next) => { setValue(next); setError(null); }} error={error} />
       <Button variant="tertiary" type="submit" loading={saving} disabled={saving}>Save</Button>
-      {by === 'you' ? null : <Button variant="ghost" type="button" disabled={saving} onClick={() => flows.open({ kind: 'none', entry, to: answerer(asked) })}>I don’t have one: tell {answerer(asked)}…</Button>}
+      {by === 'you' ? null : <Button variant="ghost" type="button" disabled={saving} onClick={() => flows.open({ kind: 'none', entry, to: answerer(asked) })}>I don’t have one: ask {answerer(asked)}…</Button>}
     </div>
     <span className="text-muted-foreground">Nobody can view it after you save it, including you. It is used only in <Term of="workspace">workspaces</Term> you’re <Term of="driving">driving</Term>.</span>
   </form>;
@@ -201,7 +201,7 @@ function AddMine({ entry, asked, project, viewerId, flows }: Asked & { project: 
 /** Someone who told the viewer they have none. */
 function Told({ told, project, onAnswer }: { told: SecretAskTold; project: string; onAnswer(): void }) {
   return <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-caption text-foreground [overflow-wrap:anywhere]">
-    <span className="flex min-w-52 flex-1 flex-col gap-1"><span className="text-body font-medium">{told.person.name} has no <code className="font-mono">{told.name}</code></span><span className="text-muted-foreground">{project}</span>
+    <span className="flex min-w-52 flex-1 flex-col gap-1"><span className="text-body font-medium">{told.person.name} has no <span className="font-mono">{told.name}</span></span><span className="text-muted-foreground">{project}</span>
       <span>{told.note ? `“${told.note}”` : 'They left no note.'} They wait to hear where to get one, or that they don’t need it.</span></span>
     <Button variant="tertiary" aria-label={`Answer ${told.person.name} about ${told.name}…`} onClick={onAnswer}>Answer…</Button>
   </div>;
@@ -217,7 +217,7 @@ function Mine({ entry, project, roles, flows, index }: { entry: PersonalSecret; 
     ...(entry.narrowed ? [{ label: `Use ${project}’s rule`, run: () => flows.unlimit(entry) }] : []),
     { label: 'Delete…', run: () => flows.open({ kind: 'forget', entry }) },
   ];
-  return <Row index={index} title={<span className="flex flex-wrap items-center gap-x-1.5"><code className="font-mono">{entry.name}</code><span className="font-normal text-muted-foreground">· {project}</span></span>} description={entry.description}
+  return <Row index={index} title={<span className="flex flex-wrap items-center gap-x-1.5"><span className="font-mono">{entry.name}</span><span className="font-normal text-muted-foreground">· {project}</span></span>} description={entry.description}
     extra={<span className="text-caption text-muted-foreground">{entry.narrowed ? 'Limited by you' : `${project}’s rule`}: {whoCanUse(rule, roles, false)}{rule.whileHolding ? ', while you’re driving' : ''}. {givenText(rule.delivery)}{only}. {entry.value ? `Saved ${formatRelativeTime(new Date(entry.value.updatedAt))}.` : ''}</span>}>
     <Button variant="tertiary" size="compact" aria-label={`Replace your ${entry.name}…`} onClick={() => flows.open({ kind: 'mine', entry })}>Replace…</Button>
     <DropdownMenu>

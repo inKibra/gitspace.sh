@@ -166,7 +166,7 @@ it('sends “I don’t have one” to who asked, with the note, and moves it to 
   rpc.decline.mockImplementation(async ({ note }: { note: string }) => { cloud.asked = cloud.asked.map((entry) => ({ ...entry, told: { at: stamp, note, answer: null } })); return ok({}); });
   await show(mina, 'yours');
   expect(region('Needs you')?.textContent).toContain('Asked by Theo for Riverbend Bakery');
-  await click('I don’t have one: tell Theo…');
+  await click('I don’t have one: ask Theo…');
   await type('I have no npm account.');
   await click('Tell Theo');
   expect(rpc.decline).toHaveBeenCalledWith({ projectId: 'riverbend', name: 'NPM_TOKEN', note: 'I have no npm account.' });

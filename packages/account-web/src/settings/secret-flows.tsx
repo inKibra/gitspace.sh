@@ -322,7 +322,7 @@ export function useSecretFlows({ items, roles, access, projects, picked, said, f
         const more = projects.filter(({ id }) => item.on.get(id) !== 'all');
         return <ActionDialog id="give-secret" title={`Give ${item.name} to ${more.length} more ${more.length === 1 ? 'project' : 'projects'}?`} label="Give it to them" onClose={close}
           act={() => run(item.id, `Give ${item.name} to them`, () => grantAll(item.name, more.map(({ id }) => [id, 'all'])), `${item.name} is on in all ${projects.length} projects.`, () => grantAll(item.name, more.map(({ id }) => [id, item.on.get(id) ?? 'off'])))}>
-          <p className="text-body text-foreground">{andList(more.map(({ name }) => name))}.</p><Hint>Nobody new can use it: {whoCanUse(item.rule, roles, true)}.</Hint>
+          <p className="text-body text-foreground">{andList(more.map(({ name }) => name))}.</p><Hint>Who can use it stays the same: {whoCanUse(item.rule, roles, true)}.</Hint>
         </ActionDialog>;
       }
       case 'ask': {
