@@ -75,7 +75,7 @@ const AskGhostSchema = z.object({
   ghostId: z.uuid().optional().describe('Optional ghostId returned by a previous ask_ghost call in this answer to ask a follow-up.'),
 });
 
-/** Asks one read-only workspace or project-agent ghost (`GhostDO.ask`) using the team Default inference profile.
+/** Asks one read-only workspace or project-agent ghost (`GhostDO.ask`) using the team's default inference profile.
  * Caller must already have verified the target project is authorized. */
 export async function askSessionGhost(env: Env, input: {
   projectId: string;

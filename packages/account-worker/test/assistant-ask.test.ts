@@ -220,7 +220,7 @@ describe('assistant.ask (A11)', () => {
     Object.assign(env, { AI: { run } });
     try {
       const answered = await ask(maya, `why might my ${name} project be slow?`);
-      expect(answered.answer).toBe('The assistant needs a model provider to answer this: the team\'s Default inference profile has no model available. An Owner or Admin connects a provider in [Settings › Inference](https://test.gitspace.sh/settings?page=inference&tab=providers).');
+      expect(answered.answer).toBe('The assistant needs a model provider to answer this: the inference profile it uses has no model available. An Owner or Admin connects a provider in [Settings › Inference](https://test.gitspace.sh/settings?page=inference).');
       expect(run).toHaveBeenCalledOnce();
     } finally { Reflect.deleteProperty(env, 'AI'); }
   });

@@ -34,7 +34,7 @@ export interface AssistantModel { name: string; profileId: string; respond(conte
  * GitSpace's records already say (`brief`, written by `assistant.ts`), and the conversation it was asked in as the
  * surface read it (`context`, untrusted; null when the surface read none). */
 export interface AssistantAgentRequest { principalId: string; actor: AssistantActor; surface: 'slack' | 'mcp'; publicChannel?: boolean; question: string; brief: string; context: string | null }
-/** How the answer ended: its text, why it could not finish, or that the team's Default inference profile has no model
+/** How the answer ended: its text, why it could not finish, or that the assistant's inference profile has no model
  * available (no provider signed in to it); the suggestions it recorded either way. */
 export type AssistantAgentResult =
   | { status: 'answered'; text: string; rounds: number; suggestions: AssistantSuggested[] }
