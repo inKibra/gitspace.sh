@@ -106,7 +106,7 @@ describe('acting for a bot', () => {
   it('keeps the fine-grained token a manager sets for the bot as the bot’s, the one its turns use', async () => {
     const [owner, admin] = await Promise.all([caller('owner'), caller('admin')]);
     const bot = await releaseBot(owner, admin.principalId);
-    network.use(http.get('https://api.github.com/user', () => HttpResponse.json({ login: 'release-machine' })));
+    network.use(http.get('https://api.github.com/user', () => HttpResponse.json({ id: 4195272, login: 'release-machine' })));
     const token = ['github', 'pat', crypto.randomUUID()].join('_');
     expect(await value(admin, 'github.person.token.set', { token }, bot)).toMatchObject({ tokens: [{ kind: 'fine-grained', login: 'release-machine' }] });
     expect(await vault().openGitHubPersonTokens(bot, null)).toEqual([expect.objectContaining({ kind: 'fine-grained', login: 'release-machine', token })]);
