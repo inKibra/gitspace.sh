@@ -142,14 +142,20 @@ beforeEach(async () => {
   await vault.bootstrap({ userId: env.ACCOUNT_ID, rootPublicKey: env.AUTH_PUBLIC_KEY, vaultKey: credentialProtocolBase64.encode(VAULT_KEY) });
   await vault.registerDevice(grant);
   await env.FLEET_CATALOG.getByName(env.ACCOUNT_ID).putMachine({ ...computer('lab-shares'), state: 'offline' });
+  hasGitHubApp();
 });
 
 const share = (viewer: ProjectViewer, mode: 'public' | 'link' | 'github', ttlSeconds: number | null = 3600) =>
   createServiceShare(env, viewer, { projectId: PROJECT, spaceId: WORKSPACE, hostname: URL_HOST, mode, ttlSeconds });
 const endAll = () => env.HOSTED_ROUTES.getByName(URL_HOST).clearShares(env.ACCOUNT_ID, WORKSPACE);
-/** What GitHub says of the project's repository. */
-const repositoryIs = (visibility: 'private' | 'public' | 'unread') => vi.spyOn(GitHubAppDO.prototype, 'repositoryIsPublic')
-  .mockImplementation(async () => { if (visibility === 'unread') throw new Error('GitHub could not be reached'); return visibility === 'public'; });
+/** The team's GitHub App, through which visitors sign in. */
+function hasGitHubApp(clientId: string | null = 'app-client') { vi.spyOn(GitHubAppDO.prototype, 'readerClientId').mockReturnValue(clientId); }
+/** What GitHub says of the project's repository, to a team with a GitHub App. */
+function repositoryIs(visibility: 'private' | 'public' | 'unread') {
+  hasGitHubApp();
+  return vi.spyOn(GitHubAppDO.prototype, 'repositoryIsPublic')
+    .mockImplementation(async () => { if (visibility === 'unread') throw new Error('GitHub could not be reached'); return visibility === 'public'; });
+}
 
 afterEach(async () => {
   vi.restoreAllMocks();

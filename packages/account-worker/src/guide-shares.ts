@@ -8,6 +8,7 @@ import { cloudRepositoryDiff, guideCommits, withGuideCheckout } from './cloud-re
 import { projectRepositories } from '@gitspace/protocol/project-authority';
 import { locate, workspaceRepositories, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import { base64url, GitHubApiError, githubRequest } from './github-api.js';
+import { GITHUB_UNREACHABLE, NO_GITHUB_SIGN_IN } from './service-shares.js';
 
 /** A stored share holds its guide; SQLite rows stay well under their 2 MB limit. */
 export const GUIDE_SHARE_MAX_BYTES = 1_500_000;
@@ -81,9 +82,13 @@ export async function createGuideShare(env: Env, source: InspectorCloudContext, 
   const repositories = guideRepositories(source, guide);
   const github = accountObject(env.GITHUB_APP, env.ACCOUNT_ID);
   const visibility = await Promise.all(repositories.map(repository => github.repositoryIsPublic(repository)));
+  const access = visibility.every(Boolean) ? 'public' : 'github';
+  if (access === 'github' && await github.readerClientId() === null) {
+    throw new Error('Readers of a private repository’s guide sign in through the team’s GitHub App, and this team has none. An Owner sets it up in Settings › GitHub.');
+  }
   const record = await source.authority.createGuideShare({
     token: base64url(crypto.getRandomValues(new Uint8Array(32))), workspaceId: source.workspace.id,
-    access: visibility.every(Boolean) ? 'public' : 'github', guideRevision: guide.revision,
+    access, guideRevision: guide.revision,
     guide: {
       repository: repositories[0]!, repositories, title: guide.title, baseRef: guide.baseRef, baseCommit, headCommit: guide.headCommit,
       sections: guide.sections, sharedAt: new Date().toISOString(),
@@ -139,10 +144,13 @@ export async function serveGuideShare(request: Request, env: Env, url: URL): Pro
   const record = await authority.getGuideShare(token);
   if (!record) return Response.json({ error: 'This link expired or was revoked' }, { status: 404, headers: NO_STORE });
   const sharePath = `/shared-guides/${match[1]}/${token}`;
+  const clientId = record.access === 'github' ? await accountObject(env.GITHUB_APP, env.ACCOUNT_ID).readerClientId() : null;
   if (match[3] === '/sign-in') {
+    // The guide's own page says why signing in can't work, or shows a public guide.
+    if (clientId === null) return new Response(null, { status: 303, headers: { ...NO_STORE, location: new URL(sharePath, env.ACCOUNT_URL).href } });
     const state = base64url(crypto.getRandomValues(new Uint8Array(32)));
     const authorize = new URL('https://github.com/login/oauth/authorize');
-    authorize.searchParams.set('client_id', await accountObject(env.GITHUB_APP, env.ACCOUNT_ID).readerClientId());
+    authorize.searchParams.set('client_id', clientId);
     authorize.searchParams.set('redirect_uri', new URL('/github/callback', env.ACCOUNT_URL).href);
     authorize.searchParams.set('state', state);
     const headers = new Headers({ ...NO_STORE, location: authorize.href });
@@ -151,7 +159,13 @@ export async function serveGuideShare(request: Request, env: Env, url: URL): Pro
   }
   const covered = sharedRepositories(record);
   if (record.access === 'github') {
-    const denied = await readerDenied(request, env, covered, sharePath);
+    if (clientId === null) return Response.json({ error: NO_GITHUB_SIGN_IN }, { status: 503, headers: NO_STORE });
+    let denied: SharedGuideDenied | null;
+    try { denied = await readerDenied(request, env, covered, sharePath); }
+    catch (error) {
+      console.warn(JSON.stringify({ event: 'github_reader_check_failed', message: error instanceof Error ? error.message : String(error) }));
+      return Response.json({ error: GITHUB_UNREACHABLE }, { status: 503, headers: NO_STORE });
+    }
     if (denied) return Response.json(denied, { status: denied.denied === 'sign-in' ? 401 : 403, headers: NO_STORE });
   }
   if (match[3] === undefined) return Response.json(record.guide, { headers: NO_STORE });
@@ -186,11 +200,11 @@ export async function completeGuideReaderSignIn(request: Request, env: Env, url:
   if (!state || !code || saved.slice(0, separator) !== state || !SHARE_PAGE.test(sharePath)) {
     return new Response('This sign-in expired. Open the shared link again.', { status: 400, headers: NO_STORE });
   }
+  const clientId = await accountObject(env.GITHUB_APP, env.ACCOUNT_ID).readerClientId();
+  if (clientId === null) return new Response(NO_GITHUB_SIGN_IN, { status: 503, headers: NO_STORE });
   let reader: { sealed: string; expiresAt: number };
   try {
-    reader = await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).sealGitHubReader(
-      await accountObject(env.GITHUB_APP, env.ACCOUNT_ID).readerClientId(), code, new URL('/github/callback', env.ACCOUNT_URL).href,
-    );
+    reader = await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).sealGitHubReader(clientId, code, new URL('/github/callback', env.ACCOUNT_URL).href);
   } catch (error) {
     return new Response(error instanceof Error ? error.message : String(error), { status: 400, headers: NO_STORE });
   }
