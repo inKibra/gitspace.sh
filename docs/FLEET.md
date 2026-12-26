@@ -630,6 +630,23 @@ before execution; there is no silent legacy alias.
   before restoring its predecessor and database checkpoint. Process-owned locks
   prevent two hosts or updaters from writing at once. The updater exits after
   activation or rollback; it is not a permanent service.
+- A machine that starts asks the account for the team's Git key and its own
+  definition. While the account does not answer (it can't be reached, fails with
+  a 5xx, or says it is finishing an update) the machine asks again, 1 s later and
+  then twice as long each time, 30 s at most (`untilAnswered`, `account-wait.ts`).
+  Only a refusal ends the start. The host records the wait in
+  `host-waiting.json`, and neither it nor the updater counts it as a failed
+  start; `gitspace machine status` shows it, and `gitspace machine stop` ends it.
+- The updater goes back when the candidate waited for 15 minutes. That says
+  nothing about the release, so the machine tries it again and reports it as
+  failed the third time in a row. The way back is repeated, up to a minute apart,
+  until the predecessor runs.
+- After an account release, a Durable Object can run the former code for some
+  minutes. What a machine asks is then answered at once from the methods that
+  code has (`onEitherRelease`, `release-worker.ts`), logged as
+  `answered_from_previous_release`. A method a machine's request needs is added
+  with such an older way, and one that former Workers call stays, because a team
+  can go back to an earlier release.
 - The first upgrade authenticates the old parent process before handing off.
   Native installations retain their original distribution bytes and select a
   derived bootstrap that loads the committed application. Provider installations
