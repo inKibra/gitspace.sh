@@ -1,23 +1,25 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useId, useState } from 'react';
 import { workspaceLiveKey } from '@gitspace/protocol/live-notice';
 import {
   BROWSER_CAPTURE_SHARE_EXPIRIES_MINUTES, RuntimeBrowserCaptureShareExpirySchema, captureMention,
   type RuntimeBrowserCapture, type RuntimeBrowserCaptureShare, type RuntimeBrowserCaptureShareExpiry, type RuntimeBrowserCaptureView, type RuntimeBrowserCommentThread,
 } from '@gitspace/protocol-runtime';
 import type { RuntimeSessionCommand, RuntimeSessionResult } from '@gitspace/protocol-runtime/session-controls';
-import { Badge, Button, Dialog, DialogContent, DialogTitle, TabsSubtle, TabsSubtleItem, useShape } from '@gitspace/ui';
-import { CAPTURE_THUMBNAIL, CapturePlayer, captureLength, captureMedia, formatClock, type CapturePlayerActions } from './capture/CapturePlayer.js';
+import { Badge, Button, TabsSubtle, TabsSubtleItem, useShape } from '@gitspace/ui';
+import { CAPTURE_THUMBNAIL, captureLength, captureMedia, formatClock } from './capture/CapturePlayer.js';
 import { CopyLink, TimeLeft } from './RuntimeBrowserShares.js';
 import { useLiveChanges } from './live-notices.js';
 import { useNow, usePaneLink } from './pane.js';
+import { ResourceNavigation } from './ResourceNavigation.js';
 import { navigateProductUrl } from './routes.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
+import type { LiveView } from './viewer/live-view.js';
 
 type Request = (command: RuntimeSessionCommand, signal?: AbortSignal) => Promise<RuntimeSessionResult>;
 type CaptureFilter = 'all' | 'steps' | 'comments' | 'video' | 'screenshots';
 /** Threads the list counts per capture, from one read of the workspace's threads. */
 const THREADS_COUNTED = 500;
-/** The URL parameter that opens a capture's player (the extension's "Open in GitSpace"). */
+/** The URL parameter that plays a capture (the extension's "Open in GitSpace"). */
 const CAPTURE_PARAM = 'capture';
 const CAPTURE_FILTER_ORDER: readonly CaptureFilter[] = ['all', 'steps', 'comments', 'video', 'screenshots'];
 const CAPTURE_FILTER_LABEL: Record<CaptureFilter, string> = { all: 'All', steps: 'Steps', comments: 'Comments', video: 'Video', screenshots: 'Screenshots' };
@@ -48,13 +50,16 @@ function trackPills(capture: RuntimeBrowserCapture, comments: number): string[] 
   ];
 }
 
+const captureView = ({ capture }: RuntimeBrowserCaptureView): LiveView => ({ kind: 'capture', captureId: capture.captureId, name: capture.name });
+
 /** The Browser tab's Captures (docs/APERTURE-DESIGN.md §11): the workspace's captures, newest first, filtered by track
  * with counts, each with its track pills, whether the agent saved it as a skill, who made it where, Mention (puts it
- * into the chat), Play or View (the player) and Share (its share link). `captures` is null until first read. */
+ * into the chat), Play or View (the player, in the viewer) and Share (its share link). `captures` is null until first
+ * read. */
 export function BrowserCaptures({ identity, request, captures, error, onMention }: { identity: { projectId: string; workspaceId: string }; request: Request; captures: readonly RuntimeBrowserCaptureView[] | null; error: string | null; onMention?: (reference: string) => void }) {
   const tabs = useId();
   const [filter, setFilter] = useState<CaptureFilter>('all');
-  const [open, setOpen] = useState<string | null>(null);
+  const openResource = useContext(ResourceNavigation);
   const [mentioned, setMentioned] = useState<string | null>(null);
   const [threads, setThreads] = useState<readonly RuntimeBrowserCommentThread[] | null>(null);
   const [shares, setShares] = useState<readonly RuntimeBrowserCaptureShare[] | null>(null);
@@ -87,7 +92,8 @@ export function BrowserCaptures({ identity, request, captures, error, onMention 
     const url = new URL(window.location.href);
     url.searchParams.delete(CAPTURE_PARAM);
     navigateProductUrl(url, 'replace');
-    if (captures.some(view => view.capture.captureId === wanted)) setOpen(wanted);
+    const view = captures.find(({ capture }) => capture.captureId === wanted);
+    if (view) openResource?.({ view: captureView(view) });
   }, [captures, wanted]);
 
   const counted = new Map<string, number>();
@@ -104,7 +110,6 @@ export function BrowserCaptures({ identity, request, captures, error, onMention 
   const all = captures ?? [];
   const shown = all.filter(view => keep[filter](view.capture)).toSorted((a, b) => Date.parse(b.capture.startedAt) - Date.parse(a.capture.startedAt));
   const today = new Date().toDateString();
-  const playing = open ? all.find(view => view.capture.captureId === open) : undefined;
   const share = (captureId: string, options: { comment: boolean; expiresInMinutes: RuntimeBrowserCaptureShareExpiry }) => void (async () => {
     setPending(`share:${captureId}`); setShareError(null);
     try {
@@ -158,13 +163,12 @@ export function BrowserCaptures({ identity, request, captures, error, onMention 
         </div>
         <div className="flex shrink-0 items-center gap-1">
           {onMention ? <Button variant="ghost" size="compact" aria-label={`Mention ${capture.name}`} onClick={() => { onMention(`${captureMention(capture.captureId)} `); setMentioned(capture.captureId); }}>{mentioned === capture.captureId ? 'Mentioned' : 'Mention'}</Button> : null}
-          <Button variant="ghost" size="compact" aria-label={`${verb} ${capture.name}`} disabled={recording || captureMedia(capture, view.files) === null} onClick={() => setOpen(capture.captureId)}>{verb}</Button>
+          <Button variant="ghost" size="compact" aria-label={`${verb} ${capture.name}`} disabled={!openResource || recording || captureMedia(capture, view.files) === null} onClick={() => openResource?.({ view: captureView(view), run: shown.filter(other => other.capture.state !== 'recording' && captureMedia(other.capture, other.files) !== null).map(captureView) })}>{verb}</Button>
           <ShareCapture label={capture.name} saved={capture.state === 'saved'} live={live} pending={pending} onShare={options => share(capture.captureId, options)} onStop={unshare} />
         </div>
       </li>;
     })}</ul> : null}
     <p className="text-caption text-muted-foreground">Everything you or an agent captures, one list. A capture is tracks: steps, comments, video, page layout; a screenshot is one frame. Nothing here is in the repository until the agent saves it there; mention one in the chat to use it.</p>
-    {playing ? <CaptureDialog key={playing.capture.captureId} view={playing} request={request} identity={identity} onClose={() => setOpen(null)} /> : null}
   </section>;
 }
 
@@ -203,55 +207,4 @@ function ShareCapture({ label, saved, live, pending, onShare, onStop }: { label:
       </>}
     </div> : null}
   </div>;
-}
-
-/** The player in a dialog over the Browser tab: the capture's threads read for it alone and again when one changes;
- * you comment, reply and resolve as the account's owner. */
-function CaptureDialog({ view, request, identity, onClose }: { view: RuntimeBrowserCaptureView; request: Request; identity: { projectId: string; workspaceId: string }; onClose(): void }) {
-  const { capture } = view;
-  const [threads, setThreads] = useState<readonly RuntimeBrowserCommentThread[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const changes = useRef(0);
-  const read = useCallback(async (signal?: AbortSignal) => {
-    const before = changes.current;
-    try {
-      const result = await request({ type: 'browserComments', status: 'all', captureId: capture.captureId, limit: THREADS_COUNTED }, signal);
-      if (!signal?.aborted && before === changes.current && result.browserComments) { setThreads(result.browserComments.map(item => item.thread)); setError(null); }
-    } catch (cause) { if (!signal?.aborted) setError(rpcErrorMessage(cause, 'Read the capture’s comments')); }
-  }, [request, capture.captureId]);
-  useEffect(() => {
-    const controller = new AbortController();
-    void read(controller.signal);
-    return () => controller.abort();
-  }, [read]);
-  const notices = useLiveChanges(workspaceLiveKey(identity.workspaceId, 'page-comments', identity.projectId));
-  useEffect(() => { if (notices !== null) void read(); }, [notices, read]);
-  /** Shows the thread a change returned in place of its listed state. */
-  const keep = (thread: RuntimeBrowserCommentThread | undefined) => {
-    if (!thread) throw new Error('The workspace did not return the thread.');
-    changes.current += 1;
-    setThreads(previous => [...(previous ?? []).filter(other => other.root.id !== thread.root.id), thread]);
-  };
-  const actions: CapturePlayerActions = {
-    comment: async input => {
-      try { keep((await request({ type: 'browserCommentAdd', source: { kind: 'capture', captureId: capture.captureId, atMs: input.atMs }, page: input.page, anchor: input.anchor, text: input.text })).browserComment); }
-      catch (cause) { throw new Error(rpcErrorMessage(cause, 'Comment')); }
-    },
-    reply: async (threadId, text) => {
-      try { keep((await request({ type: 'browserCommentReply', threadId, text })).browserComment); } catch (cause) { throw new Error(rpcErrorMessage(cause, 'Reply')); }
-    },
-    resolve: async (threadId, reopen) => {
-      try { keep((await request({ type: 'browserCommentResolve', threadId, ...(reopen ? { reopen } : {}) })).browserComment); } catch (cause) { throw new Error(rpcErrorMessage(cause, reopen ? 'Reopen' : 'Resolve')); }
-    },
-  };
-  const length = captureLength(capture);
-  return <Dialog open onOpenChange={next => { if (!next) onClose(); }}>
-    <DialogContent size="lg" className="max-w-[min(1040px,calc(100vw-2rem))] p-4">
-      <DialogTitle className="sr-only">{capture.name}</DialogTitle>
-      <CapturePlayer
-        capture={capture} files={view.files} threads={threads} threadsError={error} as="You" canComment canResolve actions={actions}
-        header={<p className="min-w-0 flex-1 truncate pr-8 text-caption"><strong>{capture.name}</strong> · {capture.by === 'you' ? `by ${capture.person?.name ?? 'you'}` : 'by an agent'} · {capture.browser}{length ? ` · ${formatClock(length)}` : ''} · <span title={capture.page.url}>{capture.page.url.replace(/^https?:\/\//u, '')}</span></p>}
-      />
-    </DialogContent>
-  </Dialog>;
 }

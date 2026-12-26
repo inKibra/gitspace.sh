@@ -117,7 +117,7 @@ it('surfaces static capability violations for forbidden nested codemode or raw f
 it('renders inline Space API approval card and delivers Approve and Request changes decisions via QuestionCards', async () => {
   const { CodemodeApprovalCard } = await import('./CodemodeApprovalCard.js');
   const answer = vi.fn().mockResolvedValue(undefined);
-  const cards = { questions: [], answer, request: vi.fn(), watch: vi.fn() };
+  const cards = { questions: [], answer, request: vi.fn() };
   const question = {
     id: 'space-api:sha256:abc:1',
     conversationId: 'main',

@@ -34,7 +34,7 @@ let failure: Error | null;
 beforeEach(() => { container = document.createElement('div'); document.body.append(container); root = createRoot(container); requested = []; failure = null; });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); });
 async function render(questions: RuntimeQuestion[]) {
-  const cards: QuestionCards = { questions, async request(command) { if (failure) throw failure; requested.push(command); return { control }; }, async answer() { throw new Error('An MCP request card has no approval answer'); }, watch: () => null };
+  const cards: QuestionCards = { questions, async request(command) { if (failure) throw failure; requested.push(command); return { control }; }, async answer() { throw new Error('An MCP request card has no approval answer'); } };
   await act(async () => root.render(<QuestionCardsContext.Provider value={cards}><TranscriptItemView item={block} active /></QuestionCardsContext.Provider>));
 }
 function buttons(): string[] { return [...container.querySelectorAll('button')].filter(button => button.closest('section[data-mcp-elicitation]')).map(button => button.textContent?.trim() ?? ''); }
@@ -177,7 +177,7 @@ it('the call shows first, then a card per request it made in the order the serve
   expect(container.textContent!.indexOf('codemode')).toBeGreaterThanOrEqual(0);
   expect(container.textContent!.indexOf('codemode')).toBeLessThan(container.textContent!.indexOf('Linear asks'));
   const read = (id: string): TranscriptItem => ({ id: `main:tool:${id}`, type: 'tool-call', toolCallId: id, tool: 'read', status: 'done', args: {} });
-  const cards: QuestionCards = { questions: [first], request: async () => ({ control }), answer: async () => undefined, watch: () => null };
+  const cards: QuestionCards = { questions: [first], request: async () => ({ control }), answer: async () => undefined };
   const runs = toolRuns([read('read-1'), block, read('read-2')].map(item => ({ item, turnId: 'turn-1' })), cards);
   expect(runs.map(run => run.tools ? run.entries.map(entry => entry.item.id) : run.entry.item.id)).toEqual([['main:tool:read-1'], 'main:tool:call-1', ['main:tool:read-2']]);
 });

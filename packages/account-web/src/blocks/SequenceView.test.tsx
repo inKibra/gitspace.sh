@@ -230,7 +230,7 @@ describe('a required ask in a stored message', () => {
   const question = (answer: RuntimeQuestion['answer']): RuntimeQuestion => ({ id: blockAskQuestionId('message-1', 'ship'), conversationId: 'c1', kind: 'ask', prompt: 'Ship the cache today?', choices: ['Ship it', 'Hold it'], answer });
 
   async function draw(questions: readonly RuntimeQuestion[], request: (command: RuntimeSessionCommand) => Promise<RuntimeSessionResult>, staged: string[], answers: readonly StagedAnswer[] = []): Promise<void> {
-    const cards: QuestionCards = { questions, request, answer: async () => { throw new Error('no answer expected'); }, watch: () => null };
+    const cards: QuestionCards = { questions, request, answer: async () => { throw new Error('no answer expected'); } };
     await act(async () => root.render(<QuestionCardsContext.Provider value={cards}><ComposerStagingProvider answers={answers}>
       <BlockActionsProvider actions={{ answer_question: (params) => { staged.push(params.label); } }}>
         <MessageBlockDocument messageId="message-1" text="" pending={false}><UiBlock spec={card} /></MessageBlockDocument>

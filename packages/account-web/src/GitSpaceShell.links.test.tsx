@@ -34,7 +34,7 @@ afterEach(async () => {
 /** The workspace opened from `link`, its main conversation's cards answering `questions`. */
 async function open(link: string, questions: RuntimeQuestion[], props: Partial<GitSpaceShellProps>): Promise<void> {
   window.history.replaceState(null, '', link);
-  const cards: QuestionCards = { questions, watch: () => null, request: rejects, answer: rejects };
+  const cards: QuestionCards = { questions, request: rejects, answer: rejects };
   await act(async () => root.render(<QuestionCardsContext.Provider value={cards}><GitSpaceShell {...verticalSliceFixture} {...props} /></QuestionCardsContext.Provider>));
 }
 
