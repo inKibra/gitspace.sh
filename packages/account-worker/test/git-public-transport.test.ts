@@ -1,7 +1,8 @@
 import { env } from 'cloudflare:test';
 import { HttpResponse, http } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { readAdvertisedRefs, transferCommit, type GitHttpAuth } from '../../runtime-workspace-do/src/artifacts-snapshot.js';
+import type { GitHttpAuth } from '@gitspace/protocol-workspace';
+import { readAdvertisedRefs, transferCommit } from '../../runtime-workspace-do/src/artifacts-snapshot.js';
 import { remoteDefaultBranch } from '../src/cloud-project.js';
 import { GitHubAppDO } from '../src/github-app.js';
 

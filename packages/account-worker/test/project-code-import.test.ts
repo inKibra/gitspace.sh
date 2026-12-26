@@ -1,5 +1,6 @@
 import { env } from 'cloudflare:test';
-import { ArtifactsCodeStore, ProjectImportRequiresMachineError, projectCode, type GitHttpAuth } from '@gitspace/runtime-workspace-do';
+import type { GitHttpAuth } from '@gitspace/protocol-workspace';
+import { ArtifactsCodeStore, ProjectImportRequiresMachineError, projectCode } from '@gitspace/runtime-workspace-do';
 import { RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
 import { HttpResponse, http } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';

@@ -1,6 +1,7 @@
 import { accountObject } from './account-objects.js';
 import { githubRepositoryOf, type GitHubRepositoryAccess } from '@gitspace/protocol/github';
-import type { GitHttpAuth, OriginCredentials } from '@gitspace/runtime-workspace-do';
+import type { GitHttpAuth } from '@gitspace/protocol-workspace';
+import type { OriginCredentials } from '@gitspace/runtime-workspace-do';
 
 /** The remotes the cloud reads itself: HTTP(S). Only a machine holding the account SSH key reads any other, such as an
  * SSH remote off GitHub (`git@host:path`, `ssh://`). */

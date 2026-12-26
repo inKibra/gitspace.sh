@@ -3,8 +3,7 @@ import { cloudResourceId, normalizeRemoteRepositoryUrl, type CloudProjectOperati
 import { workspaceLayoutOf } from '@gitspace/protocol/workspace-repositories';
 import { githubRepositoryOf } from '@gitspace/protocol/github';
 import type { SpaceView } from '@gitspace/protocol/rpc-contract';
-import { emptyRelations, emptyStack, emptyWorkspaceStatus, validateStack, type WorkspaceStatusSummary } from '@gitspace/protocol-workspace';
-import { gitAuthorizationHeaders } from '@gitspace/runtime-workspace-do';
+import { emptyRelations, emptyStack, emptyWorkspaceStatus, gitAuthorizationHeaders, validateStack, type WorkspaceStatusSummary } from '@gitspace/protocol-workspace';
 import { originAccess } from './origin-access.js';
 import { readCloudStackPositions } from './cloud-stack-status.js';
 

@@ -2,7 +2,7 @@ import { Result, TaggedError } from 'better-result';
 import { RuntimeGitCheckpointSchema } from '@gitspace/protocol-runtime/workspace-controls';
 import { z } from 'zod';
 import { hasSnapshotConflictMarkers, isCleanSnapshotContent, isSnapshotTextEntry, readSnapshotText } from './artifacts-merge.js';
-import { artifactsPushRefusal, collectBytes, sameGitLfsSnapshot, smallerArtifactsPush, streamBytes } from '@gitspace/protocol-workspace';
+import { artifactsPushRefusal, collectBytes, concatBytes, gitAuthorizationHeaders, gitPacket as packet, gitPackets as packets, gitRemote, sameGitLfsSnapshot, smallerArtifactsPush, streamBytes, type GitHttpAuth } from '@gitspace/protocol-workspace';
 
 export type RuntimeGitCheckpoint = z.infer<typeof RuntimeGitCheckpointSchema>;
 export type SnapshotMutation = { path: string; content: Uint8Array | null; mode?: string; oid?: string; type?: 'blob' | 'commit' };
@@ -62,10 +62,6 @@ export class SnapshotObjects {
 }
 export interface ArtifactsFetch { (input: string, init?: RequestInit): Promise<Response> }
 export class ArtifactsSnapshotError extends TaggedError('ArtifactsSnapshotError')<{ operation: string; message: string; certainty: 'not-published' | 'unknown' }> {}
-/** Credentials for Git over HTTPS: Artifacts takes a bearer token; GitHub takes an installation token as Basic
- * `x-access-token:<token>`. Null reads a public remote. */
-export type GitHttpAuth = { kind: 'bearer'; token: string } | { kind: 'basic'; username: string; password: string };
-
 /** An origin refused ref discovery; 401/403/404 from a credential-free request mean it needs credentials GitSpace does not hold. */
 export class GitDiscoveryError extends Error {
   constructor(readonly status: number) { super(`Git discovery failed (${status})`); }
@@ -79,21 +75,6 @@ async function gitHttpFailure(operation: string, response: Response): Promise<st
   return `${operation} failed (${response.status})${reason ? `: ${reason}` : ''}`;
 }
 
-/** Credentials travel only in headers, on every request of a transfer; never in the remote URL, which must be a
- * plain HTTPS repository root. */
-function gitRemote(url: string): URL {
-  const remote = new URL(url);
-  if (remote.protocol !== 'https:' || remote.username || remote.password || remote.search || remote.hash) throw new Error('Invalid Artifacts Git remote');
-  return remote;
-}
-/** The request headers carrying Git HTTP credentials; none for a public remote. */
-export function gitAuthorizationHeaders(auth: GitHttpAuth | null): Record<string, string> {
-  if (auth === null) return {};
-  if (auth.kind === 'bearer') return { Authorization: `Bearer ${auth.token}` };
-  // RFC 7617: the user-pass is UTF-8 octets; btoa encodes one octet per character.
-  return { Authorization: `Basic ${btoa(String.fromCharCode(...encoder.encode(`${auth.username}:${auth.password}`)))}` };
-}
-
 export function validateSnapshotPath(path: string): void {
   if (!path || path.length > 4096 || path.split('/').length > 128 || path.includes('\\') || path.includes('\0') || path.split('/').some(part => !part || part === '.' || part === '..' || part.toLowerCase() === '.git')) throw new Error('Invalid repository-relative path');
 }
@@ -101,31 +82,6 @@ export function validateSnapshotPath(path: string): void {
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const zero = '0'.repeat(40);
-function packet(text: string): Uint8Array {
-  const bytes = encoder.encode(text);
-  return encoder.encode((bytes.length + 4).toString(16).padStart(4, '0') + text);
-}
-function packets(bytes: Uint8Array): string[] {
-  const result: string[] = [];
-  for (let offset = 0; offset < bytes.length;) {
-    const prefix = decoder.decode(bytes.subarray(offset, offset + 4));
-    if (!/^[0-9a-f]{4}$/u.test(prefix)) throw new Error('Invalid Git packet header');
-    const size = Number.parseInt(prefix, 16);
-    offset += 4;
-    if (size <= 2) continue;
-    if (size < 4 || offset + size - 4 > bytes.length) throw new Error('Truncated Git packet');
-    result.push(decoder.decode(bytes.subarray(offset, offset + size - 4)));
-    offset += size - 4;
-  }
-  return result;
-}
-
-function concatBytes(parts: readonly Uint8Array[]): Uint8Array<ArrayBuffer> {
-  const bytes = new Uint8Array(parts.reduce((size, part) => size + part.length, 0));
-  let offset = 0;
-  for (const part of parts) { bytes.set(part, offset); offset += part.length; }
-  return bytes;
-}
 /** Race a promise against `signal` so a hung fetch/body read that ignores AbortSignal still unwinds immediately. */
 function raceSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return promise;

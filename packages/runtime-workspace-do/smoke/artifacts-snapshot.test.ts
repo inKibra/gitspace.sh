@@ -4,10 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import git from 'isomorphic-git';
 import fs from 'node:fs';
-import { copyNegotiation, NEGOTIATION_WINDOW, readAdvertisedRefs, SnapshotObjects, transferCommit, writeArtifactsSnapshot, type ArtifactsFetch, type GitHttpAuth, type RuntimeGitCheckpoint } from '../src/artifacts-snapshot.js';
+import { copyNegotiation, NEGOTIATION_WINDOW, readAdvertisedRefs, SnapshotObjects, transferCommit, writeArtifactsSnapshot, type ArtifactsFetch, type RuntimeGitCheckpoint } from '../src/artifacts-snapshot.js';
 import { ArtifactsCodeStore, artifactsWorkspaceRepository, projectCode } from '../src/artifacts.js';
 import { MARKER_SCAN_PATHS, planSnapshotMerge } from '../src/artifacts-merge.js';
-import { artifactsPushRefusal, artifactsPushSize, GitLfsSnapshotSchema, streamBytes } from '@gitspace/protocol-workspace';
+import { artifactsPushRefusal, artifactsPushSize, GitLfsSnapshotSchema, streamBytes, type GitHttpAuth } from '@gitspace/protocol-workspace';
 
 const text = new TextEncoder();
 const author = { name: 'Fixture', email: 'fixture@example.invalid', timestamp: 1, timezoneOffset: 0 };
