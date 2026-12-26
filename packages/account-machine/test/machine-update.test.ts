@@ -311,7 +311,13 @@ it('goes back from a candidate that is never answered, and counts how often in a
   expect(first.failure).toMatchObject({ unanswered: 1, error: 'GitSpace did not answer while the release started: GitSpace is finishing an update' });
   await rm(join(root, 'host-ready.json'));
   await request(first.current, next.selection);
-  expect((await wentBack(root, initial.selection, next.selection)).failure.unanswered).toBe(2);
+  const second = await wentBack(root, initial.selection, next.selection);
+  expect(second.failure.unanswered).toBe(2);
+  // Once the release runs, the count is over.
+  await rm(join(root, 'unanswered-next'));
+  await request(second.current, next.selection);
+  await finished(root, next.selection);
+  expect(await readJson(join(root, 'machine-update-failure.json'))).toBeNull();
 }, 60_000);
 
 it('starts the predecessor again until it runs, when it fails too', async () => {
@@ -521,6 +527,8 @@ it('recovers an updater crash after the candidate starts without admitting two w
     value: 'user-work',
   });
   expect(await readFile(join(root, 'host-code'), 'utf8')).toBe('initial');
+  // That says nothing about the release.
+  expect(await readJson(join(root, 'machine-update-failure.json'))).toMatchObject({ sha: interrupted.selection.releaseSha, unanswered: 1, error: 'Error: The update was cut short while the release started' });
 }, 60_000);
 
 /** A machine whose power went while its update started `candidate`: every process ended at once. */

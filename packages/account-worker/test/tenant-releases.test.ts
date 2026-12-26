@@ -689,6 +689,10 @@ describe('tenant releases', () => {
     const after = await read();
     expect(after).toMatchObject({ desired: { worker: before.desired.worker, machine: null }, launch: { status: 'failed', error: expect.stringContaining('upload refused') } });
     expect(after.releases[0]).toMatchObject({ status: { worker: 'applied' }, error: null });
+    // The launch is over: the release object starting again as this release does not take it up.
+    network.use(http.get(`${env.PLATFORM_URL}/__platform/tenants/${env.TENANT_ID}/state`, () => HttpResponse.json({ control: { status: 'active' }, deployment: { active: sha } })));
+    await releases.certifyOwnLaunch(sha);
+    expect(await read()).toMatchObject({ desired: { machine: null }, launch: { status: 'failed' } });
   });
 
   it('a Worker the platform could not replace again is the one selected, though its launch failed, and the computers stay', async () => {
@@ -821,7 +825,10 @@ describe('tenant releases', () => {
       // The former release's code records its Worker as applied, and later selects another; it knows no waiting launch.
       await releases.launch({ sha: 'former', targets: ['worker', 'machine', 'frontend'] });
       state.storage.sql.exec("UPDATE releases SET record_json = json_set(record_json, '$.status.worker', 'applied') WHERE sha = 'former'");
-      state.storage.sql.exec("UPDATE release_selection SET worker_sha = 'trial'");
+      // Moving the web app alone: that stands at once, while the computers wait for the platform's word on the Worker.
+      state.storage.sql.exec("UPDATE release_selection SET frontend_sha = 'trial'");
+      expect((await new TenantReleasesDO(state, env).status(userId, asked)).desired).toMatchObject({ worker: 'former', machine: 'newer', frontend: 'trial' });
+      state.storage.sql.exec("UPDATE release_selection SET worker_sha = 'trial', frontend_sha = 'former'");
       expect((await new TenantReleasesDO(state, env).status(userId, asked)).desired).toMatchObject({ worker: 'trial', machine: 'former', frontend: 'former' });
     });
   });
