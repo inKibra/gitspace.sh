@@ -570,6 +570,16 @@ export class ArtifactsGitRemote {
     }));
   }
 
+  /** Fetches the commit `ref` (a branch's full ref, or `HEAD`) names on the remote, without its history, into the
+   * repository at `repositoryPath`, and answers it. */
+  async fetchTip(input: { binding: ArtifactsRepositoryBinding; repositoryPath: string; ref: string; watch?: ArtifactsWatch }): Promise<string> {
+    const { binding, repositoryPath, ref, watch = {} } = input;
+    if (ref !== 'HEAD') await this.checkPublishedRef(repositoryPath, ref);
+    const { remote, environment } = await this.auth(binding, 'read', watch);
+    await this.transfer(binding, git(repositoryPath, ['fetch', '--quiet', '--depth', '1', '--no-tags', '--no-write-fetch-head', remote, `+${ref}:refs/gitspace/tip`], environment, watch));
+    return git(repositoryPath, ['rev-parse', '--verify', 'refs/gitspace/tip^{commit}']);
+  }
+
   /** With `commit`, `checkpointRef` is this checkout's anchor for a cloud ref that every cache of the
    * workspace advances, so a cache can be handed a tip older than one it already holds (a long-poll or
    * dispatch snapshot its own publication overtook). The transfer lands on an owned ref, and the anchor

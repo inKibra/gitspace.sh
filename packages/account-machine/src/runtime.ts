@@ -21,6 +21,7 @@ import { WorkspaceGateway } from './workspace-gateway.js';
 import { serveSsh } from './ssh-relay.js';
 import { createServiceAccessClient } from './service-forward.js';
 import { WorkspaceEnvironmentManager } from './workspace-environment.js';
+import { ProjectHomes } from './project-home.js';
 import { createServerClock, credentialProtocolBase64, machineLiveNoticeSchema, machineLiveResource, projectRepositories, relayNoticeSchema, type MachineLiveNotice, type RelayNoticeTopic } from '@gitspace/protocol';
 import { checkoutRootOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import { coalesced } from './coalesced.js';
@@ -351,7 +352,11 @@ export async function startMachineRuntime() {
       const held = machineCheckouts().filter(local => local.attachment.state !== 'detached' && workspaceIds.has(local.attachment.workspaceId));
       if (held.length > 0) await gitIdentity.apply(await settings.getUserSettings(), held);
     },
-    environment: (workspaceId) => { void environments.environmentChanged(workspaceId).catch((error: unknown) => noticeTargets.failed('environment', error)); },
+    environment: (workspaceId) => {
+      void environments.environmentChanged(workspaceId).catch((error: unknown) => noticeTargets.failed('environment', error));
+      // A decision about a project's `project-home` script names its base workspace, whose id is the project's.
+      if (workspaceId !== null) void homes.keep(workspaceId);
+    },
     failed: (topic, error, workspace = null) => {
       console.error('[gitspace-notice]', topic, workspace?.workspaceId ?? null, error);
       noticeRetries.failed(topic, workspace);
@@ -390,6 +395,11 @@ export async function startMachineRuntime() {
     updateBase: async (projectId, copied) => (await authority.updateProjectBase(projectId, copied)).operationId,
   };
   const projectCopies = new ProjectCopies(projectCopy);
+  const projectHomes = () => new ProjectHomes({
+    environmentRoot, cloud: authority, environmentRevision: projectId => authority.environmentRevision(projectId),
+    checkouts: () => machineCheckouts().map(({ attachment }) => ({ projectId: attachment.projectId, workspaceId: attachment.workspaceId, open: attachment.state !== 'detached' })),
+  });
+  let homes = projectHomes();
   const rpc = createGitSpaceRpcHandler({
     machineId,
     terminals,
@@ -412,7 +422,7 @@ export async function startMachineRuntime() {
     preparingReplacement = true;
     while (activeRpcRequests > 0) await Bun.sleep(25);
     for (const spaceId of checkouts.list()) await terminals.stopOwned(spaceId);
-    await projectCopies.stop();
+    await Promise.all([projectCopies.stop(), homes.stop()]);
     await serviceManager.dispose();
     await executorRuntime?.sync();
     return { prepared: true, machineId };
@@ -420,6 +430,8 @@ export async function startMachineRuntime() {
   const cancelReplacement = async () => {
     await rehydrateServices();
     await projectCopies.resume();
+    homes = projectHomes();
+    void homes.start().catch((error: unknown) => console.error('[gitspace-project-home]', error));
     preparingReplacement = false;
     return { prepared: false, machineId };
   };
@@ -513,6 +525,7 @@ export async function startMachineRuntime() {
       await gitIdentity.apply(await settings.getUserSettings(), [local]);
       await environments.prepareAttachment(local, signal, progress);
     },
+    homes: { open: (projectId, workspaceId) => homes.open(projectId, workspaceId), keep: projectId => homes.keep(projectId) },
     lifecycleRetired: local => environments.lifecycleRetired(local.attachment.projectId, local.attachment.workspaceId),
     ...(process.env.GITSPACE_ARTIFACTFS_BINARY ? { artifactFsBinary: process.env.GITSPACE_ARTIFACTFS_BINARY } : {}),
     operations: {
@@ -559,7 +572,7 @@ export async function startMachineRuntime() {
       await Bun.sleep(150);
     }
     releases.stop();
-    await projectCopies.stop();
+    await Promise.all([projectCopies.stop(), homes.stop()]);
     await serviceManager.dispose();
     await executorRuntime?.close();
     await oidcBroker.close();
@@ -598,6 +611,7 @@ export async function startMachineRuntime() {
     startupCommitted = true;
     preparingReplacement = false;
   }
+  void homes.start().catch((error: unknown) => console.error('[gitspace-project-home]', error));
   // Observers of an earlier generation are gone: tabs showing this machine's terminals read them again.
   announceLive({ workspace: null, resource: machineLiveResource(machineId), cursor: Date.now() });
   await releases.start();

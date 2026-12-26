@@ -273,10 +273,12 @@ export class ContainedFiles {
     throw new ContainedPathError(`${path} is not a file`);
   }
 
-  /** Sets a regular file's mode. */
-  async chmod(path: string, mode: number): Promise<void> {
-    const file = await this.open(path);
-    try { await file.chmod(mode); } finally { await file.close(); }
+  /** Sets the mode of a regular file or a folder. */
+  chmod(path: string, mode: number): Promise<void> {
+    return this.location(path, async (at, stats) => {
+      if (!stats.isFile() && !stats.isDirectory()) throw new ContainedPathError(`${path} is neither a file nor a folder`);
+      await chmod(at, mode);
+    });
   }
 
   /** Removes a file, a link or a folder with everything in it. What is absent already is no failure. */
@@ -292,11 +294,9 @@ async function removeAt(at: string): Promise<void> {
   const folder = await openHere(at, at, FOLDER);
   try {
     const inside = await pinned(folder);
-    const names = await readdir(inside).catch(async (error: unknown) => {
-      if (!(error instanceof Error && 'code' in error && error.code === 'EACCES')) throw error;
-      await chmod(inside, 0o700);
-      return readdir(inside);
-    });
+    // What is in a folder its tool made read-only can't be deleted until it is writable.
+    if (((await folder.stat()).mode & 0o700) !== 0o700) await chmod(inside, 0o700);
+    const names = await readdir(inside);
     for (const name of names) await removeAt(`${inside}/${name}`).catch((error: unknown) => { if (!missing(error)) throw error; });
   } finally { await folder.close(); }
   await rmdir(at);

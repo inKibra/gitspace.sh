@@ -1,10 +1,11 @@
 // This machine's command sandbox (#173): what the computer can apply, measured once when the machine starts, and the
 // setting its Owners and Admins gave it (`commandSandbox` on its definition). `@gitspace/supervisor` applies it.
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { MACHINE_FEATURES, commandSandboxFeature, parseCommandSandbox, commandSandboxSettingSchema, type CommandSandboxReport, type CommandSandboxSetting } from '@gitspace/protocol/deployment';
+import { MACHINE_FEATURES, commandSandboxFeature, homeCopiesFeature, parseCommandSandbox, commandSandboxSettingSchema, type CommandSandboxReport, type CommandSandboxSetting } from '@gitspace/protocol/deployment';
 import { CommandSandbox, checkCommandSandbox, commandSandbox, configureCommandSandbox, measureCommandSandbox, type CommandSandboxOptions } from '@gitspace/supervisor';
+import { clonesFiles } from './project-home-files.js';
 
 /** What the machine's process last reported, for the host that started it: the host runs no commands and measures
  * nothing, but its relay connection carries the machine's features. */
@@ -66,8 +67,16 @@ export function commandSandboxReport(): CommandSandboxReport {
   return sandbox.level;
 }
 
-/** What this machine reports in `features`: its build's (`MACHINE_FEATURES`), then its command sandbox. The host
- * reports for the machine it started, whose answer it passes (`report`). */
-export function reportedMachineFeatures(report: CommandSandboxReport = commandSandboxReport()): string[] {
-  return [...MACHINE_FEATURES, commandSandboxFeature(report)];
+/** The folders project homes and workspaces' own homes are kept in: a copy goes from the first to the second. */
+export const homeFolders = (environmentRoot: string) => ({ projects: join(environmentRoot, 'project-homes'), workspaces: join(environmentRoot, 'workspaces') });
+
+/** What this machine reports in `features`: its build's (`MACHINE_FEATURES`), then its command sandbox and, where that
+ * applies, how it copies project homes, tried on their folders each time. The host reports for the machine it started,
+ * whose answer (`report`) and state folder it passes. */
+export function reportedMachineFeatures(report: CommandSandboxReport = commandSandboxReport(), environmentRoot = commandSandbox()?.options.environmentRoot): string[] {
+  const features = [...MACHINE_FEATURES, commandSandboxFeature(report)];
+  if (environmentRoot === undefined || (report !== 'full' && report !== 'partial')) return features;
+  const { projects, workspaces } = homeFolders(environmentRoot);
+  for (const folder of [projects, workspaces]) mkdirSync(folder, { recursive: true, mode: 0o700 });
+  return [...features, homeCopiesFeature(clonesFiles(projects, workspaces) ? 'instant' : 'full')];
 }

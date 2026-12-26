@@ -2,9 +2,10 @@ import { afterEach, expect, test } from 'bun:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { commandSandboxFeature, commandSandboxLabel, commandSandboxWarns, MACHINE_FEATURES, reportedCommandSandbox } from '@gitspace/protocol/deployment';
+import { commandSandboxFeature, commandSandboxLabel, commandSandboxWarns, homeCopiesFeature, MACHINE_FEATURES, reportedCommandSandbox, reportedHomeCopies } from '@gitspace/protocol/deployment';
 import { CommandSandbox, commandSandbox, configureCommandSandbox, measureCommandSandbox, sandboxLevel } from '@gitspace/supervisor';
 import { applyCommandSandboxSetting, commandSandboxReport, hostCommandSandboxReport, reportedMachineFeatures, startCommandSandbox } from '../src/command-sandbox.js';
+import { clonesFiles } from '../src/project-home-files.js';
 import { startGitSpaceRpcHttpServer } from '../src/rpc-http-server.js';
 
 const folders: string[] = [];
@@ -23,8 +24,12 @@ test('a machine reports what it applies, to the relay, its health answer and the
   await startCommandSandbox(options);
   const level = sandboxLevel(await measureCommandSandbox(join(options.environmentRoot, 'sandbox')));
   expect(commandSandboxReport()).toBe(level);
-  expect(reportedMachineFeatures()).toEqual([...MACHINE_FEATURES, commandSandboxFeature(level)]);
   expect(hostCommandSandboxReport(options.environmentRoot)).toBe(level);
+  // One with a sandbox says how it copies project homes, as the folders themselves answer; the host says the same.
+  const copies = level === 'none' ? [] : [homeCopiesFeature(clonesFiles(options.environmentRoot, options.environmentRoot) ? 'instant' : 'full')];
+  expect(reportedMachineFeatures()).toEqual([...MACHINE_FEATURES, commandSandboxFeature(level), ...copies]);
+  expect(reportedMachineFeatures(level, options.environmentRoot)).toEqual(reportedMachineFeatures());
+  expect(reportedHomeCopies(reportedMachineFeatures('off', options.environmentRoot))).toBeNull();
   const server = startGitSpaceRpcHttpServer({ handler: async () => new Response(null, { status: 404 }), port: 0, machineStatus: () => ({ machineRelease: null, commandSandbox: commandSandboxReport() }) });
   try {
     expect(await (await fetch(`${server.url}/health`)).json()).toMatchObject({ status: 'ok', machineRelease: null, commandSandbox: level });

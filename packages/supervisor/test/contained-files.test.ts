@@ -95,6 +95,21 @@ test('a folder removed with links in it leaves what they lead to', async () => {
   expect(readFileSync(join(outside, 'secret'), 'utf8')).toBe('theirs');
 });
 
+test('a folder its tool made read-only is removed with what is in it, and one’s mode is set without following a link', async () => {
+  await files.chmod('menu/bread', 0o500);
+  expect(lstatSync(join(area, 'menu/bread')).mode & 0o777).toBe(0o500);
+  await files.chmod('menu/bread', 0o700);
+  writeFileSync(join(area, 'menu/bread/recipe'), 'rye');
+  await files.chmod('menu/bread', 0o500);
+  await files.chmod('menu', 0);
+  await files.remove('menu');
+  expect(existsSync(join(area, 'menu'))).toBe(false);
+  symlinkSync(outside, join(area, 'theirs'));
+  const { mode } = lstatSync(outside);
+  await expect(files.chmod('theirs', 0)).rejects.toBeInstanceOf(ContainedPathError);
+  expect(lstatSync(outside).mode).toBe(mode);
+});
+
 test('a folder swapped for a link while files are written keeps them inside', async () => {
   let written = 0;
   // A write under way may make the folder again at any moment.

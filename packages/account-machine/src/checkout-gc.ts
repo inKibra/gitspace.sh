@@ -200,6 +200,9 @@ export async function trickleRemoveTree(target: string, options: TrickleOptions 
   while (stack.length > 0 && !signal?.aborted) {
     const frame = stack.pop()!;
     if (frame.step === 'folder') {
+      // What is in a folder its tool made read-only can't be deleted until it is writable.
+      const info = await files.lstat(frame.path).catch(() => null);
+      if (info && (info.mode & 0o700) !== 0o700) await files.chmod(frame.path, 0o700).catch(() => undefined);
       const entries = await files.list(frame.path).catch(() => []);
       stack.push({ path: frame.path, step: 'emptied' });
       for (const entry of entries) stack.push({ path: join(frame.path, entry.name), step: entry.isDirectory() ? 'folder' : 'file' });

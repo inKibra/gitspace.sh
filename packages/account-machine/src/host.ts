@@ -154,7 +154,7 @@ relay = relayUrl
         }).then((response) => { if (!response.ok) throw new Error(`Live unwatched delivery answered ${response.status}`); })
           .catch((error: unknown) => console.error('[gitspace-relay]', new Date().toISOString(), error));
       },
-      features: () => reportedMachineFeatures(hostCommandSandboxReport(environmentRoot)),
+      features: () => reportedMachineFeatures(hostCommandSandboxReport(environmentRoot), environmentRoot),
       sampleTelemetry: () => sampleMachineTelemetry(environmentRoot),
       onError: (error) => console.error('[gitspace-relay]', new Date().toISOString(), error),
     })

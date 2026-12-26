@@ -32,6 +32,7 @@ import {
 import { hashBytes, verifiedBytes, type BlobHash, type DataWorkspace, type StreamingBlobStore } from './checkpoint-blobs.js';
 import type { EffectiveSecretMetadata } from '@gitspace/protocol/rpc-contract';
 import { EnvironmentRevisionTerminalSchema, type EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
+import { ProjectHomeScriptSchema, ProjectHomeStartSchema, type ProjectHomeFinishInput, type ProjectHomeScript, type ProjectHomeStart, type ProjectHomeStartInput } from '@gitspace/protocol/project-home';
 import { cloudResponseRay, withCloudRequestDiagnostics, type UploadDiagnostics } from './cloud-request-diagnostics.js';
 import { EnvironmentError, EnvironmentFailureSchema, ProjectMachineProfilesSchema, ServiceTokenGrantSchema, SignedCallersSchema, type EnvironmentLifecycleAuthority, type HostedIngressRegistration, type LifecycleMutation, type LifecycleState, type LifecycleRunLog, type ProjectMachineProfile, type ServiceIngressGroup, type ServiceTokenGrant, type ServiceTokenRequest } from '@gitspace/protocol-environment';
 
@@ -500,6 +501,21 @@ export class CloudSpaceCheckpointAuthority implements EnvironmentLifecycleAuthor
   /** When the project's lifecycle was retired (its first saved or approved Environment revision); null until then. */
   async lifecycleRetiredAt(projectId: string): Promise<number | null> {
     return z.number().int().nullable().parse(await this.call('project.environment.retired', { projectId }));
+  }
+
+  /** The approved script version that fills the project's home now; null while there is none. */
+  async projectHomeScript(projectId: string): Promise<ProjectHomeScript | null> {
+    return ProjectHomeScriptSchema.nullable().parse(await this.call('project.home.get', { projectId }));
+  }
+
+  /** Records a run of it on this machine when one is due, and answers what the run needs. */
+  async startProjectHome(input: ProjectHomeStartInput): Promise<ProjectHomeStart> {
+    return ProjectHomeStartSchema.parse(await this.call('project.home.start', { ...input }));
+  }
+
+  /** Reports how that run ended and what it made. */
+  async finishProjectHome(input: ProjectHomeFinishInput): Promise<void> {
+    await this.call('project.home.finish', { ...input });
   }
 
   listProjectWorkspaces(projectId: string): Promise<CloudWorkspaceDefinition[]> {

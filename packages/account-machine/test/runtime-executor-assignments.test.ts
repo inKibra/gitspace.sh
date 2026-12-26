@@ -96,11 +96,20 @@ async function fleet(workspaceDeadlineMs = 60_000) {
   class LocalGitRemote extends ArtifactsGitRemote {
     override async publishCheckpoint() {}
   }
+  /** What each attach did, in order: a copy of the project's home is asked for, waited for and followed by its setup. */
+  const steps: string[] = [];
   const clock = new ManualWorktreeClock();
   const runtime: MachineExecutorRuntime = await createMachineExecutor({ gateway: testGateway, environmentRevision: async () => null,
     environmentRoot: join(root, 'runtime'), managedSpaceRoot: spaces, machineId: 'machine',
     cloud: new FleetCloud({ baseUrl: 'https://assignments.invalid', userId: 'account', machineId: 'machine', signingPrivateKey: new Uint8Array(32) }),
-    gitRemote: new LocalGitRemote({ credentials: unavailable }), prepareAttachment: async () => {}, lifecycleRetired: async () => false,
+    gitRemote: new LocalGitRemote({ credentials: unavailable }), prepareAttachment: async () => { steps.push('setup'); }, lifecycleRetired: async () => false,
+    homes: {
+      open: (project, workspaceId) => {
+        steps.push(`open ${project} ${workspaceId}`);
+        return { settle: async waiting => { waiting?.(); steps.push(`settle ${runtime.journal.attachments().find(item => item.attachment.workspaceId === workspaceId)?.attachment.cache?.home?.state}`); return { state: 'copied', madeAt: '2026-12-25T10:00:00.000Z' }; } };
+      },
+      keep: async project => { steps.push(`keep ${project}`); },
+    },
     commitSnapshot: async (_local, candidate) => candidate,
     originEnvironment: async () => ({}),
     checkpointClock: clock, checkpointEvents: () => () => {},
@@ -108,7 +117,7 @@ async function fleet(workspaceDeadlineMs = 60_000) {
   });
   cleanups.push(async () => { await runtime.close(); await rm(root, { recursive: true, force: true }); });
   return {
-    runtime, clock, reads, hanging, refusingReady, repositoryLists, heartbeats, readies, spaces, nextHeartbeat: () => heartbeat.promise,
+    runtime, clock, reads, hanging, refusingReady, repositoryLists, heartbeats, readies, steps, spaces, nextHeartbeat: () => heartbeat.promise,
     /** Puts a checkout on disk for the workspace, one repository in each of `folders`, so its attach can complete. */
     checkout: async (workspaceId: string, folders: readonly string[] = ['.']) => {
       for (const folder of folders) {
@@ -145,6 +154,15 @@ test('an assignments notice naming a workspace attaches it with one read of that
   expect(reads).toEqual(['workspace-7']);
   expect(local('workspace-7')).toBe('ready');
   expect(cloudState('workspace-7')).toBe('ready');
+}, 15_000);
+
+test('an attach asks for its copy of the project home first, waits for it before setup, and says what the workspace got', async () => {
+  const { runtime, clock, steps, checkout, readies } = await fleet();
+  await checkout('workspace-5');
+  await clock.until(runtime.sync({ projectId, workspaceId: 'workspace-5' }), 8_000);
+  expect(readies).toHaveLength(1);
+  expect(steps).toEqual(['open project workspace-5', 'settle copying', 'setup', 'keep project']);
+  expect(runtime.journal.attachments().find(item => item.attachment.workspaceId === 'workspace-5')?.attachment.cache?.home).toEqual({ state: 'copied', madeAt: '2026-12-25T10:00:00.000Z' });
 }, 15_000);
 
 test('a workspace read never releases another workspace\'s checkout', async () => {

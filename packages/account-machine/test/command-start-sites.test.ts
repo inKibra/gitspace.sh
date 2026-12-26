@@ -15,6 +15,8 @@ const STARTS: Readonly<Record<string, string>> = {
   'account-machine/src/git-worktree-watch.ts': 'checkoutGitCommand',
   'account-machine/src/machine-bootstrap.ts': 'starts GitSpace’s host',
   'account-machine/src/machine-update.ts': 'starts GitSpace’s updater',
+  'account-machine/src/project-home-files.ts': 'copies GitSpace’s own folders with the system’s cp',
+  'account-machine/src/project-home.ts': 'a run’s own CommandSandbox',
   'account-machine/src/project-lifecycle.ts': 'checkoutGitCommand; the rest run in GitSpace’s origin caches',
   'account-machine/src/protected-lifecycle.ts': 'text of a runner a process broker starts',
   'account-machine/src/release-follower.ts': 'starts GitSpace’s assembler',

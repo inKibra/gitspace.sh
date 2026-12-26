@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { ExecutorJournal, MachineExecutor, MachineBrowser, runSupervisorCommand, prepareMachineAttachment, checkpointRepository, checkpointRepositories, extraRepoId, isOwnFolder, workspaceTempDir, workspaceTempRoot, type CheckoutRepository, type MachineBrowserOptions, type MachineExecutorOptions } from '@gitspace/runtime-machine';
 import { createTrashReaper, discoverDiskCheckouts, killPathsProcesses, moveToTrash } from './checkout-gc.js';
 import { locate, workspacePathOf } from '@gitspace/protocol/workspace-repositories';
-import { RuntimeGitCheckpointSchema, RuntimeAssignmentSchema, RuntimeAssignmentsResultSchema, RuntimeAttachmentReadyResultSchema, RuntimeHeartbeatInputSchema, RuntimeBrowserPublicKeySchema, RuntimeCacheObservationSchema, RuntimeJsonSchema, RuntimeRetiredCheckoutsResultSchema, KEPT_FILES_MAX, browserUnbase64, verifyRuntimeBrowserAuthorization, RuntimeSyncMachineArgumentsSchema, RuntimeSyncMachineCaptureSchema, RuntimeSyncMachineDiffSchema, RuntimeSyncMachineDiscardSchema, RuntimeSyncMachineRestoreSchema, RuntimeSyncMachineStatusSchema, type RuntimeToolDispatch, type RuntimeAttachment, type RuntimeAttachmentFailure, type RuntimeCacheObservation, type RuntimeKeptFiles, type RuntimeWaitingFiles } from '@gitspace/protocol-runtime';
+import { RuntimeGitCheckpointSchema, RuntimeAssignmentSchema, RuntimeAssignmentsResultSchema, RuntimeAttachmentReadyResultSchema, RuntimeHeartbeatInputSchema, RuntimeBrowserPublicKeySchema, RuntimeCacheObservationSchema, RuntimeJsonSchema, RuntimeRetiredCheckoutsResultSchema, KEPT_FILES_MAX, browserUnbase64, verifyRuntimeBrowserAuthorization, RuntimeSyncMachineArgumentsSchema, RuntimeSyncMachineCaptureSchema, RuntimeSyncMachineDiffSchema, RuntimeSyncMachineDiscardSchema, RuntimeSyncMachineRestoreSchema, RuntimeSyncMachineStatusSchema, type RuntimeToolDispatch, type RuntimeAttachment, type RuntimeAttachmentFailure, type RuntimeCacheObservation, type RuntimeKeptFiles, type RuntimeWaitingFiles, type RuntimeWorkspaceHome } from '@gitspace/protocol-runtime';
 import { z } from 'zod';
 import type { CloudRuntimeClient } from './cloud-runtime-client.js';
 import { Database } from 'bun:sqlite';
@@ -24,6 +24,7 @@ import { checkoutGitLfs, gitLfsPointerFiles, gitLfsRestoreReceipt, hydrateGitLfs
 import { gitWorktreeClock, gitWorktreeEvents, watchGitWorktree, type GitWorktreeClock, type GitWorktreeEvents } from './git-worktree-watch.js';
 import { coalesced } from './coalesced.js';
 import { originCachePath } from './project-lifecycle.js';
+import type { ProjectHomes } from './project-home.js';
 
 type RuntimeAssignment = z.infer<typeof RuntimeAssignmentSchema>;
 const PendingSnapshotSchema = z.object({ checkpoint: RuntimeGitCheckpointSchema, base: z.string().nullable() });
@@ -98,6 +99,8 @@ export async function createMachineExecutor(options: {
   /** `repoId` names the workspace repository the checkpoint belongs to; absent for the first. */
   commitSnapshot(local: LocalAttachment, checkpoint: GitIntermediateCheckpoint, previousWorktreeCommit: string | null, signal: AbortSignal, repoId?: string): Promise<GitIntermediateCheckpoint>;
   prepareAttachment(local: LocalAttachment, signal: AbortSignal, progress: (step: RuntimeCacheObservation['setup'][number]) => Promise<void>): Promise<void>;
+  /** Gives each workspace's own home folder its start: a copy of its project's (`project-home.ts`). */
+  homes?: Pick<ProjectHomes, 'open' | 'keep'>;
   /** Whether the checkout's workspace no longer runs its repository's `.gitspace/lifecycle` scripts
    * (`workspaceLifecycleRetired`). */
   lifecycleRetired(local: LocalAttachment): Promise<boolean>;
@@ -1149,6 +1152,8 @@ export async function createMachineExecutor(options: {
       throw new AttachmentOperationFailure('materialize', signal.aborted && !stopping.signal.aborted ? new Error(`${message(signal.reason)}, while ${phase}`, { cause: error }) : error);
     };
     enter('acquiring the checkout');
+    // Made while the checkout is: nothing but GitSpace's git runs in the workspace until its setup.
+    const home = options.homes?.open(attachment.projectId, attachment.workspaceId);
     const local = await prepareMachineAttachment(journal, {
       enrolled: assignment.grant, canonicalPath, spacesRoot, repositories, deadlineAt, signal,
       source: source?.remote ? {
@@ -1248,6 +1253,14 @@ export async function createMachineExecutor(options: {
           if (cloud) learn(keyOf(attachment, extraRepoId(prepared, target)), cloud, readOrder.get(assignment) ?? 0);
           await reconcile(prepared, cloud && 'newest', prepareSignal, target);
         }
+        if (home) {
+          const show = (value: RuntimeWorkspaceHome | null) => {
+            const current = journal.attachment(attachment.attachmentId) ?? prepared;
+            saveCache(current, { ...cacheFor(current), home: value ?? undefined });
+          };
+          enter('waiting for the project home');
+          show(await home.settle(() => show({ state: 'copying' })));
+        }
         enter('running setup');
         // Setup scripts record their own results; a failed script never blocks the checkout.
         await options.prepareAttachment(prepared, prepareSignal, async step => {
@@ -1271,6 +1284,7 @@ export async function createMachineExecutor(options: {
     enter('ready');
     clearMaterializeFailure(ready.attachment);
     if (setupFailure !== null) recordFailure(ready, new AttachmentOperationFailure('setup', setupFailure));
+    void options.homes?.keep(attachment.projectId);
     if (ready.attachment.state === 'ready') await keepSyncing(ready).catch(failedDuring('sync'));
   };
   /** Each assignment fails alone: its failure is recorded on its attachment and later assignments still run. */
