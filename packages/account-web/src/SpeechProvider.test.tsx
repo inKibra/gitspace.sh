@@ -2,11 +2,11 @@
 import { act, useContext } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { DEFAULT_INFERENCE_PROFILE_ID, INFERENCE_PROFILE_VERSION, type InferenceProfile, type InferenceState } from '@gitspace/protocol/inference';
 import type * as DeviceModule from './device.js';
 import type * as DeviceSessionModule from './device-session.js';
 import { setCurrentDevice } from './device-session.js';
 import { InferenceContext, type InferenceController } from './InferenceContext.js';
+import { oneProfile, readOnlyInference } from './settings/inference-fixture.js';
 import { SpeechContext, type Speech } from './speech.js';
 import { SpeechProvider, browserVoiceKey } from './SpeechProvider.js';
 
@@ -21,7 +21,6 @@ vi.mock('./device-session.js', async (importOriginal) => {
   return { ...original, currentDevice: () => storage.unreadable ? Promise.reject(new DeviceStorageError('This browser does not let GitSpace store its sign-in key.')) : original.currentDevice() };
 });
 
-const stamp = '2026-11-15T00:00:00.000Z';
 let root: Root;
 let container: HTMLDivElement;
 let speech: Speech | null = null;
@@ -44,11 +43,10 @@ afterEach(async () => {
 });
 
 function Probe() { speech = useContext(SpeechContext); return null; }
-function inference(speechSetting: string | undefined): InferenceController {
-  const profile: InferenceProfile = { version: INFERENCE_PROFILE_VERSION, id: 'work', name: 'Work', revision: 1, settings: speechSetting === undefined ? {} : { speech: speechSetting }, createdAt: stamp, updatedAt: stamp };
-  const fallback: InferenceProfile = { ...profile, id: DEFAULT_INFERENCE_PROFILE_ID, name: 'Default', settings: { speech: 'off' } };
-  const state: InferenceState = { version: INFERENCE_PROFILE_VERSION, revision: 1, profiles: [fallback, profile], assignments: [{ projectId: 'project-1', profileId: 'work', revision: 1 }] };
-  return { state, loading: false, pending: false, error: null, refresh: async () => undefined, create: async () => state, update: async () => state, remove: async () => state, assign: async () => state };
+/** The project is on Work; the team's default profile has no voice. */
+function inference(speech: string | undefined): InferenceController {
+  const fallback = oneProfile({ speech: 'off' }), work = oneProfile(speech === undefined ? {} : { speech }, [], 'work');
+  return readOnlyInference({ ...fallback, profiles: [...fallback.profiles, ...work.profiles], assignments: [{ projectId: 'project-1', profileId: 'work', revision: 1, followsDefault: false }] });
 }
 const render = (speechSetting: string | undefined) => act(async () => root.render(<InferenceContext.Provider value={inference(speechSetting)}><SpeechProvider projectId="project-1" workspaceId="workspace-1"><Probe /></SpeechProvider></InferenceContext.Provider>));
 

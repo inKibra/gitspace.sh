@@ -6,7 +6,6 @@ import type { BaseDivergence, BaseReset, CloudProjectOperation } from '@gitspace
 import type { CloudWorkspaceDefinition } from '@gitspace/protocol/project-authority';
 import { AccountWorkPages, type AccountWorkPagesProps } from './AccountWorkPages.js';
 import { verticalSliceFixture } from './App.js';
-import { InferenceContext } from './InferenceContext.js';
 import { ProjectSettingsPage, type ProjectSettingsPageProps, type ProjectSurfaceId } from './settings/project.js';
 import type { SidebarWorkspace } from './AppSidebar.js';
 import { CreateWorkspaceDialog, type ProjectLifecycleView } from './GitSpaceShell.js';
@@ -28,6 +27,8 @@ vi.mock('./rpc-client.js', () => ({ rpcClient: {
 },
 // A call confirmed with the passkey carries its proof.
 stepUpRpcClient: (proof: string) => { rpc.proofs.push(proof); return { project: { resetBase: rpc.resetBase } }; } }));
+// The page of a project's profile has its own tests (`settings/inference.test.tsx`).
+vi.mock('./settings/inference.js', () => ({ InferencePage: () => null, ProjectProfile: ({ project }: { project: { name: string } }) => <p>The profile of {project.name}</p> }));
 // Step-ups the dialogs ask for: each proof names its purpose.
 const stepUps = vi.hoisted(() => ({ requested: new Array<unknown>() }));
 vi.mock('./passkeys.js', () => ({
@@ -449,9 +450,8 @@ it('lists the project\'s settings pages beside the page the address names, each 
   expect(document.body.querySelector('[data-settings-nav="contacts"]')?.getAttribute('href')).toBe('/settings?project=alpha&page=contacts');
   expect(document.body.querySelector('[data-back]')?.textContent).toBe('Back to Alpha');
   await vi.waitFor(() => expect(document.body.querySelector('[data-settings-page="repositories"] [role="group"]')?.textContent).toContain('https://github.com/acme/alpha.git'));
-  const inference = { state: null, loading: true, pending: false, error: null, refresh: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), assign: vi.fn() };
-  await act(() => root.render(<InferenceContext.Provider value={inference}><ProjectSettingsPage projects={projects} loading={false} projectId="alpha" page="inference" atMenu={false} operations={[]} machines={[]} surfaces={surfaces} joinable={[]} onOpen={vi.fn()} onBack={vi.fn()} /></InferenceContext.Provider>));
-  expect(document.body.querySelector('[data-settings-page="inference"] [aria-label="Inference profile for Alpha"]')).not.toBeNull();
+  await settings('alpha', 'inference', projects);
+  expect(document.body.querySelector('[data-settings-page="inference"]')?.textContent).toContain('The profile of Alpha');
   const shown: readonly ProjectSurfaceId[] = ['contacts', 'environment', 'automations'];
   for (const page of shown) {
     await settings('alpha', page, projects);

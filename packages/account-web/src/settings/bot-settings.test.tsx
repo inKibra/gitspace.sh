@@ -2,21 +2,23 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { ProviderView, UserSettings } from '@gitspace/protocol';
+import type { UserSettings } from '@gitspace/protocol';
 import type { PersonView } from '@gitspace/protocol/rpc-contract';
 import { DEFAULT_PROJECT_ROLES } from '@gitspace/protocol/teams';
 import { sliceCeiling } from '@gitspace/protocol/mcp-slice';
 import type { McpConnectionView } from '@gitspace/protocol/mcp-access';
+import { InferenceContext } from '../InferenceContext.js';
 import type { SettingsMachineView } from './props.js';
 import { BotSettingsPage, botPageOf } from './bot-settings.js';
+import { inferenceServer, readOnlyInference } from './inference-fixture.js';
 
 const rpc = vi.hoisted(() => ({
   botRpcClient: vi.fn(), getPerson: vi.fn(), updateBot: vi.fn(), requestStepUp: vi.fn(), withPasskey: vi.fn(), mcpAccess: vi.fn(),
   settingsGet: vi.fn(), settingsUpdate: vi.fn(), providersList: vi.fn(), providersUsage: vi.fn(), apiKeySet: vi.fn(), loginStart: vi.fn(), githubGet: vi.fn(), tokenSet: vi.fn(),
-  agentGet: vi.fn(), agentSet: vi.fn(),
+  agentGet: vi.fn(), agentSet: vi.fn(), inferenceModels: vi.fn(), teamProviders: vi.fn(),
 }));
 vi.mock('../rpc-client.js', () => ({
-  rpcClient: { people: { get: rpc.getPerson }, bots: { update: rpc.updateBot } },
+  rpcClient: { people: { get: rpc.getPerson }, bots: { update: rpc.updateBot }, inference: { models: rpc.inferenceModels }, providers: { list: rpc.teamProviders } },
   botRpcClient: rpc.botRpcClient,
 }));
 vi.mock('../passkeys.js', () => ({ requestStepUp: rpc.requestStepUp }));
@@ -33,9 +35,6 @@ const settings: UserSettings = {
   version: 1, revision: 2, onboardingComplete: false, profile: { displayName: 'Release bot', handle: null },
   git: { authorName: 'Release bot', authorEmail: 'release-bot@bots.crumbco.gitspace.sh' }, defaults: { machineId: null, enterAction: 'queue', appearance: 'system' }, updatedAt: stamp, updatedBy: 'theo',
 };
-const provider = (overrides: Partial<ProviderView> & Pick<ProviderView, 'id' | 'name'>): ProviderView => ({
-  credentialProvider: overrides.id, available: true, loginable: true, supportsOAuth: true, supportsApiKey: false, authKind: 'none', hasAuth: false, source: null, accounts: [], hasUsage: false, ...overrides,
-});
 
 let root: Root;
 let container: HTMLDivElement;
@@ -133,18 +132,30 @@ it('shows the bot’s profile under its own header, and renames it as the viewer
 });
 
 it('offers the bot API keys only, saved through its own client', async () => {
-  rpc.providersList.mockResolvedValue(ok({ providers: [provider({ id: 'openai', name: 'OpenAI', supportsOAuth: false, loginable: false, supportsApiKey: true }), provider({ id: 'anthropic', name: 'Anthropic', supportsApiKey: true }), provider({ id: 'openai-codex', name: 'OpenAI Codex' })] }));
-  rpc.providersUsage.mockResolvedValue(ok({ reports: [], errors: [] }));
-  await open('my-inference');
+  const server = inferenceServer(), { team, models } = server.client.inference, own = server.client.personal.providers;
+  rpc.inferenceModels.mockImplementation(models);
+  rpc.teamProviders.mockImplementation(server.client.providers.list);
+  rpc.providersList.mockImplementation(own.list);
+  rpc.providersUsage.mockImplementation(own.usage);
+  rpc.apiKeySet.mockImplementation(own.apiKey.set);
+  rpc.getPerson.mockResolvedValue(ok({ person: releaseBot, projects: [{ projectId: 'storefront', project: 'Storefront', roleId: 'engineer', role: 'Engineer', joinedVia: 'direct' }] }));
+  const inference = readOnlyInference((await team()).value);
+  await act(() => root.render(<InferenceContext.Provider value={inference}><BotSettingsPage bot={releaseBot} page="my-inference" projects={projects} machines={[]} onChanged={() => {}} /></InferenceContext.Provider>));
+  await settle();
   expect(document.body.querySelector('h1')?.textContent).toBe('Inference');
-  expect(document.body.textContent).toContain('A bot can’t use a subscription: give it its own API key.');
-  // Anthropic takes a key, so it is listed with no sign-in; Codex is a subscription only, so it is not.
-  expect(document.body.textContent).toContain('Anthropic');
-  expect(document.body.textContent).not.toContain('OpenAI Codex');
-  // Anthropic's only way in is its API key, so the card offers it directly, with no Connect menu of sign-ins.
-  expect([...document.body.querySelectorAll('[data-provider="anthropic"] button')].map((entry) => entry.textContent?.trim())).toContain('Add API key');
-  expect(document.body.querySelector('[data-provider="anthropic"]')?.textContent).not.toContain('Connect');
-  expect(rpc.providersList).toHaveBeenCalled();
+  expect(document.body.textContent).toContain('A bot can’t sign in to a subscription.');
+  // Its project lists a ChatGPT subscription too, which a bot has no way in to.
+  expect(document.body.textContent).toContain('OpenAI API');
+  expect(document.body.textContent).not.toContain('ChatGPT subscription');
+  await click(document.body.querySelector<HTMLElement>('button[aria-label="Connect its own OpenAI API…"]'));
+  const key = document.body.querySelector<HTMLInputElement>('[data-flow] input');
+  await act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(key, 'made-up-key');
+    key?.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await click(button('Connect'));
+  expect(rpc.apiKeySet).toHaveBeenCalledWith({ providerId: 'openai', key: 'made-up-key' });
+  expect(document.body.textContent).toContain('Its OpenAI API key is connected.');
   expect(rpc.loginStart).not.toHaveBeenCalled();
 });
 

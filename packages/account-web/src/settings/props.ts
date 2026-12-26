@@ -4,11 +4,22 @@ import type { DeploymentStatusView, DeviceView, RuntimeSettingValue, UserSetting
 import type { CloudImageChoice, CloudImageSelection, CloudImageState } from '@gitspace/protocol/cloud-image';
 import type { MachineDiscardConfirmation } from '@gitspace/protocol/machine-discard';
 import type { AccountRole } from '@gitspace/protocol/teams';
-import type { ReactNode } from 'react';
 import type { BrowserConnectionActions } from '../ConnectBrowserDialog.js';
-import type { OnboardingInferenceGate } from '../InferencePage.js';
 import type { McpAccessActions } from '../mcp-access.js';
-import type { RuntimeSettingView } from '../SettingsPage.js';
+
+/** One of the runtime's settings, as Team › Runtime and first-run setup show it. */
+export interface RuntimeSettingView {
+  path: string;
+  tab: string;
+  label: string;
+  description: string | null;
+  kind: 'boolean' | 'enum' | 'number' | 'string' | 'array' | 'record' | 'other';
+  valueJson: string;
+  defaultJson?: string;
+  options: readonly string[];
+  optionLabels?: Readonly<Record<string, string>>;
+  credential: boolean;
+}
 
 export interface SettingsMachineView { id: string; label: string; state: 'provisioning' | 'online' | 'sleeping' | 'offline' | 'resuming' | 'deleting' | 'error'; kind: 'physical' | 'sandbox'; provider: 'physical' | 'cloudflare-sandbox'; notes: string; desiredState: 'online' | 'offline' | 'removed'; lifecycleRevision: number; operationId: string | null; error: string | null; agentsMayAttach?: boolean; owner?: string }
 
@@ -17,10 +28,6 @@ export interface SettingsPageProps extends BrowserConnectionActions, McpAccessAc
   machines: readonly SettingsMachineView[];
   runtimeSettings: readonly RuntimeSettingView[];
   runtimeGeneration: number;
-  inferenceSetup: ReactNode;
-  /** Onboarding cannot leave the Inference step by Continue until the Default profile has a runnable Default model;
-  * with no provider connected (`connect-provider`) it can skip the step. */
-  inferenceGate: OnboardingInferenceGate;
   /** The SSH key team machines use (`settings.state`); its `publicKey` null for whoever doesn't manage team machines. */
   teamGitIdentity: { generation: number; publicKey: string | null; fingerprint: string; updatedAt: string; updatedBy: string } | null;
   onChange: (settings: UserSettings) => void;

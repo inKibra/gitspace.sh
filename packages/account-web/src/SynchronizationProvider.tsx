@@ -7,8 +7,8 @@ import { flushIncidentOutbox } from './incident-outbox.js';
 import { accountDirectorySource } from './account-directory-transport.js';
 import { liveNotices, liveState, useLiveChanges } from './live-notices.js';
 import { accountDirectorySnapshotSchema, type AccountDirectorySnapshot } from '@gitspace/protocol/account-directory';
-import { InferenceStateCodec, type AiServices } from '@gitspace/protocol/inference';
-import { settingsStateContract } from '@gitspace/protocol/rpc-contract';
+import type { AiServices } from '@gitspace/protocol/inference';
+import { settingsStateContract, teamInferenceContract } from '@gitspace/protocol/rpc-contract';
 import type { AccountRole } from '@gitspace/protocol/teams';
 import { ACCOUNT_GROUP, savedCopy, schemaForm, type SavedCopy } from './first-paint-cache.js';
 import { usePaneActive } from './pane.js';
@@ -17,7 +17,7 @@ import { usePaneActive } from './pane.js';
 const settingsSource = liveState('settings', [accountLiveKey('settings')], signal => rpcClient.settings.state({}, { signal }), liveNotices, false);
 /** The shell's first paint: what this browser saved of the account's settings, inference profiles and directory. */
 const savedSettings = savedCopy(ACCOUNT_GROUP, 'settings', settingsStateContract._def.output);
-const savedInference = savedCopy(ACCOUNT_GROUP, 'inference', InferenceStateCodec);
+const savedInference = savedCopy(ACCOUNT_GROUP, 'inference', teamInferenceContract._def.output);
 const savedDirectory = savedCopy(ACCOUNT_GROUP, 'directory', schemaForm(accountDirectorySnapshotSchema));
 
 export const SynchronizationContext = createContext<SynchronizationOwner | null>(null);
@@ -92,7 +92,7 @@ export function useAccountRuntimeConfiguration() {
   return readSnapshot(snapshot, (value) => value.runtime);
 }
 export function useAccountInference() {
-  const snapshot = useSynchronizedResource('inference', liveState('inference', [accountLiveKey('inference')], signal => rpcClient.inference.list({}, { signal }), liveNotices, false), savedInference);
+  const snapshot = useSynchronizedResource('inference', liveState('inference', [accountLiveKey('inference')], signal => rpcClient.inference.team({}, { signal }), liveNotices, false), savedInference);
   return readSnapshot(snapshot, (value) => value);
 }
 export function useAccountMachines() {

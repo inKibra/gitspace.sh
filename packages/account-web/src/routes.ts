@@ -91,14 +91,16 @@ export const NEW_BOT_PARAM = 'new-bot';
  * `?whose=team` the team page. */
 const LEGACY_SCOPE_PARAM = 'whose';
 const YOUR_PAGES: Partial<Readonly<Record<SettingsPageId, SettingsPageId>>> = { people: 'my-people', inference: 'my-inference', plugins: 'my-plugins', browsers: 'my-browsers', skills: 'my-skills', secrets: 'my-secrets', 'approved-scripts': 'my-scripts', machines: 'my-machines' };
-/** What a Settings page reads from its own URL; each leaves with its page. Any page: `part` and `item`. Inference:
- * `profile` and `tab`. People & roles: `tab`, and `new-bot`, a name Create bot opens with. Plugins: `tab`, `pair`,
- * `resume`, `manage` and `setup`. Slack: `slack` and `message`, its install's outcome. GitHub: `github` and `message`, its
- * callbacks' outcome. Profile: `github-sign-in`, a GitHub sign-in to finish, and `github` and `message`. Project
- * Environment: `revision`, whose diff it opens with. An old `whose`. */
+/** What a Settings page reads from its own URL; each leaves with its page. Any page: `part` and `item`. People & roles:
+ * `tab`, and `new-bot`, a name Create bot opens with. Plugins: `tab`, `pair`, `resume`, `manage` and `setup`. Slack:
+ * `slack` and `message`, its install's outcome. GitHub: `github` and `message`, its callbacks' outcome. Profile:
+ * `github-sign-in`, a GitHub sign-in to finish, and `github` and `message`. Project Environment: `revision`, whose diff
+ * it opens with. An old `whose`, and Inference's old `profile` and `tab`. */
 const SETTINGS_PAGE_STATE = [SETTINGS_PART_PARAM, SETTINGS_ITEM_PARAM, 'profile', SETTINGS_TAB_PARAM, NEW_BOT_PARAM, 'pair', 'resume', 'manage', 'setup', 'slack', 'github', 'message', 'github-sign-in', 'revision', LEGACY_SCOPE_PARAM] as const;
 /** The paths these pages had before Settings held them. They open the page in Settings. */
 const LEGACY_PAGE_PATHS: Readonly<Record<string, SettingsPageId>> = { '/inference': 'inference', '/plugins': 'plugins', '/skills': 'skills', '/secrets': 'secrets' };
+/** The tabs a profile had on Inference before it was one page, each with the part it became. */
+const INFERENCE_TABS: Readonly<Record<string, string>> = { models: 'models', providers: 'connections', services: 'services' };
 /** Names other pages had, in `?page=` and in `?section=`, which named Settings' tabs before its pages and still does in
  * GitHub's callbacks. The default machine, on Defaults before, is set on the machine. */
 const FORMER_PAGES: Readonly<Record<string, SettingsPageId>> = { connections: 'passkeys', hostnames: 'domains', defaults: 'my-machines' };
@@ -278,11 +280,20 @@ export function canonicalSettingsUrl(url: URL): URL | null {
   const page = url.searchParams.get(SETTINGS_PAGE_PARAM);
   const opens = settingsPageFromLocation(url);
   const part = settingsPartFromLocation(url);
-  if (url.pathname === PATH_BY_ROUTE.settings && page === opens && part === url.searchParams.get(SETTINGS_PART_PARAM) && !url.searchParams.has('section') && !url.searchParams.has(LEGACY_SCOPE_PARAM)) return null;
+  // `profile` and `tab` were Inference's own names for what is open.
+  const former = opens === 'inference' && (url.searchParams.has('profile') || url.searchParams.has('tab'));
+  if (url.pathname === PATH_BY_ROUTE.settings && page === opens && part === url.searchParams.get(SETTINGS_PART_PARAM) && !url.searchParams.has('section') && !url.searchParams.has(LEGACY_SCOPE_PARAM) && !former) return null;
   const next = settingsUrl(opens, new URL(url));
   if (part !== null) next.searchParams.set(SETTINGS_PART_PARAM, part);
   next.searchParams.delete(LEGACY_SCOPE_PARAM);
   if (opens === 'browsers' || opens === 'my-browsers') next.searchParams.delete('tab');
+  if (opens === 'inference') {
+    const profile = next.searchParams.get('profile'), tab = next.searchParams.get('tab');
+    if (profile) next.searchParams.set(SETTINGS_ITEM_PARAM, profile);
+    if (tab !== null && Object.hasOwn(INFERENCE_TABS, tab)) next.searchParams.set(SETTINGS_PART_PARAM, INFERENCE_TABS[tab] ?? 'models');
+    next.searchParams.delete('profile');
+    next.searchParams.delete('tab');
+  }
   return next;
 }
 

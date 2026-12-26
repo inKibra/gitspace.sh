@@ -17,7 +17,7 @@ import { PrincipalScriptsPage } from './approved-scripts.js';
 import { BotSecretsPage, botSecretsApi } from './bot-secrets.js';
 import { BotSignIns } from './bot-signins.js';
 import { PartIndex, SettingsCanvas, useChangeLine, type SettingsHeading } from './frame.js';
-import { MyInferenceSettings } from './my-inference.js';
+import { BotInferencePage } from './my-inference.js';
 import { AgentPreferencesPage, agentPreferencesApi } from './agent-preferences.js';
 import { placement } from './machines.js';
 import { AuthorRows, TokenRow, authorErrors, usePersonGitHub, type AuthorErrors } from './profile.js';
@@ -30,7 +30,7 @@ type BotPage = (name: string) => { label: string; description: string };
 export const BOT_PAGES: Partial<Readonly<Record<SettingsPageId, BotPage>>> = {
   profile: (name) => ({ label: 'Profile', description: `${name}’s name, how its commits are signed, its GitHub and its projects.` }),
   agent: (name) => ({ label: 'Agent preferences', description: `How ${name} wants agents to work: its own, never its sponsor’s. An agent gets them as a message on the turns ${name} starts. Plain text, never a secret value.` }),
-  'my-inference': (name) => ({ label: 'Inference', description: `${name}’s own provider accounts, API keys only. A profile that allows their kind pays with them while ${name} holds a workspace or starts its turn; otherwise the team’s pay.` }),
+  'my-inference': (name) => ({ label: 'Inference', description: `${name}’s own keys for AI providers. They pay only for work ${name} starts.` }),
   'my-secrets': (name) => ({ label: `${name}’s secrets`, description: `${name}’s own secrets: only turns ${name} starts use them, under each one’s rule.` }),
   'my-scripts': (name) => ({ label: 'Approved scripts', description: `Scripts approved For ${name}: only ${name}’s agents run them, while it holds the workspace. Its sponsor revokes and edits them.` }),
   'my-machines': (name) => ({ label: 'Machines', description: `Where ${name}’s new work starts.` }),
@@ -77,9 +77,9 @@ export function BotSettingsPage({ bot, page, projects, machines, onChanged }: { 
   const heading: SettingsHeading = { kicker: `Settings for ${name}`, title: info?.label ?? 'Profile', description: info?.description };
   if (page === 'profile') return <BotProfile key={bot.principalId} bot={bot} client={client} heading={heading} onChanged={onChanged} />;
   if (page === 'my-machines') return <BotMachines key={bot.principalId} bot={bot} client={client} heading={heading} machines={machines} />;
+  if (page === 'my-inference') return <BotInferencePage key={bot.principalId} heading={heading} client={client} bot={{ id: bot.principalId, name }} />;
   if (page === 'agent') return <div data-bot-page="agent" className="flex min-h-0 flex-1 flex-col"><AgentPreferencesPage key={bot.principalId} api={preferences} owner={name} heading={heading} /></div>;
-  const body: ReactNode = page === 'my-inference' ? <MyInferenceSettings client={client} bot />
-    : page === 'my-secrets' ? <BotSecretsPage api={secrets} bot={name} sponsor={bot.bot?.sponsor?.name ?? 'its sponsor'} />
+  const body: ReactNode = page === 'my-secrets' ? <BotSecretsPage api={secrets} bot={name} sponsor={bot.bot?.sponsor?.name ?? 'its sponsor'} />
     : page === 'my-scripts' ? <PrincipalScriptsPage principalId={bot.principalId} botName={name} projects={projects} />
     : <BotSignIns bot={bot} projects={projects} />;
   return <SettingsCanvas {...heading}><div data-bot-page={page} className="flex flex-col gap-8">{body}</div></SettingsCanvas>;

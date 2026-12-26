@@ -20,7 +20,7 @@ import type { ProviderUsage, SessionUsageReport } from '@gitspace/protocol';
 import { AlertCircle, BarChart01, RefreshCcw01 } from '@untitledui/icons';
 import type { ReactNode } from 'react';
 import { EmptyState } from '../GitSpaceShell.js';
-import { formatUsageAmount, formatUsageReset } from '../ProvidersSection.js';
+import { formatUsageAmount, formatUsageReset } from '../provider-usage.js';
 
 export type UsageStatus = 'idle' | 'loading' | 'ready' | 'error';
 export type InspectorProviderUsageState = { report: ProviderUsage | null; status: UsageStatus; error?: string };

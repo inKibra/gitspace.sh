@@ -18,11 +18,12 @@ export function matchesModelQuery(option: ModelOption, query: string): boolean {
   return query.toLowerCase().split(/\s+/u).every((word) => haystack.includes(word));
 }
 
-/** `disableUnavailable`: a model no account can use now is shown but not choosable (a run picker); otherwise it stays
+/** Models as choices, each named with its provider (`providerName`): one model at two providers is two choices.
+ * `disableUnavailable`: a model no account can use now is shown but not choosable (a run picker); otherwise it stays
  * choosable (a role's model, which outlasts the limit). */
-export function modelOptions(models: readonly { provider: string; id: string; name: string; unavailable?: { until: string; reason: string } | null }[], disableUnavailable = false): ModelOption[] {
+export function modelOptions(models: readonly { provider: string; id: string; name: string; unavailable?: { until: string; reason: string } | null }[], providerName: (provider: string) => string, disableUnavailable = false): ModelOption[] {
   return models.map((model) => ({
-    value: `${model.provider}/${model.id}`, label: model.name || model.id, provider: model.provider,
+    value: `${model.provider}/${model.id}`, label: `${model.name || model.id} · ${providerName(model.provider)}`,
     ...(model.unavailable ? { unavailable: `${model.unavailable.reason} until ${new Date(model.unavailable.until).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' })}`, disabled: disableUnavailable } : {}),
   }));
 }
@@ -46,7 +47,7 @@ export function ModelCombobox({ options, value, onValueChange, ariaLabel, placeh
   const byValue = new Map(options.map((option) => [option.value, option]));
   return <Combobox items={options} value={value} onValueChange={onValueChange} filter={matchesModelQuery} disabled={disabled} size={size}>
     {/* Selecting the shown model on focus or click (after Escape the field stays focused) makes typing start a fresh search instead of appending to its name. */}
-    <ComboboxInput aria-label={ariaLabel} placeholder={placeholder} variant={variant} icon={icon} clearable={clearable}
+    <ComboboxInput className="[&_input]:text-ellipsis" aria-label={ariaLabel} placeholder={placeholder} variant={variant} icon={icon} clearable={clearable}
       onFocus={(event) => event.currentTarget.select()} onClick={(event) => event.currentTarget.select()} />
     <ComboboxContent side={side}>
       <ComboboxEmpty>No matching models</ComboboxEmpty>

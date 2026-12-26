@@ -1,6 +1,6 @@
 // First-run setup: profile, machine, inference, voice, the runtime's shared settings, Git and new work, one step at a
-// time. It edits the settings draft, saved at each step; Team › Runtime opens it again. The inference step is the
-// Default profile's own surface.
+// time. It edits the settings draft, saved at each step; Team › Runtime opens it again. The inference step reads and
+// changes the team's default profile itself (`inference-setup.tsx`).
 import type { UserSettings } from '@gitspace/protocol';
 import { Badge, Button } from '@gitspace/ui';
 import { Zap } from '@untitledui/icons';
@@ -10,6 +10,7 @@ import { installDomains } from '../install-domains.js';
 import { VoiceSetup } from '../SpeechSettings.js';
 import { useAccountHandle, useViewer } from '../SynchronizationProvider.js';
 import { useChangeLine } from './frame.js';
+import { InferenceSetup, type InferenceGate } from './inference-setup.js';
 import { MachineSetup, NewWorkSetup } from './machines.js';
 import { GitSetup, YouSection } from './profile.js';
 import type { SettingsPageProps } from './props.js';
@@ -22,8 +23,8 @@ const FIRST: Step = { id: 'profile', kicker: 'Team', title: 'Your GitSpace profi
 const STEPS: readonly Step[] = [
   FIRST,
   { id: 'machines', kicker: 'Machines', title: 'Machines', description: 'Where workspaces run. You can add more later, under Settings › Machines.' },
-  { id: 'inference', kicker: 'Default inference', title: 'Set up Default inference', description: 'Connect providers and configure the Default profile. After setup it is under Settings › Inference.' },
-  { id: 'voice', kicker: 'Voice', title: 'Pick a narration voice', description: 'The voice you hear when an agent narrates a walkthrough, saved to the Default profile’s Speech service.' },
+  { id: 'inference', kicker: 'Inference', title: 'Models for your agents', description: 'What the team’s default profile may use, and who runs it. You find it again under Settings › Inference.' },
+  { id: 'voice', kicker: 'Voice', title: 'Pick a voice', description: 'The voice that reads walkthroughs aloud, kept in the team’s default inference profile.' },
   { id: 'runtime', kicker: 'Runtime', title: 'How agents run', description: 'For every agent in the team, whichever inference profile it uses. You can leave this as it is; it is under Settings › Runtime.' },
   { id: 'git', kicker: 'Git', title: 'Git', description: 'Who signs your commits, your GitHub, and the SSH key your own machines use. Team machines’ SSH key is under Settings › GitHub.' },
   { id: 'defaults', kicker: 'New work', title: 'New work', description: 'You can change this later on a machine, under Settings › Machines.' },
@@ -45,16 +46,18 @@ function HandleField({ settings, teamHandle, onChange }: Pick<SettingsPageProps,
 }
 
 export function OnboardingPage(props: SettingsPageProps) {
-  const { settings, saving, error, onChange, onSave, onComplete, inferenceGate } = props;
+  const { settings, saving, error, onChange, onSave, onComplete } = props;
   const teamHandle = useAccountHandle();
   const [at, setAt] = useState(0);
+  const [gate, setGate] = useState<InferenceGate>('loading');
   const { line, said, failed } = useChangeLine((cause) => refusalOf(cause, 'Save the setting'));
   const step = STEPS[at] ?? FIRST;
   const last = at === STEPS.length - 1;
   const profileIncomplete = step.id === 'profile' && (!settings.profile.displayName.trim() || (teamHandle === null && !settings.profile.handle));
-  const inferenceIncomplete = step.id === 'inference' && inferenceGate !== 'ready';
+  // Setup goes on from Inference once the default profile's main model runs.
+  const inferenceIncomplete = step.id === 'inference' && gate !== 'ready';
   // With no provider there is nothing else to do on this step; the Inbox lists the missing provider until one connects.
-  const inferenceSkippable = step.id === 'inference' && inferenceGate === 'connect-provider';
+  const inferenceSkippable = step.id === 'inference' && gate === 'connect';
   // A refused save says why in the header (`error`), and the step stays.
   const advance = async (): Promise<void> => {
     try {
@@ -65,7 +68,7 @@ export function OnboardingPage(props: SettingsPageProps) {
   const content = () => {
     switch (step.id) {
       case 'machines': return <MachineSetup {...props} />;
-      case 'inference': return props.inferenceSetup;
+      case 'inference': return <InferenceSetup onGate={setGate} />;
       case 'voice': return <VoiceSetup />;
       case 'runtime': return <>{line}<RuntimeSettings items={props.runtimeSettings} line={{ said, failed }} onSet={props.onSetRuntimeSetting} /></>;
       case 'git': return <GitSetup {...props} />;
@@ -94,10 +97,10 @@ export function OnboardingPage(props: SettingsPageProps) {
     </div>
     <footer className="mt-10 flex items-center justify-between gap-4 border-t border-border pt-6">
       <Button variant="secondary" disabled={at === 0 || saving} onClick={() => setAt((value) => value - 1)}>Back</Button>
-      <span className="flex items-center gap-3">
+      <span className="flex flex-wrap items-center justify-end gap-3 max-md:min-w-0 max-md:flex-1">
         {inferenceSkippable ? <>
-          <span className="text-caption text-muted-foreground">Agents can’t run until a provider is connected.</span>
-          <Button variant="secondary" disabled={saving} onClick={() => void advance()}>Skip for now</Button>
+          <span className="text-caption text-muted-foreground max-md:w-full max-md:text-right">Agents can’t run until a provider is connected.</span>
+          <Button variant="secondary" className="shrink-0" disabled={saving} onClick={() => void advance()}>Skip for now</Button>
         </> : null}
         <Button variant="primary" disabled={profileIncomplete || inferenceIncomplete || saving} onClick={() => void advance()}>{last ? saving ? 'Finishing setup…' : 'Open GitSpace' : 'Continue'}</Button>
       </span>

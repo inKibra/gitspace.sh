@@ -1,6 +1,7 @@
-import type { ProviderLoginFlow } from './ProvidersSection.js';
-
-export type RecoverableProviderLogin = Pick<ProviderLoginFlow, 'profileId' | 'providerId' | 'flowId' | 'accountId'>;
+/** A sign-in to a provider that runs in the cloud: whose accounts it adds to (`profileId`, a profile's id or this
+ * browser's name for a person's own), the provider by its name in the `providers.*` calls, and the account it signs in
+ * again, if it names one. */
+export interface RecoverableProviderLogin { profileId: string; providerId: string; flowId: string; accountId?: string }
 const PREFIX = 'gitspace:provider-login:';
 
 /** Only opaque identity is retained: the flow's, and the id of the account row it signs in again. OAuth URLs, codes,

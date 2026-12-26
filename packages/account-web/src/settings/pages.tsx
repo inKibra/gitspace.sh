@@ -26,9 +26,9 @@ import { DomainsPage } from './domains.js';
 import { GitHubPage } from './github.js';
 import { BOT_PAGE_IDS, BOT_PAGES, BotSettingsPage, botPageOf, useManagedBots } from './bot-settings.js';
 import { FullPage, NavGroup, NavItem, SettingsCanvas, SettingsFor, Term, useAddressParam, type SettingsHeading } from './frame.js';
-import { MyInferenceSettings } from './my-inference.js';
+import { InferencePage } from './inference.js';
+import { MyInferencePage } from './my-inference.js';
 import { SecretsPage } from './secrets.js';
-import { useRefreshProviderConnected } from '../inbox/data.js';
 import { MyAgentPreferences } from './agent-preferences.js';
 import { ProfilePage } from './profile.js';
 import { PluginsSettings } from './plugins.js';
@@ -40,7 +40,7 @@ import { PeopleSettings } from './people.js';
 import { personName } from './team-flows.js';
 
 /** The pages the app renders with their own data, canvas and header (their group's title as its kicker). */
-export type SettingsSurfaceId = 'my-browsers' | 'inference' | 'browsers';
+export type SettingsSurfaceId = 'my-browsers' | 'browsers';
 
 export interface SettingsFrameProps extends SettingsPageProps {
   page: SettingsPageId;
@@ -72,12 +72,6 @@ type SettingsPageEntry = SectionsPage | CanvasPage | (PageBase & { surface: Sett
 function NoActions() {
   return null;
 }
-/** You › Inference: the viewer's own provider accounts; each read refreshes the Inbox's "Connect a model provider"
- * row, which reads them. */
-export function OwnInference() {
-  const refreshProviderConnected = useRefreshProviderConnected();
-  return <MyInferenceSettings onRead={() => void refreshProviderConnected()} />;
-}
 function AccountMailSettings() {
   const viewer = useViewer();
   const canEdit = viewer?.accountRole === 'owner' || viewer?.accountRole === 'admin';
@@ -89,7 +83,7 @@ const SCRIPTS = { noun: 'approved scripts', description: 'Commands agents may ru
 export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>> = {
   profile: { group: 'you', icon: glyph(User01), description: 'Who you are here, on your commits, on GitHub and on Slack.', Canvas: ProfilePage },
   agent: { group: 'you', icon: glyph(MessageTextSquare01), description: 'How you want agents to work for you: tone, habits, what to ask first. They get it as a message on turns you start, not on automations’ turns. Never put a password here.', Canvas: MyAgentPreferences },
-  'my-inference': { group: 'you', noun: 'inference', icon: glyph(Stars01), description: <>Your own connections to AI providers. They pay only for work you start or are {DRIVING}, where the project’s profile allows them.</>, learnMore: '/teams#team-and-personal-resources', Page: () => <OwnInference />, Actions: NoActions },
+  'my-inference': { group: 'you', noun: 'inference', icon: glyph(Stars01), description: 'Your own connections, and the models your agents use.', learnMore: '/teams#team-and-personal-resources', Canvas: MyInferencePage },
   'my-plugins': { group: 'you', noun: 'plugins', icon: glyph(PuzzlePiece01), description: 'Apps your agents can use. If you and the team connect the same one, yours is used.', learnMore: '/teams#team-and-personal-resources', Canvas: (props) => <PluginsSettings {...props} whose="yours" /> },
   'my-browsers': { group: 'you', icon: glyph(Monitor01), surface: 'my-browsers' },
   'my-skills': { group: 'you', noun: 'skills', icon: glyph(BookOpen01), description: <>Instructions your agents follow. Your own apply only to work you start or are {DRIVING}.</>, learnMore: '/agent-workflow#configure-team-and-project-access', Canvas: (props) => <SkillsSettings {...props} whose="yours" /> },
@@ -100,7 +94,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>>
   passkeys: { group: 'you', icon: glyph(Key01), description: 'How you sign in, and the browsers you’re signed in on. Each browser has its own key, which you can revoke.', learnMore: '/remote-access#with-a-passkey', Canvas: PasskeysPage },
   mcp: { group: 'you', icon: glyph(Terminal), description: 'Apps that act as you, such as Claude or ChatGPT. Each gets only the projects and permissions you give it.', learnMore: '/assistant#connect-an-mcp-client', Canvas: McpClientsPage },
   people: { group: 'team', icon: glyph(Users01), description: 'Who is on the team, and what each person can do.', learnMore: '/teams#people', Canvas: (props) => <PeopleSettings {...props} whose="team" /> },
-  inference: { group: 'team', icon: glyph(Stars01), surface: 'inference' },
+  inference: { group: 'team', noun: 'inference', icon: glyph(Stars01), description: 'The models each project’s agents may use.', learnMore: '/teams#team-and-personal-resources', Canvas: InferencePage },
   plugins: { group: 'team', noun: 'plugins', icon: glyph(PuzzlePiece01), description: 'Apps and tools agents can use, such as GitHub or Linear.', learnMore: '/teams#team-and-personal-resources', Canvas: (props) => <PluginsSettings {...props} whose="team" /> },
   browsers: { group: 'team', icon: glyph(Monitor01), surface: 'browsers' },
   skills: { group: 'team', noun: 'skills', icon: glyph(BookOpen01), description: 'Instructions agents follow when a task calls for them.', learnMore: '/agent-workflow#configure-team-and-project-access', Canvas: (props) => <SkillsSettings {...props} whose="team" /> },

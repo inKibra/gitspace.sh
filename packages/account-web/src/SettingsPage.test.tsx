@@ -5,7 +5,6 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { DeviceView, UserSettings } from '@gitspace/protocol';
 import type { AccountRole } from '@gitspace/protocol/teams';
-import { parseRoleModel } from './SettingsPage.js';
 import type { SettingsPageProps } from './settings/props.js';
 import { SettingsPage, type SettingsFrameProps } from './settings/pages.js';
 import { SETTINGS_PAGE_LABELS } from './routes.js';
@@ -25,7 +24,7 @@ describe('Settings as a full page', () => {
   const noop = async (): Promise<void> => undefined;
   const unused = async (): Promise<never> => { throw new Error('Not used by these pages'); };
   const props: SettingsPageProps = {
-    settings, machines: [], runtimeSettings: [], runtimeGeneration: 1, inferenceSetup: null, inferenceGate: 'ready', teamGitIdentity: null,
+    settings, machines: [], runtimeSettings: [], runtimeGeneration: 1, teamGitIdentity: null,
     onChange: () => undefined, onSave: noop, onSetRuntimeSetting: noop, onUpdateMachine: noop, onSetMachineAgentAttach: noop, onCreateSandbox: noop,
     cloudImages: [], cloudImageDefault: null, cloudImageError: null, onChangeCloudImage: noop, onRecoverCloudImage: noop, onSetCloudImageDefault: noop,
     onControlMachine: noop, onDestroyMachine: noop, onRemoveMachine: noop, machineViewer: null, machinePeople: [], viewerEmail: null, onSetMachineOwner: noop, devices: [], onRevokeDevice: noop, onSignOut: noop,
@@ -33,7 +32,7 @@ describe('Settings as a full page', () => {
     canConnectBrowser: false, onPrepareBrowserInvitation: unused, onCreateBrowserInvitation: unused, onBrowserInvitationStatus: unused, onCancelBrowserInvitation: unused, onBrowserConnected: noop,
     projects: [], onComplete: noop, runtimeSync: { status: 'synced', message: null }, deployment: null, onRefreshDeployment: noop, saving: false, error: null,
   };
-  const surfaces: SettingsFrameProps['surfaces'] = { 'my-browsers': <p>My browsers surface</p>, inference: <p>Inference surface</p>, browsers: <p>Browsers surface</p> };
+  const surfaces: SettingsFrameProps['surfaces'] = { 'my-browsers': <p>My browsers surface</p>, browsers: <p>Browsers surface</p> };
   const yourPages = ['Profile', 'Agent preferences', 'Inference', 'Plugins', 'Browsers', 'Skills', 'Secrets & values', 'Approved scripts', 'Machines', 'Passkeys and devices', 'MCP clients'];
   const teamPages = ['People & roles', 'Inference', 'Plugins', 'Browsers', 'Skills', 'Secrets & values', 'Approved scripts', 'Machines', 'Machine profiles', 'Slack', 'GitHub', 'Domains', 'Releases', 'Runtime', 'Audit log', 'Mail & Contacts'];
   const handle: HandleApi = { principalId: 'robin', viewerName: 'Robin Meadowlark', nameOf: () => 'Someone', sponsors: new Map(), mayAssign: () => true, claim: async () => [], release: async () => [] };
@@ -209,12 +208,4 @@ describe('Settings as a full page', () => {
       session.role = 'owner';
     });
   });
-});
-
-it('recognizes Bedrock model revisions and separates only supported effort suffixes', () => {
-  const model = { provider: 'amazon-bedrock', id: 'anthropic.claude-v1:0', name: 'Claude', contextWindow: 200000, images: true, unavailable: null };
-  const selector = `${model.provider}/${model.id}`;
-  expect(parseRoleModel(selector, [model])).toEqual({ modelKey: selector, thinking: 'auto', known: true });
-  expect(parseRoleModel(`${selector}:medium`, [model])).toEqual({ modelKey: selector, thinking: 'medium', known: true });
-  expect(parseRoleModel(`${selector}:unknown`, [model])).toEqual({ modelKey: `${selector}:unknown`, thinking: 'auto', known: false });
 });

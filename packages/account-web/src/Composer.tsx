@@ -15,7 +15,8 @@ import type { AgentScopeView, GitSpaceShellProps, ProviderAuthView, SessionContr
 import { rpcErrorMessage } from './rpc-error-message.js';
 import { SessionTreeExplorer } from './SessionTreeExplorer.js';
 import { ModelCombobox, modelOptions } from './ModelCombobox.js';
-import { automationsUrl, navigateProductUrl, settingsUrl } from './routes.js';
+import { providerName } from './provider-views.js';
+import { SETTINGS_ITEM_PARAM, SETTINGS_PART_PARAM, automationsUrl, navigateProductUrl, settingsUrl } from './routes.js';
 import { useInference } from './InferenceContext.js';
 import type { WorkspaceDraftBinding, WorkspaceDraftState } from './workspace-draft.js';
 
@@ -165,7 +166,9 @@ export function Composer({ workspace, controls, providers, skills = [], running,
   const dictation = profile?.settings.dictation;
   const microphone = dictation !== SERVICE_OFF && ((typeof dictation === 'string' && parseServiceSelector(dictation)?.provider === 'openai') || !inference?.ai || inference.ai.dictation.models.length > 0);
   const selectedModelKey = `${controls?.value.provider ?? ''}/${controls?.value.model ?? ''}`;
-  const invalidModel = !!controls?.value.model && !controls.value.models.some((model) => `${model.provider}/${model.id}` === selectedModelKey);
+  const selectedModel = controls?.value.models.find((model) => `${model.provider}/${model.id}` === selectedModelKey);
+  const invalidModel = !!controls?.value.model && selectedModel === undefined;
+  const selectedModelName = `${selectedModel?.name || controls?.value.model || 'No model'}${controls?.value.provider ? ` · ${providerName(providers, controls.value.provider)}` : ''}`;
   const [localMessage, setLocalMessage] = useState('');
   const subscribedDraft = useSyncExternalStore(
     workspaceDraft?.subscribe ?? NOOP_DRAFT_SUBSCRIBE,
@@ -421,13 +424,13 @@ export function Composer({ workspace, controls, providers, skills = [], running,
     } : null,
     selectedProvider && !selectedProvider.hasAuth ? {
       key: `provider-auth:${selectedProvider.id}`, tone: 'warning', persistent: true, message: `${selectedProvider.name} isn’t connected in this inference profile`,
-      action: { label: 'Connect', onClick: () => { const url = settingsUrl('inference'); url.searchParams.set('tab', 'providers'); if (profile) url.searchParams.set('profile', profile.id); navigateProductUrl(url); } },
+      action: { label: 'Connect', onClick: () => { const url = settingsUrl('inference'); if (profile) url.searchParams.set(SETTINGS_ITEM_PARAM, profile.id); url.searchParams.set(SETTINGS_PART_PARAM, 'connections'); navigateProductUrl(url); } },
     } : null,
   ]);
 
   return <div className="pointer-events-none mx-auto flex w-full max-w-xl flex-col gap-2 [&>*]:pointer-events-auto">
-    {invalidModel ? <p role="status" className="text-caption text-muted-foreground">The selected model {selectedModelKey} is no longer available. The next run will use an authorized fallback and record the model change in the conversation.</p> : null}
-    {controls && !controls.selectionReadOnly && !controls.value.model && controls.value.models.length > 0 ? <p role="status" className="text-caption text-destructive">No model: {controls.value.roleLabel ?? 'the Default role'} has none in this inference profile. Pick a model before sending.</p> : null}
+    {invalidModel ? <p role="status" className="text-caption text-muted-foreground">{selectedModelName} is no longer available. The next run will use an authorized fallback and record the model change in the conversation.</p> : null}
+    {controls && !controls.selectionReadOnly && !controls.value.model && controls.value.models.length > 0 ? <p role="status" className="text-caption text-destructive">No model: the {controls.value.roleLabel ?? 'Main'} role has none in this inference profile. Pick a model before sending.</p> : null}
     {controls ? <PlanSteps controls={controls} /> : null}
     {controls?.onReadHistory && showHistory ? <SessionTreeExplorer key={controls.value.sessionId} historyAnchorId={controls.value.historyAnchorId} onReadHistory={controls.onReadHistory} onNavigate={controls.onNavigateTree} onClose={() => setShowHistory(false)} /> : null}
     {message.startsWith('/') && commands.length ? <CommandPalette draft={message} commands={commands} onPick={(command) => { setMessage(''); command.run(); }} /> : null}
@@ -486,9 +489,9 @@ export function Composer({ workspace, controls, providers, skills = [], running,
       leftSlot={({ openFilePicker, insertText }) => <>
         <Button variant="ghost" size="icon-compact" type="button" aria-label="Attach files" onClick={() => openFilePicker()}><Attachment01 width={16} height={16} strokeWidth={1.5} /></Button>
         {onSend && microphone ? <DictationControl identity={{ projectId: workspace.projectId, workspaceId: workspace.id }} insertText={insertText} disabled={recovering} /> : null}
-        {controls?.selectionReadOnly ? <span className="text-caption text-muted-foreground" title="This child’s admitted selection is read-only">{controls.value.roleLabel ?? controls.value.role ?? 'No role'} · {selectedModelKey} · {controls.value.thinking ?? 'auto'}</span> : controls ? <>
+        {controls?.selectionReadOnly ? <span className="text-caption text-muted-foreground" title="This child’s admitted selection is read-only">{controls.value.roleLabel ?? controls.value.role ?? 'No role'} · {selectedModelName} · {controls.value.thinking ?? 'auto'}</span> : controls ? <>
           <ModelCombobox size="compact" variant="borderless" side="top" icon={glyph(CpuChip01)} ariaLabel="Model" value={selectedModelKey}
-            options={[...(invalidModel ? [{ value: selectedModelKey, label: `${selectedModelKey} · unavailable` }] : []), ...modelOptions(controls.value.models, true)]}
+            options={[...(invalidModel ? [{ value: selectedModelKey, label: `${selectedModelName} · unavailable` }] : []), ...modelOptions(controls.value.models, (id) => providerName(providers, id), true)]}
             onValueChange={(value) => { const selected = controls.value.models.find((model) => `${model.provider}/${model.id}` === value); if (selected) runControl(controls.onSetModel(selected.provider, selected.id)); }} />
           <Select size="compact" value={controls.value.thinking ?? 'auto'} onValueChange={(value) => void controls.onSetThinking(value === 'auto' ? null : value)}>
             <SelectTrigger variant="borderless" aria-label="Thinking level" className="max-md:hidden" />
@@ -500,7 +503,7 @@ export function Composer({ workspace, controls, providers, skills = [], running,
         <DropdownMenu size="compact">
           <DropdownTrigger render={<Button variant="ghost" size="icon-compact" type="button" aria-label="More agent controls"><DotsHorizontal width={16} height={16} strokeWidth={1.5} /></Button>} />
           <DropdownContent align="end" side="top" sideOffset={6} className="min-w-[240px] w-[240px]">
-            <MenuItem index={0} icon={icons.user} label={`Role: ${controls.value.roleLabel ?? 'Default'}`} disabled={controls.selectionReadOnly} onSelect={() => void controls.onCycleRole('forward')} closeOnClick={false} />
+            <MenuItem index={0} icon={icons.user} label={`Role: ${controls.value.roleLabel ?? 'Main'}`} disabled={controls.selectionReadOnly} onSelect={() => void controls.onCycleRole('forward')} closeOnClick={false} />
             <MenuItem index={1} icon={glyph(Zap)} label="Fast mode" checked={controls.value.fastMode} onSelect={() => void controls.onSetFast(!controls.value.fastMode)} />
             {workspace.kind === 'workspace' && workspace.phase === 'code' ? <MenuItem index={3} icon={icons.rocket} label="Goal mode" checked={!!controls.value.goal} onSelect={() => void controls.onSetGoal(!controls.value.goal)} /> : null}
             <MenuItem index={4} icon={icons['rotate-ccw']} label="Compact context" onSelect={() => void controls.onCompact()} />

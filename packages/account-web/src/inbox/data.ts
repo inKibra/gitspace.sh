@@ -5,7 +5,6 @@
 // Settings changes a provider), and the bots' sponsors the handle read.
 import { createContext, createElement, useContext, useMemo, useSyncExternalStore, type ReactNode } from 'react';
 import { accountLiveKey, projectLiveKey } from '@gitspace/protocol/live-notice';
-import { DEFAULT_INFERENCE_PROFILE_ID } from '@gitspace/protocol/inference';
 import { whyAccount } from '@gitspace/protocol/teams';
 import type { ChatterTopic, ChatterTopicAction } from '@gitspace/protocol/chatter-contract';
 import { RuntimeIdentitySchema, type RuntimeLifecycleApprovalAnswer } from '@gitspace/protocol-runtime';
@@ -24,14 +23,17 @@ const NO_SPONSORS: ReadonlyMap<string, string | null> = new Map();
 const incidentsSource = liveState('inbox:storage-incidents', [accountLiveKey('storage-incidents')], signal => rpcClient.storageIncidents.list({}, { signal }));
 const needsYouSource = liveState('inbox:needs-you', [accountLiveKey('needs-you')], signal => rpcClient.needsYou.list({}, { signal }));
 const secretAsksSource = liveState('inbox:secret-asks', [accountLiveKey('needs-you')], signal => rpcClient.secrets.asks.waiting({}, { signal }));
-/** Whether the Default inference profile or the viewer's own accounts have a provider signed in. A provider change
+/** Whether the team's default inference profile or the viewer's own accounts have a provider signed in. A provider change
  * sends no live notice: the Settings pages that change one refresh this (`useRefreshProviderConnected`). */
 const PROVIDER_CONNECTED = 'inbox:provider-connected';
 const providerConnectedSource = liveState(PROVIDER_CONNECTED, [accountLiveKey('inference')], async signal => {
-  const [team, own] = await Promise.all([rpcClient.providers.list({ profileId: DEFAULT_INFERENCE_PROFILE_ID }, { signal }), rpcClient.personal.providers.list({}, { signal })]);
-  if (team.status === 'error') return team;
+  const own = await rpcClient.personal.providers.list({}, { signal });
   if (own.status === 'error') return own;
-  return { status: 'ok', value: [...team.value.providers, ...own.value.providers].some(provider => provider.hasAuth) };
+  if (own.value.providers.some(provider => provider.hasAuth)) return { status: 'ok', value: true };
+  const inference = await rpcClient.inference.team({}, { signal });
+  if (inference.status === 'error') return inference;
+  const team = await rpcClient.providers.list({ profileId: inference.value.defaultProfileId }, { signal });
+  return team.status === 'error' ? team : { status: 'ok', value: team.value.providers.some(provider => provider.hasAuth) };
 });
 
 /** Reads again whether a provider is connected, after Settings connected or removed one. */

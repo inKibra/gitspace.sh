@@ -17,7 +17,7 @@ import type { WaitingItem } from '@gitspace/protocol-workspace';
 import type { ChatterTopicAction } from '@gitspace/protocol/chatter-contract';
 import { GitSpaceMarkdown } from '../GitSpaceMarkdown.js';
 import { noticeTitle } from '../PeoplePage.js';
-import { automationsUrl, environmentRevisionUrl, navigateProductUrl, projectSettingsUrl, scriptApprovalUrl, SETTINGS_ITEM_PARAM, settingsOfProjectUrl, settingsUrl } from '../routes.js';
+import { automationsUrl, environmentRevisionUrl, navigateProductUrl, projectSettingsUrl, scriptApprovalUrl, SETTINGS_ITEM_PARAM, SETTINGS_PART_PARAM, settingsOfProjectUrl, settingsUrl } from '../routes.js';
 import { profileDecisionUrl } from '../settings/machine-profile-decisions.js';
 import { StorageInspection } from '../StorageIncidents.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
@@ -394,13 +394,13 @@ function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: Held
   }
   if (item.kind === 'inference') {
     const providers = settingsUrl('inference');
-    providers.searchParams.set('tab', 'providers');
+    providers.searchParams.set(SETTINGS_PART_PARAM, 'connections');
     return <ColumnCard tone={badgeColors.amber}><Held rowKey={item.key} held={held} now={now}>
       <div className="flex min-w-0 items-start gap-2.5" data-account-row="inference">
         <KindMark icon={Zap} tone={badgeColors.amber} />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="truncate text-[13.5px] font-medium text-foreground">Connect a model provider</span>
-          <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">Team · inference</span> · neither the Default inference profile nor your own accounts have a provider signed in, so agents on the Default profile can’t run until one is connected</span>
+          <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">Team · inference</span> · neither the team’s default profile nor you have a provider connected, so agents on that profile can’t run until one is</span>
         </div>
       </div>
       <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">

@@ -3,14 +3,13 @@ import { runtimeLfsHeldBack, useLfsTransition, type ConfirmLfsTransition } from 
 import { BrowsersSettings, useBrowserPlugins } from './BrowserPlugins.js';
 import type { InspectorView, RuntimeSettingValue, RepositoryDiffView, RepositoryFileView, RepositoryMode, UserSettings } from '@gitspace/protocol';
 import type { FleetMachineDefinition } from '@gitspace/protocol/account-directory';
-import { DEFAULT_INFERENCE_PROFILE_ID, inferenceSettingMetadata } from '@gitspace/protocol/inference';
 import type { ProjectMcpGrantRpcView } from '@gitspace/protocol/mcp-contract';
 import type { CloudImageSelection } from '@gitspace/protocol/cloud-image';
 import type { MachineDiscardConfirmation } from '@gitspace/protocol/machine-discard';
 import { rpcErrors, type PersonConnections, type PersonPresence, type PersonView, type PrincipalNotice } from '@gitspace/protocol/rpc-contract';
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, InputField, InputGroup, RegionShown, ScrollArea, Select, SelectContent, SelectItem, SelectTrigger, SidebarInset, SidebarInsetTopbar, SidebarProvider, ThinkingIndicator, Tooltip } from '@gitspace/ui';
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ContextType, type ReactNode } from 'react';
-import { ResultRpcProvider, useResultMutation, useResultQuery, useResultRuntime } from 'result-rpc/react';
+import { ResultRpcProvider, useResultMutation, useResultQuery } from 'result-rpc/react';
 import { CreateWorkspaceDialog, EmptyState, OpenCreateWorkspaceContext, PageCanvas, PageHeader, type CreateWorkspaceLaunch, type GitSpaceShellProps } from './GitSpaceShell.js';
 import { AccountWorkPages } from './AccountWorkPages.js';
 import { appUpdate, watchFrontend } from './app-update.js';
@@ -19,15 +18,12 @@ import { currentDevice, DEVICE_REJECTED_EVENT, deviceRejected, setCurrentDevice 
 import { enrollDevice, type BrowserDevice } from './device.js';
 import { requestMcpAccess } from './mcp-access.js';
 import { applyAppearance } from './appearance.js';
-import type { ProviderLoginFlow, ProvidersSectionProps } from './ProvidersSection.js';
-import { forgetProviderLogin, readProviderLogin, saveProviderLogin, type RecoverableProviderLogin } from './provider-login-recovery.js';
 import { OnboardingPage } from './settings/onboarding.js';
 import type { SettingsPageProps } from './settings/props.js';
 import { SettingsPage } from './settings/pages.js';
 import { useTeamTitle, useYouTitle } from './settings/scope.js';
 import { ProjectScriptsSection } from './settings/approved-scripts.js';
 import { InferenceProvider, useInference } from './InferenceContext.js';
-import { InferencePage, onboardingInferenceGate } from './InferencePage.js';
 import { LiveEnvironment } from './environment/LiveEnvironment.js';
 import { environmentAccess, ProjectEnvironment } from './environment/ProjectEnvironment.js';
 import { Inspector } from './inspector/index.js';
@@ -35,7 +31,7 @@ import { OpenedTrace } from './inspector/SyncedTraceTranscript.js';
 import type { InspectorDrive } from './inspector/DriveSurface.js';
 import { useWorkspaceIssues } from './inspector/useWorkspaceIssues.js';
 import { SpaceApiPanel } from './inspector/SpaceApiPanel.js';
-import { ACCOUNT_DIRECTORY_CHANGED, AUTOMATIONS_PROJECT_PARAM, AUTOMATIONS_RUN_PARAM, PEOPLE_PERSON_PARAM, PRODUCT_ROUTE_LABELS, SETTINGS_BOT_PARAM, automationsUrl, browserPluginsUrl, canonicalSettingsUrl, isGlobalView, leaveProjectSettings, leaveSettings, navigateProductUrl, peopleUrl, productRouteFromLocation, projectSettingsFromLocation, projectSettingsUrl, scriptApprovalFromPath, selectInspection, setProductRoute, settingsAtMenu, settingsForUrl, settingsPageFromLocation, settingsUrl, type AppView, type ProjectSettingsPageId } from './routes.js';
+import { ACCOUNT_DIRECTORY_CHANGED, AUTOMATIONS_PROJECT_PARAM, AUTOMATIONS_RUN_PARAM, PEOPLE_PERSON_PARAM, PRODUCT_ROUTE_LABELS, SETTINGS_BOT_PARAM, SETTINGS_ITEM_PARAM, SETTINGS_PART_PARAM, automationsUrl, browserPluginsUrl, canonicalSettingsUrl, isGlobalView, leaveProjectSettings, leaveSettings, navigateProductUrl, peopleUrl, productRouteFromLocation, projectSettingsFromLocation, projectSettingsUrl, scriptApprovalFromPath, selectInspection, setProductRoute, settingsAtMenu, settingsForUrl, settingsPageFromLocation, settingsUrl, type AppView, type ProjectSettingsPageId } from './routes.js';
 import { ScriptApprovalPage } from './scripts/ScriptApprovalCard.js';
 import { PersonalStarsProvider } from './personal-stars.js';
 import { RecentSessionsProvider, sessionKey, useRecentSessions } from './recent-sessions.js';
@@ -67,7 +63,7 @@ import { MachinesPage } from './MachinesPage.js';
 import { MachineProfileDecisions } from './settings/machine-profile-decisions.js';
 import { BrowsersPage } from './BrowsersPage.js';
 import { USAGE_PAGE_DAYS, UsagePage, type ProfileUsage } from './UsagePage.js';
-import { creditsProvider, type CreditsAnswer } from './GitSpaceCredits.js';
+import type { CreditsAnswer } from './GitSpaceCredits.js';
 import { accountBrowserStatus } from './browser-relay-client.js';
 import { AccountDirectoryContext, useWorkspaceProjection } from './useAccountDirectory.js';
 import { useOriginCheck } from './useOriginCheck.js';
@@ -79,7 +75,7 @@ import type { ResourceRequest } from './ResourceNavigation.js';
 import { loadDriveArtifact, loadInspectorResource } from './resource-content.js';
 import { artifactUploadRpcClient } from './artifact-upload-rpc.js';
 import { SynchronizationProvider, useAccountDirectorySnapshot, useAccountSettings, useAccountGitIdentity, useAccountRuntimeConfiguration, useAccountMachines, useAccountCloudImages, useAccountProjects, useEnvironmentSynchronization, useEventRefresh, useProjectChanges, useViewer } from './SynchronizationProvider.js';
-import { liveNotices, liveTicks, useLiveChanges } from './live-notices.js';
+import { liveNotices, useLiveChanges } from './live-notices.js';
 import { PeoplePage, PersonPage, type PersonProjectRole, type PlaceName } from './PeoplePage.js';
 import { RevokeCredentialDialog, type RevokeTarget } from './settings/team-flows.js';
 import { refusalOf } from './settings/team-kit.js';
@@ -87,7 +83,7 @@ import { accountLiveKey } from '@gitspace/protocol/live-notice';
 import { ProjectGraphsContext, useProjectGraphs } from './sidebar/project-graph.js';
 import { BoardBesideContext } from './board/beside.js';
 import { closeBeside, foldBoard } from './board/location.js';
-import { InboxProvider, useRefreshProviderConnected } from './inbox/index.js';
+import { InboxProvider } from './inbox/index.js';
 import { StackToasts } from './sidebar/stack-toast.js';
 import { RuntimeWorkspace, type RuntimeInspectorContext } from './RuntimeWorkspace.js';
 import { waitingScripts } from './chat/script-submission.js';
@@ -104,7 +100,6 @@ import { useKeptPanes } from './kept-panes.js';
 import { PaneContext, type Pane } from './pane.js';
 import { Toasts, useToasts, type Toast } from './toasts.js';
 import { GhostLayer } from './ghost/GhostWindow.js';
-import { SERVICE_USAGE_DAYS } from './ServiceUsage.js';
 
 
 
@@ -781,10 +776,8 @@ export function RuntimeInspector({ context }: { context: RuntimeInspectorContext
 function GitSpaceProduct() {
   const location = useProductLocation();
   const route = productRouteFromLocation(location);
-  const queryRuntime = useResultRuntime();
   const [draft, setDraft] = useState<UserSettings | null>(null);
   const machineViewer = useViewer();
-  const teamTitle = useTeamTitle();
   // The account's active people and bots: whom Settings › Machines can give a machine to, and the viewer's own email.
   const [people, setPeople] = useState<readonly { principalId: string; name: string; email: string | null }[]>([]);
   useEffect(() => {
@@ -804,17 +797,7 @@ function GitSpaceProduct() {
   const productProjectsQuery = useAccountProjects();
   const productProjectsValue = useRetainedQueryValue(productProjectsQuery, 'projects');
   const selectedProjectId = location.searchParams.get('project') ?? '';
-  const inference = useInference()!;
-  const refreshProviderConnected = useRefreshProviderConnected();
   const settingsPage = route === 'settings' ? settingsPageFromLocation(location) : null;
-  const profileId = settingsPage === 'inference'
-    ? location.searchParams.get('profile') ?? DEFAULT_INFERENCE_PROFILE_ID
-    : !settingsValue?.onboardingComplete || forceOnboarding
-      ? DEFAULT_INFERENCE_PROFILE_ID
-      : inference.state?.assignments.find((assignment) => assignment.projectId === selectedProjectId)?.profileId ?? '';
-  const activeProfile = inference.state?.profiles.find((profile) => profile.id === profileId);
-  const providerScope = useRef(profileId);
-  providerScope.current = profileId;
   const workspaceAvailability = useResultQuery(rpcClient.inspector.availability, { projectId: selectedProjectId, workspaceId: optionalQueryParameter('workspace') }, { enabled: selectedProjectId.length > 0 });
   const workspaceAvailabilityValue = useRetainedQueryValue(workspaceAvailability, JSON.stringify([selectedProjectId, optionalQueryParameter('workspace')]));
   const runtimeMetadataEnabled = route === 'settings' || forceOnboarding || (settingsValue !== undefined && !settingsValue.onboardingComplete) || workspaceAvailabilityValue?.runtimeAvailable === true;
@@ -879,41 +862,7 @@ function GitSpaceProduct() {
     if (result.status === 'error') throw result.error;
     deviceRejected('SIGNED_OUT');
   };
-  const providersEnabled = runtimeMetadataEnabled && !!activeProfile;
-  const providersQuery = useResultQuery(rpcClient.providers.list, { profileId }, { enabled: providersEnabled });
-  const modelsQuery = useResultQuery(rpcClient.providers.models, { profileId }, { enabled: providersEnabled });
-  const providersKey = JSON.stringify(queryRuntime.cache.key(rpcClient.providers.list, { profileId }));
-  const modelsKey = JSON.stringify(queryRuntime.cache.key(rpcClient.providers.models, { profileId }));
-  const providersValue = useRetainedQueryValue(providersQuery, providersEnabled ? providersKey : null, { key: providersKey, updatedAt: providersQuery.updatedAt });
-  const modelsValue = useRetainedQueryValue(modelsQuery, providersEnabled ? modelsKey : null, { key: modelsKey, updatedAt: modelsQuery.updatedAt });
-  // Usage is optional account metadata, fetched only when the Providers view is shown.
-  const [usageProfile, setUsageProfile] = useState<string | null>(null);
-  const usageVisible = usageProfile === profileId;
-  const [usageRefresh, setUsageRefresh] = useState(false);
-  const usageQuery = useResultQuery(rpcClient.providers.usage, { profileId, providerId: null, refresh: usageRefresh }, { enabled: providersEnabled && usageVisible });
-  const usageKey = JSON.stringify(queryRuntime.cache.key(rpcClient.providers.usage, { profileId, providerId: null, refresh: usageRefresh }));
-  const usageValue = useRetainedQueryValue(usageQuery, providersEnabled ? usageKey : null, { key: usageKey, updatedAt: usageQuery.updatedAt });
-  // What the profile's Services spent (ghosts' and decisions' answers), read with the providers' usage.
-  const serviceUsageQuery = useResultQuery(rpcClient.providers.serviceUsage, { profileId, days: SERVICE_USAGE_DAYS }, { enabled: providersEnabled && usageVisible });
-  useEffect(() => { setUsageRefresh(false); }, [profileId]);
-  useEffect(() => {
-    if (!providersEnabled) return;
-    void providersQuery.refetch();
-    void modelsQuery.refetch();
-    if (runtimeAvailable) void gitIdentityQuery.refetch();
-    if (usageVisible) void usageQuery.refetch();
-  }, [providersEnabled, profileId, activeProfile?.revision]);
-  const startProviderLogin = useResultMutation(rpcClient.providers.login.start);
-  const respondProviderLogin = useResultMutation(rpcClient.providers.login.respond);
-  const cancelProviderLogin = useResultMutation(rpcClient.providers.login.cancel);
-  const disableProviderAccount = useResultMutation(rpcClient.providers.account.disable);
-  const enableProviderAccount = useResultMutation(rpcClient.providers.account.enable);
-  const removeProviderAccount = useResultMutation(rpcClient.providers.account.remove);
-  const setProviderApiKey = useResultMutation(rpcClient.providers.apiKey.set);
-  const enableProviderCredits = useResultMutation(rpcClient.providers.credits.enable);
-  const [loginFlow, setLoginFlow] = useState<(ProviderLoginFlow & { done: boolean }) | null>(null);
-  const loginStream = useRef<AbortController | null>(null);
-  useEffect(() => () => loginStream.current?.abort(), []);
+  useEffect(() => { if (runtimeAvailable) void gitIdentityQuery.refetch(); }, [runtimeAvailable]);
   useEffect(() => {
     if (settingsQuery.state !== 'success') return;
     setDraft((current) => current?.revision === settingsQuery.value.revision ? current : { ...settingsQuery.value });
@@ -1046,167 +995,6 @@ function GitSpaceProduct() {
       throw error;
     }
   };
-  const refreshProviders = async (): Promise<void> => {
-    await providersQuery.refetch();
-    await modelsQuery.refetch();
-    if (usageVisible) await usageQuery.refetch();
-    // The Inbox's "Connect a model provider" row reads the Default profile's providers.
-    void refreshProviderConnected();
-  };
-  const connectProviderLogin = (flow: RecoverableProviderLogin): void => {
-    loginStream.current?.abort();
-    const controller = new AbortController();
-    loginStream.current = controller;
-    setLoginFlow({ ...flow, events: [], done: false });
-    void (async () => {
-      try {
-        let after = 0;
-        for await (const _tick of liveTicks([accountLiveKey(`provider-login:${flow.flowId}`)], controller.signal)) {
-          const page = await rpcClient.providers.login.events({ profileId: flow.profileId, flowId: flow.flowId, after }, { signal: controller.signal });
-          if (controller.signal.aborted) return;
-          if (page.status === 'error') throw page.error;
-          const events = page.value.events;
-          after += events.length;
-          if (events.length > 0) setLoginFlow((current) => current?.flowId === flow.flowId ? { ...current, events: [...current.events, ...events], done: page.value.done } : current);
-          const done = events.find((event) => event.type === 'done');
-          if (done?.type === 'done') {
-            forgetProviderLogin(flow.profileId);
-            if (done.ok && providerScope.current === flow.profileId) await refreshProviders();
-            return;
-          }
-        }
-      } catch (cause) {
-        if (!controller.signal.aborted) setLoginFlow((current) => current?.flowId === flow.flowId ? { ...current, connectionError: rpcErrorMessage(cause, 'Read cloud sign-in') } : current);
-      }
-    })();
-  };
-  useEffect(() => {
-    setLoginFlow(null);
-    if (!activeProfile) return;
-    try {
-      const saved = readProviderLogin(activeProfile.id);
-      if (saved) connectProviderLogin(saved);
-    } catch (cause) { setSettingsError(rpcErrorMessage(cause, 'Resume cloud sign-in')); }
-    return () => { loginStream.current?.abort(); };
-  }, [activeProfile?.id]);
-  const signInProvider = async (providerId: string, accountId: string | null): Promise<void> => {
-    if (!activeProfile) throw new Error('An active inference profile is required to connect providers.');
-    if (loginFlow?.profileId === profileId && !loginFlow.done) {
-      const cancelled = await cancelProviderLogin.mutateAsync({ profileId: loginFlow.profileId, flowId: loginFlow.flowId });
-      if (cancelled.status === 'error') throw cancelled.error;
-      forgetProviderLogin(loginFlow.profileId);
-    }
-    loginStream.current?.abort();
-    setSettingsError(null);
-    const named = accountId === null ? {} : { accountId };
-    const started = await startProviderLogin.mutateAsync({ profileId, providerId, ...named });
-    if (started.status === 'error') {
-      setSettingsError(rpcErrorMessage(started.error, 'Start provider sign-in'));
-      throw started.error;
-    }
-    const flow = { flowId: started.value.flowId, profileId, providerId, ...named };
-    if (providerScope.current === flow.profileId) connectProviderLogin(flow);
-    try { saveProviderLogin(flow); }
-    catch (cause) { setSettingsError(`Sign-in started, but this browser could not save its recovery identity. Keep this page open or cancel and retry with browser storage enabled. ${rpcErrorMessage(cause, 'Save sign-in recovery')}`); }
-  };
-  const respondLogin = async (promptId: string, value: string): Promise<void> => {
-    if (!loginFlow) throw new Error('No sign-in in progress');
-    const result = await respondProviderLogin.mutateAsync({ profileId: loginFlow.profileId, flowId: loginFlow.flowId, promptId, value });
-    if (result.status === 'error') throw result.error;
-  };
-  const dismissLogin = async (): Promise<void> => {
-    const flow = loginFlow;
-    if (!flow) return;
-    // Only an explicit Cancel cancels the cloud flow. Unload merely stops this observer.
-    if (!flow.done) {
-      const result = await cancelProviderLogin.mutateAsync({ profileId: flow.profileId, flowId: flow.flowId });
-      if (result.status === 'error') throw result.error;
-    }
-    forgetProviderLogin(flow.profileId);
-    loginStream.current?.abort();
-    loginStream.current = null;
-    setLoginFlow(null);
-  };
-  const disableAccount = async (providerId: string, credentialId: string): Promise<void> => {
-    const result = await disableProviderAccount.mutateAsync({ profileId, providerId, credentialId });
-    if (result.status === 'error') throw result.error;
-    await refreshProviders();
-  };
-  const enableAccount = async (providerId: string, credentialId: string): Promise<void> => {
-    const result = await enableProviderAccount.mutateAsync({ profileId, providerId, credentialId });
-    if (result.status === 'error') throw result.error;
-    await refreshProviders();
-  };
-  const removeAccount = async (providerId: string, credentialId: string): Promise<void> => {
-    const result = await removeProviderAccount.mutateAsync({ profileId, providerId, credentialId });
-    if (result.status === 'error') throw result.error;
-    await refreshProviders();
-  };
-  const saveProviderApiKey = async (providerId: string, key: string): Promise<void> => {
-    const result = await setProviderApiKey.mutateAsync({ profileId, providerId, key });
-    if (result.status === 'error') throw result.error;
-    await refreshProviders();
-  };
-  // GitSpace credits: read while the profile lists them (offered, or holding their account).
-  const creditsShown = creditsProvider(providersValue?.providers ?? []) !== null;
-  const creditsQuery = useResultQuery(rpcClient.credits.view, {}, { enabled: providersEnabled && creditsShown });
-  const enableCredits = async (): Promise<void> => {
-    const result = await enableProviderCredits.mutateAsync({ profileId });
-    if (result.status === 'error') throw result.error;
-    await refreshProviders();
-    void creditsQuery.refetch();
-  };
-  const refreshUsage = async (): Promise<void> => {
-    await providersQuery.refetch();
-    if (usageVisible) void serviceUsageQuery.refetch();
-    if (usageRefresh) await usageQuery.refetch();
-    else setUsageRefresh(true);
-  };
-  const providerViews = providersValue?.providers ?? [];
-  const providersSection: ProvidersSectionProps = {
-    providers: providerViews,
-    loading: providersValue === undefined,
-    ...(providersQuery.state === 'failure' ? { error: rpcErrorMessage(providersQuery.error, 'providers.list') } : {}),
-    usage: usageValue ?? null,
-    usageStatus: !usageVisible ? 'idle' : usageQuery.state === 'failure' ? 'error' : usageQuery.state === 'pending' || usageQuery.fetch === 'fetching' ? 'loading' : 'ready',
-    ...(usageQuery.state === 'failure' ? { usageError: rpcErrorMessage(usageQuery.error, 'providers.usage') } : {}),
-    onShow: () => setUsageProfile(profileId),
-    onRefreshUsage: refreshUsage,
-    onSignIn: signInProvider,
-    serviceUsage: {
-      rows: serviceUsageQuery.state === 'success' ? serviceUsageQuery.value.rows : null,
-      status: !usageVisible ? 'idle' : serviceUsageQuery.state === 'failure' ? 'error' : serviceUsageQuery.state === 'success' ? 'ready' : 'loading',
-      ...(serviceUsageQuery.state === 'failure' ? { error: rpcErrorMessage(serviceUsageQuery.error, 'providers.serviceUsage') } : {}),
-    },
-    onDisableAccount: disableAccount,
-    onEnableAccount: enableAccount,
-    onRemoveAccount: removeAccount,
-    onSetApiKey: saveProviderApiKey,
-    credits: {
-      answer: creditsQuery.state === 'success' ? creditsQuery.value : undefined,
-      error: creditsQuery.state === 'failure' ? rpcErrorMessage(creditsQuery.error, 'credits.view') : null,
-      refusal: machineViewer === null ? null : whyAccount(machineViewer.accountRole, 'account.inference'),
-      onEnable: enableCredits,
-      onOpenUsage: () => navigateProductUrl(setProductRoute(new URL(window.location.href), 'usage')),
-    },
-    login: { flow: loginFlow?.profileId === profileId ? loginFlow : null, respond: respondLogin, cancel: dismissLogin, reconnect: () => { if (loginFlow) connectProviderLogin(loginFlow); } },
-  };
-  const profileModels = { models: modelsValue?.models ?? [], imageModels: modelsValue?.imageModels ?? [], decisionModels: modelsValue?.decisionModels ?? [], modelsReady: modelsValue !== undefined, modelsError: modelsQuery.state === 'failure' ? rpcErrorMessage(modelsQuery.error, 'providers.models') : null };
-  const inferencePage = (onboarding = false) => <InferencePage
-    inference={inference} selectedProfileId={profileId} onSelectProfile={(id) => {
-      const url = settingsUrl('inference');
-      url.searchParams.set('profile', id);
-      navigateProductUrl(url);
-    }}
-    projects={productProjectsValue ?? []}
-    schema={inferenceSettingMetadata.map(({ value, description, options, ...item }) => ({ ...item, valueJson: JSON.stringify(value), description: description ?? null, options: options ?? [] }))} schemaLoading={false}
-    schemaError={null}
-    onRefreshSchema={() => { void modelsQuery.refetch(); }}
-    {...profileModels} modelsLoading={modelsQuery.state === 'pending'}
-    providers={providersSection} onboarding={onboarding}
-    initialTab={onboarding || location.searchParams.get('tab') === 'providers' ? 'Providers' : undefined}
-    settings={onboarding ? undefined : { kicker: teamTitle }}
-  />;
   // Account/machine metadata refreshes are not navigation away from an open workspace. A workspace link opens the
   // workspace without waiting for settings; settings that arrive saying setup is unfinished still show setup.
   const onboarded = draft?.onboardingComplete ?? settingsValue?.onboardingComplete;
@@ -1215,7 +1003,7 @@ function GitSpaceProduct() {
   const reads = [
     ['Settings', settingsQuery], ['Runtime settings', runtimeQuery], ['Team SSH key', gitIdentityQuery], ['Machines', machinesQuery],
     ['Devices', devicesQuery], ['Releases', settingsDeploymentQuery],
-    ['Projects', productProjectsQuery], ['Models', modelsQuery],
+    ['Projects', productProjectsQuery],
     ['Cloud images', cloudImagesQuery], ['Cloud image default', imageDefaultQuery],
   ] as const;
   useToasts([
@@ -1235,8 +1023,6 @@ function GitSpaceProduct() {
     settings: draft,
     machines: machinesValue ?? [],
     runtimeSettings: settingsRuntimeValue.schema,
-    inferenceSetup: inferencePage(true),
-    inferenceGate: onboardingInferenceGate({ profile: activeProfile, ...profileModels, providers: providersSection }),
     runtimeGeneration: settingsRuntimeValue.document.generation,
     runtimeSync: settingsRuntimeValue.sync,
     teamGitIdentity: settingsGitIdentityValue,
@@ -1290,7 +1076,6 @@ function GitSpaceProduct() {
   if (!draft.onboardingComplete || forceOnboarding) return <OnboardingPage {...props} />;
   const surfaces = {
     'my-browsers': <SettingsBrowsers whose="yours" />,
-    inference: inferencePage(),
     browsers: <SettingsBrowsers whose="team" />,
   };
   return <SettingsPage {...props} page={settingsPage ?? 'profile'} bot={location.searchParams.get(SETTINGS_BOT_PARAM)} atMenu={settingsAtMenu(location)} surfaces={surfaces} onOpenPage={(page, bot) => navigateProductUrl(settingsForUrl(page, bot))} onBack={leaveSettings} />;
@@ -1832,7 +1617,7 @@ function AccountUsage() {
   return <UsagePage profiles={usage} error={inference?.error ?? null} credits={credits} workspaces={snapshot?.workspaces ?? []} projects={snapshot?.projects ?? []} now={Date.now()} nameOf={(principalId) => handle?.nameOf(principalId) ?? 'Someone'}
     onOpenInference={(profileId) => {
       const url = settingsUrl('inference');
-      if (profileId) { url.searchParams.set('profile', profileId); url.searchParams.set('tab', 'providers'); }
+      if (profileId) { url.searchParams.set(SETTINGS_ITEM_PARAM, profileId); url.searchParams.set(SETTINGS_PART_PARAM, 'connections'); }
       navigateProductUrl(url);
     }}
     onOpenProject={(projectId) => selectInspection(projectId, null)} />;

@@ -123,7 +123,7 @@ it('requests the workspace’s reads while the account settings batch is still u
   await load();
   await vi.waitFor(() => expect(issued('runtime.watch')).toHaveLength(1), { timeout: PAGE_LOAD_MS });
   expect(issued('settings.state')).toHaveLength(1);
-  expect(issued('inference.list')).toHaveLength(1);
+  expect(issued('inference.team')).toHaveLength(1);
   expect(issued('inspector.view').map((call) => call.input)).toContainEqual({ projectId: project.id, workspaceId: workspace.id });
   expect(issued('space.view').map((call) => call.input)).toContainEqual({ projectId: project.id, workspaceId: workspace.id });
   expect(issued('runtime.watch')[0]?.input).toMatchObject({ projectId: project.id, workspaceId: workspace.id, after: null });

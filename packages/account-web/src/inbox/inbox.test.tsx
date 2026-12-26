@@ -363,16 +363,16 @@ it('shows the Slack app update an Owner or Admin is sent in every project’s sc
   expect(new URLSearchParams(window.location.search).get('page')).toBe('team-slack');
 });
 
-it('asks to connect a model provider while none is signed in, in every scope, and Connect a provider opens Inference › Providers', () => {
+it('asks to connect a model provider while none is signed in, in every scope, and Connect a provider opens Inference › Connections', () => {
   const value = sources([], { providerConnected: false });
   render(value, <AccountRows scope={null} onOpen={() => {}} />);
   const card = container.querySelector('[data-account-row="inference"]')?.textContent;
   expect(card).toContain('Connect a model provider');
-  expect(card).toContain('so agents on the Default profile can’t run until one is connected');
+  expect(card).toContain('neither the team’s default profile nor you have a provider connected, so agents on that profile can’t run until one is');
   expect(inboxCount(value, new Set(['other']), () => false, NOW)).toBe(1);
   act(() => button('Connect a provider').click());
   const opened = new URLSearchParams(window.location.search);
-  expect([window.location.pathname, opened.get('page'), opened.get('tab')]).toEqual(['/settings', 'inference', 'providers']);
+  expect([window.location.pathname, opened.get('page'), opened.get('part')]).toEqual(['/settings', 'inference', 'connections']);
   // Unknown (not read yet, or the read failed) and connected show nothing.
   for (const providerConnected of [null, true]) expect(inboxCount(sources([], { providerConnected }), null, () => false, NOW)).toBe(0);
 });
