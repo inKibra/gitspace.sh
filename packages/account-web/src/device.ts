@@ -13,6 +13,7 @@ import {
   type DeviceScope,
   type SignedDeviceInvite,
 } from '@gitspace/protocol/device-grant';
+import { JoinStartSchema } from '@gitspace/protocol/people-contract';
 import { createServerClock, sendSigned } from '@gitspace/protocol/server-clock';
 import { z } from 'zod';
 
@@ -129,6 +130,23 @@ export function clearDevice(): Promise<void> {
   return withStore('readwrite', (store) => store.delete(KEY)).then(() => undefined);
 }
 
+const JOINING_KEY = 'github-join';
+const joiningDeviceSchema = JoinStartSchema.extend({
+  deviceId: z.string().min(1), publicKey: z.string(), keyPair: z.object({ privateKey: z.instanceof(CryptoKey), publicKey: z.instanceof(CryptoKey) }),
+});
+/** The key this browser went to GitHub with to join the team, and what the account binds it to when it is back. It is no
+ * device yet: only the account's answer makes it one. */
+export type JoiningDevice = z.infer<typeof joiningDeviceSchema>;
+
+export async function loadJoiningDevice(): Promise<JoiningDevice | null> {
+  const stored = joiningDeviceSchema.safeParse(await withStore<unknown>('readonly', (store) => store.get(JOINING_KEY)));
+  return stored.success ? stored.data : null;
+}
+export async function keepJoiningDevice(joining: JoiningDevice | null): Promise<void> {
+  if (joining === null) await withStore('readwrite', (store) => store.delete(JOINING_KEY));
+  else await withStore('readwrite', (store) => store.put(joining, JOINING_KEY));
+}
+
 function deviceLabel(): string {
   const hints = 'userAgentData' in navigator ? navigator.userAgentData as { brands?: Array<{ brand: string }>; platform?: string } | undefined : undefined;
   const hinted = hints?.brands?.map((entry) => entry.brand).find((name) => !/not.?a.?brand|chromium/iu.test(name));
@@ -156,10 +174,10 @@ export async function generateDeviceKey(): Promise<{ keyPair: CryptoKeyPair; pub
 
 /**
  * Signs a binding of `key` to `invite`, has `register` record it with the account, and keeps the enrolled device in
- * this browser. The private key never leaves WebCrypto.
+ * this browser as `deviceId`. The private key never leaves WebCrypto.
  */
-export async function bindDevice(key: { keyPair: CryptoKeyPair; publicKey: string }, invite: DeviceInvite, register: (binding: DeviceBinding) => Promise<Response>): Promise<BrowserDevice> {
-  const unsigned = { version: 1 as const, inviteId: invite.inviteId, deviceId: crypto.randomUUID(), signingPublicKey: key.publicKey, label: deviceLabel(), boundAt: Date.now() };
+export async function bindDevice(key: { keyPair: CryptoKeyPair; publicKey: string }, invite: Pick<DeviceInvite, 'inviteId' | 'userId' | 'enrollUrl' | 'canDelegate'>, register: (binding: DeviceBinding) => Promise<Response>, deviceId: string = crypto.randomUUID()): Promise<BrowserDevice> {
+  const unsigned = { version: 1 as const, inviteId: invite.inviteId, deviceId, signingPublicKey: key.publicKey, label: deviceLabel(), boundAt: Date.now() };
   const signature = deviceProtocolBase64.encode(new Uint8Array(await crypto.subtle.sign('Ed25519', key.keyPair.privateKey, owned(deviceBindingPayload(unsigned)))));
   const result = enrollmentResultSchema.safeParse(await (await register({ ...unsigned, signature })).json().catch(() => null));
   if (!result.success) throw new DeviceEnrollmentError('ENROLLMENT_FAILED', 'GitSpace did not answer the enrollment');
