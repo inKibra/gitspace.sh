@@ -1,5 +1,5 @@
-import type { DeploymentStatusView, SpacePlacementView } from '@gitspace/protocol';
-import type { AccountDirectorySnapshot, FleetMachineDefinition } from '@gitspace/protocol/account-directory';
+import type { DeploymentStatusView } from '@gitspace/protocol';
+import type { FleetMachineDefinition } from '@gitspace/protocol/account-directory';
 import { commandSandboxLabel, reportedCommandSandbox } from '@gitspace/protocol/deployment';
 import { Badge, Button, Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@gitspace/ui';
 import { Monitor01, Server01, Settings01 } from '@untitledui/icons';
@@ -8,11 +8,9 @@ import { EmptyState, PageCanvas, PageHeader, StatusDot } from './GitSpaceShell.j
 import { glyph } from './glyph.js';
 import { OutOfStepNotice } from './OutOfStep.js';
 import { machineReleaseText } from './release.js';
+import { machineRuns, type MachineRun, type PlacedWorkspaces } from './machine-runs.js';
 import { ScopeBadge } from './settings/scope.js';
 
-type MachineOutOfStep = NonNullable<AccountDirectorySnapshot['workspaces'][number]['outOfStep']>[number];
-/** A workspace a machine runs; `outOfStep` when its copy there fails to sync. */
-type MachineRun = { projectId: string; workspaceId: string | null; name: string; outOfStep: MachineOutOfStep | null };
 type MachineState = FleetMachineDefinition['state'];
 const STATE_LABEL: Record<MachineState, string> = {
   provisioning: 'Provisioning', online: 'Online', sleeping: 'Stopped', offline: 'Offline', resuming: 'Starting', deleting: 'Deleting', error: 'Error',
@@ -31,7 +29,8 @@ function formatBytesPair(usedBytes: number, totalBytes: number): string | undefi
   if (totalBytes <= 0) return undefined;
   return `${formatGiB(usedBytes)} / ${formatGiB(totalBytes)}`;
 }
-function ResourceGauge({ label, percent, detail }: { label: string; percent: number; detail?: string }): ReactElement {
+/** One of a machine's resources, `percent` of it in use. */
+export function ResourceGauge({ label, percent, detail }: { label: string; percent: number; detail?: string }): ReactElement {
   const clamped = Math.max(0, Math.min(100, Math.round(percent)));
   const tone: MetricTone = clamped >= 92 ? 'bad' : clamped >= 80 ? 'warn' : 'good';
   return <div className="flex min-w-0 flex-col gap-1" title={detail ? `${label}: ${detail}` : undefined}>
@@ -56,12 +55,9 @@ function LoadSparkline({ values, tone, label }: { values: readonly number[]; ton
   </svg>;
 }
 
-export interface MachinesPageProps {
+export interface MachinesPageProps extends PlacedWorkspaces {
   /** Undefined while the directory loads. */
   machines: readonly FleetMachineDefinition[] | undefined;
-  placements: readonly SpacePlacementView[];
-  workspaces: readonly { id: string; projectId: string; name: string; lifecycle?: string; archivedAt?: string | null; attachedMachineIds?: readonly string[]; outOfStep?: readonly MachineOutOfStep[] }[];
-  projects: readonly { id: string; name: string }[];
   /** The MCP servers pinned to machines that the viewer sees: their own, and the team's they manage or lead a project
    * of; `projects`: where a team server is on, by name, among those. */
   servers: readonly { id: string; label: string; machineId: string; scope: 'team' | 'personal'; projects: readonly string[] }[];
@@ -103,29 +99,7 @@ function MachineWorkspaces({ machine, runs, onOpen }: { machine: string; runs: r
  * servers pinned to it that the viewer sees. Configuring a machine happens in Settings → Machines. */
 export function MachinesPage({ machines, placements, workspaces, projects, servers, deployment, error, onOpenWorkspace, onConfigure, viewerId, people, decisions }: MachinesPageProps): ReactElement {
   const configure = <Button variant="secondary" leadingIcon={glyph(Settings01)} onClick={onConfigure}>Machines settings</Button>;
-  const runs = (machineId: string) => {
-    const items: MachineRun[] = [];
-    const seen = new Set<string>();
-    const add = (projectId: string, workspaceId: string | null, name: string) => {
-      const key = `${projectId}/${workspaceId ?? ''}`;
-      if (seen.has(key)) return;
-      seen.add(key);
-      items.push({ projectId, workspaceId, name, outOfStep: workspaces.find((workspace) => workspace.projectId === projectId && workspace.id === (workspaceId ?? projectId))?.outOfStep?.find((item) => item.machineId === machineId) ?? null });
-    };
-    for (const placement of placements) {
-      if (placement.holderId !== machineId) continue;
-      const workspaceId = placement.spaceId === placement.projectId ? null : placement.spaceId;
-      const name = workspaces.find((workspace) => workspace.projectId === placement.projectId && workspace.id === placement.spaceId)?.name
-        ?? projects.find((project) => project.id === placement.projectId)?.name ?? placement.spaceId;
-      add(placement.projectId, workspaceId, name);
-    }
-    for (const workspace of workspaces) {
-      if (workspace.archivedAt || workspace.lifecycle === 'archived' || !(workspace.attachedMachineIds ?? []).includes(machineId)) continue;
-      const workspaceId = workspace.id === workspace.projectId ? null : workspace.id;
-      add(workspace.projectId, workspaceId, workspace.name);
-    }
-    return items;
-  };
+  const runs = (machineId: string) => machineRuns(machineId, { placements, workspaces, projects });
   // Online: running, meant to run, and reachable at an endpoint.
   const online = (machines ?? []).filter((machine) => machine.state === 'online' && machine.desiredState === 'online' && machine.rpcEndpoint !== null);
   return <PageCanvas>

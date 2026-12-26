@@ -1,17 +1,17 @@
 // Settings is a full page: it replaces the app sidebar, with "← Back to work" at the top of its own nav, then your own
 // pages ("You · <name>"), then the team's ("Team · <team name>"), which only Owners and Admins see (TEAMS-DESIGN §2).
 // Every page is one entry of SETTINGS_PAGES, addressed as `/settings?page=<id>`. A resource that can be the team's or a
-// person's has two pages: yours (`my-*`) under You, and the team's under Team, where Owners and Admins also see each
-// person's under Everyone. Someone who manages a bot gets "Settings for" above them (Q-B9): picking a bot shows its own
-// pages in place of yours (`bot-settings.tsx`), addressed as `/settings?page=<id>&bot=<principal id>`.
+// person's has two pages: yours (`my-*`) under You, and the team's under Team, where Owners and Admins also see what
+// each person has of their own. Someone who manages a bot gets "Settings for" above them (Q-B9): picking a bot shows its
+// own pages in place of yours (`bot-settings.tsx`), addressed as `/settings?page=<id>&bot=<principal id>`.
 import { Button, type IconComponent } from '@gitspace/ui';
-import { BookOpen01, ClipboardCheck, Code02, GitPullRequest, Globe02, Key01, LayersThree01, Lock01, Mail01, MessageTextSquare01, Monitor01, PuzzlePiece01, Rocket02, Server01, Settings02, Sliders01, Stars01, Terminal, User01, Users01 } from '@untitledui/icons';
+import { BookOpen01, ClipboardCheck, Code02, GitPullRequest, Globe02, Key01, LayersThree01, Lock01, Mail01, MessageTextSquare01, Monitor01, PuzzlePiece01, Rocket02, Server01, Settings02, Stars01, Terminal, User01, Users01 } from '@untitledui/icons';
 import type { ComponentType, ReactNode } from 'react';
 import { EmptyState, PageCanvas } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
 import { SETTINGS_BOT_PARAM, SETTINGS_PAGE_IDS, SETTINGS_PAGE_LABELS, SETTINGS_PAGE_PARAM, yourSettingsPage, type SettingsPageId } from '../routes.js';
 import {
-  DefaultsSettings, DomainsSettings, GitHubSettings, MachineSettings, McpAccessSettings, PasskeysAndDevicesSettings, RunSetupAgain, RuntimeSettingsEditor,
+  DomainsSettings, GitHubSettings, McpAccessSettings, PasskeysAndDevicesSettings, RunSetupAgain, RuntimeSettingsEditor,
   RuntimeSyncBadge, SaveChanges, SaveState, SourceSettings, type SettingsPageProps,
 } from '../SettingsPage.js';
 import { whyAccount, type AccountAction } from '@gitspace/protocol/teams';
@@ -20,6 +20,7 @@ import { useHandle } from '../handle.js';
 import { AuditLogPage } from './audit.js';
 import { PrincipalScriptsPage, TeamScriptsPage } from './approved-scripts.js';
 import { MachineProfilesPage } from './machine-profiles.js';
+import { MachinesSettings } from './machines.js';
 import { BOT_PAGE_IDS, BOT_PAGES, BotSettingsPage, botPageOf, useManagedBots } from './bot-settings.js';
 import { FullPage, NavGroup, NavItem, SettingsCanvas, SettingsFor, Term, type SettingsHeading } from './frame.js';
 import { MyInferenceSettings } from './my-inference.js';
@@ -86,7 +87,6 @@ const DRIVING = <Term of="driving">driving</Term>;
 const SCRIPTS = { noun: 'approved scripts', description: 'Commands agents may run once a person approves them. They can use secrets without seeing them.', learnMore: '/approvals' };
 export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>> = {
   profile: { group: 'you', icon: glyph(User01), description: 'Who you are here, on your commits, on GitHub and on Slack.', Canvas: ProfilePage },
-  defaults: { group: 'you', icon: glyph(Sliders01), description: 'Your own defaults for new work.', Page: DefaultsSettings, Actions: SaveChanges },
   agent: { group: 'you', icon: glyph(MessageTextSquare01), description: 'How you want agents to work for you: tone, habits, what to ask first. They get it as a message on turns you start, not on automations’ turns. Never put a password here.', Page: () => <MyAgentPreferences />, Actions: NoActions },
   'my-inference': { group: 'you', noun: 'inference', icon: glyph(Stars01), description: <>Your own connections to AI providers. They pay only for work you start or are {DRIVING}, where the project’s profile allows them.</>, learnMore: '/teams#team-and-personal-resources', Page: () => <OwnInference />, Actions: NoActions },
   'my-plugins': { group: 'you', icon: glyph(PuzzlePiece01), surface: 'my-plugins' },
@@ -94,7 +94,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>>
   'my-skills': { group: 'you', icon: glyph(BookOpen01), surface: 'my-skills' },
   'my-secrets': { group: 'you', noun: 'secrets', icon: glyph(Lock01), description: 'Secrets your projects ask you for. Only your agents use them.', learnMore: '/environment#secrets', Page: ({ projects }) => <MySecretsSettings projects={projects} />, Actions: NoActions },
   'my-scripts': { group: 'you', icon: glyph(Code02), ...SCRIPTS, Page: ({ projects }) => <PrincipalScriptsPage principalId={null} projects={projects} />, Actions: NoActions },
-  'my-machines': { group: 'you', noun: 'machines', icon: glyph(Server01), description: <>Your own computers. They run only workspaces you’re {DRIVING}.</>, learnMore: '/remote-access#connect-a-machine', Page: (props) => <MachineSettings {...props} whose="yours" />, Actions: NoActions },
+  'my-machines': { group: 'you', noun: 'machines', icon: glyph(Server01), description: <>Your own computers. They run only <Term of="workspace">workspaces</Term> you’re {DRIVING}.</>, learnMore: '/remote-access#connect-a-machine', Canvas: (props) => <MachinesSettings {...props} whose="yours" /> },
   passkeys: { group: 'you', icon: glyph(Key01), description: 'How you sign in, and the browsers you’re signed in on. Each browser has its own key, which you can revoke.', Page: PasskeysAndDevicesSettings, Actions: SaveState },
   mcp: { group: 'you', icon: glyph(Terminal), description: 'Apps that act as you, such as Claude or ChatGPT. Each gets only the projects and permissions you give it.', Page: McpAccessSettings, Actions: SaveState },
   people: { group: 'team', icon: glyph(Users01), description: 'Who is on the team, and what each person can do.', learnMore: '/teams#people', Page: PeopleAndRolesPage, Actions: InvitePeopleAction },
@@ -105,7 +105,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>>
   secrets: { group: 'team', icon: glyph(Lock01), surface: 'secrets' },
   mail: { group: 'team', icon: glyph(Mail01), description: 'The team’s inbound mailbox domain, outbound send_email transport, and default-deny Contacts inherited by every project.', Page: AccountMailSettings, Actions: NoActions },
   'approved-scripts': { group: 'team', icon: glyph(Code02), ...SCRIPTS, Page: ({ projects }) => <TeamScriptsPage projects={projects} />, Actions: NoActions },
-  machines: { group: 'team', noun: 'machines', icon: glyph(Server01), description: <>Where workspaces run. A person’s own machine runs only workspaces they’re {DRIVING}.</>, learnMore: '/remote-access#connect-a-machine', Page: (props) => <MachineSettings {...props} whose="team" />, Actions: NoActions },
+  machines: { group: 'team', noun: 'machines', icon: glyph(Server01), description: <>Where <Term of="workspace">workspaces</Term> run. A person’s own machine runs only workspaces they’re {DRIVING}.</>, learnMore: '/remote-access#connect-a-machine', Canvas: (props) => <MachinesSettings {...props} whose="team" /> },
   'machine-profiles': { group: 'team', icon: glyph(LayersThree01), description: 'What a machine needs for a kind of work: checks, and a script that sets it up. A project’s Environment names the profiles its work needs.', learnMore: '/environment#machine-profiles', Page: () => <MachineProfilesPage />, Actions: NoActions },
   github: { group: 'team', icon: glyph(GitPullRequest), description: 'How GitSpace reads your repositories, hears about changes, and pushes. The team has one GitHub App, which you install on each organization.', Page: GitHubSettings, Actions: SaveState },
   domains: { group: 'team', icon: glyph(Globe02), description: 'The team’s address on GitSpace, and the ones made from it.', Page: DomainsSettings, Actions: SaveChanges },
@@ -155,7 +155,7 @@ export function SettingsPage({ page, bot: botId, atMenu, surfaces, onOpenPage, o
   // A bot's pages, for someone who manages it; anyone else is told why not.
   const refusal = viewer === null ? null : whyAccount(viewer.accountRole, 'account.bots');
   const botView = botId === null ? null
-    : bot ? <BotSettingsPage bot={bot} page={botPage} projects={props.projects} machines={props.machines.map(({ id, label }) => ({ id, label }))} onChanged={managed.reload} />
+    : bot ? <BotSettingsPage bot={bot} page={botPage} projects={props.projects} machines={props.machines} onChanged={managed.reload} />
     : <PageCanvas>{refusal !== null ? <EmptyState title="You can’t open this bot’s settings" description={`${refusal}: its sponsor, Owners and Admins manage a bot`} />
       : managed.bots === null ? <EmptyState title="Loading the bot’s settings…" />
       : <EmptyState title="No such bot is on this team" description="It may have been removed. Pick another under Settings for." />}</PageCanvas>;

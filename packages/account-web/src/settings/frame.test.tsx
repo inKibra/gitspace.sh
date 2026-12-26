@@ -123,11 +123,11 @@ it('switches Settings to a bot the viewer manages: its own pages in place of you
 
   await render('profile', 'b-release');
   expect(document.body.querySelector('[data-settings-group="you"]')).toBeNull();
-  expect(labels('bot')).toEqual(['Profile', 'Defaults', 'Agent preferences', 'Inference', 'Release bot’s secrets', 'Approved scripts', 'Sign-ins']);
+  expect(labels('bot')).toEqual(['Profile', 'Agent preferences', 'Inference', 'Release bot’s secrets', 'Approved scripts', 'Machines', 'Sign-ins']);
   expect(document.body.querySelector('[data-settings-group="bot"]')?.textContent).toContain('Bot · Release bot');
   expect(document.body.querySelector('[data-settings-for-bot="b-release"] h1')?.textContent).toBe('Profile');
   expect(rpc.botRpcClient).toHaveBeenCalledWith('b-release');
-  expect(document.body.querySelector('[data-settings-nav="defaults"]')?.getAttribute('href')).toBe('/settings?page=defaults&bot=b-release');
+  expect(document.body.querySelector('[data-settings-nav="my-machines"]')?.getAttribute('href')).toBe('/settings?page=my-machines&bot=b-release');
   // The team's pages stay the team's.
   await click(document.body.querySelector('[data-settings-group="team"] [data-settings-nav="people"]'));
   expect(onOpenPage).toHaveBeenLastCalledWith('people', null);

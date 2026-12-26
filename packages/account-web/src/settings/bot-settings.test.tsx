@@ -7,6 +7,7 @@ import type { PersonView } from '@gitspace/protocol/rpc-contract';
 import { DEFAULT_PROJECT_ROLES } from '@gitspace/protocol/teams';
 import { sliceCeiling } from '@gitspace/protocol/mcp-slice';
 import type { McpConnectionView } from '@gitspace/protocol/mcp-access';
+import type { SettingsMachineView } from '../SettingsPage.js';
 import { BotSettingsPage, botPageOf } from './bot-settings.js';
 
 const rpc = vi.hoisted(() => ({
@@ -78,8 +79,9 @@ async function type(label: string, value: string) {
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
 }
-async function open(page: 'profile' | 'defaults' | 'agent' | 'my-inference' | 'passkeys', onChanged = () => {}) {
-  await act(() => root.render(<BotSettingsPage bot={releaseBot} page={page} projects={projects} machines={[{ id: 'm-1', label: 'Studio Mac' }]} onChanged={onChanged} />));
+const computer = (id: string, label: string, owner?: string): SettingsMachineView => ({ id, label, state: 'online', kind: 'physical', provider: 'physical', notes: '', desiredState: 'online', lifecycleRevision: 0, operationId: null, error: null, ...(owner === undefined ? {} : { owner }) });
+async function open(page: 'profile' | 'my-machines' | 'agent' | 'my-inference' | 'passkeys', onChanged = () => {}) {
+  await act(() => root.render(<BotSettingsPage bot={releaseBot} page={page} projects={projects} machines={[computer('m-1', 'Studio Mac'), computer('m-2', 'Release runner', 'b-release'), computer('m-3', 'Theo’s laptop', 'theo')]} onChanged={onChanged} />));
   await settle();
 }
 
@@ -88,8 +90,9 @@ it('opens a bot’s own page for an address from before the You pages, which nam
   expect(botPageOf('secrets')).toBe('my-secrets');
   expect(botPageOf('approved-scripts')).toBe('my-scripts');
   expect(botPageOf('my-secrets')).toBe('my-secrets');
+  expect(botPageOf('machines')).toBe('my-machines');
   // A page a bot lacks opens its Profile; MCP clients are part of its Sign-ins.
-  expect(botPageOf('machines')).toBe('profile');
+  expect(botPageOf('github')).toBe('profile');
   expect(botPageOf('mcp')).toBe('passkeys');
 });
 
@@ -161,6 +164,24 @@ it('edits the bot’s commit author and sets its fine-grained token, both throug
   expect(document.body.textContent).toContain('@release-machine · connected');
   // Signing in to GitHub as a human, and its login, are not a bot's.
   expect(button('Sign in with GitHub')).toBeUndefined();
+});
+
+it('starts the bot’s new work on a machine it may use, as the bot, and puts it back on Undo', async () => {
+  let kept = settings;
+  rpc.settingsGet.mockResolvedValue(ok(settings));
+  rpc.settingsUpdate.mockImplementation(async (input: { expectedRevision: number; defaults: UserSettings['defaults'] }) => {
+    expect(input.expectedRevision).toBe(kept.revision);
+    kept = { ...kept, revision: kept.revision + 1, defaults: input.defaults };
+    return ok(kept);
+  });
+  await open('my-machines');
+  expect(document.body.textContent).toContain('Release runner');
+  // Another person's own computer runs only their work.
+  expect(document.body.textContent).not.toContain('Theo’s laptop');
+  await click(document.body.querySelector<HTMLElement>('[role="switch"]'));
+  expect(kept.defaults.machineId).toBe('m-2');
+  await click(button('Undo'));
+  expect(kept.defaults.machineId).toBeNull();
 });
 
 const signIn = (connectionId: string, label: string, kind: McpConnectionView['kind'], extra: Partial<McpConnectionView> = {}): McpConnectionView => ({

@@ -107,6 +107,9 @@ describe('Settings addresses', () => {
     expect(canonical('/settings?section=github&github=installed')).toBe('/settings?github=installed&page=github');
     expect(canonical('/settings?section=connections')).toBe('/settings?page=passkeys');
     expect(canonical('/settings?section=hostnames')).toBe('/settings?page=domains');
+    // The default machine is set on the machine.
+    expect(canonical('/settings?page=defaults')).toBe('/settings?page=my-machines');
+    expect(canonical('/settings?page=defaults&bot=b-release')).toBe('/settings?page=my-machines&bot=b-release');
     // Onboarding's inference step is no Settings page.
     expect(canonical('/settings?section=runtime-providers')).toBe('/settings?page=profile');
     expect(canonical('/?view=settings&machine=machine-a')).toBe('/settings?machine=machine-a&page=profile');

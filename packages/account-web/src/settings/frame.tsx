@@ -102,7 +102,8 @@ export function useAddressParam(name: string): string | null {
 }
 
 /** The project picked at the top of the page, kept in the address from page to page, and the dropdown that picks it. A
- * project not among `projects`, those the viewer sees, counts as none. Someone in one project only sees its name. */
+ * project not among `projects`, those the viewer sees, counts as none. Someone in one project only sees its name, and
+ * someone in none, nothing. */
 export function useSettingsProject(projects: readonly { id: string; name: string }[]): { project: string | null; pick(projectId: string | null): void; picker: ReactNode } {
   const named = useAddressParam(SETTINGS_PROJECT_PARAM);
   const project = projects.some((entry) => entry.id === named) ? named : null;
@@ -113,7 +114,7 @@ export function useSettingsProject(projects: readonly { id: string; name: string
     navigateProductUrl(url);
   };
   const [only, ...others] = projects;
-  return { project, pick, picker: only && others.length === 0 ? <span className="font-medium text-foreground">{only.name}</span> : <ProjectPicker projects={projects} project={project} onPick={pick} /> };
+  return { project, pick, picker: only === undefined ? null : others.length === 0 ? <span className="font-medium text-foreground">{only.name}</span> : <ProjectPicker projects={projects} project={project} onPick={pick} /> };
 }
 
 /** The id of the heading of a long page's part (`Section`'s `part`). */

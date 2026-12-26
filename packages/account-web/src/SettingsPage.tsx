@@ -3,9 +3,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { INSTALL_UPGRADES_SENTENCE, type AvailableModel, type ComposioSetupRpcView, type DeploymentStatusView, type DeviceCapability, type DeviceView, type RuntimeSettingValue, type UserSettings } from '@gitspace/protocol';
 import { BUILT_IN_MODEL_ROLES, DEFAULT_INFERENCE_PROFILE_ID, MIN_CONTEXT_LIMIT, MODEL_ROLE_LABELS, SEARCH_MODEL_PROVIDERS, SERVICE_OFF, contextLimitsSchema, defaultServiceSelector, inferenceSettingSection, parseModelRoleSelector, unofferedServiceReason, type AiServices } from '@gitspace/protocol/inference';
 import { whyAccount, type AccountRole } from '@gitspace/protocol/teams';
-import { cloudImageOperationActive, cloudImageOperationCancellable, cloudImageSelectionSchema, type CloudImageChoice, type CloudImageSelection, type CloudImageState } from '@gitspace/protocol/cloud-image';
-import { rpcErrors } from '@gitspace/protocol/rpc-contract';
-import type { MachineDiscardConfirmation, MachineDiscardRequired } from '@gitspace/protocol/machine-discard';
+import type { CloudImageChoice, CloudImageSelection, CloudImageState } from '@gitspace/protocol/cloud-image';
+import type { MachineDiscardConfirmation } from '@gitspace/protocol/machine-discard';
 import { CLIENT_CAPABILITIES, MCP_GRANT_TTLS, UNCAPPED_GRANT_TTLS, sliceCapabilityRefusals } from './client-options.js';
 import { sliceWidens, type SliceCeiling } from '@gitspace/protocol/mcp-slice';
 import type { DeviceScope } from '@gitspace/protocol/device-grant';
@@ -36,7 +35,6 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  Elevated,
   InputCopy,
   InputField,
   InputGroup,
@@ -52,7 +50,7 @@ import {
   useShape,
   type IconComponent,
 } from '@gitspace/ui';
-import { Check, GitBranch01, GitPullRequest, Globe02, Key01, LinkExternal01, Monitor01, Rocket02, Server01, Terminal, Zap } from '@untitledui/icons';
+import { Check, GitBranch01, GitPullRequest, Globe02, Key01, LinkExternal01, Monitor01, Rocket02, Zap } from '@untitledui/icons';
 import { glyph } from './glyph.js';
 import { EmptyState, PageCanvas, PageHeader } from './GitSpaceShell.js';
 import { ProvidersSection, type ProvidersSectionProps } from './ProvidersSection.js';
@@ -60,11 +58,10 @@ import type { OnboardingInferenceGate } from './InferencePage.js';
 import { ServiceUsageSection } from './ServiceUsage.js';
 import { ModelCombobox, modelOptions, type ModelOption } from './ModelCombobox.js';
 import { desiredLabel, installManaged, machineReleaseText, machineRollup, RELEASE_STATUS_COLOR, RELEASE_STATUS_LABEL, RELEASE_TARGET_LABEL, RELEASE_TARGETS, releaseSourceText, shortSha, type ReleaseRecordView } from './release.js';
-import { AddMachinePanel } from './AddMachinePanel.js';
+import { MachineSetup, NewWorkSetup } from './settings/machines.js';
 import { GitSetup, YouSection } from './settings/profile.js';
 import { navigateProductUrl, newBotUrl } from './routes.js';
 import { useAccountHandle, useViewer } from './SynchronizationProvider.js';
-import { ScopeBadge } from './settings/scope.js';
 import { Act } from './settings/team-kit.js';
 import { ConnectBrowserDialog, type BrowserConnectionActions } from './ConnectBrowserDialog.js';
 import { SpeechServicePicker, VoiceSetup } from './SpeechSettings.js';
@@ -121,9 +118,6 @@ export interface SettingsPageProps extends BrowserConnectionActions, McpAccessAc
   onRemoveMachine: (machineId: string) => Promise<void>;
   /** Who looks at Machines; null while loading, which reads as an Owner's. */
   machineViewer: { principalId: string; accountRole: AccountRole } | null;
-  /** The machine profile decisions on the viewer's own machines (`yours`) or on the team's and everyone's (`team`),
-   * rendered inside LiveApp's sync provider; absent outside it. */
-  machineProfileDecisions?(whose: 'team' | 'yours'): ReactNode;
   /** The active people and bots a machine can be given to. */
   machinePeople: readonly { principalId: string; name: string }[];
   /** The viewer's own email on the team; null while unknown, or for a first Owner nobody invited. */
@@ -163,7 +157,7 @@ export interface SettingsPageProps extends BrowserConnectionActions, McpAccessAc
   error: string | null;
 }
 
-const ICONS = { git: glyph(GitBranch01), github: glyph(GitPullRequest), server: glyph(Server01), monitor: glyph(Monitor01), globe: glyph(Globe02) };
+const ICONS = { git: glyph(GitBranch01), github: glyph(GitPullRequest), globe: glyph(Globe02) };
 
 // ── Composition helpers ──
 // A settings list is an inline, outlined, separated CardGroup; each row is a
@@ -177,14 +171,6 @@ function SettingRow({ title, description, children, index }: { title: ReactNode;
   </Card>;
 }
 function Group({ title, children }: { title: ReactNode; children: ReactNode }) { return <section className="flex flex-col gap-3"><h2 className="text-subtitle font-semibold text-foreground">{title}</h2>{children}</section>; }
-function Panel({ title, description, children, footer }: { title: ReactNode; description?: ReactNode; children?: ReactNode; footer: ReactNode }) {
-  const shape = useShape();
-  return <Elevated offset={1} className={`${shape.container} flex flex-col gap-4 p-4`}>
-    <div className="flex flex-col gap-1"><strong className="text-body font-semibold text-foreground">{title}</strong>{description ? <p className="text-caption text-muted-foreground">{description}</p> : null}</div>
-    {children}
-    <div className="flex items-center justify-end gap-2">{footer}</div>
-  </Elevated>;
-}
 function TextField({ label, value, onChange, ...rest }: { label: string; value: string; onChange: (value: string) => void; type?: string; placeholder?: string; disabled?: boolean; autoComplete?: string; onBlur?: () => void }) {
   const { onBlur, ...input } = rest;
   return <InputGroup className="w-64" onBlur={onBlur}><InputField index={0} label={label} labelHidden value={value} onChange={onChange} {...input} /></InputGroup>;
@@ -966,197 +952,6 @@ export function PasskeysAndDevicesSettings({
   </>;
 }
 
-function CloudImagePicker({ value, onChange }: { value: CloudImageSelection; onChange(value: CloudImageSelection): void }) {
-  return <div className="space-y-3">
-    <Select value={value.kind} onValueChange={(kind) => onChange(kind === 'custom' ? { kind, image: '' } : { kind: 'platform-default' })}>
-      <SelectTrigger aria-label="Cloud image source" />{selectOptions([{ value: 'platform-default', label: 'Platform default (pin current digest)' }, { value: 'custom', label: 'Custom immutable OCI image' }])}
-    </Select>
-    {value.kind === 'custom' ? <TextField label="Immutable OCI image" value={value.image} placeholder="registry.example.com/team/image@sha256:…" onChange={(image) => onChange({ kind: 'custom', image })} /> : null}
-    <p className="text-caption text-muted-foreground">Any registry image with compatible GitSpace provider and control interfaces is supported; inheriting our base is optional. Use an immutable @sha256 digest. Image choice does not change your separately selected GitSpace runtime release.</p>
-    {value.kind === 'custom' && value.image && !cloudImageSelectionSchema.safeParse(value).success ? <p role="alert" className="text-caption text-destructive">Enter a registry-qualified image with a 64-character lowercase SHA-256 digest, not a tag.</p> : null}
-  </div>;
-}
-
-/** Settings › Machines: the team's (`team`), with every person's own under Everyone for Owners and Admins, or the
- * viewer's own (`yours`). */
-export function MachineSettings({ whose, machines, onUpdateMachine, onSetMachineAgentAttach, onCreateSandbox, onControlMachine, onDestroyMachine, onRemoveMachine, cloudImages, cloudImageDefault, cloudImageError, onChangeCloudImage, onRecoverCloudImage, onSetCloudImageDefault, machineViewer, machinePeople, onSetMachineOwner, machineProfileDecisions, deployment }: Pick<SettingsPageProps, 'machines' | 'onUpdateMachine' | 'onSetMachineAgentAttach' | 'onCreateSandbox' | 'onControlMachine' | 'onDestroyMachine' | 'onRemoveMachine' | 'cloudImages' | 'cloudImageDefault' | 'cloudImageError' | 'onChangeCloudImage' | 'onRecoverCloudImage' | 'onSetCloudImageDefault' | 'machineViewer' | 'machinePeople' | 'onSetMachineOwner' | 'machineProfileDecisions' | 'deployment'> & { whose: 'team' | 'yours' }) {
-  const shape = useShape();
-  const [setup, setSetup] = useState(false);
-  const [sandboxSetup, setSandboxSetup] = useState(false);
-  // Owners and Admins manage team machines and give machines (`account.resources`); anyone manages their own.
-  const manager = machineViewer === null || whyAccount(machineViewer.accountRole, 'account.resources') === null;
-  const yours = (machine: SettingsMachineView) => machine.owner !== undefined && machine.owner === machineViewer?.principalId;
-  // Team: the team's machines, and under Everyone (Owners and Admins) everyone else's own. Yours: the viewer's own.
-  const listed = machines.filter((machine) => whose === 'yours' ? yours(machine) : machine.owner === undefined);
-  const everyone = whose === 'team' && manager ? machines.filter((machine) => machine.owner !== undefined && !yours(machine)) : [];
-  const [giving, setGiving] = useState<string | null>(null);
-  const [recipient, setRecipient] = useState('team');
-  const givingMachine = machines.find((machine) => machine.id === giving) ?? null;
-  const [editing, setEditing] = useState<string | null>(null);
-  const [notes, setNotes] = useState('');
-  const [imageTarget, setImageTarget] = useState<string | null>(null);
-  const [imageRecovery, setImageRecovery] = useState<{ machineId: string; operationId: string } | null>(null);
-  const [discardCandidate, setDiscardCandidate] = useState(false);
-  const [selection, setSelection] = useState<CloudImageSelection>({ kind: 'platform-default' });
-  const [useAccountImage, setUseAccountImage] = useState(true);
-  // Operations are tracked per key (a machine id, 'image' or 'create'): one hung machine operation never blocks another.
-  const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
-  // The failing operation's key decides where its error renders: an open image panel shows its own failure beside its action.
-  const [actionError, setActionError] = useState<{ key: string; message: string } | null>(null);
-  const [discardRequired, setDiscardRequired] = useState<Pick<MachineDiscardRequired, 'message' | 'confirmation' | 'workspaces'> | null>(null);
-  const [discardPhrase, setDiscardPhrase] = useState('');
-  const operationPending = useRef(new Set<string>());
-  const discardMachine = discardRequired ? machines.find((machine) => machine.id === discardRequired.confirmation.machineId) : undefined;
-  const requiredPhrase = discardMachine?.label || discardRequired?.confirmation.machineId;
-  const discardBusy = discardRequired !== null && pending.has(discardRequired.confirmation.machineId);
-  const editingMachine = machines.find((machine) => machine.id === editing) ?? null;
-  const run = async (key: string, action: () => Promise<void>) => {
-    if (operationPending.current.has(key)) return;
-    operationPending.current.add(key);
-    setPending(new Set(operationPending.current)); setActionError(null);
-    try { await action(); }
-    catch (error) {
-      if (rpcErrors.machineDiscardRequired.is(error) && error.data.confirmation.machineId === key) {
-        setDiscardRequired(error.data);
-        setDiscardPhrase('');
-      } else setActionError({ key, message: rpcErrorMessage(error, 'Machine settings operation') });
-    }
-    finally { operationPending.current.delete(key); setPending(new Set(operationPending.current)); }
-  };
-  const imagePanelError = imageTarget && actionError?.key === 'image' ? actionError.message : null;
-  const sectionError = imagePanelError ? cloudImageError : actionError?.message ?? cloudImageError;
-  const card = (machine: SettingsMachineView) => {
-        const manages = manager || yours(machine);
-        const image = cloudImages.find((item) => item.machineId === machine.id);
-        const active = cloudImageOperationActive(image);
-        const busy = pending.has(machine.id);
-        const release = machineReleaseText(deployment, machine.id);
-        return <Card key={machine.id} size="compact">
-          <CardMedia icon={machine.kind === 'sandbox' ? ICONS.server : ICONS.monitor} />
-          <CardHeader>
-            <CardTitle>{machine.label}</CardTitle>
-            <CardDescription>{machine.kind === 'sandbox' ? 'Temporary cloud machine' : <span className="font-mono">{machine.id}</span>}{machine.notes ? <> · {machine.notes}</> : null}</CardDescription>
-            {machine.error ? <p role="alert" className="text-caption text-destructive">{machine.error}</p> : null}
-            {deployment ? <p role={release.tone === 'warning' ? 'alert' : undefined} className={`text-caption ${release.tone === 'warning' ? 'text-warning' : 'text-muted-foreground'}`}>{release.text}</p> : null}
-            {machine.kind === 'sandbox' ? <div className="space-y-1 text-caption">
-              <p className="break-all">Last confirmed image: <span className="font-mono">{image?.currentImage ?? 'Not yet confirmed'}</span></p>
-              {image?.desiredImage && image.desiredImage !== image.currentImage ? <p className="break-all">Desired image: <span className="font-mono">{image.desiredImage}</span></p> : null}
-              {image?.operation ? <p role="status">Image operation: {image.operation.phase}{image.operation.barrier ? ' · New work blocked on this machine until recovery completes' : ''}</p> : null}
-              {image?.operation?.discardApproval ? <p className="text-caption text-destructive">{image.operation.discardReceipt ? 'Candidate stop was verified after explicit discard approval. Only completed workspace checkpoints are recoverable.' : 'Discard of uncheckpointed candidate work is explicitly authorized if checkpointing fails.'}</p> : null}
-              {image?.operation?.error ? <p role="alert" className="text-destructive">{image.operation.error}</p> : null}
-              {active && image?.operation ? <div className="flex flex-wrap gap-2">
-                <Button variant="secondary" size="compact" disabled={busy} onClick={() => void run(machine.id, () => onRecoverCloudImage(machine.id, image.operation!.id, false))}>Continue / retry recovery</Button>
-                {cloudImageOperationCancellable(image) ? <Button variant="ghost" size="compact" disabled={busy} onClick={() => void run(machine.id, () => onRecoverCloudImage(machine.id, image.operation!.id, true))}>Cancel and recover original</Button> : <Button variant="secondary" size="compact" disabled={busy || pending.has('image')} onClick={() => {
-                  setImageTarget(machine.id); setImageRecovery({ machineId: machine.id, operationId: image.operation!.id });
-                  setDiscardCandidate(false);
-                  setSelection(image.currentImage ? { kind: 'custom', image: image.currentImage } : { kind: 'platform-default' });
-                }}>Recover with another image</Button>}
-              </div> : null}
-            </div> : null}
-          </CardHeader>
-          <CardFooter>
-            <ScopeBadge whose={machine.owner === undefined ? 'team' : yours(machine) ? 'yours' : { name: machinePeople.find((person) => person.principalId === machine.owner)?.name ?? 'Someone' }} />
-            <Badge color={machine.state === 'online' ? 'green' : machine.state === 'error' ? 'amber' : 'gray'}>{machine.state === 'sleeping' ? 'stopping' : machine.state === 'resuming' ? 'starting' : machine.provider !== 'physical' && machine.state === 'offline' && machine.desiredState === 'offline' ? 'stopped' : machine.state}</Badge>
-            {manager ? <Button variant="ghost" disabled={busy} onClick={() => { setGiving(machine.id); setRecipient(machine.owner ?? 'team'); }}>Give to …</Button> : null}
-            {manages ? <Button variant="ghost" onClick={() => { setEditing(machine.id); setNotes(machine.notes); }}>Notes</Button> : null}
-            {manages ? <Switch label="Agents may attach" checked={machine.agentsMayAttach !== false} disabled={busy} onToggle={() => void run(machine.id, () => onSetMachineAgentAttach(machine.id, machine.agentsMayAttach === false))} /> : null}
-            {manager && machine.kind === 'sandbox' ? <Button variant="ghost" disabled={active || busy || pending.has('image') || machine.state !== 'online'} onClick={() => { setImageTarget(machine.id); setImageRecovery(null); setSelection({ kind: 'platform-default' }); }}>Change image</Button> : null}
-            {manages && machine.provider !== 'physical' && (machine.state === 'online' || machine.state === 'offline' || machine.state === 'error') ? <Button variant="ghost" disabled={active || busy} onClick={() => {
-              if (machine.state === 'online' && !window.confirm(`Stop ${machine.label}?\n\nGitSpace saves supported workspace state before stopping. If saving fails, the machine stays online.\n\nStopping discards installed packages, machine-local configuration, ignored files, and other files GitSpace has not captured, including files in the machine's home directory. Start restores saved workspaces in a fresh machine environment, not the old disk.`)) return;
-              void run(machine.id, () => onControlMachine(machine.state === 'online' ? 'sleep' : 'resume', machine.id));
-            }}>{machine.state === 'online' ? 'Stop' : 'Start'}</Button> : null}
-            {manages && machine.provider !== 'physical' && machine.state !== 'deleting' ? <Button variant="ghost" disabled={active || busy} onClick={() => { if (window.confirm(`Destroy ${machine.label}? This cannot be undone.`)) void run(machine.id, () => onDestroyMachine(machine.id)); }}>Destroy</Button> : null}
-            {manages && machine.provider === 'physical' ? <Button variant="ghost" disabled={active || busy} onClick={() => {
-              if (window.confirm(`Remove ${machine.label} from this team?\n\nIts workspaces are detached from it. Files on the computer stay where they are. To use it with GitSpace again, pair it again.\n\nIf you still have this computer, also run \`gitspace machine remove\` on it: that stops its GitSpace daemon.`)) void run(machine.id, () => onRemoveMachine(machine.id));
-            }}>Remove</Button> : null}
-          </CardFooter>
-        </Card>;
-  };
-  const empty = whose === 'yours'
-    ? <EmptyState icon={icon(Server01, 20)} title="No machines of yours" description="Add a computer and choose Mine, or ask an Owner or Admin to give you one." />
-    : <EmptyState icon={icon(Server01, 20)} title="No team machines" description="Create a cloud machine or connect a computer for the team. You can also finish setup and add capacity later." />;
-  return <>
-    {sectionError ? <p role="alert" className="text-caption text-destructive">{sectionError}</p> : null}
-    {whose === 'team' ? <Group title="Cloud image default">
-      <p className="text-caption text-muted-foreground">New cloud machines use this team-owned, pinned image. Changing this default never replaces an existing machine or silently follows a platform update.</p>
-      <p className="break-all font-mono text-caption">{cloudImageDefault?.image ?? 'Loading the team’s pinned image…'}</p>
-      {manager ? <Button variant="secondary" disabled={pending.has('image')} onClick={() => { setImageTarget('default'); setSelection({ kind: 'platform-default' }); }}>Choose team image</Button> : null}
-    </Group> : null}
-    <Group title="Machines">
-      <p className="text-caption text-muted-foreground">Cloud machines are temporary. Stop saves supported workspace state before discarding the machine disk. Start runs a fresh machine environment and restores saved workspaces, not installed packages or machine-local configuration.</p>
-      <p className="text-caption text-muted-foreground">GitSpace does not save ignored files or other files outside its workspace checkpoints, including files in the machine&apos;s home directory. After an unexpected interruption, the last completed checkpoint is the recovery limit; uncheckpointed work may be lost. Bake persistent tools into your selected image.</p>
-      <p className="text-caption text-muted-foreground">{whose === 'yours'
-        ? 'A machine of yours joins only workspaces you hold and uses your own SSH key; you manage it, and Owners and Admins can give it to someone else or to the team.'
-        : 'A team machine joins any workspace and uses the team SSH key; Owners and Admins manage it.'}</p>
-      {listed.length ? <SettingRows>{listed.map(card)}</SettingRows> : empty}
-      {everyone.length ? <section aria-label="Everyone" data-machines-everyone className="flex flex-col gap-3 pt-3">
-        <h3 className="text-body font-semibold text-foreground">Everyone</h3>
-        <p className="text-caption text-muted-foreground">Each person’s and bot’s own machines. Owners and Admins can give one to someone else or to the team.</p>
-        <SettingRows>{everyone.map(card)}</SettingRows>
-      </section> : null}
-      {editingMachine ? <Panel title={`Machine notes · ${editingMachine.label}`} description="Shared purpose, tools, constraints, and credential boundaries." footer={<><Button variant="secondary" onClick={() => setEditing(null)}>Cancel</Button><Button variant="primary" onClick={() => settle(onUpdateMachine(editingMachine.id, notes).then(() => setEditing(null)))}>Save notes</Button></>}>
-        <textarea aria-label="Machine notes" rows={4} value={notes} className={`${shape.input} w-full border border-border bg-surface-2 p-2 text-body text-foreground`} onChange={(event) => setNotes(event.currentTarget.value)} />
-      </Panel> : null}
-      {givingMachine ? <Panel title={`Give ${givingMachine.label} to …`} description="The team's machine joins any workspace and uses the team SSH key. A person's or bot's joins only workspaces they hold, uses their own SSH key, and they manage it." footer={<><Button variant="secondary" disabled={pending.has(givingMachine.id)} onClick={() => setGiving(null)}>Cancel</Button><Button variant="primary" loading={pending.has(givingMachine.id)} disabled={pending.has(givingMachine.id) || recipient === (givingMachine.owner ?? 'team')} onClick={() => void run(givingMachine.id, async () => { await onSetMachineOwner(givingMachine.id, recipient === 'team' ? null : recipient); setGiving(null); })}>Give</Button></>}>
-        <Select value={recipient} onValueChange={(value) => { if (value) setRecipient(value); }}><SelectTrigger aria-label="Give to" />{selectOptions([{ value: 'team', label: 'The team' }, ...machinePeople.map((person) => ({ value: person.principalId, label: person.name }))])}</Select>
-      </Panel> : null}
-    </Group>
-    <Dialog open={discardRequired !== null} onOpenChange={(open) => { if (!open && !(discardRequired && operationPending.current.has(discardRequired.confirmation.machineId))) { setDiscardRequired(null); setDiscardPhrase(''); } }}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Unsaved work on {requiredPhrase}</DialogTitle>
-          <DialogDescription>The machine was not stopped or destroyed. Save or recover this work before trying again, or explicitly discard it below. Discarding cannot be undone.</DialogDescription>
-        </DialogHeader>
-        {discardRequired ? <>
-          <p role="alert" className="text-caption text-destructive">{discardRequired.message}</p>
-          <ul className="space-y-1 text-caption">{discardRequired.workspaces.map((scope) => <li key={`${scope.projectId}:${scope.workspaceId}`} className="[overflow-wrap:anywhere]">Project {scope.projectId} · workspace {scope.workspaceId} · generation {scope.generation}: unpublished local work will be lost.</li>)}</ul>
-          <p className="text-caption text-muted-foreground">Only completed checkpoints can be restored. Ignored files, installed packages, machine-local configuration, and other uncaptured files on this machine will also be lost.</p>
-          <label className="flex flex-col gap-2 text-caption">Type <strong>{requiredPhrase}</strong> to confirm this loss.
-            <input aria-label="Confirm machine name" autoComplete="off" value={discardPhrase} disabled={discardBusy} className={`${shape.input} min-h-10 border border-border bg-surface-2 px-3 text-body`} onChange={(event) => setDiscardPhrase(event.currentTarget.value)} />
-          </label>
-          <DialogFooter>
-            <Button variant="secondary" disabled={discardBusy} onClick={() => { setDiscardRequired(null); setDiscardPhrase(''); }}>Cancel discard</Button>
-            <Button variant="primary" disabled={discardBusy || discardPhrase !== requiredPhrase} onClick={() => {
-              if (operationPending.current.has(discardRequired.confirmation.machineId) || discardPhrase !== requiredPhrase) return;
-              const confirmation = discardRequired.confirmation;
-              setDiscardRequired(null); setDiscardPhrase('');
-              void run(confirmation.machineId, () => confirmation.action === 'sleep'
-                ? onControlMachine('sleep', confirmation.machineId, confirmation)
-                : onDestroyMachine(confirmation.machineId, confirmation));
-            }}>{discardRequired.confirmation.action === 'sleep' ? 'Discard and stop' : 'Discard and destroy'}</Button>
-          </DialogFooter>
-        </> : null}
-      </DialogContent>
-    </Dialog>
-    {imageTarget ? <Panel title={imageTarget === 'default' ? 'Choose team cloud image' : `Change image · ${machines.find(machine => machine.id === imageTarget)?.label ?? imageTarget}`} description={imageTarget === 'default' ? 'Verify the provider can prepare this image before saving it for future machines.' : 'Only this machine will checkpoint, replace its ephemeral disk, and recover saved workspaces. Ignored files and machine-local changes are not preserved.'} footer={<><Button variant="secondary" disabled={pending.has('image')} onClick={() => setImageTarget(null)}>Close</Button><Button variant="primary" loading={pending.has('image')} disabled={pending.has('image') || !cloudImageSelectionSchema.safeParse(selection).success} onClick={() => void run('image', async () => {
-      if (imageTarget === 'default') await onSetCloudImageDefault(selection);
-      else {
-        if (!window.confirm(imageRecovery?.machineId === imageTarget && discardCandidate
-          ? 'Allow discarding uncheckpointed work on the currently routed candidate if saving fails?\n\nGitSpace will verify that candidate has stopped, fence its old workspace generations, and restore the last completed checkpoints using the selected image. Uncheckpointed candidate edits and machine-local files will be lost. This cannot be undone.'
-          : 'Replace this machine’s ephemeral disk after checkpointing supported workspace state?')) return;
-        await onChangeCloudImage(imageTarget, selection, imageRecovery?.machineId === imageTarget ? imageRecovery.operationId : undefined, discardCandidate);
-      }
-      setImageTarget(null);
-      setImageRecovery(null);
-    })}>{imageTarget === 'default' ? 'Verify and pin default' : imageRecovery?.machineId === imageTarget ? 'Recover using selected image' : 'Checkpoint and change image'}</Button></>}>
-      <CloudImagePicker value={selection} onChange={setSelection} />
-      {pending.has('image') ? <p role="status" className="text-caption text-muted-foreground">{imageTarget === 'default' ? 'Verifying that the provider can prepare this image. This can take several minutes.' : 'Preparing the image and checkpointing this machine. This can take several minutes.'}</p> : null}
-      {imagePanelError ? <p role="alert" className="text-caption text-destructive">{imagePanelError}</p> : null}
-      {imageRecovery?.machineId === imageTarget ? <div className="space-y-3">
-        <p role="status" className="text-caption">The admission barrier stays in place. GitSpace prepares this image and checkpoints the actual candidate before replacing it. Only a candidate whose container provably never started can reuse its inherited checkpoint without checkpointing candidate work.</p>
-        <Switch label="Allow discarding uncheckpointed candidate work if saving fails" checked={discardCandidate} disabled={pending.has('image')} onToggle={() => setDiscardCandidate(value => !value)} />
-        <p className="text-caption text-destructive">Leave this off to preserve candidate work. If the failed image cannot run its checkpoint control interface, explicit discard is the last-resort recovery path: stop the candidate, fence stale writers, and restore only its last completed workspace checkpoints. Uncheckpointed edits, ignored files, installed tools, and other machine-local changes cannot be recovered.</p>
-      </div> : null}
-    </Panel> : null}
-    {setup ? <AddMachinePanel machines={machines} teamAllowed={manager} startMine={whose === 'yours'} onClose={() => setSetup(false)} />
-      : sandboxSetup ? <Panel title="Create temporary cloud machine" description="Create a Cloudflare container using a pinned image. Runtime data not captured by workspace checkpoints is temporary. Cloudflare usage charges may apply." footer={<><Button variant="secondary" disabled={pending.has('create')} onClick={() => setSandboxSetup(false)}>Cancel</Button><Button variant="primary" loading={pending.has('create')} disabled={pending.has('create') || (!useAccountImage && !cloudImageSelectionSchema.safeParse(selection).success)} onClick={() => void run('create', async () => { await onCreateSandbox(useAccountImage ? undefined : selection); setSandboxSetup(false); })}>Create cloud machine</Button></>}>
-        <Switch label="Use the team’s pinned image" checked={useAccountImage} disabled={pending.has('create')} onToggle={() => setUseAccountImage((value) => !value)} />
-        {useAccountImage ? <p className="break-all font-mono text-caption">{cloudImageDefault?.image ?? 'Resolving the team’s image…'}</p> : <CloudImagePicker value={selection} onChange={setSelection} />}
-      </Panel>
-      : <div className="flex flex-wrap items-center gap-2"><Button variant="primary" onClick={() => setSetup(true)}>{icon(Terminal)}Add a computer</Button>{manager && whose === 'team' ? <Button variant="secondary" onClick={() => { setSandboxSetup(true); setUseAccountImage(true); setSelection({ kind: 'platform-default' }); }}>{icon(Server01)}Create cloud machine</Button> : null}</div>}
-    {machineProfileDecisions?.(whose) ?? null}
-  </>;
-}
 /** Team › Domains: the team's GitSpace handle (`TeamHandleSettings`) and the hostname it reserves. */
 export function DomainsSettings({ settings, onChange }: Pick<SettingsPageProps, 'settings' | 'onChange'>) {
   const handle = useAccountHandle();
@@ -1614,31 +1409,25 @@ export function GitHubSettings({ github, teamGitIdentity, machineViewer, onStart
     {teamKey}
   </>;
 }
-export function DefaultsSettings({ settings, machines, onChange }: Pick<SettingsPageProps, 'settings' | 'machines' | 'onChange'>) {
-  const update = (value: Partial<UserSettings['defaults']>) => onChange(replace(settings, 'defaults', { ...settings.defaults, ...value }));
-  return <>
-    <Group title="Placement"><SettingRows><SettingRow title="Default machine" description="New spaces open here when available."><Select value={settings.defaults.machineId ?? ''} onValueChange={(value) => update({ machineId: value || null })}><SelectTrigger aria-label="Default machine" />{selectOptions([{ value: '', label: 'Automatic' }, ...machines.map((machine) => ({ value: machine.id, label: machine.label }))])}</Select></SettingRow></SettingRows></Group>
-  </>;
-}
 /** Reruns first-run setup, which edits the team's Default inference profile, machines and runtime: Team › Runtime. */
 export function RunSetupAgain() {
-  return <Group title="Setup"><SettingRows><SettingRow title="Run setup again" description="Walk through profile, machine, inference, voice, runtime, Git, and defaults from the start."><Button variant="secondary" size="compact" asChild><a href="/settings?mode=onboarding" onClick={(event) => { if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return; event.preventDefault(); const url = new URL(window.location.href); url.searchParams.set('mode', 'onboarding'); navigateProductUrl(url); }}>Open setup</a></Button></SettingRow></SettingRows></Group>;
+  return <Group title="Setup"><SettingRows><SettingRow title="Run setup again" description="Walk through profile, machine, inference, voice, runtime, Git, and where your new work starts."><Button variant="secondary" size="compact" asChild><a href="/settings?mode=onboarding" onClick={(event) => { if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return; event.preventDefault(); const url = new URL(window.location.href); url.searchParams.set('mode', 'onboarding'); navigateProductUrl(url); }}>Open setup</a></Button></SettingRow></SettingRows></Group>;
 }
 
 const onboardingInfo: Record<OnboardingSection, { kicker: string; title: string; description: string }> = {
   profile: { kicker: 'Team', title: 'Your GitSpace profile', description: 'Cloud-owned identity and namespace shared by every machine.' },
-  machines: { kicker: 'Machines', title: 'Machines', description: 'Live fleet state and placement notes from GitSpace Cloud.' },
+  machines: { kicker: 'Machines', title: 'Machines', description: 'Where workspaces run. You can add more later, under Settings › Machines.' },
   'runtime-providers': { kicker: 'Default inference', title: 'Set up Default inference', description: 'Connect providers and configure the Default profile. The same profile is available under Settings → Inference after setup.' },
   voice: { kicker: 'Voice', title: 'Pick a narration voice', description: 'The voice you hear when an agent narrates a walkthrough, saved to the Default profile’s Speech service.' },
   runtime: { kicker: 'Runtime', title: 'Shared Advanced settings', description: 'Shared runtime configuration for every inference profile. Manage Models, Agents, and Providers under Settings → Inference.' },
   git: { kicker: 'Git', title: 'Git', description: 'Who signs your commits, your GitHub, and the SSH key your own machines use. Team machines’ SSH key is under Settings › GitHub.' },
-  defaults: { kicker: 'Defaults', title: 'Workspace defaults', description: 'Cloud-owned defaults for new work.' },
+  defaults: { kicker: 'New work', title: 'New work', description: 'You can change this later on a machine, under Settings › Machines.' },
 };
 export function SaveState({ saving, error }: Pick<SettingsPageProps, 'saving' | 'error'>) {
   if (error) return <span role="alert" className="text-caption text-destructive">{error}</span>;
   return saving ? <span className="text-caption text-muted-foreground">Saving…</span> : null;
 }
-/** Saves the settings draft that Defaults and Domains edit. */
+/** Saves the settings draft that Domains edits. */
 export function SaveChanges(props: Pick<SettingsPageProps, 'saving' | 'error' | 'settings' | 'onSave'>) {
   return <><SaveState {...props} /><Button variant="primary" disabled={props.saving} onClick={() => settle(props.onSave(props.settings))}>{props.saving ? 'Saving' : 'Save changes'}</Button></>;
 }
@@ -1647,8 +1436,8 @@ function OnboardingContent({ section, ...props }: { section: OnboardingSection }
   if (section === 'runtime-providers') return <>{props.inferenceSetup}</>;
   if (section === 'voice') return <VoiceSetup />;
   if (section === 'git') return <GitSetup {...props} />;
-  if (section === 'machines') return <MachineSettings {...props} whose="team" />;
-  if (section === 'defaults') return <DefaultsSettings {...props} />;
+  if (section === 'machines') return <MachineSetup {...props} />;
+  if (section === 'defaults') return <NewWorkSetup {...props} />;
   const { settings, onChange } = props;
   return <>
     <YouSection settings={settings} name={settings.profile.displayName} nameError={null} onName={(displayName) => onChange(replace(settings, 'profile', { ...settings.profile, displayName }))}
@@ -1656,10 +1445,10 @@ function OnboardingContent({ section, ...props }: { section: OnboardingSection }
     <TeamHandleSettings {...props} />
   </>;
 }
-/** First-run setup: profile, machine, inference, voice, runtime, Git and defaults, one step at a time. */
+/** First-run setup: profile, machine, inference, voice, runtime, Git and new work, one step at a time. */
 export function OnboardingPage(props: SettingsPageProps) {
   const [step, setStep] = useState(0);
-  const steps: Array<{ label: string; section: OnboardingSection }> = [{ label: 'Profile', section: 'profile' }, { label: 'Machine', section: 'machines' }, { label: 'Inference', section: 'runtime-providers' }, { label: 'Voice', section: 'voice' }, { label: 'Advanced', section: 'runtime' }, { label: 'Git', section: 'git' }, { label: 'Defaults', section: 'defaults' }];
+  const steps: Array<{ label: string; section: OnboardingSection }> = [{ label: 'Profile', section: 'profile' }, { label: 'Machine', section: 'machines' }, { label: 'Inference', section: 'runtime-providers' }, { label: 'Voice', section: 'voice' }, { label: 'Advanced', section: 'runtime' }, { label: 'Git', section: 'git' }, { label: 'New work', section: 'defaults' }];
   const current = steps[step]!;
   const info = onboardingInfo[current.section];
   const last = step === steps.length - 1;

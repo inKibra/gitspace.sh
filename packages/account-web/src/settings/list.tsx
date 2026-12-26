@@ -1,7 +1,7 @@
 // A Settings list and the side panel of its open row. A row is a name with a line under it and a few columns; a click
 // anywhere on it opens its panel, whose address (`?item=`) can be shared. The panel sits beside the list, over it on a
 // narrower screen, and in its place on a phone.
-import { Button, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@gitspace/ui';
+import { Button, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TabsSubtle, TabsSubtleItem } from '@gitspace/ui';
 import { SearchMd, XClose } from '@untitledui/icons';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { glyph } from '../glyph.js';
@@ -59,12 +59,22 @@ export function ItemList<Item extends ListItem>({ label, nameLabel = 'Name', col
   </Table></div>;
 }
 
+/** The line over a list: its tabs (`ListTabs`) and its filter (`ListFilter`). It takes no room while it has neither. */
+export function ListBar({ children }: { children: ReactNode }) {
+  return <div className="mb-3 flex flex-wrap items-center gap-2 empty:hidden">{children}</div>;
+}
+/** Whose rows a list shows, each tab with how many it has. */
+export function ListTabs<Id extends string>({ label, tabs, current, onPick }: { label: string; tabs: readonly { id: Id; label: string; count: number }[]; current: Id; onPick(id: Id): void }) {
+  return <TabsSubtle size="compact" idPrefix="list" aria-label={label} selectedIndex={Math.max(0, tabs.findIndex((tab) => tab.id === current))} onSelect={(index) => { const tab = tabs[index]; if (tab) onPick(tab.id); }}>
+    {tabs.map((tab, index) => <TabsSubtleItem key={tab.id} index={index} label={`${tab.label} · ${tab.count}`} />)}
+  </TabsSubtle>;
+}
 /** A list gets a filter once it has more rows than this. */
 const FILTER_ROWS = 10;
 /** The filter of a list of `rows` rows, unfiltered. A short list has none. */
 export function ListFilter({ rows, value, onChange, label }: { rows: number; value: string; onChange(value: string): void; label: string }) {
   if (rows <= FILTER_ROWS && value === '') return null;
-  return <RowField className="mb-3 ml-auto w-60 max-md:w-full" label={label} icon={glyph(SearchMd)} placeholder="Filter" value={value} onChange={onChange} />;
+  return <RowField className="ml-auto w-60 max-md:w-full" label={label} icon={glyph(SearchMd)} placeholder="Filter" value={value} onChange={onChange} />;
 }
 
 /** The open row, from the address. Opening adds a step to the history and moving to another row doesn't; closing takes

@@ -66,6 +66,14 @@ export function Pill({ children, tone = 'gray' }: { children: ReactNode; tone?: 
 export function Note({ children }: { children: ReactNode }) {
   return <p className="max-w-3xl text-caption text-muted-foreground [text-wrap:pretty]">{children}</p>;
 }
+/** What someone has to know about the thing they opened, over its details. `warn`: it is theirs to act on. */
+export function Callout({ title, warn = false, actions, children }: { title: ReactNode; warn?: boolean; actions?: ReactNode; children?: ReactNode }) {
+  return <div role={warn ? 'alert' : 'note'} className={`flex flex-col items-start gap-2 rounded-xl px-3 py-2.5 text-body text-foreground [overflow-wrap:anywhere] ${warn ? 'bg-[color-mix(in_oklab,var(--warning)_12%,transparent)] shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--warning)_45%,transparent)]' : 'bg-muted'}`}>
+    <strong className="font-medium">{title}</strong>
+    {children}
+    {actions ? <div className="flex flex-wrap gap-2">{actions}</div> : null}
+  </div>;
+}
 
 /** A change's dialog. `id` lands on the content as `data-flow`. With `steps`, a step indicator heads the body; `done`
  * marks every step finished (the success state). */

@@ -1329,7 +1329,6 @@ function GitSpaceProduct() {
     onDestroyMachine: destroyCloudMachine,
     onRemoveMachine: removeMachine,
     machineViewer,
-    machineProfileDecisions: (whose) => <MachineProfileDecisions whose={whose} />,
     machinePeople: people,
     viewerEmail: people.find((person) => person.principalId === machineViewer?.principalId)?.email ?? null,
     onSetMachineOwner: setMachineOwner,
@@ -1921,7 +1920,7 @@ function AccountMachines() {
   return <MachinesPage machines={machines} placements={snapshot?.placements ?? []} workspaces={snapshot?.workspaces ?? []} projects={snapshot?.projects ?? []} servers={servers}
     deployment={deploymentValue ?? null} error={directory.transportError ? `Machine directory: ${rpcErrorMessage(directory.transportError, 'account directory')}` : null}
     viewerId={viewer?.principalId ?? null} people={(people ?? []).map((person) => ({ principalId: person.principalId, name: person.displayName ?? person.email ?? person.principalId }))}
-    onOpenWorkspace={selectInspection} onConfigure={() => navigateProductUrl(settingsUrl(staff ? 'machines' : 'my-machines'))} decisions={<MachineProfileDecisions whose="all" />} />;
+    onOpenWorkspace={selectInspection} onConfigure={() => navigateProductUrl(settingsUrl(staff ? 'machines' : 'my-machines'))} decisions={<MachineProfileDecisions />} />;
 }
 
 /** The Browsers page: the relay's paired Chromes and open cloud browsers, read on open and again every

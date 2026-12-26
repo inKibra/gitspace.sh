@@ -11,12 +11,11 @@ import { Fingerprint01, Plus, Trash01 } from '@untitledui/icons';
 import { useEffect, useState } from 'react';
 import { machineProfileHash, profileProposalStale, type MachineProfile, type MachineProfilesView, type MachineProfileVersion, type ProfileCheck, type ProfileDecider, type ProfileProposalView } from '@gitspace/protocol-environment';
 import { procedureStepUp } from '@gitspace/protocol/teams';
-import { readinessText } from '../environment/ProjectProfiles.js';
 import { glyph } from '../glyph.js';
 import { rpcClient, stepUpRpcClient } from '../rpc-client.js';
 import { useViewer } from '../SynchronizationProvider.js';
 import { useConfirmedChange } from './team-flows.js';
-import { ProfileOnMachine, profileOnMachine, type DecisionMachine } from './machine-profile-decisions.js';
+import { ProfileOnMachine, profileOnMachine, readinessText, type DecisionMachine } from './machine-profile-decisions.js';
 import { Act, Field, FlowDialog, FlowError, FlowSuccess, Hint, Note, Pill, Row, Rows, Section, Summary, refusalOf } from './team-kit.js';
 
 type Dialog =

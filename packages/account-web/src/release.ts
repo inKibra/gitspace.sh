@@ -77,15 +77,29 @@ export function releaseLabel(status: DeploymentStatusView, sha: string): string 
  * follow when it runs another (`Updating to …`, or `Update to … failed: <reason>` as `warning`). A machine with no
  * update shows its admission instead: blocked with its reason, or updating. */
 export function machineReleaseText(status: DeploymentStatusView | null, machineId: string): { text: string; tone: 'muted' | 'warning' } {
-  const execution = status?.machineExecution?.[machineId];
-  const sha = execution?.runningSha ?? status?.current.machines[machineId]?.sha ?? null;
-  const on = status === null || sha === null ? 'Release unknown' : `On ${releaseLabel(status, sha)}`;
-  const update = execution?.update;
-  if (status && update?.state === 'failed') return { text: `${on} · Update to ${releaseLabel(status, update.sha)} failed: ${update.error ?? 'the machine reported no reason'}`, tone: 'warning' };
-  if (status && update?.state === 'updating') return { text: `${on} · Updating to ${releaseLabel(status, update.sha)}…`, tone: 'muted' };
-  if (execution?.admission === 'blocked') return { text: `${on} · update failed${execution.error ? `: ${execution.error}` : ''}`, tone: 'warning' };
-  if (execution?.admission === 'updating') return { text: `${on} · updating`, tone: 'muted' };
+  const { running, state, to, reason } = machineUpdate(status, machineId);
+  const on = running === null ? 'Release unknown' : `On ${running}`;
+  if (state === 'failed') return { text: to === null ? `${on} · update failed${reason ? `: ${reason}` : ''}` : `${on} · Update to ${to} failed: ${reason ?? 'the machine reported no reason'}`, tone: 'warning' };
+  if (state === 'updating') return { text: to === null ? `${on} · updating` : `${on} · Updating to ${to}…`, tone: 'muted' };
   return { text: on, tone: 'muted' };
+}
+
+/** The release a machine runs (`running`, null when unknown), whether it is another than machines are asked to run
+ * (`outdated`), and its update: `to` null when the machine names no release, `reason` null when it gave none. */
+export interface MachineUpdate { running: string | null; outdated: boolean; state: 'failed' | 'updating' | null; to: string | null; reason: string | null }
+export function machineUpdate(status: DeploymentStatusView | null, machineId: string): MachineUpdate {
+  if (status === null) return { running: null, outdated: false, state: null, to: null, reason: null };
+  const execution = status.machineExecution?.[machineId];
+  const sha = execution?.runningSha ?? status.current.machines[machineId]?.sha ?? null;
+  const wanted = execution?.targetSha ?? status.desired.machine ?? status.defaultRelease;
+  const update = execution?.update;
+  const state = update?.state === 'failed' || update?.state === 'updating' ? update.state
+    : execution?.admission === 'blocked' ? 'failed' : execution?.admission === 'updating' ? 'updating' : null;
+  const named = update !== undefined && update !== null && update.state === state;
+  return {
+    running: sha === null ? null : releaseLabel(status, sha), outdated: sha !== null && wanted !== null && sha !== wanted, state,
+    to: named ? releaseLabel(status, update.sha) : null, reason: (named ? update.error : execution?.error) ?? null,
+  };
 }
 
 /**

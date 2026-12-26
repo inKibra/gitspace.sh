@@ -40,11 +40,10 @@ const PATH_BY_ROUTE: Record<ProductRoute, string> = {
 
 /** Settings' pages, in the order its nav lists them: the viewer's own (`my-*` the personal half of a resource the team
  * also has), then the team's. `/settings?page=<id>` opens one. */
-export const SETTINGS_PAGE_IDS = ['profile', 'defaults', 'agent', 'my-inference', 'my-plugins', 'my-browsers', 'my-skills', 'my-secrets', 'my-scripts', 'my-machines', 'passkeys', 'mcp', 'people', 'inference', 'plugins', 'browsers', 'skills', 'secrets', 'mail', 'approved-scripts', 'machines', 'machine-profiles', 'github', 'domains', 'source', 'runtime', 'audit'] as const;
+export const SETTINGS_PAGE_IDS = ['profile', 'agent', 'my-inference', 'my-plugins', 'my-browsers', 'my-skills', 'my-secrets', 'my-scripts', 'my-machines', 'passkeys', 'mcp', 'people', 'inference', 'plugins', 'browsers', 'skills', 'secrets', 'mail', 'approved-scripts', 'machines', 'machine-profiles', 'github', 'domains', 'source', 'runtime', 'audit'] as const;
 export type SettingsPageId = (typeof SETTINGS_PAGE_IDS)[number];
 export const SETTINGS_PAGE_LABELS: Record<SettingsPageId, string> = {
   profile: 'Profile',
-  defaults: 'Defaults',
   agent: 'Agent preferences',
   'my-inference': 'Inference',
   'my-plugins': 'Plugins',
@@ -96,8 +95,9 @@ const YOUR_PAGES: Partial<Readonly<Record<SettingsPageId, SettingsPageId>>> = { 
 const SETTINGS_PAGE_STATE = [SETTINGS_PART_PARAM, SETTINGS_ITEM_PARAM, 'profile', 'tab', NEW_BOT_PARAM, 'pair', 'resume', 'manage', 'setup', 'github', 'message', 'github-sign-in', 'revision', LEGACY_SCOPE_PARAM] as const;
 /** The paths these pages had before Settings held them. They open the page in Settings. */
 const LEGACY_PAGE_PATHS: Readonly<Record<string, SettingsPageId>> = { '/inference': 'inference', '/plugins': 'plugins', '/skills': 'skills', '/secrets': 'secrets' };
-/** `?section=` named Settings' tabs before its pages, and GitHub's callbacks still name one. Tabs whose page has another id. */
-const LEGACY_SECTION_PAGES: Readonly<Record<string, SettingsPageId>> = { connections: 'passkeys', hostnames: 'domains' };
+/** Names other pages had, in `?page=` and in `?section=`, which named Settings' tabs before its pages and still does in
+ * GitHub's callbacks. The default machine, on Defaults before, is set on the machine. */
+const FORMER_PAGES: Readonly<Record<string, SettingsPageId>> = { connections: 'passkeys', hostnames: 'domains', defaults: 'my-machines' };
 /** The pages Profile took in, by the id their addresses still name, each with the part of Profile it became. */
 const PARTS_OF_PROFILE: Readonly<Record<string, string>> = { git: 'git', slack: 'slack' };
 
@@ -160,11 +160,9 @@ function namedSettingsPage(pathname: string, params: URLSearchParams): SettingsP
   if (legacyPath) return legacyPath;
   // The link @GitSpace sends a Slack user it doesn't know.
   if (params.has(SLACK_LINK_PARAM)) return 'profile';
-  const page = params.get(SETTINGS_PAGE_PARAM);
-  if (isSettingsPageId(page)) return page;
-  const section = params.get('section');
-  if (section !== null && Object.hasOwn(LEGACY_SECTION_PAGES, section)) return LEGACY_SECTION_PAGES[section]!;
-  return isSettingsPageId(section) ? section : 'profile';
+  const named = params.get(SETTINGS_PAGE_PARAM) ?? params.get('section');
+  if (named !== null && Object.hasOwn(FORMER_PAGES, named)) return FORMER_PAGES[named]!;
+  return isSettingsPageId(named) ? named : 'profile';
 }
 
 /** The part of its page a Settings address opens at: Profile's for a Slack link and for a page Profile took in, else

@@ -7,21 +7,13 @@
 // lifecycle runs; a machine claims them only for a version approved there, so they are offered only there.
 import { Button } from '@gitspace/ui';
 import { useEffect, useState } from 'react';
-import type { MachineProfile, MachineProfileReadiness, MachineProfilesView, ProfileProposalView } from '@gitspace/protocol-environment';
+import type { MachineProfile, MachineProfilesView, ProfileProposalView } from '@gitspace/protocol-environment';
 import type { EnvironmentRevision, EnvironmentRevisionsView } from '@gitspace/protocol/environment-revisions';
 import { rpcClient } from '../rpc-client.js';
-import { profileOnMachine, profileStateText, type DecisionMachine } from '../settings/machine-profile-decisions.js';
+import { profileOnMachine, profileStateText, readinessText, type DecisionMachine } from '../settings/machine-profile-decisions.js';
 import { ProfileEditor } from '../settings/machine-profiles.js';
 import { ChipPicker, Field, FlowDialog, FlowError, FlowSuccess, Hint, Pill, Row, Rows, Section, refusalOf } from '../settings/team-kit.js';
 import type { EnvironmentAccess } from './ProjectEnvironment.js';
-
-/** A machine's line for one profile: ready, missing what, checking, or never checked. */
-export function readinessText(readiness: MachineProfileReadiness | undefined): string {
-  if (!readiness) return 'Not checked';
-  if (readiness.state === 'ready') return 'Ready';
-  if (readiness.state === 'running') return 'Checking…';
-  return `Missing ${readiness.missing.join(', ')}`;
-}
 
 /** A profile's proposals in a line: how many wait for an Owner or Admin, and the latest decision; null with none.
  * `proposals` are newest first, as the library lists them. */

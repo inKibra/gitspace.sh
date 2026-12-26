@@ -1,31 +1,42 @@
 // Per-machine decisions on machine profiles (approvals map §4i, F2). A personal machine's owner approves each profile
 // version on it, with their passkey, or declines it; an Owner or Admin declines on any machine and allows a declined
 // profile on a team machine again, whose approval is otherwise the team's. A machine is ready for a profile, and
-// placement takes it, only while the version is approved there. Settings › Machines and the Machines page list the
-// decisions; Settings › Machine profiles and a project's Environment show each machine's state with `ProfileOnMachine`.
+// placement takes it, only while the version is approved there. A machine's panel on Settings › Machines lists its
+// profiles (`ProfilesOnMachine`), and the Machines page every decision; Settings › Machine profiles and a project's
+// Environment show each machine's state with `ProfileOnMachine`.
 import { Button } from '@gitspace/ui';
 import { Fingerprint01 } from '@untitledui/icons';
 import { useEffect, useState } from 'react';
 import {
   MACHINE_DECLINE_REASON_MAX, machineDecisionRefusal, profileStateOn,
-  type MachineProfile, type MachineProfileDecision, type MachineProfilesView, type ProfileApprovalState, type ProfileDecider, type ProfileMachine,
+  type MachineProfile, type MachineProfileDecision, type MachineProfileReadiness, type MachineProfilesView, type ProfileApprovalState, type ProfileDecider, type ProfileMachine,
 } from '@gitspace/protocol-environment';
 import { procedureStepUp } from '@gitspace/protocol/teams';
 import { glyph } from '../glyph.js';
 import { rpcClient, stepUpRpcClient } from '../rpc-client.js';
-import { settingsUrl } from '../routes.js';
+import { SETTINGS_ITEM_PARAM, settingsUrl } from '../routes.js';
 import { useViewer } from '../SynchronizationProvider.js';
 import { useConfirmedChange } from './team-flows.js';
+import { PanelSection } from './list.js';
 import { Field, FlowDialog, FlowError, FlowSuccess, Hint, Pill, Row, Rows, Section, Summary, refusalOf } from './team-kit.js';
 
 /** A machine as the decisions show it: its id, owner (null: the team's) and label. */
 export interface DecisionMachine extends ProfileMachine { readonly label: string }
 type Decision = MachineProfileDecision['decision'];
 
-/** You › Machines, opening the decision on the viewer's own `machineId` for `profileId` (a `profile-machine` Needs-you
- * row's link). */
+/** A machine's line for one profile: ready, missing what, checking, or never checked. */
+export function readinessText(readiness: MachineProfileReadiness | undefined): string {
+  if (!readiness) return 'Not checked';
+  if (readiness.state === 'ready') return 'Ready';
+  if (readiness.state === 'running') return 'Checking…';
+  return `Missing ${readiness.missing.join(', ')}`;
+}
+
+/** The panel of the viewer's own `machineId` on You › Machines, opening their decision on `profileId` there (a
+ * `profile-machine` Needs-you row's link). */
 export function profileDecisionUrl(machineId: string, profileId: string, decision: Decision): URL {
   const url = settingsUrl('my-machines');
+  url.searchParams.set(SETTINGS_ITEM_PARAM, machineId);
   url.hash = new URLSearchParams({ machine: machineId, profile: profileId, decision }).toString();
   return url;
 }
@@ -135,53 +146,71 @@ function linkedDecision(): { machine: string; profile: string; decision: Decisio
   return machine && profile && (decision === 'approved' || decision === 'declined') ? { machine, profile, decision } : null;
 }
 
-/** The machine profile decisions: on the viewer's own machines (`yours`, You › Machines), the profiles waiting for
- * their decision, with Approve and Decline; on the team's machines and, under Everyone, other people's (`team`, Team ›
- * Machines, Owners and Admins), every machine's state for each profile, where they decline; both on the Machines page
- * (`all`). */
-export function MachineProfileDecisions({ whose }: { whose: 'yours' | 'team' | 'all' }) {
+/** The library's profiles with every machine's decisions, and the names of the people in them; `view` null until read. */
+function useProfiles(): { view: MachineProfilesView | null; setView(view: MachineProfilesView): void; nameOf(principalId: string): string; error: string | null } {
   const viewer = useViewer();
   const [view, setView] = useState<MachineProfilesView | null>(null);
-  const [machines, setMachines] = useState<readonly DecisionMachine[]>([]);
   const [names, setNames] = useState<ReadonlyMap<string, string>>(new Map());
   const [error, setError] = useState<string | null>(null);
-  const [linked] = useState(linkedDecision);
   useEffect(() => {
     void (async () => {
-      const [profiles, fleet, people] = await Promise.all([rpcClient.machine.profiles.list({}), rpcClient.machines({}), rpcClient.people.list({})]);
+      const [profiles, people] = await Promise.all([rpcClient.machine.profiles.list({}), rpcClient.people.list({})]);
       if (profiles.status === 'error') { setError(refusalOf(profiles.error, 'Read the machine profiles')); return; }
       setView(profiles.value);
-      if (fleet.status === 'ok') setMachines(fleet.value.map((machine) => ({ id: machine.id, label: machine.label, owner: machine.owner ?? null })));
       if (people.status === 'ok') setNames(new Map(people.value.map((person) => [person.principalId, person.displayName ?? person.email ?? person.principalId])));
     })();
   }, []);
-  const nameOf = (principalId: string): string => principalId === viewer?.principalId ? 'you' : names.get(principalId) ?? principalId;
-  const staff = viewer !== null && viewer.accountRole !== 'member' && whose !== 'yours';
-  const mine = whose === 'team' ? [] : machines.filter((machine) => machine.owner !== null && machine.owner === viewer?.principalId);
+  return { view, setView, nameOf: (principalId) => principalId === viewer?.principalId ? 'you' : names.get(principalId) ?? principalId, error };
+}
+
+/** Every machine profile on one machine, in its panel: whether it may run its checks and setup there, what the checks
+ * last said, and the viewer's decision. Nothing while the team has no profile. */
+export function ProfilesOnMachine({ machine }: { machine: DecisionMachine }) {
+  const viewer = useViewer();
+  const { view, setView, nameOf, error } = useProfiles();
+  const [linked] = useState(linkedDecision);
+  if (error) return <PanelSection title="Machine profiles"><FlowError>{error}</FlowError></PanelSection>;
+  if (view === null || view.profiles.length === 0) return null;
+  const approver = machine.owner === null ? null : nameOf(machine.owner);
+  return <PanelSection title="Machine profiles">
+    <ul className="flex flex-col gap-2.5">{view.profiles.map((profile) => <li key={profile.id} className="flex flex-col items-start gap-1">
+      <span className="flex flex-wrap items-baseline gap-2">{profile.name}<span className="text-caption text-muted-foreground">{readinessText(view.readiness.find((entry) => entry.machineId === machine.id && entry.profileId === profile.id && entry.versionHash === profile.versions[0]?.hash))}</span></span>
+      <ProfileOnMachine view={view} machine={machine} profile={profile} viewer={viewer} nameOf={nameOf} onSaved={setView} opens={linked?.machine === machine.id && linked.profile === profile.id ? linked.decision : null} />
+    </li>)}</ul>
+    <Hint>What a machine needs for a kind of work. {approver === null ? 'A team machine runs the version approved for the team.' : approver === 'you' ? 'You approve each version before it runs here.' : `${approver} approves each version before it runs here.`}</Hint>
+  </PanelSection>;
+}
+
+/** Every machine profile decision, on the Machines page: those waiting for the viewer on their own machines, then, for
+ * Owners and Admins, each profile on the team's machines and on everyone else's, where they decline. */
+export function MachineProfileDecisions() {
+  const viewer = useViewer();
+  const { view, setView, nameOf, error } = useProfiles();
+  const [machines, setMachines] = useState<readonly DecisionMachine[]>([]);
+  useEffect(() => {
+    void rpcClient.machines({}).then((fleet) => { if (fleet.status === 'ok') setMachines(fleet.value.map((machine) => ({ id: machine.id, label: machine.label, owner: machine.owner ?? null }))); });
+  }, []);
+  const staff = viewer !== null && viewer.accountRole !== 'member';
+  const mine = machines.filter((machine) => machine.owner !== null && machine.owner === viewer?.principalId);
   const team = staff ? machines.filter((machine) => machine.owner === null) : [];
   const everyone = staff ? machines.filter((machine) => machine.owner !== null && machine.owner !== viewer?.principalId) : [];
   const profiles = view?.profiles ?? [];
-  // Yours: every profile still waiting for you, and those declined, which you may approve again.
+  // Every profile still waiting for the viewer, and those declined, which they may approve again.
   const waiting = view ? mine.flatMap((machine) => profiles.filter((profile) => profileOnMachine(view, machine, profile).state !== 'approved').map((profile) => ({ machine, profile }))) : [];
   const row = (machine: DecisionMachine, profile: MachineProfile, index: number) => view && viewer ? <Row key={`${machine.id}:${profile.id}`} index={index}
     title={<span className="inline-flex flex-wrap items-center gap-2">{profile.name}<Pill>Version {profile.versions[0]?.n ?? 0}</Pill><span className="text-muted-foreground">on {machine.label}</span></span>}
-    description={<ProfileOnMachine view={view} machine={machine} profile={profile} viewer={viewer} nameOf={nameOf} onSaved={setView}
-      opens={linked?.machine === machine.id && linked.profile === profile.id ? linked.decision : null} />} /> : null;
+    description={<ProfileOnMachine view={view} machine={machine} profile={profile} viewer={viewer} nameOf={nameOf} onSaved={setView} />} /> : null;
   const every = (label: string, list: readonly DecisionMachine[]) => list.length && profiles.length ? <>
     <span className="text-caption font-medium text-foreground">{label}</span>
     <Rows label={label}>{list.flatMap((machine) => profiles.map((profile) => ({ machine, profile }))).map(({ machine, profile }, index) => row(machine, profile, index))}</Rows>
   </> : null;
-  return <Section title="Machine profiles on machines" scope={whose === 'yours' ? undefined : 'Team'}
-    description={whose === 'yours'
-      ? 'A machine of yours runs a profile’s checks and setup only for the version you approved there, with your passkey. A declined profile never runs on it and placement skips it, through later versions, until you approve it there again.'
-      : 'A personal machine runs a profile’s checks and setup only for the version its owner approved there, with their passkey; a team machine for the version approved for team machines. A declined profile never runs on that machine and placement skips it, through later versions, until someone allowed approves it there again. Owners and Admins may decline on any machine.'}>
+  return <Section title="Machine profiles on machines" scope="Team"
+    description="A personal machine runs a profile’s checks and setup only for the version its owner approved there, with their passkey; a team machine for the version approved for team machines. A declined profile never runs on that machine and placement skips it, through later versions, until someone allowed approves it there again. Owners and Admins may decline on any machine.">
     {error ? <FlowError>{error}</FlowError> : null}
     {view === null ? error ? null : <Hint>Loading machine profiles…</Hint> : <>
-      {whose === 'team' ? null : <>
-        <span className="text-caption font-medium text-foreground">Waiting for your decision</span>
-        {waiting.length ? <Rows label="Waiting for your decision">{waiting.map(({ machine, profile }, index) => row(machine, profile, index))}</Rows>
-          : <Hint>{mine.length ? 'Every profile is approved on your machines.' : 'You have no machine of your own.'}</Hint>}
-      </>}
+      <span className="text-caption font-medium text-foreground">Waiting for your decision</span>
+      {waiting.length ? <Rows label="Waiting for your decision">{waiting.map(({ machine, profile }, index) => row(machine, profile, index))}</Rows>
+        : <Hint>{mine.length ? 'Every profile is approved on your machines.' : 'You have no machine of your own.'}</Hint>}
       {every('Team machines', team)}
       {every('Everyone', everyone)}
     </>}

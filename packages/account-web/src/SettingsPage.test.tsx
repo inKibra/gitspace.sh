@@ -17,7 +17,7 @@ const session = vi.hoisted(() => {
   const state: { role: AccountRole } = { role: 'owner' };
   return state;
 });
-vi.mock('./SynchronizationProvider.js', () => ({ useViewer: () => ({ principalId: 'robin', accountRole: session.role, owner: { principalId: 'robin', name: 'Robin' } }), useAccountHandle: () => 'meadowlark' }));
+vi.mock('./SynchronizationProvider.js', () => ({ useViewer: () => ({ principalId: 'robin', accountRole: session.role, owner: { principalId: 'robin', name: 'Robin' } }), useAccountHandle: () => 'meadowlark', useAccountDirectorySnapshot: () => ({ value: undefined }) }));
 
 describe('Settings as a full page', () => {
   const stamp = '2026-11-30T00:00:00.000Z';
@@ -36,7 +36,7 @@ describe('Settings as a full page', () => {
     github: null, onStartGitHubApp: unused, onStartGitHubInstall: unused, onRotateGitHubKey: unused, onGitHubAction: unused, saving: false, error: null,
   };
   const surfaces: SettingsFrameProps['surfaces'] = { 'my-plugins': <p>My plugins surface</p>, 'my-browsers': <p>My browsers surface</p>, 'my-skills': <p>My skills surface</p>, inference: <p>Inference surface</p>, plugins: <p>Plugins surface</p>, browsers: <p>Browsers surface</p>, skills: <p>Skills surface</p>, secrets: <p>Secrets surface</p> };
-  const yourPages = ['Profile', 'Defaults', 'Agent preferences', 'Inference', 'Plugins', 'Browsers', 'Skills', 'Secrets & values', 'Approved scripts', 'Machines', 'Passkeys and devices', 'MCP clients'];
+  const yourPages = ['Profile', 'Agent preferences', 'Inference', 'Plugins', 'Browsers', 'Skills', 'Secrets & values', 'Approved scripts', 'Machines', 'Passkeys and devices', 'MCP clients'];
   const teamPages = ['People & roles', 'Inference', 'Plugins', 'Browsers', 'Skills', 'Secrets & values', 'Mail & Contacts', 'Approved scripts', 'Machines', 'Machine profiles', 'GitHub', 'Domains', 'Releases', 'Runtime', 'Audit log'];
   const handle: HandleApi = { principalId: 'robin', viewerName: 'Robin Meadowlark', nameOf: () => 'Someone', sponsors: new Map(), mayAssign: () => true, claim: async () => [], release: async () => [] };
   const frame = (page: SettingsFrameProps['page'], overrides: Partial<SettingsFrameProps> = {}) => <HandleContext.Provider value={handle}><SettingsPage {...props} page={page} atMenu={false} surfaces={surfaces} onOpenPage={() => undefined} onBack={() => undefined} {...overrides} bot={null} /></HandleContext.Provider>;
@@ -123,8 +123,8 @@ describe('Settings as a full page', () => {
     expect(renderToStaticMarkup(frame('source'))).not.toContain('Save changes');
   });
 
-  it('offers Run setup again on Team › Runtime, not on You › Defaults', () => {
-    expect(renderToStaticMarkup(frame('defaults'))).not.toContain('Run setup again');
+  it('offers Run setup again on Team › Runtime, not on You › Profile', () => {
+    expect(renderToStaticMarkup(frame('profile'))).not.toContain('Run setup again');
     expect(renderToStaticMarkup(frame('runtime'))).toContain('Run setup again');
     session.role = 'member';
     expect(renderToStaticMarkup(frame('runtime'))).not.toContain('Run setup again');
