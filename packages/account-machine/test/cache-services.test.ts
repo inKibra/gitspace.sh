@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RuntimeAttachmentSchema } from '@gitspace/protocol-runtime';
 import { RuntimeServiceSchema } from '@gitspace/protocol-runtime/services';
-import { cacheServiceOperation } from '../src/cache-services.js';
+import { daemonClientForProject } from '@gitspace/supervisor';
+import { cacheServiceOperation, rehydrateServiceRoutes } from '../src/cache-services.js';
 import { WorkspaceServiceManager } from '../src/workspace-services.js';
 import type { WorkspaceCheckouts } from '../src/workspace-hub.js';
 import { HostedRoutesFake } from './hosted-routes-fake.js';
@@ -96,3 +97,73 @@ test('startAll and stopAll respect dependsOn, inject sibling local URLs, and sta
     await rm(root, { recursive: true, force: true });
   }
 });
+
+/** A checkout declaring `web` and `my-web`, each answering with its source file, and a machine to attach it to. */
+async function reattachable(run: (input: { checkout: string; manager: WorkspaceServiceManager; registry: HostedRoutesFake; attached: (attachmentId: string, generation: number) => Parameters<typeof cacheServiceOperation>[1] }) => Promise<void>) {
+  const root = await mkdtemp(join(tmpdir(), 'cache-service-reattach-'));
+  const registry = new HostedRoutesFake([{ id: BETA, label: 'beta' }]);
+  const manager = new WorkspaceServiceManager(noCheckouts, { list: async () => [], startService: async () => { throw new Error('Workspace terminal is not allowed'); }, stop: async () => { throw new Error('Workspace terminal is not allowed'); } }, BETA, root, 'gssh.dev', 'test', registry.authority(BETA));
+  try {
+    const checkout = join(root, 'checkout');
+    await mkdir(join(checkout, '.gitspace'), { recursive: true });
+    await writeFile(join(checkout, 'menu.js'), 'Bun.serve({ hostname: "127.0.0.1", port: Number(process.env.PORT), fetch: () => new Response("rye") });');
+    await writeFile(join(checkout, '.gitspace/services.json'), JSON.stringify({ services: ['web', 'my-web'].map(name => ({ name, command: process.execPath, args: ['menu.js'], ports: [{ name: 'http' }] })) }));
+    await run({ checkout, manager, registry, attached: (attachmentId, generation) => ({
+      attachment: RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', attachmentId, machineId: BETA, generation, checkout: { kind: 'shared', branch: 'main' }, state: 'ready', capabilities: ['read', 'service'], updatedAt: new Date().toISOString() }),
+      rootPath: checkout, executionSecret: 'secret', prerequisitesComplete: true,
+    }) });
+  } finally { await manager.dispose(); await rm(root, { recursive: true, force: true }); }
+}
+const FIRST = '5f1c2a34-1111-4aaa-8bbb-0123456789ab', SECOND = '6e2d3b45-2222-4bbb-9ccc-123456789abc', THIRD = '7d3e4c56-3333-4ccc-8ddd-23456789abcd';
+
+test('a service left running by an earlier attachment is running after the next one: its URLs come back, and Restart and Stop act on it', () => reattachable(async ({ checkout, manager, registry, attached }) => {
+  const first = attached(FIRST, 1);
+  for (const name of ['web', 'my-web']) await cacheServiceOperation(manager, first, { op: 'start', name });
+  // The detach ended its URLs; its files changed before the next attachment.
+  registry.leases.clear();
+  await writeFile(join(checkout, 'menu.js'), 'Bun.serve({ hostname: "127.0.0.1", port: Number(process.env.PORT), fetch: () => new Response("sourdough") });');
+  const second = attached(SECOND, 2);
+  const listed = RuntimeServiceSchema.array().parse(await cacheServiceOperation(manager, second, { op: 'list' }));
+  expect(listed.map(service => [service.name, service.source, service.state, service.terminalName])).toEqual([
+    ['web', 'declared', 'ready', `gitspace-svc-${FIRST}-web`], ['my-web', 'declared', 'ready', `gitspace-svc-${FIRST}-my-web`],
+  ]);
+  await rehydrateServiceRoutes(manager, second);
+  const lease = registry.leases.get('web--workspace--test-srv.gssh.dev');
+  if (!lease) throw new Error('The service has no workspace URL');
+  expect(lease.generation).toBe(2);
+  const answers = async () => (await fetch(lease.ingress)).text();
+  expect(await answers()).toBe('rye');
+  expect(await cacheServiceOperation(manager, second, { op: 'restart', name: 'web' })).toMatchObject({ state: 'ready' });
+  expect(await answers()).toBe('sourdough');
+  await cacheServiceOperation(manager, attached(THIRD, 3), { op: 'stop', name: 'web' });
+  await expect(answers()).rejects.toThrow();
+  expect(registry.leases.has('web--workspace--test-srv.gssh.dev')).toBe(false);
+  expect(RuntimeServiceSchema.array().parse(await cacheServiceOperation(manager, attached(THIRD, 3), { op: 'list' })).map(service => [service.name, service.state])).toEqual([['web', 'exited'], ['my-web', 'ready']]);
+}), 60_000);
+
+test('of a service\'s processes from several attachments the running one is shown, and Stop, Restart and stopping all leave none running', () => reattachable(async ({ checkout, manager, attached }) => {
+  const client = await daemonClientForProject(checkout);
+  const start = (attachmentId: string) => client.request({ op: 'start', owner: 'workspace:project:workspace', spec: { name: `gitspace-svc-${attachmentId}-web`, application: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'], cwd: checkout, env: {}, inheritEnv: false, visibility: 'public', pty: false, restart: 'no', persist: true, detached: false } });
+  const running = async () => {
+    const listed = await client.request({ op: 'list' });
+    if (listed.op !== 'list') throw new Error('Invalid supervisor response');
+    return listed.daemons.filter(daemon => daemon.state !== 'exited' && daemon.state !== 'failed').map(daemon => daemon.name);
+  };
+  const local = attached(THIRD, 3);
+  await start(FIRST);
+  await start(SECOND);
+  await client.request({ op: 'stop', name: `gitspace-svc-${SECOND}-web` });
+  expect(RuntimeServiceSchema.array().parse(await cacheServiceOperation(manager, local, { op: 'list' })).map(service => [service.name, service.source, service.state, service.terminalName])).toEqual([['web', 'declared', 'ready', `gitspace-svc-${FIRST}-web`], ['my-web', 'declared', 'stopped', `gitspace-svc-${THIRD}-my-web`]]);
+  await start(SECOND);
+  await cacheServiceOperation(manager, local, { op: 'stop', name: 'web' });
+  expect(await running()).toEqual([]);
+  await start(FIRST);
+  await start(SECOND);
+  await cacheServiceOperation(manager, local, { op: 'restart', name: 'web' });
+  expect(await running()).toHaveLength(1);
+  await cacheServiceOperation(manager, local, { op: 'stopAll' });
+  await start(FIRST);
+  await start(SECOND);
+  await cacheServiceOperation(manager, local, { op: 'stopAll' });
+  expect(await running()).toEqual([]);
+}), 60_000);

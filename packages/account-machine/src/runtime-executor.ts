@@ -95,6 +95,8 @@ export async function createMachineExecutor(options: {
   /** `repoId` names the workspace repository the checkpoint belongs to; absent for the first. */
   commitSnapshot(local: LocalAttachment, checkpoint: GitIntermediateCheckpoint, previousWorktreeCommit: string | null, signal: AbortSignal, repoId?: string): Promise<GitIntermediateCheckpoint>;
   prepareAttachment(local: LocalAttachment, signal: AbortSignal, progress: (step: RuntimeCacheObservation['setup'][number]) => Promise<void>): Promise<void>;
+  /** Called each time the cloud takes an attached checkout as ready, never waited for. */
+  attached?(local: LocalAttachment): void;
   /** Whether the checkout's workspace no longer runs its repository's `.gitspace/lifecycle` scripts
    * (`workspaceLifecycleRetired`). */
   lifecycleRetired(local: LocalAttachment): Promise<boolean>;
@@ -1090,6 +1092,7 @@ export async function createMachineExecutor(options: {
     journal.installAttachment(updated);
     observe(updated);
     for (const { root } of checkpointRepositories(local)) await gitLfsRestoreReceipt(root, 'clear');
+    if (updated.attachment.state === 'ready') options.attached?.(updated);
     return updated;
   };
   const processAssignment = async (assignment: RuntimeAssignment) => {

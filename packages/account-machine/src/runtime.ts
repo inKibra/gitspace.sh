@@ -240,13 +240,12 @@ export async function startMachineRuntime() {
     stateRoot: join(environmentRoot, 'lifecycle-runs'),
     services: serviceManager,
   });
+  const rehydrateRoutes = (local: LocalAttachment) => rehydrateServiceRoutes(serviceManager, local)
+    .catch((error: unknown) => console.error('[gitspace-services]', local.attachment.workspaceId, error));
   /** Re-leases routes after a restart: the attachments' running services, workspace URLs as their stored pointers say. */
   const rehydrateServices = async () => {
     await serviceManager.rehydrate();
-    for (const local of machineCheckouts()) {
-      if (local.attachment.state !== 'ready') continue;
-      await rehydrateServiceRoutes(serviceManager, local).catch((error: unknown) => console.error('[gitspace-services]', local.attachment.workspaceId, error));
-    }
+    for (const local of machineCheckouts()) if (local.attachment.state === 'ready') await rehydrateRoutes(local);
   };
   let startupCommitted = !process.env.GITSPACE_UPDATE_OWNER;
   // Pinned at enrollment, never fetched from the worker: every device grant is
@@ -433,6 +432,8 @@ export async function startMachineRuntime() {
       await gitIdentity.apply(await settings.getUserSettings(), [local]);
       await environments.prepareAttachment(local, signal, progress);
     },
+    // The services an earlier attachment of the workspace left running here get their URLs back.
+    attached: local => { if (!preparingReplacement) void rehydrateRoutes(local); },
     lifecycleRetired: local => environments.lifecycleRetired(local.attachment.projectId, local.attachment.workspaceId),
     ...(process.env.GITSPACE_ARTIFACTFS_BINARY ? { artifactFsBinary: process.env.GITSPACE_ARTIFACTFS_BINARY } : {}),
     operations: {
