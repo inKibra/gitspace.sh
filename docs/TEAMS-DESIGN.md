@@ -202,9 +202,12 @@ GitHub:
   **Use GitHub's again**.
 - An Owner stays, and the Owners are told: only an Owner removes an Owner.
 - Somebody removed by hand can't come back this way: the accounts they signed in with are kept out by number, under any
-  name they have later. When GitSpace knows none, the removal dialog says so and asks for their login. GitHub says whose
-  it is then; while it doesn't answer, nobody with that login gets in, and GitSpace asks again as another step of the
-  leaving. **Who can join** lists who is kept out, and an Owner lets somebody join again.
+  name they have later. When GitSpace knows none, the removal dialog says so and asks for their login, and GitHub says whose
+  it is. While it hasn't, or knows nobody by that name, GitSpace has no number to keep out and **nobody new gets in**: the
+  person could have another name by now. Whoever asks waits, and **Needs you** and **Who can join** ask an Owner or Admin
+  to settle it, with the right login, or by saying that nobody can tell, which keeps nobody out (audited,
+  `github.kept-out`). GitSpace goes on asking GitHub as another step of the leaving. **Who can join** lists who is kept out,
+  and an Owner lets somebody join again.
 
 Invited people are never touched. Turning joining off lets nobody new in; GitHub still decides for those who came.
 
@@ -221,7 +224,27 @@ there and **asks**: GitSpace keeps the request for seven days. The next open bro
 passkey's registration, unasked, as a browser signs any passkey's, and beside it an **admission** it writes itself: a new
 person, whose id that browser makes up, with team role Member and that passkey (`PASSKEYS-DESIGN.md`). GitSpace asks GitHub
 once more, checks both signatures against the request, and they are in; their page goes on by itself, and their passkey
-signs them in. The servers hold no key that could do any of it.
+signs them in.
+
+**What an open browser checks first.** It signs for somebody nobody there looks at, so it wants a person's word that their
+organization is let in. Whoever turns joining on, or changes who may, signs a **rule** with their browser after their passkey
+confirmed it (`JoinRuleStatement`): the team, the organization's number, who in it, whose browser signs, when. The vault takes
+no other, and hands each browser that asks who waits the rules with the grants of the browsers that signed them
+(`confirmedJoinOrganizations`). A browser signs for somebody only from an organization whose rule verifies up to the team's
+root key, as the signing browser stood then, and was signed by somebody who is an Owner or Admin now. The team's id, which each
+browser keeps from its sign-in, is the hash of that root key, so another key passes for none. Without such a rule, because
+joining was turned on before rules were signed or whoever signed it is an Owner or Admin no more, it signs nothing, and
+**Needs you** asks an Owner or Admin to confirm the organization once. Turning joining off takes no signature.
+
+**What that does and doesn't keep out.** While joining is off and was never on, nothing the servers answer makes a browser
+sign for a new person. While it is on, the account Worker says who waits, with which passkey, and what GitHub answered. Its
+own code could name anybody there, and an Owner's or Admin's open browser would sign for them, as a new Member. A rule stays
+valid evidence after joining is turned off, too, since a browser reads only from the Worker that it is off. Who is an Owner or
+Admin now, and whose browser is whose, is the vault's word as well. Leaving joining off, or inviting people instead, is what
+keeps every new person a click of somebody's.
+
+Open: the registration a browser signs for a joiner looks like any other passkey's. A field that marks it would be dropped by
+computers and machines of the release before, whose check of the signature then fails, so marking waits until they are gone.
 
 The cost is waiting: nobody gets in while no Owner or Admin has GitSpace open. The page says so. After ten minutes the
 Owners and Admins find them in **Needs you**, with what keeps them out, and in a Slack direct message where they linked
@@ -248,26 +271,37 @@ in. Its tokens go on, since the number is known wherever the App covers the repo
 decides. A repository GitSpace can't read there gets its number when it is first used and GitSpace can see it, so a link
 from before goes on with its first visitor.
 
-**Who may change what a project means.** A project's repository says who may join it, so changing it can let people into the
-team. An Owner or Admin changes it at once, and the page shows them first who isn't on the team and could then join, as
-GitHub says it. When somebody else, a Lead or an agent working for one, changes it (`project.setRepository`, in Settings
-or through a client), GitSpace asks GitHub the same: where nobody new could join, it is done at once. Otherwise it waits
-(`waiting_repository_changes` in the App's object, one per project): the project keeps its repository, and everybody
-their place. It waits too when GitHub doesn't say, or when GitSpace can't see a repository of an organization that is let
-in. The Owners and Admins find it in **Needs you**, read who they would be, and accept or decline; accepting names the
-repository they were shown, by its number. The project's settings say for whom it waits and what was declined, and
-**Withdraw** takes it back. With joining off everywhere, nothing waits. Restoring an archived project
-(`project.restore`) lets people in the same way: where people who aren't on the team could then join it, or GitHub doesn't
-say, only an Owner or Admin restores it, and anybody else reads whom to ask. The code:
-`account-worker/src/github-repository-changes.ts`.
+**Who may change what a project means.** A project's repository says who may join it, and whoever runs that repository on
+GitHub can add people to it later. So an Owner or Admin says yes, per project, to each repository in an organization that is
+let in, by its number (`repositories_let_in` in the App's object): by turning joining on after the preview, by creating the
+project, by setting, confirming or restoring its repository, or by accepting one that waits. Nobody joins a project by a
+repository nobody accepted, whoever can use it.
+
+When somebody else, a Lead or an agent working for one, changes the repository (`project.setRepository`, in Settings or
+through a client) to one of such an organization, the change waits (`waiting_repository_changes`, one per project),
+whoever could join by it right then: the project keeps its repository, and everybody their place. It waits too when GitHub
+doesn't say whose repository it is. The Owners and Admins find it in **Needs you**, read who isn't on the team and could join
+now, and that others can be given it later, and accept or decline; accepting names the repository they were shown, by its
+number, and GitSpace asks GitHub again. The project's settings say for whom it waits and what was declined, and
+**Withdraw** takes it back. A repository elsewhere, or any while joining is off, is set at once.
+
+A project's own repository can come into such an organization later, by a transfer on GitHub or because joining was turned on
+between a preview and its confirmation. It waits in the same list, with no **Withdraw**: until it is decided nobody joins the
+project by it, and nobody who joined loses it.
+
+Restoring an archived project (`project.restore`) lets people in the same way. Somebody who is no Owner or Admin restores one
+whose repositories are elsewhere, or were accepted before and let in nobody new right now; otherwise they read whom to ask.
+The code: `account-worker/src/github-repository-changes.ts`.
 
 **The App's permission.** It takes **Members** (read only). A new App asks for it; an older one is changed by its owner,
 and each organization approves that. Until then its row says so and can't be turned on.
 
 **Single sign-on.** GitSpace reads access with the App's token, so GitHub's own checks on a person's sign-in don't apply:
-an organization's SAML sign-in and its IP allow list decide nothing here. An organization GitHub says has a SAML identity
-provider can't be turned on, and lets nobody new in once it has one. GitHub doesn't tell an App of an enterprise's
-provider or of an IP allow list, so the guide says to leave joining off there.
+an organization's SAML sign-in and the addresses its IP allow list lets people come from decide nothing here. An
+organization GitHub says has a SAML identity provider can't be turned on, and lets nobody new in once it has one. GitHub
+doesn't tell an App of an enterprise's provider or of an IP allow list, so the guide says to leave joining off there. An
+allow list covers the App's own requests too, as GitHub documents: from an address that isn't on it they are refused, which
+is GitHub not answering, so nobody new joins and nobody loses anything.
 
 Each joining, leaving and changed role is in the audit log (`github.join`, with whose browser signed, `github.leave`,
 `github.role`, `github-join.set`, `github.let-back`) and in **New** on the page, for each Owner and Admin until they pick
