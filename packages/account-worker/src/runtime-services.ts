@@ -10,7 +10,7 @@ import type { WorkspaceEnvironment } from './space-environment.js';
 import { lifecycleApprovalRequest } from './lifecycle-approval-card.js';
 import type { DocumentMarkdown } from './document-markdown.js';
 import { CHATTER_PROJECT_STRIP, chatterDigestText, chatterPersonName, toolingChatterTopic, type ChatterAuthor, type ChatterLink, type ChatterPost, type ChatterTopic, type ChatterTopicAction } from '@gitspace/protocol/chatter-contract';
-import { acrossRelease } from './release-worker.js';
+import { acrossRelease, onEitherRelease } from './release-worker.js';
 import { readWorkspaceMetadata } from './workspace-metadata.js';
 import { ArtifactsCodeStore, artifactsWorkspaceRepository, locateCloudPath, readCurrentCheckpoint, textPage, snapshotEntries, readConflict, readSnapshotText, resolveSnapshotConflictText, unsettledConflict, CloudPublicationUncertain, isAttachmentOnline, isAttachmentReady, type WorkspaceRuntime, type WorkspaceRuntimeOptions } from '@gitspace/runtime-workspace-do';
 import { workspacePathOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
@@ -163,11 +163,12 @@ export function savedToolDispatch(storage: DurableObjectStorage, attemptId: stri
   return row ? RuntimeToolDispatchSchema.parse(JSON.parse(row.dispatch)) : null;
 }
 
-/** Whether a kept dispatch sent `machineId` a lifecycle run asked for by `principalId`. */
-export function sentLifecycleFor(storage: DurableObjectStorage, machineId: string, principalId: string): boolean {
-  return storage.sql.exec(
-    "SELECT 1 FROM runtime_host_dispatch WHERE expires_at>=? AND json_extract(dispatch,'$.tool')='lifecycle' AND json_extract(dispatch,'$.machineId')=? AND json_extract(dispatch,'$.principal.principalId')=? LIMIT 1", Date.now(), machineId, principalId,
-  ).toArray().length > 0;
+/** The lifecycle runs kept dispatches sent `machineId` for `principalId`, by their ids. A dispatch is kept long after its
+ * run ended (`DISPATCH_KEEP_MS`). */
+export function sentLifecycleRuns(storage: DurableObjectStorage, machineId: string, principalId: string): string[] {
+  return storage.sql.exec<{ run: string }>(
+    "SELECT json_extract(dispatch,'$.args.runId') AS run FROM runtime_host_dispatch WHERE expires_at>=? AND json_extract(dispatch,'$.tool')='lifecycle' AND json_extract(dispatch,'$.machineId')=? AND json_extract(dispatch,'$.principal.principalId')=?", Date.now(), machineId, principalId,
+  ).toArray().map(row => row.run);
 }
 
 /** A call this workspace sent a machine hosting an MCP server (`runtime_mcp_host_calls`), claimed by that machine once
@@ -185,7 +186,7 @@ export function mcpHostFor(storage: DurableObjectStorage, env: Env, identity: Se
   return async (machineId, call, signal) => {
     const callId = crypto.randomUUID();
     const task = { kind: 'mcp', projectId: identity.projectId, ref: callId } as const;
-    await acrossRelease(() => accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).beginMachineTask(machineId, task));
+    await onEitherRelease<void>(() => accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).beginMachineTask(machineId, task), () => {});
     storage.sql.exec('INSERT INTO runtime_mcp_host_calls(call_id,machine_id,call) VALUES(?,?,?)', callId, machineId, JSON.stringify(call));
     try {
       // A call with no signal of its own ends when its server's timeout on the machine does, or at this bound.

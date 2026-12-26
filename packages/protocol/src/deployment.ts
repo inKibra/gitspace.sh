@@ -35,6 +35,9 @@ const WORKER_GRAPH_MAX_BYTES = 48 * 1024 * 1024;
 /** A split build emits one module for each dynamic-import target and each set of modules they share. */
 const WORKER_MANIFEST_MAX_MODULES = 256;
 
+/** What the account answers while one of its objects still runs the release before. The same request succeeds a little
+ * later. */
+export const RELEASE_UPDATING = 'GitSpace is finishing an update. Try again in a minute.';
 /** A Worker release's inventory: each module is its own object (`workerModuleKey`), pinned here by size and digest. */
 export const WORKER_MANIFEST_FILE = 'worker.manifest.json';
 export const workerManifestSchema = z.object({
@@ -502,3 +505,6 @@ export type PlatformRevertRequest = z.infer<typeof platformRevertRequestSchema>;
 
 /** Tenant → platform: the worker's own version stamp, served at `/healthz` and compared after upload. */
 export const WORKER_VERSION_HEADER = 'x-gitspace-worker-version';
+/** Account Worker → page: the release whose frontend served a file, and how many releases before the current one that is. */
+export const FRONTEND_RELEASE_HEADER = 'x-gitspace-frontend-release';
+export const FRONTEND_RELEASES_BEHIND_HEADER = 'x-gitspace-frontend-releases-behind';

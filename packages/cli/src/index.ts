@@ -18,6 +18,7 @@ import { grantOperatorCredits } from './operator-credits.js';
 const CONFIG_ROOT = process.env.GITSPACE_CONFIG_HOME ?? join(homedir(), '.config', 'gitspace');
 const CONFIG_PATH = join(CONFIG_ROOT, 'config.json');
 const HOST_READY_PATH = join(CONFIG_ROOT, 'machine', 'host-ready.json');
+const HOST_WAITING_PATH = join(CONFIG_ROOT, 'machine', 'host-waiting.json');
 const UPDATE_TRANSACTION_PATH = join(CONFIG_ROOT, 'machine', 'machine-update.json');
 /** Legacy mirror of the host pid; authoritative only on installs whose hosts predate host-ready.json. */
 const PID_PATH = join(CONFIG_ROOT, 'machine.pid');
@@ -84,7 +85,9 @@ const accountClock = createServerClock();
 function processIsRunning(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch { return false; }
 }
-interface RunningHost { pid: number; url: string | null }
+/** `url` and `waiting`: null for a host that serves (its URL is known since `host-ready.json`), else why its machine
+ * still waits for the account. */
+interface RunningHost { pid: number; url: string | null; waiting: string | null }
 /**
  * Every modern host, including detached updater/recovery successors, records itself in host-ready.json once it
  * serves. machine.pid can be left pointing at an exited bootstrap, so it is consulted only when no record exists.
@@ -95,28 +98,39 @@ async function runningHost(): Promise<RunningHost | null> {
     throw error;
   });
   if (readyRecord === null) {
+    const waiting = await waitingHost();
+    if (waiting) return waiting;
     const legacyRecord = await readFile(PID_PATH, 'utf8').catch((error: unknown) => {
       if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return null;
       throw error;
     });
     const pid = Number(legacyRecord?.trim());
-    return Number.isSafeInteger(pid) && pid > 0 && processIsRunning(pid) ? { pid, url: null } : null;
+    return Number.isSafeInteger(pid) && pid > 0 && processIsRunning(pid) ? { pid, url: null, waiting: null } : null;
   }
   const ready: unknown = JSON.parse(readyRecord);
   if (typeof ready !== 'object' || ready === null || !('pid' in ready) || !('url' in ready) || typeof ready.url !== 'string' || typeof ready.pid !== 'number' || !Number.isSafeInteger(ready.pid) || ready.pid <= 0) {
     throw new Error(`Invalid host readiness record ${HOST_READY_PATH}; no process was signalled.`);
   }
-  return processIsRunning(ready.pid) ? { pid: ready.pid, url: ready.url } : null;
+  return processIsRunning(ready.pid) ? { pid: ready.pid, url: ready.url, waiting: null } : waitingHost();
 }
-/** A live update owner will launch the successor host even after the bootstrap that found it has exited. */
-async function updateInProgress(): Promise<boolean> {
+/** The host whose machine waits for the account to answer before it serves (`host-waiting.json`). */
+async function waitingHost(): Promise<RunningHost | null> {
+  const record: unknown = await Bun.file(HOST_WAITING_PATH).json().catch(() => null);
+  if (typeof record !== 'object' || record === null || !('pid' in record) || typeof record.pid !== 'number' || !('why' in record) || typeof record.why !== 'string') return null;
+  return processIsRunning(record.pid) ? { pid: record.pid, url: null, waiting: record.why } : null;
+}
+/** The live process of an update: its updater, which launches the successor host even after the bootstrap that found it
+ * has exited, else the host it was starting when it ended. */
+async function updateProcess(): Promise<number | null> {
   const record = await readFile(UPDATE_TRANSACTION_PATH, 'utf8').catch((error: unknown) => {
     if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return null;
     throw error;
   });
-  if (record === null) return false;
+  if (record === null) return null;
   const transaction: unknown = JSON.parse(record);
-  return typeof transaction === 'object' && transaction !== null && 'pid' in transaction && typeof transaction.pid === 'number' && processIsRunning(transaction.pid);
+  if (typeof transaction !== 'object' || transaction === null) return null;
+  const pids = ['pid' in transaction ? transaction.pid : null, 'successorPid' in transaction ? transaction.successorPid : null];
+  return pids.find((pid): pid is number => typeof pid === 'number' && pid > 0 && processIsRunning(pid)) ?? null;
 }
 async function selectedMachineRoot(runtimeRoot: string): Promise<string> {
   let source: string;
@@ -147,7 +161,7 @@ async function startMachine(): Promise<void> {
   const config = await requireConfig();
   requireSystemTools();
   const current = await runningHost();
-  if (current) throw new Error(`Machine is already running (pid ${current.pid})`);
+  if (current) throw new Error(current.waiting ? `Machine is already starting (pid ${current.pid}); GitSpace does not answer yet (${current.waiting}), and it asks again until it does` : `Machine is already running (pid ${current.pid})`);
   const selectionPath = join(CONFIG_ROOT, 'runtime-selection.json');
   if (!existsSync(selectionPath)) {
     console.log(`Building the machine runtime from ${config.handle}'s release...`);
@@ -198,7 +212,7 @@ async function startMachine(): Promise<void> {
     const deadline = Date.now() + 180_000;
     while (Date.now() < deadline) {
       // Sample the bootstrap first: a recovery successor becomes ready before the bootstrap that launched it exits.
-      const starting = processIsRunning(child.pid) || await updateInProgress();
+      const starting = processIsRunning(child.pid) || await updateProcess() !== null;
       const host = await runningHost();
       const { bytesRead } = await reader.read(bytes, 0, bytes.length, offset);
       offset += bytesRead;
@@ -211,27 +225,34 @@ async function startMachine(): Promise<void> {
       if (!host && !starting) throw new Error(`Machine failed to start. See ${LOG_PATH}`);
       await Bun.sleep(500);
     }
+    const waiting = (await runningHost())?.waiting;
+    if (waiting) {
+      console.log(`The machine is starting, and GitSpace does not answer yet (${waiting}). It asks again until it does; gitspace machine status shows when it runs.`);
+      return;
+    }
     throw new Error(`The machine is still starting. Check gitspace machine status and ${LOG_PATH}; no process was killed.`);
   } finally { await reader.close(); }
 }
 async function stopMachine(): Promise<void> {
-  let host = await runningHost();
   const deadline = Date.now() + 120_000;
-  let signalled: number | null = null;
-  // Re-resolve after each wait: an updater may hand ownership to a successor host while this one drains.
-  while (host && Date.now() < deadline) {
-    if (host.pid !== signalled) {
-      try { process.kill(host.pid, 'SIGTERM'); } catch (error) {
+  const signalled = new Set<number>();
+  // Re-resolve after each wait: an updater may hand ownership to a successor host while this one drains. While none
+  // serves, the updater ends first, or it would start the next one; the next start takes its update up again.
+  for (;;) {
+    const host = await runningHost();
+    const pid = host?.url ? host.pid : await updateProcess() ?? host?.pid ?? null;
+    if (pid === null) break;
+    if (Date.now() >= deadline) throw new Error(`Machine ${pid} has not stopped. Inspect ${LOG_PATH}; it has not been force-killed.`);
+    if (!signalled.has(pid)) {
+      try { process.kill(pid, 'SIGTERM'); } catch (error) {
         if (!(error instanceof Error && 'code' in error && error.code === 'ESRCH')) throw error;
       }
-      signalled = host.pid;
+      signalled.add(pid);
     }
     await Bun.sleep(250);
-    host = await runningHost();
   }
-  if (host) throw new Error(`Machine ${host.pid} has not stopped. Inspect ${LOG_PATH}; it has not been force-killed.`);
   await rm(PID_PATH, { force: true });
-  console.log(signalled === null ? 'Machine is stopped' : 'Machine stopped');
+  console.log(signalled.size === 0 ? 'Machine is stopped' : 'Machine stopped');
 }
 
 const program = new Command().name('gitspace').description('Connect this computer to your GitSpace team').version('1.0.0');
@@ -331,6 +352,7 @@ function releaseName(sha: string | null, status: MachineDeploymentStatus | null)
 machine.command('status').description('Show local runtime, relay status, and the running and desired releases').action(async () => {
   const config = await requireConfig();
   const host = await runningHost();
+  const updating = await updateProcess() !== null;
   const health = async (url: URL, headers?: (timestamp: number) => HeadersInit): Promise<string> => {
     try {
       const response = await sendSigned(accountClock, timestamp => fetch(url, { headers: headers?.(timestamp), signal: AbortSignal.timeout(5_000) }));
@@ -368,8 +390,8 @@ machine.command('status').description('Show local runtime, relay status, and the
   const failed = status?.releases.find(release => release.sha === desired && release.status.machines[config.machine.id] === 'failed');
   const lines = [
     `Machine: ${config.machine.label}`,
-    `Daemon: ${host ? `running (pid ${host.pid}${host.url ? `, rpc ${host.url}` : ''})` : 'stopped'}`,
-    `Running release: ${!host ? 'none (daemon stopped)' : running?.release === undefined ? 'unknown (the daemon did not answer)' : releaseName(running.release, status)}`,
+    `Daemon: ${host?.waiting ? `starting (pid ${host.pid}): GitSpace does not answer yet (${host.waiting}); it asks again until it does` : host ? `running (pid ${host.pid}${host.url ? `, rpc ${host.url}` : ''})` : updating ? 'starting (an update is under way)' : 'stopped'}`,
+    `Running release: ${!host || host.waiting ? `none (daemon ${host || updating ? 'starting' : 'stopped'})` : running?.release === undefined ? 'unknown (the daemon did not answer)' : releaseName(running.release, status)}`,
     ...(running ? [`Command sandbox: ${commandSandboxLabel(running.sandbox)}`] : []),
     `Desired release: ${!status ? `unknown (${deployment.error})` : desired === null ? 'none selected' : releaseName(desired, status)}`,
     ...(failed ? [`Release update failed: ${failed.machineErrors?.[config.machine.id] ?? 'no reason recorded'}`] : []),

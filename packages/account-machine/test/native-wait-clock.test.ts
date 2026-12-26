@@ -85,7 +85,7 @@ for (const category of ['drain', 'successor', 'handoff', 'lock'] as const) {
         // production API is added merely to make the tests reach a wait.
         Bun.plugin({ name: 'private-wait-entrypoints', setup(build) {
           build.onLoad({ filter: /machine-update\\.ts$/ }, async ({ path }) => ({
-            contents: await readFile(path, 'utf8') + '\\nexport { waitDead, startHost, children };', loader: 'ts',
+            contents: await readFile(path, 'utf8') + '\\nexport { waitDead, startHost, UPDATE_LIMITS, children };', loader: 'ts',
           }));
         }});
         // The runtime loader hook must be installed before this module loads.
@@ -117,7 +117,7 @@ for (const category of ['drain', 'successor', 'handoff', 'lock'] as const) {
         let error = null;
         try {
           if (category === 'drain') await update.waitDead(process.pid);
-          else if (category === 'successor') await update.startHost(root, selection, transaction);
+          else if (category === 'successor') await update.startHost(root, selection, transaction, update.UPDATE_LIMITS);
           else await update.runMachineUpdate();
         } catch (caught) { error = String(caught); }
         finally {
@@ -162,7 +162,7 @@ for (const category of ['owner', 'orphan'] as const) {
         process.env.GITSPACE_MACHINE_ID = 'clock-fixture';
         process.env.GITSPACE_UPDATE_OWNER = category === 'owner' ? '123' : '';
         mock.module(${JSON.stringify(source('machine-update.ts'))}, () => ({
-          verifyMachine: async () => {}, acquireMachineLock: () => () => {}, atomicJson: async () => {},
+          verifyMachine: async () => {}, acquireMachineLock: () => () => {}, atomicJson: async () => {}, replaceGoneUpdater: async () => {}, UPDATER_GONE_MS: 10_000,
           alive: pid => pid === 123 || (pid === 456 && (timeout || sleeps < 3)),
           readJson: async path => {
             if (path.endsWith('machine-update.json'))

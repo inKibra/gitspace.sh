@@ -10,6 +10,7 @@ import { WorkspaceGraph, type WorkspaceGraphItem } from './WorkspaceGraph.js';
 import type { Directory } from './useAccountDirectory.js';
 import { glyph } from './glyph.js';
 import { useMachineRefusals } from './machine-refusals.js';
+import { ProjectPermissionContext } from './project-permission.js';
 import { navigateProductUrl, projectSettingsUrl, setProductRoute, settingsUrl } from './routes.js';
 import { latestOperation, MachineCopyProgress, OperationCardActions, operationActive, OperationProgress, OperationStatusLine } from './OperationProgress.js';
 import { useToasts, type Toast } from './toasts.js';
@@ -193,6 +194,7 @@ function ProjectsView({ projects, workspaces, directory, operations, joinable, o
   onDeleteWorkspace?: GitSpaceShellProps['onDeleteWorkspace'];
 }) {
   const machineRefusals = useMachineRefusals();
+  const allows = useContext(ProjectPermissionContext);
   const [filter, setFilter] = useState<'active' | 'archived' | 'all'>('active');
   const [projectDialog, setProjectDialog] = useState(false);
   const [workspaceDialog, setWorkspaceDialog] = useState<string | null>(null);
@@ -218,6 +220,8 @@ function ProjectsView({ projects, workspaces, directory, operations, joinable, o
     </>} />
     <div className="flex flex-col gap-6">
       {visible.map((project) => {
+        // Archiving, restoring and deleting a project are its settings' (`PROCEDURE_POLICY`).
+        const managed = allows(project.id, 'project.settings');
         const items = workspaces.filter((workspace) => workspace.projectId === project.id);
         const open = items.filter((workspace) => !workspace.closedAt);
         const archived = items.filter((workspace) => !!workspace.closedAt);
@@ -240,9 +244,9 @@ function ProjectsView({ projects, workspaces, directory, operations, joinable, o
             <div className="flex items-center gap-1">
               {project.lifecycle !== 'deleting' ? <Button variant="ghost" size="compact" aria-label={`Settings for ${project.name}`} onClick={() => navigateProductUrl(projectSettingsUrl(project.id, 'repositories'))}>Settings</Button> : null}
               {project.lifecycle === 'active' && onCreateWorkspace ? <Button variant="secondary" size="compact" onClick={() => setWorkspaceDialog(project.id)} leadingIcon={glyph(Plus)}>Workspace</Button> : null}
-              {!busy && project.role !== 'gitspace-source' && project.lifecycle === 'active' && onArchiveProject ? <Button variant="ghost" size="compact" disabled={pending} onClick={() => setConfirming({ kind: 'archive', projectId: project.id })} leadingIcon={glyph(Archive)}>Archive</Button> : null}
-              {!busy && project.lifecycle === 'archived' && onRestoreProject ? <Button variant="ghost" size="compact" disabled={pending} onClick={() => void run(() => onRestoreProject(project.id, project.revision))} leadingIcon={glyph(RefreshCcw01)}>Restore</Button> : null}
-              {!busy && project.role !== 'gitspace-source' && project.lifecycle !== 'deleting' && onDeleteProject ? <Button variant="ghost" size="compact" disabled={pending} onClick={() => setConfirming({ kind: 'delete', projectId: project.id })} leadingIcon={glyph(Trash01)}>Delete</Button> : null}
+              {!busy && managed && project.role !== 'gitspace-source' && project.lifecycle === 'active' && onArchiveProject ? <Button variant="ghost" size="compact" disabled={pending} onClick={() => setConfirming({ kind: 'archive', projectId: project.id })} leadingIcon={glyph(Archive)}>Archive</Button> : null}
+              {!busy && managed && project.lifecycle === 'archived' && onRestoreProject ? <Button variant="ghost" size="compact" disabled={pending} onClick={() => void run(() => onRestoreProject(project.id, project.revision))} leadingIcon={glyph(RefreshCcw01)}>Restore</Button> : null}
+              {!busy && managed && project.role !== 'gitspace-source' && project.lifecycle !== 'deleting' && onDeleteProject ? <Button variant="ghost" size="compact" disabled={pending} onClick={() => setConfirming({ kind: 'delete', projectId: project.id })} leadingIcon={glyph(Trash01)}>Delete</Button> : null}
             </div>
           </div>
           {lifecycleOperation && lifecycleOperation.state !== 'succeeded' ? <OperationProgress operation={lifecycleOperation} /> : null}
@@ -260,8 +264,8 @@ function ProjectsView({ projects, workspaces, directory, operations, joinable, o
                 <CardFooter>
                   {operation?.state === 'failed' ? <OperationCardActions operation={operation} /> : operation ? null : <>
                     {onReleaseMachines && !workspace.creation ? <Tooltip content={releaseRefusal ?? 'Release machine caches; keep the cloud workspace and conversations'} side="top"><Button variant="ghost" size="icon-compact" aria-label={`Release machine caches for ${workspace.name}`} disabled={pending || releaseRefusal !== null} onClick={() => void run(() => onReleaseMachines(workspace.id))}><XClose width={16} height={16} strokeWidth={1.5} /></Button></Tooltip> : null}
-                    {onArchiveWorkspace && !workspace.creation ? <Tooltip content="Archive workspace" side="top"><Button variant="ghost" size="icon-compact" aria-label={`Archive ${workspace.name}`} disabled={pending} onClick={() => void run(() => onArchiveWorkspace(workspace.id))}><Archive width={16} height={16} strokeWidth={1.5} /></Button></Tooltip> : null}
-                    {onDeleteWorkspace ? <Tooltip content="Delete workspace" side="top"><Button variant="ghost" size="icon-compact" aria-label={`Delete ${workspace.name}`} disabled={pending} onClick={() => void run(() => onDeleteWorkspace(workspace.id))}><Trash01 width={16} height={16} strokeWidth={1.5} /></Button></Tooltip> : null}
+                    {onArchiveWorkspace && !workspace.creation && allows(project.id, 'workspace.archive') ? <Tooltip content="Archive workspace" side="top"><Button variant="ghost" size="icon-compact" aria-label={`Archive ${workspace.name}`} disabled={pending} onClick={() => void run(() => onArchiveWorkspace(workspace.id))}><Archive width={16} height={16} strokeWidth={1.5} /></Button></Tooltip> : null}
+                    {onDeleteWorkspace && allows(project.id, 'workspace.delete') ? <Tooltip content="Delete workspace" side="top"><Button variant="ghost" size="icon-compact" aria-label={`Delete ${workspace.name}`} disabled={pending} onClick={() => void run(() => onDeleteWorkspace(workspace.id))}><Trash01 width={16} height={16} strokeWidth={1.5} /></Button></Tooltip> : null}
                   </>}
                 </CardFooter>
               </Card>;
@@ -275,8 +279,8 @@ function ProjectsView({ projects, workspaces, directory, operations, joinable, o
                 </CardHeader>
                 <CardFooter>
                   {operation?.state === 'failed' ? <OperationCardActions operation={operation} /> : operation ? null : <>
-                    {onRestoreWorkspace ? <Tooltip content="Restore workspace" side="top"><Button variant="ghost" size="icon-compact" aria-label={`Restore ${workspace.name}`} disabled={pending} onClick={() => void run(() => onRestoreWorkspace(workspace.id))}><RefreshCcw01 width={16} height={16} strokeWidth={1.5} /></Button></Tooltip> : null}
-                    {onDeleteWorkspace ? <Tooltip content="Delete workspace" side="top"><Button variant="ghost" size="icon-compact" aria-label={`Delete ${workspace.name}`} disabled={pending} onClick={() => void run(() => onDeleteWorkspace(workspace.id))}><Trash01 width={16} height={16} strokeWidth={1.5} /></Button></Tooltip> : null}
+                    {onRestoreWorkspace && allows(project.id, 'workspace.archive') ? <Tooltip content="Restore workspace" side="top"><Button variant="ghost" size="icon-compact" aria-label={`Restore ${workspace.name}`} disabled={pending} onClick={() => void run(() => onRestoreWorkspace(workspace.id))}><RefreshCcw01 width={16} height={16} strokeWidth={1.5} /></Button></Tooltip> : null}
+                    {onDeleteWorkspace && allows(project.id, 'workspace.delete') ? <Tooltip content="Delete workspace" side="top"><Button variant="ghost" size="icon-compact" aria-label={`Delete ${workspace.name}`} disabled={pending} onClick={() => void run(() => onDeleteWorkspace(workspace.id))}><Trash01 width={16} height={16} strokeWidth={1.5} /></Button></Tooltip> : null}
                   </>}
                 </CardFooter>
               </Card>;

@@ -390,12 +390,15 @@ export function selectInspection(projectId: string, workspaceId: string | null):
   navigateProductUrl(inspectionUrl(projectId, workspaceId));
 }
 
-/** `href` as an address this page opens in place, a project or one of its workspaces in this account; null for any other. */
-export function inspectionLink(href: string): URL | null {
+/** `href` as an address this page opens in place: a project or one of its workspaces in this account, the board, Settings
+ * or another of the app's pages. Null for any other, such as another account or a page outside the app's frame. */
+export function productLink(href: string): URL | null {
   if (typeof window === 'undefined') return null;
   let url: URL;
   try { url = new URL(href, window.location.href); } catch { return null; }
-  return url.origin === window.location.origin && url.pathname === productPath('agent') && url.searchParams.has('project') && productRouteFromLocation(url) === 'agent' ? url : null;
+  if (url.origin !== window.location.origin) return null;
+  if (productRouteFromLocation(url) !== 'agent') return url;
+  return url.pathname === productPath('agent') && url.searchParams.has('project') ? url : null;
 }
 
 export const ACCOUNT_DIRECTORY_CHANGED = 'gitspace:account-directory-changed';

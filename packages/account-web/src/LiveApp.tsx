@@ -14,7 +14,7 @@ import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRe
 import { ResultRpcProvider, useResultMutation, useResultQuery, useResultRuntime } from 'result-rpc/react';
 import { CreateWorkspaceDialog, EmptyState, OpenCreateWorkspaceContext, PageCanvas, PageHeader, type CreateWorkspaceLaunch, type GitSpaceShellProps } from './GitSpaceShell.js';
 import { AccountWorkPages } from './AccountWorkPages.js';
-import { appUpdate } from './app-update.js';
+import { appUpdate, watchFrontend } from './app-update.js';
 import { rpcClient, stepUpRpcClient } from './rpc-client.js';
 import { currentDevice, DEVICE_REJECTED_EVENT, deviceRejected, setCurrentDevice } from './device-session.js';
 import { enrollDevice, type BrowserDevice } from './device.js';
@@ -60,7 +60,8 @@ import { OAuthConsentPage, type OAuthConsentProjects } from './OAuthConsentPage.
 import { SkillsPage } from './SkillsPage.js';
 import { PluginsPage } from './PluginsPage.js';
 import { SlackAppSettings } from './settings/slack.js';
-import { DEFAULT_PROJECT_ROLES, whyAccount, whyPhaseMove } from '@gitspace/protocol/teams';
+import { DEFAULT_PROJECT_ROLES, whyAccount, whyPhaseMove, type ProjectAction } from '@gitspace/protocol/teams';
+import { ProjectPermissionContext } from './project-permission.js';
 import { ProjectSecretsPage, type ProjectSecretsProps } from './ProjectSecretsPage.js';
 import { AUTOMATIONS_OVERVIEW_INPUT, AutomationsPage } from './automations/AutomationsPage.js';
 import { MonitoringPage } from './MonitoringPage.js';
@@ -624,7 +625,9 @@ function AccountFrame({ children }: { children: ReactNode }) {
     const projectRole = sent ? { id: sent.id, name: sent.name, description: '', fixed: false, custom: false, allowed: new Set(sent.allowed) } : null;
     return whyPhaseMove({ accountRole: viewer.accountRole, projectRole }, projectName, phase);
   }, [viewer, directoryProjects]);
-  return <PersonalStarsProvider><RecentSessionsProvider><PhasePermissionContext.Provider value={phasePermissionRefusal}><AccountWorkActionsContext.Provider value={actions}><OpenCreateWorkspaceContext.Provider value={openCreateWorkspace}><AccountSidebarContext.Provider value={setRuntimeSidebar}><AccountDirectoryContext.Provider value={accountDirectory}><ProjectGraphsContext.Provider value={graphs}><BoardBesideContext.Provider value={beside}><HandleProvider><InboxProvider><StackToasts>
+  const projectAllows = useCallback((permittedId: string, action: ProjectAction) => directoryProjects?.find((candidate) => candidate.id === permittedId)?.viewerRole?.allowed.includes(action) ?? true, [directoryProjects]);
+  useEffect(watchFrontend, []);
+  return <PersonalStarsProvider><RecentSessionsProvider><PhasePermissionContext.Provider value={phasePermissionRefusal}><ProjectPermissionContext.Provider value={projectAllows}><AccountWorkActionsContext.Provider value={actions}><OpenCreateWorkspaceContext.Provider value={openCreateWorkspace}><AccountSidebarContext.Provider value={setRuntimeSidebar}><AccountDirectoryContext.Provider value={accountDirectory}><ProjectGraphsContext.Provider value={graphs}><BoardBesideContext.Provider value={beside}><HandleProvider><InboxProvider><StackToasts>
     {graphReaders}
     {/* Settings covers the frame, which stays mounted and quiet under it, as a hidden pane does. */}
     <PaneContext.Provider value={fullPage ? COVERED_FRAME : null}><RegionShown.Provider value={!fullPage}><SidebarProvider className={fullPage ? 'hidden' : 'gitspace-shell'} inert={fullPage} shortcut={fullPage ? null : undefined} persist={false} width="19rem">
@@ -680,7 +683,7 @@ function AccountFrame({ children }: { children: ReactNode }) {
       onNavigateView={navigate}
       onOpenSettings={(page) => navigateProductUrl(settingsUrl(page ?? 'profile'))}
     />
-  </StackToasts></InboxProvider></HandleProvider></BoardBesideContext.Provider></ProjectGraphsContext.Provider></AccountDirectoryContext.Provider></AccountSidebarContext.Provider></OpenCreateWorkspaceContext.Provider></AccountWorkActionsContext.Provider></PhasePermissionContext.Provider></RecentSessionsProvider></PersonalStarsProvider>;
+  </StackToasts></InboxProvider></HandleProvider></BoardBesideContext.Provider></ProjectGraphsContext.Provider></AccountDirectoryContext.Provider></AccountSidebarContext.Provider></OpenCreateWorkspaceContext.Provider></AccountWorkActionsContext.Provider></ProjectPermissionContext.Provider></PhasePermissionContext.Provider></RecentSessionsProvider></PersonalStarsProvider>;
 }
 
 const noopSetSidebar: NonNullable<ContextType<typeof AccountSidebarContext>> = () => {};
@@ -1284,8 +1287,9 @@ function GitSpaceProduct() {
     ['Cloud images', cloudImagesQuery], ['Cloud image default', imageDefaultQuery],
   ] as const;
   useToasts([
-    // An account settings read that fails because GitSpace was updated is the update toast's to explain.
-    workspaceOpen && settingsQuery.state === 'failure' && !appUpdate.current() ? { key: `account-settings:${rpcErrorMessage(settingsQuery.error, 'settings.get')}`, tone: 'error', persistent: true, message: `Settings: ${rpcErrorMessage(settingsQuery.error, 'settings.get')}`, action: { label: 'Retry', onClick: () => void settingsQuery.refetch() } } : null,
+    // One that fails because the server's contract is not this page's (an update with no release) is the update toast's
+    // to explain.
+    workspaceOpen && settingsQuery.state === 'failure' && appUpdate.current()?.release !== null ? { key: `account-settings:${rpcErrorMessage(settingsQuery.error, 'settings.get')}`, tone: 'error', persistent: true, message: `Settings: ${rpcErrorMessage(settingsQuery.error, 'settings.get')}`, action: { label: 'Retry', onClick: () => void settingsQuery.refetch() } } : null,
     ...reads.map(([label, query]): Toast | null => settingsOpen && query.state === 'failure' ? { key: `settings-read:${label}:${rpcErrorMessage(query.error, label)}`, tone: 'error', persistent: true, message: `${label}: ${rpcErrorMessage(query.error, label)}`, action: { label: 'Retry', onClick: () => void query.refetch() } } : null),
   ]);
   if (workspaceOpen) return <LiveWorkspace />;
@@ -2065,7 +2069,7 @@ function AccountProductRoute() {
       : route === 'automations' ? <AccountAutomations />
         : route === 'monitoring' ? <MonitoringPage />
           : <GitSpaceProduct />;
-  useToasts([updated ? { key: 'app-updated', tone: 'info', persistent: true, message: 'GitSpace was updated. Reload to load the new version.', action: { label: 'Reload', onClick: () => window.location.reload() } } : null]);
+  useToasts([updated ? { key: `app-updated:${updated.release ?? ''}`, tone: 'info', persistent: true, message: 'GitSpace was updated. Reload to load the new version.', action: { label: 'Reload', onClick: () => window.location.reload() } } : null]);
   return page;
 }
 

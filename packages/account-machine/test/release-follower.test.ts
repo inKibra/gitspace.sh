@@ -11,6 +11,7 @@ import { EXECUTABLE_CHUNK_BYTES, reportedCommandSandbox } from '@gitspace/protoc
 import { NATIVE_UPSTREAMS, nativeMirrorKey, portableFileKey, type MachineNativeFile } from '@gitspace/protocol/machine-release';
 import { currentDistributionPlatform } from '@gitspace/deployment/distribution';
 import { bunFixture } from '../../deployment/test/bun-fixture.js';
+import { CloudSpaceAuthorityError } from '../src/cloud-space-authority.js';
 import { ReleaseFollower, UPDATE_HOLD_LIMIT_MS, type LongOperations } from '../src/release-follower.js';
 import { commandSandbox } from '../src/command-sandbox.js';
 import type { GitWorktreeClock } from '../src/git-worktree-watch.js';
@@ -748,6 +749,66 @@ describe('release follower', () => {
     follower.stop();
     expect(host.launches.map(launch => launch.sha)).toEqual([sha, sha]);
     expect(authority.reports).toEqual([{ sha, target: 'machine', generation, status: 'failed', error: 'health probe failed' }]);
+  });
+
+  it('tries a release again whose start the account did not answer, and reports it failed the third time in a row', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gitspace-follower-'));
+    roots.push(root);
+    const sha = 'def458';
+    const { artifact, objects } = await executable(sha, 'machine', { 'machine.js': 'machine' });
+    const authority = fakeAuthority({
+      launch: null, canonical: null, defaultRelease: null, desired: { worker: null, machine: sha, frontend: null, updatedAt: new Date().toISOString() },
+      current: { worker: { sha: null, version: null }, machines: {} },
+      releases: [release(sha, artifact, null)],
+    });
+    /** A machine that went back from the release, as it starts: `unanswered` times in a row now. */
+    const restarted = async (unanswered: number) => {
+      const host = fakeHost('applied');
+      const generation = 'sha256:' + 'a'.repeat(64);
+      await writeFile(join(root, 'machine-update-failure.json'), JSON.stringify({ sha, hash: 'sha256:' + 'b'.repeat(64), error: 'GitSpace did not answer', at: new Date().toISOString(), unanswered }));
+      const follower = new ReleaseFollower({
+        authority, blobs: { get: async (key) => objects[key] ?? null },
+        machineId: 'machine-a', environmentRoot: root, hostUrl: host.url, controlToken: host.token,
+        runningMachineSha: null, generation, onError: (error) => { throw error; },
+      });
+      await follower.nudge();
+      follower.stop();
+      return host.launches.length;
+    };
+    expect(await restarted(1)).toBe(1);
+    expect(await restarted(2)).toBe(1);
+    expect(authority.reports).toEqual([]);
+    expect(await restarted(3)).toBe(0);
+    expect(authority.reports).toMatchObject([{ sha, status: 'failed', error: 'GitSpace did not answer' }]);
+  });
+
+  it('repeats a pass the account did not answer, and none it refused', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gitspace-follower-'));
+    roots.push(root);
+    const authority = fakeAuthority({
+      launch: null, canonical: null, defaultRelease: null, desired: { worker: null, machine: null, frontend: null, updatedAt: new Date().toISOString() },
+      current: { worker: { sha: null, version: null }, machines: {} }, releases: [],
+    });
+    const answers = [new CloudSpaceAuthorityError('CONTROL_UNAVAILABLE', 'The control request failed; try again', { status: 503 }), Object.assign(new TypeError('Unable to connect'), { code: 'ECONNREFUSED' }), new CloudSpaceAuthorityError('MACHINE_ACCESS_DENIED', 'This computer is not one of the team’s machines.', { status: 403 })];
+    const failed: unknown[] = [];
+    let passed = Promise.withResolvers<void>();
+    authority.deploymentStatus = async () => { throw answers[failed.length]; };
+    const clock = manualClock();
+    const host = fakeHost('applied');
+    const follower = new ReleaseFollower({
+      authority, blobs: { get: async () => null }, machineId: 'machine-a', environmentRoot: root, hostUrl: host.url, controlToken: host.token,
+      runningMachineSha: null, generation: 'sha256:' + 'a'.repeat(64), clock, onError: (error) => { failed.push(error); passed.resolve(); passed = Promise.withResolvers<void>(); },
+    });
+    await follower.start();
+    for (const passes of [1, 2]) {
+      expect(clock.scheduled).toHaveLength(passes);
+      const { promise } = passed;
+      clock.scheduled[passes - 1]?.action();
+      await promise;
+    }
+    expect(failed).toEqual(answers);
+    expect(clock.scheduled.map((repeat) => repeat.milliseconds)).toEqual([2_000, 4_000]);
+    follower.stop();
   });
 
   it('materializes the frontend tree from its manifest and launches it by tree hash', async () => {

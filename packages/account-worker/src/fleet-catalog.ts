@@ -90,14 +90,18 @@ export interface MachineTask {
   readonly projectId: string | null;
   readonly ref: string;
 }
+/** How long a machine reads what it needs to clean up a checkout it asked about (`beginMachineCleanups`): as long as it
+ * waits before it asks about one it kept again. */
+const MACHINE_CLEANUP_MS = 60 * 60_000;
 /** A machine as every signed request of its key is judged by (`machine-access.ts`). `workspaces`: those it has work from,
- * an attachment that is not detached, or one being made. `tasks`: what it was asked to do now. */
+ * an attachment that is not detached, or one being made. `tasks`: what it was asked to do now; null where the catalog
+ * runs a release that does not record it (`readMachine`). */
 export interface MachineAdmission {
   readonly label: string;
   /** Whose own computer it is; null for a team machine. */
   readonly owner: string | null;
   readonly workspaces: readonly MachineWorkspace[];
-  readonly tasks: readonly MachineTask[];
+  readonly tasks: readonly MachineTask[] | null;
 }
 
 export interface PortableSpaceDefinition {
@@ -900,6 +904,24 @@ export class FleetCatalogDO extends BudgetedDurableObject {
     this.ctx.storage.sql.exec("DELETE FROM machine_tasks WHERE machine_id=? AND kind='launch' AND asked_at<?", machineId, startedAt);
   }
 
+  /** The retired checkouts the machine just asked about, whose cleaning up reads their environment
+   * (`SpaceAuthorityDO.releasedLifecycleState`). They replace those of its last ask: it asks about every checkout it still
+   * has, so one it removed ends here. */
+  beginMachineCleanups(machineId: string, checkouts: readonly MachineWorkspace[]): void {
+    const now = Date.now();
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec("DELETE FROM machine_tasks WHERE machine_id=? AND kind='cleanup'", machineId);
+      for (const { projectId, workspaceId } of checkouts) {
+        this.ctx.storage.sql.exec("INSERT OR IGNORE INTO machine_tasks(machine_id,kind,project_id,ref,asked_at,expires_at) VALUES(?,'cleanup',?,?,?,?)", machineId, projectId, workspaceId, now, now + MACHINE_CLEANUP_MS);
+      }
+    });
+  }
+
+  /** Whether the machine is cleaning up a checkout of the project, or of its `workspaceId` when one is named. */
+  machineCleaning(machineId: string, projectId: string, workspaceId: string | null): boolean {
+    return this.ctx.storage.sql.exec("SELECT 1 FROM machine_tasks WHERE machine_id=?1 AND kind='cleanup' AND project_id=?2 AND (?3 IS NULL OR ref=?3) AND expires_at>?4 LIMIT 1", machineId, projectId, workspaceId, Date.now()).toArray().length > 0;
+  }
+
   /** The machine-wide assignments: every attachment of the machine in the workspaces the index holds for it, answered
    * from what those workspaces wrote here (`putMachineAssignments`), never by reading a workspace object. A workspace
    * that has written nothing yet (its attachments predate these records) is reported unavailable, so the machine keeps
@@ -1334,13 +1356,20 @@ export class FleetCatalogDO extends BudgetedDurableObject {
     return machine ? { label: machine.label, personal: (machine.owner ?? null) !== null } : null;
   }
 
+  /** Whose machine this is, without asking the relay for its presence. Releases before `machineAdmission` ask it for
+   * every signed request, and a team can go back to one; `readMachine` asks it of a catalog that runs one. */
+  machineEntry(machineId: string): Pick<MachineAdmission, 'label' | 'owner'> | null {
+    const machine = this.storedMachine(machineId);
+    return machine ? { label: machine.label, owner: machine.owner ?? null } : null;
+  }
+
   /** What every signed request of the machine's key is judged by (`machine-access.ts`), read without asking the relay for
    * its presence as `getMachine` does. Null for a machine the fleet lacks. */
   async machineAdmission(machineId: string): Promise<MachineAdmission | null> {
     const workspaces = await this.machineWorkspaces(machineId);
     const machine = this.storedMachine(machineId);
     if (!machine) return null;
-    const tasks = this.ctx.storage.sql.exec<{ kind: MachineTaskKind; project_id: string; ref: string }>('SELECT kind,project_id,ref FROM machine_tasks WHERE machine_id=? AND expires_at>?', machineId, Date.now()).toArray()
+    const tasks = this.ctx.storage.sql.exec<{ kind: MachineTaskKind; project_id: string; ref: string }>("SELECT kind,project_id,ref FROM machine_tasks WHERE machine_id=? AND kind<>'cleanup' AND expires_at>?", machineId, Date.now()).toArray()
       .map(row => ({ kind: row.kind, projectId: row.project_id === '' ? null : row.project_id, ref: row.ref }));
     return { label: machine.label, owner: machine.owner ?? null, workspaces, tasks };
   }

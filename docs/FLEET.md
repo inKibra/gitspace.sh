@@ -613,7 +613,8 @@ before execution; there is no silent legacy alias.
 - A machine artifact includes `machine.js`, `machine-worker.js`, native assets,
   migrations, `host-runtime.js`, `machine-update.js`, and `machine-bootstrap.js`.
   The executable manifest covers the whole application. Normal source launch
-  starts the candidate's temporary updater, which survives the old host's exit.
+  starts the running release's temporary updater, which survives the old host's
+  exit (up to rc.130, the candidate's).
   It retires and drains the old machine, checkpoints runtime and deployment
   databases, starts the complete replacement, and checks health before commit.
   Application requests and agent recovery wait until the update commits.
@@ -634,6 +635,36 @@ before execution; there is no silent legacy alias.
   before restoring its predecessor and database checkpoint. Process-owned locks
   prevent two hosts or updaters from writing at once. The updater exits after
   activation or rollback; it is not a permanent service.
+- A machine that starts asks the account for the team's Git key and its own
+  definition. While the account does not answer (it can't be reached, fails with
+  a 5xx, or says it is finishing an update) the machine asks again, 1 s later and
+  then twice as long each time, 30 s at most (`untilAnswered`, `account-wait.ts`).
+  Only a refusal ends the start. The host records the wait in
+  `host-waiting.json`, and neither it nor the updater counts it as a failed
+  start; `gitspace machine status` shows it, and `gitspace machine stop` ends it.
+- The updater goes back when the candidate waited for 15 minutes. That says
+  nothing about the release, so the machine tries it again and reports it as
+  failed the third time in a row. The way back is repeated, up to a minute apart,
+  until the predecessor runs.
+- Up to rc.130 an update ran in the updater of the release it went to; now it
+  runs in that of the release that runs, so going back never depends on a former
+  release's updater. The cost: what a release changes in its updater applies from
+  the update after it. The machine can't pick the newer of the two: a release's
+  record says when the account got it, not how old it is.
+- The updater writes the new release's files to the disk before it stops
+  anything. A host refuses every request while an update is pending, so it looks
+  every 10 s whether an updater still holds the update lock. When none does, the
+  host the update started starts its own generation's (`replaceGoneUpdater`),
+  which finishes the update once this host serves and goes back when it fails; the
+  host the update was to replace drops the update, and its machine reports it
+  (`machineUpdatePending`). An updater that is killed between stopping the one and
+  starting the other leaves nothing running until `gitspace machine start`.
+- After an account release, a Durable Object can run the former code for some
+  minutes. What a machine asks is then answered at once from the methods that
+  code has (`onEitherRelease`, `release-worker.ts`), logged as
+  `answered_from_previous_release`. A method a machine's request needs is added
+  with such an older way, and one that former Workers call stays, because a team
+  can go back to an earlier release.
 - The first upgrade authenticates the old parent process before handing off.
   Native installations retain their original distribution bytes and select a
   derived bootstrap that loads the committed application. Provider installations

@@ -69,13 +69,16 @@ describe('signed route failures', () => {
     expect(await env.DATA.head(`users/${userId}/${key}`)).toBeNull();
   });
 
-  it('answers a control request whose Durable Object failed transiently with a retryable 503', async () => {
+  it('asks a Durable Object that failed transiently again, and answers a retryable 503 while it keeps failing', async () => {
     const userId = await enroll();
     const control = () => worker.fetch(new Request('https://auth.test/v1/control', {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify(createSignedControlRequest({ userId, machineId: 'publisher', operation: 'catalog.machine.list', payload: {}, signingPrivateKey })),
     }), env);
-    const listing = vi.spyOn(FleetCatalogDO.prototype, 'listMachines').mockRejectedValueOnce(Object.assign(new Error('Durable Object reset because its code was updated.'), { retryable: true }));
+    const failure = Object.assign(new Error('Durable Object reset because its code was updated.'), { retryable: true });
+    const listing = vi.spyOn(FleetCatalogDO.prototype, 'listMachines').mockRejectedValueOnce(failure);
+    expect((await control()).status).toBe(200);
+    listing.mockRejectedValue(failure);
     const reset = await control();
     expect([reset.status, await reset.json()]).toEqual([503, { status: 'error', error: { code: 'CONTROL_UNAVAILABLE', message: 'The control request failed; try again' } }]);
     // An error the object raised about the request itself stays a 400.

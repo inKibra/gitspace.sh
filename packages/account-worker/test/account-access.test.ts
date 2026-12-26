@@ -425,11 +425,10 @@ describe('account lifecycle authorization', () => {
     const materialize = async (use: Record<string, unknown>) => (await SELF.fetch('https://auth.test/v1/control', {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(a.signed('secrets.materialize', { projectId, workspaceId: null, names: ['TOKEN'], ...use })),
     })).json();
-    // Its own setup run names no one; a run someone asked for names them, as the cloud sent it.
+    // Its run names no one, or who asked for it, as the cloud sent it.
     const place = { projectId, workspaceId: projectId };
     await giveWork('machine', projectId);
     for (const principalId of [a.userId, 'p-stranger']) await sendRun('machine', place, principalId);
-    await env.SPACE_AUTHORITY.getByName(`${a.userId}:${projectId}`).mutateLifecycleState(place, { op: 'claim', runId: 'setup', phase: 'machine/prepare', profile: 'base', executionHashes: [], generation: null, rerun: false }, { machineId: 'machine', actorId: 'machine', kind: 'machine', lifecycleControl: false });
     // A team machine that names no one: the account's own run, as before rules.
     expect(await materialize({})).toEqual({ status: 'ok', value: { TOKEN: 'machine-secret-value' } });
     expect(await materialize({ principalId: a.userId, channel: 'script', purpose: 'workspace/materialize' })).toEqual({ status: 'ok', value: { TOKEN: 'machine-secret-value' } });

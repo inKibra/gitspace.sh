@@ -70,7 +70,7 @@ export function HandleProvider({ children }: { children: ReactNode }) {
     claim: (workspaceId) => holdersAfter(rpcClient.workspace.handle.claim({ workspaceId })),
     release: (workspaceId) => holdersAfter(rpcClient.workspace.handle.release({ workspaceId })),
   } : null, [viewer?.principalId, viewer?.owner.name, people, projects]);
-  const refusals = useMemo(() => directory && api && people.enforced ? (workspaceId: string, holders: readonly string[]) => machineRefusals(directory, api, workspaceId, holders) : null, [directory, api, people.enforced]);
+  const refusals = useMemo(() => directory && api && viewer && people.enforced ? (workspaceId: string, holders: readonly string[]) => machineRefusals(directory, { ...api, accountRole: viewer.accountRole }, workspaceId, holders) : null, [directory, api, viewer?.accountRole, people.enforced]);
   return <HandleContext.Provider value={api}><MachineRefusalsContext.Provider value={refusals}>{children}</MachineRefusalsContext.Provider></HandleContext.Provider>;
 }
 

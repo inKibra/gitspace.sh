@@ -108,6 +108,8 @@ import {
   machineProtocolInputSchema,
   launchProgressSchema,
   launcherStartedInputSchema,
+  FRONTEND_RELEASE_HEADER,
+  FRONTEND_RELEASES_BEHIND_HEADER,
   WORKER_VERSION_HEADER,
   type DeploymentStatus,
   type ReleaseTarget,
@@ -149,15 +151,15 @@ import { accountHost, InstallManagedReleases, NO_CLOUD_MACHINES, requireLaunchab
 import { accountDistributionResponse } from './distribution.js';
 import { admitPortableRelease } from './portable-release.js';
 import { CHANNEL_PREFIX, publishedFrontendTreeHash, publishedRelease, publishedStageInput, releaseFile } from './channel.js';
-import { acrossRelease, deployReleaseWorker, ReleaseUpdatingError, restartObjectsForRelease } from './release-worker.js';
+import { acrossRelease, deployReleaseWorker, objectFailed, onEitherRelease, ReleaseUpdatingError, repeatedRead, restartObjectsForRelease } from './release-worker.js';
 import { creditRefusalSentence, GITSPACE_PROVIDER, type CreditsOffer } from '@gitspace/protocol/credits';
 import { aiOffers, offeredChatModels } from './ai-offer.js';
 import { refreshProjectRemote } from './project-remote.js';
 import { forwardTunnelRequest, tunnelTarget } from './relay-request.js';
 import { accountAccessResponse, accountStatus, activeAccount, authorizeControl } from './account-access.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, DeviceVerifier, invalidateDeviceAuthority, withDeviceAuthority, type DeviceRegistrySnapshot, type MachineCredential, type PrincipalRecord } from './device-authority.js';
-import { MACHINE_ACCESS_DENIED, admitMachine, machineCallers, machineRefusalResponse, machineStanding, ownerAccountRefusal, ownerProjectRefusal, refuseMachine, type AdmittedMachine } from './machine-access.js';
-import { hasWork, noWork } from './team-machine-access.js';
+import { MACHINE_ACCESS_DENIED, MachineRefusal, admitMachine, machineCallers, machineRefusalResponse, machineStanding, ownerAccountRefusal, ownerProjectRefusal, recordFailedAsk, recordMachineRefusal, refuseMachine, refusedThere, type AdmittedMachine } from './machine-access.js';
+import { hasWork, noWork, wasAsked } from './team-machine-access.js';
 import { machineSecretRefusal } from './machine-secret-use.js';
 import { assertExecutionHashes } from './lifecycle-approvals.js';
 import { hostnameServesWorkspace } from './service-access.js';
@@ -182,6 +184,7 @@ import {
   machineAppliedInputSchema,
   machineChannelAppliedInputSchema,
   ReleaseNotFoundError,
+  type FrontendRelease,
   type LaunchResult,
 } from './tenant-releases.js';
 import { BudgetedDurableObject, WORKER_VERSION } from './storage-quarantine.js';
@@ -5173,10 +5176,16 @@ export async function checkCanonicalHead(env: Env, userId: string): Promise<Depl
   return readTenantDeployment(env, userId);
 }
 
+/** Whether the machine cleans a checkout up there (`FleetCatalogDO.beginMachineCleanups`); a catalog on a release that
+ * does not record it takes it to. */
+async function machineCleaning(env: Env, machineId: string, projectId: string, workspaceId: string | null): Promise<boolean> {
+  return onEitherRelease<boolean>(() => accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).machineCleaning(machineId, projectId, workspaceId), () => true);
+}
+
 /** Refuses a team machine a stage or launch of `sha` unless it is the release of a launch someone asked it for
  * (`FleetCatalogDO.claimMachineLaunch`); null when it may go on. */
 async function launchRefusal(env: Env, machine: AdmittedMachine, request: SignedControlRequest, sha: string): Promise<Response | null> {
-  if (machine.owner !== null || await acrossRelease(() => accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).claimMachineLaunch(machine.id, sha))) return null;
+  if (machine.owner !== null || await onEitherRelease<boolean>(() => accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).claimMachineLaunch(machine.id, sha), () => true)) return null;
   return refuseMachine(env, machine, request, `${machine.label} was asked to launch another release than ${sha.slice(0, 12)}, and may launch only that one.`);
 }
 
@@ -5284,13 +5293,14 @@ async function releaseFrontendResponse(request: Request, env: Env, pathname: str
     path = 'index.html';
     object = await releaseFile(env, ownerId, `${frontend.keyPrefix}/${path}`, method);
   }
-  let servedBy = frontend.sha;
+  let servedBy = frontend.sha, behind = 0;
   if (!object && path.startsWith('assets/')) {
     // A tab opened before the last release loads parts by that release's names, each named after its content.
-    for (const former of await acrossRelease(() => tenantReleases(env, ownerId).formerFrontends(FORMER_FRONTENDS))) {
+    for (const [index, former] of (await onEitherRelease<FrontendRelease[]>(() => tenantReleases(env, ownerId).formerFrontends(FORMER_FRONTENDS), () => [])).entries()) {
       object = await releaseFile(env, ownerId, `${former.keyPrefix}/${path}`, method);
       if (!object) continue;
       servedBy = former.sha;
+      behind = index + 1;
       break;
     }
   }
@@ -5302,7 +5312,8 @@ async function releaseFrontendResponse(request: Request, env: Env, pathname: str
     'cache-control': path.startsWith('assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
     etag: object.etag,
     [WORKER_VERSION_HEADER]: WORKER_STAMP.version,
-    'x-gitspace-frontend-release': servedBy,
+    [FRONTEND_RELEASE_HEADER]: servedBy,
+    [FRONTEND_RELEASES_BEHIND_HEADER]: String(behind),
   });
   if (object.size !== null) headers.set('content-length', String(object.size));
   return new Response(object.body, { headers });
@@ -5469,14 +5480,18 @@ async function dataObjectResponse(request: Request, env: Env, keyFromPath: strin
   if (authorized.status === 'error') return accountAccessResponse(authorized)!;
   const admitted = await admitMachine(env, signed);
   if (admitted.status === 'error') return machineRefusalResponse(admitted.error, signed.operation);
+  const machine = admitted.value;
   if (diagnostics) diagnostics.stage = 'validate';
   if (keyFromPath.startsWith(CHANNEL_PREFIX)) return publishedDataObjectResponse(env, signed, keyFromPath);
   if (keyFromPath.startsWith('releases/') || /^(?:objects|natives)\/sha256\/[a-f0-9]{64}$/u.test(keyFromPath)) {
     return releaseDataObjectResponse(request, env, signed, keyFromPath, objectKey, diagnostics);
   }
   const namespace = tenantNamespace(keyFromPath);
-  if (!namespace || signed.userId !== env.ACCOUNT_ID) return dataError(400, 'OBJECT_NAMESPACE_REFUSED', 'The object name is outside every storage namespace');
-  const denied = await dataScopeDenied(env, signed, namespace);
+  if (!namespace || signed.userId !== env.ACCOUNT_ID) {
+    recordMachineRefusal(env, machine, signed, 'The object name is outside every storage namespace');
+    return dataError(400, 'OBJECT_NAMESPACE_REFUSED', 'The object name is outside every storage namespace');
+  }
+  const denied = await dataScopeRefusal(env, machine, signed, namespace);
   if (denied) return denied;
   try {
     return await tenantDataObjectResponse(request, env, signed, keyFromPath, namespace.scope, diagnostics);
@@ -5486,16 +5501,21 @@ async function dataObjectResponse(request: Request, env: Env, keyFromPath: strin
   }
 }
 
-/** Whether this machine may touch the scope a name's namespace maps to. LFS objects belong to a live project and are
- * written only under a durable publication pin; workspace objects need this machine's live checkout of the workspace.
- * A drive request names the workspace its machine is attached to: that workspace's own drive is writable, and it reads
- * the drives its sessions read (a worktree its project's base drive, the base its worktrees' drives). */
-async function dataScopeDenied(env: Env, signed: SignedControlRequest, namespace: TenantNamespace): Promise<Response | null> {
+/** Refuses a machine the scope a name's namespace maps to, and records why; null when it may touch it. LFS objects belong
+ * to a live project and are written only under a durable publication pin; workspace objects need this machine's live
+ * checkout of the workspace. A drive request names the workspace its machine is attached to: that workspace's own drive
+ * is writable, and it reads the drives its sessions read (a worktree its project's base drive, the base its worktrees'
+ * drives). */
+async function dataScopeRefusal(env: Env, machine: AdmittedMachine, signed: SignedControlRequest, namespace: TenantNamespace): Promise<Response | null> {
+  const refuse = (message: string, status = 403, code = 'DATA_SCOPE_DENIED'): Response => {
+    recordMachineRefusal(env, machine, signed, message);
+    return dataError(status, code, message);
+  };
   const write = DATA_WRITE_OPERATIONS[signed.operation] === true;
   if (namespace.kind === 'lfs') {
     const authority = accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${namespace.projectId}`);
     const project = await authority.getProject();
-    if (!project || project.id !== namespace.projectId || project.lifecycle === 'deleting') return dataError(403, 'DATA_SCOPE_DENIED', 'LFS project is unavailable');
+    if (!project || project.id !== namespace.projectId || project.lifecycle === 'deleting') return refuse('LFS project is unavailable');
     const publishes = signed.operation === 'data.put' || signed.operation === 'data.multipart.create';
     if (publishes && signed.payload.hash !== `sha256:${namespace.oid}`) return dataError(400, 'INVALID_OBJECT_METADATA', 'An LFS object is named by the SHA-256 of its bytes');
     if ((publishes || signed.operation === 'data.multipart.complete') && !await authority.lfsObjectAccess(namespace.oid)) {
@@ -5508,20 +5528,20 @@ async function dataScopeDenied(env: Env, signed: SignedControlRequest, namespace
   try {
     const access = await requireWorkspaceAccess(env, env.ACCOUNT_ID, workspace, write);
     const attachments = await access.authority.runtimeAttachmentRecords(workspace);
-    if (!attachments.some(item => item.machineId === signed.machineId && item.state !== 'detached')) return dataError(403, 'DATA_SCOPE_DENIED', 'This machine has no checkout of the workspace');
+    if (!attachments.some(item => item.machineId === signed.machineId && item.state !== 'detached')) return refuse('This machine has no checkout of the workspace');
   } catch {
-    return dataError(403, 'DATA_SCOPE_DENIED', 'The workspace is unavailable to this machine');
+    return refuse('The workspace is unavailable to this machine');
   }
   const { projectId, workspaceId }: { projectId: string; workspaceId: string } = workspace;
   // A drive file streamed before its digest was known is written by the account alone.
-  if (write && namespace.kind === 'drive' && namespace.named === 'id') return dataError(400, 'OBJECT_NAMESPACE_REFUSED', 'Drive objects named by an upload id are read only');
+  if (write && namespace.kind === 'drive' && namespace.named === 'id') return refuse('Drive objects named by an upload id are read only', 400, 'OBJECT_NAMESPACE_REFUSED');
   if (namespace.kind === 'space' || namespace.workspaceId === workspaceId) return null;
   if (!write && namespace.workspaceId === projectId) return null;
   if (!write && workspaceId === projectId) {
     const definition = await accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${projectId}`).getWorkspace(namespace.workspaceId);
     if (definition?.projectId === projectId) return null;
   }
-  return dataError(403, 'DATA_SCOPE_DENIED', 'This workspace cannot reach that drive');
+  return refuse('This workspace cannot reach that drive');
 }
 
 /** Tenant objects carry plaintext both ways; the store encrypts them at rest under `scope`'s key and verifies whole reads. */
@@ -6631,14 +6651,12 @@ const worker = {
     }
     if (url.pathname === '/v1/control' && request.method === 'POST') {
       let signedControl: SignedControlRequest | null = null;
+      let admittedMachine: AdmittedMachine | null = null;
       try {
         if (diagnostics) diagnostics.stage = 'parse';
         const body = signedControlRequestSchema.parse(await readBoundedJson(request));
         signedControl = body;
         recordSyncRequestParsed(diagnostics, body);
-        if (body.operation === 'catalog.machine.put' && body.payload.id !== body.machineId) {
-          return Response.json({ status: 'error', error: { code: 'MACHINE_FLEET_CONTROL_DENIED', message: 'A machine credential may only report its own machine.' } }, { status: 403, headers: { 'cache-control': 'no-store' } });
-        }
         // A cleared shell's values (`runtime.dispatch.secrets`) and a script run's (`runtime.script.secrets`) are plaintext
         // secrets, as a materialize is.
         const capability = body.operation === 'secrets.materialize' || body.operation === 'runtime.dispatch.secrets' || body.operation === 'runtime.script.secrets' ? 'credential.access'
@@ -6660,7 +6678,11 @@ const worker = {
         if (authorized.status === 'error') return accountAccessResponse(authorized)!;
         const admitted = await admitMachine(env, body);
         if (admitted.status === 'error') return machineRefusalResponse(admitted.error, body.operation);
-        const machine = admitted.value;
+        const machine = admittedMachine = admitted.value;
+        if (body.operation === 'catalog.machine.put' && body.payload.id !== machine.id) {
+          recordMachineRefusal(env, machine, body, 'A machine credential may only report its own machine.');
+          return Response.json({ status: 'error', error: { code: 'MACHINE_FLEET_CONTROL_DENIED', message: 'A machine credential may only report its own machine.' } }, { status: 403, headers: { 'cache-control': 'no-store' } });
+        }
         if (body.operation.startsWith('runtime.')) {
           // A Durable Object that fails or resets answers only "internal error; reference = …"; the operation and
           // workspace are logged here so the failure can be found.
@@ -6720,7 +6742,8 @@ const worker = {
           let value: unknown;
           switch (body.operation) {
             case 'deploy.machineProtocol':
-              value = await releases.machineProtocol(body.machineId, machineProtocolInputSchema.parse(body.payload));
+              // What a machine reports of itself is the same each time.
+              value = await repeatedRead(() => tenantReleases(env, body.userId).machineProtocol(body.machineId, machineProtocolInputSchema.parse(body.payload)));
               break;
             case 'deploy.stage': {
               const input = stageReleaseInputSchema.parse(body.payload);
@@ -6740,13 +6763,13 @@ const worker = {
               await ensureDefaultRelease(env, body.userId);
               // A machine reads no `machineExecution`, and one on an older release parses it in names status no
               // longer sends (`state`/`releaseSha`), so machines get none.
-              value = machineDeploymentStatusSchema.parse(await releases.status(body.userId, await runningWorkerVersion(accountHost(env), body.userId), body.machineId));
+              value = machineDeploymentStatusSchema.parse(await repeatedRead(async () => tenantReleases(env, body.userId).status(body.userId, await runningWorkerVersion(accountHost(env), body.userId), body.machineId)));
               break;
             case 'deploy.launchProgress': {
               const progress = launchProgressSchema.parse(body.payload);
-              const asked = machine.owner !== null || machine.tasks.some(task => task.kind === 'launch');
+              const asked = machine.owner !== null || wasAsked(machine, (task) => task.kind === 'launch');
               if (await releases.recordLaunchProgress(body.machineId, progress, asked) === false) return refuseMachine(env, machine, body, `Nobody asked ${machine.label} for this launch, so its progress is not recorded.`);
-              if (machine.owner === null && progress.status !== 'running') await accountObject(env.FLEET_CATALOG, body.userId).endMachineTask(machine.id, { kind: 'launch', projectId: null, ref: progress.launchId });
+              if (machine.owner === null && progress.status !== 'running') await onEitherRelease<void>(() => accountObject(env.FLEET_CATALOG, body.userId).endMachineTask(machine.id, { kind: 'launch', projectId: null, ref: progress.launchId }), () => {});
               value = null;
               break;
             }
@@ -6759,7 +6782,7 @@ const worker = {
             case 'deploy.launcherStarted': {
               const started = launcherStartedInputSchema.parse(body.payload);
               await releases.launcherStarted(body.machineId, started);
-              if (machine.owner === null) await acrossRelease(() => accountObject(env.FLEET_CATALOG, body.userId).endMachineLaunchesBefore(machine.id, Date.parse(started.startedAt)));
+              if (machine.owner === null) await onEitherRelease<void>(() => accountObject(env.FLEET_CATALOG, body.userId).endMachineLaunchesBefore(machine.id, Date.parse(started.startedAt)), () => {});
               value = null;
               break;
             }
@@ -6801,7 +6824,7 @@ const worker = {
           const connections = userMcpConnections(env, owner);
           if (owner !== body.userId) {
             const pinned = await connections.get(owner, String(body.payload.connectionId ?? ''));
-            if (pinned?.target.kind !== 'machine' || pinned.target.machineId !== body.machineId) throw new Error('A machine reaches a person\'s MCP connection only while it is pinned to that machine');
+            if (pinned?.target.kind !== 'machine' || pinned.target.machineId !== body.machineId) throw new MachineRefusal('A machine reaches a person\'s MCP connection only while it is pinned to that machine');
           } else if (machine.owner !== null) {
             // As in the web app, anyone reads a team connection and only the first Owner their own. A connection pinned
             // to another machine runs only there, so only that machine reports on it.
@@ -6873,7 +6896,7 @@ const worker = {
                 principalId: use.principalId ?? machineOwner ?? body.userId, actor: { principalId: use.principalId ?? SYSTEM_ACTOR, via: null, deviceId: body.machineId }, machineOwner,
                 projectId, workspaceId, names, purpose: use.purpose,
                 ...(use.channel === 'connection' ? { channel: 'connection', team: use.team ?? (use.principalId === undefined || use.principalId === body.userId) } : { channel: 'script' }),
-              });
+              }).catch(refusedThere);
               break;
             default: throw new Error('Unsupported secret operation');
           }
@@ -6884,21 +6907,25 @@ const worker = {
           // The Git SSH identity is the team key, or on a person's or bot's own machine their own (TEAMS-DESIGN §7, P5);
           // the first Owner's own is apart from the team's (`personalObjectName`).
           const owner = machine.owner?.principalId;
-          const identitySettings = owner === undefined ? accountObject(env.USER_SETTINGS, body.userId) : principalObject(env.USER_SETTINGS, personalObjectName(body.userId, owner));
+          const identitySettings = () => owner === undefined ? accountObject(env.USER_SETTINGS, body.userId) : principalObject(env.USER_SETTINGS, personalObjectName(body.userId, owner));
           let value: unknown;
           switch (body.operation) {
             case 'settings.get':
-              value = await principalObject(env.USER_SETTINGS, owner ?? body.userId).get(body.machineId);
+              value = await repeatedRead(() => principalObject(env.USER_SETTINGS, owner ?? body.userId).get(body.machineId));
               break;
             case 'settings.git.get':
-              value = await identitySettings.getGitIdentity();
+              value = await repeatedRead(() => identitySettings().getGitIdentity());
               break;
             case 'settings.git.update': {
               const update = gitIdentityUpdateSchema.parse(body.payload);
               // A team machine stores the team's key only while there is none: the conflict has it read the one there is.
-              const stored = owner === undefined ? await identitySettings.getGitIdentity() : null;
-              if (stored) throw new SettingsRevisionConflict('user-settings', update.expectedGeneration, stored.generation);
-              const result = await identitySettings.updateGitIdentity(body.machineId, update);
+              const stored = owner === undefined ? await identitySettings().getGitIdentity() : null;
+              if (stored) {
+                // Asking to replace the key there is takes knowing its generation; a machine that made one at the same time does not.
+                if (update.expectedGeneration === stored.generation) recordMachineRefusal(env, machine, body, 'The team has an SSH key already, and a machine does not replace it.');
+                throw new SettingsRevisionConflict('user-settings', update.expectedGeneration, stored.generation);
+              }
+              const result = await identitySettings().updateGitIdentity(body.machineId, update);
               if (result.status === 'conflict') throw new SettingsRevisionConflict(result.resource, result.expected, result.actual);
               value = result.value;
               break;
@@ -6931,19 +6958,26 @@ const worker = {
                 value = await space.getLifecycleRunLog(identity, String(body.payload.runId ?? ''), Number(body.payload.offset ?? 0));
                 break;
               }
+              // A team machine that is not attached to the workspace reads and ends its own runs there, and no more.
+              const attached = machine.owner !== null || hasWork(machine, projectId, spaceId);
+              const wasHere = async () => (await space.runtimeAttachmentRecords({ projectId, workspaceId: spaceId })).some((item) => item.machineId === machine.id) ? 'attached' : null;
+              const released = async (cleaning: boolean) => attached ? 'attached' : onEitherRelease<LifecycleState | 'attached' | null>(() => space.releasedLifecycleState({ ...identity, machineId: machine.id, cleaning }), wasHere);
               let state: LifecycleState;
-              if (body.operation === 'project.environment.get') state = await space.currentLifecycleState(identity);
-              else {
+              if (body.operation === 'project.environment.get') {
+                const left = await released(!attached && await machineCleaning(env, machine.id, projectId, spaceId));
+                if (left === null) return refuseMachine(env, machine, body, noWork(machine, 'workspace'));
+                if (left !== 'attached') { value = left; break; }
+                state = await space.currentLifecycleState(identity);
+              } else {
                 const input = LifecycleMutationSchema.parse(body.payload.input);
+                const left = await released(false);
+                if (left !== 'attached' && !('runId' in input && left?.runs.some(run => run.id === input.runId))) return refuseMachine(env, machine, body, noWork(machine, 'workspace'));
                 // A script's or check's hash is what a person approves, so it is computed here from the content sent.
                 if (input.op === 'configure') await assertExecutionHashes(input.executions ?? []);
-                if (input.op === 'cancel') {
-                  // Its own run stops with the role that started it; another machine's, with the role the web app asks for,
-                  // or where a team machine is attached.
+                if (input.op === 'cancel' && machine.owner !== null) {
+                  // Its own run stops with the role that started it; another machine's, with the role the web app asks for.
                   const run = (await space.getLifecycleState(identity)).runs.find(item => item.id === input.runId);
-                  const why = run === undefined || run.machineId === machine.id ? null
-                    : machine.owner !== null ? await ownerProjectRefusal(env, machine.owner, projectId, 'environment.approve')
-                    : hasWork(machine, projectId, spaceId) ? null : noWork(machine, 'workspace');
+                  const why = run === undefined || run.machineId === machine.id ? null : await ownerProjectRefusal(env, machine.owner, projectId, 'environment.approve');
                   if (why !== null) return refuseMachine(env, machine, body, why);
                 }
                 const online = input.op === 'claim'
@@ -6959,7 +6993,11 @@ const worker = {
                   attachment,
                 });
                 const result = await space.mutateLifecycleState(identity, input, { machineId: body.machineId, actorId: body.machineId, kind: 'machine', lifecycleControl: false, ...(input.op === 'claim' && input.attachment && attachment ? { attachment: input.attachment } : {}) });
-                if (result.status === 'error') return Response.json({ status: 'error', error: result.failure }, { status: 409 });
+                if (result.status === 'error') {
+                  recordFailedAsk(env, machine, body, result.failure);
+                  return Response.json({ status: 'error', error: result.failure }, { status: 409 });
+                }
+                if (left !== 'attached') { value = await released(false); break; }
                 state = result.state;
               }
               state.values.global = await projects.getEnvironmentValues();
@@ -6987,7 +7025,9 @@ const worker = {
               value = current && (current.snapshot.signedCallers ?? []);
               break;
             }
+            // A time a team machine reads where it is attached, or cleans a checkout up.
             case 'project.environment.retired':
+              if (machine.owner === null && !hasWork(machine, projectId) && !await machineCleaning(env, machine.id, projectId, null)) return refuseMachine(env, machine, body, noWork(machine, 'project'));
               value = await acrossRelease(() => authority.lifecycleRetiredAt());
               break;
             case 'project.workspaces.list':
@@ -7004,12 +7044,13 @@ const worker = {
             case 'project.routes.pin': {
               const input = hostedServiceRouteSchema.omit({ updatedAt: true }).parse(body.payload.route);
               const ingress = new URL(input.ingress);
-              if (input.machineId !== body.machineId || !input.hostname.endsWith(hostedServiceSuffix(domainsFromSettings(env), env.TENANT_ID)) || ingress.protocol !== 'http:' || ingress.hostname !== '127.0.0.1' || Number(ingress.port) !== input.port || ingress.pathname !== '/' || ingress.search || ingress.username || ingress.password) throw new Error('Invalid tenant service route');
+              if (input.machineId !== body.machineId || !input.hostname.endsWith(hostedServiceSuffix(domainsFromSettings(env), env.TENANT_ID)) || ingress.protocol !== 'http:' || ingress.hostname !== '127.0.0.1' || Number(ingress.port) !== input.port || ingress.pathname !== '/' || ingress.search || ingress.username || ingress.password) throw new MachineRefusal('Invalid tenant service route');
               const workspace = (await authority.listWorkspaces()).find(item => item.id === input.workspaceId);
-              if (!workspace) throw new Error('Service workspace does not belong to this project');
-              if (!hostnameServesWorkspace(env, input.hostname, input.workspaceId)) throw new Error(`${input.hostname} is not a URL of this workspace`);
+              if (!workspace) throw new MachineRefusal('Service workspace does not belong to this project');
+              if (!hostnameServesWorkspace(env, input.hostname, input.workspaceId)) throw new MachineRefusal(`${input.hostname} is not a URL of this workspace`);
               // A machine serves only workspaces it is attached to: one detached since keeps its service running, and its renewals end here.
-              if (!await acrossRelease(() => accountObject(env.FLEET_CATALOG, body.userId).machineAttached(body.machineId, input.workspaceId))) throw new Error(`${machine.label} is not attached to this workspace. Whoever holds the workspace can attach it on the workspace’s page.`);
+              const fleet = accountObject(env.FLEET_CATALOG, body.userId);
+              if (!await onEitherRelease<boolean>(() => fleet.machineAttached(body.machineId, input.workspaceId), () => machine.workspaces.some((held) => held.workspaceId === input.workspaceId))) throw new MachineRefusal(`${machine.label} is not attached to this workspace. Whoever holds the workspace can attach it on the workspace’s page.`);
               const route = { ...input, updatedAt: new Date().toISOString() };
               const registry = env.HOSTED_ROUTES.getByName(route.hostname);
               const leased = body.operation === 'project.routes.pin'
@@ -7042,16 +7083,16 @@ const worker = {
             // project mirrors which URLs to end at archive or delete.
             case 'project.routes.ingress': {
               const input = HostedIngressRegistrationSchema.parse(body.payload);
-              if (input.projectId !== projectId) throw new Error('Signed caller registration names another project');
+              if (input.projectId !== projectId) throw new MachineRefusal('Signed caller registration names another project');
               if (!(await authority.listWorkspaces()).some(item => item.id === input.workspaceId && item.archivedAt === null)) throw new Error('Signed callers are registered only on an active workspace of this project');
               const current = await acrossRelease(() => authority.currentEnvironment());
               const state = await accountObject(env.SPACE_AUTHORITY, `${body.userId}:${input.workspaceId}`).getLifecycleState({ projectId, workspaceId: input.workspaceId });
               const run = state.runs.find(item => item.id === input.runId);
               const registering = run?.phase === 'cloud/provision' || run?.phase === 'workspace/materialize' || (current !== null && run?.phase === 'machine/prepare');
-              if (!run || run.machineId !== body.machineId || run.status !== 'running' || !registering) throw new Error(current === null ? 'Signed callers are registered only by this machine\'s running provision or materialize run' : 'Signed callers are registered only by this machine\'s running machine/prepare, provision or materialize run');
-              if (current !== null && input.ingress !== serviceIngressGroupsContent(current.snapshot.signedCallers ?? [])) throw new Error(`Signed caller routes are not the Signed callers of the project’s current Environment revision (${current.n})`);
+              if (!run || run.machineId !== body.machineId || run.status !== 'running' || !registering) throw new MachineRefusal(current === null ? 'Signed callers are registered only by this machine\'s running provision or materialize run' : 'Signed callers are registered only by this machine\'s running machine/prepare, provision or materialize run');
+              if (current !== null && input.ingress !== serviceIngressGroupsContent(current.snapshot.signedCallers ?? [])) throw new MachineRefusal(`Signed caller routes are not the Signed callers of the project’s current Environment revision (${current.n})`);
               const approved = await executionHash({ kind: 'ingress', command: input.ingress });
-              if (!state.approvals.some(approval => approval.executionHash === approved)) throw new Error('Signed caller routes are not approved');
+              if (!state.approvals.some(approval => approval.executionHash === approved)) throw new MachineRefusal('Signed caller routes are not approved');
               const declared = new Map(parseServiceIngressContent(input.ingress).map(group => [`${group.service} ${group.port}`, group.routes]));
               const registrations = input.registrations.flatMap(item => {
                 const routes = declared.get(`${item.service} ${item.port}`);
@@ -7060,9 +7101,9 @@ const worker = {
               const named = new Set(input.registrations.map(item => `${item.service} ${item.port}`));
               const hostnames = input.registrations.map(item => item.hostname);
               if (registrations.length !== input.registrations.length || named.size !== registrations.length || named.size !== declared.size) throw new Error('Signed callers register each declared service port once');
-              if (new Set(hostnames).size !== hostnames.length || hostnames.some(hostname => hostedServiceUrlKind(hostname) !== 'workspace' || !hostname.endsWith(hostedServiceSuffix(domainsFromSettings(env), env.TENANT_ID)))) throw new Error('Signed callers are registered on distinct workspace URLs');
+              if (new Set(hostnames).size !== hostnames.length || hostnames.some(hostname => hostedServiceUrlKind(hostname) !== 'workspace' || !hostname.endsWith(hostedServiceSuffix(domainsFromSettings(env), env.TENANT_ID)))) throw new MachineRefusal('Signed callers are registered on distinct workspace URLs');
               const foreign = hostnames.find(hostname => !hostnameServesWorkspace(env, hostname, input.workspaceId));
-              if (foreign !== undefined) throw new Error(`${foreign} is not a URL of this workspace`);
+              if (foreign !== undefined) throw new MachineRefusal(`${foreign} is not a URL of this workspace`);
               const mirrored = await authority.addHostedIngress(input.workspaceId, hostnames);
               const registeredAt = new Date().toISOString();
               await Promise.all(registrations.map(item => env.HOSTED_ROUTES.getByName(item.hostname).registerIngress(body.userId, input.workspaceId, item.routes, item.credentials ?? null, registeredAt)));
@@ -7104,10 +7145,11 @@ const worker = {
           let value: unknown;
           switch (body.operation) {
             case 'catalog.machine.put': value = await catalog.reportMachine(catalogMachinePayload(body.payload)); break;
-            // Native startup reads this snapshot before readiness; provider reconciliation would wait on startup itself.
+            // Native startup reads this snapshot before readiness; provider reconciliation would wait on startup itself. A
+            // machine that starts ends on any failure, so an object that restarts meanwhile is asked again, as for its Git key.
             case 'catalog.machine.list': {
               const { owner } = machine;
-              const machines = await catalog.listMachines();
+              const machines = await repeatedRead(() => accountObject(env.FLEET_CATALOG, body.userId).listMachines());
               value = owner === null ? machines : machines.filter(item => seesMachine(owner, item.owner));
               break;
             }
@@ -7121,6 +7163,7 @@ const worker = {
           diagnostics.caughtError = true;
           diagnostics.error = caughtErrorSummary(error);
         }
+        if (admittedMachine && signedControl) recordFailedAsk(env, admittedMachine, signedControl, error);
         if (error instanceof MachineDiscardRequired) return Response.json({ status: 'error', error: {
           _tag: error._tag, message: error.message, confirmation: error.confirmation, workspaces: error.workspaces,
         } }, { status: 409, headers: { 'cache-control': 'no-store' } });
@@ -7157,9 +7200,9 @@ const worker = {
         if (isStorageQuarantined(error)) {
           return Response.json({ status: 'error', error: { code: WORKSPACE_PAUSED_CODE, message: error instanceof Error ? error.message : String(error) } }, { status: 423 });
         }
-        // The Workers runtime marks Durable Object failures it caused (reset, overload, broken connection) with
-        // `retryable` or `overloaded`; the request itself was valid, so the caller may repeat it.
-        if (error instanceof Error && (('retryable' in error && error.retryable === true) || ('overloaded' in error && error.overloaded === true))) {
+        // An object that failed by itself, or runs another release than this Worker for the moment, decided nothing about
+        // the request: the request was valid, so the caller may repeat it.
+        if (objectFailed(error)) {
           console.error(JSON.stringify({ event: 'control_request_failed', operation: signedControl?.operation ?? null, machineId: signedControl?.machineId ?? null, ...caughtErrorSummary(error) }));
           return Response.json({ status: 'error', error: { code: 'CONTROL_UNAVAILABLE', message: 'The control request failed; try again' } }, { status: 503 });
         }
@@ -7188,12 +7231,17 @@ const worker = {
       if (denied) return denied;
       const result = await credentialVault(env, body.userId).getAccess(body);
       const status = result.status === 'ok' ? 200 : result.error.code.includes('UNAUTHORIZED') || result.error.code === 'REQUEST_EXPIRED' || result.error.code === 'INFERENCE_SCOPE_REQUIRED' ? 401 : 400;
+      const ask = { operation: 'credentials.access' };
+      if (result.status === 'error' && result.error.code === 'ACCESS_DENIED') recordMachineRefusal(env, { id: body.machineId, label: body.machineId }, ask, result.error.message);
       if (result.status === 'ok') {
         // Asked after the vault checked the signature: a refusal names the computer and its owner.
-        const standing = await machineStanding(env, body.machineId);
+        const standing = await machineStanding(env, body.machineId, ask);
         if (standing.status === 'error') return machineRefusalResponse(standing.error);
         const why = standing.value.owner === null ? null : ownerAccountRefusal(standing.value.owner, 'account.inference');
-        if (why !== null) return machineRefusalResponse({ code: MACHINE_ACCESS_DENIED, message: why });
+        if (why !== null) {
+          recordMachineRefusal(env, standing.value, ask, why);
+          return machineRefusalResponse({ code: MACHINE_ACCESS_DENIED, message: why });
+        }
       }
       return Response.json(result, { status, headers: { 'cache-control': 'no-store' } });
     } catch {

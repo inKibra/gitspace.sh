@@ -32,7 +32,7 @@ const directory = (role: keyof typeof DEFAULT_PROJECT_ROLES) => accountDirectory
   workspaces: [{ id: 'rye', projectId: 'bakery', kind: 'worktree', name: 'Rye menu', branch: 'rye', phase: 'code', sourceKind: 'base', sourceRef: 'main', lifecycle: 'active', goalId: null, revision: 1, archivedAt: null, createdAt: STAMP, updatedAt: STAMP }],
   placements: [], machines: [machine('team-mac'), machine('maya-laptop', 'p-maya'), machine('mina-laptop', 'p-mina')], projectRevisions: {},
 });
-const viewer = { principalId: 'p-maya', nameOf: (id: string) => id === 'p-maya' ? 'You' : NAMES[id] ?? 'Someone' };
+const viewer = { principalId: 'p-maya', accountRole: 'member' as const, nameOf: (id: string) => id === 'p-maya' ? 'You' : NAMES[id] ?? 'Someone' };
 const answers = (role: keyof typeof DEFAULT_PROJECT_ROLES, workspaceId: string, holders: string[]) => {
   const refusals = machineRefusals(directory(role), viewer, workspaceId, holders);
   return { change: refusals.change, start: ['team-mac', 'maya-laptop', 'mina-laptop'].map(refusals.start), letGo: ['team-mac', 'maya-laptop', 'mina-laptop'].map(refusals.letGo) };
@@ -50,6 +50,20 @@ it('says why, as the server does: the handle for every machine, and its owner’
   expect(answers('engineer', 'bakery', []).change).toBe('Riverbend Bakery is free: claim it first');
   // A workspace the directory does not have yet: the server decides.
   expect(answers('viewer', 'elsewhere', []).change).toBeNull();
+});
+
+it('says who may run checks and open a terminal: a holder, and on a machine not their own an Owner or Admin', () => {
+  const refusals = (accountRole: 'owner' | 'member', holders: string[], role: keyof typeof DEFAULT_PROJECT_ROLES = 'engineer') => {
+    const { drive, terminal } = machineRefusals(directory(role), { ...viewer, accountRole }, 'rye', holders);
+    return { drive, terminal: ['team-mac', 'maya-laptop', 'mina-laptop'].map(terminal) };
+  };
+  const role = 'Your team role (Member) can\'t manage team machines and browsers', held = 'Theo holds Rye menu: ask for the handle';
+  expect(refusals('member', ['p-maya'])).toEqual({ drive: null, terminal: [role, null, role] });
+  expect(refusals('member', ['p-theo'])).toEqual({ drive: held, terminal: [role, held, role] });
+  expect(refusals('owner', ['p-theo'])).toEqual({ drive: held, terminal: [held, held, held] });
+  expect(refusals('owner', ['p-maya'])).toEqual({ drive: null, terminal: [null, null, null] });
+  expect(refusals('owner', []).drive).toBe('Rye menu is free: claim it to prompt');
+  expect(refusals('member', ['p-maya'], 'viewer').drive).toContain('Your project role in Riverbend Bakery');
 });
 
 let container: HTMLDivElement;

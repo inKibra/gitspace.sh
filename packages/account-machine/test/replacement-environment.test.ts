@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, spyOn } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createDeploymentPlan, DeploymentJournal, hashArtifactPath } from '@gitspace/deployment';
+import { ACCOUNT_WAIT_EVENT } from '../src/account-wait.js';
 import { ReplacementEnvironment, environmentLaunchResponseSchema, environmentStatusSchema } from '../src/index.js';
 import { nativeHostAbi } from '@gitspace/deployment/manifest';
 import { GIT_LFS_DECLARATION, GIT_LFS_PATH, RIPGREP_DECLARATION, RIPGREP_PATH, nativeFileDigest } from '../../deployment/src/native-runtime.js';
@@ -518,6 +519,33 @@ describe('replacement environment host routes', () => {
     // This notification crosses the stable RPC proxy, proving admissions were restored.
     await environment.publishCodeVersion(hash);
   });
+
+  it('gives a generation that waits for the account more time after each ask, says so, and none to one that hangs', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gitspace-native-waits-'));
+    roots.push(root);
+    const environment = new ReplacementEnvironment({ id: 'waits', root, repositoryRoot: root, rpcPort: 0, webPort: 0, machineId: 'machine-a', controlToken: 'control-token', readyMs: 2_500 });
+    environments.push(environment);
+    /** Waits for the account three times, then serves, or hangs. Real time: it and the host's limit are two processes'. */
+    const generation = async (name: string, serves: boolean) => {
+      const path = join(root, name);
+      await nativeFixture(path);
+      await writeFile(join(path, 'machine.js'), `
+        for (let asks = 0; asks < 3; asks++) {
+          console.info(JSON.stringify({ event: ${JSON.stringify(ACCOUNT_WAIT_EVENT)}, what: 'the Git identity', why: 'asked ' + asks, againInMs: 1500 }));
+          await Bun.sleep(1_500);
+        }
+        await Bun.write(process.env.GITSPACE_ENVIRONMENT_ROOT + '/seen-${name}', await Bun.file(process.env.GITSPACE_ENVIRONMENT_ROOT + '/host-waiting.json').text());
+        const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: (request) => Response.json(new URL(request.url).pathname === '/__control/retire' ? { stopMode: 'replace' } : { status: 'ok' }) });
+        if (${serves}) console.log('GitSpace RPC ready at http://127.0.0.1:' + server.port + '/rpc');
+      `);
+      return environment.deploy({ artifacts: [{ entrypoint: 'machine-daemon', path, hash: await hashArtifactPath(path), dependsOn: [] }], releaseSha: name, revision: name, dirty: false });
+    };
+    await generation('patient', true);
+    expect(environment.status()).toMatchObject({ machineReleaseSha: 'patient' });
+    expect(JSON.parse(await readFile(join(root, 'seen-patient'), 'utf8'))).toMatchObject({ pid: process.pid, why: 'asked 2' });
+    expect(existsSync(join(root, 'host-waiting.json'))).toBe(false);
+    await expect(generation('hung', false)).rejects.toThrow('did not become ready within 2500ms');
+  }, 30_000);
 
   it('kills a retired predecessor that ignores SIGTERM past its grace, then starts the successor', async () => {
     const root = mkdtempSync(join(tmpdir(), 'gitspace-native-shutdown-'));

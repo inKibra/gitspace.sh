@@ -128,7 +128,7 @@ export function LiveEnvironment({ projectId, projectName, workspaceName, spaceId
       id: machine.id, name: fleet?.label ?? machine.id,
       status: !machine.status.online ? fleet?.state === 'sleeping' ? 'Paused' : 'Offline' : [where, !machine.ready ? 'starting' : machine.status.sync.outOfStep ? 'out of step' : 'online'].filter(Boolean).join(' · '),
       color: !machine.status.online ? 'dim' : machine.color,
-      online: machine.status.online, ready: machine.ready, setup: machine.status.setup, sync: machine.status.sync, kept: machine.status.kept, waiting: machine.status.waiting, detachRefusal: refusals.letGo(machine.id),
+      online: machine.status.online, ready: machine.ready, setup: machine.status.setup, sync: machine.status.sync, kept: machine.status.kept, waiting: machine.status.waiting, detachRefusal: refusals.letGo(machine.id), terminalRefusal: refusals.terminal(machine.id),
       runs: remote.lifecycle.runs.filter(run => run.machineId === machine.id).toSorted((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, 5)
         .map(run => ({ id: run.id, phase: run.phase, status: run.status, startedAt: run.startedAt, active: isLifecycleRunActive(run), terminalName: isLifecycleRunActive(run) && run.interactive ? run.terminalName : null })),
     };
@@ -139,7 +139,7 @@ export function LiveEnvironment({ projectId, projectName, workspaceName, spaceId
     configured: remote.lifecycle.bundleJson !== null || remote.executions.length > 0,
     notes: remote.effective.notes.join(' '),
     bindings: remote.lifecycle.bindings,
-    machines, changeRefusal: refusals.change,
+    machines, changeRefusal: refusals.change, driveRefusal: refusals.drive,
     attachable: snapshot ? (directory ?? []).filter(entry => !snapshot.attachments.some(attachment => attachment.state !== 'detached' && attachment.machineId === entry.id)).map(entry => ({ id: entry.id, label: `${entry.label} · ${entry.state}`, refusal: refusals.start(entry.id) })) : [],
     setupMachineId: machineId ?? null,
     // A retired workspace shows only the steps its project's machine profiles supply.

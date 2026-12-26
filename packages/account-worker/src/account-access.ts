@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { AccountRecord, AccountAuthorization } from './account-state.js';
 import type { CredentialVaultResult } from './application.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, deviceAuthority, deviceAuthorityUnavailable, withDeviceAuthority, type DeviceAuthorityView, type MachineCapability } from './device-authority.js';
-import { admitMachine, machineRefusalResponse } from './machine-access.js';
+import { admitMachine, machineRefusalResponse, recordMachineRefusal } from './machine-access.js';
 
 export type ActiveAccount = AccountRecord & { authorization: Extract<AccountAuthorization, { status: 'active' }> };
 
@@ -29,14 +29,17 @@ export function accountAccessResponse(result: CredentialVaultResult<unknown>): R
   return Response.json(result, { status, headers: { 'cache-control': 'private, no-store' } });
 }
 
-/** A machine's signed control request, checked against the cached registry, then the account. */
-export function authorizeControl(env: Env, request: SignedControlRequest, capability: MachineCapability, maxAgeMs = SIGNED_REQUEST_MAX_AGE_MS): Promise<CredentialVaultResult<{ machineId: string; generation: number }>> {
-  return withDeviceAuthority(env, (view, now) => {
+/** A machine's signed control request, checked against the cached registry, then the account. A key that lacks the
+ * capability is refused, which is recorded: its signature was right. */
+export async function authorizeControl(env: Env, request: SignedControlRequest, capability: MachineCapability, maxAgeMs = SIGNED_REQUEST_MAX_AGE_MS): Promise<CredentialVaultResult<{ machineId: string; generation: number }>> {
+  const result = await withDeviceAuthority(env, (view, now) => {
     const authorized = view.authorizeControl(request, capability, maxAgeMs, now);
     if (authorized.status === 'error') return authorized;
     const account = accountStatus(env, view, request.userId);
     return account.status === 'error' ? { ...account, miss: false } : authorized;
   });
+  if (result.status === 'error' && result.error.code === 'ACCESS_DENIED') recordMachineRefusal(env, { id: request.machineId, label: request.machineId }, request, result.error.message);
+  return result;
 }
 
 /** A control stream admitted at `generation` lives while that credential and the account stay current. */

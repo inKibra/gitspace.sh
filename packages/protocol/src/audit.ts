@@ -754,7 +754,10 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'browser-invite.create': said = 'Created a browser invitation'; break;
     case 'chrome.unpair': said = entry.subject === null ? `Unpaired the team Chrome ${text(detail, 'name')}` : entry.subject === entry.actor ? `Unpaired their Chrome ${text(detail, 'name')}` : `Unpaired ${possessive(subject)} Chrome ${text(detail, 'name')}`; break;
     case 'step-up.failed': said = `A passkey confirmation failed for ${text(detail, 'purpose')}`; break;
-    case 'machine.refused': said = `Refused ${text(detail, 'machine')} (${text(detail, 'operation')})${inProject}: ${text(detail, 'why')}`; namesProject = true; break;
+    case 'machine.refused':
+      said = `Refused ${text(detail, 'machine')} (${text(detail, 'operation')})${inProject}${typeof detail.workspace === 'string' ? `, workspace ${detail.workspace}` : ''}: ${text(detail, 'why')}${detail.last === undefined ? '' : ' Its further refusals of this operation today are not listed.'}`;
+      namesProject = true;
+      break;
     case 'prompt.submit': said = `Prompted ${text(detail, 'workspace') || 'a workspace'}: “${text(detail, 'excerpt')}”`; break;
     case 'prompt.steer': said = `Steered ${text(detail, 'workspace') || 'a workspace'}: “${text(detail, 'excerpt')}”`; break;
     case 'prompt.cancel': said = `Stopped the turn in ${text(detail, 'workspace') || 'a workspace'}`; break;

@@ -17,7 +17,7 @@ it('reads an answer its bundle knows, and asks for no reload', async () => {
   const [{ accountBrowserStatus }, { appUpdate }] = await Promise.all([import('./browser-relay-client.js'), import('./app-update.js')]);
   relay.answer = { status: 'ok', value: status };
   expect(await accountBrowserStatus()).toEqual(status);
-  expect(appUpdate.current()).toBe(false);
+  expect(appUpdate.current()).toBeNull();
 });
 
 it('takes an answer with a field its bundle does not know as a newer release: it asks for a reload instead of showing the parser\'s error', async () => {
@@ -26,7 +26,7 @@ it('takes an answer with a field its bundle does not know as a newer release: it
   appUpdate.subscribe(heard);
   relay.answer = { status: 'ok', value: { ...status, addedLater: true } };
   await expect(accountBrowserStatus()).rejects.toThrow('GitSpace was updated since this page loaded. Reload to see your Chromes.');
-  expect(appUpdate.current()).toBe(true);
+  expect(appUpdate.current()).toEqual({ release: null });
   expect(heard).toHaveBeenCalledTimes(1);
   // The notice is raised once, however many answers fail after it.
   await expect(accountBrowserStatus()).rejects.toThrow('Reload');
