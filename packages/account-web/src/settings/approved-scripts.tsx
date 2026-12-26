@@ -13,7 +13,7 @@ import { formatRelativeTime } from '../relative-time.js';
 import { SETTINGS_ITEM_PARAM, SETTINGS_PROJECT_PARAM, settingsUrl } from '../routes.js';
 import { liveScriptActions, type RevokeInput, type ScriptActions } from '../scripts/script-actions.js';
 import { allowedScopes, approvedFor, decidesScope, runners, ScopeChoice, ScriptDecision } from '../scripts/ScriptDecision.js';
-import { listed, ScriptReach, ScriptRuns, shortHash, unread, useScriptVersion } from '../scripts/ScriptVersion.js';
+import { Code, listed, ScriptReach, ScriptRuns, shortHash, unread, useScriptVersion } from '../scripts/ScriptVersion.js';
 import type { SettingsPageProps } from './props.js';
 import { useViewer } from '../SynchronizationProvider.js';
 import { useDifference } from './difference.js';
@@ -120,10 +120,10 @@ export function ScriptsPage({ whose, projects, heading, actions = liveScriptActi
   const lines = (item: ScriptItem) => <div className="flex flex-col items-start gap-1">{item.status.map(({ text, yours }) => yours ? <Pill key={text} tone="amber">{text}</Pill>
     : <span key={text} className="inline-flex items-center gap-1.5">{text === 'In use' ? null : <StatusDot color="dim" />}{text}</span>)}</div>;
   const columns: ListColumn<ScriptItem>[] = [
-    ...(owner === null ? [{ id: 'whose', label: 'Belongs to', width: 150, cell: (item: ScriptItem) => item.badge, by: (item: ScriptItem) => item.whose }] : []),
+    ...(owner === null ? [{ id: 'whose', label: 'Belongs to', width: 140, cell: (item: ScriptItem) => item.badge, by: (item: ScriptItem) => item.whose }] : []),
     // A narrow list has no Belongs to column, so whose it is sits under the status there.
-    { id: 'status', label: 'Status', width: 160, stays: true, by: (item) => `${mine(item)}${item.status.map(({ text }) => text).join()}`, cell: (item) => <>{lines(item)}{owner === null ? <div className="hidden pt-1 @max-[620px]:block">{item.badge}</div> : null}</> },
-    { id: 'secrets', label: 'Secrets', width: 190, by: (item) => item.secrets.join(), cell: (item) => item.secrets.length ? <span className="font-mono text-caption" title={item.secrets.join(', ')}>{item.secrets.join(', ')}</span> : 'None' },
+    { id: 'status', label: 'Status', width: 135, stays: true, by: (item) => `${mine(item)}${item.status.map(({ text }) => text).join()}`, cell: (item) => <>{lines(item)}{owner === null ? <div className="hidden pt-1 @max-[620px]:block">{item.badge}</div> : null}</> },
+    { id: 'secrets', label: 'Secrets', width: 150, by: (item) => item.secrets.join(), cell: (item) => item.secrets.length ? <span className="font-mono text-caption" title={item.secrets.join(', ')}>{item.secrets.join(', ')}</span> : 'None' },
   ];
   const at = library?.scripts.find(({ id }) => id === openId);
   const changed = (text: string, script: ApprovedScriptView | null) => {
@@ -231,7 +231,7 @@ function History({ script, nameOf, actions }: { script: ApprovedScriptView; name
           <button type="button" className="rounded-sm text-left underline underline-offset-2" aria-expanded={version === entry.n} onClick={() => setVersion(version === entry.n ? null : entry.n)}>v{entry.n} · {entry === use ? 'In use' : STATE[entry.state]}</button>
           <span className="text-caption text-muted-foreground">{DECIDED[entry.state]} by {nameOf(entry.decidedBy ?? entry.submittedBy)}, {formatRelativeTime(new Date(entry.decidedAt ?? entry.submittedAt))}</span></span>
         {entry.note ? <Hint>“{entry.note}”</Hint> : null}
-        {version === entry.n ? <><pre className="max-h-60 overflow-auto rounded-[10px] bg-muted px-3 py-2 font-mono text-[12px]">{entry.body}</pre>
+        {version === entry.n ? <><Code>{entry.body}</Code>
           <Hint>Submitted by {nameOf(entry.submittedBy)}{entry.submittedVia ? ` (${entry.submittedVia})` : ''}. Content <span className="font-mono">{shortHash(entry.contentHash)}</span></Hint></> : null}
       </li>)}</ul>
       <h4 className="text-caption font-medium text-muted-foreground">Runs</h4>
@@ -303,7 +303,7 @@ function PromoteDialog({ script, review, others, actions, onDone, onClose }: { s
   const input = { scriptId: script.id, n: version.n, versionHash: version.versionHash, scope: picked, revokeOld: false, ...(picked === 'project' ? { projectId: version.projectId } : {}) };
   const there = others.find((other) => other.name === script.name && other.scope === picked && other.scopeId === (picked === 'project' ? version.projectId : ''));
   const label = approvedFor(picked, review);
-  return <PasskeyDialog id="script-promote" title={`Approve ${script.name} v${version.n} for more people`} description="A copy is approved for them. This one stays as it is." label={`Approve for ${label} with passkey`} procedure="scripts.approve" input={input} onClose={onClose} act={async (proof) => {
+  return <PasskeyDialog id="script-promote" title={`Approve ${script.name} v${version.n} for more people`} description="A copy is approved for them. This one stays as it is." label="Approve with passkey" procedure="scripts.approve" input={input} onClose={onClose} act={async (proof) => {
     const landed = await actions.approve(input, proof);
     if (typeof landed === 'string') return landed;
     onDone(`${script.name} is approved for ${label}. ${runners(picked, review)} can run it.`, landed);

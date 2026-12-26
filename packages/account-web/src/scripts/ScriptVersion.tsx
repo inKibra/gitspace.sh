@@ -6,7 +6,6 @@ import { CheckCircle } from '@untitledui/icons';
 import { useEffect, useState, type ReactNode } from 'react';
 import type { OpenedScriptFile, ScriptFileView, ScriptInput, ScriptPrompt, ScriptReview, ScriptStanding, ScriptVersionView } from '@gitspace/protocol/approved-scripts';
 import { lineDiff } from '@gitspace/protocol/environment-revisions';
-import { GitSpaceMarkdown } from '../GitSpaceMarkdown.js';
 import { PanelSection } from '../settings/list.js';
 import { Callout, FlowDialog, FlowError, Hint, Summary } from '../settings/team-kit.js';
 import type { ScriptActions } from './script-actions.js';
@@ -59,26 +58,23 @@ export function listed(names: readonly string[]): string {
   return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1) ?? ''}`;
 }
 
-/** `text` as a fenced Markdown code block in `language`, its fence longer than any backtick run inside. */
-function fenced(text: string, language: string): string {
-  const longest = Math.max(0, ...Array.from(text.matchAll(/`+/gu), (match) => match[0].length));
-  const fence = '`'.repeat(Math.max(3, longest + 1));
-  return `${fence}${language}\n${text}\n${fence}`;
-}
-function Code({ language, children }: { language: string; children: string }) {
-  return <div className="max-h-80 min-w-0 overflow-auto rounded-[10px] text-[12px]"><GitSpaceMarkdown>{fenced(children, language)}</GitSpaceMarkdown></div>;
+const CODE = 'max-h-[60vh] overflow-auto whitespace-pre-wrap rounded-[10px] bg-muted font-mono text-[12px] leading-relaxed text-foreground [overflow-wrap:anywhere]';
+/** Lines wrap: whoever approves a script reads all of each. */
+export function Code({ children }: { children: string }) {
+  return <pre className={`${CODE} px-3 py-2`}>{children}</pre>;
 }
 export const shortHash = (hash: string): string => `#${hash.replace('sha256:', '').slice(0, 8)}`;
 
 /** Longer texts are shown whole: comparing them line by line would hold the page up. */
 const DIFF_MAX = 100_000;
 /** What changed between `before` and `after`, with the whole of `after` a click away. */
-function Changes({ before, after, language, whole }: { before: string; after: string; language: string; whole: string }) {
+function Changes({ before, after, whole }: { before: string; after: string; whole: string }) {
   const [all, setAll] = useState(false);
   return <>
-    <Code language="diff">{lineDiff(before.split('\n'), after.split('\n')).join('\n')}</Code>
+    <pre data-script-diff="" className={`${CODE} py-2`}>{lineDiff(before.split('\n'), after.split('\n')).map((line, index) => <span key={index}
+      className={`block pl-7 pr-3 -indent-4 ${line.startsWith('+') ? 'bg-[color-mix(in_oklab,#17b26a_16%,transparent)]' : line.startsWith('-') ? 'bg-[color-mix(in_oklab,#f04438_14%,transparent)]' : ''}`}>{line}{'\n'}</span>)}</pre>
     <div><Button variant="tertiary" size="compact" aria-expanded={all} onClick={() => setAll(!all)}>{all ? `Hide ${whole}` : `Show ${whole}`}</Button></div>
-    {all ? <Code language={language}>{after}</Code> : null}
+    {all ? <Code>{after}</Code> : null}
   </>;
 }
 
@@ -97,8 +93,8 @@ export function ScriptRuns({ read, review, version, decides }: { read: ScriptVer
   };
   const todo = decides && unread(read) !== null;
   return <PanelSection title={pending ? `What v${version.n} runs` : 'What it runs'}>
-    {pending && review.previous ? <><Hint>Changes since v{review.previous.n}</Hint><Changes before={review.previous.body} after={version.body} language="bash" whole="the whole script" /></>
-      : <Code language="bash">{version.body}</Code>}
+    {pending && review.previous ? <><Hint>Changes since v{review.previous.n}</Hint><Changes before={review.previous.body} after={version.body} whole="the whole script" /></>
+      : <Code>{version.body}</Code>}
     <Hint>In the agent’s own copy of the files. Content <span className="font-mono" title={version.contentHash}>{shortHash(version.contentHash)}</span>. An approval covers {files.length ? 'this and what each file below holds' : 'exactly this'}.</Hint>
     {standing === null ? read.error === null ? <Hint>Reading the files it runs…</Hint> : <FlowError>{read.error}</FlowError>
       : standing.files === null ? standing.unkept.length === 0 ? null : <Callout warn={decides} title={`It runs ${listed(standing.unkept)}, which can’t be read here.`}>
@@ -117,8 +113,8 @@ export function ScriptRuns({ read, review, version, decides }: { read: ScriptVer
       footer={<Button variant="primary" onClick={() => setFile(null)}>Close</Button>}>
       {file.opened === null ? <Hint>Opening…</Hint> : typeof file.opened === 'string' ? <FlowError>{file.opened}</FlowError>
         : file.opened.before !== null && file.opened.before !== file.opened.text && review.previous && file.opened.before.length + file.opened.text.length < DIFF_MAX
-          ? <><Hint>Changes since v{review.previous.n}</Hint><Changes before={file.opened.before} after={file.opened.text} language="" whole="the whole file" /></>
-          : <pre className="max-h-[60vh] overflow-auto rounded-[10px] bg-muted px-3 py-2 font-mono text-[12px] text-foreground">{file.opened.text}</pre>}
+          ? <><Hint>Changes since v{review.previous.n}</Hint><Changes before={file.opened.before} after={file.opened.text} whole="the whole file" /></>
+          : <Code>{file.opened.text}</Code>}
     </FlowDialog> : null}
   </PanelSection>;
 }

@@ -12,7 +12,7 @@ import { settingsUrl } from '../routes.js';
 import { Term } from '../settings/frame.js';
 import { PanelSection } from '../settings/list.js';
 import { PasskeyDialog } from '../settings/passkey-dialog.js';
-import { ActionDialog, Callout, ChipPicker, ChoiceCards, Hint } from '../settings/team-kit.js';
+import { ActionDialog, Callout, ChoiceCards, Hint } from '../settings/team-kit.js';
 import type { ApproveInput, AskInput, ScriptActions, ScriptTarget } from './script-actions.js';
 import { listed, unread, type ScriptVersionRead } from './ScriptVersion.js';
 
@@ -74,7 +74,10 @@ function AskDialog({ title, description, people, first, placeholder, after, act,
   const to = people.filter((person) => picked.has(person.principalId));
   return <ActionDialog id="script-ask" title={title} description={description} label={to.length ? `Ask ${listed(to.map((person) => person.name))}` : 'Ask'} ready={to.length > 0}
     act={() => act(to.map((person) => person.principalId), note.trim())} onClose={onClose}>
-    <ChipPicker label="Ask" options={people.map((person) => ({ id: person.principalId, label: person.name }))} picked={picked} onChange={setPicked} />
+    <div role="group" aria-label="Whom to ask" className="flex flex-wrap gap-1.5">{people.map(({ principalId, name }) => {
+      const on = picked.has(principalId);
+      return <Button key={principalId} variant={on ? 'primary' : 'tertiary'} size="compact" aria-pressed={on} onClick={() => setPicked(new Set(on ? [...picked].filter((id) => id !== principalId) : [...picked, principalId]))}>{name}</Button>;
+    })}</div>
     <Lines label="Anything they should know?" value={note} onChange={setNote} placeholder={placeholder} optional />
     {after}
   </ActionDialog>;

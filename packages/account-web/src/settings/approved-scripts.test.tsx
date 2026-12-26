@@ -161,7 +161,7 @@ it('approves a person’s own script for its project once they read its files, l
   await press('Open log.sh');
   await press('Close');
   await press('Approve for more people…');
-  await press('Approve for Crumb with passkey');
+  await press('Approve with passkey');
   expect(calls).toEqual([{ input: { scriptId: 's-tail-logs', n: 1, versionHash: 'sha256:v1', scope: 'project', revokeOld: false, projectId: 'crumb' }, proof: 'script.approve:s-tail-logs/1/sha256:v1/project:passkey' }]);
   expect(new URLSearchParams(window.location.search).get('item')).toBe('s-copy');
 });

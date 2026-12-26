@@ -200,6 +200,17 @@ it('tells someone whose agent is stuck why and whom to ask, and passes the reque
   expect(await asksOf(holder)).toMatchObject({ asks: [], stuck: [] });
 }, 60_000);
 
+it('lets someone only a secret keeps from approving ask for it, and for help', async () => {
+  const [lead, holder] = await Promise.all([caller(), caller()]);
+  const place = await project([[lead, 'lead'], [holder, 'engineer']]);
+  await secret(place.projectId, 'BILLING_KEY', ['engineer']);
+  const { scriptId } = await submit(place, { name: unique('bill'), body: 'curl -H "key: $BILLING_KEY" https://billing.example', secrets: ['BILLING_KEY'], scope: 'project', submittedBy: holder.principalId, files: [] });
+  expect(await standing(lead, scriptId, 1)).toMatchObject({ viewer: lead.principalId, stuck: { why: expect.stringContaining('needs BILLING_KEY, which Leads can’t use') } });
+  expect(await call(lead, 'scripts.ask', { scriptId, n: 1, kind: 'check', to: [holder.principalId] })).toContain('Only someone who could approve the script');
+  await value(lead, 'scripts.ask', { scriptId, n: 1, kind: 'value', about: 'BILLING_KEY', to: [holder.principalId] });
+  expect((await asksOf(holder)).asks).toEqual([expect.objectContaining({ kind: 'value', about: 'BILLING_KEY', state: 'open' })]);
+}, 30_000);
+
 it('lets someone who may approve say they don’t have a value it asks for, and answers where to get it', async () => {
   const [lead, holder] = await Promise.all([caller(), caller()]);
   const place = await project([[lead, 'lead'], [holder, 'engineer']]);
