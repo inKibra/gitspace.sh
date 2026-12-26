@@ -43,7 +43,7 @@ function button(text: string): HTMLButtonElement {
 const has = (text: string) => [...document.body.querySelectorAll('button')].some((entry) => entry.textContent?.trim() === text);
 async function press(text: string) { await act(async () => button(text).click()); await settle(); }
 async function type(label: string, value: string) {
-  const field = document.body.querySelector<HTMLTextAreaElement | HTMLInputElement>(`textarea[aria-label="${label}"], input[aria-label="${label}"]`) ?? document.body.querySelector<HTMLInputElement>('[data-flow] input');
+  const field = [...document.body.querySelectorAll('label')].find((entry) => entry.firstChild?.textContent === label)?.querySelector('textarea') ?? document.body.querySelector<HTMLInputElement>('[data-flow] input');
   if (!field) throw new Error(`No field ${label}`);
   await act(async () => { Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value')?.set?.call(field, value); field.dispatchEvent(new Event('input', { bubbles: true })); });
 }
@@ -169,7 +169,7 @@ it('approves a person’s own script for its project once they read its files, l
 it('keeps its versions and its runs in History', async () => {
   const run = { runId: 'r-1', n: 1, by: { principalId: 'sam', name: 'Sam' }, projectId: 'crumb', workspace: { id: 'menu', name: 'Menu' }, state: 'ended', exitCode: 3, startedAt: STAMP, endedAt: '2026-12-01T10:02:05.000Z' } as const;
   await show('yours', [crumb], { query: 'item=s-photos', usage: async () => [run] });
-  await press('Show versions and runs');
+  await press('History');
   expect(container.querySelector('[data-script-version="1"]')?.textContent).toContain('v1 · In useapproved by Theo');
   await press('v1 · In use');
   expect(container.querySelector('[data-script-version="1"] pre')?.textContent).toBe('echo one');

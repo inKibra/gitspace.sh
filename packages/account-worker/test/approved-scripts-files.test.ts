@@ -220,6 +220,7 @@ it('lets someone who may approve say they don’t have a value it asks for, and 
   await value(lead, 'scripts.ask', { ...ask, about: 'VENDOR_CODE' });
   const askId = (await asksOf(holder)).asks[0]?.id ?? '';
   expect(await call(holder, 'scripts.answer', { askId, answer: 'yes' })).toContain('where to get it');
+  expect(await call(holder, 'scripts.answer', { askId, answer: 'yes', note: `ghp_${'a'.repeat(30)}` })).toContain('looks like a password or a key');
   await value(holder, 'scripts.answer', { askId, answer: 'yes', note: 'It is on the vendor’s portal' });
   expect((await asksOf(lead)).asks).toEqual([expect.objectContaining({ about: 'VENDOR_CODE', state: 'yes', answer: 'It is on the vendor’s portal' })]);
 }, 30_000);

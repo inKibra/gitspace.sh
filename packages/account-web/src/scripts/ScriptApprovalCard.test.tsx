@@ -39,7 +39,7 @@ function button(text: string): HTMLButtonElement {
 const has = (text: string) => [...document.body.querySelectorAll('button')].some((entry) => entry.textContent?.trim() === text);
 async function press(text: string) { await act(async () => button(text).click()); await settle(); }
 async function type(label: string, value: string) {
-  const field = document.body.querySelector<HTMLTextAreaElement | HTMLInputElement>(`textarea[aria-label="${label}"], input[aria-label="${label}"]`) ?? [...document.body.querySelectorAll('label')].find((entry) => entry.textContent?.includes(label))?.querySelector('input');
+  const field = [...document.body.querySelectorAll('label')].find((entry) => entry.firstChild?.textContent === label)?.querySelector('textarea');
   if (!field) throw new Error(`No field ${label}`);
   await act(async () => { Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value')?.set?.call(field, value); field.dispatchEvent(new Event('input', { bubbles: true })); });
 }

@@ -70,8 +70,10 @@ const DIFF_MAX = 100_000;
 /** What changed between `before` and `after`, with the whole of `after` a click away. */
 function Changes({ before, after, whole }: { before: string; after: string; whole: string }) {
   const [all, setAll] = useState(false);
+  const ends = before.endsWith('\n') && after.endsWith('\n');
+  const lines = (text: string) => (ends ? text.slice(0, -1) : text).split('\n');
   return <>
-    <pre data-script-diff="" className={`${CODE} py-2`}>{lineDiff(before.split('\n'), after.split('\n')).map((line, index) => <span key={index}
+    <pre data-script-diff="" className={`${CODE} py-2`}>{lineDiff(lines(before), lines(after)).map((line, index) => <span key={index}
       className={`block pl-7 pr-3 -indent-4 ${line.startsWith('+') ? 'bg-[color-mix(in_oklab,#17b26a_16%,transparent)]' : line.startsWith('-') ? 'bg-[color-mix(in_oklab,#f04438_14%,transparent)]' : ''}`}>{line}{'\n'}</span>)}</pre>
     <div><Button variant="tertiary" size="compact" aria-expanded={all} onClick={() => setAll(!all)}>{all ? `Hide ${whole}` : `Show ${whole}`}</Button></div>
     {all ? <Code>{after}</Code> : null}

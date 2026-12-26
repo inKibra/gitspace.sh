@@ -8,6 +8,7 @@ import { machineProfileHash, profileProposalStale, type MachineProfile, type Mac
 import { procedureStepUp } from '@gitspace/protocol/teams';
 import { glyph } from '../glyph.js';
 import { rpcClient, stepUpRpcClient } from '../rpc-client.js';
+import { TextArea } from './fields.js';
 import { PanelSection } from './list.js';
 import { PasskeyDialog } from './passkey-dialog.js';
 import { useConfirmedChange } from './team-flows.js';
@@ -108,8 +109,8 @@ export function ProfileEditor({ profile, propose, onSaved, onClose }: { profile:
           {checks.length > 1 ? <div><Button variant="ghost" size="compact" leadingIcon={glyph(Trash01)} aria-label={`Remove check ${index + 1}`} onClick={() => setChecks(checks.filter((_, at) => at !== index))}>Remove this check</Button></div> : null}
         </div>)}
         <div><Button variant="tertiary" size="compact" leadingIcon={glyph(Plus)} onClick={() => setChecks([...checks, { label: '', command: '', install: '' }])}>Add a check</Button></div>
-        <ScriptField label="Setup script" value={setup} onChange={(value) => { setSetup(value); setError(null); }} placeholder="mise use -g node@24" />
-        <ScriptField label="Teardown script" value={teardown} onChange={setTeardown} placeholder="rm -rf ~/.bun/install/cache" hint="Saved with the profile. Nothing runs it yet." />
+        <TextArea label="Setup script" rows={4} value={setup} onChange={(value) => { setSetup(value); setError(null); }} placeholder="mise use -g node@24" />
+        <TextArea label="Teardown script" rows={4} value={teardown} onChange={setTeardown} placeholder="rm -rf ~/.bun/install/cache" hint="Saved with the profile. Nothing runs it yet." />
         <Field label="Cloud image" value={image} onChange={setImage} placeholder="registry.example.com/web:2026.11" hint="Optional. For cloud machines that have everything already." />
         {profile || propose ? <Field label="What changed?" value={note} onChange={setNote} placeholder="bun 1.3" /> : null}
         {error ? <FlowError>{error}</FlowError> : null}

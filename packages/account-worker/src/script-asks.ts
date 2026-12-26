@@ -4,6 +4,7 @@
 // replaced it is listed no longer, so nobody's "it looks right" carries over to other content. Kept beside the library
 // (`ScriptLibrary`), whose versions it reads.
 import { SCRIPT_ASK_KINDS, SCRIPT_ASK_STATES, type ScriptAsk } from '@gitspace/protocol/approved-scripts';
+import { credentialMaterial } from '@gitspace/protocol-environment';
 import { z } from 'zod';
 
 interface AskRow extends Record<string, SqlStorageValue> {
@@ -31,6 +32,11 @@ function recordOf(row: AskRow): ScriptAskRecord {
   };
 }
 
+/** Refuses a note or an answer that looks like the value itself. */
+function refuseValue(text: string | null): void {
+  if (text !== null && credentialMaterial.test(text)) throw new Error('That looks like a password or a key. Never write one here: everyone asked about the script reads it');
+}
+
 export class ScriptAskList {
   constructor(private readonly storage: Pick<DurableObjectStorage, 'sql' | 'transactionSync'>) {
     storage.sql.exec(`
@@ -45,6 +51,7 @@ export class ScriptAskList {
 
   /** Records a request; it takes the place of one of the same kind about the same thing by the same person. */
   ask(input: { readonly scriptId: string; readonly n: number; readonly versionHash: string; readonly kind: ScriptAsk['kind']; readonly about: string | null; readonly from: string; readonly to: readonly string[]; readonly note: string | null }, now = Date.now()): void {
+    refuseValue(input.note);
     this.storage.transactionSync(() => {
       this.storage.sql.exec('DELETE FROM approved_script_asks WHERE script_id = ? AND n = ? AND kind = ? AND about IS ? AND from_principal = ?', input.scriptId, input.n, input.kind, input.about, input.from);
       this.storage.sql.exec(`INSERT INTO approved_script_asks(id, script_id, n, version_hash, kind, about, from_principal, to_json, note, asked_at, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open')`,

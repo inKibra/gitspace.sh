@@ -17,8 +17,10 @@ import { Code, listed, ScriptReach, ScriptRuns, shortHash, unread, useScriptVers
 import type { SettingsPageProps } from './props.js';
 import { useViewer } from '../SynchronizationProvider.js';
 import { useDifference } from './difference.js';
+import { TextArea } from './fields.js';
 import { SettingsCanvas, Term, useChangeLine, useSettingsProject, type SettingsHeading } from './frame.js';
 import { ItemList, ListBar, ListFilter, ListTabs, PanelSection, SidePanel, useOpenItem, type ListColumn, type ListItem } from './list.js';
+import { Fold } from './page-parts.js';
 import { PasskeyDialog } from './passkey-dialog.js';
 import { ScopeBadge } from './scope.js';
 import { personName } from './team-flows.js';
@@ -195,7 +197,7 @@ function ScriptPanel({ script, viewerId, library, belongs, nameOf, actions, onDo
     {who ?? <PanelSection title="Who it is for"><p>{script.revokedAt !== null ? `Nobody. ${nameOf(script.revokedBy ?? '')} stopped it ${formatRelativeTime(new Date(script.revokedAt))}.` : forNow}</p>
       {script.revokeReason ? <Hint>“{script.revokeReason}”</Hint> : null}
       {use && !pending && !keeps && script.scope !== 'personal' ? <Hint>{script.scope === 'team' ? 'An Owner or an Admin' : `A Lead of ${belongs.whose}, an Owner or an Admin`} can change or stop it.</Hint> : null}</PanelSection>}
-    <History script={script} nameOf={nameOf} actions={actions} />
+    <Fold label="History"><History script={script} nameOf={nameOf} actions={actions} /></Fold>
   </SidePanel>}</ScriptDecision>;
 }
 
@@ -212,19 +214,15 @@ function duration(run: ScriptUsage): string {
 
 /** Every version with what it ran, and the last runs in projects the viewer sees. */
 function History({ script, nameOf, actions }: { script: ApprovedScriptView; nameOf(principalId: string): string; actions: ScriptActions }) {
-  const [open, setOpen] = useState(false);
   const [version, setVersion] = useState<number | null>(null);
   const [runs, setRuns] = useState<readonly ScriptUsage[] | string | null>(null);
   useEffect(() => {
-    if (!open) return;
     let live = true;
     void actions.usage(script.id).then((found) => { if (live) setRuns(found); });
     return () => { live = false; };
-  }, [open, script, actions]);
+  }, [script, actions]);
   const use = inUse(script);
-  return <PanelSection title="History">
-    <div><Button variant="tertiary" size="compact" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Hide versions and runs' : 'Show versions and runs'}</Button></div>
-    {open ? <>
+  return <>
       <h4 className="text-caption font-medium text-muted-foreground">Versions</h4>
       <ul className="flex flex-col gap-2">{script.versions.map((entry) => <li key={entry.n} data-script-version={entry.n} className="flex flex-col gap-1">
         <span className="flex flex-wrap items-baseline justify-between gap-x-3">
@@ -242,8 +240,7 @@ function History({ script, nameOf, actions }: { script: ApprovedScriptView; name
         </li>)}</ul>
         {runs.length >= SCRIPT_USAGE_MAX ? <Hint>The last {SCRIPT_USAGE_MAX} runs.</Hint> : null}
       </>}
-    </> : null}
-  </PanelSection>;
+  </>;
 }
 
 type Done = (text: string, script: ApprovedScriptView | null) => void;
@@ -264,9 +261,7 @@ function EditDialog({ script, actions, onDone, onClose }: { script: ApprovedScri
     onDone(`${script.name} v${waiting(edited)?.n ?? ''} is waiting for approval.`, edited);
     return null;
   }}>
-    <label className="flex flex-col gap-1.5"><span className="text-caption font-medium text-foreground">What it runs</span>
-      <textarea aria-label="What it runs" rows={8} spellCheck={false} value={body} onChange={(event) => setBody(event.target.value)}
-        className="w-full resize-y rounded-lg bg-background px-3 py-2 font-mono text-caption shadow-[inset_0_0_0_1px_var(--border)] focus:outline-none" /></label>
+    <TextArea label="What it runs" rows={8} value={body} onChange={setBody} />
     <Hint>Its secrets ({secrets.join(', ') || 'none'}), inputs ({inputs.map(({ name }) => name).join(', ') || 'none'}) and the files it runs stay as they are.</Hint>
   </ActionDialog>;
 }

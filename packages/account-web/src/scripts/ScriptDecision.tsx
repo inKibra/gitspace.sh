@@ -9,7 +9,7 @@ import type { ApprovedScriptView, ScriptAsk, ScriptReview, ScriptScopeKind, Scri
 import { glyph } from '../glyph.js';
 import { formatRelativeTime } from '../relative-time.js';
 import { settingsUrl } from '../routes.js';
-import { Term } from '../settings/frame.js';
+import { TextArea } from '../settings/fields.js';
 import { PanelSection } from '../settings/list.js';
 import { PasskeyDialog } from '../settings/passkey-dialog.js';
 import { ActionDialog, Callout, ChoiceCards, Hint } from '../settings/team-kit.js';
@@ -50,20 +50,11 @@ export function ScopeChoice({ review, scopes, scope, onPick }: { review: ScriptR
     choices={scopes.map((entry) => ({ id: entry, icon: SCOPE_ICON[entry], title: title[entry], detail: detail[entry] }))} />;
 }
 
-/** Some lines of text a person writes. */
-function Lines({ label, value, onChange, placeholder, optional = false }: { label: string; value: string; onChange(value: string): void; placeholder?: string; optional?: boolean }) {
-  return <label className="flex flex-col gap-1.5">
-    <span className="text-caption font-medium text-foreground">{label}</span>
-    <textarea aria-label={label} rows={3} value={value} placeholder={placeholder} onChange={(event) => onChange(event.target.value)}
-      className="w-full resize-y rounded-lg bg-background px-3 py-2 text-body text-foreground shadow-[inset_0_0_0_1px_var(--border)] focus:outline-none" />
-    {optional ? <Hint>Optional.</Hint> : null}
-  </label>;
-}
 /** A dialog whose change is what somebody writes in it. */
 function NoteDialog({ id, title, description, field, label, act, onClose }: { id: string; title: string; description: string; field: string; label: string; act(note: string): Promise<string | null>; onClose(): void }) {
   const [note, setNote] = useState('');
   return <ActionDialog id={id} title={title} description={description} label={label} ready={note.trim() !== ''} act={() => act(note.trim())} onClose={onClose}>
-    <Lines label={field} value={note} onChange={setNote} />
+    <TextArea label={field} rows={3} value={note} onChange={setNote} />
   </ActionDialog>;
 }
 type People = ScriptAsk['to'];
@@ -78,7 +69,7 @@ function AskDialog({ title, description, people, first, placeholder, after, act,
       const on = picked.has(principalId);
       return <Button key={principalId} variant={on ? 'primary' : 'tertiary'} size="compact" aria-pressed={on} onClick={() => setPicked(new Set(on ? [...picked].filter((id) => id !== principalId) : [...picked, principalId]))}>{name}</Button>;
     })}</div>
-    <Lines label="Anything they should know?" value={note} onChange={setNote} placeholder={placeholder} optional />
+    <TextArea label="Anything they should know?" rows={3} value={note} onChange={setNote} placeholder={placeholder} hint="Optional." />
     {after}
   </ActionDialog>;
 }
