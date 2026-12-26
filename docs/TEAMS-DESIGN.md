@@ -327,6 +327,18 @@ requests), it receives:
   `ENVIRONMENT-DESIGN.md`).
 - **Budget alerts** (section 15, not built yet).
 
+**What waits in Settings (built 2026-12-26)** is one list on the server, `needsYou.list`'s `settings`
+(`account-worker/src/needs-you/`). Settings › Needs you, the band over each page, the counts in the menu and the Inbox's
+cards are all cut from it, so no page collects its own.
+
+- A row is read from its cause at every read and nothing is stored: it goes when its cause does, whoever dealt with it.
+- Each part (scripts, secrets, inference, people, machines, plugins, browsers, GitHub, approvals) has 4 seconds. One that
+  fails leaves its rows out and is named; the others show.
+- A row is on the page where its reader fixes it: an Owner's or Admin's on the team's page, a Member's on their own. Who
+  can't act on it doesn't get it. What the reader asked somebody for is gray and uncounted.
+- Its button opens the page with `?item=` and `?do=`, which open a panel or a dialog and never change anything by
+  themselves: an address can be sent to somebody.
+
 ## 5. People
 
 **People** in the sidebar shows every person and bot with presence, as visibility allows (section 4). A **person page**
