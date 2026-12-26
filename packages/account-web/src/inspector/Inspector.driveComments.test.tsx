@@ -84,6 +84,7 @@ async function settle(): Promise<void> {
       const { promise, resolve } = Promise.withResolvers<void>();
       setTimeout(resolve, 5);
       await promise;
+      await vi.dynamicImportSettled();
     });
   }
 }

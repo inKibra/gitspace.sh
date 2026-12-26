@@ -67,7 +67,7 @@ import { useRetainedRead, useRetainedQueryValue } from './useRetainedRead.js';
 import { machinesUpdating } from './release.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
 import { useRepositoryTree } from './useRepositoryTree.js';
-import type { ResourceRequest } from './ResourceNavigation.js';
+import type { ViewRequest } from './viewer/live-view.js';
 import { loadDriveArtifact, loadInspectorResource } from './resource-content.js';
 import { artifactUploadRpcClient } from './artifact-upload-rpc.js';
 import { SynchronizationProvider, useAccountDirectorySnapshot, useAccountSettings, useAccountGitIdentity, useAccountRuntimeConfiguration, useAccountMachines, useAccountCloudImages, useAccountProjects, useEnvironmentSynchronization, useEventRefresh, useProjectChanges, useViewer } from './SynchronizationProvider.js';
@@ -140,7 +140,7 @@ export function LiveInspector({
   runtimeAvailable: boolean;
   onAskAgent?: (text: string) => Promise<void>;
   initialView?: 'environment' | 'browser' | 'goal';
-  resourceRequest?: ResourceRequest;
+  resourceRequest?: ViewRequest;
   runtimeContext: RuntimeInspectorContext;
 }) {
   const request = { spaceId, expectedGeneration: generation };

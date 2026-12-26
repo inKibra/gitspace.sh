@@ -23,7 +23,7 @@ import { GitSpaceMarkdown } from '../GitSpaceMarkdown.js';
 import { QuestionCardsContext, isPlan, waitingPlan } from '../QuestionCards.js';
 import { EmptyState, type AgentScopeView } from '../GitSpaceShell.js';
 import { DecisionsSection } from '../goal/DecisionsSection.js';
-import { EvidenceList } from '../goal/Evidence.js';
+import { EvidenceList, type OpenEvidence } from '../goal/Evidence.js';
 import { PlanSection } from '../goal/PlanSection.js';
 import { RequirementsSection } from '../goal/RequirementsSection.js';
 import type { GoalAutomations } from '../goal/useWorkspaceAutomations.js';
@@ -70,7 +70,7 @@ export interface GoalSurfaceProps {
   viewerId: string;
   automations?: GoalAutomations;
   onSetAcceptance?(requirementId: string, accepted: boolean): Promise<void>;
-  onOpenEvidence(reference: EvidenceReference): void;
+  onOpenEvidence: OpenEvidence;
   onOpenGuideSection(sectionId: string): void;
   onOpenJournal(): void;
   onOpenProduct(kind: 'workflow' | 'rubric'): void;
@@ -217,7 +217,7 @@ export function WorkflowDocument({ workflow }: { workflow: WorkflowView }) {
 }
 
 function JudgeIcon({ kind }: { kind: RubricCriterion['judge']['kind'] }) { return kind === 'human' ? ic(User01) : kind === 'llm' ? ic(Users01) : ic(Terminal); }
-export function RubricDocument({ rubric, onOpenEvidence, onSubmit }: { rubric: RubricView; onOpenEvidence: (reference: EvidenceReference) => void; onSubmit?: InspectorProps['onSubmitHumanJudgment'] }) {
+export function RubricDocument({ rubric, onOpenEvidence, onSubmit }: { rubric: RubricView; onOpenEvidence: OpenEvidence; onSubmit?: InspectorProps['onSubmitHumanJudgment'] }) {
   const shape = useShape();
   const [selectedId, setSelectedId] = useState<string | null>(rubric.criteria[0]?.id ?? null);
   const [summary, setSummary] = useState('');

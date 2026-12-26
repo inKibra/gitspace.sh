@@ -146,7 +146,7 @@ export function GuideDocument({ guide, kicker, actions, onLoadDiff, workspace, c
     {guide.intro || guide.captures?.length ? <>
       <PartHeading title="Why & what changed" source={<Source by="agent" what="the why, outcome, and captures that show the change" />} />
       {guide.intro ? <div className={`text-body leading-relaxed ${MEASURE}`}><GitSpaceMarkdown>{guide.intro}</GitSpaceMarkdown></div> : null}
-      {artifacts.length ? <div className={`mt-4 grid gap-4 ${artifacts.length > 1 ? 'grid-cols-2' : 'grid-cols-1'} ${MEASURE}`}>{artifacts.map((reference) => <GuideCapture key={artifactId(reference)} reference={reference} captures={captures} onOpen={workspace ? workspace.onOpenEvidence : null} />)}</div> : null}
+      {artifacts.length ? <div className={`mt-4 grid gap-4 ${artifacts.length > 1 ? 'grid-cols-2' : 'grid-cols-1'} ${MEASURE}`}>{artifacts.map((reference) => <GuideCapture key={artifactId(reference)} reference={reference} captures={captures} onOpen={workspace ? () => workspace.onOpenEvidence(reference, artifacts) : null} />)}</div> : null}
       {otherCaptures.length ? <div className={`mt-3 ${MEASURE}`}><EvidenceLinks evidence={otherCaptures} onOpen={workspace ? workspace.onOpenEvidence : null} /></div> : null}
     </> : null}
 

@@ -33,7 +33,7 @@ import { LiveChatter } from './chatter/LiveChatter.js';
 import { useHandle, useHandleHolders } from './handle.js';
 import { HandleRequestsMenu } from './handle-requests.js';
 import { LiveNotesProvider, NoteBar, NotesStrip } from './notes.js';
-import type { ResourceRequest } from './ResourceNavigation.js';
+import type { ViewRequest } from './viewer/live-view.js';
 import type { WorkspaceTerminalMachine } from './WorkspaceTerminals.js';
 import type { RuntimeSessionCommand, SessionControlView } from '@gitspace/protocol-runtime/session-controls';
 import { QuestionCardsContext, type QuestionCards } from './QuestionCards.js';
@@ -66,7 +66,7 @@ export interface RuntimeInspectorContext {
   onCompose?: (text: string) => void;
   onSetRelations?: GitSpaceShellProps['onSetWorkspaceRelations'];
   initialView?: 'environment' | 'browser' | 'goal';
-  resourceRequest?: ResourceRequest;
+  resourceRequest?: ViewRequest;
   /** Open the Review Guide at the section of this guide entity (a block or a comment in the chat asked to). */
   guideSection?: { entity: string; serial: number };
   /** Open the drive file a comment is on, scrolled to its anchor (a comment in the chat asked to). */
