@@ -107,6 +107,12 @@ describe('project import classification', () => {
     await expect(artifacts.code.importProject(target, origin, null)).resolves.toEqual(info);
   });
 
+  it.each(['git@gitlab.example:crumb/menu.git', 'ssh://git@gitlab.example/crumb/menu.git', 'http://gitlab.example/crumb/menu.git'])('says how to copy in %s, an address the cloud reads no repository from', async (url) => {
+    const artifacts = namespace();
+    await expect(artifacts.code.importProject(target, { url, branch: 'main' }, null)).rejects.toThrow("change Repository to its https:// address, such as https://gitlab.com/owner/repository.git. If the repository is private, then copy it in through one of your machines");
+    expect(artifacts.repositories.size).toBe(0);
+  });
+
   it('does not take an interrupted authenticated import for a machine copy target', async () => {
     const artifacts = namespace();
     artifacts.repositories.set('project-imported', 'GitSpace authenticated import of project imported (main)');

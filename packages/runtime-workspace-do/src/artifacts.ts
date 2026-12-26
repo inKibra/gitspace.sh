@@ -425,8 +425,9 @@ export class ArtifactsCodeStore {
       }
       return this.info(name);
     }
-    const url = new URL(source.url);
-    if (url.protocol !== 'https:' || url.username || url.password) throw new Error('Project import requires a credential-free HTTPS origin');
+    // An scp-style address (`git@host:path`) is no URL at all.
+    const url = URL.parse(source.url);
+    if (url?.protocol !== 'https:' || url.username || url.password) throw new Error("GitSpace copies a repository in only from an https:// address with no credentials in it. On this project's page, change Repository to its https:// address, such as https://gitlab.com/owner/repository.git. If the repository is private, then copy it in through one of your machines whose Git can read that address.");
     if (credentials !== null) {
       await this.importCoveredProject(project, source, credentials, false);
       return this.info(name);
