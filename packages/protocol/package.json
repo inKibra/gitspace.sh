@@ -12,6 +12,7 @@
     "./credential-vault": "./src/credential-vault.ts",
     "./release-channel": "./src/release-channel.ts",
     "./inference": "./src/inference.ts",
+    "./inference-profiles": "./src/inference-profiles.ts",
     "./device-grant": "./src/device-grant.ts",
     "./passkey": "./src/passkey.ts",
     "./passkey-access": "./src/passkey-access.ts",

@@ -10,6 +10,7 @@
     "./tool-arguments": "./src/tool-arguments.ts",
     "./apply-patch": "./src/apply-patch.ts",
     "./session-controls": "./src/session-controls.ts",
+    "./model-providers": "./src/model-providers.ts",
     "./workspace-controls": "./src/workspace-controls.ts",
     "./attachment-controls": "./src/attachment-controls.ts",
     "./search": "./src/search.ts",

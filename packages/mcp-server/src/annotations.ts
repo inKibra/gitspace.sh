@@ -319,6 +319,50 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "idempotentHint": true,
     "openWorldHint": false
   },
+  "inference.team": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "inference.models": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "inference.profile.create": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false
+  },
+  "inference.profile.save": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "inference.profile.default": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "inference.profile.project": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "inference.role.change": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "openWorldHint": false
+  },
+  "inference.assistant.set": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
   "speech.clip": {
     "readOnlyHint": false,
     "destructiveHint": false,
@@ -412,6 +456,16 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "personal.providers.usage": {
     "readOnlyHint": true,
     "openWorldHint": true
+  },
+  "personal.models.list": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "personal.models.set": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
   },
   "secrets.list": {
     "readOnlyHint": true,

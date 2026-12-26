@@ -100,6 +100,10 @@ import {
 } from './inspector-contract.js';
 import { LibrarySkillCodec, SkillListScopeCodec, SkillPlaceCodec, SkillSwitchesCodec, SkillUpdateCodec, SkillViewCodec } from './skills-contract.js';
 import { AiServicesCodec, InferenceStateCodec, InferenceCreateInputCodec, InferenceUpdateInputCodec, InferenceDeleteInputCodec, InferenceAssignInputCodec, SpeechClipCodec, SpeechClipInputCodec } from './inference.js';
+import {
+  assistantInferenceInputSchema, modelProvidersSchema, personModelInputSchema, personModelsSchema, profileCreateInputSchema, profileDefaultInputSchema,
+  profileProjectInputSchema, profileSaveInputSchema, roleChangeInputSchema, roleChangeSchema, teamInferenceSchema,
+} from './inference-profiles.js';
 import { CreditsViewSchema } from './credits.js';
 import { GhostAskResultSchema } from '@gitspace/protocol-runtime';
 import {
@@ -1224,6 +1228,44 @@ export const inferenceDeleteContract = gitspaceRpc.procedure()
 export const inferenceAssignContract = gitspaceRpc.procedure()
   .input(InferenceAssignInputCodec).output(InferenceStateCodec)
   .errors({ SettingsConflict: rpcErrors.settingsConflict, OperationFailed: rpcErrors.operationFailed }).mutation();
+/** The team's inference profiles as this release holds them (`teamInferenceSchema`). `inference.list` and the four
+ * after it answer and take them in the form of the releases before it, for a tab or client of one. */
+const TeamInferenceCodec = runtimeWire(teamInferenceSchema, 'gitspace/team-inference/v1');
+const inferenceErrors = { SettingsConflict: rpcErrors.settingsConflict, OperationFailed: rpcErrors.operationFailed };
+export const teamInferenceContract = gitspaceRpc.procedure()
+  .input(wire.object({})).output(TeamInferenceCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed }).query();
+/** Every provider a profile may allow, with its chat models; `profileId` adds the servers that profile defines. */
+export const modelProvidersContract = gitspaceRpc.procedure()
+  .input(wire.object({ profileId: wire.optional(wire.string) })).output(runtimeWire(modelProvidersSchema, 'gitspace/model-providers/v1'))
+  .errors({ OperationFailed: rpcErrors.operationFailed }).query();
+export const profileCreateContract = gitspaceRpc.procedure()
+  .input(runtimeWire(profileCreateInputSchema, 'gitspace/profile-create/v1')).output(wire.object({ profileId: wire.string, team: TeamInferenceCodec }))
+  .errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+export const profileSaveContract = gitspaceRpc.procedure()
+  .input(runtimeWire(profileSaveInputSchema, 'gitspace/profile-save/v1')).output(TeamInferenceCodec).errors(inferenceErrors).mutation();
+/** Makes a profile the team's default: the projects that follow the default use it from their next message. */
+export const profileDefaultContract = gitspaceRpc.procedure()
+  .input(runtimeWire(profileDefaultInputSchema, 'gitspace/profile-default/v1')).output(TeamInferenceCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+/** Gives a project a profile, or lets it follow the team's default. */
+export const profileProjectContract = gitspaceRpc.procedure()
+  .input(runtimeWire(profileProjectInputSchema, 'gitspace/profile-project/v1')).output(TeamInferenceCodec).errors(inferenceErrors).mutation();
+/** Renames or deletes a role of a profile, and changes what names it: roles that fall back to it, people's own choices
+ * and the automations of the profile's projects, which start with Main once it is deleted. */
+export const roleChangeContract = gitspaceRpc.procedure()
+  .input(runtimeWire(roleChangeInputSchema, 'gitspace/role-change/v1')).output(runtimeWire(roleChangeSchema, 'gitspace/role-changed/v1')).errors(inferenceErrors).mutation();
+/** What the GitSpace assistant answers with: a profile and, in it, a model. */
+export const assistantInferenceContract = gitspaceRpc.procedure()
+  .input(runtimeWire(assistantInferenceInputSchema, 'gitspace/assistant-inference/v1')).output(TeamInferenceCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+/** The caller's own models for the roles of their projects' profiles, for the turns they start. */
+const PersonModelsCodec = runtimeWire(personModelsSchema, 'gitspace/person-models/v1');
+export const listPersonModelsContract = gitspaceRpc.procedure()
+  .input(wire.object({})).output(PersonModelsCodec).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+export const setPersonModelContract = gitspaceRpc.procedure()
+  .input(runtimeWire(personModelInputSchema, 'gitspace/person-model/v1')).output(PersonModelsCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
 /** A spoken clip of a narration line or a voice sample (`speechClipInputSchema`). */
 export const speechClipContract = gitspaceRpc.procedure()
   .input(SpeechClipInputCodec).output(SpeechClipCodec)
@@ -4838,7 +4880,12 @@ export const gitspaceContract = gitspaceRpc.contract({
     state: settingsStateContract,
     agent: { get: getAgentPreferencesContract, set: setAgentPreferencesContract },
   },
-  inference: { list: inferenceListContract, create: inferenceCreateContract, update: inferenceUpdateContract, delete: inferenceDeleteContract, assign: inferenceAssignContract },
+  inference: {
+    list: inferenceListContract, create: inferenceCreateContract, update: inferenceUpdateContract, delete: inferenceDeleteContract, assign: inferenceAssignContract,
+    team: teamInferenceContract, models: modelProvidersContract,
+    profile: { create: profileCreateContract, save: profileSaveContract, default: profileDefaultContract, project: profileProjectContract },
+    role: { change: roleChangeContract }, assistant: { set: assistantInferenceContract },
+  },
   speech: { clip: speechClipContract },
   providers: {
     list: listProvidersContract,
@@ -4867,6 +4914,7 @@ export const gitspaceContract = gitspaceRpc.contract({
       apiKey: { set: setPersonalProviderApiKeyContract },
       usage: personalProviderUsageContract,
     },
+    models: { list: listPersonModelsContract, set: setPersonModelContract },
   },
   devices: { list: listDevicesContract, revoke: revokeDeviceContract },
   people: {

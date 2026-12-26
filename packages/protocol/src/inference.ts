@@ -16,9 +16,10 @@ export function personalCredentialsOwner(id: string): string | null {
 }
 export const INFERENCE_PROFILE_VERSION = 1 as const;
 export type InferenceSettingSection = 'Models' | 'Providers' | 'Services';
-/** Roles every profile offers; a profile may add its own. An unset role resolves to Default. */
+/** Roles every profile offers; a profile may add its own. An unset role resolves to `default`, which people read as
+ * Main: "default" is the team's default profile. */
 export const BUILT_IN_MODEL_ROLES = ['default', 'deep', 'fast', 'taste'] as const;
-export const MODEL_ROLE_LABELS: Readonly<Record<string, string>> = { default: 'Default', deep: 'Deep', fast: 'Fast', taste: 'Taste' };
+export const MODEL_ROLE_LABELS: Readonly<Record<string, string>> = { default: 'Main', deep: 'Deep', fast: 'Fast', taste: 'Taste' };
 /** Below this a role's context limit leaves too little room for a working conversation. */
 export const MIN_CONTEXT_LIMIT = 32_000;
 /** Per-role context limits: the window a role's model is used with; compaction keeps conversations below it. */
@@ -65,12 +66,12 @@ export const SERVICE_OFF = 'off';
 /** Web search on Cloudflare's Web Search API, by its provider. */
 export const CLOUDFLARE_SEARCH_PROVIDERS: Readonly<Record<string, true>> = { ceramic: true, linkup: true, exa: true };
 /** Profile providers whose models search the web themselves (Anthropic's and OpenAI's keys and subscriptions, a Gemini key). */
-export const SEARCH_MODEL_PROVIDERS: Readonly<Record<string, true>> = { anthropic: true, openai: true, google: true };
+export const SEARCH_MODEL_PROVIDERS: Readonly<Record<string, true>> = { 'claude-subscription': true, anthropic: true, 'chatgpt-subscription': true, openai: true, google: true };
 export const DEFAULT_SEARCH_SELECTOR = 'cloudflare/ceramic';
 export const searchSelectorSchema = z.string().refine(value => {
   const selector = parseServiceSelector(value);
   return value === SERVICE_OFF || (selector !== null && (selector.provider === 'cloudflare' ? Object.hasOwn(CLOUDFLARE_SEARCH_PROVIDERS, selector.id) : Object.hasOwn(SEARCH_MODEL_PROVIDERS, selector.provider)));
-}, 'Web search is off, cloudflare/ceramic, cloudflare/linkup, cloudflare/exa, or an anthropic, openai or google model');
+}, 'Web search is off, cloudflare/ceramic, cloudflare/linkup, cloudflare/exa, or a model of a Claude or ChatGPT subscription, the Anthropic or OpenAI API, or google');
 /** The services that run on the install's AI binding, each on the models `AI.models()` lists for its Workers AI task:
  * dictation Automatic Speech Recognition, speech Text-to-Speech, images Text-to-Image. Decisions run on models that
  * answer Clef's System One questions: Cloudflare lists those as Text Generation, a Cell catalog as Text Classification. */
@@ -250,7 +251,7 @@ export function inferenceSettingSection(path: string): InferenceSettingSection |
   return Object.hasOwn(inferenceRootSections, root) ? inferenceRootSections[root]! : null;
 }
 
-function record(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 function safePath(path: string): boolean {
@@ -276,7 +277,7 @@ export function inferenceCredentialPaths(value: unknown, prefix = ''): string[] 
     } catch { /* Endpoint syntax is validated by the provider, not the credential classifier. */ }
     return [];
   }
-  if (!record(value) && !Array.isArray(value)) return [];
+  if (!isRecord(value) && !Array.isArray(value)) return [];
   const paths: string[] = [];
   const namedEntries = Object.hasOwn(namedEntryMaps, prefix);
   for (const [key, child] of Object.entries(value)) {
@@ -296,7 +297,7 @@ export function extractInferenceSettings(config: Record<string, unknown>): Recor
       if (!safePath(path)) throw new Error('Unsafe configuration path');
       if (inferenceSettingSection(path)) {
         if (child !== undefined) settings[path] = structuredClone(runtimeSettingValueSchema.parse(child));
-      } else if (record(child)) visit(child, path);
+      } else if (isRecord(child)) visit(child, path);
     }
   };
   visit(config, '');
@@ -311,7 +312,7 @@ export function stripInferenceSettings(config: Record<string, unknown>): Record<
       const path = prefix ? `${prefix}.${key}` : key;
       if (!safePath(path)) throw new Error('Unsafe configuration path');
       if (inferenceSettingSection(path)) continue;
-      result[key] = record(child) ? visit(child, path) : structuredClone(child);
+      result[key] = isRecord(child) ? visit(child, path) : structuredClone(child);
     }
     return result;
   };
@@ -326,7 +327,7 @@ export function applyInferenceSettings(config: Record<string, unknown>, settings
     const parts = path.split('.');
     let target = result;
     for (const part of parts.slice(0, -1)) {
-      if (!record(target[part])) target[part] = {};
+      if (!isRecord(target[part])) target[part] = {};
       target = target[part] as Record<string, unknown>;
     }
     target[parts[parts.length - 1]!] = structuredClone(settings[path]);
