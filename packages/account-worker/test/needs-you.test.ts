@@ -275,3 +275,41 @@ describe('Needs you in Settings', () => {
     expect(read.settings).toEqual([{ ...row, item: null, projectIds: null, since: null, note: null, more: null, ask: null, waitsFor: null }]);
   });
 });
+
+describe('First steps', () => {
+  const Steps = z.object({ code: z.boolean(), machine: z.string().nullable(), steps: z.array(z.object({ id: z.string(), whose: z.string(), done: z.boolean(), optional: z.boolean(), about: z.string().nullable() })) }).nullable();
+  const steps = async (person: Person) => Steps.parse(await call(person, 'settings.steps.get', {}));
+  const change = async (person: Person, input: unknown) => Steps.parse(await call(person, 'settings.steps.set', input));
+  const ids = (view: z.infer<typeof Steps>, whose: string) => view?.steps.filter((step) => step.whose === whose).map(({ id }) => id);
+  const done = (view: z.infer<typeof Steps>) => view?.steps.filter((step) => step.done).map(({ id }) => id);
+
+  it('gives the team’s first Owner the team’s steps and their own, only once they begin, and nobody a list who was here before', async () => {
+    const [owner, admin] = await Promise.all([browser(), browser({ name: 'Ada', accountRole: 'admin' })]);
+    expect([await steps(owner), await steps(admin)]).toEqual([null, null]);
+    const began = await change(owner, { kind: 'begin' });
+    expect(ids(began, 'team')).toEqual(['name', 'github', 'inference', 'machine', 'invite']);
+    expect(ids(began, 'yours')).toEqual(expect.arrayContaining(['git', 'passkey', 'skill', 'plugin', 'chrome']));
+    expect((await env.USER_SETTINGS.getByName(env.ACCOUNT_ID).get('test')).onboardingComplete).toBe(true);
+    expect(ids(await change(admin, { kind: 'begin' }), 'team')).toEqual([]);
+  });
+
+  it('ticks a step from what it is about, takes only the commit author on the person’s word, and goes for good once dismissed', async () => {
+    const mina = await browser({ name: 'Mina', accountRole: 'member' }), projectId = await project();
+    await join(projectId, mina, 'engineer');
+    expect(done(await change(mina, { kind: 'begin' }))).toEqual([]);
+    await call(mina, 'mcp.connections.create', { scope: 'personal', connection: { id: `p${crypto.randomUUID().slice(0, 8)}`, label: 'Ledger', enabled: true, target: { kind: 'workspace' }, transport: { type: 'http', url: 'https://ledger.example/mcp', headers: [] }, timeoutMs: 5_000 } });
+    expect(done(await steps(mina))).toEqual(['plugin']);
+    expect(done(await change(mina, { kind: 'keep', step: 'git' }))).toEqual(['git', 'plugin']);
+    expect(await change(mina, { kind: 'dismiss' })).toBeNull();
+    // Beginning again is what a second tab does.
+    expect(await change(mina, { kind: 'begin' })).toBeNull();
+  });
+
+  it('leaves out commits and the own Chrome for somebody who doesn’t work in the code', async () => {
+    const jules = await browser({ name: 'Jules', accountRole: 'member' }), projectId = await project();
+    await join(projectId, jules, 'viewer');
+    const view = await change(jules, { kind: 'begin' });
+    expect(view?.code).toBe(false);
+    expect(ids(view, 'yours')?.filter((id) => ['git', 'passkey', 'skill', 'plugin', 'chrome'].includes(id))).toEqual(['passkey', 'skill', 'plugin']);
+  });
+});

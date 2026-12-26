@@ -48,19 +48,21 @@ export async function firstSteps(env: Env, userId: string, viewer: ProjectViewer
     return mine?.wanted ? [{ name: ask.name, projectId: ask.projectId, done: ask.set.includes(principalId) || (mine.told !== null && mine.told.answer === null) }] : [];
   });
   const teamMachine = machines?.find(({ owner }) => owner === undefined) ?? null;
+  // Somebody who doesn't work in the code makes no commits.
+  const code = first || (projects ?? []).some(({ allowed }) => allowed.includes('secrets.edit'));
   const steps: FirstStepView[] = [
     ...(first ? [
       team('name', settings !== null && settings.profile.handle !== null), team('github', installed === true), team('inference', facts?.teamSignedIn === true),
       team('machine', machines !== null && machines.length > 0), team('invite', facts?.invited === true, { optional: true }),
     ] : []),
-    yours('git', record.kept.includes('git') || (settings !== null && settings.git.authorEmail !== '')),
+    ...(code ? [yours('git', record.kept.includes('git') || (settings !== null && settings.git.authorEmail !== ''))] : []),
     yours('passkey', (people?.find((person) => person.principalId === principalId)?.passkeys ?? 0) > 0),
     ...(asked.length ? [yours('secrets', asked.every(({ done }) => done), { about: `${joined(asked.map(({ name }) => name))}, for ${joined([...new Set(asked.map(({ projectId }) => nameOf(projectId)))])}` })] : []),
     yours('skill', skills?.some(({ source }) => source === 'user') === true), yours('plugin', plugins !== null && plugins.length > 0),
-    yours('chrome', browsers?.pairings.some(({ owner }) => owner?.principalId === principalId) === true, { optional: true }),
+    ...(code ? [yours('chrome', browsers?.pairings.some(({ owner }) => owner?.principalId === principalId) === true, { optional: true })] : []),
     ...(facts?.ownPaysIn.length ? [yours('account', facts.ownSignedIn, { optional: true, about: `For your work in ${joined(facts.ownPaysIn.map(nameOf))}` })] : []),
   ];
-  return steps.every(({ done }) => done) ? null : { steps, code: first || (projects ?? []).some(({ allowed }) => allowed.includes('secrets.edit')), machine: teamMachine?.label ?? null };
+  return steps.every(({ done }) => done) ? null : { steps, code, machine: teamMachine?.label ?? null };
 }
 
 /** `bot`: the caller is a bot, which has no first steps. */
