@@ -8,7 +8,8 @@ import { PasskeysPage } from './passkeys.js';
 
 const passkeys = vi.hoisted(() => ({ listPasskeys: vi.fn(), revokePasskey: vi.fn(), preparePasskeyEnrollment: vi.fn(), requestStepUp: vi.fn(), passkeysSupported: vi.fn() }));
 vi.mock('../passkeys.js', () => ({ ...passkeys, PasskeyError: class extends Error { constructor(readonly code: string, message: string) { super(message); } } }));
-vi.mock('../SynchronizationProvider.js', () => ({ useViewer: () => ({ principalId: 'maya', accountRole: 'owner', owner: { principalId: 'maya', name: 'Maya' } }), useAccountDirectorySnapshot: () => ({ value: null }) }));
+const viewer = vi.hoisted(() => ({ accountRole: 'owner' }));
+vi.mock('../SynchronizationProvider.js', () => ({ useViewer: () => ({ principalId: 'maya', accountRole: viewer.accountRole, owner: { principalId: 'maya', name: 'Maya' } }), useAccountDirectorySnapshot: () => ({ value: null }) }));
 const rpc = vi.hoisted(() => ({ get: vi.fn(), connections: vi.fn(), cutOff: vi.fn(), proof: vi.fn() }));
 vi.mock('../rpc-client.js', () => ({ rpcClient: { people: { get: rpc.get, connections: rpc.connections } }, stepUpRpcClient: (proof: string) => { rpc.proof(proof); return { people: { cutOff: rpc.cutOff } }; } }));
 vi.mock('../browser-relay-client.js', () => ({ accountBrowserStatus: async () => ({ pairings: [{ pairingId: 'chrome-phone', name: 'Phone’s Chrome', owner: { principalId: 'maya', name: 'Maya Park' } }], cloudWorkspaces: 0, teamManager: true }) }));
@@ -62,6 +63,15 @@ it('lists each passkey with its kind and where it was added, warns about having 
   expect(button('Revoke the passkey Desk key…')).toBeUndefined();
   expect(text()).toContain('Signed-in browsers · 2');
   expect(text()).not.toContain('Sam’s laptop');
+});
+
+it('tells a Member of a sign-in link, not of a recovery key they were never given', async () => {
+  viewer.accountRole = 'member';
+  try {
+    await open();
+    expect(text()).toContain('If you lose every passkey and every browser, an Owner can make you a sign-in link.');
+    expect(text().toLowerCase()).not.toContain('recovery key');
+  } finally { viewer.accountRole = 'owner'; }
 });
 
 it('revokes a passkey only once it is confirmed, and says it is the last one', async () => {

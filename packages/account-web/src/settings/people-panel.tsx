@@ -159,7 +159,7 @@ function Connected({ scene, person, onFlow }: { scene: PeopleScene; person: Pers
         {machines.map((machine) => <Thing key={machine.id} name={<button type="button" className="text-left underline underline-offset-2" onClick={() => navigateProductUrl(settingsItemUrl('machines', machine.id))}>{machine.label}</button>}>Machine{machine.state === 'offline' ? ', offline' : ''}</Thing>)}
         {chromes.list.map((chrome) => <Thing key={chrome.id} name={chrome.name}>Chrome</Thing>)}
         {plugins.map((plugin) => <Thing key={plugin.connectionId} name={plugin.label} detail="Plugin">{own ? null : <Act reason={reason} variant="ghost" size="compact" aria-label={`Sign ${name} out of ${plugin.label}…`} onClick={() => revoke({ kind: 'plugin', id: plugin.connectionId, label: plugin.label })}>Sign out…</Act>}</Thing>)}
-      </ul> : <Hint>No machine, Chrome or plugin of their own.</Hint>}
+      </ul> : <Hint>No machine, Chrome or plugin sign-in of {own ? 'your' : 'their'} own.</Hint>}
       {chromes.error ? <Hint>{chromes.error}</Hint> : null}
       <Driving scene={scene} principalId={principalId} of="line" />
     </PanelSection>

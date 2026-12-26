@@ -61,6 +61,8 @@ export function PasskeysPage({ heading, devices, machines, onRevokeDevice, onSig
   const makesBots = viewer !== null && whyAccount(viewer.accountRole, 'account.bots') === null;
   const addedBy = (passkey: PasskeyView) => own?.find((device) => device.deviceId === passkey.enrolledBy)?.label ?? 'a browser no longer listed';
   const none = list !== null && active.length === 0;
+  // The recovery key is the team's: only an Owner may have it.
+  const owner = viewer?.accountRole === 'owner';
   const actions = <><Button variant="secondary" disabled={viewer === null} onClick={() => setFlow({ kind: 'lost' })}>Lost a device?</Button>
     <Button variant="primary" leadingIcon={glyph(Plus)} disabled={!supported || list === null} onClick={() => setFlow({ kind: 'add' })}>{none ? 'Enroll this device…' : 'Add a passkey…'}</Button></>;
   const close = () => setFlow(null);
@@ -70,14 +72,14 @@ export function PasskeysPage({ heading, devices, machines, onRevokeDevice, onSig
         {error ? <FlowError>{error}</FlowError> : null}
         {supported ? null : <Hint>This browser can’t make passkeys. Open GitSpace in one that can.</Hint>}
         {none ? <Callout warn title="You have no passkey."><span>You need one to approve what agents ask for, and to sign in on a new browser without a link.</span></Callout> : null}
-        {active.length === 1 ? <Callout warn title="You have one passkey."><span>Add a second one of another kind, such as a security key, or make sure you kept your recovery key. Losing every passkey, every browser and the recovery key leaves no way back in.</span></Callout> : null}
+        {active.length === 1 ? <Callout warn title="You have one passkey."><span>Add a second one of another kind, such as a security key{owner ? ', or make sure you kept your recovery key. Losing every passkey, every browser and the recovery key leaves no way back in.' : '. If you lose every passkey and every browser, an Owner can make you a sign-in link.'}</span></Callout> : null}
         <Rows label="Passkeys">
           {list === null && error === null ? <Row title="Loading…" /> : null}
           {active.map((passkey) => <Row key={passkey.credentialId} title={<span className="flex flex-wrap items-center gap-2" data-passkey={passkey.credentialId}>{passkey.label || 'Passkey'}<Pill>{kindOf(passkey)}</Pill></span>}
             description={`${KEY_KIND[kindOf(passkey)]} Added ${dateText(passkey.createdAt)} from ${addedBy(passkey)} · ${passkey.lastUsedAt === null ? 'never used' : `used ${formatRelativeTime(new Date(passkey.lastUsedAt))}`}`}>
             <Button variant="tertiary" size="compact" aria-label={`Revoke the passkey ${passkey.label || 'Passkey'}…`} onClick={() => setFlow({ kind: 'passkey', passkey })}>Revoke…</Button>
           </Row>)}
-          <Row title="Recovery key" description="A key that starts with gsr_, shown once when the account was made. It confirms anything a passkey can. GitSpace never stores it, and can’t tell whether you kept it."><span className="text-caption text-muted-foreground">Not stored</span></Row>
+          {owner ? <Row title="Recovery key" description="A key that starts with gsr_, shown once when the account was made. It confirms anything a passkey can. GitSpace never stores it, and can’t tell whether you kept it."><span className="text-caption text-muted-foreground">Not stored</span></Row> : null}
         </Rows>
         {revoked.length ? <Fold label={`Revoked · ${revoked.length}`}><Rows label="Revoked passkeys">{revoked.map((passkey) => <Row key={passkey.credentialId} title={passkey.label || 'Passkey'} description={`Added ${dateText(passkey.createdAt)}${passkey.revokedAt === null ? '' : ` · revoked ${dateText(passkey.revokedAt)}`}`}><Pill>Revoked</Pill></Row>)}</Rows></Fold> : null}
       </Section>
@@ -90,7 +92,7 @@ export function PasskeysPage({ heading, devices, machines, onRevokeDevice, onSig
         </Row>)}</Rows>
         {browsers.length > signedIn.length ? <Fold label={`Revoked · ${browsers.length - signedIn.length}`}><Rows label="Revoked browsers">{browsers.map((device) => device.revokedAt === null ? null : <Row key={device.deviceId} title={device.label} description={`Signed in ${dateText(device.boundAt)} · revoked ${dateText(device.revokedAt)}`}><Pill>Revoked</Pill></Row>)}</Rows></Fold> : null}
         <div><Button variant="tertiary" size="compact" disabled={!connection.canConnectBrowser} onClick={() => setFlow({ kind: 'connect' })}>Connect another browser…</Button></div>
-        {!connection.canConnectBrowser && own !== null ? <Hint>This browser can’t give access to the whole team. Use your recovery key on the other browser instead.</Hint> : null}
+        {!connection.canConnectBrowser && own !== null ? <Hint>This browser can’t give access to the whole team. {owner ? 'Use your recovery key on the other browser instead.' : 'An Owner can make you a sign-in link for the other browser.'}</Hint> : null}
       </Section>
       {legacy.length ? <Section title={`API clients (legacy) · ${legacy.length}`} description={`GitSpace doesn’t make these any more. Each works until its date. ${makesBots ? 'Make a bot for each script instead: it signs in by itself, with its own roles.' : 'An Owner or Admin can make a bot to replace one.'}`}>
         <Rows label="API clients">{legacy.map((device) => <Row key={device.deviceId} title={<span data-legacy-client={device.deviceId}>{device.label}</span>}
@@ -111,7 +113,7 @@ export function PasskeysPage({ heading, devices, machines, onRevokeDevice, onSig
     {flow?.kind === 'sign-out' ? <ActionDialog id="sign-out" title="Sign out of this browser?" label="Sign out" onClose={close}
       act={async () => { try { await onSignOut(); return null; } catch (cause) { return refusalOf(cause, 'Sign out'); } }}>
       <p className="text-body text-foreground">Browsers and clients you connected from this one are signed out too.</p>
-      {none ? <Callout warn title="You have no passkey."><span>To come back you need your recovery key, or a link from another browser.</span></Callout> : null}
+      {none ? <Callout warn title="You have no passkey."><span>To come back you need {owner ? 'your recovery key' : 'a sign-in link from an Owner'}, or a link from another browser.</span></Callout> : null}
     </ActionDialog> : null}
     {flow?.kind === 'lost' && viewer ? <OwnLostDevice viewer={viewer} machines={machines} line={{ said, failed }} onClose={close}
       onCutOff={() => { void refresh(); connection.onBrowserConnected().catch((cause: unknown) => failed(refusalOf(cause, 'Read your signed-in browsers'))); }} /> : null}

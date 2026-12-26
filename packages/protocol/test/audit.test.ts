@@ -58,7 +58,7 @@ describe('auditSentence', () => {
     ['a failed MCP tool call', { actor: 'maya', action: 'mcp.call', subject: null, projectId: 'ledger', detail: { connectionId: 'orchard', connection: 'Orchard', tool: 'pick', outcome: 'failed' } },
       { actor: 'Maya Chen', text: 'Called pick on Orchard (failed) in Ledger' }],
     ['a recorded procedure', { actor: 'theo', action: 'machine.sleep', subject: null, via: 'release-ci', detail: {} },
-      { actor: 'Theo Park via release-ci', text: 'machine.sleep' }],
+      { actor: 'Theo Park via release-ci', text: 'Put to sleep a machine' }],
     ['a creator holding their workspace', { actor: 'maya', action: 'handle.claim', subject: 'maya', projectId: 'crumb', workspaceId: 'w-1', detail: { workspace: 'slot-holds', via: 'created' } },
       { actor: 'Maya Chen', text: 'Created slot-holds and holds its handle in Crumb' }],
     ['a claim through an MCP client', { actor: 'maya', action: 'workspace.handle.claim', subject: null, via: 'Claude Code', projectId: 'crumb', workspaceId: 'w-1', detail: {} },
@@ -92,7 +92,7 @@ describe('auditSentence', () => {
     ['a sponsor denial', { actor: 'theo', action: 'secret.sponsor.deny', subject: 'release-bot', projectId: 'crumb', detail: { name: 'NPM_PUBLISH_TOKEN', workspace: 'release-2026-11' } },
       { actor: 'Theo Park', text: 'Denied release-bot’s use of NPM_PUBLISH_TOKEN in release-2026-11 in Crumb' }],
     ['a bot’s change, naming its sponsor at the time', { actor: 'release-bot', action: 'machine.sleep', subject: null, via: 'Claude Code', sponsor: 'theo', detail: {} },
-      { actor: 'release-bot (sponsored by Theo Park) via Claude Code', text: 'machine.sleep' }],
+      { actor: 'release-bot (sponsored by Theo Park) via Claude Code', text: 'Put to sleep a machine' }],
     ['agent preferences saved, with the revision and length and never the text', { actor: 'maya', action: 'settings.agent.set', subject: null, detail: { revision: '3', bytes: '120' } },
       { actor: 'Maya Chen', text: 'Saved agent preferences, revision 3 (120 bytes)' }],
     ['a project script approved with a passkey, revoking the old version', { actor: 'theo', action: 'script.approve', subject: null, projectId: 'crumb', confirmedWith: 'cred-1', detail: { script: 'seed-staging-db', scriptId: 's-1', n: '2', scope: 'project', revokedOld: ['1'] } },
@@ -132,6 +132,12 @@ describe('auditSentence', () => {
     ['every service stopped', { actor: 'theo', action: 'runtime.services', subject: null, projectId: 'crumb', workspaceId: 'w-1', detail: { op: 'stopAll', machine: 'studio', workspace: 'slot-holds' } },
       { actor: 'Theo Park', text: 'Stopped services on studio for slot-holds in Crumb' }],
   ];
+  it('says a change recorded by its procedure in words, never by the procedure’s name', () => {
+    const said = (action: AuditChange['action']) => auditSentence(auditEntry('test:1', 0, { actor: 'theo', action, subject: null, projectId: null, detail: {} }), names).text;
+    expect((['workspace.create', 'automations.update', 'mcp.grants.put', 'project.setBaseBranch', 'deployment.launchRelease'] satisfies AuditAction[]).map(action => said(action))).toEqual([
+      'Created a workspace', 'Changed an automation', 'Changed an MCP grant', 'Changed the project’s base branch', 'Launched a release',
+    ]);
+  });
   it.each(cases)('%s', (_name, change, expected) => {
     expect(auditSentence(auditEntry('test:1', 0, change), names)).toEqual(expected);
   });
