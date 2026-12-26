@@ -261,6 +261,12 @@ it('adds a project secret for everyone in the project', async () => {
   expect(dialog()?.textContent).toContain('Everyone in the project can use it, in approved scripts and plugins. You can limit that afterwards.');
 });
 
+it('says whom a new ask is for', async () => {
+  await show(theo, 'yours');
+  await choose('Add', 'Ask each person for their own…');
+  expect(dialog()?.textContent).toContain('It asks everyone who can hold a workspace in the project. You can limit that afterwards.');
+});
+
 it('turns a team secret on for a project’s workspaces at once, and Undo turns it off again', async () => {
   await show(maya, 'team', '&item=secret:PAYMENTS_API_KEY');
   await choose('Storefront', 'Workspaces only');

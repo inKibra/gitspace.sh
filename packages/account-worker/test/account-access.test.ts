@@ -463,7 +463,7 @@ describe('account lifecycle authorization', () => {
     await secrets.put({ projectId, name: 'LEADS_ONLY', value: 'leads-value', updatedBy: a.userId });
     await secrets.setRule({ target: { scope: 'project', projectId, name: 'LEADS_ONLY' }, rule: { accountRoles: ['owner', 'admin'], projectRoles: [{ projectId, roles: ['lead'] }], whileHolding: false, delivery: { kind: 'scripts' }, shellForbidden: false }, roleIds: ['lead', 'engineer', 'designer', 'contributor', 'viewer'], updatedBy: a.userId });
     await secrets.put({ projectId: elsewhere, name: 'TILL_KEY', value: 'till-value', updatedBy: a.userId });
-    await secrets.setAsk({ projectId, name: 'OWN_LOGIN', description: 'Your own login', updatedBy: a.userId });
+    await secrets.setAsk({ projectId, name: 'OWN_LOGIN', description: 'Your own login', holderRoles: ['lead', 'engineer'], updatedBy: a.userId });
     await secrets.putPersonal({ owner: 'p-mina', projectId, name: 'OWN_LOGIN', value: 'mina-login' });
     await secrets.putPersonal({ owner: 'p-theo', projectId, name: 'OWN_LOGIN', value: 'theo-login' });
     const catalog = env.FLEET_CATALOG.getByName(a.userId);

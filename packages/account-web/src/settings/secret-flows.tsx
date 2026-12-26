@@ -122,7 +122,7 @@ function AskDialog({ item, choices, first, taken, act, onClose }: { item: AskIte
     act={async () => (item === null ? nameProblem(name, 'FIGMA_TOKEN') ?? taken(name, project) : null) ?? (description.trim() ? act(project, name, description.trim()) : 'Say what each person should add.')}>
     {item === null ? <><ProjectSelect projects={choices} value={project} onChange={setProject} /><Field label="Name" value={typed} onChange={setTyped} placeholder="FIGMA_TOKEN" hint="Capitals, digits and underscores." /></> : null}
     <Field label="What it is, and where to get it" value={description} onChange={setDescription} placeholder="Your Figma personal access token, from Figma’s settings." />
-    {item === null ? <Hint>It asks Leads and Engineers. You can change that afterwards.</Hint> : null}
+    {item === null ? <Hint>It asks everyone who can hold a workspace in the project. You can limit that afterwards.</Hint> : null}
   </ActionDialog>;
 }
 

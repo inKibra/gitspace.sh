@@ -565,7 +565,8 @@ One model replaces the earlier step-up credentials and workspace credentials. Se
 - **Team secrets** (Settings › Secrets) and **project secrets** (Project settings › Secrets).
 - **My secrets:** a person's own.
 - **<bot>'s secrets:** a bot's own.
-- **Values a project asks each holder for**, which each person sets in My secrets.
+- **Values a project asks each holder for**, which each person sets in My secrets. A new one asks everyone whose
+  project role may hold a workspace.
 
 **Every secret has a rule:**
 

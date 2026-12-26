@@ -720,7 +720,7 @@ describe('a teammate’s command on someone’s laptop', () => {
       await secrets().put({ projectId: OVEN, name, value: `${name}-value`, updatedBy: env.ACCOUNT_ID });
       await rule(name, [...roles], { kind: 'shell', minutes: 15 });
     }
-    await secrets().setAsk({ projectId: OVEN, name: 'OWN_LOGIN', description: 'Your own login', updatedBy: env.ACCOUNT_ID });
+    await secrets().setAsk({ projectId: OVEN, name: 'OWN_LOGIN', description: 'Your own login', holderRoles: ['lead', 'engineer'], updatedBy: env.ACCOUNT_ID });
     await secrets().putPersonal({ owner: env.ACCOUNT_ID, projectId: OVEN, name: 'OWN_LOGIN', value: 'maya-login' });
     await secrets().setAskRule({ projectId: OVEN, name: 'OWN_LOGIN', rule: { accountRoles: ['owner', 'admin'], projectRoles: [{ projectId: OVEN, roles: ['engineer'] }], whileHolding: true, delivery: { kind: 'shell', minutes: 15 }, shellForbidden: false }, roleIds: ['engineer'], updatedBy: env.ACCOUNT_ID });
     const maya: SecretUser = { actor: { principalId: env.ACCOUNT_ID, kind: 'person', accountRole: 'owner', projectRole: 'lead', holding: true, device: 'browser' }, name: 'Maya', roleIds: [], projectName: 'Oven Ops', roleNames: {} };

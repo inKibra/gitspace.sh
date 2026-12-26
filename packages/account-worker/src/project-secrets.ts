@@ -12,7 +12,7 @@ import { credentialMaterial } from '@gitspace/protocol-environment';
 import { RUNTIME_DISPATCH_SHELLS_MAX } from '@gitspace/protocol-runtime';
 import type { AccountSecretMetadata, AskedSecretState, BotSecret, EffectiveSecretMetadata, ListedAccountSecret, ListedProjectSecret, PersonalSecret, SecretAsk, SecretUses } from '@gitspace/protocol/rpc-contract';
 import {
-  botSecretSubject, entryReaches, legacyRule, namesNoRole, narrowRule, ruleLine, ruleRefusal, secretRefusal, secretRuleSubject, SecretRuleSchema, startingRule, turnedOn,
+  askRule, botSecretRule, botSecretSubject, entryReaches, legacyRule, namesNoRole, narrowRule, ruleLine, ruleRefusal, ruleAdmits, secretRefusal, secretRuleSubject, SecretRuleSchema, turnedOn,
   type SecretActor, type SecretNames, type SecretRule, type SecretRuleTarget, type SecretSubject,
 } from '@gitspace/protocol/secret-rules';
 import { accountObject } from './account-objects.js';
@@ -580,14 +580,14 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     }));
   }
 
-  /** Adds an ask by `updatedBy` with the project's starting rule for it (its Leads and Engineers, only while holding), or
-   * changes an ask's description, keeping its rule and who asked. */
-  setAsk(input: { projectId: string; name: string; description: string; updatedBy: string }): SecretAsk {
+  /** Adds an ask by `updatedBy` for `holderRoles`, the project roles that may hold a workspace (`askRule`), or changes an
+   * ask's description, keeping its rule and who asked. */
+  setAsk(input: { projectId: string; name: string; description: string; holderRoles: readonly string[]; updatedBy: string }): SecretAsk {
     const projectId = validateProjectId(input.projectId);
     const name = validateSecretName(input.name);
     const description = input.description.trim();
     if (!description || description.length > 500) throw new Error(`Say what each holder sets as ${name}, in up to 500 characters`);
-    const rule = startingRule(secretRuleSubject({ scope: 'project', projectId, name }), false);
+    const rule = SecretRuleSchema.parse(askRule(projectId, input.holderRoles));
     this.ctx.storage.sql.exec(`
       INSERT INTO secret_asks(project_id, name, description, rule_json, updated_at, updated_by, asked_by) VALUES (?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(project_id, name) DO UPDATE SET description = excluded.description, updated_at = excluded.updated_at, updated_by = excluded.updated_by,
@@ -790,12 +790,13 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     return this.personalEntry(owner, projectId, name);
   }
 
-  /** What `projectId` asks each holder for, and whether `owner` set theirs; not what they were told they don't need. */
-  askedStates(projectIdInput: string, ownerInput: string): AskedSecretState[] {
+  /** What `projectId` asks `owner` for, and whether they set it: not what they were told they don't need, nor what its
+   * rule doesn't let their roles (`who`) use. A Worker from before asks followed `who` here sends none. */
+  askedStates(projectIdInput: string, ownerInput: string, who?: Pick<SecretActor, 'accountRole' | 'projectRole'>): AskedSecretState[] {
     const projectId = validateProjectId(projectIdInput);
     const owner = validateOwner(ownerInput);
     const excused = new Set(this.askReplies.list([projectId]).filter((reply) => reply.principalId === owner && reply.answer?.kind === 'excused').map((reply) => reply.name));
-    return this.personalRows(owner).filter((row) => row.project_id === projectId && !excused.has(row.name))
+    return this.personalRows(owner).filter((row) => row.project_id === projectId && !excused.has(row.name) && (who === undefined || ruleAdmits(SecretRuleSchema.parse(JSON.parse(row.bound_json)), projectId, who)))
       .map((row) => ({ name: row.name, description: row.description, filled: row.revision !== null }));
   }
 
@@ -1534,7 +1535,7 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     if (botOwn !== undefined) {
       const subject = botSecretSubject(submittedBy, name);
       const sponsor = by.sponsors[submittedBy];
-      return { secret: subject, rule: this.storedRule(subject) ?? startingRule(subject, true), ...(sponsor === undefined ? {} : { sponsor }) };
+      return { secret: subject, rule: this.storedRule(subject) ?? botSecretRule(), ...(sponsor === undefined ? {} : { sponsor }) };
     }
     const entry = this.effectiveRows(projectId, workspaceId, [name], by.user.actor.principalId, null)[0];
     if (entry !== undefined && entry.scope !== 'personal') {
@@ -1752,7 +1753,7 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     if (owner === null && bot === null) return shared.sort(byName);
     const botOwn = bot === null ? [] : this.botSecretRows(bot, names).map((row): EffectiveRow => {
       const subject = botSecretSubject(bot, row.name);
-      return { scope: 'personal', row, bound: this.storedRule(subject) ?? startingRule(subject, true), narrowed: null, subject };
+      return { scope: 'personal', row, bound: this.storedRule(subject) ?? botSecretRule(), narrowed: null, subject };
     });
     const wanted = new Set(names);
     const sealedUnder = `${PERSONAL_SECRET_SCOPE}${owner}:${projectId}`;
@@ -1783,7 +1784,7 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     const subject = botSecretSubject(bot, row.name);
     return {
       name: row.name, description: row.description ?? '', revision: row.revision, updatedAt: row.updated_at, updatedBy: row.updated_by,
-      rule: this.storedRule(subject) ?? startingRule(subject, true),
+      rule: this.storedRule(subject) ?? botSecretRule(),
     };
   }
 

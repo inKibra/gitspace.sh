@@ -240,6 +240,30 @@ describe('script run', () => {
     });
   }, 60_000);
 
+  it('asks a Contributor, and a custom role that may hold a workspace, for their own value and gives it to their script; asks no Viewer', async () => {
+    const [contributor, viewer, tester, poster, owner] = await Promise.all([caller(), caller(), caller(), caller(), caller('owner')]);
+    const custom = async (allowed: string[]) => (await index().createProjectRole({ name: `Oven ${crypto.randomUUID()}`, description: 'Bakes', allowed })).roleId;
+    const place = await project([[contributor, 'contributor'], [viewer, 'viewer'], [tester, await custom(['workspace.claim'])], [poster, await custom(['chatter.post'])]]);
+    const ask = { projectId: place.projectId, name: 'DATABASE_URL' };
+    await call(owner, 'secrets.asks.set', { ...ask, description: 'Your own staging database' });
+    const Asked = z.array(z.object({ name: z.string(), wanted: z.boolean() }));
+    const wanted = async (from: Caller) => Asked.parse(await call(from, 'secrets.personal.asked', {})).filter(entry => entry.wanted).map(entry => entry.name);
+    expect(await Promise.all([contributor, tester, viewer, poster].map(wanted))).toEqual([['DATABASE_URL'], ['DATABASE_URL'], [], []]);
+    await call(contributor, 'secrets.personal.set', { ...ask, value: 'contributor-value' });
+    expect(await wanted(contributor)).toEqual(['DATABASE_URL']);
+    await index().claimHandle({ workspaceId: place.workspaceId, principalId: contributor.principalId, via: 'claim' });
+    await runInDurableObject(room(), async (instance, ctx) => {
+      const f = await fixture(instance, ctx, place);
+      try {
+        const { scriptId } = Submitted.parse(JSON.parse(await f.script(contributor.principalId, seed)));
+        await approve(owner, scriptId, 1, 'project', place.projectId);
+        await f.machine(['approved-scripts']);
+        expect(await f.script(contributor.principalId, { method: 'run', name: 'seed-staging-db', inputs: { TARGET: 'staging' } })).toContain('Exit code: 0');
+        expect(f.pulls.map(pull => pull.values)).toEqual([{ DATABASE_URL: 'contributor-value' }]);
+      } finally { await f.close(); }
+    });
+  }, 60_000);
+
   it('refuses before anything is sent: a machine from before approved scripts, with the update message, and an input off its declared type', async () => {
     const [engineer, owner] = await Promise.all([caller(), caller('owner')]);
     const place = await project([[engineer, 'engineer']]);

@@ -401,7 +401,8 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   const setSecretAsk = server.implement(setSecretAskContract).handler(async ({ input, errors }) => {
     try {
       await project(input.projectId);
-      const saved = await acrossRelease(() => secrets.setAsk({ ...input, updatedBy: principalId }));
+      const holderRoles = (await projects.projectRoles()).filter((role) => role.allowed.includes('workspace.claim')).map((role) => role.roleId);
+      const saved = await acrossRelease(() => secrets.setAsk({ ...input, holderRoles, updatedBy: principalId }));
       await needsYouChanged(env);
       return ok(saved);
     } catch (error) {

@@ -3731,7 +3731,7 @@ describe('team management', () => {
       expect(await value(lead, 'secrets.personal.delete', { projectId, name: 'FIGMA_TOKEN' })).toEqual({ deleted: false });
       expect(await value(lead, 'secrets.asks.list', { projectId })).toMatchObject([{ name: 'FIGMA_TOKEN', filled: 1 }]);
 
-      const bound = { accountRoles: [], projectRoles: [{ projectId, roles: ['lead', 'engineer'] }], whileHolding: true, delivery: { kind: 'shell', minutes: 15 }, shellForbidden: false };
+      const bound = { accountRoles: [], projectRoles: [{ projectId, roles: ['lead', 'engineer', 'designer', 'contributor'] }], whileHolding: true, delivery: { kind: 'shell', minutes: 15 }, shellForbidden: false };
       expect((await call(engineer, 'secrets.personal.rule.set', { projectId, name: 'FIGMA_TOKEN', rule: { ...bound, delivery: { kind: 'shell', minutes: 60 } } })).text).toContain(`Saved inspection ${projectId}’s rule allows 15 min at most: you can narrow it, not widen it`);
       const scripts = { ...bound, delivery: { kind: 'scripts' } };
       expect(await value(engineer, 'secrets.personal.rule.set', { projectId, name: 'FIGMA_TOKEN', rule: scripts })).toMatchObject({ bound, narrowed: scripts });
