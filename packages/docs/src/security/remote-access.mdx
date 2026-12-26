@@ -68,17 +68,49 @@ A machine executes repository tools, jobs, services, and lifecycle scripts. Enro
 
 Lifecycle content approval, uncertain-effect recovery, and cloud destruction remain human-authorized actions. Protected interactive lifecycle terminals require a live browser session. Raw input and output stay out of durable logs and replay; reconnecting does not recover earlier terminal text.
 
-### Managed sandbox trust boundary
+## Command sandbox
 
-The managed Cloudflare image currently starts the machine host as `root`. Its enrollment passes the machine signing key and host control token in the host's process environment. The host, supervisor, repository commands, terminals, and lifecycle scripts do not have a separate OS security boundary.
+Every command a machine runs for a workspace runs in that workspace's sandbox: agent commands, processes and services, terminals, repository scripts, MCP servers and the managed browser. What a command starts is inside too.
+
+| A workspace's commands may | They may not |
+| --- | --- |
+| Read, run and change files in their own checkout, temporary folder, home folder and tools | Reach another workspace's checkout, temporary files, home folder or tools |
+| Read and run the system and the machine's shared tools | Change the system, or use `sudo` |
+| Use the network, and ports on the computer | Read GitSpace's state and keys, the team SSH key, or the machine user's logins (`~/.ssh`, `~/.aws`, `gh`, `docker` and others) |
+| Fetch and push their own repositories with the credentials GitSpace gives them | Use Docker: its socket opens every file on the computer |
+
+`.git/config` and `.git/hooks` are read-only for commands. Pass a Git setting for one command with `git -c name=value`.
+
+A refused command's result names the path and says the workspace may not reach it.
+
+### What each machine applies
+
+`gitspace machine status` and the machine's card show one of these:
+
+| Label | Meaning |
+| --- | --- |
+| Full | The whole sandbox. |
+| Partial | The computer blocks private file views (Ubuntu 24.04 does until its administrator allows them). Files, logins, keys and sockets are kept apart. Commands can still see other programs' names and command lines, open the same user's other terminals and shared memory, and change their own `.git/config` and hooks. On kernels before 6.12 they can also stop the same user's programs. |
+| Not sandboxed | The computer can apply no sandbox. Commands run as the machine's user and can reach every project, login and key on it. |
+| Off | An Owner or Admin turned it off, with the same effect. |
+| Commands refused | The computer can apply no sandbox, and an Owner or Admin set the machine to require one. |
+
+Owners and Admins choose **on**, **required** or **off** for a machine in **Settings > Machines**. A change applies to commands started afterwards.
+
+On Linux the sandbox uses user, mount and PID namespaces with Landlock, and on macOS Seatbelt.
+
+### What it does not cover
+
+- Ports on the computer are shared: a command can connect to a server another workspace runs on `127.0.0.1`.
+- Workspaces of one project that were cloned from each other can share Git object files on disk.
+- A machine profile's setup runs as the machine's user, because it sets up the machine.
+- The machine host itself is trusted. In a managed cloud machine it runs as `root`; its commands are `root` without any privilege, in the same sandbox where the container allows one.
 
 <Warning>
-Do not treat the machine signing key or local host controls as confidential from code running in that sandbox. Removing variables from a command's environment does not prevent a same-user process from reading another process's `/proc` environment or host-owned files. Supervisor socket permissions likewise do not isolate processes running as the same user.
+On a machine that isn't sandboxed, do not treat the machine signing key, local host controls or any project's files as confidential from code running there. A same-user process can read another's environment and files.
 </Warning>
 
-Treat code executed in a managed sandbox—including dependency install scripts and repository tests—as able to exercise that machine's permissions. The machine control channel rejects team-level controls such as device revocation, team-secret administration, inference configuration, and fleet power; signed-in devices perform those operations through the account RPC. Cloud authorization checks, not credential secrecy inside the container, enforce those limits.
-
-This is a boundary within one tenant's machine, not evidence of cross-tenant access. Cloudflare documents the sandbox as its [unit of trust](https://developers.cloudflare.com/sandbox/concepts/security/). The team's inference credentials remain in the cloud vault rather than being placed in the machine environment.
+The machine control channel rejects team-level controls such as device revocation, team-secret administration, inference configuration, and fleet power; signed-in devices perform those operations through the account RPC. The team's inference credentials stay in the cloud vault and are never placed in the machine environment.
 
 ## Relay and Worker visibility
 
@@ -91,7 +123,7 @@ A full encrypted RPC transport exists in package library and test code, but it i
 - Protect the `gsr_` recovery key as the account root secret.
 - Use separate machine and browser enrollments instead of copying device private keys.
 - Revoke devices that should no longer have access.
-- Treat machine hosts as trusted for repository tools, services, injected secrets, and decrypted workspace data placed on them. They are effect executors, not an OS sandbox or the owner of the cloud conversation.
+- Treat machine hosts as trusted for repository tools, services, injected secrets, and decrypted workspace data placed on them. They are effect executors, not the owner of the cloud conversation. Check each machine's **Command sandbox** label before putting projects with different people on it.
 - Review device grants and capability changes as security-sensitive operations.
 
 ## Algorithms in current package code

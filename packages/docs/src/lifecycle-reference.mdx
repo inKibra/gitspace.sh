@@ -129,7 +129,7 @@ The runtime checks approvals at execution and runs the approved script bytes. It
 
 When an agent's run needs approval, the person sees an approval card in the agent's chat. The card shows the script content and offers approval for the project, for this workspace only, or not now. Approving from the card needs the same lifecycle-control authority as approving in Environment.
 
-Approval permits repository code to run as the machine user, with access to that user's home configuration and available credentials. It is not a sandbox. Secret grants control GitSpace-injected secrets, not every credential a script can find on the machine. Hashing an entry script does not pin every helper, package install hook, executable, or remote payload it invokes. Review those dependencies and their effects too. Log redaction does not prevent a script from reading other files or sending data over the network.
+Repository scripts run in the workspace's [command sandbox](/security/remote-access#command-sandbox), with a home folder of the workspace's own: they don't find the machine user's logins. On a machine without a sandbox, or with it off, approval permits them to run as the machine user, with every credential a script can find there. A machine profile's `machine/prepare` setup, approved by an Owner or Admin or by the owner of a personal machine, sets up the machine itself and always runs as the machine user. Hashing an entry script does not pin every helper, package install hook, executable, or remote payload it invokes. Review those dependencies and their effects too. Log redaction does not prevent a script from reading other files or sending data over the network.
 
 When a machine attaches to a workspace, it runs the approved `machine/prepare`, `checks`, and `workspace/materialize` scripts in that order, each step within 30 minutes. A step whose content isn't approved waits for approval. A failure is recorded and leaves the workspace accessible; inspect the step results.
 
@@ -173,7 +173,7 @@ Interactive execution disables input echo and does not retain raw terminal input
 
 This is supervised, machine-local authentication for lifecycle tools on Linux or macOS, not inference-provider login or central credential storage. Inference authentication and refresh use the cloud credential vault without a machine prerequisite. Ignored credential files do not travel in checkpoints. Moves and expired sessions can require lifecycle-tool authentication again. Checks remain noninteractive, and detached recovery checkouts cannot run interactive phases. Scripts must not daemonize or leave unmanaged background processes.
 
-Approved scripts still receive their secrets and can intentionally write a `.env` or provider credential file. Use restrictive permissions and ignored paths. Protected terminal handling is not a sandbox and does not make arbitrary secret output safe.
+Approved scripts still receive their secrets and can intentionally write a `.env` or provider credential file. Use restrictive permissions and ignored paths. Protected terminal handling does not make arbitrary secret output safe.
 
 ### Retire after the original machine is gone
 
@@ -194,7 +194,7 @@ The runner supplies these identity variables as strings:
 | `GITSPACE_MACHINE_ID` | Authorized runner machine ID |
 | `GITSPACE_WORKSPACE_GENERATION` | Current checkout generation |
 | `GITSPACE_ENVIRONMENT_PROFILE` | Selected profile name |
-| `GITSPACE_MACHINE_TOOLS` | Private, stable machine tool directory; its `bin` directory takes precedence over tools on the inherited `PATH` in lifecycle scripts only. Agent commands, processes, services and terminals get neither the variable nor its `bin` |
+| `GITSPACE_MACHINE_TOOLS` | The directory for tools a script installs; its `bin` takes precedence over tools on the inherited `PATH` in lifecycle scripts only. In the command sandbox it is the workspace's own, and the machine's shared one follows it on `PATH`, read-only. Agent commands, processes, services and terminals get neither the variable nor its `bin` |
 | `GITSPACE_PLATFORM` | The machine's operating system: `linux` or `darwin` |
 | `GITSPACE_ARCH` | The machine's architecture: `x64` or `arm64` |
 | `GITSPACE_MACHINE_PLATFORM` | The two joined, as the machine reports itself: `linux-x64`, `linux-arm64`, `darwin-x64` or `darwin-arm64`. Agent commands, processes, services and terminals get the three platform variables too |
@@ -223,7 +223,7 @@ Bindings are strings for resource IDs, URLs, or `secret:NAME` references. They a
 
 Binding names start with a letter and contain letters, digits, underscores, periods, or hyphens, up to 128 characters. Values can contain up to 4,096 characters. Credential-like binding names require a `secret:NAME` reference. Private keys and URLs with embedded credentials reject. These checks catch common mistakes, not every possible secret.
 
-Scripts run on an authorized machine runner, not inside a Cloudflare Worker. They inherit the machine user's `HOME`, `PATH`, and ordinary environment. GitSpace prepends `GITSPACE_MACHINE_TOOLS/bin` to `PATH`; declared values and granted secrets override inherited values. Internal `GITSPACE_*` daemon bootstrap variables are excluded, and the runner supplies its own workspace metadata. Git uses the user's normal configuration; unattended runs disable its interactive prompting.
+Scripts run on an authorized machine runner, not inside a Cloudflare Worker. In the command sandbox they get the machine's `PATH`, language and terminal settings, and a `HOME` and `TMPDIR` of the workspace's own; without one, and in a machine profile's setup, they inherit the machine user's `HOME`, `PATH`, and ordinary environment. GitSpace prepends `GITSPACE_MACHINE_TOOLS/bin` to `PATH`; declared values and granted secrets override inherited values. Internal `GITSPACE_*` daemon bootstrap variables are excluded, and the runner supplies its own workspace metadata. Git uses the user's normal configuration; unattended runs disable its interactive prompting.
 
 Other workspace commands start from a narrower environment. An agent's commands, the processes it starts and services from `.gitspace/services.json` get only the machine's `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `TMP`, `TEMP`, `LANG`, `LC_ALL`, `TERM`, `TZ` and `XDG_*` directories, `GITSPACE_PROJECT_ID`, `GITSPACE_WORKSPACE_ID`, the platform variables, and the project's Environment command path and variables; a service adds its own `env`, ports and URLs. Workspace terminals get the same over the machine's ordinary environment: a terminal is a person's interactive shell, and their own tools, such as `SSH_AUTH_SOCK`, belong there. None of them sees `GITSPACE_MACHINE_TOOLS` or has its `bin` on `PATH`: a tool a script installs there is for later lifecycle scripts.
 

@@ -126,17 +126,11 @@ evidence-backed consumer requires it.
   `/Users/bradleat` via symlink. It proves boundary resume and exposes the
   missing first-class manifest/path/final-sync machinery.
 
-## 4. Sandbox (#135 filed; #116 is its research arm)
+## 4. Sandbox (#173; #116 is its research arm)
 
-- OS-enforced sandbox at the `WorkerSessionHost.boot` seam — the single
-  chokepoint; the worker and every descendant inherit it.
-- Policy portable; enforcement compiled per-OS at boot (Seatbelt on macOS,
-  Landlock/bwrap on Linux). Recompiled on arrival after any move.
-- Writable set: workspace tree, artifacts mount, session temp, narrow OMP
-  session dir. Deny: other workspaces, `~/gitspace/.identity`, `.relay/`,
-  `~/.ssh`, `.git/config|hooks`, capability-granting config.
-- Denied ops surface the constraint in the tool result (Cursor lesson:
-  agents retry blindly unless the failure names the boundary).
+- Built: one boundary per workspace around its process broker, which every
+  command inherits (`packages/supervisor/src/command-sandbox.ts`;
+  SIMPLIFICATION 604; user documentation: Security, "Command sandbox").
 - OMP task isolation = CHANGE isolation; the OS sandbox = PROCESS isolation.
   Complementary, both wanted. Enable `task.isolation.mode: apfs` (zero-code
   win for subagent write isolation).
@@ -208,7 +202,8 @@ Creating or selecting a workspace does not run setup. The normal workspace
 agent uses the built-in `workspace-lifecycle` skill to inspect the repository
 and propose configuration. Human approval to edit is separate from approval
 to execute. Explicit setup enables approved automatic local preparation.
-Content approval authorizes repository code as the machine user, not a sandbox.
+Approved repository code runs in the workspace's command sandbox; a machine
+profile's setup runs as the machine user.
 
 Close and move drain services, dematerialize, and publish the complete Git,
 conversation, artifact, and manifest checkpoint before releasing cloud ownership.

@@ -135,7 +135,7 @@ When a machine attaches, it runs the approved `machine/prepare`, `checks` and `w
 
 The skill ships through the existing Skills system and defaults to project and workspace agents. Team skill settings can disable it or change its assignment.
 
-Content approval allows repository code to run as the machine user, using that user's home configuration and available credentials. GitSpace keeps the user's tool search path and prepends its managed tools directory. This is not a sandbox: secret grants control injected secrets, not every credential on the machine. Review helper scripts and package install hooks as well as lifecycle entry scripts. Neither content hashes nor log redaction protect against all behavior of code you authorize.
+Approved repository code runs in the workspace's [command sandbox](/security/remote-access#command-sandbox), with the machine's tools and a home folder of its own. On a machine without a sandbox it runs as the machine user, and secret grants control injected secrets, not every credential there. Review helper scripts and package install hooks as well as lifecycle entry scripts. Neither content hashes nor log redaction protect against all behavior of code you authorize.
 
 ### Split work by what survives
 
