@@ -67,6 +67,30 @@ it('a file left as its pointer takes its next version, and its contents once the
   expect(await gitLfsPointerFiles(target)).toEqual([]);
 }, 30_000);
 
+it('installs a cloud version with as few git processes in a checkout of many files as in one of few', async () => {
+  const installing = async (files: number) => {
+    const f = fixture();
+    for (let file = 0; file < files; file++) writeFileSync(join(f.root, `page-${file}.txt`), `page ${file}\n`);
+    git(f.root, 'add', '.'); git(f.root, 'commit', '--allow-empty', '-m', 'pages');
+    const base = await f.capture(1);
+    const target = mkdtempSync(join(tmpdir(), 'gitspace-lfs-cache-')); roots.push(target);
+    git(target, 'init', '-b', 'main');
+    git(target, 'fetch', f.root, `${base.checkpointRef}:${base.checkpointRef}`);
+    await restoreGitIntermediateCheckpoint({ repositoryPath: target, checkpoint: base, branch: 'main', lfs: f.lfs });
+    writeFileSync(join(f.root, 'asset.bin'), f.pointer('next payload').text);
+    git(f.root, 'add', '.'); git(f.root, 'commit', '-m', 'next');
+    const next = await f.capture(2);
+    git(target, 'fetch', f.root, `${next.checkpointRef}:${next.checkpointRef}`);
+    const processes = spyOn(Bun, 'spawn');
+    try {
+      await applyGitCacheCheckpoint({ repositoryPath: target, previous: base, checkpoint: next, lfs: f.lfs });
+      expect(readFileSync(join(target, 'asset.bin'), 'utf8')).toBe('next payload');
+      return processes.mock.calls.length;
+    } finally { processes.mockRestore(); }
+  };
+  expect(await installing(60)).toBe(await installing(0));
+}, 30_000);
+
 it('applies committed LFS deltas to hydrated caches without replacing later held-back bytes', async () => {
   const f = fixture();
   const base = await f.capture(1);
