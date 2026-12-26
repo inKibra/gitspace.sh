@@ -8,7 +8,8 @@ import { cloudRepositoryDiff, guideCommits, withGuideCheckout } from './cloud-re
 import { projectRepositories } from '@gitspace/protocol/project-authority';
 import { locate, workspaceRepositories, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import { base64url, GitHubApiError, githubRequest } from './github-api.js';
-import { GITHUB_UNREACHABLE, NO_GITHUB_SIGN_IN } from './service-shares.js';
+import { ANOTHER_REPOSITORY, GITHUB_UNREACHABLE, NO_GITHUB_SIGN_IN } from './service-shares.js';
+import { acrossRelease } from './release-worker.js';
 
 /** A stored share holds its guide; SQLite rows stay well under their 2 MB limit. */
 export const GUIDE_SHARE_MAX_BYTES = 1_500_000;
@@ -81,6 +82,8 @@ export async function createGuideShare(env: Env, source: InspectorCloudContext, 
   if (baseCommit === null) throw new Error('This Review Guide predates recorded base commits. Regenerate it to share it.');
   const repositories = guideRepositories(source, guide);
   const github = accountObject(env.GITHUB_APP, env.ACCOUNT_ID);
+  // Refused when a repository's name is another one's now.
+  await acrossRelease(() => github.checkRepositories(source.project.id, repositories));
   const visibility = await Promise.all(repositories.map(repository => github.repositoryIsPublic(repository)));
   const access = visibility.every(Boolean) ? 'public' : 'github';
   if (access === 'github' && await github.readerClientId() === null) {
@@ -109,8 +112,9 @@ function cookie(request: Request, name: string): string | null {
   return null;
 }
 
-/** Null when the signed-in reader can read every one of `repositories` on GitHub; else the first they cannot. */
-async function readerDenied(request: Request, env: Env, repositories: readonly string[], sharePath: string): Promise<SharedGuideDenied | null> {
+/** Null when the signed-in reader can read every one of a guide's `repositories` on GitHub; else the first they cannot, or
+ * `another` when one of their names is another repository's now than the project's. */
+async function readerDenied(request: Request, env: Env, projectId: string, repositories: readonly string[], sharePath: string): Promise<SharedGuideDenied | 'another' | null> {
   const sealed = cookie(request, READER_COOKIE);
   const reader = sealed ? await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).openGitHubReader(sealed) : null;
   const signIn = `/v1${sharePath}/sign-in`;
@@ -118,7 +122,8 @@ async function readerDenied(request: Request, env: Env, repositories: readonly s
   if (!reader) return { denied: 'sign-in', repository: repositories[0]!, ...named, login: null };
   for (const repository of repositories) {
     try {
-      await githubRequest(`/repos/${repository}`, { token: reader.token, schema: z.object({ id: z.number() }) });
+      const { id } = await githubRequest(`/repos/${repository}`, { token: reader.token, schema: z.object({ id: z.number().int().positive() }) });
+      if (!await acrossRelease(() => accountObject(env.GITHUB_APP, env.ACCOUNT_ID).isSharedRepository({ projectId }, repository, id))) return 'another';
     } catch (error) {
       if (!(error instanceof GitHubApiError)) throw error;
       // GitHub hides a repository the reader cannot see; a revoked or expired token must sign in again.
@@ -160,12 +165,13 @@ export async function serveGuideShare(request: Request, env: Env, url: URL): Pro
   const covered = sharedRepositories(record);
   if (record.access === 'github') {
     if (clientId === null) return Response.json({ error: NO_GITHUB_SIGN_IN }, { status: 503, headers: NO_STORE });
-    let denied: SharedGuideDenied | null;
-    try { denied = await readerDenied(request, env, covered, sharePath); }
+    let denied: SharedGuideDenied | 'another' | null;
+    try { denied = await readerDenied(request, env, projectId, covered, sharePath); }
     catch (error) {
       console.warn(JSON.stringify({ event: 'github_reader_check_failed', message: error instanceof Error ? error.message : String(error) }));
       return Response.json({ error: GITHUB_UNREACHABLE }, { status: 503, headers: NO_STORE });
     }
+    if (denied === 'another') return Response.json({ error: ANOTHER_REPOSITORY }, { status: 403, headers: NO_STORE });
     if (denied) return Response.json(denied, { status: denied.denied === 'sign-in' ? 401 : 403, headers: NO_STORE });
   }
   if (match[3] === undefined) return Response.json(record.guide, { headers: NO_STORE });

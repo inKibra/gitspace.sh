@@ -12,7 +12,7 @@ import { cloudRemote, originAccess, OriginNeedsMachineError, originReadCredentia
  */
 export async function readOriginHeads(env: Env, project: CloudProjectSummary, workspaces: CloudWorkspaceDefinition[]): Promise<Array<{ branch: string; head: string | null }>> {
   if (project.repositoryReference === null) return [];
-  const access = await originAccess(env, project.repositoryReference);
+  const access = await originAccess(env, project.repositoryReference, project.id);
   const remote = cloudRemote(access, project.repositoryReference);
   const credentials = access.kind === 'github-app' ? await access.auth('read') : null;
   const refs = await readAdvertisedRefs({ remote, auth: credentials, refPrefix: 'refs/heads/' }).catch((error: unknown) => {
@@ -67,7 +67,7 @@ async function checkBaseRewrite(env: Env, userId: string, project: CloudProjectS
   const copy = await code.resolveRef(repository, `refs/heads/${project.baseBranch}`);
   if (copy === null || copy === origin) return;
   if (await code.readCommit(repository, origin) === null) {
-    const access = await originAccess(env, reference);
+    const access = await originAccess(env, reference, project.id);
     await code.fetchOriginBranch(projectCode(project.id), access.remote, project.baseBranch, originReadCredentials(access));
   }
   const divergence = await readBaseDivergence(env, userId, project, origin, 'check');

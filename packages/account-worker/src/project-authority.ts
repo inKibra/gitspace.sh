@@ -638,6 +638,10 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       // drives it since, or it was left free for anyone. `left_projects`: projects whose only Lead they were.
       this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS left_handles(principal_id TEXT NOT NULL,scope TEXT NOT NULL,workspace_id TEXT NOT NULL,project_id TEXT NOT NULL,left_at INTEGER NOT NULL,settled INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(principal_id,scope,workspace_id))");
       this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS left_projects(principal_id TEXT NOT NULL,project_id TEXT NOT NULL,left_at INTEGER NOT NULL,PRIMARY KEY(principal_id,project_id))');
+      // GitHub's number for each repository a project has, or had while something of it still names it (a share), by the
+      // name the project knows it by (`owner/name`, in lowercase): which repository the project means, whatever answers
+      // to that name later. Projects from before have none until GitHub is asked (`GitHubAppDO`).
+      this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS project_repository_numbers(project_id TEXT NOT NULL,repository TEXT NOT NULL,number INTEGER NOT NULL,PRIMARY KEY(project_id,repository))');
       if (!this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(project_members)').toArray().some((column) => column.name === 'follows_github')) this.ctx.storage.sql.exec('ALTER TABLE project_members ADD COLUMN follows_github INTEGER NOT NULL DEFAULT 0');
       if (!this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(automation_summaries)').toArray().some((column) => column.name === 'paused_json')) this.ctx.storage.sql.exec("ALTER TABLE automation_summaries ADD COLUMN paused_json TEXT NOT NULL DEFAULT '[]'");
       // One-time: rows stored before the waiting list hold what the main conversation waited on; they become one-item lists.
@@ -1867,6 +1871,26 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       : project.lifecycle !== 'archived' && project.lifecycle !== 'deleting');
   }
 
+  /** Every repository number kept (`project_repository_numbers`); `repository` is in lowercase. */
+  repositoryNumbers(): { projectId: string; repository: string; number: number }[] {
+    return this.ctx.storage.sql.exec<{ project_id: string; repository: string; number: number }>('SELECT project_id,repository,number FROM project_repository_numbers').toArray()
+      .map((row) => ({ projectId: row.project_id, repository: row.repository, number: row.number }));
+  }
+
+  /** GitHub's number for the repository a project calls `repository`; null while GitSpace does not know it. */
+  repositoryNumber(projectId: string, repository: string): number | null {
+    return this.ctx.storage.sql.exec<{ number: number }>('SELECT number FROM project_repository_numbers WHERE project_id=? AND repository=?', projectId, repository.toLowerCase()).toArray()[0]?.number ?? null;
+  }
+
+  /** Keeps a repository's number. One kept already stays, unless the project's repository was set or confirmed now
+   * (`set`). Answers the number kept; null for a project that is gone. */
+  keepRepositoryNumber(projectId: string, repository: string, number: number, set = false): number | null {
+    const { sql } = this.ctx.storage;
+    if (sql.exec('SELECT 1 FROM user_projects WHERE project_id=?', projectId).toArray().length === 0) return null;
+    sql.exec(`INSERT INTO project_repository_numbers(project_id,repository,number) VALUES(?,?,?) ON CONFLICT(project_id,repository) DO ${set ? 'UPDATE SET number=excluded.number' : 'NOTHING'}`, projectId, repository.toLowerCase(), number);
+    return this.repositoryNumber(projectId, repository);
+  }
+
   /** Synchronous reservation makes concurrent account repair choose the same project. */
   ensureGitSpaceProject(source: GitSpaceSourceProvenance): CloudProjectSummary {
     const projects = this.list();
@@ -1973,6 +1997,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     this.ctx.storage.sql.exec('DELETE FROM hand_set_roles WHERE project_id=?', projectId);
     this.ctx.storage.sql.exec('DELETE FROM left_handles WHERE project_id=?', projectId);
     this.ctx.storage.sql.exec('DELETE FROM left_projects WHERE project_id=?', projectId);
+    this.ctx.storage.sql.exec('DELETE FROM project_repository_numbers WHERE project_id=?', projectId);
     const removed = this.ctx.storage.sql.exec(
       'DELETE FROM user_projects WHERE project_id=? RETURNING project_id',
       projectId,

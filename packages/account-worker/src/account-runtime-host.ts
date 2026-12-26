@@ -54,9 +54,9 @@ export async function ensureProjectCodeRepository(env: Env, code: ArtifactsCodeS
   const { url, baseBranch } = first ? { url: project.repositoryReference, baseBranch: project.baseBranch } : entry;
   const target = projectCode(project.id, { list: workspaceLayoutOf(available), repoId: entry.id });
   if (url === null) return code.ensureEmptyProject(target, baseBranch);
-  const access = await originAccess(env, url);
+  const access = await originAccess(env, url, project.id);
   // A covered import is read by branch name: an unresolved base ('HEAD') is the origin's default branch.
-  const branch = access.kind === 'github-app' && baseBranch === 'HEAD' ? await remoteDefaultBranch(env, url) : baseBranch;
+  const branch = access.kind === 'github-app' && baseBranch === 'HEAD' ? await remoteDefaultBranch(env, url, project.id) : baseBranch;
   if (branch === null) throw new Error(`GitSpace can't read the default branch of ${access.remote}`);
   if (first) return code.importProject(target, { url: access.remote, branch }, originReadCredentials(access));
   return code.importProject(target, { url: access.remote, branch }, originReadCredentials(access)).catch((error: unknown) => {

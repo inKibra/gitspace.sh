@@ -316,7 +316,7 @@ describe('signed checkout origin access', () => {
     const read = await f.token('read');
     expect(read.headers.get('cache-control')).toBe('private, no-store');
     expect(await read.json()).toEqual({ status: 'ok', value: installationToken });
-    expect(f.tokens).toHaveBeenLastCalledWith('Owner/Repo', 'read');
+    expect(f.tokens).toHaveBeenLastCalledWith('Owner/Repo', 'read', projectId);
     // Still attaching: it may fetch, never push.
     expect((await f.token('write')).status).toBe(400);
 
@@ -338,7 +338,7 @@ describe('signed checkout origin access', () => {
 
     await f.store(attachments => attachments.ready(RuntimeAttachmentReadyInputSchema.parse({ projectId, workspaceId, ...f.lease, commit: 'a'.repeat(40), prerequisitesComplete: true, capabilities: [] })));
     expect(await (await f.token('write')).json()).toEqual({ status: 'ok', value: installationToken });
-    expect(f.tokens).toHaveBeenLastCalledWith('Owner/Repo', 'write');
+    expect(f.tokens).toHaveBeenLastCalledWith('Owner/Repo', 'write', projectId);
 
     await f.store(attachments => attachments.detach(f.attachment));
     expect((await f.token('read')).status).toBe(400);
@@ -370,7 +370,7 @@ describe('signed checkout origin access', () => {
     expect((await f.token('read')).status).toBe(400);
     expect(await (await f.origin({ repoId: 'lib' })).json()).toEqual({ status: 'ok', value: { kind: 'github-app', repository: 'Owner/Repo', author: null } });
     expect(await (await f.token('read', { repoId: 'lib' })).json()).toEqual({ status: 'ok', value: installationToken });
-    expect(f.tokens).toHaveBeenLastCalledWith('Owner/Repo', 'read');
+    expect(f.tokens).toHaveBeenLastCalledWith('Owner/Repo', 'read', projectId);
     expect((await f.origin({ repoId: 'docs' })).status).toBe(400);
     expect((await f.token('read', { repoId: 'docs' })).status).toBe(400);
     expect(f.tokens).toHaveBeenCalledTimes(1);
@@ -396,7 +396,7 @@ describe('signed checkout origin access', () => {
     await keep(f, 'attempt-plain', { principal: ada });
     await keep(f, 'attempt-elsewhere', { principal: ada, github: { mode: 'person' }, attachmentId: 'another-attachment' });
     expect(await (await f.token('read', { attemptId: 'attempt-ada' })).json()).toEqual({ status: 'ok', value: own });
-    expect(person).toHaveBeenLastCalledWith('ada', 'Owner/Repo', 'read', []);
+    expect(person).toHaveBeenLastCalledWith('ada', 'Owner/Repo', 'read', [], projectId);
     // Git names the origin in its own case; only an origin of the workspace's repositories is answered.
     expect(await (await f.token('read', { attemptId: 'attempt-ada', repository: 'owner/repo' })).json()).toEqual({ status: 'ok', value: own });
     expect((await f.token('read', { attemptId: 'attempt-ada', repository: 'someone/else' })).status).toBe(400);
@@ -422,7 +422,7 @@ describe('signed checkout origin access', () => {
     const f = await originFixture('https://github.com/Owner/Repo');
     await keep(f, 'attempt-bo', { principal: { principalId: 'bo', git: null }, github: { mode: 'person' } });
     expect(await (await f.token('read', { attemptId: 'attempt-bo' })).json()).toEqual({ status: 'ok', value: { ...installationToken, source: 'installation' } });
-    expect(f.tokens).toHaveBeenLastCalledWith('Owner/Repo', 'read');
+    expect(f.tokens).toHaveBeenLastCalledWith('Owner/Repo', 'read', projectId);
   });
 
   it('gives a command no person started the installation token: the team\'s', async () => {
@@ -430,7 +430,7 @@ describe('signed checkout origin access', () => {
     const people = vi.spyOn(CredentialVaultDO.prototype, 'openGitHubPersonTokens');
     await keep(f, 'attempt-nightly', { github: { mode: 'person' } });
     expect(await (await f.token('read', { attemptId: 'attempt-nightly' })).json()).toEqual({ status: 'ok', value: { ...installationToken, source: 'installation' } });
-    expect(f.tokens).toHaveBeenLastCalledWith('Owner/Repo', 'read');
+    expect(f.tokens).toHaveBeenLastCalledWith('Owner/Repo', 'read', projectId);
     expect(people).not.toHaveBeenCalled();
     people.mockRestore();
   });
@@ -456,7 +456,7 @@ describe('signed checkout origin access', () => {
     const holder = vi.spyOn(GitHubAppDO.prototype, 'holderRepositoryToken').mockResolvedValue(holderToken);
     await f.hold('ada');
     expect(await (await f.token('read')).json()).toEqual({ status: 'ok', value: holderToken });
-    expect(holder).toHaveBeenLastCalledWith(undefined, ['ada'], 'someone/else');
+    expect(holder).toHaveBeenLastCalledWith(undefined, ['ada'], 'someone/else', projectId);
     expect(f.tokens).not.toHaveBeenCalled();
   });
 
@@ -467,18 +467,18 @@ describe('signed checkout origin access', () => {
     const holder = vi.spyOn(GitHubAppDO.prototype, 'holderRepositoryToken').mockResolvedValue(holderToken);
     // A lifecycle or approved script run Bo asked for.
     expect(await (await f.token('read', { principalId: 'bo' })).json()).toEqual({ status: 'ok', value: holderToken });
-    expect(holder).toHaveBeenLastCalledWith('bo', ['ada'], 'someone/else');
+    expect(holder).toHaveBeenLastCalledWith('bo', ['ada'], 'someone/else', projectId);
     // A terminal Cy's browser opened: its device acts as Cy.
     const browser: VerifiedDevice = { deviceId: 'device-cy', kind: 'browser', label: 'Cy’s browser', scope: { kind: 'user' }, capabilities: [], canDelegate: false, signingPublicKey: new Uint8Array(32), generation: 1, boundAt: 0, expiresAt: null };
     const { device: verify, devicePrincipal: principalOf } = DeviceAuthorityView.prototype;
     const device = vi.spyOn(DeviceAuthorityView.prototype, 'device').mockImplementation(function (this: DeviceAuthorityView, deviceId, now) { return deviceId === 'device-cy' ? browser : verify.call(this, deviceId, now); });
     vi.spyOn(DeviceAuthorityView.prototype, 'devicePrincipal').mockImplementation(function (this: DeviceAuthorityView, deviceId) { return deviceId === 'device-cy' ? { principalId: 'cy', accountRole: 'member' } : principalOf.call(this, deviceId); });
     expect(await (await f.token('read', { deviceId: 'device-cy' })).json()).toEqual({ status: 'ok', value: holderToken });
-    expect(holder).toHaveBeenLastCalledWith('cy', ['ada'], 'someone/else');
+    expect(holder).toHaveBeenLastCalledWith('cy', ['ada'], 'someone/else', projectId);
     expect(device).toHaveBeenCalledWith('device-cy', expect.any(Number));
     // A device the team doesn't know (revoked, or never enrolled) names no one: the first holder's.
     await f.token('read', { deviceId: 'device-gone' });
-    expect(holder).toHaveBeenLastCalledWith(undefined, ['ada'], 'someone/else');
+    expect(holder).toHaveBeenLastCalledWith(undefined, ['ada'], 'someone/else', projectId);
   });
 
   it('on a team machine, gives a command\'s push to an uncovered origin its holder\'s credentials, and none to a turn no person started', async () => {
@@ -491,7 +491,7 @@ describe('signed checkout origin access', () => {
     const holderToken = { token: 'github_pat_ada', expiresAt: '2099-01-01T00:00:00.000Z', source: 'fine-grained' as const };
     const holder = vi.spyOn(GitHubAppDO.prototype, 'holderRepositoryToken').mockResolvedValue(holderToken);
     expect(await (await f.token('read', { attemptId: 'attempt-bo' })).json()).toEqual({ status: 'ok', value: holderToken });
-    expect(holder).toHaveBeenLastCalledWith('bo', ['ada'], 'someone/else');
+    expect(holder).toHaveBeenLastCalledWith('bo', ['ada'], 'someone/else', projectId);
     expect(f.tokens).not.toHaveBeenCalled();
   });
 

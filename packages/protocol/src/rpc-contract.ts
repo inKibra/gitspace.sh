@@ -131,7 +131,7 @@ import {
 import { MachineDiscardConfirmationCodec, MachineDiscardRequiredCodec } from './machine-discard.js';
 import { FirstStepsChangeCodec, FirstStepsCodec } from './first-steps.js';
 import { GitHubAppManifestFormCodec, GitHubAppOwnerCodec, GitHubPersonCodec, GitHubProjectAccessCodec, GitHubRemoteReachCodec, GitHubRepositoryReachCodec, GitHubStateCodec } from './github.js';
-import { CutOffFields, GitHubJoinerCodec, JoinPreviewCodec, JoinRequestCodec, JoinStateCodec, LeftBehindCodec, RoleSourceCodec, TeamNewsCodec } from './people-contract.js';
+import { ChangedRepositoryCodec, CutOffFields, GitHubJoinerCodec, JoinPreviewCodec, JoinRequestCodec, JoinStateCodec, LeftBehindCodec, RoleSourceCodec, TeamNewsCodec } from './people-contract.js';
 import { NEED_PARTS, SettingsNeedCodec } from './needs-you.js';
 import { SlackAssistantModelSetCodec, SlackAssistantViewSetCodec, SlackChannelSetCodec, SlackCredentialsCodec, SlackLinkOfferCodec, SlackLinksCodec, SlackStateCodec } from './slack.js';
 
@@ -3245,6 +3245,21 @@ export const setTeamJoinContract = gitspaceRpc
   .output(JoinStateCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
+/** What waits for an Owner or Admin about the projects' repositories. `changed`: names another repository has now. */
+export const teamRepositoriesContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(wire.object({ changed: wire.array(ChangedRepositoryCodec) }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+/** Says that the repository numbered `number`, which has the name `repository` on GitHub now, is the project's. Refused
+ * when the name is yet another's. */
+export const confirmRepositoryContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ projectId: wire.string, repository: wire.string, number: wire.integer({ min: 1 }) }))
+  .output(wire.object({}))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
 /** Leaves the people who joined from an organization the App is gone from on the team, until somebody removes them. */
 export const keepTeamJoinContract = gitspaceRpc
   .procedure()
@@ -5015,6 +5030,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     name: { set: setTeamNameContract },
     domains: { list: listAllowedDomainsContract, add: addAllowedDomainContract, remove: removeAllowedDomainContract },
     join: { get: getTeamJoinContract, preview: previewTeamJoinContract, set: setTeamJoinContract, keepPeople: keepTeamJoinContract, waiting: listJoinRequestsContract, admit: admitJoinRequestContract, letBack: letBackContract },
+    repositories: { list: teamRepositoriesContract, confirm: confirmRepositoryContract },
   },
   invites: { list: listTeamInvitesContract, create: createTeamInviteContract, resend: resendTeamInviteContract, revoke: revokeTeamInviteContract },
   audit: { list: listAuditContract, export: exportAuditContract },

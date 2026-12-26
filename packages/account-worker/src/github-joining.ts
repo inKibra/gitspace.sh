@@ -62,9 +62,10 @@ export interface GitHubJoiningHost {
   refresh(installationId: number): Promise<InstalledOrganization | null>;
   /** Reads with an installation's own token; `members`: with its Members permission. */
   read(installationId: number, members: boolean): Promise<GitHubRead>;
-  /** The installation covering a repository, and its name now when GitHub renamed or moved it, asked with `installationId`'s
-   * token; null for one GitSpace can't see. */
-  locate(repository: string, installationId: number): Promise<{ installationId: number; repository: string } | null>;
+  /** The installation covering the repository a project calls `name`, and its name now when GitHub renamed or moved it,
+   * asked with `installationId`'s token. Null for one GitSpace can't see, whose number it does not know yet, or whose name
+   * answers with another repository now, which is kept for the Owners and Admins (`changedRepositories`). */
+  locate(projectId: string, repository: NumberedRepository, installationId: number): Promise<RepositoryPlace | null>;
   /** `owner`: whose own account on GitHub the App is, null for an organization's. */
   app(): { clientId: string; name: string; settingsUrl: string; owner: string | null } | null;
   /** Whether the App itself asks for the Members permission. */
@@ -73,7 +74,12 @@ export interface GitHubJoiningHost {
   armAlarm(): Promise<void>;
 }
 
-interface JoinProject { id: string; name: string; repositories: (string | null)[] }
+/** A repository as a project knows it: its name on GitHub, and GitHub's number for it, null until GitSpace asked. */
+export interface NumberedRepository { name: string; number: number | null }
+/** Where GitSpace reads a repository: its installation there, its name now and its number. */
+export interface RepositoryPlace { installationId: number; repository: string; number: number }
+/** `repositories`: null for one that is not on GitHub. */
+interface JoinProject { id: string; name: string; repositories: (NumberedRepository | null)[] }
 type Place = { projectId: string; roleId: 'contributor' | 'viewer' | null };
 /** What GitHub gives one person: their login now, the organization they are here by, null when they are in none that
  * counts, and their place in each project GitSpace can see every repository of. */
@@ -87,9 +93,9 @@ interface May { status: 'may'; rule: JoinRule; rules: readonly JoinRule[]; look:
 class Look {
   private readonly installed = new Map<number, Promise<InstalledOrganization | null>>();
   private readonly ownSignIns = new Map<number, Promise<boolean>>();
-  private readonly located = new Map<string, Promise<{ installationId: number; repository: string } | null>>();
+  private readonly located = new Map<string, Promise<RepositoryPlace | null>>();
   private readonly people = new Map<number, Promise<Map<number, GitHubPerson>>>();
-  private readonly uses = new Map<string, Promise<Map<number, RepositoryUse>>>();
+  private readonly uses = new Map<number, Promise<Map<number, RepositoryUse>>>();
   constructor(private readonly host: GitHubJoiningHost, readonly projects: readonly JoinProject[], private readonly lists: boolean) {}
 
   /** The organization numbered `id` as it is now, when GitSpace can see who is in it. */
@@ -122,28 +128,28 @@ class Look {
     return (this.lists ? (await this.members(organization)).get(id) : undefined) ?? personNumbered(await this.host.read(organization.installationId, true), id);
   }
 
-  locate(repository: string, organization: InstalledOrganization): Promise<{ installationId: number; repository: string } | null> {
-    return remembered(this.located, `${organization.installationId}:${repository.toLowerCase()}`, () => this.host.locate(repository, organization.installationId));
+  locate(project: JoinProject, repository: NumberedRepository, organization: InstalledOrganization): Promise<RepositoryPlace | null> {
+    return remembered(this.located, `${organization.installationId}:${project.id}:${repository.name.toLowerCase()}`, () => this.host.locate(project.id, repository, organization.installationId));
   }
 
-  async everyUse(place: { installationId: number; repository: string }): Promise<Map<number, RepositoryUse>> {
-    return remembered(this.uses, place.repository.toLowerCase(), async () => repositoryUses(await this.host.read(place.installationId, false), place.repository));
+  async everyUse(place: RepositoryPlace): Promise<Map<number, RepositoryUse>> {
+    return remembered(this.uses, place.number, async () => repositoryUses(await this.host.read(place.installationId, false), place.number));
   }
 
-  async use(place: { installationId: number; repository: string }, person: GitHubPerson): Promise<RepositoryUse> {
+  async use(place: RepositoryPlace, person: GitHubPerson): Promise<RepositoryUse> {
     if (this.lists) return (await this.everyUse(place)).get(person.id) ?? null;
-    return repositoryUse(await this.host.read(place.installationId, false), place.repository, person);
+    return repositoryUse(await this.host.read(place.installationId, false), place.number, person);
   }
 
   /** Every repository of `project`, where GitSpace sees it; null when it can't see one. */
-  async repositoriesOf(project: JoinProject, organization: InstalledOrganization): Promise<{ installationId: number; repository: string }[] | null> {
-    const places = await Promise.all(project.repositories.map((repository) => repository === null ? null : this.locate(repository, organization)));
+  async repositoriesOf(project: JoinProject, organization: InstalledOrganization): Promise<RepositoryPlace[] | null> {
+    const places = await Promise.all(project.repositories.map((repository) => repository === null ? null : this.locate(project, repository, organization)));
     return places.length === 0 || places.some((place) => place === null) ? null : places.flatMap((place) => place ?? []);
   }
 
   /** Whether `project` has a repository in `organization`. */
   async touches(project: JoinProject, organization: InstalledOrganization): Promise<boolean> {
-    for (const repository of project.repositories) if (repository !== null && (await this.locate(repository, organization))?.installationId === organization.installationId) return true;
+    for (const repository of project.repositories) if (repository !== null && (await this.locate(project, repository, organization))?.installationId === organization.installationId) return true;
     return false;
   }
 }
@@ -193,7 +199,11 @@ export class GitHubJoining {
   }
 
   private async projects(): Promise<JoinProject[]> {
-    return (await this.index.list('active')).map((project) => ({ id: project.id, name: project.name, repositories: projectRepositories(project).map((entry) => entry.url === null ? null : githubRepositoryOf(entry.url)) }));
+    const [projects, numbers] = await Promise.all([this.index.list('active'), this.index.repositoryNumbers()]);
+    return projects.map((project) => ({ id: project.id, name: project.name, repositories: projectRepositories(project).map((entry) => {
+      const name = entry.url === null ? null : githubRepositoryOf(entry.url);
+      return name === null ? null : { name, number: numbers.find((kept) => kept.projectId === project.id && kept.repository === name.toLowerCase())?.number ?? null };
+    }) }));
   }
 
   // ── The visit: the joining page, GitHub, and back ──
@@ -623,8 +633,8 @@ export class GitHubJoining {
     const projects: Array<JoinPreview['projects'][number]> = [];
     for (const project of look.projects) {
       if (!await look.touches(project, organization)) continue;
-      const places = await Promise.all(project.repositories.map(async (repository) => ({ repository, place: repository === null ? null : await look.locate(repository, organization) })));
-      const outside = places.flatMap(({ repository, place }) => place === null ? [repository ?? 'A repository that is not on GitHub'] : []);
+      const places = await Promise.all(project.repositories.map(async (repository) => ({ repository, place: repository === null ? null : await look.locate(project, repository, organization) })));
+      const outside = places.flatMap(({ repository, place }) => place === null ? [repository?.name ?? 'A repository that is not on GitHub'] : []);
       const seen = await Promise.all(places.flatMap(({ place }) => place ?? []).map(async (place) => ({ repository: place.repository, uses: await look.everyUse(place) })));
       const people: Array<JoinPreview['projects'][number]['people'][number]> = [];
       const short: Array<JoinPreview['projects'][number]['short'][number]> = [];
@@ -639,7 +649,7 @@ export class GitHubJoining {
           if (lacks.length > 0 && lacks.length < seen.length) short.push({ ...shown(person), lacks });
         }
       }
-      projects.push({ projectId: project.id, project: project.name, repositories: project.repositories.flatMap((repository) => repository ?? []), outside, people: people.sort((left, right) => Number(left.roleId !== 'contributor') - Number(right.roleId !== 'contributor')), short });
+      projects.push({ projectId: project.id, project: project.name, repositories: project.repositories.flatMap((repository) => repository?.name ?? []), outside, people: people.sort((left, right) => Number(left.roleId !== 'contributor') - Number(right.roleId !== 'contributor')), short });
     }
     return {
       organizationId: organization.id, writers: input.writers, people: gets.size, everywhere: [...gets.values()].filter((count) => count === projects.length).length, projects,

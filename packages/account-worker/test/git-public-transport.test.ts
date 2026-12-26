@@ -87,16 +87,16 @@ describe('origin default branch', () => {
   const advertisement = packet('# service=git-upload-pack\n') + '0000' + packet(`${commit} HEAD\0multi_ack symref=HEAD:refs/heads/trunk agent=git/github\n`) + '0000';
 
   it('asks a covered repository only with its installation token', async () => {
-    vi.spyOn(GitHubAppDO.prototype, 'coverage').mockReturnValue(91);
+    vi.spyOn(GitHubAppDO.prototype, 'coveredName').mockImplementation(async (repository) => repository);
     const tokens = vi.spyOn(GitHubAppDO.prototype, 'repositoryToken').mockResolvedValue({ token: 'ghs_installation', expiresAt: new Date(Date.now() + 3_600_000).toISOString() });
     const authorizations: Array<string | null> = [];
     network.use(http.get('https://github.com/acme/private.git/info/refs', ({ request }) => {
       authorizations.push(request.headers.get('authorization'));
       return new HttpResponse(advertisement);
     }));
-    expect(await remoteDefaultBranch(env, 'git@github.com:acme/private.git')).toBe('trunk');
+    expect(await remoteDefaultBranch(env, 'git@github.com:acme/private.git', null)).toBe('trunk');
     expect(authorizations).toEqual([basic]);
-    expect(tokens).toHaveBeenCalledWith('acme/private', 'read');
+    expect(tokens).toHaveBeenCalledWith('acme/private', 'read', null);
   });
 
   it('asks an uncovered repository without credentials', async () => {
@@ -106,7 +106,7 @@ describe('origin default branch', () => {
       authorizations.push(request.headers.get('authorization'));
       return new HttpResponse(advertisement);
     }));
-    expect(await remoteDefaultBranch(env, 'https://github.com/octocat/Hello-World.git')).toBe('trunk');
+    expect(await remoteDefaultBranch(env, 'https://github.com/octocat/Hello-World.git', null)).toBe('trunk');
     expect(authorizations).toEqual([null]);
     expect(tokens).not.toHaveBeenCalled();
   });

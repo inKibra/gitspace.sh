@@ -35,10 +35,10 @@ export async function organizationMembers(read: GitHubRead, organization: string
   return new Map(members.map((member) => [member.id, { id: member.id, login: member.login }]));
 }
 
-/** Everyone GitHub lists on `repository` and what each can do there. Somebody who can only read it because it is public is
- * not listed. */
-export async function repositoryUses(read: GitHubRead, repository: string): Promise<Map<number, RepositoryUse>> {
-  const people = await everyPage(read, `/repos/${repository}/collaborators?affiliation=all`, z.object({
+/** Everyone GitHub lists on the repository numbered `repository` and what each can do there. Somebody who can only read it
+ * because it is public is not listed. */
+export async function repositoryUses(read: GitHubRead, repository: number): Promise<Map<number, RepositoryUse>> {
+  const people = await everyPage(read, `/repositories/${repository}/collaborators?affiliation=all`, z.object({
     id: z.number().int().positive(), permissions: z.object({ pull: z.boolean(), push: z.boolean(), maintain: z.boolean().optional(), admin: z.boolean() }),
   }));
   return new Map(people.map(({ id, permissions }) => [id, permissions.push || permissions.maintain === true || permissions.admin ? 'write' : permissions.pull ? 'read' : null]));
@@ -76,18 +76,20 @@ export async function hasSingleSignOn(read: GitHubRead, organization: string): P
   return Boolean(answer.data.organization?.samlIdentityProvider);
 }
 
-/** What `person` can do in `repository`. Anyone reads a public one, so only somebody GitHub lists on it reads it here. */
-export async function repositoryUse(read: GitHubRead, repository: string, person: GitHubPerson): Promise<RepositoryUse> {
+/** What `person` can do in the repository numbered `repository`. Anyone reads a public one, so only somebody GitHub lists on
+ * it reads it here. One that is gone, or that GitSpace can't see any more, says nothing about anyone. */
+export async function repositoryUse(read: GitHubRead, repository: number, person: GitHubPerson): Promise<RepositoryUse> {
   const login = encodeURIComponent(person.login);
   const missing = (error: unknown) => {
     if (error instanceof GitHubApiError && error.status === 404) return null;
     throw error;
   };
-  const access = await read.get(`/repos/${repository}/collaborators/${login}/permission`, z.object({ permission: z.string(), user: z.object({ id: z.number() }).nullable() })).catch(missing);
+  const access = await read.get(`/repositories/${repository}/collaborators/${login}/permission`, z.object({ permission: z.string(), user: z.object({ id: z.number() }).nullable() })).catch(missing);
+  if (access === null) await read.get(`/repositories/${repository}`, z.object({ id: z.literal(repository) }));
   if (access === null || access.permission === 'none') return null;
   if (access.user?.id !== person.id) throw new Error('GitHub answered for another account');
   if (access.permission === 'admin' || access.permission === 'write') return 'write';
-  const listed = await read.get(`/repos/${repository}/collaborators/${login}`, z.null()).then(() => true, (error: unknown) => missing(error) !== null);
+  const listed = await read.get(`/repositories/${repository}/collaborators/${login}`, z.null()).then(() => true, (error: unknown) => missing(error) !== null);
   return listed ? 'read' : null;
 }
 

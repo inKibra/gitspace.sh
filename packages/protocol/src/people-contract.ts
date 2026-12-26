@@ -124,6 +124,12 @@ export const JoinPreviewCodec = wire.object({
 });
 export type JoinPreview = InputOf<typeof JoinPreviewCodec>;
 
+/** A project's repository whose name another repository has on GitHub since `since` (`number` is that one's). Until an
+ * Owner or Admin points the project at the right one or confirms this one, nobody joins by it or loses a place, and
+ * GitSpace makes no token and no share by it for the project. */
+export const ChangedRepositoryCodec = wire.object({ projectId: wire.string, project: wire.string, repository: wire.string, number: wire.integer({ min: 1 }), since: wire.string });
+export type ChangedRepository = InputOf<typeof ChangedRepositoryCodec>;
+
 /** What GitHub did to who is on the team, for the Owners and Admins until each says Got it (`people.clearNews`, by `id`).
  * `joined`: they joined from `organization` with `projects`. `left`: they left it and are off the team. `stays`: they
  * left it, and are an Owner, whom only an Owner removes. `lost` and `gained`: a project GitHub took from them or gave

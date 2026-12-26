@@ -2,6 +2,7 @@ import { accountObject, spaceContextName } from './account-objects.js';
 import { z } from 'zod';
 import type { BaseDivergence, BaseReset, BaseRewriteCounts, CloudProjectOperation, CloudProjectSummary, CloudWorkspaceDefinition } from '@gitspace/protocol';
 import { cloudResourceId, GITSPACE_SOURCE_PROJECT_ROLE, NO_BASE_REWRITE, normalizeRemoteRepositoryUrl, projectRepositories } from '@gitspace/protocol';
+import { githubRepositoryOf } from '@gitspace/protocol/github';
 import type { RuntimeWorkspaceMutationArgumentsSchema } from '@gitspace/protocol/inspector-contract';
 import { artifactsRepositoryOf, workspaceLayoutOf, workspaceRepositories, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import { WorkspaceContextHandoffSchema, type RuntimeGitCheckpoint, type RuntimeSnapshot, type WorkspaceContextHandoff, type WorkspaceState } from '@gitspace/protocol-runtime';
@@ -200,7 +201,7 @@ async function importOriginRef(env: Env, userId: string, code: ArtifactsCodeStor
   const target = projectCode(project.id);
   if (!project.repositoryReference) return null;
   return singleFlightRefImport(`${target.repository}\0${ref}`, async () => {
-    const access = await originAccess(env, project.repositoryReference!);
+    const access = await originAccess(env, project.repositoryReference!, project.id);
     if (access.kind === 'github-app') return code.importSourceRef(target, access.remote, ref, originReadCredentials(access));
     if (CLOUD_READ_REMOTE.test(access.remote)) {
       try {
@@ -219,10 +220,10 @@ async function importOriginRef(env: Env, userId: string, code: ArtifactsCodeStor
 /** A ref the project-level copy of a repository other than the project's first lacks, read from its origin with an
  * installation token when an installation covers it, else anonymously. Never through a machine: copying through one
  * serves the project's first repository only. Null when the repository has no origin. */
-async function importExtraRef(env: Env, code: ArtifactsCodeStore, target: ProjectCode, url: string | null, ref: string): Promise<string | null> {
+async function importExtraRef(env: Env, code: ArtifactsCodeStore, projectId: string, target: ProjectCode, url: string | null, ref: string): Promise<string | null> {
   if (url === null) return null;
   return singleFlightRefImport(`${target.repository}\0${ref}`, async () => {
-    const access = await originAccess(env, url);
+    const access = await originAccess(env, url, projectId);
     if (!CLOUD_READ_REMOTE.test(access.remote)) throw new Error(`GitSpace can't read ${url} in the cloud; reading a repository through a machine is not supported for extra repositories yet.`);
     return code.importSourceRef(target, access.remote, ref, originReadCredentials(access));
   });
@@ -297,7 +298,7 @@ async function projectSource(env: Env, userId: string, code: ArtifactsCodeStore,
     case 'workspace': return base();
     case 'branch': {
       const branchRef = `refs/heads/${ref}`;
-      const commit = await code.resolveRef(repository, branchRef) ?? await (first ? importOriginRef(env, userId, code, project, branchRef) : importExtraRef(env, code, target, entry.url, branchRef)).catch((error: unknown) => {
+      const commit = await code.resolveRef(repository, branchRef) ?? await (first ? importOriginRef(env, userId, code, project, branchRef) : importExtraRef(env, code, project.id, target, entry.url, branchRef)).catch((error: unknown) => {
         if (several && error instanceof SourceRefMissingError) return null;
         throw error;
       });
@@ -733,11 +734,14 @@ export async function setCloudProjectRepository(env: Env, userId: string, projec
   const project = await requireProjectAt(authority, projectId, expectedRevision);
   if (project.lifecycle === 'active' && normalizeRemoteRepositoryUrl(repositoryUrl) !== project.repositoryReference) await new ArtifactsCodeStore(env.ARTIFACTS).discardEmptyProject(projectCode(projectId));
   const updated = await accountObject(env.USER_PROJECTS, userId).put(await authority.setRepository(expectedRevision, repositoryUrl));
+  const before = project.repositoryReference === null ? null : githubRepositoryOf(project.repositoryReference);
+  const now = updated.repositoryReference === null ? null : githubRepositoryOf(updated.repositoryReference);
+  // Another address of the same name (SSH for HTTPS) is the repository the project had, whatever has that name now.
+  await accountObject(env.GITHUB_APP, userId).projectRepositoriesSet(projectId, now === null || now.toLowerCase() === before?.toLowerCase() ? [] : [now]).catch((error: unknown) => {
+    console.warn(JSON.stringify({ event: 'project_repository_joiners_unread', projectId, message: error instanceof Error ? error.message : String(error) }));
+  });
   await refreshProjectRemote(env, userId, projectId).catch((error: unknown) => {
     console.warn(JSON.stringify({ event: 'project_repository_check_failed', projectId, message: error instanceof Error ? error.message : String(error) }));
-  });
-  await accountObject(env.GITHUB_APP, userId).joinProjectsChanged().catch((error: unknown) => {
-    console.warn(JSON.stringify({ event: 'project_repository_joiners_unread', projectId, message: error instanceof Error ? error.message : String(error) }));
   });
   return (await authority.getProject()) ?? updated;
 }
@@ -817,7 +821,7 @@ export async function resetCloudProjectBase(env: Env, userId: string, projectId:
   } else {
     if (project.repositoryReference === null) throw new Error(`Project ${project.name} has no origin to reset its base to`);
     // An origin the account's GitHub App covers is the cloud's to read; any other is probed for credentials it lacks.
-    const access = await originAccess(env, project.repositoryReference);
+    const access = await originAccess(env, project.repositoryReference, projectId);
     const readable = access.kind === 'github-app' || await readOriginHeads(env, project, []).then(() => true, (error: unknown) => {
       if (error instanceof OriginNeedsMachineError) return false;
       throw error;
@@ -942,7 +946,7 @@ async function runProjectUpdateBase({ env, userId, authority, operation, request
     head = copied.commit;
     moved = copied.previous !== copied.commit;
   } else {
-    const access = await originAccess(env, reference);
+    const access = await originAccess(env, reference, projectId);
     head = await code.fetchOriginBranch(projectCode(projectId), cloudRemote(access, reference), branch, originReadCredentials(access)).catch((error: unknown) => {
       throw error instanceof GitDiscoveryError && error.needsCredentials && access.kind === 'public' ? new OriginNeedsMachineError(reference) : error;
     });

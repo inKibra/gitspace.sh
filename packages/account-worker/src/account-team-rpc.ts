@@ -508,7 +508,7 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
     bots: { create: createBot, update: updateBot, reassign: reassignBot, secretRequests: sponsorRequestProcedures(env, userId, viewer, actor.deviceId, confirmation) },
     projects: { members: { list: members, add, setRole, remove: removeMember, join, followGitHub: github.followGitHub } },
     projectRoles: { list: roles, create: createRole, update: updateRole, delete: deleteRole },
-    team: { name: { set: setName }, domains: { list: domains, add: addDomain, remove: removeDomain }, join: github.join },
+    team: { name: { set: setName }, domains: { list: domains, add: addDomain, remove: removeDomain }, join: github.join, repositories: github.repositories },
     invites: { list: invites, create: invite, resend, revoke: revokeInvite },
   };
 }

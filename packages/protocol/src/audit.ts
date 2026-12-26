@@ -348,6 +348,8 @@ export const PROCEDURE_AUDIT = {
   'team.join.waiting': null,
   'team.join.admit': team,
   'team.join.letBack': team,
+  'team.repositories.list': null,
+  'team.repositories.confirm': setting,
   'invites.list': null,
   'invites.create': team,
   'invites.resend': team,

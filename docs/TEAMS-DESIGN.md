@@ -235,6 +235,16 @@ organization keeps its people; another one, or another person, taking a former n
 there GitSpace knows only from GitHub: they joined, or signed in with it, or gave a token of theirs. A login somebody
 types in their settings names their commits and proves nothing.
 
+**Which repository a project means.** GitSpace keeps GitHub's number of each project repository beside its name
+(`project_repository_numbers` in the project index), set when the repository is set, and everything decided by a
+repository asks for that number: who joins and with what, the App's and people's tokens, service and Review Guide links
+GitHub decides, and the events that move a project. A renamed or moved repository keeps its number, so GitSpace follows it.
+When another repository has the name, nobody gets a place by it and nobody loses one, and GitSpace makes no token and no
+link by it. The Owners and Admins read so in **Needs you** on this page: they point the project at the right repository, or
+confirm this one. A project from before numbers were kept gets them once, in the background
+(`account-worker/src/github-repositories.ts`). Until then nobody joins by it, nobody loses it, and its tokens and links go
+on. A repository GitSpace can't read there gets its number when it is first used.
+
 **The App's permission.** It takes **Members** (read only). A new App asks for it; an older one is changed by its owner,
 and each organization approves that. Until then its row says so and can't be turned on.
 

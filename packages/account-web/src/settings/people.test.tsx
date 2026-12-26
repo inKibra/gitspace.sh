@@ -114,6 +114,7 @@ beforeEach(() => {
   answers('people.left.list', []);
   answers('people.news', []);
   answers('team.join.get', joinWith());
+  answers('team.repositories.list', { changed: [] });
   answers('automations.list', { automations: [] });
   answers('people.connections', connections);
   answers('people.get', { person: people[2], projects: [] });
@@ -246,7 +247,7 @@ it('shows a Member only who works on their projects and nothing to change, and a
   await open('b-release');
   expect(menu('Sponsor')).toBeUndefined();
   expect(button('Open its settings')).toBeUndefined();
-  expect(rpc.calls.map(({ path }) => path).filter((path) => ['invites.list', 'team.domains.list', 'people.left.list', 'people.news', 'team.join.get', 'people.connections'].includes(path))).toEqual([]);
+  expect(rpc.calls.map(({ path }) => path).filter((path) => ['invites.list', 'team.domains.list', 'people.left.list', 'people.news', 'team.join.get', 'team.repositories.list', 'people.connections'].includes(path))).toEqual([]);
 });
 
 it('lets a Lead add a Member to a project they lead and change their role, never an Admin’s or an Owner’s', async () => {
@@ -865,4 +866,33 @@ it('shows who waits to join and who was removed, and lets only an Owner let them
   root = createRoot(container);
   await renderAs('theo', 'admin');
   expect(button('Let Nora Bell join again as norabell…')?.closest('[data-refused]')).not.toBeNull();
+});
+
+it('asks which repository is right when another one has the name, and lets an Owner or Admin say so', async () => {
+  answers('team.repositories.list', { changed: [{ projectId: 'storefront', project: 'Storefront', repository: 'crumbco/storefront', number: 7003, since: stamp }] });
+  asked('repository-storefront:crumbco/storefront', 'settle-repository');
+  await render();
+  expect(dialog()?.querySelector('a')?.href).toBe('https://github.com/crumbco/storefront');
+  expect(sent('team.repositories.confirm')).toEqual([]);
+  rpc.answers.set('team.repositories.confirm', () => refused('Look again before you confirm it.'));
+  await click('Use this one');
+  expect(alerts(dialog())).toEqual(['Look again before you confirm it.']);
+  answers('team.repositories.confirm', {});
+  await click('Use this one');
+  expect(sent('team.repositories.confirm').at(-1)).toEqual({ projectId: 'storefront', repository: 'crumbco/storefront', number: 7003 });
+  expect(dialog()).toBeNull();
+  // Theo, an Admin, is not in Storefront: he may confirm, and changes no project he is not in.
+  await act(() => root.unmount());
+  root = createRoot(container);
+  asked('repository-storefront:crumbco/storefront', 'settle-repository');
+  await renderAs('theo', 'admin');
+  expect(button('Use this one')).toBeDefined();
+  expect(button('Choose another…')).toBeUndefined();
+  await act(() => root.unmount());
+  root = createRoot(container);
+  asked('repository-storefront:crumbco/storefront', 'settle-repository');
+  await renderAs('maya', 'owner');
+  await click('Choose another…');
+  expect(window.location.search).toContain('storefront');
+  expect(sent('team.repositories.confirm')).toHaveLength(2);
 });

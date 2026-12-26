@@ -104,3 +104,5 @@ An SSH origin that isn't on GitHub (`git@host:path` or `ssh://…`) needs a mach
 The copy offers the Git host that key and no other: keys and settings in the computer's `~/.ssh/config` aren't used. The computer must already trust the host, so connect to it once with `ssh` in a terminal there and check the key it shows.
 
 The team has one GitHub App, created and installed by an Owner under **Settings › GitHub**. The page lists each organization by what it waits for: installs to confirm, requests an organization's owner has yet to approve, and installs in use. Choose one to see the repositories it reaches and the projects that use them.
+
+GitSpace remembers which repository on GitHub a project was connected to, not only its name. You can rename or move it there. If a different repository takes its old name, GitSpace doesn't read or push to it for the project, and links opened with GitHub access let nobody in by it. An Owner or Admin settles it under **Settings › People & roles**: **Choose another** points the project at the right repository, and **It's the right one** uses the one that has the name now.

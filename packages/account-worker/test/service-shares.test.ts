@@ -501,6 +501,28 @@ describe('who may share a service outside the team', () => {
     expect(JSON.parse(await info('__Host-gitspace-guide-reader=sealed'))).toMatchObject({ access: 'allowed', repositories: ['acme/crumb'] });
   });
 
+  it('goes by the repository a project was connected to: another one that has its name lets nobody in, and makes no new GitHub access', async () => {
+    repositoryIs('private');
+    vi.spyOn(CredentialVaultDO.prototype, 'openGitHubReader').mockResolvedValue({ token: 'reader-token', login: 'samode' });
+    await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).putWorkspaceLocation(WORKSPACE, PROJECT);
+    const answers = (id: number) => network.use(http.get('https://api.github.com/repos/acme/crumb', () => HttpResponse.json({ id })));
+    const ask = (path: string) => exports.default.fetch(new Request(`${env.ACCOUNT_URL}/v1/service-share/${path}`, { redirect: 'manual', headers: { cookie: '__Host-gitspace-guide-reader=sealed' } }));
+    const signIn = async () => new URL((await ask(`sign-in?hostname=${URL_HOST}&state=${crypto.randomUUID()}&returnTo=%2F`)).headers.get('location') ?? '').pathname;
+    answers(7);
+    // The share learns the number at its making, as one from before does when it is first used.
+    await share(LEAD, 'github', null);
+    expect(await signIn()).toBe('/__gitspace/github-share');
+    answers(8);
+    expect(await signIn()).toBe('/service-share');
+    const info = await ask(`info?hostname=${URL_HOST}`);
+    expect([info.status, await info.json()]).toEqual([403, { error: expect.stringContaining('lets nobody in now') }]);
+    expect((await serviceSharesView(env, LEAD, PROJECT, WORKSPACE, URL_HOST)).refusals.github).toContain('is a different repository now');
+    await expect(share(LEAD, 'github', null)).rejects.toThrow('is a different repository now');
+    answers(7);
+    expect(await signIn()).toBe('/__gitspace/github-share');
+    expect((await serviceSharesView(env, LEAD, PROJECT, WORKSPACE, URL_HOST)).refusals.github).toBeNull();
+  });
+
   it('new GitHub access, which replaces what there is, does not end someone else’s without the permission', async () => {
     repositoryIs('private');
     const leads = await share(LEAD, 'github', null);

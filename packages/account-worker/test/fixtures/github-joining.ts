@@ -19,7 +19,8 @@ const API = 'https://api.github.com';
 const WEBHOOK_SECRET = 'webhook-secret-from-github';
 type Use = 'read' | 'write' | 'admin';
 export interface Person { id: number; login: string; name: string | null }
-interface Repository { name: string; public: boolean; people: Map<number, Use> }
+/** `id`: GitHub's number for it, which stays when it is renamed (`former`: the names it had). */
+interface Repository { id: number; name: string; former: string[]; public: boolean; people: Map<number, Use> }
 
 const github = () => env.GITHUB_APP.getByName(env.ACCOUNT_ID);
 export const INSTALLATION = 91;
@@ -36,6 +37,9 @@ export class GitHubStandIn {
   installed = true;
   /** The organization has its own sign-in. */
   singleSignOn = false;
+  /** What each installation token GitSpace asked for was narrowed to. */
+  readonly minted: { repositories?: string[]; repository_ids?: number[] }[] = [];
+  private lastNumber = 7000;
 
   person(id: number, login: string, name: string | null = null): Person {
     const person = { id, login, name };
@@ -47,9 +51,19 @@ export class GitHubStandIn {
     return this.person(id, login, name);
   }
   repository(name: string, people: Record<number, Use>, open = false): Repository {
-    const repository = { name, public: open, people: new Map(Object.entries(people).map(([id, use]) => [Number(id), use])) };
+    this.lastNumber += 1;
+    const repository = { id: this.lastNumber, name, former: [], public: open, people: new Map(Object.entries(people).map(([id, use]) => [Number(id), use])) };
     this.repositories.push(repository);
     return repository;
+  }
+  /** GitHub answers its former name with it, until another repository has that name. */
+  rename(repository: Repository, name: string): void {
+    repository.former.push(repository.name);
+    repository.name = name;
+  }
+  private at(name: string): Repository | undefined {
+    const named = name.toLowerCase();
+    return this.repositories.find((repository) => repository.name.toLowerCase() === named) ?? this.repositories.find((repository) => repository.former.some((former) => former.toLowerCase() === named));
   }
 
   private called(login: unknown): Person | undefined { return [...this.people.values()].find((person) => person.login.toLowerCase() === String(login).toLowerCase()); }
@@ -70,7 +84,7 @@ export class GitHubStandIn {
       return HttpResponse.json(rows.slice(size * (number - 1), size * number));
     };
     const organization = (params: Record<string, unknown>) => String(params.organization).toLowerCase() === this.organization.login.toLowerCase();
-    const repositoryAt = (params: Record<string, unknown>) => this.repositories.find((repository) => repository.name.toLowerCase() === `${params.owner}/${params.repository}`.toLowerCase());
+    const numbered = (params: Record<string, unknown>) => this.repositories.find((repository) => repository.id === Number(params.number));
     network.use(
       http.get(`${API}/app`, () => HttpResponse.json({ permissions: { metadata: 'read', members: 'read' } })),
       http.get(`${API}/app/installations/${INSTALLATION}`, () => {
@@ -80,11 +94,12 @@ export class GitHubStandIn {
       }),
       http.post(`${API}/app/installations/${INSTALLATION}/access_tokens`, async ({ request }) => {
         if (this.down) return HttpResponse.json({ message: 'Unavailable' }, { status: 503 });
-        const { permissions = {} } = z.object({ permissions: z.record(z.string(), z.string()).optional() }).parse(await request.json().catch(() => ({})));
+        const { permissions = {}, ...narrowed } = z.object({ permissions: z.record(z.string(), z.string()).optional(), repositories: z.array(z.string()).optional(), repository_ids: z.array(z.number()).optional() }).parse(await request.json().catch(() => ({})));
         if (permissions.members && !this.permissions.members) return HttpResponse.json({ message: 'The permissions requested are not granted to this installation.' }, { status: 422 });
+        this.minted.push(narrowed);
         return HttpResponse.json({ token: `installation:${Object.keys(permissions).join('+')}`, expires_at: new Date(Date.now() + 3_600_000).toISOString() }, { status: 201 });
       }),
-      http.get(`${API}/installation/repositories`, answer(false, () => HttpResponse.json({ total_count: this.repositories.length, repositories: this.repositories.map(({ name }) => ({ full_name: name })) }))),
+      http.get(`${API}/installation/repositories`, answer(false, () => HttpResponse.json({ total_count: this.repositories.length, repositories: this.repositories.map(({ id, name }) => ({ id, full_name: name })) }))),
       http.get(`${API}/orgs/:organization/members`, answer(true, (params, url) => organization(params) ? page([...this.members].flatMap((id) => this.people.get(id) ?? []).map(({ id, login }) => ({ id, login })), url) : missing())),
       http.get(`${API}/orgs/:organization/memberships/:login`, answer(true, (params) => {
         const person = this.called(params.login);
@@ -99,23 +114,30 @@ export class GitHubStandIn {
         const person = this.called(params.login);
         return person ? HttpResponse.json({ id: person.id }) : missing();
       })),
-      http.get(`${API}/repos/:owner/:repository`, answer(false, (params) => {
-        const repository = repositoryAt(params);
-        return repository ? HttpResponse.json({ full_name: repository.name }) : missing();
+      // By name, to the App and to anybody who can read it (`person:<id>`).
+      http.get(`${API}/repos/:owner/:repository`, ({ request, params }) => {
+        if (this.down) return HttpResponse.json({ message: 'Unavailable' }, { status: 503 });
+        const repository = this.at(`${String(params.owner)}/${String(params.repository)}`);
+        const reads = token(request).startsWith('installation:') || repository?.public || repository?.people.has(Number(token(request).replace('person:', '')));
+        return repository && reads ? HttpResponse.json({ id: repository.id, full_name: repository.name }) : missing();
+      }),
+      http.get(`${API}/repositories/:number`, answer(false, (params) => {
+        const repository = numbered(params);
+        return repository ? HttpResponse.json({ id: repository.id, full_name: repository.name }) : missing();
       })),
-      http.get(`${API}/repos/:owner/:repository/collaborators`, answer(false, (params, url) => {
-        const repository = repositoryAt(params);
+      http.get(`${API}/repositories/:number/collaborators`, answer(false, (params, url) => {
+        const repository = numbered(params);
         return repository ? page([...repository.people].map(([id, use]) => ({ id, permissions: { pull: true, push: use !== 'read', admin: use === 'admin' } })), url) : missing();
       })),
-      http.get(`${API}/repos/:owner/:repository/collaborators/:login/permission`, answer(false, (params) => {
-        const repository = repositoryAt(params);
+      http.get(`${API}/repositories/:number/collaborators/:login/permission`, answer(false, (params) => {
+        const repository = numbered(params);
         const person = this.called(params.login);
         if (!repository || !person) return missing();
         return HttpResponse.json({ permission: repository.people.get(person.id) ?? (repository.public ? 'read' : 'none'), user: { id: person.id } });
       })),
-      http.get(`${API}/repos/:owner/:repository/collaborators/:login`, answer(false, (params) => {
+      http.get(`${API}/repositories/:number/collaborators/:login`, answer(false, (params) => {
         const person = this.called(params.login);
-        return person && repositoryAt(params)?.people.has(person.id) ? new HttpResponse(null, { status: 204 }) : missing();
+        return person && numbered(params)?.people.has(person.id) ? new HttpResponse(null, { status: 204 }) : missing();
       })),
       http.post(`${API}/graphql`, answer(true, () => HttpResponse.json({ data: { organization: {
         samlIdentityProvider: this.singleSignOn ? { id: 'provider' } : null,
@@ -168,7 +190,7 @@ export class GitHubStandIn {
  * `bend` changes what it signs, and `admissionKey` who signed the admission. */
 export function signAdmission(from: TestBrowser, asked: JoinRequest, bend: { registration?: Partial<PasskeyRegistration>; admission?: Partial<JoinAdmission>; admissionKey?: Uint8Array } = {}): string {
   const registration: PasskeyRegistration = {
-    version: 1, userId: env.ACCOUNT_ID, ...asked.passkey, algorithm: passkeyRegistrationSchema.shape.algorithm.parse(asked.passkey.algorithm), label: 'Passkey', ...RP, createdAt: Date.now(), ...bend.registration,
+    version: 1, userId: env.ACCOUNT_ID, ...asked.passkey, transports: [...asked.passkey.transports], algorithm: passkeyRegistrationSchema.shape.algorithm.parse(asked.passkey.algorithm), label: 'Passkey', ...RP, createdAt: Date.now(), ...bend.registration,
   };
   const admission: JoinAdmission = {
     version: 1, statement: 'github-join', userId: env.ACCOUNT_ID, requestId: asked.requestId, githubId: asked.githubId, principalId: `p-${crypto.randomUUID()}`, accountRole: 'member',

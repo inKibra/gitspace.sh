@@ -1,7 +1,7 @@
 // What waits on People & roles: automations paused since who turned them on left, for whoever turns automations on in
-// their project; and, for Owners and Admins, somebody who asked to join and is not in yet, invites about to end, what
-// somebody left behind, a project without a Lead, an organization GitSpace no longer sees people leave, and bots nobody
-// answers for.
+// their project; and, for Owners and Admins, somebody who asked to join and is not in yet, a repository whose name is
+// another one's on GitHub now, invites about to end, what somebody left behind, a project without a Lead, an organization
+// GitSpace no longer sees people leave, and bots nobody answers for.
 import { leftCount, leftWords } from '@gitspace/protocol/people-contract';
 import { whyAccount } from '@gitspace/protocol/teams';
 import { accountObject } from '../account-objects.js';
@@ -20,10 +20,11 @@ export const peopleNeeds: NeedsSource = {
     const projects = [...(await reader.projects()).values()];
     const enables = projects.filter(({ allowed }) => allowed.includes('automations.enable')).map(({ id }) => id);
     const vault = accountObject(env.CREDENTIALS, userId);
-    const [waiting, left, invites, unseen, joins] = await Promise.all([
+    const github = accountObject(env.GITHUB_APP, userId);
+    const [waiting, left, invites, unseen, joins, changed] = await Promise.all([
       acrossRelease(() => accountObject(env.USER_PROJECTS, userId).pausedAutomationsIn(enables)),
-      staff ? leftBehind(env, viewer) : [], staff ? vault.teamInvites() : [], staff ? acrossRelease(() => accountObject(env.GITHUB_APP, userId).unseenOrganizations()) : [],
-      staff ? acrossRelease(() => vault.githubJoinRequests()) : { requests: [] },
+      staff ? leftBehind(env, viewer) : [], staff ? vault.teamInvites() : [], staff ? acrossRelease(() => github.unseenOrganizations()) : [],
+      staff ? acrossRelease(() => vault.githubJoinRequests()) : { requests: [] }, staff ? acrossRelease(() => github.changedRepositories()) : [],
     ]);
     // What somebody who left the team left is one row: these are of people who left just one project.
     const listed = new Set(left.flatMap(({ automations }) => automations.map(({ automationId }) => automationId)));
@@ -63,6 +64,12 @@ export const peopleNeeds: NeedsSource = {
       id: `asks:${requestId}`, page: 'people', item: requestId, since, title: `${name} (${login}) waits to join`,
       text: `With GitHub, from @${organization}. Your browser lets them in by itself; this one still waits.`, action: { label: 'Let them in…', does: 'let-in' },
     }));
-    return [...paused, ...asking, ...away, ...late, ...gone, ...leadless, ...blocked];
+    const another = changed.map(({ projectId, project, repository, since }): NeedRow => ({
+      id: `repository:${projectId}:${repository}`, page: 'people', item: `repository-${projectId}:${repository}`, since, projectIds: projects.some(({ id }) => id === projectId) ? [projectId] : null,
+      title: `${project}’s repository isn’t the same one any more`,
+      text: `On GitHub, ${repository} is a different repository now. Until you say which is right, nobody joins ${project} with GitHub or loses it, and GitSpace doesn’t use the repository.`,
+      action: { label: 'Say which is right…', does: 'settle-repository' },
+    }));
+    return [...paused, ...asking, ...another, ...away, ...late, ...gone, ...leadless, ...blocked];
   },
 };

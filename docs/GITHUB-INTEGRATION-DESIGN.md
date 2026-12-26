@@ -48,6 +48,10 @@ Default permissions: `metadata: read`, `contents: write`, `workflows: write`, `p
 - A repository maps to every project in the tenant whose remote is that repository (several projects may share one, as Northwind's did).
 - **Mentions:** a comment acts on the tenant only when it mentions `@gitspace-<handle>` (the App's bot name). Target: the workspace already attached to that pull request or issue; otherwise the project marked as the default for the repository; otherwise GitSpace replies asking which project.
 - An event no automation matches is recorded and dropped.
+- **By number.** The App records GitHub's number of each repository it covers, and a project keeps the number of each of its
+  own (`TEAMS-DESIGN.md`, "Joining with GitHub"). An event counts for the projects whose repository has its number, and by
+  name only where a number isn't known. Installation tokens are narrowed by `repository_ids`, and the App reads a project's
+  repository at `/repositories/<number>`, the address GitHub itself redirects a renamed one to.
 
 ## 5. Project automations
 

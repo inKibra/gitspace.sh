@@ -132,9 +132,14 @@ function installationApi(key: RsaKey, installationId: number, account: string, r
     }),
     http.get(`${API}/installation/repositories`, ({ request }) => {
       if (bearer(request) !== `installation-token-${installationId}`) return HttpResponse.json({ message: 'Bad credentials' }, { status: 401 });
-      return HttpResponse.json({ total_count: repositories.names.length, repositories: repositories.names.map((full_name) => ({ full_name })) });
+      return HttpResponse.json({ total_count: repositories.names.length, repositories: repositories.names.map((full_name) => ({ id: numberOf(full_name), full_name })) });
     }),
   );
+}
+
+/** The number GitHub has for the repository of a name here. */
+function numberOf(name: string): number {
+  return [...name.toLowerCase()].reduce((sum, character) => (sum * 31 + character.charCodeAt(0)) % 1_000_003, 1);
 }
 
 async function project(name: string, remote: string): Promise<{ id: string }> {
@@ -779,19 +784,19 @@ describe('GitHub App', () => {
       minted.push(JSON.stringify(body));
       return HttpResponse.json({ token: `token-${minted.length}`, expires_at: expiresAt }, { status: 201 });
     }));
-    expect((await github().repositoryToken('inKibra/pantry', 'read')).token).toBe('token-1');
-    expect((await github().repositoryToken('inKibra/Pantry', 'read')).token).toBe('token-1');
-    expect((await github().repositoryToken('inKibra/pantry', 'write')).token).toBe('token-2');
+    expect((await github().repositoryToken('inKibra/pantry', 'read', null)).token).toBe('token-1');
+    expect((await github().repositoryToken('inKibra/Pantry', 'read', null)).token).toBe('token-1');
+    expect((await github().repositoryToken('inKibra/pantry', 'write', null)).token).toBe('token-2');
     expect(minted).toHaveLength(2);
     // A delivery can change coverage: the next request mints again.
     const body = JSON.stringify({ action: 'added', installation: { id: 91 }, repositories_added: [] });
     expect((await deliver('installation_repositories', 'coverage-changed', body, await signature(body))).status).toBe(202);
-    expect((await github().repositoryToken('inKibra/pantry', 'read')).token).toBe('token-3');
+    expect((await github().repositoryToken('inKibra/pantry', 'read', null)).token).toBe('token-3');
     // A token with less than five minutes left is not reused.
     expiresAt = new Date(Date.now() + 60_000).toISOString();
     await deliver('installation_repositories', 'coverage-changed-again', body, await signature(body));
-    expect((await github().repositoryToken('inKibra/pantry', 'read')).token).toBe('token-4');
-    expect((await github().repositoryToken('inKibra/pantry', 'read')).token).toBe('token-5');
+    expect((await github().repositoryToken('inKibra/pantry', 'read', null)).token).toBe('token-4');
+    expect((await github().repositoryToken('inKibra/pantry', 'read', null)).token).toBe('token-5');
   });
 
   it('includes actions, checks, pull_requests, and issues in repositoryToken only when granted on the installation', async () => {
@@ -808,8 +813,8 @@ describe('GitHub App', () => {
       minted.push(await request.json() as Record<string, unknown>);
       return HttpResponse.json({ token: `tok-${minted.length}`, expires_at: new Date(Date.now() + 3_600_000).toISOString() }, { status: 201 });
     }));
-    await github().repositoryToken('inKibra/pantry', 'read');
-    await github().repositoryToken('inKibra/pantry', 'write');
+    await github().repositoryToken('inKibra/pantry', 'read', null);
+    await github().repositoryToken('inKibra/pantry', 'write', null);
     expect(minted[0]?.permissions).toEqual({ contents: 'read', metadata: 'read', actions: 'read', checks: 'read', statuses: 'read', pull_requests: 'read', issues: 'read' });
     expect(minted[1]?.permissions).toEqual({ contents: 'write', workflows: 'write', metadata: 'read', actions: 'write', checks: 'read', statuses: 'read', pull_requests: 'write', issues: 'write' });
   });
@@ -870,7 +875,7 @@ describe('GitHub App', () => {
         const repository = `${String(params.owner)}/${String(params.name)}`;
         repositoryReads.push({ repository, token: bearer(request) });
         // GitHub shows a private repository only to users who can read it.
-        if (bearer(request) === 'user-token-member') return HttpResponse.json({ id: 1, private: true });
+        if (bearer(request) === 'user-token-member') return HttpResponse.json({ id: numberOf(repository), private: true });
         return HttpResponse.json({ message: 'Not Found' }, { status: 404 });
       }),
       http.post('https://github.com/login/oauth/access_token', async ({ request }) => {
@@ -927,6 +932,10 @@ describe('GitHub App', () => {
     const outsider = await read(link, await signIn(link, 'code-outsider'));
     expect(outsider.status).toBe(403);
     expect(await outsider.json()).toMatchObject({ denied: 'no-access', login: 'outsider' });
+    // Another repository that has the name now lets none of its readers in.
+    network.use(http.get(`${API}/repos/:owner/:name`, () => HttpResponse.json({ id: 1, private: true }), { once: true }));
+    const elsewhere = await read(link, member);
+    expect([elsewhere.status, await elsewhere.json()]).toEqual([403, { error: expect.stringContaining('lets nobody in now') }]);
     // A tampered cookie is no session.
     expect((await read(link, `${member}x`)).status).toBe(401);
     // GitHub not answering, or the App gone since the guide was shared, is said on the guide's own page.
@@ -967,6 +976,9 @@ describe('GitHub App', () => {
     expect(publicGuide.status).toBe(200);
     // The guide's walkthrough travels with its share; its comments do not.
     expect(await publicGuide.json()).toMatchObject({ title: 'Pantry search', walkthrough: tour });
+    // No guide is shared by a repository that only has the name.
+    network.use(http.get(`${API}/repos/:owner/:name`, () => HttpResponse.json({ id: 1, private: true }), { once: true }));
+    await expect(share(pantry.id)).rejects.toThrow('is a different repository now');
     vi.spyOn(GitHubAppDO.prototype, 'readerClientId').mockReturnValue(null);
     await expect(share(pantry.id)).rejects.toThrow('Readers of a private repository’s guide sign in through the team’s GitHub App, and this team has none');
   });
@@ -1007,7 +1019,7 @@ describe('GitHub App', () => {
         const repository = `${String(params.owner)}/${String(params.name)}`.toLowerCase();
         const reader = Object.values(readers).find((candidate) => candidate.token === bearer(request));
         return reader && (Object.hasOwn(publicRepositories, repository) || reader.reads.includes(repository))
-          ? HttpResponse.json({ id: 1, private: !Object.hasOwn(publicRepositories, repository) })
+          ? HttpResponse.json({ id: numberOf(repository), private: !Object.hasOwn(publicRepositories, repository) })
           : HttpResponse.json({ message: 'Not Found' }, { status: 404 });
       }),
       http.post('https://github.com/login/oauth/access_token', async ({ request }) => {

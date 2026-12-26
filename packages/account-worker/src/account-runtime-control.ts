@@ -130,9 +130,9 @@ async function checkoutOrigin(env: Env, userId: string, machine: string, owner: 
     const asked = token.repository === undefined ? null : GitHubRepositoryNameSchema.parse(token.repository).toLowerCase();
     const repository = asked === null ? (reference === null ? null : githubRepositoryOf(reference)) : origins.find(origin => origin.toLowerCase() === asked) ?? null;
     if (repository === null) throw new MachineRefusal(asked === null ? 'This workspace repository\'s origin is not on GitHub' : `${token.repository} is not the origin of a repository in this workspace`);
-    return acrossRelease(() => accountObject(env.GITHUB_APP, env.ACCOUNT_ID).personRepositoryToken(principalId, repository, token.access, team ? holders : null));
+    return acrossRelease(() => accountObject(env.GITHUB_APP, env.ACCOUNT_ID).personRepositoryToken(principalId, repository, token.access, team ? holders : null, input.projectId));
   }
-  const origin = reference === null ? null : await originAccess(env, reference);
+  const origin = reference === null ? null : await originAccess(env, reference, input.projectId);
   if (!token) {
     const holder = holders[0];
     const author = holder === undefined ? null : await personGitIdentity(env, holder, true);
@@ -144,11 +144,11 @@ async function checkoutOrigin(env: Env, userId: string, machine: string, owner: 
     if (repository === null) throw new Error('This project\'s origin is not on GitHub, so no GitHub App token reaches it');
     if (team) {
       const acting = await gitPersonOf(env, token);
-      return acrossRelease(() => accountObject(env.GITHUB_APP, env.ACCOUNT_ID).holderRepositoryToken(acting, holders, repository));
+      return acrossRelease(() => accountObject(env.GITHUB_APP, env.ACCOUNT_ID).holderRepositoryToken(acting, holders, repository, input.projectId));
     }
     throw new Error(`A GitHub App token for ${repository} needs the GitSpace App on ${repository.slice(0, repository.indexOf('/'))}: install it from the project's page.`);
   }
-  return accountObject(env.GITHUB_APP, env.ACCOUNT_ID).repositoryToken(origin.repository, token.access);
+  return accountObject(env.GITHUB_APP, env.ACCOUNT_ID).repositoryToken(origin.repository, token.access, input.projectId);
 }
 
 /** The person git runs for, as the machine names them: who asked for the lifecycle or script run (`principalId`), or

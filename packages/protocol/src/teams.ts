@@ -974,6 +974,8 @@ export const PROCEDURE_POLICY = {
   'team.join.waiting': { account: 'account.team' },
   'team.join.admit': { account: 'account.team' },
   'team.join.letBack': { account: 'account.owners' },
+  'team.repositories.list': { account: 'account.team' },
+  'team.repositories.confirm': { account: 'account.team' },
   // An Owner invitation, its resend and its revocation need an Owner: the vault applies `account.owners`.
   'invites.list': { account: 'account.team' },
   'invites.create': { account: 'account.team' },
