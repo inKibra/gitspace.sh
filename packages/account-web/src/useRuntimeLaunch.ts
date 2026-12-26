@@ -64,7 +64,10 @@ export function useRuntimeLaunch(status: DeploymentStatusView | null | undefined
     if (!active || !status || !launch?.sha || launch.status !== 'succeeded' || followed.current !== launch.launchId || reloaded.current === launch.launchId) return;
     const at = new Date().toISOString();
     if (launch.targets.includes('machine') && Object.entries(status.current.machines).some(([machineId, machine]) => machine.sha !== launch.sha && status.releases.find(release => release.sha === launch.sha)?.status.machines[machineId] !== 'failed')) {
-      setLaunch(previous => previous && previous.log.some(entry => entry.phase === 'restart') ? previous : previous && appendLaunchProgress(previous, { phase: 'restart', message: 'Waiting for the machine to swap', at }));
+      const held = Object.values(status.machineExecution ?? {}).some(({ update }) => update?.sha === launch.sha && update.waitingSince !== undefined);
+      const message = held ? 'A busy machine updates when its work is done' : 'Waiting for the machines to restart';
+      setLaunch(previous => !previous || previous.log.some(entry => entry.phase === 'restart' && entry.message === message) ? previous
+        : { ...previous, log: [...previous.log.filter(entry => entry.phase !== 'restart'), { phase: 'restart', message, at }] });
       return;
     }
     if (launch.targets.includes('frontend') && (status.desired.frontend !== launch.sha || status.releases.find(release => release.sha === launch.sha)?.status.frontend !== 'applied')) return;

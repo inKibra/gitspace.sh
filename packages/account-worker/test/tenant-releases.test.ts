@@ -323,6 +323,15 @@ describe('tenant releases', () => {
     await releases.launch({ sha: taken.sha, targets: ['machine'] });
     const execution = async () => deploymentStatusSchema.parse(await releases.status(userId, { sha: null, version: null, startupTimeMs: null })).machineExecution?.['machine-a'];
     expect(await execution()).toMatchObject({ targetSha: taken.sha, runningSha: running.sha, update: { sha: taken.sha, state: 'updating', error: null } });
+    // A machine holding the update back says since when; a wait for another release, and one a later report leaves out, are over.
+    const since = '2026-12-26T09:05:00.000Z';
+    await releases.machineProtocol('machine-a', { version: MACHINE_EXECUTION_PROTOCOL_VERSION, waiting: { sha: taken.sha, since } });
+    expect((await execution())?.update).toEqual({ sha: taken.sha, state: 'updating', error: null, waitingSince: since });
+    await releases.machineProtocol('machine-a', { version: MACHINE_EXECUTION_PROTOCOL_VERSION, waiting: { sha: running.sha, since } });
+    expect((await execution())?.update).toEqual({ sha: taken.sha, state: 'updating', error: null });
+    await releases.machineProtocol('machine-a', { version: MACHINE_EXECUTION_PROTOCOL_VERSION, waiting: { sha: taken.sha, since } });
+    await releases.machineProtocol('machine-a', { version: MACHINE_EXECUTION_PROTOCOL_VERSION });
+    expect((await execution())?.update).toEqual({ sha: taken.sha, state: 'updating', error: null });
     await releases.machineApplied('machine-a', { sha: taken.sha, target: 'machine', generation: 'generation-a', status: 'failed', error: 'This release runs on Bun 1.4.4; this machine runs Bun 1.4.0' });
     // `admission` is the execution protocol's: the machine is admitted to run agents while it runs its old release.
     expect(await execution()).toEqual({ version: MACHINE_EXECUTION_PROTOCOL_VERSION, required: MACHINE_EXECUTION_PROTOCOL_VERSION, admission: 'ready', targetSha: taken.sha, error: null, runningSha: running.sha, update: { sha: taken.sha, state: 'failed', error: 'This release runs on Bun 1.4.4; this machine runs Bun 1.4.0' } });

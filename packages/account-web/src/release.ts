@@ -39,22 +39,27 @@ export function releaseLabel(status: DeploymentStatusView, sha: string): string 
   return status.releases.find((release) => release.sha === sha)?.label ?? shortSha(sha);
 }
 
+/** What a machine says while its update waits for work on it to end. */
+export const UPDATE_WAITS = 'Updates when its work is done';
+
 /** One machine's release as a person reads it: the release it runs, then its update to the release it is asked to
- * follow when it runs another (`Updating to …`, or `Update to … failed: <reason>` as `warning`). A machine with no
- * update shows its admission instead: blocked with its reason, or updating. */
+ * follow when it runs another (`Updating to …`, that it waits, or `Update to … failed: <reason>` as `warning`). A machine
+ * with no update shows its admission instead: blocked with its reason, or updating. */
 export function machineReleaseText(status: DeploymentStatusView | null, machineId: string): { text: string; tone: 'muted' | 'warning' } {
-  const { running, state, to, reason } = machineUpdate(status, machineId);
+  const { running, state, to, reason, waitingSince } = machineUpdate(status, machineId);
   const on = running === null ? 'Release unknown' : `On ${running}`;
   if (state === 'failed') return { text: to === null ? `${on} · update failed${reason ? `: ${reason}` : ''}` : `${on} · Update to ${to} failed: ${reason ?? 'the machine reported no reason'}`, tone: 'warning' };
+  if (waitingSince !== null) return { text: `${on} · ${UPDATE_WAITS}`, tone: 'muted' };
   if (state === 'updating') return { text: to === null ? `${on} · updating` : `${on} · Updating to ${to}…`, tone: 'muted' };
   return { text: on, tone: 'muted' };
 }
 
 /** The release a machine runs (`running`, null when unknown), whether it is another than machines are asked to run
- * (`outdated`), and its update: `to` null when the machine names no release, `reason` null when it gave none. */
-export interface MachineUpdate { running: string | null; outdated: boolean; state: 'failed' | 'updating' | null; to: string | null; reason: string | null }
+ * (`outdated`), and its update: `to` null when the machine names no release, `reason` null when it gave none,
+ * `waitingSince` null unless it waits for work on the machine to end. */
+export interface MachineUpdate { running: string | null; outdated: boolean; state: 'failed' | 'updating' | null; to: string | null; reason: string | null; waitingSince: string | null }
 export function machineUpdate(status: DeploymentStatusView | null, machineId: string): MachineUpdate {
-  if (status === null) return { running: null, outdated: false, state: null, to: null, reason: null };
+  if (status === null) return { running: null, outdated: false, state: null, to: null, reason: null, waitingSince: null };
   const execution = status.machineExecution?.[machineId];
   const sha = execution?.runningSha ?? status.current.machines[machineId]?.sha ?? null;
   const wanted = execution?.targetSha ?? status.desired.machine ?? status.defaultRelease;
@@ -65,7 +70,13 @@ export function machineUpdate(status: DeploymentStatusView | null, machineId: st
   return {
     running: sha === null ? null : releaseLabel(status, sha), outdated: sha !== null && wanted !== null && sha !== wanted, state,
     to: named ? releaseLabel(status, update.sha) : null, reason: (named ? update.error : execution?.error) ?? null,
+    waitingSince: state === 'updating' ? update?.waitingSince ?? null : null,
   };
+}
+
+/** Whether a machine is on its way to another release, so a page that shows machines reads the status again. */
+export function machinesUpdating(status: DeploymentStatusView | null | undefined): boolean {
+  return Object.values(status?.machineExecution ?? {}).some(({ update }) => update?.state === 'updating');
 }
 
 /**

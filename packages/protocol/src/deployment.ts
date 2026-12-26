@@ -278,14 +278,19 @@ export type TenantDesired = z.infer<typeof tenantDesiredSchema>;
 /** Native executor protocol, independent of relay framing and cloud inference. */
 export const MACHINE_EXECUTION_PROTOCOL_VERSION = 1;
 export const machineNativePlatformSchema = z.enum(['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64']);
+/** How long a machine update waits for long operations. Busy checkouts can keep some work running at every moment, and
+ * a copy or an attach cut short continues in the next process, so past this the update goes ahead. */
+export const UPDATE_HOLD_LIMIT_MS = 30 * 60_000;
 /** `features`: what the machine's executor supports beyond the protocol version, such as `repositories` (it checks out
  * workspaces whose repositories sit in subfolders). Free strings, so a cloud older than a feature keeps parsing the
- * report. Absent from machines that predate it. */
+ * report. `waiting`: the release whose update waits for work on the machine to end, and since when. Each is absent from
+ * machines that predate it. */
 export const machineProtocolInputSchema = z.object({
   version: z.number().int().positive().nullable(),
   blocker: z.string().max(4_096).nullable().optional(),
   platform: machineNativePlatformSchema.nullable().optional(),
   features: z.array(z.string().min(1).max(64)).max(32).optional(),
+  waiting: z.object({ sha: idSchema, since: z.string().datetime() }).optional(),
 });
 /** The feature of a machine that commits an agent command's work as its turn's people: the dispatch's `principal` as
  * author, GitSpace as committer, `Co-authored-by` and `GitSpace-Conversation` trailers. The cloud sends those fields only
@@ -376,11 +381,13 @@ export const machineExecutionAdmissionSchema = z.object({
 });
 export type MachineExecutionAdmission = z.infer<typeof machineExecutionAdmissionSchema>;
 /** A machine moving to a release it does not run yet: `updating` while it has not reported the release, `failed`
- * with the machine's reason once it reported failing it. */
+ * with the machine's reason once it reported failing it. `waitingSince`: while `updating`, when the machine began to
+ * wait for work the update would cut short; absent once the update starts, and from a machine that doesn't report it. */
 export const machineReleaseUpdateSchema = z.object({
   sha: z.string(),
   state: z.enum(['updating', 'failed']),
   error: z.string().nullable(),
+  waitingSince: z.string().datetime().optional(),
 });
 export type MachineReleaseUpdate = z.infer<typeof machineReleaseUpdateSchema>;
 /** A machine in deployment status: `admission` is the execution protocol's (`ready` means the machine speaks the

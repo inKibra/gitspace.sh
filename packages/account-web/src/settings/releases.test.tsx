@@ -117,6 +117,10 @@ it('names a machine that couldn’t update, with its reason, and says what it st
   const machine = document.body.querySelector('[data-release-machine="studio"]')?.textContent ?? '';
   expect(machine).toContain('Update to v0.2.0-rc.95 failed: This release runs on Bun 1.4.4; this machine runs Bun 1.4.0');
   expect(machine).toContain('v0.2.0-rc.94');
+  const execution = failedUpdateFixture.machineExecution?.studio;
+  if (!execution) throw new Error('The fixture has no machine');
+  await open({ ...failedUpdateFixture, machineExecution: { studio: { ...execution, update: { sha: execution.targetSha ?? '', state: 'updating', error: null, waitingSince: '2026-12-26T09:05:00.000Z' } } } }, 'owner', [studio]);
+  expect(document.body.querySelector('[data-release-machine="studio"]')?.textContent).toContain('Updates when its work is done');
 });
 
 it('builds the branch on a machine chosen, and says so where none is online', async () => {

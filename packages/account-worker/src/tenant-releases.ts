@@ -651,9 +651,10 @@ export class TenantReleasesDO extends BudgetedDurableObject {
       const record = target === null ? undefined : releases.find((release) => release.sha === target);
       // The machine's own report of failing the release it is asked to follow, kept on that release's record.
       const failed = record?.status.machines[machineId] === 'failed';
+      const { waiting } = machineProtocolInputSchema.catch({ version: null }).parse(await this.ctx.storage.get(`machine-protocol:${machineId}`));
       const update: MachineReleaseUpdate | null = target === null ? null
         : failed ? { sha: target, state: 'failed', error: record?.machineErrors?.[machineId] ?? null }
-        : { sha: target, state: 'updating', error: null };
+        : { sha: target, state: 'updating', error: null, ...(waiting?.sha === target ? { waitingSince: waiting.since } : {}) };
       machineExecution[machineId] = { version, required, admission, targetSha, error, runningSha, update };
     }
     const machineFeatures: NonNullable<DeploymentStatus['machineFeatures']> = {};

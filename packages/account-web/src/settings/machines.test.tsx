@@ -258,6 +258,21 @@ it('says why a machine’s update failed, and which release it still runs', asyn
   expect(alert).toContain('v0.2.0-rc.94');
 });
 
+it('says that a busy machine updates when its work is done, and since when it waits, until the update starts', async () => {
+  const execution = failedUpdateFixture.machineExecution?.studio;
+  if (!execution) throw new Error('The fixture has no machine');
+  const updating = (waitingSince?: string) => ({ ...failedUpdateFixture, machineExecution: { studio: { ...execution, update: { sha: execution.targetSha ?? '', state: 'updating' as const, error: null, waitingSince } } } });
+  const since = new Date(2026, 11, 26, 9, 5);
+  const row = () => container.querySelector('[data-item="studio"]')?.textContent;
+  await render({ machines: [computer('studio', 'Studio desk')], deployment: updating(since.toISOString()) });
+  expect(row()).toContain('Updates when its work is done');
+  await open('studio');
+  expect(panel()?.textContent).toContain(`It has waited since ${since.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })} to update to v0.2.0-rc.95. After 30 minutes it updates anyway`);
+  await render({ machines: [computer('studio', 'Studio desk')], deployment: updating() });
+  expect(row()).toContain('Updating');
+  expect(container.textContent).not.toContain('Updates when its work is done');
+});
+
 const STARTS = 'Start my new work here when it’s online';
 it('starts the viewer’s new work on the machine they switch on, and puts their former choice back on Undo', async () => {
   await render({ whose: 'yours' });

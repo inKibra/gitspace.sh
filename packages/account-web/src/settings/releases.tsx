@@ -9,7 +9,7 @@ import { Button } from '@gitspace/ui';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { EmptyState, StatusDot } from '../GitSpaceShell.js';
 import { launchSteps } from '../LaunchSheet.js';
-import { installManaged, machineUpdate, releaseLabel, RELEASE_STATUS_LABEL, RELEASE_TARGET_LABEL, RELEASE_TARGETS, shortSha, type LaunchTrack, type ReleaseRecordView } from '../release.js';
+import { installManaged, machineUpdate, releaseLabel, RELEASE_STATUS_LABEL, RELEASE_TARGET_LABEL, RELEASE_TARGETS, shortSha, UPDATE_WAITS, type LaunchTrack, type ReleaseRecordView } from '../release.js';
 import { rpcClient } from '../rpc-client.js';
 import { useAccountDirectorySnapshot } from '../SynchronizationProvider.js';
 import { useRuntimeLaunch } from '../useRuntimeLaunch.js';
@@ -33,6 +33,7 @@ function behind(status: DeploymentStatusView, machine: SettingsMachineView): { t
   const update = machineUpdate(status, machine.id);
   if (update.state === 'failed') return { text: `${update.to === null ? 'Its update' : `Update to ${update.to}`} failed: ${update.reason ?? 'the machine gave no reason'}`, tone: 'orange' };
   if (!update.outdated && update.state === null && update.running !== null) return null;
+  if (machine.state === 'online' && update.waitingSince !== null) return { text: UPDATE_WAITS, tone: 'blue' };
   if (machine.state === 'online') return update.state === 'updating' ? { text: `Updating to ${update.to ?? 'the release machines run'}…`, tone: 'blue' } : { text: update.running === null ? 'It hasn’t said which release it runs' : 'Waiting to update', tone: null };
   return { text: machine.kind === 'sandbox' && machine.desiredState === 'offline' ? 'Stopped. It updates when it starts' : 'Offline. It updates when it is back', tone: null };
 }
@@ -167,6 +168,7 @@ function LaunchProgress({ launch, name, refusal, onDiscard, onAgain, onDismiss }
         <StatusDot color={step.state === 'done' ? 'green' : step.state === 'active' ? 'blue' : step.state === 'failed' ? 'red' : 'dim'} pulse={step.state === 'active'} />
         <span className={step.state === 'pending' ? 'text-muted-foreground' : 'text-foreground'}>{step.label}</span>
         {step.state === 'active' && step.sub.length ? <span className="text-muted-foreground">{step.sub.filter(({ state }) => state === 'active').map(({ label }) => label).join(', ')}</span> : null}
+        {step.state === 'active' && launch.status === 'succeeded' ? <span className="text-muted-foreground">{step.detail}</span> : null}
       </li>)}</ol>
       {launch.status === 'failed' ? <p role="alert" className="mt-2 text-caption text-destructive">{launch.error ?? 'The launch did not finish.'}</p> : null}
       {launch.status === 'failed' && launch.source.kind === 'workspace' ? <Hint>Launch it again from that workspace’s menu.</Hint> : null}

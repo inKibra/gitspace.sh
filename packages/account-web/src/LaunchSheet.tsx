@@ -147,7 +147,7 @@ export function launchSteps(track: LaunchTrack): LaunchStep[] {
     const detail = state === 'failed'
       ? track.error ?? track.log.find((entry) => entry.phase === 'failed')?.message ?? 'Launch failed'
       : state === 'active' && index !== 1
-        ? (latest && (PHASE_STEP[latest.phase] ?? 0) === index ? latest.message : index === 5 ? 'Waiting for the machine to swap' : null)
+        ? (latest && (PHASE_STEP[latest.phase] ?? 0) === index ? latest.message : index === 5 ? 'Waiting for the machines to restart' : null)
         : null;
     return { id: label, label, state, detail, sub };
   });

@@ -5,6 +5,7 @@
 import type { UserSettings } from '@gitspace/protocol';
 import type { FleetMachineDefinition } from '@gitspace/protocol/account-directory';
 import { cloudImageOperationActive, cloudImageOperationCancellable, type CloudImageState } from '@gitspace/protocol/cloud-image';
+import { UPDATE_HOLD_LIMIT_MS } from '@gitspace/protocol/deployment';
 import { whyAccount } from '@gitspace/protocol/teams';
 import { Button, DropdownContent, DropdownMenu, DropdownTrigger, MenuItem, Select, SelectContent, SelectItem, SelectTrigger, Switch } from '@gitspace/ui';
 import { ChevronDown, Plus } from '@untitledui/icons';
@@ -14,7 +15,7 @@ import { glyph } from '../glyph.js';
 import { machineRuns } from '../machine-runs.js';
 import { ResourceGauge } from '../MachinesPage.js';
 import { OutOfStepNotice } from '../OutOfStep.js';
-import { machineUpdate, type MachineUpdate } from '../release.js';
+import { machineUpdate, UPDATE_WAITS, type MachineUpdate } from '../release.js';
 import { navigateProductUrl, SETTINGS_ITEM_PARAM, settingsForUrl } from '../routes.js';
 import { rpcClient } from '../rpc-client.js';
 import { useVisibleInterval } from '../RuntimeBrowserTab.js';
@@ -57,7 +58,7 @@ export function machineStatus(machine: SettingsMachineView, image: CloudImageSta
     case 'online': {
       const online: Status = { text: 'Online', tone: null };
       if (update.state === null) return [online];
-      return [online, update.state === 'failed' ? { text: 'Update failed', tone: wrong } : { text: 'Updating', tone: 'blue' }];
+      return [online, update.state === 'failed' ? { text: 'Update failed', tone: wrong } : { text: update.waitingSince === null ? 'Updating' : UPDATE_WAITS, tone: 'blue' }];
     }
   }
 }
@@ -230,6 +231,9 @@ function MachinePanel({ item, project, viewerId, manager, launches, teamImage, f
     {machine.error ? <Callout warn={manages} title={machine.state === 'error' ? 'It stopped with an error.' : 'It reported an error.'}><span>{machine.error}</span>{machine.state === 'error' && manages && cloud ? <span>Start it again, or destroy it.</span> : null}</Callout> : null}
     {update.state === 'failed' ? <Callout warn={manages} title={`Update failed: ${update.reason ?? 'the machine gave no reason'}`} actions={manager ? <Button variant="tertiary" size="compact" onClick={() => navigateProductUrl(settingsForUrl('source', null))}>Open Releases</Button> : undefined}>
       <span>It keeps running {update.running ?? 'the release it has'}, and won’t try {again} again by itself.{manages ? ` Fix that, then ${launches ? 'launch' : 'ask an Owner to launch'} ${again} again.` : ''}</span>
+    </Callout> : null}
+    {update.waitingSince !== null && machine.state === 'online' ? <Callout title={`${UPDATE_WAITS}.`}>
+      <span>It has waited since {new Date(update.waitingSince).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })} to update to {update.to ?? 'another release'}. After {UPDATE_HOLD_LIMIT_MS / 60_000} minutes it updates anyway, and goes on with its work after that.</span>
     </Callout> : null}
     {machine.state === 'offline' && !cloud ? <Callout title="Offline."><span>GitSpace can’t reach it. Work saved only there stays on it until it is back.{update.outdated && update.running ? ` It runs ${update.running}, and can’t update while it is offline.` : ''}</span></Callout> : null}
     <PanelSection title={`Workspaces${project === null ? '' : ` in ${project}`} · ${runs.length}`}>

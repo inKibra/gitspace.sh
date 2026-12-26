@@ -70,6 +70,7 @@ import { accountBrowserStatus } from './browser-relay-client.js';
 import { AccountDirectoryContext, useWorkspaceProjection } from './useAccountDirectory.js';
 import { useOriginCheck } from './useOriginCheck.js';
 import { useRetainedRead, useRetainedQueryValue } from './useRetainedRead.js';
+import { machinesUpdating } from './release.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
 import { useRepositoryTree } from './useRepositoryTree.js';
 import type { ResourceRequest } from './ResourceNavigation.js';
@@ -863,6 +864,7 @@ function GitSpaceProduct() {
   // Settings → Releases reads the same status entry LiveWorkspace polls, and follows its launches in it.
   const settingsDeploymentQuery = useResultQuery(rpcClient.deployment.status, {}, { enabled: runtimeMetadataEnabled });
   const settingsDeploymentValue = useRetainedQueryValue(settingsDeploymentQuery, 'deployment');
+  useVisibleInterval(() => { if (route === 'settings' && machinesUpdating(settingsDeploymentValue)) void settingsDeploymentQuery.refetch(); }, 15_000);
   const revokeDeviceAndRefresh = async (deviceId: string): Promise<void> => {
     const result = await revokeDevice.mutateAsync({ deviceId });
     if (result.status === 'error') throw result.error;
@@ -1666,6 +1668,7 @@ function AccountMachines() {
   };
   useEffect(refreshMachines, []);
   useVisibleInterval(refreshMachines, 15_000);
+  useVisibleInterval(() => { if (machinesUpdating(deploymentValue)) void deployment.refetch(); }, 15_000);
   const connections = useResultQuery(rpcClient.mcp.connections.list, {});
   const connectionValues = useRetainedQueryValue(connections, 'connections');
   // The names of the people whose machines the page shows.
