@@ -106,15 +106,6 @@ async function gitHubAccessRefusal(env: Env): Promise<string | null> {
 export const NO_GITHUB_SIGN_IN = 'Signing in with GitHub does not work here now: the team that shared this has no GitHub App. Ask whoever sent it for another link.';
 export const GITHUB_UNREACHABLE = 'GitHub did not answer, so GitSpace could not check that you may open this. Try again in a minute.';
 
-/** Why GitHub access can't be given to a service, or null: visitors sign in through the team's GitHub App. */
-async function gitHubAccessRefusal(env: Env): Promise<string | null> {
-  return await accountObject(env.GITHUB_APP, env.ACCOUNT_ID).readerClientId() === null
-    ? 'Visitors sign in through the team’s GitHub App, and this team has none. An Owner sets it up in Settings › GitHub.' : null;
-}
-/** What a visitor of a GitHub share reads when signing in can't work. */
-export const NO_GITHUB_SIGN_IN = 'Signing in with GitHub does not work here now: the team that shared this has no GitHub App. Ask whoever sent it for another link.';
-export const GITHUB_UNREACHABLE = 'GitHub did not answer, so GitSpace could not check that you may open this. Try again in a minute.';
-
 function toView(hostname: string, record: StoredServiceShare, maker: { name: string; revocable: boolean }, oneTimeToken: string | null = null): ServiceShareView {
   const shareUrl = record.mode === 'link'
     ? (oneTimeToken ? `https://${hostname}/__gitspace/share/${oneTimeToken}` : null)

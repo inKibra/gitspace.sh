@@ -87,7 +87,7 @@ The list under **Manage sharing** shows who made each share. Whoever made it can
 
 ## Release, archive and delete
 
-**Release machine caches**, in a workspace's sidebar menu, asks each attached machine to detach. It keeps the cloud workspace and its conversations; attach a machine again whenever you need one. **Detach** in **Machines** releases one machine.
+**Release machine caches**, in a workspace's sidebar menu, asks each attached machine to detach. It keeps the cloud workspace and its conversations; attach a machine again whenever you need one. **Detach** in **Machines** releases one machine. Commands running there stop, and its services' URLs end. The services themselves keep running on the machine: stop them first if you don't want them to.
 
 **Archive** stops the workspace's agents and asks its machines to detach. Each machine that held its checkout removes it once everything in it has synced: its HEAD, branch, staged and working files match what the cloud last received, it has no stash, and every other local branch is part of HEAD or pushed to its remote branch. A checkout with unsent work stays on the machine. **Restore** reactivates an archived workspace in the cloud without an online machine; it is checked out again on the next machine that needs it. Archiving a workspace in a stack [reorganizes the stack](/stacks#archiving-reorganizes-the-stack).
 

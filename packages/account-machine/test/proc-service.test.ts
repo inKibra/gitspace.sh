@@ -118,7 +118,7 @@ test('a failed route renewal is retried on the next tick instead of ending the m
   const root = await mkdtemp(join(tmpdir(), 'route-lease-'));
   const renewals: string[] = [];
   const registry = new HostedRoutesFake([{ id: 'machine', label: 'alpha' }]);
-  const manager = new WorkspaceServiceManager(noCheckouts, { list: async () => [], startService: async () => { throw new Error('unused'); }, stop: async () => { throw new Error('unused'); } }, 'machine', root, 'gssh.dev', 'test', {
+  const manager = new WorkspaceServiceManager({ ...noCheckouts, path: () => root }, { list: async () => [], startService: async () => { throw new Error('unused'); }, stop: async () => { throw new Error('unused'); } }, 'machine', root, 'gssh.dev', 'test', {
     ...registry.authority('machine'),
     leaseHostedRoute: async (projectId, route) => {
       renewals.push(route.hostname);

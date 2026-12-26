@@ -404,9 +404,12 @@ export class WorkspaceServiceManager {
   async rehydrate(): Promise<void> {
     for (const spaceId of this.checkouts.list()) await this.list(spaceId).catch(() => undefined);
     if (!this.leaseTimer) {
-      // A failed renewal is retried on the next tick (the lease outlives two ticks); it must not end the process.
+      // A failed renewal is retried on the next tick (the lease outlives two ticks); it must not end the process. A
+      // workspace this machine holds no ready checkout of (detached, archived or deleted) had its URLs' routes ended with
+      // its attachment: they are not renewed until it is attached again.
       this.leaseTimer = setInterval(() => {
         for (const route of this.routes.values()) {
+          if (this.checkouts.path(route.spaceId) === null) continue;
           this.leaseRoute(route).catch((error: unknown) => console.error(JSON.stringify({
             event: 'route_lease_failed', hostname: route.hostname, message: error instanceof Error ? error.message : String(error),
           })));

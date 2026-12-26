@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterEach, describe, expect, it, spyOn } from 'bun:test';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -103,6 +103,39 @@ describe('WorkspaceServiceManager', () => {
     expect(restarted.port).toBe(observedPort);
     await manager.stopOwned('space-a');
     expect(await manager.proxy(new Request('http://web--space-a--brad-srv.gssh.dev/healthz'))).toBeNull();
+  });
+
+  it('renews its URLs only while it holds a checkout of their workspace, and again once it is attached again', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gitspace-service-renewal-'));
+    roots.push(root);
+    const workspace = join(root, 'workspace');
+    mkdirSync(join(workspace, '.gitspace'), { recursive: true });
+    writeFileSync(join(workspace, '.gitspace', 'services.json'), JSON.stringify({ services: [{ name: 'web', command: 'bun', args: ['service.ts'], cwd: '.', env: {}, ports: [{ name: 'web', protocol: 'http' }] }] }));
+    let active: WorkspaceTerminalView | null = null;
+    const terminals = {
+      list: async () => active ? [active] : [],
+      startService: async (spaceId: string, serviceName: string) => active = terminal(spaceId, `gitspace-svc-${spaceId}-${serviceName}`, 'running', `gitspace:${spaceId}:service:${serviceName}`),
+      stop: async () => terminal('space-a', 'gitspace-svc-space-a-web', 'exited', 'gitspace:space-a:service:web'),
+    };
+    const routes = new HostedRoutesFake([{ id: 'machine-a', label: 'alpha' }]).authority('machine-a');
+    const leases = spyOn(routes, 'leaseHostedRoute');
+    const held = checkouts(workspace);
+    // Its attachment ends when it is detached, or its workspace is archived or deleted: no checkout is ready.
+    let attached = true;
+    const timer = spyOn(globalThis, 'setInterval');
+    const manager = new WorkspaceServiceManager({ ...held, path: spaceId => attached ? held.path(spaceId) : null }, terminals, 'machine-a', join(root, 'runtime'), 'gssh.dev', 'brad', routes);
+    try {
+      await manager.rehydrate();
+      const minute = timer.mock.calls.find(call => call[1] === 60_000)?.[0];
+      if (typeof minute !== 'function') throw new Error('No renewal timer');
+      const renewed = () => { leases.mockClear(); minute(); return leases.mock.calls.map(([, route]) => route.workspaceId); };
+      await manager.start('space-a', 'web');
+      expect(renewed()).toEqual(['space-a', 'space-a']);
+      attached = false;
+      expect(renewed()).toEqual([]);
+      attached = true;
+      expect(renewed()).toEqual(['space-a', 'space-a']);
+    } finally { timer.mockRestore(); await manager.dispose(); }
   });
 
   it('starts services with the bundle terminal PATH and env beneath service env and port variables', async () => {
