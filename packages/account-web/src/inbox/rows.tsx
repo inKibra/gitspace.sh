@@ -214,7 +214,7 @@ function ColumnCard({ children, tone, id }: { children: ReactNode; tone?: string
   return <section data-column-card={id} className="flex min-w-0 flex-col gap-2 rounded-2xl border border-border bg-card px-3 py-2.5" style={tone ? { boxShadow: `inset 3px 0 0 color-mix(in oklab, ${tone} 70%, transparent)` } : undefined}>{children}</section>;
 }
 
-/** The account's own rows: no model provider connected (Your own accounts, Connect a provider: Inference › Providers),
+/** The account's own rows: no model provider connected (Your own accounts, Connect a provider: Inference, Connections),
  * a machine offline (Start, Move workspace, Dismiss), a failing automation (Open log,
  * Automation settings, Run again), a blocked bot (Take it over), the legacy API clients revoked soon (Open them), an
  * Environment proposal (Review: its diff on the Environment page, where it is approved or declined), an approved-script
