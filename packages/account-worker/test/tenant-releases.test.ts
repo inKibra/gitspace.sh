@@ -637,12 +637,20 @@ describe('tenant releases', () => {
     const releases = env.TENANT_RELEASES.getByName(userId);
     await releases.stage(stageInput(RUNNING), 'machine-a');
     await releases.launch({ sha: RUNNING, targets: ['worker', 'machine'] });
-    // The platform's probe has not ended when the version starts; it has by the second time it is asked.
+    // The platform's probe has not ended when the version starts. It ends once the machine's read waits for it.
     let asked = 0;
-    network.use(http.get(`${env.PLATFORM_URL}/__platform/tenants/${env.TENANT_ID}/state`, () => HttpResponse.json({ control: { status: 'active' }, deployment: { active: ++asked > 1 ? RUNNING : 'former' } })));
+    const waiting = Promise.withResolvers<void>();
+    network.use(http.get(`${env.PLATFORM_URL}/__platform/tenants/${env.TENANT_ID}/state`, async () => {
+      if (++asked > 1) await waiting.promise;
+      return HttpResponse.json({ control: { status: 'active' }, deployment: { active: asked > 1 ? RUNNING : 'former' } });
+    }));
     // The wait between two questions passes at once; the bound on the machine's wait never does.
-    const waits = vi.spyOn(scheduler, 'wait').mockImplementation(delay => delay === 10_000 ? new Promise(() => {}) : Promise.resolve());
-    onTestFinished(() => { waits.mockRestore(); });
+    const waits = vi.spyOn(scheduler, 'wait').mockImplementation(delay => {
+      if (delay !== 10_000) return Promise.resolve();
+      waiting.resolve();
+      return new Promise(() => {});
+    });
+    onTestFinished(() => { waiting.resolve(); waits.mockRestore(); });
     await runInDurableObject(releases, async (_instance, state) => {
       const started = new TenantReleasesDO(state, env);
       const read = await started.status(userId, { sha: 'former', version: null, startupTimeMs: null }, 'machine-a');
