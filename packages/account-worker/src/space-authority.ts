@@ -938,7 +938,8 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   }
 
   /** Permanent deletion of this workspace's runtime, attachments and placement. The tombstone is written before and
-   * survives the erase, so nothing reopens what this removes and an interrupted deletion resumes. */
+   * survives the erase, so nothing reopens what this removes and an interrupted deletion resumes. Its machines can no
+   * longer read its assignments: they are told by the deletion that runs this, once the project records it. */
   private async erase(tombstone: WorkspaceMetadata): Promise<void> {
     writeWorkspaceMetadata(this.ctx.storage, tombstone);
     await this.retireBrowsers({ projectId: tombstone.projectId, workspaceId: tombstone.workspaceId });
@@ -964,7 +965,6 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     writeWorkspaceMetadata(this.ctx.storage, tombstone);
     this.cloudRuntime = null;
     this.cloudRuntimePublished = false;
-    await notifyMachines(this.env, attached, ['assignments'], tombstone);
   }
 
   /** The worktree a lifecycle change acts on, current with the project definition the caller read: a workspace whose

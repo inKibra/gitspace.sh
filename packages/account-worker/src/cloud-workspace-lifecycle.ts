@@ -10,6 +10,7 @@ import { ArtifactsCodeStore, GitDiscoveryError, artifactsProjectRepository, arti
 import { ensureProjectCodeRepository } from './account-runtime-host.js';
 import { baseRewriteCounts, divergenceText, readBaseDivergence, resetNoticeText, resetProjectCopy } from './base-rewrite.js';
 import { forwardPosition, type ForwardPosition } from './cloud-stack-status.js';
+import { notifyMachines } from './machine-notices.js';
 import { originAccess, OriginNeedsMachineError, originReadCredentials } from './origin-access.js';
 import type { ProjectAuthorityDO } from './project-authority.js';
 import { readOriginHeads, refreshProjectRemote } from './project-remote.js';
@@ -611,12 +612,14 @@ export async function deleteCloudWorkspace(env: Env, userId: string, workspaceId
   return queueOperation(authority, { projectId: definition.projectId, workspaceId, kind: 'workspace.delete', steps: labelled(['Erase workspace runtime', 'Delete workspace repository', 'Delete workspace authority']), summary: definition.name });
 }
 
-/** The workspace object stops its runtime and erases its state before its project records it deleting. */
+/** The workspace object stops its runtime and erases its state before its project records it deleting. Every machine is
+ * then told to read its assignments: one that released a checkout of it removes it (`runtime.checkouts.retired`). */
 async function runWorkspaceDelete({ env, userId, authority, operation, advance }: QueuedRun): Promise<void> {
   const workspaceId = operation.workspaceId ?? '';
   const definition = await authority.getWorkspace(workspaceId);
   // Already gone: a run cut off after removing the definition finishes the cleanup.
   if (definition) await accountObject(env.SPACE_AUTHORITY, `${userId}:${workspaceId}`).deleteWorkspace(definition);
+  await notifyMachines(env, 'all', ['assignments']);
   await advance();
   // Every repository of the workspace; one whose definition is gone was cut off after deleting them.
   const list = workspaceRepositories(definition ?? {});
@@ -1011,7 +1014,8 @@ export async function deleteCloudProject(env: Env, userId: string, projectId: st
 }
 
 /** Every workspace's runtime state and repository go, then the project's, then its directory entry. The tombstone
- * keeps the project's operations, so this one records its end. */
+ * keeps the project's operations, so this one records its end. The machines are told once it is recorded, as for a
+ * deleted workspace: asked before it, the project still counts as active. */
 async function runProjectDelete({ env, userId, authority, operation, advance }: QueuedRun): Promise<void> {
   const { projectId } = operation;
   const project = await authority.getProject();
@@ -1025,6 +1029,7 @@ async function runProjectDelete({ env, userId, authority, operation, advance }: 
     for (const repo of list) await code.deleteRepository(artifactsRepositoryOf(list, workspace.id, repo.repoId));
   }
   await authority.deleteProject(project.revision);
+  await notifyMachines(env, 'all', ['assignments']);
   await advance();
   const available = projectRepositories(project);
   for (const entry of available) await code.deleteRepository(projectCode(projectId, { list: workspaceLayoutOf(available), repoId: entry.id }).repository);
