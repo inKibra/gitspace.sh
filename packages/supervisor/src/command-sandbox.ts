@@ -28,6 +28,9 @@ export const SandboxMeasurementSchema = z.object({
   seatbelt: z.boolean(),
   /** macOS: its own check found something beyond the boundary to see, though no file's content, login or key. */
   gaps: z.boolean().optional(),
+  /** `sockets` is refused because something already watches this process's system calls that way: the kernel allows one.
+   * A program started outside it gets another answer. */
+  watched: z.boolean().optional(),
 });
 export type SandboxMeasurement = z.infer<typeof SandboxMeasurementSchema>;
 
@@ -35,7 +38,7 @@ export type SandboxMeasurement = z.infer<typeof SandboxMeasurementSchema>;
  * (their names, terminals, shared memory or file names). `none`: this computer can apply no boundary. */
 export type SandboxLevel = 'full' | 'partial' | 'none';
 
-/** A machine's setting: `on` confines commands where the computer can and runs them unconfined where it can't,
+/** A machine's setting: `on` confines commands where the computer can and runs them unconfined where it never could,
  * `required` refuses them there, `off` never confines. */
 export type SandboxSetting = 'on' | 'required' | 'off';
 
@@ -111,6 +114,8 @@ export interface CommandSandboxOptions {
   readonly setting: SandboxSetting;
   /** Awaited before a boundary of the workspace is made. */
   readonly beforeUse?: (workspace: SandboxWorkspace) => Promise<void>;
+  /** This computer applied a boundary before. */
+  readonly expected?: boolean;
 }
 
 /** Refused before anything started: the machine's setting requires a boundary this computer can't apply, or the
@@ -188,6 +193,10 @@ export class CommandSandbox {
   checkoutRoot(path: string): string | null { return this.options.workspaceOf(resolve(path))?.rootPath ?? null; }
   /** Whether commands run confined here. */
   get applies(): boolean { return this.options.setting !== 'off' && this.level !== 'none'; }
+  /** Whether this computer can apply a boundary though it can't now: commands are refused, never run without one. */
+  get lost(): boolean { return this.level === 'none' && (this.options.expected === true || this.options.measured.watched === true); }
+  /** Whether a workspace's programs can write at `path`: in a checkout here, or a workspace's private folders. */
+  reaches(path: string): boolean { return this.holds(path) || inside(join(this.options.environmentRoot, 'workspaces'), resolve(path)); }
 
   /** A workspace's private folders, outside every checkout and named for its id. */
   private folders(workspaceId: string): WorkspaceFolders {
@@ -227,6 +236,7 @@ export class CommandSandbox {
     if (this.options.setting === 'off') return null;
     if (this.level === 'none') {
       if (this.options.setting === 'required') throw new CommandSandboxRefusal('This machine is set to run commands only in a sandbox, and this computer can’t apply one, so the command did not run. An Owner or Admin can change that setting on the machine’s page.');
+      if (this.lost) throw new CommandSandboxRefusal(`This computer can sandbox commands, but not as GitSpace runs now, so the command did not run. ${this.options.measured.watched ? 'GitSpace was started from inside another sandbox or tool that watches its system calls: start it from an ordinary terminal.' : 'Something about the computer changed (a system update, or where GitSpace was started from): restart GitSpace from an ordinary terminal.'} An Owner or Admin can turn the sandbox off on the machine’s page.`);
       return null;
     }
     const workspace = this.options.workspaceOf(resolve(path));
@@ -446,13 +456,14 @@ export class CommandSandbox {
     return { digest: name, argv: [await this.launcherPath(), ...options.listen ? ['--listen', options.listen] : [], ...options.lock ? ['--lock', options.lock] : [], file, ...argv] };
   }
 
-  /** `argv`, GitSpace's git, inside the boundary of the workspace `path` lies in; null where commands run unconfined. On
-   * Linux one boundary per workspace is kept running for these, which run many times a minute; each still has its own
-   * process list and rules, and alone sees the folders in `extra`. The workspace's own commands can't reach it. */
-  async confineGit(path: string, argv: readonly string[], extra: readonly SandboxGrant[]): Promise<string[] | null> {
+  /** `argv`, GitSpace's git, started in `cwd` inside the boundary of the workspace `path` lies in, and where the process
+   * for it starts; null where commands run unconfined. On Linux one boundary per workspace is kept running for these,
+   * which run many times a minute; each still has its own process list and rules, and alone sees the folders in `extra`.
+   * The workspace's own commands can't reach it. */
+  async confineGit(path: string, argv: readonly string[], extra: readonly SandboxGrant[], cwd = path): Promise<{ argv: string[]; cwd: string } | null> {
     const workspace = this.workspace(path);
     if (!workspace) return null;
-    if (this.options.measured.seatbelt) return (await this.confine(path, argv, { extra }))?.argv ?? null;
+    if (this.options.measured.seatbelt) { const command = await this.confine(path, argv, { extra }); return command && { argv: command.argv, cwd }; }
     const lines = extra.flatMap(grant => ['--extra', policyLine(grant)]);
     const { file, digest: policy, places } = await this.boundary(workspace, {}, true);
     const [launcher, present] = await Promise.all([this.launcherPath(), identity(places)]);
@@ -469,7 +480,7 @@ export class CommandSandbox {
     }
     host.used = Date.now();
     await host.ready;
-    return [launcher, '--join', host.socket, ...lines, '--', ...argv];
+    return { argv: [launcher, '--join', host.socket, cwd, ...lines, '--', ...argv], cwd: '/' };
   }
 
   private launcherPath(): Promise<string> {
@@ -525,8 +536,8 @@ export class CommandSandbox {
     const readOnly = new Set<string>();
     for (const line of lines) {
       for (const [found] of line.matchAll(/(?<![\w.~:/-])\/[^\s'"`:;,()[\]<>|]+/gu)) {
-        const written = resolve(found);
-        const target = await realpath(written).catch(() => written);
+        // As written: whether it is there, or where a link leads, is not told.
+        const target = resolve(found);
         const grant = allowed.filter(entry => inside(entry.path, target)).at(-1);
         if (grant?.kind === 'read') { if (/Read-only|EROFS|Permission denied|EACCES|not permitted|EPERM|busy|EBUSY/u.test(line)) readOnly.add(target); }
         else if (!grant && (inside(real, target) || ['/home', '/root', '/Users', '/mnt', '/media', '/srv', '/var', '/run', '/tmp', '/private', '/Volumes', this.options.environmentRoot].some(area => inside(area, target))) && !(this.options.measured.namespaces && inside('/tmp', target))) named.add(target);
@@ -556,30 +567,3 @@ export async function confinedCommand(path: string, argv: readonly string[], opt
 
 /** The folder GitSpace makes the folders of its git operations in (`mkdtemp(join(gitScratchRoot(), 'gitspace-…'))`). */
 export function gitScratchRoot(): string { return current?.applies ? current.gitScratch() : tmpdir(); }
-/** The name of one, as git is handed it. */
-const SCRATCH = /^gitspace-[a-z]+(?:-[a-z]+)*-[A-Za-z0-9]{6}$/u;
-
-/** GitSpace's own git, `git args`, in `cwd` with `environment`. One that touches a workspace's checkout runs inside that
- * workspace's boundary: git follows what it finds there (links, configuration, hooks, nested repositories, borrowed
- * objects), and all of that is the workspace's to write. It gets GitSpace's scratch folders it is handed, and `write`,
- * besides. One that touches no checkout (an origin cache) runs as it is. The machine's own variables stay out either
- * way. `apart`: in a boundary made for it alone, for one whose environment holds what the workspace may not have. */
-export async function checkoutGitCommand(cwd: string | undefined, args: readonly string[], environment: Record<string, string>, options: { write?: readonly string[]; apart?: boolean } = {}): Promise<{ argv: string[]; env: Record<string, string> }> {
-  const env = Object.fromEntries(Object.entries(environment).filter(([name, value]) => !name.startsWith('GITSPACE_') || value !== process.env[name]));
-  const argv = ['git', ...args];
-  const named = [cwd, env.GIT_DIR, env.GIT_WORK_TREE, env.GIT_OBJECT_DIRECTORY, ...args].filter((path): path is string => path !== undefined && isAbsolute(path));
-  const checkout = current?.applies ? named.find(path => current?.holds(path)) : undefined;
-  if (!current || checkout === undefined) return { argv, env };
-  const scratch = new Set<string>();
-  const base = gitScratchRoot();
-  for (const value of [...cwd === undefined ? [] : [cwd], ...Object.values(env), ...args]) {
-    for (const part of value.split('=')) {
-      const name = isAbsolute(part) && inside(base, part) ? relative(base, part).split('/')[0] : undefined;
-      if (name !== undefined && SCRATCH.test(name)) scratch.add(await realpath(join(base, name)).catch(() => join(base, name)));
-    }
-  }
-  const extra = [...scratch, ...options.write ?? []].map((path): SandboxGrant => ({ kind: 'write', path, optional: true }));
-  const confined = options.apart ? (await current.confine(checkout, argv, { extra }))?.argv : await current.confineGit(checkout, argv, extra);
-  const configuration = current.gitConfiguration(checkout);
-  return { argv: confined ?? argv, env: { ...env, ...await current.environment(checkout), ...configuration === null ? {} : { GIT_CONFIG_GLOBAL: configuration } } };
-}

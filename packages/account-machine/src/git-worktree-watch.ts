@@ -4,8 +4,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { GIT_RECORD_LIMIT, gitFolderFile, whenMissing, whenNoFile } from './checkout-files.js';
 import { coalesced } from './coalesced.js';
-import { checkoutGitCommand, commandSandbox, ContainedFiles, type ContainedWatcher } from '@gitspace/supervisor';
-import { hardenedGitEnvironment } from './git-hardening.js';
+import { checkoutGit, commandSandbox, ContainedFiles, type ContainedWatcher } from '@gitspace/supervisor';
 import { forEachConcurrent } from './release-objects.js';
 
 export type GitWorktreeClock = { schedule(milliseconds: number, action: () => void): () => void };
@@ -30,10 +29,7 @@ export function gitWorktreeDelay(clock: GitWorktreeClock, milliseconds: number, 
 }
 
 async function watchGit(root: string, args: string[], input?: string): Promise<string> {
-  const command = await checkoutGitCommand(root, args, hardenedGitEnvironment(Bun.env));
-  const child = Bun.spawn(command.argv, {
-    cwd: root, env: command.env, stdin: input === undefined ? 'ignore' : new Blob([input]), stdout: 'pipe', stderr: 'pipe',
-  });
+  const child = await checkoutGit(root, args, { input });
   const [code, output, error] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
   if (code !== 0 && !(code === 1 && (args[0] === 'config' || args[0] === 'check-ignore'))) throw new Error(`git ${args[0]}: ${error.trim()}`);
   return output;

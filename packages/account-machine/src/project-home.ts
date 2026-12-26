@@ -22,13 +22,12 @@ import { checkoutRootOf } from '@gitspace/protocol/workspace-repositories';
 import type { EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
 import { sanitizeLifecycleOutput } from '@gitspace/protocol-environment';
 import type { RuntimeWorkspaceHome } from '@gitspace/protocol-runtime';
-import { checkoutTerminalEnvironment, inheritedCommandEnvironment, machinePlatformEnvironment, workspaceTempDir } from '@gitspace/runtime-machine';
-import { CommandSandbox, commandSandbox, ContainedFiles } from '@gitspace/supervisor';
+import { checkoutTerminalEnvironment, machinePlatformEnvironment, workspaceTempDir } from '@gitspace/runtime-machine';
+import { CommandSandbox, commandSandbox, ContainedFiles, hardenedGitEnvironment, inheritedCommandEnvironment } from '@gitspace/supervisor';
 import { ArtifactsGitRemote } from './artifacts-git-remote.js';
 import { killPathsProcesses } from './checkout-gc.js';
 import { coalesced } from './coalesced.js';
 import { homeFolders } from './command-sandbox.js';
-import { hardenedGitEnvironment } from './git-hardening.js';
 import { atomicJson } from './machine-update.js';
 import { clonesFiles, copyCommand, copyFolder, flushFolder, moveInto, removeFolder, removeOwn, SHORTEST_SECRET, takeOutPrivate } from './project-home-files.js';
 
@@ -85,10 +84,11 @@ export interface ProjectHomesOptions {
   readonly now?: () => number;
 }
 
+/** Until every repository of the run is fetched, only GitSpace wrote in `root`, so its own git works there. */
 async function fetchBase(projectId: string, repository: ProjectHomeRepository, root: string, signal: AbortSignal): Promise<string> {
   const { remote, plaintext, expiresAt } = repository;
   return new ArtifactsGitRemote({ credentials: async () => ({ remote, plaintext, expiresAt }) })
-    .fetchTip({ binding: { projectId, repository: repository.repoId }, repositoryPath: root, ref: repository.ref, watch: { signal } });
+    .fetchTip({ binding: { projectId, repository: repository.repoId }, repositoryPath: root, own: true, ref: repository.ref, watch: { signal } });
 }
 
 const names = (folder: string): Promise<string[]> => readdir(folder).catch(() => []);

@@ -3,7 +3,7 @@ import { confirmGitLfsObjects, downloadGitLfsObject, type GitLfsConfirmedObject,
 import { createHash } from 'node:crypto';
 import { originLfsInventory } from './git-lfs-inventory.js';
 import { timeoutSignal } from './timeout-signal.js';
-import { confinedCommand } from '@gitspace/supervisor';
+import { checkoutProgram } from '@gitspace/supervisor';
 
 type Git = (root: string, args: string[], env?: Record<string, string>, input?: string | Uint8Array) => Promise<Uint8Array>;
 const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes).trim();
@@ -146,7 +146,7 @@ export async function originConfirmation(root: string, head: string | null, git:
       const argument = /^[A-Za-z0-9_./-]+$/u.test(repository) ? repository : `'${repository.replace(/'/gu, `'\\''`)}'`;
       const remoteCommand = `git-lfs-authenticate ${argument} download`;
       const args = ['sh', '-c', `exec ${command} "$@"`, 'git-lfs-authenticate', '-o', 'BatchMode=yes', ...(ssh.port ? ['-p', ssh.port] : []), host, remoteCommand];
-      const child = Bun.spawn(await confinedCommand(root, args), { cwd: root, env: { ...Bun.env, ...environment, GIT_TERMINAL_PROMPT: '0' }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+      const child = await checkoutProgram(root, args, { env: { ...environment, GIT_TERMINAL_PROMPT: '0' } });
       const timeout = setTimeout(() => child.kill('SIGKILL'), 10_000);
       const [code, output] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]).finally(() => clearTimeout(timeout));
       if (code !== 0) throw new Error('SSH LFS authentication failed');

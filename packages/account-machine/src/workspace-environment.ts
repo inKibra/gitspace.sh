@@ -16,8 +16,8 @@ import type { WorkspaceCheckouts, WorkspaceLifecyclePlanResult, WorkspaceLifecyc
 import type { CloudSpaceCheckpointAuthority, SecretUse } from './cloud-space-authority.js';
 import { listRootFolder, readRootFile } from './root-files.js';
 import { parseServiceDefinitions, readServicesJson, serviceUrlEnvironment, type WorkspaceServiceManager } from './workspace-services.js';
-import { commandSandbox, ContainedFiles, ContainedPathError, type ContainedWatcher } from '@gitspace/supervisor';
-import { checkpointRepository, inheritedCommandEnvironment, machinePlatformEnvironment, workspaceGatewayEnvironment, type LocalAttachment } from '@gitspace/runtime-machine';
+import { commandSandbox, ContainedFiles, ContainedPathError, inheritedCommandEnvironment, type ContainedWatcher } from '@gitspace/supervisor';
+import { checkpointRepository, machinePlatformEnvironment, workspaceGatewayEnvironment, type LocalAttachment } from '@gitspace/runtime-machine';
 import { gitPersonEnvironment } from './github-credential-helper.js';
 import type { RuntimeCacheObservation } from '@gitspace/protocol-runtime';
 

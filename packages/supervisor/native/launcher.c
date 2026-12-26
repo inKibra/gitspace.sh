@@ -2,7 +2,7 @@
 //
 //   launcher [--listen SOCKET] [--lock FILE] POLICY PROGRAM ARG...
 //   launcher --serve SOCKET POLICY
-//   launcher --join SOCKET [--extra LINE]... -- PROGRAM ARG...
+//   launcher --join SOCKET FOLDER [--extra LINE]... -- PROGRAM ARG...
 //   launcher --probe
 //
 // POLICY is a text file, one directive a line, a tab between the word and its value:
@@ -246,6 +246,17 @@ static void open_roots(void) {
   if (old_root < 0 || new_root < 0) die("view");
 }
 
+/** Written by root alone, but a cloud machine's commands are root: these reach outside every namespace. */
+static void seal_kernel_settings(void) {
+  const char *const kernel[] = { "/proc/sys", "/proc/sysrq-trigger", "/proc/irq", "/proc/bus" };
+  for (size_t index = 0; index < sizeof kernel / sizeof *kernel; index++) {
+    int source = open_beneath(new_root, kernel[index], 0);
+    if (source < 0) continue;
+    attach(source, kernel[index], 1);
+    close(source);
+  }
+}
+
 /** Builds the view under /view, with the machine's files still at /old. */
 static void build_view_beside(void) {
   // This process's own: the one that waits keeps the machine's /proc, to look after this one.
@@ -261,14 +272,7 @@ static void build_view_beside(void) {
 
   // Mounted while the machine's /proc is still visible, which the kernel requires.
   mount_new("proc", "/proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL);
-  // Written by root alone, but a cloud machine's commands are root: these reach outside every namespace.
-  const char *const kernel[] = { "/proc/sys", "/proc/sysrq-trigger", "/proc/irq", "/proc/bus" };
-  for (size_t index = 0; index < sizeof kernel / sizeof *kernel; index++) {
-    int source = open_beneath(new_root, kernel[index], 0);
-    if (source < 0) continue;
-    attach(source, kernel[index], 1);
-    close(source);
-  }
+  seal_kernel_settings();
   mount_new("tmpfs", "/dev", MS_NOSUID, "mode=0755");
   const char *const devices[] = { "/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom", "/dev/tty" };
   for (size_t index = 0; index < sizeof devices / sizeof *devices; index++) {
@@ -305,6 +309,17 @@ static void enter_view(void) {
 static void build_view(void) {
   build_view_beside();
   enter_view();
+}
+
+/** For the first process of a program's own process list, in a view made for others too: a /proc that shows that list
+ * alone. Another program's would lead to its files. */
+static void own_process_list(void) {
+  if (unshare(CLONE_NEWNS)) die("private mounts");
+  if (mount("proc", "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL)) die("its process list");
+  new_root = open("/", O_PATH | O_DIRECTORY | O_CLOEXEC);
+  if (new_root < 0) die("view");
+  seal_kernel_settings();
+  close(new_root);
 }
 
 static void write_file(const char *path, const char *text) {
@@ -693,11 +708,13 @@ static int probe(void) {
   waitpid(child, &status, 0);
   int namespaces = status == 0;
   child = fork();
-  if (!child) { prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); _exit(install_rules() ? 1 : install_filter() < 0 ? 2 : 0); }
+  if (!child) { prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); _exit(install_rules() ? 1 : install_filter() >= 0 ? 0 : errno == EBUSY ? 3 : 2); }
   waitpid(child, &status, 0);
   // Without system call rules there is no boundary at all.
   int rules = WIFEXITED(status) && WEXITSTATUS(status) != 1;
-  printf("{\"namespaces\":%s,\"landlock\":%d,\"sockets\":%s}\n", namespaces && rules ? "true" : "false", rules ? abi : 0, status == 0 ? "true" : "false");
+  // The kernel gives a process one such watcher: whoever started this one has it already.
+  int watched = WIFEXITED(status) && WEXITSTATUS(status) == 3;
+  printf("{\"namespaces\":%s,\"landlock\":%d,\"sockets\":%s,\"watched\":%s}\n", namespaces && rules ? "true" : "false", rules ? abi : 0, status == 0 ? "true" : "false", watched ? "true" : "false");
   return 0;
 }
 
@@ -801,25 +818,24 @@ struct request_head { uint32_t size, arguments, variables, extras; };
 static int joined = -1;
 static void pass_signal(int signal) { char byte = (char)signal; send(joined, &byte, 1, MSG_NOSIGNAL); }
 
-/** `--join SOCKET [--extra LINE]... -- PROGRAM ARG...`: has the boundary at `SOCKET` run the program with this process's
- * streams, folder and environment, and ends as it does. */
+/** `--join SOCKET FOLDER [--extra LINE]... -- PROGRAM ARG...`: has the boundary at `SOCKET` run the program in `FOLDER`
+ * with this process's streams and environment, and ends as it does. The folder is entered inside alone: a link there
+ * may lead anywhere. */
 static int join_boundary(int argc, char **argv) {
-  int index = 3, extras = 0;
+  int index = 4, extras = 0;
   for (; index + 1 < argc && !strcmp(argv[index], "--extra"); index += 2) extras++;
   errno = 0;
-  if (index + 1 >= argc || strcmp(argv[index], "--")) die("usage: launcher --join SOCKET [--extra LINE]... -- PROGRAM ARG...");
+  if (index + 1 >= argc || strcmp(argv[index], "--")) die("usage: launcher --join SOCKET FOLDER [--extra LINE]... -- PROGRAM ARG...");
   char **program = &argv[index + 1];
-  char cwd[4096];
-  if (!getcwd(cwd, sizeof cwd)) die("working directory");
   struct request_head head = { .extras = (uint32_t)extras };
   char *payload = NULL;
   size_t size = 0;
   FILE *stream = open_memstream(&payload, &size);
   if (!stream) die("memory");
-  fwrite(cwd, 1, strlen(cwd) + 1, stream);
+  fwrite(argv[3], 1, strlen(argv[3]) + 1, stream);
   for (; *program; program++, head.arguments++) fwrite(*program, 1, strlen(*program) + 1, stream);
   for (char **variable = environ; *variable; variable++, head.variables++) fwrite(*variable, 1, strlen(*variable) + 1, stream);
-  for (int extra = 0; extra < extras; extra++) { const char *line = argv[4 + 2 * extra]; fwrite(line, 1, strlen(line) + 1, stream); }
+  for (int extra = 0; extra < extras; extra++) { const char *line = argv[5 + 2 * extra]; fwrite(line, 1, strlen(line) + 1, stream); }
   if (fclose(stream)) die("memory");
   if (size > UINT32_MAX) { errno = E2BIG; die("arguments"); }
   head.size = (uint32_t)size;
@@ -922,7 +938,7 @@ static void serve_request(int client) {
     if (head.extras) enter_view();
     if (unshare(CLONE_NEWPID)) die("process list");
   }
-  char code = (char)run_program(&program, NULL);
+  char code = (char)run_program(&program, use_namespaces ? own_process_list : NULL);
   transfer(client, &code, 1, 1);
   _exit(0);
 }

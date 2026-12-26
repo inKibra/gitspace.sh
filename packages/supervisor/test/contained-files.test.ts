@@ -38,6 +38,17 @@ test('it reads, writes, lists, moves and removes files of its area', async () =>
   expect(readdirSync(area).some(name => name.startsWith('.gitspace-'))).toBe(false);
 });
 
+test('what is moved in from outside takes the place of nothing, an empty folder included', async () => {
+  mkdirSync(join(outside, 'cache'));
+  mkdirSync(join(area, 'cache'));
+  await expect(files.adopt(join(outside, 'cache'), 'cache')).rejects.toMatchObject({ code: 'EEXIST' });
+  await expect(files.adopt(join(outside, 'secret'), 'menu/rye')).rejects.toMatchObject({ code: 'EEXIST' });
+  expect([readdirSync(outside).sort(), readFileSync(join(area, 'menu/rye'), 'utf8')]).toEqual([['cache', 'secret'], 'rye']);
+  await expect(files.adopt(join(outside, 'absent'), 'new')).rejects.toMatchObject({ code: 'ENOENT' });
+  await files.adopt(join(outside, 'cache'), 'kept/cache');
+  expect([readdirSync(outside), existsSync(join(area, 'kept/cache'))]).toEqual([['secret'], true]);
+});
+
 test('a path out of its area is refused, however it is written', async () => {
   for (const path of ['../outside/secret', 'menu/../../outside/secret', join(outside, 'secret'), '.', 'a\0b']) await expect(files.read(path)).rejects.toBeInstanceOf(ContainedPathError);
 });

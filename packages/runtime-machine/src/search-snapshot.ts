@@ -1,28 +1,28 @@
-import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
-import { checkoutGitCommand, type ContainedFiles } from '@gitspace/supervisor';
+import { checkoutGit, type ContainedFiles } from '@gitspace/supervisor';
 import type { RuntimeGitCheckpoint } from '@gitspace/protocol-runtime';
 
 const pending = new Map<string, Promise<string>>();
+const LIMIT_BYTES = 128 * 1024 * 1024;
 async function git(root: string, args: string[]): Promise<Buffer> {
-  const inherited = Object.fromEntries(Object.entries(process.env).flatMap(([name, value]) => value === undefined ? [] : [[name, value]]));
-  const command = await checkoutGitCommand(root, args, { ...inherited, GIT_NO_LAZY_FETCH: '1' });
-  const [program = 'git', ...words] = command.argv;
-  const result = Promise.withResolvers<Buffer>();
-  execFile(program, words, { cwd: root, encoding: 'buffer', maxBuffer: 128 * 1024 * 1024, env: command.env }, (error, stdout, stderr) => {
-    if (error) result.reject(new Error(`Canonical search Git read failed: ${stderr.toString() || error.message}`));
-    else result.resolve(stdout);
-  });
-  return result.promise;
+  const child = await checkoutGit(root, args, { env: { GIT_NO_LAZY_FETCH: '1' } });
+  const errors = new Response(child.stderr).text();
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for await (const part of child.stdout) {
+    size += part.length;
+    if (size > LIMIT_BYTES) { child.kill(); throw new Error(`Canonical search Git read failed: over ${LIMIT_BYTES} bytes`); }
+    parts.push(part);
+  }
+  if (await child.exited !== 0) throw new Error(`Canonical search Git read failed: ${await errors}`);
+  return Buffer.concat(parts);
 }
 
 /** Raw Git bytes, never checkout filters or hydrated LFS. Keeps only the last canonical search tree per checkout, in
  * `files`, the temporary folder the search can read, and answers that tree's folder. */
 export async function materializeSearchSnapshot(root: string, checkpoint: RuntimeGitCheckpoint, files: ContainedFiles): Promise<string> {
-  const canonical = await realpath(root);
-  const cache = join(files.root, 'gitspace-search-snapshots', createHash('sha256').update(canonical).digest('hex'));
+  const cache = join(files.root, 'gitspace-search-snapshots', createHash('sha256').update(root).digest('hex'));
   const prior = pending.get(cache) ?? Promise.resolve('');
   const operation = prior.catch(() => '').then(async () => {
     await files.makeFolder(cache);
@@ -32,9 +32,9 @@ export async function materializeSearchSnapshot(root: string, checkpoint: Runtim
     // Only a note of what the tree holds: without one that can be read, or with a link there, the tree is made again.
     const commit = await files.readText(marker).catch(() => null);
     if (commit === checkpoint.worktreeCommit) return tree;
-    const actualTree = new TextDecoder().decode(await git(canonical, ['rev-parse', `${checkpoint.worktreeCommit}^{tree}`])).trim();
+    const actualTree = new TextDecoder().decode(await git(root, ['rev-parse', `${checkpoint.worktreeCommit}^{tree}`])).trim();
     if (actualTree !== checkpoint.worktreeTree) throw new Error('Canonical search commit/tree mismatch');
-    const entries = new TextDecoder().decode(await git(canonical, ['ls-tree', '-rz', '--full-tree', checkpoint.worktreeCommit])).split('\0').filter(Boolean);
+    const entries = new TextDecoder().decode(await git(root, ['ls-tree', '-rz', '--full-tree', checkpoint.worktreeCommit])).split('\0').filter(Boolean);
     const scratch = await files.makeTemporaryFolder(join(cache, 'pending-'));
     try {
       for (const entry of entries) {
@@ -43,7 +43,7 @@ export async function materializeSearchSnapshot(root: string, checkpoint: Runtim
         const path = entry.slice(separator + 1);
         if (header[1] !== 'blob' || (header[0] !== '100644' && header[0] !== '100755')) continue;
         if (separator < 0 || path.startsWith('/') || path.split('/').some(part => part === '..' || part === '.' || part === '.git') || !header[2]) throw new Error('Invalid canonical search Git tree entry');
-        await files.write(join(scratch, path), await git(canonical, ['cat-file', 'blob', header[2]]), { mode: 0o400 });
+        await files.write(join(scratch, path), await git(root, ['cat-file', 'blob', header[2]]), { mode: 0o400 });
       }
       // The executor checkout queue excludes concurrent grep readers while switching snapshots.
       await files.remove(marker);

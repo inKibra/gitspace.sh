@@ -39,6 +39,6 @@ export async function gitFolderFile(repositoryPath: string, name: string): Promi
   return { files: new ContainedFiles(common), path };
 }
 
-/** Removes a scratch folder git was lent (`checkoutGitCommand`), whatever a program git ran for the workspace left there
+/** Removes a scratch folder git was lent (`checkoutGit`), whatever a program git ran for the workspace left there
  * or still changes. */
 export function removeScratch(folder: string): Promise<void> { return new ContainedFiles(dirname(folder)).remove(basename(folder)); }

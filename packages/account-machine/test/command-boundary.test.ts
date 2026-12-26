@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -19,11 +19,11 @@ import { serveSsh } from '../src/ssh-relay.js';
 import { WorkspaceHubTerminalCoordinator } from '../src/workspace-hub.js';
 import { WorkspaceGateway } from '../src/workspace-gateway.js';
 import { expiringTokenRemote } from './artifacts-server.js';
-import { applicable, attachment, boundaries, boundaryFixture, git, removeBoundaryFixtures } from './boundary-fixture.js';
+import { applicable, attachment, boundaries, boundaryFixture, git, missing, removeBoundaryFixtures } from './boundary-fixture.js';
 
 const linux = process.platform === 'linux';
 // Where the boundary must be tested, a computer that can't apply it fails instead of skipping.
-test.skipIf(process.env.GITSPACE_REQUIRE_SANDBOX !== '1')('this computer applies the whole boundary', () => { expect(applicable).toBe(true); });
+test.skipIf(process.env.GITSPACE_REQUIRE_SANDBOX !== '1')('this computer applies every boundary', () => { expect(missing).toEqual([]); });
 
 describe.skipIf(!applicable).each(boundaries)('%s boundary', (name, applied) => {
   const { root, state, storefront, ledger, checkouts, secret, options, dispatch, sandbox, bash, tool, open, close } = boundaryFixture(name, applied);
@@ -39,6 +39,14 @@ describe.skipIf(!applicable).each(boundaries)('%s boundary', (name, applied) => 
     for (const stop of stops) await stop();
     await gateway.close();
     await close();
+  });
+
+  test('a machine started inside it is told when the watch on its connections is taken', async () => {
+    // The kernel gives a process one: a boundary that checks connections holds it for everything inside.
+    await bash('true');
+    const launcher = (await readdir(join(state, 'sandbox'))).find(entry => entry.startsWith('launcher-')) ?? '';
+    await copyFile(join(state, 'sandbox', launcher), join(storefront.rootPath, 'probe'));
+    expect(await bash('chmod +x probe; ./probe --probe; rm -f probe')).toContain(`"watched":${!namespaces || applied.landlock === 0}`);
   });
 
   test('a command works in its own checkout, temporary folder and home', async () => {

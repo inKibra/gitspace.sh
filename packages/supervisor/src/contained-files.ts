@@ -2,9 +2,10 @@
 // outside the workspace's boundary, so a name there may lead anywhere by the time it is opened. Everything here starts
 // at the area's root and opens one folder at a time from the folder already open, never following a link: what is read,
 // written, moved or removed lies in the area, whatever the workspace changes meanwhile.
+import { dlopen, FFIType, ptr, type Pointer } from 'bun:ffi';
 import { randomUUID } from 'node:crypto';
 import { constants, watch, type BigIntStats, type Dirent, type Stats } from 'node:fs';
-import { chmod, link, lstat, mkdir, open, readdir, readlink, realpath, rename, rmdir, symlink, unlink, type FileHandle } from 'node:fs/promises';
+import { chmod, lstat, mkdir, open, readdir, readlink, realpath, rename, rmdir, symlink, unlink, type FileHandle } from 'node:fs/promises';
 import { connect, type Socket } from 'node:net';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { commandSandbox } from './command-sandbox.js';
@@ -46,6 +47,27 @@ const absent = (error: unknown): boolean => error instanceof ContainedPathError 
 function named(error: unknown, asked: string): unknown {
   if (!(error instanceof Error && 'code' in error && 'path' in error && typeof error.path === 'string' && /^\/(?:proc\/self\/fd|\.vol)\//u.test(error.path))) return error;
   return Object.assign(new Error(`${error.message.split(',')[0]}, '${asked}'`), { code: error.code, path: asked });
+}
+
+/** renameat2(2) with `RENAME_NOREPLACE`, renamex_np(2) with `RENAME_EXCL`: 0 once moved. */
+type MoveToNew = (from: Pointer, to: Pointer) => number;
+let move: MoveToNew | undefined;
+function openMove(): MoveToNew {
+  if (process.platform === 'linux') {
+    const { renameat2 } = dlopen('libc.so.6', { renameat2: { args: [FFIType.i32, FFIType.ptr, FFIType.i32, FFIType.ptr, FFIType.u32], returns: FFIType.i32 } }).symbols;
+    return (from, to) => renameat2(-100 /* AT_FDCWD */, from, -100, to, 1);
+  }
+  const { renamex_np } = dlopen('/usr/lib/libSystem.B.dylib', { renamex_np: { args: [FFIType.ptr, FFIType.ptr, FFIType.u32], returns: FFIType.i32 } }).symbols;
+  return (from, to) => renamex_np(from, to, 4);
+}
+/** Moves `from` to `to` without replacing what is there: a plain rename takes the place of a file, and of an empty
+ * folder something may be about to write in. */
+async function moveToNew(from: string, to: string): Promise<void> {
+  move ??= openMove();
+  if (move(ptr(Buffer.from(`${from}\0`)), ptr(Buffer.from(`${to}\0`))) === 0) return;
+  if (await lstat(to).then(() => true, () => false)) throw Object.assign(new Error(`EEXIST: file already exists, rename '${from}' -> '${to}'`), { code: 'EEXIST', path: to });
+  // Fails for the same reason, in Node's words, or moves it on a disk that knows no such request.
+  await rename(from, to);
 }
 
 /** The files under `root`. Paths are relative to it, or absolute inside it. A missing file fails as `node:fs` does. */
@@ -261,17 +283,9 @@ export class ContainedFiles {
     });
   }
 
-  /** Moves what stands at `from`, a path no workspace can change, to `to` in the area. */
-  adopt(from: string, to: string): Promise<void> { return this.at(to, true, target => rename(from, target)); }
-
-  /** Makes `target`, a path no workspace can change, another name of the regular file at `path`. */
-  async linkTo(path: string, target: string): Promise<void> {
-    await this.at(path, false, at => link(at, target));
-    // The link is made of whatever stood there.
-    if ((await lstat(target)).isFile()) return;
-    await unlink(target);
-    throw new ContainedPathError(`${path} is not a file`);
-  }
+  /** Moves what stands at `from`, a path no workspace can change, to `to` in the area. Fails with `EEXIST` where
+   * something stands already. */
+  adopt(from: string, to: string): Promise<void> { return this.at(to, true, target => moveToNew(from, target)); }
 
   /** Sets the mode of a regular file or a folder. */
   chmod(path: string, mode: number): Promise<void> {

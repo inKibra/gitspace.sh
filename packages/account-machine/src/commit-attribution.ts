@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import type { RuntimeToolDispatch } from '@gitspace/protocol-runtime';
 import type { PersonGitHub } from './github-credential-helper.js';
 import { GITHUB_HELPER, GITHUB_HTTP_PATH } from './shared-git-identity.js';
-import { withGitConfig } from './git-hardening.js';
+import { withGitConfig } from '@gitspace/supervisor';
 
 /**
  * `environment` for a command sent with `github`: `GH_TOKEN`, the token the account answered for the checkout's first

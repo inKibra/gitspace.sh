@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { checkoutGitCommand, daemonClientForProject, SupervisorRequestError, type DaemonBrokerClient, type DaemonRequest, type DaemonStartSpec } from '@gitspace/supervisor';
+import { checkoutGit, daemonClientForProject, gitOutput, SupervisorRequestError, type DaemonBrokerClient, type DaemonRequest, type DaemonStartSpec } from '@gitspace/supervisor';
 import type { DaemonSnapshot } from '@gitspace/supervisor/protocol';
 import { checkoutPath, checkpointRepositories, checkpointRepository, extraRepoId, runBashCommand, runSupervisorCommand, workspaceCommandEnvironment, type CheckoutRepository, type ExecutorOperationHandler, type LocalAttachment } from '@gitspace/runtime-machine';
 import type { WorkspaceEnvironmentManager } from './workspace-environment.js';
@@ -16,15 +16,9 @@ import { commitAttributionEnvironment, personGitHubEnvironment, type CommitHooks
 import { redactKnown } from '@gitspace/protocol/redact';
 import type { CheckoutLease, GitHubAttemptAccess } from './github-credential-helper.js';
 import { runApprovedScript, type ScriptPrompts, type ScriptSecrets } from './approved-scripts.js';
-import { hardenedGitEnvironment } from './git-hardening.js';
 
-
-async function runGit(cwd: string, args: string[], environment: Record<string, string>, signal: AbortSignal): Promise<string> {
-  const command = await checkoutGitCommand(cwd, args, hardenedGitEnvironment({ ...Bun.env, ...environment, GIT_TERMINAL_PROMPT: '0' }));
-  const child = Bun.spawn(command.argv, { cwd, env: command.env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', signal });
-  const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
-  if (code !== 0) throw new Error(`git ${args[0]} failed: ${stderr.trim() || `exited with ${code}`}`);
-  return stdout.trim();
+function runGit(checkout: string, args: string[], environment: Record<string, string>, signal: AbortSignal): Promise<string> {
+  return gitOutput(checkoutGit(checkout, args, { env: { ...environment, GIT_TERMINAL_PROMPT: '0' } }), args, signal);
 }
 
 /** The checkout's repository `repoId` names; absent, its first. */

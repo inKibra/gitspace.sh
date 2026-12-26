@@ -1,5 +1,4 @@
-import { checkoutGitCommand } from '@gitspace/supervisor';
-import { gitCommandName, hardenedGitEnvironment } from './git-hardening.js';
+import { checkoutGit, gitCommandName } from '@gitspace/supervisor';
 
 export class GitCheckpointError extends Error {
   constructor(readonly operation: string, message: string) {
@@ -14,19 +13,12 @@ interface CommandResult {
   stderr: string;
 }
 
-/** Runs git; `signal` aborting kills it and rejects with the signal's reason. */
-export async function runGit(repositoryPath: string, args: string[], options: { env?: Record<string, string>; input?: string; raw?: boolean; allowMissingRef?: boolean; signal?: AbortSignal } = {}): Promise<CommandResult> {
+/** Runs git in a workspace's checkout, inside its boundary; `signal` aborting kills it and rejects with the signal's
+ * reason. `cwd`: a scratch folder it starts in instead. */
+export async function runGit(checkout: string, args: string[], options: { env?: Record<string, string>; input?: string; cwd?: string; raw?: boolean; allowMissingRef?: boolean; signal?: AbortSignal } = {}): Promise<CommandResult> {
   const { signal } = options;
   signal?.throwIfAborted();
-  const command = await checkoutGitCommand(repositoryPath, args, hardenedGitEnvironment({ ...Bun.env, ...options.env }));
-  signal?.throwIfAborted();
-  const child = Bun.spawn(command.argv, {
-    cwd: repositoryPath,
-    env: command.env,
-    stdin: options.input === undefined ? 'ignore' : new Blob([options.input]),
-    stdout: 'pipe',
-    stderr: 'pipe',
-  });
+  const child = await checkoutGit(checkout, args, { env: options.env, input: options.input, cwd: options.cwd });
   const kill = () => child.kill();
   signal?.addEventListener('abort', kill, { once: true });
   const output = Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);

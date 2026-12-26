@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { hardenedGitEnvironment } from '../src/git-hardening.js';
+import { hardenedGitEnvironment } from '@gitspace/supervisor';
 
 function gitConfig(cwd: string, env: Record<string, string>, key: string): string {
   const result = Bun.spawnSync(['git', 'config', '--get', key], { cwd, env });

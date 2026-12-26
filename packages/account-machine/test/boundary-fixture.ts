@@ -12,14 +12,19 @@ const linux = process.platform === 'linux';
 // Beside the checkouts and not in /tmp, which every boundary replaces with the workspace's own folder.
 const base = linux ? await mkdtemp(join(homedir(), '.gsb-')) : '';
 export const measured: SandboxMeasurement = linux ? await measureCommandSandbox(join(base, 'measure')) : { namespaces: false, landlock: 0, sockets: false, seatbelt: false };
-export const boundaries: [string, SandboxMeasurement][] = [
+const states: [string, SandboxMeasurement][] = [
   ['full', measured],
   ['partial', { ...measured, namespaces: false }],
   ['full without Landlock', { ...measured, landlock: 0 }],
 ];
+/** Those this computer can apply as this process runs. The others are left out, never tried with nothing around the
+ * commands. */
+export const boundaries = states.filter(([, applied]) => sandboxLevel(applied) !== 'none');
+/** Why some are missing, for the test that requires all of them. */
+export const missing = states.filter(state => !boundaries.includes(state)).map(([name]) => `${name}${measured.watched ? ': something watches this process’s system calls already (another sandbox?); run the tests from an ordinary terminal' : ''}`);
 /** Whether this computer can apply the whole boundary; tests that need one skip where it can't. */
 export const applicable = sandboxLevel(measured) === 'full';
-if (!applicable) console.warn('SKIPPED: this computer can’t apply the whole boundary', measured);
+if (missing.length) console.warn('SKIPPED: boundaries this computer can’t apply here', missing, measured);
 /** For a test file's last `afterAll`. */
 export const removeBoundaryFixtures = async (): Promise<void> => { if (base) await rm(base, { recursive: true, force: true }); };
 
@@ -52,7 +57,7 @@ export function boundaryFixture(name: string, applied: SandboxMeasurement) {
   });
   const temporaryFolder = async (workspaceId: string) => { const folder = join(root, 't', workspaceId); await mkdir(folder, { recursive: true, mode: 0o700 }); return folder; };
   const sandbox = new CommandSandbox({
-    environmentRoot: state, measured: applied, setting: 'on', shared: [join(import.meta.dir, '../../..')],
+    environmentRoot: state, measured: applied, setting: 'required', shared: [join(import.meta.dir, '../../..')],
     workspaceOf: path => {
       const local = checkouts.find(entry => path === entry.rootPath || path.startsWith(`${entry.rootPath}/`));
       return local ? { workspaceId: local.attachment.workspaceId, rootPath: local.rootPath, repositories: [local.rootPath], objects: [join(root, 'spaces/.gitspace-objects', local.attachment.projectId)] } : null;

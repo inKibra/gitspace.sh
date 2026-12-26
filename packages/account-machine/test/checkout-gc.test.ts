@@ -163,7 +163,7 @@ describe('checkout-gc', () => {
       prepareAttachment: async () => {},
       lifecycleRetired: async () => true,
       commitSnapshot: async (_local, c) => c,
-      originEnvironment: async () => ({}),
+      submoduleEnvironments: async () => [],
     });
     const logged = Promise.withResolvers<string>();
     const warn = spyOn(console, 'warn').mockImplementation((tag: unknown, text: unknown) => { if (tag === '[runtime-retire]') logged.resolve(String(text)); });

@@ -65,11 +65,11 @@ async function rulesOnDisk(repositoryPath: string, signal?: AbortSignal): Promis
   return rulesOf(files);
 }
 
-/** What the ignore rules Git reads in `directory` say of each path: whether one of the repository's or the person's
- * ignores it, or one names it (`!name`). The wait's own lines in `info/exclude`, for the files of `waiting`, are not a
- * rule of either; that file counts after every ignore file. */
-async function judge(directory: string, paths: readonly string[], waiting: readonly string[], options: { env?: Record<string, string>; signal?: AbortSignal } = {}): Promise<Map<string, 'ignored' | 'named' | 'open'>> {
-  const fields = (await runGit(directory, ['check-ignore', '-z', '--verbose', '--non-matching', '--no-index', '--stdin'], { ...options, input: paths.map(path => `${path}\0`).join(''), raw: true, allowMissingRef: true })).stdout.split('\0');
+/** What the ignore rules Git reads in the checkout, or in the folder `cwd`, say of each path: whether one of the
+ * repository's or the person's ignores it, or one names it (`!name`). The wait's own lines in `info/exclude`, for the
+ * files of `waiting`, are not a rule of either; that file counts after every ignore file. */
+async function judge(repositoryPath: string, paths: readonly string[], waiting: readonly string[], options: { cwd?: string; env?: Record<string, string>; signal?: AbortSignal } = {}): Promise<Map<string, 'ignored' | 'named' | 'open'>> {
+  const fields = (await runGit(repositoryPath, ['check-ignore', '-z', '--verbose', '--non-matching', '--no-index', '--stdin'], { ...options, input: paths.map(path => `${path}\0`).join(''), raw: true, allowMissingRef: true })).stdout.split('\0');
   const own = new Set(waiting.map(patternOf)), verdicts = new Map<string, 'ignored' | 'named' | 'open'>();
   for (let index = 0; index + 3 < fields.length; index += 4) {
     const [source = '', , pattern = '', path = ''] = fields.slice(index, index + 4);
@@ -95,7 +95,7 @@ async function exposedBy(repositoryPath: string, commit: string, waiting: readon
       await files.write(path, (await runGit(repositoryPath, ['cat-file', 'blob', oid], { raw: true, signal })).stdout);
     }
     for (const path of paths) if (path.endsWith('/')) await files.makeFolder(path);
-    const verdicts = await judge(scratch, paths, waiting, { env: { GIT_DIR: gitDirectory, GIT_WORK_TREE: scratch }, signal });
+    const verdicts = await judge(repositoryPath, paths, waiting, { cwd: scratch, env: { GIT_DIR: gitDirectory, GIT_WORK_TREE: scratch }, signal });
     return paths.filter(path => verdicts.get(path) !== 'ignored');
   } finally { await removeScratch(scratch); }
 }
