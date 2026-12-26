@@ -10,7 +10,7 @@ import { EmptyState, PageCanvas } from '../GitSpaceShell.js';
 import { liveState } from '../live-notices.js';
 import { navigateProductUrl, settingsForUrl, SETTINGS_PART_PARAM, type SettingsPageId } from '../routes.js';
 import { rpcClient } from '../rpc-client.js';
-import { useSynchronizedResource, useViewer } from '../SynchronizationProvider.js';
+import { useSynchronizedResource } from '../SynchronizationProvider.js';
 import { SettingsCanvas, useChangeLine, type SettingsHeading } from './frame.js';
 import { valueOf } from './page-parts.js';
 import { FlowError, Hint, refusalOf } from './team-kit.js';
@@ -95,10 +95,9 @@ export function FirstStepsProvider({ page, children }: { page: SettingsPageId; c
   return <FirstStepsContext.Provider value={{ view, error: read.transportError === null ? null : refusalOf(read.transportError, 'Read your first steps'), opened, open, change, refresh: read.refetch }}>{children}</FirstStepsContext.Provider>;
 }
 
-/** The list's own name: the team's first Owner sets up the team with it. */
+/** The list's own name: the team's first Owner sets up the team with it. A new team has only its Owner's name. */
 export function useStepsTitle(): string {
-  const view = useContext(FirstStepsContext)?.view, viewer = useViewer();
-  return view?.steps.some(({ whose }) => whose === 'team') ? `Set up ${viewer?.owner.name ?? 'your team'}` : 'Get your agents ready';
+  return useContext(FirstStepsContext)?.view?.steps.some(({ whose }) => whose === 'team') ? 'Set up your team' : 'Get your agents ready';
 }
 
 /** Heads the page of the step just done with the way back to the list. */
@@ -107,7 +106,8 @@ export function StepDone({ page }: { page: SettingsPageId }) {
   if (steps === null || steps.opened === null || STEP_PAGE[steps.opened].page !== page || steps.view === undefined) return null;
   const { view, opened } = steps;
   if (view?.steps.some(({ id, done }) => id === opened && !done)) return null;
-  return <div data-step-done={opened} className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl bg-muted px-4 py-2.5 text-body text-foreground">
+  // It stays in view under a long page's own index: what was just done may be far down.
+  return <div data-step-done={opened} className="sticky top-14 z-10 mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl bg-muted px-4 py-2.5 text-body text-foreground">
     <Tick done /><span role="status" className="min-w-0 flex-1">{view === null ? 'Done. That was the last step.' : 'Done.'}</span>
     <Button variant="tertiary" size="compact" onClick={() => navigateProductUrl(settingsForUrl(view === null ? 'needs' : 'start', null))}>{view === null ? 'Go to Needs you' : 'Back to your steps'}</Button>
   </div>;
@@ -192,7 +192,7 @@ export function FirstRun({ onPrepare, onBegun }: { onPrepare(): Promise<void>; o
   const run = async () => {
     setFailure(null);
     try { await latest.current.onPrepare(); }
-    catch (error) { setFailure({ text: refusalOf(error, 'Make the team’s GitSpace project'), prepared: false }); return; }
+    catch (error) { setFailure({ text: `GitSpace couldn’t make the project that holds its own source. ${refusalOf(error, 'Make the team’s GitSpace project')}`, prepared: false }); return; }
     await begin();
   };
   const started = useRef(false);

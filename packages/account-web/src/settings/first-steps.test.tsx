@@ -13,7 +13,6 @@ const server = vi.hoisted(() => {
 const set = vi.hoisted(() => vi.fn());
 vi.mock('../rpc-client.js', () => ({ rpcClient: { settings: { steps: { set } } } }));
 vi.mock('../SynchronizationProvider.js', () => ({
-  useViewer: () => ({ principalId: 'maya', accountRole: 'owner', owner: { principalId: 'maya', name: 'Crumb & Co' } }),
   useSynchronizedResource: () => {
     const [, redraw] = useReducer((count: number) => count + 1, 0);
     return { value: server.view, transportError: null, refetch: async () => { server.reads += 1; redraw(); } };
@@ -110,7 +109,7 @@ it('takes the commit author as it is only when the person says so', async () => 
 it('gives the team’s first Owner two groups, finishes once only optional steps are left, and goes to Needs you', async () => {
   server.view = { code: true, machine: null, steps: [step('name', { whose: 'team', done: true }), step('invite', { whose: 'team', optional: true }), step('passkey', { done: true })] };
   await show('/settings?page=start');
-  expect(container.querySelector('h1')?.textContent).toBe('Set up Crumb & Co');
+  expect(container.querySelector('h1')?.textContent).toBe('Set up your team');
   expect([...container.querySelectorAll('h2')].map((title) => title.textContent)).toEqual(['For the team', 'For you']);
   expect(button('Dismiss')).toBeUndefined();
   set.mockImplementation(async () => { server.view = null; return { status: 'ok', value: null }; });

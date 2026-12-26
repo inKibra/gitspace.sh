@@ -77,7 +77,8 @@ it('draws nothing over a page where nothing waits', async () => {
 it('lists every page’s rows with where each belongs, and says when there are none, or when some could not be read', async () => {
   const replace = await show([need('Mina has no OVEN_TOKEN', { projectIds: ['riverbend', 'storefront'] }), need('Sign in to Ledger', { page: 'plugins', projectIds: ['riverbend', 'storefront', 'ovens'] }), need('Is this install yours?', { page: 'github' })], 'needs');
   const places = [...container.querySelectorAll('[data-need]')].map((row) => row.querySelectorAll('span')[1]?.textContent);
-  expect(places).toEqual(['Riverbend Bakery and Storefront · Secrets & values', '3 projects · Plugins', 'GitHub']);
+  expect(places).toEqual(['Riverbend Bakery and Storefront · Team secrets & values', '3 projects · Team plugins', 'GitHub']);
+  expect(region('Needs you')?.querySelector('h2')?.textContent).toBe('3 items');
   await act(() => replace([]));
   expect(container.textContent).toContain('Nothing needs you.');
   await act(() => root.unmount());

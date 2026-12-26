@@ -59,7 +59,10 @@ export function useNeedAction(act: (does: string, item: string | null) => boolea
 /** Where a row belongs: its projects and, away from its own page, that page. */
 export function needWhere({ projectIds, page }: SettingsNeed, projects: Projects, full: boolean): string {
   const names = (projectIds ?? []).map((id) => projects.find((project) => project.id === id)?.name ?? 'Another project');
-  return [names.length > 2 ? `${names.length} projects` : names.join(' and '), full ? SETTINGS_PAGE_LABELS[page] : ''].filter(Boolean).join(' · ');
+  const label = SETTINGS_PAGE_LABELS[page];
+  // A page the team and a person both have says whose it is.
+  const named = Object.values(SETTINGS_PAGE_LABELS).filter((other) => other === label).length > 1 ? `${page.startsWith('my-') ? 'Your' : 'Team'} ${label.toLowerCase()}` : label;
+  return [names.length > 2 ? `${names.length} projects` : names.join(' and '), full ? named : ''].filter(Boolean).join(' · ');
 }
 
 /** One row: what waits, where, why, and what to do about it. `main`: how its button looks where it stands. `onSaved`:
@@ -124,7 +127,7 @@ function NeedList({ title, needs, projects, full, tone, onSaved, children }: { t
   }, [named]);
   return <section aria-label={title} className={`mb-4 rounded-xl ${tone === 'amber' ? AMBER : 'bg-muted'}`}>
     {needs.length ? <>
-      <h2 className={`px-4 pb-1 pt-3 text-body font-semibold ${tone === 'amber' ? 'text-foreground' : 'text-muted-foreground'}`}>{title} · {needs.length}</h2>
+      <h2 className={`px-4 pb-1 pt-3 text-body font-semibold ${tone === 'amber' ? 'text-foreground' : 'text-muted-foreground'}`}>{full && tone === 'amber' ? `${needs.length} ${needs.length === 1 ? 'item' : 'items'}` : `${title} · ${needs.length}`}</h2>
       <ul ref={list} className="flex flex-col divide-y divide-border">{needs.map((need, at) => <li key={need.id} onFocus={() => { on.current = { id: need.id, at }; }} className="flex px-4 py-2.5"><NeedRow need={need} where={needWhere(need, projects, full)} main="tertiary" onSaved={onSaved} /></li>)}</ul>
     </> : null}
     {children}

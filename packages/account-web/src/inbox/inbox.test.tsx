@@ -315,7 +315,7 @@ it('shows what waits for the viewer in Settings, counted, in its project’s sco
   render(value, <AccountRows scope={new Set(['crumb'])} onOpen={() => {}} />);
   const cards = [...container.querySelectorAll('[data-account-row="settings"]')].map((card) => card.textContent);
   expect(cards).toHaveLength(1);
-  expect(cards[0]).toContain('Mina has no NPM_TOKENCrumb · Secrets & values“I have no npm account”');
+  expect(cards[0]).toContain('Mina has no NPM_TOKENCrumb · Team secrets & values“I have no npm account”');
   expect(inboxCount(value, null, () => false, NOW)).toBe(1);
   act(() => button('Answer…').click());
   expect(`${window.location.pathname}${window.location.search}`).toBe('/settings?page=secrets&item=ask%3Acrumb%3ANPM_TOKEN&do=answer%3Ap-mina');
