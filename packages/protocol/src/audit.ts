@@ -250,7 +250,7 @@ export const PROCEDURE_AUDIT = {
   'settings.agent.get': null,
   'settings.agent.set': handler('setting'),
   'settings.steps.get': null,
-  'settings.steps.set': null,
+  'settings.steps.set': own,
   'inference.list': null,
   'inference.create': resource,
   'inference.update': resource,
