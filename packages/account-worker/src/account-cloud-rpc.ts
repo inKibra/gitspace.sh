@@ -396,7 +396,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
   });
   const createProject = server.implement(createProjectContract).handler(async ({ input, errors }) => {
     try {
-      const { project, operation } = await createCloudProject(env, userId, input);
+      const { project, operation } = await createCloudProject(env, userId, principalId, input);
       // Whoever creates a project leads it (TEAMS-DESIGN Q13); an Owner already leads every project.
       if (accountRole !== 'owner') await projectIndex.putProjectMember({ projectId: project.id, principalId, roleId: 'lead', joinedVia: 'direct', addedBy: principalId });
       return ok({

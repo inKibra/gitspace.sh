@@ -4,7 +4,7 @@ import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import type { CloudProjectSummary, GitSpaceRpcContext } from '@gitspace/protocol';
 import { normalizeRemoteRepositoryUrl } from '@gitspace/protocol/project-authority';
-import { admitJoinRequestContract, clearTeamNewsContract, confirmRepositoryContract, decideRepositoryChangeContract, followGitHubRoleContract, getTeamJoinContract, keepTeamJoinContract, letBackContract, listJoinRequestsContract, listTeamNewsContract, previewRepositoryChangeContract, previewTeamJoinContract, setTeamJoinContract, teamRepositoriesContract, type PersonView } from '@gitspace/protocol/rpc-contract';
+import { admitJoinRequestContract, clearTeamNewsContract, confirmRepositoryContract, decideRepositoryChangeContract, followGitHubRoleContract, getTeamJoinContract, keepTeamJoinContract, letBackContract, listJoinRequestsContract, listTeamNewsContract, previewRepositoryChangeContract, previewTeamJoinContract, setTeamJoinContract, settleKeptOutContract, teamRepositoriesContract, type PersonView } from '@gitspace/protocol/rpc-contract';
 import { accountObject } from './account-objects.js';
 import type { TeamActor } from './application.js';
 import { moveProjectRepository } from './cloud-workspace-lifecycle.js';
@@ -40,7 +40,7 @@ export function joinCloudProcedures(env: Env, userId: string, viewer: ProjectVie
     } catch (error) { return err(errors.OperationFailed({ operation: 'read who could join', message: message(error) })); }
   });
   const set = server.implement(setTeamJoinContract).handler(async ({ input, errors }) => {
-    try { return ok(await acrossRelease(() => github.setJoin(input, actor))); }
+    try { return ok(await acrossRelease(() => github.setJoin({ ...input, signed: input.signed ?? null }, actor))); }
     catch (error) { return err(errors.OperationFailed({ operation: 'change who can join', message: message(error) })); }
   });
   const waiting = server.implement(listJoinRequestsContract).handler(async ({ errors }) => {
@@ -55,6 +55,10 @@ export function joinCloudProcedures(env: Env, userId: string, viewer: ProjectVie
     try { return ok(await acrossRelease(() => github.letBack(input, actor))); }
     catch (error) { return err(errors.OperationFailed({ operation: 'let somebody join again', message: message(error) })); }
   });
+  const settle = server.implement(settleKeptOutContract).handler(async ({ input, errors }) => {
+    try { return ok(await acrossRelease(() => github.settleKeptOut(input, actor))); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'say who somebody is on GitHub', message: message(error) })); }
+  });
   const keepPeople = server.implement(keepTeamJoinContract).handler(async ({ input, errors }) => {
     try { return ok(await acrossRelease(() => github.keepJoiners(input.organizationId, actor.principalId))); }
     catch (error) { return err(errors.OperationFailed({ operation: 'keep the people who joined', message: message(error) })); }
@@ -67,7 +71,7 @@ export function joinCloudProcedures(env: Env, userId: string, viewer: ProjectVie
     catch (error) { return err(errors.OperationFailed({ operation: 'read what waits about repositories', message: message(error) })); }
   });
   const confirmRepository = server.implement(confirmRepositoryContract).handler(async ({ input, errors }) => {
-    try { await acrossRelease(() => github.confirmRepository(input)); return ok({}); }
+    try { await acrossRelease(() => github.confirmRepository(input, actor.principalId)); return ok({}); }
     catch (error) { return err(errors.OperationFailed({ operation: 'confirm the repository', message: message(error) })); }
   });
   const projectNow = async (projectId: string): Promise<CloudProjectSummary> => {
@@ -89,7 +93,7 @@ export function joinCloudProcedures(env: Env, userId: string, viewer: ProjectVie
     try {
       const project = await projectNow(projectId);
       const accepted = await acrossRelease(() => github.decideRepositoryChange(project, decision, actor.principalId));
-      if (accepted !== null) await moveProjectRepository(env, userId, project, accepted.repositoryUrl, accepted.number);
+      if (accepted !== null) await moveProjectRepository(env, userId, project, accepted.repositoryUrl, accepted.number, actor.principalId);
       return ok({});
     } catch (error) { return err(errors.OperationFailed({ operation: 'decide the project’s other repository', message: message(error) })); }
   });
@@ -115,5 +119,5 @@ export function joinCloudProcedures(env: Env, userId: string, viewer: ProjectVie
     try { return ok({ cleared: await acrossRelease(() => vault.clearTeamNews(actor.principalId, input.ids)) }); }
     catch (error) { return err(errors.OperationFailed({ operation: 'clear the news', message: message(error) })); }
   });
-  return { join: { get, preview, set, keepPeople, waiting, admit, letBack }, repositories: { list: listRepositories, confirm: confirmRepository, preview: previewChange, decide: decideChange }, followGitHub, news, clearNews };
+  return { join: { get, preview, set, keepPeople, waiting, admit, letBack, settle }, repositories: { list: listRepositories, confirm: confirmRepository, preview: previewChange, decide: decideChange }, followGitHub, news, clearNews };
 }

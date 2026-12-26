@@ -84,17 +84,20 @@ export const RoleSourceCodec = wire.object({ follows: wire.boolean, by: wire.nul
  * so GitSpace can't see who is in it (`appAsks` false: the App itself does not ask for it yet); `no-projects`: no
  * project has a repository there; `single-sign-on`: it has its own sign-in (SAML), which GitSpace can't check, so nobody
  * joins from it; `uninstalled`: the App is gone from it, people joined from it, and nothing tells GitSpace who leaves
- * (`kept`: someone chose to leave it so). `on`: its members may join, only those who can write with `writers`. `joined`:
- * how many people on the team joined from it. */
+ * (`kept`: someone chose to leave it so). `on`: its members may join, only those who can write with `writers`.
+ * `confirmed`: whoever turned it on so signed for it and is an Owner or Admin still; without that no browser lets anybody
+ * in. `joined`: how many people on the team joined from it. */
 export const JoinOrganizationCodec = wire.object({
   organizationId: wire.integer({ min: 1 }), login: wire.string, installationId: wire.nullable(wire.integer({ min: 1 })),
   state: wire.enum(['ready', 'approval', 'no-projects', 'single-sign-on', 'uninstalled']), appAsks: wire.boolean, kept: wire.boolean,
-  on: wire.boolean, writers: wire.boolean, joined: wire.integer({ min: 0 }),
+  on: wire.boolean, writers: wire.boolean, confirmed: wire.boolean, joined: wire.integer({ min: 0 }),
 });
 export type JoinOrganization = InputOf<typeof JoinOrganizationCodec>;
 /** Somebody removed by hand, who can't join with GitHub again: their account there, by GitHub's number, with its login
- * then. `githubId` null: GitSpace still has to ask GitHub whose login it is. `by`: who removed them. */
-export const KeptOutCodec = wire.object({ principalId: wire.string, name: wire.string, login: wire.string, githubId: wire.nullable(wire.integer({ min: 1 })), by: wire.string, at: wire.string });
+ * then. `githubId` null: GitSpace has no number to keep them out by, since GitHub has not said whose login it is, or knows
+ * nobody by it (`notFound`); until it has, or somebody settles it (`team.join.settle`), nobody new gets in. `by`: who
+ * removed them. */
+export const KeptOutCodec = wire.object({ principalId: wire.string, name: wire.string, login: wire.string, githubId: wire.nullable(wire.integer({ min: 1 })), notFound: wire.boolean, by: wire.string, at: wire.string });
 export type KeptOut = InputOf<typeof KeptOutCodec>;
 /** `app`: the team's App, null before it is created; `settingsUrl` is where its owner changes what it asks for.
  * `waiting`: who asked to join and is not in yet. */
@@ -137,14 +140,23 @@ export const RepositoryChangePreviewCodec = wire.object({
   people: wire.array(wire.object({ login: wire.string, name: wire.nullable(wire.string), roleId: wire.string, role: wire.string })),
 });
 export type RepositoryChangePreview = InputOf<typeof RepositoryChangePreviewCodec>;
-/** A change of a project's repository that somebody who is no Owner or Admin made, and that waits for one, since `people`
- * who are not on the team could then join (null: GitHub did not say). `askedBy`, `declinedBy`: their names. One that was
- * declined stays for the project's settings until somebody there puts it away. */
+/** A project's repository that waits for an Owner or Admin, since it belongs to `organization`, whose members can join with
+ * GitHub (null: GitHub did not say whose it is). `askedBy`, by name: they are no Owner or Admin and asked for this other
+ * repository, and `people` who are not on the team could join by it then (null: GitHub did not say). `askedBy` null: the
+ * project has the repository already, and it came into the organization; until somebody decides, nobody joins the project
+ * by it or loses it. `declinedBy`: by name; a declined one stays for the project's settings until somebody there puts it
+ * away. */
 export const WaitingRepositoryChangeCodec = wire.object({
   changeId: wire.string, projectId: wire.string, project: wire.string, repository: wire.string, repositoryUrl: wire.string, people: wire.nullable(wire.integer({ min: 0 })),
-  askedBy: wire.string, askedAt: wire.string, declinedBy: wire.nullable(wire.string),
+  organization: wire.nullable(wire.string), askedBy: wire.nullable(wire.string), askedAt: wire.string, declinedBy: wire.nullable(wire.string),
 });
 export type WaitingRepositoryChange = InputOf<typeof WaitingRepositoryChangeCodec>;
+/** Why a repository of a project waits for an Owner or Admin, for whoever asked for it and for whoever decides. */
+export function joinsByRepository(project: string, { organization, people }: Pick<WaitingRepositoryChange, 'organization' | 'people'>): string {
+  if (organization === null) return `GitHub didn’t say whose repository that is, so GitSpace can’t tell who could join ${project} by it.`;
+  const now = !people ? '' : ` ${people === 1 ? '1 person who isn’t' : `${people} people who aren’t`} on the team could right now.`;
+  return `That repository belongs to @${organization}, whose members can join with GitHub. Whoever can use it there, now or later, could join ${project}.${now}`;
+}
 
 /** What GitHub did to who is on the team, for the Owners and Admins until each says Got it (`people.clearNews`, by `id`).
  * `joined`: they joined from `organization` with `projects`. `left`: they left it and are off the team. `stays`: they
@@ -173,8 +185,8 @@ export function githubProjectRole(uses: readonly RepositoryUse[], writers: boole
  * and only people who can write join; `removed`: somebody removed them from this team; `member`: they are on the team
  * already; `single-sign-on`: `organization` has its own sign-in, which GitSpace can't check; `off`: joining is off;
  * `expired`: too long since they signed in with GitHub or asked, or in another browser; `cancelled`: they did not let
- * GitHub say who they are; `unreachable`: GitHub did not answer. */
-export const JOIN_REFUSALS = ['none', 'no-project', 'read-only', 'removed', 'member', 'single-sign-on', 'off', 'expired', 'cancelled', 'unreachable'] as const;
+ * GitHub say who they are; `unreachable`: GitHub did not answer; `passkey`: the passkey they made is somebody's already. */
+export const JOIN_REFUSALS = ['none', 'no-project', 'read-only', 'removed', 'member', 'single-sign-on', 'off', 'expired', 'cancelled', 'unreachable', 'passkey'] as const;
 export type JoinRefusal = (typeof JOIN_REFUSALS)[number];
 
 /** The routes the joining page uses, on the account's own origin. `GET` the first: whether anyone may join, and whether
@@ -205,9 +217,9 @@ export const JoinAnswerSchema = z.discriminatedUnion('status', [
 export type JoinAnswer = z.infer<typeof JoinAnswerSchema>;
 
 /** Somebody who asked to join, as a browser of an Owner or Admin reads them to let them in (`team.join.admit`): who GitHub
- * says they are, and the passkey they made. */
+ * says they are, by which organization, and the passkey they made. */
 export const JoinRequestCodec = wire.object({
-  requestId: wire.string, githubId: wire.integer({ min: 1 }), login: wire.string, name: wire.string, organization: wire.string, since: wire.string,
+  requestId: wire.string, githubId: wire.integer({ min: 1 }), login: wire.string, name: wire.string, organizationId: wire.integer({ min: 1 }), organization: wire.string, since: wire.string,
   passkey: wire.object({ credentialId: wire.string, publicKey: wire.string, algorithm: wire.integer(), backupEligible: wire.boolean, transports: wire.array(wire.string) }),
 });
 export type JoinRequest = InputOf<typeof JoinRequestCodec>;

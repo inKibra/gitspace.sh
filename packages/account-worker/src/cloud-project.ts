@@ -55,9 +55,9 @@ export async function remoteDefaultBranch(env: Env, repository: string, projectI
  * the project repository is created (or a public remote imported) when its first workspace runtime opens, and a
  * repository Artifacts cannot import is seeded by a machine the user attaches. `extraRepositoryUrls`: the other
  * repositories of a project of several (`connectedRepositories`); its base workspace then holds each repository in its
- * own folder from the start.
+ * own folder from the start. `by`: the Owner or Admin who makes it.
  */
-export async function createCloudProject(env: Env, userId: string, input: { name: string; baseBranch: string | null; repositoryUrl: string | null; extraRepositoryUrls?: readonly string[] }): Promise<{ project: CloudProjectSummary; operation: CloudProjectOperation }> {
+export async function createCloudProject(env: Env, userId: string, by: string, input: { name: string; baseBranch: string | null; repositoryUrl: string | null; extraRepositoryUrls?: readonly string[] }): Promise<{ project: CloudProjectSummary; operation: CloudProjectOperation }> {
   const name = input.name.trim();
   if (!name || name.length > 160) throw new Error('Enter a project name of at most 160 characters.');
   const repositoryReference = input.repositoryUrl?.trim() ? normalizeRemoteRepositoryUrl(input.repositoryUrl) : null;
@@ -89,8 +89,8 @@ export async function createCloudProject(env: Env, userId: string, input: { name
     const onGitHub = projectRepositories(project).flatMap((entry) => (entry.url === null ? null : githubRepositoryOf(entry.url)) ?? []);
     if (onGitHub.length > 0) {
       const github = accountObject(env.GITHUB_APP, userId);
-      // Whoever joined with GitHub gets the new project when its repositories say so.
-      await github.projectRepositoriesSet(projectId, onGitHub)
+      // Whoever joined with GitHub gets the new project when its repositories say so: an Owner or Admin chose them.
+      await github.projectRepositoriesSet(projectId, onGitHub, null, by)
         .catch((error: unknown) => console.error('A new project’s repositories were not read from GitHub', { projectId, error }));
       // A repository the GitHub App already covers gives the project its default automations now.
       await github.provideAutomationDefaults()

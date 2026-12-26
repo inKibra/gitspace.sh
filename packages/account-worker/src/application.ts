@@ -33,7 +33,7 @@ import { serveServiceShareApi } from './service-shares.js';
 import { serveTraceSyncBundle, serveTraceSyncIngest, serveTraceSyncManifest } from './trace-sync.js';
 import { TRACE_SYNC_BUNDLE_PATH, TRACE_SYNC_INGEST_PATH, TRACE_SYNC_MANIFEST_PATH } from '@gitspace/protocol/trace-sync';
 import { ensureAccountGitSpaceProject } from './gitspace-project.js';
-import { createDeviceBinding, delegationDepth, deviceGrantDependency, encodeApiKey, STEP_UP_HEADER, type StepUpAction } from '@gitspace/protocol/device-grant';
+import { accountIdOfRootKey, createDeviceBinding, delegationDepth, deviceGrantDependency, encodeApiKey, STEP_UP_HEADER, type StepUpAction } from '@gitspace/protocol/device-grant';
 import { passkeySignInOptionsRequestSchema, passkeySignInRequestSchema, type PasskeyOperation, type PasskeyView } from '@gitspace/protocol/passkey-access';
 import { PASSKEY_TABLES, PasskeyVault, stepUpConfirmation } from './passkeys.js';
 import { ConfirmationVault, PENDING_CONFIRMATION_TABLES, type ConfirmationAnswer, type ConfirmationCall } from './pending-confirmations.js';
@@ -176,7 +176,7 @@ import { hostnameServesWorkspace } from './service-access.js';
 import { accountChangeNeedsStepUp, allowedDomainRefusal, allowedEntryLabel, credentialRevokeNeedsStepUp, inviteEmailRefusal, isAccountRole, lastOwnerRefusal, seesMachine, TEAM_INVITE_TTL_MS, whyAccount, whyChangeAccountRole, whyRevokeCredential, type AccountRole, type PersonCredentialKind } from '@gitspace/protocol/teams';
 import { API_CLIENT_CUTOVER_MS, API_CLIENTS_ENDED, BLOCKED_SIGNIN_TTL_MS, BLOCKED_WARNING_MS, apiClientCutoverStage, botAccountRoleRefusal, botHandleRefusal, botSignInRefusal, botSignInStage, sponsorLapse, sponsorRefusal, SponsorUseSchema, type BotBlockReason } from '@gitspace/protocol/bots';
 import { AuditDetailSchema, auditEntry, isAuditAction, SYSTEM_ACTOR, type AuditChange, type AuditEntry } from '@gitspace/protocol/audit';
-import { CUT_OFF_KINDS, cutOffDigest, LEFT_STEPS, SIGN_IN_LINK_TTL_MS, SIGN_IN_LINK_WAIT_MS, type CutOff, type JoinAnswer, type JoinAsk, type JoinRequest, type JoinState, type LeftStep } from '@gitspace/protocol/people-contract';
+import { CUT_OFF_KINDS, cutOffDigest, LEFT_STEPS, SIGN_IN_LINK_TTL_MS, SIGN_IN_LINK_WAIT_MS, type CutOff, type JoinAnswer, type JoinAsk, type JoinRequest, type JoinState, type KeptOut, type LeftStep } from '@gitspace/protocol/people-contract';
 import type { AllowedDomain, PersonConnections, PersonView, PrincipalNotice, SignInLinkWait, TeamInvite } from '@gitspace/protocol/rpc-contract';
 import { applyTeamJoins } from './account-team-rpc.js';
 import { machineProviderFor } from './machine-providers.js';
@@ -221,7 +221,6 @@ const DATA_REQUEST_HEADER_MAX_BYTES = 8 * 1024;
 const ACCESS_REFRESH_SKEW_MS = 60_000;
 const SUPPORTED_PROVIDERS = new Set<string>(workerOAuthProviderSchema.options);
 const REMOTE_REFRESH_SENTINEL = '__remote__' as const;
-const ACCOUNT_ID_BYTES = 16;
 
 const BROWSER_INVITATION_TTL_MS = 5 * 60_000;
 const browserInvitationCreateSchema = z.strictObject({
@@ -341,12 +340,10 @@ function accountHealth(row: AccountHealthRow | undefined, now: number): { usage?
 }
 
 
-async function accountIdForRootPublicKey(rootPublicKey: string): Promise<string | null> {
+function accountIdForRootPublicKey(rootPublicKey: string): string | null {
   try {
     const decoded = credentialProtocolBase64.decode(rootPublicKey);
-    if (decoded.byteLength !== 32) return null;
-    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', Uint8Array.from(decoded).buffer));
-    return `u-${Array.from(digest.subarray(0, ACCOUNT_ID_BYTES), (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+    return decoded.byteLength === 32 ? accountIdOfRootKey(decoded) : null;
   } catch {
     return null;
   }
@@ -1061,6 +1058,10 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         if (!tableColumns.some(column => column.name === 'principal_id')) this.ctx.storage.sql.exec(`ALTER TABLE ${table} ADD COLUMN principal_id TEXT`);
       }
       if (!this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(passkeys)').toArray().some(column => column.name === 'ended_by_principal')) this.ctx.storage.sql.exec('ALTER TABLE passkeys ADD COLUMN ended_by_principal TEXT');
+      // Joining with GitHub gained the rule as its browser signed it, and logins GitHub knows nobody by.
+      for (const [table, column, type] of [['github_join_rules', 'signed_rule', 'TEXT'], ['github_kept_out', 'login_unfound', 'INTEGER NOT NULL DEFAULT 0']] as const) {
+        if (!this.ctx.storage.sql.exec<{ name: string }>(`PRAGMA table_info(${table})`).toArray().some(existing => existing.name === column)) this.ctx.storage.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+      }
       // The audit table became the audit log's outbox.
       const auditColumns = this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(account_audit)').toArray();
       if (!auditColumns.some(column => column.name === 'context_json')) this.ctx.storage.sql.exec('ALTER TABLE account_audit ADD COLUMN context_json TEXT');
@@ -2908,7 +2909,12 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   githubJoinerOn(deviceId: string): string | null {
     return this.ctx.storage.sql.exec<{ principal_id: string }>('SELECT d.principal_id FROM device_principal d JOIN github_joiners j ON j.principal_id = d.principal_id WHERE d.device_id = ?', deviceId).toArray()[0]?.principal_id ?? null;
   }
-  setGitHubJoin(input: { organizationId: number; organization: string; on: boolean; writers: boolean; actor: TeamActor }): CredentialVaultResult<JoinRule[]> { return this.githubJoin.set(input); }
+  /** Lets an organization's members join, or stops it; the open browsers may let in who waits then. */
+  setGitHubJoin(input: { organizationId: number; organization: string; on: boolean; writers: boolean; signed: string | null; actor: TeamActor }): CredentialVaultResult<JoinRule[]> {
+    const set = this.githubJoin.set(input);
+    if (set.status === 'ok') this.joinsChanged();
+    return set;
+  }
   keepGitHubJoiners(organizationId: number, organization: string, by: string): void { this.githubJoin.keep(organizationId, organization, by); }
   githubOrganizationRenamed(organizationId: number, organization: string): void { this.githubJoin.renamed(organizationId, organization); }
   githubJoinerFollowed(principalId: string, now: { login: string; organizationId: number; organization: string }): void { this.githubJoin.followed(principalId, now); }
@@ -2966,7 +2972,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return asked;
   }
   githubJoinAsked(requestId: string): AskedState | null { return this.githubJoin.asked(requestId); }
-  githubJoinRequests(): { open: boolean; requests: JoinRequest[] } { return this.githubJoin.requests(); }
+  githubJoinRequests(): { open: boolean; held: boolean; requests: JoinRequest[]; proof: string } { return this.githubJoin.requests(); }
+  githubJoinBlocked(): { unconfirmed: { organizationId: number; organization: string; by: string; since: string }[]; unnumbered: KeptOut[] } { return this.githubJoin.blocked(); }
   githubJoinShown(): Pick<JoinState, 'waiting' | 'keptOut'> { return this.githubJoin.shown(); }
   endGitHubJoin(requestId: string, answer: Extract<JoinAnswer, { status: 'refused' }>): void {
     this.githubJoin.end(requestId, answer);
@@ -2985,15 +2992,30 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     const team = this.slack.teamId();
     const readers = team === null ? [] : this.ctx.storage.sql.exec<{ slack_user_id: string; principal_id: string }>('SELECT slack_user_id, principal_id FROM slack_links WHERE team_id = ?', team).toArray()
       .filter((link) => { const role = this.activeRole(link.principal_id); return role === 'owner' || role === 'admin'; });
+    const { unconfirmed, unnumbered } = this.githubJoin.blocked();
+    const next = unconfirmed.length + unnumbered.length > 0 ? 'Needs you in GitSpace says what keeps them out' : 'They are in as soon as you open GitSpace';
     for (const { name, login, organization } of waiting) {
-      for (const reader of readers) this.ctx.waitUntil(this.slack.notify(reader.slack_user_id, `${name} (${login} on GitHub) waits to join from @${organization}. They are in as soon as you open GitSpace: ${this.env.ACCOUNT_URL}`)
+      // The name is whatever they chose on GitHub.
+      for (const reader of readers) this.ctx.waitUntil(this.slack.notify(reader.slack_user_id, `${escaped(name)} (${escaped(login)} on GitHub) waits to join from @${escaped(organization)}. ${next}: ${this.env.ACCOUNT_URL}`)
         .catch((error: unknown) => console.error(JSON.stringify({ event: 'slack_join_notice_failed', message: error instanceof Error ? error.message : String(error) }))));
     }
   }
   /** The logins GitHub still has to say the number of, for keeping out somebody who was removed; and what it said. */
   githubToIdentify(principalId: string): string[] { return this.githubJoin.toIdentify(principalId); }
-  githubIdentified(principalId: string, login: string, id: number | null): void { this.githubJoin.identified(principalId, login, id); }
-  letGitHubBack(input: { principalId: string; login: string; actor: TeamActor }): CredentialVaultResult<null> { return this.githubJoin.letBack(input); }
+  githubIdentified(principalId: string, login: string, id: number | null): void {
+    this.githubJoin.identified(principalId, login, id);
+    this.joinsChanged();
+  }
+  letGitHubBack(input: { principalId: string; login: string; actor: TeamActor }): CredentialVaultResult<null> {
+    const back = this.githubJoin.letBack(input);
+    if (back.status === 'ok') this.joinsChanged();
+    return back;
+  }
+  settleGitHubKeptOut(input: { principalId: string; login: string; correct: { id: number; login: string } | null; actor: TeamActor }): CredentialVaultResult<null> {
+    const settled = this.githubJoin.settle(input);
+    if (settled.status === 'ok') this.joinsChanged();
+    return settled;
+  }
   /** Who signed in with GitHub, for joining: their account's number, login and shown name. The token is dropped. */
   async githubIdentity(clientId: string, code: string, redirectUri: string): Promise<GitHubIdentity> {
     const answer = await this.githubUserGrant({ client_id: clientId, code, redirect_uri: redirectUri }, 'GitHub did not accept this sign-in');
@@ -6827,7 +6849,7 @@ const worker = {
       if (typeof body.rootPublicKey !== 'string' || typeof body.handle !== 'string') {
         return Response.json(publicError('INVALID_RECOVERY', 'Root public key and handle are required'), { status: 400 });
       }
-      const userId = await accountIdForRootPublicKey(body.rootPublicKey);
+      const userId = accountIdForRootPublicKey(body.rootPublicKey);
       if (!userId) return Response.json(publicError('INVALID_RECOVERY', 'Root public key is invalid'), { status: 400 });
       const authorized = await credentialVault(env, userId).authorizeRoot(request.headers.get('authorization'), `${url.pathname}${url.search}`);
       if (authorized.status === 'error') return Response.json(authorized, { status: 401 });

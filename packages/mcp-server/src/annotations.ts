@@ -213,6 +213,7 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "team.join.waiting": { "readOnlyHint": true, "openWorldHint": false },
   "team.join.admit": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true },
   "team.join.letBack": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
+  "team.join.settle": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true },
   "team.repositories.list": { "readOnlyHint": true, "openWorldHint": false },
   "team.repositories.confirm": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true },
   "team.repositories.preview": { "readOnlyHint": true, "openWorldHint": true },

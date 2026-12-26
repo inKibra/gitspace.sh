@@ -1,6 +1,7 @@
 // What GitHub lets people do, as joining with GitHub reads it: who is in an organization, and what each person can do in
 // a repository. People, organizations and repositories are matched by GitHub's numbers. An answer that is missing, cut
 // short or about someone else throws, so nobody gets in and nobody is taken out on it.
+import { GitHubLoginSchema } from '@gitspace/protocol/github';
 import type { RepositoryUse } from '@gitspace/protocol/people-contract';
 import { z } from 'zod';
 import { GitHubApiError } from './github-api.js';
@@ -11,6 +12,13 @@ export interface GitHubRead {
   query<T>(query: string, variables: Readonly<Record<string, unknown>>, schema: z.ZodType<T>): Promise<T>;
 }
 export interface GitHubPerson { id: number; login: string }
+
+/** A login on GitHub as somebody typed it, with or without the @. */
+export function typedLogin(typed: string): string {
+  const login = typed.trim().replace(/^@/u, '');
+  if (!GitHubLoginSchema.safeParse(login).success) throw new Error('A GitHub login has letters, digits and hyphens, at most 39');
+  return login;
+}
 
 const PAGE_SIZE = 100;
 /** 10,000 people. A longer list is refused, never cut. */

@@ -934,8 +934,8 @@ export const setProjectBaseBranchContract = gitspaceRpc
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
   .mutation();
 /** Point the project at another repository address (a fork, a moved repository); workspaces keep their branches. Made by
- * somebody who is no Owner or Admin, it waits for one where people who are not on the team could then join the project
- * with GitHub, or GitHub does not say: refused then, saying so, and kept as `project.repositoryChange`. */
+ * somebody who is no Owner or Admin, it waits for one where the repository belongs to a GitHub organization whose members
+ * can join, or GitHub does not say whose it is: refused then, saying so, and kept as `project.repositoryChange`. */
 export const setProjectRepositoryContract = gitspaceRpc
   .procedure()
   .input(wire.object({ projectId: wire.string, expectedRevision: wire.number, repositoryUrl: wire.string }))
@@ -3254,11 +3254,11 @@ export const previewTeamJoinContract = gitspaceRpc
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
 /** Lets an organization's members join, changes who may (`writers`), or stops it. Turning it on or changing it takes a
- * `team.github-join.set` step-up. People who joined stay when it is turned off, and GitHub still decides their
- * projects. */
+ * `team.github-join.set` step-up, and what the caller's browser signed then (`signed`: `signedJoinRuleSchema`, JSON).
+ * People who joined stay when it is turned off, and GitHub still decides their projects. */
 export const setTeamJoinContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ organizationId: wire.integer({ min: 1 }), on: wire.boolean, writers: wire.boolean }))
+  .input(wire.object({ organizationId: wire.integer({ min: 1 }), on: wire.boolean, writers: wire.boolean, signed: wire.optional(wire.string) }))
   .output(JoinStateCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
@@ -3301,11 +3301,13 @@ export const keepTeamJoinContract = gitspaceRpc
   .output(JoinStateCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
-/** Who asked to join and waits for a browser of an Owner or Admin to sign for them, while joining is on (`open`). */
+/** Who asked to join and waits for a browser of an Owner or Admin to sign for them, while joining is on (`open`). `held`:
+ * somebody who was removed is not kept out by number yet, so nobody new gets in. `proof`: what the caller's browser checks
+ * itself before it signs for anybody (`joinRulesProofSchema`, JSON). */
 export const listJoinRequestsContract = gitspaceRpc
   .procedure()
   .input(wire.object({}))
-  .output(wire.object({ open: wire.boolean, requests: wire.array(JoinRequestCodec) }))
+  .output(wire.object({ open: wire.boolean, held: wire.boolean, requests: wire.array(JoinRequestCodec), proof: wire.string }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
 /** Lets somebody who asked in, once GitHub says again that they may join. `admission`: what the caller's browser signed
@@ -3321,6 +3323,14 @@ export const admitJoinRequestContract = gitspaceRpc
 export const letBackContract = gitspaceRpc
   .procedure()
   .input(wire.object({ principalId: wire.string, login: wire.string }))
+  .output(JoinStateCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Settles a row of `keptOut` that has no number, by its person and login. `correct`: their login on GitHub, by whose
+ * number they are kept out then; null: nobody can say, so nobody is kept out by this row. For Owners and Admins. */
+export const settleKeptOutContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ principalId: wire.string, login: wire.string, correct: wire.nullable(wire.string) }))
   .output(JoinStateCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
@@ -5063,7 +5073,7 @@ export const gitspaceContract = gitspaceRpc.contract({
   team: {
     name: { set: setTeamNameContract },
     domains: { list: listAllowedDomainsContract, add: addAllowedDomainContract, remove: removeAllowedDomainContract },
-    join: { get: getTeamJoinContract, preview: previewTeamJoinContract, set: setTeamJoinContract, keepPeople: keepTeamJoinContract, waiting: listJoinRequestsContract, admit: admitJoinRequestContract, letBack: letBackContract },
+    join: { get: getTeamJoinContract, preview: previewTeamJoinContract, set: setTeamJoinContract, keepPeople: keepTeamJoinContract, waiting: listJoinRequestsContract, admit: admitJoinRequestContract, letBack: letBackContract, settle: settleKeptOutContract },
     repositories: { list: teamRepositoriesContract, confirm: confirmRepositoryContract, preview: previewRepositoryChangeContract, decide: decideRepositoryChangeContract },
   },
   invites: { list: listTeamInvitesContract, create: createTeamInviteContract, resend: resendTeamInviteContract, revoke: revokeTeamInviteContract },

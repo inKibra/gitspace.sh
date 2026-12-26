@@ -27,7 +27,10 @@ import {
   type DeviceCapability,
   type DeviceGrantRecord,
   type DeviceScope,
+  confirmedJoinOrganizations,
+  type JoinRulesProof,
 } from '../src/device-grant.js';
+import { JOIN_TEAM, signedJoinRules } from './signed-join-rule.js';
 
 const rootPrivate = new Uint8Array(32).fill(7);
 const rootPublic = ed25519.getPublicKey(rootPrivate);
@@ -239,5 +242,39 @@ describe('device grants', () => {
     const obsolete = { version: 1, deviceId: '44444444-4444-4444-8444-444444444444', signingPrivateKey: deviceProtocolBase64.encode(new Uint8Array(32).fill(11)), rpcUrl: 'http://127.0.0.1:4510/rpc', enrollUrl: 'https://control.example' };
     expect(decodeApiKey(`gsk_${Buffer.from(JSON.stringify(obsolete)).toString('base64url')}`)).toBeNull();
     expect(decodeApiKey('sk_nope')).toBeNull();
+  });
+});
+
+describe('letting an organization’s members join', () => {
+  const confirmed = (proof: JoinRulesProof, managers = ['maya'], team = JOIN_TEAM) => [...confirmedJoinOrganizations(proof, team, new Set(managers))];
+
+  it('stands by the signature of a browser of somebody who manages the team now', () => {
+    expect(confirmed(signedJoinRules())).toEqual([501]);
+    expect(confirmed({ ...signedJoinRules(), rules: [] })).toEqual([]);
+    expect(confirmed(signedJoinRules(), ['theo'])).toEqual([]);
+    // The browser that signed it is signed out later: what it signed before stands.
+    expect(confirmed(signedJoinRules({ grant: { revokedAt: NOW + 1 } }))).toEqual([501]);
+  });
+
+  it('takes no other signature, team or root key, and nothing changed after it was signed', () => {
+    const { rules: [rule], ...rest } = signedJoinRules();
+    if (!rule) throw new Error('No rule');
+    expect(confirmed({ ...rest, rules: [{ ...rule, rule: { ...rule.rule, organizationId: 502 } }] })).toEqual([]);
+    expect(confirmed({ ...rest, rules: [{ ...rule, rule: { ...rule.rule, principalId: 'theo' } }] }, ['maya', 'theo'])).toEqual([]);
+    expect(confirmed({ ...rest, rules: [rule], grants: [] })).toEqual([]);
+    expect(confirmed(signedJoinRules({ key: new Uint8Array(32).fill(8) }))).toEqual([]);
+    expect(confirmed(signedJoinRules({ rule: { userId: 'u-another-team' } }))).toEqual([]);
+    // Another root key vouches for its own team only.
+    expect(confirmed(signedJoinRules({ root: new Uint8Array(32).fill(8) }))).toEqual([]);
+    expect(confirmed(signedJoinRules(), ['maya'], 'u-another-team')).toEqual([]);
+  });
+
+  it('takes only a browser with full access to the team that was signed in then', () => {
+    expect(confirmed(signedJoinRules({ grant: { revokedAt: NOW - 1 } }))).toEqual([]);
+    expect(confirmed(signedJoinRules({ rule: { issuedAt: NOW - 40_000 } }))).toEqual([]);
+    expect(confirmed(signedJoinRules({ grant: { kind: 'client' } }))).toEqual([]);
+    expect(confirmed(signedJoinRules({ grant: { canDelegate: false } }))).toEqual([]);
+    expect(confirmed(signedJoinRules({ grant: { scope: { kind: 'project', projectId: 'storefront' } } }))).toEqual([]);
+    expect(confirmed(signedJoinRules({ grant: { capabilities: ['rpc.read', 'rpc.write'] } }))).toEqual([]);
   });
 });

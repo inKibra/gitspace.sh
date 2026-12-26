@@ -404,6 +404,15 @@ export function passkeyRegistrationPayload(registration: PasskeyRegistration): U
   return payload(passkeyRegistrationSchema.parse(registration));
 }
 
+/** The browser `deviceId` as it stood at `at`, when it was a full-access, account-wide browser of `userId` then; else null.
+ * Its later revocation changes nothing about then. */
+function fullBrowserAt(deviceId: string, userId: string, at: number, rootSigningPublicKey: Uint8Array, resolveIssuer?: DeviceGrantResolver, depth = 0): VerifiedDevice | null {
+  const record = resolveIssuer?.(deviceId) ?? null;
+  const device = record?.invite.invite.userId === userId ? verifyDeviceGrantRecord(record, rootSigningPublicKey, at, resolveIssuer, depth) : null;
+  return device?.deviceId === deviceId && device.kind === 'browser' && device.scope.kind === 'user' && device.canDelegate
+    && deviceHasCapability(device, 'devices.manage') && device.boundAt <= at ? device : null;
+}
+
 /**
  * A passkey registration is trusted when its signer was a full-access, account-wide browser of the same account at the
  * registration's `createdAt`, and that browser's key signed it. Later revocation of the signer leaves the passkey: it is
@@ -413,10 +422,8 @@ export function verifyPasskeyRegistration(input: SignedPasskeyRegistration, root
   const parsed = signedPasskeyRegistrationSchema.safeParse(input);
   if (!parsed.success) return null;
   const { registration, signer, signature } = parsed.data;
-  const record = resolveIssuer?.(signer.deviceId) ?? null;
-  const device = record?.invite.invite.userId === registration.userId ? verifyDeviceGrantRecord(record, rootSigningPublicKey, registration.createdAt, resolveIssuer, depth) : null;
-  if (!device || device.deviceId !== signer.deviceId || device.kind !== 'browser' || device.scope.kind !== 'user'
-    || !device.canDelegate || !deviceHasCapability(device, 'devices.manage') || device.boundAt > registration.createdAt) return null;
+  const device = fullBrowserAt(signer.deviceId, registration.userId, registration.createdAt, rootSigningPublicKey, resolveIssuer, depth);
+  if (!device) return null;
   try {
     return ed25519.verify(fromBase64(signature), passkeyRegistrationPayload(registration), device.signingPublicKey) ? registration : null;
   } catch {
@@ -463,6 +470,65 @@ export function verifyJoinAdmission(input: SignedJoinAdmission, rootSigningPubli
   } catch {
     return null;
   }
+}
+
+/**
+ * What the browser of an Owner or Admin signs as they let the members of a GitHub organization join, after their passkey
+ * confirmed it: the organization by GitHub's number, who in it (`writers`), the team (`userId`), who signs and when. Other
+ * browsers of Owners and Admins let nobody in without having checked it themselves (`confirmedJoinOrganizations`).
+ */
+export const joinRuleSchema = z.object({
+  version: z.literal(1),
+  statement: z.literal('github-join-rule'),
+  userId: idSchema,
+  organizationId: z.number().int().positive(),
+  writers: z.boolean(),
+  principalId: idSchema,
+  issuedAt: z.number().int().nonnegative(),
+});
+export type JoinRuleStatement = z.infer<typeof joinRuleSchema>;
+export const signedJoinRuleSchema = z.object({ rule: joinRuleSchema, signer: z.object({ kind: z.literal('device'), deviceId: z.uuid() }), signature: z.string().min(64).max(128) });
+export type SignedJoinRule = z.infer<typeof signedJoinRuleSchema>;
+/** Bytes the browser signs over a rule; exported so WebCrypto callers can sign them. */
+export function joinRulePayload(rule: JoinRuleStatement): Uint8Array {
+  return payload(joinRuleSchema.parse(rule));
+}
+
+/** The rule `input` carries, or null: signed by a full-access, account-wide browser of its team, as that browser stood when
+ * it signed. */
+export function verifyJoinRule(input: SignedJoinRule, rootSigningPublicKey: Uint8Array, resolveIssuer: DeviceGrantResolver): JoinRuleStatement | null {
+  const parsed = signedJoinRuleSchema.safeParse(input);
+  if (!parsed.success) return null;
+  const { rule, signer, signature } = parsed.data;
+  const device = fullBrowserAt(signer.deviceId, rule.userId, rule.issuedAt, rootSigningPublicKey, resolveIssuer);
+  try {
+    return device && ed25519.verify(fromBase64(signature), joinRulePayload(rule), device.signingPublicKey) ? rule : null;
+  } catch {
+    return null;
+  }
+}
+
+/** What a browser checks before it lets anybody in: the signed rules, the grants of the browsers that signed them and of
+ * those they rest on, and the team's root public key. */
+export const joinRulesProofSchema = z.object({ rootPublicKey: keySchema, rules: z.array(signedJoinRuleSchema).max(100), grants: z.array(deviceGrantRecordSchema).max(1_000) });
+export type JoinRulesProof = z.infer<typeof joinRulesProofSchema>;
+
+/** The organizations whose members a browser of the team `userId` may let in: each by a rule one of `managers`, who are
+ * Owners or Admins now, signed. The team's id is its root key's hash and the browser has kept it since it was signed in, so
+ * no other key passes for the team's. */
+export function confirmedJoinOrganizations(proof: JoinRulesProof, userId: string, managers: ReadonlySet<string>): Set<number> {
+  const root = fromBase64(proof.rootPublicKey);
+  if (accountIdOfRootKey(root) !== userId) return new Set();
+  const grants = new Map(proof.grants.map((grant) => [grant.binding.deviceId, grant]));
+  return new Set(proof.rules.flatMap((signed) => {
+    const rule = verifyJoinRule(signed, root, (deviceId) => grants.get(deviceId) ?? null);
+    return rule?.userId === userId && managers.has(rule.principalId) ? [rule.organizationId] : [];
+  }));
+}
+
+/** The id of the team whose root public key this is: the start of the key's SHA-256. */
+export function accountIdOfRootKey(rootSigningPublicKey: Uint8Array): string {
+  return `u-${[...sha256(rootSigningPublicKey).subarray(0, 16)].map((byte) => byte.toString(16).padStart(2, '0')).join('')}`;
 }
 
 /** The other record a grant's verification reads: its delegating device, the browser that enrolled its passkey, or the
@@ -712,7 +778,7 @@ export function requiredAdministrativeCapability(path: string, input?: unknown):
     'slack.credentials.set', 'slack.install', 'slack.disconnect', 'slack.channels.set', 'slack.channels.remove', 'slack.assistantView.set', 'slack.model.set',
     'storageIncidents.resume', 'storageIncidents.pause', 'storageIncidents.inspect',
     'people.setAccountRole', 'people.remove', 'people.left.leaveWorkspaces', 'people.left.leaveProject', 'people.left.deleteStored', 'people.signInLink', 'projects.members.add', 'projects.members.setRole', 'projects.members.remove', 'projects.members.join', 'projects.members.followGitHub',
-    'projectRoles.create', 'projectRoles.update', 'projectRoles.delete', 'team.name.set', 'team.domains.add', 'team.domains.remove', 'team.join.set', 'team.join.keepPeople', 'team.join.admit', 'team.join.letBack', 'team.repositories.confirm', 'team.repositories.decide', 'invites.create', 'invites.resend', 'invites.revoke',
+    'projectRoles.create', 'projectRoles.update', 'projectRoles.delete', 'team.name.set', 'team.domains.add', 'team.domains.remove', 'team.join.set', 'team.join.keepPeople', 'team.join.admit', 'team.join.letBack', 'team.join.settle', 'team.repositories.confirm', 'team.repositories.decide', 'invites.create', 'invites.resend', 'invites.revoke',
     'bots.create', 'bots.update', 'bots.reassign', 'machine.setOwner'].includes(path)) return 'account.admin';
   if (['environment.approve', 'environment.revokeApproval', 'environment.cancelRun'].includes(path)) return 'lifecycle.control';
   if (path === 'environment.runPhase' && input && typeof input === 'object' && (input as Record<string, unknown>).phase === 'cloud/destroy') return 'lifecycle.control';
@@ -721,8 +787,8 @@ export function requiredAdministrativeCapability(path: string, input?: unknown):
 
 /** Procedures and session commands that decide as the person (`operator.decide`). */
 const OPERATOR_PROCEDURES: Readonly<Record<string, true>> = {
-  // Which repository on GitHub is a project's: who joins with GitHub, and what tokens reach, follow from it.
-  'team.repositories.confirm': true, 'team.repositories.decide': true,
+  // Which repository on GitHub is a project's, and whom a removal keeps out: who joins with GitHub follows from it.
+  'team.repositories.confirm': true, 'team.repositories.decide': true, 'team.join.settle': true,
   'runtime.answer': true, 'inspector.guide.setApproval': true, 'inspector.requirement.setAcceptance': true,
   'github.request.cancel': true, 'github.installation.confirm': true, 'github.installation.uninstall': true,
   'github.uninstalled.dismiss': true, 'github.removed.clear': true, 'github.person.set': true,

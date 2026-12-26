@@ -97,7 +97,11 @@ function flowOf(scene: PeopleScene, does: string, item: string): PeopleFlow | nu
     case 'keep': { const found = paused(); return found && { kind: 'keep-automation', paused: found }; }
     case 'turn-off': { const found = paused(); return found && { kind: 'turn-off', paused: found }; }
     case 'new-link': case 'cancel-invite': { const invite = data.invites.find(({ inviteId }) => inviteId === item); return invite ? { kind: does, invite } : null; }
-    case 'keep-people': case 'install-again': { const organization = data.join?.organizations.find(({ organizationId }) => item === `organization-${organizationId}`); return organization ? { kind: does, organization } : null; }
+    case 'keep-people': case 'install-again': case 'confirm-join': {
+      const organization = data.join?.organizations.find(({ organizationId }) => item === `organization-${organizationId}`);
+      return organization ? { kind: does === 'confirm-join' ? 'join' : does, organization } : null;
+    }
+    case 'settle-kept-out': { const kept = data.join?.keptOut.find(({ principalId, login }) => item === `kept-out-${principalId}:${login}`); return kept ? { kind: 'settle-kept-out', kept } : null; }
     case 'take-over': { const bot = data.people.find(({ principalId }) => principalId === item); return bot ? { kind: 'take-over', bot } : null; }
     case 'let-in': { const asked = data.join?.waiting.find(({ requestId }) => requestId === item); return asked ? { kind: 'let-in', asked } : null; }
     case 'settle-repository': { const changed = data.repositories.changed.find(({ projectId, repository }) => item === `repository-${projectId}:${repository}`); return changed ? { kind: 'settle-repository', changed } : null; }

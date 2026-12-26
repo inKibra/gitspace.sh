@@ -4,8 +4,9 @@
 import { Button, InputCopy, Switch } from '@gitspace/ui';
 import { useEffect, useState, type ReactNode } from 'react';
 import type { JoinOrganization, JoinPreview, JoinState, KeptOut } from '@gitspace/protocol/people-contract';
+import { GitHubLoginSchema } from '@gitspace/protocol/github';
 import { allowedEntryLabel, procedureStepUp, whyAccount } from '@gitspace/protocol/teams';
-import { signJoinAdmission } from '../passkeys.js';
+import { signJoinAdmission, signJoinRule } from '../passkeys.js';
 import { formatRelativeTime } from '../relative-time.js';
 import { navigateProductUrl, settingsForUrl } from '../routes.js';
 import { rpcClient } from '../rpc-client.js';
@@ -15,7 +16,7 @@ import { JoiningPeople } from './people-repository-changes.js';
 import { useSceneChange, type PeopleScene } from './people-scene.js';
 import { countPeople, joined, withArticle } from './people-words.js';
 import { PasskeyDialog, firstName } from './team-flows.js';
-import { ActionDialog, Act, Callout, FlowDialog, FlowError, Hint, Pill, Row, Rows, Section, refusalOf } from './team-kit.js';
+import { ActionDialog, Act, Callout, Field, FlowDialog, FlowError, Hint, Pill, Row, Rows, Section, refusalOf } from './team-kit.js';
 
 /** Installs the App on GitHub again, which only Owners do. */
 export function InstallAgain({ scene, login }: { scene: PeopleScene; login: string }) {
@@ -43,6 +44,7 @@ function OrganizationRow({ scene, organization, index, onFlow }: { scene: People
   if (state === 'no-projects' && !on) return row(null, 'No project uses its repositories.', null);
   if (state === 'single-sign-on') return row(<Pill tone="amber">Has its own sign-in</Pill>, `GitSpace can’t check its SAML sign-in, so nobody joins from it.${on ? ' It was on.' : ''} Invite people instead.`, on ? <Button variant="tertiary" size="compact" aria-label={`Turn off joining for ${login}…`} onClick={() => onFlow({ kind: 'join-off', organization })}>Turn off…</Button> : null);
   if (!on) return row(<Pill>Off</Pill>, `People in it need an invite.${count ? ` ${countPeople(count)} joined while it was on.` : ''}`, <Button variant="tertiary" size="compact" aria-label={`Turn on joining for ${login}…`} onClick={() => onFlow({ kind: 'join', organization })}>Turn on…</Button>);
+  if (!organization.confirmed) return row(<Pill tone="amber">Needs confirming</Pill>, 'Nobody gets in until an Owner or Admin confirms it with their passkey.', <Button variant="tertiary" size="compact" aria-label={`Confirm joining for ${login}…`} onClick={() => onFlow({ kind: 'join', organization })}>Confirm…</Button>);
   return row(<Pill tone="blue">On</Pill>, `${writers ? 'Only people who can write. ' : ''}${count ? `${countPeople(count)} joined.` : 'Nobody has joined yet.'}`, <Button variant="tertiary" size="compact" aria-label={`Change joining for ${login}…`} onClick={() => onFlow({ kind: 'join', organization })}>Change…</Button>);
 }
 
@@ -70,8 +72,9 @@ export function JoinTab({ scene, onFlow }: { scene: PeopleScene; onFlow(flow: Pe
         <Button variant="tertiary" size="compact" aria-label={`Let ${asked.name} in…`} onClick={() => onFlow({ kind: 'let-in', asked })}>Let them in…</Button>
       </Row>)}</Rows></Section> : null}
     {join?.keptOut.length ? <Section title={`Can’t join with GitHub · ${join.keptOut.length}`} description="People somebody removed. An invite still works."><Rows label="Can’t join with GitHub">{join.keptOut.map((kept, index) =>
-      <Row key={`${kept.principalId}|${kept.login}`} index={index} title={<OnGitHub name={kept.name} login={kept.login} />} description={`Removed by ${kept.by} on ${dateText(kept.at)}.${kept.githubId === null ? ' GitSpace is still asking GitHub whose login it is.' : ''}`}>
-        <Act reason={whyAccount(scene.viewer.accountRole, 'account.owners')} variant="tertiary" size="compact" aria-label={`Let ${kept.name} join again as ${kept.login}…`} onClick={() => onFlow({ kind: 'let-back', kept })}>Let them join again…</Act>
+      <Row key={`${kept.principalId}|${kept.login}`} index={index} title={<OnGitHub name={kept.name} login={kept.login} />} description={`Removed by ${kept.by} on ${dateText(kept.at)}.${kept.githubId !== null ? '' : `${kept.notFound ? ' GitHub knows nobody by that login.' : ' GitHub hasn’t said yet whose login that is.'} Until it is settled, nobody new joins.`}`}>
+        {kept.githubId === null ? <Button variant="tertiary" size="compact" aria-label={`Settle who ${kept.name} is on GitHub…`} onClick={() => onFlow({ kind: 'settle-kept-out', kept })}>Settle it…</Button>
+          : <Act reason={whyAccount(scene.viewer.accountRole, 'account.owners')} variant="tertiary" size="compact" aria-label={`Let ${kept.name} join again as ${kept.login}…`} onClick={() => onFlow({ kind: 'let-back', kept })}>Let them join again…</Act>}
       </Row>)}</Rows></Section> : null}
   </div>;
 }
@@ -83,7 +86,8 @@ export function LetInDialog({ scene, asked: { requestId, name, login, organizati
     if (waiting.status === 'error') return waiting;
     const request = waiting.value.requests.find((entry) => entry.requestId === requestId);
     if (!request) return { status: 'ok', value: { status: 'in' } };
-    return rpcClient.team.join.admit({ requestId, admission: await signJoinAdmission(request) });
+    const admission = waiting.value.held ? null : await signJoinAdmission(request, waiting.value.proof, scene.data.people);
+    return admission === null ? { status: 'error', error: new Error('Needs you, above, asks you to settle something first. Then they get in by themselves.') } : rpcClient.team.join.admit({ requestId, admission });
   };
   return <ActionDialog id="let-in" title={`Let ${name} in?`} label="Let them in" onClose={onClose}
     act={() => scene.run(`let-in:${requestId}`, `Let ${name} in`, letIn, ({ status }) => { onClose(); return { text: status === 'in' ? `${name} is in.` : `GitHub says ${name} can’t join now. Their page says why.` }; })}>
@@ -97,6 +101,27 @@ export function LetBackDialog({ scene, kept: { principalId, name, login }, onClo
     act={() => scene.run(`let-back:${principalId}`, `Let ${name} join again`, () => rpcClient.team.join.letBack({ principalId, login }), () => { onClose(); return { text: `${name} can join with GitHub again.` }; })}>
     <p className="text-body text-foreground">Whoever signs in on GitHub as <span className="font-mono text-caption">{login}</span> can join again, while joining is on for an organization they are in. They come back as somebody new, without what they had.</p>
   </ActionDialog>;
+}
+
+/** Somebody who was removed, and whom GitSpace has no number on GitHub to keep out by: who they are there, or that nobody can
+ * say. */
+export function SettleKeptOutDialog({ scene, kept: { principalId, name, login, notFound, by }, onClose }: { scene: PeopleScene; kept: KeptOut; onClose(): void }) {
+  const [typed, setTyped] = useState('');
+  const correct = typed.trim().replace(/^@/u, '');
+  const settle = (known: string | null) => scene.run(`settle:${principalId}`, `Say who ${name} is on GitHub`, () => rpcClient.team.join.settle({ principalId, login, correct: known }),
+    () => { onClose(); return { text: known === null ? `Nobody is kept out as ${login}.` : `${name} can’t join as ${known}.` }; });
+  const [refusal, setRefusal] = useState<string | null>(null);
+  const busy = scene.busy(`settle:${principalId}`);
+  return <FlowDialog id="settle-kept-out" title={`Who is ${name} on GitHub?`} description={`${by} removed them as ${login}. ${notFound ? 'GitHub knows nobody by that name.' : 'GitHub hasn’t said yet whose login that is.'}`} onClose={onClose} footer={<>
+    <Button variant="ghost" className="mr-auto" disabled={busy} onClick={() => void settle(null).then(setRefusal)}>Nobody can say</Button>
+    <Button variant="ghost" onClick={onClose}>Cancel</Button>
+    <Button variant="primary" loading={busy} disabled={busy || !GitHubLoginSchema.safeParse(correct).success} onClick={() => void settle(correct).then(setRefusal)}>Keep them out</Button>
+  </>}>
+    <p className="text-body text-foreground">Nobody new can join with GitHub until you settle this, since it could be {name} under another login.</p>
+    <Field label="Their GitHub login" placeholder="their-login" value={typed} onChange={(value) => { setTyped(value); setRefusal(null); }} hint="Their account stays out under any name it has later." />
+    <Hint>If nobody can say, the others can join again, and so could {name}.</Hint>
+    {refusal ? <FlowError>{refusal}</FlowError> : null}
+  </FlowDialog>;
 }
 
 // ── Letting an organization in ──
@@ -122,6 +147,7 @@ function ProjectPreview({ project, writers }: { project: PreviewProject; writers
 
 export function JoinDialog({ scene, organization, onFlow, onClose }: { scene: PeopleScene; organization: JoinOrganization; onFlow(flow: PeopleFlow): void; onClose(): void }) {
   const { organizationId, login, on } = organization;
+  const confirms = on && !organization.confirmed;
   const [writers, setWriters] = useState(organization.writers);
   const [read, setRead] = useState<{ writers: boolean; preview: JoinPreview | null; error: string | null } | null>(null);
   useEffect(() => {
@@ -135,13 +161,14 @@ export function JoinDialog({ scene, organization, onFlow, onClose }: { scene: Pe
   const count = preview?.people ?? 0;
   const change = useSceneChange(scene, {
     action: procedureStepUp('team.join.set', input)?.action ?? null, operation: `Let people in @${login} join`,
-    call: (client) => client.team.join.set(input),
-    done: () => { onClose(); return { text: on ? `Joining from @${login} is changed.` : `${countPeople(count)} from @${login} can join.` }; },
+    // Signed once their passkey confirmed it.
+    call: async (client) => client.team.join.set({ ...input, signed: await signJoinRule({ organizationId, writers, principalId: scene.viewer.principalId }) }),
+    done: () => { onClose(); return { text: confirms ? `People in @${login} can join.` : on ? `Joining from @${login} is changed.` : `${countPeople(count)} from @${login} can join.` }; },
   });
   // On GitHub, an organization often lets everyone read everything.
   const open = preview !== null && !writers && preview.projects.length + preview.elsewhere.length > 1 && preview.people > 2 && preview.everywhere / preview.people > 2 / 3;
-  return <PasskeyDialog id="join" wide title={on ? `Joining from @${login}` : `Let people in @${login} join?`} description="They join without an invite, and get these projects. When their access changes on GitHub, their projects change too."
-    label={on ? 'Save' : preview === null ? 'Let them join' : count ? `Let ${countPeople(count)} join` : 'Nobody could join'} change={change} ready={on ? writers !== organization.writers : count > 0} onClose={onClose}
+  return <PasskeyDialog id="join" wide title={confirms ? `Confirm that people in @${login} can join?` : on ? `Joining from @${login}` : `Let people in @${login} join?`} description="They join without an invite, and get these projects. When their access changes on GitHub, their projects change too."
+    label={confirms ? 'Confirm' : on ? 'Save' : preview === null ? 'Let them join' : count ? `Let ${countPeople(count)} join` : 'Nobody could join'} change={change} ready={confirms ? preview !== null : on ? writers !== organization.writers : count > 0} onClose={onClose}
     extra={on ? <Button variant="ghost" className="mr-auto" onClick={() => onFlow({ kind: 'join-off', organization })}>Turn off…</Button> : null}>
     <div className="flex flex-col gap-1"><Switch label="Only people who can write" checked={writers} onToggle={() => setWriters((now) => !now)} /><Hint>People who can only read a project’s repositories don’t get it.</Hint></div>
     <Hint>{writers ? `Everyone gets ${withArticle('Contributor')}’s role.` : 'Who can write is a Contributor. Who can only read is a Viewer, and a Viewer reads agents’ conversations too.'}</Hint>
@@ -151,6 +178,7 @@ export function JoinDialog({ scene, organization, onFlow, onClose }: { scene: Pe
     {preview?.projects.map((project) => <ProjectPreview key={project.projectId} project={project} writers={writers} />)}
     {preview?.elsewhere.length ? <Hint>Also projects you aren’t in: {joined(preview.elsewhere.map(({ project, people }) => `${project} (${countPeople(people)})`))}. An Owner sees who.</Hint> : null}
     {preview?.onTeam.length ? <Hint>Already on the team, so nothing changes: {joined(preview.onTeam.map(({ name, login: theirs }) => name ?? theirs))}.</Hint> : null}
+    {confirms ? <Hint>Your browser signs that they can join. The browsers of the other Owners and Admins let nobody in without it.</Hint> : null}
     {on ? <Hint>Who joined already stays.</Hint> : null}
   </PasskeyDialog>;
 }

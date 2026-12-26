@@ -3,7 +3,8 @@
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { env, SELF } from 'cloudflare:test';
 import {
-  createDeviceBinding, credentialProtocolBase64, decodeBase64Url, joinAdmissionPayload, passkeyRegistrationPayload, passkeyRegistrationSchema, type JoinAdmission, type PasskeyRegistration,
+  confirmedJoinOrganizations, createDeviceBinding, credentialProtocolBase64, decodeBase64Url, joinAdmissionPayload, joinRulePayload, joinRulesProofSchema, passkeyRegistrationPayload, passkeyRegistrationSchema,
+  type JoinAdmission, type JoinRuleStatement, type PasskeyRegistration,
 } from '@gitspace/protocol';
 import { passkeySignInOptionsSchema } from '@gitspace/protocol/passkey-access';
 import { JOIN_API_PATH, JoinAnswerSchema, JoinStartSchema, type JoinAnswer, type JoinRequest } from '@gitspace/protocol/people-contract';
@@ -103,7 +104,9 @@ export class GitHubStandIn {
       }),
       http.get(`${API}/installation/repositories`, answer(false, () => {
         this.lists += 1;
-        return HttpResponse.json({ total_count: this.repositories.length, repositories: this.repositories.map(({ id, name }) => ({ id, full_name: name })) });
+        // `ovenworks` is another organization, without the App.
+        const covered = this.repositories.filter(({ name }) => !name.startsWith('ovenworks/'));
+        return HttpResponse.json({ total_count: covered.length, repositories: covered.map(({ id, name }) => ({ id, full_name: name })) });
       })),
       http.get(`${API}/orgs/:organization/members`, answer(true, (params, url) => organization(params) ? page([...this.members].flatMap((id) => this.people.get(id) ?? []).map(({ id, login }) => ({ id, login })), url) : missing())),
       http.get(`${API}/orgs/:organization/memberships/:login`, answer(true, (params) => {
@@ -208,10 +211,27 @@ export function signAdmission(from: TestBrowser, asked: JoinRequest, bend: { reg
 export async function waitingFor(from: TestBrowser): Promise<JoinRequest[]> {
   return z.object({ requests: z.array(z.custom<JoinRequest>()) }).parse(await value(from, 'team.join.waiting')).requests;
 }
-/** `from`'s open page: it signs for everybody who waits. */
+/** The rule for letting the organization's members join, signed by `from` as its page signs it once a passkey confirmed it.
+ * `rule` changes what it signs, and `key` who signed it. */
+export function signRule(from: TestBrowser, rule: Partial<JoinRuleStatement> = {}, key = from.key): string {
+  const statement: JoinRuleStatement = { version: 1, statement: 'github-join-rule', userId: env.ACCOUNT_ID, organizationId: 501, writers: false, principalId: env.ACCOUNT_ID, issuedAt: Date.now(), ...rule };
+  return JSON.stringify({ rule: statement, signer: { kind: 'device', deviceId: from.deviceId }, signature: credentialProtocolBase64.encode(ed25519.sign(joinRulePayload(statement), key)) });
+}
+/** What `from`'s page sends to let the organization's members join; `principalId`: whose browser it is. */
+export function joiningOn(from: TestBrowser, writers = false, principalId = env.ACCOUNT_ID): { organizationId: number; on: true; writers: boolean; signed: string } {
+  return { organizationId: 501, on: true, writers, signed: signRule(from, { writers, principalId }) };
+}
+
+/** `from`'s open page: it signs for everybody who waits from an organization whose rule an Owner or Admin signed, which it
+ * checks as the browser app does (`signJoinAdmission` there). */
 export async function openGitSpace(from: TestBrowser): Promise<unknown[]> {
+  const { held, requests, proof } = z.object({ held: z.boolean(), requests: z.array(z.custom<JoinRequest>()), proof: z.string() }).parse(await value(from, 'team.join.waiting'));
+  if (held) return [];
+  const people = z.array(z.object({ principalId: z.string(), status: z.string(), accountRole: z.string() })).parse(await value(from, 'people.list'));
+  const managers = new Set(people.filter((person) => person.status === 'active' && person.accountRole !== 'member').map((person) => person.principalId));
+  const confirmed = confirmedJoinOrganizations(joinRulesProofSchema.parse(JSON.parse(proof)), env.ACCOUNT_ID, managers);
   const answers: unknown[] = [];
-  for (const asked of await waitingFor(from)) answers.push(await value(from, 'team.join.admit', { requestId: asked.requestId, admission: signAdmission(from, asked) }));
+  for (const asked of requests) if (confirmed.has(asked.organizationId)) answers.push(await value(from, 'team.join.admit', { requestId: asked.requestId, admission: signAdmission(from, asked) }));
   return answers;
 }
 

@@ -1,6 +1,6 @@
 import {
-  credentialProtocolBase64, decodeBase64Url, signedJoinAdmissionSchema, verifyJoinAdmission, verifyWebAuthnRegistration,
-  type DeviceGrantRecord, type SignedPasskeyRegistration,
+  credentialProtocolBase64, decodeBase64Url, deviceGrantDependency, signedJoinAdmissionSchema, signedJoinRuleSchema, verifyJoinAdmission, verifyJoinRule, verifyWebAuthnRegistration,
+  type DeviceGrantRecord, type JoinRulesProof, type SignedJoinRule, type SignedPasskeyRegistration,
 } from '@gitspace/protocol';
 import type { AuditChange } from '@gitspace/protocol/audit';
 import { JoinAnswerSchema, type JoinAnswer, type JoinAsk, type JoinRequest, type JoinState, type KeptOut, type TeamNews } from '@gitspace/protocol/people-contract';
@@ -16,13 +16,14 @@ import type { CredentialVaultResult, TeamActor } from './application.js';
  *
  * Everybody's sign-in rests on a browser of somebody who may let people in: for an invitation, the inviter's. Nobody is
  * there when someone joins, so they make their passkey and ask, and the next open browser of an Owner or Admin signs its
- * registration, as a browser signs any passkey's, and beside it that a new Member has it (`JoinAdmission`). The vault holds
- * no key that could.
+ * registration, as a browser signs any passkey's, and beside it that a new Member has it (`JoinAdmission`). It does so only
+ * for an organization whose rule an Owner or Admin signed as they let its members join, which it checks itself.
  */
 export const GITHUB_JOIN_TABLES = `
+  -- signed_rule: what the browser of whoever let people in signed (SignedJoinRule).
   CREATE TABLE IF NOT EXISTS github_join_rules (
     organization_id INTEGER PRIMARY KEY, organization_login TEXT NOT NULL, is_on INTEGER NOT NULL, writers INTEGER NOT NULL,
-    kept INTEGER NOT NULL DEFAULT 0, changed_by TEXT NOT NULL, changed_at INTEGER NOT NULL
+    kept INTEGER NOT NULL DEFAULT 0, changed_by TEXT NOT NULL, changed_at INTEGER NOT NULL, signed_rule TEXT
   );
   CREATE TABLE IF NOT EXISTS github_joiners (
     principal_id TEXT PRIMARY KEY, github_id INTEGER NOT NULL UNIQUE, login TEXT NOT NULL, organization_id INTEGER NOT NULL,
@@ -39,9 +40,10 @@ export const GITHUB_JOIN_TABLES = `
   CREATE TABLE IF NOT EXISTS github_proven_accounts (
     principal_id TEXT NOT NULL, github_id INTEGER NOT NULL, login TEXT NOT NULL, proven_at INTEGER NOT NULL, PRIMARY KEY (principal_id, github_id)
   );
-  -- People removed by hand, who can't join with GitHub again. github_id: null until GitHub says whose login it is.
+  -- People removed by hand, who can't join with GitHub again. github_id: null while GitSpace has no number to keep them out
+  -- by: GitHub has not said whose login it is, or (login_unfound) knows nobody by it.
   CREATE TABLE IF NOT EXISTS github_kept_out (
-    principal_id TEXT NOT NULL, login TEXT NOT NULL, github_id INTEGER, kept_by TEXT NOT NULL, kept_at INTEGER NOT NULL, PRIMARY KEY (principal_id, login)
+    principal_id TEXT NOT NULL, login TEXT NOT NULL, github_id INTEGER, kept_by TEXT NOT NULL, kept_at INTEGER NOT NULL, login_unfound INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (principal_id, login)
   );
   CREATE TABLE IF NOT EXISTS team_news (
     id INTEGER PRIMARY KEY AUTOINCREMENT, reader TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, subject TEXT NOT NULL,
@@ -65,7 +67,9 @@ type Refused = Extract<JoinAnswer, { status: 'refused' }>;
 
 /** Somebody on GitHub, by GitHub's number, with their login and shown name now. */
 export interface GitHubIdentity { id: number; login: string; name: string | null }
-export interface JoinRule { organizationId: number; organization: string; on: boolean; writers: boolean; kept: boolean }
+/** `signed`: the rule as the browser of whoever turned it on signed it (`signedJoinRuleSchema`), while they are an Owner or
+ * Admin; else null, and nobody gets in by it (`confirmed` false). */
+export interface JoinRule { organizationId: number; organization: string; on: boolean; writers: boolean; kept: boolean; changedBy: string; changedAt: number; signed: SignedJoinRule | null; confirmed: boolean }
 /** Somebody who joined with GitHub. `pending`: their projects are not applied yet. */
 export interface Joiner { principalId: string; githubId: number; login: string; organizationId: number; organization: string; joinedAt: number; pending: boolean; accountRole: AccountRole }
 /** Whether somebody signed in with GitHub may join: `member`, they are on the team; `removed`, somebody removed them. */
@@ -112,8 +116,12 @@ export class GitHubJoinVault {
   }
 
   rules(): JoinRule[] {
-    return this.sql.exec<{ organization_id: number; organization_login: string; is_on: number; writers: number; kept: number }>('SELECT organization_id, organization_login, is_on, writers, kept FROM github_join_rules ORDER BY organization_id').toArray()
-      .map((row) => ({ organizationId: row.organization_id, organization: row.organization_login, on: row.is_on === 1, writers: row.writers === 1, kept: row.kept === 1 }));
+    return this.sql.exec<{ organization_id: number; organization_login: string; is_on: number; writers: number; kept: number; changed_by: string; changed_at: number; signed_rule: string | null }>('SELECT organization_id, organization_login, is_on, writers, kept, changed_by, changed_at, signed_rule FROM github_join_rules ORDER BY organization_id').toArray()
+      .map((row) => {
+        const signed = row.signed_rule === null ? null : signedJoinRuleSchema.parse(JSON.parse(row.signed_rule));
+        const confirmed = signed !== null && whyAccount(this.host.activeRole(signed.rule.principalId), 'account.team') === null;
+        return { organizationId: row.organization_id, organization: row.organization_login, on: row.is_on === 1, writers: row.writers === 1, kept: row.kept === 1, changedBy: row.changed_by, changedAt: row.changed_at, signed: confirmed ? signed : null, confirmed };
+      });
   }
 
   /** Everyone on the team who joined with GitHub. */
@@ -157,21 +165,21 @@ export class GitHubJoinVault {
     const proven = this.sql.exec<{ login: string; github_id: number }>('SELECT login, github_id FROM github_proven_accounts WHERE principal_id = ? UNION SELECT login, github_id FROM github_joiners WHERE principal_id = ?', principalId, principalId).toArray().map((row) => ({ login: row.login, id: row.github_id }));
     const accounts = [...proven, ...this.unproven(principalId).map((entry) => ({ login: entry.login, id: null })), ...(named === null ? [] : [named])];
     for (const account of accounts) {
-      this.sql.exec('INSERT INTO github_kept_out(principal_id, login, github_id, kept_by, kept_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(principal_id, login) DO UPDATE SET github_id = COALESCE(excluded.github_id, github_id), kept_by = excluded.kept_by, kept_at = excluded.kept_at',
+      this.sql.exec('INSERT INTO github_kept_out(principal_id, login, github_id, kept_by, kept_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(principal_id, login) DO UPDATE SET github_id = COALESCE(excluded.github_id, github_id), login_unfound = 0, kept_by = excluded.kept_by, kept_at = excluded.kept_at',
         principalId, account.login.toLowerCase(), account.id, by, Date.now());
     }
     return this.toIdentify(principalId).length > 0;
   }
 
-  /** The logins GitHub still has to say the number of. */
+  /** The logins GitHub still has to say the number of; not those it knows nobody by. */
   toIdentify(principalId: string): string[] {
-    return this.sql.exec<{ login: string }>('SELECT login FROM github_kept_out WHERE principal_id = ? AND github_id IS NULL', principalId).toArray().map((row) => row.login);
+    return this.sql.exec<{ login: string }>('SELECT login FROM github_kept_out WHERE principal_id = ? AND github_id IS NULL AND login_unfound = 0', principalId).toArray().map((row) => row.login);
   }
 
-  /** GitHub said whose `login` is; null: nobody's, so there is nobody to keep out by it. */
+  /** GitHub said whose `login` is. null: nobody's, by now or ever; they may have another one, so somebody has to say who they
+   * are there (`settle`). */
   identified(principalId: string, login: string, id: number | null): void {
-    if (id === null) this.sql.exec('DELETE FROM github_kept_out WHERE principal_id = ? AND login = ? AND github_id IS NULL', principalId, login);
-    else this.sql.exec('UPDATE github_kept_out SET github_id = ? WHERE principal_id = ? AND login = ?', id, principalId, login);
+    this.sql.exec('UPDATE github_kept_out SET github_id = ?, login_unfound = ? WHERE principal_id = ? AND login = ? AND github_id IS NULL', id, id === null ? 1 : 0, principalId, login);
   }
 
   /** An Owner lets somebody who was removed join again, with every login their account is kept out by. */
@@ -187,32 +195,61 @@ export class GitHubJoinVault {
     });
   }
 
+  /** An Owner or Admin settles whom a removal keeps out where GitHub has no number for the login: by `correct`, their account
+   * there, or by nothing when nobody can say. */
+  settle(input: { principalId: string; login: string; correct: Pick<GitHubIdentity, 'id' | 'login'> | null; actor: TeamActor }): CredentialVaultResult<null> {
+    return this.host.storage.transactionSync((): CredentialVaultResult<null> => {
+      const forbidden = whyAccount(this.host.activeRole(input.actor.principalId), 'account.team');
+      if (forbidden) return refuse('ACCOUNT_ROLE_FORBIDDEN', forbidden);
+      const row = this.sql.exec<{ kept_by: string; kept_at: number }>('DELETE FROM github_kept_out WHERE principal_id = ? AND login = ? AND github_id IS NULL RETURNING kept_by, kept_at', input.principalId, input.login).toArray()[0];
+      if (!row) return refuse('KEPT_OUT_SETTLED', 'This is settled already. Look again at who can’t join.');
+      if (input.correct) this.sql.exec('INSERT INTO github_kept_out(principal_id, login, github_id, kept_by, kept_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(principal_id, login) DO UPDATE SET github_id = excluded.github_id, login_unfound = 0', input.principalId, input.correct.login.toLowerCase(), input.correct.id, row.kept_by, row.kept_at);
+      this.host.audit({ actor: input.actor.principalId, action: 'github.kept-out', subject: input.principalId, detail: { login: input.login, correct: input.correct?.login ?? '' }, via: input.actor.via ?? null, viaDevice: input.actor.viaDevice ?? null });
+      return { status: 'ok', value: null };
+    });
+  }
+
   private keptOut(): KeptOut[] {
-    return this.sql.exec<{ principal_id: string; name: string; login: string; github_id: number | null; by_name: string; kept_at: number }>(`
-      SELECT k.principal_id, COALESCE(p.display_name, p.email, k.principal_id) AS name, k.login, k.github_id, COALESCE(b.display_name, b.email, k.kept_by) AS by_name, k.kept_at
+    return this.sql.exec<{ principal_id: string; name: string; login: string; github_id: number | null; login_unfound: number; by_name: string; kept_at: number }>(`
+      SELECT k.principal_id, COALESCE(p.display_name, p.email, k.principal_id) AS name, k.login, k.github_id, k.login_unfound, COALESCE(b.display_name, b.email, k.kept_by) AS by_name, k.kept_at
       FROM github_kept_out k LEFT JOIN principals p ON p.principal_id = k.principal_id LEFT JOIN principals b ON b.principal_id = k.kept_by ORDER BY k.kept_at DESC, k.login
-    `).toArray().map((row) => ({ principalId: row.principal_id, name: row.name, login: row.login, githubId: row.github_id, by: row.by_name, at: new Date(row.kept_at).toISOString() }));
+    `).toArray().map((row) => ({ principalId: row.principal_id, name: row.name, login: row.login, githubId: row.github_id, notFound: row.login_unfound === 1, by: row.by_name, at: new Date(row.kept_at).toISOString() }));
   }
 
   // ── Who may join ──
 
   /**
    * Lets the members of `organization` join, changes who may, or stops it, as `actor`, whose role (read here) manages the
-   * team. Letting people in needs the passkey the request was confirmed with. Stopping it ends every request to join from
-   * there.
+   * team. Letting people in needs the passkey the request was confirmed with, and what `actor`'s browser signed then: the
+   * other browsers let nobody in without it. Stopping it ends every request to join from there.
    */
-  set(input: { organizationId: number; organization: string; on: boolean; writers: boolean; actor: TeamActor }): CredentialVaultResult<JoinRule[]> {
+  set(input: { organizationId: number; organization: string; on: boolean; writers: boolean; signed: string | null; actor: TeamActor }): CredentialVaultResult<JoinRule[]> {
     return this.host.storage.transactionSync((): CredentialVaultResult<JoinRule[]> => {
       const forbidden = whyAccount(this.host.activeRole(input.actor.principalId), 'account.team');
       if (forbidden) return refuse('ACCOUNT_ROLE_FORBIDDEN', forbidden);
       if (input.on && !input.actor.confirmedWith) return refuse('STEP_UP_REQUIRED', 'Confirm this with your passkey');
-      this.sql.exec(`INSERT INTO github_join_rules(organization_id, organization_login, is_on, writers, kept, changed_by, changed_at) VALUES (?, ?, ?, ?, 0, ?, ?)
-        ON CONFLICT(organization_id) DO UPDATE SET organization_login = excluded.organization_login, is_on = excluded.is_on, writers = excluded.writers, kept = 0, changed_by = excluded.changed_by, changed_at = excluded.changed_at`,
-      input.organizationId, input.organization, input.on ? 1 : 0, input.writers ? 1 : 0, input.actor.principalId, Date.now());
+      const signed = input.on ? this.signedRule(input) : null;
+      if (input.on && signed === null) return refuse('INVALID_JOIN_RULE', 'This browser did not sign who may join. Reload the page and try again.');
+      this.sql.exec(`INSERT INTO github_join_rules(organization_id, organization_login, is_on, writers, kept, changed_by, changed_at, signed_rule) VALUES (?, ?, ?, ?, 0, ?, ?, ?)
+        ON CONFLICT(organization_id) DO UPDATE SET organization_login = excluded.organization_login, is_on = excluded.is_on, writers = excluded.writers, kept = 0, changed_by = excluded.changed_by, changed_at = excluded.changed_at, signed_rule = excluded.signed_rule`,
+      input.organizationId, input.organization, input.on ? 1 : 0, input.writers ? 1 : 0, input.actor.principalId, Date.now(), signed && JSON.stringify(signed));
       if (!input.on) for (const row of this.waiting()) if (row.organization_id === input.organizationId) this.end(row.request_id, { status: 'refused', reason: 'off', login: row.login, organization: null, owners: [] });
       this.host.audit({ actor: input.actor.principalId, action: 'github-join.set', subject: null, detail: { organization: input.organization, organizationId: String(input.organizationId), who: !input.on ? 'nobody' : input.writers ? 'writers' : 'everyone' }, confirmedWith: input.on ? input.actor.confirmedWith ?? null : null, via: input.actor.via ?? null, viaDevice: input.actor.viaDevice ?? null });
       return { status: 'ok', value: this.rules() };
     });
+  }
+
+  /** The rule `input` asks for as the browser that asks signed it just now, for its own person; null when it did not. */
+  private signedRule(input: { organizationId: number; writers: boolean; signed: string | null; actor: TeamActor }): SignedJoinRule | null {
+    const config = this.host.config();
+    if (!config || input.signed === null) return null;
+    let raw: unknown;
+    try { raw = JSON.parse(input.signed); } catch { return null; }
+    const signed = signedJoinRuleSchema.safeParse(raw);
+    if (!signed.success || signed.data.signer.deviceId !== input.actor.deviceId) return null;
+    const rule = verifyJoinRule(signed.data, credentialProtocolBase64.decode(config.root_public_key), (id) => this.host.deviceGrant(id));
+    return rule?.userId === config.user_id && rule.organizationId === input.organizationId && rule.writers === input.writers && rule.principalId === input.actor.principalId
+      && Math.abs(rule.issuedAt - Date.now()) <= SIGNED_CLOCK_SKEW_MS ? signed.data : null;
   }
 
   /** The people who joined from an organization the App is gone from stay, and nobody is asked about it again. */
@@ -270,15 +307,47 @@ export class GitHubJoinVault {
     return { state: 'waiting', identity: { id: row.github_id, login: row.login, name: row.name }, since: row.asked_at };
   }
 
-  /** Who waits for a browser of an Owner or Admin, for that browser; `open`: whether joining is on anywhere. */
-  requests(): { open: boolean; requests: JoinRequest[] } {
-    const open = new Set(this.rules().filter((rule) => rule.on).map((rule) => rule.organizationId));
+  /** Whether somebody who was removed is not kept out by number yet. Whoever asks to join then may be them, under another
+   * login. */
+  private held(): boolean {
+    return this.sql.exec('SELECT 1 FROM github_kept_out WHERE github_id IS NULL LIMIT 1').toArray().length > 0;
+  }
+
+  /** Who waits for a browser of an Owner or Admin, for that browser; `open`: whether joining is on anywhere. `proof`: the
+   * rules as they were signed, with what that browser checks them by (`confirmedJoinOrganizations`). */
+  requests(): { open: boolean; held: boolean; requests: JoinRequest[]; proof: string } {
+    const rules = this.rules().filter((rule) => rule.on);
+    const open = new Set(rules.map((rule) => rule.organizationId));
     return {
-      open: open.size > 0,
+      open: open.size > 0, held: this.held(),
       requests: this.waiting().filter((row) => open.has(row.organization_id)).map((row) => {
         const { signCount: _, ...passkey } = PasskeySchema.parse(JSON.parse(row.passkey_json));
-        return { requestId: row.request_id, githubId: row.github_id, login: row.login, name: row.name, organization: row.organization_login, since: new Date(row.asked_at).toISOString(), passkey };
+        return { requestId: row.request_id, githubId: row.github_id, login: row.login, name: row.name, organizationId: row.organization_id, organization: row.organization_login, since: new Date(row.asked_at).toISOString(), passkey };
       }),
+      proof: JSON.stringify(this.proof(rules)),
+    };
+  }
+
+  private proof(rules: readonly JoinRule[]): JoinRulesProof {
+    const signed = rules.flatMap((rule) => rule.signed ?? []);
+    const grants = new Map<string, DeviceGrantRecord>();
+    for (const { signer } of signed) {
+      for (let deviceId: string | null = signer.deviceId; deviceId !== null && !grants.has(deviceId);) {
+        const grant = this.host.deviceGrant(deviceId);
+        if (grant) grants.set(deviceId, grant);
+        deviceId = grant && deviceGrantDependency(grant);
+      }
+    }
+    return { rootPublicKey: this.host.config()?.root_public_key ?? '', rules: signed, grants: [...grants.values()] };
+  }
+
+  /** What keeps everybody new out while joining is on, for the Owners and Admins: the organizations whose rule nobody who
+   * may has signed (`by`: who turned it on last), and who was removed without a number to keep them out by. */
+  blocked(): { unconfirmed: { organizationId: number; organization: string; by: string; since: string }[]; unnumbered: KeptOut[] } {
+    const rules = this.rules().filter((rule) => rule.on);
+    return {
+      unconfirmed: rules.filter((rule) => !rule.confirmed).map((rule) => ({ organizationId: rule.organizationId, organization: rule.organization, by: rule.changedBy, since: new Date(rule.changedAt).toISOString() })),
+      unnumbered: rules.length === 0 ? [] : this.keptOut().filter((row) => row.githubId === null),
     };
   }
 
@@ -308,8 +377,9 @@ export class GitHubJoinVault {
   /**
    * Lets in somebody who asked, who may join from `organizationId` as GitHub answered just now, with what the browser of an
    * Owner or Admin signed: a person new to the team with team role Member, under the id that browser picked, with the
-   * passkey they made and nothing else. The rule GitHub was read for has to stand still and they have to be free to join.
-   * All of it commits together. Their projects are applied next (`applied`).
+   * passkey they made and nothing else. The rule GitHub was read for has to stand still, confirmed by who signed it, and
+   * they have to be free to join; and nobody gets in while somebody who was removed is not kept out by number, since it
+   * may be them. All of it commits together. Their projects are applied next (`applied`).
    */
   admit(input: Admission): CredentialVaultResult<{ principalId: string }> {
     const config = this.host.config();
@@ -330,6 +400,8 @@ export class GitHubJoinVault {
       if (!rule?.on || rule.writers !== input.writers) return refuse('JOIN_OFF', 'Who can join changed just now. Try again.');
       const standing = this.standing({ id: row.github_id, login: row.login });
       if (standing !== 'free') return refuse(standing === 'member' ? 'JOIN_MEMBER' : 'JOIN_REMOVED', standing === 'member' ? 'They’re on the team already' : 'They were removed from this team');
+      if (!rule.confirmed) return refuse('JOIN_UNCONFIRMED', `An Owner or Admin has to confirm joining from @${rule.organization} first, in Settings › People & roles`);
+      if (this.held()) return refuse('JOIN_HELD', 'Nobody new gets in until an Owner or Admin says who somebody they removed is on GitHub, in Settings › People & roles');
       const { signCount, ...held } = PasskeySchema.parse(JSON.parse(row.passkey_json));
       const url = new URL(this.host.accountUrl);
       const { credentialId, publicKey, algorithm, backupEligible, transports, rpId, origin, createdAt } = registration.registration;

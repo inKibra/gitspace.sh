@@ -18,7 +18,7 @@ import { GitHubApiError, base64url, githubRequest } from './github-api.js';
 import type { GitHubRead } from './github-access.js';
 import { GITHUB_JOINING_TABLES, GitHubJoining, JOIN_COOKIE, type InstalledOrganization, type JoinStarted, type NumberedRepository, type RepositoryPlace } from './github-joining.js';
 import { CHANGED_REPOSITORIES_TABLE, RepositoryNumbers, type RepositoryIdentity } from './github-repositories.js';
-import { RepositoryChanges, WAITING_REPOSITORY_CHANGES_TABLE, type RepositoryChangeAnswer } from './github-repository-changes.js';
+import { REPOSITORY_CHANGES_TABLES, RepositoryChanges, type WaitsForDeciders } from './github-repository-changes.js';
 import { serviceCookie } from './service-sessions.js';
 import { completeGuideReaderSignIn } from './guide-shares.js';
 import { completeServiceGitHubSignIn } from './service-shares.js';
@@ -454,8 +454,12 @@ export class GitHubAppDO extends BudgetedDurableObject {
       armAlarm: () => this.armAlarm(),
     });
     ctx.storage.sql.exec(GITHUB_JOINING_TABLES);
-    ctx.storage.sql.exec(WAITING_REPOSITORY_CHANGES_TABLE);
-    this.changes = new RepositoryChanges({ env, sql: ctx.storage.sql, couldJoin: (project, repositoryUrl) => this.joining.couldJoin(project, repositoryUrl), changed: () => this.changed() });
+    ctx.storage.sql.exec(REPOSITORY_CHANGES_TABLES);
+    this.changes = new RepositoryChanges({
+      env, sql: ctx.storage.sql, changed: () => this.changed(),
+      letInBy: (project, repositoryUrl) => this.joining.letInBy(project, repositoryUrl),
+      couldJoin: (project, repositoryUrl) => this.joining.couldJoin(project, repositoryUrl),
+    });
     this.joining = new GitHubJoining({
       env, sql: ctx.storage.sql,
       organizations: () => this.organizations(),
@@ -463,6 +467,11 @@ export class GitHubAppDO extends BudgetedDurableObject {
       read: (installationId, members) => this.reader(installationId, members),
       locate: (projectId, repository, installationId) => this.locate(projectId, repository, installationId),
       find: (name) => this.find(name),
+      accountNumber: (login) => this.accountNumber(login),
+      accepted: (projectId, number) => this.changes.accepted(projectId, number),
+      accept: (projectIds, by) => this.changes.accept(projectIds, by),
+      entered: (projectId, url, organization) => this.changes.entered(projectId, url, organization),
+      stopped: (organization) => this.changes.stopped(organization),
       app: () => {
         const app = this.app();
         const settings = app?.owner_kind === 'organization' ? `organizations/${app.owner_login}/settings` : 'settings';
@@ -1569,26 +1578,37 @@ export class GitHubAppDO extends BudgetedDurableObject {
   resumeJoin(principalId: string): Promise<void> { return this.joining.resume(principalId); }
   joinerSigningIn(principalId: string): Promise<boolean> { return this.joining.signingIn(principalId); }
   /** A project's repositories were set here, `repositories` of them anew: each gets its number (`number`, where one was
-   * decided by it), what waited for the project is over, and who joined with GitHub is looked at again. */
-  async projectRepositoriesSet(projectId: string, repositories: readonly string[], number: number | null = null): Promise<void> {
+   * decided by it), what waited for the project is over, and who joined with GitHub is looked at again. `by`: the Owner or
+   * Admin who set them, and so lets people join by them; null for anybody else. */
+  async projectRepositoriesSet(projectId: string, repositories: readonly string[], number: number | null, by: string | null): Promise<void> {
     this.changes.end(projectId);
     await this.numbers.set(projectId, repositories, number);
+    if (by === null) await this.joining.projectsChanged();
+    else await this.acceptRepositories(projectId, by);
+  }
+  /** `by`, an Owner or Admin, lets people join the project by the repositories it has now. */
+  async acceptRepositories(projectId: string, by: string): Promise<void> {
+    await this.changes.accept([projectId], by);
     await this.joining.projectsChanged();
   }
-  askRepositoryChange(project: CloudProjectSummary, repositoryUrl: string, by: string): Promise<RepositoryChangeAnswer> { return this.changes.ask(project, repositoryUrl, by); }
+  askRepositoryChange(project: CloudProjectSummary, repositoryUrl: string, by: string): Promise<WaitsForDeciders | null> { return this.changes.ask(project, repositoryUrl, by); }
   previewRepositoryChange(project: CloudProjectSummary, repositoryUrl: string): Promise<RepositoryChangePreview> { return this.changes.preview(project, repositoryUrl); }
   waitingRepositoryChanges(): Promise<WaitingRepositoryChange[]> { return this.changes.waiting(); }
-  whatKeepsFromRestoring(project: CloudProjectSummary): Promise<RepositoryChangeAnswer['waits']> { return this.changes.restoring(project); }
+  whatKeepsFromRestoring(project: CloudProjectSummary): Promise<WaitsForDeciders | null> { return this.changes.restoring(project); }
   repositoryChangeOf(projectId: string): Promise<{ change: WaitingRepositoryChange | null; deciders: string[] }> { return this.changes.of(projectId); }
-  decideRepositoryChange(project: CloudProjectSummary, input: { changeId: string; accept: boolean; number: number | null }, by: string): Promise<{ repositoryUrl: string; number: number | null } | null> { return this.changes.decide(project, input, by); }
+  async decideRepositoryChange(project: CloudProjectSummary, input: { changeId: string; accept: boolean; number: number | null }, by: string): Promise<{ repositoryUrl: string; number: number | null } | null> {
+    const change = await this.changes.decide(project, input, by);
+    if (input.accept && change === null) await this.joining.projectsChanged();
+    return change;
+  }
   endRepositoryChange(projectId: string, changeId: string): void { this.changes.end(projectId, changeId); }
   /** The project repositories whose names another repository has on GitHub now. */
   changedRepositories(): Promise<ChangedRepository[]> { return this.numbers.changed(); }
-  /** An Owner or Admin says the repository numbered `number`, which they were shown, is the project's. */
-  async confirmRepository(input: { projectId: string; repository: string; number: number }): Promise<void> {
+  /** `by`, an Owner or Admin, says the repository numbered `number`, which they were shown, is the project's. */
+  async confirmRepository(input: { projectId: string; repository: string; number: number }, by: string): Promise<void> {
     await this.numbers.confirmShown(input.projectId, input.repository, input.number);
     this.issued.clear();
-    await this.joining.projectsChanged();
+    await this.acceptRepositories(input.projectId, by);
   }
   /** Refuses a share by `projectId`'s `repositories` when GitHub answers one of their names with another repository now.
    * Answers the first whose number GitSpace can't read, by which nobody could be let in; null when there is none. */
@@ -1606,9 +1626,10 @@ export class GitHubAppDO extends BudgetedDurableObject {
   joinState(): Promise<JoinState> { return this.joining.state(); }
   unseenOrganizations(): Promise<{ organizationId: number; login: string; people: string[] }[]> { return this.joining.unseen(); }
   previewJoin(input: { organizationId: number; writers: boolean }): Promise<JoinPreview> { return this.joining.preview(input); }
-  setJoin(input: { organizationId: number; on: boolean; writers: boolean }, actor: TeamActor): Promise<JoinState> { return this.joining.set(input, actor); }
+  setJoin(input: { organizationId: number; on: boolean; writers: boolean; signed: string | null }, actor: TeamActor): Promise<JoinState> { return this.joining.set(input, actor); }
   letIn(input: { requestId: string; signed: string }, actor: TeamActor): Promise<'in' | 'refused'> { return this.joining.letIn(input, actor); }
   letBack(input: { principalId: string; login: string }, actor: TeamActor): Promise<JoinState> { return this.joining.letBack(input, actor); }
+  settleKeptOut(input: { principalId: string; login: string; correct: string | null }, actor: TeamActor): Promise<JoinState> { return this.joining.settle(input, actor); }
   keepJoiners(organizationId: number, by: string): Promise<JoinState> { return this.joining.keep(organizationId, by); }
   followGitHubAgain(input: { principalId: string; projectId: string; actor: string }): Promise<string | null> { return this.joining.again(input); }
 

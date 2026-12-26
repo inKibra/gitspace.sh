@@ -8,6 +8,7 @@ import { BROWSER_GRANT_CAPABILITIES, decodeDeviceInviteToken } from '@gitspace/p
 import { SIGN_IN_LINK_TTL_MS, cutOffDigest, type JoinOrganization, type JoinPreview, type JoinState, type KeptOut, type LeftBehind, type TeamNews } from '@gitspace/protocol/people-contract';
 import { rpcErrors, type PersonConnections, type PersonView, type ProjectMember, type ProjectRoleView, type TeamInvite } from '@gitspace/protocol/rpc-contract';
 import { DEFAULT_PROJECT_ROLES, PROJECT_PERMISSIONS, TEAM_INVITE_TTL_MS, type AccountRole } from '@gitspace/protocol/teams';
+import { JOIN_TEAM, signedJoinRules } from '../../../protocol/test/signed-join-rule.js';
 import type { BrowserDevice } from '../device.js';
 import type * as LiveNotices from '../live-notices.js';
 import type * as Passkeys from '../passkeys.js';
@@ -80,7 +81,7 @@ const connections: PersonConnections = {
   mcpClients: [{ connectionId: 'mcp-1', label: 'Claude', capabilities: [], projectIds: null, createdAt: stamp, expiresAt: null, oauth: true }],
   pluginSignIns: [{ connectionId: 'plugin-1', label: 'Linear', via: 'oauth', status: 'ready' }],
 };
-const organization = (extra: Partial<JoinOrganization> = {}): JoinOrganization => ({ organizationId: 41, login: 'crumbco', installationId: 9, state: 'ready', appAsks: true, kept: false, on: false, writers: false, joined: 0, ...extra });
+const organization = (extra: Partial<JoinOrganization> = {}): JoinOrganization => ({ organizationId: 41, login: 'crumbco', installationId: 9, state: 'ready', appAsks: true, kept: false, on: false, confirmed: true, writers: false, joined: 0, ...extra });
 const joinWith = (...organizations: JoinOrganization[]): JoinState => ({ app: { name: 'Crumb GitSpace', settingsUrl: 'https://github.com/settings/apps/crumb/permissions' }, organizations, waiting: [], keptOut: [] });
 
 const ok = <T,>(value: T) => ({ status: 'ok', value });
@@ -790,7 +791,7 @@ it('shows who would join an organization’s projects, then lets them in with th
   await click('Let 1 person join with passkey');
   await vi.waitFor(async () => { await settle(); expect(sent('team.join.set')).toHaveLength(1); });
   expect(rpc.requestStepUp).toHaveBeenLastCalledWith({ purpose: 'team.github-join.set', targets: ['41', 'writers'] });
-  expect(rpc.calls.find(({ path }) => path === 'team.join.set')).toEqual({ path: 'team.join.set', input: { organizationId: 41, on: true, writers: true }, proof: 'proof' });
+  expect(rpc.calls.find(({ path }) => path === 'team.join.set')).toEqual({ path: 'team.join.set', input: { organizationId: 41, on: true, writers: true, signed: expect.stringContaining('"statement":"github-join-rule"') }, proof: 'proof' });
   expect(line()).toContain('1 person from @crumbco can join.');
 });
 
@@ -833,12 +834,21 @@ it('says what GitHub did to who is on the team until Got it, and which organizat
 
 it('lets in from its own row somebody who still waits, signed by this browser, and says why it could not', async () => {
   window.history.replaceState(null, '', '/settings?page=people&tab=join');
+  session.device = { ...device, userId: JOIN_TEAM };
   const waiting = { requestId: '00000000-0000-4000-8000-00000000a001', login: 'samode', name: 'Sam Ode', organization: 'crumbco', since: stamp };
-  answers('team.join.get', { ...joinWith(organization({ on: true })), waiting: [waiting] });
-  answers('team.join.waiting', { open: true, requests: [{ ...waiting, githubId: 14, passkey: { credentialId: 'sams-new-credential', publicKey: 'A'.repeat(60), algorithm: -7, backupEligible: true, transports: ['internal'] } }] });
+  answers('team.join.get', { ...joinWith(organization({ organizationId: 501, on: true })), waiting: [waiting] });
+  const waits = (proof: object, held = false) => answers('team.join.waiting', { open: true, held, proof: JSON.stringify(proof), requests: [{ ...waiting, organizationId: 501, githubId: 14, passkey: { credentialId: 'sams-new-credential', publicKey: 'A'.repeat(60), algorithm: -7, backupEligible: true, transports: ['internal'] } }] });
   rpc.answers.set('team.join.admit', () => refused('GitHub did not answer'));
   await render();
   await click('Let Sam Ode in…');
+  // Nobody who manages the team now signed for the organization, or GitSpace lets nobody in: this browser signs nothing.
+  for (const [proof, held] of [[{ ...signedJoinRules(), rules: [] }, false], [signedJoinRules({ rule: { principalId: 'sam' } }), false], [signedJoinRules(), true]] as const) {
+    waits(proof, held);
+    await click('Let them in');
+    expect(dialog()?.textContent).toContain('asks you to settle something first');
+  }
+  expect(sent('team.join.admit')).toEqual([]);
+  waits(signedJoinRules());
   await click('Let them in');
   expect(dialog()?.textContent).toContain('GitHub did not answer');
   answers('team.join.admit', { requestId: waiting.requestId, status: 'in' });
@@ -850,13 +860,12 @@ it('lets in from its own row somebody who still waits, signed by this browser, a
 
 it('shows who waits to join and who was removed, and lets only an Owner let them join again', async () => {
   window.history.replaceState(null, '', '/settings?page=people&tab=join');
-  const kept: KeptOut = { principalId: 'nora', name: 'Nora Bell', login: 'norabell', githubId: null, by: 'Maya Park', at: stamp };
+  const kept: KeptOut = { principalId: 'nora', name: 'Nora Bell', login: 'norabell', githubId: 16, notFound: false, by: 'Maya Park', at: stamp };
   const state = { ...joinWith(organization({ on: true }), organization({ organizationId: 42, login: 'ovenworks', state: 'single-sign-on' })), waiting: [{ requestId: 'r-1', login: 'samode', name: 'Sam Ode', organization: 'crumbco', since: stamp }], keptOut: [kept] };
   answers('team.join.get', state);
   answers('team.join.letBack', { ...state, keptOut: [] });
   await render();
   expect(container.textContent).toContain('Sam Ode samode');
-  expect(container.textContent).toContain('GitSpace is still asking GitHub whose login it is.');
   expect(container.querySelector('[data-organization="ovenworks"]')?.textContent).toContain('Has its own sign-in');
   expect(button('Turn on joining for ovenworks…')).toBeUndefined();
   await click('Let Nora Bell join again as norabell…');
@@ -868,8 +877,62 @@ it('shows who waits to join and who was removed, and lets only an Owner let them
   expect(button('Let Nora Bell join again as norabell…')?.closest('[data-refused]')).not.toBeNull();
 });
 
+it('says whom nobody could be found for on GitHub, and lets an Admin settle it with their login or without', async () => {
+  const kept: KeptOut = { principalId: 'nora', name: 'Nora Bell', login: 'norabel', githubId: null, notFound: true, by: 'Maya Park', at: stamp };
+  answers('team.join.get', { ...joinWith(organization({ on: true })), keptOut: [kept] });
+  rpc.answers.set('team.join.settle', () => refused('GitHub knows nobody called norabelle'));
+  asked('kept-out-nora:norabel', 'settle-kept-out');
+  await renderAs('theo', 'admin');
+  expect(dialog()?.textContent).toContain('GitHub knows nobody by that name.');
+  await type('Their GitHub login', '@norabelle');
+  await click('Keep them out');
+  expect(alerts(dialog())).toEqual(['GitHub knows nobody called norabelle']);
+  answers('team.join.settle', {});
+  await type('Their GitHub login', 'norabell');
+  await click('Keep them out');
+  expect(line()).toContain('Nora Bell can’t join as norabell.');
+  // The same from its row under Who can join.
+  await act(() => root.unmount());
+  root = createRoot(container);
+  window.history.replaceState(null, '', '/settings?page=people&tab=join');
+  await renderAs('theo', 'admin');
+  expect(container.textContent).toContain('GitHub knows nobody by that login. Until it is settled, nobody new joins.');
+  await click('Settle who Nora Bell is on GitHub…');
+  await click('Nobody can say');
+  expect(sent('team.join.settle')).toEqual(['norabelle', 'norabell', null].map((correct) => ({ principalId: 'nora', login: 'norabel', correct })));
+});
+
+it('asks an Owner or Admin once to confirm an organization nobody of now signed for, with who would join', async () => {
+  answers('team.join.get', joinWith(organization({ on: true, confirmed: false, joined: 2 })));
+  answers('team.join.preview', preview(false));
+  answers('team.join.set', joinWith(organization({ on: true, joined: 2 })));
+  asked('organization-41', 'confirm-join');
+  await render();
+  expect(dialog()?.textContent).toContain('Confirm that people in @crumbco can join?');
+  expect(dialog()?.textContent).toContain('Rosa Blom');
+  expect(sent('team.join.set')).toEqual([]);
+  await click('Confirm with passkey');
+  await vi.waitFor(async () => { await settle(); expect(sent('team.join.set')).toHaveLength(1); });
+  expect(sent('team.join.set')[0]).toMatchObject({ organizationId: 41, on: true, writers: false, signed: expect.stringContaining('"principalId":"maya"') });
+  expect(line()).toContain('People in @crumbco can join.');
+});
+
+it('asks whether people join a project by its own repository that came into their organization', async () => {
+  const change = { changeId: 'c-2', projectId: 'storefront', project: 'Storefront', repository: 'crumbco/storefront', repositoryUrl: 'https://github.com/crumbco/storefront', organization: 'crumbco', people: null, askedBy: null, askedAt: stamp, declinedBy: null };
+  answers('team.repositories.list', { changed: [], waiting: [change] });
+  answers('team.repositories.preview', { known: true, number: 7002, people: [{ login: 'kofi', name: null, roleId: 'viewer', role: 'Viewer' }] });
+  answers('team.repositories.decide', {});
+  asked('change-storefront', 'decide-repository');
+  await render();
+  expect(dialog()?.textContent).toContain('It is in @crumbco now, whose members can join with GitHub.');
+  expect(dialog()?.textContent).toContain('kofiViewer');
+  await click('Let them join');
+  expect(sent('team.repositories.decide')).toEqual([{ projectId: 'storefront', changeId: 'c-2', accept: true, number: 7002 }]);
+  expect(line()).toContain('People who can use crumbco/storefront can join Storefront.');
+});
+
 it('shows an Owner or Admin who could join by a project’s other repository before they accept it, and lets them decline', async () => {
-  const change = { changeId: 'c-1', projectId: 'storefront', project: 'Storefront', repository: 'crumbco/handbook', repositoryUrl: 'https://github.com/crumbco/handbook', people: 2, askedBy: 'Ines Faro', askedAt: stamp, declinedBy: null };
+  const change = { changeId: 'c-1', projectId: 'storefront', project: 'Storefront', repository: 'crumbco/handbook', repositoryUrl: 'https://github.com/crumbco/handbook', organization: 'crumbco', people: 2, askedBy: 'Ines Faro', askedAt: stamp, declinedBy: null };
   answers('team.repositories.list', { changed: [], waiting: [change] });
   answers('team.repositories.preview', { known: true, number: 7002, people: [{ login: 'rosablom', name: 'Rosa Blom', roleId: 'contributor', role: 'Contributor' }, { login: 'kofi', name: null, roleId: 'viewer', role: 'Viewer' }] });
   asked('change-storefront', 'decide-repository');

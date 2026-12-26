@@ -34,6 +34,7 @@ export function refusalText({ reason, organization, owners }: Refused): { title:
     case 'expired': return { title: 'That took too long', text: 'After GitHub, you have ten minutes to create your passkey, in the browser you start in. Then GitSpace keeps your place for seven days. Start again here.' };
     case 'cancelled': return { title: 'GitHub didn’t say who you are', text: 'You didn’t let it. GitSpace only asks for your name there, and keeps no access to your account.' };
     case 'unreachable': return { title: 'GitHub didn’t answer', text: 'Nothing changed. Try again in a moment.' };
+    case 'passkey': return { title: 'This passkey is somebody’s already', text: 'You can’t join with it. Start again, and create a new one.' };
   }
 }
 
@@ -158,7 +159,7 @@ export function TeamDoorPage({ team, going, onSignedIn, onOther }: { team: strin
   const { reason, login } = answer;
   const { title, text } = refusalText(answer);
   const retry = reason === 'unreachable' && login !== null;
-  const again = reason === 'expired' || reason === 'cancelled' || reason === 'unreachable';
+  const again = reason === 'expired' || reason === 'cancelled' || reason === 'unreachable' || reason === 'passkey';
   return <Door address={address} title={title}>
     <p className="text-body">{text}</p>
     {login ? <p className="text-caption text-muted-foreground">GitHub says you are <span className="font-mono">{login}</span>.</p> : null}

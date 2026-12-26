@@ -37,12 +37,14 @@ const DIRECT_ACTIONS = {
   'device.lost': 'team',
   /** Joining with GitHub. `github-join.set`: who in an `organization` may join (`who`: `everyone`, `writers`, `nobody`).
    * `github.join`: someone joined from `organization` as `login`, with `projects`; the browser of `signedBy` signed for
-   * them. `github.let-back`: an Owner lets somebody who was removed join again, as `login`. `github.leave`: GitSpace ended
-   * the access of someone who left it. `github.role`: GitHub gave, changed or took a project role (`to` empty: they are
-   * out). */
+   * them. `github.let-back`: an Owner lets somebody who was removed join again, as `login`. `github.kept-out`: whom a
+   * removal keeps out, which GitHub had no number for by `login`: `correct` theirs, empty when nobody could say.
+   * `github.leave`: GitSpace ended the access of someone who left it. `github.role`: GitHub gave, changed or took a
+   * project role (`to` empty: they are out). */
   'github-join.set': 'team',
   'github.join': 'team',
   'github.let-back': 'team',
+  'github.kept-out': 'team',
   'github.leave': 'team',
   'github.role': 'team',
   /** An automation paused because the person who turned it on left: `automation` its name. */
@@ -348,6 +350,7 @@ export const PROCEDURE_AUDIT = {
   'team.join.waiting': null,
   'team.join.admit': team,
   'team.join.letBack': team,
+  'team.join.settle': team,
   'team.repositories.list': null,
   'team.repositories.confirm': setting,
   'team.repositories.preview': null,
@@ -836,6 +839,7 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     }
     case 'github.join': said = `Joined with GitHub as ${text(detail, 'login')}, from @${text(detail, 'organization')}${projectsOf(detail.projects).map((entry) => ` · ${entry}`).join('')}${text(detail, 'signedBy') ? `. ${possessive(names.person(text(detail, 'signedBy')))} browser signed for them` : ''}`; namesProject = true; break;
     case 'github.let-back': said = `Let ${subject} join with GitHub again, as ${text(detail, 'login')}`; break;
+    case 'github.kept-out': said = text(detail, 'correct') ? `Said that ${subject}, removed as ${text(detail, 'login')}, is ${text(detail, 'correct')} on GitHub` : `Stopped keeping out ${text(detail, 'login')}, whom ${subject} was removed as: GitHub never said whose login it is`; break;
     case 'github.leave': said = `Removed ${subject} from the team, who left @${text(detail, 'organization')} on GitHub`; break;
     case 'github.role': said = text(detail, 'to') === '' ? `Took ${subject} out of ${project ?? ''}, as on GitHub`
       : text(detail, 'from') === '' ? `Added ${subject} to ${project ?? ''} as ${role('to')}, as on GitHub`

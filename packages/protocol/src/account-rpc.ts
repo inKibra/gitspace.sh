@@ -165,6 +165,7 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'team.join.waiting': 'cloud',
   'team.join.admit': 'cloud',
   'team.join.letBack': 'cloud',
+  'team.join.settle': 'cloud',
   'team.repositories.list': 'cloud',
   'team.repositories.confirm': 'cloud',
   'team.repositories.preview': 'cloud',

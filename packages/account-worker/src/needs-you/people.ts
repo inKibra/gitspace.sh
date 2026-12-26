@@ -1,8 +1,10 @@
 // What waits on People & roles: automations paused since who turned them on left, for whoever turns automations on in
-// their project; and, for Owners and Admins, somebody who asked to join and is not in yet, a project's repository that is to
-// be another one, a repository whose name is another one's on GitHub now, invites about to end, what somebody left behind, a
-// project without a Lead, an organization GitSpace no longer sees people leave, and bots nobody answers for.
-import { leftCount, leftWords } from '@gitspace/protocol/people-contract';
+// their project; and, for Owners and Admins, joining with GitHub that nobody has confirmed, somebody removed whom GitHub has
+// no number for, somebody who asked to join and is not in yet, a project's repository that is to be another one or came into
+// an organization that is let in, a repository whose name is another one's on GitHub now, invites about to end, what
+// somebody left behind, a project without a Lead, an organization GitSpace no longer sees people leave, and bots nobody
+// answers for.
+import { joinsByRepository, leftCount, leftWords } from '@gitspace/protocol/people-contract';
 import { whyAccount } from '@gitspace/protocol/teams';
 import { accountObject } from '../account-objects.js';
 import { JOIN_TELL_MS } from '../github-joiners.js';
@@ -21,10 +23,11 @@ export const peopleNeeds: NeedsSource = {
     const enables = projects.filter(({ allowed }) => allowed.includes('automations.enable')).map(({ id }) => id);
     const vault = accountObject(env.CREDENTIALS, userId);
     const github = accountObject(env.GITHUB_APP, userId);
-    const [waiting, left, invites, unseen, joins, changed, changes] = await Promise.all([
+    const [waiting, left, invites, unseen, joins, blockers, changed, changes] = await Promise.all([
       acrossRelease(() => accountObject(env.USER_PROJECTS, userId).pausedAutomationsIn(enables)),
       staff ? leftBehind(env, viewer) : [], staff ? vault.teamInvites() : [], staff ? acrossRelease(() => github.unseenOrganizations()) : [],
-      staff ? acrossRelease(() => vault.githubJoinRequests()) : { requests: [] }, staff ? acrossRelease(() => github.changedRepositories()) : [], staff ? acrossRelease(() => github.waitingRepositoryChanges()) : [],
+      staff ? acrossRelease(() => vault.githubJoinRequests()) : { held: false, requests: [] }, staff ? acrossRelease(() => vault.githubJoinBlocked()) : { unconfirmed: [], unnumbered: [] },
+      staff ? acrossRelease(() => github.changedRepositories()) : [], staff ? acrossRelease(() => github.waitingRepositoryChanges()) : [],
     ]);
     // What somebody who left the team left is one row: these are of people who left just one project.
     const listed = new Set(left.flatMap(({ automations }) => automations.map(({ automationId }) => automationId)));
@@ -60,14 +63,19 @@ export const peopleNeeds: NeedsSource = {
       id: `bot:${principalId}`, page: 'people', item: principalId, title: `${reader.nameOf(principalId)} is blocked`, action: { label: 'Take it over…', does: 'take-over' },
       text: `${bot?.blocked ? `${bot.blocked.formerSponsor.name}, who answered for it, ${bot.blocked.reason === 'left' ? 'left the team' : 'is no longer an Owner or Admin'}.` : 'Nobody answers for it.'} It can’t work until someone answers for it.`,
     }));
-    const asking = joins.requests.filter(({ since }) => now - Date.parse(since) >= JOIN_TELL_MS).map(({ requestId, name, login, organization, since }): NeedRow => ({
+    // While something above keeps everybody new out, it says so once, not for each who waits.
+    const shut = new Set(blockers.unconfirmed.map(({ organizationId }) => organizationId));
+    const asking = joins.requests.filter(({ since, organizationId }) => !joins.held && !shut.has(organizationId) && now - Date.parse(since) >= JOIN_TELL_MS).map(({ requestId, name, login, organization, since }): NeedRow => ({
       id: `asks:${requestId}`, page: 'people', item: requestId, since, title: `${name} (${login}) waits to join`,
       text: `With GitHub, from @${organization}. Your browser lets them in by itself; this one still waits.`, action: { label: 'Let them in…', does: 'let-in' },
     }));
     const seen = (projectId: string) => projects.some(({ id }) => id === projectId) ? [projectId] : null;
-    const moving = changes.map(({ projectId, project, repository, people: count, askedBy, askedAt }): NeedRow => ({
-      id: `change:${projectId}`, page: 'people', item: `change-${projectId}`, since: askedAt, projectIds: seen(projectId), title: `${project}’s repository is to be another one`,
-      text: `${calledBy(askedBy)} asks to use ${repository}. ${count === null ? `GitHub didn’t say who could then join ${project}.` : `${count === 1 ? '1 person who isn’t' : `${count} people who aren’t`} on the team could then join ${project}.`}`, action: { label: 'See who and decide…', does: 'decide-repository' },
+    const moving = changes.map(({ projectId, project, repository, organization, people: count, askedBy, askedAt }): NeedRow => ({
+      id: `change:${projectId}`, page: 'people', item: `change-${projectId}`, since: askedAt, projectIds: seen(projectId),
+      ...(askedBy === null
+        ? { title: `${project}’s repository is in @${organization} now`, text: `People there can join with GitHub. Until you decide, nobody joins ${project} by ${repository} or loses it.` }
+        : { title: `${project}’s repository is to be another one`, text: `${calledBy(askedBy)} asks to use ${repository}. ${joinsByRepository(project, { organization, people: count })}` }),
+      action: { label: 'See who and decide…', does: 'decide-repository' },
     }));
     const another = changed.map(({ projectId, project, repository, since }): NeedRow => ({
       id: `repository:${projectId}:${repository}`, page: 'people', item: `repository-${projectId}:${repository}`, since, projectIds: seen(projectId),
@@ -75,6 +83,19 @@ export const peopleNeeds: NeedsSource = {
       text: `On GitHub, ${repository} is a different repository now. Until you say which is right, nobody joins ${project} with GitHub or loses it, and GitSpace doesn’t use the repository.`,
       action: { label: 'Say which is right…', does: 'settle-repository' },
     }));
-    return [...paused, ...asking, ...moving, ...another, ...away, ...late, ...gone, ...leadless, ...blocked];
+    const unconfirmed = blockers.unconfirmed.map(({ organizationId, organization, by, since }): NeedRow => {
+      const who = people.find(({ principalId }) => principalId === by);
+      const gone = who !== undefined && (who.status !== 'active' || whyAccount(who.accountRole, 'account.team') !== null) ? ` ${calledBy(reader.nameOf(by))}, who turned it on, is no Owner or Admin any more.` : '';
+      return {
+        id: `confirm-join:${organizationId}`, page: 'people', item: `organization-${organizationId}`, since, title: `Confirm that people in @${organization} can join`,
+        text: `Nobody gets in from there until an Owner or Admin confirms it with their passkey.${gone}`, action: { label: 'See who and confirm…', does: 'confirm-join' },
+      };
+    });
+    const unnumbered = blockers.unnumbered.map(({ principalId, name, login, notFound, by, at }): NeedRow => ({
+      id: `kept-out:${principalId}:${login}`, page: 'people', item: `kept-out-${principalId}:${login}`, since: at, title: `Who is ${name} on GitHub?`,
+      text: `${calledBy(by)} removed them as ${login}, and GitHub ${notFound ? 'knows nobody by that name' : 'hasn’t said yet whose login that is'}. Until it is settled, nobody new can join with GitHub, since it could be them.`,
+      action: { label: 'Settle it…', does: 'settle-kept-out' },
+    }));
+    return [...paused, ...unconfirmed, ...unnumbered, ...asking, ...moving, ...another, ...away, ...late, ...gone, ...leadless, ...blocked];
   },
 };

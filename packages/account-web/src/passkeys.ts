@@ -1,6 +1,11 @@
 import { ed25519 } from '@noble/curves/ed25519.js';
-import { encodeStepUpProof, joinAdmissionPayload, passkeyChallengePayload, passkeyRegistrationPayload, passkeyRegistrationSchema, deviceProtocolBase64, STEP_UP_HEADER, type JoinAdmission, type PasskeyRegistration, type SignedJoinAdmission, type SignedPasskeyRegistration, type StepUpAction } from '@gitspace/protocol/device-grant';
+import {
+  confirmedJoinOrganizations, encodeStepUpProof, joinAdmissionPayload, joinRulePayload, joinRulesProofSchema, passkeyChallengePayload, passkeyRegistrationPayload, passkeyRegistrationSchema, deviceProtocolBase64, STEP_UP_HEADER,
+  type JoinAdmission, type JoinRuleStatement, type PasskeyRegistration, type SignedJoinAdmission, type SignedJoinRule, type SignedPasskeyRegistration, type StepUpAction,
+} from '@gitspace/protocol/device-grant';
 import type { JoinRequest } from '@gitspace/protocol/people-contract';
+import type { PersonView } from '@gitspace/protocol/rpc-contract';
+import { whyAccount } from '@gitspace/protocol/teams';
 import { decodeBase64Url, encodeBase64Url, PASSKEY_ALGORITHMS, verifyWebAuthnRegistration, type RegisteredPasskey, type WebAuthnAssertion, type WebAuthnAttestation } from '@gitspace/protocol/passkey';
 import {
   passkeyChallengeViewSchema,
@@ -219,14 +224,28 @@ async function signRegistration(device: BrowserDevice, registration: PasskeyRegi
   return { registration, signer: { kind: 'device', deviceId: device.deviceId }, signature: await signWith(device, passkeyRegistrationPayload(registration)) };
 }
 
+/** The rule by which this browser's person, an Owner or Admin, lets an organization's members join (`team.join.set`), signed
+ * once they confirmed it: the browsers of the others let nobody in without it. */
+export async function signJoinRule({ organizationId, writers, principalId }: { organizationId: number; writers: boolean; principalId: string }): Promise<string> {
+  const device = await currentDevice();
+  if (!device) throw new PasskeyError('NOT_ENROLLED', 'Reconnect this browser first.');
+  const rule: JoinRuleStatement = { version: 1, statement: 'github-join-rule', userId: device.userId, organizationId, writers, principalId, issuedAt: accountClock.now() };
+  return JSON.stringify({ rule, signer: { kind: 'device', deviceId: device.deviceId }, signature: await signWith(device, joinRulePayload(rule)) } satisfies SignedJoinRule);
+}
+
 /**
- * What this browser signs to let in somebody who asked to join with GitHub (`team.join.admit`). It writes all of it
+ * What this browser signs to let in somebody who asked to join with GitHub (`team.join.admit`); null, with nothing signed,
+ * unless one of the team's Owners or Admins (`people`) signed that their organization's members join, which this browser
+ * checks itself (`proof`, as `team.join.waiting` answers it): nobody has to click for this signature. It writes all of it
  * itself: the passkey they made, for this account at this page's own address, and that a person whose id it makes up here
  * has it, with team role Member. So nothing GitSpace answers can have it sign for anybody who is on the team, or for more.
  */
-export async function signJoinAdmission(asked: JoinRequest): Promise<string> {
+export async function signJoinAdmission(asked: JoinRequest, proof: string, people: readonly PersonView[]): Promise<string | null> {
   const device = await currentDevice();
   if (!device) throw new PasskeyError('NOT_ENROLLED', 'Reconnect this browser first.');
+  const managers = new Set(people.flatMap((person) => person.kind === 'person' && person.status === 'active' && whyAccount(person.accountRole, 'account.team') === null ? [person.principalId] : []));
+  const rules = joinRulesProofSchema.safeParse(JSON.parse(proof));
+  if (!rules.success || !confirmedJoinOrganizations(rules.data, device.userId, managers).has(asked.organizationId)) return null;
   const now = accountClock.now();
   const { credentialId, publicKey, algorithm, backupEligible, transports } = asked.passkey;
   const registration = passkeyRegistrationSchema.parse({

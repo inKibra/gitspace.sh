@@ -406,7 +406,7 @@ async function changeRepository(section: HTMLElement, address: string): Promise<
 
 it('says for whom another repository waits, which its Lead takes back, and what somebody declined', async () => {
   const project: ProjectLifecycleView = { ...projects[0]!, repositoryReference: 'https://github.com/crumbco/storefront' };
-  const waiting = { changeId: 'c-1', projectId: 'alpha', project: 'Alpha', repository: 'crumbco/handbook', repositoryUrl: 'https://github.com/crumbco/handbook', people: 3, askedBy: 'Ines Faro', askedAt: stamp, declinedBy: null };
+  const waiting = { changeId: 'c-1', projectId: 'alpha', project: 'Alpha', repository: 'crumbco/handbook', repositoryUrl: 'https://github.com/crumbco/handbook', organization: 'crumbco', people: 3, askedBy: 'Ines Faro', askedAt: stamp, declinedBy: null };
   const stands = (change: unknown) => rpc.repositoryChange.mockResolvedValue({ status: 'ok', value: { change, deciders: ['Maya Park', 'Theo Lind'], decides: false } });
   stands(null);
   const section = await openRepositories(project, { state: 'ready' });
@@ -414,7 +414,7 @@ it('says for whom another repository waits, which its Lead takes back, and what 
   rpc.setRepository.mockImplementation(async () => { stands(waiting); return { status: 'error', error: { _tag: 'OperationFailed', data: { operation: 'set project repository', message: 'It waits' }, message: 'It waits' } }; });
   await changeRepository(section, 'crumbco/handbook');
   expect(rpc.couldJoin).not.toHaveBeenCalled();
-  await vi.waitFor(() => expect(section.querySelector('[role="note"]')?.textContent).toContain('crumbco/handbook waits for an Owner or Admin (Maya Park, Theo Lind). People who aren’t on the team could then join Alpha with GitHub.'));
+  await vi.waitFor(() => expect(section.querySelector('[role="note"]')?.textContent).toContain('crumbco/handbook waits for an Owner or Admin (Maya Park, Theo Lind). That repository belongs to @crumbco, whose members can join with GitHub. Whoever can use it there, now or later, could join Alpha.'));
   expect(section.querySelector('form')).toBeNull();
   rpc.withdraw.mockImplementation(async () => { stands({ ...waiting, declinedBy: 'Maya Park' }); return { status: 'ok', value: {} }; });
   const press = (label: string) => act(async () => { [...section.querySelectorAll('button')].find((button) => button.textContent === label)!.click(); });

@@ -976,6 +976,7 @@ export const PROCEDURE_POLICY = {
   'team.join.waiting': { account: 'account.team' },
   'team.join.admit': { account: 'account.team' },
   'team.join.letBack': { account: 'account.owners' },
+  'team.join.settle': { account: 'account.team' },
   'team.repositories.list': { account: 'account.team' },
   'team.repositories.confirm': { account: 'account.team' },
   'team.repositories.preview': { account: 'account.team' },

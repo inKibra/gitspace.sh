@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { GitHubAppDO } from '../src/github-app.js';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
-import { GitHubStandIn, joinAs } from './fixtures/github-joining.js';
+import { GitHubStandIn, joinAs, joiningOn } from './fixtures/github-joining.js';
 import { browser, type TestBrowser } from './fixtures/passkeys.js';
 import { call, value } from './fixtures/rpc-call.js';
 import { actAs } from './principals.js';
@@ -51,7 +51,7 @@ beforeEach(async () => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-const letIn = () => value(owner, 'team.join.set', { organizationId: 501, on: true, writers: false });
+const letIn = () => value(owner, 'team.join.set', joiningOn(owner));
 const current = async () => (await index().list('active')).find((project) => project.id === storefront);
 async function change(from: TestBrowser, repositoryUrl: string): Promise<{ text: string; ok: boolean }> {
   return call(from, 'project.setRepository', { projectId: storefront, expectedRevision: (await current())?.revision, repositoryUrl });
@@ -70,12 +70,12 @@ async function look(): Promise<void> {
   await runInDurableObject(github(), (instance) => instance.alarm());
 }
 
-it('waits for an Owner or Admin where people who are not on the team could then join, and changes nothing until one accepts', async () => {
+it('waits for an Owner or Admin where the organization’s members can join, and changes nothing until one accepts', async () => {
   await letIn();
   await joinAs({ id: THEO }, owner);
   const asked = await change(lead, 'crumbco/handbook');
   expect(asked.ok).toBe(false);
-  expect(asked.text).toContain('3 people who aren’t on the team could then join Storefront with GitHub');
+  expect(asked.text).toContain('Whoever can use it there, now or later, could join Storefront. 3 people who aren’t on the team could right now.');
   expect((await current())?.repositoryReference).toBe('https://github.com/crumbco/storefront');
   expect((await joinAs({ id: SAM }, owner)).answer).toMatchObject({ status: 'refused', reason: 'no-project' });
   await look();
@@ -141,25 +141,23 @@ it('stays as it was when an Owner declines, which the Lead reads until they put 
   expect((await said()).change).toBeNull();
 });
 
-it('is made at once where nobody new could join: joining is off, everybody has the project already, or it is not on GitHub', async () => {
+it('is made at once where nobody joins by it: joining is off, or the repository is elsewhere', async () => {
+  hub.repository('ovenworks/labels', {}, true);
   expect((await change(lead, HANDBOOK)).ok).toBe(true);
   expect((await change(lead, 'https://github.com/crumbco/storefront')).ok).toBe(true);
   await letIn();
-  expect((await change(lead, 'https://github.com/crumbco/shelves')).ok).toBe(true);
+  expect((await change(lead, 'https://github.com/ovenworks/labels')).ok).toBe(true);
   expect((await change(lead, 'https://git.riverbend.example/ovens.git')).ok).toBe(true);
   expect(await waiting()).toEqual([]);
 });
 
-it('waits while GitHub does not say who could join, and where GitSpace can’t see a repository of an organization that is let in', async () => {
+it('waits while GitHub does not say whose repository it is, and for one GitSpace can’t see in an organization that is let in', async () => {
   await letIn();
   hub.down = true;
-  expect((await change(lead, 'https://github.com/crumbco/shelves')).text).toContain('GitHub didn’t say who could then join Storefront');
+  expect((await change(lead, 'https://github.com/crumbco/shelves')).ok).toBe(false);
   expect(await waiting()).toMatchObject([{ people: null }]);
   expect(await preview(owner, 'https://github.com/crumbco/shelves')).toEqual({ known: false, number: null, people: [] });
   hub.down = false;
-  // GitHub answers again, and nobody new could join: nothing is to be decided about it.
-  expect((await change(lead, 'https://github.com/crumbco/shelves')).ok).toBe(true);
-  expect(await waiting()).toEqual([]);
   expect((await change(lead, 'https://github.com/crumbco/payroll')).ok).toBe(false);
   expect(await waiting()).toMatchObject([{ repository: 'crumbco/payroll', people: null }]);
 });
@@ -190,9 +188,9 @@ it('leaves restoring an archived project to an Owner or Admin where people who a
   const refused = await restore(lead);
   expect(refused.ok).toBe(false);
   expect(refused.text).toContain('Only an Owner or Admin can restore Storefront now');
-  expect(refused.text).toContain('1 person who isn’t on the team could then join Storefront with GitHub');
+  expect(refused.text).toContain('1 person who isn’t on the team could right now.');
   hub.down = true;
-  expect((await restore(lead)).text).toContain('GitHub didn’t say who could then join Storefront');
+  expect((await restore(lead)).text).toContain('GitHub didn’t say whose repository that is');
   hub.down = false;
   expect((await authority.getProject())?.lifecycle).toBe('archived');
   // Trying one again that failed is restoring it.
@@ -213,11 +211,59 @@ it('leaves restoring an archived project to an Owner or Admin where people who a
   await restored();
 });
 
-it('gives an object from the release before its table', async () => {
+it('waits though nobody new could join right now, so people added to the repository later get nothing by it', async () => {
+  await letIn();
+  await joinAs({ id: THEO }, owner);
+  const own = hub.repository('crumbco/shelf-plans', {});
+  await hub.tell('installation_repositories', { action: 'added' });
+  const asked = await change(lead, 'crumbco/shelf-plans');
+  expect(asked.ok).toBe(false);
+  expect(asked.text).toContain('That repository belongs to @crumbco, whose members can join with GitHub.');
+  const [waits] = await waiting();
+  expect(waits).toMatchObject({ repository: 'crumbco/shelf-plans', organization: 'crumbco', people: 0 });
+  own.people.set(SAM, 'write');
+  await hub.tell('member', { action: 'added' });
+  await look();
+  expect((await joinAs({ id: SAM }, owner)).answer).toMatchObject({ status: 'refused', reason: 'no-project' });
+  expect(await placeOf('theolind')).toBe('contributor');
+  expect((await current())?.repositoryReference).toBe('https://github.com/crumbco/storefront');
+  // Whoever decides reads who could join by now.
+  const shown = await preview(owner, 'https://github.com/crumbco/shelf-plans.git');
+  expect(shown.people.map(({ login }) => login)).toEqual(['samode']);
+  await value(owner, 'team.repositories.decide', { projectId: storefront, changeId: waits?.changeId, accept: true, number: shown.number });
+  expect((await joinAs({ id: SAM }, owner)).answer).toMatchObject({ status: 'in' });
+});
+
+it('lets nobody join by a repository that moves into the organization until an Owner or Admin says yes, and nobody lose it', async () => {
+  await letIn();
+  await joinAs({ id: THEO }, owner);
+  // In another organization, nobody could join by it: a Lead sets it at once.
+  const labels = hub.repository('ovenworks/labels', { [SAM]: 'write' }, true);
+  expect((await change(lead, 'https://github.com/ovenworks/labels')).ok).toBe(true);
+  hub.rename(labels, 'crumbco/labels');
+  await hub.tell('repository', { action: 'transferred' });
+  await runInDurableObject(github(), (_instance, state) => { state.storage.sql.exec('UPDATE installation_reads SET due_at = 0'); });
+  await look();
+  expect((await joinAs({ id: SAM }, owner)).answer).toMatchObject({ status: 'refused', reason: 'no-project' });
+  expect(await placeOf('theolind')).toBe('contributor');
+  const [entered] = await waiting();
+  expect(entered).toMatchObject({ projectId: storefront, organization: 'crumbco', askedBy: null });
+  const rows = z.object({ settings: z.array(z.object({ id: z.string(), title: z.string() })) }).parse(await value(owner, 'needsYou.list')).settings;
+  expect(rows.some(({ id }) => id.startsWith('change:'))).toBe(true);
+  // Nobody asked for it, so nobody takes it back.
+  await call(lead, 'project.withdrawRepositoryChange', { projectId: storefront, changeId: entered?.changeId });
+  expect(await waiting()).toHaveLength(1);
+  const shown = await preview(owner, entered?.repositoryUrl ?? '');
+  expect(shown.people.map(({ login }) => login)).toEqual(['samode']);
+  await value(owner, 'team.repositories.decide', { projectId: storefront, changeId: entered?.changeId, accept: true, number: shown.number });
+  expect((await joinAs({ id: SAM }, owner)).answer).toMatchObject({ status: 'in', projects: [{ project: 'Storefront' }] });
+});
+
+it('gives an object from the release before its tables', async () => {
   await runInDurableObject(github(), (_instance, state) => {
-    state.storage.sql.exec('DROP TABLE waiting_repository_changes');
+    for (const table of ['waiting_repository_changes', 'repositories_let_in']) state.storage.sql.exec(`DROP TABLE ${table}`);
     new GitHubAppDO(state, env);
-    expect(state.storage.sql.exec('SELECT * FROM waiting_repository_changes').toArray()).toEqual([]);
+    for (const table of ['waiting_repository_changes', 'repositories_let_in']) expect(state.storage.sql.exec(`SELECT * FROM ${table}`).toArray()).toEqual([]);
   });
   await letIn();
   await change(lead, HANDBOOK);

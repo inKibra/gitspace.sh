@@ -2,16 +2,18 @@ import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import {
-  BROWSER_GRANT_CAPABILITIES, decodeStepUpProof, deviceInvitePayload, deviceProtocolBase64, joinAdmissionPayload, passkeyChallengePayload, passkeyRegistrationPayload, signedJoinAdmissionSchema, STEP_UP_HEADER,
+  BROWSER_GRANT_CAPABILITIES, decodeStepUpProof, deviceInvitePayload, deviceProtocolBase64, joinAdmissionPayload, joinRulePayload, passkeyChallengePayload, passkeyRegistrationPayload, signedJoinAdmissionSchema, signedJoinRuleSchema, STEP_UP_HEADER,
   type DeviceInvite, type PasskeyChallenge,
 } from '@gitspace/protocol/device-grant';
 import { decodeBase64Url, encodeBase64Url, verifyWebAuthnAssertion, verifyWebAuthnRegistration } from '@gitspace/protocol/passkey';
 import { passkeyRegisterRequestSchema, passkeySignInRequestSchema, type PasskeyChallengeView } from '@gitspace/protocol/passkey-access';
+import { JOIN_TEAM, signedJoinRules } from '../../protocol/test/signed-join-rule.js';
 import { softwareAuthenticator, type SoftwareAuthenticator } from '../../protocol/test/software-authenticator.js';
 import type { BrowserDevice } from './device.js';
 import { currentDevice } from './device-session.js';
 import type { JoinRequest } from '@gitspace/protocol/people-contract';
-import { preparePasskeyEnrollment, preparePasskeySignIn, requestStepUp, signJoinAdmission } from './passkeys.js';
+import type { PersonView } from '@gitspace/protocol/rpc-contract';
+import { preparePasskeyEnrollment, preparePasskeySignIn, requestStepUp, signJoinAdmission, signJoinRule } from './passkeys.js';
 
 vi.mock('./device-session.js', () => ({ currentDevice: vi.fn(), deviceRejected: vi.fn() }));
 
@@ -139,24 +141,53 @@ describe('passkey enrollment', () => {
 
 describe('letting in somebody who asked to join with GitHub', () => {
   const asked: JoinRequest = {
-    requestId: '00000000-0000-4000-8000-00000000a001', githubId: 12, login: 'theolind', name: 'Theo Lind', organization: 'crumbco', since: '2026-11-01T00:00:00.000Z',
+    requestId: '00000000-0000-4000-8000-00000000a001', githubId: 12, login: 'theolind', name: 'Theo Lind', organizationId: 501, organization: 'crumbco', since: '2026-11-01T00:00:00.000Z',
     passkey: { credentialId: 'theos-new-credential', publicKey: 'A'.repeat(60), algorithm: -7, backupEligible: true, transports: ['internal'] },
   };
 
+  const people = [{ principalId: 'maya', kind: 'person', displayName: 'Maya Park', email: null, accountRole: 'owner', status: 'active', createdAt: asked.since, passkeys: 1, lastPasskeyUse: null, bot: null }] satisfies PersonView[];
+
   it('signs their passkey for this account and address, as a new Member’s, whatever else the request says', async () => {
     vi.stubGlobal('window', { location: { origin: ORIGIN, hostname: RP.rpId, href: `${ORIGIN}/` } });
-    const laptop = await device(`u-${'a'.repeat(32)}`);
+    const laptop = await device(JOIN_TEAM);
     vi.mocked(currentDevice).mockResolvedValue(laptop);
     const more = { ...asked, principalId: 'u-alice', accountRole: 'owner', passkey: { ...asked.passkey, userId: 'u-bob', origin: 'https://bob.gitspace.sh', rpId: 'bob.gitspace.sh', label: 'Root' } };
-    const signed = signedJoinAdmissionSchema.parse(JSON.parse(await signJoinAdmission(more)));
+    const sign = async () => signedJoinAdmissionSchema.parse(JSON.parse(await signJoinAdmission(more, JSON.stringify(signedJoinRules()), people) ?? 'null'));
+    const signed = await sign();
     expect(signed.registration).toMatchObject({ signer: { kind: 'device', deviceId: laptop.deviceId }, registration: { ...asked.passkey, userId: laptop.userId, ...RP, label: 'Passkey' } });
     expect(signed.admission).toMatchObject({ statement: 'github-join', userId: laptop.userId, requestId: asked.requestId, githubId: 12, accountRole: 'member', credentialId: asked.passkey.credentialId });
     // Each time somebody new.
-    const again = signedJoinAdmissionSchema.parse(JSON.parse(await signJoinAdmission(more)));
+    const again = await sign();
     expect(new Set(['u-alice', signed.admission.principalId, again.admission.principalId]).size).toBe(3);
     const verifies = (signature: string, payload: Uint8Array) => crypto.subtle.verify('Ed25519', laptop.keyPair.publicKey, Uint8Array.from(deviceProtocolBase64.decode(signature)), Uint8Array.from(payload));
     expect(await verifies(signed.signature, joinAdmissionPayload(signed.admission))).toBe(true);
     expect(await verifies(signed.registration.signature, passkeyRegistrationPayload(signed.registration.registration))).toBe(true);
+  });
+
+  it('signs nothing unless an Owner or Admin of now signed that this organization’s members join', async () => {
+    vi.stubGlobal('window', { location: { origin: ORIGIN, hostname: RP.rpId, href: `${ORIGIN}/` } });
+    vi.mocked(currentDevice).mockResolvedValue(await device(JOIN_TEAM));
+    const signs = async (proof: object, who: PersonView[] = people, request = asked) => await signJoinAdmission(request, JSON.stringify(proof), who) !== null;
+    expect(await signs(signedJoinRules())).toBe(true);
+    // Joining was never turned on, whatever is said to wait.
+    expect(await signs({ ...signedJoinRules(), rules: [] })).toBe(false);
+    expect(await signs({ rootPublicKey: '', rules: [], grants: [] })).toBe(false);
+    expect(await signs(signedJoinRules(), people, { ...asked, organizationId: 502 })).toBe(false);
+    // Whoever signed it is a Member now, or off the team.
+    expect(await signs(signedJoinRules(), people.map((entry) => ({ ...entry, accountRole: 'member' })))).toBe(false);
+    expect(await signs(signedJoinRules(), people.map((entry) => ({ ...entry, status: 'removed' })))).toBe(false);
+    // Another root key's.
+    expect(await signs(signedJoinRules({ root: new Uint8Array(32).fill(8) }))).toBe(false);
+    vi.mocked(currentDevice).mockResolvedValue(await device(`u-${'a'.repeat(32)}`));
+    expect(await signs(signedJoinRules())).toBe(false);
+  });
+
+  it('signs a rule for the organization shown, as this browser’s person', async () => {
+    const laptop = await device(JOIN_TEAM);
+    vi.mocked(currentDevice).mockResolvedValue(laptop);
+    const signed = signedJoinRuleSchema.parse(JSON.parse(await signJoinRule({ organizationId: 501, writers: true, principalId: 'maya' })));
+    expect(signed).toMatchObject({ rule: { statement: 'github-join-rule', userId: JOIN_TEAM, organizationId: 501, writers: true, principalId: 'maya' }, signer: { deviceId: laptop.deviceId } });
+    expect(await crypto.subtle.verify('Ed25519', laptop.keyPair.publicKey, Uint8Array.from(deviceProtocolBase64.decode(signed.signature)), Uint8Array.from(joinRulePayload(signed.rule)))).toBe(true);
   });
 });
 

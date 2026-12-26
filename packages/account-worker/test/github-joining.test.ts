@@ -4,6 +4,7 @@
 import { env, runDurableObjectAlarm, runInDurableObject, SELF } from 'cloudflare:test';
 import type { JoinPreview, JoinState, TeamNews } from '@gitspace/protocol/people-contract';
 import type { PersonView } from '@gitspace/protocol/rpc-contract';
+import { http } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { softwareAuthenticator, type SoftwareAuthenticator } from '../../protocol/test/software-authenticator.js';
@@ -11,9 +12,10 @@ import { CredentialVaultDO } from '../src/application.js';
 import { GitHubAppDO } from '../src/github-app.js';
 import { UserProjectIndexDO } from '../src/project-authority.js';
 import { SlackApp } from '../src/slack-app.js';
-import { askAs, GitHubStandIn, INSTALLATION, joinAs as joinWhileOpen, JoiningBrowser, openGitSpace, signAdmission, signInWith, waitingFor } from './fixtures/github-joining.js';
+import { askAs, GitHubStandIn, INSTALLATION, joinAs as joinWhileOpen, JoiningBrowser, joiningOn, openGitSpace, signAdmission, signInWith, signRule, waitingFor } from './fixtures/github-joining.js';
 import { auditOutbox, browser, vault, type TestBrowser } from './fixtures/passkeys.js';
 import { call, value } from './fixtures/rpc-call.js';
+import { network } from './network.js';
 import { actAs } from './principals.js';
 
 const github = () => env.GITHUB_APP.getByName(env.ACCOUNT_ID);
@@ -53,7 +55,7 @@ beforeEach(async () => {
 afterEach(() => vi.restoreAllMocks());
 
 async function letIn(writers = false): Promise<JoinState> {
-  return z.custom<JoinState>().parse(await value(owner, 'team.join.set', { organizationId: ORGANIZATION, on: true, writers }));
+  return z.custom<JoinState>().parse(await value(owner, 'team.join.set', joiningOn(owner, writers)));
 }
 /** The person who joined as `login`, as the team sees them. */
 async function joiner(login: string): Promise<PersonView | undefined> {
@@ -70,6 +72,10 @@ async function news(from = owner): Promise<[string, string][]> {
 async function look(): Promise<void> {
   await runInDurableObject(github(), (_instance, state) => { state.storage.sql.exec('UPDATE github_join_checks SET due_at = 0'); });
   await runInDurableObject(github(), (instance) => instance.alarm());
+}
+/** What Needs you asks the Owner, by row. */
+async function needs(): Promise<string[]> {
+  return z.object({ settings: z.array(z.object({ id: z.string() })) }).parse(await value(owner, 'needsYou.list')).settings.map(({ id }) => id);
 }
 /** Somebody joins while the Owner has GitSpace open. */
 const joinAs = (person: { id: number }) => joinWhileOpen(person, owner);
@@ -88,8 +94,8 @@ describe('joining with GitHub', () => {
     expect((await SELF.fetch(new URL('/v1/github-join', env.ACCOUNT_URL))).json()).resolves.toMatchObject({ value: { open: false } });
     expect((await new JoiningBrowser().start()).status).toBe(409);
     expect((await call(member, 'team.join.get')).ok).toBe(false);
-    expect((await call(member, 'team.join.set', { organizationId: ORGANIZATION, on: true, writers: false })).ok).toBe(false);
-    expect((await call(owner, 'team.join.set', { organizationId: ORGANIZATION, on: true, writers: false }, false)).ok).toBe(false);
+    expect((await call(member, 'team.join.set', joiningOn(member, false, 'p-ines'))).ok).toBe(false);
+    expect((await call(owner, 'team.join.set', joiningOn(owner), false)).ok).toBe(false);
     expect(await letIn()).toMatchObject({ organizations: [{ organizationId: ORGANIZATION, login: 'crumbco', state: 'ready', on: true, writers: false, joined: 0 }] });
     expect((await SELF.fetch(new URL('/v1/github-join', env.ACCOUNT_URL))).json()).resolves.toMatchObject({ value: { open: true } });
     expect(await auditOutbox()).toContainEqual(expect.objectContaining({ action: 'github-join.set', actor: env.ACCOUNT_ID, confirmedWith: expect.any(String) }));
@@ -99,7 +105,7 @@ describe('joining with GitHub', () => {
     hub.permissions = { metadata: 'read', contents: 'write' };
     await hub.tell('installation', { action: 'new_permissions_accepted' });
     expect(await value(owner, 'team.join.get')).toMatchObject({ organizations: [{ login: 'crumbco', state: 'approval', on: false }] });
-    expect((await call(owner, 'team.join.set', { organizationId: ORGANIZATION, on: true, writers: false })).text).toContain('has not approved');
+    expect((await call(owner, 'team.join.set', joiningOn(owner))).text).toContain('has not approved');
   });
 
   it('shows who would get what before it is on, with who lacks a repository and who is on the team already', async () => {
@@ -191,7 +197,7 @@ describe('joining with GitHub', () => {
     await vault().setPersonName(env.ACCOUNT_ID, 'Maya');
     expect((await joinAs({ id: THEO })).answer).toMatchObject({ status: 'refused', reason: 'single-sign-on', organization: 'crumbco', owners: ['Maya'] });
     expect(await value(owner, 'team.join.get')).toMatchObject({ organizations: [{ state: 'single-sign-on' }] });
-    expect((await call(owner, 'team.join.set', { organizationId: ORGANIZATION, on: true, writers: true })).text).toContain('has its own sign-in');
+    expect((await call(owner, 'team.join.set', joiningOn(owner, true))).text).toContain('has its own sign-in');
   });
 });
 
@@ -272,7 +278,7 @@ describe('asking, and the browser that signs', () => {
     const [asked] = await waitingFor(owner);
     if (!asked) throw new Error('Mina waits');
     await value(owner, 'team.join.set', { organizationId: ORGANIZATION, on: false, writers: false });
-    expect(await value(owner, 'team.join.waiting')).toEqual({ open: false, requests: [] });
+    expect(await value(owner, 'team.join.waiting')).toMatchObject({ open: false, requests: [] });
     expect(await value(owner, 'team.join.admit', { requestId: asked.requestId, admission: signAdmission(owner, asked) })).toMatchObject({ status: 'refused' });
     expect(await mina.page.became()).toMatchObject({ status: 'refused', reason: 'off' });
     // Whoever waited when it was turned off asks again once it is on.
@@ -301,6 +307,7 @@ describe('asking, and the browser that signs', () => {
     expect(await theo.page.became()).toMatchObject({ status: 'refused' });
     const back = { principalId: 'p-theo', login: 'theolind', actor: { principalId: 'p-sam', deviceId: admin.deviceId, stepUp: null } };
     expect(await vault().letGitHubBack(back)).toMatchObject({ status: 'error', error: { code: 'ACCOUNT_ROLE_FORBIDDEN' } });
+    expect(await vault().settleGitHubKeptOut({ ...back, correct: null, actor: { principalId: 'p-ines', deviceId: member.deviceId, stepUp: null } })).toMatchObject({ status: 'error', error: { code: 'ACCOUNT_ROLE_FORBIDDEN' } });
   });
 
   it('takes only a passkey made here for this visit, and the last of what one person asks', async () => {
@@ -324,6 +331,7 @@ describe('asking, and the browser that signs', () => {
 
   it('tells the Owners and Admins of somebody who waits long, once, until they are in', async () => {
     await letIn();
+    hub.member(THEO, 'theolind', 'Theo Lind <ovens> & Co');
     await askAs({ id: THEO });
     const alarm = () => runInDurableObject(vault(), (instance) => instance.alarm());
     await alarm();
@@ -340,11 +348,83 @@ describe('asking, and the browser that signs', () => {
     await alarm();
     await alarm();
     const asks = async (from: TestBrowser) => z.object({ settings: z.array(z.object({ id: z.string(), title: z.string() })) }).parse(await value(from, 'needsYou.list')).settings.filter(({ id }) => id.startsWith('asks:')).map(({ title }) => title);
-    expect([await asks(owner), await asks(ines)]).toEqual([['Theo Lind (theolind) waits to join'], []]);
-    expect(told.mock.calls).toEqual([['U0MAYA', expect.stringContaining('Theo Lind (theolind on GitHub) waits to join from @crumbco')]]);
+    expect([await asks(owner), await asks(ines)]).toEqual([['Theo Lind <ovens> & Co (theolind) waits to join'], []]);
+    // A name on GitHub is anything somebody writes: Slack shows it as written.
+    expect(told.mock.calls).toEqual([['U0MAYA', expect.stringContaining('Theo Lind &lt;ovens&gt; &amp; Co (theolind on GitHub) waits to join from @crumbco')]]);
     await openGitSpace(owner);
     expect(await asks(owner)).toEqual([]);
-    expect(await news()).toEqual([['joined', 'Theo Lind']]);
+    expect(await news()).toEqual([['joined', 'Theo Lind <ovens> & Co']]);
+  });
+
+  it('takes a rule only as the browser that asks signed it just now, for its own person and for what is asked', async () => {
+    const admin = await browser();
+    await actAs(admin.deviceId, 'p-sam', 'admin');
+    const asked = { organizationId: ORGANIZATION, on: true, writers: false };
+    const wrong = [
+      undefined, 'nothing', signRule(owner, { organizationId: 502 }), signRule(owner, { writers: true }), signRule(owner, { principalId: 'p-sam' }), signRule(owner, { userId: 'u-another-team' }),
+      signRule(owner, { issuedAt: Date.now() + 60 * 60_000 }), signRule(owner, {}, admin.key), signRule(admin),
+    ];
+    for (const signed of wrong) expect((await call(owner, 'team.join.set', { ...asked, signed })).text).toContain('did not sign who may join');
+    expect(await value(owner, 'team.join.get')).toMatchObject({ organizations: [{ on: false }] });
+    // Turning it off takes no signature.
+    await letIn();
+    expect(await value(owner, 'team.join.set', { ...asked, on: false })).toMatchObject({ organizations: [{ on: false }] });
+  });
+
+  it('has nobody let in once whoever let the organization in is no Owner or Admin any more, until another one confirms it', async () => {
+    const admin = await browser();
+    await actAs(admin.deviceId, 'p-sam', 'admin');
+    await value(admin, 'team.join.set', joiningOn(admin, false, 'p-sam'));
+    expect((await joinAs({ id: MINA })).answer.status).toBe('in');
+    const { page } = await askAs({ id: THEO });
+    await runInDurableObject(vault(), (_instance, state) => { state.storage.sql.exec("UPDATE principals SET account_role = 'member' WHERE principal_id = 'p-sam'"); });
+    expect(await openGitSpace(owner)).toEqual([]);
+    const [asked] = await waitingFor(owner);
+    if (!asked) throw new Error('Theo waits');
+    expect((await call(owner, 'team.join.admit', { requestId: asked.requestId, admission: signAdmission(owner, asked) })).text).toContain('has to confirm joining from @crumbco first');
+    expect(await page.became()).toMatchObject({ status: 'waiting' });
+    expect(await needs()).toContain(`confirm-join:${ORGANIZATION}`);
+    await letIn();
+    expect(await needs()).not.toContain(`confirm-join:${ORGANIZATION}`);
+    await openGitSpace(owner);
+    expect(await page.became()).toMatchObject({ status: 'in' });
+  });
+
+  it('ends the second of two requests with one passkey, saying why', async () => {
+    hub.repositories[0]?.people.set(SAM, 'read');
+    await letIn();
+    const key = await softwareAuthenticator();
+    const pages: JoiningBrowser[] = [];
+    for (const id of [MINA, SAM]) {
+      const page = new JoiningBrowser();
+      await page.start();
+      await page.back({ id });
+      const may = await page.became();
+      if (may.status !== 'may') throw new Error(`${id} may join`);
+      await page.ask(key, may);
+      pages.push(page);
+    }
+    expect(await openGitSpace(owner)).toEqual([expect.objectContaining({ status: 'in' }), expect.objectContaining({ status: 'refused' })]);
+    expect(await Promise.all(pages.map((page) => page.became()))).toMatchObject([{ status: 'in' }, { status: 'refused', reason: 'passkey' }]);
+    expect(await waitingFor(owner)).toEqual([]);
+  });
+
+  it('asks GitHub once a minute at most for a page that reads its visit again and again', async () => {
+    await letIn();
+    let asked = 0;
+    network.use(http.all('https://api.github.com/*', () => { asked += 1; return undefined; }));
+    const page = new JoiningBrowser();
+    await page.start();
+    await page.back({ id: THEO });
+    expect((await page.became()).status).toBe('may');
+    const first = asked;
+    expect(first).toBeGreaterThan(0);
+    for (let read = 0; read < 10; read += 1) expect((await page.became()).status).toBe('may');
+    expect(asked).toBe(first);
+    // GitHub says something changed: it is asked again.
+    hub.members.delete(THEO);
+    await hub.tell('organization', { action: 'member_removed' });
+    expect(await page.became()).toMatchObject({ status: 'refused', reason: 'none' });
   });
 });
 
@@ -634,6 +714,54 @@ describe('whose account on GitHub is whose', () => {
     expect((await joinAs({ id: MINA })).answer).toMatchObject({ status: 'refused', reason: 'removed' });
   });
 
+  it.each([['renames before GitSpace asks GitHub', false], ['renames, and GitHub knows nobody by the former name', true]])('lets nobody new in while it can’t tell whom a removal keeps out, when somebody %s', async (_what, asksFirst) => {
+    await letIn();
+    const mina = await browser();
+    await actAs(mina.deviceId, 'p-mina', 'member');
+    hub.down = true;
+    await value(owner, 'people.remove', { principalId: 'p-mina', githubLogin: 'minasato' });
+    hub.down = false;
+    hub.person(MINA, 'mina-sato-2', 'Mina Sato');
+    if (asksFirst) {
+      await runInDurableObject(vault(), (_instance, state) => { state.storage.sql.exec('UPDATE team_leavings SET busy_until = 0'); });
+      await value(owner, 'people.left.list');
+    }
+    expect(await value(owner, 'team.join.get')).toMatchObject({ keptOut: [{ login: 'minasato', githubId: null, notFound: asksFirst }] });
+    expect((await joinAs({ id: MINA })).answer).toMatchObject({ status: 'waiting' });
+    const { page } = await askAs({ id: THEO });
+    expect(await openGitSpace(owner)).toEqual([]);
+    // Nor does anything a browser signs all the same.
+    for (const asked of await waitingFor(owner)) expect((await call(owner, 'team.join.admit', { requestId: asked.requestId, admission: signAdmission(owner, asked) })).ok).toBe(false);
+    expect(await needs()).toContain('kept-out:p-mina:minasato');
+    // An Admin says who she is there now: she stays out, and the others get in.
+    const admin = await browser();
+    await actAs(admin.deviceId, 'p-sam', 'admin');
+    expect((await call(admin, 'team.join.settle', { principalId: 'p-mina', login: 'minasato', correct: 'nobody-has-this' })).text).toContain('Nobody on GitHub is called nobody-has-this');
+    await value(admin, 'team.join.settle', { principalId: 'p-mina', login: 'minasato', correct: 'mina-sato-2' });
+    await openGitSpace(owner);
+    expect(await page.became()).toMatchObject({ status: 'in' });
+    expect(await joiner('mina-sato-2')).toBeUndefined();
+    expect(await value(owner, 'team.join.get')).toMatchObject({ keptOut: [{ login: 'mina-sato-2', githubId: MINA }] });
+    expect((await joinAs({ id: MINA })).answer).toMatchObject({ status: 'refused', reason: 'removed' });
+    expect(await auditOutbox()).toContainEqual(expect.objectContaining({ action: 'github.kept-out', actor: 'p-sam', subject: 'p-mina', detail: { login: 'minasato', correct: 'mina-sato-2' } }));
+  });
+
+  it('lets people in again once an Owner or Admin says nobody can tell whose the login was', async () => {
+    await letIn();
+    const ines = await browser();
+    await actAs(ines.deviceId, 'p-ines', 'member');
+    hub.down = true;
+    await value(owner, 'people.remove', { principalId: 'p-ines', githubLogin: 'ines-crumb' });
+    hub.down = false;
+    const settle = { principalId: 'p-ines', login: 'ines-crumb', correct: null };
+    const member = await browser();
+    await actAs(member.deviceId, 'p-sam', 'member');
+    expect((await call(member, 'team.join.settle', settle)).ok).toBe(false);
+    expect((await joinAs({ id: THEO })).answer.status).toBe('waiting');
+    await value(owner, 'team.join.settle', settle);
+    expect((await joinAs({ id: THEO })).answer.status).toBe('in');
+  });
+
   it('lets only an Owner let somebody who was removed join again', async () => {
     await letIn();
     const theo = await joined(THEO, 'theolind');
@@ -680,5 +808,21 @@ describe('objects from the release before', () => {
     await letIn();
     await joined(THEO, 'theolind');
     expect(await index().projectMembers(bakery)).toEqual(expect.arrayContaining([expect.objectContaining({ principalId: 'p-ines', roleId: 'viewer' })]));
+  });
+
+  it('keeps an organization let in before rules were signed, and lets nobody new in from it until somebody confirms it', async () => {
+    await letIn();
+    await runInDurableObject(vault(), (_instance, state) => {
+      state.storage.sql.exec('ALTER TABLE github_join_rules DROP COLUMN signed_rule');
+      state.storage.sql.exec('ALTER TABLE github_kept_out DROP COLUMN login_unfound');
+      new CredentialVaultDO(state, env);
+    });
+    const { page } = await askAs({ id: THEO });
+    expect(await openGitSpace(owner)).toEqual([]);
+    expect(await value(owner, 'team.join.get')).toMatchObject({ organizations: [{ on: true, confirmed: false }], keptOut: [] });
+    expect(await needs()).toContain(`confirm-join:${ORGANIZATION}`);
+    await letIn();
+    await openGitSpace(owner);
+    expect(await page.became()).toMatchObject({ status: 'in' });
   });
 });

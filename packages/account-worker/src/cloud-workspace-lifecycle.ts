@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { BaseDivergence, BaseReset, BaseRewriteCounts, CloudProjectOperation, CloudProjectSummary, CloudWorkspaceDefinition } from '@gitspace/protocol';
 import { cloudResourceId, GITSPACE_SOURCE_PROJECT_ROLE, NO_BASE_REWRITE, normalizeRemoteRepositoryUrl, projectRepositories } from '@gitspace/protocol';
 import { githubRepositoryOf } from '@gitspace/protocol/github';
+import { joinsByRepository } from '@gitspace/protocol/people-contract';
 import { whyAccount } from '@gitspace/protocol/teams';
 import type { RuntimeWorkspaceMutationArgumentsSchema } from '@gitspace/protocol/inspector-contract';
 import { artifactsRepositoryOf, workspaceLayoutOf, workspaceRepositories, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
@@ -670,23 +671,20 @@ async function runProjectArchive({ env, userId, authority, operation, advance }:
   await accountObject(env.USER_PROJECTS, userId).put(await authority.setProjectLifecycle(archiving.revision, 'archived'));
 }
 
-/** Queues restoring an archived project, asked by `by`. Where people who are not on the team could then join it with GitHub,
- * or GitHub doesn't say, only an Owner or Admin restores it: turning joining on showed them the active projects only. */
+/** Queues restoring an archived project, asked by `by`. An Owner or Admin lets people join it by its repository again, where
+ * they can join with GitHub; anybody else restores it only while nobody could who is not on the team, and an Owner or Admin
+ * accepted the repository before: turning joining on showed them the active projects only. */
 export async function restoreCloudProject(env: Env, userId: string, by: ProjectViewer, projectId: string, expectedRevision: number): Promise<CloudProjectOperation> {
   const authority = await requireProject(env, userId, projectId);
   const project = await requireProjectAt(authority, projectId, expectedRevision);
   if (project.lifecycle !== 'archived' && project.lifecycle !== 'restoring') throw new Error(`Project ${projectId} is ${project.lifecycle}; only an archived project can be restored`);
-  if (whyAccount(by.accountRole, 'account.team') !== null) {
-    const kept = await acrossRelease(() => accountObject(env.GITHUB_APP, userId).whatKeepsFromRestoring(project));
-    if (kept !== null) throw new Error(`Only an Owner or Admin can restore ${project.name} now${kept.deciders.length ? `: ask ${kept.deciders.join(', ')}` : ''}. ${couldJoinText(project.name, kept.people)}`);
+  const github = accountObject(env.GITHUB_APP, userId);
+  if (whyAccount(by.accountRole, 'account.team') === null) await acrossRelease(() => github.acceptRepositories(projectId, by.principalId));
+  else {
+    const kept = await acrossRelease(() => github.whatKeepsFromRestoring(project));
+    if (kept !== null) throw new Error(`Only an Owner or Admin can restore ${project.name} now${kept.deciders.length ? `: ask ${kept.deciders.join(', ')}` : ''}. ${joinsByRepository(project.name, kept)}`);
   }
   return queueOperation(authority, { projectId, workspaceId: null, kind: 'project.restore', steps: labelled(['Restore workspaces', 'Restore project']), summary: project.name });
-}
-
-/** Who could join a project with GitHub after a change to it, `people` of them; null when GitHub did not say. */
-function couldJoinText(project: string, people: number | null): string {
-  if (people === null) return `GitHub didn’t say who could then join ${project}.`;
-  return `${people === 1 ? '1 person who isn’t' : `${people} people who aren’t`} on the team could then join ${project} with GitHub.`;
 }
 
 /** Every workspace object accepts writes again before the project turns active, so an interrupted restore stays
@@ -738,24 +736,25 @@ async function runProjectSetBaseBranch({ env, userId, authority, operation, requ
   await accountObject(env.SPACE_AUTHORITY, `${userId}:${projectId}`).runtimeSetBaseBranch({ projectId, workspaceId: projectId }, project.revision, baseBranch);
 }
 
-/** `by` points a project at `repositoryUrl` (a fork, a moved repository). Where people who are not on the team could then join
- * the project with GitHub, or GitHub doesn't say, and `by` is no Owner or Admin, that waits for one of them
- * (`github-repository-changes.ts`): the project stays as it is, and this throws what waits. */
+/** `by` points a project at `repositoryUrl` (a fork, a moved repository). When `by` is no Owner or Admin and the repository
+ * belongs to an organization whose members can join with GitHub, or GitHub doesn't say whose it is, that waits for one of
+ * them (`github-repository-changes.ts`): the project stays as it is, and this throws what waits. */
 export async function setCloudProjectRepository(env: Env, userId: string, by: ProjectViewer, input: { projectId: string; expectedRevision: number; repositoryUrl: string }): Promise<CloudProjectSummary> {
   const project = await requireProjectAt(await requireProject(env, userId, input.projectId), input.projectId, input.expectedRevision);
   const repositoryUrl = normalizeRemoteRepositoryUrl(input.repositoryUrl);
-  if (project.lifecycle !== 'active' || whyAccount(by.accountRole, 'account.team') === null) return moveProjectRepository(env, userId, project, repositoryUrl);
-  const { number, waits } = await acrossRelease(() => accountObject(env.GITHUB_APP, userId).askRepositoryChange(project, repositoryUrl, by.principalId));
-  if (waits === null) return moveProjectRepository(env, userId, project, repositoryUrl, number);
+  if (whyAccount(by.accountRole, 'account.team') === null) return moveProjectRepository(env, userId, project, repositoryUrl, null, by.principalId);
+  const waits = project.lifecycle === 'active' ? await acrossRelease(() => accountObject(env.GITHUB_APP, userId).askRepositoryChange(project, repositoryUrl, by.principalId)) : null;
+  if (waits === null) return moveProjectRepository(env, userId, project, repositoryUrl, null, null);
   const repository = githubRepositoryOf(repositoryUrl) ?? repositoryUrl;
-  throw new Error(`${project.name} keeps its repository for now: using ${repository} waits for an Owner or Admin${waits.deciders.length ? ` (${waits.deciders.join(', ')})` : ''}. ${couldJoinText(project.name, waits.people)} They find it in Needs you.`);
+  throw new Error(`${project.name} keeps its repository for now: using ${repository} waits for an Owner or Admin${waits.deciders.length ? ` (${waits.deciders.join(', ')})` : ''}. ${joinsByRepository(project.name, waits)} They find it in Needs you.`);
 }
 
 /** The project's origin moves to `repositoryUrl`; its workspaces keep their branches and the base space reads from the new
  * origin from now on. A project repository the old origin's base branch never reached holds nothing, so it is discarded
  * first and the next import fills a new one from the new origin; one holding any ref is kept. The new origin is read at
- * once, as Check origin would. `number`: GitHub's number of that repository, where somebody decided by it. */
-export async function moveProjectRepository(env: Env, userId: string, project: CloudProjectSummary, repositoryUrl: string, number: number | null = null): Promise<CloudProjectSummary> {
+ * once, as Check origin would. `number`: GitHub's number of that repository, where somebody decided by it. `by`: the Owner or
+ * Admin who chose it, so people may join by it; null for anybody else. */
+export async function moveProjectRepository(env: Env, userId: string, project: CloudProjectSummary, repositoryUrl: string, number: number | null, by: string | null): Promise<CloudProjectSummary> {
   const projectId = project.id;
   const authority = await requireProject(env, userId, projectId);
   if (project.lifecycle === 'active' && repositoryUrl !== project.repositoryReference) await new ArtifactsCodeStore(env.ARTIFACTS).discardEmptyProject(projectCode(projectId));
@@ -763,7 +762,7 @@ export async function moveProjectRepository(env: Env, userId: string, project: C
   const before = project.repositoryReference === null ? null : githubRepositoryOf(project.repositoryReference);
   const now = updated.repositoryReference === null ? null : githubRepositoryOf(updated.repositoryReference);
   // Another address of the same name (SSH for HTTPS) is the repository the project had, whatever has that name now.
-  await accountObject(env.GITHUB_APP, userId).projectRepositoriesSet(projectId, now === null || now.toLowerCase() === before?.toLowerCase() ? [] : [now], number).catch((error: unknown) => {
+  await accountObject(env.GITHUB_APP, userId).projectRepositoriesSet(projectId, now === null || now.toLowerCase() === before?.toLowerCase() ? [] : [now], number, by).catch((error: unknown) => {
     console.warn(JSON.stringify({ event: 'project_repository_joiners_unread', projectId, message: error instanceof Error ? error.message : String(error) }));
   });
   await refreshProjectRemote(env, userId, projectId).catch((error: unknown) => {

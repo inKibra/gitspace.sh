@@ -11,14 +11,20 @@ import { useViewer } from './SynchronizationProvider.js';
 /** Somebody who could not be let in, such as while GitHub does not answer, is tried again after this. */
 const AGAIN_MS = 60_000;
 
-/** Signs for everybody who waits; answers whether somebody is left waiting. */
+/** Signs for everybody who waits, where an Owner or Admin signed that they join (`signJoinAdmission`), and not while GitSpace
+ * has nobody let in (`held`); answers whether somebody is left whom trying again may let in. */
 async function letIn(): Promise<boolean> {
   const waiting = await rpcClient.team.join.waiting({});
   if (waiting.status === 'error') throw waiting.error;
-  if (!waiting.value.open) return false;
+  const { open, held, requests, proof } = waiting.value;
+  if (!open || held || requests.length === 0) return false;
+  const people = await rpcClient.people.list({});
+  if (people.status === 'error') throw people.error;
   let left = false;
-  for (const asked of waiting.value.requests) {
-    const admitted = await rpcClient.team.join.admit({ requestId: asked.requestId, admission: await signJoinAdmission(asked) });
+  for (const asked of requests) {
+    const admission = await signJoinAdmission(asked, proof, people.value);
+    if (admission === null) continue;
+    const admitted = await rpcClient.team.join.admit({ requestId: asked.requestId, admission });
     if (admitted.status === 'ok') continue;
     left = true;
     console.error('Letting in somebody who joins with GitHub failed', admitted.error);

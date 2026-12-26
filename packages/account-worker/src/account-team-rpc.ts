@@ -19,9 +19,9 @@ import {
 } from '@gitspace/protocol/rpc-contract';
 import { DEFAULT_PROJECT_ROLES, isProjectAction, whyAccount, whyChangeMemberRole, whyMembers, type AccountRole } from '@gitspace/protocol/teams';
 import { botRoleRefusal, defaultBotEmail } from '@gitspace/protocol/bots';
-import { GitHubLoginSchema } from '@gitspace/protocol/github';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import { accountObject, principalObject } from './account-objects.js';
+import { typedLogin } from './github-access.js';
 import { acrossRelease } from './release-worker.js';
 import { removePairedMachine, type CredentialVaultResult, type InviteProject, type TeamActor } from './application.js';
 import type { ProjectViewer } from './project-authority.js';
@@ -178,9 +178,8 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
   /** Whom `login` names on GitHub now, for keeping them out; its number null when GitHub does not answer, which it is asked
    * again. Refused when nobody has it. */
   const namedOnGitHub = async (login: string | undefined): Promise<{ login: string; id: number | null } | null> => {
-    const named = login?.trim().replace(/^@/u, '');
-    if (!named) return null;
-    if (!GitHubLoginSchema.safeParse(named).success) throw new Error('A GitHub login has letters, digits and hyphens, at most 39');
+    if (!login?.trim()) return null;
+    const named = typedLogin(login);
     const id = await acrossRelease(() => accountObject(env.GITHUB_APP, userId).accountNumber(named)).catch((error: unknown) => {
       console.error(JSON.stringify({ event: 'github_login_unread', message: message(error) }));
       return undefined;

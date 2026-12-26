@@ -6,8 +6,8 @@ import { z } from 'zod';
 import { accountObject, principalObject } from './account-objects.js';
 import type { TeamActor } from './application.js';
 import { base64url } from './github-api.js';
-import { hasSingleSignOn, isMember, memberNames, organizationMembers, personNumbered, repositoryUse, repositoryUses, type GitHubPerson, type GitHubRead } from './github-access.js';
-import { JOIN_WAIT_MS, type GitHubIdentity, type Joiner, type JoinRule, type NewsProject } from './github-joiners.js';
+import { hasSingleSignOn, isMember, memberNames, organizationMembers, personNumbered, repositoryUse, repositoryUses, typedLogin, type GitHubPerson, type GitHubRead } from './github-access.js';
+import { JOIN_WAIT_MS, type GitHubIdentity, type Joiner, type JoinRule, type JoinStanding, type NewsProject } from './github-joiners.js';
 import { leaveProject, leaveTeam } from './leaving.js';
 import { acrossRelease } from './release-worker.js';
 
@@ -40,6 +40,8 @@ const EVENTS_SETTLE_MS = 5_000;
 /** Signing in waits this long for GitHub, then goes on: the person is on the team, and the next look decides. */
 const SIGN_IN_WAIT_MS = 8_000;
 const PENDING_RETRY_MS = 30_000;
+/** What GitHub says of somebody who may want to join holds for this long, for the pages that ask about them. */
+const SAID_KEPT_MS = 60_000;
 /** What a visit's answer is tied to the browser with. */
 export const JOIN_COOKIE = '__Host-gitspace-join';
 /** A visit started, with the cookie's value and where on GitHub to go; or why not: joining is off, or this client started
@@ -69,6 +71,15 @@ export interface GitHubJoiningHost {
   /** The repository GitHub answers `name` with now: its number, null when GitSpace can't see it; where GitSpace reads it, null
    * when no installation covers it; and whose it is. */
   find(name: string): Promise<{ number: number | null; place: RepositoryPlace | null; owner: string }>;
+  /** The number of the account called `login`; null when nobody on GitHub is. Throws when GitHub does not answer. */
+  accountNumber(login: string): Promise<number | null>;
+  /** Whether an Owner or Admin accepted that people join a project by the repository numbered so; accepting it for the
+   * repositories projects have now; and that one nobody accepted belongs to an organization that is let in, or that the
+   * organization is let in no more (`RepositoryChanges`). */
+  accepted(projectId: string, number: number): boolean;
+  accept(projectIds: readonly string[], by: string): Promise<void>;
+  entered(projectId: string, url: string, organization: string): void;
+  stopped(organization: string): void;
   /** `owner`: whose own account on GitHub the App is, null for an organization's. */
   app(): { clientId: string; name: string; settingsUrl: string; owner: string | null } | null;
   /** Whether the App itself asks for the Members permission. */
@@ -81,8 +92,8 @@ export interface GitHubJoiningHost {
 export interface NumberedRepository { name: string; number: number | null }
 /** Where GitSpace reads a repository: its installation there, its name now and its number. */
 export interface RepositoryPlace { installationId: number; repository: string; number: number }
-/** `repositories`: null for one that is not on GitHub. */
-interface JoinProject { id: string; name: string; repositories: (NumberedRepository | null)[] }
+/** `url`: where its first repository is, as the project keeps it. `repositories`: null for one that is not on GitHub. */
+interface JoinProject { id: string; name: string; url: string | null; repositories: (NumberedRepository | null)[] }
 type Place = { projectId: string; roleId: 'contributor' | 'viewer' | null };
 /** What GitHub gives one person: their login now, the organization they are here by, null when they are in none that
  * counts, and their place in each project GitSpace can see every repository of. */
@@ -91,6 +102,8 @@ type Refused = Extract<JoinAnswer, { status: 'refused' }>;
 type JoinedProjects = Extract<JoinAnswer, { status: 'in' }>['projects'];
 /** Somebody may join by `rule`, with `places`; `names`: the projects' names. */
 interface May { status: 'may'; rule: JoinRule; rules: readonly JoinRule[]; look: Look; places: Place[]; names: ReadonlyMap<string, string> }
+/** What the team knows of somebody who may want to join, who may now, and which projects there are. */
+interface Known { rules: readonly JoinRule[]; standing: JoinStanding; projects: readonly JoinProject[] }
 
 /** One look at GitHub: each thing asked once. `lists`: whole lists, for a look at everybody; otherwise single people. */
 class Look {
@@ -144,10 +157,15 @@ class Look {
     return repositoryUse(await this.host.read(place.installationId, false), place.number, person);
   }
 
-  /** Every repository of `project`, where GitSpace sees it; null when it can't see one. */
-  async repositoriesOf(project: JoinProject, organization: InstalledOrganization): Promise<RepositoryPlace[] | null> {
+  /** Every repository of `project`, where GitSpace sees it; null when it can't see one. With `letIn`, whether `organization`'s
+   * members can join, also null while one of them there waits for an Owner or Admin to accept it, which they are told. */
+  async repositoriesOf(project: JoinProject, organization: InstalledOrganization, letIn: boolean): Promise<RepositoryPlace[] | null> {
     const places = await Promise.all(project.repositories.map((repository) => repository === null ? null : this.locate(project, repository, organization)));
-    return places.length === 0 || places.some((place) => place === null) ? null : places.flatMap((place) => place ?? []);
+    const seen = places.flatMap((place) => place ?? []);
+    if (seen.length === 0 || seen.length < places.length) return null;
+    if (!letIn || seen.every((place) => place.installationId !== organization.installationId || this.host.accepted(project.id, place.number))) return seen;
+    this.host.entered(project.id, project.url ?? '', organization.login);
+    return null;
   }
 
   /** Whether `project` has a repository in `organization`. */
@@ -174,6 +192,7 @@ function stronger(left: Place['roleId'], right: Place['roleId']): Place['roleId'
 function refusalOf(code: string): JoinRefusal | null {
   if (code === 'JOIN_MEMBER') return 'member';
   if (code === 'JOIN_REMOVED') return 'removed';
+  if (code === 'PASSKEY_EXISTS') return 'passkey';
   return code === 'JOIN_OFF' ? 'off' : null;
 }
 
@@ -192,6 +211,8 @@ export class GitHubJoining {
   private readonly looking = new Map<number, Promise<void>>();
   /** When a person whose projects could not be applied is tried again. */
   private readonly pendingTried = new Map<string, number>();
+  /** What GitHub said of somebody who may want to join, by their number there; memory only. */
+  private readonly said = new Map<number, { until: number; by: string; answer: Promise<May | Refused> }>();
   constructor(private readonly host: GitHubJoiningHost) {}
 
   private get vault() {
@@ -203,7 +224,7 @@ export class GitHubJoining {
 
   private async projects(): Promise<JoinProject[]> {
     const [projects, numbers] = await Promise.all([this.index.list('active'), this.index.repositoryNumbers()]);
-    return projects.map((project) => ({ id: project.id, name: project.name, repositories: projectRepositories(project).map((entry) => {
+    return projects.map((project) => ({ id: project.id, name: project.name, url: project.repositoryReference, repositories: projectRepositories(project).map((entry) => {
       const name = entry.url === null ? null : githubRepositoryOf(entry.url);
       return name === null ? null : { name, number: numbers.find((kept) => kept.projectId === project.id && kept.repository === name.toLowerCase())?.number ?? null };
     }) }));
@@ -286,7 +307,7 @@ export class GitHubJoining {
     if (visit.identity_json === null) { end(); return refusal(visit.cancelled === 1 ? 'cancelled' : 'unreachable'); }
     const identity = IdentitySchema.parse(JSON.parse(visit.identity_json));
     let may: May | Refused;
-    try { may = await this.may(identity); }
+    try { may = await this.recently(identity); }
     catch (error) {
       console.error(JSON.stringify({ event: 'github_join_unread', message: error instanceof Error ? error.message : String(error) }));
       return refusal('unreachable', identity.login);
@@ -324,12 +345,12 @@ export class GitHubJoining {
   }
 
   /** Lets in somebody who asked, once GitHub says again that they may join, with what the browser of `actor` signed.
-   * Throws, and they go on waiting, when GitHub does not answer. */
+   * Throws, and they go on waiting, when GitHub does not answer, or an Owner or Admin has something to settle first. */
   async letIn(input: { requestId: string; signed: string }, actor: TeamActor): Promise<'in' | 'refused'> {
     const asked = await this.vault.githubJoinAsked(input.requestId);
     if (asked?.state !== 'waiting') return asked?.state === 'in' ? 'in' : 'refused';
     const { identity } = asked;
-    const may = await this.may(identity);
+    const may = await this.may(identity, await this.known(identity));
     if (may.status === 'refused') { await this.vault.endGitHubJoin(input.requestId, may); return 'refused'; }
     const { rule } = may;
     const admitted = await this.vault.admitGitHubJoiner({ ...input, organizationId: rule.organizationId, writers: rule.writers, actor });
@@ -349,13 +370,33 @@ export class GitHubJoining {
     return 'in';
   }
 
+  /** What the team knows of somebody who may want to join: on it, kept out, or new; the rules and the projects now. */
+  private async known(identity: GitHubIdentity): Promise<Known> {
+    const [rules, [standing = 'free'], projects] = await Promise.all([this.vault.githubJoinRules(), this.vault.githubJoinStandings([identity]), this.projects()]);
+    return { rules, standing, projects };
+  }
+
+  /** `may`, as GitHub answered in the last minute while the team knew the same of them: a page reads what became of its
+   * visit as often as it likes. */
+  private async recently(identity: GitHubIdentity): Promise<May | Refused> {
+    const known = await this.known(identity);
+    const by = JSON.stringify([identity.login, known]);
+    const now = Date.now();
+    for (const [id, kept] of this.said) if (kept.until <= now) this.said.delete(id);
+    const said = this.said.get(identity.id);
+    if (said?.by === by) return said.answer;
+    const asked = { until: now + SAID_KEPT_MS, by, answer: this.may(identity, known) };
+    this.said.set(identity.id, asked);
+    asked.answer.catch(() => { if (this.said.get(identity.id) === asked) this.said.delete(identity.id); });
+    return asked.answer;
+  }
+
   /** Whether GitHub and this team let `identity` join now, and by which rule. */
-  private async may(identity: GitHubIdentity): Promise<May | Refused> {
-    const [rules, [standing]] = await Promise.all([this.vault.githubJoinRules(), this.vault.githubJoinStandings([identity])]);
+  private async may(identity: GitHubIdentity, { rules, standing, projects }: Known): Promise<May | Refused> {
     if (standing === 'member' || this.host.app()?.owner?.toLowerCase() === identity.login.toLowerCase()) return refusal('member', identity.login);
     const open = rules.filter((rule) => rule.on);
     if (open.length === 0) return refusal('off', identity.login);
-    const look = new Look(this.host, await this.projects(), false);
+    const look = new Look(this.host, projects, false);
     let inside: string | null = null;
     let reads = false;
     let ownSignIn: string | null = null;
@@ -367,9 +408,9 @@ export class GitHubJoining {
       if (standing === 'removed') return refusal('removed', identity.login, organization.login, await this.owners());
       if (await look.singleSignOn(organization)) { ownSignIn ??= organization.login; continue; }
       inside ??= organization.login;
-      const places = await this.places(look, organization, person, rule.writers, new Set());
+      const places = await this.places(look, organization, person, rule, new Set());
       if (places.some((place) => place.roleId !== null)) return { status: 'may', rule, rules, look, places, names: new Map(look.projects.map((project) => [project.id, project.name])) };
-      reads ||= rule.writers && (await this.places(look, organization, person, false, new Set())).some((place) => place.roleId !== null);
+      reads ||= rule.writers && (await this.places(look, organization, person, { on: true, writers: false }, new Set())).some((place) => place.roleId !== null);
     }
     if (inside === null) return ownSignIn === null ? refusal('none', identity.login) : refusal('single-sign-on', identity.login, ownSignIn, await this.owners());
     return refusal(reads ? 'read-only' : 'no-project', identity.login, inside, await this.owners());
@@ -420,15 +461,16 @@ export class GitHubJoining {
   // ── What GitHub gives somebody ──
 
   /** `person`'s place in each project with a repository in `organization`, and in `also`, whose every repository GitSpace
-   * sees. One it can't see all of is left out: nobody gets it, and nobody who has it loses it. */
-  private async places(look: Look, organization: InstalledOrganization, person: GitHubPerson, writers: boolean, also: ReadonlySet<string>): Promise<Place[]> {
+   * sees and somebody accepted, by `rule` (none: joining was never on there). One it can't see all of, or that waits for an
+   * Owner or Admin, is left out: nobody gets it, and nobody who has it loses it. */
+  private async places(look: Look, organization: InstalledOrganization, person: GitHubPerson, rule: Pick<JoinRule, 'on' | 'writers'> | undefined, also: ReadonlySet<string>): Promise<Place[]> {
     const places: Place[] = [];
     for (const project of look.projects) {
       if (!also.has(project.id) && !await look.touches(project, organization)) continue;
-      const repositories = await look.repositoriesOf(project, organization);
+      const repositories = await look.repositoriesOf(project, organization, rule?.on ?? false);
       if (repositories === null) continue;
       const uses = await Promise.all(repositories.map((repository) => look.use(repository, person)));
-      places.push({ projectId: project.id, roleId: githubProjectRole(uses, writers) });
+      places.push({ projectId: project.id, roleId: githubProjectRole(uses, rule?.writers ?? false) });
     }
     return places;
   }
@@ -447,7 +489,7 @@ export class GitHubJoining {
     for (const id of considered) {
       const organization = id === joiner.organizationId ? own : await look.organization(id);
       if (organization === null || !await look.includes(organization, listed)) continue;
-      const places = await this.places(look, organization, listed, rules.find((rule) => rule.organizationId === id)?.writers ?? false, held);
+      const places = await this.places(look, organization, listed, rules.find((rule) => rule.organizationId === id), held);
       // Another organization keeps somebody only by what it would let them join with.
       if (id !== joiner.organizationId && by === null && !places.some((place) => place.roleId !== null)) continue;
       by ??= organization;
@@ -509,12 +551,14 @@ export class GitHubJoining {
   /** GitHub says something changed in the organization `login` names, or in one of its repositories: it is looked at in a
    * moment. */
   async changed(installationId: number): Promise<void> {
+    this.said.clear();
     const organization = (await this.host.organizations()).find((candidate) => candidate.installationId === installationId);
     if (organization) await this.soon(organization.id);
   }
 
   /** A project's repositories changed here, so who gets it did. */
   async projectsChanged(): Promise<void> {
+    this.said.clear();
     for (const { organization_id: id } of this.host.sql.exec<{ organization_id: number }>('SELECT organization_id FROM github_join_checks').toArray()) await this.soon(id);
   }
 
@@ -591,7 +635,7 @@ export class GitHubJoining {
       const ownSignIn = organization.members && await look.singleSignOn(organization).catch(() => false);
       return {
         organizationId: organization.id, login: organization.login, installationId: organization.installationId, state: !organization.members ? 'approval' : ownSignIn ? 'single-sign-on' : touched ? 'ready' : 'no-projects',
-        appAsks, kept: false, on: rule?.on ?? false, writers: rule?.writers ?? false, joined: joined(organization.id),
+        appAsks, kept: false, on: rule?.on ?? false, writers: rule?.writers ?? false, confirmed: rule?.confirmed ?? false, joined: joined(organization.id),
       };
     }));
     const gone = new Map(joiners.filter((joiner) => !organizations.some((organization) => organization.id === joiner.organizationId)).map((joiner) => [joiner.organizationId, joiner.organization]));
@@ -599,7 +643,7 @@ export class GitHubJoining {
       app: app === null ? null : { name: app.name, settingsUrl: app.settingsUrl },
       organizations: [...shown, ...[...gone].map(([id, login]): JoinOrganization => {
         const rule = rules.find((candidate) => candidate.organizationId === id);
-        return { organizationId: id, login, installationId: null, state: 'uninstalled', appAsks, kept: rule?.kept ?? false, on: rule?.on ?? false, writers: rule?.writers ?? false, joined: joined(id) };
+        return { organizationId: id, login, installationId: null, state: 'uninstalled', appAsks, kept: rule?.kept ?? false, on: rule?.on ?? false, writers: rule?.writers ?? false, confirmed: rule?.confirmed ?? false, joined: joined(id) };
       })],
       ...await this.vault.githubJoinShown(),
     };
@@ -678,7 +722,7 @@ export class GitHubJoining {
       if (found.some((entry) => entry !== null && entry.place === null && entry.owner.toLowerCase() === organization.login.toLowerCase())) throw new Error(`GitSpace can’t see a repository in @${organization.login}`);
       const seen = found.flatMap((entry) => entry?.place ?? []);
       const after = seen.length === found.length && seen.some((place) => place.installationId === organization.installationId) ? seen : null;
-      const before = current && await look.touches(current, organization) ? await look.repositoriesOf(current, organization) : null;
+      const before = current && await look.touches(current, organization) ? await look.repositoriesOf(current, organization, true) : null;
       const members = [...(await look.members(organization)).values()];
       const standings = await this.vault.githubJoinStandings(members);
       const called = await memberNames(await this.host.read(organization.installationId, true), organization.login);
@@ -694,21 +738,42 @@ export class GitHubJoining {
     return { number: found[0]?.number ?? null, people: people.sort((left, right) => (left.name ?? left.login).localeCompare(right.name ?? right.login)) };
   }
 
+  /** The organization that is let in and has one of `project`'s repositories, with its first at `repositoryUrl`; null when none
+   * has. Whoever could join by it now does not matter here. Throws while GitHub doesn't say. */
+  async letInBy(project: CloudProjectSummary, repositoryUrl: string | null): Promise<string | null> {
+    const rules = this.host.app() === null ? [] : (await this.vault.githubJoinRules()).filter((rule) => rule.on);
+    if (rules.length === 0) return null;
+    const names = projectRepositories(project).map((entry, position) => position === 0 ? repositoryUrl : entry.url).flatMap((url) => (url === null ? null : githubRepositoryOf(url)) ?? []);
+    const [found, organizations] = await Promise.all([Promise.all(names.map((name) => this.host.find(name))), this.host.organizations()]);
+    for (const rule of rules) {
+      const installed = organizations.find((organization) => organization.id === rule.organizationId);
+      const login = installed?.login ?? rule.organization;
+      if (found.some(({ place, owner }) => owner.toLowerCase() === login.toLowerCase() || (place !== null && place.installationId === installed?.installationId))) return login;
+    }
+    return null;
+  }
+
   /** Turns joining on or off, or changes who may, as `actor`. An organization is let in only while GitSpace can see who is
-   * in it, and never one with its own sign-in, which GitSpace can't check. */
-  async set(input: { organizationId: number; on: boolean; writers: boolean }, actor: TeamActor): Promise<JoinState> {
+   * in it, and never one with its own sign-in, which GitSpace can't check. The projects with a repository there, which
+   * `actor` was shown with who gets them, let people in by it from then on (`RepositoryChanges.accept`). */
+  async set(input: { organizationId: number; on: boolean; writers: boolean; signed: string | null }, actor: TeamActor): Promise<JoinState> {
     const rules = await this.vault.githubJoinRules();
     let login = rules.find((rule) => rule.organizationId === input.organizationId)?.organization ?? null;
+    const shown: string[] = [];
     if (input.on) {
-      const look = new Look(this.host, [], false);
+      const look = new Look(this.host, await this.projects(), false);
       const organization = await look.organization(input.organizationId);
       if (organization === null) throw new Error('This organization has not approved GitSpace’s Members permission, so nobody can join from it yet');
       if (await look.singleSignOn(organization)) throw new Error(`@${organization.login} has its own sign-in (SAML). GitSpace can’t check it, so nobody can join from there. Invite people instead.`);
       login = organization.login;
+      for (const project of look.projects) if (await look.touches(project, organization)) shown.push(project.id);
     }
     if (login === null) throw new Error('Nobody can join from this organization now');
     const set = await this.vault.setGitHubJoin({ ...input, organization: login, actor });
     if (set.status === 'error') throw new Error(set.error.message);
+    if (input.on) await this.host.accept(shown, actor.principalId);
+    else this.host.stopped(login);
+    this.said.clear();
     return this.state();
   }
 
@@ -716,6 +781,16 @@ export class GitHubJoining {
   async letBack(input: { principalId: string; login: string }, actor: TeamActor): Promise<JoinState> {
     const back = await this.vault.letGitHubBack({ ...input, actor });
     if (back.status === 'error') throw new Error(back.error.message);
+    return this.state();
+  }
+
+  /** An Owner or Admin says who somebody they can't be kept out by number is on GitHub (`correct`), or that nobody can. */
+  async settle(input: { principalId: string; login: string; correct: string | null }, actor: TeamActor): Promise<JoinState> {
+    const login = input.correct === null ? null : typedLogin(input.correct);
+    const id = login === null ? null : await this.host.accountNumber(login);
+    if (login !== null && id === null) throw new Error(`Nobody on GitHub is called ${login}. Check their login.`);
+    const settled = await this.vault.settleGitHubKeptOut({ principalId: input.principalId, login: input.login, correct: login === null || id === null ? null : { id, login }, actor });
+    if (settled.status === 'error') throw new Error(settled.error.message);
     return this.state();
   }
 

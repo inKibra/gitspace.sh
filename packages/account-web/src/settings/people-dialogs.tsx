@@ -6,7 +6,7 @@ import { Button } from '@gitspace/ui';
 import type { ReactNode } from 'react';
 import { rpcClient } from '../rpc-client.js';
 import { AddMemberDialog, CancelInviteDialog, CreateBotDialog, DomainsDialog, InviteDialog, LostDeviceDialog, NewLinkDialog, OffProjectDialog, RemovePersonDialog, SignInLinkDialog, TeamRoleDialog } from './people-flows.js';
-import { InstallAgain, JoinDialog, JoinFixDialog, JoinOffDialog, LetBackDialog, LetInDialog } from './people-join.js';
+import { InstallAgain, JoinDialog, JoinFixDialog, JoinOffDialog, LetBackDialog, LetInDialog, SettleKeptOutDialog } from './people-join.js';
 import { DeleteStoredDialog, KeepAutomationDialog, LeftMachineGiveDialog, LeftMachineRemoveDialog, LeftWorkspacesDialog, PickLeadDialog, type PausedAutomation } from './people-left.js';
 import { giveBot } from './people-panel.js';
 import { SettleRepositoryDialog } from './people-repositories.js';
@@ -27,7 +27,7 @@ export type PeopleFlow =
   | { kind: 'create-bot'; name: string }
   /** `role` null makes one. */
   | { kind: 'role'; role: ProjectRoleView | null } | { kind: 'delete-role'; role: ProjectRoleView }
-  | { kind: 'join' | 'join-off' | 'join-fix'; organization: JoinOrganization } | { kind: 'let-back'; kept: KeptOut } | { kind: 'let-in'; asked: JoinState['waiting'][number] }
+  | { kind: 'join' | 'join-off' | 'join-fix'; organization: JoinOrganization } | { kind: 'let-back' | 'settle-kept-out'; kept: KeptOut } | { kind: 'let-in'; asked: JoinState['waiting'][number] }
   | { kind: 'settle-repository'; changed: ChangedRepository } | { kind: 'decide-repository'; change: WaitingRepositoryChange }
   | { kind: 'keep-automation'; paused: PausedAutomation }
   | { kind: 'left-machine-remove'; machine: LeftBehind['machines'][number] } | { kind: 'left-machine-give'; machine: LeftBehind['machines'][number]; name: string }
@@ -65,6 +65,7 @@ export function PeopleDialog({ scene, flow, onFlow, onClose }: { scene: PeopleSc
     case 'join-off': return <JoinOffDialog {...shared} organization={flow.organization} />;
     case 'join-fix': return <JoinFixDialog {...shared} organization={flow.organization} />;
     case 'let-back': return <LetBackDialog {...shared} kept={flow.kept} />;
+    case 'settle-kept-out': return <SettleKeptOutDialog {...shared} kept={flow.kept} />;
     case 'let-in': return <LetInDialog {...shared} asked={flow.asked} />;
     case 'settle-repository': return <SettleRepositoryDialog {...shared} changed={flow.changed} />;
     case 'decide-repository': return <DecideRepositoryDialog {...shared} change={flow.change} />;
