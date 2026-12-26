@@ -100,7 +100,7 @@ it('lists every machine for Owners and Admins under Team, with whose it is, and 
   for (const accountRole of ['owner', 'admin'] satisfies AccountRole[]) {
     await render({ machineViewer: { principalId: 'maya', accountRole } });
     expect(listed(), accountRole).toEqual(['build-box', 'mayas-laptop', 'minas-laptop', 'sams-desk']);
-    expect([...container.querySelectorAll('[data-item]')].map((row) => row.children[1]?.textContent)).toEqual(['The team', 'You', 'Mina', 'Sam']);
+    expect([...container.querySelectorAll('[data-item]')].map((row) => row.children[1]?.textContent)).toEqual(['Team', 'Yours', 'Mina’s', 'Sam’s']);
     await render({ whose: 'yours', machineViewer: { principalId: 'maya', accountRole } });
     expect(listed(), accountRole).toEqual(['mayas-laptop']);
   }

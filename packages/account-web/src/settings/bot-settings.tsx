@@ -211,6 +211,6 @@ function BotMachines({ bot, client, heading, machines }: { bot: PersonView; clie
       {usable.length > MACHINES_SHOWN ? <div><Button variant="ghost" size="compact" aria-expanded={all} onClick={() => setAll((now) => !now)}>{all ? 'Show fewer' : `Show all ${usable.length}`}</Button></div> : null}
     </>}
     <Note>{placement('the one chosen here')}</Note>
-    <Note>To give {name} a machine of its own, open one under Machines and choose Give to….</Note>
+    <Note>To give {name} a machine of its own, open one under Machines and choose “Give to…”.</Note>
   </div></SettingsCanvas>;
 }

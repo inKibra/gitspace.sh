@@ -11,7 +11,7 @@ import type { MachineRun } from '../machine-runs.js';
 import { rpcClient } from '../rpc-client.js';
 import type { SettingsMachineView, SettingsPageProps } from '../SettingsPage.js';
 import { AddComputer } from './add-computer.js';
-import { Callout, ChoiceCards, Facts, Field, FlowDialog, FlowError, Hint, refusalOf, Summary } from './team-kit.js';
+import { Callout, ChoiceCards, Facts, Field, FlowDialog, FlowError, Hint, refusalOf, RowField, Summary } from './team-kit.js';
 
 /** The calls that change machines, and what their dialogs show. */
 export type MachineCalls = Pick<SettingsPageProps, 'machines' | 'onUpdateMachine' | 'onSetMachineAgentAttach' | 'onCreateSandbox' | 'onControlMachine' | 'onDestroyMachine' | 'onRemoveMachine' | 'cloudImages' | 'cloudImageDefault' | 'onChangeCloudImage' | 'onRecoverCloudImage' | 'onSetCloudImageDefault' | 'machineViewer' | 'machinePeople' | 'onSetMachineOwner'>;
@@ -73,6 +73,13 @@ function WorkspacesOn({ runs }: { runs: readonly NamedRun[] }) {
   return <Facts title={`${runs.length} ${runs.length === 1 ? 'workspace' : 'workspaces'} on it`} items={runs.length > named.length ? [...named, `and ${runs.length - named.length} more`] : named} />;
 }
 const NEW_DISK = <Summary rows={[['Its disk', 'Replaced by one from the new image. Installed packages are lost'], ['Its workspaces', 'They start again on the new disk, as GitSpace last saved them']]} />;
+/** The machine's name, typed to confirm what can't be undone. */
+function TypedName({ name, value, onChange }: { name: string; value: string; onChange(value: string): void }) {
+  return <div className="flex flex-col gap-1.5">
+    <p className="text-body text-foreground">Type <strong className="font-semibold">{name}</strong> to confirm.</p>
+    <RowField className="w-full" label={`Type ${name} to confirm`} value={value} onChange={onChange} />
+  </div>;
+}
 
 function StopDialog({ machine, runs, act, onClose }: { machine: SettingsMachineView; runs: readonly NamedRun[]; act(): Promise<string | null>; onClose(): void }) {
   return <ActionDialog id="stop-machine" title={`Stop ${machine.label}?`} label="Stop machine" act={act} onClose={onClose} busyText="Saving its workspaces. This can take a minute.">
@@ -101,7 +108,7 @@ function GoneDialog({ machine, runs, act, onClose }: { machine: SettingsMachineV
     <WorkspacesOn runs={runs} />
     {plugins.length ? <Facts title="Plugins that stop working" items={plugins} /> : null}
     {cloud ? null : <div className="flex flex-col gap-1.5"><Hint>If you still have this computer, run this on it too. It stops GitSpace there.</Hint><InputCopy value="gitspace machine remove" /></div>}
-    <Field label={`Type ${machine.label} to confirm`} value={typed} onChange={setTyped} />
+    <TypedName name={machine.label} value={typed} onChange={setTyped} />
   </ActionDialog>;
 }
 
@@ -114,7 +121,7 @@ function UnsavedDialog({ discard, name, nameOf, act, onClose }: { discard: Disca
     <Facts title="What would be lost" items={discard.workspaces.map((workspace) => `${nameOf(workspace)}: changes not pushed`)} />
     <Summary rows={destroys ? [['Its disk', 'Deleted'], ['Its workspaces', 'They can start on another machine as GitSpace last saved them']]
       : [['Its disk', 'Deleted. Start gives it a fresh one'], ['Its workspaces', 'Start brings them back as GitSpace last saved them']]} />
-    <Field label={`Type ${name} to confirm`} value={typed} onChange={setTyped} />
+    <TypedName name={name} value={typed} onChange={setTyped} />
   </ActionDialog>;
 }
 

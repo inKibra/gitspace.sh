@@ -65,7 +65,7 @@ export function ListBar({ children }: { children: ReactNode }) {
 }
 /** Whose rows a list shows, each tab with how many it has. */
 export function ListTabs<Id extends string>({ label, tabs, current, onPick }: { label: string; tabs: readonly { id: Id; label: string; count: number }[]; current: Id; onPick(id: Id): void }) {
-  return <TabsSubtle size="compact" idPrefix="list" aria-label={label} selectedIndex={Math.max(0, tabs.findIndex((tab) => tab.id === current))} onSelect={(index) => { const tab = tabs[index]; if (tab) onPick(tab.id); }}>
+  return <TabsSubtle size="compact" aria-label={label} selectedIndex={Math.max(0, tabs.findIndex((tab) => tab.id === current))} onSelect={(index) => { const tab = tabs[index]; if (tab) onPick(tab.id); }}>
     {tabs.map((tab, index) => <TabsSubtleItem key={tab.id} index={index} label={`${tab.label} · ${tab.count}`} />)}
   </TabsSubtle>;
 }

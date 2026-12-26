@@ -24,6 +24,7 @@ import { SettingsCanvas, Term, useChangeLine, useSettingsProject, type SettingsH
 import { ItemList, ListBar, ListFilter, ListTabs, PanelSection, SidePanel, useOpenItem, type ListColumn, type ListItem } from './list.js';
 import { machineKind, shortImage, useMachineFlows, type MachineCalls, type MachineFlows, type NamedRun } from './machine-flows.js';
 import { ProfilesOnMachine } from './machine-profile-decisions.js';
+import { ScopeBadge } from './scope.js';
 import { Callout, FlowError, Hint, Note, refusalOf, Row, Rows, Summary } from './team-kit.js';
 
 /** How new work picks its machine, in the order the cloud decides (`placementOrder`). `chosen`: the default machine, in
@@ -34,8 +35,10 @@ export function placement(chosen: string): string {
 /** The team's page leaves out a person's own choice. */
 const TEAM_PLACEMENT = 'New work goes to a machine set up for the project, then to the one with the fewest workspaces.';
 
-interface Status { text: string; tone: 'green' | 'blue' | 'orange' | 'red' | 'dim' }
-interface MachineItem extends ListItem { machine: SettingsMachineView; runs: readonly NamedRun[]; status: readonly Status[]; update: MachineUpdate; image: CloudImageState | undefined; whose: string }
+/** `tone` null: nothing to notice, so no dot. */
+interface Status { text: string; tone: 'blue' | 'orange' | 'red' | 'dim' | null }
+/** `whose`: in words, for sorting, the filter and the panel; `badge`: as other lists show it. */
+interface MachineItem extends ListItem { machine: SettingsMachineView; runs: readonly NamedRun[]; status: readonly Status[]; update: MachineUpdate; image: CloudImageState | undefined; whose: string; badge: ReactNode }
 type Scope = 'all' | 'yours' | 'team' | 'people';
 const SCOPE_LABEL: Readonly<Record<Scope, string>> = { all: 'All', yours: 'Yours', team: 'Team', people: 'People’s' };
 const NOTHING_IN: Readonly<Record<Scope, string>> = { all: 'No machine here.', yours: 'No computer of your own.', team: 'The team has no machine yet.', people: 'Nobody has a computer of their own here.' };
@@ -52,14 +55,14 @@ export function machineStatus(machine: SettingsMachineView, image: CloudImageSta
     case 'error': return [{ text: 'Failed', tone: 'red' }];
     case 'offline': return [{ text: machine.provider !== 'physical' && machine.desiredState === 'offline' ? 'Stopped' : 'Offline', tone: 'dim' }];
     case 'online': {
-      const online: Status = { text: 'Online', tone: 'green' };
+      const online: Status = { text: 'Online', tone: null };
       if (update.state === null) return [online];
       return [online, update.state === 'failed' ? { text: 'Update failed', tone: wrong } : { text: 'Updating', tone: 'blue' }];
     }
   }
 }
 function StatusText({ status }: { status: readonly Status[] }) {
-  return <span className="inline-flex flex-wrap items-center gap-x-2.5">{status.map(({ text, tone }) => <span key={text} className="inline-flex items-center gap-1.5"><StatusDot color={tone} />{text}</span>)}</span>;
+  return <span className="inline-flex flex-wrap items-center gap-x-2.5">{status.map(({ text, tone }) => <span key={text} className="inline-flex items-center gap-1.5">{tone === null ? null : <StatusDot color={tone} />}{text}</span>)}</span>;
 }
 
 /** The people and bots in `projectId`, by principal id; null while no project is picked or they load. */
@@ -126,10 +129,13 @@ export function MachinesSettings({ whose, heading, settings, onSave, projects, d
   const items = machines.filter((machine) => whose === 'team' || (machine.owner === undefined ? !manager : machine.owner === viewerId)).map((machine): MachineItem => {
     const update = machineUpdate(deployment, machine.id);
     const image = cloudImages.find(({ machineId }) => machineId === machine.id);
+    const { owner } = machine;
+    const person = owner === undefined ? undefined : machinePeople.find(({ principalId }) => principalId === owner)?.name;
     return {
       id: machine.id, name: machine.label, machine, update, image, runs: runsOf(machine.id).filter((run) => project === null || run.projectId === project),
-      status: machineStatus(machine, image, update, manager || machine.owner === viewerId),
-      whose: machine.owner === undefined ? 'The team' : machine.owner === viewerId ? 'You' : machinePeople.find(({ principalId }) => principalId === machine.owner)?.name ?? (machinePeople.length ? 'Someone who left' : 'Someone'),
+      status: machineStatus(machine, image, update, manager || owner === viewerId),
+      whose: owner === undefined ? 'The team' : owner === viewerId ? 'You' : person ?? (machinePeople.length ? 'Someone who left' : 'Someone'),
+      badge: <ScopeBadge whose={owner === undefined ? 'team' : owner === viewerId ? 'yours' : { name: person ?? 'Someone' }} />,
       detail: [machineKind(machine), update.running !== null && update.outdated ? `GitSpace ${update.running}, out of date` : null, start.home?.id === machine.id ? 'Your new work starts here' : null].filter((part) => part !== null).join(' · '),
     };
   });
@@ -141,9 +147,11 @@ export function MachinesSettings({ whose, heading, settings, onSave, projects, d
   const scope = scopes.includes(picked) ? picked : 'all';
   const needs = (item: MachineItem) => item.status.some(({ tone }) => tone === 'orange' || tone === 'red') ? 0 : 1;
   const shown = within(scope).sort((left, right) => needs(left) - needs(right) || left.name.localeCompare(right.name));
+  const named = whose === 'team' || !manager;
   const columns: ListColumn<MachineItem>[] = [
-    ...(whose === 'yours' && manager ? [] : [{ id: 'whose', label: 'Belongs to', width: 130, cell: (item: MachineItem) => item.whose, by: (item: MachineItem) => item.whose }]),
-    { id: 'status', label: 'Status', width: 170, stays: true, cell: (item) => <StatusText status={item.status} />, by: (item) => item.status.map(({ text }) => text).join(' ') },
+    ...(named ? [{ id: 'whose', label: 'Belongs to', width: 140, cell: (item: MachineItem) => item.badge, by: (item: MachineItem) => item.whose }] : []),
+    // A narrow list has no Belongs to column, so whose it is sits under the status there.
+    { id: 'status', label: 'Status', width: 170, stays: true, cell: (item) => <><StatusText status={item.status} />{named ? <div className="hidden pt-1 @max-[620px]:block">{item.badge}</div> : null}</>, by: (item) => item.status.map(({ text }) => text).join(' ') },
     { id: 'runs', label: 'Workspaces', width: 110, cell: (item) => item.runs.length || 'None', by: (item) => -item.runs.length },
   ];
   const groups = project === null ? [{ title: null, items: shown }]
@@ -157,7 +165,9 @@ export function MachinesSettings({ whose, heading, settings, onSave, projects, d
     </DropdownContent>
   </DropdownMenu> : <Button variant="primary" leadingIcon={glyph(Plus)} onClick={() => flows.open({ kind: 'add' })}>Add a computer…</Button>;
   const teamHas = machines.some(({ owner }) => owner === undefined);
-  const empty = filter.trim() ? <EmptyState title={`No machine matches “${filter.trim()}”`} action={<Button variant="tertiary" size="compact" onClick={() => setFilter('')}>Clear filter</Button>} />
+  // No machine is known until the directory is: an unread one never says there is none.
+  const empty = directory === undefined && machines.length === 0 ? <EmptyState title="Loading machines…" />
+    : filter.trim() ? <EmptyState title={`No machine matches “${filter.trim()}”`} action={<Button variant="tertiary" size="compact" onClick={() => setFilter('')}>Clear filter</Button>} />
     : items.length ? <EmptyState title={NOTHING_IN[scope]} action={scope === 'people' ? undefined : add} />
     : whose === 'yours' && teamHas ? <EmptyState title="No computer of your own." description="Team machines already run your work." action={add} />
     : <EmptyState title="There is no machine to run your work yet." description={whose === 'team' ? 'Add your computer, or create a cloud machine for the team.' : manager ? 'Add your computer, or create a cloud machine under Team.' : 'Add your computer, or ask an Owner or Admin to add a team machine.'} action={add} />;
@@ -207,7 +217,7 @@ function MachinePanel({ item, project, viewerId, manager, launches, teamImage, f
     {cloud && (machine.state === 'offline' || machine.state === 'error') ? <Button variant="tertiary" size="compact" loading={busy} disabled={busy} onClick={() => flows.start(machine)}>Start</Button> : null}
     <Button variant="ghost" size="compact" className="ml-auto text-destructive" disabled={busy} onClick={() => flows.open({ kind: 'destroy', machineId: id })}>{cloud ? 'Destroy…' : 'Remove…'}</Button>
   </>;
-  return <SidePanel id={id} title={label} detail={<><StatusText status={status} /><span>{machineKind(machine)}</span></>} line={line} footer={footer} onClose={onClose}>
+  return <SidePanel id={id} title={label} badge={item.badge} detail={<><StatusText status={status} /><span>{machineKind(machine)}</span></>} line={line} footer={footer} onClose={onClose}>
     {operation === null ? null : <Callout warn={manager && operation.error !== null} title={operation.error ? 'Blocked.' : 'Its image is changing.'} actions={manager ? <>
       <Button variant="primary" size="compact" disabled={busy} onClick={() => flows.open({ kind: 'continue', machineId: id })}>Continue the change…</Button>
       {image && cloudImageOperationCancellable(image) ? <Button variant="tertiary" size="compact" disabled={busy} onClick={() => flows.open({ kind: 'back', machineId: id })}>Go back to the old image…</Button>
