@@ -24,7 +24,7 @@ passkey ──WebAuthn assertion over SHA-256(invite)──▶ invite naming the
 - **Time of judgement.** A registration is judged as of its `createdAt`: revoking the browser that enrolled a passkey leaves the passkey working (it is how you recover from losing that browser). A passkey-certified browser keeps working after the passkey is revoked, until it is revoked itself. Unlike a delegating browser, neither link is a live dependency.
 - **What only the vault enforces.** A revoked passkey's new sign-ins are refused by the vault (`/v1/passkeys/sign-in/complete` requires an active passkey and an invite the vault MACed). Offline verifiers do not see passkey revocations; as with withheld device revocations, a vault that misbehaves can only accept signatures it cannot forge.
 - The general enrollment route (`/v1/devices/enroll`) refuses passkey invites (`PASSKEY_SIGN_IN_REQUIRED`); passkey sign-in is the only way in for them.
-- **Depth.** A chain of registrations and invites is at most 16 long (`MAX_DELEGATION_DEPTH`): people invited by invited people, each on their own passkey.
+- **Depth.** A chain of registrations and invites is at most 16 long (`MAX_DELEGATION_DEPTH`): people invited by invited people, each on their own passkey. What would only make a browser past the end is refused when it is made (`SIGN_IN_LINE_FULL`, `delegationDepth`): a passkey in the last browser, before its authenticator creates one; a browser invitation from the last browser; and a team invitation or a sign-in link from the last two, since the browser it lets in adds a passkey next. A browser signed in earlier, with an older passkey or with the recovery key is nearer the start.
 
 ## Step-up (API for the OAuth task)
 

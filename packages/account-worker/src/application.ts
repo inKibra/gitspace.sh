@@ -33,7 +33,7 @@ import { serveServiceShareApi } from './service-shares.js';
 import { serveTraceSyncBundle, serveTraceSyncIngest, serveTraceSyncManifest } from './trace-sync.js';
 import { TRACE_SYNC_BUNDLE_PATH, TRACE_SYNC_INGEST_PATH, TRACE_SYNC_MANIFEST_PATH } from '@gitspace/protocol/trace-sync';
 import { ensureAccountGitSpaceProject } from './gitspace-project.js';
-import { createDeviceBinding, deviceGrantDependency, encodeApiKey, STEP_UP_HEADER, type StepUpAction } from '@gitspace/protocol/device-grant';
+import { createDeviceBinding, delegationDepth, deviceGrantDependency, encodeApiKey, STEP_UP_HEADER, type StepUpAction } from '@gitspace/protocol/device-grant';
 import { passkeySignInOptionsRequestSchema, passkeySignInRequestSchema, type PasskeyOperation, type PasskeyView } from '@gitspace/protocol/passkey-access';
 import { PASSKEY_TABLES, PasskeyVault, stepUpConfirmation } from './passkeys.js';
 import { ConfirmationVault, PENDING_CONFIRMATION_TABLES, type ConfirmationAnswer, type ConfirmationCall } from './pending-confirmations.js';
@@ -2654,7 +2654,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       if (principalId === actor.principalId) return publicError('SIGN_IN_LINK_REFUSED', 'You’re signed in: add a passkey for yourself instead');
       if (person.passkeys > 0) return publicError('SIGN_IN_LINK_REFUSED', `${name} has a passkey: they sign in with it`);
       if (!invite.canDelegate || !invite.capabilities.includes('devices.manage')) return publicError('INVALID_DEVICE_INVITE', 'A sign-in link must let its browser add a passkey: sign it delegating, with devices.manage');
-      const invalid = this.delegatedInviteRefusal(input.invite, actor.deviceId, { ttlMs: SIGN_IN_LINK_TTL_MS, lifetime: 'one day' }, Date.now());
+      const invalid = this.delegatedInviteRefusal(input.invite, actor.deviceId, { ttlMs: SIGN_IN_LINK_TTL_MS, lifetime: 'one day', signIns: 2 }, Date.now());
       if (invalid) return invalid;
       let confirmedWith = actor.confirmedWith ?? null;
       if (confirmedWith === null) {
@@ -2713,7 +2713,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   private teamInviteLinkRefusal(signed: SignedDeviceInvite, deviceId: string, now: number): CredentialVaultResult<never> | null {
     const invite = signed.invite;
     if (!invite.canDelegate || !invite.capabilities.includes('devices.manage')) return publicError('INVALID_DEVICE_INVITE', 'A team invitation must let its browser enroll a passkey: sign it delegating, with devices.manage');
-    return this.delegatedInviteRefusal(signed, deviceId, { ttlMs: TEAM_INVITE_TTL_MS, lifetime: 'seven days' }, now);
+    return this.delegatedInviteRefusal(signed, deviceId, { ttlMs: TEAM_INVITE_TTL_MS, lifetime: 'seven days', signIns: 2 }, now);
   }
 
   /** Accepted invitations whose projects and onboarding are not applied yet: one invitation's, or one person's. */
@@ -3317,7 +3317,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     const now = Date.now();
     if ('invite' in parsed) {
       const invite = parsed.invite.invite;
-      const invalid = this.delegatedInviteRefusal(parsed.invite, authorized.value.deviceId, { ttlMs: BROWSER_INVITATION_TTL_MS, lifetime: 'five minutes' }, now);
+      const invalid = this.delegatedInviteRefusal(parsed.invite, authorized.value.deviceId, { ttlMs: BROWSER_INVITATION_TTL_MS, lifetime: 'five minutes', signIns: 1 }, now);
       if (invalid) return invalid;
       // A stolen browser session alone cannot mint another full-access browser: registering the link takes a step-up.
       return this.ctx.storage.transactionSync((): CredentialVaultResult<BrowserInvitationValue> => {
@@ -3344,8 +3344,10 @@ export class CredentialVaultDO extends BudgetedDurableObject {
    * Why `signed` cannot be registered as a browser invitation link of the delegating browser `deviceId` (null when it
    * can): it must be that browser's account-wide browser invite for this account, within the browser's capabilities and
    * grant lifetime, living at most `limit.ttlMs` (`limit.lifetime` names it), and never registered or redeemed before.
+   * `limit.signIns` more browsers in a line must verify after this one: the one it lets in, and for another person the
+   * one their passkey signs in next.
    */
-  private delegatedInviteRefusal(signed: SignedDeviceInvite, deviceId: string, limit: { ttlMs: number; lifetime: string }, now: number): CredentialVaultResult<never> | null {
+  private delegatedInviteRefusal(signed: SignedDeviceInvite, deviceId: string, limit: { ttlMs: number; lifetime: string; signIns: 1 | 2 }, now: number): CredentialVaultResult<never> | null {
     const config = this.config();
     if (!config) return publicError('VAULT_UNCONFIGURED', 'Vault is not configured');
     const issuer = this.deviceGrant(deviceId);
@@ -3354,6 +3356,9 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     if (signed.issuer.kind !== 'device' || signed.issuer.deviceId !== deviceId
       || invite.userId !== config.user_id || invite.kind !== 'browser' || invite.scope.kind !== 'user') {
       return publicError('INVALID_DEVICE_INVITE', 'Browser invitation must belong to this team and issuing browser');
+    }
+    if (delegationDepth(issuer, (id) => this.deviceGrant(id)) + limit.signIns > MAX_DELEGATION_DEPTH) {
+      return publicError('SIGN_IN_LINE_FULL', `At most ${MAX_DELEGATION_DEPTH} browsers can be signed in one from another, and this one is ${limit.signIns === 1 ? 'the last, so the link could sign no browser in' : 'too near the end, so a passkey added from the link could never sign in'}. Make it in a browser you signed in earlier, or sign in again with an older passkey or the recovery key and make it there`);
     }
     const parent = verifyDeviceGrantRecord(issuer, credentialProtocolBase64.decode(config.root_public_key), now, (id) => this.deviceGrant(id), 1);
     if (!parent || !verifyDeviceInvite(signed, parent.signingPublicKey)

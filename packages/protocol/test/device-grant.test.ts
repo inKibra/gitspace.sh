@@ -4,10 +4,12 @@ import {
   createDeviceBinding,
   decodeDeviceInviteToken,
   decodeSignedRpcHeader,
+  delegationDepth,
   deviceGrantDependency,
   deviceProtocolBase64,
   encodeDeviceInviteToken,
   inputWithinScope,
+  MAX_DELEGATION_DEPTH,
   requiredCapability,
   signDeviceInvite,
   signRpcRequest,
@@ -65,6 +67,18 @@ describe('device grants', () => {
     expect(verifyDeviceGrantRecord(record({ grantTtlMs: 1_000 }), rootPublic, NOW + 999)?.expiresAt).toBe(NOW + 1_000);
     expect(verifyDeviceGrantRecord(record({ grantTtlMs: 1_000 }), rootPublic, NOW + 1_000)).toBeNull();
     expect(verifyDeviceGrantRecord(record({ boundAt: NOW + 700_000 }), rootPublic, NOW + 700_001)).toBeNull();
+  });
+
+  it('counts a line of browsers as verification does', () => {
+    const line = [record()];
+    const resolve = (deviceId: string) => line.find((entry) => entry.binding.deviceId === deviceId) ?? null;
+    for (let last = record(); line.length < MAX_DELEGATION_DEPTH + 2; last = line.at(-1) ?? last) {
+      const invite = signDeviceInvite({ ...last.invite.invite, inviteId: crypto.randomUUID() }, devicePrivate, { kind: 'device', deviceId: last.binding.deviceId });
+      const binding = createDeviceBinding({ inviteId: invite.invite.inviteId, deviceId: crypto.randomUUID(), signingPublicKey: last.binding.signingPublicKey, label: 'Next', boundAt: NOW, signingPrivateKey: devicePrivate });
+      line.push({ invite, binding, generation: 1, revokedAt: null });
+    }
+    expect(line.map((entry) => delegationDepth(entry, resolve))).toEqual(line.map((_entry, index) => Math.min(index, MAX_DELEGATION_DEPTH) + 1));
+    for (const entry of line) expect(verifyDeviceGrantRecord(entry, rootPublic, NOW, resolve) !== null).toBe(delegationDepth(entry, resolve) <= MAX_DELEGATION_DEPTH);
   });
 
   it('round-trips invite tokens', () => {

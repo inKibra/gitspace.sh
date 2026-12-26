@@ -433,6 +433,18 @@ export function deviceGrantDependency(record: DeviceGrantRecord): string | null 
   return issuer.kind === 'principal' ? issuer.signer.deviceId : null;
 }
 
+/** How many records `record` verifies through, itself included: those it rests on in a line (`deviceGrantDependency`). More
+ * than `MAX_DELEGATION_DEPTH` don't verify, and are not counted further. A browser that `record`'s browser invites, or
+ * that a passkey added there signs in, is one more. */
+export function delegationDepth(record: DeviceGrantRecord, resolveIssuer: DeviceGrantResolver): number {
+  let depth = 1;
+  for (let on = deviceGrantDependency(record); on !== null && depth <= MAX_DELEGATION_DEPTH; depth++) {
+    const issuer = resolveIssuer(on);
+    on = issuer === null ? null : deviceGrantDependency(issuer);
+  }
+  return depth;
+}
+
 /**
  * Step-up (docs/PASSKEYS-DESIGN.md): a passkey assertion over a one-time challenge the vault issues for one action,
  * named by its purpose and target ids, for one signed-in browser, expiring two minutes after issue. The recovery
