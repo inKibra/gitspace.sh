@@ -18,7 +18,7 @@ Team roles are fixed: **Owner**, **Admin** and **Member**. They govern team page
 | Role | What it can do |
 | --- | --- |
 | **Owner** | Everything, including the team's source and releases, the GitHub App, and changing Owners. Owners are Lead in every project. |
-| **Admin** | Manage people, bots, project roles, inference, team plugins, skills and secrets, the Slack app, machines, browsers and the audit log, and edit any project's Instructions. An Admin sees only the projects they are a member of, and can join any project as Lead with **Join project** on its Members page. |
+| **Admin** | Manage people, bots, project roles, inference, team plugins, skills and secrets, the Slack app, machines, browsers and the audit log, and edit any project's Instructions. An Admin sees only the projects they are a member of. To join another as Lead, pick it at the top of **Settings › People & roles** and choose **Join project**. |
 | **Member** | Read team pages and manage their own pages under **User · You** in Settings. |
 
 The last Owner can't be demoted or removed. Promoting someone, and changing or removing an Owner, takes your passkey.
@@ -37,25 +37,49 @@ A person sees only the projects they are a member of; Owners see every project. 
 
 By default, only Leads move a workspace into Ship, share a running service outside the team, take over or assign the handle, delete others' notes, manage members, edit project settings and secret rules, turn the team's plugins and skills on and off, and turn automations on or off. Owners and Admins also move workspaces into Ship. An agent moves a workspace as whoever started its turn, so it may ship when they may. A bot, or a turn nobody started, moves one into Ship only while someone who may ship holds it; an automation never does, and never starts a workspace there.
 
-**Settings › People & roles › Roles** shows both matrices. Owners and Admins can edit the default project roles (except Lead) and add custom ones with **New role**. A refusal names the role, for example "Your project role in Crumb (Designer) can't move into Work".
+**Settings › People & roles › What roles can do** shows both. Owners and Admins can edit the default project roles (except Lead) and add custom ones with **New role**. A refusal names the role, for example "Your project role in Crumb (Designer) can't move into Work".
 
 ### Project members
 
-**Project settings › Members** lists the project's people and their roles. **Add member** picks a person and a project role. Changing a role shows what the person gains and loses; it applies to their next request. Removing someone takes the project out of their sidebar and board; the work they did stays under their name. A project's Leads manage its members, as do Owners and Admins who are members of it.
+Open a person on **Settings › People & roles** (**People in your projects** for Members) to see their role in each project. A project's Leads change who is in it and as what, as do Owners, and Admins who are in it. A change applies to the person's next request. Taking someone out takes the project out of their sidebar and board; the work they did stays under their name. Automations they turned on there pause until someone takes them on.
 
 ## Invite people
 
-Owners and Admins choose **Invite people** on **Settings › People & roles**.
+Owners and Admins choose **Invite someone** on **Settings › People & roles**.
 
-Invitations go only to addresses at an allowed email domain. Add domains under **Invites › Allowed email domains**. Public email providers such as `gmail.com` can't be allowed.
+Invitations go only to addresses at an allowed email domain. Add domains under **Who can join**. Public email providers such as `gmail.com` can't be allowed.
 
-The invitation steps are **Who**, **Team role**, **Projects** (a role in each project you manage) and **Review**. **Create invite link with passkey** creates a link. GitSpace doesn't email it: send it to the person yourself. The link works once and lasts 7 days. Only Owners can invite Owners.
+An invitation names the address, a team role, and a role in each project you pick. Creating it takes your passkey and gives you a link. GitSpace doesn't email it: send it to the person yourself. The link works once and lasts 7 days. Only Owners can invite Owners.
 
-**Invites › Pending invites** lists open invitations. **Resend** makes a new link (the old one stops working) and **Revoke** cancels it.
+Open invitations are in the list of people. Open one to make a new link (the old one stops working) or to cancel it.
 
 The person opens the link on your team's address, chooses **Join**, and creates a passkey. They then sign in with that passkey. They can set their name later on **Settings › Profile**.
 
-Removing a person takes their first name to confirm. It revokes their browsers and passkeys and cancels their invitations. Their row stays so history keeps their name. If they sponsor bots, you hand each bot to another Owner or Admin, or block it.
+## Join with GitHub
+
+People in a GitHub organization can join without an invitation. It is off until an Owner or Admin turns it on, for each organization with the team's GitHub App, under **Settings › People & roles › Who can join**. Turning it on shows who would get which project, and takes your passkey.
+
+Someone who joins gets each project whose repositories they can all use on GitHub: **Contributor** if they can write to them, **Viewer** if they can only read one. Nobody becomes a Lead this way. Turn on **Only people who can write** to leave out projects a person can only read.
+
+They open your team's address, choose **Continue with GitHub**, and create a passkey, which signs them in from then on.
+
+- **Changes on GitHub follow.** When someone's access changes, their projects and roles do too, at the latest within a day. Someone who leaves the organization is off the team. While GitHub doesn't answer, nobody joins and nobody loses anything.
+- **What you set by hand wins.** A project role you change, or a project you take someone out of, stays that way until you choose **Use GitHub's again**. Someone you remove from the team can't join again with GitHub; you can still invite them.
+- **People you invited** aren't affected. An Owner who leaves the organization stays, and the Owners are told.
+- **Turning it off** lets nobody new in. Who joined stays, and GitHub still decides their projects.
+
+The App needs the **Members** permission, which only reads who is in the organization. An organization that hasn't approved it shows **Needs approval on GitHub**; **How to fix it** has the link for its owner.
+
+## Remove someone
+
+Removing a person takes their first name to confirm. It ends their browsers, passkeys and invitations at once, stops agents in workspaces nobody else drives, ends links they shared, and pauses automations they turned on. Their row stays so history keeps their name. If they sponsor bots, you hand each bot to another Owner or Admin, or block it.
+
+What they left is listed on **People & roles** under **Left the team**: their computers, paused automations, workspaces nobody drives, projects without a Lead, and scripts, skills and secrets they stored for themselves. Hand each over or delete it. You see names, never the contents of what they stored.
+
+## Lost passkeys and devices
+
+- **No passkey left:** an Owner opens the person and makes a **sign-in link**. It works once, for a day. The person opens it and creates a new passkey.
+- **A lost laptop or phone:** open the person, or yourself, and choose **Lost a device**. Pick the browsers, passkeys, computers and paired Chromes that were on it; one passkey confirmation ends them all.
 
 ## People
 
@@ -112,7 +136,7 @@ Holders don't write notes: they message the agent, and comment on its messages, 
 
 A bot is a team member for automation: a CI job, a script or an app that works in GitSpace on its own. It has a handle ending in `-bot`, commits as `<handle>@bots.<your team host>`, and always has the **Member** team role.
 
-Owners and Admins create bots under **Settings › People & roles › Bots** with **Create bot**: name and handle, a **sponsor** (an Owner or Admin), and a project role in each project, within your own role there. Creating a bot takes your passkey.
+Owners and Admins create bots on **Settings › People & roles** with **Create a bot**: a name and handle, what it is for, a **sponsor** (an Owner or Admin), and a project role in each project, within your own role there. Creating a bot takes your passkey. Open the bot there to change its sponsor, or to answer for one that is blocked.
 
 Owners and Admins open a bot's settings with **Settings for** at the top of Settings. A bot has a profile, agent preferences, inference, its own secrets, approved scripts, the machine its new work starts on, and **Sign-ins**.
 
@@ -124,7 +148,7 @@ Bots can hold the handle, start workspaces, prompt, comment and move phases with
 
 Questions in a workspace only bots hold go to their sponsors, and to the project's Leads 30 minutes later.
 
-If a bot's sponsor leaves the team or loses Admin, the bot is **blocked**: its sign-ins are kept but refused. Owners and Admins see **Take it over** in Needs you and on the Bots list. After 30 days blocked, its sign-ins are revoked.
+If a bot's sponsor leaves the team or loses Admin, the bot is **blocked**: its sign-ins are kept but refused. Owners and Admins see **Take it over** in Needs you and on People & roles. After 30 days blocked, its sign-ins are revoked.
 
 ## Team and personal resources
 

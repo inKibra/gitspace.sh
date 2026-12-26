@@ -163,11 +163,13 @@ where every line is badged Team, Project or the person's name.
 
 ## 3. Joining and account roles
 
-- **By invite only.** An invite names an email, an account role and a project role per project.
+- **By invite, or with GitHub.** An invite names an email, an account role and a project role per project. Members of a
+  GitHub organization an Owner or Admin let in join without one ("Joining with GitHub" below).
 - **Allowed email domains:** an account setting (Owners and Admins) lists the domains invites may go to. An invite to
-  any other domain is refused with that reason.
-- **No SSO in v1.** A person's identity is GitSpace's own stable user id, never an identity provider's object id, so an
-  OIDC sign-in can be added later as one way to prove who someone is.
+  any other domain is refused with that reason. They say nothing about who joins with GitHub, whose email GitSpace never
+  asks for.
+- **A person's identity is GitSpace's own** stable user id, never an identity provider's object id. GitHub lets somebody
+  new in, once; it signs nobody in who is on the team.
 - Joining enrolls the person's browser with a passkey, as today.
 
 Account roles are fixed and govern **only the account's own pages**. Everything inside a project is governed by project
@@ -178,6 +180,71 @@ roles. **Owners count as Admins in every rule** in this doc.
 | **Owner** | Everything, including billing, integrations, and making, changing or removing Owners. The last Owner can't be demoted or removed. Owners are implicitly **Lead in every project**. |
 | **Admin** | People, invites, allowed domains, bots (and sponsoring them), project roles, inference profiles, team secrets, team machines, browsers and machine profiles, the audit log. Admins **edit roles**. Admins are not implicit members of projects: they **Join project** explicitly, which shows in the member list and the audit log. |
 | **Member** | Their own personal section, and the top-level pages with their own and the team's. No team settings pages (section 2). |
+
+### Joining with GitHub (built 2026-12-25)
+
+Per GitHub organization with the team's App, on **People & roles › Who can join**, off until an Owner or Admin turns it
+on. Its dialog shows who would get which project, read from GitHub then, and takes a passkey.
+
+**Who gets what.** A member of the organization gets each project with a repository there, when they can use **every**
+repository of the project: **Contributor** when they can write to all of them (or administer), **Viewer** when one is
+only read, never Lead. With **Only people who can write**, a project somebody can only read isn't given, counted per
+project. Somebody who gets no project doesn't join. A public repository counts for the people GitHub lists on it, not for
+everyone who can read it. A project with a repository GitSpace can't see gives nobody new a place, and takes none away.
+
+**What follows.** GitHub decides those places from then on: a role goes up or down, a project comes or goes. Somebody
+who left the organization is off the team, through the same steps as anybody who leaves (below); joining again, they are
+the same person, starting over with what GitHub gives. Three things win over GitHub:
+
+- A role a person set by hand, a project somebody was added to or taken out of by hand: it stays until someone picks
+  **Use GitHub's again**.
+- An Owner stays, and the Owners are told: only an Owner removes an Owner.
+- Somebody removed by hand can't come back this way, under any name their GitHub account has.
+
+Invited people are never touched. Turning joining off lets nobody new in; GitHub still decides for those who came.
+
+**When GitSpace looks.** When somebody who joined this way signs in, when GitHub says something about the organization or
+its repositories changed, and at least daily. An event only says when to look; what GitHub answers then decides. While it
+doesn't answer, nobody new joins and nobody loses anything, and GitSpace looks again after 5 minutes, then 10, up to a
+day. Where the App is uninstalled nothing tells GitSpace who leaves: Needs you says so until somebody installs it again
+or leaves it.
+
+**How somebody joins.** The team's address offers **Continue with GitHub** to a browser that isn't signed in, while an
+organization is on. The browser makes its device key first; GitHub's answer counts only in that browser (a cookie) and
+for that key, once, for ten minutes. GitSpace reads the account's number, login and name, and drops the token. The vault
+then certifies the browser with the joining key (`PASSKEYS-DESIGN.md`), the person makes a passkey, signs in with it, and
+the browser they came in with is revoked. An account GitSpace knows as somebody on the team is refused: GitHub proves who
+is new, never who somebody here is.
+
+**Numbers, not names.** People, organizations and installations are matched by GitHub's numeric ids. A renamed
+organization keeps its people; another one, or another person, taking a former name gets nothing by it.
+
+**The App's permission.** It takes **Members** (read only). A new App asks for it; an older one is changed by its owner,
+and each organization approves that. Until then its row says so and can't be turned on.
+
+Each joining, leaving and changed role is in the audit log (`github.join`, `github.leave`, `github.role`,
+`github-join.set`) and in **New** on the page, for each Owner and Admin until they pick **Got it**. The code:
+`account-worker/src/github-joining.ts` (the App's object: the visit, GitHub's side, the looks), `github-joiners.ts` (the
+vault: who may, who did, the key), `github-access.ts` (reads), `join-route.ts`; `account-web/src/TeamDoorPage.tsx`.
+
+### Leaving (built 2026-12-25)
+
+Somebody removed, or gone with their organization, is refused from that moment: browsers, passkeys, MCP clients and
+invitations end in one transaction. Then, each step tried again until it is done (`leaving.ts`):
+
+- their handles end, and turns in workspaces nobody else drives stop, unless whoever removed them left those running;
+- automations they turned on **pause**, until somebody takes each on in their own name or leaves it off;
+- links they shared end, their paired Chromes and plugin sign-ins too;
+- their bots go to the Owner or Admin picked, else they are blocked (section 10).
+
+**What they left** is a row on People & roles until it is sorted out: their machines, paused automations, workspaces
+nobody drives, projects without a Lead, and what they had stored for themself (scripts, skills, secrets: names only),
+to hand over or delete. An Admin sees the parts in projects they are in. Being taken out of one project does the same for
+that project.
+
+**A lost passkey or device.** An Owner makes a **sign-in link** for somebody who has no passkey left: it works once, for a
+day, and a new link or passkey ends it. **Lost a device** cuts off the browsers, passkeys, clients, computers and Chromes
+picked, with one passkey confirmation.
 
 ### Onboarding (proposed 2026-12-12; not built)
 

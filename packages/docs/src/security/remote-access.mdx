@@ -23,7 +23,9 @@ GitSpace does not store the recovery key and cannot restore it. Keep it outside 
 
 A passkey is a WebAuthn credential bound to the account host, requiring user verification (biometric or the security key's PIN). Its registration (credential id, public key, host, origin) is signed by the device key of the browser that enrolled it, which must be a team-wide delegating browser. GitSpace stores the public key and the signed registration, never a secret.
 
-Passkey sign-in on a new browser: GitSpace issues an invitation naming the new browser's device key, valid two minutes, and the passkey signs its hash. The registration and the assertion travel in the device grant, so every verifier, including machines, checks the passkey's signature itself. GitSpace's servers hold no key that can mint a device.
+Passkey sign-in on a new browser: GitSpace issues an invitation naming the new browser's device key, valid two minutes, and the passkey signs its hash. The registration and the assertion travel in the device grant, so every verifier, including machines, checks the passkey's signature itself. GitSpace's servers hold no key that can mint a device, unless the team lets people [join with GitHub](/teams#join-with-github).
+
+**Joining with GitHub** needs one such key: an Owner or Admin's browser signs it when they turn joining on, confirmed with their passkey, and the team's credential store uses it to connect the first browser of each person who joins. Verifiers check it the way they check a passkey. It can't confirm actions, and is deleted when joining is off for every organization. Leave joining with GitHub off if GitSpace's servers must hold no such key.
 
 Sensitive actions take a step-up: a passkey assertion over a one-time challenge naming the exact action and its targets, for one browser, expiring after two minutes. Enrolling or revoking a passkey, creating a browser invitation link, and opening or answering a secure-input request need one. The recovery key can sign the same challenge instead. Revoking a passkey stops its sign-ins and step-ups; browsers it already connected stay until revoked. See `docs/PASSKEYS-DESIGN.md` in the repository.
 
