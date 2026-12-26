@@ -117,12 +117,12 @@ export async function startMachineRuntime() {
       if (folder === null) throw new Error('This workspace’s temporary folder belongs to another user of the computer');
       return folder;
     },
-    // The machine's programs, the `gitspace` command's, and the hooks commits run through.
+    // The machine's programs, those in GitSpace's data folder (the `gitspace` command's), and the hooks commits run through.
     shared: [
       ...packaged ? [nativeRoot] : await sourcePrograms(join(import.meta.dir, '../../..')),
       ...bundleRoot ? [basename(dirname(bundleRoot)) === 'runtimes' ? dirname(bundleRoot) : join(bundleRoot, 'bin')] : [],
       dirname(process.execPath), ...native.gitLfs ? [dirname(native.gitLfs)] : [], ...native.ripgrep ? [dirname(native.ripgrep)] : [],
-      join(homedir(), '.local/share/gitspace/releases'), join(environmentRoot, 'commit-hooks'), join(environmentRoot, 'lifecycle-runs/tools'),
+      join(homedir(), '.local/share/gitspace'), join(environmentRoot, 'commit-hooks'), join(environmentRoot, 'lifecycle-runs/tools'),
     ],
     beforeUse: async workspace => {
       for (const [index, checkout] of workspace.repositories.entries()) {

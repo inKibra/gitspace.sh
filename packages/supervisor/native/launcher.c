@@ -15,6 +15,8 @@
 //   lend PATH        as `read`, and programs may connect to the socket files in it
 //   write PATH       readable, runnable and writable; `write?` may be absent
 //   temp PATH        PATH, a folder already writable, also appears as /tmp and /var/tmp (namespaces only)
+//   own PLACE FOLDER FOLDER, already writable, also appears at PLACE, a folder in a `read` path; a tab between them. Left
+//                    out where either is missing or no plain folder (namespaces only)
 //   pin PATH         PATH cannot be renamed or replaced (namespaces only)
 //   scratch PATH     with `--serve`: empty but for the folders a request adds in it, and gone with that request
 // Paths are canonical: a symlink anywhere in one is refused, so what a workspace plants cannot redirect a grant.
@@ -87,8 +89,9 @@ struct landlock_path_beneath { uint64_t allowed_access; int32_t parent_fd; } __a
 #define LL_READ (LL_EXECUTE | LL_READ_FILE | LL_READ_DIR)
 #define LL_ON_FILE (LL_EXECUTE | LL_WRITE_FILE | LL_READ_FILE | LL_TRUNCATE | LL_IOCTL_DEV)
 
-enum kind { READ, LEND, WRITE, TEMP, PIN };
-struct entry { enum kind kind; int optional; char *path; };
+enum kind { READ, LEND, WRITE, TEMP, PIN, OWN };
+/** `source`: what an OWN entry shows at `path`. */
+struct entry { enum kind kind; int optional; char *path, *source; };
 static struct entry *entries;
 static size_t entry_count;
 static int use_namespaces, use_landlock, use_sockets;
@@ -130,6 +133,12 @@ static void add_entry(char *line) {
   else if (!strcmp(line, "write")) entry.kind = WRITE;
   else if (!strcmp(line, "temp")) entry.kind = TEMP;
   else if (!strcmp(line, "pin")) entry.kind = PIN;
+  else if (!strcmp(line, "own")) {
+    entry.kind = OWN;
+    entry.source = strchr(entry.path, '\t');
+    if (!entry.source || entry.source[1] != '/') { errno = 0; die("policy path %s", value); }
+    *entry.source++ = 0;
+  }
   else { errno = 0; die("policy word %s", line); }
   if (value[0] != '/') { errno = 0; die("policy path %s", value); }
   if (entry.kind == TEMP) temp_path = entry.path;
@@ -233,6 +242,14 @@ static void attach(int source, const char *target, int readonly) {
 static void attach_entry(const struct entry *entry) {
   const char *path = entry->path;
   int source;
+  if (entry->kind == OWN) {
+    int place = open_beneath(new_root, path, O_DIRECTORY);
+    source = open_beneath(old_root, entry->source, O_DIRECTORY);
+    if (place >= 0 && source >= 0) attach(source, path, 0);
+    if (place >= 0) close(place);
+    if (source >= 0) close(source);
+    return;
+  }
   if (entry->kind == PIN) {
     // From the new view, where the folder around it is already attached. What is absent or a link there needs no
     // protection from its own workspace.
@@ -442,6 +459,7 @@ static void apply_landlock(void) {
   for (size_t index = 0; index < entry_count; index++) {
     if (entries[index].kind == READ || entries[index].kind == LEND) allow_path(ruleset, entries[index].path, read, entries[index].optional, O_NOFOLLOW);
     if (entries[index].kind == WRITE) allow_path(ruleset, entries[index].path, write, entries[index].optional, O_NOFOLLOW);
+    if (entries[index].kind == OWN && use_namespaces) allow_path(ruleset, entries[index].path, write, 1, O_NOFOLLOW);
   }
   if (use_namespaces) {
     // The view's own: /dev and /proc hold only what belongs to this boundary.

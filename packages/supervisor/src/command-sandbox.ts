@@ -115,8 +115,9 @@ export interface SandboxWorkspace {
 }
 
 /** One path a program inside may use. `lend`: as `read`, and programs may connect to the socket files in it. `pin`: it
- * stays where it is, where the boundary can express it. */
-export interface SandboxGrant { readonly kind: 'read' | 'lend' | 'write' | 'temp' | 'pin'; readonly path: string; readonly optional?: boolean }
+ * stays where it is, where the boundary can express it. `own`: `source`, a folder of the workspace's, stands there. */
+export type SandboxGrant = { readonly kind: 'read' | 'lend' | 'write' | 'temp' | 'pin'; readonly path: string; readonly optional?: boolean }
+  | { readonly kind: 'own'; readonly path: string; readonly source: string; readonly optional?: undefined };
 
 export interface CommandSandboxOptions {
   /** GitSpace's state on this machine. The boundary's own files and each workspace's private folders live under it. */
@@ -183,8 +184,25 @@ interface Boundary { readonly file: string; readonly digest: string; readonly pl
 const identity = (places: readonly string[]) => Promise.all(places.map(path => lstat(path).then(entry => `${entry.dev}:${entry.ino}`, () => null)));
 
 function policyLine(grant: SandboxGrant): string {
-  if (/[\n\t\0]/u.test(grant.path)) throw new CommandSandboxRefusal(`${JSON.stringify(grant.path)} can’t be part of a sandbox, so the command did not run.`);
-  return `${grant.kind}${grant.optional ? '?' : ''}\t${grant.path}`;
+  const value = grant.kind === 'own' ? [grant.path, grant.source] : [grant.path];
+  if (value.some(path => /[\n\t\0]/u.test(path))) throw new CommandSandboxRefusal(`${JSON.stringify(grant.path)} can’t be part of a sandbox, so the command did not run.`);
+  return `${grant.kind}${grant.optional ? '?' : ''}\t${value.join('\t')}`;
+}
+
+/** Cargo keeps what it downloads in its own home, which a setup script may have put among the tools in `folder`. Each
+ * workspace finds its own `~/.cargo` there, under its private `home`. */
+async function ownCargoCaches(folder: string, home: string): Promise<SandboxGrant[]> {
+  const grants: SandboxGrant[] = [];
+  for (const name of await readdir(folder).catch(() => [])) {
+    const cargo = join(folder, name);
+    if (!await access(join(cargo, 'bin/cargo')).then(() => true, () => false)) continue;
+    for (const cache of ['registry', 'git']) {
+      await mkdir(join(cargo, cache), { recursive: true }).catch(() => undefined);
+      await new ContainedFiles(home).makeFolder(join('.cargo', cache)).catch(() => undefined);
+      grants.push({ kind: 'own', path: join(cargo, cache), source: join(await realpath(home), '.cargo', cache) });
+    }
+  }
+  return grants;
 }
 
 /** Starts a boundary that runs what is asked for on `socket`, and answers once it does. It ends with this process. */
@@ -416,14 +434,19 @@ export class CommandSandbox {
         await add(bin);
         // `~/.local/share` holds more than tools, in anybody's home.
         if (basename(bin) === 'bin' && !homes.includes(dirname(bin))) for (const part of TOOL_PARTS) if (part !== 'share' || basename(dirname(bin)) !== '.local') await add(join(dirname(bin), part));
-        // A program that is a link out of the folder: the file it names.
+        // A program that is a link out of the folder: the file it names. A package in a folder of its own beside `bin`
+        // (`~/.local/aws-cli/v2/…`) needs that folder, and the links in it on the way.
         for (const program of await readdir(bin, { withFileTypes: true }).catch(() => [])) {
           if (!program.isSymbolicLink()) continue;
           const target = await realpath(join(bin, program.name)).catch(() => null);
-          if (target !== null && !inside(bin, target)) await add(target);
+          if (target === null || inside(bin, target)) continue;
+          const local = dirname(bin), [folder] = relative(local, target).split('/');
+          await add(basename(local) === '.local' && folder && !['..', 'share', 'state'].includes(folder) ? join(local, folder) : target);
         }
       }
-      for (const name of [...HOME_TOOLS, ...HOME_TOOL_COLLECTIONS]) await add(join(await realpath(homedir()), name));
+      const home = await realpath(homedir());
+      // Rust's own programs, which others start by that path; the folders beside them hold a login.
+      for (const name of [...HOME_TOOLS, ...HOME_TOOL_COLLECTIONS, '.cargo/bin']) await add(join(home, name));
       // A folder beside a package cache is shared entry by entry, without it.
       for (const folder of [...found]) {
         const entries = await readdir(folder).catch(() => []);
@@ -468,7 +491,9 @@ export class CommandSandbox {
     if (ignore !== null) grants.push({ kind: 'read', path: ignore, optional: true });
     for (const path of this.options.shared) {
       const real = await realpath(path).catch(() => null);
-      if (real !== null) grants.push({ kind: 'read', path: real });
+      if (real === null) continue;
+      grants.push({ kind: 'read', path: real });
+      if (this.options.measured.namespaces) grants.push(...await ownCargoCaches(real, home));
     }
     // The machine's own answers to this workspace (`WorkspaceGateway`) come through a socket file there.
     grants.push({ kind: 'lend', path: await realpath(handoff) });

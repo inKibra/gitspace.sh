@@ -377,6 +377,39 @@ END`);
     } finally { process.env.PATH = path; configureCommandSandbox(sandbox); }
   });
 
+  test('it runs a package linked into ~/.local/bin with everything in the package’s folder', async () => {
+    const local = join(root, 'package-home/.local');
+    await mkdir(join(local, 'bin'), { recursive: true });
+    await mkdir(join(local, 'mixer/v2/dist'), { recursive: true });
+    await writeFile(join(local, 'mixer/v2/dist/mix'), '#!/bin/sh\ncat "$(dirname "$(readlink -f "$0")")/recipe"\n', { mode: 0o755 });
+    await writeFile(join(local, 'mixer/v2/dist/recipe'), 'flour and water');
+    await symlink('v2', join(local, 'mixer/current'));
+    await symlink(join(local, 'mixer/current/dist/mix'), join(local, 'bin/mix'));
+    const path = process.env.PATH;
+    process.env.PATH = `${join(local, 'bin')}:${path}`;
+    configureCommandSandbox(new CommandSandbox(sandbox.options));
+    try { expect(await bash(`${local}/bin/mix`)).toBe('Exit code: 0\nflour and water'); }
+    finally { process.env.PATH = path; configureCommandSandbox(sandbox); }
+  });
+
+  test.if(namespaces)('each workspace has its own downloads in a Cargo home among the shared tools', async () => {
+    const tools = join(root, 'machine-tools'), cargo = join(tools, 'cargo');
+    await mkdir(join(cargo, 'bin'), { recursive: true });
+    await writeFile(join(cargo, 'bin/cargo'), `#!/bin/sh\necho "$1" >> ${cargo}/registry/crates; cat ${cargo}/registry/crates\n`, { mode: 0o755 });
+    configureCommandSandbox(new CommandSandbox({ ...sandbox.options, shared: [...sandbox.options.shared, tools] }));
+    try {
+      expect(await bash(`${cargo}/bin/cargo rye`)).toBe('Exit code: 0\nrye\n');
+      expect(await bash(`${cargo}/bin/cargo spelt`, ledger)).toBe('Exit code: 0\nspelt\n');
+      expect(await bash('cat ~/.cargo/registry/crates')).toBe('Exit code: 0\nrye\n');
+      expect(await bash(`echo planted > ${cargo}/bin/planted; echo planted > ${cargo}/planted`)).toContain('Read-only file system');
+      expect(await readdir(join(cargo, 'registry'))).toEqual([]);
+      // A link its own commands put there leads nowhere else, and keeps nothing from starting.
+      expect(await bash(`rm -r ~/.cargo/git && ln -s ${root} ~/.cargo/git`)).toBe('Exit code: 0\n');
+      expect(await bash(`echo planted > ${cargo}/git/planted; echo started`)).toContain('started');
+      expect(existsSync(join(root, 'planted')) || existsSync(join(cargo, 'git/planted'))).toBe(false);
+    } finally { configureCommandSandbox(sandbox); }
+  });
+
   test('GitSpace publishes its commits and fetches into it, and tells it nothing of a file it names as Git’s own', async () => {
     const stand = await expiringTokenRemote(10);
     const ran = join(root, 't/storefront/told'), heard: string[] = [];

@@ -98,6 +98,8 @@ A workspace's Git configuration and hooks are its own to change. GitSpace's Git 
 
 A refused command's result names the path and says the workspace may not reach it.
 
+Shared tools are the folders on the machine's `PATH`, with what their programs load, and what [setup scripts](/lifecycle-reference#script-inputs-and-outputs) installed for the machine. All of them are read-only. On Linux, where a setup script gave Cargo a home among them, each workspace has its own `registry` and `git` folder in it.
+
 A new workspace's home folder is empty, or a copy of its [project's home](/environment#project-home), which only GitSpace fills. No workspace can read or change the project's home itself.
 
 ### What each machine applies
