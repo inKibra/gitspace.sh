@@ -253,6 +253,7 @@ describe('asking, and the browser that signs', () => {
       signAdmission(owner, asked, { admission: { requestId: mina.requestId } }),
       signAdmission(owner, asked).replace('"accountRole":"member"', '"accountRole":"owner"'),
       signAdmission(owner, asked).replace('"accountRole":"member",', ''),
+      signAdmission(owner, asked, { admissionKey: other.key }),
       'nothing',
     ];
     for (const admission of bent) expect((await call(owner, 'team.join.admit', { requestId: asked.requestId, admission })).ok).toBe(false);
@@ -274,7 +275,32 @@ describe('asking, and the browser that signs', () => {
     expect(await value(owner, 'team.join.waiting')).toEqual({ open: false, requests: [] });
     expect(await value(owner, 'team.join.admit', { requestId: asked.requestId, admission: signAdmission(owner, asked) })).toMatchObject({ status: 'refused' });
     expect(await mina.page.became()).toMatchObject({ status: 'refused', reason: 'off' });
+    // Whoever waited when it was turned off asks again once it is on.
+    await letIn();
+    await askAs({ id: MINA });
+    await value(owner, 'team.join.set', { organizationId: ORGANIZATION, on: false, writers: false });
+    await letIn();
+    expect(await waitingFor(owner)).toEqual([]);
     expect((await vault().teamPeople()).filter((person) => person.github)).toEqual([]);
+  });
+
+  it('decides in the vault itself who may sign for somebody who still waits, and who may let somebody join again', async () => {
+    await letIn();
+    const [member, admin] = [await browser(), await browser()];
+    await actAs(member.deviceId, 'p-ines', 'member');
+    await actAs(admin.deviceId, 'p-sam', 'admin');
+    const theo = await askAs({ id: THEO });
+    const [asked] = await waitingFor(owner);
+    if (!asked) throw new Error('Theo waits');
+    const admit = async (from: TestBrowser, principalId: string) => vault().admitGitHubJoiner({ requestId: asked.requestId, organizationId: ORGANIZATION, writers: false, signed: signAdmission(from, asked), actor: { principalId, deviceId: from.deviceId, stepUp: null } });
+    expect(await admit(member, 'p-ines')).toMatchObject({ status: 'error', error: { code: 'ACCOUNT_ROLE_FORBIDDEN' } });
+    // A request that ended stays ended, also once GitHub says otherwise.
+    hub.members.delete(THEO);
+    await openGitSpace(owner);
+    expect(await admit(admin, 'p-sam')).toMatchObject({ status: 'error', error: { code: 'JOIN_REQUEST_GONE' } });
+    expect(await theo.page.became()).toMatchObject({ status: 'refused' });
+    const back = { principalId: 'p-theo', login: 'theolind', actor: { principalId: 'p-sam', deviceId: admin.deviceId, stepUp: null } };
+    expect(await vault().letGitHubBack(back)).toMatchObject({ status: 'error', error: { code: 'ACCOUNT_ROLE_FORBIDDEN' } });
   });
 
   it('takes only a passkey made here for this visit, and the last of what one person asks', async () => {

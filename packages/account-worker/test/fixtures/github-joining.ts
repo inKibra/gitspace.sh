@@ -165,8 +165,8 @@ export class GitHubStandIn {
 }
 
 /** `asked` signed by `from`, the browser of an Owner or Admin, as its page signs it (`joinAdmission` in the browser app);
- * `bend` changes what it signs. */
-export function signAdmission(from: TestBrowser, asked: JoinRequest, bend: { registration?: Partial<PasskeyRegistration>; admission?: Partial<JoinAdmission> } = {}): string {
+ * `bend` changes what it signs, and `admissionKey` who signed the admission. */
+export function signAdmission(from: TestBrowser, asked: JoinRequest, bend: { registration?: Partial<PasskeyRegistration>; admission?: Partial<JoinAdmission>; admissionKey?: Uint8Array } = {}): string {
   const registration: PasskeyRegistration = {
     version: 1, userId: env.ACCOUNT_ID, ...asked.passkey, algorithm: passkeyRegistrationSchema.shape.algorithm.parse(asked.passkey.algorithm), label: 'Passkey', ...RP, createdAt: Date.now(), ...bend.registration,
   };
@@ -174,8 +174,8 @@ export function signAdmission(from: TestBrowser, asked: JoinRequest, bend: { reg
     version: 1, statement: 'github-join', userId: env.ACCOUNT_ID, requestId: asked.requestId, githubId: asked.githubId, principalId: `p-${crypto.randomUUID()}`, accountRole: 'member',
     credentialId: registration.credentialId, issuedAt: Date.now(), ...bend.admission,
   };
-  const sign = (bytes: Uint8Array) => credentialProtocolBase64.encode(ed25519.sign(bytes, from.key));
-  return JSON.stringify({ admission, registration: { registration, signer: { kind: 'device', deviceId: from.deviceId }, signature: sign(passkeyRegistrationPayload(registration)) }, signature: sign(joinAdmissionPayload(admission)) });
+  const sign = (bytes: Uint8Array, key = from.key) => credentialProtocolBase64.encode(ed25519.sign(bytes, key));
+  return JSON.stringify({ admission, registration: { registration, signer: { kind: 'device', deviceId: from.deviceId }, signature: sign(passkeyRegistrationPayload(registration)) }, signature: sign(joinAdmissionPayload(admission), bend.admissionKey) });
 }
 /** Who waits, as an Owner's or Admin's browser reads them. */
 export async function waitingFor(from: TestBrowser): Promise<JoinRequest[]> {
