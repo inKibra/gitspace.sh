@@ -53,7 +53,7 @@ async function open(address: string, start: Parameters<typeof inferenceServer>[0
   held.client = server.client;
   window.history.replaceState(null, '', address);
   const heading = { kicker: 'Team', title: 'Team inference' };
-  await act(() => root.render(<InferenceProvider>{page === 'team' ? <InferencePage heading={heading} projects={PROJECTS} /> : page === 'yours' ? <MyInferencePage heading={heading} projects={PROJECTS} /> : <ProjectProfile project={{ id: 'riverbend', name: 'Riverbend Bakery' }} refusal={held.role === 'member' ? 'Members can’t edit inference profiles' : null} />}</InferenceProvider>));
+  await act(() => root.render(<InferenceProvider>{page === 'team' ? <InferencePage heading={heading} projects={PROJECTS} /> : page === 'yours' ? <MyInferencePage heading={heading} projects={PROJECTS} /> : <ProjectProfile project={{ id: 'riverbend', name: 'Riverbend Bakery' }} />}</InferenceProvider>));
   await settle();
 }
 const calls = (path: string) => server.world.calls.filter((call) => call.path === path).map(({ input }) => input);
@@ -274,7 +274,7 @@ it('lets a Member pick their own model where they may, and change nothing of the
   expect(document.body.querySelector('[aria-label="Your model for Main"]')).toBeNull();
   await open('/settings?project=riverbend&page=inference', {}, 'project');
   expect(document.body.querySelector('[aria-label="Inference profile for Riverbend Bakery"]')?.hasAttribute('data-disabled')).toBe(true);
-  expect(text()).toContain('Members can’t edit inference profiles');
+  expect(text()).toContain('Your team role (Member) can\'t');
   expect(server.world.calls.filter(({ path }) => path.startsWith('inference.') || path.startsWith('providers.'))).toEqual([]);
 });
 

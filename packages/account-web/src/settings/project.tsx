@@ -10,9 +10,7 @@ import { ProjectRepositories, type AccountWorkPagesProps } from '../AccountWorkP
 import type { CopyMachine } from '../GitHubAccess.js';
 import { EmptyState, PageCanvas, PageHeader, type ProjectLifecycleView } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
-import { whyAccount } from '@gitspace/protocol/teams';
 import { PROJECT_SETTINGS_PAGE_IDS, PROJECT_SETTINGS_PAGE_LABELS, SETTINGS_PAGE_PARAM, type ProjectSettingsPageId } from '../routes.js';
-import { useViewer } from '../SynchronizationProvider.js';
 import { FullPage, NavGroup, NavItem } from './frame.js';
 import { ProjectProfile } from './inference.js';
 
@@ -53,7 +51,6 @@ export interface ProjectSettingsPageProps {
 
 /** Project settings: the picker and nav beside the page the URL names. */
 export function ProjectSettingsPage({ projects, loading, projectId, page, atMenu, operations, machines, onSetBaseBranch, surfaces, joinable, onOpen, onBack }: ProjectSettingsPageProps) {
-  const viewer = useViewer();
   const choices = projects.filter((candidate) => candidate.lifecycle !== 'deleting');
   const project = choices.find((candidate) => candidate.id === projectId);
   const outside = joinable.find((candidate) => candidate.projectId === projectId);
@@ -79,7 +76,7 @@ export function ProjectSettingsPage({ projects, loading, projectId, page, atMenu
   const content = page === 'repositories'
     ? <ProjectRepositories key={project.id} project={project} operations={operations.filter((operation) => operation.projectId === project.id)} onSetBaseBranch={onSetBaseBranch} machines={machines} onAttachMachine={() => onOpen(project.id, 'environment')} />
     : page === 'inference'
-      ? <ProjectProfile key={project.id} project={{ id: project.id, name: project.name }} refusal={viewer === null ? null : whyAccount(viewer.accountRole, 'account.inference')} />
+      ? <ProjectProfile key={project.id} project={{ id: project.id, name: project.name }} />
       : surfaces[page];
   return <FullPage back={`Back to ${project.name}`} onBack={onBack} atMenu={atMenu} onMenu={onMenu} nav={nav}>
     <div key={`${project.id}:${page}`} data-settings-page={page} className="flex min-h-0 flex-1 flex-col">

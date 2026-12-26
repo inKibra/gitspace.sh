@@ -19,7 +19,9 @@ import { AllowedModels, ConnectionRows, PAYS_TEAM, RolesTable, ownServer, roleAn
 import { OtherModels, useServiceSpending } from './inference-services.js';
 import { ItemList, useOpenItem, type ListColumn, type ListItem } from './list.js';
 import { Callout, FlowError, Note, refusalOf, Row, Rows, Section } from './team-kit.js';
+import { whyAccount } from '@gitspace/protocol/teams';
 import { SETTINGS_ITEM_PARAM, SETTINGS_PART_PARAM, navigateProductUrl } from '../routes.js';
+import { useViewer } from '../SynchronizationProvider.js';
 
 /** The menu of a project's profile, which asks before something in the project stops. */
 function ProfileMenu({ desk, projectId, disabled, onFlow }: { desk: Desk; projectId: string; disabled?: boolean; onFlow(flow: InferenceFlow): void }) {
@@ -35,12 +37,13 @@ function ProfileMenu({ desk, projectId, disabled, onFlow }: { desk: Desk; projec
   }} />;
 }
 
-/** The profile a project uses, on its own settings page. `refusal`: why the viewer can't change it. */
-export function ProjectProfile({ project, refusal }: { project: { id: string; name: string }; refusal: string | null }) {
+/** The profile a project uses, on its own settings page. Who can't change it reads why. */
+export function ProjectProfile({ project }: { project: { id: string; name: string } }) {
   const { line, said, failed } = useChangeLine((error) => refusalOf(error, 'Undo the change'));
   const desk = useDesk({ projects: [project], said, failed });
   const [flow, setFlow] = useState<InferenceFlow | null>(null);
-  const inference = useInference();
+  const inference = useInference(), viewer = useViewer();
+  const refusal = viewer === null ? null : whyAccount(viewer.accountRole, 'account.inference');
   if (!desk) return inference?.error ? <FlowError>{inference.error}</FlowError> : <Note>Loading the inference profiles…</Note>;
   const profile = profileOfProject(desk.team, project.id), open = profile ? desk.open(profile.id) : null, main = open ? mainModel(open.profile) : null;
   return <div className="flex flex-col gap-3">
