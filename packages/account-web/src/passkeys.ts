@@ -1,6 +1,7 @@
 import { ed25519 } from '@noble/curves/ed25519.js';
-import { encodeStepUpProof, passkeyChallengePayload, passkeyRegistrationPayload, deviceProtocolBase64, STEP_UP_HEADER, type PasskeyRegistration, type StepUpAction } from '@gitspace/protocol/device-grant';
-import { decodeBase64Url, encodeBase64Url, PASSKEY_ALGORITHMS, verifyWebAuthnRegistration, type WebAuthnAssertion } from '@gitspace/protocol/passkey';
+import { encodeStepUpProof, joinAdmissionPayload, passkeyChallengePayload, passkeyRegistrationPayload, passkeyRegistrationSchema, deviceProtocolBase64, STEP_UP_HEADER, type JoinAdmission, type PasskeyRegistration, type SignedJoinAdmission, type SignedPasskeyRegistration, type StepUpAction } from '@gitspace/protocol/device-grant';
+import type { JoinRequest } from '@gitspace/protocol/people-contract';
+import { decodeBase64Url, encodeBase64Url, PASSKEY_ALGORITHMS, verifyWebAuthnRegistration, type RegisteredPasskey, type WebAuthnAssertion, type WebAuthnAttestation } from '@gitspace/protocol/passkey';
 import {
   passkeyChallengeViewSchema,
   passkeyListViewSchema,
@@ -12,7 +13,7 @@ import {
   type PasskeyView,
 } from '@gitspace/protocol/passkey-access';
 import { z } from 'zod';
-import { bindDevice, createDeviceSignedFetch, DeviceEnrollmentError, generateDeviceKey, type BrowserDevice } from './device.js';
+import { accountClock, bindDevice, createDeviceSignedFetch, DeviceEnrollmentError, generateDeviceKey, type BrowserDevice } from './device.js';
 import { currentDevice, deviceRejected } from './device-session.js';
 import { parseRecoveryKey } from './recovery-key.js';
 
@@ -160,6 +161,7 @@ export interface PasskeyEnrollment {
   create(label: string, stepUpProof: string | null): Promise<PasskeyView>;
 }
 
+/** `create` runs `createPasskey` before anything else: Safari needs it inside the click. */
 export async function preparePasskeyEnrollment(): Promise<PasskeyEnrollment> {
   const device = await currentDevice();
   if (!device) throw new PasskeyError('NOT_ENROLLED', 'Reconnect this browser first.');
@@ -170,36 +172,70 @@ export async function preparePasskeyEnrollment(): Promise<PasskeyEnrollment> {
   return {
     stepUp: stepUp.required ? stepUp : null,
     expiresAt: view.expiresAt,
-    // `navigator.credentials.create()` is the first thing this does: Safari needs it inside the click.
     async create(label, stepUpProof) {
-      const challenge = decodeBase64Url(view.challenge);
-      let credential: Credential | null;
-      try {
-        credential = await navigator.credentials.create({ publicKey: {
-          rp: { id: view.rpId, name: 'GitSpace' },
-          user: { id: Uint8Array.from(decodeBase64Url(registration.user.id)), name: registration.user.name, displayName: registration.user.displayName },
-          challenge: Uint8Array.from(challenge),
-          pubKeyCredParams: PASSKEY_ALGORITHMS.map((alg) => ({ type: 'public-key', alg })),
-          timeout: Math.max(1_000, view.expiresAt - Date.now()),
-          attestation: 'none',
-          authenticatorSelection: { residentKey: 'required', requireResidentKey: true, userVerification: 'required' },
-          excludeCredentials: registration.excludeCredentials.map((descriptor) => ({ type: 'public-key', id: Uint8Array.from(decodeBase64Url(descriptor.id)), transports: descriptor.transports.filter(isTransport) })),
-        } });
-      } catch (cause) {
-        throw ceremonyError(cause);
-      }
-      if (!(credential instanceof PublicKeyCredential) || !(credential.response instanceof AuthenticatorAttestationResponse)) throw new PasskeyError('PASSKEY_FAILED', 'The browser created no passkey.');
-      const attestation = { attestationObject: encodeBase64Url(new Uint8Array(credential.response.attestationObject)), clientDataJSON: encodeBase64Url(new Uint8Array(credential.response.clientDataJSON)) };
-      const key = verifyWebAuthnRegistration(attestation, { challenge, rpId: view.rpId, origin: window.location.origin });
-      if (!key) throw new PasskeyError('PASSKEY_FAILED', 'The authenticator’s answer did not verify.');
+      const { attestation, key, transports } = await createPasskey({ challenge: view.challenge, rpId: view.rpId, user: registration.user, excludeCredentials: registration.excludeCredentials, timeoutMs: Math.max(1_000, view.expiresAt - Date.now()) });
       const record: PasskeyRegistration = {
         version: 1, userId: device.userId, credentialId: key.credentialId, publicKey: key.publicKey, algorithm: key.algorithm, label: label.trim(),
-        rpId: view.rpId, origin: window.location.origin, backupEligible: key.backupEligible, transports: credential.response.getTransports().slice(0, 8), createdAt: Date.now(),
+        rpId: view.rpId, origin: window.location.origin, backupEligible: key.backupEligible, transports, createdAt: Date.now(),
       };
-      const signature = deviceProtocolBase64.encode(new Uint8Array(await crypto.subtle.sign('Ed25519', device.keyPair.privateKey, Uint8Array.from(passkeyRegistrationPayload(record)))));
-      return passkeyRoute('register', { challengeId: view.challengeId, registration: { registration: record, signer: { kind: 'device', deviceId: device.deviceId }, signature }, attestation }, passkeyViewSchema, stepUpProof);
+      return passkeyRoute('register', { challengeId: view.challengeId, registration: await signRegistration(device, record), attestation }, passkeyViewSchema, stepUpProof);
     },
   };
+}
+
+/** What an authenticator made: its answer, the key it holds, and how the browser reaches it. */
+export interface CreatedPasskey { attestation: WebAuthnAttestation; key: RegisteredPasskey; transports: string[] }
+/** Runs `navigator.credentials.create()` for a challenge and the person it names, first of all, so a click can call it. */
+export async function createPasskey(options: { challenge: string; rpId: string; user: { id: string; name: string; displayName: string }; excludeCredentials: ReadonlyArray<{ id: string; transports: string[] }>; timeoutMs: number }): Promise<CreatedPasskey> {
+  const challenge = decodeBase64Url(options.challenge);
+  let credential: Credential | null;
+  try {
+    credential = await navigator.credentials.create({ publicKey: {
+      rp: { id: options.rpId, name: 'GitSpace' },
+      user: { id: Uint8Array.from(decodeBase64Url(options.user.id)), name: options.user.name, displayName: options.user.displayName },
+      challenge: Uint8Array.from(challenge),
+      pubKeyCredParams: PASSKEY_ALGORITHMS.map((alg) => ({ type: 'public-key', alg })),
+      timeout: options.timeoutMs,
+      attestation: 'none',
+      authenticatorSelection: { residentKey: 'required', requireResidentKey: true, userVerification: 'required' },
+      excludeCredentials: options.excludeCredentials.map((descriptor) => ({ type: 'public-key', id: Uint8Array.from(decodeBase64Url(descriptor.id)), transports: descriptor.transports.filter(isTransport) })),
+    } });
+  } catch (cause) {
+    throw ceremonyError(cause);
+  }
+  if (!(credential instanceof PublicKeyCredential) || !(credential.response instanceof AuthenticatorAttestationResponse)) throw new PasskeyError('PASSKEY_FAILED', 'The browser created no passkey.');
+  const attestation = { attestationObject: encodeBase64Url(new Uint8Array(credential.response.attestationObject)), clientDataJSON: encodeBase64Url(new Uint8Array(credential.response.clientDataJSON)) };
+  const key = verifyWebAuthnRegistration(attestation, { challenge, rpId: options.rpId, origin: window.location.origin });
+  if (!key) throw new PasskeyError('PASSKEY_FAILED', 'The authenticator’s answer did not verify.');
+  return { attestation, key, transports: credential.response.getTransports().slice(0, 8) };
+}
+
+/** `payload` signed with this browser's device key. */
+async function signWith(device: BrowserDevice, payload: Uint8Array): Promise<string> {
+  return deviceProtocolBase64.encode(new Uint8Array(await crypto.subtle.sign('Ed25519', device.keyPair.privateKey, Uint8Array.from(payload))));
+}
+/** A registration signed with this browser's device key. */
+async function signRegistration(device: BrowserDevice, registration: PasskeyRegistration): Promise<SignedPasskeyRegistration> {
+  return { registration, signer: { kind: 'device', deviceId: device.deviceId }, signature: await signWith(device, passkeyRegistrationPayload(registration)) };
+}
+
+/**
+ * What this browser signs to let in somebody who asked to join with GitHub (`team.join.admit`). It writes all of it
+ * itself: the passkey they made, for this account at this page's own address, and that a person whose id it makes up here
+ * has it, with team role Member. So nothing GitSpace answers can have it sign for anybody who is on the team, or for more.
+ */
+export async function signJoinAdmission(asked: JoinRequest): Promise<string> {
+  const device = await currentDevice();
+  if (!device) throw new PasskeyError('NOT_ENROLLED', 'Reconnect this browser first.');
+  const now = accountClock.now();
+  const { credentialId, publicKey, algorithm, backupEligible, transports } = asked.passkey;
+  const registration = passkeyRegistrationSchema.parse({
+    version: 1, userId: device.userId, credentialId, publicKey, algorithm, label: 'Passkey', rpId: window.location.hostname, origin: window.location.origin, backupEligible, transports, createdAt: now,
+  });
+  const admission: JoinAdmission = {
+    version: 1, statement: 'github-join', userId: device.userId, requestId: asked.requestId, githubId: asked.githubId, principalId: `p-${crypto.randomUUID()}`, accountRole: 'member', credentialId, issuedAt: now,
+  };
+  return JSON.stringify({ admission, registration: await signRegistration(device, registration), signature: await signWith(device, joinAdmissionPayload(admission)) } satisfies SignedJoinAdmission);
 }
 
 /** Revokes a passkey with its `passkey.revoke` step-up proof. Devices it certified keep working until revoked themselves. */

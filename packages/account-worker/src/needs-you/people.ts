@@ -1,6 +1,6 @@
 // What waits on People & roles: automations paused since who turned them on left, for whoever turns automations on in
 // their project; and, for Owners and Admins, invites about to end, what somebody left behind, a project without a Lead,
-// and bots nobody answers for.
+// an organization GitSpace no longer sees people leave, and bots nobody answers for.
 import { leftCount, leftWords } from '@gitspace/protocol/people-contract';
 import { whyAccount } from '@gitspace/protocol/teams';
 import { accountObject } from '../account-objects.js';
@@ -18,9 +18,9 @@ export const peopleNeeds: NeedsSource = {
     const projects = [...(await reader.projects()).values()];
     const enables = projects.filter(({ allowed }) => allowed.includes('automations.enable')).map(({ id }) => id);
     const vault = accountObject(env.CREDENTIALS, userId);
-    const [waiting, left, invites] = await Promise.all([
+    const [waiting, left, invites, unseen] = await Promise.all([
       acrossRelease(() => accountObject(env.USER_PROJECTS, userId).pausedAutomationsIn(enables)),
-      staff ? leftBehind(env, viewer) : [], staff ? vault.teamInvites() : [],
+      staff ? leftBehind(env, viewer) : [], staff ? vault.teamInvites() : [], staff ? acrossRelease(() => accountObject(env.GITHUB_APP, userId).unseenOrganizations()) : [],
     ]);
     // What somebody who left the team left is one row: these are of people who left just one project.
     const listed = new Set(left.flatMap(({ automations }) => automations.map(({ automationId }) => automationId)));
@@ -29,8 +29,9 @@ export const peopleNeeds: NeedsSource = {
       action: { label: 'Review and keep…', does: 'keep' }, more: { label: 'Turn it off…', does: 'turn-off' },
     }));
     if (!staff) return paused;
-    const invitesOwners = whyAccount(viewer.accountRole, 'account.owners') === null, now = Date.now();
-    const late = invites.filter(({ status, expiresAt, accountRole }) => (status === 'pending' || status === 'expired') && Date.parse(expiresAt) - now <= LATE_MS && (accountRole !== 'owner' || invitesOwners)).map(({ inviteId, email, projects: places, expiresAt }): NeedRow => ({
+    const may = (action: 'account.owners' | 'account.source') => whyAccount(viewer.accountRole, action) === null;
+    const now = Date.now();
+    const late = invites.filter(({ status, expiresAt, accountRole }) => (status === 'pending' || status === 'expired') && Date.parse(expiresAt) - now <= LATE_MS && (accountRole !== 'owner' || may('account.owners'))).map(({ inviteId, email, projects: places, expiresAt }): NeedRow => ({
       id: `late:${inviteId}`, page: 'people', item: inviteId, projectIds: places.length ? places.map(({ projectId }) => projectId) : null, title: `${email} hasn’t joined yet`,
       text: `The invite ${Date.parse(expiresAt) <= now ? 'has expired' : 'ends within a day'}. A new link works for 7 days.`, action: { label: 'Make a new link…', does: 'new-link' }, more: { label: 'Cancel it…', does: 'cancel-invite' },
     }));
@@ -41,10 +42,20 @@ export const peopleNeeds: NeedsSource = {
     const leadless = left.flatMap(({ principalId, withoutLead }) => withoutLead.map(({ projectId, project }): NeedRow => ({
       id: `lead:${projectId}`, page: 'people', item: `left-${principalId}`, projectIds: [projectId], title: `${project} has no Lead`, text: `Until you choose one, only ${joined(owners, 'or') || 'an Owner'} can run it.`, action: { label: 'Choose a Lead…', does: `pick-lead:${projectId}` },
     })));
+    const away = unseen.map(({ organizationId, login, people: from }): NeedRow => {
+      const names = from.map((principalId) => calledBy(reader.nameOf(principalId)));
+      const leave = { label: 'Leave it…', does: 'keep-people' }, install = { label: 'Install it again…', does: 'install-again' };
+      return {
+        id: `unseen:${organizationId}`, page: 'people', item: `organization-${organizationId}`, title: `GitSpace can’t see who leaves @${login}`,
+        text: `Its GitHub App was uninstalled there. ${joined(names)} joined from it, and ${names.length === 1 ? 'stays' : 'stay'} until you remove them.`,
+        // Only who manages where the code comes from installs the App.
+        ...(may('account.source') ? { action: install, more: leave } : { action: leave }),
+      };
+    });
     const blocked = people.filter(({ kind, status, bot }) => kind === 'bot' && status === 'active' && bot?.sponsor === null).map(({ principalId, bot }): NeedRow => ({
       id: `bot:${principalId}`, page: 'people', item: principalId, title: `${reader.nameOf(principalId)} is blocked`, action: { label: 'Take it over…', does: 'take-over' },
       text: `${bot?.blocked ? `${bot.blocked.formerSponsor.name}, who answered for it, ${bot.blocked.reason === 'left' ? 'left the team' : 'is no longer an Owner or Admin'}.` : 'Nobody answers for it.'} It can’t work until someone answers for it.`,
     }));
-    return [...paused, ...late, ...gone, ...leadless, ...blocked];
+    return [...paused, ...away, ...late, ...gone, ...leadless, ...blocked];
   },
 };

@@ -736,6 +736,9 @@ export async function setCloudProjectRepository(env: Env, userId: string, projec
   await refreshProjectRemote(env, userId, projectId).catch((error: unknown) => {
     console.warn(JSON.stringify({ event: 'project_repository_check_failed', projectId, message: error instanceof Error ? error.message : String(error) }));
   });
+  await accountObject(env.GITHUB_APP, userId).joinProjectsChanged().catch((error: unknown) => {
+    console.warn(JSON.stringify({ event: 'project_repository_joiners_unread', projectId, message: error instanceof Error ? error.message : String(error) }));
+  });
   return (await authority.getProject()) ?? updated;
 }
 

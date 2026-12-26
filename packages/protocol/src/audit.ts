@@ -35,6 +35,16 @@ const DIRECT_ACTIONS = {
   'sign-in-link.create': 'team',
   /** What a lost device of `subject`'s held was cut off: `count`; each thing has its own row too. */
   'device.lost': 'team',
+  /** Joining with GitHub. `github-join.set`: who in an `organization` may join (`who`: `everyone`, `writers`, `nobody`).
+   * `github.join`: someone joined from `organization` as `login`, with `projects`; the browser of `signedBy` signed for
+   * them. `github.let-back`: an Owner lets somebody who was removed join again, as `login`. `github.leave`: GitSpace ended
+   * the access of someone who left it. `github.role`: GitHub gave, changed or took a project role (`to` empty: they are
+   * out). */
+  'github-join.set': 'team',
+  'github.join': 'team',
+  'github.let-back': 'team',
+  'github.leave': 'team',
+  'github.role': 'team',
   /** An automation paused because the person who turned it on left: `automation` its name. */
   'automation.pause': 'setting',
   'project.member.add': 'team',
@@ -305,6 +315,8 @@ export const PROCEDURE_AUDIT = {
   'people.left.deleteStored': team,
   'people.signInLink': team,
   'people.cutOff': team,
+  'people.news': null,
+  'people.clearNews': own,
   'bots.create': handler('bot'),
   'bots.update': handler('bot'),
   'bots.reassign': handler('bot'),
@@ -320,6 +332,7 @@ export const PROCEDURE_AUDIT = {
   'projects.members.setRole': team,
   'projects.members.remove': team,
   'projects.members.join': team,
+  'projects.members.followGitHub': team,
   'projectRoles.list': null,
   'projectRoles.create': team,
   'projectRoles.update': team,
@@ -328,6 +341,13 @@ export const PROCEDURE_AUDIT = {
   'team.domains.list': null,
   'team.domains.add': team,
   'team.domains.remove': team,
+  'team.join.get': null,
+  'team.join.preview': null,
+  'team.join.set': team,
+  'team.join.keepPeople': unrecorded('The people stay as they are; only the reminder goes'),
+  'team.join.waiting': null,
+  'team.join.admit': team,
+  'team.join.letBack': team,
   'invites.list': null,
   'invites.create': team,
   'invites.resend': team,
@@ -803,6 +823,17 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'person.stored-delete': said = `Deleted what ${subject} had stored: ${text(detail, 'count')} ${text(detail, 'count') === '1' ? 'thing' : 'things'}`; break;
     case 'sign-in-link.create': said = `Made a sign-in link for ${subject}`; break;
     case 'device.lost': said = entry.subject === entry.actor ? 'Cut off a device they lost' : `Cut off a device ${subject} lost`; break;
+    case 'github-join.set': {
+      const who = text(detail, 'who');
+      said = who === 'nobody' ? `Stopped people in @${text(detail, 'organization')} joining with GitHub` : `Let ${who === 'writers' ? 'people who can write' : 'people'} in @${text(detail, 'organization')} join with GitHub`;
+      break;
+    }
+    case 'github.join': said = `Joined with GitHub as ${text(detail, 'login')}, from @${text(detail, 'organization')}${projectsOf(detail.projects).map((entry) => ` · ${entry}`).join('')}${text(detail, 'signedBy') ? `. ${possessive(names.person(text(detail, 'signedBy')))} browser signed for them` : ''}`; namesProject = true; break;
+    case 'github.let-back': said = `Let ${subject} join with GitHub again, as ${text(detail, 'login')}`; break;
+    case 'github.leave': said = `Removed ${subject} from the team, who left @${text(detail, 'organization')} on GitHub`; break;
+    case 'github.role': said = text(detail, 'to') === '' ? `Took ${subject} out of ${project ?? ''}, as on GitHub`
+      : text(detail, 'from') === '' ? `Added ${subject} to ${project ?? ''} as ${role('to')}, as on GitHub`
+      : `Changed ${possessive(subject)} project role in ${project ?? ''}: ${role('from')} → ${role('to')}, as on GitHub`; namesProject = true; break;
     case 'automation.pause': said = `Paused the automation ${text(detail, 'automation')}: ${subject}, who turned it on, left`; break;
     case 'project.member.add': said = `Added ${subject} to ${project ?? ''} as ${role('roleId')}${text(detail, 'inviteId') ? ' (invitation accepted)' : ''}`; namesProject = true; break;
     case 'project.member.role': said = `Changed ${possessive(subject)} project role in ${project ?? ''}: ${role('from')} → ${role('to')}`; namesProject = true; break;

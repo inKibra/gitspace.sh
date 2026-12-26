@@ -171,6 +171,16 @@ export class PasskeyVault {
     return last;
   }
 
+  /** Records the passkey somebody joined the team with, whose registration another person's browser signed and the caller
+   * checked (`GitHubJoinVault.admit`), as `principalId`'s. Runs in the caller's transaction. */
+  add(input: { registration: SignedPasskeyRegistration; signCount: number; principalId: string }): CredentialVaultResult<null> {
+    const { credentialId, label } = input.registration.registration;
+    if (this.passkey(credentialId)) return refuse('PASSKEY_EXISTS', 'This passkey is already registered');
+    this.host.storage.sql.exec('INSERT INTO passkeys(credential_id, registration_json, sign_count, last_used_at, revoked_at, principal_id) VALUES (?, ?, ?, NULL, NULL, ?)', credentialId, JSON.stringify(input.registration), input.signCount, input.principalId);
+    this.host.audit({ actor: input.principalId, action: 'passkey.enroll', subject: input.principalId, detail: { credentialId, label } });
+    return { status: 'ok', value: null };
+  }
+
   private registration(row: PasskeyRow): SignedPasskeyRegistration {
     return signedPasskeyRegistrationSchema.parse(JSON.parse(row.registration_json));
   }

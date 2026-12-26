@@ -424,6 +424,47 @@ export function verifyPasskeyRegistration(input: SignedPasskeyRegistration, root
   }
 }
 
+/**
+ * What a browser of an Owner or Admin signs to let in somebody who asked to join with GitHub (docs/TEAMS-DESIGN.md,
+ * "Joining with GitHub"), beside the registration of the passkey they made: a new person, whose id that browser picks, with
+ * team role Member and that one passkey. `requestId` and `githubId`: who asked, as GitHub says.
+ */
+export const joinAdmissionSchema = z.object({
+  version: z.literal(1),
+  statement: z.literal('github-join'),
+  userId: idSchema,
+  requestId: z.uuid(),
+  githubId: z.number().int().positive(),
+  principalId: z.string().regex(/^p-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u),
+  accountRole: z.literal('member'),
+  credentialId: base64UrlSchema.min(16).max(1_366),
+  issuedAt: z.number().int().nonnegative(),
+});
+export type JoinAdmission = z.infer<typeof joinAdmissionSchema>;
+export const signedJoinAdmissionSchema = z.object({ admission: joinAdmissionSchema, registration: signedPasskeyRegistrationSchema, signature: z.string().min(64).max(128) });
+export type SignedJoinAdmission = z.infer<typeof signedJoinAdmissionSchema>;
+/** Bytes the browser signs over an admission; exported so WebCrypto callers can sign them. */
+export function joinAdmissionPayload(admission: JoinAdmission): Uint8Array {
+  return payload(joinAdmissionSchema.parse(admission));
+}
+
+/** The admission `input` carries, or null: the browser that signed its passkey's registration signed it too, both are for
+ * the same passkey and account, and a browser signed in with that passkey passes every verifier. */
+export function verifyJoinAdmission(input: SignedJoinAdmission, rootSigningPublicKey: Uint8Array, resolveIssuer: DeviceGrantResolver): JoinAdmission | null {
+  const parsed = signedJoinAdmissionSchema.safeParse(input);
+  if (!parsed.success) return null;
+  const { admission, registration, signature } = parsed.data;
+  // Depth 1: the registration as it is judged under a browser signed in with its passkey.
+  const verified = verifyPasskeyRegistration(registration, rootSigningPublicKey, resolveIssuer, 1);
+  if (verified?.credentialId !== admission.credentialId || verified.userId !== admission.userId) return null;
+  const signer = resolveIssuer(registration.signer.deviceId);
+  try {
+    return signer && ed25519.verify(fromBase64(signature), joinAdmissionPayload(admission), fromBase64(signer.binding.signingPublicKey)) ? admission : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The other record a grant's verification reads: its delegating device, the browser that enrolled its passkey, or the
  * browser that signed its principal anchor. */
 export function deviceGrantDependency(record: DeviceGrantRecord): string | null {
@@ -481,6 +522,9 @@ export const passkeyCeremonyPurposeSchema = z.enum([
   'team.sign-in-link.create',
   /** Cut off everything a lost device held; targets: the person's principal id, `cutOffDigest` of what goes. */
   'team.device.lost',
+  /** Let a GitHub organization's members join, or change who may; targets: the organization's number, `everyone` or
+   * `writers`. */
+  'team.github-join.set',
   /** Change a secret's rule, or forbid or allow its cleared shell; targets: `team` and its name, or `project`, the
    * project id and its name. */
   'secret.rule.set',
@@ -643,7 +687,7 @@ export function requiredCapability(procedurePath: string, kind: 'query' | 'mutat
   if (procedurePath === 'runtime.session' || procedurePath === 'runtime.services') return 'rpc.read';
   if (procedurePath.startsWith('machine.image.') && kind === 'mutation') return 'deployment.control';
   if (procedurePath.startsWith('machine.') && kind === 'mutation') return 'fleet.control';
-  if ((procedurePath.startsWith('devices.') && kind === 'mutation') || procedurePath === 'people.revoke' || procedurePath === 'people.cutOff' || procedurePath === 'people.signInLink') return 'devices.manage';
+  if ((procedurePath.startsWith('devices.') && kind === 'mutation') || procedurePath === 'people.revoke' || procedurePath === 'people.cutOff' || procedurePath === 'people.signInLink' || procedurePath === 'team.join.set' || procedurePath === 'team.join.admit') return 'devices.manage';
   if (procedurePath.startsWith('deployment.') && kind === 'mutation') return 'deployment.control';
   return kind === 'mutation' ? 'rpc.write' : 'rpc.read';
 }
@@ -667,8 +711,8 @@ export function requiredAdministrativeCapability(path: string, input?: unknown):
     'github.app.start', 'github.app.rotateKey', 'github.install.start', 'github.request.cancel', 'github.request.record', 'github.installation.confirm', 'github.installation.uninstall', 'github.uninstalled.dismiss', 'github.removed.clear', 'github.person.set',
     'slack.credentials.set', 'slack.install', 'slack.disconnect', 'slack.channels.set', 'slack.channels.remove', 'slack.assistantView.set', 'slack.model.set',
     'storageIncidents.resume', 'storageIncidents.pause', 'storageIncidents.inspect',
-    'people.setAccountRole', 'people.remove', 'people.left.leaveWorkspaces', 'people.left.leaveProject', 'people.left.deleteStored', 'people.signInLink', 'projects.members.add', 'projects.members.setRole', 'projects.members.remove', 'projects.members.join',
-    'projectRoles.create', 'projectRoles.update', 'projectRoles.delete', 'team.name.set', 'team.domains.add', 'team.domains.remove', 'invites.create', 'invites.resend', 'invites.revoke',
+    'people.setAccountRole', 'people.remove', 'people.left.leaveWorkspaces', 'people.left.leaveProject', 'people.left.deleteStored', 'people.signInLink', 'projects.members.add', 'projects.members.setRole', 'projects.members.remove', 'projects.members.join', 'projects.members.followGitHub',
+    'projectRoles.create', 'projectRoles.update', 'projectRoles.delete', 'team.name.set', 'team.domains.add', 'team.domains.remove', 'team.join.set', 'team.join.keepPeople', 'team.join.admit', 'team.join.letBack', 'invites.create', 'invites.resend', 'invites.revoke',
     'bots.create', 'bots.update', 'bots.reassign', 'machine.setOwner'].includes(path)) return 'account.admin';
   if (['environment.approve', 'environment.revokeApproval', 'environment.cancelRun'].includes(path)) return 'lifecycle.control';
   if (path === 'environment.runPhase' && input && typeof input === 'object' && (input as Record<string, unknown>).phase === 'cloud/destroy') return 'lifecycle.control';

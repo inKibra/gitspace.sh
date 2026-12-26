@@ -1,15 +1,16 @@
 // Settings › People & roles, for Owners and Admins, and You › People in your projects, for everyone: people, bots and invites
-// in one list, with what someone who left still leaves to sort out. `?tab=` shows who can join and what roles can do.
-// Everything about one row is in its panel (`people-panel.tsx`, `people-left.tsx`) and is changed in a dialog
-// (`people-dialogs.tsx`), which a row of Needs you opens too.
+// in one list, with what someone who left still leaves to sort out. `?tab=` shows who can join and what roles can do. Who
+// joined or left with GitHub stands over the list. Everything about one row is in its panel (`people-panel.tsx`,
+// `people-left.tsx`) and is changed in a dialog (`people-dialogs.tsx`), which a row of Needs you opens too.
 import { Button, TabsSubtle, TabsSubtleItem } from '@gitspace/ui';
 import { FolderPlus, Plus } from '@untitledui/icons';
 import { useState, type ReactNode } from 'react';
-import { leftCount, type LeftBehind } from '@gitspace/protocol/people-contract';
+import { leftCount, type LeftBehind, type TeamNews } from '@gitspace/protocol/people-contract';
 import type { PersonView, TeamInvite } from '@gitspace/protocol/rpc-contract';
 import { accountRoleName, whyAccount } from '@gitspace/protocol/teams';
 import { EmptyState, StatusDot } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
+import { formatRelativeTime } from '../relative-time.js';
 import { NEW_BOT_PARAM, SETTINGS_ITEM_PARAM, SETTINGS_TAB_PARAM, navigateProductUrl } from '../routes.js';
 import { rpcClient } from '../rpc-client.js';
 import type { SettingsPageProps } from './props.js';
@@ -23,10 +24,10 @@ import { JoinTab } from './people-join.js';
 import { LeftPanel } from './people-left.js';
 import { BotPanel, InvitePanel, PersonPanel, lastSeen } from './people-panel.js';
 import { RolesTab } from './people-roles.js';
-import { askLead, askTeam, callOf, managesMembers, memberIn, projectName, roleView, usePeopleData, usePeopleScene, type PeopleScene } from './people-scene.js';
-import { LEAD, inviteEnds } from './people-words.js';
+import { askLead, askTeam, callOf, managesMembers, memberIn, personOf, projectName, roleView, usePeopleData, usePeopleScene, type PeopleScene } from './people-scene.js';
+import { LEAD, inviteEnds, joined } from './people-words.js';
 import { JoinProjectDialog, personName, type InviteProject } from './team-flows.js';
-import { FlowError, Note, refusalOf } from './team-kit.js';
+import { FlowError, Note, Row, Rows, refusalOf } from './team-kit.js';
 import { TeamName } from './team-name.js';
 
 type Subject = { kind: 'person' | 'bot'; person: PersonView } | { kind: 'invite'; invite: TeamInvite } | { kind: 'left'; left: LeftBehind };
@@ -58,12 +59,12 @@ function itemsOf(scene: PeopleScene, team: boolean, needed: ReadonlySet<string>)
   const wordsOf = (parts: readonly (string | null | undefined)[]) => parts.filter(Boolean).join(' ').toLowerCase();
   const here = data.people.filter((person) => person.status === 'active' && (team || projects.some(({ id }) => memberIn(scene, person.principalId, id) !== undefined)));
   const present = here.map((person): PeopleItem => {
-    const { principalId, kind, email, bot, accountRole } = person;
+    const { principalId, kind, email, bot, github, accountRole } = person;
     const own = principalId === viewer.principalId;
     const roles = projects.flatMap(({ id }) => { const member = memberIn(scene, principalId, id); return member ? [{ projectId: id, roleId: member.roleId }] : []; });
     const sponsor = bot?.sponsor ?? null;
     const detail = kind === 'bot' ? [bot?.description, sponsor === null ? 'nobody answers for it' : `sponsored by ${sponsor.principalId === viewer.principalId ? 'you' : sponsor.name}`].filter(Boolean).join(' · ')
-      : `${own ? 'You · ' : ''}${email ?? 'No email'}`;
+      : github ? `${own ? 'You · ' : ''}${github.login} on GitHub, from @${github.organization}` : `${own ? 'You · ' : ''}${email ?? 'No email'}`;
     return {
       id: principalId, name: personName(person), detail, subject: { kind, person }, teamRole: accountRoleName(accountRole), held: accountRole === 'owner' ? ownerHolds : rolesHeld(scene, roles),
       seen: kind === 'bot' ? sponsor === null ? 'Blocked' : 'Bot' : lastSeen(scene, principalId), needs: needed.has(principalId),
@@ -96,11 +97,40 @@ function flowOf(scene: PeopleScene, does: string, item: string): PeopleFlow | nu
     case 'keep': { const found = paused(); return found && { kind: 'keep-automation', paused: found }; }
     case 'turn-off': { const found = paused(); return found && { kind: 'turn-off', paused: found }; }
     case 'new-link': case 'cancel-invite': { const invite = data.invites.find(({ inviteId }) => inviteId === item); return invite ? { kind: does, invite } : null; }
+    case 'keep-people': case 'install-again': { const organization = data.join?.organizations.find(({ organizationId }) => item === `organization-${organizationId}`); return organization ? { kind: does, organization } : null; }
     case 'take-over': { const bot = data.people.find(({ principalId }) => principalId === item); return bot ? { kind: 'take-over', bot } : null; }
   }
   if (!does.startsWith('pick-lead:')) return undefined;
   const left = data.left.find(({ principalId }) => item === `left-${principalId}`), project = left?.withoutLead.find(({ projectId }) => does === `pick-lead:${projectId}`);
   return left && project ? { kind: 'pick-lead', principalId: left.principalId, project } : null;
+}
+
+/** What GitHub did to someone, in a sentence, and what goes with it. */
+function newsText({ kind, name, login, organization, projects }: TeamNews): { text: string; more: string } {
+  const places = joined(projects.map(({ project }) => project));
+  // Anybody can call themself anything on GitHub: their login says who came.
+  const who = login === null ? name : `${name} (${login})`;
+  switch (kind) {
+    case 'waits': return { text: `${who} waits to join, from @${organization}`, more: 'Your browser lets them in while GitSpace is open. If this stays, reload GitSpace' };
+    case 'joined': return { text: `${who} joined with GitHub, from @${organization}`, more: joined(projects.map(({ role, project }) => `${role} in ${project}`)) };
+    case 'left': return { text: `${who} left @${organization} on GitHub, and is off the team`, more: '' };
+    case 'stays': return { text: `${who} left @${organization} on GitHub`, more: 'Still on the team: only an Owner removes an Owner' };
+    case 'lost': return { text: `${name} is out of ${places}`, more: `GitHub doesn’t let them use ${projects.length === 1 ? 'its' : 'their'} repositories any more` };
+    case 'gained': return { text: `${name} is in ${places}`, more: joined(projects.map(({ role }) => `${role}, as on GitHub`)) };
+  }
+}
+function NewsBand({ scene, openId }: { scene: PeopleScene; openId: string | null }) {
+  const { news } = scene.data;
+  if (!news.length) return null;
+  return <section aria-label="New" className="mb-6 flex flex-col gap-2"><h2 className="text-body font-medium text-foreground">New · {news.length}</h2>
+    <Rows label="New">{news.map((entry, index) => {
+      const { text, more } = newsText(entry);
+      return <Row key={entry.id} index={index} title={<span data-news={entry.id}>{text}</span>} description={[more, formatRelativeTime(new Date(entry.at))].filter(Boolean).join(' · ')}>
+        {personOf(scene, entry.principalId)?.status === 'active' && openId !== entry.principalId ? <Button variant="ghost" size="compact" aria-label={`Open ${entry.name}`} onClick={() => scene.openItem(entry.principalId)}>Open</Button> : null}
+        <Button variant="tertiary" size="compact" aria-label={`Got it: ${text}`} disabled={scene.busy(`news:${entry.id}`)} onClick={() => void scene.run(`news:${entry.id}`, 'Clear it', () => rpcClient.people.clearNews({ ids: [entry.id] }), () => ({ text: 'It is off the list.' }))}>Got it</Button>
+      </Row>;
+    })}</Rows>
+  </section>;
 }
 
 // ── The page ──
@@ -181,6 +211,7 @@ function PeoplePage({ viewer, team, heading, projects, devices, machines }: Page
   const ledHere = project === null ? led.length > 0 : led.some(({ id }) => id === project);
   const panelProps = { scene, line, onFlow: setFlow, onClose: close };
   return <SettingsCanvas {...heading} kicker={team ? <>{heading.kicker}<TeamName viewer={viewer} line={{ said, failed }} /></> : heading.kicker} picker={tab === 'people' ? picker : undefined} line={line} actions={actions} panel={at && tab === 'people' ? <Panel key={at.id} subject={at.subject} team={team} {...panelProps} /> : null}>
+    {tab !== 'roles' ? <NewsBand scene={{ ...scene, openItem: (id) => { if (tab !== 'people') showTab('people'); scene.openItem(id); } }} openId={openId} /> : null}
     {read.problems.map((problem) => <FlowError key={problem}>{problem}</FlowError>)}
     {tab === 'people' ? <>
       <ListBar>{tabLinks}<ListFilter rows={items.length} value={filter} onChange={setFilter} label="Filter people" /></ListBar>

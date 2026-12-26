@@ -23,15 +23,15 @@ export const pagedStreams: Record<string, true> = {
 // Only what a browser alone can carry out: sign-in redirects and device codes, the GitHub App's manifest and install
 // forms (their state is consumed by the browser callback) and private key upload, recording an install request the
 // browser made on GitHub, a person's GitHub sign-in, the Slack app's pasted credentials and its install redirect,
-// confirming a Slack link from an @GitSpace reply, pairing a Chrome, protected terminal bytes, and a person's sign-in
-// link, which a browser signs with its own key. Decisions the person makes are tools for a connection granted
-// `operator.decide` (`requiresOperatorDecision`). Also a person's first steps in Settings, which lead to its pages, and
-// the two calls tabs from before `skills.library` make, which say less than it does.
+// confirming a Slack link from an @GitSpace reply, pairing a Chrome, protected terminal bytes, and what a browser signs
+// with its own key: a person's sign-in link, and who may join with GitHub. Decisions the person makes are tools for a
+// connection granted `operator.decide` (`requiresOperatorDecision`). Also a person's first steps in Settings, which lead
+// to its pages, and the two calls tabs from before `skills.library` make, which say less than it does.
 export const excluded = (path: string) => path.startsWith('providers.login.') || path.startsWith('personal.providers.login.') || [
   'mcp.composio.authorize', 'mcp.composio.reconnect', 'mcp.connections.signIn', 'terminals.live', 'runtime.browserTrust',
   'github.app.start', 'github.app.rotateKey', 'github.install.start', 'github.request.record', 'github.person.signIn', 'github.person.connect',
   'slack.credentials.set', 'slack.install', 'slack.link.preview', 'slack.link.confirm', 'settings.steps.get', 'settings.steps.set', 'skills.list', 'skills.update',
-  'people.signInLink',
+  'people.signInLink', 'team.join.set', 'team.join.waiting', 'team.join.admit',
 ].includes(path);
 /** Without `operator.decide`, a session command that decides as the person is left out of the schema. */
 function agentInputSchema(path: string, schema: Record<string, unknown>, decides: boolean): Record<string, unknown> {
@@ -141,8 +141,8 @@ export const ASSISTANT_DENY: Readonly<Record<string, string>> = {
 export const ASSISTANT_ALLOW: Readonly<Record<string, true>> = Object.fromEntries([
   'machines', 'machine.image.list', 'machine.image.defaults.get', 'machine.profiles.list', 'scripts.list', 'scripts.get', 'scripts.approvers', 'scripts.review', 'scripts.standing', 'scripts.asks',
   'settings.get', 'settings.git.get', 'settings.runtime.get', 'settings.state', 'settings.agent.get',
-  'people.list', 'people.get', 'people.presence', 'people.connections', 'people.notices', 'people.stars', 'people.left.list', 'bots.secretRequests.list', 'board', 'needsYou.list',
-  'projects.members.list', 'projectRoles.list', 'team.domains.list', 'invites.list', 'audit.list', 'deployment.status',
+  'people.list', 'people.get', 'people.presence', 'people.connections', 'people.notices', 'people.stars', 'people.left.list', 'people.news', 'bots.secretRequests.list', 'board', 'needsYou.list',
+  'projects.members.list', 'projectRoles.list', 'team.domains.list', 'team.join.get', 'team.join.preview', 'invites.list', 'audit.list', 'deployment.status',
   'secrets.list', 'secrets.account.list', 'secrets.rule.get', 'secrets.personal.list', 'secrets.personal.asked', 'secrets.bot.list', 'secrets.asks.list', 'secrets.asks.people', 'secrets.asks.waiting', 'secrets.uses', 'configuration.values.get',
   'inference.list', 'inference.team', 'inference.models', 'providers.list', 'providers.usage', 'providers.serviceUsage', 'providers.models', 'credits.view',
   'personal.providers.list', 'personal.providers.usage', 'personal.models.list', 'devices.list',

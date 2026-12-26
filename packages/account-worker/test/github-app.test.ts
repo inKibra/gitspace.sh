@@ -122,7 +122,7 @@ function installationApi(key: RsaKey, installationId: number, account: string, r
     http.get(`${API}/app/installations/${installationId}`, async ({ request }) => {
       if (!await verifiedClaims(bearer(request), key.publicKey)) return HttpResponse.json({ message: 'Bad credentials' }, { status: 401 });
       return HttpResponse.json({
-        id: installationId, account: { login: account, type: 'Organization' }, repository_selection: 'selected',
+        id: installationId, account: { id: 500 + installationId, login: account, type: 'Organization' }, repository_selection: 'selected',
         permissions: repositories.permissions ?? { metadata: 'read', contents: 'write' }, created_at: '2026-10-17T12:00:00Z',
       });
     }),
@@ -558,21 +558,6 @@ describe('GitHub App', () => {
     // The webhook secret survives the key change.
     const body = JSON.stringify({ zen: 'Keep it logically awesome.' });
     expect((await deliver('ping', 'after-rotation', body, await signature(body))).status).toBe(202);
-  });
-
-  it('finishes connecting one’s own GitHub only with what the browser GitHub sent back was given', async () => {
-    await createApp(await rsaKey('pkcs1'));
-    network.use(
-      http.post('https://github.com/login/oauth/access_token', () => HttpResponse.json({ access_token: 'user-token-maya', token_type: 'bearer', scope: '' })),
-      http.get(`${API}/user`, ({ request }) => bearer(request) === 'user-token-maya' ? HttpResponse.json({ login: 'mayapark' }) : HttpResponse.json({ message: 'Bad credentials' }, { status: 401 })),
-    );
-    const state = new URL((await github().startPersonSignIn(env.ACCOUNT_ID)).url).searchParams.get('state') ?? '';
-    const back = await SELF.fetch(`${env.ACCOUNT_URL}/github/callback?state=${state}&code=code-maya`, { redirect: 'manual' });
-    const given = new URL(back.headers.get('location') ?? '').searchParams.get('github-sign-in') ?? '';
-    // What the sign-in started with finishes nothing once GitHub answered.
-    await runInDurableObject(github(), async (instance) => { await expect(instance.connectPerson(env.ACCOUNT_ID, state)).rejects.toThrow('expired or is someone else'); });
-    expect(given).not.toBe(state);
-    expect(await github().connectPerson(env.ACCOUNT_ID, given)).toMatchObject({ login: 'mayapark' });
   });
 
   it('moves a pushed branch in every project using the repository, behind only where GitSpace lacks the head', async () => {

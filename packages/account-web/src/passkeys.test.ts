@@ -2,7 +2,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import {
-  BROWSER_GRANT_CAPABILITIES, decodeStepUpProof, deviceInvitePayload, deviceProtocolBase64, passkeyChallengePayload, passkeyRegistrationPayload, STEP_UP_HEADER,
+  BROWSER_GRANT_CAPABILITIES, decodeStepUpProof, deviceInvitePayload, deviceProtocolBase64, joinAdmissionPayload, passkeyChallengePayload, passkeyRegistrationPayload, signedJoinAdmissionSchema, STEP_UP_HEADER,
   type DeviceInvite, type PasskeyChallenge,
 } from '@gitspace/protocol/device-grant';
 import { decodeBase64Url, encodeBase64Url, verifyWebAuthnAssertion, verifyWebAuthnRegistration } from '@gitspace/protocol/passkey';
@@ -10,7 +10,8 @@ import { passkeyRegisterRequestSchema, passkeySignInRequestSchema, type PasskeyC
 import { softwareAuthenticator, type SoftwareAuthenticator } from '../../protocol/test/software-authenticator.js';
 import type { BrowserDevice } from './device.js';
 import { currentDevice } from './device-session.js';
-import { preparePasskeyEnrollment, preparePasskeySignIn, requestStepUp } from './passkeys.js';
+import type { JoinRequest } from '@gitspace/protocol/people-contract';
+import { preparePasskeyEnrollment, preparePasskeySignIn, requestStepUp, signJoinAdmission } from './passkeys.js';
 
 vi.mock('./device-session.js', () => ({ currentDevice: vi.fn(), deviceRejected: vi.fn() }));
 
@@ -133,6 +134,29 @@ describe('passkey enrollment', () => {
     const signature = deviceProtocolBase64.decode(body.registration.signature);
     expect(await crypto.subtle.verify('Ed25519', laptop.keyPair.publicKey, Uint8Array.from(signature), Uint8Array.from(passkeyRegistrationPayload(body.registration.registration)))).toBe(true);
     expect(verifyWebAuthnRegistration(body.attestation, { challenge: decodeBase64Url(register.challenge), ...RP })).toMatchObject({ credentialId: authenticator.credentialId, publicKey: body.registration.registration.publicKey });
+  });
+});
+
+describe('letting in somebody who asked to join with GitHub', () => {
+  const asked: JoinRequest = {
+    requestId: '00000000-0000-4000-8000-00000000a001', githubId: 12, login: 'theolind', name: 'Theo Lind', organization: 'crumbco', since: '2026-11-01T00:00:00.000Z',
+    passkey: { credentialId: 'theos-new-credential', publicKey: 'A'.repeat(60), algorithm: -7, backupEligible: true, transports: ['internal'] },
+  };
+
+  it('signs their passkey for this account and address, as a new Member’s, whatever else the request says', async () => {
+    vi.stubGlobal('window', { location: { origin: ORIGIN, hostname: RP.rpId, href: `${ORIGIN}/` } });
+    const laptop = await device(`u-${'a'.repeat(32)}`);
+    vi.mocked(currentDevice).mockResolvedValue(laptop);
+    const more = { ...asked, principalId: 'u-alice', accountRole: 'owner', passkey: { ...asked.passkey, userId: 'u-bob', origin: 'https://bob.gitspace.sh', rpId: 'bob.gitspace.sh', label: 'Root' } };
+    const signed = signedJoinAdmissionSchema.parse(JSON.parse(await signJoinAdmission(more)));
+    expect(signed.registration).toMatchObject({ signer: { kind: 'device', deviceId: laptop.deviceId }, registration: { ...asked.passkey, userId: laptop.userId, ...RP, label: 'Passkey' } });
+    expect(signed.admission).toMatchObject({ statement: 'github-join', userId: laptop.userId, requestId: asked.requestId, githubId: 12, accountRole: 'member', credentialId: asked.passkey.credentialId });
+    // Each time somebody new.
+    const again = signedJoinAdmissionSchema.parse(JSON.parse(await signJoinAdmission(more)));
+    expect(new Set(['u-alice', signed.admission.principalId, again.admission.principalId]).size).toBe(3);
+    const verifies = (signature: string, payload: Uint8Array) => crypto.subtle.verify('Ed25519', laptop.keyPair.publicKey, Uint8Array.from(deviceProtocolBase64.decode(signature)), Uint8Array.from(payload));
+    expect(await verifies(signed.signature, joinAdmissionPayload(signed.admission))).toBe(true);
+    expect(await verifies(signed.registration.signature, passkeyRegistrationPayload(signed.registration.registration))).toBe(true);
   });
 });
 

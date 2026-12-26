@@ -131,7 +131,7 @@ import {
 import { MachineDiscardConfirmationCodec, MachineDiscardRequiredCodec } from './machine-discard.js';
 import { FirstStepsChangeCodec, FirstStepsCodec } from './first-steps.js';
 import { GitHubAppManifestFormCodec, GitHubAppOwnerCodec, GitHubPersonCodec, GitHubProjectAccessCodec, GitHubRemoteReachCodec, GitHubRepositoryReachCodec, GitHubStateCodec } from './github.js';
-import { CutOffFields, LeftBehindCodec } from './people-contract.js';
+import { CutOffFields, GitHubJoinerCodec, JoinPreviewCodec, JoinRequestCodec, JoinStateCodec, LeftBehindCodec, RoleSourceCodec, TeamNewsCodec } from './people-contract.js';
 import { NEED_PARTS, SettingsNeedCodec } from './needs-you.js';
 import { SlackAssistantModelSetCodec, SlackAssistantViewSetCodec, SlackChannelSetCodec, SlackCredentialsCodec, SlackLinkOfferCodec, SlackLinksCodec, SlackStateCodec } from './slack.js';
 
@@ -2622,21 +2622,26 @@ export const PersonViewCodec = wire.object({
   passkeys: wire.integer({ min: 0 }),
   lastPasskeyUse: wire.nullable(wire.string),
   bot: wire.nullable(PersonBotCodec),
+  /** How they joined, when it was with GitHub; absent for anyone else, and from a worker on the release before it. */
+  github: wire.optional(GitHubJoinerCodec),
+  /** Their login on GitHub, when they signed in there: read by Owners and Admins. */
+  provenGithub: wire.optional(wire.string),
 });
 export type PersonView = InputOf<typeof PersonViewCodec>;
 /** One project a person is in, with their project role there. */
-export const PersonProjectCodec = wire.object({ projectId: wire.string, project: wire.string, roleId: wire.string, role: wire.string, joinedVia: wire.enum(['direct', 'join']) });
+export const PersonProjectCodec = wire.object({ projectId: wire.string, project: wire.string, roleId: wire.string, role: wire.string, joinedVia: wire.enum(['direct', 'join']), source: wire.optional(RoleSourceCodec) });
 export const listPeopleContract = gitspaceRpc
   .procedure()
   .input(wire.object({}))
   .output(wire.array(PersonViewCodec))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
-/** A person and the projects they are in that the caller sees. A Member reads only themself. */
+/** A person and the projects they are in that the caller sees. A Member reads only themself. `keptOut`: for somebody who
+ * joined with GitHub, the projects a person (`by`, a principal id) took them out of, so GitHub doesn't put them back. */
 export const getPersonContract = gitspaceRpc
   .procedure()
   .input(wire.object({ principalId: wire.string }))
-  .output(wire.object({ person: PersonViewCodec, projects: wire.array(PersonProjectCodec) }))
+  .output(wire.object({ person: PersonViewCodec, projects: wire.array(PersonProjectCodec), keptOut: wire.optional(wire.array(wire.object({ projectId: wire.string, project: wire.string, by: wire.string }))) }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
 /** A promotion, and any Owner's change, takes a passkey step-up (`team.account-role.set`, targets: the principal id
@@ -2652,10 +2657,12 @@ export const setPersonAccountRoleContract = gitspaceRpc
  * their name. Removing an Owner takes a `team.person.remove` step-up naming them. Each bot they sponsor goes to the
  * Owner or Admin `handBotsTo` names for it, or is blocked (`block`, or not named): its sign-ins are kept and refused.
  * Their automations pause, their handles, shares, plugin sign-ins and paired Chromes end, and what they leave is listed
- * (`people.left.list`). `stopAgents` false lets the turns their agents are in finish. */
+ * (`people.left.list`). `stopAgents` false lets the turns their agents are in finish. The account on GitHub they joined
+ * or signed in with can't join again; `githubLogin` names it when GitSpace knows none (`PersonView.provenGithub`), and is
+ * refused, with nothing changed, when nobody on GitHub has it. */
 export const removePersonContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ principalId: wire.string, handBotsTo: wire.optional(wire.record(wire.string)), stopAgents: wire.optional(wire.boolean) }))
+  .input(wire.object({ principalId: wire.string, handBotsTo: wire.optional(wire.record(wire.string)), stopAgents: wire.optional(wire.boolean), githubLogin: wire.optional(wire.string) }))
   .output(wire.object({ principalId: wire.string, revokedDevices: wire.integer({ min: 0 }), revokedPasskeys: wire.integer({ min: 0 }) }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
@@ -2699,6 +2706,20 @@ export const cutOffContract = gitspaceRpc
   .procedure()
   .input(wire.object({ principalId: wire.string, ...CutOffFields }))
   .output(wire.object({ principalId: wire.string, passkeysLeft: wire.integer({ min: 0 }), failed: wire.array(wire.string) }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Who joined, left or changed projects by GitHub since the caller last said Got it, newest first. */
+export const listTeamNewsContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(wire.array(TeamNewsCodec))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+/** Got it: the caller's own copies of the news in `ids` go. */
+export const clearTeamNewsContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ ids: wire.array(wire.integer({ min: 1 })) }))
+  .output(wire.object({ cleared: wire.integer({ min: 0 }) }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
 /** Leaves a project whose only Lead left to the Owners: it is off the list of what the person left. */
@@ -3046,6 +3067,8 @@ export const ProjectMemberCodec = wire.object({
   joinedVia: wire.enum(['direct', 'join', 'owner']),
   addedBy: wire.nullable(wire.string),
   addedAt: wire.nullable(wire.string),
+  /** Who decides their role, for somebody who joined with GitHub. */
+  source: wire.optional(RoleSourceCodec),
 });
 export type ProjectMember = InputOf<typeof ProjectMemberCodec>;
 export const listProjectMembersContract = gitspaceRpc
@@ -3197,6 +3220,67 @@ export const revokeTeamInviteContract = gitspaceRpc
   .procedure()
   .input(wire.object({ inviteId: wire.string }))
   .output(TeamInviteCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** The GitHub organizations with the team's App, and who in each may join without an invitation. */
+export const getTeamJoinContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(JoinStateCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+/** Who would join from an organization, and what each would get, read from GitHub now. */
+export const previewTeamJoinContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ organizationId: wire.integer({ min: 1 }), writers: wire.boolean }))
+  .output(JoinPreviewCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+/** Lets an organization's members join, changes who may (`writers`), or stops it. Turning it on or changing it takes a
+ * `team.github-join.set` step-up. People who joined stay when it is turned off, and GitHub still decides their
+ * projects. */
+export const setTeamJoinContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ organizationId: wire.integer({ min: 1 }), on: wire.boolean, writers: wire.boolean }))
+  .output(JoinStateCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Leaves the people who joined from an organization the App is gone from on the team, until somebody removes them. */
+export const keepTeamJoinContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ organizationId: wire.integer({ min: 1 }) }))
+  .output(JoinStateCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Who asked to join and waits for a browser of an Owner or Admin to sign for them, while joining is on (`open`). */
+export const listJoinRequestsContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(wire.object({ open: wire.boolean, requests: wire.array(JoinRequestCodec) }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+/** Lets somebody who asked in, once GitHub says again that they may join. `admission`: what the caller's browser signed
+ * (`signedJoinAdmissionSchema`, JSON). `refused`: GitHub or a rule says no by now, and their page says why. Another
+ * browser may have let them in already: `in` as well. */
+export const admitJoinRequestContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ requestId: wire.string, admission: wire.string }))
+  .output(wire.object({ requestId: wire.string, status: wire.enum(['in', 'refused']) }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Lets somebody who was removed join with GitHub again: a row of `keptOut`, by its person and login. For Owners. */
+export const letBackContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ principalId: wire.string, login: wire.string }))
+  .output(JoinStateCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Gives the project role of somebody who joined with GitHub back to GitHub. Answers whether they are still in the
+ * project. The same rules as `projects.members.setRole`. */
+export const followGitHubRoleContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ projectId: wire.string, principalId: wire.string }))
+  .output(wire.object({ projectId: wire.string, principalId: wire.string, roleId: wire.nullable(wire.string), role: wire.nullable(wire.string) }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
 /** A project a new bot joins, as `roleId`. */
@@ -4919,15 +5003,19 @@ export const gitspaceContract = gitspaceRpc.contract({
   people: {
     list: listPeopleContract, get: getPersonContract, setAccountRole: setPersonAccountRoleContract, remove: removePersonContract, presence: listPresenceContract, connections: getPersonConnectionsContract, revoke: revokePersonCredentialContract, notices: listPrincipalNoticesContract, stars: listPersonalStarsContract, setStar: setPersonalStarContract,
     left: { list: listLeftContract, leaveWorkspaces: leaveLeftWorkspacesContract, leaveProject: leaveLeftProjectContract, deleteStored: deleteLeftStoredContract },
-    signInLink: createSignInLinkContract, cutOff: cutOffContract,
+    signInLink: createSignInLinkContract, cutOff: cutOffContract, news: listTeamNewsContract, clearNews: clearTeamNewsContract,
   },
   bots: { create: createBotContract, update: updateBotContract, reassign: reassignBotContract, secretRequests: { list: listSponsorRequestsContract, decide: decideSponsorRequestContract } },
   board: boardContract,
   waitFor: waitForContract,
   needsYou: { list: listNeedsYouContract, clear: clearNeedsYouNoticesContract },
-  projects: { members: { list: listProjectMembersContract, add: addProjectMemberContract, setRole: setProjectMemberRoleContract, remove: removeProjectMemberContract, join: joinProjectContract } },
+  projects: { members: { list: listProjectMembersContract, add: addProjectMemberContract, setRole: setProjectMemberRoleContract, remove: removeProjectMemberContract, join: joinProjectContract, followGitHub: followGitHubRoleContract } },
   projectRoles: { list: listProjectRolesContract, create: createProjectRoleContract, update: updateProjectRoleContract, delete: deleteProjectRoleContract },
-  team: { name: { set: setTeamNameContract }, domains: { list: listAllowedDomainsContract, add: addAllowedDomainContract, remove: removeAllowedDomainContract } },
+  team: {
+    name: { set: setTeamNameContract },
+    domains: { list: listAllowedDomainsContract, add: addAllowedDomainContract, remove: removeAllowedDomainContract },
+    join: { get: getTeamJoinContract, preview: previewTeamJoinContract, set: setTeamJoinContract, keepPeople: keepTeamJoinContract, waiting: listJoinRequestsContract, admit: admitJoinRequestContract, letBack: letBackContract },
+  },
   invites: { list: listTeamInvitesContract, create: createTeamInviteContract, resend: resendTeamInviteContract, revoke: revokeTeamInviteContract },
   audit: { list: listAuditContract, export: exportAuditContract },
   deployment: { status: deploymentStatusContract, launch: deploymentLaunchContract, checkCanonical: deploymentCheckCanonicalContract, discardLaunch: deploymentDiscardLaunchContract, backToDefault: deploymentBackToDefaultContract, launchPublished: deploymentLaunchPublishedContract, launchRelease: deploymentLaunchReleaseContract },
