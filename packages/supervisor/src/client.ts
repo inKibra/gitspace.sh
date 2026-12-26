@@ -36,13 +36,14 @@ const FINISHED = ['exited', 'failed'];
 /** The launcher's exit when another broker holds the directory's lock. */
 const LOCKED = 75;
 
-/** A broker exits after sitting idle, so a socket that existed may be gone by the next request. */
-const brokerGone = (error: unknown) => error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ECONNREFUSED');
+/** A broker exits after sitting idle, so a socket that existed may be gone by the next request, or its broker about to
+ * be. */
+const brokerGone = (error: unknown) => error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ECONNREFUSED' || error.code === 'SHUTTING_DOWN');
 /** The socket of a broker inside a boundary is there before the broker: a connection waiting for one that ended is
  * reset. Whether the broker had read the request is not known. */
 const brokerReset = (error: unknown) => error instanceof Error && 'code' in error && (error.code === 'ECONNRESET' || error.code === 'EPIPE');
 /** Requests to the broker whose runtime directory is `runtimeDir` (`getDaemonRuntimeDir(project)`). With `reacquire`,
- * a request whose connection fails (it never reached a broker) is sent once more through a newly started broker.
+ * a request that reached no broker, or one that was ending, is sent once more through a newly started broker.
  * `earlier`: brokers of the same project started before its boundary changed (an update, the machine's setting, another
  * repository). What still runs there carries on and answers by name; nothing new starts there. */
 export class DaemonBrokerClient {

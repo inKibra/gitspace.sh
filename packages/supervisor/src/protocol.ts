@@ -6,8 +6,9 @@ export const TERMINAL_OUTPUT_WORKER_ARG = '--gitspace-terminal-output';
  * records stay on disk and the next broker recovers them. */
 export const SHUTDOWN_DEADLINE_MS = 30_000;
 /** `ENVIRONMENT_UNAVAILABLE`: a `restart` without `env` of a process whose start environment the supervisor no longer
- * holds (it was recovered after a supervisor restart); it was refused before anything stopped. */
-export const SupervisorErrorCodeSchema = z.enum(['DETACHED_REQUIRES_PERSISTENCE', 'ENVIRONMENT_UNAVAILABLE', 'SUPERVISOR_FAILURE']);
+ * holds (it was recovered after a supervisor restart); it was refused before anything stopped.
+ * `SHUTTING_DOWN`: the supervisor is ending and did nothing with the request; another takes its place. */
+export const SupervisorErrorCodeSchema = z.enum(['DETACHED_REQUIRES_PERSISTENCE', 'ENVIRONMENT_UNAVAILABLE', 'SHUTTING_DOWN', 'SUPERVISOR_FAILURE']);
 export class SupervisorRequestError extends Error {
   constructor(readonly code: z.infer<typeof SupervisorErrorCodeSchema>, message: string) {
     super(message);

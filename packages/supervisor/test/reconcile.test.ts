@@ -1,7 +1,8 @@
 import { expect, test } from 'bun:test';
+import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
-import { createConnection } from 'node:net';
+import { createConnection, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -68,6 +69,27 @@ test('a request after its broker exited (idle or reconciled) starts a new broker
     expect((await client.request({ op: 'list' })).op).toBe('list');
     expect(existsSync(socket)).toBe(true);
   } finally {
+    await (await daemonClientForProject(project)).request({ op: 'shutdown' }).catch(() => null);
+    await rm(base, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test('a request that reaches a broker while it ends goes to the next one', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'gitspace-broker-ending-'));
+  process.env.GITSPACE_SUPERVISOR_HOME = join(base, 'home');
+  const project = join(base, 'project'), socket = join(getDaemonRuntimeDir(project), 'broker.sock');
+  await mkdir(project);
+  const client = await daemonClientForProject(project);
+  await client.request({ op: 'shutdown' });
+  await rm(socket, { force: true });
+  // Stands where the ended one was, and answers as a broker does once its shutdown began.
+  const ending = createServer(connection => connection.once('data', () => {
+    ending.close();
+    connection.end(`${JSON.stringify({ ok: false, code: 'SHUTTING_DOWN', error: 'Supervisor is shutting down' })}\n`);
+  }));
+  await once(ending.listen(socket), 'listening');
+  try { expect((await client.request({ op: 'list' })).op).toBe('list'); }
+  finally {
     await (await daemonClientForProject(project)).request({ op: 'shutdown' }).catch(() => null);
     await rm(base, { recursive: true, force: true });
   }

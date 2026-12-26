@@ -409,7 +409,7 @@ export class ProcessSupervisor {
       }
       return { op: 'shutdown' };
     }
-    if (this.closing) throw new Error('Supervisor is shutting down');
+    if (this.closing) throw new SupervisorRequestError('SHUTTING_DOWN', 'Supervisor is shutting down');
     if (request.op === 'watch') {
       const cursor = () => request.name === undefined ? null : this.runs.get(request.name)?.stored.cursor ?? null;
       await this.wait(this.observers, () => request.revision !== this.revision || (request.name !== undefined && cursor() !== (request.cursor ?? null)), request.timeoutMs ?? 30_000, signal);
