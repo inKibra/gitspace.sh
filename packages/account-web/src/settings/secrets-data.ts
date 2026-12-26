@@ -88,19 +88,19 @@ async function readAll(before: Read, projects: readonly NamedProject[], access: 
   };
   const seen = projects.filter(({ id }) => access.may(id, 'secrets.view')), led = projects.filter(({ id }) => access.may(id, 'secrets.rules'));
   const [roles, team, listed, values, asks, people, uses, mine, asked, told] = await Promise.all([
-    part<readonly NamedRole[]>('the project roles', true, () => answered<InputOf<typeof listProjectRolesContract['_def']['output']>>(rpcClient.projectRoles.list({})), before.roles),
-    part('the team’s secrets', shared, () => answered(rpcClient.secrets.account.list({})), before.team),
-    part('the projects’ secrets', shared, async () => (await Promise.all(seen.map(({ id }) => answered(rpcClient.secrets.list({ projectId: id }))))).flat(), before.projects),
+    part<readonly NamedRole[]>('the project roles', true, () => valueOf<InputOf<typeof listProjectRolesContract['_def']['output']>>(rpcClient.projectRoles.list({})), before.roles),
+    part('the team’s secrets', shared, () => valueOf(rpcClient.secrets.account.list({})), before.team),
+    part('the projects’ secrets', shared, async () => (await Promise.all(seen.map(({ id }) => valueOf(rpcClient.secrets.list({ projectId: id }))))).flat(), before.projects),
     part('the values', shared, async (): Promise<Values> => {
-      const [global, ...own] = await Promise.all([answered(rpcClient.configuration.values.get({})), ...projects.map(({ id }) => answered(rpcClient.configuration.values.get({ projectId: id })))]);
+      const [global, ...own] = await Promise.all([valueOf(rpcClient.configuration.values.get({})), ...projects.map(({ id }) => valueOf(rpcClient.configuration.values.get({ projectId: id })))]);
       return { team: global.global, projects: Object.fromEntries(projects.map(({ id }, at) => [id, own[at]?.project ?? {}])) };
     }, before.values),
-    part('what projects ask for', shared, async () => (await Promise.all(led.map(({ id }) => answered(rpcClient.secrets.asks.list({ projectId: id }))))).flat(), before.asks),
-    part('who added theirs', shared, async () => Object.fromEntries(await Promise.all(led.map(async ({ id }) => [id, await answered(rpcClient.secrets.asks.people({ projectId: id }))] as const))), before.people),
-    part('what uses each secret', shared, () => answered(rpcClient.secrets.uses({})), before.uses),
-    part('your secrets', own, () => answered(rpcClient.secrets.personal.list({})), before.mine),
-    part('what you are asked for', own, () => answered(rpcClient.secrets.personal.asked({})), before.asked),
-    part('who has none to add', shared, () => answered(rpcClient.secrets.asks.waiting({})), before.told),
+    part('what projects ask for', shared, async () => (await Promise.all(led.map(({ id }) => valueOf(rpcClient.secrets.asks.list({ projectId: id }))))).flat(), before.asks),
+    part('who added theirs', shared, async () => Object.fromEntries(await Promise.all(led.map(async ({ id }) => [id, await valueOf(rpcClient.secrets.asks.people({ projectId: id }))] as const))), before.people),
+    part('what uses each secret', shared, () => valueOf(rpcClient.secrets.uses({})), before.uses),
+    part('your secrets', own, () => valueOf(rpcClient.secrets.personal.list({})), before.mine),
+    part('what you are asked for', own, () => valueOf(rpcClient.secrets.personal.asked({})), before.asked),
+    part('who has none to add', shared, () => valueOf(rpcClient.secrets.asks.waiting({})), before.told),
   ]);
   return { read: { roles, team, projects: listed, values, asks, people, uses, mine, asked, told }, failures };
 }

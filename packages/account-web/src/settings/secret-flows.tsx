@@ -241,13 +241,13 @@ export function useSecretFlows({ items, roles, access, projects, picked, said, f
       setPending(new Set(running.current));
     }
   };
-  const put = (projectId: string | null, name: string, value: string) => projectId === null ? answered(rpcClient.secrets.account.put({ name, value })) : answered(rpcClient.secrets.put({ projectId, name, value }));
-  const drop = async (projectId: string | null, name: string) => { await (projectId === null ? answered(rpcClient.secrets.account.delete({ name })) : answered(rpcClient.secrets.delete({ projectId, name }))); };
-  const revisionOf = async (projectId: string | null, name: string) => (projectId === null ? await answered(rpcClient.secrets.account.list({})) : await answered(rpcClient.secrets.list({ projectId }))).find((secret) => secret.name === name)?.revision ?? null;
+  const put = (projectId: string | null, name: string, value: string) => projectId === null ? valueOf(rpcClient.secrets.account.put({ name, value })) : valueOf(rpcClient.secrets.put({ projectId, name, value }));
+  const drop = async (projectId: string | null, name: string) => { await (projectId === null ? valueOf(rpcClient.secrets.account.delete({ name })) : valueOf(rpcClient.secrets.delete({ projectId, name }))); };
+  const revisionOf = async (projectId: string | null, name: string) => (projectId === null ? await valueOf(rpcClient.secrets.account.list({})) : await valueOf(rpcClient.secrets.list({ projectId }))).find((secret) => secret.name === name)?.revision ?? null;
   const target = (projectId: string | null) => projectId === null ? { scope: 'global' as const } : { scope: 'project' as const, projectId };
-  const putValue = (projectId: string | null, name: string, value: string) => answered(rpcClient.configuration.values.put({ ...target(projectId), name, value }));
-  const dropValue = (projectId: string | null, name: string) => answered(rpcClient.configuration.values.delete({ ...target(projectId), name }));
-  const grant = (name: string, projectId: string, place: Place) => place === 'off' ? answered(rpcClient.secrets.account.revoke({ name, projectId })) : answered(rpcClient.secrets.account.grant({ name, projectId, ...switchesOf(place) }));
+  const putValue = (projectId: string | null, name: string, value: string) => valueOf(rpcClient.configuration.values.put({ ...target(projectId), name, value }));
+  const dropValue = (projectId: string | null, name: string) => valueOf(rpcClient.configuration.values.delete({ ...target(projectId), name }));
+  const grant = (name: string, projectId: string, place: Place) => place === 'off' ? valueOf(rpcClient.secrets.account.revoke({ name, projectId })) : valueOf(rpcClient.secrets.account.grant({ name, projectId, ...switchesOf(place) }));
   /** Sets a team secret's place in each project in turn: each change is one write of its rule. */
   const grantAll = async (name: string, places: Iterable<readonly [string, Place]>) => { for (const [projectId, place] of places) await grant(name, projectId, place); };
   const whose = (projectId: string | null): string => projectId === null ? 'The team’s' : `${nameOf(projectId)}’s`;
@@ -305,14 +305,14 @@ export function useSecretFlows({ items, roles, access, projects, picked, said, f
         const { item } = flow;
         return <RuleDialog target={targetOf(item)} rule={item.rule} projects={ruleProjects(item)} roles={roles} forbids={access.team} onClose={close}
           stepUp={(rule) => procedureStepUp('secrets.rule.set', { ...targetOf(item), change: { kind: 'rule', rule } })?.action ?? null}
-          send={(rule, proof) => answered((proof ? stepUpRpcClient(proof) : rpcClient).secrets.rule.set({ ...targetOf(item), change: { kind: 'rule', rule } }))}
+          send={(rule, proof) => valueOf((proof ? stepUpRpcClient(proof) : rpcClient).secrets.rule.set({ ...targetOf(item), change: { kind: 'rule', rule } }))}
           onSaved={(who) => { said(`${item.name}: ${who}.`); void refresh(); }} />;
       }
       case 'shell': {
         const { item } = flow;
         return <ShellDialog target={targetOf(item)} rule={item.rule} onClose={close}
           stepUp={(change) => procedureStepUp('secrets.rule.set', { ...targetOf(item), change })?.action ?? null}
-          send={(change, proof) => answered((proof ? stepUpRpcClient(proof) : rpcClient).secrets.rule.set({ ...targetOf(item), change }))}
+          send={(change, proof) => valueOf((proof ? stepUpRpcClient(proof) : rpcClient).secrets.rule.set({ ...targetOf(item), change }))}
           onSaved={(forbidden) => { said(forbidden ? `${item.name} never opens in a shell.` : `${item.name} may open in a shell again, once its Leads choose that.`); void refresh(); }} />;
       }
       case 'give': {
@@ -329,7 +329,7 @@ export function useSecretFlows({ items, roles, access, projects, picked, said, f
         return <AskDialog item={before} choices={choices} first={firstOf(choices)} onClose={close}
           taken={(name, projectId) => items.some((item) => item.kind === 'ask' && item.projectId === projectId && item.name === name) ? `${nameOf(projectId)} already asks for ${name}.` : null}
           act={async (projectId, name, description) => {
-            const set = (text: string) => answered(rpcClient.secrets.asks.set({ projectId, name, description: text }));
+            const set = (text: string) => valueOf(rpcClient.secrets.asks.set({ projectId, name, description: text }));
             const refusal = await run(before?.id ?? 'ask', `Ask for ${name}`, () => set(description), before === null ? `${nameOf(projectId)} asks each person for ${name}.` : `${name} is saved.`, before === null ? undefined : () => set(before.description));
             if (refusal === null && before === null) opened('ask', projectId, name);
             return refusal;
@@ -341,14 +341,14 @@ export function useSecretFlows({ items, roles, access, projects, picked, said, f
         return <RuleDialog target={targetOf(item)} rule={item.rule} projects={projects.filter(({ id }) => id === projectId)} roles={roles} forbids={access.team} onClose={close}
           stepUp={(rule) => procedureStepUp('secrets.asks.rule.set', { projectId, name, rule })?.action ?? null}
           send={async (rule, proof) => {
-            const { cleared } = await answered((proof ? stepUpRpcClient(proof) : rpcClient).secrets.asks.rule.set({ projectId, name, rule }));
+            const { cleared } = await valueOf((proof ? stepUpRpcClient(proof) : rpcClient).secrets.asks.rule.set({ projectId, name, rule }));
             said(`${name} is for ${whoCanUse(rule, roles, false)}.${cleared ? ` ${cleared === 1 ? 'One person’s own limit' : `${cleared} people’s own limits`} no longer fit, so theirs follows this now.` : ''}`);
           }} onSaved={() => void refresh()} />;
       }
       case 'stop': {
         const { item } = flow;
         return <ActionDialog id="stop-asking" title={`Stop asking for ${item.name}?`} label="Stop asking" onClose={close} act={async () => {
-          const refusal = await run(item.id, 'Stop asking', () => answered(rpcClient.secrets.asks.delete({ projectId: item.projectId, name: item.name })), `${nameOf(item.projectId)} no longer asks for ${item.name}.`);
+          const refusal = await run(item.id, 'Stop asking', () => valueOf(rpcClient.secrets.asks.delete({ projectId: item.projectId, name: item.name })), `${nameOf(item.projectId)} no longer asks for ${item.name}.`);
           if (refusal === null) left();
           return refusal;
         }}><p className="text-body text-foreground">{item.filled === 0 ? 'Nobody has added one.' : `The ${item.filled === 1 ? 'one' : item.filled} people saved for ${nameOf(item.projectId)} ${item.filled === 1 ? 'is' : 'are'} deleted, and can’t be brought back.`} A shared {item.name} is used instead, if there is one.</p></ActionDialog>;
@@ -357,7 +357,7 @@ export function useSecretFlows({ items, roles, access, projects, picked, said, f
       case 'forget': {
         const { entry } = flow;
         return <ActionDialog id="delete-mine" title={`Delete your ${entry.name}?`} label="Delete" onClose={close}
-          act={() => run(keyOf(entry), `Delete your ${entry.name}`, () => answered(rpcClient.secrets.personal.delete({ projectId: entry.projectId, name: entry.name })), `Your ${entry.name} is deleted.`)}>
+          act={() => run(keyOf(entry), `Delete your ${entry.name}`, () => valueOf(rpcClient.secrets.personal.delete({ projectId: entry.projectId, name: entry.name })), `Your ${entry.name} is deleted.`)}>
           <p className="text-body text-foreground">{nameOf(entry.projectId)} asks you for it again. Until you add one, your work there uses a shared {entry.name}, if there is one. The deleted one can’t be brought back.</p>
         </ActionDialog>;
       }
@@ -368,19 +368,19 @@ export function useSecretFlows({ items, roles, access, projects, picked, said, f
       }
       case 'none': {
         const { entry, to } = flow;
-        return <NoneDialog entry={entry} to={to} onClose={close} act={(note) => run(keyOf(entry), `Tell ${to}`, () => answered(rpcClient.secrets.personal.decline({ projectId: entry.projectId, name: entry.name, note })), `You told ${to} you have no ${entry.name}.`)} />;
+        return <NoneDialog entry={entry} to={to} onClose={close} act={(note) => run(keyOf(entry), `Tell ${to}`, () => valueOf(rpcClient.secrets.personal.decline({ projectId: entry.projectId, name: entry.name, note })), `You told ${to} you have no ${entry.name}.`)} />;
       }
       case 'answer': {
         const { projectId, name, person } = flow.told;
         return <AnswerDialog told={flow.told} project={nameOf(projectId)} onClose={close} act={(text) => run(`${projectId}:${name}:${person.principalId}`, `Answer ${person.name}`,
-          () => answered(rpcClient.secrets.asks.answer({ projectId, name, principalId: person.principalId, answer: text === null ? { kind: 'excused' } : { kind: 'where', text } })),
+          () => valueOf(rpcClient.secrets.asks.answer({ projectId, name, principalId: person.principalId, answer: text === null ? { kind: 'excused' } : { kind: 'where', text } })),
           text === null ? `${nameOf(projectId)} no longer asks ${person.name} for ${name}.` : `${person.name} is told where to get one.`)} />;
       }
     }
   };
   const keyOf = (entry: PersonalSecret): string => `mine:${entry.projectId}:${entry.name}`;
-  const limit = (entry: PersonalSecret, rule: PersonalSecret['narrowed']) => answered(rpcClient.secrets.personal.rule.set({ projectId: entry.projectId, name: entry.name, rule: rule === null ? null : SecretRuleSchema.parse(rule) }));
-  const saveMine = (entry: PersonalSecret, value: string) => run(keyOf(entry), `Save your ${entry.name}`, () => answered(rpcClient.secrets.personal.set({ projectId: entry.projectId, name: entry.name, value })), `Your ${entry.name} is ${entry.value === null ? 'saved' : 'replaced'}.`);
+  const limit = (entry: PersonalSecret, rule: PersonalSecret['narrowed']) => valueOf(rpcClient.secrets.personal.rule.set({ projectId: entry.projectId, name: entry.name, rule: rule === null ? null : SecretRuleSchema.parse(rule) }));
+  const saveMine = (entry: PersonalSecret, value: string) => run(keyOf(entry), `Save your ${entry.name}`, () => valueOf(rpcClient.secrets.personal.set({ projectId: entry.projectId, name: entry.name, value })), `Your ${entry.name} is ${entry.value === null ? 'saved' : 'replaced'}.`);
   return {
     open: setFlow, addMine: saveMine, busy: (id) => pending.has(id), dialogs: dialog(),
     unlimit: (entry) => void run(keyOf(entry), `Use ${nameOf(entry.projectId)}’s rule`, () => limit(entry, null), `Your ${entry.name} follows ${nameOf(entry.projectId)}’s rule.`, () => limit(entry, entry.narrowed)),
@@ -390,6 +390,6 @@ export function useSecretFlows({ items, roles, access, projects, picked, said, f
       const mine = [...item.on].filter(([id]) => projects.some((project) => project.id === id));
       void run(item.id, `Turn off ${item.name}`, () => grantAll(item.name, mine.map(([id]) => [id, 'off'])), `${item.name} is off ${mine.length === item.on.size ? 'everywhere' : 'in all your projects'}.`, () => grantAll(item.name, mine));
     },
-    askAgain: (item, person) => void run(item.id, `Ask ${person.name} again`, () => answered(rpcClient.secrets.asks.answer({ projectId: item.projectId, name: item.name, principalId: person.principalId, answer: { kind: 'again' } })), `${nameOf(item.projectId)} asks ${person.name} for ${item.name} again.`),
+    askAgain: (item, person) => void run(item.id, `Ask ${person.name} again`, () => valueOf(rpcClient.secrets.asks.answer({ projectId: item.projectId, name: item.name, principalId: person.principalId, answer: { kind: 'again' } })), `${nameOf(item.projectId)} asks ${person.name} for ${item.name} again.`),
   };
 }
