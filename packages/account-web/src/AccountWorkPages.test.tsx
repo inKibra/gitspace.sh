@@ -127,7 +127,7 @@ it('keeps the cloud workspace navigable after a cache-release failure and fences
 
 it('releases a workspace’s machines only for who holds it', async () => {
   workspaceStatuses.receive({ type: 'status', projectId: 'beta', workspaceId: 'beta-release', status: emptyWorkspaceStatus });
-  await act(() => root.render(<MachineRefusalsContext.Provider value={() => ({ change: 'Theo holds beta-release: ask for the handle', start: () => null, letGo: () => null })}><Toasts>
+  await act(() => root.render(<MachineRefusalsContext.Provider value={() => ({ change: 'Theo holds beta-release: ask for the handle', start: () => null, letGo: () => null, drive: null, terminal: () => null })}><Toasts>
     <AccountWorkPages projects={projects} directory={directory} loading={false} onRefresh={vi.fn()} onOpenWorkspace={onOpenWorkspace} onOpenProject={onOpenProject} actions={{ onReleaseMachines: vi.fn() }} />
   </Toasts></MachineRefusalsContext.Provider>));
   expect(container.querySelector<HTMLButtonElement>('[aria-label="Release machine caches for beta-release"]')?.disabled).toBe(true);

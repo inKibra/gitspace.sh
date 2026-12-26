@@ -402,14 +402,14 @@ it('offers attaching, detaching and settling a conflict only to whoever may, say
   const held = 'Theo holds Work: ask for the handle', minas = 'MacBook Pro is Mina’s own computer: it joins only workspaces Mina holds';
   const shown = (refusals: MachineRefusals) => act(() => root.render(<MachineRefusalsContext.Provider value={() => refusals}><Toasts><LiveEnvironment projectId="project" projectName="Bakery" workspaceName="Work" spaceId="workspace" workspace onOpenAgent={() => {}} runtimeContext={{ snapshot: snapshot([{ id: 'lab' }], ['src/a.ts']), onOpenTerminal: openTerminal }} /></Toasts></MachineRefusalsContext.Provider>));
   const disabled = (text: string) => buttons(text).map(button => button.disabled);
-  await shown({ change: held, start: () => held, letGo: () => held });
+  await shown({ change: held, start: () => held, letGo: () => held, drive: null, terminal: () => null });
   expect([disabled('Attach machine'), disabled('Keep cloud'), disabled('Keep machine'), disabled('Sync now')]).toEqual([[true], [true], [true], [false]]);
   expect(document.querySelector('[aria-label="Machines"]')?.textContent).toContain(held);
   await chooseMenuItem('Lab actions', 'Detach');
   expect(document.body.textContent?.split(held)).toHaveLength(3);
   expect(rpc.detach).not.toHaveBeenCalled();
 
-  await shown({ change: null, start: id => id === 'mbp' ? minas : null, letGo: () => null });
+  await shown({ change: null, start: id => id === 'mbp' ? minas : null, letGo: () => null, drive: null, terminal: () => null });
   expect([disabled('Attach machine'), disabled('Keep cloud')]).toEqual([[false], [false]]);
   await click('Attach machine');
   const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
@@ -418,4 +418,30 @@ it('offers attaching, detaching and settling a conflict only to whoever may, say
   expect(rpc.cache).not.toHaveBeenCalled();
   await act(async () => { items.find(item => item.textContent?.includes('Sandbox'))?.click(); });
   expect(rpc.cache).toHaveBeenCalledWith({ projectId: 'project', workspaceId: 'workspace', machineId: 'sandbox' });
+});
+
+it('turns off running checks and setup, prompting the agent and a terminal for whoever may not, saying why', async () => {
+  workspaceStatuses.receive({ type: 'status', projectId: 'project', workspaceId: 'workspace', status: emptyWorkspaceStatus });
+  const held = 'Theo holds Work: ask for the handle', role = 'Your team role (Member) can’t manage team machines and browsers';
+  const ask = vi.fn(async () => undefined);
+  const shown = (refusals: MachineRefusals) => act(() => root.render(<MachineRefusalsContext.Provider value={() => refusals}><Toasts><LiveEnvironment projectId="project" projectName="Bakery" workspaceName="Work" spaceId="workspace" workspace onOpenAgent={() => {}} onAskAgent={ask} runtimeContext={{ snapshot: snapshot([{ id: 'lab' }]), onOpenTerminal: openTerminal }} /></Toasts></MachineRefusalsContext.Provider>));
+  const allowed: MachineRefusals = { change: null, start: () => null, letGo: () => null, drive: null, terminal: () => null };
+  await shown({ ...allowed, drive: held, terminal: () => role });
+  expect([...buttons('Run checks'), ...buttons('Run in terminal'), ...buttons('Run')].map(button => button.disabled)).toEqual([true, true, true, true]);
+  expect(document.querySelector('[aria-label="Setup"]')?.textContent).toContain(held);
+  await chooseMenuItem('Lab actions', 'Open terminal');
+  expect(document.body.textContent).toContain(role);
+  // A refused item leaves its menu open.
+  await act(async () => { [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent?.includes('Run checks'))?.click(); });
+  expect([rpc.createTerminal, rpc.runChecks].map(call => call.mock.calls.length)).toEqual([0, 0]);
+
+  // A repository with no setup yet offers the agent's help.
+  const bare = environment();
+  reads.set('environment', { ...bare, executions: [], lifecycle: { ...bare.lifecycle, bundleJson: null } });
+  await shown({ ...allowed, drive: held });
+  expect(buttons('Configure with agent').map(button => button.disabled)).toEqual([true]);
+  expect(document.querySelector('[aria-label="Overview"]')?.textContent).toContain(held);
+  await shown(allowed);
+  await click('Configure with agent');
+  expect(ask).toHaveBeenCalledOnce();
 });

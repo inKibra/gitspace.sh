@@ -38,6 +38,14 @@ it('keeps provider catalog errors actionable and recovers controls on retry', as
   expect(container.textContent).toBe('main');
 });
 
+it('leaves a refused prompt to whoever sent it, and keeps the controls', async () => {
+  rpc.session.mockResolvedValueOnce({ status: 'ok', value: { control: control('main') } }).mockResolvedValueOnce({ status: 'error', error: new Error('Theo holds Rye menu: ask for the handle') });
+  await act(() => root.render(<View conversationId="main" />));
+  await act(async () => { await expect(state.run({ type: 'prompt', text: 'Count the trays' })).rejects.toThrow('Theo holds Rye menu'); });
+  expect(state.error).toBeNull();
+  expect(container.textContent).toBe('main');
+});
+
 it('reads the queue again when a queued message is taken while the conversation keeps running', async () => {
   const running = (messages: Array<{ id: string; role: 'user' | 'assistant' }>) => RuntimeSnapshotSchema.parse({ ...snapshot, conversations: [{ id: 'main', parentId: null, title: 'Workspace', status: 'running', messages: messages.map(message => ({ ...message, content: [{ type: 'text', text: message.id }], createdAt: '2026-10-29T18:00:00.000Z' })) }] });
   const queued = { ...control('main'), queue: { steering: [], followUp: ['next'] } };

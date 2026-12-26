@@ -64,7 +64,7 @@ it('releases a workspace’s machines only for who holds it, and says why not', 
   const held = 'Theo holds Saved workspace: ask for the handle';
   workspaceStatuses.receive({ type: 'status', projectId: 'project', workspaceId: 'saved', status: emptyWorkspaceStatus });
   const onReleaseMachines = vi.fn();
-  await act(() => root.render(<MachineRefusalsContext.Provider value={() => ({ change: held, start: () => held, letGo: () => held })}><SidebarProvider persist={false}><AppSidebar
+  await act(() => root.render(<MachineRefusalsContext.Provider value={() => ({ change: held, start: () => held, letGo: () => held, drive: held, terminal: () => held })}><SidebarProvider persist={false}><AppSidebar
     view="projects" onView={() => undefined} selected={{ projectId: 'project', workspaceId: 'saved' }}
     projects={[{ id: 'project', name: 'Project', workspaces: [saved] }]} machines={[]}
     onSelectWorkspace={() => undefined} onReleaseMachines={onReleaseMachines}

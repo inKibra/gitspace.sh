@@ -1,7 +1,7 @@
-import { Badge, Button, Card, CardContent, CardDescription, CardGroup, CardHeader, CardTitle, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DropdownContent, DropdownMenu, DropdownTrigger, InputField, InputGroup, MenuItem, ScrollArea, Select, SelectContent, SelectItem, SelectTrigger } from '@gitspace/ui';
+import { Badge, Button, Card, CardContent, CardDescription, CardGroup, CardHeader, CardTitle, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DropdownContent, DropdownMenu, DropdownTrigger, InputField, InputGroup, MenuItem, ScrollArea, Select, SelectContent, SelectItem, SelectTrigger, Tooltip } from '@gitspace/ui';
 import { DotsHorizontal, FileCode02, Key01, Play, Plus, RefreshCw01, Terminal, XClose } from '@untitledui/icons';
 import { Fragment, useState, type ReactNode } from 'react';
-import { BROWSER_SITE_LEVELS, BrowserSiteLevelSchema } from '@gitspace/protocol-environment';
+import { BROWSER_SITE_LEVELS, BrowserSiteLevelSchema, type LifecycleRunPhase } from '@gitspace/protocol-environment';
 import type { WorkspaceStatusColor } from '@gitspace/protocol-workspace';
 import { Refusal } from '../AppSidebar.js';
 import { StatusDot } from '../GitSpaceShell.js';
@@ -30,7 +30,7 @@ function Section({ title, label, action, children }: { title: ReactNode; label: 
   </section>;
 }
 
-function ScriptRow({ script, phase, machineId, busy, onApprove, onRevoke, onOpenScript, onOpenLog, onRunPhase }: { script: EnvironmentScript; phase: EnvironmentStep['phase']; machineId: string | null } & Pick<EnvironmentViewProps, 'busy' | 'onApprove' | 'onRevoke' | 'onOpenScript' | 'onOpenLog' | 'onRunPhase'>) {
+function ScriptRow({ script, phase, machineId, busy, refused, onApprove, onRevoke, onOpenScript, onOpenLog, onRunPhase }: { script: EnvironmentScript; phase: EnvironmentStep['phase']; machineId: string | null; refused: boolean } & Pick<EnvironmentViewProps, 'busy' | 'onApprove' | 'onRevoke' | 'onOpenScript' | 'onOpenLog' | 'onRunPhase'>) {
   const run = script.lastRun;
   return <li aria-label={`Script ${script.label}`} className="flex min-h-10 flex-wrap items-center gap-2 text-caption">
     <StatusDot color={script.profile || script.approval.approved ? RUN_DOT[run.status] : 'orange'} pulse={run.status === 'running'} />
@@ -41,7 +41,7 @@ function ScriptRow({ script, phase, machineId, busy, onApprove, onRevoke, onOpen
       ? <><Badge size="compact" color="amber">Needs approval</Badge><Button variant="secondary" size="compact" disabled={busy} onClick={() => onApprove(script.id)}>Review & approve</Button></>
       : <>
         {run.status === 'succeeded' || run.status === 'failed' ? <span className={`max-w-40 truncate tabular-nums ${run.status === 'failed' ? 'text-destructive' : 'text-muted-foreground'}`}>{run.detail}</span> : script.interactive && run.status === 'never' ? null : <span className="shrink-0 text-muted-foreground">{RUN_TEXT[run.status]}</span>}
-        {script.interactive && run.status !== 'running' ? <Button variant="secondary" size="compact" leadingIcon={TerminalIcon} disabled={busy || !machineId} onClick={() => { if (machineId) onRunPhase(machineId, phase, { interactive: true, rerun: true }); }}>Run in terminal</Button> : null}
+        {script.interactive && run.status !== 'running' ? <Button variant="secondary" size="compact" leadingIcon={TerminalIcon} disabled={busy || refused || !machineId} onClick={() => { if (machineId) onRunPhase(machineId, phase, { interactive: true, rerun: true }); }}>Run in terminal</Button> : null}
         {run.status !== 'never' ? <Button variant="ghost" size="compact" onClick={() => onOpenLog(run.runId, { id: script.id, label: script.label })}>Log</Button> : null}
         {/* A machine profile's checks and setup are approved per version in Settings › Machine profiles. */}
         {script.profile ? null : <Button variant="ghost" size="compact" disabled={busy} onClick={() => onRevoke(script.id)}>Revoke</Button>}
@@ -49,7 +49,8 @@ function ScriptRow({ script, phase, machineId, busy, onApprove, onRevoke, onOpen
   </li>;
 }
 
-function StepBlock({ step, machineId, busy, onRetire, ...actions }: { step: EnvironmentStep; machineId: string | null; busy: boolean; onRetire(): void } & Pick<EnvironmentViewProps, 'onApprove' | 'onRevoke' | 'onOpenScript' | 'onOpenLog' | 'onRunPhase'>) {
+/** `refused`: the viewer may not run it; the section says why. */
+function StepBlock({ step, machineId, busy, refused, onRetire, ...actions }: { step: EnvironmentStep; machineId: string | null; busy: boolean; refused: boolean; onRetire(): void } & Pick<EnvironmentViewProps, 'onApprove' | 'onRevoke' | 'onOpenScript' | 'onOpenLog' | 'onRunPhase'>) {
   const needsApproval = step.scripts.some(script => !script.profile && !script.approval.approved);
   const ran = step.scripts.some(script => script.lastRun.status !== 'never');
   const running = step.scripts.some(script => script.lastRun.status === 'running');
@@ -62,13 +63,13 @@ function StepBlock({ step, machineId, busy, onRetire, ...actions }: { step: Envi
     <div className="flex min-h-10 flex-wrap items-center justify-between gap-2">
       <span className="flex items-center gap-2 text-caption font-medium">{step.label}{needsApproval ? <Badge size="compact" color="amber">Needs approval</Badge> : null}</span>
       <span className="flex items-center gap-2"><code className="font-mono text-caption text-muted-foreground">{step.phase}</code>
-        {step.scripts.length ? <Button variant="ghost" size="compact" leadingIcon={step.phase === 'checks' ? RefreshIcon : PlayIcon} loading={running} disabled={busy || !machineId || running} onClick={run}>
+        {step.scripts.length ? <Button variant="ghost" size="compact" leadingIcon={step.phase === 'checks' ? RefreshIcon : PlayIcon} loading={running} disabled={busy || refused || !machineId || running} onClick={run}>
           {step.phase === 'checks' ? 'Run checks' : step.phase === 'cloud/destroy' ? 'Retire…' : ran ? 'Run again' : 'Run'}
         </Button> : null}
       </span>
     </div>
     {step.scripts.length
-      ? <ul className="flex flex-col">{step.scripts.map(script => <ScriptRow key={script.id} script={script} phase={step.phase} machineId={machineId} busy={busy} {...actions} />)}</ul>
+      ? <ul className="flex flex-col">{step.scripts.map(script => <ScriptRow key={script.id} script={script} phase={step.phase} machineId={machineId} busy={busy} refused={refused} {...actions} />)}</ul>
       : <p className="text-caption text-muted-foreground">No {step.phase === 'checks' ? 'checks' : 'scripts'} for this profile.</p>}
   </div>;
 }
@@ -77,14 +78,16 @@ function MachineCard({ machine, index, busy, props }: { machine: EnvironmentMach
   const failed = machine.setup.find(step => step.state === 'failed');
   const running = machine.setup.some(step => step.state === 'running');
   const { sync } = machine;
+  const drive = props.model.driveRefusal;
+  const again = (phase: LifecycleRunPhase) => <Button variant="secondary" size="compact" leadingIcon={PlayIcon} disabled={busy || !machine.online || drive !== null} onClick={() => props.onRunPhase(machine.id, phase, { rerun: true })}>Run setup again</Button>;
   return <Card size="compact" index={index} aria-label={`Machine ${machine.name}`}>
     <CardHeader>
       <CardTitle><span className="flex items-center gap-2">{machine.name}<span role="status" className="ml-auto flex items-center gap-2 text-caption font-normal"><StatusDot color={machine.color} />{machine.status}</span>
         <DropdownMenu size="compact">
           <DropdownTrigger render={<Button variant="ghost" size="icon-compact" type="button" aria-label={`${machine.name} actions`}><DotsHorizontal width={16} height={16} strokeWidth={1.5} /></Button>} />
           <DropdownContent align="end" sideOffset={6} className="min-w-[220px]">
-            {props.onOpenTerminal && machine.ready ? <MenuItem index={0} icon={TerminalIcon} label="Open terminal" onSelect={() => props.onOpenTerminal?.(machine.id)} /> : null}
-            {machine.online ? <MenuItem index={1} icon={RefreshIcon} label="Run checks" onSelect={() => props.onRunPhase(machine.id, 'checks')} /> : null}
+            {props.onOpenTerminal && machine.ready ? <><MenuItem index={0} icon={TerminalIcon} label="Open terminal" disabled={machine.terminalRefusal !== null} onSelect={() => props.onOpenTerminal?.(machine.id)} />{machine.terminalRefusal === null ? null : <Refusal why={machine.terminalRefusal} />}</> : null}
+            {machine.online ? <><MenuItem index={1} icon={RefreshIcon} label="Run checks" disabled={drive !== null} onSelect={() => props.onRunPhase(machine.id, 'checks')} />{drive === null ? null : <Refusal why={drive} />}</> : null}
             <MenuItem index={2} icon={DetachIcon} label="Detach" disabled={machine.detachRefusal !== null} onSelect={() => props.onDetach(machine.id)} />
             {machine.detachRefusal === null ? null : <Refusal why={machine.detachRefusal} />}
           </DropdownContent>
@@ -100,7 +103,7 @@ function MachineCard({ machine, index, busy, props }: { machine: EnvironmentMach
           <span className={`min-w-0 flex-1 truncate text-right ${step.state === 'failed' ? 'text-destructive' : 'text-muted-foreground'}`}>{SETUP_TEXT[step.state]}{step.error && step.state === 'failed' ? ` · ${step.error}` : ''}</span>
           {step.runId ? <Button variant="ghost" size="compact" onClick={() => props.onOpenLog(step.runId!, { id: step.phase, label: STEP_LABEL[step.phase] })}>Log</Button> : null}
         </li>) : <li className="text-caption text-muted-foreground">Setup has not run on this machine yet.</li>}</ul>
-        {failed && !running ? <div className="flex"><Button variant="secondary" size="compact" leadingIcon={PlayIcon} disabled={busy || !machine.online} onClick={() => props.onRunPhase(machine.id, failed.phase, { rerun: true })}>Run setup again</Button></div> : null}
+        {failed && !running ? <div className="flex">{drive === null ? again(failed.phase) : <Tooltip content={drive}>{again(failed.phase)}</Tooltip>}</div> : null}
         <div aria-label="Sync" className="flex flex-col gap-1 text-caption">
           <p className="tabular-nums text-muted-foreground">{sync.unsent === null ? 'Unsent changes not reported yet' : `${sync.unsent} unsent ${sync.unsent === 1 ? 'change' : 'changes'}`}{sync.unapplied ? ' · cloud changes not yet on this machine' : ''}</p>
           {sync.outOfStep ? <OutOfStepNotice machine={machine.name} state={sync.outOfStep} />
@@ -173,7 +176,8 @@ export function EnvironmentView(props: EnvironmentViewProps) {
         </Select> : null}
         {!model.configured ? <div className="flex flex-wrap items-center justify-between gap-2 text-caption text-muted-foreground">
           <p className="max-w-prose text-pretty">This repository has no setup scripts yet.</p>
-          {props.onConfigure ? <Button variant="ghost" size="compact" disabled={busy} onClick={props.onConfigure}>Configure with agent</Button> : null}
+          {props.onConfigure ? <Button variant="ghost" size="compact" disabled={busy || model.driveRefusal !== null} onClick={props.onConfigure}>Configure with agent</Button> : null}
+          {props.onConfigure && model.driveRefusal !== null ? <Refusal why={model.driveRefusal} /> : null}
         </div> : null}
         <details className="text-caption">
           <summary className="flex min-h-10 cursor-pointer items-center gap-2 text-muted-foreground"><FileIcon size={16} strokeWidth={1.5} />About this setup</summary>
@@ -214,8 +218,9 @@ export function EnvironmentView(props: EnvironmentViewProps) {
         {model.machines.map(machine => <option key={machine.id} value={machine.id}>{machine.name}</option>)}
       </select> : null}>
         {!model.setupMachineId ? <p className="text-caption text-muted-foreground">{model.machines.length ? 'Choose a machine to see its results and run setup there.' : 'Attach a machine to run setup. Approvals and logs stay available.'}</p> : null}
+        {model.driveRefusal === null ? null : <Refusal why={model.driveRefusal} />}
         <div className="flex flex-col gap-3">
-          {model.steps.map(step => <StepBlock key={step.phase} step={step} machineId={model.setupMachineId} busy={busy} onRetire={() => setRetiring(true)} {...scriptActions} />)}
+          {model.steps.map(step => <StepBlock key={step.phase} step={step} machineId={model.setupMachineId} busy={busy} refused={model.driveRefusal !== null} onRetire={() => setRetiring(true)} {...scriptActions} />)}
           <div aria-label="Setup step Agent setup" className="flex min-h-10 flex-wrap items-center justify-between gap-2">
             <span className="flex flex-col"><span className="text-caption font-medium">Agent setup</span><span className="text-caption text-muted-foreground">Agents, skills and rules this repository defines.</span></span>
             {props.onOpenAgentSetup ? <Button variant="ghost" size="compact" onClick={props.onOpenAgentSetup}>Open Agent setup</Button> : null}
@@ -276,7 +281,7 @@ export function EnvironmentView(props: EnvironmentViewProps) {
       <Dialog open={retiring} onOpenChange={setRetiring}>
         <DialogContent size="sm">
           <DialogHeader><DialogTitle>Retire this workspace’s cloud resources?</DialogTitle><DialogDescription>Runs the approved cloud/destroy scripts to delete the resources recorded for this workspace. Check the bindings and script content first; deletion may be irreversible.</DialogDescription></DialogHeader>
-          <DialogFooter><Button variant="secondary" onClick={() => setRetiring(false)}>Cancel</Button><Button variant="primary" disabled={busy || !model.setupMachineId} onClick={() => { if (model.setupMachineId) props.onRunPhase(model.setupMachineId, 'cloud/destroy', { retire: true }); setRetiring(false); }}>Retire resources</Button></DialogFooter>
+          <DialogFooter><Button variant="secondary" onClick={() => setRetiring(false)}>Cancel</Button><Button variant="primary" disabled={busy || !model.setupMachineId || model.driveRefusal !== null} onClick={() => { if (model.setupMachineId) props.onRunPhase(model.setupMachineId, 'cloud/destroy', { retire: true }); setRetiring(false); }}>Retire resources</Button></DialogFooter>
         </DialogContent>
       </Dialog>
     </div>
