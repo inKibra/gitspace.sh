@@ -1367,7 +1367,7 @@ export default {
             return jsonError(404, 'SPACE_NOT_FOUND', 'No workspace is at this address, or it belongs to a project you’re not in. A Lead of the project can add you.');
           }
           caller = { kind: 'person', subject: device.deviceId };
-          asker = { principalId, accountRole, prompts: deviceHasCapability(device, 'session.prompt'), administers: deviceCanAdminister(device, 'account.admin') };
+          asker = { principalId, accountRole, prompts: deviceHasCapability(device, 'session.prompt'), administers: deviceCanAdminister(device, 'account.admin'), scope: device.scope };
         }
       }
       if (!caller) return jsonError(401, 'SPACE_API_UNAUTHORIZED', 'Valid ES256 OIDC Bearer token or signed GitSpace device header is required');

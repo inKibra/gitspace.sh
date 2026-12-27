@@ -504,6 +504,7 @@ export const PROCEDURE_AUDIT = {
   'spaceApi.disable': setting,
   'spaceApi.test': null,
   'spaceApi.call': unrecorded('A value keeps who wrote it, and the API the runs of its script'),
+  'spaceApi.act': unrecorded('The call it makes is recorded as any other of the person’s'),
   'spaceApi.resetChannel': setting,
   'spaceApi.mintOidcToken': setting,
   'spaceApi.rotateOidcKeys': setting,
