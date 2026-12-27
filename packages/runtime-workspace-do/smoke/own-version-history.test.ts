@@ -142,12 +142,18 @@ async function play(seed: number, form: 'own' | 'other'): Promise<Played> {
   return { settled, steps, own: machines.reduce((sum, item) => sum + item.own.size, 0), fetchedOwn: machines.reduce((sum, item) => sum + item.fetched.filter(commit => item.own.has(commit)).length, 0) };
 }
 
+/** What all of them built and fetched: one alone may have made nothing the cloud took as it was. */
+const total = { own: 0, fetchedOwn: 0 };
 for (let seed = FIRST; seed <= LAST; seed++) test(`history ${seed}: building a machine's own versions leaves the same files, index and HEAD as fetching them`, async () => {
   const [built, fetched] = [await play(seed, 'own'), await play(seed, 'other')];
   expect(built.steps).toEqual(fetched.steps);
   expect(built.settled, `seed ${seed}:\n${built.steps.join('\n')}`).toEqual(fetched.settled);
-  expect(built.own).toBeGreaterThan(0);
   expect(built.fetchedOwn).toBe(0);
-  expect(fetched.fetchedOwn).toBeGreaterThan(0);
+  total.own += built.own;
+  total.fetchedOwn += fetched.fetchedOwn;
   if (process.env.OWN_VERSION_SEEDS) console.info(`history ${seed}: own ${built.own}, settled ${built.settled.length}, stuck ${built.settled.flatMap(point => point.stuck).length}, conflicts ${built.settled.at(-1)!.cloud.conflicts.length}`);
 }, 240_000);
+test('the histories had versions to build, which the other form of the cloud had fetched', () => {
+  expect(total.own).toBeGreaterThan(0);
+  expect(total.fetchedOwn).toBeGreaterThan(0);
+});

@@ -2,6 +2,7 @@ import { afterEach, expect, spyOn, test } from 'bun:test';
 import { chmod, mkdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { buildAcceptedVersion, applyGitCacheCheckpoint, gitCheckpointIncludes } from '../../account-machine/src/git-checkpoint.js';
+import { waitingFiles } from '../../account-machine/src/git-waiting-files.js';
 import { Cloud, machine, run, send, VERSIONS, workspace, type CheckoutState, type JournalRow, type Machine } from './sync-machines.js';
 
 const cleanups: Array<() => Promise<unknown>> = [];
@@ -202,6 +203,15 @@ test('a file held back from the snapshot, and one that waits for a person, stay 
   expect(mina.fetched.filter(commit => cloud.adopted.has(commit))).toEqual([]);
 }, 60_000);
 
+test('a file ignored by a rule written while the snapshot is under way does not wait for anybody', async () => {
+  const { mina } = await shop();
+  await mina.write('menu.txt', 'buns\n');
+  mina.faults.answered = async () => { await mina.write('oven.log', 'hot\n'); await mina.write('.gitignore', `${FILES['.gitignore']}*.log\n`); };
+  await mina.bash();
+  expect(await waitingFiles(mina.checkout)).toEqual([]);
+  expect(mina.fetched).toEqual([]);
+}, 60_000);
+
 test('a file sent by name out of a folder that waits stays in the workspace once it is no longer staged', async () => {
   const { cloud, mina } = await shop();
   await mina.write('local/recipe.txt', 'flour\n');
@@ -255,6 +265,13 @@ test('one sync builds one repository\'s version and fetches the merge of another
   }
   expect(mina.fetched).not.toContain(clouds[0]!.current!.worktreeCommit);
   expect(mina.fetched).toContain(clouds[1]!.current!.worktreeCommit);
+  // The second one's own version is built after its own last one.
+  mina.fetched.length = 0;
+  await mina.write('lib/menu.txt', 'pies\n');
+  await mina.syncNow();
+  expect(await clouds[1]!.read('menu.txt')).toBe('pies\n');
+  expect(mina.journal(1).committed?.worktreeCommit).toBe(clouds[1]!.current?.worktreeCommit);
+  expect(mina.fetched).toEqual([]);
 }, 60_000);
 
 test('an answer that does not arrive is asked for again: the cloud keeps one version, and nothing is fetched', async () => {

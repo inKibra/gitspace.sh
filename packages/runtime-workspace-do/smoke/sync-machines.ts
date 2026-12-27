@@ -36,8 +36,9 @@ export async function run(cwd: string, ...args: string[]): Promise<string> {
 export class Cloud {
   current: GitIntermediateCheckpoint | null = null;
   readonly known = new Map<string, GitIntermediateCheckpoint>();
-  /** The versions made of a snapshot with nothing to merge into. */
-  readonly adopted = new Set<string>();
+  /** The versions made of a snapshot with nothing to merge into, each with that snapshot. One that brings nothing is
+   * answered with the version there is, which can be another machine's. */
+  readonly adopted = new Map<string, string>();
   private readonly answers = new Map<string, GitIntermediateCheckpoint>();
   private queue: Promise<unknown> = Promise.resolve();
   constructor(readonly dir: string, private readonly form: 'own' | 'other' = 'own') {}
@@ -85,7 +86,7 @@ export class Cloud {
       const plan = await planSnapshotMerge(this.repo, base ?? machine, current ?? machine, machine, { forcePublication });
       const written = await writeArtifactsSnapshot(this.repo, { repository: 'fixture', workspaceId: 'workspace', previous: current ?? machine, ...plan, ...(this.form === 'other' ? { message: 'Worded otherwise\n' } : {}) }, this.request);
       if (written.isErr()) throw written.error;
-      if ('adopt' in plan || current === null) this.adopted.add(written.value.worktreeCommit);
+      if ('adopt' in plan || current === null) this.adopted.set(written.value.worktreeCommit, machine.worktreeCommit);
       this.known.set(machine.worktreeCommit, machine);
       this.answers.set(machine.worktreeCommit, written.value);
       return this.accept(written.value);
@@ -245,7 +246,7 @@ export async function machine(root: string, name: string, clouds: readonly Cloud
     commitSnapshot: async (_local, candidate, previous, _signal, repoId) => {
       const target = folders.find(folder => folder.repoId === repoId) ?? first;
       const accepted = await target.cloud.commit(candidate, previous);
-      if (target.cloud.adopted.has(accepted.worktreeCommit)) own.add(accepted.worktreeCommit);
+      if (target.cloud.adopted.get(accepted.worktreeCommit) === candidate.worktreeCommit) own.add(accepted.worktreeCommit);
       const { answered, loseAnswer } = faults;
       faults.answered = null; faults.loseAnswer = false;
       await answered?.();
