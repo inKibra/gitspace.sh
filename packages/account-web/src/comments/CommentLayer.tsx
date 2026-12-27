@@ -16,7 +16,7 @@
 import type { TranscriptRow } from '@gitspace/blocks';
 import { blockReplies } from '@gitspace/protocol/gitspace-ui';
 import {
-  COMMENT_EXACT_MAX, COMMENT_QUOTE_MAX, CommentsDocumentSchema, commentExcerpt, findTextQuote, messageComments, textQuoteAt,
+  COMMENT_EXACT_MAX, COMMENT_QUOTE_MAX, CommentsDocumentSchema, commentExcerpt, findTextQuote, messageComments, momentLabel, textQuoteAt,
   noteCommentId, type CommentAnchor, type CommentDocument, type CommentLookup, type CommentTarget, type OpenDocumentKind, type SentComment,
 } from '@gitspace/protocol-runtime/comments';
 import type { RuntimeSessionCommand, RuntimeSessionResult } from '@gitspace/protocol-runtime/session-controls';
@@ -218,8 +218,9 @@ export function anchorLabel(anchor: CommentAnchor): string {
   if (target.kind === 'entity') return ENTITY_LABEL[target.ref.split(':')[0] ?? ''] ?? 'Entity';
   if (target.kind === 'block') return 'Block';
   if (target.kind === 'lines') return target.start === target.end ? `Line ${target.start}` : `Lines ${target.start}–${target.end}`;
-  if (target.kind === 'time') return `At ${Math.floor(target.seconds / 60)}:${String(Math.floor(target.seconds % 60)).padStart(2, '0')}`;
+  if (target.kind === 'time') return `At ${momentLabel(target.seconds)}`;
   if (target.kind === 'frame') return `Frame ${target.index + 1}`;
+  if (target.kind === 'area' && target.seconds !== undefined) return target.area.w === 1 && target.area.h === 1 ? `At ${momentLabel(target.seconds)}` : `Place at ${momentLabel(target.seconds)}`;
   if (target.kind === 'area') return target.page === undefined ? 'Place' : `Place on page ${target.page}`;
   return 'Passage';
 }

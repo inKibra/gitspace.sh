@@ -206,6 +206,47 @@ it('puts a comment on a table\'s cell, row or column, which stays on its row whe
   expect(container.querySelector('tbody tr [data-mark]')?.closest('[data-item]')?.getAttribute('data-item')).toBe('rows/1/1');
 });
 
+/** A player with its length and the moment it is at, which the page's own can't have. */
+async function playing(at: number): Promise<HTMLMediaElement> {
+  const player = container.querySelector<HTMLMediaElement>('video, audio');
+  if (!player) throw new Error('Nothing plays');
+  Object.defineProperty(player, 'duration', { configurable: true, value: 100 });
+  await act(async () => { player.dispatchEvent(new Event('durationchange')); player.currentTime = at; player.dispatchEvent(new Event('timeupdate')); });
+  return player;
+}
+
+it('puts a comment on the moment a sound is at, and goes to the moment of one looked at', async () => {
+  const early: CommentNote = { ...said('cm-000000000001', HASH, 'What is this noise?'), anchor: { ...anchorAt(HASH, { x: 0, y: 0, w: 0, h: 0 }), target: { kind: 'time', block: 'drive', seconds: 25 } } };
+  await show([early], 'sound');
+  const player = await playing(64.5);
+  await press('Comment');
+  expect(container.querySelector('[data-comment-editor]')?.textContent).toContain('At 1:04');
+  await write('Say this first');
+  expect(stage.mock.calls[0]?.slice(1, 3)).toEqual([{ kind: 'time', block: 'drive', seconds: 64.5 }, 'poster.jpg']);
+  await act(async () => container.querySelector<HTMLElement>('[data-mark]')?.click());
+  expect(player.currentTime).toBe(25);
+});
+
+it('puts a comment on a place of a video\'s picture at a moment, and shows it there at that moment only', async () => {
+  const place: CommentNote = { ...said('cm-000000000001', HASH, 'Too bright'), anchor: { ...anchorAt(HASH, { x: 0, y: 0, w: 0, h: 0 }), target: { kind: 'area', block: 'drive', area: { x: 0.5, y: 0.5, w: 0, h: 0 }, seconds: 25 } } };
+  await show([place], 'video');
+  await playing(40);
+  const overPicture = () => container.querySelector('[data-mark-overlay] [data-mark]');
+  expect(overPicture()).toBeNull();
+  await press('Comment');
+  await drag([60, 20]);
+  await write('The door is open');
+  await press('Comment');
+  await press('This moment');
+  await write('Cut here');
+  expect(stage.mock.calls.map(([, target]) => target)).toEqual([
+    { kind: 'area', block: 'drive', area: { x: 0.3, y: 0.2, w: 0, h: 0 }, seconds: 40 },
+    { kind: 'area', block: 'drive', area: { x: 0, y: 0, w: 1, h: 1 }, seconds: 40 },
+  ]);
+  await act(async () => container.querySelector<HTMLElement>('[data-comment-card]')?.click());
+  expect(overPicture()).not.toBeNull();
+});
+
 it('keeps the places of a PDF on their pages', async () => {
   const onSecond: CommentNote = { ...said('cm-000000000001', HASH, 'Add this up again'), anchor: { ...anchorAt(HASH, { x: 0, y: 0, w: 0, h: 0 }), target: { kind: 'area', block: 'drive', area: { x: 0.5, y: 0.5, w: 0, h: 0 }, page: 2 } } };
   function Pages() {

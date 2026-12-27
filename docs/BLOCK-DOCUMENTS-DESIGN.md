@@ -123,6 +123,10 @@ JSON pointer.
 **A PDF's pages** (`viewer/PdfPages.tsx`) take places as a picture does, each with its `page`. The quote is the text in the
 place, or the nearest to it, from the page's text layer.
 
+**A recording** (`viewer/Recording.tsx`) takes comments on moments: a sound `time`, a video an `area` with `seconds`, the
+whole picture where only the moment is meant, so that its `cutout` can go along. The marks stand on a line under it, and
+over a video's picture within a second of their moment.
+
 **Comments on text** (`viewer/CodeText.tsx`), a file's own or the source of a drawn one, are on `lines` of the exhibit
 `drive`, side `head`, without a blob id: the drive document names the version. The mark stands under the last line.
 

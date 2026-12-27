@@ -126,21 +126,28 @@ export function commentExcerpt(value: string, max: number): string {
 const COMMENT_DATA = /^Comment on [^\n]*\n~~~json\n([\s\S]*?)\n~~~$/gmu;
 const CommentDataSchema = z.object({ comment: SentCommentSchema });
 
+/** A moment of a recording as people read it: "0:34". */
+export function momentLabel(seconds: number): string {
+  return `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+}
+
 /** An area's place as a comment's line says it: "on page 2, at 29% across and 16% down", "from 10% across and 20% down to
- * 40% across and 50% down". */
+ * 40% across and 50% down"; '' for the whole of a picture. */
 function areaPlace({ area, page, seconds }: Extract<CommentTarget, { kind: 'area' }>): string {
   const corner = (x: number, y: number): string => `${Math.round(x * 100)}% across and ${Math.round(y * 100)}% down`;
+  const whole = area.w === 1 && area.h === 1;
   return [
     ...(page === undefined ? [] : [`on page ${page}`]),
-    ...(seconds === undefined ? [] : [`at ${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`]),
-    area.w === 0 && area.h === 0 ? `at ${corner(area.x, area.y)}` : `from ${corner(area.x, area.y)} to ${corner(area.x + area.w, area.y + area.h)}`,
-  ].join(', ');
+    ...(seconds === undefined ? [] : [`at ${momentLabel(seconds)}`]),
+    ...(whole ? [] : [area.w === 0 && area.h === 0 ? `at ${corner(area.x, area.y)}` : `from ${corner(area.x, area.y)} to ${corner(area.x + area.w, area.y + area.h)}`]),
+  ].map((place) => `, ${place}`).join('');
 }
 
 /** Where in a drive file a comment is, as its line says it after the file; '' where the quote says enough. */
 function filePlace(target: CommentTarget): string {
   switch (target.kind) {
-    case 'area': return `, ${areaPlace(target)}`;
+    case 'area': return areaPlace(target);
+    case 'time': return `, at ${momentLabel(target.seconds)}`;
     case 'item': return `, ${target.label}`;
     case 'lines': return target.start === target.end ? `, line ${target.start}` : `, lines ${target.start} to ${target.end}`;
     default: return '';

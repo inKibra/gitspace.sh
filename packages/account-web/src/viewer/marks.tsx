@@ -5,7 +5,7 @@
 import { Button, Tooltip, useTouchPrimary } from '@gitspace/ui';
 import { COMMENT_QUOTE_MAX, commentExcerpt, type CommentAnchor, type CommentTarget } from '@gitspace/protocol-runtime/comments';
 import { Annotation, X } from '@untitledui/icons';
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 import { anchorLabel, CommentEditorHost, NoteEditor } from '../comments/CommentLayer.js';
 import { CommentCards, useAuthor } from '../comments/CommentMargin.js';
 import { CommentLayer, type CommentNote } from '../comments/context.js';
@@ -16,8 +16,8 @@ import { placedNotes, type MarkedFile } from './small-marks.js';
 
 export type Area = Extract<CommentTarget, { kind: 'area' }>['area'];
 /** What a comment can be put on in what is drawn: a place of a picture or web page, a place on the pages of a PDF, a
- * table's cells, the values of a JSON file, a text's lines. */
-export type Takes = 'places' | 'pages' | 'cells' | 'values' | 'lines';
+ * table's cells, the values of a JSON file, a text's lines, the moments of a sound. */
+export type Takes = 'places' | 'pages' | 'cells' | 'values' | 'lines' | 'moments';
 /** A place marked, the words there, and of a picture a JPEG of what is around it. */
 export interface MarkedPlace { target: CommentTarget; quote: string; cutout?(): Promise<Blob | null> }
 
@@ -46,7 +46,9 @@ export interface Marks {
   onActive(id: string | null): void;
   /** What is drawn takes these; null while nothing drawn takes marks. */
   ready: Takes | null;
-  onReady(takes: Takes | null): void;
+  /** Of a recording: the moment it is at, as a place. */
+  moment: (() => MarkedPlace) | null;
+  onReady(takes: Takes | null, moment?: () => MarkedPlace): void;
   /** Opens the version a comment is on; null where the version shown is itself an earlier one. */
   onShowVersion: ((hash: string) => void) | null;
 }
@@ -79,6 +81,8 @@ export function useMarks({ file, focus, commenting = null, saveCutout, onShowVer
   const [words, setWords] = useState('');
   const [chosen, setChosen] = useState<string | null>(null);
   const [ready, setReady] = useState<Takes | null>(null);
+  const [moment, setMoment] = useState<Marks['moment']>(null);
+  const onReady = useCallback<Marks['onReady']>((takes, now) => { setReady(takes); setMoment(() => now ?? null); }, []);
   // A comment a link named can be read after the file is: it is looked at once it is there, until another is chosen.
   const [wanted, setWanted] = useState<string | null>(null);
   useEffect(() => {
@@ -109,7 +113,7 @@ export function useMarks({ file, focus, commenting = null, saveCutout, onShowVer
   if (!layer || path === null || hash === null) return null;
   const begin = (next: MarkedPlace | null): void => { setDraft(next && { ...next, on: { path, hash } }); setWords(''); };
   return {
-    hash, here, elsewhere, shown, placing, draft, words, ready, onShowVersion,
+    hash, here, elsewhere, shown, placing, draft, words, ready, moment, onShowVersion,
     open: placing || draft !== null || (shown && here.length + elsewhere.length > 0),
     onShown: setShown,
     onPlacing: (next) => { setPlacing(next); begin(null); if (next) setShown(true); },
@@ -126,7 +130,7 @@ export function useMarks({ file, focus, commenting = null, saveCutout, onShowVer
     },
     active: chosen ?? placed.find(({ anchor }) => JSON.stringify(anchor) === wanted)?.id ?? null,
     onActive: (id) => { setWanted(null); setChosen(id); },
-    onReady: setReady,
+    onReady,
   };
 }
 
@@ -145,7 +149,7 @@ export function MarkControls({ marks }: { marks: Marks }) {
 }
 
 /** How a place is marked, after "Click" or "Tap". */
-const HOW: Record<Takes, string> = { places: 'a place, or drag over an area.', pages: 'a place, or drag over an area.', cells: 'a cell, a row’s number or a column’s name.', values: 'a value or its name.', lines: 'a line, or drag over several.' };
+const HOW: Record<Takes, string> = { places: 'a place, or drag over an area.', pages: 'a place, or drag over an area.', cells: 'a cell, a row’s number or a column’s name.', values: 'a value or its name.', lines: 'a line, or drag over several.', moments: 'the moment.' };
 
 /** The thing itself with the words of its comments beside it, or under it where the viewer is narrow. `what`: what people
  * call it. */
@@ -164,14 +168,16 @@ export function Marked({ marks, what, children }: { marks: Marks; what: string; 
       {placing && ready ? <div className="flex flex-col items-start gap-2">
         <span className="flex w-full items-start gap-2"><p className="min-w-0 flex-1 text-caption text-foreground">{touch ? 'Tap' : 'Click'} {touch && ready === 'lines' ? 'a line.' : HOW[ready]}</p>
           <Button variant="ghost" size="icon-compact" type="button" aria-label="Stop commenting" onClick={() => marks.onPlacing(false)}><X width={14} height={14} strokeWidth={1.5} /></Button></span>
-        <Button variant="secondary" size="compact" type="button" onClick={() => marks.onDraft({
+        <Button variant="secondary" size="compact" type="button" onClick={() => marks.onDraft(marks.moment?.() ?? {
           target: ready === 'places' ? { kind: 'area', block: DRIVE_ENTITY, area: { x: 0, y: 0, w: 1, h: 1 } } : { kind: 'entity', ref: DRIVE_ENTITY },
           quote: `The whole ${what}`,
-        })}>The whole {what}</Button>
+        })}>{marks.moment ? 'This moment' : `The whole ${what}`}</Button>
       </div> : null}
       <div ref={setHost} className={draft ? '' : 'hidden'} />
       {draft && host ? <CommentEditorHost.Provider value={host}><NoteEditor key={JSON.stringify(draft.target)} quote={draft.quote} at={null}
-        label={draft.on.hash !== marks.hash ? `an earlier version of this ${what}` : draft.target.kind === 'area' || draft.target.kind === 'entity' ? `this ${what}` : anchorLabel({ document: { kind: 'drive', ...draft.on }, target: draft.target, quote: draft.quote })}
+        label={draft.on.hash !== marks.hash ? `an earlier version of this ${what}`
+          : draft.target.kind === 'entity' || (draft.target.kind === 'area' && draft.target.page === undefined && draft.target.seconds === undefined) ? `this ${what}`
+          : anchorLabel({ document: { kind: 'drive', ...draft.on }, target: draft.target, quote: draft.quote })}
         words={marks.words} onWords={marks.onWords} onSave={marks.save} onCancel={() => marks.onDraft(null)} /></CommentEditorHost.Provider> : null}
       {marks.shown && here.length ? <CommentCards notes={here} active={active} onActive={marks.onActive} /> : null}
       {marks.shown && elsewhere.length ? <section aria-label="On another version" className="flex flex-col gap-2">
@@ -213,8 +219,8 @@ function Place({ area, zoom, active, children }: { area: Area; zoom: number; act
 /** The marks over a picture or page, laid over the whole of it. While a place is being marked it takes the pointer, and
  * hands `onWheel` the wheel, which would have scrolled the page. `describe` says what is at a place. `layout`: the width
  * a page is laid out at; marks made at another are not where they were, so they are left out. `page`: the page of a PDF
- * it lies over. */
-export function MarkOverlay({ layout, page, describe, onWheel }: { layout?: number; page?: number; describe(area: Area): Promise<MarkedPlace>; onWheel?(x: number, y: number): void }) {
+ * it lies over. Over a video, `seconds`: the moment it is at, which its marks show at, and `moment`: that as a place. */
+export function MarkOverlay({ layout, page, seconds, moment, describe, onWheel }: { layout?: number; page?: number; seconds?: number; moment?: () => MarkedPlace; describe(area: Area): Promise<MarkedPlace>; onWheel?(x: number, y: number): void }) {
   const marks = useContext(MarksContext);
   const author = useContext(CommentLayer)?.author ?? 'You';
   const zoom = useContext(MarkZoom);
@@ -222,7 +228,7 @@ export function MarkOverlay({ layout, page, describe, onWheel }: { layout?: numb
   const start = useRef<{ x: number; y: number; id: number } | null>(null);
   const [drawing, setDrawing] = useState<Area | null>(null);
   const onReady = marks?.onReady;
-  useEffect(() => { onReady?.(page === undefined ? 'places' : 'pages'); return () => onReady?.(null); }, [onReady, page === undefined]);
+  useEffect(() => { onReady?.(page === undefined ? 'places' : 'pages', moment); return () => onReady?.(null); }, [onReady, page === undefined, moment]);
   if (!marks) return null;
   const { placing, draft, active } = marks;
   const areaTo = (event: PointerEvent): Area => {
@@ -234,7 +240,9 @@ export function MarkOverlay({ layout, page, describe, onWheel }: { layout?: numb
     if (Math.abs(event.clientX - from.x) < POINT_SLOP && Math.abs(event.clientY - from.y) < POINT_SLOP) return { x: part((from.x - rect.left) / rect.width), y: part((from.y - rect.top) / rect.height), w: 0, h: 0 };
     return { x, y, w: part((Math.max(from.x, event.clientX) - rect.left) / rect.width - x), h: part((Math.max(from.y, event.clientY) - rect.top) / rect.height - y) };
   };
-  const isHere = (target: Extract<CommentTarget, { kind: 'area' }>): boolean => target.page === page && (target.layout === undefined || layout === undefined || target.layout === layout);
+  const isHere = (target: Extract<CommentTarget, { kind: 'area' }>): boolean => target.page === page
+    && (target.layout === undefined || layout === undefined || target.layout === layout)
+    && (seconds === undefined ? target.seconds === undefined : target.seconds !== undefined && Math.abs(target.seconds - seconds) < 1);
   const drafted = draft?.target.kind === 'area' && draft.on.hash === marks.hash && isHere(draft.target) ? draft.target.area : null;
   return <div ref={box} data-mark-overlay={placing ? 'placing' : ''} className={`absolute inset-0 ${placing ? 'pointer-events-auto cursor-crosshair touch-none' : 'pointer-events-none'}`}
     onWheel={onWheel ? (event) => onWheel(event.deltaX, event.deltaY) : undefined}
@@ -275,8 +283,8 @@ const CUTOUT_MARGIN = 60;
 const CUTOUT_MAX = 900;
 
 /** A JPEG of what is around `area` of a picture or a drawn page; null where the browser won't give its pixels. */
-export async function cutoutOf(image: HTMLImageElement | HTMLCanvasElement, area: Area): Promise<Blob | null> {
-  const [width, height] = image instanceof HTMLImageElement ? [image.naturalWidth, image.naturalHeight] : [image.width, image.height];
+export async function cutoutOf(image: HTMLImageElement | HTMLCanvasElement | HTMLVideoElement, area: Area): Promise<Blob | null> {
+  const [width, height] = image instanceof HTMLImageElement ? [image.naturalWidth, image.naturalHeight] : image instanceof HTMLVideoElement ? [image.videoWidth, image.videoHeight] : [image.width, image.height];
   const across = Math.min(width, Math.max(CUTOUT_MIN, area.w * width + 2 * CUTOUT_MARGIN));
   const down = Math.min(height, Math.max(CUTOUT_MIN, area.h * height + 2 * CUTOUT_MARGIN));
   const left = Math.min(width - across, Math.max(0, (area.x + area.w / 2) * width - across / 2));

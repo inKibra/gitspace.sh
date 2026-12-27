@@ -71,6 +71,13 @@ describe('comments in a message', () => {
     expect(commentsMessage('', [lines])).toStartWith('Comment on “const base = grams / 20;” in drive://workspace/oven.ts, lines 8 to 10: Too low\n');
   });
 
+  test('on a moment of a recording name it, with the place in its picture', () => {
+    const about = (target: SentComment['anchor']['target']) => commentsMessage('', [{ id: 'cm-1123456789ab', note: 'Too fast', anchor: { document: { kind: 'drive', path: 'drive://workspace/door.mp4', hash: 'sha256:1' }, target, quote: 'door.mp4' } }]).split('\n')[0];
+    expect(about({ kind: 'time', block: 'drive', seconds: 64.5 })).toBe('Comment on “door.mp4” in drive://workspace/door.mp4, at 1:04: Too fast');
+    expect(about({ kind: 'area', block: 'drive', area: { x: 0, y: 0, w: 1, h: 1 }, seconds: 34 })).toBe('Comment on “door.mp4” in drive://workspace/door.mp4, at 0:34: Too fast');
+    expect(about({ kind: 'area', block: 'drive', area: { x: 0.5, y: 0.25, w: 0, h: 0 }, seconds: 34 })).toBe('Comment on “door.mp4” in drive://workspace/door.mp4, at 0:34, at 50% across and 25% down: Too fast');
+  });
+
   test('from a note on a file go as a comment of its writer, after the notes on the chat', () => {
     const anchor: SentComment['anchor'] = { document: { kind: 'drive', path: 'drive://workspace/poster.jpg', hash: 'sha256:1' }, target: { kind: 'area', block: 'drive', area: { x: 0.5, y: 0.5, w: 0, h: 0 } }, quote: 'poster.jpg' };
     const noteId = 'note-0a1b2c3d-4e5f-4000-8000-000000000001';

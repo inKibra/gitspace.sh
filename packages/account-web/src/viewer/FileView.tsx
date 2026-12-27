@@ -16,6 +16,7 @@ import { cutoutOf, Marked, MarkOverlay, useActivePlace, type Marks } from './mar
 import { MarkZoom } from './mark-zoom.js';
 import { markable, usePage } from './page-marks.js';
 import { PanZoom } from './PanZoom.js';
+import { Recording } from './Recording.js';
 import type { PageWidth } from './ViewerFrame.js';
 
 const PdfPages = lazy(async () => ({ default: (await import('./PdfPages.js')).PdfPages }));
@@ -63,18 +64,15 @@ function Media({ file, kind, marked }: { file: ViewedFile; kind: 'picture' | 'vi
   const image = useRef<HTMLImageElement>(null);
   const { name, content: { previewUrl: url } } = file;
   if (failed) return <CannotShow title="This file can’t be shown" why="It may be damaged, or of a kind this browser doesn’t know." file={file} />;
-  switch (kind) {
-    case 'picture': return <div className="flex min-h-0 flex-1 flex-col p-3"><PanZoom label={name} maxFit={1}><div className="relative">
-      <img ref={image} src={url} alt={name} draggable={false} onError={() => setFailed(true)} className="block max-w-none" />
-      {marked ? <MarkOverlay describe={async (area) => ({ target: { kind: 'area', block: DRIVE_ENTITY, area }, quote: name.split('/').at(-1) ?? name, cutout: async () => image.current && cutoutOf(image.current, area) })} /> : null}
-    </div></PanZoom></div>;
-    case 'video': return <div className="flex min-h-0 flex-1 items-center justify-center p-3"><video controls playsInline preload="metadata" src={url} aria-label={name} onError={() => setFailed(true)} className="max-h-full w-full rounded-lg bg-black object-contain" /></div>;
-    case 'sound': return <div className="flex min-h-0 flex-1 items-center justify-center p-4"><audio controls preload="metadata" src={url} aria-label={name} onError={() => setFailed(true)} className="w-full max-w-3xl" /></div>;
-  }
+  if (kind !== 'picture') return <Recording kind={kind} url={url} name={name} onFailed={() => setFailed(true)} />;
+  return <div className="flex min-h-0 flex-1 flex-col p-3"><PanZoom label={name} maxFit={1}><div className="relative">
+    <img ref={image} src={url} alt={name} draggable={false} onError={() => setFailed(true)} className="block max-w-none" />
+    {marked ? <MarkOverlay describe={async (area) => ({ target: { kind: 'area', block: DRIVE_ENTITY, area }, quote: name.split('/').at(-1) ?? name, cutout: async () => image.current && cutoutOf(image.current, area) })} /> : null}
+  </div></PanZoom></div>;
 }
 
 /** What people call a file of a kind when they comment on it; "file" for the others. */
-const CALLED: Partial<Record<FileKind, string>> = { picture: 'picture', page: 'page', table: 'table', pdf: 'PDF' };
+const CALLED: Partial<Record<FileKind, string>> = { picture: 'picture', page: 'page', table: 'table', pdf: 'PDF', video: 'video', sound: 'recording' };
 
 /** A page whose places can be commented on: the marks lie over it and move as it scrolls. With them it is laid out at
  * `exact`ly its width, so that a place is the same on every screen. */
