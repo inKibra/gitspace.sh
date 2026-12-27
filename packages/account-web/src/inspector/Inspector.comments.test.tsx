@@ -9,20 +9,17 @@ import { RuntimeSubagentRecordSchema } from '@gitspace/protocol-runtime';
 
 vi.mock('@pierre/diffs', async (importOriginal) => {
   const actual: object = await importOriginal();
-  /** Stands in for Pierre's viewer: one button that ends a selection on the first old line. */
+  /** Stands in for Pierre's viewer. */
   class FileDiff {
-    button = document.createElement('button');
-    options: { onLineSelectionEnd(range: unknown): void };
-    constructor(options: { onLineSelectionEnd(range: unknown): void }) { this.options = options; }
+    drawn = document.createElement('span');
     hydrate({ fileContainer }: { fileContainer: HTMLElement }) {
-      this.button.textContent = 'Select old line';
-      this.button.onclick = () => this.options.onLineSelectionEnd({ side: 'deletions', start: 1, end: 1 });
-      fileContainer.append(this.button);
+      this.drawn.textContent = 'The diff';
+      fileContainer.append(this.drawn);
     }
     render() { return true; }
     setThemeType() {}
     setSelectedLines() {}
-    cleanUp() { this.button.remove(); }
+    cleanUp() { this.drawn.remove(); }
   }
   return { ...actual, FileDiff };
 });
@@ -113,9 +110,9 @@ describe('Inspector comments from before comments went with messages', () => {
   it('does not render a response for another comparison mode', async () => {
     props = { ...props, initialView: 'files', repositoryMode: 'working', repositoryEntries: [{ spaceId: 'space', generation: 7, mode: 'working', path: 'file.ts', name: 'file.ts', kind: 'file', status: 'modified', oldPath: null, blobId: null, size: null }], repositoryDiff: diff };
     await render(); await click('Open file.ts');
-    expect(container.textContent).not.toContain('Select old line');
+    expect(container.textContent).not.toContain('The diff');
     props = { ...props, repositoryDiff: { ...diff, mode: 'working' } }; await render();
-    expect(container.textContent).toContain('Select old line');
+    expect(container.textContent).toContain('The diff');
   });
 });
 

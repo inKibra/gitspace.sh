@@ -1,15 +1,15 @@
-import { DIFFS_TAG_NAME, FileDiff, getLineAnnotationName, parsePatchFiles, type DiffLineAnnotation, type FileDiffMetadata, type FileDiffOptions, type SelectedLineRange, type ThemeTypes } from '@pierre/diffs';
+import { DIFFS_TAG_NAME, FileDiff, getLineAnnotationName, parsePatchFiles, type DiffLineAnnotation, type FileDiffMetadata, type FileDiffOptions, type ThemeTypes } from '@pierre/diffs';
 import { FileTree, useFileTree } from '@pierre/trees/react';
 import type { GitStatusEntry } from '@pierre/trees';
 import { Badge, Button, Select, SelectTrigger, TabsSubtle, TabsSubtleItem, ThinkingIndicator } from '@gitspace/ui';
 import type { RepositoryFileView, RepositoryMode, RepositoryTreeEntry } from '@gitspace/protocol';
 import type { GitLfsHeldBack } from '@gitspace/protocol-workspace';
 import { File02, FileCode02 } from '@untitledui/icons';
-import { createElement, useEffect, useLayoutEffect, useMemo, useRef, type CSSProperties, type ReactNode } from 'react';
+import { createElement, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react';
 import { useDarkScheme } from '../appearance.js';
 import { EmptyState } from '../GitSpaceShell.js';
 import { syncRepositoryTreePaths } from './repository-tree-paths.js';
-import { selectOptions, type ThreadSelection, type ThreadIdentities, repositoryModes, ic, Padded } from './inspector-shared.js';
+import { selectOptions, repositoryModes, ic, Padded } from './inspector-shared.js';
 
 /** A file's text as a patch that changes nothing, which is what Pierre draws. */
 export function repositoryPatch(file: Pick<RepositoryFileView, 'path' | 'content'>): string {
@@ -19,33 +19,23 @@ export function repositoryPatch(file: Pick<RepositoryFileView, 'path' | 'content
 /** Something under a line of one side. */
 export interface LineNote { side: 'base' | 'head'; line: number; node: ReactNode }
 const PIERRE_SIDE = { base: 'deletions', head: 'additions' } as const;
-/** Pierre's gutter slot: pinned to the hovered row's gutter, as its React wrapper places it. */
-const gutterSlotStyle = { position: 'absolute', top: 0, bottom: 0, textAlign: 'center', whiteSpace: 'normal', touchAction: 'none' } satisfies CSSProperties;
-/** `patch`: as text, or already read. Without `onSelectRange` the diff is read-only. `lineNumbers: false` hides the
- * gutter's numbers, for a patch whose hunks do not know their file lines. `notes`: what stands under lines, one for each;
- * `selected`: the lines shown as selected; `onDrawn`: its lines were drawn, first when its colours have loaded, and again
- * whenever they change. */
-export function PierreViewer({ path, identities, patch, onSelectRange, lineNumbers = true, notes = [], selected = null, onDrawn }: { path: string; identities?: ThreadIdentities; patch: string | FileDiffMetadata; onSelectRange?: (selection: ThreadSelection) => void; lineNumbers?: boolean; notes?: readonly LineNote[]; selected?: { side: 'base' | 'head'; start: number; end: number } | null; onDrawn?(): void }) {
+/** `patch`: as text, or already read. `lineNumbers: false` hides the gutter's numbers, for a patch whose hunks do not know
+ * their file lines. `notes`: what stands under lines, one for each; `selected`: the lines shown as selected; `onDrawn`:
+ * its lines were drawn, first when its colours have loaded, and again whenever they change. */
+export function PierreViewer({ path, patch, lineNumbers = true, notes = [], selected = null, onDrawn }: { path: string; patch: string | FileDiffMetadata; lineNumbers?: boolean; notes?: readonly LineNote[]; selected?: { side: 'base' | 'head'; start: number; end: number } | null; onDrawn?(): void }) {
   const fileDiff = useMemo(() => typeof patch === 'string' ? parsePatchFiles(patch).flatMap((parsed) => parsed.files)[0] ?? null : patch, [patch]);
   const container = useRef<HTMLElement>(null);
   const instance = useRef<FileDiff<null> | null>(null);
-  const selectLine = (side: 'base' | 'head', startLine: number, endLine: number): void => { if (identities) onSelectRange?.({ path, identity: identities[side], side, startLine, endLine }); };
-  const selectLineRef = useRef(selectLine);
-  selectLineRef.current = selectLine;
   const onDrawnRef = useRef(onDrawn);
   onDrawnRef.current = onDrawn;
-  const selectable = !!onSelectRange && !!identities;
   // Pierre holds both GitHub themes and shows the one for the page's scheme; a scheme change switches it in place.
   const themeType: ThemeTypes = useDarkScheme() ? 'dark' : 'light';
   const noted = notes.map(({ side, line }) => `${side}:${line}`).join();
   const annotations = useMemo(() => notes.map(({ side, line }): DiffLineAnnotation<null> => ({ side: PIERRE_SIDE[side], lineNumber: line, metadata: null })), [noted]);
   const options = useMemo<FileDiffOptions<null>>(() => ({
-    diffStyle: 'unified', theme: { dark: 'github-dark', light: 'github-light' }, disableFileHeader: true, disableLineNumbers: !lineNumbers, hunkSeparators: 'line-info', enableHoverUtility: selectable, enableLineSelection: selectable,
-    onLineSelectionEnd: (range: SelectedLineRange | null) => { if (range) selectLineRef.current(range.side === 'deletions' ? 'base' : 'head', Math.min(range.start, range.end), Math.max(range.start, range.end)); },
-    // The gutter's button is the slotted React child below; Pierre only needs to know there is one.
-    ...(selectable ? { renderGutterUtility: () => null } : {}),
+    diffStyle: 'unified', theme: { dark: 'github-dark', light: 'github-light' }, disableFileHeader: true, disableLineNumbers: !lineNumbers, hunkSeparators: 'line-info',
     onPostRender: (_container, _instance, phase) => { if (phase !== 'unmount') onDrawnRef.current?.(); },
-  }), [selectable, lineNumbers]);
+  }), [lineNumbers]);
   // One instance per mount, drawn into the container this component owns. Cleanup also empties what it drew from the
   // container's shadow root, which outlives the instance: React's StrictMode remounts on the same node, and a second
   // instance that finds the first one's <pre> takes it for server-rendered HTML and never draws the file.
@@ -70,8 +60,7 @@ export function PierreViewer({ path, identities, patch, onSelectRange, lineNumbe
   return <div className="min-h-0 flex-1 overflow-auto bg-surface-3">
     {createElement(DIFFS_TAG_NAME, { ref: container },
       annotations.map((annotation) => <div key={`${annotation.side}-${annotation.lineNumber}`} slot={getLineAnnotationName(annotation)}>
-        {notes.find(({ side, line }) => PIERRE_SIDE[side] === annotation.side && line === annotation.lineNumber)?.node}</div>),
-      selectable ? <div slot="gutter-utility-slot" style={gutterSlotStyle}><Button variant="tertiary" size="icon-compact" type="button" aria-label="Add line comment" onMouseDown={(event) => { event.preventDefault(); const line = instance.current?.getHoveredLine(); if (line) selectLine(line.side === 'deletions' ? 'base' : 'head', line.lineNumber, line.lineNumber); }}>+</Button></div> : null)}
+        {notes.find(({ side, line }) => PIERRE_SIDE[side] === annotation.side && line === annotation.lineNumber)?.node}</div>))}
   </div>;
 }
 

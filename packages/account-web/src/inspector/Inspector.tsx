@@ -612,7 +612,14 @@ export function Inspector(props: InspectorProps) {
       case 'guide': return <ChangeGuideSurface
         guide={props.overview.changeGuide}
         reviewerId={props.reviewerId}
-        review={{ onOpenFile: (path) => openFile(path, 'current') }}
+        review={{
+          onOpenFile: (path) => openFile(path, 'current'),
+          readFile: async (path, commit) => {
+            const read = await props.onRequestResource?.(repoUri(path, commit));
+            read?.dispose?.();
+            return read?.source ?? null;
+          },
+        }}
         goal={props.overview.goal}
         onSetAcceptance={props.onSetRequirementAcceptance}
         onOpenEvidence={openEvidence}

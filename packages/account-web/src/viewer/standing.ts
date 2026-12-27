@@ -73,5 +73,5 @@ export function useStanding(file: RepositoryFile | null, notes: readonly Comment
       (file.lines && !file.lines[side].has(end) ? other : here).push({ ...note, anchor: { ...note.anchor, target: { ...target, start, end } } });
     }
     return { here, other, gone };
-  }, [notes, version, texts]);
+  }, [notes, version, texts, file?.lines]);
 }

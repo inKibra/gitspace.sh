@@ -61,7 +61,8 @@ type CommentAnchor = {
   match with prefix and suffix under the same bound; when it is gone the comment is **outdated** and shows its quote.
 - A comment on a Guide revision carries forward to the next revision when its section's `contentHash` is unchanged;
   otherwise it stays on its revision, shown as outdated on the new one with a link to the old.
-- `lines` replaces review threads' `line` and `hunk` anchors for exhibits.
+- `lines` replaced review threads' `line` and `hunk` anchors. A Guide's exhibits take them as the repository file's own
+  comments (§4); those made on a Guide revision before that keep their `exhibit:…` and show under the exhibit.
 - `area` is a place on a picture or page, in parts of its width and height from the top left; a point has `w` and `h` 0.
   On a drive file its `block` is `drive`, and it belongs to the version `hash` names. `layout`: the width a web page was
   laid out at. `cutout`: a JPEG in the drive of what is around it, for the agent.

@@ -52,6 +52,8 @@ export function openRows(rows: readonly TranscriptRow[], windowStart: string | n
 const NO_LOOKUP: CommentLookup = { comments: [], replies: [] };
 /** Turns one lookup asks about: the newest loaded ones. */
 const LOOKUP_TURNS = 256;
+/** Files of a kind one lookup asks about. */
+const LOOKUP_FILES = 256;
 /** The documents whose comments the layer always reads, whichever turns are loaded: files' only for those shown
  * (`showFile`). */
 const OPEN_DOCUMENTS: OpenDocumentKind[] = ['goal', 'guide', 'drive', 'repo'];
@@ -117,7 +119,7 @@ export function CommentLayerProvider({ conversationId, document, rows, generatio
   useEffect(() => {
     if (conversationId === undefined) return;
     let live = true;
-    const pathsOf = (kind: string): string[] => ask.current.shownFiles.flatMap((file) => file.startsWith(`${kind}:`) ? [file.slice(kind.length + 1)] : []);
+    const pathsOf = (kind: string): string[] => ask.current.shownFiles.flatMap((file) => file.startsWith(`${kind}:`) ? [file.slice(kind.length + 1)] : []).slice(0, LOOKUP_FILES);
     // A failed read keeps the comments already shown; the next revision or loaded turn asks again.
     ask.current.request({ type: 'commentLookup', turnIds: ask.current.turnIds, documents: OPEN_DOCUMENTS, drivePaths: pathsOf('drive'), repoPaths: pathsOf('repo') }).then((result) => { if (live && result.commentLookup) setLookup(result.commentLookup); }, () => {});
     return () => { live = false; };
@@ -910,16 +912,6 @@ export function CommentEntity({ entity, label, quote, className = '', children }
       targetFor={() => ({ kind: 'entity', ref: entity })} />}
     {element ? <ProseHandles container={element} scope={scope} /> : null}
   </div></CommentScope.Provider>;
-}
-
-/** The note editor for a target the caller found (an exhibit's selected lines), beside `around`, staging in the scope
- * it is drawn in; closes once staged or cancelled. */
-export function TargetCommentEditor({ target, quote, label, around, onClose }: { target: CommentTarget; quote: string; label: string; around: Element; onClose(): void }) {
-  const layer = useContext(CommentLayer);
-  const scope = useContext(CommentScope);
-  const at = useMemo(() => editorAt(around), [around]);
-  if (!layer || !scope?.editable) return null;
-  return <NoteEditor quote={quote} label={label} at={at} on={{ document: documentOf(layer, scope), target }} onClose={onClose} onSave={(note) => layer.stage(scope, target, quote, note)} />;
 }
 
 /** A Goal, Guide or drive doc comment with its replies, under what it is on: its place, its quote (as written, for an

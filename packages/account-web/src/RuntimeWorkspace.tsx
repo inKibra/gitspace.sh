@@ -373,6 +373,11 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
         reading.catch(() => diffs.delete(key));
         return reading;
       },
+      async readFile(path, commit) {
+        const read = await rpcClient.inspector.repository.file({ spaceId, expectedGeneration: generation, mode: 'current', path, commit });
+        if (read.status === 'error') throw new Error(rpcErrorMessage(read.error, 'inspector.repository.file'));
+        return read.value.binary ? null : read.value.content;
+      },
     };
   }, [snapshot.projectId, spaceId, generation]);
   // The staged answers to the workspace's questions, which wait as chips for the next message, and where the comment
