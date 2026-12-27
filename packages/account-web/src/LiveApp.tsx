@@ -25,7 +25,7 @@ import { ProjectScriptsSection } from './settings/approved-scripts.js';
 import { InferenceProvider, useInference } from './InferenceContext.js';
 import { LiveEnvironment } from './environment/LiveEnvironment.js';
 import { environmentAccess, ProjectEnvironment } from './environment/ProjectEnvironment.js';
-import { Inspector } from './inspector/index.js';
+import { Inspector, type InspectorProps } from './inspector/index.js';
 import { OpenedTrace } from './inspector/SyncedTraceTranscript.js';
 import type { InspectorDrive } from './inspector/DriveSurface.js';
 import { useWorkspaceIssues } from './inspector/useWorkspaceIssues.js';
@@ -183,6 +183,7 @@ export function LiveInspector({
   }, [outsideTranscript?.serial, outsideTranscript?.traceId]);
   const [repositoryFile, setRepositoryFile] = useState<RepositoryFileView | null>(null);
   const [repositoryDiff, setRepositoryDiff] = useState<RepositoryDiffView | null>(null);
+  const [repositoryFailure, setRepositoryFailure] = useState<InspectorProps['repositoryFailure']>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [mailCount, setMailCount] = useState(0);
   const mailViewer = useViewer();
@@ -252,7 +253,7 @@ export function LiveInspector({
     repositoryRequest.current?.abort();
     const controller = new AbortController();
     repositoryRequest.current = controller;
-    setActionError(null);
+    setRepositoryFailure(null);
     setRepositoryFile(null);
     setRepositoryDiff(null);
     return { signal: controller.signal, current: () => !controller.signal.aborted && repositoryScope.current === readKey };
@@ -264,7 +265,7 @@ export function LiveInspector({
       if (result.status === 'error') throw result.error;
       if (result.value.spaceId !== spaceId || result.value.generation !== generation || result.value.path !== path || result.value.mode !== mode) throw new Error('Repository file response does not match the requested view.');
       setRepositoryFile(result.value);
-    }).catch((error: unknown) => { if (pending.current()) setActionError(rpcErrorMessage(error, 'inspector.repository.file')); });
+    }).catch((error: unknown) => { if (pending.current()) setRepositoryFailure({ path, mode, why: rpcErrorMessage(error, 'inspector.repository.file') }); });
   };
   const requestRepositoryDiff = (path: string | null, mode: Exclude<RepositoryMode, 'current'>, baseRef?: string): void => {
     const pending = beginRepositoryRead();
@@ -273,7 +274,7 @@ export function LiveInspector({
       if (result.status === 'error') throw result.error;
       if (result.value.spaceId !== spaceId || result.value.generation !== generation || result.value.path !== path || result.value.mode !== mode) throw new Error('Repository diff response does not match the requested view.');
       setRepositoryDiff(result.value);
-    }).catch((error: unknown) => { if (pending.current()) setActionError(rpcErrorMessage(error, 'inspector.repository.diff')); });
+    }).catch((error: unknown) => { if (pending.current()) setRepositoryFailure({ path, mode, why: rpcErrorMessage(error, 'inspector.repository.diff') }); });
   };
   const artifactReferences = artifactValue ? artifactValue.artifacts.map((artifact) => ({
     kind: 'artifact' as const, url: artifact.url, hash: artifact.hash, label: artifact.path,
@@ -328,6 +329,7 @@ export function LiveInspector({
     onRepositoryModeChange={setRepositoryMode}
     repositoryFile={repositoryFile}
     repositoryDiff={repositoryDiff}
+    repositoryFailure={repositoryFailure}
     journalEntries={journalValue ?? []}
     journalTranscript={traceId === null ? undefined : <OpenedTrace projectId={projectId} workspaceId={spaceId} trace={traceId} onBack={() => setOpenTrace(null)} />}
     onOpenJournalTranscript={(id) => setOpenTrace({ readKey, id })}
