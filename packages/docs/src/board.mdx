@@ -1,0 +1,62 @@
+---
+$schema: https://holocron.so/frontmatter.json
+title: Board and Inbox
+description: See what every agent is doing, and deal with what waits for you.
+icon: square-kanban
+---
+
+# Board and Inbox
+
+Two pages show all your work. The **Board** shows every workspace and what is going on in it. The **Inbox** shows only what waits for you, and you deal with it there.
+
+![The Board: workspaces under Plan, Work, Review and Ship, with their questions, pull requests and pictures](/images/board.webp)
+
+## Read a card
+
+Workspaces stand under **Plan**, **Work**, **Review** and **Ship**. In each phase, what needs you comes first, then what runs, waits and is finished. What nobody touched for a week is a single line under **Quiet**.
+
+A card says, from top to bottom:
+
+- **What it needs from you.** A question with up to three answers is answered right on the card, with **Undo**. **Answer…** and **Read it…** open its line in the Inbox.
+- **What the work is about.**
+- **What is going on:** the to-do the agent is on and how far the list is, or what came out at the end.
+- **Its pull request:** checks, conflicts, reviews and the number of files.
+- **Its newest picture,** if the agent took one.
+
+The filters at the top show one kind at a time: **Needs you**, **Running**, **Waiting**, **Finished**, **Quiet**. Starred, Mine and Free are behind the dots. The project is picked beside the title.
+
+Drag a card to another phase to move it. The menu of a card has the rest: rename, stack on another workspace, star, put off, archive.
+
+## Make it the sidebar
+
+Drag the Board's right edge to the left and it becomes the sidebar, with the workspace you open beside it. Drag it back and it is the Board again. The **B** key does the same.
+
+## Pin a workspace
+
+Some workspaces aren't a piece of work that gets finished: one with an app you look at every day, or one that watches something. Drag it up to the project's agent, or choose **Pin below the project agent** in its menu.
+
+A pinned workspace stands beside its project's agent for everybody in the project. It is never finished or quiet, and nobody is asked to archive it. When it needs somebody, it says so like any other. If it has an [app](/apps), it opens with it. Drag it back into a phase to unpin it.
+
+## Deal with what waits
+
+![The Inbox with a review opened in place](/images/inbox-review-open.webp)
+
+The number on the Inbox's button is how many workspaces wait for you. Click a line and it opens in place, with everything you need to decide:
+
+| Line | You get |
+| --- | --- |
+| **Question** | The agent's whole last message with its card, and the box to answer in |
+| **Plan** | The plan with its steps, and **Approve plan** |
+| **Approval** | The script in full, what it can reach, and approving it with your passkey |
+| **Browser** | A picture of the page and **Take over** |
+| **Sign-in** | The code or password a tool asks for, or the page it wants opened |
+| **Review** | The Review Guide with **LGTM…**, **Needs changes…** and **Merge…** |
+| **Stuck** | What stopped it: a missing secret to paste, a run to continue |
+
+What you pick in a card goes into the message box first; nothing is sent until you send it. See [Needs you](/teams#needs-you) for who sees which line, and how to put one off.
+
+## Search and ask
+
+**Cmd+K** (or **Ctrl+K**) finds a workspace by its name, its goal, the first message, the Review Guide, its pull requests or the files it changed, archived ones too. Press **Tab** and the same field becomes your [chat with GitSpace](/assistant#your-chat-with-gitspace): ask what changed since yesterday, or have it start a workspace.
+
+![Cmd+K as a chat with GitSpace](/images/cmdk-chat.webp)

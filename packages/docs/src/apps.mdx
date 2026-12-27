@@ -1,0 +1,59 @@
+---
+$schema: https://holocron.so/frontmatter.json
+title: Apps
+description: Pages your agents build into a workspace, with live data and buttons that act.
+icon: app-window
+---
+
+# Apps
+
+An app is a page an agent builds into its workspace. It opens as the first tab of the Inspector, shows live data, and can have buttons that do things. You describe it in a sentence; the agent writes it, and changes it when you ask.
+
+![An app in the Inspector that shows servers and offers a repair](/images/inspector-app.webp)
+
+## Ask for one
+
+Tell the workspace's agent what you want to see and do:
+
+> Watch our production servers every five minutes, show me how they are doing, and give me a button that repairs the one that is down.
+
+> Make me a page with everything that is stuck in this project, and let me nudge the agents from it.
+
+> Show the sign-ups per day from our database, and wake yourself when they drop by half.
+
+The agent writes the page and proposes what it needs. You get a card for each part, in the chat and in your [Inbox](/board#deal-with-what-waits): what it may read, what it may do, and how often it runs. Read it and approve it once.
+
+To keep the app at hand, [pin the workspace](/board#pin-a-workspace) beside the project's agent.
+
+## What it is made of
+
+| Part | Does |
+| --- | --- |
+| **The page** | An HTML file in the workspace's drive. The agent edits it like any other file, and open pages update by themselves. |
+| **The workspace's data** | Named values that belong to the workspace. The page, automations and the agent read and write them. |
+| **An automation** | A script that runs on a schedule or on an event, saves data, and can wake the agent. |
+| **The Space API** | The way in and out: routes the page reads, and that other services can call with a token. |
+
+## What it can show
+
+- The workspace's data, drawn again as soon as it changes. The page says how old it is, and when a check failed.
+- What a server or a website answers at its public address, read by an automation.
+- What servers send that nobody can reach from outside.
+- **GitSpace itself:** the workspaces of a project with their phase, state, goal, pull requests and what they wait for. Everybody who opens the page sees only the workspaces they may see.
+
+## What it can do
+
+A button acts as the person who presses it, with their rights:
+
+- Send a message to the workspace's agent.
+- Start a workspace, message another workspace's agent, move it to another phase, rename it, put it off or archive it. Only in the app's own project.
+- Run one of the project's [approved scripts](/approvals) with inputs, and show how it ended. This is how a **Repair** or **Add capacity** button works.
+- Save a value that everybody sees.
+
+An automation can do the same without anybody pressing a button, as whoever switched it on, if its card says so. It can't move work into Ship.
+
+An app can't approve scripts, keys or merges, and can't delete anything. It shows you that something waits and takes you there.
+
+## When it breaks
+
+If the page has an error, its agent gets a message with it and repairs the file. The page opens again by itself.

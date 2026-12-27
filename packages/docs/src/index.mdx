@@ -1,53 +1,66 @@
 ---
 $schema: https://holocron.so/frontmatter.json
 title: GitSpace documentation
-description: A self-modifying workspace spanning your machines and cloud resources.
+description: Run a team of coding agents, each in a workspace of its own, and stay in charge.
 icon: panels-top-left
 ---
 
 # GitSpace
 
-GitSpace is a self-modifying browser workspace spanning machines you own and cloud resources you create. You or an agent can change GitSpace in place from a GitSpace workspace without interrupting unrelated work.
+Every piece of work gets a workspace of its own, with its own coding agent, on your computers or in the cloud. You see what each one is doing, answer, review and merge in one place. Close the browser, and they go on.
 
-The web app is the product. Connect a browser with an invitation from a connected browser or your saved recovery key. The `gitspace` command enrolls a computer, starts its machine runtime, and opens your team's URL.
+![The Board: workspaces under Plan, Work, Review and Ship](/images/board.webp)
 
 <CardGroup cols={2}>
   <Card title="Set up GitSpace" icon="play" href="/getting-started">
-    Create an invited account, enroll a machine, and open the web app.
+    Create a team or join one, connect Claude or ChatGPT, and start a first workspace.
   </Card>
-  <Card title="Understand the model" icon="folder-git-2" href="/concepts">
-    Learn how teams, machines, projects, and workspaces fit together.
+  <Card title="Board and Inbox" icon="square-kanban" href="/board">
+    See what every agent is doing, and deal with what waits for you.
   </Card>
   <Card title="Run agent work" icon="bot" href="/agent-workflow">
-    Use goals, plans, comments, the drive, services, and review guides.
+    From a goal and a plan to a reviewed, merged pull request.
+  </Card>
+  <Card title="Apps" icon="app-window" href="/apps">
+    Pages your agents build, with live data and buttons that act.
   </Card>
   <Card title="Work as a team" icon="users" href="/teams">
-    Invite people, set roles, hold the handle, and leave notes.
+    Invite people, review each other's work, and decide who may do what.
   </Card>
-  <Card title="Describe the environment" icon="settings-2" href="/environment">
-    Write a project's Instructions, machine profiles, and secret rules.
-  </Card>
-  <Card title="Connect machines and browsers" icon="shield-check" href="/remote-access">
-    See how enrollment, signed requests, and relay routing work.
+  <Card title="Understand the model" icon="folder-git-2" href="/concepts">
+    How teams, machines, projects and workspaces fit together.
   </Card>
 </CardGroup>
 
-## What you can do in the browser
+## How work goes
 
-- See your computers and cloud machines, personal and the team's, in one fleet.
-- Keep closed agent workspaces in cloud storage and place open work on the machine that should run it.
-- Run coding agents and answer structured questions without digging through terminal output.
-- Move work through Plan, Work, Review, and Ship, and stack workspaces in merge order.
-- Work across several repositories in one project.
-- Read goals, plans, journals, review guides, drive files, services, and events, and comment on what agents write.
-- Work as a team: people and roles, the workspace handle, notes, bots, and an audit log.
-- Describe each project's environment: Instructions, machine profiles, approved scripts, and secret rules.
-- Ask about your work from Slack or an MCP client.
-- Manage plugins, skills, automations, and team settings.
-- Launch a workspace release and keep its operational state next to the change.
-- Modify and release GitSpace itself from a workspace without interrupting other teams or active work.
+<Steps>
+  <Step title="Say what you want">
+    Start a workspace with a sentence. Its agent reads the code, asks what it has to know, and proposes a plan.
+  </Step>
+  <Step title="Let it work">
+    It writes, runs and tests on the computer you chose. Start as many workspaces as you like; they don't get in each other's way.
+  </Step>
+  <Step title="Answer when it asks">
+    Questions, scripts to approve and sign-ins come to your [Inbox](/board#deal-with-what-waits). The answer goes straight back to the agent.
+  </Step>
+  <Step title="Review what changed">
+    The Review Guide explains the change with pictures from before and after, a walkthrough and the code. Comment on a line or a picture, or say **LGTM**; it counts on GitHub too.
+  </Step>
+  <Step title="Merge">
+    The workspace merges its own pull request when you say so.
+  </Step>
+</Steps>
 
+![A Review Guide with its pictures from before and after](/images/review-guide-pictures.webp)
+
+## Work from where you are
+
+- **In the browser,** on a computer or a phone.
+- **From your own tools:** connect Claude Code, Claude or ChatGPT over [MCP](/assistant#connect-an-mcp-client), and they start and steer workspaces.
+- **From Slack:** ask [@GitSpace](/slack) about any work, in a channel or a direct message.
+- **By themselves:** [automations](/agent-workflow) start and wake agents on a schedule, a pull request, or an event of your own.
 
 ## Read these docs from an agent
 
-Holocron publishes each page as Markdown. Append `.md` to a docs URL, read the index at [`/llms.txt`](/llms.txt), or download [`/docs.zip`](/docs.zip).
+Every page is there as Markdown: append `.md` to its address, read the index at [`/llms.txt`](/llms.txt), or download [`/docs.zip`](/docs.zip).

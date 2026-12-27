@@ -54,7 +54,7 @@
       {
         "group": "Use GitSpace",
         "icon": "panels-top-left",
-        "pages": ["concepts", "agent-workflow", "workspace-lifecycle", "stacks", "multi-repo", "remote-access"]
+        "pages": ["board", "agent-workflow", "apps", "workspace-lifecycle", "stacks", "multi-repo", "remote-access", "concepts"]
       },
       {
         "group": "Teams and projects",
