@@ -122,16 +122,16 @@ async function inventory(objects: GitObjects, root: string | null, path: string 
 
 /**
  * The merge base of `head` and the tip of `branch`, null when no repository holds the branch. A machine's
- * remote-tracking name (`origin/<name>`) names the same branch. The branch is read from the checkout's repository, else
- * from `others`, and history is walked across them: a workspace repository holds only the branches it pushed. `HEAD`,
- * the origin's default branch, is read from `others` only: a workspace repository's HEAD is its own branch.
+ * remote-tracking name (`origin/<name>`) names the same branch. The branch is read from `others` first, else from the
+ * checkout's repository, and history is walked across them: a workspace repository keeps the project's default branch as
+ * it was when it was forked, and against that one, work taken in from a newer base would count as the workspace's own.
+ * `HEAD`, the origin's default branch, is read from `others` only: a workspace repository's HEAD is its own branch.
  */
 async function mergeBaseWith(env: Env, objects: GitObjects, others: readonly string[], head: string, branch: string): Promise<string | null> {
   const name = branch.startsWith('origin/') ? branch.slice('origin/'.length) : branch;
-  const store = new ArtifactsCodeStore(env.ARTIFACTS);
-  const repositories = [objects.repository, ...others];
+  const store = new ArtifactsCodeStore(env.ARTIFACTS), repositories = [objects.repository, ...others];
   let tip: string | null = null;
-  for (const repository of name === 'HEAD' ? others : repositories) {
+  for (const repository of name === 'HEAD' ? others : [...others, objects.repository]) {
     tip = await store.resolveRef(repository, name);
     if (tip) break;
   }

@@ -16,7 +16,7 @@ const hex = (n: number): string => n.toString(16).padStart(40, '0');
 /** A repository in memory, which stands for the workspace's and the project's cloud copy. */
 function repository() {
   const blobs = new Map<string, string>(), trees = new Map<string, ArtifactsTreeEntry[]>(), commits = new Map<string, { tree: string; parents: string[] }>();
-  let last = 0, main = '';
+  let last = 0, main = '', forked = '';
   const blobOf = (text: string): string => {
     const known = [...blobs].find(([, held]) => held === text)?.[0];
     if (known !== undefined) return known;
@@ -39,7 +39,7 @@ function repository() {
     return commit ? { hash, treeHash: commit.tree, message: hash, author: identity, committer: identity, parents: commit.parents, authoredAt: 1, committedAt: 1 } : null;
   };
   vi.spyOn(ArtifactsCodeStore.prototype, 'readCommit').mockImplementation(async (_repository, hash) => readCommit(hash));
-  vi.spyOn(ArtifactsCodeStore.prototype, 'resolveRef').mockImplementation(async (_repository, ref) => ref === 'main' ? main : null);
+  vi.spyOn(ArtifactsCodeStore.prototype, 'resolveRef').mockImplementation(async (repository, ref) => ref !== 'main' ? null : repository.startsWith('workspace-') ? forked : main);
   vi.spyOn(ArtifactsCodeStore.prototype, 'log').mockImplementation(async (_repository, start) => { const found = await readCommit(start); return found ? [found] : []; });
   vi.spyOn(ArtifactsCodeStore.prototype, 'reader').mockImplementation(() => ({
     readTree: async (oid) => trees.get(oid) ?? [],
@@ -52,7 +52,8 @@ function repository() {
       commits.set(hash, { tree, parents });
       return hash;
     },
-    setMain: (hash: string): void => { main = hash; },
+    /** The project's base branch; a workspace's copy keeps the first, as the fork it is. */
+    setMain: (hash: string): void => { main = hash; forked ||= hash; },
     treeOf: (hash: string): string => commits.get(hash)?.tree ?? '',
   };
 }
@@ -172,6 +173,8 @@ it('asks somebody to look at what is committed, who says LGTM without the handle
   expect(await listed(theo)).toMatchObject([{ workspaceId: id, version: 1, people: [{ principalId: theo.principalId, said: null, toLook: 2, again: false }] }]);
   expect(await listed(maya)).toHaveLength(1);
   expect(await listed(sam)).toEqual([]);
+  // Asking moves it from Work into Review, for whoever may: Maya, an Engineer.
+  expect((await index().directorySnapshot()).workspaces.find((workspace) => workspace.id === id)?.phase).toBe('review');
 
   // Whoever sees the workspace may say so, asked or not, whatever their role.
   await mark(sam, 1, 'lgtm');
@@ -216,6 +219,20 @@ it('lets an LGTM stand while its files read the same, and shows what changed in 
   expect(await listed(theo)).toMatchObject([{ people: [{ said: 'lgtm' }, { said: null }] }]);
   // Whoever isn't asked any more, and whose word doesn't stand, has no part in it.
   expect((await ask(maya, theo)).people.map(({ principalId }) => principalId)).toEqual([theo.principalId]);
+});
+
+it('counts nothing as changed where only a newer base was taken in, merged or rebased onto', async () => {
+  const { maya, theo, code, files, start, commit, get, ask, mark } = await reviewed();
+  const mine = { 'menu.ts': 'rye 4\nspelt 6\nwheat 3\n' };
+  const head = await commit({ ...files, ...mine });
+  await ask(maya, theo);
+  await mark(theo, 1, 'lgtm');
+  const moved = code.commit({ ...files, 'hours.md': 'nine to five\n' }, [start]);
+  code.setMain(moved);
+  await commit({ ...files, ...mine, 'hours.md': 'nine to five\n' }, [head, moved]);
+  expect(await get(maya)).toMatchObject({ changed: 0, problem: null, people: [{ said: { decision: 'lgtm' } }] });
+  await commit({ ...files, ...mine, 'hours.md': 'nine to five\n' }, [moved]);
+  expect(await get(maya)).toMatchObject({ changed: 0, problem: null, people: [{ said: { decision: 'lgtm' } }] });
 });
 
 it('asks nobody who made all of the changes: their LGTM would count for none', async () => {
