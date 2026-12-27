@@ -425,7 +425,7 @@ it('sends only the changed file of many nobody has committed, and leaves the his
   const save = async (revision: number) => {
     const before = packed;
     const { worktreeCommit } = await createGitIntermediateCheckpoint({ repositoryPath: f.root, spaceId: 'recipes', revision, checkpointRef: f.checkpointRef });
-    await f.publication.publishCheckpoint({ repositoryPath: f.root, binding: { projectId: 'test', repository: 'test' }, checkpointRef: f.checkpointRef, headCommit, remoteHead: headCommit });
+    await f.publication.publishCheckpoint({ repositoryPath: f.root, binding: { projectId: 'test', repository: 'test' }, checkpointRef: f.checkpointRef, headCommit: git(f.root, 'rev-parse', 'HEAD'), remoteHead: headCommit });
     expect(git(f.remote, 'rev-parse', f.checkpointRef)).toBe(worktreeCommit);
     packed = Number(/^in-pack: (\d+)$/mu.exec(git(f.remote, 'count-objects', '-v'))?.[1]);
     return packed - before;
@@ -435,6 +435,10 @@ it('sends only the changed file of many nobody has committed, and leaves the his
   // The file, its folder, the root folder and the snapshot's three commits.
   expect(await save(2)).toBe(6);
   expect(git(f.remote, 'show', `${f.checkpointRef}:recipes/7.txt`)).toBe('Recipe 7, with more butter');
+  // A rewritten branch: the commit itself and the snapshot's three, whose trees the snapshot before has.
+  git(f.root, 'commit', '--amend', '-m', 'cake with cherries');
+  expect(await save(3)).toBe(4);
+  expect(git(f.remote, 'log', '--format=%s', `${f.checkpointRef}~3`)).toBe('cake with cherries\nbuns\nbread');
   expect(git(f.remote, 'rev-list', '--count', 'refs/heads/main')).toBe('3');
   expect(git(f.remote, 'rev-parse', '--is-shallow-repository')).toBe('false');
   git(f.remote, 'fsck', '--connectivity-only');
