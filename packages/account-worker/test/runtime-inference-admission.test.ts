@@ -14,12 +14,10 @@ import { createAttemptRunner } from '@gitspace/runtime-core/inference';
 import type { RuntimeTurn } from '@gitspace/runtime-workspace-do';
 import { recordPrompt, type TurnActor } from '../src/turn-starters.js';
 import { actingFor } from '../src/acting-person.js';
-import { workspaceAdmissions } from './admissions.js';
+import { heldByAll, noTurns, workspaceAdmissions } from './admissions.js';
 
 /** No test here sends a model request; attempts would run in this isolate. */
 const noImages = createAttemptRunner();
-/** No prompt was recorded: every admission here runs as the system. */
-const noPrompts = () => null;
 /** No test here sends a GitSpace request, so none holds a settle. */
 const noHeldSettles = { hold: async () => {}, flush: async () => {} };
 
@@ -75,7 +73,7 @@ describe('durable inference selection intent', () => {
     const environment = { ACCOUNT_ID: 'account', CREDENTIALS: { idFromName: (name: string) => name, get: () => vault } } as unknown as Env;
     const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => { throw new Error('A workspace runtime reads its models from the vault, never from the network'); });
     const identity = RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' });
-    const runtime = await createCloudRuntimeInference(state, environment, identity, [], noImages, noPrompts, noHeldSettles);
+    const runtime = await createCloudRuntimeInference(state, environment, identity, [], noImages, noTurns, noHeldSettles);
     const catalog = await runtime.session.catalog();
     const first = catalog.models[0]!;
     const second = catalog.models.find(model => model.id !== first.id)!;
@@ -94,8 +92,8 @@ describe('durable inference selection intent', () => {
     await expect(runtime.admitInference({ conversationId: 'conversation', requestId: 'removed', selection: { kind: 'explicit', provider: 'openai', modelId: 'removed' } })).rejects.toThrow('openai/removed is not available');
     // A reopened instance knows a conversation's admitted model before any hook binds it only when it restored the
     // conversation as retrying: pi checks the model of a request a reset interrupted first.
-    expect((await createCloudRuntimeInference(state, environment, identity, [], noImages, noPrompts, noHeldSettles)).models.getModel('openai', first.id)).toBeUndefined();
-    const recovered = await createCloudRuntimeInference(state, environment, identity, ['conversation'], noImages, noPrompts, noHeldSettles);
+    expect((await createCloudRuntimeInference(state, environment, identity, [], noImages, noTurns, noHeldSettles)).models.getModel('openai', first.id)).toBeUndefined();
+    const recovered = await createCloudRuntimeInference(state, environment, identity, ['conversation'], noImages, noTurns, noHeldSettles);
     expect(recovered.models.getModel('openai', first.id)).toMatchObject({ provider: 'openai', id: first.id });
     expect(await recovered.admitInference({ conversationId: 'conversation', requestId: 'first' })).toEqual(admitted);
     const recoveredCatalog = await recovered.session.catalog();
@@ -129,7 +127,7 @@ describe('durable inference selection intent', () => {
       cloudProfileCatalog: async () => '{}',
     };
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json([]));
-    const runtime = await createCloudRuntimeInference(state, { ACCOUNT_ID: 'account', CREDENTIALS: { idFromName: (name: string) => name, get: () => vault } } as unknown as Env, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], noImages, noPrompts, noHeldSettles);
+    const runtime = await createCloudRuntimeInference(state, { ACCOUNT_ID: 'account', CREDENTIALS: { idFromName: (name: string) => name, get: () => vault } } as unknown as Env, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], noImages, noTurns, noHeldSettles);
     const historical = await runtime.session.catalog();
     expect(historical.models.some(model => model.provider === 'claude-subscription')).toBe(true);
     expect(historical.roles).toEqual([]);
@@ -167,7 +165,7 @@ describe('durable inference selection intent', () => {
       cloudResolveCredential: rejectMutation, cloudCredentialFailure: rejectMutation,
     };
     const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(rejectMutation);
-    const runtime = await createCloudRuntimeInference(state, { ACCOUNT_ID: 'account', CREDENTIALS: { idFromName: (name: string) => name, get: () => vault } } as unknown as Env, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], noImages, noPrompts, noHeldSettles);
+    const runtime = await createCloudRuntimeInference(state, { ACCOUNT_ID: 'account', CREDENTIALS: { idFromName: (name: string) => name, get: () => vault } } as unknown as Env, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], noImages, noTurns, noHeldSettles);
     const catalog = await runtime.session.catalog();
     expect(catalog).toEqual({
       models: [{ provider: 'studio', id: 'custom-chat:0', name: 'Custom Chat', contextWindow: 32768, unavailable: null }],
@@ -196,7 +194,7 @@ describe('durable inference selection intent', () => {
       RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }),
       [],
       noImages,
-      noPrompts,
+      noTurns,
       noHeldSettles,
     );
     const f = await sessionFixture(runtime);
@@ -236,7 +234,7 @@ describe('durable inference selection intent', () => {
       cloudProfileCatalog: async () => '{}',
     };
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json([], { headers: { etag: 'catalog-1' } }));
-    const runtime = await createCloudRuntimeInference(state, { ACCOUNT_ID: 'account', CREDENTIALS: { idFromName: (name: string) => name, get: () => vault } } as unknown as Env, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], noImages, noPrompts, noHeldSettles);
+    const runtime = await createCloudRuntimeInference(state, { ACCOUNT_ID: 'account', CREDENTIALS: { idFromName: (name: string) => name, get: () => vault } } as unknown as Env, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], noImages, noTurns, noHeldSettles);
     const model = (await runtime.session.catalog()).models[0]!;
     profile = { ...profile, settings: { 'modelRoles.default': `openai/${model.id}` } };
     // Each listed view asks the vault for its accounts once when the router lists available models.
@@ -273,7 +271,7 @@ describe('the person an admission runs as', () => {
 
   it('a prompt runs as the person who started its turn, a steer as the starter of the turn it joins, and a retried request as it was first admitted', async () => {
     await runInDurableObject(env.SPACE_AUTHORITY.getByName(`admission-actor:${crypto.randomUUID()}`), async (_instance, ctx) => {
-      const { open, run } = await workspaceAdmissions(ctx, identity);
+      const { open, run } = await workspaceAdmissions(ctx, identity, heldByAll);
       const prompt = (requestId: string, actor: TurnActor, steer: boolean) => recordPrompt(ctx.storage, turns, { requestId, text: 'Go on', steer, actor, ...identity }, () => run('root', requestId));
       expect(await actingFor(ctx.storage, 'root')).toEqual({ principalId: 'system', via: null, deviceId: null, turnId: null, system: true });
       await prompt('turn-maya', maya, false);
@@ -293,7 +291,7 @@ describe('the person an admission runs as', () => {
 
   it('a child runs as its parent, a queued turn does not answer for the running one, and two conversations keep their own starters', async () => {
     await runInDurableObject(env.SPACE_AUTHORITY.getByName(`admission-actor:${crypto.randomUUID()}`), async (_instance, ctx) => {
-      const { inference, run } = await workspaceAdmissions(ctx, identity);
+      const { inference, run } = await workspaceAdmissions(ctx, identity, heldByAll);
       await recordPrompt(ctx.storage, turns, { requestId: 'turn-maya', text: 'Build it', steer: false, actor: maya, ...identity }, () => run('root', 'turn-maya'));
       await run('child', 'spawn', inference, 'root');
       expect(await actingFor(ctx.storage, 'child')).toEqual({ ...maya, turnId: 'turn-maya', system: false });
@@ -317,7 +315,7 @@ describe('the person an admission runs as', () => {
 
   it('a model request offers the vault its turn starter and the workspace\'s holders as payers, the system\'s no one', async () => {
     await runInDurableObject(env.SPACE_AUTHORITY.getByName(`admission-actor:${crypto.randomUUID()}`), async (_instance, ctx) => {
-      const { inference } = await workspaceAdmissions(ctx, identity);
+      const { inference } = await workspaceAdmissions(ctx, identity, heldByAll);
       vi.spyOn(UserProjectIndexDO.prototype, 'drivingHandle').mockReturnValue({ projectId: 'project', access: { status: 'refused', reason: 'not asked' }, holders: ['person-rina', 'person-maya'], seeded: true });
       // No account resolves: each request stops after choosing its accounts, which it lists again to learn why.
       vi.spyOn(CredentialVaultDO.prototype, 'cloudResolveCredential').mockImplementation(async () => { throw new Error('No credential in this test'); });
@@ -340,7 +338,7 @@ describe('the person an admission runs as', () => {
 
   it('a model request\'s spend names its turn\'s starter, project and workspace; a child\'s its parent\'s starter; the system\'s `system`', async () => {
     await runInDurableObject(env.SPACE_AUTHORITY.getByName(`admission-actor:${crypto.randomUUID()}`), async (_instance, ctx) => {
-      const { inference } = await workspaceAdmissions(ctx, identity);
+      const { inference } = await workspaceAdmissions(ctx, identity, heldByAll);
       vi.spyOn(UserProjectIndexDO.prototype, 'drivingHandle').mockReturnValue({ projectId: 'project', access: { status: 'refused', reason: 'not asked' }, holders: [], seeded: true });
       vi.spyOn(CredentialVaultDO.prototype, 'cloudResolveCredential').mockResolvedValue({ id: 'key', provider: 'openai', revision: 1, credential: { type: 'api_key', key: 'sk-test' } });
       const recorded: unknown[] = [];

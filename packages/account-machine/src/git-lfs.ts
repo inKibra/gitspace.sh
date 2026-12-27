@@ -278,20 +278,25 @@ export async function captureGitLfs(root: string, head: string | null, scratch: 
       const attrs = paths.length ? text(await lent(['-c', 'core.attributesFile=/dev/null', 'check-attr', '--cached', '-z', '--stdin', 'filter'], authorityEnv, `${paths.join('\0')}\0`)).split('\0') : [];
       const tracked = new Set<string>();
       for (let i = 0; i + 2 < attrs.length; i += 3) if (attrs[i + 2] === 'lfs' && attrs[i]) tracked.add(attrs[i]!);
-      for (const path of paths) {
+      const changed = paths.flatMap(path => {
         const entry = current.get(path), inHead = headEntries.get(path);
-        if (!entry || entry.oid === inHead?.oid) continue;
-        versionEntries ??= version ? await tree(root, version.worktreeTree, signal) : new Map<string, Entry>();
-        const inVersion = kind === 'staged' ? undefined : versionEntries.get(path);
-        if (entry.oid === inVersion?.oid) continue;
+        return entry && entry.oid !== inHead?.oid ? [{ path, entry, inHead }] : [];
+      });
+      if (changed.length) versionEntries ??= version ? await tree(root, version.worktreeTree, signal) : new Map<string, Entry>();
+      const candidates = changed.flatMap(({ path, entry, inHead }) => {
+        const inVersion = kind === 'staged' ? undefined : versionEntries?.get(path);
         // What stood here before: the version's file, unless HEAD has moved on since.
-        const before = (version?.headCommit === head ? [inVersion, inHead] : [inHead, inVersion]).filter(known => known !== undefined);
-        const pointers = await Promise.all(before.map(async known => Number(text(await run(root, ['cat-file', '-s', known.oid]))) <= 1024 ? parseGitLfsPointer(await run(root, ['cat-file', 'blob', known.oid])) : null));
-        if (!tracked.has(path) && !pointers.some(known => known !== null)) {
+        const before = (version?.headCommit === head ? [inVersion, inHead] : [inHead, inVersion]).filter(item => item !== undefined);
+        return entry.oid === inVersion?.oid ? [] : [{ path, entry, before }];
+      });
+      const pointerIn = await pointersIn(root, [...new Set(candidates.flatMap(({ entry, before }) => [entry.oid, ...before.map(item => item.oid)]))], signal);
+      for (const { path, entry, before } of candidates) {
+        const pointers = before.map(item => pointerIn.get(item.oid) ?? null);
+        if (!tracked.has(path) && !pointers.some(item => item !== null)) {
           // A working attribute edit may already have run a clean filter in the real index.
           // Recover that ordinary staged content without granting the edited attributes authority.
-          if (kind === 'staged' && Number(text(await run(root, ['cat-file', '-s', entry.oid]))) <= 1024) {
-            const pointer = parseGitLfsPointer(await run(root, ['cat-file', 'blob', entry.oid]));
+          if (kind === 'staged') {
+            const pointer = pointerIn.get(entry.oid);
             if (pointer && text(await run(root, ['check-attr', '-z', 'filter', '--', path])).split('\0')[2] === 'lfs') {
               const payload = await cached(root, pointer);
               if (!payload) throw new Error(`Cannot recover ordinary staged content for ${path}: missing local Git LFS object ${pointer.oid}`);
@@ -302,7 +307,7 @@ export async function captureGitLfs(root: string, head: string | null, scratch: 
           continue;
         }
         const size = Number(text(await run(root, ['cat-file', '-s', entry.oid])));
-        const pointer = size <= 1024 ? parseGitLfsPointer(await run(root, ['cat-file', 'blob', entry.oid])) : null;
+        const pointer = pointerIn.get(entry.oid) ?? null;
         if (kind !== 'staged' && pointer && !available.has(pointer.oid)) {
           const confirmed = (await confirm([pointer]))[0];
           const source = confirmed ? 'origin' : await access?.store.has(pointer) ? 'r2' : null;

@@ -65,12 +65,24 @@ async function countedExecutor() {
 
 function targets(overrides: Partial<MachineNoticeTargets>): MachineNoticeTargets {
   return {
-    projectOf: () => null,
+    projectOf: () => null, connected: () => {},
     assignments: async () => {}, snapshot: async () => {}, release: async () => {}, devices: () => {}, settings: async () => {}, environment: () => {},
     failed: (topic, error) => { throw new Error(`${topic}: ${String(error)}`); },
     ...overrides,
   };
 }
+
+test('a new connection lets the machine\'s own update go first; a notice of a release or of one workspace does not', () => {
+  const order: string[] = [];
+  const deliver = (notices: RelayNotice[]) => {
+    order.length = 0;
+    receiveMachineNotices(notices, targets({ connected: () => { order.push('connected'); }, assignments: async () => { order.push('assignments'); }, snapshot: async () => { order.push('snapshot'); }, release: async () => { order.push('release'); } }));
+    return order.join(' ');
+  };
+  expect(deliver([{ topics: [...RELAY_NOTICE_TOPICS] }])).toBe('connected assignments release');
+  expect(deliver([{ topics: ['release'] }])).toBe('release');
+  expect(deliver([{ topics: ['workspace.snapshot'], workspaceId: 'workspace-a' }, { topics: ['release'] }])).toBe('snapshot release');
+});
 
 test('assignments are read at startup and on notices only: a notice costs one read, notices during a read one more', async () => {
   const intervals = gitspaceIntervals();

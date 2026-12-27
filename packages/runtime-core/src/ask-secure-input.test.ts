@@ -69,12 +69,12 @@ test('ask_secure_input records the request for its question, ends the turn, and 
 test('a fill answers the request provided: the next input says it was filled, and no request carries the value', async () => {
   const f = await open();
   try {
-    await settleSecureInput(f.lifecycle, f.question.id, requestId, { outcome: 'provided' });
+    await settleSecureInput(f.lifecycle, f.question.id, requestId, { outcome: 'provided' }, null);
     const [, after] = await f.received(2);
     expect(after).toContain(`A person provided the value for your secure-input request (question ${f.question.id}), and GitSpace filled it into the password field #password of tab tab-a in Chrome \\"Studio desktop\\" (https://github.com)`);
     expect(await secureInputOpen(f.harness, f.question.id, requestId)).toBe(false);
     // A second answer, or one naming another request, is refused.
-    await expect(settleSecureInput(f.lifecycle, f.question.id, requestId, { outcome: 'provided' })).rejects.toThrow(`Question ${f.question.id} is already answered`);
+    await expect(settleSecureInput(f.lifecycle, f.question.id, requestId, { outcome: 'provided' }, null)).rejects.toThrow(`Question ${f.question.id} is already answered`);
   } finally { await f.harness.close(context); }
 });
 

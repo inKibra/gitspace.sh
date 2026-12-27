@@ -19,6 +19,7 @@ import type { WorkspaceReport } from '@gitspace/protocol-workspace';
 import { recordPrompt, type TurnActor } from '../src/turn-starters.js';
 
 const unsupported = async (): Promise<never> => { throw new Error('Unexpected external operation'); };
+const brad: TurnActor = { principalId: 'p-brad', via: null, deviceId: 'device-1' };
 const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 
 /** One scripted model answer; `gate` holds it back, `requested` resolves when the model is asked for it. */
@@ -402,7 +403,7 @@ test('progress shows the running turn\'s newest messages; a question in it repor
       f.reply('Moved to uploads.');
       const [question] = await f.asked();
       if (!question) throw new Error('The ask left no open question');
-      await f.runtime.answer({ ...f.identity, questionId: question.id, answer: [{ id: 'bucket', selectedOptions: ['uploads'], customInput: null }] }, { deviceId: 'device-1', canApprove: false, person: true });
+      await f.runtime.answer({ ...f.identity, questionId: question.id, answer: [{ id: 'bucket', selectedOptions: ['uploads'], customInput: null }] }, { deviceId: 'device-1', canApprove: false, starter: brad });
       await f.settle();
       expect(f.reports).toHaveLength(1);
     } finally { held.resolve(); await f.runtime.harness.close(BACKGROUND_CONTEXT); }
@@ -425,10 +426,10 @@ test('the project agent answers an open ask for the person: the answer is the as
       expect(others).toEqual([]);
       expect(question).toEqual({ id: question.id, conversation: 'main', kind: 'ask', prompt: 'Which bucket?', choices: ['assets', 'uploads'], answerable: true, why: null });
       // An option the question does not offer is refused before anything is recorded.
-      await expect(f.runtime.projectAnswer({ questionId: question.id, answers: [{ id: question.id, selectedOptions: ['archive'], customInput: null }], for: 'Brad', by: { by: 'project-agent' } })).rejects.toThrow('archive is not one of its choices: assets, uploads');
+      await expect(f.runtime.projectAnswer({ questionId: question.id, answers: [{ id: question.id, selectedOptions: ['archive'], customInput: null }], for: 'Brad', by: { by: 'project-agent' }, starter: brad })).rejects.toThrow('archive is not one of its choices: assets, uploads');
       f.reply('Moved to uploads.');
       const answers = [{ id: question.id, selectedOptions: ['uploads'], customInput: null }];
-      expect(await f.runtime.projectAnswer({ questionId: question.id, answers, for: 'Brad', by: { by: 'project-agent' } })).toEqual({ delivered: true });
+      expect(await f.runtime.projectAnswer({ questionId: question.id, answers, for: 'Brad', by: { by: 'project-agent' }, starter: brad })).toEqual({ delivered: true });
       await f.settle();
       const stored = (await f.runtime.harness.snapshot(QuestionsDoc, BACKGROUND_CONTEXT))?.items.find(item => item.id === question.id);
       expect(stored).toMatchObject({ answer: answers, answeredBy: { by: 'project-agent', for: 'Brad' } });
@@ -437,8 +438,8 @@ test('the project agent answers an open ask for the person: the answer is the as
       expect(heard).toBe(true);
       expect(await f.runtime.projectQuestions()).toEqual([]);
       // A retried delivery of the same answer is delivered; another answer is not.
-      expect(await f.runtime.projectAnswer({ questionId: question.id, answers, for: 'Brad', by: { by: 'project-agent' } })).toEqual({ delivered: true });
-      expect(await f.runtime.projectAnswer({ questionId: question.id, answers: [{ id: question.id, selectedOptions: ['assets'], customInput: null }], for: 'Brad', by: { by: 'project-agent' } })).toEqual({ delivered: false, reason: `Question ${question.id} is already answered (by the project agent); it takes no other answer.` });
+      expect(await f.runtime.projectAnswer({ questionId: question.id, answers, for: 'Brad', by: { by: 'project-agent' }, starter: brad })).toEqual({ delivered: true });
+      expect(await f.runtime.projectAnswer({ questionId: question.id, answers: [{ id: question.id, selectedOptions: ['assets'], customInput: null }], for: 'Brad', by: { by: 'project-agent' }, starter: brad })).toEqual({ delivered: false, reason: `Question ${question.id} is already answered (by the project agent); it takes no other answer.` });
     } finally { await f.runtime.harness.close(BACKGROUND_CONTEXT); }
   });
 });
@@ -459,8 +460,8 @@ test('the project agent\'s batch of answers posts one approval card and sends no
       expect(card?.prompt).toContain('The project agent asks to answer these 3 questions for you:\n1. Uploads: Which bucket?\n   Answer: uploads');
       expect(card?.prompt).toContain('2. Docs: Where do the docs go?\n   Answer: In the wiki');
       const delivered: { workspaceId: string; questionId: string; answers: unknown; for: string; by: unknown }[] = [];
-      const settle = (approved: boolean) => settleProjectAnswers({ questionId: posted.questionId, card: card?.tool?.args, decision: { approved, note: null }, person: 'Brad', async deliver(workspaceId, answer) {
-        delivered.push({ workspaceId, ...answer });
+      const settle = (approved: boolean) => settleProjectAnswers({ questionId: posted.questionId, card: card?.tool?.args, decision: { approved, note: null }, person: 'Brad', async deliver(to, answer) {
+        delivered.push({ workspaceId: to.id, ...answer });
         if (answer.questionId === 'question:2') return { delivered: false, reason: 'Question question:2 is closed (the person dismissed it), so it can no longer be answered.' };
         if (answer.questionId === 'question:3') throw new Error('Workspace ws-b did not respond');
         return { delivered: true };
@@ -499,7 +500,7 @@ test('plan, tool and lifecycle approvals and take-over requests are listed as a 
       expect(listed.map(question => [question.id, question.kind, question.answerable])).toEqual([['plan', 'plan-approval', false], ['machine', 'tool-approval', false], ['scripts', 'lifecycle-approval', false], ['tab', 'takeover', false]]);
       expect(listed.every(question => question.why?.startsWith('A person'))).toBe(true);
       for (const { id, choice, kind } of [{ id: 'plan', choice: 'Approve', kind: 'plan-approval' }, { id: 'machine', choice: 'Approve', kind: 'tool-approval' }, { id: 'scripts', choice: 'project', kind: 'lifecycle-approval' }, { id: 'tab', choice: 'Not now', kind: 'takeover' }]) {
-        await expect(f.runtime.projectAnswer({ questionId: id, answers: [{ id, selectedOptions: [choice], customInput: null }], for: 'Brad', by: { by: 'project-agent' } })).rejects.toThrow(`Question ${id} is a ${kind}, not a plain question`);
+        await expect(f.runtime.projectAnswer({ questionId: id, answers: [{ id, selectedOptions: [choice], customInput: null }], for: 'Brad', by: { by: 'project-agent' }, starter: brad })).rejects.toThrow(`Question ${id} is a ${kind}, not a plain question`);
       }
       const items = (await f.runtime.harness.snapshot(QuestionsDoc, BACKGROUND_CONTEXT))?.items ?? [];
       expect(items.map(item => [item.id, item.answer, item.answeredBy])).toEqual([['plan', null, undefined], ['machine', null, undefined], ['scripts', null, undefined], ['tab', null, undefined]]);
@@ -585,7 +586,7 @@ test('a stack\'s head answers a member\'s plain question through its own approva
       const card = (await f.runtime.harness.snapshot(QuestionsDoc, BACKGROUND_CONTEXT))?.items.find(item => item.id === posted.questionId);
       expect(card?.prompt).toMatch(/^Billing export \(stack head\) asks to answer this question for you:\n1\. Ledger: Which bucket\?\n {3}Answer: uploads\n/u);
       f.reply('Moved to uploads.');
-      const outcome = await settleProjectAnswers({ questionId: posted.questionId, card: card?.tool?.args, decision: { approved: true, note: null }, person: 'Brad', deliver: (_workspaceId, answer) => f.runtime.projectAnswer(answer) });
+      const outcome = await settleProjectAnswers({ questionId: posted.questionId, card: card?.tool?.args, decision: { approved: true, note: null }, person: 'Brad', deliver: (_workspace, answer) => f.runtime.projectAnswer({ ...answer, starter: brad }) });
       expect(outcome).toBe(`The user approved your proposed answers (question ${posted.questionId}); each went to its workspace as answered by Billing export (stack head) for Brad:\n- Ledger (ledger), question ${question.id}: delivered`);
       await f.settle();
       const stored = (await f.runtime.harness.snapshot(QuestionsDoc, BACKGROUND_CONTEXT))?.items.find(item => item.id === question.id);
@@ -594,8 +595,8 @@ test('a stack\'s head answers a member\'s plain question through its own approva
       expect(heard).toBe(true);
       // A retry from the head is delivered; the same answer from the project agent is another answerer's, and refused.
       const answers = [{ id: question.id, selectedOptions: ['uploads'], customInput: null }];
-      expect(await f.runtime.projectAnswer({ questionId: question.id, answers, for: 'Brad', by: head })).toEqual({ delivered: true });
-      expect(await f.runtime.projectAnswer({ questionId: question.id, answers, for: 'Brad', by: { by: 'project-agent' } })).toEqual({ delivered: false, reason: `Question ${question.id} is already answered (by Billing export (stack head)); it takes no other answer.` });
+      expect(await f.runtime.projectAnswer({ questionId: question.id, answers, for: 'Brad', by: head, starter: brad })).toEqual({ delivered: true });
+      expect(await f.runtime.projectAnswer({ questionId: question.id, answers, for: 'Brad', by: { by: 'project-agent' }, starter: brad })).toEqual({ delivered: false, reason: `Question ${question.id} is already answered (by Billing export (stack head)); it takes no other answer.` });
     } finally { await f.runtime.harness.close(BACKGROUND_CONTEXT); }
   });
 });

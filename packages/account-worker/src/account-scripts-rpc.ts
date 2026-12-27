@@ -55,14 +55,16 @@ const DECIDED: Readonly<Record<Exclude<ScriptVersionView['state'], 'pending'>, s
 
 /** Tells the workspace whose conversation submitted `version` of `script` that the version stopped waiting
  * (`outcome`): its question there closes and the conversation hears `text` as its next input
- * (`WorkspaceRuntime.scriptDecided`). A version no conversation submitted has no one to tell. A workspace that is gone
- * or refuses is logged: the decision stands, and the conversation reads it with its next request. */
-export async function tellScriptSubmitter(env: Env, userId: string, script: Pick<ApprovedScriptView, 'id'>, version: Pick<ScriptVersionView, 'n' | 'projectId' | 'workspaceId' | 'conversationId'>, outcome: string, text: string): Promise<void> {
+ * (`WorkspaceRuntime.scriptDecided`), as the answer of whoever decided the version, or nobody's when a newer submission
+ * replaced it. A version no conversation submitted has no one to tell. A workspace that is gone or refuses is
+ * logged: the decision stands, and the conversation reads it with its next request. */
+export async function tellScriptSubmitter(env: Env, userId: string, script: Pick<ApprovedScriptView, 'id'>, version: Pick<ScriptVersionView, 'n' | 'projectId' | 'workspaceId' | 'conversationId' | 'decidedBy'>, outcome: string, text: string): Promise<void> {
   if (version.conversationId === null) return;
   // The project agent's conversations are its base workspace's, whose id is the project's.
   const workspaceId = version.workspaceId ?? version.projectId;
+  const starter = version.decidedBy === null ? null : { principalId: version.decidedBy, via: null, deviceId: null };
   try {
-    await accountObject(env.SPACE_AUTHORITY, `${userId}:${workspaceId}`).runtimeScriptDecided({ projectId: version.projectId, workspaceId }, { scriptId: script.id, n: version.n, outcome, text });
+    await accountObject(env.SPACE_AUTHORITY, `${userId}:${workspaceId}`).runtimeScriptDecided({ projectId: version.projectId, workspaceId }, { scriptId: script.id, n: version.n, outcome, text, starter });
   } catch (error) {
     console.error(JSON.stringify({ event: 'script_decision_untold', scriptId: script.id, n: version.n, workspaceId, message: message(error) }));
   }

@@ -1,6 +1,6 @@
 import { APPROVAL_DECISION, APPROVAL_NOTE, APPROVE, REJECT, askAnswererName, type AskAnswerer, type AskBlock, type ToolCallBlock } from '@gitspace/blocks';
 import type { PendingAskAnswer } from '@gitspace/protocol';
-import { askAnswerParts, questionState, RuntimeApprovalAnswerSchema, type RuntimeApprovalAnswer, type RuntimeQuestion } from '@gitspace/protocol-runtime';
+import { askAnswerParts, questionClosedAs, questionState, RuntimeApprovalAnswerSchema, type RuntimeApprovalAnswer, type RuntimeQuestion } from '@gitspace/protocol-runtime';
 import { AskUserQuestions, Badge, Button, ChatMessage, badgeColors, useShape, type AskUserAnswer } from '@gitspace/ui';
 import { Check, Lock01, MessageQuestionCircle } from '@untitledui/icons';
 import { useContext, useEffect, useRef, useState } from 'react';
@@ -182,7 +182,7 @@ function AskCard({ item, onAnswer, plainPrompt = false, state, onStateChange }: 
   }
   const stored = question ? questionState(question) : 'open';
   if (question && stored !== 'open') {
-    const ended = stored === 'closed' && question.closed ? CLOSED_REASON[question.closed.reason] : 'answered';
+    const ended = stored === 'closed' && question.closed ? CLOSED_REASON[questionClosedAs(question.closed)] : 'answered';
     return <div className="flex min-w-0 flex-col gap-1.5"><AskOrigin item={item} waiting={false} answeredBy={question.answeredBy} ended={ended} /><AnsweredAsk item={stored === 'answered' ? { ...item, questions: storedAnswers(item, question) } : item} ended={ended} answered={stored === 'answered'} /></div>;
   }
   if (questionId === undefined && item.status !== 'pending') return <div className="flex min-w-0 flex-col gap-1.5"><AskOrigin item={item} waiting={false} answeredBy={item.answeredBy} ended={item.status} /><AnsweredAsk item={item} ended={item.status} answered={item.status === 'answered'} /></div>;

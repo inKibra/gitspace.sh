@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { ASSISTANT_SKILL_INDEX, ASSISTANT_SKILLS, ASSISTANT_STARTER_PROMPTS, skillFrontMatter } from '../src/assistant-skills.js';
 import { DEFAULT_SKILLS } from '../src/default-skills.js';
+import { requiredBlockAsks, validateMarkdownBlocks } from '../src/gitspace-ui.js';
 import { gitspaceContract } from '../src/rpc-contract.js';
 import { DEFAULT_GITSPACE_SKILLS } from '../src/skills-contract.js';
 
@@ -53,7 +54,13 @@ describe('default skills', () => {
     expect(listed('workspace-merge')?.description).toBe(skillFrontMatter(merge)?.description);
     for (const words of ['merge it', 'ship it', 'is this ready', 'get this merged', 'why can\'t this merge', 'checks are red', 'approve or override']) expect(listed('workspace-merge')?.description).toContain(words);
     for (const field of ['CLEAN', 'UNSTABLE', 'BEHIND', 'DIRTY', 'BLOCKED', 'UNKNOWN', 'viewer{login}', 'viewerCanMergeAsAdmin', 'viewerCanEnableAutoMerge', 'autoMergeAllowed']) expect(merge).toContain(field);
-    expect(merge.trimEnd().split('\n').length).toBeLessThan(60);
+    expect(merge.trimEnd().split('\n').length).toBeLessThan(65);
+    // Its example is one question card; the Board shows 200 characters of a question and 80 of a choice.
+    expect(validateMarkdownBlocks(merge)).toEqual([]);
+    const [card, ...others] = requiredBlockAsks(merge);
+    expect(others).toEqual([]);
+    expect(card).toMatchObject({ id: 'merge-214', choices: ['Merge when the checks pass', 'Not yet'] });
+    expect(card?.prompt.length).toBeLessThanOrEqual(200);
     const outside = DEFAULT_SKILLS['working-with-workspaces'] ?? '';
     expect(listed('working-with-workspaces')).toMatchObject({ scope: 'all', enabled: true });
     expect(listed('working-with-workspaces')?.description).toBe(skillFrontMatter(outside)?.description);

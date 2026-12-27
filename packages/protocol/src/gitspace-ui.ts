@@ -1098,6 +1098,11 @@ const CHOICE_ACTIONS: Record<string, true> = { stage: true, answer_question: tru
 export function blockAskQuestionId(messageId: string, blockId: string): string {
   return `block-ask:${messageId}:${blockId}`;
 }
+/** The element id of the block ask question `questionId` was posted by, whose message id ends with the message's and the
+ * part's ordinals (`messageRowId`); null for any other question. */
+export function blockAskElement(questionId: string): string | null {
+  return /^block-ask:.*?:message:\d+:\d+:([\s\S]+)$/u.exec(questionId)?.[1] ?? null;
+}
 
 /** The required asks of the gitspace-ui blocks in Markdown, in order; a block that fails the checks asks nothing. */
 export function requiredBlockAsks(markdown: string): RequiredBlockAsk[] {
@@ -2280,7 +2285,7 @@ Show real data with builders: \`tools.blocks({ op })\`, op diff, excerpt, change
 ${FENCE}gitspace-ui CallDiff id=cache-path
 {"title":"…","lines":[…]}
 ${FENCE}
-After the component, optionally: id=<id> (once per message); ask invites a response; ask=required (needs an id) makes it a question the workspace shows as Needs you; their pick comes with their next message. There is no ask tool and nothing waits; if they write in the chat instead, the question closes.`,
+After the component, optionally: id=<id> (once per message); ask invites a response; ask=required (needs an id) makes it a question the workspace shows as Needs you; their pick comes with their next message. No ask tool; nothing waits. Writing in the chat closes the question; a new ask with its id replaces it.`,
   `Props (each JSON is a valid short-form body; "also" names optional fields):
 ${BRIEF_SHAPES.map((shape) => `- ${shape.component}${shape.options === undefined ? '' : ` ${shape.options}`} ${JSON.stringify(shape.props)}${shape.also === undefined ? '' : `; also: ${shape.also}`}`).join('\n')}`,
   'Anything else (layouts, state, actions, other components) and example replies: read skill://gitspace-ui. GitSpace checks every block; an invalid one in your reply gets a fix step (fix_block), and a tool write holding one is refused. A person\'s comments on your message arrive as "Comment on “…”: …" lines with { "comment": { "id" } }; answer each with its own Reply block, then go on.',
@@ -2306,6 +2311,7 @@ export function uiBlockPrompt(): string {
 
 ## Forms
 - Short form, for one component: ${fence}gitspace-ui <Component> [id=<id>] [ask|ask=required], holding the component's props as one JSON object. GitSpace reads it as the full form with one element, key "block": { "type": "<Component>", "props": <the JSON>, "children": [], "id"?, "ask"? } and empty state. A short-form AskCard gives question, options and optionally prompt and questionId (the id when omitted); GitSpace binds its pick, its staged, sent and answered state and its answer. An unknown component is refused with the closest names.
+- A question that no longer fits: a new required ask with the same id replaces your open one, which closes as "Replaced by a newer question". \`tools.blocks({ op: "withdraw", id })\` closes it without asking again. Either works only on your own conversation's open question; an answer already on its way to the old one is refused and never reaches you, and neither starts a turn. So give two different questions different ids.
 - Full form, for layouts (children, slots, state, actions, repeat): ${fence}gitspace-ui with ONE JSON object { "root", "elements", "state" } (Spec below).
 - ${fence}svg: one <svg> drawing (SVG rules below).
 - ${fence}mermaid: a Mermaid diagram, at most 16 KiB.

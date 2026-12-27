@@ -13,9 +13,9 @@ import { planTodos } from './plan.js';
 import { createJobTool, finishedJob, watchProcessExit, type JobServices } from './jobs.js';
 import { finishedProcess, runBlock } from './block-runs.js';
 import { AgentDefinitionContextDoc, MAX_RUNNING_SUBAGENTS } from './subagent-state.js';
-import { isSubagentToolCallAllowed, WORKSPACE_STATES_LISTED } from '@gitspace/protocol-runtime';
+import { isSubagentToolCallAllowed, WORKSPACE_STATES_LISTED, type RuntimeTurnStarter } from '@gitspace/protocol-runtime';
 import { admitToolImages, imageLimits } from './inference/image-limits.js';
-import { postQuestion, questionPosted } from './questions.js';
+import { postQuestion, questionPosted, withdrawCard } from './questions.js';
 import { turnStartedByPerson } from './comments.js';
 import { createMcpCallTask, mcpElicitations, recordMcpCall, redactSecrets } from './mcp-elicitation.js';
 import { watchSteer } from './steer.js';
@@ -54,9 +54,10 @@ function scriptContent(value: JsonValue | undefined): z.infer<typeof RuntimeCont
 export type ToolServices = {
   /** `codemodeTools` runs a script's tool call; `codemodeDescribe` answers its `tools.describe(name, op)`. An
    * `mcp_invoke` call takes `mcpElicit`, which asks the workspace for each request its server makes for input, and
-   * `mcpTask`, a handed-off task of the server it resumes instead of calling the tool (`mcp-elicitation.ts`); neither
-   * comes from a model's arguments. */
-  invoke(input: { tool: string; args: JsonValue; conversationId: string; taskId: string; requestId: string; attemptId: string; replay: 'safe' | 'unsafe'; signal?: AbortSignal; codemodeTools?: (input: CodemodeToolCall) => Promise<CodemodeToolOutcome>; codemodeDescribe?: (name: string | null, op: string | null) => Promise<string>; mcpElicit?: RuntimeMcpElicit; mcpTask?: RuntimeMcpTaskReference }): Promise<RuntimeToolResult>;
+   * `mcpTask`, a handed-off task of the server it resumes instead of calling the tool (`mcp-elicitation.ts`), and
+   * `starter`, whose answer it goes on with, so it uses their connections (null: nobody's); none comes from a model's
+   * arguments. */
+  invoke(input: { tool: string; args: JsonValue; conversationId: string; taskId: string; requestId: string; attemptId: string; replay: 'safe' | 'unsafe'; signal?: AbortSignal; codemodeTools?: (input: CodemodeToolCall) => Promise<CodemodeToolOutcome>; codemodeDescribe?: (name: string | null, op: string | null) => Promise<string>; mcpElicit?: RuntimeMcpElicit; mcpTask?: RuntimeMcpTaskReference; starter?: RuntimeTurnStarter | null }): Promise<RuntimeToolResult>;
   prepareBrowser(input: Parameters<ToolServices['invoke']>[0]): Promise<RuntimeBrowserApprovalCard>;
   /** The conversation's pinned project instructions, built once on its first request (the `project-instructions`
    * section) and shown unchanged for the rest of the conversation. A throw leaves the section out of that request; the
@@ -262,7 +263,7 @@ const SCRIPT_DOCS: Readonly<Record<string, Pick<ToolDeclarationSource, 'usage' |
   chatter_topic: { text: true, usage: 'The result is text: what was done to the topic, or why not.', examples: ['await tools.chatter_topic({ topic: "bun test hangs on the watcher · bash", action: "resolve", fixedIn: "4f2a9c1" });', 'await tools.chatter_topic({ topic: "bun test watcher hang", action: "merge", into: "bun test hangs on the watcher · bash" });'] },
   slack_post: { text: true, usage: 'The result is JSON: for action="channels", { channels: [{ channelId, name, description }] }; for post, { status: "posted" | "ambiguous" | "none" | "not_allowed" | "rate_limited", posted?: [{ channelId, channel, ts }], channels, message }.', examples: ['const { channels } = JSON.parse((await tools.slack_post({ action: "channels" }))[0].text);', 'await tools.slack_post({ channel: "crumb-core", text: "Review guide ready for PR #653." });'] },
   ghost_ask: { text: true, usage: 'The result is JSON: ghostId and expiresAt (ask again with ghostId alone until then), session (the workspace and conversation it read), answer (text citing [#entry] and drive lines), cites (each with ref, a history:// reference or drive:// path), reads, driveAsOf, draft (asked to act, the message it would send) or null, rounds, truncated and usage.', examples: ['const first = JSON.parse((await tools.ghost_ask({ workspaceId: "parser-1a2b3c4d", question: "Why did it drop the streaming parser?" }))[0].text);\nconst more = JSON.parse((await tools.ghost_ask({ ghostId: first.ghostId, question: "Which benchmark showed that?" }))[0].text);'] },
-  blocks: { text: true, usage: 'The result is JSON { component, props, fence } (testReport adds unrecognised: true when no runner\'s summary was found: only the counts the output states, no failures). Paste fence into your reply as it is. diff, excerpt and changeSet read the workspace\'s cloud working copy; commandRun and testReport read a finished job of this conversation (its handle\'s jobId) or an exited process.', examples: ['const { fence } = JSON.parse((await tools.blocks({ op: "diff", path: "src/parse.ts" }))[0].text);', 'const [started] = await tools.bash({ command: "bun test", background: true });\nconst { job } = started?.type === "text" ? JSON.parse(started.text) : {};\nawait tools.bash({ op: "wait", job, timeoutMs: 300000 });\nconst report = JSON.parse((await tools.blocks({ op: "testReport", jobId: job.jobId }))[0].text);'] },
+  blocks: { text: true, usage: 'The result is JSON { component, props, fence } (testReport adds unrecognised: true when no runner\'s summary was found: only the counts the output states, no failures). Paste fence into your reply as it is. diff, excerpt and changeSet read the workspace\'s cloud working copy; commandRun and testReport read a finished job of this conversation (its handle\'s jobId) or an exited process. withdraw builds nothing: it closes your open question card with that id, and answers in one sentence. To ask again instead, post a card with the same id: it replaces the open one.', examples: ['const { fence } = JSON.parse((await tools.blocks({ op: "diff", path: "src/parse.ts" }))[0].text);', 'const [started] = await tools.bash({ command: "bun test", background: true });\nconst { job } = started?.type === "text" ? JSON.parse(started.text) : {};\nawait tools.bash({ op: "wait", job, timeoutMs: 300000 });\nconst report = JSON.parse((await tools.blocks({ op: "testReport", jobId: job.jobId }))[0].text);', 'await tools.blocks({ op: "withdraw", id: "merge-214" });'] },
   mcp_discover: { text: true, usage: 'The result is JSON: connections, a connection\'s tools with short descriptions, or one tool\'s whole descriptor. The mcp global (mcp.list, search, describe, call) does the same from scripts.', examples: ['const connections = JSON.parse((await tools.mcp_discover({}))[0].text);'] },
   mcp_invoke: { text: true, usage: 'The result is the tool\'s answer as JSON. Calls can have external effects; read the tool\'s descriptor first.', examples: ['await tools.mcp_invoke({ connectionId: "figma", name: "list_comments", arguments: { file_key: "abc123" } });'] },
 };
@@ -404,6 +405,10 @@ export function createRuntimeTools(services: ToolServices, operations: JobServic
         }
         // A run's block reads its job's record here; one of a process reads the process on its machine through proc.
         const blocks = name === 'blocks' ? Arguments.RuntimeBlocksArgumentsSchema.parse(args) : null;
+        if (blocks?.op === 'withdraw') {
+          const { id } = blocks;
+          return { output: [{ type: 'text', text: await api.commit(tx => withdrawCard(tx, String(api.conversationId), id), context) }], isError: false };
+        }
         if (blocks?.op === 'commandRun' || blocks?.op === 'testReport') {
           const { jobId, process, on } = blocks;
           const run = jobId !== undefined ? await finishedJob(jobId, api, context)

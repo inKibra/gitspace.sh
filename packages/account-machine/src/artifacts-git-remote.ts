@@ -84,6 +84,33 @@ function git(repository: GitRepository, args: string[], settings: GitSettings = 
   watch.signal?.throwIfAborted();
   return finish(start(repository, args, settings, watch.input), args, watch);
 }
+
+function checkCheckpointRef(ref: string): void {
+  if (!ref.startsWith('refs/gitspace/') || ref.includes('..') || !/^[A-Za-z0-9._/-]+$/u.test(ref)) throw new ArtifactsGitError('checkpoint', 'Invalid private checkpoint ref');
+}
+
+/** Has `checkpointRef`, this checkout's anchor for a cloud ref, reach `commit`, which the checkout holds. Every cache of
+ * the workspace advances that ref, so a cache can be handed a tip older than one it already holds (a long-poll or
+ * dispatch snapshot its own publication overtook). The anchor moves only to a commit it does not already reach: it never
+ * rewinds, so the newest checkpoint this checkout received stays reachable, and a replaced canonical history is followed
+ * rather than refused. */
+export async function anchorCheckpoint(repository: GitRepository, checkpointRef: string, commit: string): Promise<void> {
+  checkCheckpointRef(checkpointRef);
+  // Exact match: for-each-ref patterns also match refs below `checkpointRef/`.
+  const anchor = async () => (await git(repository, ['for-each-ref', '--format=%(objectname) %(refname)', checkpointRef])).split('\n').map(line => line.split(' ')).find(([, name]) => name === checkpointRef)?.[0] ?? null;
+  for (;;) {
+    const current = await anchor();
+    // Nothing reachable from `commit` is missing from the anchor: equal, or an older tip.
+    if (current !== null && await git(repository, ['rev-list', '-n', '1', commit, '--not', current]) === '') return;
+    try {
+      await git(repository, ['update-ref', checkpointRef, commit, current ?? NO_COMMIT]);
+      return;
+    } catch (error) {
+      // Only a concurrent sync in this checkout moving the anchor is decided again.
+      if (await anchor() === current) throw error;
+    }
+  }
+}
 /** Git that reads a remote, in no repository. */
 function remoteGit(args: string[], environment: Record<string, string>, watch: ArtifactsWatch): Promise<string> {
   watch.signal?.throwIfAborted();
@@ -455,7 +482,7 @@ export class ArtifactsGitRemote {
    * follows the publication. */
   async publishCheckpoint(input: Publication & { checkpointRef: string; headCommit: string | null; remoteHead: string | null }): Promise<void> {
     const { watch = {}, binding, checkpointRef, headCommit, remoteHead } = input;
-    this.checkRef(checkpointRef);
+    checkCheckpointRef(checkpointRef);
     // Resolve once: a concurrently advanced local ref must not change the object
     // graph after validation or make the final push publish unchecked bytes.
     const commit = await git(input, ['rev-parse', '--verify', `${checkpointRef}^{commit}`]);
@@ -612,15 +639,11 @@ export class ArtifactsGitRemote {
     return git(input, ['rev-parse', '--verify', 'refs/gitspace/tip^{commit}']);
   }
 
-  /** With `commit`, `checkpointRef` is this checkout's anchor for a cloud ref that every cache of the
-   * workspace advances, so a cache can be handed a tip older than one it already holds (a long-poll or
-   * dispatch snapshot its own publication overtook). The transfer lands on an owned ref, and the anchor
-   * moves only to a commit it does not already reach: it never rewinds, so the newest checkpoint this
-   * checkout received stays reachable, and a replaced canonical history is followed rather than refused. `watch`
+  /** With `commit`, the transfer lands on a ref of its own, and `checkpointRef` then follows (`anchorCheckpoint`). `watch`
    * follows the transfer. */
   async fetchCheckpoint(input: Publication & { checkpointRef: string; commit?: string }): Promise<void> {
     const watch = input.watch ?? {};
-    this.checkRef(input.checkpointRef);
+    checkCheckpointRef(input.checkpointRef);
     const { commit, checkpointRef } = input;
     if (commit !== undefined && !COMMIT.test(commit)) throw new ArtifactsGitError('checkpoint', 'Invalid immutable checkpoint commit');
     const auth = await this.auth(input.binding, 'read', watch);
@@ -631,28 +654,8 @@ export class ArtifactsGitRemote {
     }
     const owned = `refs/gitspace/fetch/${crypto.randomUUID()}`;
     await this.transfer(input.binding, git(input, ['fetch', '--update-shallow', '--no-write-fetch-head', auth.remote, `${commit}:${owned}`], { env }, watch));
-    // Exact match: for-each-ref patterns also match refs below `checkpointRef/`.
-    const anchor = async () => (await git(input, ['for-each-ref', '--format=%(objectname) %(refname)', checkpointRef])).split('\n').map(line => line.split(' ')).find(([, name]) => name === checkpointRef)?.[0] ?? null;
-    try {
-      for (;;) {
-        const current = await anchor();
-        // Nothing reachable from `commit` is missing from the anchor: equal, or an older tip.
-        if (current !== null && await git(input, ['rev-list', '-n', '1', commit, '--not', current]) === '') return;
-        try {
-          await git(input, ['update-ref', checkpointRef, commit, current ?? NO_COMMIT]);
-          return;
-        } catch (error) {
-          // Only a concurrent fetch in this checkout moving the anchor is decided again.
-          if (await anchor() === current) throw error;
-        }
-      }
-    } finally {
-      await git(input, ['update-ref', '-d', owned, commit]);
-    }
-  }
-
-  private checkRef(ref: string): void {
-    if (!ref.startsWith('refs/gitspace/') || ref.includes('..') || !/^[A-Za-z0-9._/-]+$/u.test(ref)) throw new ArtifactsGitError('checkpoint', 'Invalid private checkpoint ref');
+    try { await anchorCheckpoint(input, checkpointRef, commit); }
+    finally { await git(input, ['update-ref', '-d', owned, commit]); }
   }
 
   /** A lease is reused until `headroomMs` (a minute unless given) before it expires: every lease costs the cloud a

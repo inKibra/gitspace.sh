@@ -437,6 +437,7 @@ const handleNoticeDetailSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('handle.assigned'), workspace: noticeWorkspaceSchema }),
   z.object({ kind: z.literal('handle.released'), workspace: noticeWorkspaceSchema }),
   z.object({ kind: z.literal('note.dismissed'), workspace: noticeWorkspaceSchema, excerpt: z.string() }),
+  z.object({ kind: z.literal('note.answered'), workspace: noticeWorkspaceSchema, excerpt: z.string(), noteId: z.string() }),
 ]);
 export type HandleNotice = z.infer<typeof handleNoticeDetailSchema>;
 /** Who a Needs-you row is for, read against the account when listed: the Owners and Admins (`staff`), the Leads of

@@ -10,6 +10,7 @@ export const MERGE_CALLS = 'To get pull request 214 merged, have its workspace m
   + '(3) gitspace_wait_for { workspaceIds: [workspaceId], timeoutSeconds: 3600, callSeconds: 0, until: { kind: "script", script: "(before, now) => now[0].since !== before[0].since && now[0].state !== \'working\'" } } returns a handle. '
   + '(4) gitspace_workspace_prompt { projectId, workspaceId, text: "Get pull request #214 merged. The person said: …" }, with their own words. '
   + '(5) gitspace_wait_for { handle } until its outcome is no longer still waiting, then gitspace_board { projectId }: the workspace\'s lastMessage says that it is merged, or what is missing and who can give it. '
+  + 'If it asks with a question (waitingOn), ask the person and send their choice with gitspace_runtime_answer, or in words with gitspace_workspace_prompt: the workspace goes on as the person, with their GitHub rights. '
   + 'Merge from outside only when no workspace has the pull request, or the person insists.';
 
 export const workspaceDescriptions: Record<string, string> = {

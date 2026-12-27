@@ -3,6 +3,7 @@ import type { InferenceProfile } from '@gitspace/protocol/inference';
 import { RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
 import type { AttemptRunner, InferenceAttempt } from '@gitspace/runtime-core/inference';
 import { createCloudRuntimeInference } from '../src/runtime-inference.js';
+import { noTurns } from './admissions.js';
 
 const stamp = '2026-01-01T00:00:00.000Z';
 afterEach(() => { vi.restoreAllMocks(); });
@@ -43,7 +44,7 @@ it("searches with the profile's search selector: Cloudflare's Web Search API, or
     yield { type: 'webSearch', found: { answer: 'Shannon was born in 1916.', results: [{ title: 'Claude Shannon', url: 'https://en.wikipedia.org/wiki/Claude_Shannon', description: 'Born April 30, 1916' }] } };
   };
   const environment = { ACCOUNT_ID: 'account', CREDENTIALS: { idFromName: (name: string) => name, get: () => vault }, AI: { websearch } } as unknown as Env;
-  const runtime = await createCloudRuntimeInference(state, environment, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], run, () => null, { hold: async () => {}, flush: async () => {} });
+  const runtime = await createCloudRuntimeInference(state, environment, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], run, noTurns, { hold: async () => {}, flush: async () => {} });
   const chat = (await runtime.session.catalog()).models[0]!;
   const admitted = async (revision: number, search?: string) => {
     profile = { ...profile, revision, settings: { 'modelRoles.default': `anthropic/${chat.id}`, ...(search === undefined ? {} : { search }) } };

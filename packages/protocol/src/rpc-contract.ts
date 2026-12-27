@@ -2830,7 +2830,8 @@ export const revokePersonCredentialContract = gitspaceRpc
  * `handle.request-declined`: the actor declined their request. `handle.taken-over`: the actor took over a workspace the
  * caller held. `handle.assigned`: the actor gave the caller a workspace's handle. `handle.released`: the actor let go of
  * the caller's handle of a workspace for them. `note.dismissed`: the actor, a holder, dismissed the caller's note
- * (`excerpt`: its start). `provider.signin-refused`: a provider refused the sign-in of their own account, which pays for
+ * (`excerpt`: its start). `note.answered`: the workspace's agent answered the caller's note `noteId`, which the actor, a
+ * holder, sent on. `provider.signin-refused`: a provider refused the sign-in of their own account, which pays for
  * no request until they sign it in again. `bot.sponsored`: the actor made the caller the sponsor of a bot, at its
  * creation or by reassigning it. */
 const noticeBase = { id: wire.integer({ min: 1 }), at: wire.string, actor: wire.string };
@@ -2845,6 +2846,7 @@ export const PrincipalNoticeCodec = wire.union([
   wire.object({ ...noticeBase, kind: wire.literal('handle.assigned'), workspace: noticeWorkspace }),
   wire.object({ ...noticeBase, kind: wire.literal('handle.released'), workspace: noticeWorkspace }),
   wire.object({ ...noticeBase, kind: wire.literal('note.dismissed'), workspace: noticeWorkspace, excerpt: wire.string }),
+  wire.object({ ...noticeBase, kind: wire.literal('note.answered'), workspace: noticeWorkspace, excerpt: wire.string, noteId: wire.string }),
   wire.object({ ...noticeBase, kind: wire.literal('bot.sponsored'), bot: wire.object({ principalId: wire.string, name: wire.string, handle: wire.string }) }),
   /** The reader's machine profile proposal was declined: the profile's `name` and the `reason`. */
   wire.object({ ...noticeBase, kind: wire.literal('machine-profile.declined'), profile: wire.object({ name: wire.string, reason: wire.string }) }),

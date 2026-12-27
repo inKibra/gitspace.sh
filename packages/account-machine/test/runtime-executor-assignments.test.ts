@@ -164,7 +164,7 @@ test('an assignments notice naming a workspace attaches it with one read of that
   reads.length = 0;
   const work: Array<Promise<void>> = [];
   receiveMachineNotices([{ topics: ['assignments'], workspaceId: 'workspace-7', projectId }], {
-    projectOf: () => null,
+    projectOf: () => null, connected: () => {},
     assignments: workspace => { const read = runtime.sync(workspace ?? undefined); work.push(read); return read; },
     snapshot: async () => {}, release: async () => {}, devices: () => {}, settings: async () => {}, environment: () => {},
     failed: (topic, error) => { throw new Error(`${topic}: ${String(error)}`); },

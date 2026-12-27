@@ -150,7 +150,7 @@ export function CommentLayerProvider({ conversationId, document, rows, generatio
         const text = textOf(reply.row);
         return { row: reply.row, text: text === null ? null : blockReplies(text).find((each) => each.comment === comment.id)?.text ?? null };
       });
-      return { id: comment.id, anchor: comment.anchor, note: carried?.note ?? null, state: 'sent', replies };
+      return { id: comment.id, anchor: comment.anchor, note: carried?.note ?? null, state: 'sent', replies, ...(carried?.by === undefined ? {} : { by: carried.by }) };
     });
     const sentIds = new Set(sent.map((note) => note.id));
     const waiting = (staged ?? []).filter(({ id, anchor: { document } }) => (document.kind !== 'turn' || document.conversationId === conversationId) && !sentIds.has(id))
@@ -217,6 +217,7 @@ export function anchorLabel(anchor: CommentAnchor): string {
   if (target.kind === 'lines') return target.start === target.end ? `Line ${target.start}` : `Lines ${target.start}–${target.end}`;
   if (target.kind === 'time') return `At ${Math.floor(target.seconds / 60)}:${String(Math.floor(target.seconds % 60)).padStart(2, '0')}`;
   if (target.kind === 'frame') return `Frame ${target.index + 1}`;
+  if (target.kind === 'area') return target.page === undefined ? 'Place' : `Place on page ${target.page}`;
   return 'Passage';
 }
 
@@ -387,7 +388,7 @@ export function useCommentsAt(place: { block: string; path?: string } | { call: 
     if (place.path !== undefined) return target.kind === 'item' && target.block === place.block && target.path === place.path;
     if (target.kind === 'block') return target.id === place.block;
     if (target.kind === 'text') return target.within === place.block;
-    return (target.kind === 'item' || target.kind === 'time' || target.kind === 'frame') && target.block === place.block;
+    return (target.kind === 'item' || target.kind === 'time' || target.kind === 'frame' || target.kind === 'area') && target.block === place.block;
   }), [shown, 'call' in place ? place.call : place.block, 'path' in place ? place.path : undefined]);
 }
 
@@ -818,10 +819,10 @@ export function SentComments({ comments }: { comments: readonly SentComment[] })
   const show = useShowAnchor();
   if (comments.length === 0) return null;
   return <ul aria-label="Comments in this message" className="mt-1 flex flex-col gap-1.5">
-    {comments.map(({ id, anchor, note }) => <li key={id} data-sent-comment={id} className={`${shape.container} flex min-w-0 flex-col gap-1 bg-background/60 px-2.5 py-1.5 text-left`}>
+    {comments.map(({ id, anchor, note, by }) => <li key={id} data-sent-comment={id} className={`${shape.container} flex min-w-0 flex-col gap-1 bg-background/60 px-2.5 py-1.5 text-left`}>
       <button type="button" className="flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground" onClick={() => show(anchor)}>
         <Annotation width={12} height={12} className="shrink-0" />
-        <span className="min-w-0 truncate">{anchor.document.kind === 'drive' ? `${driveFileName(anchor.document.path)} · ` : ''}{anchorLabel(anchor)}</span>
+        <span className="min-w-0 truncate">{by === undefined ? '' : `From ${by} · `}{anchor.document.kind === 'drive' ? `${driveFileName(anchor.document.path)} · ` : ''}{anchorLabel(anchor)}</span>
         <ArrowUpRight width={11} height={11} className="shrink-0" />
       </button>
       {anchor.quote ? <blockquote className="border-l-2 border-border pl-2 text-caption italic text-muted-foreground [overflow-wrap:anywhere]">{commentExcerpt(anchor.quote, 140)}</blockquote> : null}

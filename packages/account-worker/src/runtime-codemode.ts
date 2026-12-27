@@ -1,7 +1,7 @@
 import type { ImageReader } from './image-reader.js';
 import { RpcTarget, type WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
-import { canonicalJson, RuntimeCodemodeArgumentsSchema, RuntimeContentSchema, RuntimeJsonSchema, RuntimeToolResultSchema, type RuntimeToolResult } from '@gitspace/protocol-runtime';
+import { CHECK_BEFORE_REPEATING, callMayHaveHappened, canonicalJson, RuntimeCodemodeArgumentsSchema, RuntimeContentSchema, RuntimeJsonSchema, RuntimeToolResultSchema, type RuntimeToolResult } from '@gitspace/protocol-runtime';
 import type { WorkspaceRuntimeOptions } from '@gitspace/runtime-workspace-do';
 import { invokeMcpNamespace } from './runtime-mcp.js';
 import type { RuntimeModelHelper } from './runtime-inference.js';
@@ -36,7 +36,7 @@ export function createCloudCodemode(options: Options) {
       if (prior) {
         if (prior.fingerprint !== fingerprint) throw new Error('Codemode attempt identity changed');
         if (prior.result) return RuntimeToolResultSchema.parse(JSON.parse(prior.result));
-        return { requestId: input.requestId, attemptId: input.attemptId, status: 'interrupted', content: [{ type: 'text', text: 'Codemode execution has unresolved effects and will not be replayed. Reconcile its durable child attempts.' }] };
+        return { requestId: input.requestId, attemptId: input.attemptId, status: 'interrupted', content: [{ type: 'text', text: callMayHaveHappened('GitSpace restarted during this script') }] };
       }
       input.signal?.throwIfAborted();
       options.storage.sql.exec('INSERT INTO runtime_codemode(id,fingerprint) VALUES(?,?)', input.attemptId, fingerprint);
@@ -57,7 +57,8 @@ export function createCloudCodemode(options: Options) {
       let childSequence = 0;
       let childCalls = 0;
       let revoked = false;
-      let uncertain = false;
+      /** The script's calls that may have happened, each with what is known of it. */
+      const lost: string[] = [];
       const check = () => { controller.signal.throwIfAborted(); if (revoked) throw new Error('Codemode capability revoked'); if (++capabilityCalls > MAX_CALLS) throw new Error('Codemode call limit exceeded'); };
       const track = (operation: () => Promise<z.infer<typeof RuntimeJsonSchema>>): Promise<Uint8Array> => {
         const promise = operation().then(value => {
@@ -79,10 +80,15 @@ export function createCloudCodemode(options: Options) {
         if (!input.codemodeTools) throw new Error('Codemode tool calls require the durable tool permission authority');
         childCalls++;
         const id = `${input.attemptId}:child:${childSequence++}`;
-        const outcome = await input.codemodeTools({ ...request, callId: id, signal: controller.signal }).catch(error => { uncertain = true; throw error; });
+        /** The script may catch it, so what the agent reads of the script says it too. */
+        const mayHaveHappened = (error: string) => {
+          lost.push(`${tool}: ${error.includes(CHECK_BEFORE_REPEATING) ? error : `${error}\n${CHECK_BEFORE_REPEATING}`}`);
+          return new Error(error);
+        };
+        const outcome = await input.codemodeTools({ ...request, callId: id, signal: controller.signal }).catch(error => { throw mayHaveHappened(error instanceof Error ? error.message : String(error)); });
         switch (outcome.status) {
           case 'completed': return outcome.value;
-          case 'interrupted': uncertain = true; throw new Error(outcome.error);
+          case 'interrupted': throw mayHaveHappened(outcome.error);
           case 'failed': throw new Error(outcome.error);
         }
       };
@@ -133,7 +139,7 @@ export default class Sandbox extends WorkerEntrypoint { async execute(capability
         const body = await Promise.race([worker.getEntrypoint<SandboxEntrypoint>().execute(capabilities, options.images), cancelled.promise]);
         revoked = true;
         await Promise.race([Promise.allSettled([...pending]), cancelled.promise]);
-        if (uncertain) throw new Error('Codemode child effect requires reconciliation');
+        if (lost.length > 0) throw new Error(lost.join('\n'));
         if (new TextEncoder().encode(body).length > MAX_OUTPUT_BYTES) throw new Error('Codemode output limit exceeded');
         const value = z.discriminatedUnion('ok', [z.object({ ok: z.literal(true), value: RuntimeJsonSchema, output: z.array(z.string()) }), z.object({ ok: z.literal(false), error: z.string() })]).parse(JSON.parse(body));
         if (!value.ok) throw new Error(value.error);
@@ -143,7 +149,7 @@ export default class Sandbox extends WorkerEntrypoint { async execute(capability
       } catch (error) {
         revoked = true;
         const text = error instanceof Error ? error.message : String(error);
-        const result: RuntimeToolResult = controller.signal.aborted || uncertain || pending.size > 0
+        const result: RuntimeToolResult = controller.signal.aborted || lost.length > 0 || pending.size > 0
           ? { requestId: input.requestId, attemptId: input.attemptId, status: 'interrupted', content: [{ type: 'text', text }] }
           : { requestId: input.requestId, attemptId: input.attemptId, status: 'failed', content: [{ type: 'text', text }], error: { code: 'CODEMODE_FAILED', message: text } };
         options.storage.sql.exec('UPDATE runtime_codemode SET result=? WHERE id=?', JSON.stringify(result), input.attemptId);

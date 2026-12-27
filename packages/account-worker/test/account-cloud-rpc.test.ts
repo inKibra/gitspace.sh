@@ -347,7 +347,7 @@ describe('cloud lifecycle inspection and explicit authorization', () => {
       await runtime.wake();
       await runtime.harness.close(BACKGROUND_CONTEXT);
     });
-    const answer = async (questionId: string, choice: RuntimeLifecycleApprovalAnswer, lifecycleControl: boolean) => { await placement.runtimeAnswer({ ...identity, questionId, answer: choice }, { deviceId: fixture.deviceId, principalId: fixture.userId, kind: 'browser', canApprove: lifecycleControl, lifecycleControl, automationsRefusal: null }); };
+    const answer = async (questionId: string, choice: RuntimeLifecycleApprovalAnswer, lifecycleControl: boolean) => { await placement.runtimeAnswer({ ...identity, questionId, answer: choice }, { deviceId: fixture.deviceId, principalId: fixture.userId, via: null, kind: 'browser', canApprove: lifecycleControl, lifecycleControl, automationsRefusal: null }); };
     const questions = async () => RuntimeSnapshotSchema.parse(await (await placement.runtimeSnapshot(identity)).json()).questions;
     const audited = vi.spyOn(CredentialVaultDO.prototype, 'appendAccountAudit');
     await answer('declined', 'not-now', false);
@@ -358,7 +358,7 @@ describe('cloud lifecycle inspection and explicit authorization', () => {
     expect((await placement.getLifecycleState(identity)).approvals).toMatchObject([{ scope, executionHash: hash, approvedBy: fixture.userId }]);
     expect((await questions()).map(question => question.answer)).toEqual(['not-now', scope, null]);
     // The approver of a lifecycle run and the person who decides a plan are each recorded; declining a run is not.
-    await placement.runtimeAnswer({ ...identity, questionId: 'plan', answer: { approved: false, note: 'Pin the lockfile first.' } }, { deviceId: fixture.deviceId, principalId: fixture.userId, kind: 'browser', canApprove: true, lifecycleControl: true, automationsRefusal: null });
+    await placement.runtimeAnswer({ ...identity, questionId: 'plan', answer: { approved: false, note: 'Pin the lockfile first.' } }, { deviceId: fixture.deviceId, principalId: fixture.userId, via: null, kind: 'browser', canApprove: true, lifecycleControl: true, automationsRefusal: null });
     await vi.waitFor(() => expect(audited.mock.calls.map(([change]) => change).filter(change => change.action.startsWith('approval.')).map(change => [change.action, change.actor, change.detail])).toEqual([
       ['approval.lifecycle', fixture.userId, { executions: [hash], scope, workspace: expect.any(String) }],
       ['approval.plan', fixture.userId, { question: 'plan', decision: 'rejected', workspace: expect.any(String) }],
@@ -2323,13 +2323,15 @@ describe('the account policy by account role', () => {
       expect(await call(member, 'machine.endEarlierPrograms', { machineId: own })).toEqual(forbidden);
       expect(parse((await call(admin, 'machine.endEarlierPrograms', { machineId: team })).text)).toMatchObject({ status: 'ok', value: { commandSandbox: 'off' } });
       expect((await catalog.machineCommands(team)).endEarlierAt).toEqual(expect.any(String));
-      // A shell acts for its person with the workspace's rights: opening, typing into or stopping a terminal on a team machine, or
-      // someone else's, is Owners' and Admins'; on their own machine only the workspace's handle decides.
+      // Whoever holds a workspace opens, types into and stops terminals on their own machine and on a team machine; on
+      // someone else's, an Owner or Admin who holds it.
       const terminal = (machineId: string) => ({ spaceId: `space-${crypto.randomUUID()}`, machineId });
-      expect(await call(member, 'terminals.create', terminal(team))).toEqual(forbidden);
-      expect(await call(member, 'terminals.send', { ...terminal(theirs), name: 'shell', data: 'ls\r' })).toEqual(forbidden);
-      expect(await call(member, 'terminals.stop', { ...terminal(team), name: 'shell' })).toEqual(forbidden);
-      expect(await call(member, 'terminals.create', terminal(own))).not.toEqual(forbidden);
+      for (const machineId of [own, team, theirs]) {
+        for (const [path, input] of [['terminals.create', terminal(machineId)], ['terminals.send', { ...terminal(machineId), name: 'shell', data: 'ls\r' }], ['terminals.stop', { ...terminal(machineId), name: 'shell' }]] as const) {
+          if (machineId === theirs) expect(await call(member, path, input), path).toEqual(forbidden);
+          else expect((await call(member, path, input)).text, path).not.toContain('ACCOUNT_ROLE_FORBIDDEN');
+        }
+      }
       // Giving a machine, even their own, is Owners' and Admins'.
       expect(await call(member, 'machine.setOwner', { machineId: own, owner: null })).toEqual(forbidden);
       expect(parse((await call(admin, 'machine.setOwner', { machineId: team, owner: member.principalId })).text)).toMatchObject({ status: 'ok', value: { id: team, owner: member.principalId } });
@@ -4420,6 +4422,16 @@ describe('driving needs the handle', () => {
       expect((await call(theo, 'runtime.session', session(projectId, spaceId, command))).text, JSON.stringify(command)).toContain(`${rina.principalId} holds Review: ask for the handle`);
       expect((await call(rina, 'runtime.session', session(projectId, spaceId, command))).text, JSON.stringify(command)).toContain('reached the workspace');
     }
+    // So do terminals on a team machine: no role stands in for the handle, and none is needed beside it.
+    const machineId = `team-${crypto.randomUUID()}`, catalog = env.FLEET_CATALOG.getByName(env.ACCOUNT_ID);
+    await catalog.putMachine({ id: machineId, label: machineId, state: 'offline', rpcEndpoint: null, kind: 'physical', provider: 'physical', notes: '', desiredState: 'online', lifecycleRevision: 0, operationId: null, error: null });
+    try {
+      for (const [path, input] of [['terminals.create', {}], ['terminals.send', { name: 'shell', data: 'ls\r' }], ['terminals.stop', { name: 'shell' }]] as const) {
+        expect(await call(theo, path, { spaceId, machineId, ...input }), path).toEqual(refused);
+        // Past every rule on who may, the machine has to be attached.
+        expect(await call(rina, path, { spaceId, machineId, ...input }), path).toMatchObject({ status: 409, text: expect.stringContaining('TERMINAL_MACHINE_NOT_ATTACHED') });
+      }
+    } finally { await catalog.removeMachine(machineId); }
     // A rename, a browser view and a comment take the role alone (Q-H7, Q-H12).
     expect((await call(theo, 'workspace.rename', { workspaceId: spaceId, name: 'Renamed' })).text).not.toContain('HANDLE_NOT_HELD');
     for (const command of [{ type: 'commentLookup', turnIds: [] }, { type: 'browserCommentResolve', threadId: crypto.randomUUID() }]) {
