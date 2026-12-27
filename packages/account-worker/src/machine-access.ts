@@ -159,6 +159,7 @@ export const MACHINE_RULES: Readonly<Record<ControlOperation, RuleOf>> = {
   // `project-<id>` is the project's own copy, whose base branch the web app moves with `project.seed`.
   'runtime.repository.credentials': (payload) => payload.scope === 'read' ? read(payload)
     : typeof payload.repository === 'string' && payload.repository.startsWith('project-') ? seed(payload) : change(payload),
+  'runtime.history.missing': read,
   'runtime.repository.originAccess': read,
   'runtime.repository.githubToken': (payload) => payload.access === 'read' ? read(payload) : change(payload),
   // Each secret's own rule also decides for the owner (`deliverShellSecrets`, `deliverScriptRunSecrets`).

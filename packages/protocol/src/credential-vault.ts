@@ -113,6 +113,7 @@ export const controlOperationSchema = z.enum([
   'runtime.detach',
   'runtime.heartbeat',
   'runtime.repository.credentials',
+  'runtime.history.missing',
   'runtime.repository.originAccess',
   'runtime.repository.githubToken',
   /** The values of a dispatch's cleared shells (`shells`), by its attempt: answered only for a dispatch the workspace

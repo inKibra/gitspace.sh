@@ -15,6 +15,7 @@ import { GitCheckpointError } from './git-command.js';
 import { waitingFiles, waitingName } from './git-waiting-files.js';
 import type { GitIntermediateCheckpoint, GitTreeChange, KeptGitFile } from './git-checkpoint.js';
 import { artifactsPublicationRejection, repositoryBindingOf, type ArtifactsGitRemote } from './artifacts-git-remote.js';
+import { createHistoryRepairs } from './missing-history.js';
 import { spaceGitCheckpointRef } from '@gitspace/protocol-workspace';
 import type { LocalAttachment, ExecutorOperationHandler, ExecutorContent, MachineToolOptions } from '@gitspace/runtime-machine';
 import { createArtifactsCredentialHelper } from './artifacts-credential-helper.js';
@@ -107,6 +108,8 @@ export async function createMachineExecutor(options: {
   prepareAttachment(local: LocalAttachment, signal: AbortSignal, progress: (step: RuntimeCacheObservation['setup'][number]) => Promise<void>): Promise<void>;
   /** Called each time the cloud takes an attached checkout as ready, never waited for. */
   attached?(local: LocalAttachment): void;
+  /** The commits of a branch's history (`head`) the cloud lacks (`runtime.history.missing`). */
+  missingHistory?(checkout: LocalAttachment, repoId: string, head: string): Promise<readonly string[]>;
   /** Whether the checkout's workspace no longer runs its repository's `.gitspace/lifecycle` scripts
    * (`workspaceLifecycleRetired`). */
   lifecycleRetired(local: LocalAttachment): Promise<boolean>;
@@ -168,6 +171,7 @@ export async function createMachineExecutor(options: {
   // sync its attempts back.
   snapshots.exec('CREATE TABLE IF NOT EXISTS sync_failures (attachment TEXT PRIMARY KEY, failures INTEGER NOT NULL, incoming TEXT)');
   const resetSyncFailures = (key: string) => { snapshots.query('DELETE FROM sync_failures WHERE attachment=?').run(key); };
+  const repairs = createHistoryRepairs(snapshots, stopping.signal);
   /** The snapshot journal's key for one repository of a checkout. `repoId` is absent for the first repository, whose
    * key is the attachment's own, as journaled before workspaces had several repositories. */
   const keyOf = (attachment: RuntimeAttachment, repoId?: string) => repoId === undefined ? `${attachment.attachmentId}:${attachment.generation}` : `${attachment.attachmentId}:${attachment.generation}:${JSON.stringify(repoId)}`;
@@ -683,6 +687,16 @@ export async function createMachineExecutor(options: {
     }));
     const failure = outcomes.find(outcome => outcome.status === 'rejected');
     if (failure) throw failure.reason;
+    // Once everything here is saved, what an earlier release left out of the branch's history follows by itself.
+    for (const target of targets) void repairs.check(() => {
+      const current = journal.attachment(local.attachment.attachmentId), key = keyOf(local.attachment, extraRepoId(local, target)), head = committedOf(key)?.headCommit;
+      if (!options.missingHistory || !head || current?.attachment.state !== 'ready' || current.attachment.generation !== local.attachment.generation) return null;
+      const ask = options.missingHistory;
+      return {
+        key, root: target.root, head, missing: () => ask(local, target.repo.repoId, head),
+        send: missing => options.gitRemote.linkHistory({ binding: repositoryBindingOf(local, target.repo), repositoryPath: target.root, workspaceId: local.attachment.workspaceId, head, missing, watch: { signal: stopping.signal } }),
+      };
+    });
   };
   /** An explicit sync of the first repository is a new event: one whose sync stopped gets its attempts back, and if this
    * one fails too, automatic retries start again from the first wait. */

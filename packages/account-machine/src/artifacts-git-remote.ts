@@ -134,8 +134,17 @@ async function git(repositoryPath: string, args: string[], environment: Record<s
 }
 
 const MAX_BLOB_BYTES = 32_000_000;
-/** Commits sent at most to link a branch again whose history the remote lost. */
-const RELINKED_COMMITS_MAX = 1_000;
+/** Commits sent at most to link a branch again whose history the remote lost: with a save, and by themselves. */
+const RELINKED_COMMITS_MAX = 1_000, HISTORY_COMMITS_MAX = 20_000;
+
+/** Whether the commits of `range` (as `rev-list --stdin` reads it) are at most `most` (null: however many) and carry no
+ * file Artifacts cannot store: only their own objects are listed, and git's size filter reports oversized files with a
+ * `~` prefix. */
+async function sendable(root: string, range: string, most: number | null, shallow: Record<string, string>, watch: ArtifactsWatch): Promise<boolean> {
+  const read = { signal: watch.signal, input: range };
+  if (most !== null && Number(await git(root, ['rev-list', '--count', `--max-count=${most + 1}`, '--ignore-missing', '--stdin'], shallow, read)) > most) return false;
+  return !(await git(root, ['rev-list', '--objects', '--no-object-names', `--filter=blob:limit=${MAX_BLOB_BYTES + 1}`, '--filter-print-omitted', '--ignore-missing', '--stdin'], shallow, read)).split('\n').some(line => line.startsWith('~'));
+}
 
 /** The commits a shallow file names; none when there is no such file. */
 async function shallowCommits(file: string): Promise<string[]> {
@@ -435,11 +444,8 @@ export class ArtifactsGitRemote {
       if (head !== null) this.failedRewrites.delete(head);
     };
     if (head === null || input.remoteHead === null) return push(head);
-    /** Whether commits of `range` (as `rev-list --stdin` reads it) carry a file Artifacts cannot store: only those commits
-     * are listed, and git's size filter reports oversized files with a `~` prefix. */
-    const oversized = async (range: string, shallow: Record<string, string> = {}): Promise<boolean> => (await git(input.repositoryPath, ['rev-list', '--objects', '--no-object-names', `--filter=blob:limit=${MAX_BLOB_BYTES + 1}`, '--filter-print-omitted', '--ignore-missing', '--stdin'], shallow, { signal: watch.signal, input: range })).split('\n').some(line => line.startsWith('~'));
     const met = await git(input.repositoryPath, ['merge-base', input.remoteHead, head], {}, { signal: watch.signal }).catch(() => null);
-    if (met === null || await oversized(`${head}\n^${input.remoteHead}\n`)) return push(head);
+    if (met === null || !await sendable(input.repositoryPath, `${head}\n^${input.remoteHead}\n`, null, {}, watch)) return push(head);
     // A boundary at a commit the remote holds would make it record that commit as having no parents.
     if (met === input.remoteHead) return push(null);
     /** Goes on to the next try: at once where the remote says that it lacks history, else where `head` failed before. A
@@ -455,12 +461,33 @@ export class ArtifactsGitRemote {
     // The remote holds `remoteHead` alone: what no other ref of it brings either is sent once, unless that is a history or
     // carries a file Artifacts cannot store.
     const range = [head, `^${input.remoteHead}`, ...[...(await this.remoteRefs(input, undefined, watch)).values()].map(tip => `^${tip}`), ''].join('\n');
-    const relinks = await withShallowBoundary(input.remoteHead, await checkoutBoundaries(input.repositoryPath), async shallow =>
-      Number(await git(input.repositoryPath, ['rev-list', '--count', `--max-count=${RELINKED_COMMITS_MAX + 1}`, '--ignore-missing', '--stdin'], shallow, { signal: watch.signal, input: range })) <= RELINKED_COMMITS_MAX
-        && !await oversized(range, shallow));
+    const relinks = await withShallowBoundary(input.remoteHead, await checkoutBoundaries(input.repositoryPath), shallow => sendable(input.repositoryPath, range, RELINKED_COMMITS_MAX, shallow, watch));
     try { if (relinks) return await push(input.remoteHead, true); }
     catch (error) { goOn(error); }
     await push(head, true);
+  }
+
+  /** Sends commits of `head`'s history that the remote lacks (`missing`), from a branch an earlier release cut off: the
+   * remote holds `head` and counts its history as sent, so the commits it was cut at are the push's boundaries. They
+   * arrive under refs of their own (`refs/gitspace/spaces/<workspace>/history/<commit>`), which nothing else reads or
+   * moves: a save running at the same moment, and the workspace's version, are untouched, and a push cut short leaves no
+   * ref. The refs stay, so that the storage keeps the commits whatever becomes of `head`. `absent`: this checkout lacks
+   * them too. `refused`: more than `HISTORY_COMMITS_MAX` commits, or a file Artifacts cannot store. */
+  async linkHistory(input: { binding: ArtifactsRepositoryBinding; repositoryPath: string; workspaceId: string; head: string; missing: readonly string[]; watch?: ArtifactsWatch }): Promise<'sent' | 'absent' | 'refused'> {
+    const watch = input.watch ?? {}, missing = new Set(input.missing), root = input.repositoryPath;
+    const held = (await git(root, ['cat-file', '--batch-check=%(objecttype)'], {}, { signal: watch.signal, input: [input.head, ...missing].join('\n') })).split('\n');
+    if (held.some(type => type !== 'commit')) return 'absent';
+    const cut = (await git(root, ['rev-list', '--parents', '--stdin'], {}, { signal: watch.signal, input: [input.head, ...[...missing].map(commit => `^${commit}`), ''].join('\n') })).split('\n')
+      .flatMap(line => { const [commit = '', ...parents] = line.split(' '); return parents.some(parent => missing.has(parent)) ? [commit] : []; });
+    if (!cut[0]) return 'absent';
+    const range = [...missing, ...[...(await this.remoteRefs(input, undefined, watch)).values()].map(tip => `^${tip}`), ''].join('\n');
+    return withShallowBoundary(cut[0], [...cut.slice(1), ...await checkoutBoundaries(root)], async shallow => {
+      if (!await sendable(root, range, HISTORY_COMMITS_MAX, shallow, watch)) return 'refused';
+      for (const commit of missing) {
+        await this.transfer(input.binding, pushToArtifacts({ repositoryPath: root, refspec: `${commit}:refs/gitspace/spaces/${input.workspaceId}/history/${commit}`, update: 'force', rewritten: true, shallow, watch, lease: this.pushLease(input.binding, watch) }));
+      }
+      return 'sent';
+    });
   }
 
   /** The checkout's own shallow boundaries that a push of `commit` from `boundary` keeps. A forced push whose remote ref

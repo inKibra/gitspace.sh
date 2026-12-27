@@ -36,7 +36,7 @@ import { machineToolEnvironment, prepareMachineNativeRuntime } from '../../deplo
 import { pinnedGitLfs, pinnedRipgrep } from '../../deployment/src/native-build.js';
 import { CloudRuntimeClient } from './cloud-runtime-client.js';
 import { z } from 'zod';
-import { RuntimeDispatchSecretsInputSchema, RuntimeDispatchSecretsSchema, RuntimeMcpHostCallInputSchema, RuntimeMcpHostCallSchema, RuntimeMcpTestCallSchema, RuntimeMcpTestInputSchema } from '@gitspace/protocol-runtime/machine-controls';
+import { RuntimeDispatchSecretsInputSchema, RuntimeDispatchSecretsSchema, RuntimeHistoryMissingInputSchema, RuntimeHistoryMissingSchema, RuntimeMcpHostCallInputSchema, RuntimeMcpHostCallSchema, RuntimeMcpTestCallSchema, RuntimeMcpTestInputSchema } from '@gitspace/protocol-runtime/machine-controls';
 import { hostMcpCall, testMcpCall } from './local-mcp.js';
 import { ScriptInputInbox, scriptPromptInput, serveScriptInput } from './approved-scripts.js';
 import { createMachineExecutor, type MachineExecutorRuntime, type WorkspaceIdentity } from './runtime-executor.js';
@@ -459,6 +459,7 @@ export async function startMachineRuntime() {
     },
     storeImage: machineImageStore({ blobs: checkpointBlobs, accountId: controlOptions.userId }),
     originEnvironment: (checkout, target) => gitIdentity.originEnvironment(checkout, target),
+    missingHistory: async ({ attachment: { projectId, workspaceId } }, repoId, head) => (await cloudRuntime.call('runtime.history.missing', RuntimeHistoryMissingInputSchema.parse({ projectId, workspaceId, repoId, head }), RuntimeHistoryMissingSchema)).missing,
     commitSnapshot: async (local, checkpoint, previousWorktreeCommit, signal, repoId) => {
       const accepted = await cloudRuntime.call('runtime.snapshot.commit', RuntimeSnapshotCommitInputSchema.parse({
         projectId: local.attachment.projectId, workspaceId: local.attachment.workspaceId,

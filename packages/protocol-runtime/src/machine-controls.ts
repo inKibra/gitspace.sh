@@ -23,6 +23,10 @@ export const RuntimeRepositoryCredentialsInputSchema = z.object({
     || (input.repository === `project-${input.projectId}` && input.workspaceId === undefined && input.attachmentId === undefined), 'A project repository lease names only its own project');
 export type RuntimeRepositoryCredentialsInput = z.infer<typeof RuntimeRepositoryCredentialsInputSchema>;
 export const RuntimeRepositoryCredentialsSchema = z.object({ remote: z.url(), plaintext: z.string().min(1), expiresAt: z.iso.datetime() });
+/** A checkout asks (`runtime.history.missing`) which commits of its branch's history (`head`, in repository `repoId`) the
+ * cloud lacks, so that what the branch changed can't be told. None is the usual answer. */
+export const RuntimeHistoryMissingInputSchema = z.object({ projectId: RuntimeProjectIdSchema, workspaceId: RuntimeWorkspaceIdSchema, repoId: z.string().min(1), head: z.string().regex(/^[0-9a-f]{40}$/u) });
+export const RuntimeHistoryMissingSchema = z.object({ missing: z.array(z.string().regex(/^[0-9a-f]{40}$/u)).max(1_000) });
 /** A checkout's origin access (`runtime.repository.originAccess`): `repoId` names the workspace repository whose origin
  * is meant; absent, the workspace's first (what machines from before several repositories send). */
 export const RuntimeOriginAccessInputSchema = RuntimeAttachmentLeaseSchema.extend({ repoId: z.string().min(1).optional() });
