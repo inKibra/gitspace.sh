@@ -339,6 +339,16 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     }));
   }
 
+  /** What an agent of this workspace proposed was decided on its page (`WorkspaceRuntime.proposalDecided`). Like
+   * `runtimeScriptDecided`, the decision stands whether or not this workspace can take it now. */
+  async runtimeProposalDecided(raw: unknown, input: { card: string; approved: boolean; text: string; starter: RuntimeTurnStarter }): Promise<void> {
+    const identity = RuntimeIdentitySchema.parse(raw);
+    if (await this.ctx.storage.get('runtime.identity') === undefined) return;
+    this.ctx.waitUntil(this.getRuntime(identity).then(runtime => runtime.proposalDecided(input)).catch((error: unknown) => {
+      console.error(JSON.stringify({ event: 'proposal_decision_untold', workspaceId: identity.workspaceId, card: input.card, message: error instanceof Error ? error.message : String(error) }));
+    }));
+  }
+
   /** A workspace's report of a turn this workspace started there: the project base workspace, or a stack's head. Only
    * the workspace the watch recorded as the instruction's sender (`project-watch.ts`) is sent one. */
   async runtimeWorkspaceReport(raw: unknown, report: WorkspaceTurnReport, onDone: 'quiet' | 'wake'): Promise<void> {

@@ -147,6 +147,10 @@ export type WorkspaceRuntime = {
    * `text` as its next input, starting a turn when it is idle. A version with no open question here changes
    * nothing. */
   scriptDecided(input: { scriptId: string; n: number; outcome: string; text: string; starter: RuntimeTurnStarter | null }): Promise<void>;
+  /** What a conversation here proposed (an automation, this workspace's Space API) was decided on its own page by
+   * `starter`: its open card, whose id begins with `card`, closes as answered, and that conversation hears `text` as its
+   * next input, starting a turn when it is idle. Without an open card nothing changes. */
+  proposalDecided(input: { card: string; approved: boolean; text: string; starter: RuntimeTurnStarter }): Promise<void>;
   /** You took a tab the agent was using, or handed one back (docs/APERTURE-DESIGN.md §7.2), or asked for a capture's
    * steps to be replayed (§11); a person commented on a page or replied in a comment thread (§9): an event for the
    * main conversation, which starts a turn when it is idle (after the current one when it is busy). `starter`: who handed
@@ -936,6 +940,12 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
       });
       publish(); await line;
       return { delivered: true };
+    },
+    async proposalDecided(input) {
+      const asked = (await harness.snapshot(QuestionsDoc, BACKGROUND_CONTEXT))?.items.findLast(item => item.id.startsWith(input.card) && questionState(item) === 'open');
+      if (!asked) return;
+      await runtime.lifecycle.closeQuestion(asked.id, input.starter, async () => ({ closure: { answer: { approved: input.approved }, text: input.text }, value: undefined }));
+      publish(); await line;
     },
     async scriptDecided(input) {
       const questionId = scriptQuestionId(input.scriptId, input.n);

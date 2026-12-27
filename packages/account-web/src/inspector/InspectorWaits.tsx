@@ -9,8 +9,8 @@ import { InspectorWaitsContext, type InspectorWait } from './mini-map.js';
 
 type Place = { projectId: string; workspaceId: string; phase: WorkspacePhase | null };
 
-/** The page that settles an open item; null for one whose card stands in the conversation, beside the closed Inspector. A
- * Space API proposal is one of those: approved on the Services page, its question would stay open. */
+/** The page that settles an open item; null for one whose card stands in the conversation, beside the closed Inspector,
+ * as a Space API proposal's does. */
 function pageOf(item: WaitingItem): 'goal' | 'environment' | null {
   switch (item.kind) {
     case 'plan': return 'goal';

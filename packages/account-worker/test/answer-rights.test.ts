@@ -284,6 +284,31 @@ test('a card answered on its own page or decided elsewhere runs as whoever did: 
   });
 }, 60_000);
 
+test('a proposal decided on its page closes the card in the conversation that proposed it, and its agent hears it once, from whoever decided', async () => {
+  const place = await bakery(), { identity, maya, theo } = place;
+  await inWorkspace(place, async (f, instance) => {
+    f.script.push({ text: 'Asked.' });
+    await f.session(maya, { type: 'prompt', text: 'Watch the ovens.' });
+    await f.idle();
+    const cards = [['space-automation:checks:3:a', 'space-automation:checks:', true], ['space-api:sha256-1:b', 'space-api:', false]] as const;
+    for (const [id] of cards) await f.runtime.harness.commit(tx => postQuestion(tx, { id, conversationId: f.conversationId, kind: 'approval', prompt: 'Approve?', choices: ['Approve', 'Reject'] }), BACKGROUND_CONTEXT);
+    for (const [index, [id, card, approved]] of cards.entries()) {
+      const decide = () => instance.runtimeProposalDecided(identity, { card, approved, text: `Decided ${index}.`, starter: { ...theo, deviceId: null } });
+      await decide();
+      const ran = await f.after(2 + index);
+      expect(ran).toMatchObject(asTheo(theo));
+      expect(ran.heard).toContain(`Decided ${index}.`);
+      // Decided already, or never asked here: nothing more is said.
+      await decide();
+      await f.idle();
+      expect(f.ran).toHaveLength(2 + index);
+      const asked = (await f.runtime.snapshot()).questions.find(question => question.id === id);
+      expect(asked && questionState(asked)).toBe('answered');
+      expect(asked?.answer).toEqual({ approved });
+    }
+  });
+}, 60_000);
+
 test('answers a project agent proposes run, in the workspaces they go to, as the person who approved them, who has to be allowed to answer there', async () => {
   const place = await bakery(), { identity, other, maya, theo, hold, letGo } = place;
   const delivered = vi.spyOn(SpaceAuthorityDO.prototype, 'projectAnswer');
