@@ -99,6 +99,11 @@ export function skillsOnIn<Skill extends LibrarySkill>(skills: readonly Skill[],
   return [...byId.values()];
 }
 
+/** Agents read these two in their skill list on every turn, so each holds the rule itself: a workspace merges its own
+ * pull request, and everybody else tells it to. */
+export const WORKSPACE_MERGE_DESCRIPTION = 'For a workspace\'s own agent: get its pull request merged. Read it on: merge it, ship it, is this ready, get this merged, why can\'t this merge, checks are red, approve or override, merge anyway, and when somebody merged it on GitHub.';
+export const WORKING_WITH_WORKSPACES_DESCRIPTION = 'Coordinate GitSpace workspaces from outside them (external agents, CLIs, the project agent, peer workspaces): one workspace per effort and per pull request, context transfer via traces, and who merges. A pull request is merged by its own workspace: asked to merge, ship or unblock one from outside, find that workspace, archived ones included, and tell it to; read this first.';
+
 export const DEFAULT_GITSPACE_SKILLS: readonly Omit<SkillView, 'revision'>[] = [
   { id: 'space-goal', name: 'space-goal', description: 'Goal intent, requirements, evidence, and decisions.', source: 'gitspace', scope: 'project', enabled: true, exceptions: [], assignments: [] },
   { id: 'space-chain', name: 'space-chain', description: 'Related spaces and their position in a goal chain.', source: 'gitspace', scope: 'project', enabled: true, exceptions: [], assignments: [] },
@@ -109,6 +114,7 @@ export const DEFAULT_GITSPACE_SKILLS: readonly Omit<SkillView, 'revision'>[] = [
   { id: 'workspace-services', name: 'workspace-services', description: 'Declare and run stable-port workspace services through OMP Hub.', source: 'gitspace', scope: 'workspaces', enabled: true, exceptions: [], assignments: [] },
   { id: 'workspace-lifecycle', name: 'workspace-lifecycle', description: 'Inspect repositories and configure approved, portable workspace lifecycle scripts; submit and run approved scripts for anything that needs a secret.', source: 'gitspace', scope: 'all', enabled: true, exceptions: [], assignments: [] },
   { id: 'integration-code-mode', name: 'integration-code-mode', description: 'Discover and compose granted MCP tools through bounded JavaScript.', source: 'gitspace', scope: 'all', enabled: true, exceptions: [], assignments: [] },
-  { id: 'working-with-workspaces', name: 'working-with-workspaces', description: 'Coordinate GitSpace workspaces cleanly from external agents, CLIs, and peer workspaces: cohesive effort scoping, 1 PR per workspace, context transfer via traces, and delegating repo/PR lifecycle to the workspace.', source: 'gitspace', scope: 'all', enabled: true, exceptions: [], assignments: [] },
+  { id: 'working-with-workspaces', name: 'working-with-workspaces', description: WORKING_WITH_WORKSPACES_DESCRIPTION, source: 'gitspace', scope: 'all', enabled: true, exceptions: [], assignments: [] },
+  { id: 'workspace-merge', name: 'workspace-merge', description: WORKSPACE_MERGE_DESCRIPTION, source: 'gitspace', scope: 'workspaces', enabled: true, exceptions: [], assignments: [] },
   { id: 'gitspace-ui', name: 'gitspace-ui', description: UI_SKILL_DESCRIPTION, source: 'gitspace', scope: 'all', enabled: true, exceptions: [], assignments: [] },
 ];
