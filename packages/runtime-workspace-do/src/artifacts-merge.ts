@@ -69,20 +69,23 @@ export async function changedSnapshotEntries(repo: Pick<Reader, 'readTree'>, bef
   });
   return changes;
 }
-/** Whether `path` names a file or directory in `tree`, reading only the directories along it. */
-async function pathExists(repo: Pick<Reader, 'readTree'>, tree: string, path: string): Promise<boolean> {
+/** The file or directory `path` names in `tree`, reading only the directories along it. */
+async function childAt(repo: Pick<Reader, 'readTree'>, tree: string, path: string): Promise<ArtifactsTreeEntry | undefined> {
   const parts = path.split('/');
   let oid = tree;
   for (const [index, name] of parts.entries()) {
     const children = await repo.readTree(oid);
     if (!children) throw new Error(`Missing snapshot tree ${oid}`);
     const entry = children.find(child => child.name === name);
-    if (!entry) return false;
-    if (index === parts.length - 1) return true;
-    if (entry.type !== 'tree') return false;
+    if (!entry || index === parts.length - 1) return entry;
+    if (entry.type !== 'tree') return undefined;
     oid = entry.hash;
   }
-  return false;
+  return undefined;
+}
+async function entryAt(repo: Pick<Reader, 'readTree'>, tree: string, path: string): Promise<Entry | undefined> {
+  const child = await childAt(repo, tree, path);
+  return child && child.type !== 'tree' ? fileEntry(child) : undefined;
 }
 
 type Hunk = { start: number; end: number; lines: string[] };
@@ -178,7 +181,21 @@ export function isCleanSnapshotContent(bytes: Uint8Array): boolean {
   return text === null || !hasSnapshotConflictMarkers(text);
 }
 
-export async function planSnapshotMerge(repo: Reader, base: RuntimeGitCheckpoint, cloud: RuntimeGitCheckpoint, machine: RuntimeGitCheckpoint, options: Pick<WriteSnapshotInput, 'forcePublication'> = {}) {
+/** What tells a large file a machine left out from one it deleted or changed back. A machine of a release before rc.145
+ * installs no file that any machine held back in the version before, so its next snapshot has at that path what stood
+ * there while it was held back. Such a machine deletes a file it was `given`, or that it `sent` itself. */
+export interface LeftOutLargeFiles {
+  /** Per path held back in some version, the worktree trees of those versions. */
+  held: ReadonlyMap<string, readonly string[]>;
+  /** The worktree tree of the machine's snapshot before this one. */
+  sent: string | null;
+  /** Whether a version already went to the machine again for leaving out `path` as the blob `oid`. */
+  given(path: string, oid: string): boolean;
+  /** Told each file that stays as the version has it. */
+  kept(path: string, oid: string): void;
+}
+
+export async function planSnapshotMerge(repo: Reader, base: RuntimeGitCheckpoint, cloud: RuntimeGitCheckpoint, machine: RuntimeGitCheckpoint, options: Pick<WriteSnapshotInput, 'forcePublication'> & { leftOut?: LeftOutLargeFiles } = {}) {
   const conflicts = new Set(cloud.conflicts ?? []);
   const resolved = new Set<string>(), introduced = new Set<string>();
   const inventories = new Map<string, Promise<Map<string, Entry>>>();
@@ -263,9 +280,10 @@ export async function planSnapshotMerge(repo: Reader, base: RuntimeGitCheckpoint
     // which cannot hold a file and a directory at one path.
     const occupied = new Set(cloudChanges.flatMap(change => change.after ? [change.path] : []));
     const roots = [baseTree, cloudTree, machineTree];
-    return { original, current, incoming, paths, occupied, taken: async (path: string) => paths.has(path) || (await Promise.all(roots.map(tree => pathExists(repo, tree, path)))).some(Boolean) };
+    return { original, current, incoming, paths, occupied, taken: async (path: string) => paths.has(path) || (await Promise.all(roots.map(tree => childAt(repo, tree, path)))).some(Boolean) };
   };
-  const layer = async (baseTree: string, cloudTree: string, machineTree: string, worktree = false): Promise<SnapshotMutation[]> => {
+  /** `unchanged`: paths the machine changed nothing at, whatever its tree has there. */
+  const layer = async (baseTree: string, cloudTree: string, machineTree: string, worktree = false, unchanged: ReadonlySet<string> = new Set()): Promise<SnapshotMutation[]> => {
     const { original, current, incoming, paths, occupied, taken } = await sides(baseTree, cloudTree, machineTree);
     const mutations: SnapshotMutation[] = [];
     const occupiedDirectories = new Set<string>();
@@ -278,7 +296,7 @@ export async function planSnapshotMerge(repo: Reader, base: RuntimeGitCheckpoint
     };
     for (const path of [...paths].sort()) {
       const a = original.get(path), b = current.get(path), c = incoming.get(path);
-      if (same(a, c)) {
+      if (same(a, c) || unchanged.has(path)) {
         if (options.forcePublication && worktree && path !== 'HEAD' && await entryHasMarkers(b)) introduced.add(path);
         continue;
       }
@@ -322,10 +340,16 @@ export async function planSnapshotMerge(repo: Reader, base: RuntimeGitCheckpoint
     return [...merged.values()];
   };
   const merged = { ...machine, headCommit: headChanged && cloud.headCommit === base.headCommit ? machine.headCommit : cloud.headCommit, branch: branchChanged && cloud.branch === base.branch ? machine.branch : cloud.branch, ...(cloud.lfs || machine.lfs ? { lfs: { objects: lfsEntries(lfs => lfs.objects, object => object.oid), heldBack: lfsEntries(lfs => lfs.heldBack, entry => entry.path) } } : {}) };
+  const leftOut = new Set<string>();
+  if (options.leftOut?.held.size) for (const { path, before, after } of await changedSnapshotEntries(repo, base.worktreeTree, machine.worktreeTree)) {
+    const { held, sent, given, kept } = options.leftOut, trees = held.get(path);
+    if (!trees || !before || given(path, before.oid) || (sent !== null && same(await entryAt(repo, sent, path), before))) continue;
+    for (const tree of trees) if (same(await entryAt(repo, tree, path), after)) { leftOut.add(path); kept(path, before.oid); break; }
+  }
   // The cloud has not changed since the machine's base: every path takes the machine's version, so its trees are the
   // result as they stand. A fast-forward of thousands of files in a large repository otherwise walked every tree of
   // three versions and rebuilt them.
-  if (!options.forcePublication && base.worktreeCommit === cloud.worktreeCommit && base.headCommit === cloud.headCommit && base.branch === cloud.branch) {
+  if (!options.forcePublication && !leftOut.size && base.worktreeCommit === cloud.worktreeCommit && base.headCommit === cloud.headCommit && base.branch === cloud.branch) {
     // Which of the changes are uncommitted decides which are read for markers: found out while the changes are.
     uncommitted().catch(() => undefined);
     const [tracked, changes] = await Promise.all([repo.readCommit(machine.trackedWorktreeCommit), changedSnapshotEntries(repo, base.worktreeTree, machine.worktreeTree)]);
@@ -338,10 +362,10 @@ export async function planSnapshotMerge(repo: Reader, base: RuntimeGitCheckpoint
   }
   const trackedTrees = await Promise.all([base, cloud, machine].map(checkpoint => repo.readCommit(checkpoint.trackedWorktreeCommit)));
   if (!trackedTrees[0] || !trackedTrees[1] || !trackedTrees[2]) throw new Error('Missing tracked merge snapshot');
-  const mutations = await layer(base.worktreeTree, cloud.worktreeTree, machine.worktreeTree, true);
+  const mutations = await layer(base.worktreeTree, cloud.worktreeTree, machine.worktreeTree, true, leftOut);
   if (conflicts.size) await settleDeletedCopies(await changedSnapshotEntries(repo, base.worktreeTree, machine.worktreeTree));
   const indexMutations = await layer(base.indexTree, cloud.indexTree, machine.indexTree);
-  const trackedMutations = await layer(trackedTrees[0].treeHash, trackedTrees[1].treeHash, trackedTrees[2].treeHash);
+  const trackedMutations = await layer(trackedTrees[0].treeHash, trackedTrees[1].treeHash, trackedTrees[2].treeHash, false, leftOut);
   for (const path of resolved) conflicts.delete(path);
   for (const path of introduced) conflicts.add(path);
   if (headChanged && cloud.headCommit !== base.headCommit && cloud.headCommit !== machine.headCommit) conflicts.add('HEAD');

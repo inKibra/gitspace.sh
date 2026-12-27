@@ -1,7 +1,7 @@
 import { accountObject } from './account-objects.js';
 import { acrossRelease } from './release-worker.js';
 import { authorPrincipals } from './device-authority.js';
-import { inspectorArtifactFileContract, inspectorReadArtifactPageContract, inspectorReadResourcePageContract, inspectorRepositoryTreePageContract } from '@gitspace/protocol/rpc-contract';
+import { inspectorArtifactFileContract, inspectorArtifactVersionsContract, inspectorReadArtifactPageContract, inspectorReadResourcePageContract, inspectorRepositoryTreePageContract } from '@gitspace/protocol/rpc-contract';
 import { snapshotPage } from '@gitspace/protocol/snapshot-page';
 import { deviceHasCapability, type VerifiedDevice } from '@gitspace/protocol/device-grant';
 import {
@@ -498,6 +498,17 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
       return err(errors.OperationFailed({ operation: 'Inspector artifact file', message: error instanceof Error ? error.message : 'Unable to open artifact file' }));
     }
   });
+  const artifactVersions = server.implement(inspectorArtifactVersionsContract).handler(async ({ input, errors }) => {
+    try {
+      const source = await visibleContext(input.spaceId, undefined, input.expectedGeneration);
+      return ok(await new InspectorCloudArtifacts(env, userId, source).versions(input.url, input.before, input.limit));
+    } catch (error) {
+      if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
+      if (error instanceof InspectorGenerationConflict) return err(errors.SpaceGenerationConflict({ spaceId: error.spaceId, expected: error.expected, actual: error.actual }));
+      if (error instanceof InspectorStateError) return err(errors.InspectorState({ resource: 'inspector', message: error.message }));
+      return err(errors.OperationFailed({ operation: 'Inspector artifact versions', message: error instanceof Error ? error.message : 'Unable to read the file’s earlier versions' }));
+    }
+  });
   const writeArtifact = server.implement(inspectorWriteArtifactContract).handler(async ({ input, errors }) => {
     try {
       const source = await visibleContext(input.spaceId, undefined, input.expectedGeneration);
@@ -915,7 +926,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
     },
     review: { list: threads },
     artifacts: {
-      read: readArtifact, readPage: readArtifactPage, file: artifactFile, write: writeArtifact, import: importArtifact, list: listArtifacts, copyToProject: copyArtifacts, delete: deleteArtifacts, shares: { list: listShares, create: createShare, revoke: revokeShare },
+      read: readArtifact, readPage: readArtifactPage, file: artifactFile, versions: artifactVersions, write: writeArtifact, import: importArtifact, list: listArtifacts, copyToProject: copyArtifacts, delete: deleteArtifacts, shares: { list: listShares, create: createShare, revoke: revokeShare },
       uploadBegin: beginUpload, uploadChunk, uploadCommit: commitUpload, uploadAbort: abortUpload,
     },
     resources: { read: readResource, readPage: readResourcePage },

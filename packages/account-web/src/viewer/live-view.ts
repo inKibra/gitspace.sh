@@ -4,6 +4,7 @@ import { RuntimeBrowserCommentBoxSchema } from '@gitspace/protocol-runtime';
 import { RuntimeServiceSchema } from '@gitspace/protocol-runtime/services';
 import { parseResourceUri } from '@gitspace/protocol/resource-uri';
 import { z } from 'zod';
+import type { NumberedCallout } from './callouts.js';
 
 const text = z.string().min(1).max(512);
 
@@ -41,10 +42,10 @@ export function liveViewId(view: LiveView): string {
 
 /** Something to open in the viewer. A file by its address; `diff`: a `repo://` file's changes against the workspace's
  * base; `hash`: one version of a drive file (`sha256:…`), the one a message shows or a ghost read; `comment`: ready to
- * have a place of it commented on. Or a live view; `run`: the views it was opened among, which the viewer's next and
- * previous go through. */
+ * have a place of it commented on; `callouts`: what the agent points at in that version. Or a live view; `run`: the views
+ * it was opened among, which the viewer's next and previous go through. */
 export type ViewRequest =
-  | { uri: string; diff?: boolean; hash?: string; comment?: boolean }
+  | { uri: string; diff?: boolean; hash?: string; comment?: boolean; callouts?: readonly NumberedCallout[] }
   | { view: LiveView; run?: readonly LiveView[] };
 
 /** The URL parameter that opens one thing alone in a window of its own. */

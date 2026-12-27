@@ -5,6 +5,7 @@ import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { CommentLayer, type CommentLayerValue, type CommentNote } from '../comments/context.js';
+import { Writing, WrittenWords } from '../written-words.js';
 import { FileView, type ViewedFile } from './FileView.js';
 import { MarkControls, Marked, MarkOverlay, useMarks, type Marking } from './marks.js';
 import { markable } from './page-marks.js';
@@ -18,6 +19,7 @@ const said = (id: string, hash: string, note: string, more: Partial<CommentNote>
 
 let root: Root;
 let container: HTMLDivElement;
+let written: WrittenWords;
 const stage = vi.fn<CommentLayerValue['stage']>(async () => undefined);
 const onShowVersion = vi.fn();
 
@@ -30,7 +32,7 @@ const SOURCE: Partial<Record<ViewedFile['kind'], string>> = { page: '<!doctype h
 async function show(notes: readonly CommentNote[], kind: ViewedFile['kind'] = 'picture', marking: Partial<Marking> = {}, mode: CommentLayerValue['mode'] = 'comment'): Promise<void> {
   const layer: CommentLayerValue = { conversationId: 'main', mode, notes, open: new Set(), turnOf: () => undefined, author: 'Maya', stage, edit: async () => undefined, remove: async () => undefined, showDrive: () => () => undefined };
   const file: ViewedFile = { name: 'poster.jpg', uri: PATH, kind, comments: null, content: { url: PATH, source: SOURCE[kind] ?? null, mediaType: null, previewUrl: 'https://files.example/poster.jpg' } };
-  await act(async () => root.render(<CommentLayer.Provider value={layer}><Viewed file={file} marking={marking} /></CommentLayer.Provider>));
+  await act(async () => root.render(<Writing.Provider value={written}><CommentLayer.Provider value={layer}><Viewed file={file} marking={marking} /></CommentLayer.Provider></Writing.Provider>));
 }
 const button = (name: string): HTMLButtonElement | undefined => [...document.querySelectorAll('button')].find((each) => (each.getAttribute('aria-label') ?? each.textContent) === name);
 async function press(name: string): Promise<void> {
@@ -65,6 +67,7 @@ beforeEach(() => {
   Element.prototype.scrollIntoView = () => undefined;
   stage.mockClear();
   onShowVersion.mockClear();
+  written = new WrittenWords();
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
@@ -115,6 +118,27 @@ it('keeps the words being written when the file gets a new version, and puts the
   expect(container.querySelector('[data-comment-editor]')?.textContent).toContain('an earlier version of this picture');
   await write('Make this shorter');
   expect(stage).toHaveBeenCalledWith({ row: 'drive', document: { kind: 'drive', path: PATH, hash: EARLIER } }, expect.anything(), 'poster.jpg', 'Make this shorter');
+});
+
+it('leaves the words above the message box when the file is left, and forgets them with Escape', async () => {
+  const type = async (): Promise<void> => {
+    await show([]);
+    await press('Comment');
+    await drag([60, 20]);
+    const box = container.querySelector<HTMLTextAreaElement>('[data-comment-editor] textarea');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(box, 'Make this');
+      box?.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+  await type();
+  await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })); });
+  await act(async () => root.render(null));
+  expect(written.unfinished()).toEqual([]);
+  await type();
+  expect(written.unfinished()).toEqual([]);
+  await act(async () => root.render(null));
+  expect(written.unfinished().map(({ comment }) => comment)).toEqual([{ document: { kind: 'drive', path: PATH, hash: HASH }, target: { kind: 'area', block: 'drive', area: { x: 0.3, y: 0.2, w: 0, h: 0 } }, quote: 'poster.jpg', words: 'Make this' }]);
 });
 
 it('shows what is said at its place, answered with the answer, and what was said on another version beside it', async () => {
@@ -245,6 +269,16 @@ it('puts a comment on a place of a video\'s picture at a moment, and shows it th
   ]);
   await act(async () => container.querySelector<HTMLElement>('[data-comment-card]')?.click());
   expect(overPicture()).not.toBeNull();
+});
+
+it('shows what the agent points at in a picture beside the comments, until it is switched off', async () => {
+  await show([said('cm-000000000001', HASH, 'The date is hard to read')], 'picture', { callouts: [{ n: 1, at: { x: 0.1, y: 0.1, w: 0.2, h: 0.1 }, text: 'The date is new' }] });
+  expect(container.querySelector('aside')?.textContent).toContain('The date is new');
+  expect(container.querySelector('[data-mark-overlay] [data-callout="1"]')).not.toBeNull();
+  await press('Explained');
+  expect(container.querySelector('aside')?.textContent).not.toContain('The date is new');
+  expect(container.querySelector('aside')?.textContent).toContain('The date is hard to read');
+  expect(container.querySelector('[data-callout]')).toBeNull();
 });
 
 it('keeps the places of a PDF on their pages', async () => {

@@ -5,12 +5,13 @@ import { Download01, File06, PlayCircle } from '@untitledui/icons';
 import { formatBytes } from './inspector/artifact-upload.js';
 import { useMediaPin, useResourceFile } from './resource-files.js';
 import { MarkdownResourceLink, ResourceLink, ResourceNavigation } from './ResourceNavigation.js';
+import { CalloutMarks, type NumberedCallout } from './viewer/callouts.js';
 import { SmallMarks } from './viewer/small-marks.js';
 import { BlockReferences } from './blocks/references.js';
 import { navigateProductUrl, productLink } from './routes.js';
 
-/** A picture as a thumbnail; `onOpen` shows it large. */
-function Thumbnail({ alt, label, src, onOpen, children }: { alt: string; label: string; src: string; onOpen(): void; children?: ReactNode }) {
+/** A picture as a thumbnail, `large` where something in it is pointed at; `onOpen` shows it at its size. */
+function Thumbnail({ alt, label, src, large = false, onOpen, children }: { alt: string; label: string; src: string; large?: boolean; onOpen(): void; children?: ReactNode }) {
   const shape = useShape();
   return <button
     aria-label={label}
@@ -20,7 +21,7 @@ function Thumbnail({ alt, label, src, onOpen, children }: { alt: string; label: 
   >
     <img
       alt={alt}
-      className="block max-h-64 max-w-full object-contain outline outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10"
+      className={`block max-w-full object-contain outline outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10 ${large ? 'max-h-[28rem]' : 'max-h-64'}`}
       loading="lazy"
       src={src}
     />
@@ -29,11 +30,11 @@ function Thumbnail({ alt, label, src, onOpen, children }: { alt: string; label: 
 }
 
 /** An image as a thumbnail that opens full size over the page. */
-export function TranscriptImage({ alt, label, src }: { alt: string; label: string; src: string }) {
+export function TranscriptImage({ alt, label, src, large = false, children }: { alt: string; label: string; src: string; large?: boolean; children?: ReactNode }) {
   const [open, setOpen] = useState(false);
   const shape = useShape();
   return <>
-    <Thumbnail alt={alt} label={label} src={src} onOpen={() => setOpen(true)} />
+    <Thumbnail alt={alt} label={label} src={src} large={large} onOpen={() => setOpen(true)}>{children}</Thumbnail>
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent className="flex max-h-[calc(100dvh-2rem)] !max-w-[calc(100vw-2rem)] items-center justify-center overflow-hidden bg-surface-1 p-4" size="lg">
         <DialogTitle className="sr-only">{alt}</DialogTitle>
@@ -48,12 +49,14 @@ export function TranscriptImage({ alt, label, src }: { alt: string; label: strin
 }
 
 /** A picture from a file, with the marks of its comments. One of the drive opens in the viewer, at the version shown
- * here, where it takes comments; another, or where there is no viewer, opens over the page. */
-export function FileImage({ uri, version, alt, src }: { uri: string; version: string | undefined; alt: string; src: string }) {
+ * here, where it takes comments; another, or where there is no viewer, opens over the page. `callouts`: what the agent
+ * points at in it, which the viewer shows too; their words stand beside the picture. */
+export function FileImage({ uri, version, alt, src, callouts, lit = null }: { uri: string; version: string | undefined; alt: string; src: string; callouts?: readonly NumberedCallout[]; lit?: number | null }) {
   const open = useContext(ResourceNavigation);
   const resource = parseResourceUri(uri);
-  if (!open || version === undefined || resource?.kind !== 'drive' || (resource.mount !== 'workspace' && resource.mount !== 'base')) return <TranscriptImage alt={alt} label={`Open ${alt}`} src={src} />;
-  return <Thumbnail alt={alt} label={`Open ${alt}`} src={src} onOpen={() => open({ uri: resource.url, hash: version })}><SmallMarks file={{ path: resource.url, hash: version }} /></Thumbnail>;
+  const numbers = callouts ? <CalloutMarks callouts={callouts} lit={lit} /> : null;
+  if (!open || version === undefined || resource?.kind !== 'drive' || (resource.mount !== 'workspace' && resource.mount !== 'base')) return <TranscriptImage alt={alt} label={`Open ${alt}`} src={src} large={numbers !== null}>{numbers}</TranscriptImage>;
+  return <Thumbnail alt={alt} label={`Open ${alt}`} src={src} large={numbers !== null} onOpen={() => open({ uri: resource.url, hash: version, ...(callouts ? { callouts } : {}) })}>{numbers}<SmallMarks file={{ path: resource.url, hash: version }} /></Thumbnail>;
 }
 
 /** A video's first frame with a play button; only metadata loads until it is clicked, then it plays in place. */

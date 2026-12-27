@@ -46,6 +46,8 @@ type ArtifactUploadState = z.infer<typeof artifactUploadStateSchema>;
 /** Generation conflicts a write retries before giving up: concurrent writers (captures, downloads, agents) each move
  * the scope by one generation. */
 const ARTIFACT_WRITE_ATTEMPTS = 8;
+/** How many earlier writes of one file are looked through for a call. */
+const EARLIER_VERSIONS_SEARCHED = 100;
 
 export interface InspectorCloudContext {
   identity: InspectorIdentity;
@@ -117,22 +119,25 @@ export class InspectorCloudArtifacts {
   }
 
   private async entries(scope: CanonicalArtifactScope): Promise<ArtifactManifest['entries']> {
+    const key = `${scope.id}\n${scope.generation}\n${scope.manifestHash}`;
+    const cached = this.manifests.get(key);
+    if (cached) return cached;
+    const read = this.manifest(scope);
+    this.manifests.set(key, read);
+    read.catch(() => this.manifests.delete(key));
+    return read;
+  }
+
+  private async manifest(scope: CanonicalArtifactScope): Promise<ArtifactManifest['entries']> {
     if (scope.manifestHash === null) {
       if (scope.generation !== 0) throw new Error('Committed artifact scope is missing its manifest hash');
       return [];
     }
-    const key = `${scope.id}\n${scope.generation}\n${scope.manifestHash}`;
-    const cached = this.manifests.get(key);
-    if (cached) return cached;
-    const read = this.readObject(scope.id, { blobHash: scope.manifestHash }, 64 * 1024 * 1024).then((bytes) => {
-      const manifest = artifactManifestSchema.parse(JSON.parse(new TextDecoder().decode(bytes)));
-      if (manifest.scopeId !== scope.id || manifest.generation !== scope.generation) throw new Error('Artifact manifest does not match its canonical scope and generation');
-      if (new Set(manifest.entries.map((entry) => entry.path)).size !== manifest.entries.length) throw new Error('Artifact manifest contains duplicate paths');
-      return manifest.entries;
-    });
-    this.manifests.set(key, read);
-    read.catch(() => this.manifests.delete(key));
-    return read;
+    const bytes = await this.readObject(scope.id, { blobHash: scope.manifestHash }, 64 * 1024 * 1024);
+    const manifest = artifactManifestSchema.parse(JSON.parse(new TextDecoder().decode(bytes)));
+    if (manifest.scopeId !== scope.id || manifest.generation !== scope.generation) throw new Error('Artifact manifest does not match its canonical scope and generation');
+    if (new Set(manifest.entries.map((entry) => entry.path)).size !== manifest.entries.length) throw new Error('Artifact manifest contains duplicate paths');
+    return manifest.entries;
   }
 
   /** Normalizes a drive:// URL to the workspace it addresses; that workspace's scope may not exist yet.
@@ -241,15 +246,68 @@ export class InspectorCloudArtifacts {
   }
 
   /** The stored version a drive URL names: its current one, the one current at `asOf`, or the exact `hash` of an
-   * earlier one (found under its digest: an earlier streamed version is named only by the manifest that held it). */
+   * earlier one. That one is stored under its digest, unless it was streamed in before its digest was known: then only
+   * the generations that held it name its object. */
   private async version(url: string, hash?: string | null, asOf?: string) {
     const resource = parseResourceUri(url);
     if (resource?.kind !== 'drive' || !resource.mount) throw new Error('Inspector artifacts require a canonical drive resource URI');
     const resolved = await this.resolve(resource.url, asOf);
     const current = (await this.entries(resolved.scope)).find((candidate) => candidate.path === resolved.path);
-    const entry = hash && current?.blobHash !== hash ? { blobHash: hash, mediaType: current?.mediaType ?? null, size: undefined } : current;
+    let entry: (DriveFileRef & { mediaType: string | null; writtenAt?: string | undefined }) | undefined = current;
+    if (hash && current?.blobHash !== hash) {
+      entry = { blobHash: hash, mediaType: current?.mediaType ?? null };
+      const stored = await this.files.head(resolved.scope.id, entry);
+      if (stored) entry.size = stored.size;
+      else if (current) {
+        let looked = 0;
+        for await (const earlier of this.earlier(resolved.scope.workspaceId, resolved.path, current)) {
+          if (earlier.blobHash === hash) entry = earlier;
+          if (earlier.blobHash === hash || ++looked === EARLIER_VERSIONS_SEARCHED) break;
+        }
+      }
+    }
     if (!entry) throw new Error('Artifact does not exist');
     return { scope: resolved.scope, path: resolved.path, entry, mediaType: entry.mediaType ?? resourceMediaType(resource.path) };
+  }
+
+  /** The versions of a drive file before `from`, newest first, each read from the list of files that stood before it
+   * was written. Ends where the file did not exist, and where the drive's history or its files' times begin. */
+  private async *earlier(workspaceId: string, path: string, from: { blobHash: string; writtenAt?: string | undefined }) {
+    let version = from;
+    while (version.writtenAt) {
+      const { blobHash, writtenAt } = version;
+      const scopes = await this.source.authority.artifactScopesAround(workspaceId, writtenAt, 16);
+      const committed = scopes.filter((scope) => scope.updatedAt === writtenAt);
+      let wrote = committed.length === 1 && committed[0] ? scopes.indexOf(committed[0]) : -1;
+      // Several writes in one millisecond, or a writer's clock behind the drive's: the lists say which one it was.
+      for (const [index, scope] of scopes.entries()) {
+        if (wrote >= 0) break;
+        if ((await this.manifest(scope)).some((entry) => entry.path === path && entry.blobHash === blobHash && entry.writtenAt === writtenAt)) wrote = index;
+      }
+      const before = scopes[wrote - 1];
+      const entry = before && (await this.manifest(before)).find((candidate) => candidate.path === path);
+      if (!entry) return;
+      yield entry;
+      version = entry;
+    }
+  }
+
+  /** Up to `limit` versions of a file still in its drive, newest first: those before `before`, or before the current one.
+   * Writing a file again with the same bytes makes no version. */
+  async versions(url: string, before: { hash: string; writtenAt: string } | null, limit: number) {
+    const { scope, path, entry } = await this.version(url);
+    const versions: { hash: string; size: number; writtenAt: string | null }[] = [];
+    const from = before ? { blobHash: before.hash, writtenAt: before.writtenAt } : entry;
+    let newer = from.blobHash, looked = 0;
+    for await (const earlier of this.earlier(scope.workspaceId, path, from)) {
+      if (earlier.blobHash !== newer) {
+        if (versions.length === limit) return { versions, more: true };
+        versions.push({ hash: earlier.blobHash, size: earlier.size, writtenAt: earlier.writtenAt ?? null });
+        newer = earlier.blobHash;
+      }
+      if (++looked === EARLIER_VERSIONS_SEARCHED) break;
+    }
+    return { versions, more: false };
   }
 
   /** The current version (`sha256:…`) of each drive address that names a file, by the address as given, for a message

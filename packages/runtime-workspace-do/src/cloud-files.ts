@@ -9,6 +9,7 @@ import type { ArtifactsCodeStore, ArtifactsSnapshotError } from './artifacts.js'
 import { validateSnapshotPath } from './artifacts-snapshot.js';
 import type { RepositoryConflicts } from './conflicts.js';
 import type { SaveSteps, SaveTimes } from './save-times.js';
+import { LargeFilesHeld } from './large-files-held.js';
 import { parseEnvironmentBundleJson } from '@gitspace/protocol-environment';
 import { artifactsRepositoryOf, listedPathOf, locate, workspaceRepositories, type LocatedPath, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import { advanceWorkspaceState, checkpointIdentity, keyByRepository, readWorkspaceState, repositoryKey, singletonOf, workspaceRepositoryState } from './workspace-state.js';
@@ -25,7 +26,7 @@ const PendingSchema = z.object({ input: InvocationSchema, previous: RuntimeGitCh
 /** `repoId` names the repository whose HEAD conflict is settled, the first when absent. */
 const ResolveHeadArgumentsSchema = z.object({ repoId: z.string().optional() });
 /** `repoId`: the repository key (`repositoryKey`) of a repository other than the first. `planned`: as a cloud write's. */
-const MachinePendingSchema = z.object({ checkpoint: RuntimeGitCheckpointSchema, previous: z.string().nullable(), current: RuntimeGitCheckpointSchema.nullable(), base: RuntimeGitCheckpointSchema.nullable(), machineId: z.string(), repoId: z.string().optional(), planned: z.array(RuntimeGitCheckpointSchema).optional() });
+const MachinePendingSchema = z.object({ checkpoint: RuntimeGitCheckpointSchema, previous: z.string().nullable(), current: RuntimeGitCheckpointSchema.nullable(), base: RuntimeGitCheckpointSchema.nullable(), machineId: z.string(), repoId: z.string().optional(), takesLargeFiles: z.literal(true).optional(), planned: z.array(RuntimeGitCheckpointSchema).optional() });
 /** The base-branch updates that were about to move the first repository's ref from the snapshot `from`. */
 const BASE_UPDATES = 'runtime.base-updates';
 const BaseUpdatesSchema = z.array(z.object({ from: z.string(), checkpoint: RuntimeGitCheckpointSchema }));
@@ -121,6 +122,7 @@ export async function readCurrentCheckpoint(storage: DurableObjectStorage): Prom
 export class CloudFileStore {
   private readonly running = new Map<string, Promise<RuntimeToolResult>>();
   private readonly machineRunning = new Map<string, Promise<Checkpoint>>();
+  private readonly largeFiles: LargeFilesHeld;
   private retaining: Promise<void> | undefined;
   private prunedAt = 0;
   private admission: Promise<void> = Promise.resolve();
@@ -154,6 +156,7 @@ export class CloudFileStore {
     storage.sql.exec('DROP TABLE IF EXISTS runtime_snapshot_paths');
     keyByRepository(storage, 'runtime_snapshot_files', "CREATE TABLE IF NOT EXISTS runtime_snapshot_files(repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL, PRIMARY KEY(repo,path)) WITHOUT ROWID");
     keyByRepository(storage, 'runtime_snapshot_files_at', "CREATE TABLE IF NOT EXISTS runtime_snapshot_files_at(repo TEXT NOT NULL DEFAULT '' PRIMARY KEY, singleton INTEGER UNIQUE CHECK(singleton=1), commit_id TEXT NOT NULL, tree TEXT NOT NULL)");
+    this.largeFiles = new LargeFilesHeld(storage.sql);
   }
   snapshot(): Promise<Checkpoint | null> { return readCurrentCheckpoint(this.storage); }
   /** The workspace's state row (`readWorkspaceState`), after the legacy checkpoint import `snapshot` does. */
@@ -329,8 +332,8 @@ export class CloudFileStore {
   }
   /** Authorization precedes durable intent; accepted publication recovery is noncancellable. `repoId` names the
    * repository the checkpoint is of (the first when absent); one outside the workspace's list is refused. Returns the
-   * repository's accepted checkpoint. */
-  async commitMachine(checkpoint: Checkpoint, previous: string | null, machineId: string, authorize?: () => void, repoId?: string, save?: SaveSteps): Promise<Checkpoint> {
+   * repository's accepted checkpoint. `takesLargeFiles`: `RuntimeSnapshotCommitInputSchema`. */
+  async commitMachine(checkpoint: Checkpoint, previous: string | null, machineId: string, authorize?: () => void, repoId?: string, save?: SaveSteps, takesLargeFiles = false): Promise<Checkpoint> {
     const key = repositoryKey(this.repositories(), this.repositoryOf(repoId));
     // The first repository's publications keep the id and identity they had before repositories were named.
     const id = `${machineId}:${key ? `${key}:` : ''}${checkpoint.checkpointRef}:${checkpoint.worktreeCommit}`;
@@ -343,7 +346,7 @@ export class CloudFileStore {
       save?.mark('waited for the same save');
       return accepted;
     });
-    const publication = this.serialize(() => this.publishMachine(id, identity, checkpoint, previous, machineId, key, authorize, true, save)).finally(() => this.machineRunning.delete(id));
+    const publication = this.serialize(() => this.publishMachine(id, identity, checkpoint, previous, machineId, key, authorize, true, save, takesLargeFiles)).finally(() => this.machineRunning.delete(id));
     this.machineRunning.set(id, publication);
     return publication;
   }
@@ -467,7 +470,7 @@ export class CloudFileStore {
     }
     return null;
   }
-  private async publishMachine(id: string, identity: string, checkpoint: Checkpoint, previous: string | null, machineId: string, key: string, authorize?: () => void, allowReconcile = true, save?: SaveSteps): Promise<Checkpoint> {
+  private async publishMachine(id: string, identity: string, checkpoint: Checkpoint, previous: string | null, machineId: string, key: string, authorize?: () => void, allowReconcile = true, save?: SaveSteps, takesLargeFiles = false): Promise<Checkpoint> {
     save?.mark('queue');
     const saved = this.storage.sql.exec<{ input: string; pending: string | null; checkpoint: string | null }>('SELECT input,pending,checkpoint FROM runtime_machine_publications WHERE id=?', id).toArray()[0];
     if (saved && saved.input !== identity) throw new Error('Machine snapshot publication identity changed');
@@ -488,7 +491,7 @@ export class CloudFileStore {
       const base = previous === current?.worktreeCommit ? current : row ? RuntimeGitCheckpointSchema.parse(JSON.parse(row.checkpoint)) : null;
       if (current && (!previous || !base)) throw new Error('Snapshot publication has an unknown predecessor');
       if (!current && previous !== null) throw new Error('Initial snapshot publication requires a null predecessor');
-      pending = { checkpoint, previous, current, base, machineId, ...(key ? { repoId: key } : {}) };
+      pending = { checkpoint, previous, current, base, machineId, ...(key ? { repoId: key } : {}), ...(takesLargeFiles ? { takesLargeFiles } : {}) };
       this.storage.transactionSync(() => {
         authorize?.();
         const latest = this.checkpointOf(repo);
@@ -507,7 +510,7 @@ export class CloudFileStore {
           const reconciled = await this.reconcileAdvancedRef(repo, key, current, conflict.old, { kind: 'machine', id });
           if (reconciled && reconciled.worktreeCommit !== current.worktreeCommit) {
             // Re-plan once against the reconciled checkpoint (preserving original `base` for 3-way merge).
-            return await this.publishMachine(id, identity, checkpoint, previous, machineId, key, undefined, false, save);
+            return await this.publishMachine(id, identity, checkpoint, previous, machineId, key, undefined, false, save, takesLargeFiles);
           }
         }
       }
@@ -558,7 +561,11 @@ export class CloudFileStore {
     const { checkpoint, previous, current, base, machineId } = pending;
     const key = pending.repoId ?? '';
     const repo = this.repositoryOf(key || undefined);
-    const merged = this.published(await this.code.mergeSnapshot({ repository: artifactsRepositoryOf(this.repositories(), this.workspaceId, repo.repoId), workspaceId: this.workspaceId, previous: current ?? checkpoint, base: base ?? checkpoint, machine: checkpoint, forcePublication: current === null, planned: next => this.notePlanned('runtime_machine_publications', id, next), ...save }), pending.planned);
+    // A machine that installs each large file but its own deletes one only when somebody did.
+    const kept: { path: string; oid: string }[] = [];
+    const leftOut = pending.takesLargeFiles ? undefined : this.largeFiles.leftOut(key, machineId, id, (path, oid) => { kept.push({ path, oid }); });
+    const merged = this.published(await this.code.mergeSnapshot({ repository: artifactsRepositoryOf(this.repositories(), this.workspaceId, repo.repoId), workspaceId: this.workspaceId, previous: current ?? checkpoint, base: base ?? checkpoint, machine: checkpoint, forcePublication: current === null, planned: next => this.notePlanned('runtime_machine_publications', id, next), ...(leftOut ? { leftOut } : {}), ...save }), pending.planned);
+    if (kept.length) console.log(JSON.stringify({ event: 'left_out_large_files_kept', workspaceId: this.workspaceId, machineId, files: kept.map(file => file.path) }));
     // The step is named in the message: the provider's own errors ("An internal error occurred.") do not say which call failed.
     if (merged.isErr()) {
       const attemptId = `machine:${id}`;
@@ -573,6 +580,8 @@ export class CloudFileStore {
       if (accepted.worktreeCommit !== checkpoint.worktreeCommit && checkpoint.worktreeCommit !== current?.worktreeCommit) this.recordCommit(checkpoint, previous, key);
       this.enqueueRetention(accepted, current, key);
       this.enqueueRetention(checkpoint, current, key, `${machineId}:${checkpoint.checkpointRef}`);
+      this.largeFiles.note(key, current, accepted);
+      this.largeFiles.give(key, machineId, accepted, kept);
       this.store(repo, accepted);
       if (!key) this.storage.sql.exec('INSERT OR REPLACE INTO runtime_code_snapshot(singleton,checkpoint) VALUES(1,?)', JSON.stringify(accepted));
       // The path list is not moved here: the next reader catches it up from its own commit by a tree diff.

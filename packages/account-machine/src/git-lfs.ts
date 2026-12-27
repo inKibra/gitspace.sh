@@ -1,5 +1,5 @@
-import { lstat, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { createReadStream } from 'node:fs';
+import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createReadStream, type Stats } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
@@ -439,6 +439,79 @@ async function holdsPointer(root: string, path: string, object: GitLfsObject): P
   return pointer?.oid === object.oid && pointer.size === object.size;
 }
 
+async function standingFile(root: string, path: string): Promise<Stats | null> {
+  return lstat(resolve(root, path)).catch((error: unknown) => {
+    if (error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) return null;
+    throw error;
+  });
+}
+
+/** Whether the file at `path` is what a version has there as `entry`: that blob, or the payload of the LFS object it points to. */
+async function standsAs(root: string, path: string, entry: Entry, object: GitLfsObject | undefined, signal?: AbortSignal): Promise<boolean> {
+  const standing = await standingFile(root, path);
+  if (!standing?.isFile()) return false;
+  if (object && standing.size === object.size) {
+    const hash = createHash('sha256');
+    for await (const chunk of createReadStream(resolve(root, path), { signal })) hash.update(chunk);
+    if (hash.digest('hex') === object.oid) return true;
+  }
+  if (object && standing.size > 1024) return false;
+  return text(await git(root, ['hash-object', '--no-filters', '--', path], {}, undefined, signal)).trim() === entry.oid;
+}
+
+/** Which of `paths`, held back by some machine, this checkout holds back itself: something stands there that is not what
+ * the version `ref`, its last, has. The others it takes from a new version like any file: left out, they stand in Git
+ * here as deleted or changed back, and the next snapshot would do that to everybody. */
+export async function gitLfsHeldOf(root: string, ref: string, paths: readonly string[], signal?: AbortSignal): Promise<string[]> {
+  if (!paths.length) return [];
+  const entries = [...await tree(root, ref, signal)].filter(([path]) => paths.includes(path));
+  const version = new Map(entries), objects = new Map((await pointerFiles(root, entries, signal)).map(({ path, object }) => [path, object]));
+  const held: string[] = [];
+  for (const path of paths) {
+    const entry = version.get(path);
+    if (await standingFile(root, path) && !(entry && await standsAs(root, path, entry, objects.get(path), signal))) held.push(path);
+  }
+  return held;
+}
+
+/** Puts in place the large files of the version `ref`, this checkout's last, that never stood here: an install of a
+ * release before rc.145 left out each file any machine had held back. Git's index names such a file with no size or time,
+ * which it has of every file it once found as named. A missing one, or one still as an earlier version had it, takes the
+ * version's contents; anything else there is a change made here. Returns their paths. */
+export async function restoreLeftOutGitLfs(root: string, ref: string, signal?: AbortSignal): Promise<string[]> {
+  // `:<old mode> <mode> <index blob> <zeros> <status>`, then the path: every file whose size or time is not the index's.
+  const fields = text(await git(root, ['diff-files', '--raw', '--no-abbrev', '--no-renames', '-z'], {}, undefined, signal)).split('\0');
+  const differing = new Map<string, string>();
+  for (let at = 0; at + 1 < fields.length; at += 2) differing.set(fields[at + 1] ?? '', fields[at]?.split(' ')[2] ?? '');
+  if (!differing.size) return [];
+  const files = await pointerFiles(root, [...await tree(root, ref, signal)].filter(([path, entry]) => differing.get(path) === entry.oid), signal);
+  if (!files.length) return [];
+  const listed = text(await git(root, ['--literal-pathspecs', 'ls-files', '--debug', '-z', '--', ...files.map(file => file.path)], {}, undefined, signal));
+  // Each path, then lines of what the index knows of it.
+  const unseen = new Set([...listed.matchAll(/([^\0]+)\0((?: {2}[^\n]*\n)+)/gu)].filter(([, , known = '']) => /^ {2}mtime: 0:0$/mu.test(known) && /^ {2}size: 0\t/mu.test(known)).map(([, path]) => path));
+  const written: { path: string; oid: string }[] = [];
+  for (const { path, entry, object } of files) {
+    if (!unseen.has(path)) continue;
+    if (await standingFile(root, path)) {
+      if (await standsAs(root, path, entry, object, signal)) continue;
+      const raw = text(await git(root, ['--literal-pathspecs', 'log', '--format=', '--raw', '--no-abbrev', '--no-renames', '-m', '-z', ref, '--', path], {}, undefined, signal)).split('\0');
+      const blobs = [...new Set(raw.flatMap(field => field.startsWith(':') ? field.split(' ').slice(2, 4) : []))].filter(oid => oid !== entry.oid && !/^0+$/u.test(oid));
+      const known = await pointersIn(root, blobs, signal);
+      let earlier = false;
+      for (const oid of blobs) if (await standsAs(root, path, { ...entry, oid }, known.get(oid), signal)) { earlier = true; break; }
+      if (!earlier) continue;
+    }
+    const file = resolve(root, path), payload = await cached(root, object, signal);
+    await mkdir(dirname(file), { recursive: true });
+    // Without its contents here it stands as its pointer, which the next install fills in (`checkoutGitLfs`).
+    await writeFile(file, payload ? createReadStream(payload) : await git(root, ['cat-file', 'blob', entry.oid], {}, undefined, signal), { mode: entry.mode === '100755' ? 0o755 : 0o644 });
+    written.push({ path, oid: entry.oid });
+  }
+  await refreshIndexStat(root, written, signal);
+  if (written.length) console.info(JSON.stringify({ event: 'git_lfs_left_out_restored', files: written.map(file => file.path) }));
+  return written.map(file => file.path);
+}
+
 /** A local-only tree for patch preimages; hydrated payloads are never checkpoint parents. `standing`: the tree describes
  * the files now on disk, so one left as its pointer is that pointer, whether or not its payload has arrived since. */
 export async function gitLfsWorktreeTree(root: string, ref: string, otherRef: string, protectedPaths: readonly string[], standing: boolean, signal?: AbortSignal): Promise<string> {
@@ -515,6 +588,17 @@ async function refreshIndexStat(root: string, written: readonly { path: string; 
   }
   const paths = written.filter(file => indexed.get(file.path) === file.oid).map(file => file.path);
   if (paths.length) await git(root, ['update-index', '-q', '-z', '--stdin'], {}, paths.join('\0') + '\0', signal);
+}
+
+/** Lets Git's index know the size and time of the large files an install wrote, those of `ref` that `previous` has not:
+ * a file it knows, and only then misses, was deleted here (`restoreLeftOutGitLfs`). One changed since stays unknown. */
+export async function noteInstalledGitLfs(root: string, previous: string, ref: string, protectedPaths: readonly string[], signal?: AbortSignal): Promise<void> {
+  const before = await tree(root, previous, signal);
+  const files = await pointerFiles(root, [...await tree(root, ref, signal)].filter(([path, entry]) => before.get(path)?.oid !== entry.oid && !protectedPaths.includes(path)), signal);
+  if (!files.length) return;
+  const indexed = new Set(text(await git(root, ['--literal-pathspecs', 'ls-files', '-z', '--', ...files.map(file => file.path)], {}, undefined, signal)).split('\0'));
+  const paths = files.filter(file => indexed.has(file.path)).map(file => `${file.path}\0`).join('');
+  if (paths) await git(root, ['--literal-pathspecs', 'add', '--refresh', '--sparse', '--pathspec-from-file=-', '--pathspec-file-nul'], {}, paths, signal);
 }
 
 export async function gitLfsRestoreReceipt(root: string, action: 'read' | 'clear' | GitLfsRestored[]): Promise<GitLfsRestored[] | undefined> {

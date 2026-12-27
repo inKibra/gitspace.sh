@@ -75,7 +75,9 @@ message; nothing else stores them, and they exist exactly as long as those messa
 the messages drops the comments with them).
 
 1. **Stage.** A comment is written against an anchor and kept with the composer draft (a durable runtime document, so
-   it survives reloads and shows in every tab). It shows as a chip above the composer and a pill in the margin. A
+   it survives reloads and shows in every tab). Until it is staged, its words and place are kept in the browser it is
+   written in; one whose place is not on the screen stands above the message box, to be finished there
+   (`written-words.ts`). Staged, it shows as a chip above the composer and a pill in the margin. A
    chat comment goes on what the agent wrote since the newest message from a person (including one that only sends
    staged answers or comments) or the project agent: the **comment window**. Automated inputs (background job, PR or
    CI batch, machine, wake-up and watch notices; the hidden block-fix step) open turns inside the window, not a new
@@ -130,6 +132,11 @@ over a video's picture within a second of their moment.
 **Comments on text** (`viewer/CodeText.tsx`), a file's own or the source of a drawn one, are on `lines` of the exhibit
 `drive`, side `head`, without a blob id: the drive document names the version. The mark stands under the last line.
 
+**Comments on a repository file** are on the document `repo`: its `path` as Files names it and the head `commit` of its
+repository. Its places are `lines` of the exhibit `repo`, side `head` or `base`, with the file's blob id and the lines'
+`text`, or the entity `repo` for the whole file. `findLines` (`protocol-runtime/src/comments.ts`) says where the lines
+stand in another version, or that they stand nowhere. Every reader knows them; nothing writes one yet.
+
 ## 5. Typed blocks
 
 - `Requirement`: title, description (Markdown), status, evidence; drawn from the requirement row. The agent marks it
@@ -140,6 +147,13 @@ over a video's picture within a second of their moment.
 - `GuideSection`, exhibits: the Guide's section and exhibit records; exhibit diffs are computed on read as today.
 - `Sequence`, `Image`, `Video`, `CallDiff`, `StateFlow`, `SchemaDiff`, `MetricDelta`, `Timeline`, … join the
   `gitspace-ui` catalog (today they exist only in the private mock).
+
+### Pointing at a picture
+
+An `Image`'s `callouts` are the agent's, not a comment: one to five places in parts of the picture, each with a few
+words, held by the block alone. They are numbered as read, from top to bottom, and the viewer shows them at the version
+of the file the block shows (`viewer/callouts.tsx`). The agent finds a place by looking at the file; the `gitspace-ui`
+reference says how, and to leave out what it can't find.
 
 ### Media in messages
 
@@ -154,13 +168,14 @@ the file as it is now.
 - **What is kept:** `MediaPinsDoc` (`runtime-core/src/documents.ts`), a rewindable conversation document that forks as
   of the fork point: `{ [driveUrl]: 'sha256:…' }` per message, a person's by its request id, a reply by its model
   message's `timestamp`. A file that does not exist then is not pinned and stays live. Nothing can rebuild it: the
-  drive keeps no record of which version was current when.
+  drive keeps when each version was written, and not which one a message was looking at.
 - **Reading:** the transcript reader puts a message's pins on its event (`payload.pins`) and its row (`pins`); the
   page asks `inspector.artifacts.file` for `pins[url]` (or the current version without one), and a pinned image whose
   file has changed since shows an "updated since" mark that opens the file as it is now. Messages from before pins
   stay live.
 - **Drive cleanup:** any future removal of drive versions (old manifests' objects, superseded blobs) must keep every
-  version a `MediaPinsDoc` of any conversation names, or those messages lose what they showed.
+  version a `MediaPinsDoc` of any conversation names, or those messages lose what they showed. The viewer's **What
+  changed** reads the old lists too, and ends where they do.
 
 ## 6. Change Guide walkthrough
 
