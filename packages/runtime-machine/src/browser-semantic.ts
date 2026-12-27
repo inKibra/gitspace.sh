@@ -9,6 +9,16 @@ const Evaluation = z.object({ result: z.object({ value: z.unknown().optional(), 
 const Box = z.object({ model: z.object({ content: z.array(z.number()).length(8) }) });
 const KEY_CODES: Record<string, number> = { Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Space: 32 };
 
+/** Runs a command that needs a tab's active page, again for up to two seconds while Chrome refuses it for want of one:
+ * Chrome answers `Page.navigate` up to about a tenth of a second before the new page takes the old one's place. */
+export async function onActivePage<T>(command: () => Promise<T>): Promise<T> {
+  for (const until = Date.now() + 2_000;;) {
+    try { return await command(); }
+    catch (error) { if (Date.now() > until || !(error instanceof Error && error.message.includes('Not attached to an active page'))) throw error; }
+    await Bun.sleep(20);
+  }
+}
+
 /**
  * One click, fill or key press on a node, as a person makes it: the pointer at the node's center, typing into it
  * focused. Your Chrome's extension admits exactly this sequence for a single step. `current` is asked right before
@@ -98,7 +108,7 @@ export async function performBrowserAction(options: { tab: BrowserSemanticTab; a
           let data = '';
           const initialScale = Math.min(1, 1280 / viewport.width, 1280 / viewport.height);
           for (const scale of [initialScale, initialScale / 2, initialScale / 4]) {
-            data = z.object({ data: z.string().max(8_000_000) }).parse(await send('Page.captureScreenshot', { format: 'jpeg', quality: 60, captureBeyondViewport: false, clip: { x: 0, y: 0, width: viewport.width, height: viewport.height, scale } })).data;
+            data = z.object({ data: z.string().max(8_000_000) }).parse(await onActivePage(() => send('Page.captureScreenshot', { format: 'jpeg', quality: 60, captureBeyondViewport: false, clip: { x: 0, y: 0, width: viewport.width, height: viewport.height, scale } }))).data;
             if (Buffer.byteLength(data, 'base64') <= BROWSER_IMAGE_BYTES) break;
           }
           if (Buffer.byteLength(data, 'base64') > BROWSER_IMAGE_BYTES) throw new Error('Browser screenshot exceeds image limit');

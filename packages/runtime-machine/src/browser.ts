@@ -14,7 +14,7 @@ import { BrowserEffectUncertain } from './browser-cdp.js';
 import { BrowserConnection, CdpEvent } from './browser-cdp.js';
 import type { RuntimeBrowserRelay, RuntimeBrowserRelayChannel } from './browser-relay-transport.js';
 import { BrowserOutputStore, boundedText } from './browser-output.js';
-import { performBrowserAction } from './browser-semantic.js';
+import { onActivePage, performBrowserAction } from './browser-semantic.js';
 import { attachBrowserServiceForward, type BrowserServiceAccess } from './browser-service-forward.js';
 import { BrowserServicePolicy } from './browser-service-policy.js';
 import { CAPTURE_SCREENCAST, ScreencastRecorder } from './browser-screencast.js';
@@ -384,7 +384,7 @@ export class MachineBrowser {
     try {
       const viewport = LayoutMetrics.parse(await tab.channel.send('Page.getLayoutMetrics', {}, tab.sessionId)).cssVisualViewport;
       const clip = { x: viewport.pageX, y: viewport.pageY, width: viewport.clientWidth, height: viewport.clientHeight, scale: Math.min(1, PREVIEW_WIDTH / viewport.clientWidth) };
-      const { data } = z.object({ data: z.string() }).parse(await tab.channel.send('Page.captureScreenshot', { format: 'jpeg', quality: 50, captureBeyondViewport: false, clip }, tab.sessionId));
+      const { data } = z.object({ data: z.string() }).parse(await onActivePage(() => tab.channel.send('Page.captureScreenshot', { format: 'jpeg', quality: 50, captureBeyondViewport: false, clip }, tab.sessionId)));
       if (data.length > 600_000) return none('This tab’s preview is too large');
       return { targetId, capturedAt: new Date().toISOString(), image: { mediaType: 'image/jpeg', data }, reason: null };
     } catch {
@@ -418,7 +418,7 @@ export class MachineBrowser {
     });
     this.captures.set(captureId, { projectId: dispatch.projectId, workspaceId: dispatch.workspaceId, tab, files, directory, file, recorder, unsubscribe });
     setTimeout(() => { void this.captureStop(captureId, 'The capture reached 30 minutes').catch(() => {}); }, 30 * 60_000).unref();
-    try { await tab.channel.send('Page.startScreencast', CAPTURE_SCREENCAST, tab.sessionId); }
+    try { await onActivePage(() => tab.channel.send('Page.startScreencast', CAPTURE_SCREENCAST, tab.sessionId)); }
     catch (error) { await this.captureStop(captureId).catch(() => {}); this.captures.delete(captureId); throw error; }
     return { page: { url: page.url.slice(0, 8192), title: page.title.slice(0, 500) }, startedAt };
   }

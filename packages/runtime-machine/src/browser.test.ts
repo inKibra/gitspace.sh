@@ -9,6 +9,7 @@ import { RuntimeBrowserArgumentsSchema, type RuntimeBrowserArguments, type Runti
 import type { RuntimeBrowserRelay, RuntimeBrowserRelayChannel } from './browser-relay-transport.js';
 import type { LocalAttachment } from './journal.js';
 import { BrowserEffectUncertain } from './browser-cdp.js';
+import { onActivePage } from './browser-semantic.js';
 import * as identities from '../../supervisor/src/process-identity.js';
 
 class Relay implements RuntimeBrowserRelay {
@@ -56,6 +57,13 @@ class Relay implements RuntimeBrowserRelay {
   async revoke(id: string) { for (const [targetId, entry] of this.channels) if (entry.grant.body.groupId === id) this.channels.delete(targetId); }
 }
 const local = { rootPath: '/tmp' } as LocalAttachment;
+test('a command that needs the active page is asked again while a new page takes its place, and no other failure is', async () => {
+  let asked = 0;
+  expect(await onActivePage(async () => { if (++asked < 4) throw new Error('Not attached to an active page'); return 'a picture'; })).toBe('a picture');
+  expect(asked).toBe(4);
+  await expect(onActivePage(async () => { asked++; throw new Error('Internal error'); })).rejects.toThrow('Internal error');
+  expect(asked).toBe(5);
+});
 test('signed relay commands enforce identity, stable document refs, redaction, bounds and revoke', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'browser-test-')), authority = await browserTestAuthority(), relay = new Relay();
   const browser = new MachineBrowser({ directory, enabled: true, relay, verifyAuthorization: authority.verifyAuthorization });

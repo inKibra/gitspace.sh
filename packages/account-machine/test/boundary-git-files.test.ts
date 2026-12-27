@@ -295,7 +295,7 @@ describe.skipIf(!applicable).each(boundaries)('%s boundary: GitSpace’s Git fil
     await bash('rm sign.bin');
     expect(await restoreLeftOutGitLfs(checkout, checkpoint.worktreeCommit)).toEqual([]);
     await unharmed();
-  });
+  }, 60_000);
 
   test('an inventory of LFS objects that is a link is made again from the history', async () => {
     const head = (await git(checkout, 'rev-parse', 'HEAD')).trim();

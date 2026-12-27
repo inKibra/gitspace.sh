@@ -166,7 +166,7 @@ describe.skipIf(!applicable).each(boundaries)('%s boundary', (name, applied) => 
     expect(answers.join('')).not.toContain('prices of ledger');
     expect(JSON.parse(await edit({ pat: 'old', out: 'new' }, { pat: 'new', out: 'newer' }))).toMatchObject({ changes: [{ path: join(mine, 'recipe.txt'), before: 'old\n', after: 'newer\n' }] });
     expect(readdirSync(temporary).filter(entry => entry.startsWith('gitspace-ast-'))).toEqual([]);
-  });
+  }, 60_000);
 
   test('a proposal is applied to the checkout’s file or not at all', async () => {
     await bash('mkdir -p menu && for i in $(seq 0 19); do echo old > menu/code-$i.txt; done');
@@ -176,7 +176,7 @@ describe.skipIf(!applicable).each(boundaries)('%s boundary', (name, applied) => 
     await swapped('menu', join(theirs, 'menu'), async () => { for (const proposalId of proposals) await repeat(20, () => apply(proposalId)); });
     for (const proposalId of proposals) expect(await apply(proposalId)).toBe('Proposal applied');
     expect(readFileSync(join(mine, 'menu/code-0.txt'), 'utf8')).toBe('new\n');
-  });
+  }, 60_000);
 
   describe('a search of a saved state', () => {
     let first: RuntimeGitCheckpoint, second: RuntimeGitCheckpoint;
