@@ -5,6 +5,7 @@
 import type { WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
 import type { WaitingItem, WorkspacePhase } from '@gitspace/protocol-workspace';
 import { fresh, handleRequests, putOff, roleAllows, secretOf, workspaceItems, type InboxSources, type Scope } from '../inbox/model.js';
+import { reviewStands } from '../review-stands.js';
 import type { LinkedPullRequest } from '../sidebar/project-graph.js';
 
 /** The groups, in the order the list shows them. `older`: an agent's turn that ended more than two weeks ago; `later`:
@@ -14,10 +15,10 @@ export type WaitGroup = (typeof WAIT_GROUPS)[number];
 
 /** A workspace in the list. `workspaceId`: null for a project's own agent; `key`: its workspace's id, or its project's.
  * `quoted`: `why` is the agent's last words. `more`: open items besides the one `why` names. `stale`: it has waited
- * longer than the Board's number counts. `question`: the card to open the workspace at; `environment`: open its
- * Environment panel instead. `archivable`: everything it was for is merged. `until`: when it comes back from `later`,
- * should nothing about it change before; null for no time. `automation`: whose message led to the question `why` names,
- * in a turn no person started. */
+ * longer than the Board's number counts. `question`: the card to open the workspace at; `panel`: what to open instead,
+ * its Environment or what there is to review. `archivable`: everything it was for is merged. `until`: when it comes back
+ * from `later`, should nothing about it change before; null for no time. `automation`: whose message led to the question
+ * `why` names, in a turn no person started. */
 export type WaitRow = {
   key: string;
   name: string;
@@ -32,7 +33,7 @@ export type WaitRow = {
   holdsUp: readonly string[];
   since: string | null;
   question: string | null;
-  environment: boolean;
+  panel: 'environment' | 'review' | null;
   archivable: boolean;
   until: string | null;
   automation: string | null;
@@ -95,6 +96,7 @@ export function waitRows(sources: InboxSources, pullsOf: PullsOf, scope: Scope, 
   const items = Map.groupBy(workspaceItems(sources, scope, now), (entry) => entry.workspaceId);
   const scripts = waitingScripts(sources).byWorkspace;
   const requests = Map.groupBy(handleRequests(sources, scope, now), ({ workspaceId }) => workspaceId), later = putOff(sources, now);
+  const reviews = new Map(sources.reviews.map((review) => [review.workspaceId, review]));
   const holdsUp = new Map<string, string[]>();
   for (const workspace of directory.workspaces) for (const on of workspace.relations?.dependsOn ?? []) holdsUp.set(on, [...holdsUp.get(on) ?? [], workspace.name]);
   const rows: WaitRow[] = [];
@@ -104,13 +106,13 @@ export function waitRows(sources: InboxSources, pullsOf: PullsOf, scope: Scope, 
     // An approval several workspaces may wait on, and a missing secret, are cards under the list, each once.
     const open = (items.get(key) ?? []).map(({ item }) => item).filter((item) => item.kind !== 'lifecycle-approval' && secretOf(item) === null);
     const submitted = scripts.get(key) ?? [], asked = requests.get(key) ?? [], aside = later.get(key);
-    const base = { key, name: place.name, projectId: place.projectId, workspaceId: place.workspaceId, quoted: false, more: 0, stale: false, holdsUp: holdsUp.get(key) ?? [], since: row.since, question: null, environment: false, archivable: false, until: null, automation: null };
+    const base = { key, name: place.name, projectId: place.projectId, workspaceId: place.workspaceId, quoted: false, more: 0, stale: false, holdsUp: holdsUp.get(key) ?? [], since: row.since, question: null, panel: null, archivable: false, until: null, automation: null };
     const add = (waits: WaitRow): void => { rows.push(aside ? { ...waits, group: 'later', until: aside.until } : waits); };
     const more = open.length + submitted.length + asked.length - 1;
     const first = open.find((item) => item.kind !== 'setup-failed' && 'conversation' in item && item.conversation.agent === null) ?? open[0];
     if (first) {
       // One request keeps a workspace among what the Board counts, however long the rest has waited.
-      add({ ...base, group: 'needs', why: asks(first), more, since: first.since, stale: !asked.length && open.every((item) => !fresh(item.since, now)), question: hasCard(first) ? first.key : null, environment: first.kind === 'setup-failed', automation: first.kind === 'ask' ? first.automation?.name ?? null : null });
+      add({ ...base, group: 'needs', why: asks(first), more, since: first.since, stale: !asked.length && open.every((item) => !fresh(item.since, now)), question: hasCard(first) ? first.key : null, panel: first.kind === 'setup-failed' ? 'environment' : null, automation: first.kind === 'ask' ? first.automation?.name ?? null : null });
       return;
     }
     const script = submitted[0];
@@ -121,6 +123,11 @@ export function waitRows(sources: InboxSources, pullsOf: PullsOf, scope: Scope, 
     const request = asked[0];
     if (request) {
       add({ ...base, group: 'needs', why: `${request.requester.name} asks for the handle${request.note ? `: “${line(request.note)}”` : ''}`, more, since: request.createdAt });
+      return;
+    }
+    const review = place.phase === 'ship' ? undefined : reviews.get(key);
+    if (review?.people.some(({ principalId, said }) => principalId === viewer && said === null)) {
+      add({ ...base, group: 'review', why: `${review.askedBy.name} asks you to look at ${review.fileCount} ${review.fileCount === 1 ? 'file' : 'files'}`, since: review.askedAt, panel: 'review' });
       return;
     }
     // Blue: the agent ended its turn.
@@ -135,8 +142,8 @@ export function waitRows(sources: InboxSources, pullsOf: PullsOf, scope: Scope, 
     }
     const old = row.since !== null && now - Date.parse(row.since) > OLDER_AFTER_MS;
     const failing = pulls.find(({ state, checks }) => (state === 'open' || state === 'draft') && checks === 'failing');
-    if (place.phase === 'review') add({ ...base, group: old ? 'older' : 'review', ...failing ? { why: `A check fails on #${failing.number}` } : { why: row.preview, quoted: true } });
-    else add({ ...base, group: old ? 'older' : 'turn', why: row.preview, quoted: true });
+    const stands = failing && place.phase === 'review' ? `A check fails on #${failing.number}` : review ? reviewStands(review.people.filter(({ principalId }) => principalId !== viewer)) : null;
+    add({ ...base, group: old ? 'older' : place.phase === 'review' ? 'review' : 'turn', ...stands === null ? { why: row.preview, quoted: true } : { why: stands } });
   };
   for (const project of directory.projects) {
     if (project.archivedAt !== null || project.lifecycle === 'deleting' || scope !== null && !scope.has(project.id)) continue;

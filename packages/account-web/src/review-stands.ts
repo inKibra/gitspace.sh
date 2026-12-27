@@ -1,0 +1,14 @@
+import type { ReviewDecision } from '@gitspace/protocol/rpc-contract';
+
+/** "Theo", "Theo and Mina", "Theo, Mina and Sam", by first names. */
+export function firstNames(people: readonly { name: string }[]): string {
+  const names = people.map(({ name }) => name.split(/\s+/u)[0] ?? name);
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names.join('');
+}
+
+/** Where a review stands, for whoever isn't asked themself: who wants changes, else who still has to look, else who said
+ * LGTM. Null when nobody is asked and nobody said anything. */
+export function reviewStands(people: readonly { name: string; said: ReviewDecision | null }[]): string | null {
+  const by = Map.groupBy(people, ({ said }) => said), changes = by.get('changes'), waiting = by.get(null), lgtm = by.get('lgtm');
+  return changes ? `${firstNames(changes)} ${changes.length === 1 ? 'wants' : 'want'} changes` : waiting ? `Waits for ${firstNames(waiting)}` : lgtm ? `LGTM from ${firstNames(lgtm)}` : null;
+}

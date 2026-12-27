@@ -23,6 +23,7 @@ const NEEDS_YOU = 'inbox:needs-you';
 /** A changed inference profile may stop work, or let it go on. */
 const needsYouSource = liveState(NEEDS_YOU, [accountLiveKey('needs-you'), accountLiveKey('inference')], signal => rpcClient.needsYou.list({ signInLinks: true }, { signal }));
 const NOTHING_WAITS: InboxSources['needsYou'] = { items: [], notices: [], settings: [], unread: [] };
+const NO_REVIEWS: InboxSources['reviews'] = [];
 /** Reads again what needs the viewer, after they dealt with some of it here. */
 export function useRefreshNeedsYou(): () => Promise<void> {
   const owner = useSynchronizationOwner();
@@ -35,6 +36,7 @@ export function useNeedsYouRead(): 'read' | 'reading' | 'failed' {
   return value !== undefined ? 'read' : transportError ? 'failed' : 'reading';
 }
 const waitsSource = liveState('inbox:waits', [accountLiveKey('waits')], signal => rpcClient.needsYou.workspaces({}, { signal }));
+const reviewsSource = liveState('inbox:reviews', [accountLiveKey('waits')], signal => rpcClient.workspace.review.list({}, { signal }));
 
 /** Machines whose offline row the person dismissed, kept in this browser until the machine is online again. */
 const DISMISSED_KEY = 'gitspace.inbox.dismissed-machines';
@@ -68,6 +70,7 @@ export function InboxProvider({ children }: { children: ReactNode }) {
   const incidents = useSynchronizedResource('inbox:storage-incidents', incidentsSource).value;
   const needsYou = useSynchronizedResource(NEEDS_YOU, needsYouSource).value;
   const waits = useSynchronizedResource('inbox:waits', waitsSource).value;
+  const reviews = useSynchronizedResource('inbox:reviews', reviewsSource).value;
   const projectIds = (directory?.projects ?? []).filter(project => project.archivedAt === null && project.lifecycle === 'active').map(project => project.id).sort();
   const resource = `inbox:issues:${projectIds.join(',')}`;
   const topicsSource = useMemo(() => liveState(resource, projectIds.map(projectId => projectLiveKey(projectId, 'chatter')), async signal => {
@@ -85,8 +88,8 @@ export function InboxProvider({ children }: { children: ReactNode }) {
   const managesStorage = viewer !== null && whyAccount(viewer.accountRole, 'account.resources') === null;
   const sponsors = useHandle()?.sponsors ?? NO_SPONSORS;
   const value = useMemo((): InboxSources => ({
-    rows, directory, incidents: incidents ?? [], topics: new Map(topics ?? []), dismissedMachines: dismissed, viewer: principalId, managesStorage, needsYou: needsYou ?? NOTHING_WAITS, waits: waits ?? null, sponsors,
-  }), [rows, directory, incidents, topics, dismissed, principalId, managesStorage, needsYou, waits, sponsors]);
+    rows, directory, incidents: incidents ?? [], topics: new Map(topics ?? []), dismissedMachines: dismissed, viewer: principalId, managesStorage, needsYou: needsYou ?? NOTHING_WAITS, waits: waits ?? null, reviews: reviews ?? NO_REVIEWS, sponsors,
+  }), [rows, directory, incidents, topics, dismissed, principalId, managesStorage, needsYou, waits, reviews, sponsors]);
   return createElement(InboxSourcesContext.Provider, { value }, children);
 }
 

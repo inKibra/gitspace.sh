@@ -142,7 +142,7 @@ export function LiveInspector({
   onGenerateChangeGuide?: () => Promise<void>;
   runtimeAvailable: boolean;
   onAskAgent?: (text: string) => Promise<void>;
-  initialView?: 'environment' | 'browser' | 'goal';
+  initialView?: 'environment' | 'browser' | 'goal' | 'review';
   resourceRequest?: ViewRequest;
   runtimeContext: RuntimeInspectorContext;
 }) {
@@ -156,6 +156,8 @@ export function LiveInspector({
   const artifactCatalog = useResultQuery(rpcClient.inspector.artifacts.list, request);
   const [secondaryQueries, setSecondaryQueries] = useState({ repository: false, journal: false, threads: false });
   const [repositoryMode, setRepositoryMode] = useState<RepositoryMode>('current');
+  // Without a Review Guide, what there is to review are the files that differ from the base.
+  useEffect(() => { if (initialView === 'review') setRepositoryMode('base'); }, [initialView]);
   // Keyed by what the reads request. The cloud answers them whichever cache is attached (`possessedBy`):
   // a key the requests ignore would block their still-current cached values until reload.
   const readKey = JSON.stringify([projectId, spaceId, generation]);
@@ -285,7 +287,7 @@ export function LiveInspector({
     overview={overviewValue}
     runtimeAvailable={runtimeAvailable}
     waitingScripts={waitingScripts(runtimeContext.snapshot.questions)}
-    initialView={initialView}
+    initialView={initialView === 'review' ? overviewValue.changeGuide ? 'guide' : 'files' : initialView}
     resourceRequest={resourceRequest}
     guideSection={runtimeContext.guideSection}
     driveFocus={runtimeContext.driveFocus}

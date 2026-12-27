@@ -51,7 +51,7 @@ function account(specs: readonly Spec[], role: ProjectRole = DEFAULT_PROJECT_ROL
   }));
   const places = specs.filter((spec) => spec.id !== (spec.project ?? 'storefront'));
   const sources: InboxSources = {
-    rows, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: ME, managesStorage: false, sponsors: new Map(), needsYou: { items: [], notices: [], settings: [], unread: [] }, waits: { requests: [], later: [] },
+    rows, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: ME, managesStorage: false, sponsors: new Map(), needsYou: { items: [], notices: [], settings: [], unread: [] }, waits: { requests: [], later: [] }, reviews: [],
     directory: {
       projects: ids.map((id) => ({ id, name: names[id] ?? id, lifecycle: 'active', repositoryReference: null, baseBranch: 'main', role: null, source: null, revision: 1, remote: null, archivedAt: null, updatedAt: stamp, viewerRole: { id: role.id, name: role.name, allowed: [...role.allowed] } })),
       workspaces: places.map((spec) => ({ id: spec.id, projectId: spec.project ?? 'storefront', name: spec.id, branch: spec.id, phase: spec.phase ?? 'code', kind: 'worktree', sourceKind: 'base', sourceRef: '', sourceCommit: null, lifecycle: 'active', goalId: null, revision: 1, remote: null, archivedAt: null, createdAt: stamp, updatedAt: stamp, cloudRuntime: true, relations: { dependsOn: spec.dependsOn ?? [], relatedTo: [], stackedOn: null } })),
@@ -301,6 +301,27 @@ it('lists who asks for a handle where the workspace waits, counted, until the re
   // Its row stays only while its workspace is open.
   expect(row('prices').textContent).toContain('Waits no longer');
   expect(needsNumber()).toBe('2');
+});
+
+it('lists a workspace under Review for whoever is asked to look, opening what there is to look at, and says the holder where it stands', async () => {
+  const review = (askedBy: string, people: readonly { principalId: string; name: string; said: 'lgtm' | 'changes' | null }[]) => ({ workspaceId: 'prices', projectId: 'storefront', version: 1, askedBy: { principalId: askedBy, name: askedBy === ME ? 'Maya' : 'Theo' }, askedAt: ago(10), fileCount: 9, people });
+  const asked = account([{ id: 'prices', holders: ['theo'], color: 'green' }]);
+  await show('/board', { ...asked, sources: { ...asked.sources, reviews: [review('theo', [{ principalId: ME, name: 'Maya', said: null }])] } });
+  expect(rows('Review')).toEqual(['prices']);
+  expect(row('prices').textContent).toContain('Theo asks you to look at 9 files');
+  await act(() => row('prices').querySelector<HTMLElement>('button')!.click());
+  expect(open()).toBe('prices');
+  expect(new URL(window.location.href).searchParams.get('panel')).toBe('review');
+
+  const mine = (said: 'lgtm' | 'changes' | null): Account => {
+    const next = account([{ id: 'prices', holders: [ME], phase: 'review' }]);
+    return { ...next, sources: { ...next.sources, reviews: [review(ME, [{ principalId: 'theo', name: 'Theo Lind', said }])] } };
+  };
+  for (const [said, words] of [[null, 'Waits for Theo'], ['changes', 'Theo wants changes'], ['lgtm', 'LGTM from Theo']] as const) {
+    await show('/board', mine(said));
+    expect(rows('Review')).toEqual(['prices']);
+    expect(row('prices').textContent).toContain(words);
+  }
 });
 
 it('gives an automation’s question in a free workspace to whoever set it up, and to the Leads when they are gone', async () => {

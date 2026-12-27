@@ -3641,11 +3641,11 @@ export const REVIEW_FILES_SHOWN = 500;
  * A workspace's review. A version is a set of commits, each repository's head against its base, taken when a holder asks;
  * null before the first. `people`: whom the holder asks now (`asked`), and whoever else said something of this version;
  * `said` is null for those still to look, also when they said something of an earlier version. `ownFiles`: how many of the
- * version's files became what they are while that person held the handle; what they say doesn't count for those. `here`:
- * they can still open the workspace; what somebody who can't said holds nothing up. A `changes` is also the workspace
- * note `noteId`. `changed`: files whose change is another than in the version, or that it doesn't have (without a version:
- * every changed file); null when the commits could not be compared, `problem` saying why. `uncommitted`: files with
- * changes no commit has, which no version has either.
+ * version's files became what they are while that person held the handle (`yours`: while the caller did); what they say
+ * doesn't count for those. `here`: they can still open the workspace; what somebody who can't said holds nothing up. A
+ * `changes` is also the workspace note `noteId`. `changed`: files whose change is another than in the version, or that it
+ * doesn't have (without a version: every changed file); null when the commits could not be compared, `problem` saying
+ * why. `uncommitted`: files with changes no commit has, which no version has either.
  */
 export const WorkspaceReviewCodec = wire.object({
   workspaceId: wire.string,
@@ -3659,6 +3659,7 @@ export const WorkspaceReviewCodec = wire.object({
     principalId: wire.string, name: wire.string, asked: wire.boolean, here: wire.boolean, ownFiles: wire.integer({ min: 0 }),
     said: wire.nullable(wire.object({ decision: ReviewDecisionCodec, at: wire.string, note: wire.nullable(wire.string), noteId: wire.nullable(wire.string), via: wire.nullable(wire.string) })),
   })),
+  yours: wire.integer({ min: 0 }),
   changed: wire.nullable(wire.integer({ min: 0 })),
   uncommitted: wire.integer({ min: 0 }),
   problem: wire.nullable(wire.string),

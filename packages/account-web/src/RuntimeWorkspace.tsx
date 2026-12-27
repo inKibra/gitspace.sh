@@ -34,6 +34,7 @@ import { useHandle, useHandleHolders } from './handle.js';
 import { useTakeFree } from './take-free.js';
 import { HandleRequestsMenu, HandleStrip } from './handle-requests.js';
 import { HeldBy, LiveNotesProvider, NoteBar, NotesStrip } from './notes.js';
+import { ReviewStrip } from './ReviewStrip.js';
 import type { ViewRequest } from './viewer/live-view.js';
 import type { WorkspaceTerminalMachine } from './WorkspaceTerminals.js';
 import type { RuntimeSessionCommand, SessionControlView } from '@gitspace/protocol-runtime/session-controls';
@@ -66,7 +67,7 @@ export interface RuntimeInspectorContext {
   /** Adds `text` to the end of the chat composer's draft for you to finish and send; absent until the draft is loaded. */
   onCompose?: (text: string) => void;
   onSetRelations?: GitSpaceShellProps['onSetWorkspaceRelations'];
-  initialView?: 'environment' | 'browser' | 'goal';
+  initialView?: 'environment' | 'browser' | 'goal' | 'review';
   resourceRequest?: ViewRequest;
   /** Open the Review Guide at the section of this guide entity (a block or a comment in the chat asked to). */
   guideSection?: { entity: string; serial: number };
@@ -447,7 +448,7 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
       renderInspector={(onClose, initialView, resourceRequest, openTerminal, guideSection, driveFocus, outsideTranscript) => props.renderInspector({ snapshot, conversationId, sessionId: value?.sessionId ?? conversationId ?? null, controls: value, providers: reads.providers.value, turns, scope: scope.workspace, workspaces: scope.workspaces, onClose, onAskAgent: ask, onCompose: draft ? text => { const current = draft.snapshot ? draft.snapshot().text : draft.text; draft.onChange(/\S$/u.test(current) ? `${current} ${text}` : `${current}${text}`); } : undefined, onSetRelations: relationsEditable ? setRelations : undefined, initialView, resourceRequest, guideSection, driveFocus, outsideTranscript, onOpenTerminal: (machineId, name) => { selectTerminalMachine(machineId); openTerminal(name); } })}
       chatter={<LiveChatter projectId={inspection.project.id} projectName={inspection.project.name} workspaceId={identity.workspaceId} workspaces={scope.workspaces.filter(workspace => workspace.closedAt === null).map(({ id, name }) => ({ id, name }))} onOpenWorkspace={props.onSelectWorkspace} />}
       handle={<HandleRequestsMenu projectId={inspection.project.id} projectName={inspection.project.name} workspaceId={identity.workspaceId} workspaceName={scope.workspace.name} />}
-      strip={<HandleStrip workspaceId={identity.workspaceId} workspaceName={scope.workspace.name} />}
+      strip={<><HandleStrip workspaceId={identity.workspaceId} workspaceName={scope.workspace.name} />{scope.workspace.closedAt === null ? <ReviewStrip projectId={identity.projectId} workspaceId={identity.workspaceId} phase={scope.workspace.phase} /> : null}</>}
       notes={<NotesStrip workspaceId={identity.workspaceId} />}
       noteBar={writing ? <NoteBar workspaceId={identity.workspaceId} workspaceName={scope.workspace.name} /> : undefined}
       heldBy={<HeldBy workspaceId={identity.workspaceId} workspaceName={scope.workspace.name} />}

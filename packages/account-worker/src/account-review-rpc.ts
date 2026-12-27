@@ -62,6 +62,7 @@ export function reviewCloudProcedures(env: Env, userId: string, deviceId: string
     ]);
     const team = new Map(people.map((person) => [person.principalId, person])), inProject = new Set(members.map((member) => member.principalId));
     const nameOf = (principalId: string): string => team.get(principalId)?.displayName ?? team.get(principalId)?.email ?? principalId;
+    const ownFiles = (principalId: string): number => version?.files.filter((file) => file.heldBy.includes(principalId)).length ?? 0;
     return {
       workspaceId: place.identity.workspaceId,
       version: version && {
@@ -72,12 +73,12 @@ export function reviewCloudProcedures(env: Env, userId: string, deviceId: string
       people: (summary?.people ?? []).map(({ principalId }) => {
         const person = team.get(principalId), mark = marks.find((one) => one.principalId === principalId);
         return {
-          principalId, name: nameOf(principalId), asked: asked.includes(principalId), ownFiles: version?.files.filter((file) => file.heldBy.includes(principalId)).length ?? 0,
+          principalId, name: nameOf(principalId), asked: asked.includes(principalId), ownFiles: ownFiles(principalId),
           here: person?.status === 'active' && (person.accountRole === 'owner' || inProject.has(principalId)),
           said: mark ? { decision: mark.decision, at: mark.at, note: mark.note, noteId: mark.noteId, via: mark.via } : null,
         };
       }),
-      ...now, uncommitted,
+      yours: ownFiles(viewer.principalId), ...now, uncommitted,
     };
   };
   const via = async (): Promise<string | null> => {
