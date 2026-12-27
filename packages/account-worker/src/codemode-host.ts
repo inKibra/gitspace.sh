@@ -24,6 +24,7 @@ import {
 import { accountObject } from './account-objects.js';
 import type { ProfileModels } from '@gitspace/runtime-core/inference';
 import type { InferenceProfile } from '@gitspace/protocol/inference';
+import { WorkspaceActSchema, type WorkspaceAct } from '@gitspace/protocol/workspace-acts';
 import { ValueChangeSchema, type ReadValue, type ValueChange, type WriteOutcome } from './workspace-data.js';
 import type { WorkspacesAsData } from './workspaces-as-data.js';
 
@@ -488,6 +489,8 @@ export interface CodemodeHostServices {
   machines?(): Promise<unknown>;
   /** The open workspaces of `grant`, as an automation's `ctx.gitspace.workspaces()` or a route that shows them reads them. */
   workspaces?(grant: CodemodeWorkspacesGrant): Promise<WorkspacesAsData>;
+  /** Does something to a workspace, as an automation's `ctx.gitspace.act()`. */
+  act?(act: WorkspaceAct): Promise<{ workspaceId?: string }>;
   /** The values of the workspace the grant is for (`WorkspaceDataStore`), written in the name of who runs the script. */
   data?: {
     read(names: readonly string[]): Promise<Record<string, ReadValue>>;
@@ -689,6 +692,15 @@ export async function executeCodemodeUnit(params: ExecuteCodemodeUnitInput): Pro
       });
     }
 
+    act(asked: unknown) {
+      return runCap('ctx.gitspace.act', 'act', false, async () => {
+        const act = WorkspaceActSchema.parse(asked);
+        if (!allow.gitspace?.act?.includes(act.act)) throw new Error(`"${act.act}" is not granted by allow.gitspace.act`);
+        if (!params.services.act) throw new Error('This script does nothing to workspaces: an app\'s button or an automation does');
+        return params.meta.dryRun ? {} : params.services.act(act);
+      });
+    }
+
     workspaces() {
       return runCap('ctx.gitspace.workspaces', 'workspaces', false, async () => {
         const grant = allow.gitspace?.workspaces;
@@ -792,7 +804,7 @@ export default class Sandbox extends WorkerEntrypoint {
         listCheckRuns: ref => unwrap(cap.github('listCheckRuns', ref)),
       }),
       board: () => unwrap(cap.board()),
-      gitspace: Object.freeze({ machines: () => unwrap(cap.machines()), workspaces: () => unwrap(cap.workspaces()) }),
+      gitspace: Object.freeze({ machines: () => unwrap(cap.machines()), workspaces: () => unwrap(cap.workspaces()), act: (act, input) => unwrap(cap.act({ ...input, act })) }),
       data: Object.freeze({
         get: async name => (await unwrap(cap.dataRead([name])))[name].value,
         set: async (name, value) => { await unwrap(cap.dataWrite([{ name, value: value ?? null, revision: null }])); return value; },

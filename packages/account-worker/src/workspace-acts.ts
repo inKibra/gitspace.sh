@@ -3,9 +3,10 @@
 // meet everywhere else, with its audit row.
 import { parse, stringify } from 'devalue';
 import { z } from 'zod';
+import type { AccountRole } from '@gitspace/protocol/teams';
 import type { WorkspaceAct, WorkspaceActName } from '@gitspace/protocol/workspace-acts';
 import { readRpcEnvelope } from '@gitspace/protocol/rpc-envelope';
-import { answerAdmitted, deviceRefusal, type Caller } from './account-cloud-rpc.js';
+import { answerAdmitted, deviceRefusal, personCaller, type Caller } from './account-cloud-rpc.js';
 import { accountObject } from './account-objects.js';
 
 const CONTENT_TYPE = 'application/result-rpc+devalue; sv=1';
@@ -23,8 +24,10 @@ async function callOf(env: Env, caller: Caller, projectId: string, act: Workspac
     return { path: 'workspace.create', input: { projectId, name: act.name, branch: `${slug}-${crypto.randomUUID().slice(0, 4)}`, sourceKind: 'base', sourceRef: '', prompt: act.message, ...(act.phase ? { phase: act.phase } : {}) } };
   }
   const { workspaceId } = act;
+  if (workspaceId === undefined) throw new Error('Name the workspace whose agent gets the message');
   const workspace = await accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${projectId}`).getWorkspace(workspaceId);
-  if (workspace?.kind !== 'worktree') throw new Error('No workspace of this project has this id');
+  // An app of the project agent's own workspace, whose id is the project's, may message that agent.
+  if (workspace?.kind !== 'worktree' && !(act.act === 'message' && workspaceId === projectId)) throw new Error('No workspace of this project has this id');
   switch (act.act) {
     case 'message': return { path: 'runtime.submit', input: { projectId, workspaceId, requestId: `act:${crypto.randomUUID()}`, text: act.text, whenBusy: act.when === 'queue' ? 'followUp' : 'steer' } };
     case 'move': return { path: 'runtime.session', input: { projectId, workspaceId, command: { type: 'setWorkspacePhase', phase: act.phase } } };
@@ -38,9 +41,16 @@ async function callOf(env: Env, caller: Caller, projectId: string, act: Workspac
   }
 }
 
-/** Does `act` as `caller`, where `allowed` names it. Answers the new workspace's id for a start, else nothing. */
-export async function performAct(env: Env, caller: Caller, projectId: string, act: WorkspaceAct, allowed: readonly WorkspaceActName[]): Promise<{ workspaceId?: string }> {
-  if (!allowed.includes(act.act)) throw new Error(`"${act.act}" is not approved for this: name it in allow.gitspace.act`);
+/** The caller an automation's acts run as: whoever switched it on (`who`), with their rights now. */
+export function automationCaller(automation: { id: string; name: string }, who: { principalId: string; accountRole: AccountRole; bot: boolean }): Caller {
+  return { ...personCaller(`automation:${automation.id}`, `the automation ${automation.name}`, who), bot: who.bot };
+}
+
+/** Does `asked` as `caller`, where `allowed` names it. `own`: the workspace an app belongs to, whose agent it may always
+ * message, and which a message that names none goes to. Answers the new workspace's id for a start, else nothing. */
+export async function performAct(env: Env, caller: Caller, projectId: string, asked: WorkspaceAct, allowed: readonly WorkspaceActName[], own: string | null = null): Promise<{ workspaceId?: string }> {
+  const act = asked.act === 'message' ? { ...asked, workspaceId: asked.workspaceId ?? own ?? undefined } : asked;
+  if (!allowed.includes(act.act) && !(act.act === 'message' && own !== null && act.workspaceId === own)) throw new Error(`"${act.act}" is not approved for this: name it in allow.gitspace.act`);
   const { path, input } = await callOf(env, caller, projectId, act);
   const envelope = readRpcEnvelope(stringify({ v: 1, path, input }), 1);
   if (envelope === null) throw new Error(`${path} could not be asked`);

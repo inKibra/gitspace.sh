@@ -190,7 +190,7 @@ function validateSpaceApiDraft(raw: SpaceApiDraftInput): SpaceApiDraft {
   if (gitspace?.workspaces !== undefined && (gitspace.show === undefined || analysis.usedCapabilities.includes('ctx.gitspace.workspaces'))) throw new Error('A Space API shows workspaces to each reader on a route in allow.gitspace.show; its script doesn\'t read them');
   if (draft.allow.data?.workspaceId !== undefined) throw new Error('Leave allow.data.workspaceId out: a Space API uses its own workspace\'s values');
   const values = Object.keys(draft.allow.data?.show ?? {}), workspaces = Object.keys(gitspace?.show ?? {}), shown = [...values, ...workspaces];
-  if (draft.routes.length === 0 && shown.length === 0 && gitspace?.act === undefined) throw new Error('Name a route: in routes one the script answers, in allow.data.show one that shows values, in allow.gitspace.show one that shows workspaces');
+  if (draft.routes.length === 0 && shown.length === 0 && gitspace?.act === undefined && gitspace?.scripts === undefined && !draft.allow.data?.write.length) throw new Error('Name a route: in routes one the script answers, in allow.data.show one that shows values, in allow.gitspace.show one that shows workspaces');
   if (draft.routes.length > 0 && draft.code.trim() === '') throw new Error(`${draft.routes.join(', ')} need code that answers them; a route that only shows values goes in allow.data.show`);
   const twice = shown.filter((route, at) => draft.routes.includes(route) || shown.indexOf(route) !== at);
   if (twice.length > 0) throw new Error(`${twice.join(', ')} shows values, shows workspaces or runs the script: name it once`);

@@ -66,7 +66,7 @@ import {
   SpaceApiViewCodec,
 } from './codemode-unit.js';
 import { WorkspaceDataViewCodec } from './workspace-data.js';
-import { WorkspaceActCodec } from './workspace-acts.js';
+import { AppActCodec } from './app-acts.js';
 import { CHATTER_KINDS, CHATTER_LEVELS, ChatterDigestCodec, ChatterFileActionCodec, ChatterHearingsCodec, ChatterPageCodec, ChatterPostCodec, ChatterProjectMuteLineCodec, ChatterTopicActionCodec, ChatterTopicCodec, ChatterTopicLineCodec, ChatterVolumeLineCodec, ChatterVolumesCodec, chatterErrors } from './chatter-contract.js';
 import {
   AppendJournalEntryInputCodec,
@@ -4040,12 +4040,16 @@ export const spaceApiCallContract = gitspaceRpc
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
-/** What a button of an app of the workspace does to a workspace of the project: one of the acts approved for its Space API
- * (`allow.gitspace.act`), as the person who clicked. `workspaceId`: the one it started. */
+/** What the page of an app does, as the person who has it open: an act on a workspace of the project, a run of an approved
+ * script or a value it saves, each as approved for its Space API, a message to its own agent, and that it broke.
+ * `workspaceId`: the one it started. `ran`: how the script ended. `moved`: what the value is by now, so it wasn't saved. */
 export const spaceApiActContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ ...spaceApiTarget, app: wire.string, act: WorkspaceActCodec }))
-  .output(wire.object({ workspaceId: wire.optional(wire.string) }))
+  .input(wire.object({ ...spaceApiTarget, app: wire.string, act: AppActCodec }))
+  .output(wire.object({
+    workspaceId: wire.optional(wire.string), ran: wire.optional(wire.object({ exitCode: wire.nullable(wire.number), output: wire.string })),
+    moved: wire.optional(wire.object({ value: CodemodeJsonCodec, revision: wire.integer({ min: 0 }) })),
+  }))
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
   .mutation();
 

@@ -60,8 +60,10 @@ export const CodemodeGitSpaceGrantSchema = z.object({
   show: z.record(SpaceApiRouteSchema, z.literal('workspaces')).refine((routes) => Object.keys(routes).length <= 32, 'Show workspaces on 32 routes at most').optional()
     .describe('A Space API\'s only: routes that answer GET with { workspaces, more } and run no script, e.g. { "/board": "workspaces" }. Each reader gets the workspaces they may see themselves; `more` counts those left out of a very long list.'),
   act: z.array(z.enum(WORKSPACE_ACTS)).min(1).max(WORKSPACE_ACTS.length).optional()
-    .describe('What it may do to the workspaces of this project: "start" one with a first message, "message" one\'s agent, "move" one to another phase, "rename", "putOff" and "archive". An app does it with gitspace.act(name, input) from a click, as the person who clicked and with their rights. Name only what its buttons do: each stands on the card.'),
-}).strict().refine(({ machines, workspaces, act }) => (machines ?? workspaces ?? act) !== undefined, 'Name what it reads (machines, workspaces) or does (act)')
+    .describe('What it may do to the workspaces of this project: "start" one with a first message, "message" one\'s agent, "move" one to another phase, "rename", "putOff" and "archive". An app does it with gitspace.act(name, input) from a click, as the person who clicked and with their rights; an automation with await ctx.gitspace.act(name, input), as whoever switched it on. Name only what is used: each stands on the card.'),
+  scripts: z.array(z.string().min(1).max(64)).min(1).max(20).optional()
+    .describe('A Space API\'s only: the approved scripts of this workspace that its app\'s buttons may run, by name, with gitspace.run(name, inputs).'),
+}).strict().refine(({ machines, workspaces, act, scripts }) => (machines ?? workspaces ?? act ?? scripts) !== undefined, 'Name what it reads (machines, workspaces) or does (act, scripts)')
   .refine(({ workspaces, show }) => show === undefined || workspaces !== undefined, 'A route that shows workspaces needs gitspace.workspaces');
 export type CodemodeWorkspacesGrant = NonNullable<z.infer<typeof CodemodeGitSpaceGrantSchema>['workspaces']>;
 
@@ -505,6 +507,7 @@ export function analyzeCodemodeScript(code: string, allow: CodemodeAllow): Codem
   checkCtx(/\bctx\s*\.\s*board\b/u, 'ctx.board', allow.board === 'read', 'allow.board = "read"');
   checkCtx(/\bctx\s*\.\s*gitspace\s*\.\s*machines\b/u, 'ctx.gitspace.machines', allow.gitspace?.machines === 'read', 'allow.gitspace.machines = "read"');
   checkCtx(/\bctx\s*\.\s*gitspace\s*\.\s*workspaces\b/u, 'ctx.gitspace.workspaces', allow.gitspace?.workspaces !== undefined, 'allow.gitspace.workspaces');
+  checkCtx(/\bctx\s*\.\s*gitspace\s*\.\s*act\b/u, 'ctx.gitspace.act', allow.gitspace?.act !== undefined, 'what it does in allow.gitspace.act');
   checkCtx(/\bctx\s*\.\s*data\s*\.\s*get\b/u, 'ctx.data.get', allow.data !== undefined, 'the values it reads in allow.data.read');
   checkCtx(/\bctx\s*\.\s*data\s*\.\s*(?:update|set)\b/u, 'ctx.data.update', (allow.data?.write.length ?? 0) > 0, 'the values it writes in allow.data.write');
 

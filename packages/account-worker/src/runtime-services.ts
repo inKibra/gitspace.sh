@@ -1164,7 +1164,8 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
    * machine's exit code, any prompt still open is closed, and `script.run` is audited.
    */
   async function scriptRun(input: Invocation, args: Extract<RuntimeScriptArguments, { method: 'run' }>): Promise<RuntimeToolResult> {
-    const actor = await actingFor(ctx.storage, input.conversationId);
+    // Its button in an app names who pressed it; in a turn it is the turn's person.
+    const actor = await connectionUser(env, ctx.storage, identity, input);
     const person = actor.system ? await automationEnabler() : actor.principalId;
     const own = !actor.system && (await workspaceHolders(env, identity.workspaceId)).includes(actor.principalId) ? actor.principalId : null;
     const library = accountObject(env.PROJECT_SECRETS, env.ACCOUNT_ID);
@@ -1186,7 +1187,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     // ready for the version's profile) first.
     const selection = args.on === undefined ? {} : { on: args.on };
     const needs = [APPROVED_SCRIPTS_FEATURE, ...(asks ? [SCRIPT_PROMPTS_FEATURE] : []), ...(files.length > 0 ? [SCRIPT_FILES_FEATURE] : [])];
-    const asker = await askerIn(input.conversationId);
+    const asker = actor.system ? null : actor.principalId;
     const preferred = args.on === undefined ? (await workMachine({ on: { needs, ...(profile === null ? {} : { profile }) } }, asker)).machine : null;
     if (preferred === null) await requireMachine(input, selection);
     const selected = preferred ?? await readyMachine(selection, asker);
@@ -1237,7 +1238,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     if (ended !== null) {
       await appendAuditBestEffort(env, {
         actor: person ?? SYSTEM_ACTOR, action: 'script.run', subject: null, projectId: identity.projectId, workspaceId: identity.workspaceId === baseWorkspaceId ? null : identity.workspaceId,
-        via: actor.via ?? `${actor.system ? 'automation' : 'agent'} in ${workspace?.name ?? identity.workspaceId}`, viaDevice: actor.deviceId,
+        via: actor.via ?? `${actor.system ? 'automation' : actor.turnId === null ? 'an app' : 'agent'} in ${workspace?.name ?? identity.workspaceId}`, viaDevice: actor.deviceId,
         detail: {
           script: started.name, scriptId: run.scriptId, n: String(run.n), runId: run.runId, machine: label, inputs: Object.entries(run.inputs).map(([name, value]) => `${name}=${value}`),
           ...(ended.exitCode !== null ? { exit: String(ended.exitCode) } : { failed: result.status === 'failed' ? result.error.message : text }),
