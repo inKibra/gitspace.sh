@@ -145,6 +145,7 @@ export const Writing = createContext(new WrittenWords());
 /** What is in `box`, null while nothing is, and how to change it. */
 export function useWritten(box: string): [string | null, (value: string | null) => void] {
   const words = useContext(Writing);
-  const value = useSyncExternalStore(words.subscribe, () => words.read(box));
+  const read = (): string | null => words.read(box);
+  const value = useSyncExternalStore(words.subscribe, read, read);
   return [value, useCallback((next) => words.write(box, next), [words, box])];
 }
