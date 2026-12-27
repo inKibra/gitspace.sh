@@ -128,7 +128,8 @@ it('shows whose connections pay in a profile from before, and lets somebody chan
   expect(text()).toContain('Only the team’s connections are used in Riverbend Bakery.');
   expect(text()).toContain('The team connected it · your own isn’t used');
   expect(named('Connect your own Claude subscription…')).toBeUndefined();
-});
+  // Three pages drawn one after another take about 5 s on a busy computer, and what is cut short spoils the tests after it.
+}, 20_000);
 
 it('ticks a model at once, keeps what the other providers have, and takes it back over what somebody saved since', async () => {
   await open('/settings?page=inference&item=main');

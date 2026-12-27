@@ -40,4 +40,5 @@ test('a read-only connection lists gitspace_board as read-only and reads the boa
     await client.callTool({ name: 'gitspace_board', arguments: { projectId: 'crumb', offset: 30 } });
     expect(asked).toEqual([{}, { projectId: 'crumb', offset: 30 }]);
   } finally { await client.close(); }
-});
+  // Listing the whole catalog, with the schema of each tool, takes the first connection about 5 s on a busy computer.
+}, 20_000);
