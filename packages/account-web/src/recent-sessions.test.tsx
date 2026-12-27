@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { act, useLayoutEffect, useState, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it } from 'vitest';
 import {
@@ -60,6 +61,30 @@ describe('recent-sessions engine & Starred filter', () => {
       root.render(<Parent><Child onSideEffect={(v) => setMirrorRef?.(v)} /></Parent>);
     });
     expect(childRenders).toBeLessThan(5);
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
+  it('lets a tick through that puts the workspace into Recent', async () => {
+    (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    function Pane() {
+      const { state, engage } = useRecentSessions();
+      const [ticked, setTicked] = useState(false);
+      return <div onClickCapture={() => engage({ projectId: 'p1', workspaceId: 'ws-1' })}>
+        <label><input type="checkbox" checked={ticked} onChange={(event) => setTicked(event.target.checked)} />{state.engaged.length} recent</label>
+      </div>;
+    }
+    window.localStorage.clear();
+    await act(async () => root.render(<RecentSessionsProvider><Pane /></RecentSessionsProvider>));
+    const box = container.querySelector('input');
+    // A browser runs what React has pending between two listeners of one event.
+    container.querySelector('label')?.addEventListener('click', () => flushSync(() => {}), true);
+    await act(async () => box?.click());
+    expect(box?.checked).toBe(true);
+    expect(container.textContent).toBe('1 recent');
     await act(async () => root.unmount());
     container.remove();
   });

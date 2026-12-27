@@ -761,8 +761,7 @@ const WorkspacePane = memo(function WorkspacePane({ projectId, workspaceId, sear
       <Button variant="ghost" onClick={() => navigateProductUrl(setProductRoute(new URL(window.location.href), 'projects'))}>All projects</Button>
     </div>} /></PageCanvas>;
   return <div ref={root} data-workspace-pane={workspaceId ?? projectId} className={active ? 'flex min-h-0 flex-1 flex-col' : 'hidden'} inert={!active}
-    // Not while the event is captured: that would redraw a box with its old text before it hears of the new one.
-    onInput={recordInteraction} onSubmitCapture={recordInteraction}
+    onInputCapture={recordInteraction} onSubmitCapture={recordInteraction}
     onClickCapture={(event) => { if (event.target instanceof Element && event.target.closest('button,input,textarea,[role="tab"]')) recordInteraction(); }}>
     <PaneContext.Provider value={pane}><RegionShown.Provider value={active}><AccountSidebarContext.Provider value={active ? setSidebar : noopSetSidebar}>
       <RuntimeWorkspace projectId={projectId} workspaceId={workspaceId ?? projectId} onOpenSettings={(page) => navigateProductUrl(settingsUrl(page ?? null))} onSelectProject={(id) => selectInspection(id, null)} onSelectWorkspace={(id) => selectInspection(projectId, id)} renderInspector={(context) => <RuntimeInspector context={context} />}

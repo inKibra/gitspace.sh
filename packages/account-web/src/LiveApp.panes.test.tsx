@@ -152,19 +152,30 @@ async function reopen(address: string): Promise<void> {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+  window.localStorage.clear();
   vi.unstubAllGlobals();
 });
 
-it('keeps the first letters typed in the message box, though typing puts the workspace into Recent', async () => {
+it.each([
+  ['typed', { inputType: 'insertText', data: ' loaves' }],
+  ['pasted', { inputType: 'insertFromPaste' }],
+  ['written with an input method', { inputType: 'insertCompositionText', data: ' loaves', isComposing: true }],
+])('keeps what is %s in the message box after ten idle seconds, though it puts the workspace into Recent', async (_how, input) => {
   const box = pane('oven')?.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]');
   // A browser runs what React has pending between two listeners of one event.
   pane('oven')?.addEventListener('input', () => flushSync(() => {}), true);
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(box, 'Six loaves');
-    box?.dispatchEvent(new InputEvent('input', { bubbles: true, data: 'Six loaves', inputType: 'insertText' }));
+  const write = (text: string, how: InputEventInit) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(box, text);
+    box?.dispatchEvent(new InputEvent('input', { bubbles: true, ...how }));
   });
+  await write('Six', { inputType: 'insertText', data: 'Six' });
+  expect(box?.value).toBe('Six');
+  const later = Date.now() + 11_000;
+  const now = vi.spyOn(Date, 'now').mockReturnValue(later);
+  await write('Six loaves', input);
+  now.mockRestore();
   expect(box?.value).toBe('Six loaves');
-  expect(window.localStorage.getItem('gitspace.recent-sessions.v1')).toContain('oven');
+  expect(window.localStorage.getItem('gitspace.recent-sessions.v1')).toContain(String(later));
 });
 
 it('shows a kept workspace again as it was left: the same page, its Inspector open, nothing read whole again', async () => {
