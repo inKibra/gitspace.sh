@@ -1108,6 +1108,14 @@ export async function handleAccountCloudRpc(request: Request, env: Env, userId: 
     const target = targets[0];
     if (target?.kind !== 'machine') return reject(400, 'LAUNCH_MACHINE_REQUIRED', 'A launch or a project copy must name the machine that runs it');
     if (targets.some((other) => other?.kind !== 'machine' || other.machineId !== target.machineId)) return reject(400, 'RPC_MIXED_MACHINE_BATCH', 'Operations on different machines require separate signed batches');
+    // The machine answers these, so no handler of the account's refuses a project its caller does not see.
+    if (caller.accountRole !== 'owner') {
+      const index = accountObject(env.USER_PROJECTS, userId), viewer: ProjectViewer = { principalId: caller.principalId, accountRole: caller.accountRole };
+      for (const projectId of new Set(items.flatMap((item) => namedTargets(item.input).projects))) {
+        const access = await index.projectAccess(viewer, projectId);
+        if (access.status === 'refused') return reject(403, 'RPC_FORBIDDEN', access.reason);
+      }
+    }
     const machine = await accountObject(env.FLEET_CATALOG, userId).getMachine(target.machineId);
     if (!machine || machine.desiredState === 'removed') return reject(409, 'LAUNCH_MACHINE_NOT_ENROLLED', `Machine ${target.machineId} is not enrolled in this team`);
     if (machine.state !== 'online' || machine.desiredState !== 'online' || !machine.rpcEndpoint) return reject(503, 'LAUNCH_MACHINE_OFFLINE', `Machine ${machine.label || target.machineId} is not online; start it or choose another machine`);

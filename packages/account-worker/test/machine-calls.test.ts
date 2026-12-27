@@ -34,7 +34,7 @@ async function enroll(machineId: string, owner: string | null) {
   return (target: string) => ({ authorization: createRelayAuthorization(key, target), 'x-gitspace-machine-grant': encoded });
 }
 
-/** A Lead of `projectId` at their browser: what a terminal asked for at `target` answers. */
+/** A Lead of `projectId` at their browser: what a call answers at `target`, and a terminal asked for there. */
 async function lead(name: string, projectId: string) {
   const key = crypto.getRandomValues(new Uint8Array(32)), signingPublicKey = ed25519.getPublicKey(key);
   const invite = signDeviceInvite({ version: 1, userId: env.ACCOUNT_ID, inviteId: crypto.randomUUID(), kind: 'browser', label: null, scope: { kind: 'user' }, capabilities: ['rpc.read', 'rpc.write'], canDelegate: false, issuedAt: Date.now(), expiresAt: Date.now() + 60_000, grantTtlMs: null, enrollUrl: 'https://api.gitspace.sh' }, tenantRootPrivateKey);
@@ -44,15 +44,13 @@ async function lead(name: string, projectId: string) {
   await actAs(deviceId, name, 'member');
   await index.putProjectMember({ projectId, principalId: name, roleId: 'lead', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
   devices.set(deviceId, { deviceId, kind: 'browser', label: name, scope: { kind: 'user' }, capabilities: ['rpc.read', 'rpc.write'], canDelegate: false, signingPublicKey, generation: 1, boundAt: Date.now(), expiresAt: null });
-  return {
-    deviceId,
-    openTerminal: (target: string, spaceId: string, headers: Record<string, string> = {}) => {
-      const body = new TextEncoder().encode(stringify({ v: 1, path: 'terminals.create', input: { spaceId, machineId: 'oven-mac' } }));
-      return exports.default.fetch(new Request(new URL(target, env.ACCOUNT_URL), { method: 'POST', body, headers: {
-        ...headers, 'content-type': 'application/result-rpc+devalue; sv=1', 'x-gitspace-user': env.ACCOUNT_ID, 'x-gitspace-device': signRpcRequest({ deviceId, signingPrivateKey: key, method: 'POST', path: target, body }),
-      } }));
-    },
+  const call = (target: string, path: string, input: unknown, headers: Record<string, string> = {}) => {
+    const body = new TextEncoder().encode(stringify({ v: 1, path, input }));
+    return exports.default.fetch(new Request(new URL(target, env.ACCOUNT_URL), { method: 'POST', body, headers: {
+      ...headers, 'content-type': 'application/result-rpc+devalue; sv=1', 'x-gitspace-user': env.ACCOUNT_ID, 'x-gitspace-device': signRpcRequest({ deviceId, signingPrivateKey: key, method: 'POST', path: target, body }),
+    } }));
   };
+  return { deviceId, call, openTerminal: (target: string, spaceId: string, headers?: Record<string, string>) => call(target, 'terminals.create', { spaceId, machineId: 'oven-mac' }, headers) };
 }
 
 async function project(projectId: string, spaceId: string) {
@@ -63,7 +61,7 @@ async function project(projectId: string, spaceId: string) {
   await index.putWorkspaceLocation(spaceId, projectId);
 }
 
-it('opens a terminal on a team machine for someone in the workspace\'s project while they are in it, and for nobody else at any address', async () => {
+it('lets only people in a project open terminals and copy its repository on a team machine, at any address', async () => {
   await vault.bootstrap({ userId: env.ACCOUNT_ID, rootPublicKey: env.AUTH_PUBLIC_KEY, vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(71)) });
   await env.USER_SETTINGS.getByName(env.ACCOUNT_ID).setHandle('bootstrap', 0, env.TENANT_ID);
   await project('oven-ops', 'timers');
@@ -114,6 +112,15 @@ it('opens a terminal on a team machine for someone in the workspace\'s project w
     expect((await theo.openTerminal(tunnel, 'timers', signTheosMac(tunnel))).status).toBe(403);
     expect((await theo.openTerminal(`/__sandbox/${env.ACCOUNT_ID}/sandbox-oven/rpc`, 'timers')).status).toBe(404);
     expect(opened).toEqual([]);
+
+    // The machine of this test copies nothing, and says so to whoever may ask it.
+    const here = { projectId: 'oven-ops', machineId: 'oven-mac' };
+    for (const [path, input] of [['project.seed', here], ['project.seedOperation', { ...here, operationId: 'copy' }], ['project.remote.branches', { ...here, branches: ['main'] }]] as const) {
+      const refused = await theo.call('/rpc', path, input);
+      expect(refused.status, path).toBe(403);
+      expect(await refused.json(), path).toMatchObject({ error: { code: 'RPC_FORBIDDEN' } });
+      expect(await (await mina.call('/rpc', path, input)).text(), path).toContain('This machine cannot');
+    }
 
     // Holding the workspace, as `/rpc` asks of whoever opens a terminal.
     await index.claimHandle({ workspaceId: 'timers', principalId: 'mina', via: 'claim' });
