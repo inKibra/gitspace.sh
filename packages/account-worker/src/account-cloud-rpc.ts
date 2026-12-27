@@ -757,8 +757,8 @@ interface Refusal { code: string; message: string }
 
 /** The procedure policy for one batch, before any item is answered or forwarded to a machine: the account action each
  * procedure needs from the caller's account role (TEAMS-DESIGN §3), the administrative capability it needs from the
- * device, then its project actions. A call the role refuses on a machine the caller owns (`ownedMachineOf`) is read
- * again as its owner's. One refusal refuses the whole batch. */
+ * device, then its project actions. A call the role refuses on a machine the caller owns (`ownedMachineOf`), or a
+ * terminal on a team machine, is read again as the machine's owner's. One refusal refuses the whole batch. */
 export async function procedurePolicyRefusal(env: Env, userId: string, items: readonly { path: string; input: unknown }[], caller: Caller): Promise<Refusal | null> {
   for (const { path, input } of items) {
     let why: string | null = null;
@@ -766,7 +766,8 @@ export async function procedurePolicyRefusal(env: Env, userId: string, items: re
       const action = procedurePolicyFor(path, input).account;
       why = action === undefined ? null : whyAccount(caller.accountRole, action);
       const machineId = why === null ? null : ownedMachineOf(path, input);
-      if (machineId !== null && (await accountObject(env.FLEET_CATALOG, userId).getMachine(machineId))?.owner === caller.principalId) {
+      const machine = machineId === null ? null : await accountObject(env.FLEET_CATALOG, userId).getMachine(machineId);
+      if (machine !== null && (machine.owner === caller.principalId || (machine.owner === undefined && path.startsWith('terminals.')))) {
         const owned = procedurePolicyFor(path, input, true).account;
         why = owned === undefined ? null : whyAccount(caller.accountRole, owned);
       }

@@ -224,10 +224,8 @@ test('an ask whose rule a Lead set to browser autofill is offered as Save as sec
 
 // ── The page: a signed-in GitSpace browser answers a request once, after a passkey step-up ──
 
-/** A browser device of this account, enrolled as GitSpace's sign-in does, and the account's passkey (enrolled from a
- * full-access browser). `post` signs the page's requests with the device and confirms opening and answering with the
- * passkey; `bare` sends them with only the step-up given. */
-async function signedIn() {
+/** The vault, and a browser device of this account enrolled as GitSpace's sign-in does. */
+async function enrolledPhone(): Promise<{ vault: DurableObjectStub<CredentialVaultDO>; phone: TestBrowser }> {
   const signingPrivateKey = crypto.getRandomValues(new Uint8Array(32));
   const vault = env.CREDENTIALS.getByName(env.ACCOUNT_ID);
   await vault.bootstrap({ userId: env.ACCOUNT_ID, rootPublicKey: env.AUTH_PUBLIC_KEY, vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(71)) });
@@ -236,11 +234,17 @@ async function signedIn() {
   const binding = createDeviceBinding({ inviteId: invite.invite.inviteId, deviceId: crypto.randomUUID(), signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(signingPrivateKey)), label: 'Phone', boundAt: Date.now(), signingPrivateKey });
   const enrolled = await vault.enrollDevice({ invite, binding });
   if (enrolled.status !== 'ok') throw new Error(enrolled.error.message);
-  const phone: TestBrowser = { deviceId: binding.deviceId, key: signingPrivateKey };
+  return { vault, phone: { deviceId: binding.deviceId, key: signingPrivateKey } };
+}
+/** A browser device of this account, enrolled as GitSpace's sign-in does, and the account's passkey (enrolled from a
+ * full-access browser). `post` signs the page's requests with the device and confirms opening and answering with the
+ * passkey; `bare` sends them with only the step-up given. */
+async function signedIn() {
+  const { vault, phone } = await enrolledPhone();
   const passkey = await softwareAuthenticator();
   expect((await enrollPasskey(await browser(), passkey)).status).toBe(200);
   return {
-    vault, deviceId: binding.deviceId, phone, passkey,
+    vault, deviceId: phone.deviceId, phone, passkey,
     post: async (body: PageBody) => page(body, phone, body.op === 'decline' ? null : await passkeyProof(phone, passkey, { purpose: body.op === 'view' ? 'secure-input.open' : 'secure-input.answer', targets: [body.id] })),
     bare: (body: PageBody, stepUp: string | null) => page(body, phone, stepUp),
   };
@@ -339,24 +343,51 @@ test('a submit fills once: a second answer, an expired request and a closed ques
   expect(spaces.fill).toHaveBeenCalledOnce();
 });
 
+test('someone who does not hold the workspace, or is not in its project, neither reads nor answers its request, a leaked link included; its holder answers as themselves', async () => {
+  const f = await autofilling(), place = { projectId: f.projectId, workspaceId: f.workspaceId };
+  const spaces = workspace();
+  const barred = async (principalId: string) => {
+    const { vault, phone } = await enrolledPhone();
+    await actAs(phone.deviceId, principalId, 'member');
+    const asked = await request(vault, undefined, undefined, place);
+    return page({ op: 'decline', id: asked.id }, phone);
+  };
+  expect(await barred(f.people.away)).toMatchObject({ status: 403, json: { error: { code: 'SECURE_INPUT_NOT_YOURS', message: `${f.people.holder} holds Sign-in: ask for the handle` } } });
+  expect(await barred(`p-elsewhere-${crypto.randomUUID()}`)).toMatchObject({ status: 403, json: { error: { code: 'SECURE_INPUT_NOT_YOURS' } } });
+  expect(spaces.declined).not.toHaveBeenCalled();
+  expect((await barred(f.people.holder)).status).toBe(200);
+  expect(spaces.declined.mock.calls[0]?.[3]).toMatchObject({ principalId: f.people.holder });
+  // While only a bot holds the workspace its sponsor answers for it; another Engineer still does not.
+  const bot = `b-release-${crypto.randomUUID()}`, index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+  await runInDurableObject(env.CREDENTIALS.getByName(env.ACCOUNT_ID), (_instance, state) => {
+    state.storage.sql.exec("INSERT INTO principals(principal_id, kind, display_name, created_at, account_role, status, handle, sponsor_principal) VALUES (?, 'bot', 'Release bot', ?, 'member', 'active', ?, ?)", bot, Date.now(), bot, f.people.away);
+  });
+  await index.putProjectMember({ projectId: f.projectId, principalId: bot, roleId: 'engineer', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+  await index.releaseHandle({ workspaceId: f.workspaceId, principalId: f.people.holder });
+  await index.assignHandle({ workspaceId: f.workspaceId, principalId: bot, by: env.ACCOUNT_ID });
+  expect((await barred(f.people.away)).status).toBe(200);
+  expect(await barred(f.people.holder)).toMatchObject({ status: 403 });
+}, 30_000);
+
 test('the audit names the principal a team member\'s device acts as, beside the device; a fill, not a decline, reaches the account audit log', async () => {
+  const f = await autofilling(), ines = f.people.holder, place = { projectId: f.projectId, workspaceId: f.workspaceId };
   const person = await signedIn();
-  await actAs(person.deviceId, 'principal-member-ines', 'member');
+  await actAs(person.deviceId, ines, 'member');
   workspace();
   const from = new Date().toISOString();
-  const declined = await request(person.vault);
+  const declined = await request(person.vault, undefined, undefined, place);
   expect((await person.post({ op: 'decline', id: declined.id })).status).toBe(200);
-  expect((await person.vault.siteCredentialAudit())[0]).toMatchObject({ event: 'declined', requestId: declined.id, deviceId: person.deviceId, principalId: 'principal-member-ines' });
+  expect((await person.vault.siteCredentialAudit())[0]).toMatchObject({ event: 'declined', requestId: declined.id, deviceId: person.deviceId, principalId: ines });
   // The member has no passkey of their own: the account's recovery key confirms the answer.
-  const filled = await request(person.vault);
+  const filled = await request(person.vault, undefined, undefined, place);
   const view = await passkeyChallenge(person.phone, 'secure-input.answer', [filled.id]);
   if (!view.required) throw new Error('Step-up expected');
   const proof = encodeStepUpProof({ challengeId: view.challengeId, proof: { kind: 'root', signature: credentialProtocolBase64.encode(ed25519.sign(passkeyChallengePayload(view.payload), tenantRootPrivateKey)) } });
   expect((await page({ op: 'submit', id: filled.id, value: TYPED, save: false }, person.phone, proof)).status).toBe(200);
   await person.vault.forwardAudit();
   const logged = await env.AUDIT_LOG.getByName(env.ACCOUNT_ID).list({ filter: { from }, scope: { kind: 'all' }, cursor: null, limit: 100 });
-  expect(logged.rows.map(({ action, actor, viaDevice, projectId, workspaceId, detail }) => ({ action, actor, viaDevice, projectId, workspaceId, detail }))).toEqual([{
-    action: 'site-credential.use', actor: 'principal-member-ines', viaDevice: person.deviceId, projectId: filled.projectId, workspaceId: filled.workspaceId,
+  expect(logged.rows.filter(({ workspaceId }) => workspaceId === place.workspaceId).map(({ action, actor, viaDevice, projectId, workspaceId, detail }) => ({ action, actor, viaDevice, projectId, workspaceId, detail }))).toEqual([{
+    action: 'site-credential.use', actor: ines, viaDevice: person.deviceId, projectId: filled.projectId, workspaceId: filled.workspaceId,
     detail: { event: 'filled', origin: 'https://accounts.example.com', requestId: filled.id, credentialId: null },
   }]);
   expect(JSON.stringify(logged)).not.toContain(TYPED);
@@ -386,7 +417,7 @@ test('a fill the browser refuses answers declined with why; Decline on the page 
   expect((await person.vault.siteCredentialAudit())[0]).toMatchObject({ event: 'refused', requestId: refused.id, detail: 'The tab shows https://evil.example, not https://accounts.example.com' });
   const declined = await request(person.vault);
   expect((await person.post({ op: 'decline', id: declined.id })).json).toEqual({ status: 'ok', value: { outcome: 'declined', reason: 'The person declined it on the secure-input page' } });
-  expect(spaces.declined).toHaveBeenCalledWith({ projectId: 'project', workspaceId: declined.workspaceId }, expect.objectContaining({ id: declined.id }), 'The person declined it on the secure-input page');
+  expect(spaces.declined).toHaveBeenCalledWith({ projectId: 'project', workspaceId: declined.workspaceId }, expect.objectContaining({ id: declined.id }), 'The person declined it on the secure-input page', { principalId: env.ACCOUNT_ID, via: null, deviceId: person.deviceId });
   expect(await person.post({ op: 'submit', id: declined.id, value: TYPED, save: false })).toMatchObject({ status: 410 });
 });
 
@@ -432,18 +463,19 @@ test('the workspace fills an open question\'s cloud tab and answers it provided,
   await runInDurableObject(env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${asked.workspaceId}`), async (instance: SpaceAuthorityDO) => {
     const identity = { projectId: 'project', workspaceId: asked.workspaceId };
     const settled = runtimeOf(instance, true);
-    expect(await instance.secureInputFill(identity, asked, TYPED)).toEqual({ filled: true });
+    const by = { principalId: 'p-maya', via: null, deviceId: 'maya-browser' };
+    expect(await instance.secureInputFill(identity, asked, TYPED, by)).toEqual({ filled: true });
     expect(fill).toHaveBeenCalledWith({ ...identity, targetId: 'form', origin: 'https://accounts.example.com', field: { selector: '#password' }, value: TYPED });
     fill.mockResolvedValue({ refused: 'The tab is closed' });
-    expect(await instance.secureInputFill(identity, asked, TYPED)).toEqual({ refused: 'The tab is closed' });
-    expect(settled).toEqual([[asked.questionId, asked.id, { outcome: 'provided' }], [asked.questionId, asked.id, { outcome: 'declined', reason: 'GitSpace did not fill it: The tab is closed' }]]);
+    expect(await instance.secureInputFill(identity, asked, TYPED, by)).toEqual({ refused: 'The tab is closed' });
+    expect(settled).toEqual([[asked.questionId, asked.id, { outcome: 'provided' }, by], [asked.questionId, asked.id, { outcome: 'declined', reason: 'GitSpace did not fill it: The tab is closed' }, by]]);
     expect(JSON.stringify(settled)).not.toContain(TYPED);
     const closed = runtimeOf(instance, false);
     fill.mockClear();
-    expect(await instance.secureInputFill(identity, asked, TYPED)).toMatchObject({ refused: expect.stringContaining('no longer open') });
+    expect(await instance.secureInputFill(identity, asked, TYPED, by)).toMatchObject({ refused: expect.stringContaining('no longer open') });
     expect(fill).not.toHaveBeenCalled();
     expect(closed).toEqual([]);
-    await expect(instance.secureInputFill({ projectId: 'project', workspaceId: 'another' }, asked, TYPED)).rejects.toThrow();
+    await expect(instance.secureInputFill({ projectId: 'project', workspaceId: 'another' }, asked, TYPED, by)).rejects.toThrow();
   });
 });
 

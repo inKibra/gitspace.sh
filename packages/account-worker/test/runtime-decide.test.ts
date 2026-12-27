@@ -4,6 +4,7 @@ import type { InferenceProfile } from '@gitspace/protocol/inference';
 import { RuntimeIdentitySchema, type ServiceUsage } from '@gitspace/protocol-runtime';
 import type { AttemptRunner, InferenceAttempt } from '@gitspace/runtime-core/inference';
 import { createCloudRuntimeInference } from '../src/runtime-inference.js';
+import { noTurns } from './admissions.js';
 import { cellRow, workersAiRow } from './fixtures/workers-ai-catalog.js';
 
 const stamp = '2026-01-01T00:00:00.000Z';
@@ -69,7 +70,7 @@ it('decides with the profile\'s Decisions service on the AI binding, falls back 
     yield { type: 'done', reason: 'stop', message: reply };
   };
   const environment = { ACCOUNT_ID: 'account', CREDENTIALS: { idFromName: (name: string) => name, get: () => vault }, AI: { run } } as unknown as Env;
-  const runtime = await createCloudRuntimeInference(state, environment, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], attempt, () => null, { hold: async () => {}, flush: async () => {} });
+  const runtime = await createCloudRuntimeInference(state, environment, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], attempt, noTurns, { hold: async () => {}, flush: async () => {} });
   const chat = (await runtime.session.catalog()).models[0]!;
   const admitted = async (revision: number, decisions?: string) => {
     profile = { ...profile, revision, settings: { 'modelRoles.default': `anthropic/${chat.id}`, 'modelRoles.fast': `anthropic/${chat.id}`, ...(decisions === undefined ? {} : { decisions }) } };
@@ -134,7 +135,7 @@ it("falls back to the fast model when the install's AI offers no decision model,
       yield { type: 'done', reason: 'stop', message: reply };
     };
     const environment = { ACCOUNT_ID: 'account', CREDENTIALS: { idFromName: (name: string) => name, get: () => vault }, AI: { run, models } } as unknown as Env;
-    const runtime = await createCloudRuntimeInference(state, environment, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], attempt, () => null, { hold: async () => {}, flush: async () => {} });
+    const runtime = await createCloudRuntimeInference(state, environment, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], attempt, noTurns, { hold: async () => {}, flush: async () => {} });
     const chat = (await runtime.session.catalog()).models[0]!;
     profile = { ...profile, revision: 2, settings: { 'modelRoles.default': `anthropic/${chat.id}`, 'modelRoles.fast': `anthropic/${chat.id}` } };
     await runtime.admitInference({ conversationId: 'conversation', requestId: 'request-2' });

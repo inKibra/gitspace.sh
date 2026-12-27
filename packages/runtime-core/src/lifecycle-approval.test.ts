@@ -55,7 +55,7 @@ async function open() {
    * first); the turn it starts ends before this returns. */
   async function answer(id: string, choice: RuntimeLifecycleApprovalAnswer) {
     if (choice !== 'not-now') approved = true;
-    await runtime.lifecycle.closeQuestion(id, async () => ({ closure: { answer: choice }, value: undefined }));
+    await runtime.lifecycle.closeQuestion(id, null, async () => ({ closure: { answer: choice }, value: undefined }));
     await runtime.root.waitForIdle(context);
   }
   /** Every tool result of the conversation, as its text. */

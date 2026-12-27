@@ -91,6 +91,7 @@ export const RuntimeBlocksArgumentsSchema = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('changeSet').describe('A ChangeSet: every changed file against the base, grouped by package or folder.'), base: path.optional().describe('Branch whose merge base with HEAD is compared; the project\'s base branch when omitted.') }),
   z.strictObject({ op: z.literal('commandRun').describe('A CommandRun: a finished job\'s or process\'s command, exit code, duration and output.'), ...blocksRun }).refine(oneRun, ONE_RUN),
   z.strictObject({ op: z.literal('testReport').describe('A TestReport parsed from a finished test run\'s output.'), ...blocksRun }).refine(oneRun, ONE_RUN),
+  z.strictObject({ op: z.literal('withdraw').describe('Take back a question card this conversation posted, still unanswered, without asking again.'), id: z.string().min(1).max(256).describe('The card\'s id, as in its fence.') }),
 ]);
 export type RuntimeBlocksArguments = z.infer<typeof RuntimeBlocksArgumentsSchema>;
 const agentMessagingOptions = [
