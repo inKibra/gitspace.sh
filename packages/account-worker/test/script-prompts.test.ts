@@ -15,7 +15,7 @@ import {
 import { signCredentialAuthorityGrant } from '@gitspace/protocol/credential-vault';
 import {
   RuntimeAttachInputSchema, RuntimeGitCheckpointSchema, RuntimeIdentitySchema, RuntimeScriptDispatchArgumentsSchema, RuntimeScriptInputSchema, RuntimeToolDispatchSchema,
-  SECURE_INPUT_API_PATH, type RuntimeScriptInput, type RuntimeToolDispatch,
+  SECURE_INPUT_API_PATH, signInLink, type RuntimeScriptInput, type RuntimeToolDispatch,
 } from '@gitspace/protocol-runtime';
 import { procedureStepUp } from '@gitspace/protocol/teams';
 import { AttachmentStore, createWorkspaceRuntime, type WorkspaceRuntime, type WorkspaceRuntimeOptions } from '@gitspace/runtime-workspace-do';
@@ -442,6 +442,20 @@ describe('script prompts', () => {
         })).toContain('unlocked for ');
         const [second, ...others] = await reach(maya);
         expect([second?.id === first?.id, others]).toEqual([false, []]);
+        // A page her command's own sign-in card opened: hers once she opened it and its answer reached the command.
+        const vault = env.CREDENTIALS.getByName(env.ACCOUNT_ID);
+        const signingIn = (principalId: string, opened: boolean) => async (_id: string, runId: string) => {
+          await endScriptPromptStep(env, { runId, step: 0, event: 'done' });
+          const id = crypto.randomUUID(), link = signInLink('https://aws.example/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A8400%2Fcallback');
+          if (link === null) throw new Error('No sign-in link');
+          await vault.signInAsk({ projectId: place.projectId, detail: { id, source: { kind: 'command', attemptId: f.dispatches.at(-1)?.attemptId ?? '' }, principalId, link, program: 'aws', command: 'aws sso login', why: null, conversationId: null, workspaceId: place.workspaceId, workspace: 'Menu', machineId: 'machine', machine: 'Studio', opened: false, expiresAt: new Date(Date.now() + 600_000).toISOString() } });
+          if (opened) await vault.signInOpened(id);
+          expect(await vault.signInTake(id, principalId)).toBe(true);
+          await vault.signInEnd(id, principalId, 'sent');
+        };
+        expect(await unlocking('PAGE', signingIn(theo.principalId, true))).toBe(nothing);
+        expect(await unlocking('PAGE', signingIn(maya.principalId, false))).toBe(nothing);
+        expect(await unlocking('PAGE', signingIn(maya.principalId, true))).toContain('unlocked for ');
         // What it declares and no more, until a time still to come, and never from somebody else's computer.
         expect(await unlocking('OTP', answer, { values: { ...values, AWS_REGION: 'eu-west-1' } })).toBe('aws-login v1 unlocks AWS with AWS_ACCESS_KEY_ID, AWS_SESSION_TOKEN, no more and no less');
         expect(await unlocking('OTP', answer, { name: 'CLOUDFLARE' })).toBe('aws-login v1 doesn’t say it unlocks CLOUDFLARE');
