@@ -16,6 +16,9 @@ export const COMMENT_EXACT_MAX = 2000;
 /** Characters of text kept on each side of a text anchor's selection. */
 export const COMMENT_CONTEXT = 32;
 export const COMMENT_NOTE_MAX = 4000;
+/** Of the lines of a repository file a comment is on, at most this many characters are kept, and of each line. */
+const KEPT_LINES_MAX = 4000;
+const KEPT_LINE_MAX = 400;
 /** Comments staged at once in a workspace. */
 export const STAGED_COMMENTS_MAX = 64;
 
@@ -26,40 +29,49 @@ const Reference = z.string().min(1).max(512);
 /** The document a comment is in: a chat turn (`turnId`, the transcript's turn row id), the workspace Goal at a revision,
  * a Review Guide revision, or a drive doc (a Markdown file of a drive) at a version: `path`, the file's drive URL
  * (`drive://workspace/…`, `drive://base/…`, as the drive lists it), and `hash`, the version's content hash as the drive
- * reports it (`sha256:…`). A conversation's comments go on the turns of its comment window: from the turn of the
- * newest message a person or the project agent sent on (automated inputs open turns inside it); the Goal's, the
- * Guide's and a drive doc's never lock. */
+ * reports it (`sha256:…`); or a file of the workspace's repositories, `path` as Files names it, at `commit`, the head of
+ * its repository then. A conversation's comments go on the turns of its comment window: from the turn of the newest
+ * message a person or the project agent sent on (automated inputs open turns inside it); the Goal's, the Guide's and a
+ * file's never lock. */
 export const CommentDocumentSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('turn'), conversationId: z.string().min(1), turnId: z.string().min(1) }).strict(),
   z.object({ kind: z.literal('goal'), revision: z.number().int().nonnegative() }).strict(),
   z.object({ kind: z.literal('guide'), revision: z.number().int().positive() }).strict(),
   z.object({ kind: z.literal('drive'), path: z.string().min(1).max(4096), hash: z.string().min(1).max(128) }).strict(),
+  z.object({ kind: z.literal('repo'), path: z.string().min(1).max(4096), commit: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u) }).strict(),
 ]);
 export type CommentDocument = z.infer<typeof CommentDocumentSchema>;
 /** The documents whose comments stay open across turns. */
-export const OPEN_DOCUMENT_KINDS = ['goal', 'guide', 'drive'] as const;
+export const OPEN_DOCUMENT_KINDS = ['goal', 'guide', 'drive', 'repo'] as const;
 export type OpenDocumentKind = (typeof OPEN_DOCUMENT_KINDS)[number];
+
+/** Lines as they read when they were commented on: their text (its beginning, of many or long ones), and the line above
+ * and below, null where the file ends. */
+const KeptLinesSchema = z.object({ above: z.string().max(KEPT_LINE_MAX).nullable(), lines: z.string().max(KEPT_LINES_MAX), below: z.string().max(KEPT_LINE_MAX).nullable() }).strict();
+export type KeptLines = z.infer<typeof KeptLinesSchema>;
 
 /**
  * Where in its document a comment is. In a chat turn a message is `message:<row id>`, a tool call `tool-call:<row id>`,
  * and a gitspace-ui block `<message row id>#<element id>` (its root element's id), or `<message row id>#@<hash>` for a
  * block whose root has no id. In the Goal and a Review Guide an entity is `requirement:<id>`, `decision:<entry id>`,
  * `section:<id>` or `exhibit:<section id>:<path>`, and a block in one of its Markdown fields `<entity>#<element id>`. A
- * drive doc is the one entity `drive`: a passage is within `drive`, a block `drive#<element id>`.
+ * drive doc is the one entity `drive`: a passage is within `drive`, a block `drive#<element id>`. A repository file is
+ * the one entity `repo`.
  * `item`: a row, step, line or frame of a block (`path` as `rows/2`, `label` as people read it). `text`: a text-quote
  * selector inside `within` (a message, an entity or a block), found again by `findTextQuote`. `lines`: lines of an
- * exhibit's diff on one side, at the file's blob there. `time`: a moment of a video; `frame`: a frame of a Sequence.
+ * exhibit's diff, or of a repository file, on one side, at the file's blob there; a repository file's keep their `text`,
+ * by which `findLines` finds them in a later version. `time`: a moment of a video; `frame`: a frame of a Sequence.
  * `area`: a place on a picture or page, in parts of its width and height from the top left (a point has no width and
- * height); on a drive file its block is `drive`. `page`: the PDF page it is on; `seconds`: the moment of a recording;
- * `layout`: the width in CSS pixels a web page was laid out at, which its places move with; `cutout`: the drive URL of a
- * JPEG of what is around it.
+ * height); on a drive file its block is `drive`, on a repository's `repo`. `page`: the PDF page it is on; `seconds`:
+ * the moment of a recording; `layout`: the width in CSS pixels a web page was laid out at, which its places move with;
+ * `cutout`: the drive URL of a JPEG of what is around it.
  */
 export const CommentTargetSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('block'), id: Reference }).strict(),
   z.object({ kind: z.literal('item'), block: Reference, path: z.string().min(1).max(200), label: z.string().min(1).max(120) }).strict(),
   z.object({ kind: z.literal('entity'), ref: Reference }).strict(),
   z.object({ kind: z.literal('text'), within: Reference.nullable(), exact: z.string().min(1).max(COMMENT_EXACT_MAX), prefix: z.string().max(COMMENT_CONTEXT), suffix: z.string().max(COMMENT_CONTEXT) }).strict(),
-  z.object({ kind: z.literal('lines'), exhibit: Reference, side: z.enum(['base', 'head']), start: z.number().int().positive(), end: z.number().int().positive(), blobId: z.string().min(1).max(128).nullable() }).strict()
+  z.object({ kind: z.literal('lines'), exhibit: Reference, side: z.enum(['base', 'head']), start: z.number().int().positive(), end: z.number().int().positive(), blobId: z.string().min(1).max(128).nullable(), text: KeptLinesSchema.optional() }).strict()
     .refine((target) => target.end >= target.start, { message: 'A line range ends at or after its start', path: ['end'] }),
   z.object({ kind: z.literal('time'), block: Reference, seconds: z.number().nonnegative() }).strict(),
   z.object({ kind: z.literal('frame'), block: Reference, index: z.number().int().nonnegative() }).strict(),
@@ -150,23 +162,23 @@ function areaPlace({ area, page, seconds }: Extract<CommentTarget, { kind: 'area
   ].map((place) => `, ${place}`).join('');
 }
 
-/** Where in a drive file a comment is, as its line says it after the file; '' where the quote says enough. */
+/** Where in a file a comment is, as its line says it after the file; '' where the quote says enough. */
 function filePlace(target: CommentTarget): string {
   switch (target.kind) {
     case 'area': return areaPlace(target);
     case 'time': return `, at ${momentLabel(target.seconds)}`;
     case 'item': return `, ${target.label}`;
-    case 'lines': return target.start === target.end ? `, line ${target.start}` : `, lines ${target.start} to ${target.end}`;
+    case 'lines': return `${target.start === target.end ? `, line ${target.start}` : `, lines ${target.start} to ${target.end}`}${target.side === 'base' ? ' before the change' : ''}`;
     default: return '';
   }
 }
 
-/** The message a send delivers with staged comments: the person's text, then each comment's line and data. A drive
- * file's comment line names the file and the place in it, and one from somebody else says from whom. */
+/** The message a send delivers with staged comments: the person's text, then each comment's line and data. A file's
+ * comment line names the file and the place in it, and one from somebody else says from whom. */
 export function commentsMessage(text: string, comments: readonly SentComment[]): string {
   const lines = comments.map(({ id, note, by, anchor }) => {
     const { document, target, quote } = anchor;
-    const where = `${document.kind === 'drive' ? ` in ${document.path}${filePlace(target)}` : ''}${by === undefined ? '' : `, from ${commentExcerpt(by, 80)}`}`;
+    const where = `${document.kind === 'drive' || document.kind === 'repo' ? ` in ${document.path}${filePlace(target)}` : ''}${by === undefined ? '' : `, from ${commentExcerpt(by, 80)}`}`;
     return `Comment on “${commentExcerpt(quote, 80)}”${where}: ${commentExcerpt(note, 160)}\n~~~json\n${JSON.stringify({ comment: { id, note, ...(by === undefined ? {} : { by }), anchor } }, null, 2)}\n~~~`;
   });
   return [text.trim(), lines.join('\n')].filter(Boolean).join('\n\n');
@@ -179,20 +191,21 @@ export const MESSAGE_NOTES_MAX = 50;
 export const IncludedNoteSchema = z.object({ noteId: z.string().min(1).max(128), text: CommentNoteSchema }).strict();
 export type IncludedNote = z.infer<typeof IncludedNoteSchema>;
 
-/** The comment a note on a drive file becomes when a holder sends it on: the agent answers it as any other, and the
- * answer is found from the note. */
+/** The comment a note on a file becomes when a holder sends it on: the agent answers it as any other, and the answer is
+ * found from the note. */
 export function noteCommentId(noteId: string): string {
   return `cm-${noteId.replace(/^note-/u, '').replaceAll('-', '').slice(0, 12)}`;
 }
 
 /** The message a send delivers with included notes, each with the text the holder sends for it: the person's text, then
- * each note's line, "Note from <writer>" and the quote it was left on; then those on drive files, as comments from their
- * writers. */
+ * each note's line, "Note from <writer>" and the quote it was left on; then those on files of the drive and of the
+ * repositories, as comments from their writers. */
 export function notesMessage(text: string, notes: readonly { noteId: string; writer: string; anchor: CommentAnchor | null; text: string }[]): string {
   const lines: string[] = [];
   const onFiles: SentComment[] = [];
   for (const note of notes) {
-    if (note.anchor?.document.kind === 'drive') onFiles.push({ id: noteCommentId(note.noteId), anchor: note.anchor, note: note.text.trim(), by: note.writer.slice(0, 200) });
+    const { anchor } = note;
+    if (anchor?.document.kind === 'drive' || anchor?.document.kind === 'repo') onFiles.push({ id: noteCommentId(note.noteId), anchor, note: note.text.trim(), by: note.writer.slice(0, 200) });
     else lines.push(`Note from ${note.writer}${note.anchor?.quote ? ` on “${commentExcerpt(note.anchor.quote, 80)}”` : ''}:\n${note.text.trim()}`);
   }
   return commentsMessage([text.trim(), ...lines].filter(Boolean).join('\n\n'), onFiles);
@@ -275,4 +288,34 @@ export function findTextQuote(text: string, quote: TextQuote, breaks: readonly n
     if (best === null || before + after > best.score) best = { start, score: before + after };
   }
   return best === null ? null : { start: best.start, end: best.start + quote.exact.length };
+}
+
+/** Lines `start` to `end` of a file as a comment on them keeps them. */
+export function keepLines(file: string, start: number, end: number): KeptLines {
+  const all = file.split(/\r?\n/u).map((line) => line.slice(0, KEPT_LINE_MAX));
+  let lines = all[start - 1] ?? '';
+  for (const line of all.slice(start, end)) {
+    if (lines.length + 1 + line.length > KEPT_LINES_MAX) break;
+    lines += `\n${line}`;
+  }
+  return { above: all[start - 2] ?? null, lines, below: all[end] ?? null };
+}
+
+/**
+ * Where in `file`, another version, the lines `start` to `end` of a comment stand: where they read as they did (`text`),
+ * with the line above and below, if that is in one place only. Null otherwise: a comment is never shown on a guess.
+ * `sameChange`: the file's change is the one that was commented on, only moved, so the lines are in it: of several places
+ * the nearest is theirs, and the lines beside them may differ.
+ */
+export function findLines(file: string, { start, end, text }: { start: number; end: number; text: KeptLines }, sameChange = false): { start: number; end: number } | null {
+  const all = file.split(/\r?\n/u).map((line) => line.slice(0, KEPT_LINE_MAX));
+  const kept = text.lines.split('\n');
+  const span = end - start;
+  const reads: number[] = [];
+  for (let at = 0; at + span < all.length; at += 1) if (kept.every((line, index) => all[at + index] === line)) reads.push(at);
+  const whole = reads.filter((at) => (all[at - 1] ?? null) === text.above && (all[at + span + 1] ?? null) === text.below);
+  const places = sameChange && !whole.length ? reads : whole;
+  if (!sameChange && places.length > 1) return null;
+  const [found] = places.toSorted((one, other) => Math.abs(one + 1 - start) - Math.abs(other + 1 - start));
+  return found === undefined ? null : { start: found + 1, end: found + 1 + span };
 }

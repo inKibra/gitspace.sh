@@ -148,7 +148,8 @@ export const RuntimeSessionCommandSchema = z.union([
   z.object({ type: z.literal('run'), requestId: z.string().min(1).max(512) }),
   /** Comments (comments.ts): stage one on what the agent wrote, change a staged one's note, or take one back; the
    * lookup's sent comments on some turns and on every revision of the `documents` named (the Goal, the Review Guide,
-   * drive docs: those of the files `drivePaths` names when it is given), and the replies to them. */
+   * drive docs, repository files: those of the files `drivePaths` and `repoPaths` name when they are given), and the
+   * replies to them. */
   /** `by`: its writer's name, which the account sets from who asks, whatever a caller gives. */
   z.object({ type: z.literal('stageComment'), anchor: CommentAnchorSchema, note: CommentNoteSchema, by: z.string().trim().min(1).max(200).optional() }),
   z.object({ type: z.literal('editComment'), id: CommentIdSchema, note: CommentNoteSchema }),
@@ -157,7 +158,7 @@ export const RuntimeSessionCommandSchema = z.union([
    * for it before), or taken back. */
   z.object({ type: z.literal('stageAnswer'), questionId: z.string().min(1).max(512), answer: RuntimeJsonSchema }),
   z.object({ type: z.literal('unstageAnswer'), questionId: z.string().min(1).max(512) }),
-  z.object({ type: z.literal('commentLookup'), turnIds: z.array(z.string().min(1)).max(256), documents: z.array(z.enum(OPEN_DOCUMENT_KINDS)).max(OPEN_DOCUMENT_KINDS.length).optional(), drivePaths: z.array(z.string().min(1).max(4096)).max(16).optional() }),
+  z.object({ type: z.literal('commentLookup'), turnIds: z.array(z.string().min(1)).max(256), documents: z.array(z.enum(OPEN_DOCUMENT_KINDS)).max(OPEN_DOCUMENT_KINDS.length).optional(), drivePaths: z.array(z.string().min(1).max(4096)).max(16).optional(), repoPaths: z.array(z.string().min(1).max(4096)).max(16).optional() }),
   /** `expectedPhase`, when given, is the phase the person last read: a move over a phase that changed since is refused
    * (Undo takes back only its own move). */
   z.object({ type: z.literal('setWorkspacePhase'), phase: z.enum(['plan', 'code', 'review', 'ship']), expectedPhase: z.enum(['plan', 'code', 'review', 'ship']).optional() }),

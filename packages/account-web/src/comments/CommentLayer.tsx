@@ -209,7 +209,7 @@ export function blockKey(messageRow: string, root: unknown, id: string | null): 
 }
 
 /** What people call a Goal or Guide entity by the prefix of its ref. */
-const ENTITY_LABEL: Record<string, string> = { 'tool-call': 'Tool call', requirement: 'Requirement', decision: 'Decision', step: 'Plan step', section: 'Guide section', exhibit: 'Exhibit', drive: 'The whole file' };
+const ENTITY_LABEL: Record<string, string> = { 'tool-call': 'Tool call', requirement: 'Requirement', decision: 'Decision', step: 'Plan step', section: 'Guide section', exhibit: 'Exhibit', drive: 'The whole file', repo: 'The whole file' };
 
 /** What people call a comment's place. */
 export function anchorLabel(anchor: CommentAnchor): string {
@@ -217,7 +217,7 @@ export function anchorLabel(anchor: CommentAnchor): string {
   if (target.kind === 'item') return target.label.charAt(0).toUpperCase() + target.label.slice(1);
   if (target.kind === 'entity') return ENTITY_LABEL[target.ref.split(':')[0] ?? ''] ?? 'Entity';
   if (target.kind === 'block') return 'Block';
-  if (target.kind === 'lines') return target.start === target.end ? `Line ${target.start}` : `Lines ${target.start}–${target.end}`;
+  if (target.kind === 'lines') return `${target.start === target.end ? `Line ${target.start}` : `Lines ${target.start}–${target.end}`}${target.side === 'base' ? ' before the change' : ''}`;
   if (target.kind === 'time') return `At ${momentLabel(target.seconds)}`;
   if (target.kind === 'frame') return `Frame ${target.index + 1}`;
   if (target.kind === 'area' && target.seconds !== undefined) return target.area.w === 1 && target.area.h === 1 ? `At ${momentLabel(target.seconds)}` : `Place at ${momentLabel(target.seconds)}`;
@@ -362,15 +362,15 @@ export function showAnchor(anchor: CommentAnchor, root: ParentNode): void {
 const NAVIGATION_FRAMES = 90;
 
 /** Shows what a comment is about: in the chat, scrolls to it; on the Goal or the Guide, opens it in the Inspector first
- * and scrolls once it is drawn; on a drive doc, opens the file in the Inspector, which scrolls to it once drawn
- * (DriveDocument). */
+ * and scrolls once it is drawn; on a file of the drive or a repository, opens the file in the Inspector, which scrolls
+ * to a drive file's place once drawn (DriveDocument). */
 export function useShowAnchor(): (anchor: CommentAnchor) => void {
   const navigate = useContext(DocumentNavigation);
   const root = usePaneRoot();
   return useCallback((anchor: CommentAnchor) => {
     if (anchor.document.kind === 'turn' || !navigate) { showAnchor(anchor, root()); return; }
     navigate(anchor);
-    if (anchor.document.kind === 'drive') return;
+    if (anchor.document.kind === 'drive' || anchor.document.kind === 'repo') return;
     let frames = 0;
     const scroll = (): void => {
       // The Inspector's own copy: the chat can show the same guide.
@@ -829,7 +829,7 @@ export function SentComments({ comments }: { comments: readonly SentComment[] })
     {comments.map(({ id, anchor, note, by }) => <li key={id} data-sent-comment={id} className={`${shape.container} flex min-w-0 flex-col gap-1 bg-background/60 px-2.5 py-1.5 text-left`}>
       <button type="button" className="flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground" onClick={() => show(anchor)}>
         <Annotation width={12} height={12} className="shrink-0" />
-        <span className="min-w-0 truncate">{by === undefined || by === myName ? '' : `From ${by} · `}{anchor.document.kind === 'drive' ? `${driveFileName(anchor.document.path)} · ` : ''}{anchorLabel(anchor)}</span>
+        <span className="min-w-0 truncate">{by === undefined || by === myName ? '' : `From ${by} · `}{anchor.document.kind === 'drive' ? `${driveFileName(anchor.document.path)} · ` : anchor.document.kind === 'repo' ? `${anchor.document.path.split('/').at(-1)} · ` : ''}{anchorLabel(anchor)}</span>
         <ArrowUpRight width={11} height={11} className="shrink-0" />
       </button>
       {anchor.quote ? <blockquote className="border-l-2 border-border pl-2 text-caption italic text-muted-foreground [overflow-wrap:anywhere]">{commentExcerpt(anchor.quote, 140)}</blockquote> : null}

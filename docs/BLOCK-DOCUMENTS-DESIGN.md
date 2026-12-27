@@ -130,6 +130,11 @@ over a video's picture within a second of their moment.
 **Comments on text** (`viewer/CodeText.tsx`), a file's own or the source of a drawn one, are on `lines` of the exhibit
 `drive`, side `head`, without a blob id: the drive document names the version. The mark stands under the last line.
 
+**Comments on a repository file** are on the document `repo`: its `path` as Files names it and the head `commit` of its
+repository. Its places are `lines` of the exhibit `repo`, side `head` or `base`, with the file's blob id and the lines'
+`text`, or the entity `repo` for the whole file. `findLines` (`protocol-runtime/src/comments.ts`) says where the lines
+stand in another version, or that they stand nowhere. Every reader knows them; nothing writes one yet.
+
 ## 5. Typed blocks
 
 - `Requirement`: title, description (Markdown), status, evidence; drawn from the requirement row. The agent marks it

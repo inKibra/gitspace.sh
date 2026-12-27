@@ -1083,7 +1083,8 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
   const openGuideEntity = (entity: string): void => { setGuideSection((current) => ({ spaceId: workspace.id, entity, serial: (current?.serial ?? 0) + 1 })); setInspectorSection(undefined); setInspectorOpen(true); };
   const openOutsideTranscript = (traceId: string): void => { setOutsideTranscript((current) => ({ spaceId: workspace.id, traceId, serial: (current?.serial ?? 0) + 1 })); setInspectorSection(undefined); setInspectorOpen(true); };
   // A comment on the Goal opens the Goal tab: the Inspector follows its initial view when it changes, so it is cleared
-  // for a frame first and a second link to the Goal opens it again. A comment on a drive doc opens its file.
+  // for a frame first and a second link to the Goal opens it again. A comment on a drive doc opens its file, one on a
+  // repository file the version it is on.
   const openDocument = (anchor: CommentAnchor): void => {
     if (anchor.document.kind === 'guide') {
       const entity = anchorEntity(anchor);
@@ -1094,6 +1095,11 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
       setDriveFocus((current) => ({ spaceId: workspace.id, anchor, serial: (current?.serial ?? 0) + 1 }));
       setInspectorSection(undefined);
       setInspectorOpen(true);
+      return;
+    }
+    if (anchor.document.kind === 'repo') {
+      const { path, commit } = anchor.document;
+      openResource({ uri: `repo://${path.split('/').map(encodeURIComponent).join('/')}@${commit}` });
       return;
     }
     setInspectorSection(undefined);
@@ -1186,15 +1192,15 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
     shownEntry.current = linkedEntry;
     transcript.jumpToOrdinal(parsed);
   }, [linkedEntry, transcript, transcriptReady]);
-  // A link to a note on a drive file (`?note=<id>`, the notice that the agent answered it) opens the file there, once each
-  // time the address names it.
+  // A link to a note on a file (`?note=<id>`, the notice that the agent answered it) opens the file there, once each time
+  // the address names it.
   const linkedNote = link?.get('note') ?? null;
   const shownNote = useRef<string | null>(null);
   const workspaceNotes = useContext(WorkspaceNotes)?.notes;
   useEffect(() => {
     if (!linkedNote) { shownNote.current = null; return; }
     const anchor = workspaceNotes?.find((note) => note.noteId === linkedNote)?.anchor;
-    if (shownNote.current === linkedNote || anchor?.document.kind !== 'drive') return;
+    if (shownNote.current === linkedNote || (anchor?.document.kind !== 'drive' && anchor?.document.kind !== 'repo')) return;
     shownNote.current = linkedNote;
     openDocument(anchor);
   }, [linkedNote, workspaceNotes]);
