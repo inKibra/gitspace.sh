@@ -310,8 +310,13 @@ export function findTextQuote(text: string, quote: TextQuote, breaks: readonly n
 const lineRead = (line: string): string => line.slice(0, KEPT_LINE_MAX).trim();
 const WORDS = /[\p{L}\p{N}]/u;
 
+interface LinesRead { file: string; all: readonly string[]; at: ReadonlyMap<string, readonly number[]> }
+/** The file read last: all the comments on one are looked for one after the other. */
+let lastRead: LinesRead | null = null;
+
 /** A file's lines as they read, and where each reading stands (from 0). */
-function linesRead(file: string): { all: string[]; at: Map<string, number[]> } {
+function linesRead(file: string): LinesRead {
+  if (lastRead?.file === file) return lastRead;
   const all = file.split(/\r?\n/u).map(lineRead);
   const at = new Map<string, number[]>();
   for (const [index, line] of all.entries()) {
@@ -319,7 +324,7 @@ function linesRead(file: string): { all: string[]; at: Map<string, number[]> } {
     if (places) places.push(index);
     else at.set(line, [index]);
   }
-  return { all, at };
+  return lastRead = { file, all, at };
 }
 
 /** Lines `start` to `end` of a file as a comment on them keeps them. */
