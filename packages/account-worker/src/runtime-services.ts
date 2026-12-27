@@ -1559,6 +1559,10 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
               const granted = args.draft.action.allow.data?.workspaceId, writesIn = granted === undefined ? null : await authority().getWorkspace(granted);
               const approved = auto.changes ? (await automations.list(projectId)).automations.find(({ id }) => id === auto.changes?.automationId) : undefined;
               await options.runtime().harness.commit(async tx => {
+                // Proposed again, only its newest version waits for an answer.
+                for (const item of (await tx.doc(QuestionsDoc)).items) {
+                  if (item.id.startsWith(`space-automation:${auto.id}:`) && questionState(item) === 'open') item.closed = { reason: 'dismissed', at: new Date().toISOString() };
+                }
                 await postQuestion(tx, {
                   id: questionId,
                   conversationId: input.conversationId,

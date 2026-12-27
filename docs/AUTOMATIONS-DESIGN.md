@@ -128,6 +128,13 @@ A script may read the board whatever starts it: `allow.board: 'read'` gives it `
 own project (id, name, phase, state, what each waits on, since when) and of no other. It is off unless granted and is
 shown on the approval card. A workspace's Space API cannot have it, since that answers whoever may call it.
 
+`allow.gitspace: { machines: 'read' }` gives it `ctx.gitspace.machines()` in the same way: GitSpace's own computers with
+their state, CPU, memory and disk, the team's and those of whoever switched the automation on. Everybody in the project
+sees what a script makes of them, so nobody else's own computers are among them.
+
+A schedule whose script writes a workspace's values (`allow.data.write`) runs once as soon as it is switched on, then as
+planned: what shows the values would be empty until then.
+
 ## 5. Trust
 
 Outsiders' text must not reach an agent that has write tools, secrets or your machine.

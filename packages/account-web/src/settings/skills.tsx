@@ -27,6 +27,7 @@ import { TurnOnDialog, useLedProjects } from './turn-on.js';
 const BUILT_IN: Readonly<Record<string, string>> = {
   'space-goal': 'Keeps a workspace’s goal, and what it has proved so far.',
   'space-chain': 'Knows which workspaces build on each other.',
+  'live-pages': 'Checks something regularly and shows it on a page.',
   'space-review': 'Reads your comments on files and changes, and answers them.',
   'space-artifacts': 'Saves files and proof so people can open them later.',
   'phase-journal': 'Writes down what was decided and why, phase by phase.',

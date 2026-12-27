@@ -99,6 +99,13 @@ describe('codemode-unit static analyzer & contract', () => {
     expect(analyzeCodemodeScript(reads, { ...before, board: 'read' })).toMatchObject({ ok: true, usedCapabilities: ['ctx.board'] });
   });
 
+  test('a script reads GitSpace’s machines only where that is granted', () => {
+    const reads = 'export async function onEvent(event, state, ctx) { return { state: await ctx.gitspace.machines() }; }', without = CodemodeAllowSchema.parse({ models: 'none' });
+    expect(without).not.toHaveProperty('gitspace');
+    expect(analyzeCodemodeScript(reads, without).violations.map(violation => violation.message)).toEqual(['Script calls ctx.gitspace.machines without declaring allow.gitspace.machines = "read" in allow.']);
+    expect(analyzeCodemodeScript(reads, { ...without, gitspace: { machines: 'read' } })).toMatchObject({ ok: true, usedCapabilities: ['ctx.gitspace.machines'] });
+  });
+
   test('codemodeActionPermitted enforces allow.workspaces tiers and forbids automated setPhase to ship', () => {
     const none = CodemodeAllowSchema.parse({ workspaces: 'none' });
     const wake = CodemodeAllowSchema.parse({ workspaces: 'wake' });

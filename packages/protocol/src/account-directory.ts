@@ -79,6 +79,11 @@ export function applyAccountDirectoryMessage(current: AccountDirectorySnapshot |
   };
 }
 
+/** Characters of what a person last wrote in a workspace. */
+export const WORKSPACE_WORDS_MAX = 200;
+/** What a person last wrote in a workspace themselves: who, and their words as one line. */
+export const workspaceWordsSchema = z.object({ by: z.string().min(1), text: z.string().min(1).max(WORKSPACE_WORDS_MAX) });
+export type WorkspaceWords = z.infer<typeof workspaceWordsSchema>;
 /** Characters of a workspace's last-message preview. */
 export const WORKSPACE_PREVIEW_MAX = 160;
 /** One workspace's status row, sent on the directory socket when it changes. `preview`: its main agent's latest message
@@ -88,6 +93,10 @@ export const WORKSPACE_PREVIEW_MAX = 160;
  * goals reached the row). */
 export const workspaceStatusRowSchema = z.object({
   projectId: z.string().min(1), workspaceId: z.string().min(1), status: WorkspaceStatusSummarySchema, preview: z.string().max(WORKSPACE_PREVIEW_MAX).nullable().default(null),
+  /** Null before anybody wrote there, and in rows stored or sent before it. */
+  asked: workspaceWordsSchema.nullable().default(null),
+  /** The title of its Review Guide; null without one, and until the next revision of one written before this. */
+  guide: z.string().max(WORKSPACE_WORDS_MAX).nullable().default(null),
   waiting: WorkspaceWaitingSchema.nullable().default(null), goal: WorkspaceGoalSummarySchema.nullable().default(null),
   /** When its activity (the status color) or what it waits on last changed; null in rows stored or sent before it. */
   since: z.iso.datetime().nullable().default(null),

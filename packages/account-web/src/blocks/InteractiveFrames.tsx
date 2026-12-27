@@ -183,7 +183,8 @@ export function ServiceFrameView({ service: serviceName, port, path, title, capt
   const renderBody = (fullScreen: boolean) => (
     <div className="relative w-full overflow-hidden bg-background" style={{ height: fullScreen ? '100%' : frameHeight }}>
       {running && url ? (
-        <iframe title={heading} src={url} className="block size-full border-0 bg-background" />
+        // The service's login in a frame counts only where the browser says this page loads it (`service-frame.ts`).
+        <iframe title={heading} src={url} referrerPolicy="strict-origin" className="block size-full border-0 bg-background" />
       ) : (
         <div className="flex size-full flex-col items-center justify-center gap-3 bg-surface-2/40 p-6 text-center">
           <div className="flex size-11 items-center justify-center rounded-full border border-border bg-surface-1 text-muted-foreground">

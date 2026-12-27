@@ -7,6 +7,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactElement, type R
 import { z } from 'zod';
 import type { AutomationView } from '@gitspace/protocol/automations-contract';
 import { CodemodeJsonSchema, SpaceApiRouteSchema, type CodemodeJson } from '@gitspace/protocol/codemode-unit';
+import { WorkspaceActSchema } from '@gitspace/protocol/workspace-acts';
 import { describeDataWriter, type WorkspaceDataView } from '@gitspace/protocol/workspace-data';
 import { useDarkScheme } from '../appearance.js';
 import { shortTime } from '../chat/time.js';
@@ -15,9 +16,11 @@ import { formatRelativeTime } from '../relative-time.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
 import { SealedPage } from '../viewer/SealedPage.js';
 import { appAge, type AppAge } from './app-age.js';
+import type { ShownWorkspaces, WorkspaceNews } from './workspace-news.js';
 
 /** What an app's page can do: `gitspace.on(route, draw)` draws what a route answers, now and whenever it changes;
- * `gitspace.call(route, body)` calls one. `<html>` has the class `dark` while GitSpace is dark. */
+ * `gitspace.call(route, body)` calls one; `gitspace.act(act, input)` does something to a workspace and
+ * `gitspace.open(workspaceId)` goes to one, both from a click. `<html>` has the class `dark` while GitSpace is dark. */
 const IN_APP = `(() => {
   const waiting = new Map(), drawn = new Map(), root = document.documentElement;
   let count = 0;
@@ -47,6 +50,13 @@ const IN_APP = `(() => {
       tell({ kind: 'call', id: count, route, ...(body === undefined ? {} : { body }) });
       return promise;
     },
+    act(act, input) {
+      const { promise, resolve, reject } = Promise.withResolvers();
+      waiting.set(++count, { resolve, reject });
+      tell({ kind: 'act', id: count, act: { act, ...input } });
+      return promise;
+    },
+    open(workspaceId) { tell({ kind: 'open', workspaceId }); },
     on(route, draw) {
       const known = drawn.get(route);
       if (known) { known.draws.push(draw); if (known.known) draw(known.body); return; }
@@ -61,25 +71,37 @@ const AppMessageSchema = z.discriminatedUnion('kind', [
   z.object({ gitspaceApp: z.literal(1), kind: z.literal('ready') }),
   z.object({ gitspaceApp: z.literal(1), kind: z.literal('on'), route: SpaceApiRouteSchema }),
   z.object({ gitspaceApp: z.literal(1), kind: z.literal('call'), id: z.number(), route: SpaceApiRouteSchema, body: CodemodeJsonSchema.optional() }),
+  z.object({ gitspaceApp: z.literal(1), kind: z.literal('act'), id: z.number(), act: WorkspaceActSchema }),
+  z.object({ gitspaceApp: z.literal(1), kind: z.literal('open'), workspaceId: z.string().max(200) }),
   z.object({ gitspaceApp: z.literal(1), kind: z.literal('broke'), why: z.string().transform((why) => why.slice(0, 300)) }),
 ]);
 /** Calls the page may have under way at once. */
 const CALLS_AT_ONCE = 8;
 /** Routes one app may draw. */
 const ROUTES_MAX = 32;
+/** An app that shows workspaces draws them again once in this time at most. */
+const BOARD_MS = 3_000;
+const CHECKS_MS = 60_000;
 
-export interface AppAnswer { status: number; body: CodemodeJson; from: readonly string[] }
+/** `workspaces`: of an answer that shows workspaces, whose. */
+export interface AppAnswer { status: number; body: CodemodeJson; from: readonly string[]; workspaces?: ShownWorkspaces | undefined }
+const ShowsPullRequestsSchema = z.object({ workspaces: z.array(z.object({ pullRequests: z.array(z.unknown()).default([]) })) });
 export interface AppSurfaceProps {
   /** The app's name: its file's, without `.html`. */
   name: string;
   /** Its page; null while it is read. */
   html: string | null;
   data: WorkspaceDataView | undefined;
+  /** What happens on the board, for an app that shows workspaces. */
+  news: WorkspaceNews;
   /** The project's automations; null until they are read. */
   automations: readonly AutomationView[] | null;
   /** Changes when the Space API does: another version answers. */
   apiVersion: number | null;
   onCall(app: string, route: string, body: CodemodeJson | undefined): Promise<AppAnswer>;
+  /** Does what a click in the app asks for, as the person who clicked. */
+  onAct(app: string, act: z.input<typeof WorkspaceActSchema>): Promise<{ workspaceId?: string | undefined }>;
+  onOpen(workspaceId: string): void;
   /** Runs the automation once now; absent for who may not. */
   onCheck?: ((automationId: string) => Promise<void>) | undefined;
   /** What stands at the end of the line above the page. */
@@ -102,10 +124,20 @@ function ageText(age: AppAge, now: number): ReactNode {
   }
 }
 
-export function AppSurface({ name, html, data, automations, apiVersion, onCall, onCheck, beside }: AppSurfaceProps): ReactElement {
+export function AppSurface({ name, html, data, automations, apiVersion, news, onCall, onAct, onOpen, onCheck, beside }: AppSurfaceProps): ReactElement {
   const now = useNow(15_000), dark = useDarkScheme(), frame = useRef<HTMLIFrameElement>(null);
-  /** The routes the page draws: the values the last answer came from, and how often it was read. */
-  const routes = useRef(new Map<string, { from: readonly string[]; reads: number }>());
+  /** The routes the page draws: the values the last answer came from, how often it was read, and of an answer that shows
+   * workspaces whose they are, how the board read then, and whether pull requests are among it. */
+  const routes = useRef(new Map<string, { from: readonly string[]; reads: number; shown: ShownWorkspaces | null; seen: string; pullRequests: boolean }>());
+  /** How often the board has changed, and the look at it that is due. */
+  const heard = useRef(0), soon = useRef<number | null>(null);
+  const look = (): void => {
+    soon.current ??= window.setTimeout(() => {
+      soon.current = null;
+      for (const [route, { shown, seen: read }] of routes.current) if (shown !== null && news.read(shown) !== read) void draw(route);
+    }, BOARD_MS);
+  };
+  const [live, setLive] = useState(false);
   const [names, setNames] = useState<ReadonlySet<string>>(new Set());
   /** Why a route it draws can't be read. */
   const [unread, setUnread] = useState<ReadonlyMap<string, string>>(new Map());
@@ -113,8 +145,14 @@ export function AppSurface({ name, html, data, automations, apiVersion, onCall, 
   const [checking, setChecking] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const underway = useRef(0);
-  const call = useRef(onCall), isDark = useRef(dark);
+  const call = useRef(onCall), doAct = useRef(onAct), open = useRef(onOpen), isDark = useRef(dark);
   call.current = onCall;
+  doAct.current = onAct;
+  open.current = onOpen;
+  const acts = useRef<Promise<void>>(Promise.resolve());
+  /** Whether a person just clicked or typed in the app: a click in a frame counts for the pages around it too, and the
+   * page here has its focus on the frame only when the click was there. The app itself can make neither happen. */
+  const clicked = (): boolean => navigator.userActivation.isActive && document.activeElement === frame.current;
   isDark.current = dark;
   const post = (message: object): void => frame.current?.contentWindow?.postMessage({ gitspaceApp: 1, ...message }, '*');
 
@@ -129,11 +167,19 @@ export function AppSurface({ name, html, data, automations, apiVersion, onCall, 
   const draw = async (route: string): Promise<void> => {
     const drawn = routes.current.get(route);
     if (!drawn) return;
-    const read = drawn.reads += 1;
+    const read = drawn.reads += 1, before = heard.current;
     try {
-      const { body, from } = await ask(route, undefined);
+      const { body, from, workspaces } = await ask(route, undefined);
       if (drawn.reads !== read || routes.current.get(route) !== drawn) return;
       drawn.from = from;
+      drawn.shown = workspaces ?? null;
+      if (workspaces) {
+        setLive(true);
+        drawn.pullRequests = ShowsPullRequestsSchema.safeParse(body).data?.workspaces.some(({ pullRequests }) => pullRequests.length > 0) ?? false;
+        // What changed while the account answered may be missing from the answer.
+        drawn.seen = heard.current === before ? news.read(workspaces) : '';
+        if (drawn.seen === '') look();
+      }
       post({ kind: 'show', route, body });
       setUnread((known) => known.has(route) ? new Map([...known].filter(([other]) => other !== route)) : known);
     } catch (cause) {
@@ -145,6 +191,7 @@ export function AppSurface({ name, html, data, automations, apiVersion, onCall, 
   useLayoutEffect(() => {
     routes.current = new Map();
     setNames(new Set());
+    setLive(false);
     setUnread(new Map());
     setBroke(null);
     const hear = (event: MessageEvent<unknown>): void => {
@@ -155,7 +202,7 @@ export function AppSurface({ name, html, data, automations, apiVersion, onCall, 
         case 'ready': routes.current = new Map(); post({ kind: 'dark', dark: isDark.current }); break;
         case 'on':
           if (routes.current.size >= ROUTES_MAX) break;
-          routes.current.set(message.route, { from: [], reads: 0 });
+          routes.current.set(message.route, { from: [], reads: 0, shown: null, seen: '', pullRequests: false });
           void draw(message.route);
           break;
         case 'call': {
@@ -166,6 +213,15 @@ export function AppSurface({ name, html, data, automations, apiVersion, onCall, 
             .finally(() => { underway.current -= 1; });
           break;
         }
+        case 'act': {
+          const { id, act } = message;
+          if (!clicked()) { post({ kind: 'answer', id, error: 'GitSpace does this from a click or a key on the page only' }); break; }
+          // One after the other: a button may do the same to several workspaces.
+          acts.current = acts.current.then(() => doAct.current(name, act))
+            .then((body) => post({ kind: 'answer', id, body }), (cause: unknown) => post({ kind: 'answer', id, error: rpcErrorMessage(cause, `Do ${act.act}`) }));
+          break;
+        }
+        case 'open': if (clicked()) open.current(message.workspaceId); break;
         case 'broke': setBroke(message.why); break;
       }
     };
@@ -185,6 +241,19 @@ export function AppSurface({ name, html, data, automations, apiVersion, onCall, 
     }
   }, [data, apiVersion]);
 
+  // Workspaces are read again when a row the app shows reads differently, once in a while however much happens on the
+  // board. Nothing tells the page of a pull request's checks, so an app that shows any asks for those by the minute.
+  useEffect(() => {
+    const stop = news.subscribe(() => {
+      heard.current += 1;
+      if ([...routes.current.values()].some(({ shown }) => shown !== null)) look();
+    });
+    const checks = setInterval(() => {
+      if (document.visibilityState === 'visible') for (const [route, { pullRequests }] of routes.current) if (pullRequests) void draw(route);
+    }, CHECKS_MS);
+    return () => { stop(); clearInterval(checks); window.clearTimeout(soon.current ?? undefined); soon.current = null; };
+  }, [news]);
+
   const age = data ? appAge(names, data, automations, now) : null, trouble = age?.trouble ?? null;
   const automation = age?.automation?.enabled ? age.automation : null;
   const check = async (automationId: string): Promise<void> => {
@@ -197,11 +266,11 @@ export function AppSurface({ name, html, data, automations, apiVersion, onCall, 
   };
   const wrong = [...[...unread].map(([route, why]) => `${route}: ${why}`), ...(broke === null ? [] : [`The app has an error: ${broke}`]), ...(failed === null ? [] : [failed])];
   return <section aria-label={name} data-app={name} className="flex min-h-0 min-w-0 flex-1 flex-col">
-    {age || beside || wrong.length ? <div role="status" data-app-age={trouble?.kind ?? 'fine'} className={`flex shrink-0 flex-col gap-1 border-b border-border px-3 py-1.5 text-caption ${trouble ? 'bg-amber-500/15 text-foreground' : 'text-muted-foreground'}`}>
-      {age || beside ? <div className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-1">
+    {age || live || beside || wrong.length ? <div role="status" data-app-age={trouble?.kind ?? 'fine'} className={`flex shrink-0 flex-col gap-1 border-b border-border px-3 py-1.5 text-caption ${trouble ? 'bg-amber-500/15 text-foreground' : 'text-muted-foreground'}`}>
+      {age || live || beside ? <div className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-1">
         <span className="flex min-w-0 flex-1 basis-52 items-start gap-2">
           {age === null ? null : trouble ? <AlertTriangle width={14} height={14} strokeWidth={1.75} className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" /> : <Clock width={14} height={14} strokeWidth={1.5} className="mt-0.5 shrink-0" />}
-          {age === null ? null : <span className="min-w-0">{ageText(age, now)}</span>}
+          {age ? <span className="min-w-0">{ageText(age, now)}</span> : live ? <span className="min-w-0">Live from the board</span> : null}
         </span>
         {automation && onCheck ? <Button variant={trouble ? 'secondary' : 'ghost'} size="compact" type="button" disabled={checking} onClick={() => void check(automation.id)}>{checking ? 'Checking…' : 'Check now'}</Button> : null}
         {beside}

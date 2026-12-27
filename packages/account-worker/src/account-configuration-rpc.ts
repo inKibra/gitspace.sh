@@ -91,13 +91,16 @@ import {
   spaceApiDisableContract,
   spaceApiTestContract,
   spaceApiCallContract,
+  spaceApiActContract,
   spaceApiResetChannelContract,
   spaceApiMintOidcTokenContract,
   spaceApiRotateOidcKeysContract,
 } from '@gitspace/protocol/rpc-contract';
 import type { AutomationView } from '@gitspace/protocol/automations-contract';
 import { ruleLine, secretRuleSubject, SecretRuleSchema, TEAM_SERVER_HOLDER, withShellForbidden, type SecretRuleTarget } from '@gitspace/protocol/secret-rules';
-import type { CodemodeChannelView, SpaceApiDryRunResponse, SpaceApiView } from '@gitspace/protocol/codemode-unit';
+import { SpaceApiViewSchema, type CodemodeChannelView, type SpaceApiDryRunResponse, type SpaceApiView } from '@gitspace/protocol/codemode-unit';
+import { WorkspaceActSchema } from '@gitspace/protocol/workspace-acts';
+import { clientCaller } from './account-cloud-rpc.js';
 import type { SpaceApiInvokeRequest, SpaceApiInvokeResult } from './space-api.js';
 import { SECRET_RULE_POLICY, whyAccount } from '@gitspace/protocol/teams';
 import { secretPeopleProcedures } from './account-secrets-rpc.js';
@@ -111,6 +114,7 @@ import { connectionGrant, ProjectMcpGrantNotFoundError, ProjectMcpGrantRevisionC
 import { SkillRevisionConflict, personalSkills, teamSkills } from './user-skills.js';
 import { McpConnectionNotFoundError, McpConnectionRevisionConflictError, McpConnectionValidationError, validateComposioToolPolicy } from './local-mcp.js';
 import { acrossRelease } from './release-worker.js';
+import { performAct } from './workspace-acts.js';
 import { needsYouChanged } from './needs-you/reader.js';
 import { automationFailureMessage, type AutomationOutcome } from './project-automations.js';
 import { ComposioPluginGateway } from './composio-plugins.js';
@@ -904,11 +908,31 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       return err(errors.OperationFailed({ operation: 'createAutomation', message: failure(error) }));
     }
   });
+  /** Closes the card with which an agent of `place` asked for what was just decided here, as the caller's answer: it
+   * no longer waits on the board, and the conversation hears `text`. The decision stands even when this fails. */
+  const settleCard = async (place: { projectId: string; workspaceId: string }, card: string, approved: boolean, text: string) => {
+    try {
+      await acrossRelease(async () => accountObject(env.SPACE_AUTHORITY, `${userId}:${place.workspaceId}`).runtimeProposalDecided(place, { card, approved, text, starter: { principalId, via: null, deviceId: null } }));
+    } catch (error) {
+      console.error(JSON.stringify({ event: 'proposal_decision_untold', workspaceId: place.workspaceId, card, message: failure(error) }));
+    }
+  };
+  /** An automation as it waits for a person, null when it waits for nobody. */
+  const proposalOf = async ({ projectId, automationId }: { projectId: string; automationId: string }) =>
+    (await automations(projectId).list(projectId)).automations.find(({ id, proposal }) => id === automationId && proposal !== null) ?? null;
+  const settleAutomationCard = ({ id, projectId, name, proposal }: AutomationView, approved: boolean, said: string) =>
+    // The project agent's conversations are its base workspace's, whose id is the project's.
+    settleCard({ projectId, workspaceId: proposal?.by?.workspaceId ?? projectId }, `space-automation:${id}:`, approved, `Codemode automation "${name}" ${said}.`);
   const updateAutomation = server.implement(updateAutomationContract).handler(async ({ input, errors }) => {
     try {
       await project(input.projectId);
-      const outcome = await automations(input.projectId).update({ ...input, by: { principalId, name: await person() } });
-      if (outcome.status === 'ok') return ok(outcome.value);
+      const proposed = await proposalOf(input), by = await person();
+      const outcome = await automations(input.projectId).update({ ...input, by: { principalId, name: by } });
+      if (outcome.status === 'ok') {
+        // A change saved by somebody who may not switch it on goes on waiting.
+        if (proposed && outcome.value.proposal === null) await settleAutomationCard(proposed, true, `edited by ${by} and saved, ${outcome.value.enabled ? 'on' : 'off'}: method "list" shows it as it is now`);
+        return ok(outcome.value);
+      }
       const refused = outcome.failure;
       if (refused.kind === 'invalid') return err(errors.AutomationInvalid({ field: refused.field, message: refused.message }));
       if (refused.kind === 'notFound') return err(errors.AutomationNotFound({ projectId: input.projectId, automationId: refused.automationId }));
@@ -920,8 +944,12 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   const deleteAutomation = server.implement(deleteAutomationContract).handler(async ({ input, errors }) => {
     try {
       await project(input.projectId);
+      const proposed = await proposalOf(input);
       const outcome = await automations(input.projectId).delete(input);
-      if (outcome.status === 'ok') return ok(outcome.value);
+      if (outcome.status === 'ok') {
+        if (proposed) await settleAutomationCard(proposed, false, `proposal was declined by ${await person()}`);
+        return ok(outcome.value);
+      }
       const refused = outcome.failure;
       return err(refused.kind === 'notFound' ? errors.AutomationNotFound({ projectId: input.projectId, automationId: refused.automationId }) : errors.OperationFailed({ operation: 'deleteAutomation', message: automationFailureMessage(refused) }));
     } catch (error) {
@@ -931,8 +959,12 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   const approveAutomation = server.implement(approveAutomationContract).handler(async ({ input, errors }) => {
     try {
       await project(input.projectId);
-      const outcome = await automations(input.projectId).approve({ ...input, by: { principalId, name: await person() } });
-      if (outcome.status === 'ok') return ok(outcome.value);
+      const proposed = await proposalOf(input), by = await person();
+      const outcome = await automations(input.projectId).approve({ ...input, by: { principalId, name: by } });
+      if (outcome.status === 'ok') {
+        if (proposed) await settleAutomationCard(proposed, true, `approved and switched on by ${by}`);
+        return ok(outcome.value);
+      }
       const refused = outcome.failure;
       if (refused.kind === 'invalid') return err(errors.AutomationInvalid({ field: refused.field, message: refused.message }));
       if (refused.kind === 'notFound') return err(errors.AutomationNotFound({ projectId: input.projectId, automationId: refused.automationId }));
@@ -1162,6 +1194,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       const { space, id } = await spaceIn(input);
       const approvedBy = await person();
       const view = JSON.parse(await space.spaceApiApprove(id, { versionHash: input.versionHash, approvedBy })) as SpaceApiView;
+      await settleCard(id, 'space-api:', true, `Space API approved and activated (${input.versionHash}) by ${approvedBy}. Endpoint: ${spaceApiUrls(input.spaceId).apiUrl}.`);
       return ok(view);
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'spaceApiApprove', message: failure(error) }));
@@ -1171,6 +1204,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
     try {
       const { space, id } = await spaceIn(input);
       const view = JSON.parse(await space.spaceApiDecline(id)) as SpaceApiView;
+      await settleCard(id, 'space-api:', false, `Space API proposal was declined by ${await person()}.`);
       return ok(view);
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'spaceApiDecline', message: failure(error) }));
@@ -1181,6 +1215,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       const { space, id } = await spaceIn(input);
       const approvedBy = await person();
       const view = JSON.parse(await space.spaceApiSaveDirect(id, { draft: input.draft, approvedBy })) as SpaceApiView;
+      await settleCard(id, 'space-api:', true, `${approvedBy} saved and activated a Space API of their own for this workspace. Read it with method "get" before you build on it.`);
       return ok(view);
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'spaceApiSave', message: failure(error) }));
@@ -1200,12 +1235,24 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       const { space, id } = await spaceIn(place);
       const request: SpaceApiInvokeRequest = {
         route, method, app, ...(body === undefined ? {} : { body }), caller: { kind: 'person', subject: deviceId },
-        asker: { principalId: viewer.principalId, accountRole: viewer.accountRole, prompts: false, administers: false },
+        asker: { principalId: viewer.principalId, accountRole: viewer.accountRole, prompts: false, administers: false, scope },
       };
       const answer: SpaceApiInvokeResult = JSON.parse(await space.spaceApiInvoke(id, JSON.stringify(request)));
-      return ok({ status: answer.status, body: answer.body, from: [...answer.from] });
+      const { status, from, workspaces } = answer;
+      return ok({ status, body: answer.body, from: [...from], ...(workspaces ? { workspaces: { projects: [...workspaces.projects], lastMessages: workspaces.lastMessages } } : {}) });
     } catch (error) {
       return err(errors.OperationFailed({ operation: `call ${route}`, message: failure(error) }));
+    }
+  });
+  const spaceApiAct = server.implement(spaceApiActContract).handler(async ({ input: { app, act, ...place }, errors }) => {
+    try {
+      const { space, id } = await spaceIn(place);
+      const { enabled, active } = SpaceApiViewSchema.parse(JSON.parse(await space.spaceApiView(id)));
+      const caller = await clientCaller(env, deviceId);
+      if (caller.status === 'error') return err(errors.OperationFailed({ operation: `do ${act.act}`, message: caller.error.message }));
+      return ok(await performAct(env, { ...caller.value, via: `the app ${app}` }, id.projectId, WorkspaceActSchema.parse(act), enabled ? active?.allow.gitspace?.act ?? [] : []));
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: `do ${act.act}`, message: failure(error) }));
     }
   });
   const spaceApiTest = server.implement(spaceApiTestContract).handler(async ({ input, errors }) => {
@@ -1265,7 +1312,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
     configuration: { values: { get: getValues, put: putValue, delete: deleteValue } },
     skills: { list: listSkills, update: updateSkill, library: skillLibrary, read: readSkill, create: createSkill, edit: editSkill, configure: configureSkill, assign: assignSkill, delete: deleteSkill },
     automations: { list: listAutomations, create: createAutomation, update: updateAutomation, delete: deleteAutomation, approve: approveAutomation, settlePaused: settlePausedAutomation, runNow: runAutomationNow, cancelRun: cancelAutomationRun, retryRun: retryAutomationRun, runs: automationRuns, test: testAutomation, events: automationEvents, authors: automationAuthors, runOnEvent: runAutomationOnEvent, link: linkAutomationSubject, unlink: unlinkAutomationSubject, updateSettings: updateAutomationSettings, overview: automationsOverview, exceptions: { list: listAutomationExceptions, set: setAutomationException }, codemodeChannels: automationCodemodeChannels, codemodeReceipts: automationCodemodeReceipts, resetCodemodeChannel: resetAutomationCodemodeChannel, fireCodemodeTimer: fireAutomationCodemodeTimer },
-    spaceApi: { get: spaceApiGet, approve: spaceApiApprove, decline: spaceApiDecline, save: spaceApiSave, disable: spaceApiDisable, test: spaceApiTest, call: spaceApiCall, resetChannel: spaceApiResetChannel, mintOidcToken: spaceApiMintOidcToken, rotateOidcKeys: spaceApiRotateOidcKeys },
+    spaceApi: { get: spaceApiGet, approve: spaceApiApprove, decline: spaceApiDecline, save: spaceApiSave, disable: spaceApiDisable, test: spaceApiTest, call: spaceApiCall, act: spaceApiAct, resetChannel: spaceApiResetChannel, mintOidcToken: spaceApiMintOidcToken, rotateOidcKeys: spaceApiRotateOidcKeys },
     mcp: { discover, connections: { list: listConnections, create: createConnection, update: updateConnection, setEnabled: setConnectionEnabled, delete: deleteConnection, status: connectionStatus, signIn, test: testConnection }, grants: { list: listGrants, own: listOwnGrants, put: putGrant, delete: deleteGrant }, composio: { catalog, authorize, reconnect, refresh, tools, updateTools, disconnect } },
   };
 }

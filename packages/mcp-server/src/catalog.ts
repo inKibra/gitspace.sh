@@ -25,13 +25,14 @@ export const pagedStreams: Record<string, true> = {
 // browser made on GitHub, a person's GitHub sign-in, the Slack app's pasted credentials and its install redirect,
 // confirming a Slack link from an @GitSpace reply, pairing a Chrome, protected terminal bytes, and a person's sign-in
 // link, which a browser signs with its own key. Decisions the person makes are tools for a connection granted
-// `operator.decide` (`requiresOperatorDecision`). Also a person's first steps in Settings, which lead to its pages, and
-// the two calls tabs from before `skills.library` make, which say less than it does.
-export const excluded = (path: string) => path.startsWith('providers.login.') || path.startsWith('personal.providers.login.') || [
+// `operator.decide` (`requiresOperatorDecision`). Also a person's first steps in Settings, which lead to its pages, the
+// two calls tabs from before `skills.library` make, which say less than it does, and a person's own chat with GitSpace,
+// which no app or agent of theirs reads.
+export const excluded = (path: string) => path.startsWith('providers.login.') || path.startsWith('personal.providers.login.') || path.startsWith('assistant.chat.') || [
   'mcp.composio.authorize', 'mcp.composio.reconnect', 'mcp.connections.signIn', 'terminals.live', 'runtime.browserTrust',
   'github.app.start', 'github.app.rotateKey', 'github.install.start', 'github.request.record', 'github.person.signIn', 'github.person.connect',
   'slack.credentials.set', 'slack.install', 'slack.link.preview', 'slack.link.confirm', 'settings.steps.get', 'settings.steps.set', 'settings.square.get', 'settings.square.set', 'skills.list', 'skills.update',
-  'people.signInLink', 'spaceApi.call',
+  'people.signInLink', 'spaceApi.call', 'spaceApi.act',
 ].includes(path);
 /** Without `operator.decide`, a session command that decides as the person is left out of the schema. */
 function agentInputSchema(path: string, schema: Record<string, unknown>, decides: boolean): Record<string, unknown> {

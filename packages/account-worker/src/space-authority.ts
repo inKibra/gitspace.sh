@@ -44,6 +44,7 @@ import { RuntimeAttachmentReadyInputSchema, RuntimeAssignmentsInputSchema, Runti
 import { RuntimeHeartbeatInputSchema, RuntimeDetachInputSchema } from '@gitspace/protocol-runtime/machine-controls';
 import { CheckoutSourceFactsSchema, RuntimeAttachmentController, checkoutSource, layoutNeeds, machineCapabilities, type CheckoutSourceServices, type MachineWorkspaceAssignments, type RuntimeAttachmentControllerOptions } from './runtime-attachments.js';
 import { confirmMachinePresence, notifyLifecycleHolders, notifyMachines } from './machine-notices.js';
+import { hasSetupApprovals, recordSetupApprovals } from './setup-approvals.js';
 import { SpaceEnvironmentStore, type LostLifecycleHolder } from './space-environment.js';
 import { committedBrowserOrigins } from './committed-browser-origins.js';
 import { adoptWorkspaceMetadata, authorizeWorkspaceRuntime, createWorkspaceMetadataTables, projectAcceptsWrites, readWorkspaceMetadata, readWorkspaceReport, readWorkspaceStatus, writeSourceCheckpoint, writeWorkspaceMetadata, type WorkspaceMetadata } from './workspace-metadata.js';
@@ -74,7 +75,8 @@ import { BudgetedDurableObject, WORKER_VERSION, type ReleaseRestart } from './st
 import { createRuntimeStarts, RuntimeStartWaiting, START_SETTLE_MS, type RuntimeStarts } from './runtime-starts.js';
 import { SpaceApiController, type SpaceApiInvokeRequest, type SpaceApiInvokeResult, type SpaceApiDryRunResult, type VerifiedOidcCaller } from './space-api.js';
 import { createProjectCodemodeServices, type CodemodeHostServices } from './codemode-host.js';
-import type { CodemodeChannelView, CodemodeStepReceipt, SpaceApiDraftInput, SpaceApiView } from '@gitspace/protocol/codemode-unit';
+import type { CodemodeChannelView, CodemodeStepReceipt, CodemodeWorkspacesGrant, SpaceApiDraftInput, SpaceApiView } from '@gitspace/protocol/codemode-unit';
+import { readersWorkspaces } from './workspaces-as-data.js';
 import type { CodemodeJson } from '@gitspace/protocol/codemode-unit';
 import type { ManagedJwks } from './service-tokens.js';
 import type { WorkspaceDataWriter } from '@gitspace/protocol/workspace-data';
@@ -336,6 +338,16 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     if (await this.ctx.storage.get('runtime.identity') === undefined) return;
     this.ctx.waitUntil(this.getRuntime(identity).then(runtime => runtime.scriptDecided(input)).catch((error: unknown) => {
       console.error(JSON.stringify({ event: 'script_decision_untold', workspaceId: identity.workspaceId, scriptId: input.scriptId, n: input.n, message: error instanceof Error ? error.message : String(error) }));
+    }));
+  }
+
+  /** What an agent of this workspace proposed was decided on its page (`WorkspaceRuntime.proposalDecided`). Like
+   * `runtimeScriptDecided`, the decision stands whether or not this workspace can take it now. */
+  async runtimeProposalDecided(raw: unknown, input: { card: string; approved: boolean; text: string; starter: RuntimeTurnStarter }): Promise<void> {
+    const identity = RuntimeIdentitySchema.parse(raw);
+    if (await this.ctx.storage.get('runtime.identity') === undefined) return;
+    this.ctx.waitUntil(this.getRuntime(identity).then(runtime => runtime.proposalDecided(input)).catch((error: unknown) => {
+      console.error(JSON.stringify({ event: 'proposal_decision_untold', workspaceId: identity.workspaceId, card: input.card, message: error instanceof Error ? error.message : String(error) }));
     }));
   }
 
@@ -1290,6 +1302,21 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       if (result.status === 'ok') { runtime.attachments.recordSetupRun(attachment, setupStepOf(result.run, phase)); runtime.publish(); }
     }
   }
+  /** Looks again at which scripts the setup steps parked on this workspace's machines need approved: each is an open
+   * item (`setupApproval`), and one whose scripts are all approved by now, here or for the project, runs. Every report of
+   * a machine with such a step asks this, so an approval another workspace gave is found too. */
+  private async refreshSetupApprovals(identity: { projectId: string; workspaceId: string }, runtime: WorkspaceRuntime): Promise<void> {
+    const steps = runtime.attachments.list().flatMap(item => item.state === 'detached' ? [] : (item.cache?.setup ?? []).flatMap(step => step.state === 'waiting-for-approval' && step.runId !== null
+      ? [{ runId: step.runId, phase: step.phase, machineId: item.machineId, online: isAttachmentOnline(item) }] : []));
+    if (!steps.length && !hasSetupApprovals(this.ctx.storage)) return;
+    try {
+      const { changed, ready } = recordSetupApprovals(this.ctx.storage, steps, await this.getLifecycleState(identity));
+      if (changed) runtime.publish();
+      for (const machineId of ready) await this.runParkedSetup({ ...identity, machineId });
+    } catch (error) {
+      console.error(JSON.stringify({ event: 'setup_approvals_not_read', workspaceId: identity.workspaceId, message: error instanceof Error ? error.message : String(error) }));
+    }
+  }
   private environmentImport: Promise<void> | undefined;
   /** Checks access, then on the first access imports the rows the project object held for this workspace before
    * environments moved into workspace objects (one-time). */
@@ -1423,6 +1450,8 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
         }));
       }
       this.ctx.waitUntil(notifyLifecycleHolders(this.env, identity.workspaceId, state, actor.machineId));
+      // The approval a parked setup waited for lets it run.
+      if (input.op === 'approval' && shows) this.ctx.waitUntil(this.getRuntime(identity).then(runtime => this.refreshSetupApprovals(identity, runtime)));
       return { status: 'ok', state };
     } catch (error) {
       const failure = environmentFailure(error);
@@ -2188,6 +2217,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       runtime.publish();
       await this.publishMachineAssignments();
     }
+    this.ctx.waitUntil(this.refreshSetupApprovals({ projectId: input.projectId, workspaceId: input.workspaceId }, runtime));
     // What the machine reports going wrong reaches the conversation once, when it first appears.
     const failedSetup = (attachment.cache?.setup ?? []).filter(step => step.state === 'failed' && !previous?.cache?.setup.some(prior => prior.phase === step.phase && prior.state === 'failed' && prior.runId === step.runId));
     const syncProblem = await this.lastingSyncProblem(attachment);
@@ -2671,11 +2701,14 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const name = asker === undefined ? null : (await this.peopleNames()).get(asker.principalId) ?? asker.principalId;
     const caller = request.caller?.kind === 'person' && asker !== undefined ? { ...request.caller, principalId: asker.principalId, name, app: app ?? null } : request.caller;
     const res = await api.handleRequest({
-      request: { ...request, caller }, services: this.spaceApiServices(id, async () => ({
-        kind: 'route', route: request.route,
-        // A service's subject reads "workspace:<id>:service:till".
-        by: caller?.kind === 'oidc' ? caller.sub.replace(`workspace:${id.workspaceId}:`, '') : name ?? 'somebody',
-      })),
+      request: { ...request, caller }, services: {
+        ...this.spaceApiServices(id, async () => ({
+          kind: 'route', route: request.route,
+          // A service's subject reads "workspace:<id>:service:till".
+          by: caller?.kind === 'oidc' ? caller.sub.replace(`workspace:${id.workspaceId}:`, '') : name ?? 'somebody',
+        })),
+        ...(asker === undefined ? {} : { workspaces: (grant: CodemodeWorkspacesGrant) => readersWorkspaces(this.env, { principalId: asker.principalId, accountRole: asker.accountRole }, asker.scope, id.projectId, grant) }),
+      },
       // A script may write values, so a person whose role only looks (a Viewer) runs none, in an app or at its address.
       ...(asker === undefined ? {} : { runs: async () => await principalRefusal(this.env, asker.principalId, id.projectId, 'workspace.claim') === null ? null : 'Your role in this project only looks, so you can\'t use this' }),
       // Nobody can prove that a person clicked in an app, so its calls start nothing, whoever has it open.

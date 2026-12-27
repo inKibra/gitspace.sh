@@ -107,7 +107,7 @@ export function Square({ settingsOpen, free, onCreate }: { settingsOpen: boolean
   if (!drawn) return null;
   const go = ({ to }: CardAction): void => {
     if (to.kind === 'create') { onCreate?.(); return; }
-    if (to.kind === 'waits') { navigateProductUrl(setProductRoute(new URL(window.location.href), 'board')); return; }
+    if (to.kind === 'waits') { navigateProductUrl(setProductRoute(new URL(window.location.href), 'inbox')); return; }
     const url = settingsForUrl(to.page, null);
     if (to.part !== undefined) url.searchParams.set(SETTINGS_PART_PARAM, to.part);
     if (to.does !== undefined) url.searchParams.set(SETTINGS_DO_PARAM, to.does);

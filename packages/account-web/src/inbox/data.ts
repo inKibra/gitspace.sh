@@ -125,6 +125,11 @@ export async function answerLifecycle(projectId: string, workspaceId: string, qu
   await done(rpcClient.runtime.answer({ ...RuntimeIdentitySchema.parse({ projectId, workspaceId }), questionId, answer }));
 }
 
+/** Approves one script by its content; the setup that waits for it on a machine goes on by itself. */
+export async function approveScript(workspaceId: string, executionHash: string, scope: 'project' | 'workspace'): Promise<void> {
+  await done(rpcClient.environment.approve({ spaceId: workspaceId, scope, executionHash }));
+}
+
 export async function startMachine(machineId: string): Promise<void> {
   await done(rpcClient.machine.resume({ machineId }));
 }

@@ -11,6 +11,8 @@ import { bakery, member } from './bakery.js';
 
 /** What isn't refused to somebody outside the project, and why that is right. */
 const ANSWERED: Record<string, string> = {
+  'assistant.chat.ask': 'keeps the question in their own chat; a place they don’t see is told to nobody, the model included',
+  'assistant.chat.ask (in their own project)': 'the same, for a workspace of another project',
   'inference.profile.create': 'takes a team role; no input here leads to one',
   'people.setStar': 'keeps no star, and says so as for what doesn’t exist',
   'personal.models.set': 'keeps their own choice, which only they use',

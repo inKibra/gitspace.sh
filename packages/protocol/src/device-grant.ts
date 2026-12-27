@@ -626,7 +626,7 @@ export function verifyRpcDigestSignature(header: SignedRpcHeader, input: Pick<Rp
 export function requiredCapability(procedurePath: string, kind: 'query' | 'mutation' | 'subscription'): DeviceCapability {
   // A Chatter post reaches agents' context, as a prompt does (docs/CHATTER-DESIGN.md §8); the assistant and a ghost spend
   // inference.
-  if (procedurePath === 'runtime.submit' || procedurePath === 'runtime.cancel' || procedurePath === 'runtime.answer' || procedurePath === 'chatter.post' || procedurePath === 'assistant.ask' || procedurePath === 'ghost.ask') return 'session.prompt';
+  if (procedurePath === 'runtime.submit' || procedurePath === 'runtime.cancel' || procedurePath === 'runtime.answer' || procedurePath === 'chatter.post' || procedurePath === 'assistant.ask' || procedurePath === 'assistant.chat.ask' || procedurePath === 'ghost.ask') return 'session.prompt';
   // The command handler checks the stronger capability for each mutation.
   if (procedurePath === 'runtime.session' || procedurePath === 'runtime.services') return 'rpc.read';
   if (procedurePath.startsWith('machine.image.') && kind === 'mutation') return 'deployment.control';

@@ -1,24 +1,30 @@
 // @vitest-environment happy-dom
 import { DEFAULT_PROJECT_ROLES, type ProjectRole } from '@gitspace/protocol/teams';
-import { act } from 'react';
+import { act, useContext } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
 import type { ChatterTopic } from '@gitspace/protocol/chatter-contract';
 import type { SettingsNeed } from '@gitspace/protocol/needs-you';
-import { emptyWorkspaceStatus, type WaitingItem } from '@gitspace/protocol-workspace';
-import { ActRows, InboxSourcesContext, ReadRows, useAccountRows, type OpenWorkspace, type Scope } from './index.js';
+import { emptyWorkspaceStatus, type WaitingItem, type WorkspacePhase } from '@gitspace/protocol-workspace';
+import type { LinkedPullRequest } from '../sidebar/project-graph.js';
+import { InboxSourcesContext } from './data.js';
+import { AccountRow, ApprovalGroupCard, ReadRows, useReadRows, type OpenWorkspace } from './rows.js';
 import { UNDO_MS } from './held.js';
-import { approvalGroups, inboxCount, needsYou, workspaceItems, type InboxSources } from './model.js';
+import { inboxOf, type PullsOf } from './lines.js';
+import { accountItems, approvalGroups, workspaceItems, type InboxSources, type Scope } from './model.js';
 
 const rpc = vi.hoisted(() => ({
   answer: vi.fn(async (_input: unknown) => ({ status: 'ok', value: { accepted: true, cursor: 1 } })),
+  approve: vi.fn(async (_input: unknown) => ({ status: 'ok', value: {} })),
   topicAct: vi.fn(async (_input: unknown) => ({ status: 'ok', value: {} })),
   clear: vi.fn(async (_input: unknown) => ({ status: 'ok', value: { cleared: 1 } })),
   retryRun: vi.fn(async (_input: unknown) => ({ status: 'ok', value: {} })),
   decide: vi.fn(async (_input: unknown) => ({ status: 'ok', value: {} })),
 }));
-vi.mock('../rpc-client.js', () => ({ rpcClient: { runtime: { answer: rpc.answer }, chatter: { topicAct: rpc.topicAct }, needsYou: { clear: rpc.clear }, automations: { retryRun: rpc.retryRun }, bots: { secretRequests: { decide: rpc.decide } } }, stepUpRpcClient: () => ({}) }));
+// A script's code is read when its row opens.
+vi.mock('result-rpc/react', async (original) => ({ ...await original<object>(), useResultQuery: () => ({ state: 'pending' }) }));
+vi.mock('../rpc-client.js', () => ({ rpcClient: { environment: { approve: rpc.approve }, runtime: { answer: rpc.answer }, chatter: { topicAct: rpc.topicAct }, needsYou: { clear: rpc.clear }, automations: { retryRun: rpc.retryRun }, bots: { secretRequests: { decide: rpc.decide } } }, stepUpRpcClient: () => ({}) }));
 
 const NOW = Date.parse('2026-11-23T12:00:00.000Z');
 const minutesAgo = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
@@ -26,7 +32,7 @@ const main = { id: '1', agent: null };
 const hash = (letter: string) => `sha256:${letter.repeat(64)}`;
 
 function row(projectId: string, workspaceId: string, items: WaitingItem[]): WorkspaceStatusRow {
-  return { projectId, workspaceId, status: { ...emptyWorkspaceStatus, primaryColor: 'orange' }, preview: null, waiting: { items, more: 0 }, goal: null, since: null };
+  return { projectId, workspaceId, status: { ...emptyWorkspaceStatus, primaryColor: 'orange' }, preview: null, waiting: { items, more: 0 }, goal: null, asked: null, guide: null, since: null };
 }
 /** A row of Settings about nothing in particular; a test names what it is about. */
 const NEED: SettingsNeed = { id: 'need', page: 'my-secrets', item: null, projectIds: null, since: null, title: 'Something waits', text: 'It waits.', note: null, action: { label: 'Open…', does: 'read' }, more: null, ask: null, waitsFor: null, workspace: null };
@@ -74,10 +80,22 @@ function button(label: string | RegExp): HTMLElement {
   return found;
 }
 
-/** Every row about no single workspace, as the Board's list shows them: what waits, then what is to know. */
+/** Every row about no single workspace: what waits, then what is to know. */
 function AccountRows({ scope, onOpen }: { scope: Scope; onOpen: OpenWorkspace }) {
-  const rows = useAccountRows(scope, new Set());
-  return <><ActRows rows={rows.act} onOpen={onOpen} /><ReadRows rows={rows.read} onOpen={onOpen} /></>;
+  const value = useContext(InboxSourcesContext), read = useReadRows(scope);
+  if (!value) return null;
+  return <>
+    {accountItems(value, scope, NOW).filter(item => !item.stale).map(item => <AccountRow key={item.key} item={item} onOpen={onOpen} />)}
+    {approvalGroups(value, scope).map(group => <ApprovalGroupCard key={group.key} group={group} />)}
+    <ReadRows rows={read} onOpen={onOpen} />
+  </>;
+}
+const NO_PULLS: PullsOf = () => ({});
+/** The Inbox of `value`, whose rows are of live workspaces. */
+function inbox(value: InboxSources, scope: Scope = null, pulls = NO_PULLS) {
+  const known = new Set(value.directory?.workspaces.map(({ id }) => id));
+  const live = withWorkspaces(value, value.rows.map(({ workspaceId }) => workspaceId).filter(id => !known.has(id)));
+  return inboxOf({ ...live, viewer: value.viewer ?? 'principal-me', directory: { ...live.directory!, workspaces: [...value.directory!.workspaces, ...live.directory!.workspaces.filter(({ id }) => !known.has(id))] } }, pulls, scope, NOW);
 }
 
 it('holds an approval until Undo runs out: taken back, nothing is sent and it shows again', async () => {
@@ -99,15 +117,16 @@ it('sends a held approval at once when the page is hidden', async () => {
   expect(rpc.answer).toHaveBeenCalledTimes(1);
 });
 
-it('Approve all declared approves every waiting workspace\'s card by content hash, each card once', async () => {
+it('Approve all approves every waiting workspace\'s card by content hash, each card once', async () => {
   const value = sources([
     row('crumb', 'kitchen', [lifecycle('q-kitchen', [{ hash: hash('a'), fileName: 'scripts/materialize.sh' }, { hash: hash('b'), fileName: 'scripts/seed.sh' }])]),
     row('crumb', 'slots', [lifecycle('q-slots', [{ hash: hash('a'), fileName: 'scripts/materialize.sh' }])]),
   ]);
   render(value, <AccountRows scope={null} onOpen={() => {}} />);
-  // One row per content hash: materialize.sh once, though two workspaces wait on it.
+  // One entry per content hash: materialize.sh once, though two workspaces wait on it, and it says which.
   expect(container.querySelectorAll('[data-approval]')).toHaveLength(2);
-  act(() => button('Approve all declared').click());
+  expect(container.textContent).toContain('kitchen’s agent, slots’s agent wait for it.');
+  act(() => button('Approve all 2…').click());
   act(() => button('Approve 2 for Crumb').click());
   expect(rpc.answer).not.toHaveBeenCalled();
   await act(async () => { vi.advanceTimersByTime(UNDO_MS + 100); });
@@ -129,7 +148,7 @@ it('lists an offline machine the account wants online, with the workspaces waiti
   expect(button('Start machine')).toBeTruthy();
 });
 
-it('counts fresh rows that block work, each approval once; issues and rows older than two days are not counted', () => {
+it('makes one line of a workspace, however old its question, and one of an approval several wait for; issues make none', () => {
   const topic: ChatterTopic = { key: 'bun test hangs', display: 'bun test hangs', firstAt: new Date(NOW), lastAt: new Date(NOW), posts: 7, participants: [], state: 'open', stateBy: null, stateAt: null, fixedIn: null, repeats: 0, filed: null, marked: null, sameAs: null };
   const value = sources([
     row('crumb', 'a', [
@@ -139,12 +158,10 @@ it('counts fresh rows that block work, each approval once; issues and rows older
     ]),
     row('crumb', 'b', [lifecycle('q-b', [{ hash: hash('a'), fileName: 'a.sh' }])]),
   ], { topics: new Map([['crumb', [topic]]]) });
-  // The fresh question and the one approval.
-  expect(inboxCount(value, null, () => false, NOW)).toBe(2);
-  // A row cleared in this tab leaves the count.
-  expect(inboxCount(value, null, key => key === 'a:fresh', NOW)).toBe(1);
+  // The workspace with its two questions, and the one approval.
+  expect(inbox(value).lines).toHaveLength(2);
   // Out of scope: nothing.
-  expect(inboxCount(value, new Set(['ledger']), () => false, NOW)).toBe(0);
+  expect(inbox(value, new Set(['ledger'])).lines).toHaveLength(0);
 });
 
 /** Crumb with the viewer's role in it, as the directory sends it. */
@@ -160,11 +177,11 @@ it('an agent\'s question shows to its workspace\'s holders only, and on a free w
   const asked = (value: InboxSources) => workspaceItems(value, null, NOW).map(entry => entry.item.title);
   const contributor = asRole(sources(rows), 'principal-me', DEFAULT_PROJECT_ROLES.contributor);
   expect(asked(contributor)).toEqual(['Ours?']);
-  expect(inboxCount(contributor, null, () => false, NOW)).toBe(1);
-  expect([...needsYou(contributor, () => false, NOW)]).toEqual(['mine']);
+  expect(inbox(contributor).lines).toHaveLength(1);
+  expect(inbox(contributor).lines.map(({ key }) => key)).toEqual(['mine']);
   const lead = asRole(sources(rows), 'principal-me', DEFAULT_PROJECT_ROLES.lead);
   expect(asked(lead)).toEqual(['Ours?', 'Anyone?']);
-  expect(inboxCount(lead, null, () => false, NOW)).toBe(2);
+  expect(inbox(lead).lines).toHaveLength(2);
   // No holders on any row and no role sent (a solo account, an older worker): every question shows, as before teams.
   expect(asked(sources([heldRow('a', undefined, 'One?'), heldRow('b', undefined, 'Two?')], { viewer: 'principal-me' }))).toEqual(['One?', 'Two?']);
 });
@@ -174,10 +191,10 @@ it('a new holder inherits the open questions, and the holder who let go no longe
   const after = [heldRow('handed', ['principal-me'], 'Which slot length?')];
   const me = (rows: WorkspaceStatusRow[]) => asRole(sources(rows), 'principal-me', DEFAULT_PROJECT_ROLES.contributor);
   const rina = (rows: WorkspaceStatusRow[]) => asRole(sources(rows), 'principal-rina', DEFAULT_PROJECT_ROLES.contributor);
-  expect(inboxCount(me(before), null, () => false, NOW)).toBe(0);
-  expect(inboxCount(rina(before), null, () => false, NOW)).toBe(1);
+  expect(inbox(me(before)).lines).toHaveLength(0);
+  expect(inbox(rina(before)).lines).toHaveLength(1);
   expect(workspaceItems(me(after), null, NOW).map(entry => entry.item.title)).toEqual(['Which slot length?']);
-  expect(inboxCount(rina(after), null, () => false, NOW)).toBe(0);
+  expect(inbox(rina(after)).lines).toHaveLength(0);
 });
 
 function incident(objectId: string, kind: 'quarantine' | 'alert', at: string, name: string | null, reason = 'rows written'): InboxSources['incidents'][number] {
@@ -228,8 +245,8 @@ it('puts paused objects first, then fresh alerts newest first, and folds alerts 
   expect(container.textContent).toContain('Older alerts · 1');
   act(() => button(/^Older alerts/u).click());
   expect(titles()).toEqual(['b', 'machine', 'c', 'a', 'd']);
-  // The paused object counts whatever its age; the stale alert does not.
-  expect(inboxCount(value, null, () => false, NOW)).toBe(3);
+  // The paused object waits whatever its age; the stale alert does not.
+  expect(inbox(value).lines).toHaveLength(3);
 });
 
 function issueTopic(key: string, posts: number, repeats: number, authors: { kind: 'workspace' | 'gitspace' | 'person'; id: string }[], minutes: number): ChatterTopic {
@@ -246,8 +263,8 @@ it('shows a failing automation with who enabled it and counts it; Run again runs
   expect(cards[0]).toContain('Nightly triage failed 2 times in a row');
   expect(cards[0]).toContain('Crumb · automation · Enabled by Theo · Failed: the lockfile is out of date');
   expect(cards[1]).toContain('Who enabled it is not recorded');
-  expect(inboxCount(value, null, () => false, NOW)).toBe(2);
-  expect(inboxCount(value, new Set(['other']), () => false, NOW)).toBe(0);
+  expect(inbox(value).lines).toHaveLength(2);
+  expect(inbox(value, new Set(['other'])).lines).toHaveLength(0);
 
   act(() => button('Run again').click());
   expect(container.textContent).toContain('Running again · Nightly triage');
@@ -259,14 +276,14 @@ it('says that the agent answered a note of the viewer’s, uncounted, and Show l
   const value = sources([], { needsYou: { items: [], notices: [{ id: 4, at: minutesAgo(3), actor: 'Maya', kind: 'note.answered', workspace: { workspaceId: 'menu', name: 'Winter menu', projectId: 'crumb' }, excerpt: 'Larger date', noteId: 'note-1' }] } });
   render(value, <AccountRows scope={null} onOpen={() => {}} />);
   expect(container.querySelector('[data-notice-row]')?.textContent).toContain('The agent in Winter menu answered your note: “Larger date”');
-  expect(inboxCount(value, null, () => false, NOW)).toBe(0);
+  expect(inbox(value).lines).toHaveLength(0);
   act(() => button('Show').click());
   expect(Object.fromEntries(new URLSearchParams(window.location.search))).toMatchObject({ project: 'crumb', workspace: 'menu', note: 'note-1' });
-  // On the board the workspace opens beside it, and the board stays as it was.
-  window.history.replaceState(null, '', '/board?group=phase&note=old');
+  // From the Inbox the workspace itself opens, with nothing of the Inbox in its address.
+  window.history.replaceState(null, '', '/inbox?line=menu&note=old');
   act(() => button('Show').click());
-  expect(window.location.pathname).toBe('/board');
-  expect(Object.fromEntries(new URLSearchParams(window.location.search))).toEqual({ group: 'phase', project: 'crumb', workspace: 'menu', note: 'note-1' });
+  expect(window.location.pathname).toBe('/');
+  expect(Object.fromEntries(new URLSearchParams(window.location.search))).toEqual({ project: 'crumb', workspace: 'menu', note: 'note-1' });
   window.history.replaceState(null, '', '/');
 });
 
@@ -301,7 +318,7 @@ it('shows what waits for the viewer in Settings, counted, in its project’s sco
   const cards = [...container.querySelectorAll('[data-account-row="settings"]')].map((card) => card.textContent);
   expect(cards).toHaveLength(1);
   expect(cards[0]).toContain('Mina has no NPM_TOKENCrumb · Team secrets & values“I have no npm account”');
-  expect(inboxCount(value, null, () => false, NOW)).toBe(1);
+  expect(inbox(value).lines).toHaveLength(1);
   act(() => button('Answer…').click());
   expect(`${window.location.pathname}${window.location.search}`).toBe('/settings?page=secrets&item=ask%3Acrumb%3ANPM_TOKEN&do=answer%3Ap-mina');
   render(value, <AccountRows scope={new Set(['other'])} onOpen={() => {}} />);
@@ -317,7 +334,7 @@ it('shows the legacy API clients revoked soon in every project’s scope, each w
   const card = container.querySelector('[data-needs-you="row-5"]')?.textContent;
   expect(card).toContain('2 API clients are revoked Dec 23');
   expect(card).toContain('Team · API clients · release-ci (Theo), nightly (Maya) · GitSpace no longer makes API clients; make a bot for each');
-  expect(inboxCount(value, new Set(['other']), () => false, NOW)).toBe(1);
+  expect(inbox(value, new Set(['other'])).lines).toHaveLength(1);
   act(() => button('Open them').click());
   expect(new URLSearchParams(window.location.search).get('page')).toBe('passkeys');
 });
@@ -329,7 +346,7 @@ it('lists a kind that Settings settles only as its Settings row, and not twice',
   render(value, <AccountRows scope={new Set(['crumb'])} onOpen={() => {}} />);
   expect(container.querySelectorAll('[data-account-row="settings"]')).toHaveLength(1);
   expect(container.querySelector('[data-needs-you]')).toBeNull();
-  expect(inboxCount(value, new Set(['other']), () => false, NOW)).toBe(1);
+  expect(inbox(value, new Set(['other'])).lines).toHaveLength(1);
   act(() => button('Reinstall…').click());
   expect(`${window.location.pathname}${window.location.search}`).toBe('/settings?page=team-slack&do=update');
 });
@@ -342,8 +359,8 @@ it('shows an Environment proposal in its project’s scope, naming the proposer,
   const card = container.querySelector('[data-needs-you="row-8"]')?.textContent;
   expect(card).toContain('Revision 4: Tests use bun run test');
   expect(card).toContain('Crumb · Environment proposal · Theo proposed it against revision 3 · changes Base, Browser origins');
-  expect(inboxCount(value, new Set(['crumb']), () => false, NOW)).toBe(1);
-  expect(inboxCount(value, new Set(['other']), () => false, NOW)).toBe(0);
+  expect(inbox(value, new Set(['crumb'])).lines).toHaveLength(1);
+  expect(inbox(value, new Set(['other'])).lines).toHaveLength(0);
   act(() => button('Review').click());
   const opened = new URLSearchParams(window.location.search);
   expect([opened.get('project'), opened.get('page'), opened.get('revision')]).toEqual(['crumb', 'environment', '4']);
@@ -356,12 +373,12 @@ it('counts a script waiting in a workspace once, as its approver’s row, and ma
   const held = { ...row('crumb', 'slot-holds', [waiting]), holders: ['p-maya'] };
   // The approver: one row (the approval's), and the workspace is among those that need them.
   const approver = sources([held], { viewer: 'p-sam', needsYou: { items: [approval], settings: [{ ...NEED, id: 'script:script-1@2', page: 'my-scripts', item: 'script-1', projectIds: ['crumb'], title: 'Approve seed-staging-db v2' }] } });
-  expect(inboxCount(approver, new Set(['crumb']), () => false, NOW)).toBe(1);
-  expect([...needsYou(approver, () => false, NOW)]).toEqual(['slot-holds']);
+  expect(inbox(approver, new Set(['crumb'])).lines).toHaveLength(1);
+  expect(inbox(approver).lines.map(({ key }) => key)).toEqual(['slot-holds']);
   // Its holder, who can't approve it: the workspace's open item is no row of theirs.
   const holder = sources([held], { viewer: 'p-maya' });
-  expect(inboxCount(holder, new Set(['crumb']), () => false, NOW)).toBe(0);
-  expect([...needsYou(holder, () => false, NOW)]).toEqual([]);
+  expect(inbox(holder, new Set(['crumb'])).lines).toHaveLength(0);
+  expect(inbox(holder).lines.map(({ key }) => key)).toEqual([]);
   // Before the viewer is known it is still no row.
   expect(workspaceItems(sources([held]), null, NOW)).toEqual([]);
 });
@@ -371,7 +388,7 @@ it('lists a notice without counting it, and Got it clears it after Undo runs out
   const value = sources([], { needsYou: { items: [], notices: [notice] } });
   render(value, <AccountRows scope={null} onOpen={() => {}} />);
   expect(container.querySelector('[data-notice-row="7"]')?.textContent).toContain('Maya took over Slot holds; you no longer hold it30m ago · not counted');
-  expect(inboxCount(value, null, () => false, NOW)).toBe(0);
+  expect(inbox(value).lines).toHaveLength(0);
   act(() => button('Got it').click());
   await act(async () => { vi.advanceTimersByTime(UNDO_MS + 100); });
   expect(rpc.clear).toHaveBeenCalledExactlyOnceWith({ noticeIds: [7] });
@@ -413,7 +430,7 @@ it('an approval card shows only to a role that may approve environment requests,
   const contributor = asRole(sources(rows), 'principal-me', DEFAULT_PROJECT_ROLES.contributor);
   expect(approvalGroups(engineer, null).flatMap(group => group.entries.map(entry => entry.hash))).toEqual([hash('a')]);
   expect(approvalGroups(contributor, null)).toEqual([]);
-  expect(inboxCount(contributor, null, () => false, NOW)).toBe(0);
+  expect(inbox(contributor).lines).toHaveLength(0);
 });
 
 it('a proposed plan shows to its holders only when their role may move into Work', () => {
@@ -433,7 +450,7 @@ it('in a workspace only bots hold, a question shows to the bot’s sponsor at on
   expect(keys(asRole(held([question(5)]), 'principal-rina', DEFAULT_PROJECT_ROLES.contributor))).toEqual(['q']);
   expect(keys(asRole(held([question(29)]), 'principal-me', DEFAULT_PROJECT_ROLES.lead))).toEqual([]);
   expect(keys(asRole(held([question(30)]), 'principal-me', DEFAULT_PROJECT_ROLES.lead))).toEqual(['q']);
-  expect(inboxCount(asRole(held([question(30)]), 'principal-me', DEFAULT_PROJECT_ROLES.lead), null, () => false, NOW)).toBe(1);
+  expect(inbox(asRole(held([question(30)]), 'principal-me', DEFAULT_PROJECT_ROLES.lead)).lines).toHaveLength(1);
   expect(keys(asRole(held([question(30)]), 'principal-theo', DEFAULT_PROJECT_ROLES.contributor))).toEqual([]);
   // A person holding it with the bot is asked instead, as in any held workspace.
   expect(keys(asRole(held([question(30)], ['bot-release', 'principal-theo']), 'principal-me', DEFAULT_PROJECT_ROLES.lead))).toEqual([]);
@@ -443,4 +460,60 @@ it('in a workspace only bots hold, a question shows to the bot’s sponsor at on
 
   expect(keys(asRole(held([plan]), 'principal-theo', DEFAULT_PROJECT_ROLES.contributor))).toEqual(['q-plan']);
   expect(keys(asRole(held([plan]), 'principal-theo', DEFAULT_PROJECT_ROLES.designer))).toEqual([]);
+});
+
+const asked = (key: string, changes: Partial<WaitingItem & { kind: 'ask' }> = {}): WaitingItem => ({ kind: 'ask', key, since: minutesAgo(5), title: '**Which** tag?', characters: 14, conversation: main, choices: [], ...changes });
+const idle = { ...emptyWorkspaceStatus, primaryColor: 'blue' as const };
+const pull = (state: LinkedPullRequest['state'], checks: LinkedPullRequest['checks'] = 'passing'): LinkedPullRequest => ({ number: 7, title: 'Show the prices', url: null, state, checks });
+/** A workspace of the viewer whose agent's turn ended, in a phase, with its pull requests. */
+function finished(phase: WorkspacePhase, pulls: LinkedPullRequest[], changes: Partial<WorkspaceStatusRow> = {}, stackedOn: string | null = null) {
+  const value = withWorkspaces(sources([{ ...row('crumb', 'shop', []), status: idle, holders: ['principal-me'], since: minutesAgo(60), ...changes }], { viewer: 'principal-me' }), ['shop', 'under']);
+  value.directory!.workspaces = value.directory!.workspaces.map(workspace => ({ ...workspace, phase: workspace.id === 'shop' ? phase : 'code', relations: { dependsOn: [], relatedTo: [], stackedOn: workspace.id === 'shop' ? stackedOn : null } }));
+  return inboxOf(value, () => ({ shop: pulls, under: [pull('open')] }), null, NOW);
+}
+
+it('names a workspace by the first thing that waits, and opens all of it, its script too', () => {
+  const approval = { id: 'row-1', kind: 'script' as const, projectId: 'crumb', since: minutesAgo(3), updatedAt: minutesAgo(3), count: 1, script: { scriptId: 's', n: 1, name: 'read-till-sales', description: 'Reads the sales', scope: 'project' as const, workspaceId: 'till', by: { principalId: 'p', name: 'Theo' }, forwarded: false, refusal: null } };
+  const { lines } = inbox(sources([{ ...row('crumb', 'till', [asked('q'), asked('q2')]), holders: ['principal-me'], asked: { by: 'principal-me', text: 'Read the sales' } }], { viewer: 'principal-me', needsYou: { items: [approval], settings: [{ ...NEED, id: 'script:s@1' }] } }));
+  expect(lines).toMatchObject([{ key: 'till', kind: 'question', title: 'Which tag?', more: 2, about: 'You: “Read the sales”', bodies: [{ kind: 'workspace', part: 'message' }, { kind: 'script', scriptId: 's', n: 1 }] }]);
+});
+
+it('says of a browser and a sign-in what they want in a sentence, and of a failure what the provider said', () => {
+  const one = (item: WaitingItem) => inbox(sources([{ ...row('crumb', 'a', [item]), holders: ['principal-me'] }])).lines[0];
+  const base = { key: 'q', since: minutesAgo(5), characters: 9, conversation: main };
+  expect(one({ ...base, kind: 'takeover', title: 'The cart is full. Please pay, then hand the tab back.' })).toMatchObject({ kind: 'question', label: 'Browser', title: 'The cart is full.' });
+  expect(one({ ...base, kind: 'secure-input', title: 'Sign in to the till' })).toMatchObject({ kind: 'question', label: 'Sign-in', title: 'Sign in to the till' });
+  expect(one({ ...base, kind: 'failed', title: '400: {"message":"The key has reached its limit.","code":400}' })).toMatchObject({ kind: 'stuck', title: 'The key has reached its limit.' });
+});
+
+it('asks for a review once only that is missing: an open pull request in any phase, or none in Review for a week', () => {
+  expect(finished('plan', [pull('open')], { guide: 'People see the price' }).lines).toMatchObject([{ kind: 'review', title: 'People see the price', bodies: [{ kind: 'workspace', part: 'review' }] }]);
+  expect(finished('code', [pull('open')]).lines).toMatchObject([{ title: 'Show the prices' }]);
+  for (const [phase, pulls, changes, on] of [
+    ['review', [pull('draft')]], ['review', [pull('open', 'failing')]], ['review', [pull('open', 'pending')]], ['code', []], ['review', [], { since: minutesAgo(8 * 24 * 60) }],
+    ['review', [pull('open')], { status: { ...idle, primaryColor: 'green' } }], ['review', [pull('open')], { holders: ['principal-rina'] }], ['review', [pull('open')], {}, 'under'],
+  ] satisfies [WorkspacePhase, LinkedPullRequest[], Partial<WorkspaceStatusRow>?, string?][]) expect(finished(phase, pulls, changes, on ?? null).lines).toEqual([]);
+  expect(finished('review', []).lines).toHaveLength(1);
+});
+
+it('merged work asks nothing more, and archived work neither', () => {
+  const question = { waiting: { items: [asked('q')], more: 0 }, status: { ...idle, primaryColor: 'orange' as const } };
+  expect(finished('review', [pull('merged')], question)).toMatchObject({ lines: [], merged: [{ key: 'shop', archivable: true }] });
+  // Work that goes on after a merge is in Work again, and asks.
+  expect(finished('code', [pull('merged')], question).lines).toHaveLength(1);
+  const value = withWorkspaces(sources([{ ...row('crumb', 'shop', [asked('q')]), holders: ['principal-me'] }]), ['shop']);
+  value.directory!.workspaces = value.directory!.workspaces.map(workspace => ({ ...workspace, archivedAt: minutesAgo(1) }));
+  expect(inbox(value).lines).toEqual([]);
+});
+
+it('a machine\u2019s setup that waits for a script asks no agent: its script is approved, and nobody can put it off with Not now', async () => {
+  const setup: WaitingItem = { ...lifecycle('setup:oven:workspace/materialize', [{ hash: hash('e'), fileName: '10-printer.sh' }]), kind: 'lifecycle-approval', machineId: 'oven' } as WaitingItem;
+  const value = sources([row('crumb', 'labels', [setup])]);
+  expect(inbox(value).lines).toMatchObject([{ kind: 'approval', title: 'May it run 10-printer.sh?', about: 'The setup waits for it' }]);
+  render(value, <AccountRows scope={null} onOpen={() => {}} />);
+  expect(container.textContent).not.toContain('Not now');
+  act(() => button('Approve for the project').click());
+  await act(async () => { vi.advanceTimersByTime(UNDO_MS + 100); });
+  expect(rpc.approve).toHaveBeenCalledExactlyOnceWith({ spaceId: 'labels', scope: 'project', executionHash: hash('e') });
+  expect(rpc.answer).not.toHaveBeenCalled();
 });
