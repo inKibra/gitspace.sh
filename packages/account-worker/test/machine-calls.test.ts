@@ -118,7 +118,7 @@ it('lets only people in a project open terminals and copy its repository on a te
     for (const [path, input] of [['project.seed', here], ['project.seedOperation', { ...here, operationId: 'copy' }], ['project.remote.branches', { ...here, branches: ['main'] }]] as const) {
       const refused = await theo.call('/rpc', path, input);
       expect(refused.status, path).toBe(403);
-      expect(await refused.json(), path).toMatchObject({ error: { code: 'RPC_FORBIDDEN' } });
+      expect(await refused.json(), path).toMatchObject({ error: { code: 'NOT_IN_PROJECT' } });
       expect(await (await mina.call('/rpc', path, input)).text(), path).toContain('This machine cannot');
     }
 

@@ -8,7 +8,7 @@ import { expect, it } from 'vitest';
 import { tenantRootPrivateKey } from './setup.js';
 import { actAs } from './principals.js';
 
-/** A browser of the Member `principalId`, who has `roleId` in `projectId`: what a call of theirs answers, as text. */
+/** A browser of the Member `principalId`, who has `roleId` in `projectId`: what a call of theirs answers, or its refusal. */
 async function member(projectId: string, roleId: string, name: string) {
   const userId = env.ACCOUNT_ID, vault = env.CREDENTIALS.getByName(userId), principalId = `p-${name}-${crypto.randomUUID()}`;
   await vault.bootstrap({ userId, rootPublicKey: env.AUTH_PUBLIC_KEY, vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(71)) });
@@ -24,7 +24,8 @@ async function member(projectId: string, roleId: string, name: string) {
     const body = stringify({ v: 1, path, input });
     const signature = signRpcRequest({ deviceId: binding.deviceId, method: 'POST', path: '/rpc', body: new TextEncoder().encode(body), signingPrivateKey: key });
     const headers = { 'content-type': 'application/result-rpc+devalue; sv=1', 'x-gitspace-user': userId, 'x-gitspace-device': signature };
-    return parse(await (await SELF.fetch(new Request(`https://${env.TENANT_ID}.gitspace.sh/rpc`, { method: 'POST', body, headers }))).text());
+    const answer = await SELF.fetch(new Request(`https://${env.TENANT_ID}.gitspace.sh/rpc`, { method: 'POST', body, headers }));
+    return answer.status === 403 ? answer.json() : parse(await answer.text());
   };
 }
 
@@ -45,7 +46,7 @@ it('reaches no workspace of a project somebody is not in, whichever project they
   const ovens = await bakery(), storefront = await bakery();
   const mina = await member(storefront.projectId, 'lead', 'mina');
   for (const [path, input] of [['spaceApi.get', {}], ['spaceApi.save', { draft }], ['spaceApi.disable', {}], ['spaceApi.mintOidcToken', { subject: 'till' }]] as const) {
-    expect(await mina(path, { projectId: storefront.projectId, spaceId: ovens.spaceId, ...input }), path).toMatchObject({ status: 'error' });
+    expect(await mina(path, { projectId: storefront.projectId, spaceId: ovens.spaceId, ...input }), path).toMatchObject({ error: { code: 'NOT_IN_PROJECT' } });
   }
   expect(await mina('spaceApi.save', { ...storefront, draft })).toMatchObject({ status: 'ok' });
 });
@@ -54,7 +55,7 @@ it('says what GitSpace reads of a project’s repositories only to those in it',
   const { projectId } = await bakery(), storefront = await bakery();
   const mina = await member(storefront.projectId, 'lead', 'mina');
   for (const path of ['github.projectAccess', 'github.repositoryAccess']) {
-    expect(await mina(path, { projectId }), path).toMatchObject({ status: 'error' });
+    expect(await mina(path, { projectId }), path).toMatchObject({ error: { code: 'NOT_IN_PROJECT' } });
     expect(await mina(path, { projectId: storefront.projectId }), path).toMatchObject({ status: 'ok' });
   }
 });

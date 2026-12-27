@@ -1183,6 +1183,20 @@ export function teamReaches(path: GitSpaceProcedurePath, input: unknown, account
   return team !== undefined && whyAccount(accountRole, team) === null;
 }
 
+/** The code of the refusal of a call that names a project its caller is not in, or a workspace nothing places. */
+export const NOT_IN_PROJECT = 'NOT_IN_PROJECT';
+
+/** One's own lists, which name projects and workspaces: an entry for one that is no longer seen still comes off. */
+const OWN_LISTS: readonly GitSpaceProcedurePath[] = ['people.setStar', 'personal.models.set'];
+
+/** Whether a call that names a project, or a workspace of one, is answered for someone who is not in it: what an account
+ * role decides for every project of the team (an Admin joins one, gives it a team secret, reads its audit log), and one's
+ * own lists. */
+export function answersOutsiders(path: GitSpaceProcedurePath, input: unknown): boolean {
+  const { account, project } = procedurePolicyFor(path, input);
+  return OWN_LISTS.includes(path) || (project === undefined && account !== undefined && account !== 'account.view');
+}
+
 /** The project actions one call needs: the table's, refined by input where the action depends on it. Setting a topic's
  * issue state closes it (`chatter.close`); creating a workspace in a phase moves it into that phase; saving an automation
  * that is on switches it on (`automations.enable`). */
