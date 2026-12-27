@@ -18,7 +18,7 @@ function plain(value: Json): value is string | number | boolean | null {
 }
 function Value({ value }: { value: string | number | boolean | null }) {
   if (typeof value === 'string') return <span className="whitespace-pre-wrap break-words text-foreground">{value === '' ? '""' : value}</span>;
-  return <span className="tabular-nums text-[#1d4ed8] dark:text-[#93b4ff]">{String(value)}</span>;
+  return <span className="tabular-nums text-[color:light-dark(#1d4ed8,#93b4ff)]">{String(value)}</span>;
 }
 
 /** A comment's place holds at most this much; an entry deeper than that takes none. */
