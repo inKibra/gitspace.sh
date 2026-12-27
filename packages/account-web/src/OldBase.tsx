@@ -22,14 +22,17 @@ export function useOldBase(projectId: string): { branch: string; days: number | 
   return { branch, days: remote.copyFrom ? Math.floor((Date.now() - Date.parse(remote.copyFrom)) / DAY_MS) : null, rewritten: rewrite?.diverged?.branch === branch };
 }
 
-/** Calls `run` once comparisons no longer use an old base: what was compared with it reads otherwise. */
+/** Calls `run` once comparisons use a newer base than before: what was compared reads otherwise. Moving the project's
+ * copy to a head they already use changes nothing. */
 export function useWhenBaseUpdated(projectId: string, run: () => void): void {
-  const old = useOldBase(projectId) !== null, was = useRef(old), latest = useRef(run);
+  const project = useAccountDirectorySnapshot().value?.projects.find(({ id }) => id === projectId), remote = project?.remote;
+  const base = project === undefined ? null : !remote ? 'unread' : remote.behind && !remote.held ? 'old' : `at ${remote.head}`;
+  const was = useRef(base), latest = useRef(run);
   latest.current = run;
   useEffect(() => {
-    if (was.current && !old) latest.current();
-    was.current = old;
-  }, [old]);
+    if (was.current !== null && base !== null && base !== 'old') latest.current();
+    was.current = base;
+  }, [base]);
 }
 
 /** Says so, beside a comparison and before anybody is asked to look at one, with the button that mends it. Nothing while

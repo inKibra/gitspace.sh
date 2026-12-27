@@ -145,6 +145,25 @@ it('says that the base is old before anybody is asked, picks nobody then, and pi
   await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain('5 files changed'));
 });
 
+it('reads the review again with every newer base comparisons use, without a note once its commits are here', async () => {
+  const at = (digit: string, state: { behind: boolean; held?: true }) => { directory.project = { baseBranch: 'develop', remote: { head: digit.repeat(40), checkedAt: '2026-12-01T00:00:00.000Z', ...state } }; };
+  at('a', { behind: true, held: true });
+  await show('maya', review([], { version: null, changed: 6 }));
+  calls.get.mockClear();
+  calls.get.mockResolvedValue(ok(review([], { version: null, changed: 1 })));
+  at('b', { behind: true, held: true });
+  await act(async () => directory.changed());
+  await vi.waitFor(() => expect(calls.get).toHaveBeenCalledOnce());
+  // Update base moves the project's copy to that very head: nothing reads otherwise.
+  at('b', { behind: false });
+  await act(async () => directory.changed());
+  expect(calls.get).toHaveBeenCalledOnce();
+  at('c', { behind: true, held: true });
+  await act(async () => directory.changed());
+  await vi.waitFor(() => expect(calls.get).toHaveBeenCalledTimes(2));
+  expect(document.querySelector('[aria-label="Old base"]')).toBeNull();
+});
+
 it('names what CODEOWNERS still wants, and an owner’s own files', async () => {
   const need = (pattern: string, extra: Partial<WorkspaceReview['needs'][number]>): WorkspaceReview['needs'][number] => ({ line: 1, pattern, people: [], outside: [], byLead: false, files: [], fileCount: 1, state: 'waiting', ...extra });
   const theo = { principalId: 'theo', name: 'Theo Lind' }, mina = { principalId: 'mina', name: 'Mina Sol' };
