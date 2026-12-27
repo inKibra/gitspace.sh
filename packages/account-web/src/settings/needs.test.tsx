@@ -12,7 +12,7 @@ vi.mock('../rpc-client.js', () => ({ rpcClient: { secrets: { personal: { set: rp
 vi.mock('../SynchronizationProvider.js', () => ({ useSynchronizationOwner: () => ({ channel: () => ({ refresh: rpc.refresh }) }), useSynchronizedResource: rpc.read, useAccountDirectorySnapshot: vi.fn(), useViewer: vi.fn() }));
 
 const projects = [{ id: 'riverbend', name: 'Riverbend Bakery' }, { id: 'storefront', name: 'Storefront' }, { id: 'ovens', name: 'Oven Ops' }];
-const need = (id: string, changes: Partial<SettingsNeed> = {}): SettingsNeed => ({ id, page: 'secrets', item: null, projectIds: null, since: null, title: id, text: 'It waits.', note: null, action: { label: 'Open…', does: 'read' }, more: null, ask: null, waitsFor: null, ...changes });
+const need = (id: string, changes: Partial<SettingsNeed> = {}): SettingsNeed => ({ id, page: 'secrets', item: null, projectIds: null, since: null, title: id, text: 'It waits.', note: null, action: { label: 'Open…', does: 'read' }, more: null, ask: null, waitsFor: null, workspace: null, ...changes });
 const own = need('Add your OVEN_TOKEN', { page: 'my-secrets', item: 'mine:riverbend:OVEN_TOKEN', projectIds: ['riverbend'], action: { label: 'Save', does: 'mine' }, more: { label: 'I don’t have one: ask Theo…', does: 'none' }, ask: { projectId: 'riverbend', name: 'OVEN_TOKEN' } });
 
 let root: Root;
@@ -42,7 +42,7 @@ async function show(rows: readonly SettingsNeed[], page: 'needs' | 'secrets' | '
   function Held() {
     const [now, setNow] = useState(rows);
     replace = setNow;
-    const sources: InboxSources = { rows: [], directory: null, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: 'theo', managesStorage: true, sponsors: new Map(), needsYou: { items: [], notices: [], settings: now, unread }, waits: null };
+    const sources: InboxSources = { rows: [], directory: null, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: 'theo', managesStorage: true, sponsors: new Map(), needsYou: { items: [], notices: [], settings: now, unread }, waits: null, reviews: [] };
     return <InboxSourcesContext.Provider value={sources}>{page === 'needs' ? <NeedsYouPage heading={{ kicker: 'Settings', title: 'Needs you' }} projects={projects} /> : <NeedsBand page={page} projects={projects} />}</InboxSourcesContext.Provider>;
   }
   await act(() => root.render(<Held />));
@@ -139,4 +139,11 @@ it('opens what a row asks for once its page is ready, then drops the word; a wor
   await act(() => root.render(<><Page ready knows="approve" /><Page ready knows="continue" /></>));
   expect(opened).toEqual(['continue build-box']);
   expect(window.location.search).toBe('?page=machines&item=build-box');
+});
+
+it('opens the workspace a row is about', async () => {
+  await show([need('Crumb cloud can’t go to sleep', { page: 'machines', item: 'crumb-cloud', workspace: { projectId: 'ovens', workspaceId: 'menu' }, action: { label: 'Open the workspace', does: 'workspace' }, more: { label: 'Destroy the machine…', does: 'destroy' } })], 'needs');
+  await press(button('Open the workspace Crumb cloud can’t go to sleep'));
+  const url = new URL(window.location.href);
+  expect([url.pathname, url.searchParams.get('project'), url.searchParams.get('workspace'), url.searchParams.get('do')]).toEqual(['/', 'ovens', 'menu', null]);
 });

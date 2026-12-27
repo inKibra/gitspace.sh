@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { ClientTimeout } from 'result-rpc';
 import type { RepositoryMode, RepositoryTreeEntry } from '@gitspace/protocol';
 import { useRepositoryTree } from './useRepositoryTree.js';
 import { useRetainedQueryValue } from './useRetainedRead.js';
@@ -50,6 +51,22 @@ it('publishes complete snapshots, retains accepted files after a partial failure
   await act(async () => refresh());
   expect(container.querySelector('output')?.textContent).toBe('retried.ts');
   expect(container.querySelector('[role="alert"]')).toBeNull();
+});
+
+it('asks once more by itself when no answer came, and leaves a refusal as it is', async () => {
+  const unanswered = ClientTimeout({ timeoutMs: 30_000 });
+  tree.mockImplementationOnce(async function* () { yield { status: 'error', error: unanswered }; });
+  tree.mockImplementationOnce(async function* () { yield { status: 'success', value: [entry('first.ts')] }; });
+  await act(async () => root.render(<View />));
+  expect(container.querySelector('output')?.textContent).toBe('first.ts');
+  expect(tree).toHaveBeenCalledTimes(2);
+  tree.mockImplementation(async function* () { yield { status: 'error', error: unanswered }; });
+  await act(async () => refresh());
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe(unanswered.message);
+  expect(tree).toHaveBeenCalledTimes(4);
+  tree.mockImplementation(async function* () { yield { status: 'error', error: Object.assign(new Error('Earlier commits are missing'), { _tag: 'OperationFailed', data: {} }) }; });
+  await act(async () => refresh());
+  expect(tree).toHaveBeenCalledTimes(5);
 });
 
 it('aborts and ignores the previous comparison stream when the selected mode changes', async () => {

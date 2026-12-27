@@ -29,7 +29,7 @@ function row(projectId: string, workspaceId: string, items: WaitingItem[]): Work
   return { projectId, workspaceId, status: { ...emptyWorkspaceStatus, primaryColor: 'orange' }, preview: null, waiting: { items, more: 0 }, goal: null, since: null };
 }
 /** A row of Settings about nothing in particular; a test names what it is about. */
-const NEED: SettingsNeed = { id: 'need', page: 'my-secrets', item: null, projectIds: null, since: null, title: 'Something waits', text: 'It waits.', note: null, action: { label: 'Open…', does: 'read' }, more: null, ask: null, waitsFor: null };
+const NEED: SettingsNeed = { id: 'need', page: 'my-secrets', item: null, projectIds: null, since: null, title: 'Something waits', text: 'It waits.', note: null, action: { label: 'Open…', does: 'read' }, more: null, ask: null, waitsFor: null, workspace: null };
 function sources(rows: WorkspaceStatusRow[], changes: Partial<Omit<InboxSources, 'needsYou'>> & { needsYou?: Partial<InboxSources['needsYou']> } = {}): InboxSources {
   const stamp = '2026-11-01T00:00:00.000Z';
   return {
@@ -40,7 +40,7 @@ function sources(rows: WorkspaceStatusRow[], changes: Partial<Omit<InboxSources,
       placements: [],
       machines: [],
     },
-    incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: null, managesStorage: true, sponsors: new Map(), waits: null, ...changes, needsYou: { items: [], notices: [], settings: [], unread: [], ...changes.needsYou },
+    incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: null, managesStorage: true, sponsors: new Map(), waits: null, reviews: [], ...changes, needsYou: { items: [], notices: [], settings: [], unread: [], ...changes.needsYou },
   };
 }
 function lifecycle(key: string, scripts: { hash: string; fileName: string }[]): WaitingItem {

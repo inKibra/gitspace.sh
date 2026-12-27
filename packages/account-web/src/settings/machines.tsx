@@ -133,6 +133,11 @@ export function MachinesSettings({ whose, heading, settings, onSave, projects, d
     flows.open({ kind: does, machineId: item });
     return true;
   }, machines.length > 0 && cloudImages.length > 0);
+  useNeedAction((does, item) => {
+    if (item === null || does !== 'destroy' || !machines.some(({ id }) => id === item)) return false;
+    flows.open({ kind: 'destroy', machineId: item });
+    return true;
+  }, machines.length > 0);
   // A setup to approve or decline is on the computer's panel, which a computer that was removed no longer has.
   useNeedAction((does, item) => {
     if (item === null || !/^(?:approve|decline):/u.test(does) || machines.some(({ id }) => id === item)) return false;

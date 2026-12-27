@@ -365,6 +365,24 @@ describe('a rewritten branch and the base it left', () => {
     await publish(checkout, rebased, before);
     expect(git(there.path, 'merge-base', CHECKPOINT, moved)).toBe(moved);
   }, 120_000);
+
+  it('get what an earlier release left out as Git’s own push would send it', async () => {
+    const { checkout, there, base, before } = await branched(), theirs = cloud('theirs.git');
+    const left = git(checkout, 'rev-parse', `${before}^`), cut = { GIT_SHALLOW_FILE: join(await folder('told'), 'shallow') };
+    await writeFile(cut.GIT_SHALLOW_FILE, `${before}\n`);
+    for (const { path } of [there, theirs]) {
+      git(checkout, 'push', '--quiet', path, `${base}:refs/heads/main`);
+      expect(tried(checkout, ['push', '--quiet', path, `${before}:${CHECKPOINT}`], cut)).toMatchObject({ code: 0 });
+    }
+    pushes = [];
+    expect(await remote().linkHistory({ repositoryPath: checkout, binding, workspaceId: 'prices', head: before, missing: [left] })).toBe('sent');
+    const pushing = Bun.spawn(['git', 'push', '--quiet', theirs.url, `${left}:refs/gitspace/spaces/prices/history/${left}`], { cwd: checkout, env: { ...Bun.env, ...cut }, stdin: 'ignore', stdout: 'ignore', stderr: 'pipe' });
+    expect(await pushing.exited, await new Response(pushing.stderr).text()).toBe(0);
+    const [sent, asGit, ...more] = pushes;
+    expect(more).toEqual([]);
+    expect(sent).toEqual(asGit);
+    expect(await contents(there.path)).toEqual(await contents(theirs.path));
+  }, 120_000);
 });
 
 /** Every file of a checkout but Git's own: where a link leads, or the contents and whether it can be run. */

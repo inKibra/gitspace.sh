@@ -547,6 +547,26 @@ it('keeps a rebased and an amended branch linked to the base it left', async () 
   expect(git(f.remote, 'rev-parse', f.checkpointRef)).toBe(amended);
 });
 
+it('sends a rewritten branch whole that got two new commits between two saves', async () => {
+  const f = fixture();
+  const commit = (name: string, content = name) => { writeFileSync(join(f.root, name), content); git(f.root, 'add', name); git(f.root, 'commit', '-m', name); return git(f.root, 'rev-parse', 'HEAD'); };
+  const publish = async (headCommit: string, remoteHead: string | null) => {
+    git(f.root, 'update-ref', f.checkpointRef, headCommit);
+    await f.publication.publishCheckpoint({ repositoryPath: f.root, binding: { projectId: 'test', repository: 'test' }, checkpointRef: f.checkpointRef, headCommit, remoteHead });
+  };
+  const base = commit('menu');
+  await publish(base, null);
+  git(f.root, 'checkout', '-b', 'prices');
+  const before = commit('prices');
+  await publish(before, base);
+  git(f.root, 'checkout', 'main'); commit('menu', 'rye and spelt');
+  git(f.root, 'checkout', 'prices'); git(f.root, 'rebase', 'main');
+  commit('hours');
+  await publish(commit('holidays'), before);
+  expect(git(f.remote, 'log', '--format=%s', f.checkpointRef).split('\n')).toEqual(['holidays', 'hours', 'prices', 'menu', 'menu']);
+  git(f.remote, 'fsck', '--connectivity-only');
+});
+
 it('links a branch again that an earlier release cut off, once it is amended or rebased', async () => {
   const f = fixture();
   const commit = (name: string) => { writeFileSync(join(f.root, name), name); git(f.root, 'add', name); git(f.root, 'commit', '-m', name); return git(f.root, 'rev-parse', 'HEAD'); };

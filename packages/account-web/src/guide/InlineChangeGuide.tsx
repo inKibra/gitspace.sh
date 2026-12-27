@@ -25,6 +25,8 @@ export interface InlineGuideSource {
   generation: number;
   /** One exhibit's diff in a guide revision, read once for every copy. */
   loadDiff(path: string, revision: number): Promise<RepositoryDiffView>;
+  /** A file's text at a commit; null where it has none. */
+  readFile(path: string, commit: string): Promise<string | null>;
 }
 
 export const InlineGuideContext = createContext<InlineGuideSource | null>(null);
@@ -67,7 +69,7 @@ function SharedGuideCopy({ source, writtenAt }: { source: InlineGuideSource; wri
 
   const readIds = reviewerId === null ? new Set<string>() : readSections(guide, reviewerId);
   const workspace: GuideWorkspace = {
-    review: { threads: [], onOpenFile: () => undefined, onSelectThread: () => undefined },
+    review: { onOpenFile: () => undefined, readFile: source.readFile },
     readIds,
     onMarkRead: (sectionId) => {
       if (reviewerId === null || readIds.has(sectionId)) return;

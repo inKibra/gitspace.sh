@@ -1,5 +1,6 @@
 // What GitSpace itself does for a workspace, outside its sandbox: nothing the workspace wrote there may lead it to
 // another project's files, the machine's environment or its key.
+import { Database } from 'bun:sqlite';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
@@ -9,6 +10,7 @@ import { GitLfsObjectSchema } from '@gitspace/protocol-workspace';
 import { checkoutGit, gitScratchRoot, ownGit } from '@gitspace/supervisor';
 import { createGitIntermediateCheckpoint } from '../src/git-checkpoint.js';
 import { originConfirmation } from '../src/git-lfs-origin.js';
+import { createHistoryRepairs } from '../src/missing-history.js';
 import { sshRequest } from '../src/ssh-relay.js';
 import { expiringTokenRemote, type ArtifactsStand } from './artifacts-server.js';
 import { applicable, boundaries, boundaryFixture, git, removeBoundaryFixtures } from './boundary-fixture.js';
@@ -66,6 +68,30 @@ PY
       await bash('find .git -mindepth 1 -delete; cp -a .git-aside/. .git/ && rm -rf .git-aside "$HOME/evil" "$TMPDIR/stand-in"; git status --short');
     }
   }, 30_000);
+
+  test('completes a cut-off history with the workspace’s own git, from what that git can read', async () => {
+    const commit = 'git -c user.name=Maya -c user.email=maya@crumbco.example commit -q --allow-empty -m';
+    expect(await bash(`${commit} Rye && ${commit} Spelt; mkdir -p .git/objects/info; echo ${ledger.rootPath}/.git/objects > .git/objects/info/alternates`)).toStartWith('Exit code: 0');
+    try {
+      const [head = '', left = ''] = (await git(repositoryPath, 'rev-parse', 'HEAD', 'HEAD^')).trim().split('\n'), theirs = (await git(ledger.rootPath, 'rev-parse', 'HEAD')).trim();
+      await git(repositoryPath, 'update-ref', checkpointRef, head);
+      await stand.publication.publishCheckpoint({ repositoryPath, binding, checkpointRef, headCommit: head, remoteHead: null });
+      const link = (missing: readonly string[]) => stand.publication.linkHistory({ repositoryPath, binding, workspaceId: 'storefront', head, missing });
+      const holds = (oid: string) => git(stand.repository, 'cat-file', '-t', oid).then(type => type.trim(), () => 'nothing');
+      expect(await holds(left)).toBe('nothing');
+      expect(await link([theirs])).toBe('absent');
+      expect(await holds(theirs)).toBe('nothing');
+      const asked: string[] = [], database = new Database(':memory:');
+      const missing = async () => { asked.push(head); return await holds(left) === 'nothing' ? [left] : []; };
+      await createHistoryRepairs(database, new AbortController().signal).check(() => ({ key: 'storefront', root: repositoryPath, head, missing, send: link }));
+      expect(await holds(left)).toBe('commit');
+      expect((await git(stand.repository, 'rev-parse', `refs/gitspace/spaces/storefront/history/${left}`)).trim()).toBe(left);
+      // Asked again after sending, and then remembered as whole.
+      expect(asked).toHaveLength(2);
+      await createHistoryRepairs(database, new AbortController().signal).check(() => ({ key: 'storefront', root: repositoryPath, head, missing, send: link }));
+      expect(asked).toHaveLength(2);
+    } finally { await bash(`rm .git/objects/info/alternates; git reset -q --hard HEAD~2; git update-ref -d ${checkpointRef}`); }
+  }, 60_000);
 
   test('hands nothing of the machine’s environment to what a checkout configures', async () => {
     await bash(`printf '#!/bin/sh\\nenv > "%s/.git/told"\\ncat\\n' "$PWD" > "$TMPDIR/tell.sh"; chmod +x "$TMPDIR/tell.sh"

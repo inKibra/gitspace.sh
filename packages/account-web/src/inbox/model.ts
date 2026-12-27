@@ -5,7 +5,7 @@ import { waitingItemAddressed, type AccountDirectorySnapshot, type WorkspaceStat
 import { missingSecret } from '@gitspace/protocol-environment';
 import type { ChatterTopic } from '@gitspace/protocol/chatter-contract';
 import type { NeedPart, SettingsNeed } from '@gitspace/protocol/needs-you';
-import type { NeedsYouItem, PrincipalNotice, StorageIncidentView, WorkspaceWaits } from '@gitspace/protocol/rpc-contract';
+import type { NeedsYouItem, PrincipalNotice, StorageIncidentView, WorkspaceReviewWait, WorkspaceWaits } from '@gitspace/protocol/rpc-contract';
 import type { ProjectAction } from '@gitspace/protocol/teams';
 import type { WaitingItem } from '@gitspace/protocol-workspace';
 
@@ -81,6 +81,8 @@ export interface InboxSources {
   /** Who asks for the handle of the viewer's workspaces, and which workspaces they put off; null before it is read, and
    * from a server that doesn't keep it. */
   waits: WorkspaceWaits | null;
+  /** The reviews the viewer is asked for, and those of workspaces they hold; none from a server that doesn't keep them. */
+  reviews: readonly WorkspaceReviewWait[];
   /** Each bot on the account to its sponsor, null while it is blocked: who a workspace only bots hold asks. */
   sponsors: ReadonlyMap<string, string | null>;
 }

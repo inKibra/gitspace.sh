@@ -5,12 +5,14 @@ import { RuntimeIdentitySchema, RuntimeMachineIdSchema, RuntimeProcessExitedInpu
 import { RuntimeSessionInputSchema, RuntimeSessionResultSchema } from '@gitspace/protocol-runtime/session-controls';
 import { RuntimeAssignmentsInputSchema, RuntimeAttachmentReadyInputSchema, RuntimeCacheAttachmentRequestInputSchema, RuntimeRetiredCheckoutsInputSchema } from '@gitspace/protocol-runtime/attachment-controls';
 import { RuntimeSnapshotCommitInputSchema } from '@gitspace/protocol-runtime/workspace-controls';
-import { RuntimeDispatchSecretsInputSchema, RuntimeGitHubTokenInputSchema, RuntimeMcpHostCallInputSchema, RuntimeMcpTestInputSchema, RuntimeOriginAccessInputSchema, RuntimeRepositoryCredentialsInputSchema, RuntimeScriptPromptInputSchema, type RuntimeRepositoryCredentialsInput } from '@gitspace/protocol-runtime/machine-controls';
+import { RuntimeDispatchSecretsInputSchema, RuntimeGitHubTokenInputSchema, RuntimeHistoryMissingInputSchema, RuntimeMcpHostCallInputSchema, RuntimeMcpTestInputSchema, RuntimeOriginAccessInputSchema, RuntimeRepositoryCredentialsInputSchema, RuntimeScriptPromptInputSchema, type RuntimeHistoryMissingSchema, type RuntimeRepositoryCredentialsInput } from '@gitspace/protocol-runtime/machine-controls';
 import { askScriptPrompt, endScriptPromptStep } from './script-prompts.js';
 import { GitHubRepositoryNameSchema, githubRepositoryOf, type GitHubAttemptToken, type GitHubRepositoryToken, type MachineOriginAccess } from '@gitspace/protocol/github';
 import { projectRepositories } from '@gitspace/protocol';
 import { ArtifactsCodeStore, ArtifactsNotFoundSchema, projectCode } from '@gitspace/runtime-workspace-do';
 import { artifactsRepositoryOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
+import { readInspectorContext } from './account-inspector-data.js';
+import { missingHistory } from './cloud-repository.js';
 import { requireWorkspaceAccess } from './runtime-access.js';
 import { ensureProjectCodeRepository, ensureRuntimeCodeRepository } from './account-runtime-host.js';
 import { originAccess } from './origin-access.js';
@@ -251,6 +253,12 @@ async function dispatchMachineControl(env: Env, request: SignedControlRequest, {
       else await code.ensureEmptyRepository(repository, `GitSpace workspace ${identity.workspaceId} repository ${repo.repoId}`);
       return code.credentials(repository, input.scope);
     });
+  }
+  if (operation === 'runtime.history.missing') {
+    const { repoId, head, ...identity } = RuntimeHistoryMissingInputSchema.parse(payload);
+    const access = await requireWorkspaceAccess(env, userId, identity, false);
+    if (!(await access.authority.runtimeAttachmentRecords(identity)).some(item => item.machineId === machine && item.state !== 'detached')) throw new MachineRefusal('Only a computer with a current checkout asks for its missing history');
+    return { missing: (await missingHistory(env, await readInspectorContext(env, userId, identity.workspaceId, identity.projectId), repoId, head)).slice(0, 1_000) } satisfies z.infer<typeof RuntimeHistoryMissingSchema>;
   }
   if (operation === 'runtime.repository.originAccess' || operation === 'runtime.repository.githubToken') return checkoutOrigin(env, userId, machine, owner, operation, payload);
   if (operation === 'runtime.dispatch.secrets') {

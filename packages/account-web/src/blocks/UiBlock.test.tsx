@@ -85,6 +85,7 @@ describe('gitspace-ui blocks in Markdown', () => {
   // What each example the gitspace-ui skill teaches shows once drawn: its chart values formatted by unit, the
   // FlowMap's areas and step player, the staged choice and the checklist's progress.
   const SKILL_EXAMPLES: Record<string, readonly string[]> = {
+    'A picture with places pointed at': ['Orders close at noon now', 'Pay stays above the keyboard'],
     'Results of a run': ['Cold start after the cache change', '1.8 s', 'Before', 'After', '4f2c9a1'],
     'Values over time': ['Memory per turn', 'Read per turn', '128.0 MB', '11.1 MB'],
     'Options compared': ['Where replies are cached', 'Durable Object', '$12'],

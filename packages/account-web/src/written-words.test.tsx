@@ -20,7 +20,7 @@ const device: BrowserDevice = { deviceId: 'laptop', label: 'Laptop', publicKey: 
 let held: Set<string>;
 const stage = vi.fn<CommentLayerValue['stage']>(async () => undefined);
 const showFile = vi.fn();
-const layer: CommentLayerValue = { conversationId: 'main', mode: 'comment', notes: [], open: new Set(), turnOf: () => undefined, author: 'Maya', stage, edit: async () => undefined, remove: async () => undefined, showDrive: () => () => undefined };
+const layer: CommentLayerValue = { conversationId: 'main', mode: 'comment', free: false, notes: [], open: new Set(), turnOf: () => undefined, author: 'Maya', stage, edit: async () => undefined, remove: async () => undefined, showFile: () => () => undefined };
 
 function Note() {
   const [words, write] = useWritten('note');

@@ -723,7 +723,7 @@ const components = {
       caption: z.string().max(300).nullish(),
       callouts: z.array(callout).min(1).max(5).nullish().describe('What to look at, numbered on the picture with the words beside it. Only places you saw in this picture'),
     }),
-    description: 'A picture from the drive or a browser capture, inline; it opens full size.',
+    description: 'A picture from the drive or a browser capture, inline; it opens full size. `callouts` point at places in it.',
   },
   Video: {
     props: z.strictObject({
@@ -1981,6 +1981,15 @@ const spec = (value: Record<string, unknown>): string => JSON.stringify(value);
 
 export const UI_BLOCK_EXAMPLES: readonly UiBlockExample[] = [
   {
+    title: 'A picture with places pointed at',
+    when: 'A busy screenshot where one or two things matter, after looking at that very file: an Image with callouts.',
+    fence: 'gitspace-ui Image',
+    body: spec({
+      src: 'drive://workspace/shots/order-page.png', alt: 'The order page on a phone',
+      callouts: [{ at: { x: 0.06, y: 0.41, w: 0.52, h: 0.03 }, text: 'Orders close at noon now' }, { at: { x: 0.06, y: 0.86, w: 0.88, h: 0.06 }, text: 'Pay stays above the keyboard' }],
+    }),
+  },
+  {
     title: 'Values over time',
     when: 'A measure that changes over time or over a sequence (memory per turn, latency per release): a line Chart, one line per series.',
     fence: 'gitspace-ui Chart',
@@ -2285,12 +2294,13 @@ export const UI_BLOCK_BRIEF = [
 - a flow: Mermaid only for a static one, a few boxes and arrows with nothing to step through. One that moves, or that a change touches, has its own block: FlowMap (how a request or data travels between parts, what a change rewires; steps light the paths in order), StateFlow (state changing as a call travels service to service, played step by step), CallDiff (one request's call stack before and after a change), Sequence (a narrated walkthrough)
 - numbers: Stats (headlines), MetricDelta (before → after), Chart (kind "line" over time)
 - options: Tradeoffs; a schema change: SchemaDiff; events: Timeline
-- a drawing: ${FENCE}svg for what the blocks can't show: layout, geometry, a mockup, anything spatial
+- a drawing: ${FENCE}svg for what the blocks can't show: layout, geometry, a mockup
+- a place in a screenshot: Image with \`callouts\`, once you looked at the file
 - answering comments: Reply
 Prefer these specific blocks to a Table.
 AskCard ask=required when they say they'll decide ("I'll make the call", "let me pick"), even if they also ask your pick, or you're blocked on their choice: compare, recommend one, end with it (example reply "Options compared, then the person decides"). Asked only for your pick? Recommend and continue.
 Show real data with builders: \`tools.blocks({ op })\`, op diff, excerpt, changeSet, commandRun or testReport, returns a ready fence; paste it, add notes.`,
-  `Drawings (${FENCE}svg): the viewBox is in px (1 unit ≈ 1 px); text 13–14, captions 11; at most 760 wide, the chat column. Colour only with currentColor and var(--foreground), var(--muted-foreground) for secondary text, var(--border), var(--focus-ring) for a highlight, var(--success), var(--warning), var(--destructive), var(--chart-1) to var(--chart-3); var(--muted) and var(--accent) are grey fills, never text. Paint no background, so it reads in light and dark. Plan the layout before writing it: panel widths, row heights, and text at about 0.55 × font size per character, so nothing overlaps. One idea per drawing or panel: short labels inside, the explanation in prose around it.`,
+  `Drawings (${FENCE}svg): the viewBox is in px (1 unit ≈ 1 px); text 13–14, captions 11; at most 760 wide. Colour only with currentColor and var(--foreground), var(--muted-foreground) for secondary text, var(--border), var(--focus-ring) for a highlight, var(--success), var(--warning), var(--destructive), var(--chart-1) to var(--chart-3); var(--muted) and var(--accent) are grey fills, never text. Paint no background: it reads in light and dark. Plan the layout first: panel widths, row heights, and text at about 0.55 × font size per character, so nothing overlaps. One idea per panel: short labels inside, explanation in prose.`,
   `Short form: a fence naming one component holds just its props, as one JSON object:
 ${FENCE}gitspace-ui CallDiff id=cache-path
 {"title":"…","lines":[…]}
@@ -2304,9 +2314,6 @@ ${BRIEF_SHAPES.map((shape) => `- ${shape.component}${shape.options === undefined
 /** The skill's description: what an agent sees in a skill list, so it names the moments to read the skill. */
 export const UI_SKILL_DESCRIPTION = 'The reference for GitSpace blocks beyond the drawing brief: layouts with children, state and actions, refs, Sequences, every component\'s props, actions and expressions, worked examples, and example replies for common situations. Read before you draw a block the brief does not cover.';
 
-/** Props this release draws and does not tell agents of yet: a page of the release before draws an error card for them. */
-const UNTOLD_PROPS: Readonly<Record<string, string>> = { Image: 'callouts' };
-
 /** The reference for writing blocks; the body of the `gitspace-ui` skill. It adds to `UI_BLOCK_BRIEF` and repeats none of
  * it. */
 export function uiBlockPrompt(): string {
@@ -2314,10 +2321,7 @@ export function uiBlockPrompt(): string {
   const componentLines = [...componentByType].map(([name, component]) => {
     const named = component.slots?.filter((slot) => slot !== 'default') ?? [];
     const children = component.slots === undefined ? '' : ` [children${named.length > 0 ? `; slots: ${named.join(', ')}` : ''}]`;
-    const schema = z.toJSONSchema(component.props, { io: 'input' });
-    const untold = UNTOLD_PROPS[name];
-    if (untold !== undefined) delete schema.properties?.[untold];
-    return `- ${name} ${renderSchema(schema)} — ${component.description}${children}`;
+    return `- ${name} ${renderSchema(z.toJSONSchema(component.props, { io: 'input' }))} — ${component.description}${children}`;
   });
   const actionLines = [...actionByName].map(([name, action]) => `- ${name} ${renderSchema(z.toJSONSchema(action.params, { io: 'input' }))} — ${action.description}${Object.hasOwn(builtInActions, name) ? ' (built in)' : ''}`);
   const functionLines = Object.entries(functions).map(([name, fn]) => `- ${name}: ${fn.description}`);
@@ -2348,10 +2352,19 @@ Every block has Copy as Markdown beside its expand button: the person gets the b
 - A choice made with a card's own controls: a full-form Card whose button stages the choice (the example below).
 - A spend against a limit: Budget. Log lines: LogTable. Checks by platform or run: CheckGrid. Items the person puts in order: Rank.
 - Work in phases with its PRs and issues: Roadmap. Workspaces and what each waits on: WorkspaceGraph.
-- A picture or clip from the drive or a browser capture: Image, Video, MediaGallery (carousel lightbox). Before and after text: BeforeAfter (side-by-side). Before and after audio, screenshots, or video: MediaCompare.
+- A picture or clip from the drive or a browser capture: Image (with \`callouts\` to point at places in it, below), Video, MediaGallery (carousel lightbox). Before and after text: BeforeAfter (side-by-side). Before and after audio, screenshots, or video: MediaCompare.
 - Interactive HTML artifacts and live workspace web apps: HtmlFrame (drive://*.html or repo://*.html in a sandboxed iframe; people comment on places of a drive:// page) and ServiceFrame (embedded live workspace service with inline Start service button).
 - Layout, geometry, a UI mockup, or a drawing the components cannot express: ${fence}svg. ${fence}mermaid only for the most basic flow, or when the work is already about Mermaid; anything more is a FlowMap or SVG.
 - Real code, a change, a command or a test run: Diff, CodeExcerpt, ChangeSet, CommandRun, TestReport, made by the builders below.
+## Callouts on a picture
+\`callouts\` on an Image number places in it, with a few words for each beside the picture; the person sees them large when they open it. Use them when the picture shows more than your point: what is new on a busy screen, which of two buttons you mean, where something is off. A picture that shows one thing needs none, and neither does one your sentence already explains.
+- Look first: read the picture file in this turn, the very file \`src\` names. Code, a layout you know, memory and an earlier version of the picture don't tell you where something is in this one.
+- \`at\` is the box tight around the thing itself (the button, the word, the price), not the area it is in, as parts of the whole picture's width and height.
+- You don't see a picture over 2000 px a side, and little of a very long one: cut out the part that matters, save it in the drive, look at that and show that.
+- Taking the screenshot yourself in a browser script? Take the boxes in the same run: each element's getBoundingClientRect() divided by innerWidth and innerHeight, for a screenshot of the window.
+- Where things are small or look alike (a row in a long table, one of many icons), look again: cut the place out larger, see that the box is on the right thing, and correct it.
+- None is better than a wrong one. Leave out a place you can't find or aren't sure of, and all of them when you couldn't see the picture.
+- One to three is usual, five the most. The words say what it is or what changed ("Orders close at noon now"), not where it is: the number does that. The example "A picture with places pointed at" is below.
 ## Builders
 Show real data, never retyped: the \`blocks\` tool (tools.blocks({ op, … }) from a script) reads the source and answers JSON { component, props, fence }, the props already checked. Paste \`fence\` into your reply as it is and write your notes around it; a call that cannot read its source fails and says why, rather than inventing data.
 - diff { path, base? } → Diff: one file's changes in the workspace's cloud working copy against its merge base with the project's base branch (or the branch \`base\`), with every hunk. A patch over 32 KiB is refused: show the parts that matter with excerpt.

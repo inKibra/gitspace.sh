@@ -194,7 +194,7 @@ it('draws a drive Markdown file as a block document, stages comments on a paragr
   await settle();
   expect(onSend).toHaveBeenCalledOnce();
   expect(runtime.rows[0]?.item.type === 'message' ? runtime.rows[0].item.text : '').toContain(`Comment on “The orders service ships on Friday after the migration.” in ${url}: Which Friday?`);
-  expect(requested.findLast((command) => command.type === 'commentLookup')).toMatchObject({ documents: ['goal', 'guide', 'drive'], drivePaths: [url] });
+  expect(requested.findLast((command) => command.type === 'commentLookup')).toMatchObject({ documents: ['goal', 'guide', 'drive', 'repo'], drivePaths: [url], repoPaths: [] });
   expect(threadsUnder('ships on Friday')).toContain('Answering: Which Friday?');
   expect(threadsUnder('old queue for one week')).toContain('Answering: Why a week?');
   expect(threadsUnder('Started')).toContain('Answering: Is twenty minutes normal?');
@@ -283,7 +283,7 @@ it('opens a drive doc comment linked from the chat in the Inspector at its file'
   const anchor: CommentAnchor = { document: { kind: 'drive', path: url, hash: `sha256:${'1'.repeat(64)}` }, target: { kind: 'block', id: 'drive#deploy' }, quote: 'Timeline: Deploy' };
   const turn: GitSpaceShellProps['turns'][number] = { ...verticalSliceFixture.turns[0]!, user: { id: 'turn-1-user', type: 'message', role: 'user', text: commentsMessage('See this', [{ id: 'cm-000000000001', anchor, note: 'Why so long?' }]) } };
   await act(async () => root.render(<GitSpaceShell {...verticalSliceFixture} turns={[turn]} onSend={async () => undefined}
-    renderInspector={(_onClose, initialView, _resource, _openTerminal, guideSection, driveFocus) => <Inspector {...props} initialView={initialView} guideSection={guideSection} driveFocus={driveFocus} />} />));
+    renderInspector={(_onClose, initialView, _resource, _openTerminal, guideSection, driveFocus) => <Inspector {...props} initialView={initialView === 'review' ? 'guide' : initialView} guideSection={guideSection} driveFocus={driveFocus} />} />));
   const link = container.querySelector<HTMLButtonElement>('[data-sent-comment="cm-000000000001"] button');
   expect(link?.textContent).toContain('release-plan.md');
   await act(async () => link!.click());

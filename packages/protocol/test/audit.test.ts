@@ -23,7 +23,7 @@ describe('PROCEDURE_AUDIT', () => {
   it('makes the RPC layer’s paths actions in their group, and leaves handler-written and unrecorded paths out', () => {
     expect(isAuditAction('machine.sleep')).toBe(true);
     expect(auditGroup('machine.sleep')).toBe('resource');
-    expect(auditGroup('inspector.guide.setApproval')).toBe('approval');
+    expect(auditGroup('workspace.review.mark')).toBe('approval');
     expect(auditGroup('workspace.setRelations')).toBe('phase');
     for (const path of ['workspace.leaveStack', 'workspace.disbandStack', 'workspace.undoStackChange'] as const) expect(auditGroup(path), path).toBe('phase');
     expect(isAuditAction('people.setAccountRole')).toBe(false);

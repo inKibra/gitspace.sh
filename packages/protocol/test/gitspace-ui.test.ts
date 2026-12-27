@@ -52,8 +52,6 @@ describe('gitspace-ui specs', () => {
     // Pixels are the mistake to expect.
     expect(picture([callout({ x: 120, w: 40 })])).not.toEqual([]);
     expect(picture([callout({}, 'x'.repeat(141))])).toEqual(['/elements/shot/props/callouts/0/text']);
-    // Agents hear of them a release after pages draw them.
-    expect(uiBlockPrompt()).not.toContain('callouts');
   });
 
   it('rejects a FlowMap whose paths or steps name areas or paths it does not have', () => {

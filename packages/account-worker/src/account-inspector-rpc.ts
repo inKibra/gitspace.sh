@@ -46,7 +46,6 @@ import {
   inspectorRemoveChangeGuideSectionContract,
   inspectorMoveChangeGuideSectionContract,
   inspectorMarkGuideSectionReadContract,
-  inspectorSetGuideApprovalContract,
   inspectorGuideDiffContract,
   inspectorGuideRevisionsContract,
   inspectorGetGuideContract,
@@ -444,20 +443,6 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
       if (error instanceof InspectorStateError) return err(errors.InspectorState({ resource: 'inspector', message: error.message }));
       if (error instanceof InspectorConflictError) return err(errors.InspectorConflict({ resource: error.resource, expected: error.expected, actual: error.actual }));
       return err(errors.OperationFailed({ operation: 'Inspector markSectionRead', message: error instanceof Error ? error.message : String(error) }));
-    }
-  });
-  const setApproval = server.implement(inspectorSetGuideApprovalContract).handler(async ({ input, errors }) => {
-    try {
-      const source = await visibleContext(input.input.spaceId, input.input.projectId, input.expectedGeneration);
-      const value = await source.context.setGuideApproval({ ...input.input, ...source.identity, reviewerId: principalId });
-      await source.authority.appendEvent({ scope: 'workspace', entity: 'change-guide', entityId: source.identity.spaceId, revision: value.revision, operation: 'updated', payload: { spaceId: source.identity.spaceId } });
-      return ok(value);
-    } catch (error) {
-      if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
-      if (error instanceof InspectorGenerationConflict) return err(errors.SpaceGenerationConflict({ spaceId: error.spaceId, expected: error.expected, actual: error.actual }));
-      if (error instanceof InspectorStateError) return err(errors.InspectorState({ resource: 'inspector', message: error.message }));
-      if (error instanceof InspectorConflictError) return err(errors.InspectorConflict({ resource: error.resource, expected: error.expected, actual: error.actual }));
-      return err(errors.OperationFailed({ operation: 'Inspector setApproval', message: error instanceof Error ? error.message : String(error) }));
     }
   });
   const readArtifact = server.implement(inspectorReadArtifactContract).stream(async function* ({ input, errors, signal }) {
@@ -921,7 +906,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
     journal: { list: journal, startPhase, endPhase, append: appendJournal },
     traces: { bootstrap: bootstrapTraces, list: listTraces, get: getTrace, attach: attachTrace },
     guide: {
-      put: putGuide, putSection: putGuideSection, removeSection: removeGuideSection, moveSection: moveGuideSection, markSectionRead, setApproval, diff: guideDiff, revisions: guideRevisions, get: getGuide,
+      put: putGuide, putSection: putGuideSection, removeSection: removeGuideSection, moveSection: moveGuideSection, markSectionRead, diff: guideDiff, revisions: guideRevisions, get: getGuide,
       shares: { list: listGuideShares, create: createGuideShareHandler, revoke: revokeGuideShare },
     },
     review: { list: threads },

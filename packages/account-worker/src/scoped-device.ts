@@ -178,7 +178,6 @@ const TARGETED: Readonly<Record<string, (input: unknown) => ScopedTargets | null
   'inspector.guide.removeSection': nestedSpaceTarget,
   'inspector.guide.moveSection': nestedSpaceTarget,
   'inspector.guide.markSectionRead': nestedSpaceTarget,
-  'inspector.guide.setApproval': nestedSpaceTarget,
   // Holding a workspace's handle (TEAMS-DESIGN §6, §10: a bot can hold it): reading it, claiming a free one, asking its
   // holders for a held one, taking it over, answering a request as a holder, and letting go. Giving it to someone else
   // (`workspace.handle.assign`) is not holding it and is not admitted.
@@ -199,6 +198,13 @@ const TARGETED: Readonly<Record<string, (input: unknown) => ScopedTargets | null
   'workspace.notes.dismiss': workspaceTarget,
   'workspace.notes.include': workspaceTarget,
   'workspace.notes.takeBack': workspaceTarget,
+  // A workspace's review: reading it, asking for one as a holder, and saying what one thinks, which a bot may not
+  // (`account-review-rpc.ts`).
+  'workspace.review.get': workspaceTarget,
+  'workspace.review.since': workspaceTarget,
+  'workspace.review.owners': workspaceTarget,
+  'workspace.review.ask': workspaceTarget,
+  'workspace.review.mark': workspaceTarget,
 };
 /** Procedures whose handler filters its answer by the device's scope (`scopeAllowsProject`). Of skills, a device gets
  * those offered to MCP clients that are on in a project it reaches. */

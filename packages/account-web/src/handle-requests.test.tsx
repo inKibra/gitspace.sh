@@ -88,7 +88,7 @@ it('asks the holder for the handle with a note, then shows the request as waitin
 async function strip(viewer: string, holders: readonly string[], sponsors: ReadonlyMap<string, string | null> = new Map()): Promise<HTMLElement | null> {
   workspaceStatuses.receive({ type: 'status', projectId: 'p-crumb', workspaceId: 'w-review', status: idle, holders: [...holders] });
   const request = { ...theoAsks, workspaceId: 'w-review', projectId: 'p-crumb', requester: { principalId: 'principal-theo', name: 'Theo Lind' }, expiresAt: new Date(Date.now() + 60_000).toISOString() };
-  const sources: InboxSources = { rows: [], directory: null, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer, managesStorage: false, needsYou: { items: [], notices: [], settings: [], unread: [] }, waits: { requests: [request], later: [] }, sponsors };
+  const sources: InboxSources = { rows: [], directory: null, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer, managesStorage: false, needsYou: { items: [], notices: [], settings: [], unread: [] }, waits: { requests: [request], later: [] }, reviews: [], sponsors };
   await act(() => root.render(<HandleContext.Provider value={handleApi(viewer, sponsors)}><InboxSourcesContext.Provider value={sources}><TookMessageContext.Provider value={took}><StackToasts>
     <HandleStrip workspaceId="w-review" workspaceName="Review" />
   </StackToasts></TookMessageContext.Provider></InboxSourcesContext.Provider></HandleContext.Provider>));

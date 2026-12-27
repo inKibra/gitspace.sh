@@ -51,7 +51,7 @@ function account(specs: readonly Spec[], role: ProjectRole = DEFAULT_PROJECT_ROL
   }));
   const places = specs.filter((spec) => spec.id !== (spec.project ?? 'storefront'));
   const sources: InboxSources = {
-    rows, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: ME, managesStorage: false, sponsors: new Map(), needsYou: { items: [], notices: [], settings: [], unread: [] }, waits: { requests: [], later: [] },
+    rows, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: ME, managesStorage: false, sponsors: new Map(), needsYou: { items: [], notices: [], settings: [], unread: [] }, waits: { requests: [], later: [] }, reviews: [],
     directory: {
       projects: ids.map((id) => ({ id, name: names[id] ?? id, lifecycle: 'active', repositoryReference: null, baseBranch: 'main', role: null, source: null, revision: 1, remote: null, archivedAt: null, updatedAt: stamp, viewerRole: { id: role.id, name: role.name, allowed: [...role.allowed] } })),
       workspaces: places.map((spec) => ({ id: spec.id, projectId: spec.project ?? 'storefront', name: spec.id, branch: spec.id, phase: spec.phase ?? 'code', kind: 'worktree', sourceKind: 'base', sourceRef: '', sourceCommit: null, lifecycle: 'active', goalId: null, revision: 1, remote: null, archivedAt: null, createdAt: stamp, updatedAt: stamp, cloudRuntime: true, relations: { dependsOn: spec.dependsOn ?? [], relatedTo: [], stackedOn: null } })),
@@ -303,6 +303,29 @@ it('lists who asks for a handle where the workspace waits, counted, until the re
   expect(needsNumber()).toBe('2');
 });
 
+it('lists a workspace under Review for whoever is asked to look, opening what there is to look at, and says the holder where it stands', async () => {
+  const review = (askedBy: string, people: readonly { principalId: string; name: string; said: 'lgtm' | 'changes' | null }[], left = { toLook: 9, again: false }) => ({ workspaceId: 'prices', projectId: 'storefront', version: 1, askedBy: { principalId: askedBy, name: askedBy === ME ? 'Maya' : 'Theo' }, askedAt: ago(10), people: people.map((person) => ({ ...person, ...left })) });
+  const asked = account([{ id: 'prices', holders: ['theo'], color: 'green' }]), me = { principalId: ME, name: 'Maya', said: null };
+  await show('/board', { ...asked, sources: { ...asked.sources, reviews: [review('theo', [me], { toLook: 2, again: true })] } });
+  expect(row('prices').textContent).toContain('Theo asks you again: 2 files changed');
+  await show('/board', { ...asked, sources: { ...asked.sources, reviews: [review('theo', [me])] } });
+  expect(rows('Review')).toEqual(['prices']);
+  expect(row('prices').textContent).toContain('Theo asks you to look at 9 files');
+  await act(() => row('prices').querySelector<HTMLElement>('button')!.click());
+  expect(open()).toBe('prices');
+  expect(new URL(window.location.href).searchParams.get('panel')).toBe('review');
+
+  const mine = (said: 'lgtm' | 'changes' | null): Account => {
+    const next = account([{ id: 'prices', holders: [ME], phase: 'review' }]);
+    return { ...next, sources: { ...next.sources, reviews: [review(ME, [{ principalId: 'theo', name: 'Theo Lind', said }])] } };
+  };
+  for (const [said, words] of [[null, 'Waits for Theo'], ['changes', 'Theo wants changes'], ['lgtm', 'LGTM from Theo']] as const) {
+    await show('/board', mine(said));
+    expect(rows('Review')).toEqual(['prices']);
+    expect(row('prices').textContent).toContain(words);
+  }
+});
+
 it('gives an automation’s question in a free workspace to whoever set it up, and to the Leads when they are gone', async () => {
   const nightly = (setUpBy: string | null): readonly Spec[] => [{ id: 'orders', waiting: [{ ...ask('q', 'Merge the order fix?', 5), automation: { name: 'Nightly orders', setUpBy } }] }];
   await show('/board', account(nightly(ME), DEFAULT_PROJECT_ROLES.contributor));
@@ -428,7 +451,7 @@ it('✕ gives the room to all work on a computer and leads back to the list on a
 it('archives all merged work in one go and brings it back with one Undo; an epic with parts left stays', async () => {
   const restored: StackRestack = { moved: [], kept: [] };
   const undone: string[] = [];
-  onArchive.mockImplementation(async (id) => ({ done: Promise.resolve(restored), undo: async () => { undone.push(id); return restored; } }));
+  onArchive.mockImplementation(async (id) => ({ stays: null, done: Promise.resolve(restored), undo: async () => { undone.push(id); return restored; } }));
   await show('/board?project=storefront&workspace=prices', account([...QUESTIONS,
     { id: 'club', phase: 'ship', pulls: [pull(7, 'merged')], goal: { met: 2, total: 5 } }, { id: 'one', phase: 'ship', pulls: [pull(8, 'merged')], goal: { met: 3, total: 3 } }, { id: 'two', phase: 'review', pulls: [pull(9, 'merged')] },
     { id: 'goes-on', phase: 'code', pulls: [pull(10, 'merged')] }]));
@@ -445,7 +468,7 @@ it('archives all merged work in one go and brings it back with one Undo; an epic
 
 it('names what could not be archived, and offers no archiving to a role that may not', async () => {
   const merged: readonly Spec[] = [{ id: 'one', phase: 'ship', pulls: [pull(8, 'merged')] }, { id: 'two', phase: 'ship', pulls: [pull(9, 'merged')] }];
-  onArchive.mockImplementation(async (id) => id === 'one' ? { done: Promise.resolve({ moved: [], kept: [] }), undo: async () => ({ moved: [], kept: [] }) } : undefined);
+  onArchive.mockImplementation(async (id) => id === 'one' ? { stays: null, done: Promise.resolve({ moved: [], kept: [] }), undo: async () => ({ moved: [], kept: [] }) } : undefined);
   await show('/board', account(merged));
   await act(async () => button('Archive all').click());
   expect(document.querySelector('[data-stack-toast]')?.textContent).toContain('1 archived. Not archived: two');

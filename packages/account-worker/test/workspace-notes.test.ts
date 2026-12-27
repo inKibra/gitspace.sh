@@ -192,6 +192,19 @@ describe('workspace notes', () => {
       .toEqual({ kind: 'note.answered', actor: 'Maya', workspace: { name: 'Slot holds' }, excerpt: 'Rename the table', noteId: second.noteId });
   });
 
+  it('a note left in the message of somebody who let go is the next holder\'s to include', async () => {
+    const { projectId, spaceId } = await workspace();
+    const [maya, lead] = await Promise.all([member(projectId, 'designer', 'Maya'), member(projectId, 'lead', 'Lena')]);
+    await claim(maya, spaceId);
+    const written = await note(lead, 'workspace.notes.add', { workspaceId: spaceId, text: 'Keep the sage button' });
+    expect((await call(maya, 'workspace.notes.include', { workspaceId: spaceId, noteId: written.noteId, text: 'Keep the button' })).status).toBe(200);
+    expect((await call(lead, 'workspace.handle.takeOver', { workspaceId: spaceId })).status).toBe(200);
+    // As they wrote it, not as the holder before them changed it.
+    expect((await ok(lead, 'workspace.notes.include', { workspaceId: spaceId, noteId: written.noteId }, z.object({ note: Note, writer: z.string() }))).note)
+      .toMatchObject({ state: 'included', decidedBy: lead.principalId, includedText: null });
+    expect((await call(maya, 'workspace.notes.takeBack', { workspaceId: spaceId, noteId: written.noteId })).text).toContain('That note is not in your message');
+  });
+
   it('a Lead or Owner deletes anyone\'s note, recorded with its writer and an excerpt; no row, no deletion', async () => {
     const { projectId, spaceId } = await workspace();
     const [jules, lead, owner] = await Promise.all([member(projectId, 'viewer', 'Jules'), member(projectId, 'lead', 'Lena'), ownerBrowser()]);
@@ -222,7 +235,7 @@ describe('workspace notes', () => {
     runtime.window = [turn(3)];
     await note(jules, 'workspace.notes.add', { workspaceId: spaceId, text: 'After the message' });
     expect((await call(jules, 'workspace.notes.add', { workspaceId: spaceId, text: 'Late', anchor: anchorOn(turn(1), 'slot holds') })).text).toContain('Notes go on what the agent wrote since the last message');
-    expect((await call(jules, 'workspace.notes.add', { workspaceId: spaceId, text: 'Goal', anchor: { document: { kind: 'goal', revision: 1 }, target: { kind: 'entity', ref: 'requirement:r1' }, quote: 'R1' } })).text).toContain('A note goes on what the agent wrote in the chat or on a file in the drive');
+    expect((await call(jules, 'workspace.notes.add', { workspaceId: spaceId, text: 'Goal', anchor: { document: { kind: 'goal', revision: 1 }, target: { kind: 'entity', ref: 'requirement:r1' }, quote: 'R1' } })).text).toContain('A note goes on what the agent wrote in the chat or on a file, not on the Goal');
     expect(await notes(jules, spaceId, turn(1))).toEqual([[jules.principalId, 'On the first answer', 'open', null]]);
     expect(await notes(jules, spaceId, turn(2))).toEqual([[jules.principalId, 'Unanchored', 'open', null]]);
     expect(await notes(jules, spaceId, turn(3))).toEqual([[jules.principalId, 'After the message', 'open', null]]);

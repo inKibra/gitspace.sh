@@ -60,13 +60,13 @@ function withoutWorkspace(url: URL): URL {
 }
 
 /** Opens a workspace beside the board, or a project's own agent (`workspaceId` null): at a question's card, or with its
- * Environment panel. */
-export function openBeside(projectId: string, workspaceId: string | null, at: { question: string | null; environment: boolean } | null = null, history: 'push' | 'replace' = 'push'): void {
+ * Environment panel or what there is to review open. */
+export function openBeside(projectId: string, workspaceId: string | null, at: { question: string | null; panel: 'environment' | 'review' | null } | null = null, history: 'push' | 'replace' = 'push'): void {
   const url = withoutWorkspace(new URL(window.location.href));
   url.searchParams.set('project', projectId);
   if (workspaceId !== null) url.searchParams.set('workspace', workspaceId);
   if (at?.question) url.searchParams.set('question', at.question);
-  if (at?.environment) url.searchParams.set('panel', 'environment');
+  if (at?.panel) url.searchParams.set('panel', at.panel);
   navigateProductUrl(url, history);
 }
 

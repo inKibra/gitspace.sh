@@ -5,6 +5,7 @@ import { keyByRepository, singletonOf } from '@gitspace/runtime-workspace-do';
 import { RuntimeGitCheckpointSchema, RuntimeIdentitySchema, type RuntimeGitCheckpoint, type RuntimeSnapshot } from '@gitspace/protocol-runtime';
 import { WorkspaceReportSchema, WorkspaceStatusSummarySchema, type WorkspaceReport, type WorkspaceStatusSummary } from '@gitspace/protocol-workspace';
 import { createNotesTables } from './workspace-notes.js';
+import { createReviewTables } from './workspace-review.js';
 
 /** What a workspace object knows about itself: its identity, lifecycle, branch and phase, and the project lifecycle its
  * write policy needs. Runtime access is decided from this record alone; the project authority is read once to seed it. */
@@ -53,6 +54,7 @@ export function createWorkspaceMetadataTables(storage: DurableObjectStorage): vo
     storage.sql.exec('ALTER TABLE turn_prompts DROP COLUMN note_author');
   }
   createNotesTables(storage);
+  createReviewTables(storage);
 }
 
 /** A workspace created from another workspace starts each repository the two share from that workspace's whole

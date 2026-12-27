@@ -8,7 +8,7 @@ import { notifyBrowsers } from './live-notices.js';
 import { cloudImageDiscardReceiptSchema, type CloudImageDiscardReceipt } from '@gitspace/protocol/cloud-image';
 import { artifactsRepositoryOf, workspaceRepositories, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import { DirectoryPublisher, type DirectoryPublication } from './account-directory.js';
-import { RuntimeApprovalAnswerSchema, RuntimeAttachmentSchema, RuntimeIdentitySchema, RuntimeLifecycleApprovalAnswerSchema, RuntimeProcessExitedInputSchema, RuntimeMachineIdSchema, RuntimeJsonSchema, RuntimeSubmitInputSchema, RuntimeCancelInputSchema, RuntimeAnswerInputSchema, RuntimeWatchInputSchema, RuntimeToolResultRequestSchema, WORKSPACE_TOOL_RESULTS_MAX_BYTES, type RuntimeAttachment, type RuntimeGitCheckpoint, type RuntimeSnapshot, type RuntimeSubmitInput } from '@gitspace/protocol-runtime';
+import { filesLeftOnMachines, RuntimeApprovalAnswerSchema, RuntimeAttachmentSchema, RuntimeIdentitySchema, RuntimeLifecycleApprovalAnswerSchema, RuntimeProcessExitedInputSchema, RuntimeMachineIdSchema, RuntimeJsonSchema, RuntimeSubmitInputSchema, RuntimeCancelInputSchema, RuntimeAnswerInputSchema, RuntimeWatchInputSchema, RuntimeToolResultRequestSchema, WORKSPACE_TOOL_RESULTS_MAX_BYTES, type RuntimeAttachment, type RuntimeGitCheckpoint, type RuntimeOnlyHereFiles, type RuntimeSnapshot, type RuntimeSubmitInput } from '@gitspace/protocol-runtime';
 import { approveExecutionsAsPerson } from './lifecycle-approvals.js';
 import { RuntimeBrowserCommentAuthorSchema, RuntimeBrowserCommentFilterSchema, RuntimeBrowserCommentWriteSchema, RuntimeBrowserHolderSchema, RuntimeBrowsersDocumentSchema, type RuntimeBrowserCommentAuthor, type RuntimeBrowserCommentFilter, type RuntimeBrowserCommentThread, type RuntimeBrowserCommentWrite, type RuntimeBrowserHolder, type RuntimeBrowsersDocumentGroup } from '@gitspace/protocol-runtime';
 import { BROWSER_GROUP_ROWS, retireWorkspaceBrowsers } from './runtime-browser.js';
@@ -55,9 +55,10 @@ import { claimFreeWorkspaceHandle } from './cloud-workspace-lifecycle.js';
 import { machineWorkRefusal } from './machine-access.js';
 import {
   addNote, closeOpenNotes, deleteNote, dismissNote, editNote, hasLegacyNotes, includeNote, listNotes, markNotesSent, messageNotes, migrateLegacyNotes, newestNoteTurn, readNote,
-  replyToNote, takeBackNote,
+  replyToNote, takeBackNote, type Decision,
 } from './workspace-notes.js';
-import type { WorkspaceNote } from '@gitspace/protocol/rpc-contract';
+import { askReview, markReview, readReview, recordHand, type ReviewAsk, type ReviewNow } from './workspace-review.js';
+import type { ReviewDecision, WorkspaceNote } from '@gitspace/protocol/rpc-contract';
 import { notesMessage, type CommentAnchor } from '@gitspace/protocol-runtime/comments';
 import type { AuditChange } from '@gitspace/protocol/audit';
 import { AUTOMATION_REQUEST_PREFIX } from './project-automations.js';
@@ -388,6 +389,13 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       if (checkpoint) writeSourceCheckpoint(this.ctx.storage, repositoryKey(list, repo), checkpoint);
     }
     return writeWorkspaceMetadata(this.ctx.storage, adoptWorkspaceMetadata(readWorkspaceMetadata(this.ctx.storage), workspace, project));
+  }
+
+  /** The large files no commit holds on each machine this workspace is used on or last was (`filesLeftOnMachines`), read
+   * without starting the runtime. */
+  async filesLeft(): Promise<Array<{ machineId: string; left: RuntimeOnlyHereFiles }>> {
+    const attachments = this.storageBreakerStatus().quarantined ? this.unguardedStorage(() => this.attachmentRows()) : await this.storedAttachments();
+    return filesLeftOnMachines(attachments).map(({ attachment, left }) => ({ machineId: attachment.machineId, left }));
   }
 
   async runtimeMachineAttachments(machineId: string): Promise<RuntimeAttachment[]> {
@@ -1019,12 +1027,31 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     return recorded;
   }
 
-  /** This workspace's own record of its archive. */
+  /** This workspace's own record of its archive, with the machines attached to it then, for the archive's Undo
+   * (`attachArchivedMachines`). An archive run again after one cut off adds the machines it still finds. */
   private writeArchived(current: WorkspaceMetadata, name: string): WorkspaceMetadata {
     if (current.lifecycle !== 'active' && current.lifecycle !== 'failed' && current.lifecycle !== 'archived') throw new Error(`Workspace ${name} is ${current.lifecycle}; retry or delete its creation instead`);
+    const { sql } = this.ctx.storage;
+    sql.exec('CREATE TABLE IF NOT EXISTS runtime_archived_machines(machine_id TEXT PRIMARY KEY) WITHOUT ROWID');
+    if (current.lifecycle !== 'archived') sql.exec('DELETE FROM runtime_archived_machines');
+    for (const { machineId, state } of this.attachmentRows()) if (state !== 'detached') sql.exec('INSERT OR IGNORE INTO runtime_archived_machines(machine_id) VALUES(?)', machineId);
     const archived = writeWorkspaceMetadata(this.ctx.storage, { ...current, lifecycle: 'archived' });
     closeOpenNotes(this.ctx.storage);
     return archived;
+  }
+
+  /** An archive's Undo, once this workspace is active: attaches the machines it had when it was archived, by the rules of
+   * any attach (`runtimeCacheAttachmentRequest`). One that is off joins when it is back. One those rules refuse now, or
+   * that was removed, stays out, and holds up neither the others nor the Undo. */
+  async attachArchivedMachines({ projectId, id: workspaceId }: CloudWorkspaceDefinition): Promise<void> {
+    const { sql } = this.ctx.storage;
+    // A workspace archived before its archive recorded them has no such table.
+    if (!sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='runtime_archived_machines'").toArray().length) return;
+    for (const { machine_id: machineId } of sql.exec<{ machine_id: string }>('SELECT machine_id FROM runtime_archived_machines').toArray()) {
+      try { await this.runtimeCacheAttachmentRequest({ projectId, workspaceId, machineId }, SYSTEM_TURN_ACTOR); }
+      catch (error) { console.warn(JSON.stringify({ event: 'undo_attach_refused', workspaceId, machineId, message: error instanceof Error ? error.message : String(error) })); }
+      sql.exec('DELETE FROM runtime_archived_machines WHERE machine_id=?', machineId);
+    }
   }
 
   /** Ends an archived workspace's mailbox. A failure keeps no archive waiting: it is tried again from the alarm until it
@@ -1480,8 +1507,8 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     let turn = newestNoteTurn(window);
     if (input.anchor !== null) {
       const { document } = input.anchor;
-      // One on a drive file stays open for as long as the file does, and belongs to the newest turn.
-      if (document.kind === 'goal' || document.kind === 'guide') throw new Error('A note goes on what the agent wrote in the chat or on a file in the drive, not on the Goal or the Review Guide');
+      // One on a file stays open for as long as the file does, and belongs to the newest turn.
+      if (document.kind === 'goal' || document.kind === 'guide') throw new Error('A note goes on what the agent wrote in the chat or on a file, not on the Goal or the Review Guide');
       if (document.kind === 'turn') {
         if (document.conversationId !== window.conversationId || !window.turns.includes(document.turnId)) throw new Error('Notes go on what the agent wrote since the last message');
         turn = { conversationId: document.conversationId, turnId: document.turnId };
@@ -1490,6 +1517,45 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const note = addNote(this.ctx.storage, { ...input, turn });
     this.notesChanged(identity);
     return note;
+  }
+  /** Tabs showing this workspace's review read it again. */
+  private reviewChanged(identity: RuntimeIdentity): void {
+    this.changes.mark(`review:${identity.workspaceId}`);
+    this.changes.wake();
+  }
+  /** Each repository's committed HEAD, from stored state only. */
+  private committedHeads(): Record<string, string> {
+    const [first] = workspaceRepositories(readWorkspaceMetadata(this.ctx.storage) ?? {});
+    return first ? Object.fromEntries(Object.entries(readWorkspaceState(this.ctx.storage, first).state.repositories).flatMap(([repoId, { head }]) => head === null ? [] : [[repoId, head]])) : {};
+  }
+  /** The review as it is kept (`workspace-review.ts`), and each repository's HEAD now. */
+  async review(raw: unknown): Promise<ReviewNow> {
+    await this.runtimeAccess(raw, false);
+    await this.runtimeCodeCheckpoint(raw);
+    return { ...readReview(this.ctx.storage), heads: this.committedHeads() };
+  }
+  /** The handle changes hands: what was committed so far is of those who held it until now (`before`). */
+  async reviewHandMoved(before: readonly string[]): Promise<void> {
+    if (await this.hasCloudRuntime()) recordHand(this.ctx.storage, before, this.committedHeads());
+  }
+  async reviewAsk(raw: unknown, input: ReviewAsk): Promise<void> {
+    await this.runtimeAccess(raw, true);
+    askReview(this.ctx.storage, input);
+    this.reviewChanged(RuntimeIdentitySchema.parse(raw));
+  }
+  /** What a person says of version `n`. That it needs changes is also a note for the holders, on the newest turn; both
+   * are kept, or neither. */
+  async reviewMark(raw: unknown, n: number, mark: { principalId: string; via: string | null; decision: ReviewDecision; note: string | null }): Promise<void> {
+    const identity = await this.notesAccess(raw, true), { principalId, via, decision, note } = mark;
+    if (decision === 'changes') {
+      const turn = newestNoteTurn(await (await this.getRuntime(identity)).commentTurns());
+      this.ctx.storage.transactionSync(() => {
+        const { noteId, text } = addNote(this.ctx.storage, { author: principalId, via, text: note ?? '', turn, anchor: null });
+        markReview(this.ctx.storage, n, { principalId, decision, note: text, noteId, via });
+      });
+      this.notesChanged(identity);
+    } else markReview(this.ctx.storage, n, { principalId, decision, note, noteId: null, via });
+    this.reviewChanged(identity);
   }
   async workspaceNoteEdit(raw: unknown, input: { noteId: string; by: string; text: string }): Promise<WorkspaceNote> {
     const identity = await this.notesAccess(raw, true);
@@ -1511,7 +1577,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     return note;
   }
   /** A holder dismisses a note; the caller has checked they hold the handle, and tells its writer. */
-  async workspaceNoteDismiss(raw: unknown, input: { noteId: string; by: string }): Promise<WorkspaceNote> {
+  async workspaceNoteDismiss(raw: unknown, input: Decision): Promise<WorkspaceNote> {
     const identity = await this.notesAccess(raw, true);
     const note = dismissNote(this.ctx.storage, input);
     this.notesChanged(identity);
@@ -1519,7 +1585,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   }
   /** A holder includes a note in their next message, keeping `text` as their edit of it when given, or takes it back
    * (`include` false); the caller has checked they hold the handle. */
-  async workspaceNoteInclude(raw: unknown, input: { noteId: string; by: string; include: boolean; text?: string }): Promise<WorkspaceNote> {
+  async workspaceNoteInclude(raw: unknown, input: Decision & { include: boolean; text?: string }): Promise<WorkspaceNote> {
     const identity = await this.notesAccess(raw, true);
     const note = input.include ? includeNote(this.ctx.storage, input) : takeBackNote(this.ctx.storage, input);
     this.notesChanged(identity);
@@ -2061,7 +2127,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const input = RuntimeAttachmentReadyInputSchema.parse(raw);
     const runtime = await this.getRuntime(input);
     const result = await (await this.attachmentController(input)).ready(input);
-    await runtime.cacheReady(input.attachmentId, input.generation);
+    await runtime.cacheReady(input.attachmentId, input.generation, async machineId => (await accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID).getMachine(machineId))?.label ?? machineId);
     runtime.publish();
     await this.publishMachineAssignments();
     return result;

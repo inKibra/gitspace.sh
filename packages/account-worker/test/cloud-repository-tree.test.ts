@@ -26,6 +26,7 @@ function fakeCheckout(trees: Record<string, ArtifactsTreeEntry[]>, opts: { workt
       checkpoint: {},
       headCommit: 'a'.repeat(40),
       baseCommit: 'a'.repeat(40),
+      began: false,
       baseRef: null,
       head,
       index,

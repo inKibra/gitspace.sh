@@ -345,6 +345,10 @@ describe('workspaces', () => {
     expect(await credentials('sam-laptop', sam, 'write')).toMatchObject({ http: 403, message: expect.stringContaining("Sam’s project role in Oven Ops (Viewer) can't claim workspaces") });
     for (const scope of ['read', 'write'] as const) expect(await credentials('mina-laptop', foreign, scope)).toMatchObject({ http: 403 });
     expect(await control('mina-laptop', 'runtime.snapshot', foreign)).toMatchObject({ http: 403 });
+    // Which commits a branch lacks is told to a computer that has the checkout.
+    const lacking = (place: { projectId: string; workspaceId: string }) => control('mina-laptop', 'runtime.history.missing', { projectId: place.projectId, workspaceId: place.workspaceId, repoId: 'origin', head: 'a'.repeat(40) });
+    expect(await lacking(foreign)).toMatchObject({ http: 403 });
+    expect(await lacking({ projectId: OVEN, workspaceId: LABELS })).toMatchObject({ message: expect.stringContaining('current checkout') });
     expect(await control('mina-laptop', 'runtime.snapshot', { projectId: OVEN, workspaceId: TIMERS })).toMatchObject({ http: 200 });
     // A checkpoint is refused by role before it is read; Mina's gets as far as its contents.
     expect(await control('sam-laptop', 'runtime.snapshot.commit', sam)).toMatchObject({ http: 403 });

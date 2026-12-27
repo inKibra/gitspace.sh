@@ -654,7 +654,7 @@ export function deviceCanAdminister(device: { kind: DeviceKind; scope: DeviceSco
 
 /** Additional authorization; ordinary mutation capability is still required. */
 export function requiredAdministrativeCapability(path: string, input?: unknown): 'account.admin' | 'lifecycle.control' | null {
-  if (['providers.apiKey.set', 'providers.credits.enable', 'providers.logout', 'providers.account.disable', 'providers.account.enable', 'providers.account.remove', 'providers.login.start', 'providers.login.events', 'providers.login.respond', 'providers.login.cancel', 'inference.create', 'inference.update', 'inference.delete', 'inference.assign', 'inspector.workflow.waiveGate', 'inspector.guide.setApproval', 'inspector.rubric.appendJudgment',
+  if (['providers.apiKey.set', 'providers.credits.enable', 'providers.logout', 'providers.account.disable', 'providers.account.enable', 'providers.account.remove', 'providers.login.start', 'providers.login.events', 'providers.login.respond', 'providers.login.cancel', 'inference.create', 'inference.update', 'inference.delete', 'inference.assign', 'inspector.workflow.waiveGate', 'inspector.rubric.appendJudgment',
     'github.app.start', 'github.app.rotateKey', 'github.install.start', 'github.request.cancel', 'github.request.record', 'github.installation.confirm', 'github.installation.uninstall', 'github.uninstalled.dismiss', 'github.removed.clear', 'github.person.set',
     'slack.credentials.set', 'slack.install', 'slack.disconnect', 'slack.channels.set', 'slack.channels.remove', 'slack.assistantView.set', 'slack.model.set',
     'storageIncidents.resume', 'storageIncidents.pause', 'storageIncidents.inspect',
@@ -668,7 +668,7 @@ export function requiredAdministrativeCapability(path: string, input?: unknown):
 
 /** Procedures and session commands that decide as the person (`operator.decide`). */
 const OPERATOR_PROCEDURES: Readonly<Record<string, true>> = {
-  'runtime.answer': true, 'inspector.guide.setApproval': true, 'inspector.requirement.setAcceptance': true,
+  'runtime.answer': true, 'workspace.review.mark': true, 'inspector.requirement.setAcceptance': true,
   'github.request.cancel': true, 'github.installation.confirm': true, 'github.installation.uninstall': true,
   'github.uninstalled.dismiss': true, 'github.removed.clear': true, 'github.person.set': true,
   'storageIncidents.resume': true, 'storageIncidents.pause': true, 'storageIncidents.inspect': true,

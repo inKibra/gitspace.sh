@@ -86,7 +86,11 @@ export const RuntimeWorkspaceHomeSchema = z.discriminatedUnion('state', [
 export type RuntimeWorkspaceHome = z.infer<typeof RuntimeWorkspaceHomeSchema>;
 /** Large files (Git LFS) made or changed on a machine that no commit holds, by workspace path. They leave it once they
  * are committed: until then everybody else has there what was last committed, or nothing. */
-export const RuntimeOnlyHereFilesSchema = z.object({ files: z.array(z.string().min(1)).max(KEPT_FILES_MAX), more: z.number().int().nonnegative() });
+export const RuntimeOnlyHereFilesSchema = z.object({
+  files: z.array(z.string().min(1)).max(KEPT_FILES_MAX), more: z.number().int().nonnegative(),
+  /** The workspace's folder there, from `~` when it is in the home folder. Absent from a machine that does not say. */
+  folder: z.string().min(1).max(4096).optional(),
+});
 export type RuntimeOnlyHereFiles = z.infer<typeof RuntimeOnlyHereFilesSchema>;
 export const RuntimeCacheObservationSchema = z.object({
   state: z.enum(['setup', 'live']),
@@ -112,6 +116,18 @@ export type RuntimeCacheObservation = z.infer<typeof RuntimeCacheObservationSche
 export const RuntimeAttachmentFailureSchema = z.object({ operation: z.enum(['setup', 'materialize', 'sync', 'publish']), message: z.string().max(2000), at: z.iso.datetime(), since: z.iso.datetime().optional() });
 export type RuntimeAttachmentFailure = z.infer<typeof RuntimeAttachmentFailureSchema>;
 export const RuntimeAttachmentSchema = z.object({ ...identity, attachmentId: z.string().min(1), machineId: RuntimeMachineIdSchema, generation: z.number().int().nonnegative(), checkout: RuntimeCheckoutSchema, state: z.enum(['attaching', 'ready', 'detached']), capabilities: z.array(z.string()), updatedAt: z.iso.datetime(), /** The machine holds a live relay connection; relay presence, never a report, sets it. */ online: z.boolean().default(false), failure: RuntimeAttachmentFailureSchema.nullable().default(null), cache: RuntimeCacheObservationSchema.optional(), executionObservation: RuntimeExecutionObservationSchema.optional(), lfsRestored: z.array(GitLfsRestoredSchema).optional() });
+/** Each machine's newest attachment among `attachments` that has large files no commit holds, as it last reported them.
+ * One that is detached still has them: they stay in its folder. */
+export function filesLeftOnMachines(attachments: readonly RuntimeAttachment[]): Array<{ attachment: RuntimeAttachment; left: RuntimeOnlyHereFiles }> {
+  const newest = new Map<string, RuntimeAttachment>();
+  for (const item of attachments) if ((newest.get(item.machineId)?.generation ?? -1) < item.generation) newest.set(item.machineId, item);
+  return [...newest.values()].flatMap(attachment => attachment.cache?.onlyHere ? [{ attachment, left: attachment.cache.onlyHere }] : []);
+}
+/** Which large files stay on the machine `label` because no commit holds them, and in which folder, as people read it. */
+export function filesLeftText(left: RuntimeOnlyHereFiles, label: string): string {
+  const more = Math.max(0, left.files.length - 3) + left.more, one = left.files.length + left.more === 1;
+  return `${left.files.slice(0, 3).join(', ')}${more ? ` and ${more} more` : ''} ${one ? 'is' : 'are'} in no commit and ${one ? 'stays' : 'stay'} on ${label}${left.folder ? `, in ${left.folder}` : ''}.`;
+}
 export const RuntimeMessageSchema = z.object({ id: z.string(), role: z.enum(['user', 'assistant', 'tool', 'system']), content: z.array(RuntimeContentSchema), createdAt: z.iso.datetime() });
 /** `retry`: the model request failed and is tried again `at` (pi's durable backoff); `error` says why it failed.
  * `streamed`: characters of the reply the model is writing now, so a client reloads the transcript as it grows. */

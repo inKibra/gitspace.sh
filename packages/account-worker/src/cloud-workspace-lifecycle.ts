@@ -4,7 +4,7 @@ import type { BaseDivergence, BaseReset, BaseRewriteCounts, CloudProjectOperatio
 import { cloudResourceId, GITSPACE_SOURCE_PROJECT_ROLE, NO_BASE_REWRITE, normalizeRemoteRepositoryUrl, projectRepositories } from '@gitspace/protocol';
 import type { RuntimeWorkspaceMutationArgumentsSchema } from '@gitspace/protocol/inspector-contract';
 import { artifactsRepositoryOf, workspaceLayoutOf, workspaceRepositories, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
-import { WorkspaceContextHandoffSchema, type RuntimeGitCheckpoint, type RuntimeSnapshot, type WorkspaceContextHandoff, type WorkspaceState } from '@gitspace/protocol-runtime';
+import { filesLeftText, WorkspaceContextHandoffSchema, type RuntimeGitCheckpoint, type RuntimeSnapshot, type WorkspaceContextHandoff, type WorkspaceState } from '@gitspace/protocol-runtime';
 import { stackOnRefusal, WorkspacePhaseSchema, type WorkspacePhase } from '@gitspace/protocol-workspace';
 import { ArtifactsCodeStore, GitDiscoveryError, artifactsProjectRepository, artifactsWorkspaceRepository, isSupportedBranchName, projectCode, SourceRefMissingError, type ProjectCode } from '@gitspace/runtime-workspace-do';
 import { ensureProjectCodeRepository } from './account-runtime-host.js';
@@ -140,10 +140,10 @@ const labelled = (labels: readonly string[]) => labels.map((label, index) => ({ 
 /** Records a lifecycle change a request checked, to run in the background; the request returns with it queued. One
  * project change runs at a time, as does one change per workspace: a second could act on what the first changes.
  * `after` names one still running that this one is meant to follow: it queues behind it and runs once it ends. */
-async function queueOperation(authority: ProjectAuthority, input: { projectId: string; workspaceId: string | null; kind: OperationKind; steps: ReadonlyArray<{ id: string; label: string }>; summary: string | null; request?: Record<string, unknown>; after?: string }): Promise<CloudProjectOperation> {
+async function queueOperation(authority: ProjectAuthority, input: { projectId: string; workspaceId: string | null; kind: OperationKind; steps: ReadonlyArray<{ id: string; label: string }>; summary: string | null; stays?: string | null; request?: Record<string, unknown>; after?: string }): Promise<CloudProjectOperation> {
   const running = (await authority.visibleOperations()).find(operation => operation.workspaceId === input.workspaceId && operation.id !== input.after && (operation.state === 'queued' || operation.state === 'running'));
   if (running) throw new Error(`Another ${input.workspaceId === null ? 'change to this project' : 'change to this workspace'} is still running (${running.kind}); wait for it to finish`);
-  return authority.queueOperation({ projectId: input.projectId, workspaceId: input.workspaceId, kind: input.kind, summary: input.summary, steps: [...input.steps], request: input.request ?? {}, createdBy: 'account' });
+  return authority.queueOperation({ projectId: input.projectId, workspaceId: input.workspaceId, kind: input.kind, summary: input.summary, stays: input.stays ?? null, steps: [...input.steps], request: input.request ?? {}, createdBy: 'account' });
 }
 
 interface QueuedRun {
@@ -559,6 +559,16 @@ async function requireCloudPlacement(env: Env, userId: string, workspaceId: stri
   return placement?.generation ?? 0;
 }
 
+/** What of a workspace stays on machines when it is archived or deleted, because no commit holds it (`filesLeftText`);
+ * null when nothing. */
+async function staysOnMachines(env: Env, userId: string, workspaceId: string): Promise<string | null> {
+  const said: string[] = [];
+  for (const { machineId, left } of await accountObject(env.SPACE_AUTHORITY, `${userId}:${workspaceId}`).filesLeft()) {
+    said.push(filesLeftText(left, (await accountObject(env.FLEET_CATALOG, userId).getMachine(machineId))?.label ?? machineId));
+  }
+  return said.length ? said.join(' ') : null;
+}
+
 /** Queues archiving a workspace. The workspace object turns read-only and stops its runtime (working conversations
  * stop, caches are asked to detach) before it tells its project. */
 export async function archiveCloudWorkspace(env: Env, userId: string, input: { projectId: string; spaceId: string; expectedGeneration: number }): Promise<CloudProjectOperation> {
@@ -568,7 +578,7 @@ export async function archiveCloudWorkspace(env: Env, userId: string, input: { p
   if (definition.lifecycle !== 'active' && definition.lifecycle !== 'failed' && definition.lifecycle !== 'archived') throw new Error(`Workspace ${definition.name} is ${definition.lifecycle}; retry or delete its creation instead`);
   // A paused workspace refuses every read, its placement too; it is archived without starting (`archivePaused`).
   if (!(await accountObject(env.SPACE_AUTHORITY, `${userId}:${definition.id}`).storageBreakerStatus()).quarantined) await requireReleasedPlacement(env, userId, definition.id, input.expectedGeneration);
-  return queueOperation(authority, { projectId: input.projectId, workspaceId: definition.id, kind: 'workspace.archive', steps: labelled(['Stop workspace runtime and archive workspace']), summary: definition.name });
+  return queueOperation(authority, { projectId: input.projectId, workspaceId: definition.id, kind: 'workspace.archive', steps: labelled(['Stop workspace runtime and archive workspace']), summary: definition.name, stays: await staysOnMachines(env, userId, definition.id) });
 }
 
 async function runWorkspaceArchive({ env, userId, authority, operation }: QueuedRun): Promise<void> {
@@ -581,7 +591,8 @@ async function runWorkspaceArchive({ env, userId, authority, operation }: Queued
 
 /** Queues returning an archived workspace to active use: the workspace object accepts writes again, then tells its
  * project. Its runtime reopens on first use. With `undoArchive`, the restore is that archive's Undo: it queues behind
- * the archive while it still runs, and then puts back the stack moves the archive made that nobody changed since. */
+ * the archive while it still runs, then attaches the machines the workspace had and puts back the stack moves the
+ * archive made that nobody changed since. */
 export async function restoreCloudWorkspace(env: Env, userId: string, input: { spaceId: string; expectedGeneration: number; undoArchive?: string }): Promise<CloudProjectOperation> {
   const { authority, definition } = await requireWorktree(env, userId, input.spaceId);
   await requireReleasedPlacement(env, userId, definition.id, input.expectedGeneration);
@@ -590,13 +601,13 @@ export async function restoreCloudWorkspace(env: Env, userId: string, input: { s
   const archive = (await authority.visibleOperations()).find(operation => operation.id === input.undoArchive && operation.kind === 'workspace.archive' && operation.workspaceId === definition.id);
   if (!archive) throw new Error(`That archive of ${definition.name} can no longer be undone; restore it from Archived instead`);
   if (archive.state === 'failed' || archive.state === 'canceled') throw new Error(`Archiving ${definition.name} did not finish, so there is nothing to undo`);
-  return queueOperation(authority, { projectId: definition.projectId, workspaceId: definition.id, kind: 'workspace.restore', steps: labelled(['Restore workspace', 'Put its stack back']), summary: definition.name, request: { undoArchive: archive.id }, after: archive.id });
+  return queueOperation(authority, { projectId: definition.projectId, workspaceId: definition.id, kind: 'workspace.restore', steps: labelled(['Restore workspace', 'Attach its computers again', 'Put its stack back']), summary: definition.name, request: { undoArchive: archive.id }, after: archive.id });
 }
 
 const RestoreRequestSchema = z.object({ undoArchive: z.string().optional() });
 
-/** A restore that is an archive's Undo (`undoArchive`) puts the stack back once the workspace is active, also when an
- * earlier run restored it and was cut off. */
+/** A restore that is an archive's Undo (`undoArchive`) attaches the workspace's machines and puts the stack back once
+ * the workspace is active, also when an earlier run restored it and was cut off. */
 async function runWorkspaceRestore({ env, userId, authority, operation, request, advance }: QueuedRun): Promise<void> {
   const definition = await operationWorkspace(authority, operation);
   if (definition.lifecycle === 'archived') {
@@ -606,13 +617,15 @@ async function runWorkspaceRestore({ env, userId, authority, operation, request,
   const { undoArchive } = RestoreRequestSchema.parse(request ?? {});
   if (undoArchive === undefined) return;
   await advance();
+  await accountObject(env.SPACE_AUTHORITY, `${userId}:${definition.id}`).attachArchivedMachines(definition);
+  await advance();
   await authority.undoArchiveRestack(operation.id, undoArchive);
 }
 
 /** Queues permanently deleting a workspace in any state: its runtime state, caches, repository and definition. */
 export async function deleteCloudWorkspace(env: Env, userId: string, workspaceId: string): Promise<CloudProjectOperation> {
   const { authority, definition } = await requireWorktree(env, userId, workspaceId);
-  return queueOperation(authority, { projectId: definition.projectId, workspaceId, kind: 'workspace.delete', steps: labelled(['Erase workspace runtime', 'Delete workspace repository', 'Delete workspace authority']), summary: definition.name });
+  return queueOperation(authority, { projectId: definition.projectId, workspaceId, kind: 'workspace.delete', steps: labelled(['Erase workspace runtime', 'Delete workspace repository', 'Delete workspace authority']), summary: definition.name, stays: await staysOnMachines(env, userId, workspaceId) });
 }
 
 /** The workspace object stops its runtime and erases its state before its project records it deleting. Every machine is

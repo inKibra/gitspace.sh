@@ -5,7 +5,7 @@ import { confirmMachinePresence, notifyMachines } from './machine-notices.js';
 import { z } from 'zod';
 import { machineTelemetrySampleSchema, type MachineTelemetry, type MachineTelemetrySample } from '@gitspace/protocol';
 import { cloudImageChoiceSchema, cloudImageOperationActive, cloudImageOperationCancellable, cloudImageProviderStatusSchema, cloudImageSelectionSchema, cloudImageStateSchema, type CloudImageChoice, type CloudImageSelection, type CloudImageState } from '@gitspace/protocol/cloud-image';
-import { machineDiscardConfirmationSchema, machineDiscardScopeSchema, type MachineDiscardConfirmation, type MachineDiscardScope } from '@gitspace/protocol/machine-discard';
+import { machineDiscardConfirmationSchema, machineDiscardScopeSchema, MachineHoldsWork, machineOnlyWorkSchema, type MachineDiscardConfirmation, type MachineDiscardScope, type MachineOnlyWork } from '@gitspace/protocol/machine-discard';
 import { cloudImageProviderCall, prepareCloudImage, resolveCloudImage, runCloudImageOperation, type CloudImageOperationStore } from './sandbox-rollout.js';
 import { controlCloudflareSandboxMachine, controlCloudflareSandboxReplacement, createCloudflareSandboxMachine } from './sandbox-provisioner.js';
 import { controlFleetMachine, ownedWorkspaceScopes } from './application.js';
@@ -41,6 +41,8 @@ const FORCED_DISCARD_TTL_MS = 15 * 60_000;
 /** A running cloud sandbox with no usable attachment intent this long is stopped (slept, never destroyed). */
 export const CLOUD_MACHINE_IDLE_STOP_MS = 30 * 60_000;
 export const CLOUD_MACHINE_IDLE_CHECK_MS = 5 * 60_000;
+/** An idle cloud machine that can't be stopped, because work is only on it, is told of after running this long for it. */
+export const CLOUD_MACHINE_AWAKE_TOLD_MS = 60 * 60_000;
 /** A machine attached to any workspace keeps running: its checkout, terminals and services are in use. */
 export function attachmentKeepsMachineRunning(attachment: RuntimeAttachment): boolean {
   return attachment.state !== 'detached';
@@ -178,6 +180,7 @@ export class FleetCatalogDO extends BudgetedDurableObject {
         CREATE TABLE IF NOT EXISTS sandbox_provisioning(machine_id TEXT PRIMARY KEY,attempts INTEGER NOT NULL,deadline_at INTEGER NOT NULL,phase TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS forced_discards(machine_id TEXT PRIMARY KEY,token TEXT NOT NULL,workspaces_json TEXT NOT NULL,issued_at INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS machine_idle(machine_id TEXT PRIMARY KEY,idle_since INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS machine_awake(machine_id TEXT PRIMARY KEY,since INTEGER NOT NULL,work_json TEXT NOT NULL,told INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS machine_workspaces(machine_id TEXT NOT NULL,workspace_id TEXT NOT NULL,project_id TEXT NOT NULL,PRIMARY KEY(machine_id,workspace_id));
         CREATE TABLE IF NOT EXISTS machine_presence(machine_id TEXT PRIMARY KEY,connected INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS machine_assignments(machine_id TEXT NOT NULL,workspace_id TEXT NOT NULL,project_id TEXT NOT NULL,revision INTEGER NOT NULL,record_json TEXT,PRIMARY KEY(machine_id,workspace_id));
@@ -404,7 +407,10 @@ export class FleetCatalogDO extends BudgetedDurableObject {
   private async stopIdleSandboxes(now: number): Promise<void> {
     const watched = this.storedMachines().filter((machine) => {
       const running = machine.provider === 'cloudflare-sandbox' && machine.state === 'online' && machine.desiredState === 'online' && machine.operationId === null;
-      if (!running) this.ctx.storage.sql.exec('DELETE FROM machine_idle WHERE machine_id=?', machine.id);
+      if (!running) {
+        this.ctx.storage.sql.exec('DELETE FROM machine_idle WHERE machine_id=?', machine.id);
+        this.keptAwake(machine.id, null, now);
+      }
       return running;
     });
     if (watched.length === 0) return this.scheduleAlarm('idle', null);
@@ -423,17 +429,35 @@ export class FleetCatalogDO extends BudgetedDurableObject {
           .then(attachments => attachments.some(attachmentKeepsMachineRunning), () => true)
         || await ownedWorkspaceScopes(this, machine.id).then(scopes => scopes.length > 0, () => true);
       const idleSince = this.ctx.storage.sql.exec<{ idle_since: number }>('SELECT idle_since FROM machine_idle WHERE machine_id=?', machine.id).toArray()[0]?.idle_since;
-      if (busy) this.ctx.storage.sql.exec('DELETE FROM machine_idle WHERE machine_id=?', machine.id);
+      if (busy) {
+        this.ctx.storage.sql.exec('DELETE FROM machine_idle WHERE machine_id=?', machine.id);
+        this.keptAwake(machine.id, null, now);
+      }
       else if (idleSince === undefined) this.ctx.storage.sql.exec('INSERT INTO machine_idle(machine_id,idle_since) VALUES(?,?)', machine.id, now);
       else if (now - idleSince >= CLOUD_MACHINE_IDLE_STOP_MS) {
         this.ctx.storage.sql.exec('DELETE FROM machine_idle WHERE machine_id=?', machine.id);
         due.push(machine.id);
       }
     }
-    await Promise.all(due.map(machineId => controlFleetMachine(this.env, this.env.ACCOUNT_ID, machineId, 'sleep').catch((error: unknown) => {
+    await Promise.all(due.map(machineId => controlFleetMachine(this.env, this.env.ACCOUNT_ID, machineId, 'sleep').then(() => this.keptAwake(machineId, null, now), (error: unknown) => {
+      this.keptAwake(machineId, error instanceof MachineHoldsWork ? error.work : null, now);
       console.error(JSON.stringify({ event: 'cloud_machine_auto_stop_failed', machineId, errorName: error instanceof Error ? error.name : 'UnknownError' }));
     })));
+    // The rows people see of them change when the hour is over, not only when a stop is refused.
+    if (this.ctx.storage.sql.exec('UPDATE machine_awake SET told=1 WHERE told=0 AND since<=? RETURNING machine_id', now - CLOUD_MACHINE_AWAKE_TOLD_MS).toArray().length) this.ctx.waitUntil(needsYouChanged(this.env));
     await this.scheduleAlarm('idle', now + CLOUD_MACHINE_IDLE_CHECK_MS);
+  }
+
+  /** Records what keeps an idle cloud machine from being stopped, since when it first did; null once nothing does. */
+  private keptAwake(machineId: string, work: readonly MachineOnlyWork[] | null, now: number): void {
+    if (work) this.ctx.storage.sql.exec('INSERT INTO machine_awake(machine_id,since,work_json,told) VALUES(?,?,?,0) ON CONFLICT(machine_id) DO UPDATE SET work_json=excluded.work_json', machineId, now, JSON.stringify(work));
+    else if (this.ctx.storage.sql.exec<{ told: number }>('DELETE FROM machine_awake WHERE machine_id=? RETURNING told', machineId).toArray()[0]?.told) this.ctx.waitUntil(needsYouChanged(this.env));
+  }
+
+  /** The cloud machines nobody uses that have been running for an hour only because work is nowhere but on them. */
+  machinesKeptAwake(): Array<{ machineId: string; since: number; work: MachineOnlyWork[] }> {
+    return this.ctx.storage.sql.exec<{ machine_id: string; since: number; work_json: string }>('SELECT machine_id,since,work_json FROM machine_awake WHERE told=1 ORDER BY since,machine_id').toArray()
+      .map(row => ({ machineId: row.machine_id, since: row.since, work: z.array(machineOnlyWorkSchema).parse(JSON.parse(row.work_json)) }));
   }
 
   /** Writes the idle stop's status as the `error` of each of `machines` still running with no transition, replacing

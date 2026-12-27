@@ -17,20 +17,18 @@ import { Inspector, type InspectorProps } from './Inspector.js';
 vi.mock('../device-session.js', () => ({ currentDevice: vi.fn(async () => null), deviceRejected: vi.fn() }));
 vi.mock('@pierre/diffs', async (importOriginal) => {
   const actual: object = await importOriginal();
-  /** Stands in for Pierre's viewer: one button that ends a selection on the first old line. */
+  /** Stands in for Pierre's viewer: the first old line. */
   class FileDiff {
-    button = document.createElement('button');
-    options: { onLineSelectionEnd(range: unknown): void };
-    constructor(options: { onLineSelectionEnd(range: unknown): void }) { this.options = options; }
+    line = document.createElement('span');
     hydrate({ fileContainer }: { fileContainer: HTMLElement }) {
-      this.button.textContent = 'Select old line';
-      this.button.onclick = () => this.options.onLineSelectionEnd({ side: 'deletions', start: 1, end: 1 });
-      fileContainer.append(this.button);
+      this.line.dataset.line = '1';
+      this.line.dataset.lineType = 'change-deletion';
+      fileContainer.append(this.line);
     }
     render() { return true; }
     setThemeType() {}
     setSelectedLines() {}
-    cleanUp() { this.button.remove(); }
+    cleanUp() { this.line.remove(); }
   }
   return { ...actual, FileDiff };
 });
@@ -97,6 +95,16 @@ async function comment(note: string) {
   await act(async () => [...editor!.querySelectorAll('button')].find((node) => node.textContent === 'Comment')!.click());
 }
 
+/** Lets what was asked for arrive: a question for the comments waits up to 250 ms after the last one. */
+async function settled() {
+  await act(async () => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    setTimeout(resolve, 300);
+    await promise;
+  });
+}
+const onExhibit = () => container.querySelector('[data-block-type="Exhibit"] aside [data-comment-card]');
+
 function chips(): string[] {
   return [...container.querySelectorAll('[aria-label="Staged in your message"] > li')].map((chip) => chip.getAttribute('aria-label') ?? '');
 }
@@ -132,6 +140,7 @@ beforeEach(() => {
         sections: [{ id: 'reader', title: 'Reader', kind: 'behavior', explanation: 'The reader changed.', why: '', requirementIds: [], exhibits: [{ path: 'src/parse.ts', blobId: null, note: '', slowRead: false }] }] } },
     initialView: 'goal', workspaces: [], onSelectWorkspace() {}, repositoryEntries: [], repositoryMode: 'current', onRepositoryModeChange() {}, repositoryFile: null, repositoryDiff: null, journalEntries: [], threads: [], services: [], subagents: [],
     usage: { sessionId: null, report: null, status: 'idle', load() {}, refresh() {} }, agentSetup: { sessionId: null, report: null, status: 'idle', load: unavailable, refresh: unavailable, save: unavailable }, reviewerId: 'reviewer', onRequestArtifact: unavailable, onRequestRepositoryFile() {}, onRequestRepositoryDiff() {}, onLoadGuideDiff: async () => diff, onMarkGuideSectionRead: async () => undefined,
+    onRequestResource: async (uri) => ({ url: uri, source: uri.endsWith(`@${'a'.repeat(40)}`) ? 'old parse' : 'new parse', mediaType: null, previewUrl: '' }),
   };
 });
 afterEach(async () => { await act(() => root.unmount()); container.remove(); document.body.replaceChildren(); vi.unstubAllGlobals(); });
@@ -147,12 +156,18 @@ it('stages comments on a Goal requirement and a Guide exhibit\'s lines as chips,
   expect(chips()).toEqual(['Comment What about the empty file?']);
   expect(container.querySelector('[data-entity-threads="requirement:parses"] [data-thread-state="staged"]')?.textContent).toContain('What about the empty file?');
 
-  // The Guide: selecting a line of the exhibit opens a comment on those lines, staged on the Guide's revision.
+  // The Guide: a line of an exhibit takes a comment, which is the file's own, with what the line read.
   await click('Guide');
   await act(async () => container.querySelector<HTMLButtonElement>('[data-raw-diffs-toggle="reader"]')!.click());
-  await click('Select old line');
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-block-type="Exhibit"] button[aria-label="Comment"]')!.click());
+  for (const type of ['pointerdown', 'pointerup']) await act(async () => { container.querySelector('[data-line-type="change-deletion"]')!.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0 })); });
+  await settled();
   await comment('Why was this line removed?');
-  expect(requested.filter((command) => command.type === 'stageComment').at(-1)).toMatchObject({ anchor: { document: { kind: 'guide', revision: 1 }, target: { kind: 'lines', exhibit: 'exhibit:reader:src/parse.ts', side: 'base', start: 1, end: 1 } } });
+  await settled();
+  expect(requested.filter((command) => command.type === 'stageComment').at(-1)).toMatchObject({ anchor: {
+    document: { kind: 'repo', path: 'src/parse.ts', commit: 'b'.repeat(40) },
+    target: { kind: 'lines', exhibit: 'repo', side: 'base', start: 1, end: 1, blobId: 'c'.repeat(40), text: { above: null, lines: 'old parse', below: null } }, quote: 'old parse',
+  } });
   expect(chips()).toEqual(['Comment What about the empty file?', 'Comment Why was this line removed?']);
 
   // The send carries both comments; the agent's Reply to each shows under it, on the exhibit and on the requirement.
@@ -162,9 +177,9 @@ it('stages comments on a Goal requirement and a Guide exhibit\'s lines as chips,
   expect(runtime.sent).toHaveLength(2);
   expect(onSend.mock.calls[0]?.[4]).toEqual(runtime.sent.map((each) => each.id));
   expect(chips()).toEqual([]);
-  const exhibitThread = container.querySelector('[data-entity-threads="exhibit:reader:src/parse.ts"] [data-thread-state="sent"]');
-  expect(exhibitThread?.textContent).toContain('Why was this line removed?');
-  expect(exhibitThread?.querySelector('[data-thread-reply]')?.textContent).toContain('Answering: Why was this line removed?');
+  await settled();
+  expect(onExhibit()?.textContent).toContain('Why was this line removed?');
+  expect(onExhibit()?.textContent).toContain('Answering: Why was this line removed?');
   await click('Goal');
   const requirementThread = container.querySelector('[data-entity-threads="requirement:parses"] [data-thread-state="sent"]');
   expect(requirementThread?.textContent).toContain('What about the empty file?');
@@ -178,7 +193,8 @@ it('stages comments on a Goal requirement and a Guide exhibit\'s lines as chips,
 
   // Coming back to the Guide, the file diffs that hold a comment are open.
   await click('Guide');
-  expect(container.querySelector('[data-entity-threads="exhibit:reader:src/parse.ts"]')?.textContent).toContain('Why was this line removed?');
+  await settled();
+  expect(onExhibit()?.textContent).toContain('Why was this line removed?');
 });
 
 it('opens the Guide section of an exhibit comment linked from the chat when the section id contains `:`', async () => {
@@ -187,7 +203,7 @@ it('opens the Guide section of an exhibit comment linked from the chat when the 
   const anchor: CommentAnchor = { document: { kind: 'guide', revision: 1 }, target: { kind: 'lines', exhibit: 'exhibit:store:v2:src/store.ts', side: 'head', start: 1, end: 1, blobId: null }, quote: 'new parse' };
   const turn: GitSpaceShellProps['turns'][number] = { ...verticalSliceFixture.turns[0]!, user: { id: 'turn-1-user', type: 'message', role: 'user', text: commentsMessage('See this', [{ id: 'cm-000000000001', anchor, note: 'Why here?' }]) } };
   await act(async () => root.render(<GitSpaceShell {...verticalSliceFixture} turns={[turn]} onSend={async () => undefined}
-    renderInspector={(_onClose, initialView, _resource, _openTerminal, guideSection) => <Inspector {...props} initialView={initialView} guideSection={guideSection} />} />));
+    renderInspector={(_onClose, initialView, _resource, _openTerminal, guideSection) => <Inspector {...props} initialView={initialView === 'review' ? 'guide' : initialView} guideSection={guideSection} />} />));
   await act(async () => container.querySelector<HTMLButtonElement>('[data-sent-comment="cm-000000000001"] button')!.click());
   expect(container.querySelector('[data-section="store:v2"] button[aria-expanded]')?.getAttribute('aria-expanded')).toBe('true');
   expect(container.querySelector('[data-section="store"] button[aria-expanded]')?.getAttribute('aria-expanded')).toBe('false');

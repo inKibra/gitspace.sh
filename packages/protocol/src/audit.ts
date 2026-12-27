@@ -549,7 +549,6 @@ export const PROCEDURE_AUDIT = {
   'inspector.guide.removeSection': setting,
   'inspector.guide.moveSection': setting,
   'inspector.guide.markSectionRead': own,
-  'inspector.guide.setApproval': approval,
   'inspector.guide.diff': null,
   'inspector.guide.revisions': null,
   'inspector.guide.get': null,
@@ -633,6 +632,12 @@ export const PROCEDURE_AUDIT = {
   'workspace.notes.dismiss': handler('comment'),
   'workspace.notes.include': unrecorded('The note keeps who included it; the message that carries it is recorded as the holder’s prompt'),
   'workspace.notes.takeBack': unrecorded('The note is open again, as before it was included'),
+  'workspace.review.list': null,
+  'workspace.review.get': null,
+  'workspace.review.since': null,
+  'workspace.review.owners': null,
+  'workspace.review.ask': rpc('phase'),
+  'workspace.review.mark': approval,
   'terminals.events': null,
   'terminals.live': null,
   'terminals.list': null,
@@ -943,7 +948,6 @@ const SAID: Readonly<Record<string, string>> = {
   'inspector.guide.putSection': 'Changed a section of a change guide',
   'inspector.guide.removeSection': 'Removed a section of a change guide',
   'inspector.guide.moveSection': 'Moved a section of a change guide',
-  'inspector.guide.setApproval': 'Approved a change guide or took that back',
   'inspector.guide.shares.create': 'Shared a change guide',
   'inspector.guide.shares.revoke': 'Stopped sharing a change guide',
   'inspector.artifacts.write': 'Saved an artifact',
@@ -1137,6 +1141,8 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'workspace.handle.decide': said = 'Answered a request for the handle of a workspace'; break;
     case 'workspace.handle.takeOver': said = 'Took over the handle of a workspace'; break;
     case 'workspace.handle.assign': said = `Gave ${subject || 'someone'} the handle of a workspace`; break;
+    case 'workspace.review.ask': said = 'Asked for a review of a workspace'; break;
+    case 'workspace.review.mark': said = 'Said what they think of a workspace under review'; break;
     case 'note.delete': said = `Deleted ${possessive(subject)} note in ${text(detail, 'workspace') || 'a workspace'} as ${text(detail, 'as') === 'holder' ? 'a holder' : 'Lead'}: “${text(detail, 'excerpt')}”`; break;
     case 'note.dismiss': said = `Dismissed ${possessive(subject)} note in ${text(detail, 'workspace') || 'a workspace'}: “${text(detail, 'excerpt')}”`; break;
     case 'runtime.attachment.cache.request': said = `Attached ${text(detail, 'machine') || 'a machine'} to ${text(detail, 'workspace') || 'a workspace'}`; break;

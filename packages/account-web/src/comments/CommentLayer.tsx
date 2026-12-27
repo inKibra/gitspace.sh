@@ -16,8 +16,8 @@
 import type { TranscriptRow } from '@gitspace/blocks';
 import { blockReplies } from '@gitspace/protocol/gitspace-ui';
 import {
-  COMMENT_EXACT_MAX, COMMENT_LOOKUP_FILES, COMMENT_QUOTE_MAX, CommentsDocumentSchema, commentExcerpt, findTextQuote, messageComments, momentLabel, textQuoteAt,
-  noteCommentId, type CommentAnchor, type CommentDocument, type CommentLookup, type CommentTarget, type OpenDocumentKind, type SentComment,
+  COMMENT_EXACT_MAX, COMMENT_QUOTE_MAX, CommentsDocumentSchema, commentExcerpt, findTextQuote, messageComments, momentLabel, textQuoteAt,
+  noteCommentId, type CommentAnchor, type CommentDocument, type CommentTarget, type SentComment,
 } from '@gitspace/protocol-runtime/comments';
 import type { RuntimeSessionCommand, RuntimeSessionResult } from '@gitspace/protocol-runtime/session-controls';
 import { Badge, Button, useShape } from '@gitspace/ui';
@@ -30,6 +30,7 @@ import { CommentLayer, DocumentComments, DocumentNavigation, type CommentLayerVa
 import { WorkspaceNotes } from '../notes-context.js';
 import { usePaneActive, usePaneRoot } from '../pane.js';
 import { unfinishedComment, Writing, type UnfinishedComment } from '../written-words.js';
+import { useCommentLookup } from './useCommentLookup.js';
 
 /** Whether turn `turnId` is in the comment window, which starts at turn `windowStart` (the snapshot's
  * `gitspace.comments`, null before the first message) and runs through every later turn. A turn id ends in the
@@ -49,12 +50,8 @@ export function openRows(rows: readonly TranscriptRow[], windowStart: string | n
   return open;
 }
 
-const NO_LOOKUP: CommentLookup = { comments: [], replies: [] };
 /** Turns one lookup asks about: the newest loaded ones. */
 const LOOKUP_TURNS = 256;
-/** The documents whose comments the layer always reads, whichever turns are loaded: drive docs' only for the files
- * shown (`showDrive`). */
-const OPEN_DOCUMENTS: OpenDocumentKind[] = ['goal', 'guide', 'drive'];
 /** Pages of a row's text read for a comment on the Goal or the Guide whose message is not loaded. */
 const ROW_PAGES = 8;
 
@@ -72,17 +69,19 @@ async function rowText(request: (command: RuntimeSessionCommand) => Promise<Runt
 }
 
 /** The comment layer of one open workspace's main conversation: its staged comments (the snapshot's
- * `gitspace.comments`), the sent ones on the loaded turns, on the Goal and the Review Guide and on the drive docs shown
- * (the runtime's lookup, asked again when its revision moves or another drive doc shows), and the loaded rows that take
- * new ones (in the document's comment window). A Goal, Guide or drive doc comment's note and replies are read from the
- * transcript when their messages are not loaded. */
-export function CommentLayerProvider({ conversationId, document, rows, generation = null, request, children }: {
+ * `gitspace.comments`), the sent ones on the loaded turns, on the Goal and the Review Guide and on the files shown
+ * (`useCommentLookup`), and the loaded rows that take new ones (in the document's comment window). The note and replies
+ * of one that is not on a turn are read from the transcript when their messages are not loaded. */
+export function CommentLayerProvider({ conversationId, document, rows, generation = null, request, take = null, free = false, children }: {
   conversationId: string | undefined;
   document: unknown;
   rows: readonly TranscriptRow[];
   /** The transcript's generation, which reads rows that are not loaded. */
   generation?: string | null;
   request(command: RuntimeSessionCommand): Promise<RuntimeSessionResult>;
+  /** Before a comment is staged or changed: makes a workspace nobody holds (`free`) the viewer's (`useTakeFree`). */
+  take?: (() => Promise<void>) | null;
+  free?: boolean;
   children: ReactNode;
 }) {
   const workspaceNotes = useContext(WorkspaceNotes);
@@ -94,44 +93,24 @@ export function CommentLayerProvider({ conversationId, document, rows, generatio
   const revision = parsed.success ? parsed.data.lookupRevision : 0;
   const windowStart = parsed.success ? parsed.data.window : null;
   const turnIds = useMemo(() => [...new Set(rows.map((row) => row.turnId))].slice(-LOOKUP_TURNS), [rows]);
-  const turnKey = turnIds.join('\n');
-  // The drive docs shown, each with how many views show it.
-  const shownDrives = useRef(new Map<string, number>());
-  const [drivePaths, setDrivePaths] = useState<readonly string[]>([]);
-  const showDrive = useCallback((path: string) => {
-    const shown = shownDrives.current;
-    shown.set(path, (shown.get(path) ?? 0) + 1);
-    setDrivePaths([...shown.keys()].sort());
+  // The files shown, as `<kind>:<path>`, each with how many views show it.
+  const views = useRef(new Map<string, number>());
+  const [shownFiles, setShownFiles] = useState<readonly string[]>([]);
+  const showFile = useCallback((kind: 'drive' | 'repo', path: string) => {
+    const file = `${kind}:${path}`;
+    const shown = views.current;
+    shown.set(file, (shown.get(file) ?? 0) + 1);
+    setShownFiles([...shown.keys()].sort());
     return () => {
-      const views = (shown.get(path) ?? 1) - 1;
-      if (views > 0) shown.set(path, views);
-      else shown.delete(path);
-      setDrivePaths([...shown.keys()].sort());
+      const left = (shown.get(file) ?? 1) - 1;
+      if (left > 0) shown.set(file, left);
+      else shown.delete(file);
+      setShownFiles([...shown.keys()].sort());
     };
   }, []);
-  const driveKey = drivePaths.join('\n');
-  const [lookup, setLookup] = useState(NO_LOOKUP);
-  const ask = useRef({ request, turnIds, drivePaths });
-  ask.current = { request, turnIds, drivePaths };
-  useEffect(() => {
-    if (conversationId === undefined) return;
-    let live = true;
-    const { drivePaths: paths, turnIds: turns } = ask.current;
-    // More files than one lookup takes are asked for in parts: the first has everything else.
-    const parts: RuntimeSessionCommand[] = [{ type: 'commentLookup', turnIds: turns, documents: OPEN_DOCUMENTS, drivePaths: paths.slice(0, COMMENT_LOOKUP_FILES) }];
-    for (let at = COMMENT_LOOKUP_FILES; at < paths.length; at += COMMENT_LOOKUP_FILES) parts.push({ type: 'commentLookup', turnIds: [], documents: ['drive'], drivePaths: paths.slice(at, at + COMMENT_LOOKUP_FILES) });
-    // A failed read keeps the comments already shown; the next revision or loaded turn asks again.
-    void Promise.all(parts.map((part) => ask.current.request(part))).then((results) => {
-      const found = results.flatMap(({ commentLookup }) => commentLookup ?? []);
-      if (!live || found.length < parts.length) return;
-      // One answered in a loaded turn is in the first part, whatever file it is on, and in its file's.
-      setLookup({
-        comments: [...new Map(found.flatMap(({ comments }) => comments).map((comment) => [comment.id, comment])).values()],
-        replies: [...new Map(found.flatMap(({ replies }) => replies).map((reply) => [`${reply.row}\n${reply.comment}`, reply])).values()],
-      });
-    }, () => {});
-    return () => { live = false; };
-  }, [conversationId, turnKey, revision, driveKey]);
+  const lookup = useCommentLookup({ conversationId, revision, turnIds, files: shownFiles, request });
+  const ask = useRef({ request });
+  ask.current = { request };
   const byRow = useMemo(() => new Map(rows.map((row) => [row.id, row])), [rows]);
   // The rows a Goal, Guide or drive doc comment needs that are not loaded: the person's message carrying it and the
   // replies to it.
@@ -173,10 +152,11 @@ export function CommentLayerProvider({ conversationId, document, rows, generatio
     // Workspace notes go in the margin like comments: on their anchors, and one without an anchor on an older turn on
     // that turn's last agent message (the current turn's are in the notes strip).
     const noted = (workspaceNotes?.notes ?? []).flatMap((note): CommentNote[] => {
-      if (note.turn === null || note.turn.conversationId !== conversationId) return [];
+      // One on a document can come before the agent's first turn: somebody works there in a terminal.
+      if (note.turn === null ? note.anchor === null || note.anchor.document.kind === 'turn' : note.turn.conversationId !== conversationId) return [];
       // A note on a drive file that a holder sent on is a comment from then on, with the agent's answer.
       if (note.anchor !== null) return sentIds.has(noteCommentId(note.noteId)) ? [] : [{ id: note.noteId, anchor: note.anchor, note: note.text, state: 'note', replies: [] }];
-      if (workspaceNotes?.current(note)) return [];
+      if (note.turn === null || workspaceNotes?.current(note)) return [];
       const turnId = note.turn.turnId;
       const last = rows.findLast((row) => row.turnId === turnId && row.item.type === 'message' && row.item.role === 'assistant');
       return last ? [{ id: note.noteId, anchor: { document: { kind: 'turn', conversationId, turnId }, target: { kind: 'entity', ref: last.id }, quote: '' }, note: note.text, state: 'note', replies: [] }] : [];
@@ -194,13 +174,14 @@ export function CommentLayerProvider({ conversationId, document, rows, generatio
     if (where === null && conversationId !== undefined && turnId !== undefined) where = { kind: 'turn', conversationId, turnId };
     if (where === null) throw new Error(`${addNote ? 'Notes' : 'Comments'} go on what the agent wrote since the last message`);
     const anchor = { document: where, target, quote: commentExcerpt(quote, COMMENT_QUOTE_MAX) };
-    if (addNote) await addNote(note, anchor);
-    else await request({ type: 'stageComment', anchor, note });
-  }, [byRow, conversationId, request, addNote]);
-  const edit = useCallback(async (id: string, note: string) => { await request({ type: 'editComment', id, note }); }, [request]);
+    if (addNote) { await addNote(note, anchor); return; }
+    await take?.();
+    await request({ type: 'stageComment', anchor, note });
+  }, [byRow, conversationId, request, take, addNote]);
+  const edit = useCallback(async (id: string, note: string) => { await take?.(); await request({ type: 'editComment', id, note }); }, [request, take]);
   const remove = useCallback(async (id: string) => { await request({ type: 'unstageComment', id }); }, [request]);
-  const value = useMemo((): CommentLayerValue | null => conversationId === undefined ? null : { conversationId, mode, notes, open, turnOf, author, stage, edit, remove, showDrive },
-    [conversationId, mode, notes, open, turnOf, author, stage, edit, remove, showDrive]);
+  const value = useMemo((): CommentLayerValue | null => conversationId === undefined ? null : { conversationId, mode, free, notes, open, turnOf, author, stage, edit, remove, showFile },
+    [conversationId, mode, free, notes, open, turnOf, author, stage, edit, remove, showFile]);
   return <CommentLayer.Provider value={value}>{children}</CommentLayer.Provider>;
 }
 
@@ -458,7 +439,7 @@ export function documentOf(layer: CommentLayerValue, scope: CommentScopeValue): 
 export function NoteEditor({ quote, label, at, on, id, left = false, onShow, onSave, onClose }: { quote: string | null; label: string; at: EditorAt | null; on: { document: CommentDocument | null; target: CommentTarget }; id?: string; left?: boolean; onShow?(): void; onSave(note: string): Promise<void>; onClose(): void }) {
   const shape = useShape();
   const host = useContext(CommentEditorHost);
-  const noting = useContext(CommentLayer)?.mode === 'note';
+  const layer = useContext(CommentLayer), noting = layer?.mode === 'note';
   const active = usePaneActive();
   const written = useContext(Writing);
   const [own] = useState(() => id ?? crypto.randomUUID());
@@ -491,6 +472,7 @@ export function NoteEditor({ quote, label, at, on, id, left = false, onShow, onS
     {/* FLUID-GAP: multi-line textarea — the registry has no textarea field. */}
     <textarea ref={box} aria-label={noting ? 'Your note' : 'Your comment'} placeholder={noting ? 'Your note for the holders' : 'Your comment'} rows={left ? 2 : 3} value={draft} onChange={(event) => write(event.currentTarget.value)}
       className={`${shape.input} w-full resize-y border border-border bg-surface-2 px-2.5 py-1.5 text-body text-foreground`} />
+    {layer?.free ? <p data-take-free="" className="text-caption text-muted-foreground">Nobody holds this. Commenting makes it yours.</p> : null}
     {state.error ? <p role="alert" className="text-caption text-destructive">{state.error}</p> : null}
     <div className="flex items-center gap-2">
       <Button variant="primary" size="compact" type="button" disabled={!draft.trim() || state.saving} onClick={save}>{noting ? 'Add note' : 'Comment'}</Button>
@@ -920,16 +902,6 @@ export function CommentEntity({ entity, label, quote, className = '', children }
       targetFor={() => ({ kind: 'entity', ref: entity })} />}
     {element ? <ProseHandles container={element} scope={scope} /> : null}
   </div></CommentScope.Provider>;
-}
-
-/** The note editor for a target the caller found (an exhibit's selected lines), beside `around`, staging in the scope
- * it is drawn in; closes once staged or cancelled. */
-export function TargetCommentEditor({ target, quote, label, around, onClose }: { target: CommentTarget; quote: string; label: string; around: Element; onClose(): void }) {
-  const layer = useContext(CommentLayer);
-  const scope = useContext(CommentScope);
-  const at = useMemo(() => editorAt(around), [around]);
-  if (!layer || !scope?.editable) return null;
-  return <NoteEditor quote={quote} label={label} at={at} on={{ document: documentOf(layer, scope), target }} onClose={onClose} onSave={(note) => layer.stage(scope, target, quote, note)} />;
 }
 
 /** A Goal, Guide or drive doc comment with its replies, under what it is on: its place, its quote (as written, for an

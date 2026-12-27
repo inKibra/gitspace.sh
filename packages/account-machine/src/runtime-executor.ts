@@ -13,8 +13,10 @@ import { Database } from 'bun:sqlite';
 import { IncrementalGitSnapshots, UnchangedSnapshots, createGitIntermediateCheckpoint, gitCheckoutUnsyncedWork, gitRefsBeyond, gitTreeChanges, gitTreePatch, readGitCheckpointInputStamp, readGitWorktreeSnapshot, resetGitWorktree, mergeGitBackupIntoWorktree, deleteGitRef, restoreGitIntermediateCheckpoint, applyGitCacheCheckpoint, buildAcceptedVersion, gitCheckpointIncludes, readGitCacheBase, sameGitState, saveGitCacheBase } from './git-checkpoint.js';
 import { GitCheckpointError } from './git-command.js';
 import { waitingFiles, waitingName } from './git-waiting-files.js';
+import { MachineHoldsWork, type MachineOnlyWork } from '@gitspace/protocol/machine-discard';
 import type { GitIntermediateCheckpoint, GitTreeChange, KeptGitFile } from './git-checkpoint.js';
 import { artifactsPublicationRejection, repositoryBindingOf, type ArtifactsGitRemote } from './artifacts-git-remote.js';
+import { createHistoryRepairs } from './missing-history.js';
 import { spaceGitCheckpointRef } from '@gitspace/protocol-workspace';
 import { objectStoresPath, type LocalAttachment, type ExecutorOperationHandler, type ExecutorContent, type MachineToolOptions } from '@gitspace/runtime-machine';
 import { createArtifactsCredentialHelper } from './artifacts-credential-helper.js';
@@ -92,7 +94,7 @@ export type WorkspaceIdentity = { projectId: string; workspaceId: string };
  * started in less of a boundary than the one given. */
 export type MachineExecutorRuntime = { executor: MachineExecutor; journal: ExecutorJournal; sync(workspace?: WorkspaceIdentity): Promise<void>; refreshWorkspace(workspaceId: string): Promise<void>; drainWorkspace(workspaceId: string): Promise<void>; useWorkspace(workspaceId: string): Promise<void>; endBrowsers(wanted: BoundaryStrength): Promise<void>;
   /** What would be lost with this machine's disk: changes that could not be sent, large files no commit holds. Null when nothing. */
-  lostWithDisk(): Promise<string | null>;
+  lostWithDisk(): Promise<MachineHoldsWork | null>;
   working(): string[]; idle(): Promise<void>; close(): Promise<void> };
 export async function createMachineExecutor(options: {
   environmentRoot: string; machineId: string; cloud: CloudRuntimeClient;
@@ -117,6 +119,8 @@ export async function createMachineExecutor(options: {
   engines?: Pick<ContainerEngines, 'settle' | 'leave' | 'remove'>;
   /** Called each time the cloud takes an attached checkout as ready, never waited for. */
   attached?(local: LocalAttachment): void;
+  /** The commits of a branch's history (`head`) the cloud lacks (`runtime.history.missing`). */
+  missingHistory?(checkout: LocalAttachment, repoId: string, head: string): Promise<readonly string[]>;
   /** Whether the checkout's workspace no longer runs its repository's `.gitspace/lifecycle` scripts
    * (`workspaceLifecycleRetired`). */
   lifecycleRetired(local: LocalAttachment): Promise<boolean>;
@@ -178,6 +182,7 @@ export async function createMachineExecutor(options: {
   // sync its attempts back.
   snapshots.exec('CREATE TABLE IF NOT EXISTS sync_failures (attachment TEXT PRIMARY KEY, failures INTEGER NOT NULL, incoming TEXT)');
   const resetSyncFailures = (key: string) => { snapshots.query('DELETE FROM sync_failures WHERE attachment=?').run(key); };
+  const repairs = createHistoryRepairs(snapshots, stopping.signal);
   /** The snapshot journal's key for one repository of a checkout. `repoId` is absent for the first repository, whose
    * key is the attachment's own, as journaled before workspaces had several repositories. */
   const keyOf = (attachment: RuntimeAttachment, repoId?: string) => repoId === undefined ? `${attachment.attachmentId}:${attachment.generation}` : `${attachment.attachmentId}:${attachment.generation}:${JSON.stringify(repoId)}`;
@@ -344,7 +349,9 @@ export async function createMachineExecutor(options: {
   /** The large files (Git LFS) of a checkout that it holds back until they are committed, by their workspace paths. */
   const onlyHereIn = async (local: LocalAttachment): Promise<RuntimeOnlyHereFiles | undefined> => {
     const files = (await Promise.all(checkpointRepositories(local).map(async target => (await gitLfsHeldHere(target.root)).map(file => listedPathOf(target.repo, file.path))))).flat();
-    return files.length ? { files: files.slice(0, KEPT_FILES_MAX), more: Math.max(0, files.length - KEPT_FILES_MAX) } : undefined;
+    if (!files.length) return undefined;
+    const inHome = relative(homedir(), local.rootPath);
+    return { files: files.slice(0, KEPT_FILES_MAX), more: Math.max(0, files.length - KEPT_FILES_MAX), folder: inHome.startsWith('..') || isAbsolute(inHome) ? local.rootPath : join('~', inHome) };
   };
   const stopFollowing = (local: LocalAttachment) => {
     watchers.get(local.rootPath)?.close();
@@ -694,6 +701,16 @@ export async function createMachineExecutor(options: {
     }));
     const failure = outcomes.find(outcome => outcome.status === 'rejected');
     if (failure) throw failure.reason;
+    // Once everything here is saved, what an earlier release left out of the branch's history follows by itself.
+    for (const target of targets) void repairs.check(() => {
+      const current = journal.attachment(local.attachment.attachmentId), key = keyOf(local.attachment, extraRepoId(local, target)), head = committedOf(key)?.headCommit;
+      if (!options.missingHistory || !head || current?.attachment.state !== 'ready' || current.attachment.generation !== local.attachment.generation) return null;
+      const ask = options.missingHistory;
+      return {
+        key, root: target.root, head, missing: () => ask(local, target.repo.repoId, head),
+        send: missing => options.gitRemote.linkHistory({ binding: repositoryBindingOf(local, target.repo), repositoryPath: target.root, workspaceId: local.attachment.workspaceId, head, missing, watch: { signal: stopping.signal } }),
+      };
+    });
   };
   /** An explicit sync of the first repository is a new event: one whose sync stopped gets its attempts back, and if this
    * one fails too, automatic retries start again from the first wait. */
@@ -1568,17 +1585,19 @@ export async function createMachineExecutor(options: {
   void sync().catch(error => console.error('[runtime-attachments]', message(error)));
   return { executor, journal, sync, refreshWorkspace,
     lostWithDisk: async () => {
-      const checkouts = new Map(journal.attachments().map(local => [local.rootPath, local])), named: string[] = [];
+      const checkouts = new Map(journal.attachments().map(local => [local.rootPath, local])), work: MachineOnlyWork[] = [];
       for (const [root, local] of checkouts) {
         if (!await stat(root).then(() => true, () => false)) continue;
+        const only: string[] = [];
         for (const target of checkpointRepositories(local)) {
           // A checkout that never got as far as a version holds nothing of anybody's.
           const base = committedOf(keyOf(local.attachment, extraRepoId(local, target)));
-          const only = base && await onlyIn(local, target, base);
-          if (only) named.push(`${target.root === root ? '' : `${target.repo.path} in `}workspace ${local.attachment.workspaceId}: ${only}`);
+          const what = base && await onlyIn(local, target, base);
+          if (what) only.push(`${target.root === root ? '' : `${target.repo.path}: `}${what}`);
         }
+        if (only.length) work.push({ projectId: local.attachment.projectId, workspaceId: local.attachment.workspaceId, what: only.join('; ') });
       }
-      return named.length ? `This machine has work that is nowhere else. ${named.join('; ')}` : null;
+      return work.length ? new MachineHoldsWork({ message: `This machine has work that is nowhere else. ${work.map(({ workspaceId, what }) => `workspace ${workspaceId}: ${what}`).join('; ')}`, work }) : null;
     },
     /** The workspaces whose checkout is being worked on now: attached, or synced or released. */
     working: () => [...lanes.values()].map(lane => lane.workspaceId),

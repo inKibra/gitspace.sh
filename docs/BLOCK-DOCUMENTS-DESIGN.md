@@ -61,7 +61,8 @@ type CommentAnchor = {
   match with prefix and suffix under the same bound; when it is gone the comment is **outdated** and shows its quote.
 - A comment on a Guide revision carries forward to the next revision when its section's `contentHash` is unchanged;
   otherwise it stays on its revision, shown as outdated on the new one with a link to the old.
-- `lines` replaces review threads' `line` and `hunk` anchors for exhibits.
+- `lines` replaced review threads' `line` and `hunk` anchors. A Guide's exhibits take them as the repository file's own
+  comments (§4); those made on a Guide revision before that keep their `exhibit:…` and show under the exhibit.
 - `area` is a place on a picture or page, in parts of its width and height from the top left; a point has `w` and `h` 0.
   On a drive file its `block` is `drive`, and it belongs to the version `hash` names. `layout`: the width a web page was
   laid out at. `cutout`: a JPEG in the drive of what is around it, for the agent.
@@ -97,15 +98,16 @@ the messages drops the comments with them).
    agent changes the anchored block the thread shows **outdated** next to the change; otherwise it stays with its
    replies, and older threads fold to one line.
 
-Review threads (`inspector_review_*`, `space_review`) are retired: existing threads stay readable, read-only, on their
-old anchors; new comments use this layer.
+Review threads (`inspector_review_*`, `space_review`) are retired: new comments use this layer. Files lists the older
+ones never settled, whatever they were on, and a file shows its own beside its comments, to read only
+(`inspector/OlderComments.tsx`).
 
 **Notes are comments by people who don't hold the workspace** (docs/TEAMS-DESIGN.md §6). They use the same anchors
-(a `turn` or a `drive` document) and the same gestures, labelled "+ Note" on the rows of the comment window, and show in
+(a `turn`, a `drive` or a `repo` document) and the same gestures, labelled "+ Note" on the rows of the comment window, and show in
 the margin like comments. They are not transcript things: a note and its person-to-person thread live in the workspace
 object (`turn_notes`, `turn_note_replies`), keep the turn they were written on, and reach the agent only when a holder
 includes one in a message, as the holder's edited text after "Note from <writer>" (`notesMessage`), before the staged
-answers' and comments' lines. One on a drive file goes as a comment that names its writer (`by`, its id made from the
+answers' and comments' lines. One on a file goes as a comment that names its writer (`by`, its id made from the
 note's, `noteCommentId`): the agent answers it with a `Reply` like any other, the answer shows at its place, and the
 writer gets the notice `note.answered`, whose Show opens the file at the comment (`?note=<id>`).
 
@@ -135,7 +137,8 @@ over a video's picture within a second of their moment.
 **Comments on a repository file** are on the document `repo`: its `path` as Files names it and the head `commit` of its
 repository. Its places are `lines` of the exhibit `repo`, side `head` or `base`, with the file's blob id and the lines'
 `text`, or the entity `repo` for the whole file. `findLines` (`protocol-runtime/src/comments.ts`) says where the lines
-stand in another version, or that they stand nowhere. Every reader knows them; nothing writes one yet.
+stand in another version, or that they stand nowhere. Files takes them on the file and on both sides of its changes
+(`viewer/CodeText.tsx`), and lists apart those on lines not shown and those whose lines are gone (`viewer/standing.ts`).
 
 ## 5. Typed blocks
 

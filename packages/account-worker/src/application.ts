@@ -4008,6 +4008,10 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       kind: row.kind, login: row.login, expiresAt: row.expires_at === null ? null : new Date(row.expires_at).toISOString(), connectedAt: new Date(row.created_at).toISOString(),
     }));
   }
+  /** Whose each GitHub login is, by the tokens people connected. */
+  githubLogins(): { principalId: string; login: string }[] {
+    return this.ctx.storage.sql.exec<{ principal_id: string; login: string }>('SELECT DISTINCT principal_id, login FROM github_person_tokens').toArray().map((row) => ({ principalId: row.principal_id, login: row.login }));
+  }
 
   /** The person's usable tokens, App user token first. An App user token close to expiry is refreshed first with the
    * App's `clientId` (once per person at a time); one that is expired and cannot be refreshed is left out. */

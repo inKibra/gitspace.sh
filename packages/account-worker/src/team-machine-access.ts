@@ -119,6 +119,7 @@ export const TEAM_MACHINE_RULES: Readonly<Record<ControlOperation, TeamRuleOf>> 
   'runtime.detach': handled,
   'runtime.heartbeat': handled,
   'runtime.repository.credentials': (payload) => typeof payload.repository === 'string' && payload.repository.startsWith('project-') ? inProject('copy')(payload) : handled(payload),
+  'runtime.history.missing': handled,
   'runtime.repository.originAccess': handled,
   'runtime.repository.githubToken': handled,
   'runtime.dispatch.secrets': handled,
