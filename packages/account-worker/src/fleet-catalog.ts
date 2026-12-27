@@ -1240,11 +1240,11 @@ export class FleetCatalogDO extends BudgetedDurableObject {
     this.setMachineCommands(machineId, { logins: allowed ? [...others, use] : others });
     return true;
   }
-  /** The machines projects use a login of, or whose logins somebody said are theirs. */
-  machineLoginUses(): { machine: FleetMachineDefinition; logins: MachineLoginUse[]; loginsClaimedBy: string | undefined }[] {
+  /** The machines projects use a login of. */
+  machineLoginUses(): { machine: FleetMachineDefinition; logins: MachineLoginUse[] }[] {
     return this.storedMachines().flatMap((machine) => {
-      const { logins, loginsClaimedBy } = this.machineCommands(machine.id);
-      return logins.length === 0 && loginsClaimedBy === undefined ? [] : [{ machine, logins, loginsClaimedBy }];
+      const { logins } = this.machineCommands(machine.id);
+      return logins.length === 0 ? [] : [{ machine, logins }];
     });
   }
 

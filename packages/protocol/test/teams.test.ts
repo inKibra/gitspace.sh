@@ -307,8 +307,6 @@ describe('procedure policy', () => {
       ['machine.profiles.machineDecision', { machineId: 'ada-mac', profileId: 'web', hash: 'sha256:cd', decision: 'approved' }, { purpose: 'machine-profile.machine', targets: ['ada-mac', 'web', 'sha256:cd'] }, null, 'Approve machine profile web on machine ada-mac'],
       // Letting a project use a login names the computer, the project and the login.
       ['machine.setLogin', { machineId: 'mayas-laptop', projectId: 'crumb', login: 'aws', allowed: true }, { purpose: 'machine-login.allow', targets: ['mayas-laptop', 'crumb', 'aws'] }, 'crumb', 'Let Crumb use the AWS login of machine mayas-laptop. Everything agents and commands in this project run on this computer can use this login, with all its rights, and could send it elsewhere.'],
-      // The statement that its logins are one's own is confirmed with it.
-      ['machine.setLogin', { machineId: 'mayas-laptop', projectId: 'crumb', login: 'aws', allowed: true, mine: true }, { purpose: 'machine-login.allow', targets: ['mayas-laptop', 'crumb', 'aws', 'mine'] }, 'crumb', 'Let Crumb use the AWS login of machine mayas-laptop. Everything agents and commands in this project run on this computer can use this login, with all its rights, and could send it elsewhere. GitSpace doesn’t know who connected it. I set it up, and the logins on it are mine.'],
       // A sponsor's approval of one use names the request.
       ['bots.secretRequests.decide', { requestId: 'r-1', decision: 'approved' }, { purpose: 'secret.sponsor.approve', targets: ['r-1'] }, null, 'Approve one use of a bot’s secret (request r-1)'],
       // Team role changes, Owner removals, device/passkey revocations, and team invitations.

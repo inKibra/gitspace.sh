@@ -7514,8 +7514,8 @@ const worker = {
             }
             case 'catalog.machine.commands': {
               await settleMachineLogins(env, body.userId);
-              const known = await catalog.getMachine(machine.id), { loginsClaimedBy: _claimed, ...settings } = await catalog.machineCommands(machine.id);
-              value = { ...settings, personal: known !== null && (await loginDecision(env, body.userId, known)).by !== null };
+              const known = await catalog.getMachine(machine.id);
+              value = { ...await catalog.machineCommands(machine.id), personal: known !== null && (await loginDecision(env, body.userId, known)).by !== null };
               break;
             }
             default: throw new Error('Unsupported catalog operation');

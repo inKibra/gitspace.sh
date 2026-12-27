@@ -16,9 +16,8 @@ export async function sharedProjects(env: Env, userId: string, principalId: stri
   return new Set(roles.filter((role) => role.principalId !== principalId).map((role) => role.projectId));
 }
 
-/** Who may let the logins of `machine`'s computer into projects, or why nobody may (`LoginDecider`). With
- * `connection-unknown`, `by` may once they say that the logins are theirs. */
-export async function loginDecision(env: Env, userId: string, machine: Pick<FleetMachineDefinition, 'id' | 'kind' | 'owner'>): Promise<{ by: string; because: 'connection-unknown' | null } | { by: null; because: Exclude<LoginDecider, 'you' | 'connection-unknown'> }> {
+/** Who may let the logins of `machine`'s computer into projects, or why nobody may (`LoginDecider`). */
+export async function loginDecision(env: Env, userId: string, machine: Pick<FleetMachineDefinition, 'id' | 'kind' | 'owner'>): Promise<{ by: string; because: null } | { by: null; because: Exclude<LoginDecider, 'you'> }> {
   if (machine.kind !== 'physical') return { by: null, because: 'no' };
   if (machine.owner !== undefined) return { by: machine.owner, because: null };
   const [people, view] = await Promise.all([accountObject(env.CREDENTIALS, userId).teamPeople(), deviceAuthority(env).current()]);
@@ -26,19 +25,16 @@ export async function loginDecision(env: Env, userId: string, machine: Pick<Flee
   const [owner, ...others] = people.filter((person) => person.status === 'active' && person.accountRole === 'owner');
   if (!owner || others.length) return { by: null, because: 'several-owners' };
   const connectedBy = view.machineConnectedBy(machine.id, Date.now());
-  if (connectedBy !== null) return connectedBy === owner.principalId ? { by: owner.principalId, because: null } : { by: null, because: 'connected-by-other' };
-  const { loginsClaimedBy } = await accountObject(env.FLEET_CATALOG, userId).machineCommands(machine.id);
-  return { by: owner.principalId, because: loginsClaimedBy === owner.principalId ? null : 'connection-unknown' };
+  if (connectedBy === null) return { by: null, because: 'connection-unknown' };
+  return connectedBy === owner.principalId ? { by: owner.principalId, because: null } : { by: null, because: 'connected-by-other' };
 }
 
 /** Ends every use of a login that is no longer allowed: somebody joined the project or became an Owner, or nobody may
- * decide on the computer's logins any more. What the Owner said about them (`loginsClaimedBy`) goes once they aren't who
- * decides. Neither comes back by itself. A machine's own read of its settings runs it first. */
+ * decide on the computer's logins any more. It doesn't come back by itself. A machine's own read of its settings runs it
+ * first. */
 export async function settleMachineLogins(env: Env, userId: string): Promise<void> {
-  const catalog = accountObject(env.FLEET_CATALOG, userId);
-  for (const { machine, logins, loginsClaimedBy } of await catalog.machineLoginUses()) {
-    const decision = await loginDecision(env, userId, machine), by = decision.because === null ? decision.by : null;
-    if (loginsClaimedBy !== undefined && decision.by !== loginsClaimedBy) await catalog.setMachineCommands(machine.id, { loginsClaimedBy: undefined });
+  for (const { machine, logins } of await accountObject(env.FLEET_CATALOG, userId).machineLoginUses()) {
+    const { by } = await loginDecision(env, userId, machine);
     const shared = by === null ? null : await sharedProjects(env, userId, by, [...new Set(logins.map(({ projectId }) => projectId))]);
     const over = logins.filter(({ projectId }) => shared === null || shared.has(projectId));
     for (const use of over) await endMachineLogin(env, userId, { machineId: machine.id, label: machine.label, use, actor: SYSTEM_ACTOR, why: shared === null ? 'nobody may decide on the computer’s logins now' : 'somebody else is in the project' });

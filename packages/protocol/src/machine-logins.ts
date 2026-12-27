@@ -27,12 +27,10 @@ export const machineLoginUseSchema = z.object({ projectId: z.string().min(1), lo
 export type MachineLoginUse = z.infer<typeof machineLoginUseSchema>;
 /** What people set for the commands on a machine, as the machine reads it. `commandSandbox` is absent until somebody
  * chooses: the machine then takes its computer's default. `endEarlierAt`: when someone last asked for the end of what it
- * started before its sandbox applied. `loginsClaimedBy`: the principal who said that its logins are theirs
- * (`loginsAreMine`), which the machine isn't told. A login a later release knows is left out. */
+ * started before its sandbox applied. A login a later release knows is left out. */
 export const machineCommandSettingsSchema = z.object({
   commandSandbox: commandSandboxSettingSchema.optional(),
   endEarlierAt: z.string().optional(),
-  loginsClaimedBy: z.string().optional(),
   logins: z.array(z.unknown()).default([]).transform(uses => uses.flatMap(use => machineLoginUseSchema.safeParse(use).data ?? [])),
 });
 export type MachineCommandSettings = z.infer<typeof machineCommandSettingsSchema>;
@@ -44,8 +42,7 @@ export type MachineCommandsAnswer = z.infer<typeof machineCommandsAnswerSchema>;
 /** Whether the reader of a machine's settings may let its computer's logins into projects: `you`, or why nobody or
  * somebody else may. On a person's own computer it is that person. On the team's it is the team's Owner while there is
  * only one, and only if they connected the computer: whose logins it holds can't be told, and it may be somebody else's.
- * `connection-unknown`: that Owner reads it, the account keeps no record of who connected it, and they may once they say
- * that its logins are theirs (`loginsAreMine`). */
+ * `connection-unknown`: the account keeps no record of who connected it. */
 export const LOGIN_DECIDERS = ['you', 'several-owners', 'connected-by-other', 'connection-unknown', 'no'] as const;
 export type LoginDecider = (typeof LOGIN_DECIDERS)[number];
 
@@ -55,8 +52,6 @@ export const LOGIN_MEANS = 'Everything agents and commands in this project run o
 export const LOGIN_CHANGES = 'For AWS and Cloudflare, a program in this project can also change what the tool finds there, and your own terminal would then use it.';
 /** Whose they are on a computer that isn't one person's. */
 export const LOGIN_WHOSE = 'These are the logins of the person this computer runs as.';
-/** What the team's only Owner says before a login is let in where the account keeps no record of who connected `label`. */
-export const loginsAreMine = (label: string) => `GitSpace doesn’t know who connected ${label}. I set it up, and the logins on it are mine.`;
 /** What the sandbox leaves open, said where other people's projects run on the computer. */
 export const LOGIN_PORTS = 'Other projects on this computer can reach the ports this project’s programs open, so a server of its own that uses the login can be asked from there.';
 /** What taking it back leaves, said before it is taken back. */

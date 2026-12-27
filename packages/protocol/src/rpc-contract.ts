@@ -1326,11 +1326,10 @@ export const updateMachineCommandSandboxContract = gitspaceRpc
   .mutation();
 
 /** Lets one project use one login of a computer's user, or takes it back (`allowed`). Only for whoever decides on them
- * (`LoginDecider`). `mine`: they say that they set the computer up and its logins are theirs, asked for where the
- * account doesn't know who connected it. */
+ * (`LoginDecider`). */
 export const setMachineLoginContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ machineId: wire.string, projectId: wire.string, login: wire.enum(MACHINE_LOGINS), allowed: wire.boolean, mine: wire.optional(wire.boolean) }))
+  .input(wire.object({ machineId: wire.string, projectId: wire.string, login: wire.enum(MACHINE_LOGINS), allowed: wire.boolean }))
   .output(MachineCommandSettingsCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
