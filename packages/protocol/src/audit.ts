@@ -108,8 +108,8 @@ const DIRECT_ACTIONS = {
   'machine-profile.team-approve': 'setting',
   'machine-profile.machine-approve': 'setting',
   'machine-profile.machine-decline': 'setting',
-  /** A project may use a login of a computer's user, or no longer: `login` its tool, `machine` the computer's name. `why`
-   * where nobody took it back: another member joined, or the computer changed hands. */
+  /** A project may use a login of a person's own computer, or no longer: `login` its tool, `machine` the computer's name.
+   * `why` where nobody took it back: another member joined, or the computer changed hands. */
   'machine-login.allow': 'setting',
   'machine-login.end': 'setting',
   /** Approved scripts (TEAMS-DESIGN §14): `script` its name, `scriptId`, `n` the version, `scope` (`team`, `project`,

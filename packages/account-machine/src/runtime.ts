@@ -17,7 +17,7 @@ import { installDefaultGitSpaceSkills } from './default-skills.js';
 import { WorkspaceServiceManager } from './workspace-services.js';
 import { cacheServiceOperation, rehydrateServiceRoutes } from './cache-services.js';
 import { BoundaryRenewal } from './boundary-renewal.js';
-import { allowedCommandSandbox, applyCommandSandboxSetting, commandSandboxReport, loginsHere, lookForLogins, sourcePrograms, startCommandSandbox } from './command-sandbox.js';
+import { allowedCommandSandbox, applyCommandSandboxSetting, commandSandboxReport, lookForLogins, sourcePrograms, startCommandSandbox } from './command-sandbox.js';
 import type { MachineCommandsAnswer } from '@gitspace/protocol/machine-logins';
 import { ContainerEngines } from './container-engines.js';
 import { WorkspaceGateway } from './workspace-gateway.js';
@@ -116,7 +116,7 @@ export async function startMachineRuntime() {
         workspaceId: local.attachment.workspaceId, rootPath: local.rootPath, repositories: checkpointRepositories(local).map(target => target.root),
         objects: checkpointRepositories(local).map(target => objectStorePath(managedSpaceRoot, local.attachment.projectId, target.repo.repoId)),
         containers: engines.of(local.attachment.projectId),
-        ...loginsHere((commands?.logins ?? []).filter(use => use.projectId === local.attachment.projectId).map(use => use.login)),
+        logins: (commands?.logins ?? []).filter(use => use.projectId === local.attachment.projectId).map(use => use.login),
       } : null;
     },
     checkoutRoots: () => [managedSpaceRoot, ...machineCheckouts().map(entry => entry.rootPath)],
@@ -355,11 +355,7 @@ export async function startMachineRuntime() {
   let startupCommitted = !process.env.GITSPACE_UPDATE_OWNER;
   /** Tells the account what applies now, and ends what ran in less. */
   const sandboxChanged = async () => {
-    if (startupCommitted) {
-      // A login is let in only in the whole sandbox.
-      await renewal.endLogins();
-      void renewal.run();
-    }
+    if (startupCommitted) void renewal.run();
     await releases.nudge();
   };
   /** Applies what people set for the commands on this machine. */

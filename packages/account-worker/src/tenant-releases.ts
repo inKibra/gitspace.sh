@@ -24,10 +24,7 @@ import {
   type StageReleaseInput,
   type TenantDesired,
   workerStartupWarning,
-  reportedCommandSandbox,
-  type CommandSandboxReport,
 } from '@gitspace/protocol/deployment';
-import { withoutLogins, type MachineLogin } from '@gitspace/protocol/machine-logins';
 import { z } from 'zod';
 import { GITSPACE_SOURCE_REPOSITORY } from '@gitspace/protocol/project-authority';
 import { notifyMachines } from './machine-notices.js';
@@ -717,21 +714,14 @@ export class TenantReleasesDO extends BudgetedDurableObject {
   }
 
   /** Each machine's platform (`darwin-arm64`, `linux-x64`, …) and features as it last reported them, on connecting or
-   * starting. A machine that reported neither is absent. The logins it found are not among them (`machineFoundLogins`):
-   * the whole team reads these. */
+   * starting. A machine that reported neither is absent. */
   async machineReports(): Promise<Record<string, MachineReport>> {
     const reports: Record<string, MachineReport> = {};
     for (const [key, value] of await this.ctx.storage.list({ prefix: 'machine-protocol:' })) {
       const { platform = null, features = [] } = machineProtocolInputSchema.catch({ version: null }).parse(value);
-      if (platform || features.length) reports[key.slice('machine-protocol:'.length)] = { platform, features: withoutLogins(features).features };
+      if (platform || features.length) reports[key.slice('machine-protocol:'.length)] = { platform, features };
     }
     return reports;
-  }
-  /** The logins of its computer's user a machine last found, for whoever may let them into projects, and the sandbox it
-   * last reported. */
-  async machineFoundLogins(machineId: string): Promise<{ logins: MachineLogin[]; sandbox: CommandSandboxReport | null }> {
-    const { features = [] } = machineProtocolInputSchema.catch({ version: null }).parse(await this.ctx.storage.get(`machine-protocol:${machineId}`));
-    return { logins: withoutLogins(features).logins, sandbox: reportedCommandSandbox(features) };
   }
 
   /** The default release, when machines can follow it (a machine build or portable files). */

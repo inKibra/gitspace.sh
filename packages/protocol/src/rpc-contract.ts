@@ -129,7 +129,7 @@ import {
   ProjectMcpGrantViewCodec,
 } from './mcp-contract.js';
 import { MachineDiscardConfirmationCodec, MachineDiscardRequiredCodec } from './machine-discard.js';
-import { LOGIN_DECIDERS, MACHINE_LOGINS } from './machine-logins.js';
+import { MACHINE_LOGINS } from './machine-logins.js';
 import { FirstStepsChangeCodec, FirstStepsCodec } from './first-steps.js';
 import { GitHubAppManifestFormCodec, GitHubAppOwnerCodec, GitHubPersonCodec, GitHubProjectAccessCodec, GitHubRemoteReachCodec, GitHubRepositoryReachCodec, GitHubStateCodec } from './github.js';
 import { CutOffFields, LeftBehindCodec } from './people-contract.js';
@@ -1301,13 +1301,10 @@ export const updateMachineAgentAttachContract = gitspaceRpc
 
 /** What people set for the commands on a machine: its sandbox (`CommandSandboxSetting`, absent until somebody chooses)
  * and the logins of its computer that projects use there (`machine-logins.ts`). Kept apart from the machine's record,
- * which an earlier release reads whole and refuses with a field it doesn't know. `decider`: whether the reader may let
- * them in. Only then are the logins its computer has (`found`), those in use and their own projects answered (`alone`:
- * nobody else is in it). */
+ * which an earlier release reads whole and refuses with a field it doesn't know. `projects`: those its owner may let a
+ * login into (`alone`: nobody else is in it), for its owner only. */
 export const MachineCommandSettingsCodec = wire.object({
   commandSandbox: wire.optional(wire.enum(['on', 'required', 'off'])),
-  decider: wire.enum(LOGIN_DECIDERS),
-  found: wire.array(wire.enum(MACHINE_LOGINS)),
   logins: wire.array(wire.object({ projectId: wire.string, login: wire.enum(MACHINE_LOGINS) })),
   projects: wire.array(wire.object({ projectId: wire.string, name: wire.string, alone: wire.boolean })),
 });
@@ -1325,8 +1322,7 @@ export const updateMachineCommandSandboxContract = gitspaceRpc
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
-/** Lets one project use one login of a computer's user, or takes it back (`allowed`). Only for whoever decides on them
- * (`LoginDecider`). */
+/** Lets one project use one login of a person's own computer, or takes it back (`allowed`). Its owner's alone. */
 export const setMachineLoginContract = gitspaceRpc
   .procedure()
   .input(wire.object({ machineId: wire.string, projectId: wire.string, login: wire.enum(MACHINE_LOGINS), allowed: wire.boolean }))

@@ -1,11 +1,9 @@
-// The account's side of logins that a project may use on a computer (`machine-logins.ts` in `protocol`). A project gets
-// one only while one person may decide on the computer's logins and nobody else, person or bot, is in the project: what a
-// teammate commits runs as that person's own agent, so the two can't be told apart on the computer.
-import type { FleetMachineDefinition } from '@gitspace/protocol/account-directory';
+// The account's side of logins that a person lets single projects use on their own computer (`machine-logins.ts` in
+// `protocol`). A project gets one only while the computer is that person's and nobody else, person or bot, is in the
+// project: what a teammate commits runs as the person's own agent, so the two can't be told apart on the computer.
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
-import { MACHINE_LOGIN_NAMES, type LoginDecider, type MachineLoginUse } from '@gitspace/protocol/machine-logins';
+import { MACHINE_LOGIN_NAMES, type MachineLoginUse } from '@gitspace/protocol/machine-logins';
 import { accountObject } from './account-objects.js';
-import { DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority } from './device-authority.js';
 import { notifyMachines } from './machine-notices.js';
 import { appendAuditBestEffort } from './turn-starters.js';
 
@@ -16,28 +14,14 @@ export async function sharedProjects(env: Env, userId: string, principalId: stri
   return new Set(roles.filter((role) => role.principalId !== principalId).map((role) => role.projectId));
 }
 
-/** Who may let the logins of `machine`'s computer into projects, or why nobody may (`LoginDecider`). */
-export async function loginDecision(env: Env, userId: string, machine: Pick<FleetMachineDefinition, 'id' | 'kind' | 'owner'>): Promise<{ by: string; because: null } | { by: null; because: Exclude<LoginDecider, 'you'> }> {
-  if (machine.kind !== 'physical') return { by: null, because: 'no' };
-  if (machine.owner !== undefined) return { by: machine.owner, because: null };
-  const [people, view] = await Promise.all([accountObject(env.CREDENTIALS, userId).teamPeople(), deviceAuthority(env).current()]);
-  if (!view) throw new Error(DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE);
-  const [owner, ...others] = people.filter((person) => person.status === 'active' && person.accountRole === 'owner');
-  if (!owner || others.length) return { by: null, because: 'several-owners' };
-  const connectedBy = view.machineConnectedBy(machine.id, Date.now());
-  if (connectedBy === null) return { by: null, because: 'connection-unknown' };
-  return connectedBy === owner.principalId ? { by: owner.principalId, because: null } : { by: null, because: 'connected-by-other' };
-}
-
-/** Ends every use of a login that is no longer allowed: somebody joined the project or became an Owner, or nobody may
- * decide on the computer's logins any more. It doesn't come back by itself. A machine's own read of its settings runs it
- * first. */
+/** Ends every use of a login that is no longer allowed: the computer changed hands, or somebody joined the project. It
+ * doesn't come back by itself. A machine's own read of its settings runs it first. */
 export async function settleMachineLogins(env: Env, userId: string): Promise<void> {
-  for (const { machine, logins } of await accountObject(env.FLEET_CATALOG, userId).machineLoginUses()) {
-    const { by } = await loginDecision(env, userId, machine);
-    const shared = by === null ? null : await sharedProjects(env, userId, by, [...new Set(logins.map(({ projectId }) => projectId))]);
+  const catalog = accountObject(env.FLEET_CATALOG, userId);
+  for (const { machineId, label, owner, logins } of await catalog.machineLoginUses()) {
+    const shared = owner === null ? null : await sharedProjects(env, userId, owner, [...new Set(logins.map(({ projectId }) => projectId))]);
     const over = logins.filter(({ projectId }) => shared === null || shared.has(projectId));
-    for (const use of over) await endMachineLogin(env, userId, { machineId: machine.id, label: machine.label, use, actor: SYSTEM_ACTOR, why: shared === null ? 'nobody may decide on the computer’s logins now' : 'somebody else is in the project' });
+    for (const use of over) await endMachineLogin(env, userId, { machineId, label, use, actor: SYSTEM_ACTOR, why: shared === null ? 'the computer is no longer that person’s' : 'somebody else is in the project' });
   }
 }
 

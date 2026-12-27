@@ -1,11 +1,9 @@
-import { ed25519, x25519 } from '@noble/curves/ed25519.js';
 import { env, runInDurableObject, SELF } from 'cloudflare:test';
-import { credentialAuthorityGrantPayload, credentialProtocolBase64, signedCredentialAuthorityGrantSchema, signRpcRequest, STEP_UP_HEADER } from '@gitspace/protocol';
+import { signRpcRequest, STEP_UP_HEADER } from '@gitspace/protocol';
 import { procedureStepUp } from '@gitspace/protocol/teams';
 import { parse, stringify } from 'devalue';
 import { afterEach, expect, it } from 'vitest';
 import { z } from 'zod';
-import { invalidateDeviceAuthority } from '../src/device-authority.js';
 import { auditOutbox, browser, recoveryProof, type TestBrowser } from './fixtures/passkeys.js';
 import { actAs } from './principals.js';
 
@@ -28,32 +26,12 @@ const catalog = () => env.FLEET_CATALOG.getByName(env.ACCOUNT_ID);
 const index = () => env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
 const machines: string[] = [];
 afterEach(async () => { for (const id of machines.splice(0)) await catalog().removeMachine(id); });
-const FULL = ['command-sandbox:full', 'login:aws', 'login:wrangler', 'login:pulumi'];
-/** A computer that reports `features`. `id`: one that was paired. */
-async function computer(owner: string | null, features = FULL, id = `desk-${crypto.randomUUID()}`): Promise<string> {
+async function computer(owner: string | null): Promise<string> {
+  const id = `desk-${crypto.randomUUID()}`;
   machines.push(id);
   await catalog().putMachine({ id, label: 'Maya’s desk', state: 'online', rpcEndpoint: null, kind: 'physical', provider: 'physical', notes: '', desiredState: 'online', lifecycleRevision: 0, operationId: null, error: null });
   if (owner !== null) await catalog().setMachineOwner(id, owner);
-  await env.TENANT_RELEASES.getByName(env.ACCOUNT_ID).machineProtocol(id, { version: null, platform: 'linux-x64', features });
   return id;
-}
-const Pairing = z.object({ value: z.object({ pairingId: z.string(), token: z.string() }) });
-const Inspected = z.object({ value: signedCredentialAuthorityGrantSchema.pick({ grant: true, issuerChain: true }) });
-/** Pairs a new computer from `from`'s browser, as Add a computer does, and answers its machine id. */
-async function paired(from: TestBrowser): Promise<string> {
-  const post = async (operation: string, payload: object, deviceId = from.deviceId, key = from.key): Promise<unknown> => {
-    const path = `/v1/machine-pairings/${operation}`, body = new TextEncoder().encode(JSON.stringify({ userId: env.ACCOUNT_ID, ...payload }));
-    const answer = await SELF.fetch(new URL(path, env.ACCOUNT_URL), { method: 'POST', body, headers: { 'content-type': 'application/json', 'x-gitspace-device': signRpcRequest({ deviceId, signingPrivateKey: key, method: 'POST', path, body }) } });
-    if (answer.status !== 200) throw new Error(`${operation}: ${await answer.text()}`);
-    return answer.json();
-  };
-  const machineKey = ed25519.utils.randomSecretKey(), machineId = `desk-${crypto.randomUUID()}`;
-  const { value: { pairingId, token } } = Pairing.parse(await post('create', { owner: 'team' }));
-  await post('claim', { pairingId, token, machineId, label: 'Desk', signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(machineKey)), exchangePublicKey: credentialProtocolBase64.encode(x25519.getPublicKey(x25519.utils.randomSecretKey())) }, pairingId, machineKey);
-  const { value: { grant, issuerChain } } = Inspected.parse(await post('inspect', { pairingId }));
-  await post('approve', { pairingId, grant: { grant, issuerChain, signature: credentialProtocolBase64.encode(ed25519.sign(credentialAuthorityGrantPayload(grant), from.key)) } });
-  invalidateDeviceAuthority();
-  return machineId;
 }
 async function project(name: string): Promise<string> {
   const projectId = `project-${crypto.randomUUID()}`;
@@ -80,11 +58,11 @@ it('a person lets a project use a login of their own computer with their passkey
   expect((await rows(machineId)).map((row) => [row.action, row.actor, row.detail.login])).toEqual([['machine-login.allow', env.ACCOUNT_ID, 'AWS'], ['machine-login.end', env.ACCOUNT_ID, 'AWS']]);
 });
 
-it('no login is let in by anyone but the computer’s person, or into a project with somebody else in it', async () => {
+it('no login is let into a team machine, by anyone but its person, or into a project with somebody else in it', async () => {
   const maya = await browser(), other = await browser(), mina = `p-mina-${crypto.randomUUID()}`;
   await actAs(other.deviceId, mina, 'member');
   const projectId = await project('Storefront'), own = await computer(env.ACCOUNT_ID), team = await computer(null), minas = await computer(mina);
-  await expect(allow(maya, { machineId: team, projectId, login: 'aws' })).rejects.toThrow('GitSpace doesn’t know who connected');
+  await expect(allow(maya, { machineId: team, projectId, login: 'aws' })).rejects.toThrow('only on somebody’s own computer');
   await expect(allow(maya, { machineId: minas, projectId, login: 'aws' })).rejects.toThrow('Only the person whose computer');
   await expect(allow(other, { machineId: own, projectId, login: 'aws' })).rejects.toThrow('Machine does not exist');
   await index().putProjectMember({ projectId, principalId: mina, roleId: 'viewer', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
@@ -92,7 +70,7 @@ it('no login is let in by anyone but the computer’s person, or into a project 
   // On Mina's own computer too: the team's Owner is in every project.
   await expect(allow(other, { machineId: minas, projectId, login: 'aws' })).rejects.toThrow('approved script');
   expect(await value(maya, 'machine.commandSettings', { machineId: own })).toMatchObject({ projects: expect.arrayContaining([{ projectId, name: 'Storefront', alone: false }]) });
-  expect(await value(maya, 'machine.commandSettings', { machineId: minas })).toEqual({ decider: 'no', found: [], logins: [], projects: [] });
+  expect(await value(maya, 'machine.commandSettings', { machineId: minas })).toEqual({ logins: [], projects: [] });
 });
 
 it('a login ends for good once somebody joins the project, and once the computer changes hands', async () => {
@@ -106,49 +84,7 @@ it('a login ends for good once somebody joins the project, and once the computer
   expect((await catalog().machineCommands(machineId)).logins).toHaveLength(1);
   await value(maya, 'machine.setOwner', { machineId, owner: null });
   expect((await catalog().machineCommands(machineId)).logins).toEqual([]);
-  expect((await rows(machineId)).filter((row) => row.action === 'machine-login.end').map((row) => row.detail.why)).toEqual(['somebody else is in the project', 'the computer changed hands']);
-});
-
-it('the team’s only Owner lets one in on a team machine they connected, nobody else does, and nobody once there is a second Owner', async () => {
-  const maya = await browser(), admin = await browser(), mina = `p-mina-${crypto.randomUUID()}`, ada = `p-ada-${crypto.randomUUID()}`;
-  await actAs((await browser()).deviceId, mina, 'member');
-  await actAs(admin.deviceId, ada, 'admin');
-  const projectId = await project('Storefront'), machineId = await computer(null, FULL, await paired(maya)), use = { machineId, projectId, login: 'aws' };
-  expect(await value(maya, 'machine.commandSettings', { machineId })).toMatchObject({ decider: 'you', found: ['aws', 'wrangler', 'pulumi'], projects: expect.arrayContaining([{ projectId, name: 'Storefront', alone: true }]) });
-  expect(await value(admin, 'machine.commandSettings', { machineId })).toEqual({ decider: 'no', found: [], logins: [], projects: [] });
-  await expect(allow(admin, use)).rejects.toThrow('Only the team’s Owner');
-  expect(await allow(maya, use)).toMatchObject({ logins: [{ projectId, login: 'aws' }] });
-  await value(maya, 'people.setAccountRole', { principalId: mina, accountRole: 'owner' }, await recoveryProof(maya, { purpose: 'team.account-role.set', targets: [mina, 'owner'] }));
-  expect((await catalog().machineCommands(machineId)).logins).toEqual([]);
-  expect(await value(maya, 'machine.commandSettings', { machineId })).toMatchObject({ decider: 'several-owners', found: [] });
-  await expect(allow(maya, use)).rejects.toThrow('several Owners');
-  await value(maya, 'people.setAccountRole', { principalId: mina, accountRole: 'member' }, await recoveryProof(maya, { purpose: 'team.account-role.set', targets: [mina, 'member'] }));
-  // It is allowed again only by being allowed again, and giving the computer to the same person ends it too.
-  expect(await value(maya, 'machine.commandSettings', { machineId })).toMatchObject({ decider: 'you', logins: [] });
-  await allow(maya, use);
-  await value(maya, 'machine.setOwner', { machineId, owner: env.ACCOUNT_ID });
-  expect((await catalog().machineCommands(machineId)).logins).toEqual([]);
-});
-
-it('nobody lets one in on a team machine somebody else connected, or nobody knows who', async () => {
-  const maya = await browser(), other = await browser();
-  await actAs(other.deviceId, `p-ada-${crypto.randomUUID()}`, 'admin');
-  const projectId = await project('Ledger'), theirs = await computer(null, FULL, await paired(other)), unknown = await computer(null);
-  for (const [machineId, decider, why] of [[theirs, 'connected-by-other', 'Somebody else connected'], [unknown, 'connection-unknown', 'doesn’t know who connected']] as const) {
-    expect(await value(maya, 'machine.commandSettings', { machineId })).toEqual({ decider, found: [], logins: [], projects: [] });
-    await expect(allow(maya, { machineId, projectId, login: 'aws' })).rejects.toThrow(why);
-  }
-});
-
-it('one is let in only where the sandbox is Full and the login is there, and what a computer has is for whoever decides', async () => {
-  const maya = await browser(), projectId = await project('Menu');
-  for (const sandbox of ['restart', 'partial', 'off']) {
-    const machineId = await computer(env.ACCOUNT_ID, [`command-sandbox:${sandbox}`, 'login:aws']);
-    await expect(allow(maya, { machineId, projectId, login: 'aws' })).rejects.toThrow('only while the command sandbox');
-  }
-  const machineId = await computer(env.ACCOUNT_ID);
-  await expect(allow(maya, { machineId, projectId, login: 'pscale' })).rejects.toThrow('found no PlanetScale');
-  expect((await env.TENANT_RELEASES.getByName(env.ACCOUNT_ID).machineReports())[machineId]?.features).toEqual(['command-sandbox:full']);
+  expect((await rows(machineId)).filter((row) => row.action === 'machine-login.end').map((row) => row.detail.why)).toEqual(['somebody else is in the project', 'the computer is no longer that person’s']);
 });
 
 it('a machine’s record holds only what an earlier release knows, and a field a later one left in it is not passed on', async () => {

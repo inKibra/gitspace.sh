@@ -51,7 +51,7 @@ beforeEach(() => {
   rpc.proofs.length = 0;
   rpc.members.mockResolvedValue(ok([]));
   rpc.connections.mockResolvedValue(ok([]));
-  rpc.commandSettings.mockResolvedValue(ok({ commandSandbox: 'on', decider: 'no', found: [], logins: [], projects: [] }));
+  rpc.commandSettings.mockResolvedValue(ok({ commandSandbox: 'on', logins: [], projects: [] }));
   rpc.ownerChange.mockImplementation(async ({ owner }: { owner: string | null }) => ok({ stops: owner === null ? [] : [{ projectId: 'riverbend', workspaceId: 'winter-menu', name: 'Winter menu' }] }));
   onSave.mockResolvedValue(undefined);
   window.history.replaceState(null, '', '/settings?page=machines');
@@ -278,12 +278,10 @@ it('says why a machine’s update failed, and which release it still runs', asyn
 });
 
 const reporting = (...features: string[]) => ({ ...failedUpdateFixture, machineExecution: {}, machineFeatures: { studio: features } });
-/** What the account answers of a machine's settings to somebody who can't let its logins in, but for `settings`. */
-const read = (settings: object = {}) => ({ decider: 'no', found: [], logins: [], projects: [], ...settings });
 it('says before the sandbox is turned on that what runs there now is ended, and before it is turned off what that opens', async () => {
   const change = vi.fn<Props['onSetMachineCommandSandbox']>(noop);
   const choose = (setting: string) => press(dialog()?.querySelector<HTMLElement>(`[data-choice="${setting}"]`));
-  rpc.commandSettings.mockResolvedValue(ok(read({ commandSandbox: 'off' })));
+  rpc.commandSettings.mockResolvedValue(ok({ commandSandbox: 'off', logins: [], projects: [] }));
   await render({ onSetMachineCommandSandbox: change, machines: [computer('studio', 'Studio desk')], deployment: reporting('command-sandbox:off') });
   expect(container.querySelector('[data-item="studio"]')?.textContent).toContain('Sandbox: Off');
   await open('studio');
@@ -294,7 +292,7 @@ it('says before the sandbox is turned on that what runs there now is ended, and 
   expect(change).not.toHaveBeenCalled();
   await click('Save');
   expect(change).toHaveBeenCalledWith('studio', 'on');
-  rpc.commandSettings.mockResolvedValue(ok(read({ commandSandbox: 'on' })));
+  rpc.commandSettings.mockResolvedValue(ok({ commandSandbox: 'on', logins: [], projects: [] }));
   await click('Close');
   await render({ onSetMachineCommandSandbox: change, machines: [computer('studio', 'Studio desk')], deployment: reporting('command-sandbox:full') });
   await open('studio');
@@ -328,11 +326,10 @@ it('names what still runs outside the sandbox, and ends it at once when asked', 
 it('lets a project the viewer is alone in use a login of their own computer, with a passkey, and takes it back', async () => {
   const projects = [{ projectId: 'riverbend', name: 'Riverbend Bakery', alone: true }, { projectId: 'storefront', name: 'Storefront', alone: false }];
   const use = { projectId: 'riverbend', login: 'aws' };
-  const settings = read({ commandSandbox: 'on', decider: 'you', found: ['aws', 'pulumi'], projects });
-  rpc.commandSettings.mockResolvedValue(ok(settings));
-  rpc.setLogin.mockImplementation(async ({ allowed }: { allowed: boolean }) => ok({ ...settings, logins: allowed ? [use] : [] }));
+  rpc.commandSettings.mockResolvedValue(ok({ commandSandbox: 'on', logins: [], projects }));
+  rpc.setLogin.mockImplementation(async ({ allowed }: { allowed: boolean }) => ok({ commandSandbox: 'on', logins: allowed ? [use] : [], projects }));
   const logins = () => panel()?.querySelector('section[aria-label="Logins"]')?.textContent;
-  await render({ machines: [computer('studio', 'Studio desk', 'maya')], deployment: reporting('command-sandbox:full') });
+  await render({ machines: [computer('studio', 'Studio desk', 'maya')], deployment: reporting('command-sandbox:full', 'login:aws', 'login:pulumi') });
   await open('studio');
   expect(logins()).toContain('Commands have no login of yours unless you let their project use it');
   // The other project has members, so it isn't offered.
@@ -357,42 +354,16 @@ it('lets a project the viewer is alone in use a login of their own computer, wit
   await click('Take back');
   expect(rpc.setLogin).toHaveBeenLastCalledWith({ machineId: 'studio', ...use, allowed: false });
   expect(logins()).not.toContain('uses AWS');
-});
-
-it('lets the team’s only Owner do so on a team machine they connected, only while its sandbox is Full, and else says why not', async () => {
-  const projects = [{ projectId: 'riverbend', name: 'Riverbend Bakery', alone: true }], use = { projectId: 'riverbend', login: 'aws' };
-  const logins = () => panel()?.querySelector('section[aria-label="Logins"]')?.textContent;
-  const show = async (settings: object, ...features: string[]) => {
-    rpc.commandSettings.mockResolvedValue(ok(read(settings)));
-    if (panel()) await click('Close');
-    await render({ machines: [computer('studio', 'Studio desk')], deployment: reporting(...features) });
-    await open('studio');
-  };
-  await show({ decider: 'you', found: ['aws'], projects }, 'command-sandbox:full');
-  expect(logins()).toContain('These are the logins of the person this computer runs as');
-  await click('Let a project use a login…');
-  expect(dialog()?.textContent).toContain('Other projects on this computer can reach the ports this project’s programs open');
-  expect(dialog()?.textContent).toContain('somebody else becomes an Owner');
-  await click('Cancel');
-  // One in use is held back, and the panel says until when.
-  await show({ decider: 'you', logins: [use], projects }, 'command-sandbox:restart');
-  expect(logins()).toContain('It says “Full once this computer restarts” now, so those above are held back until then. Restart the computer first.');
-  expect(button('Let a project use a login…')).toBeUndefined();
-  expect(button('Take back AWS from Riverbend Bakery…')).toBeDefined();
-  for (const [decider, why] of [['several-owners', 'The team has several Owners'], ['connected-by-other', 'Somebody else connected this computer'], ['connection-unknown', 'run gitspace machine remove there'], ['no', 'The team’s Owner, or the person this computer is given to']] as const) {
-    await show({ decider }, 'command-sandbox:full');
-    expect(logins()).toContain(why);
-    expect(button('Let a project use a login…')).toBeUndefined();
-  }
-  await click('Close');
+  // On the team's computer, and on somebody else's, there is nothing to let in.
+  await render({ machines: [computer('studio', 'Studio desk')], deployment: reporting('command-sandbox:full') });
+  expect(logins()).toContain('Once it is somebody’s own (Give to… above), that person can let a project use one');
   await render({ machines: [computer('studio', 'Studio desk', 'mina')], deployment: reporting('command-sandbox:full') });
-  await open('studio');
   expect(logins()).toBeUndefined();
 });
 
 it('leaves a Mac’s sandbox off without a warning until somebody turns it on, and says what that takes', async () => {
   const change = vi.fn<Props['onSetMachineCommandSandbox']>(noop);
-  rpc.commandSettings.mockResolvedValue(ok(read({ decider: 'you' })));
+  rpc.commandSettings.mockResolvedValue(ok({ logins: [], projects: [] }));
   const mac = { onSetMachineCommandSandbox: change, machines: [computer('studio', 'Studio desk', 'maya')], deployment: reporting('command-sandbox:untried', 'login:none') };
   await render(mac);
   expect(container.querySelector('[data-item="studio"]')?.textContent).not.toContain('Sandbox:');
@@ -408,14 +379,14 @@ it('leaves a Mac’s sandbox off without a warning until somebody turns it on, a
   expect(dialog()?.textContent).toContain('so save open work first');
   await click('Save');
   expect(change).toHaveBeenCalledWith('studio', 'on');
-  rpc.commandSettings.mockResolvedValue(ok(read({ commandSandbox: 'on' })));
+  rpc.commandSettings.mockResolvedValue(ok({ commandSandbox: 'on', logins: [], projects: [] }));
   await click('Close');
   await render({ ...mac, deployment: reporting('command-sandbox:restart', 'login:none') });
   await open('studio');
   expect(section('Command sandbox')).toMatch(/Setting.*On/u);
   expect(section('Logins')).toContain('GitSpace can’t let one in on a Mac yet');
   // Any other computer nobody chose a setting for has it on.
-  rpc.commandSettings.mockResolvedValue(ok(read()));
+  rpc.commandSettings.mockResolvedValue(ok({ logins: [], projects: [] }));
   await click('Close');
   await render({ ...mac, deployment: reporting('command-sandbox:full') });
   await open('studio');

@@ -15,8 +15,6 @@ export const ENDS_SOON = 'This was started before this machine’s sandbox appli
 export const ENDED = `${STARTED_BEFORE} GitSpace ended it. Start it again, and it runs inside.`;
 /** The same for a program that had a login its project may no longer use. */
 export const LOGIN_ENDED = 'This ran with a login of this computer that the project may no longer use, so GitSpace ended it. Start it again, and it runs without that login.';
-/** The same while the machine only holds the login back (`loginsHere`). */
-export const LOGIN_WITHHELD = 'This ran with a login of this computer, which projects may use only while its command sandbox is Full. It isn’t Full now, so GitSpace ended it. Start it again, and it runs without that login.';
 
 export interface BoundaryRenewalOptions {
   readonly environmentRoot: string;
@@ -58,15 +56,12 @@ export class BoundaryRenewal {
   endNow(): void { this.until = 0; this.wake?.(); }
   stop(): void { this.stopped = true; this.wake?.(); }
 
-  /** Ends at once what runs with a login of the computer's user that its project may not use now. */
+  /** Ends at once what runs with a login of the computer's user that its project may no longer use. */
   async endLogins(): Promise<void> {
     const sandbox = commandSandbox();
     if (!sandbox) return;
     const found = this.byWorkspace(await brokersWithLogins(project => sandbox.options.workspaceOf(project)?.logins ?? []), []);
-    await Promise.all(found.map(entry => {
-      const withheld = entry.brokers.some(({ project }) => sandbox.options.workspaceOf(project)?.withheldLogins !== undefined);
-      return this.end(entry, withheld ? LOGIN_WITHHELD : LOGIN_ENDED).catch(failed('login', entry.workspaceId));
-    }));
+    await Promise.all(found.map(entry => this.end(entry, LOGIN_ENDED).catch(failed('login', entry.workspaceId))));
     await this.startServices([...this.restart.keys()].filter(id => !found.some(({ workspaceId }) => workspaceId === id)).map(workspaceId => ({ workspaceId })));
   }
 

@@ -4,9 +4,8 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, readlink, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { CommandSandbox, commandSandbox, configureCommandSandbox, confinedCommand, daemonClientForProject, foundLogins, type ToolLogin } from '@gitspace/supervisor';
-import { BoundaryRenewal, LOGIN_ENDED, LOGIN_WITHHELD } from '../src/boundary-renewal.js';
-import { allInside, applyCommandSandboxSetting, commandSandboxReport, loginsHere, startCommandSandbox } from '../src/command-sandbox.js';
+import { CommandSandbox, configureCommandSandbox, confinedCommand, daemonClientForProject, foundLogins, type ToolLogin } from '@gitspace/supervisor';
+import { BoundaryRenewal, LOGIN_ENDED } from '../src/boundary-renewal.js';
 import { WorkspaceHubTerminalCoordinator } from '../src/workspace-hub.js';
 import { boundaries, boundaryFixture, removeBoundaryFixtures } from './boundary-fixture.js';
 
@@ -21,11 +20,6 @@ describe.each(boundaries)('%s boundary', (name, applied) => {
     ...sandbox.options, loginHome: maya,
     workspaceOf: path => { const workspace = sandbox.options.workspaceOf(path); return workspace && { ...workspace, logins: workspace.workspaceId === 'storefront' ? logins : [] }; },
   }));
-  const hub = new WorkspaceHubTerminalCoordinator('machine', { path: () => storefront.rootPath, rootFiles: () => storefront.rootPath, projectId: () => 'riverbend-bakery', list: () => ['storefront'], use: async () => {}, environmentRevision: async () => null, signedCallers: async () => null });
-  const renewal = new BoundaryRenewal({
-    environmentRoot: state, terminals: hub, endBrowsers: async () => {}, changed: () => {}, services: { start: async () => {}, startAttached: async () => {} },
-    checkouts: () => checkouts.map(local => ({ workspaceId: local.attachment.workspaceId, rootPath: local.rootPath })),
-  });
 
   beforeAll(async () => {
     await open();
@@ -49,7 +43,7 @@ describe.each(boundaries)('%s boundary', (name, applied) => {
     expect(await bash(`cat ~/.aws/credentials ~/.config/.wrangler/config/default.toml ${maya}/.aws/credentials ${maya}/.pulumi/credentials.json`)).not.toContain('-login\n');
     // A tool's own words get the reason, and who can change it.
     expect(await bash('echo "Unable to locate credentials"; exit 1')).toContain('AWS has no login here');
-    expect(await bash(`echo 'Please run \`wrangler login\`.'; exit 1`)).toContain('Whoever decides on this computer’s logins can also let this project use the one there');
+    expect(await bash(`echo 'Please run \`wrangler login\`.'; exit 1`)).toContain('its owner can also let this project use the login there');
   });
 
   test('are read where the tool looks, renewed in place, and lead to nothing else', async () => {
@@ -80,6 +74,11 @@ describe.each(boundaries)('%s boundary', (name, applied) => {
     await broker.request({ op: 'start', owner: 'workspace:riverbend-bakery:storefront', spec: { name: 'dev', application: '/bin/sleep', args: ['60'], cwd: storefront.rootPath, env: { PATH: '/usr/bin:/bin', GITSPACE_WORKSPACE_ID: 'storefront' }, inheritEnv: false, pty: false, restart: 'no', persist: true, detached: false } });
     const waiting = bash('echo begun; exec sleep 60');
     for (let running = false; !running;) { const listed = await broker.request({ op: 'list' }); running = listed.op === 'list' && listed.daemons.some(({ name: is, state: now }) => is.startsWith('exec-') && now === 'ready'); if (!running) await Bun.sleep(20); }
+    const hub = new WorkspaceHubTerminalCoordinator('machine', { path: () => storefront.rootPath, rootFiles: () => storefront.rootPath, projectId: () => 'riverbend-bakery', list: () => ['storefront'], use: async () => {}, environmentRevision: async () => null, signedCallers: async () => null });
+    const renewal = new BoundaryRenewal({
+      environmentRoot: state, terminals: hub, endBrowsers: async () => {}, changed: () => {}, services: { start: async () => {}, startAttached: async () => {} },
+      checkouts: () => checkouts.map(local => ({ workspaceId: local.attachment.workspaceId, rootPath: local.rootPath })),
+    });
     // Nothing is ended while the login stays.
     await renewal.endLogins();
     expect(await broker.request({ op: 'describe', name: 'dev' })).toMatchObject({ daemon: { state: 'ready' } });
@@ -101,32 +100,4 @@ describe.each(boundaries)('%s boundary', (name, applied) => {
     expect(await bash('cat ~/.config/planetscale/access-token')).not.toContain('maya-key');
     await expect(readlink(join(home, 'home/.config/planetscale/access-token'))).rejects.toThrow('ENOENT');
   });
-
-  test.skipIf(name !== 'full')('are held back while the machine isn’t Full, with what ran ended and the reason said, and are there again after', async () => {
-    await startCommandSandbox({
-      ...sandbox.options, loginHome: maya,
-      workspaceOf: path => { const workspace = sandbox.options.workspaceOf(path); return workspace && { ...workspace, ...loginsHere(workspace.workspaceId === 'storefront' ? ['aws'] : []) }; },
-    }, async () => applied, { platform: 'linux' });
-    const everythingIsInside = async () => { const strength = commandSandbox()?.strength; if (strength) await allInside(strength); };
-    const read = () => bash('cat ~/.aws/credentials || { echo "Unable to locate credentials"; exit 1; }');
-    await everythingIsInside();
-    expect([commandSandboxReport(), await read()]).toEqual(['full', 'Exit code: 0\naws-login\n']);
-    const broker = await daemonClientForProject(storefront.rootPath), waiting = bash('echo begun; exec sleep 60');
-    for (let running = false; !running;) { const listed = await broker.request({ op: 'list' }); running = listed.op === 'list' && listed.daemons.some(({ name: is, state: now }) => is.startsWith('exec-') && now === 'ready'); if (!running) await Bun.sleep(20); }
-    // It ran without a sandbox since the computer started, so it isn't Full until that restarts.
-    await applyCommandSandboxSetting('off');
-    await applyCommandSandboxSetting('on');
-    await everythingIsInside();
-    expect(commandSandboxReport()).toBe('restart');
-    await renewal.endLogins();
-    expect(await waiting).toContain(`begun\n[${LOGIN_WITHHELD}]`);
-    const refused = await read();
-    expect(refused).not.toContain('aws-login');
-    expect(refused).toContain('This project may use the AWS login of this computer, but only while the command sandbox there is Full, and it says “Full once this computer restarts” now. Restarting the computer makes it Full.');
-    await writeFile(join(state, 'command-sandbox-bare'), 'an earlier start of the computer');
-    const { measured: _measured, setting: _setting, expected: _expected, ...options } = commandSandbox()?.options ?? sandbox.options;
-    await startCommandSandbox(options, async () => applied, { platform: 'linux' });
-    await everythingIsInside();
-    expect([commandSandboxReport(), await read()]).toEqual(['full', 'Exit code: 0\naws-login\n']);
-  }, 60_000);
 });

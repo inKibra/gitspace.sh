@@ -184,24 +184,6 @@ export class DeviceVerifier {
     return valid ? row : null;
   }
 
-  /** Who connected a computer: the person or bot whose browser signed its pairing. Null where that isn't on record: a
-   * cloud machine, one paired before browsers signed, or a browser the account no longer keeps. Never guessed, unlike
-   * `principal`, which answers the first Owner then. */
-  machineConnectedBy(machineId: string, now: number): string | null {
-    const registry = this.registry;
-    let current = this.machine(machineId, now)?.grant?.grant.issuerDeviceId ?? null;
-    for (let depth = 0; registry && current !== null && depth <= MAX_DELEGATION_DEPTH; depth++) {
-      const mapped = registry.devicePrincipal(current);
-      if (mapped !== null) return mapped;
-      const issuer = this.resolve(current)?.invite.issuer;
-      if (issuer?.kind === 'principal') return issuer.principalId;
-      // The recovery key enrolls the first Owner's browsers.
-      if (issuer?.kind === 'root') return registry.userId;
-      current = issuer?.kind === 'device' ? issuer.deviceId : null;
-    }
-    return null;
-  }
-
   /** A browser or client grant that verifies now, through its whole issuer chain; one anchored on a principal also needs
    * that principal to be an active bot with a sponsor (`anchorRefusal`). */
   device(deviceId: string, now: number): VerifiedDevice | null {
