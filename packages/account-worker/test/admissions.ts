@@ -10,7 +10,7 @@ import { turnActors, type TurnActors } from '../src/turn-starters.js';
 const stamp = '2026-01-01T00:00:00.000Z';
 
 /** The turns of a runtime where no prompt was recorded: every request runs as the system. */
-export const noTurns: TurnActors = { admitted: async () => null, started: async (_conversation, _request, actor) => actor };
+export const noTurns: TurnActors = { admitted: async () => null, started: async (_conversation, _request, actor) => actor, entered: () => {} };
 /** `turns` in a workspace all their people hold. */
 export const heldByAll = (turns: TurnActors): TurnActors => ({ ...turns, started: noTurns.started });
 

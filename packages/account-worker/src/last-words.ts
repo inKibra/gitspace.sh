@@ -1,0 +1,25 @@
+import { WORKSPACE_WORDS_MAX, type WorkspaceWords } from '@gitspace/protocol/account-directory';
+import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
+import type { RuntimeSnapshot } from '@gitspace/protocol-runtime';
+import { withoutChatAttachments } from '@gitspace/protocol-runtime/chat-attachments';
+
+/** A message is placed in its conversation a moment after its prompt was recorded, or when its turn comes. */
+const PLACED_MS = 1_000;
+
+/** What a person last wrote here themselves, not through an agent or a client of theirs, cut to one line: what the work
+ * is about, for whoever reads it in a list. `messages`: the main conversation's newest. Kept once found, since the
+ * conversation goes on; null while nobody has written. */
+export function lastWords(storage: DurableObjectStorage, messages: RuntimeSnapshot['conversations'][number]['messages']): WorkspaceWords | null {
+  const kept = storage.sql.exec<{ principal_id: string; text: string; at: number }>('SELECT principal_id,text,at FROM last_words WHERE id=1').toArray()[0];
+  const latest = storage.sql.exec<{ principal_id: string; at: number }>('SELECT principal_id,at FROM turn_prompts WHERE via IS NULL AND principal_id<>? ORDER BY at DESC LIMIT 1', SYSTEM_ACTOR).toArray()[0];
+  if (latest && latest.at !== kept?.at) {
+    const message = messages.find(({ role, createdAt }) => role === 'user' && Date.parse(createdAt) >= latest.at - PLACED_MS);
+    // What a message carries beside the words (chosen answers, comments, files) stands after them.
+    const text = withoutChatAttachments(message?.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n') ?? '').split('\n~~~')[0]?.replace(/\s+/gu, ' ').trim().slice(0, WORKSPACE_WORDS_MAX);
+    if (text) {
+      storage.sql.exec('INSERT OR REPLACE INTO last_words(id,principal_id,text,at) VALUES(1,?,?,?)', latest.principal_id, text, latest.at);
+      return { by: latest.principal_id, text };
+    }
+  }
+  return kept ? { by: kept.principal_id, text: kept.text } : null;
+}

@@ -5,7 +5,6 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AskForReviewLine } from './AskForReview.js';
-import { TookMessageContext } from './board/waits-context.js';
 import { HandleRequestsMenu } from './handle-requests.js';
 import { HandleContext, type HandleApi } from './handle.js';
 import { InboxSourcesContext } from './inbox/data.js';
@@ -17,7 +16,7 @@ import { SynchronizationOwner } from './synchronization.js';
 import { SynchronizationContext } from './SynchronizationProvider.js';
 import { workspaceStatuses } from './workspace-statuses.js';
 
-const calls = vi.hoisted(() => ({ get: vi.fn(), ask: vi.fn(), mark: vi.fn(), since: vi.fn(), owners: vi.fn(), members: vi.fn(), takeOver: vi.fn(), updateBase: vi.fn() })), took = vi.fn(), look = vi.fn(), include = vi.fn(async () => undefined);
+const calls = vi.hoisted(() => ({ get: vi.fn(), ask: vi.fn(), mark: vi.fn(), since: vi.fn(), owners: vi.fn(), members: vi.fn(), takeOver: vi.fn(), updateBase: vi.fn() })), look = vi.fn(), include = vi.fn(async () => undefined);
 vi.mock('./rpc-client.js', async (original) => ({ ...await original<object>(), rpcClient: { workspace: { handle: { takeOver: calls.takeOver, read: async () => ({ status: 'ok', value: { requests: [] } }) }, review: { get: calls.get, ask: calls.ask, mark: calls.mark, since: calls.since, owners: calls.owners } }, projects: { members: { list: calls.members } } } }));
 /** What the viewer's role may do, as the directory says it; `changed` sends it anew. */
 const directory = vi.hoisted(() => ({ may: ['workspace.takeover', 'phase.review'], project: {} as object, changed: (): void => undefined }));
@@ -84,14 +83,14 @@ async function show(viewer: string, now: WorkspaceReview, { phase = 'review', wa
   calls.get.mockResolvedValue(ok(now));
   workspaceStatuses.receive({ type: 'status', projectId: 'storefront', workspaceId: 'prices', status: idle, holders: [holder] });
   const sources: InboxSources = {
-    rows: [{ projectId: 'storefront', workspaceId: 'prices', status: { ...idle, sync: { ...idle.sync } }, preview: null, waiting: { items: [], more: 0 }, goal: null, since }], directory: null, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer, managesStorage: false,
+    rows: [{ projectId: 'storefront', workspaceId: 'prices', status: { ...idle, sync: { ...idle.sync } }, preview: null, waiting: { items: [], more: 0 }, goal: null, asked: null, guide: null, since }], directory: null, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer, managesStorage: false,
     needsYou: { items: [], notices: [], settings: [], unread: [] }, waits: null, reviews: waits, sponsors: new Map(),
   };
-  await act(async () => root.render(<SynchronizationContext.Provider value={owner}><HandleContext.Provider value={handleApi(viewer)}><InboxSourcesContext.Provider value={sources}><TookMessageContext.Provider value={took}><ReviewNavigation.Provider value={look}><WorkspaceNotes.Provider value={{ include } as unknown as WorkspaceNotesValue}><StackToasts>
+  await act(async () => root.render(<SynchronizationContext.Provider value={owner}><HandleContext.Provider value={handleApi(viewer)}><InboxSourcesContext.Provider value={sources}><ReviewNavigation.Provider value={look}><WorkspaceNotes.Provider value={{ include } as unknown as WorkspaceNotesValue}><StackToasts>
     <HandleRequestsMenu projectId="storefront" projectName="Storefront" workspaceId="prices" workspaceName="Prices" phase={phase} />
     <ReviewStrip projectId="storefront" workspaceId="prices" phase={phase} />
     <AskForReviewLine projectId="storefront" workspaceId="prices" phase={phase} />
-  </StackToasts></WorkspaceNotes.Provider></ReviewNavigation.Provider></TookMessageContext.Provider></InboxSourcesContext.Provider></HandleContext.Provider></SynchronizationContext.Provider>));
+  </StackToasts></WorkspaceNotes.Provider></ReviewNavigation.Provider></InboxSourcesContext.Provider></HandleContext.Provider></SynchronizationContext.Provider>));
 }
 
 it('lets a holder ask people by name, and says what is not part of it', async () => {
@@ -200,7 +199,6 @@ it('says LGTM only on Send, then goes on to what waits next', async () => {
   calls.get.mockResolvedValue(ok(review([person('theo', { said: said('lgtm') })])));
   await click('Send LGTM');
   expect(calls.mark).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'prices', version: 1, decision: 'lgtm', note: null });
-  expect(took).toHaveBeenCalledExactlyOnceWith('prices');
   // Everybody asked has answered, and work goes on.
   expect(strip()).toBeNull();
 });

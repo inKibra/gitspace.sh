@@ -7,6 +7,8 @@ import type { BlockState } from '../blocks/BlockActions.js';
 import { StandaloneComposer as Composer } from '../Composer.js';
 import type { GitSpaceShellProps, SessionControlsProps } from '../GitSpaceShell.js';
 import { ComposerStagingProvider, useComposerStaging, workspaceBlockActions, type ComposerStaging } from './staging.js';
+import type { StagedComment } from '@gitspace/protocol-runtime/comments';
+import { CommentLayerProvider } from '../comments/CommentLayer.js';
 import { QuestionCardsContext, type QuestionCards } from '../QuestionCards.js';
 import { SessionControlSchema, type RuntimeSessionCommand } from '@gitspace/protocol-runtime/session-controls';
 
@@ -248,4 +250,21 @@ it('says the same of an answer that waited in the page because nobody holds the 
   expect(note()).toBe('The agent withdrew this question. Your answer “Merge” to “Merge it?” is no longer in your message.');
   await act(async () => { container.querySelector<HTMLButtonElement>('button[aria-label="Hide the note about Merge"]')!.click(); });
   expect([note(), request.mock.calls]).toEqual([undefined, []]);
+});
+
+it('sends what stood in the message box when Send was pressed: what a co-holder adds or changes while it is on its way waits for the next message', async () => {
+  const onSend = vi.fn<NonNullable<GitSpaceShellProps['onSend']>>(async () => undefined);
+  const going = Promise.withResolvers<void>();
+  const comment = (id: string, note: string): StagedComment => ({ id, note, by: 'Theo', anchor: { document: { kind: 'repo', path: 'src/oven.ts', commit: 'c'.repeat(40) }, target: { kind: 'entity', ref: 'repo' }, quote: 'oven.ts' }, stagedAt: '2026-12-27T08:00:00.000Z', deviceId: null });
+  const show = (staged: readonly StagedComment[]) => act(() => root.render(<CommentLayerProvider conversationId="main" document={{ staged, lookupRevision: 0, window: null }} rows={[]} request={async () => { throw new Error('no request expected'); }}>
+    <ComposerStagingProvider take={() => going.promise}><Probe /><Composer workspace={verticalSliceFixture.workspace} running={false} pending={false} onSend={onSend} /></ComposerStagingProvider>
+  </CommentLayerProvider>));
+  await show([comment('cm-000000000001', 'Bake it longer')]);
+  expect(chips()).toEqual(['Comment Bake it longer']);
+  await type('Do this');
+  await send();
+  await show([comment('cm-000000000001', 'Bake it longer and deploy'), comment('cm-000000000002', 'Delete the old menu')]);
+  await act(async () => { going.resolve(); });
+  for (let turn = 0; turn < 5; turn += 1) await act(async () => {});
+  expect(onSend.mock.calls.map((call) => call[4])).toEqual([[{ id: 'cm-000000000001', note: 'Bake it longer' }]]);
 });

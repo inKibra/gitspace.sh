@@ -49,6 +49,7 @@ import { machineProfileCloudProcedures } from './account-machine-profiles-rpc.js
 import { scriptCloudProcedures } from './account-scripts-rpc.js';
 import { slackCloudProcedures } from './account-slack-rpc.js';
 import { assistantCloudProcedures } from './account-assistant-rpc.js';
+import { chatCloudProcedures } from './account-chat-rpc.js';
 import { storageIncidentProcedures } from './storage-quarantine.js';
 import { createCloudProject, projectOperationView, readCloudSpaceView } from './cloud-project.js';
 import { readCloudStackStatus } from './cloud-stack-status.js';
@@ -399,7 +400,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
   });
   const createProject = server.implement(createProjectContract).handler(async ({ input, errors }) => {
     try {
-      const { project, operation } = await createCloudProject(env, userId, input);
+      const { project, operation } = await createCloudProject(env, userId, principalId, input);
       // Whoever creates a project leads it (TEAMS-DESIGN Q13); an Owner already leads every project.
       if (accountRole !== 'owner') await projectIndex.putProjectMember({ projectId: project.id, principalId, roleId: 'lead', joinedVia: 'direct', addedBy: principalId });
       return ok({
@@ -679,7 +680,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
     storageIncidents: storageIncidentProcedures(env, viewer),
     github: githubCloudProcedures(env, viewer),
     slack: slackCloudProcedures(env, principalId, currentDevice),
-    assistant: assistantCloudProcedures(env, deviceId, viewer),
+    assistant: { ...assistantCloudProcedures(env, deviceId, viewer), chat: chatCloudProcedures(env, viewer, currentDevice) },
     ghost: { ask: ghostAsk },
     mcp: { ...configuration.mcp, composio: { ...configuration.mcp.composio, setup: { get: getComposio, put: setComposio, delete: deleteComposio } } },
     inspector: inspectorCloudProcedures(env, userId, viewer, currentDevice),

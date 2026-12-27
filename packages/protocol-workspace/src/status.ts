@@ -6,13 +6,27 @@ export type WorkspaceStatusColor = z.infer<typeof WorkspaceStatusColorSchema>;
 
 const count = z.number().int().nonnegative();
 
+/** Characters of what a workspace's status says still runs. */
+export const RUNS_NAME_MAX = 80;
+/** What an agent left running when its turn ended, and goes on from by itself: a command (the first line of it) or a
+ * subagent (its name), the oldest of them. `since`: when it was started, a subagent when it was last given work; null
+ * where that isn't known. `more`: how many others run beside it. */
+export const WorkspaceRunsSchema = z.object({ kind: z.enum(['command', 'agent']), name: z.string().max(RUNS_NAME_MAX), since: z.iso.datetime().nullable(), more: count });
+export type WorkspaceRuns = z.infer<typeof WorkspaceRunsSchema>;
+/** What still runs, in words. */
+export function runsText({ kind, name, more }: Pick<WorkspaceRuns, 'kind' | 'name' | 'more'>): string {
+  return `Runs: ${name}${kind === 'agent' ? ' (subagent)' : ''}${more ? ` and ${more} more` : ''}`;
+}
+
 /** The one status summary of a workspace. Its workspace object computes it from live state, publishes it in the
  * `gitspace.status` document and stores it where listings read it; every surface shows it as is. */
 export const WorkspaceStatusSummarySchema = z.object({
   /** Red when an agent failed; orange when a question, an approval or a sync conflict needs a person; green while a task
-   * runs; blue when the agents finished and it is a person's turn; dim when nothing was reported. `workspaceState`
-   * (`@gitspace/protocol-runtime`) names what each says. */
+   * runs, or a command the agent left running (`runs`); blue when the agents finished and it is a person's turn; dim when
+   * nothing was reported. `workspaceState` (`@gitspace/protocol-runtime`) names what each says. */
   primaryColor: WorkspaceStatusColorSchema,
+  /** Only while green with the main agent's turn over; absent in rows stored before it. */
+  runs: WorkspaceRunsSchema.optional(),
   /** Agents by state: green has a live task, blue finished its turn, orange waits for an answer or an approval, red
    * failed. */
   agents: z.object({ green: count, blue: count, orange: count, red: count }),
@@ -56,7 +70,8 @@ export type WaitingAutomation = z.infer<typeof WaitingAutomationSchema>;
  * One open item of a workspace, as its report carries it. `key`: the question's id, or the problem's stable key.
  * `ask`: an agent's question (`automation`: asked in a turn no person started); `plan`: a proposed plan; `approval`: a
  * permission prompt (a machine attach, the project agent's batch); `lifecycle-approval`: an `environment` run waiting on
- * scripts (up to 4 named, `more` the rest); `script`: version `n` of an approved script a `script submit` call left
+ * scripts (up to 4 named, `more` the rest), or with `machineId` that machine's setup, which nobody's turn asked about and
+ * which goes on once they are approved; `script`: version `n` of an approved script a `script submit` call left
  * waiting for approval; `takeover`, `secure-input`, `mcp-elicitation`: cards answered in the workspace; `failed`: the
  * main conversation's last model request failed (`title` is the error); `setup-failed`: a machine's setup step failed,
  * with its run and the error's last line; `conflict`: conflicted paths in the cloud working copy.
@@ -65,7 +80,7 @@ export const WaitingItemSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('ask'), ...waitingBase, conversation: WaitingConversationSchema, choices: WaitingChoicesSchema, automation: WaitingAutomationSchema.optional() }),
   z.object({ kind: z.literal('plan'), ...waitingBase, conversation: WaitingConversationSchema, choices: WaitingChoicesSchema }),
   z.object({ kind: z.literal('approval'), ...waitingBase, conversation: WaitingConversationSchema, choices: WaitingChoicesSchema }),
-  z.object({ kind: z.literal('lifecycle-approval'), ...waitingBase, conversation: WaitingConversationSchema, phase: z.string().max(40), scripts: z.array(WaitingScriptSchema).max(4), more: count }),
+  z.object({ kind: z.literal('lifecycle-approval'), ...waitingBase, conversation: WaitingConversationSchema, phase: z.string().max(40), scripts: z.array(WaitingScriptSchema).max(4), more: count, machineId: z.string().min(1).max(128).optional() }),
   z.object({ kind: z.literal('script'), ...waitingBase, conversation: WaitingConversationSchema, scriptId: z.string().min(1).max(512), n: z.number().int().positive(), name: z.string().max(80) }),
   z.object({ kind: z.literal('takeover'), ...waitingBase, conversation: WaitingConversationSchema }),
   z.object({ kind: z.literal('secure-input'), ...waitingBase, conversation: WaitingConversationSchema }),
@@ -84,10 +99,10 @@ export const emptyWaiting: WorkspaceWaiting = { items: [], more: 0 };
  * 200 characters, and the whole prompt's length. */
 export type WorkspaceQuestionHead = { kind: 'ask' | 'approval'; prompt: string; characters: number };
 
-/** An open question or approval of one of the workspace's conversations. */
+/** An open question or approval of one of the workspace's conversations; a machine's setup is asked by none. */
 export type AskedItem = Exclude<Extract<WaitingItem, { conversation: unknown }>, { kind: 'failed' }>;
 function isAsked(item: WaitingItem): item is AskedItem {
-  return 'conversation' in item && item.kind !== 'failed';
+  return 'conversation' in item && item.kind !== 'failed' && !(item.kind === 'lifecycle-approval' && item.machineId !== undefined);
 }
 
 /** The open question or approval a workspace waits on: the main conversation's oldest, else a subagent's. */

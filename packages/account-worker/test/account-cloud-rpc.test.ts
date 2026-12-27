@@ -130,11 +130,11 @@ describe('cloud lifecycle inspection and explicit authorization', () => {
       if (parsed.success) messages.push(parsed.data);
     });
     socket.accept();
-    await vi.waitFor(() => expect(messages).toEqual([{ type: 'statuses', rows: expect.arrayContaining([{ projectId, workspaceId: spaceId, status: idle, preview: null, waiting: none, goal: null, since: expect.any(String) }]) }]));
+    await vi.waitFor(() => expect(messages).toEqual([{ type: 'statuses', rows: expect.arrayContaining([{ projectId, workspaceId: spaceId, status: idle, preview: null, waiting: none, goal: null, asked: null, guide: null, since: expect.any(String) }]) }]));
     const working = { ...idle, primaryColor: 'green' as const, agents: { green: 1, blue: 0, orange: 0, red: 0 } };
     await index.setWorkspaceStatus({ projectId, workspaceId: spaceId, status: working, waiting: none, lastReply: null, cursor: 2 });
     await index.setWorkspaceStatus({ projectId, workspaceId: spaceId, status: working, waiting: none, lastReply: null, cursor: 3 });
-    await vi.waitFor(() => expect(messages.slice(1)).toEqual([{ type: 'status', projectId, workspaceId: spaceId, status: working, preview: null, waiting: none, goal: null, since: expect.any(String) }]));
+    await vi.waitFor(() => expect(messages.slice(1)).toEqual([{ type: 'status', projectId, workspaceId: spaceId, status: working, preview: null, waiting: none, goal: null, asked: null, guide: null, since: expect.any(String) }]));
     // A turn's end and its last message, sent a moment apart, arrive out of order: the older send is dropped.
     await index.setWorkspaceStatus({ projectId, workspaceId: spaceId, status: idle, preview: 'Done. · Timeline: Deploy', waiting: none, lastReply: 'Done.', lastReplySource: { conversationId: '1', ordinal: 5120, characters: 5 }, cursor: 5 });
     await index.setWorkspaceStatus({ projectId, workspaceId: spaceId, status: working, waiting: none, lastReply: 'Done.', cursor: 4 });
@@ -143,9 +143,9 @@ describe('cloud lifecycle inspection and explicit authorization', () => {
     // A new last message with the status unchanged sends its preview.
     await index.setWorkspaceStatus({ projectId, workspaceId: spaceId, status: idle, preview: 'Rolled back.', waiting: none, lastReply: 'Rolled back.', cursor: 6 });
     await vi.waitFor(() => expect(messages.slice(1)).toEqual([
-      { type: 'status', projectId, workspaceId: spaceId, status: working, preview: null, waiting: none, goal: null, since: expect.any(String) },
-      { type: 'status', projectId, workspaceId: spaceId, status: idle, preview: 'Done. · Timeline: Deploy', waiting: none, goal: null, since: expect.any(String) },
-      { type: 'status', projectId, workspaceId: spaceId, status: idle, preview: 'Rolled back.', waiting: none, goal: null, since: expect.any(String) },
+      { type: 'status', projectId, workspaceId: spaceId, status: working, preview: null, waiting: none, goal: null, asked: null, guide: null, since: expect.any(String) },
+      { type: 'status', projectId, workspaceId: spaceId, status: idle, preview: 'Done. · Timeline: Deploy', waiting: none, goal: null, asked: null, guide: null, since: expect.any(String) },
+      { type: 'status', projectId, workspaceId: spaceId, status: idle, preview: 'Rolled back.', waiting: none, goal: null, asked: null, guide: null, since: expect.any(String) },
     ]));
     socket.close();
   });
@@ -3694,7 +3694,7 @@ describe('team management', () => {
       expect(z.array(z.object({ name: z.string(), rule: RuleView })).parse(await value(engineer, 'secrets.list', { projectId }))).toEqual([{ name: 'DEPLOY_KEY', rule: { rule: leadsOnly, stored: true, revision: 1 } }]);
       // A Lead who is not an Admin never forbids the shell, alone or in a whole rule.
       expect((await call(lead, 'secrets.rule.set', { ...target, change: { kind: 'shellForbidden', forbidden: true } })).text).toContain('Your team role (Member) can\'t manage team secrets');
-      expect((await call(lead, 'secrets.rule.set', { ...target, change: { kind: 'rule', rule: { ...leadsOnly, delivery: { kind: 'scripts' }, shellForbidden: true } } }, await stepUp(lead, 'secret.rule.set', ['project', projectId, 'DEPLOY_KEY']))).text).toContain('Only Owners and Admins forbid or allow shell delivery');
+      expect((await call(lead, 'secrets.rule.set', { ...target, change: { kind: 'rule', rule: { ...leadsOnly, delivery: { kind: 'scripts' }, shellForbidden: true } } }, await stepUp(lead, 'secret.rule.set', ['project', projectId, 'DEPLOY_KEY']))).text).toContain('Only Owners and Admins forbid or allow unlocking a secret');
       expect(await ruleRows(from)).toEqual([[lead.principalId, projectId, 'DEPLOY_KEY', 'root']]);
     });
 
@@ -3709,8 +3709,8 @@ describe('team management', () => {
       expect((await call(admin, 'secrets.rule.set', forbid)).text).toContain('use your recovery key, to confirm this');
       expect(await value(admin, 'secrets.rule.set', forbid, await stepUp(admin, 'secret.rule.set', ['project', projectId, 'DEPLOY_KEY']))).toEqual({ rule: { ...shell, delivery: { kind: 'scripts' }, shellForbidden: true }, stored: true, revision: 2 });
       // The Lead keeps editing the rest of the rule; the shell stays forbidden.
-      expect((await call(lead, 'secrets.rule.set', { ...target, change: { kind: 'rule', rule: shell } }, await stepUp(lead, 'secret.rule.set', ['project', projectId, 'DEPLOY_KEY']))).text).toContain('Only Owners and Admins forbid or allow shell delivery');
-      expect((await call(lead, 'secrets.rule.set', { ...target, change: { kind: 'rule', rule: { ...shell, shellForbidden: true } } }, await stepUp(lead, 'secret.rule.set', ['project', projectId, 'DEPLOY_KEY']))).text).toContain('Shell delivery is forbidden for DEPLOY_KEY');
+      expect((await call(lead, 'secrets.rule.set', { ...target, change: { kind: 'rule', rule: shell } }, await stepUp(lead, 'secret.rule.set', ['project', projectId, 'DEPLOY_KEY']))).text).toContain('Only Owners and Admins forbid or allow unlocking a secret');
+      expect((await call(lead, 'secrets.rule.set', { ...target, change: { kind: 'rule', rule: { ...shell, shellForbidden: true } } }, await stepUp(lead, 'secret.rule.set', ['project', projectId, 'DEPLOY_KEY']))).text).toContain('Unlocking is forbidden for DEPLOY_KEY');
 
       const team = { scope: 'team', name: 'SHARED' };
       // Turned on in the project, it is for everyone there.
@@ -3785,7 +3785,7 @@ describe('team management', () => {
       expect((await call(lead, 'secrets.asks.rule.set', change)).text).toContain('use your recovery key, to confirm this');
       // A step-up for a project secret of the same name confirms nothing here.
       expect((await call(lead, 'secrets.asks.rule.set', change, await stepUp(lead, 'secret.rule.set', ['project', projectId, 'GITHUB_PASSWORD']))).text).toContain('issued for another action');
-      expect((await call(lead, 'secrets.asks.rule.set', { ...change, rule: { ...autofill, shellForbidden: true } }, await stepUp(lead, 'secret.rule.set', ['ask', projectId, 'GITHUB_PASSWORD']))).text).toContain('Only Owners and Admins forbid or allow shell delivery');
+      expect((await call(lead, 'secrets.asks.rule.set', { ...change, rule: { ...autofill, shellForbidden: true } }, await stepUp(lead, 'secret.rule.set', ['ask', projectId, 'GITHUB_PASSWORD']))).text).toContain('Only Owners and Admins forbid or allow unlocking a secret');
       expect(await value(lead, 'secrets.asks.rule.set', change, await stepUp(lead, 'secret.rule.set', ['ask', projectId, 'GITHUB_PASSWORD']))).toMatchObject({ ask: { name: 'GITHUB_PASSWORD', rule: autofill, updatedBy: lead.principalId }, cleared: 1 });
       expect(await value(engineer, 'secrets.asks.list', { projectId })).toMatchObject([{ name: 'GITHUB_PASSWORD', rule: autofill }]);
       // The Engineer's shell narrowing would widen an autofill rule, so their value reads the ask's; the Lead's scripts-only stays.

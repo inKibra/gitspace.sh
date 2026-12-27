@@ -212,6 +212,8 @@ describe('new visual document blocks (MediaCompare, MediaGallery, HtmlFrame, Ser
     const serviceIframe = container.querySelector('iframe[title="Order Sandbox"]');
     expect(container.querySelector('[aria-label="Sharing for sim.srv.test"]')).not.toBeNull();
     expect(serviceIframe?.getAttribute('src')).toBe('https://sim.srv.test/demo');
+    // The service's login counts only in a frame that says GitSpace loads it.
+    expect(serviceIframe?.getAttribute('referrerpolicy')).toBe('strict-origin');
   });
 
   it('opens a page of the drive in the viewer, ready to be commented on from Comment, and a repository\'s page over the chat', async () => {

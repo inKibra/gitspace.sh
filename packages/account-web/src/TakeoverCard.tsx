@@ -7,6 +7,13 @@ import { GitSpaceMarkdown } from './GitSpaceMarkdown.js';
 import { CLOSED_REASON, type QuestionCards } from './QuestionCards.js';
 import { ResourceNavigation } from './ResourceNavigation.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
+import { WATCH_REFRESH_MS, useTabPreview } from './RuntimeBrowserTab.js';
+
+/** The tab as it looks now, so one sees what to take over; nothing while the browser gives no picture. */
+function TabPicture({ card, cards }: { card: RuntimeTakeoverQuestion; cards: QuestionCards }) {
+  const { preview } = useTabPreview(card.groupId, card.targetId, cards.request, WATCH_REFRESH_MS), image = preview?.image;
+  return image ? <img className="w-full rounded-lg border border-border" src={`data:${image.mediaType};base64,${image.data}`} alt={`${card.title} as it looks now`} /> : null;
+}
 
 /**
  * An ask_takeover card (docs/APERTURE-DESIGN.md §7.2), in the look of the agent's questions: why the agent asks, the
@@ -47,6 +54,7 @@ export function TakeoverCard({ question, card, cards }: { question: RuntimeQuest
     </div>
     <div className={`flex flex-col gap-2 px-4 sm:px-5 ${open ? 'pb-1' : 'pb-3'}`}>
       <div className="text-[14px] leading-relaxed text-foreground"><GitSpaceMarkdown>{question.prompt}</GitSpaceMarkdown></div>
+      {open ? <TabPicture card={card} cards={cards} /> : null}
       <p className="flex min-w-0 items-center gap-1.5 text-caption text-muted-foreground" title={card.title}>
         {chrome ? <Monitor01 className="shrink-0" width={13} height={13} /> : <Cloud01 className="shrink-0" width={13} height={13} />}
         <span className="shrink-0 text-foreground">{card.browser}</span>

@@ -3,7 +3,7 @@ import { Harness, MemoryStorage, createRegistry, defineTask, defineExtension, ty
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { holdPhase } from './task-hold.test-support.js';
 import { createModels, createAssistantMessageEventStream, type Models, type Model, type Api, type AssistantMessage } from '@earendil-works/pi-ai';
-import { createConversationLifecycle, ConversationLifecycleDoc, type ConversationEvent } from './conversation-lifecycle.js';
+import { createConversationLifecycle, ConversationLifecycleDoc, type ConversationEvent, type OthersWords } from './conversation-lifecycle.js';
 import { DurableJobsDoc } from './jobs.js';
 import { AgentDefinitionContextDoc } from './subagent-state.js';
 import { SessionControlsDoc } from './session-controls.js';
@@ -23,8 +23,9 @@ async function until(done: () => boolean): Promise<void> {
 
 const context = BACKGROUND_CONTEXT;
 const model: Model<Api> = { id: 'lifecycle-fixture', name: 'Lifecycle fixture', provider: 'test', api: 'test', baseUrl: 'https://invalid.test', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100000, maxTokens: 1000 };
-/** `backgroundStopHeld`: the background task's abort waits for it, as a process stop its machine never confirms does. */
-async function fixture(storage: Storage = new MemoryStorage(), blocked = false, failFirst?: Promise<void>, backgroundStopHeld?: Promise<void>) {
+/** `backgroundStopHeld`: the background task's abort waits for it, as a process stop its machine never confirms does.
+ * `words`: what the host says of others' words. */
+async function fixture(storage: Storage = new MemoryStorage(), blocked = false, failFirst?: Promise<void>, backgroundStopHeld?: Promise<void>, words?: OthersWords) {
   const seen: string[] = [];
   const threeStarted = Promise.withResolvers<void>();
   let aborted = 0;
@@ -54,7 +55,7 @@ async function fixture(storage: Storage = new MemoryStorage(), blocked = false, 
     admitted.push({ requestId: input.requestId, ...(input.starter === undefined ? {} : { starter: input.starter }) });
     return { provider: 'test', modelId: model.id };
   };
-  const lifecycle = createConversationLifecycle({ harness, storage, admitInference, report: error => { reports.push(error); }, async configureModel(id, selected) { const conversation = await harness.conversation(id, context); if (!conversation) throw new Error('Missing fixture conversation'); await conversation.configure({ model: selected }, context); } });
+  const lifecycle = createConversationLifecycle({ harness, storage, admitInference, ...(words ? { words } : {}), report: error => { reports.push(error); }, async configureModel(id, selected) { const conversation = await harness.conversation(id, context); if (!conversation) throw new Error('Missing fixture conversation'); await conversation.configure({ model: selected }, context); } });
   return { harness, root, lifecycle, storage, seen, admitted, reports, aborted: () => aborted, backgroundAborted: () => backgroundAborted, threeStarted: threeStarted.promise };
 }
 
@@ -70,6 +71,39 @@ test('idle event delivery wakes inference with visible durable sender labels and
     expect(f.seen[0]).toContain('source=\\"Reviewer (child-1)\\"');
     const entries = await f.root.entries({}, 100, undefined, context);
     expect(entries.items.filter(entry => entry.kind === 'gitspace.agent-message').map(entry => entry.data)).toEqual([{ requestId: 'message-1', text: 'Boundary checked', sender: { id: 'child-1', name: 'Reviewer' } }]);
+  } finally { await f.harness.close(context); }
+});
+
+test('somebody else\'s words that wait for a turn to end are not returned to its wait, and go in apart from the turn\'s own events; otherwise they join and are recorded', async () => {
+  const entered: string[] = [];
+  let waits = true;
+  const f = await fixture(undefined, false, undefined, undefined, {
+    waits: async () => waits, foreign: async event => event.kind === 'page-comment', enter: async event => { entered.push(event.requestId); }, enterLine: async (_id, author) => { entered.push(author); }, promotionRefusal: async () => null,
+  });
+  try {
+    const id = String(f.root.id);
+    const comment = (requestId: string): ConversationEvent => ({ conversationId: id, requestId, kind: 'page-comment', sender: { id: 'thread', name: 'Sam' }, text: `Comment ${requestId}` });
+    const own: ConversationEvent = { conversationId: id, requestId: 'own', kind: 'command-completed', text: 'Tests passed' };
+    await f.lifecycle.enqueue(comment('one'));
+    await f.lifecycle.enqueue(own);
+    expect(await f.lifecycle.wait(id, { timeoutMs: 30_000 })).toEqual(own);
+    expect(await f.lifecycle.wait(id, { timeoutMs: 30_000 })).toEqual({ kind: 'message' });
+    expect(entered).toEqual([]);
+    // The turn ended: each side goes in as a message of its own.
+    await f.lifecycle.enqueue({ ...own, requestId: 'own-2' });
+    await f.lifecycle.recover();
+    await until(() => f.seen.length === 2);
+    await f.root.waitForIdle(context);
+    expect(f.admitted.map(item => item.requestId)).toEqual(['one', 'own-2']);
+    expect(entered).toEqual(['one']);
+    // With nothing to keep them from, they join.
+    waits = false;
+    await f.lifecycle.enqueue(comment('two'));
+    expect(await f.lifecycle.wait(id, { timeoutMs: 30_000 })).toEqual(comment('two'));
+    await f.lifecycle.line(id, { requestId: 'line', author: 'Menu', entry: 'gitspace.machine-notice', data: { source: 'Menu' }, text: 'Menu finished.' });
+    await f.lifecycle.line(id, { requestId: 'line', author: 'Menu', entry: 'gitspace.machine-notice', data: { source: 'Menu' }, text: 'Menu finished.' });
+    expect(entered).toEqual(['one', 'two', 'Menu']);
+    expect((await f.root.entries({}, 100, undefined, context)).items.filter(entry => entry.kind === 'gitspace.machine-notice')).toHaveLength(1);
   } finally { await f.harness.close(context); }
 });
 

@@ -4,7 +4,6 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { verticalSliceFixture } from './App.js';
 import { GitSpaceShell, type ProjectAgentView, type ProjectLifecycleView } from './GitSpaceShell.js';
-import { BoardBesideContext } from './board/beside.js';
 
 let root: Root;
 let container: HTMLDivElement;
@@ -74,31 +73,10 @@ it('shows the branch under the composer on sm and wider, titled, and copies it o
   expect(line.getAttribute('aria-label')).toBe(`Copied ${workspace.branch}`);
 });
 
-it('beside the board, the sidebar toggle folds the board back to the list and ✕ closes the workspace; elsewhere the toggle collapses the sidebar', async () => {
-  const onFold = vi.fn();
-  const onClose = vi.fn();
-  await act(() => root.render(<BoardBesideContext.Provider value={{ onFold, onClose }}><GitSpaceShell {...verticalSliceFixture} /></BoardBesideContext.Provider>));
-  const sidebarState = () => container.querySelector('[data-slot="sidebar"]')?.getAttribute('data-state');
-  expect(sidebarState()).toBe('expanded');
+it('collapses the sidebar with its toggle, and has room for one name on a phone', async () => {
+  await act(() => root.render(<GitSpaceShell {...verticalSliceFixture} />));
   await act(() => container.querySelector<HTMLButtonElement>('[data-sidebar="trigger"]')?.click());
-  expect(onFold).toHaveBeenCalledTimes(1);
-  expect(sidebarState()).toBe('expanded');
-  await act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Close workspace"]')?.click());
-  expect(onClose).toHaveBeenCalledTimes(1);
-
-  await act(() => root.render(<BoardBesideContext.Provider value={null}><GitSpaceShell {...verticalSliceFixture} /></BoardBesideContext.Provider>));
-  expect(container.querySelector('button[aria-label="Close workspace"]')).toBeNull();
-  await act(() => container.querySelector<HTMLButtonElement>('[data-sidebar="trigger"]')?.click());
-  expect(onFold).toHaveBeenCalledTimes(1);
-  expect(sidebarState()).toBe('collapsed');
-});
-
-it('on a phone, where nothing shows beside it, a workspace opened from the board keeps the toggle that opens the list, and its own name in the bar', async () => {
-  vi.stubGlobal('innerWidth', 390);
-  const onFold = vi.fn();
-  await act(() => root.render(<BoardBesideContext.Provider value={{ onFold, onClose: vi.fn() }}><GitSpaceShell {...verticalSliceFixture} /></BoardBesideContext.Provider>));
-  await act(() => container.querySelector<HTMLButtonElement>('[data-sidebar="trigger"]')?.click());
-  expect(onFold).not.toHaveBeenCalled();
+  expect(container.querySelector('[data-slot="sidebar"]')?.getAttribute('data-state')).toBe('collapsed');
   expect(container.querySelector('nav[aria-label="Location"] [title="GitSpace"]')?.className).toContain('max-sm:hidden');
 });
 

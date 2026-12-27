@@ -11,6 +11,7 @@ import { useSynchronizedResource } from './SynchronizationProvider.js';
 import { liveNotices, liveSource, liveTicks } from './live-notices.js';
 import { partMissing } from './on-demand.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
+import { SignInCards } from './SignInCards.js';
 import { useToasts } from './toasts.js';
 
 export type WorkspaceTerminalKind = 'user' | 'agent' | 'lifecycle' | 'service';
@@ -707,6 +708,7 @@ function MachineTerminals(props: WorkspaceTerminalsProps & { machine: WorkspaceT
         <code className="min-w-0 truncate font-mono text-foreground">{selected.command}</code>
         <span className="ml-auto shrink-0">Machine <span className="font-mono text-foreground">{selected.machineId}</span></span>
       </div>
+      <div className="min-h-0 overflow-y-auto px-3 empty:hidden"><SignInCards key={selected.name} workspaceId={spaceId} terminal={selected.name} /></div>
       <TerminalErrorBoundary resetKey={selected.id} onError={() => setError('Terminal display unavailable. Close and reopen to reconnect.')}><div className="flex min-h-0 flex-1 flex-col" key={selected.id}>{selected.protected ? <ProtectedTerminal spaceId={spaceId} machineId={machine.id} name={selected.name} running={isRunning(selected.state)} live={(name, after, signal) => props.live(machine.id, name, after, signal)} onData={sendInput} onDisconnect={() => { pendingInput.current.length = 0; }} onError={() => setError('Protected terminal display unavailable. Close and reopen to reconnect.')} /> : <HubGhosttyTerminal data={output?.data ?? ''} disabled={!isRunning(selected.state)} onData={sendInput} onError={(cause) => setError(cause.message)} />}</div></TerminalErrorBoundary>
     </> : <div className="flex min-h-0 flex-1 items-center justify-center p-6"><EmptyState icon={<TerminalSquare width={24} height={24} strokeWidth={1.5} />} title="No terminals" description={`Open a terminal on ${machine.label} in this workspace's checkout.`} action={newTerminal} /></div>}
   </section>;

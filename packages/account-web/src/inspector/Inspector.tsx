@@ -238,9 +238,10 @@ export function Inspector(props: InspectorProps) {
   const room = layout?.room ?? null;
   const whole = room?.whole ?? false;
   const tabs = useId();
-  const [view, setView] = useState<InspectorPermanentView>(props.initialView ?? 'goal');
+  const alone = layout?.alone;
+  const [view, setView] = useState<InspectorPermanentView>(alone ?? props.initialView ?? 'goal');
   const [agentSetupDirty, setAgentSetupDirty] = useState(false);
-  useEffect(() => { if (props.initialView) setView(props.initialView); }, [props.initialView]);
+  useEffect(() => { if (props.initialView && !alone) setView(props.initialView); }, [props.initialView, alone]);
   useEffect(() => { if (props.journalFocusSerial) setView('journal'); }, [props.journalFocusSerial]);
   // A workspace with an app opens on it, once its drive is read, unless somebody asked for another tab.
   const chose = useRef(false), hasApp = props.app !== undefined;
@@ -630,7 +631,7 @@ export function Inspector(props: InspectorProps) {
       case 'data': return props.data ?? <Placeholder>No values are left.</Placeholder>;
       case 'issues': return props.issues ? <IssuesView {...props.issues} /> : <Padded><EmptyState icon={ic(AlertCircle, 22)} title="Issues unavailable" description="This view has no workspace issues to show." /></Padded>;
       case 'usage': return <UsageView sessionId={props.usage.sessionId} report={props.usage.report} status={props.usage.status} error={props.usage.error} onLoad={props.usage.load} onRefresh={props.usage.refresh} providerUsage={props.usage.providerUsage} />;
-      case 'guide': return <>{props.scope?.kind === 'workspace' && !props.scope.closedAt ? <AskForReviewLine projectId={props.scope.projectId} workspaceId={props.scope.id} phase={props.scope.phase} /> : null}<ChangeGuideSurface
+      case 'guide': return <>{props.scope?.kind === 'workspace' && !props.scope.closedAt && !alone ? <AskForReviewLine projectId={props.scope.projectId} workspaceId={props.scope.id} phase={props.scope.phase} /> : null}<ChangeGuideSurface
         guide={props.overview.changeGuide}
         reviewerId={props.reviewerId}
         review={{
@@ -686,6 +687,11 @@ export function Inspector(props: InspectorProps) {
       ? <div role="tabpanel" id={`${tabs}-panel-${index}`} aria-labelledby={`${tabs}-tab-${index}`} hidden={view !== tab.id} className={view === tab.id ? 'flex min-h-0 flex-1 flex-col' : 'hidden'} key={tab.id}>{content}</div>
       : <TabsSubtlePanel idPrefix={tabs} index={index} selectedIndex={tabIndex} className="flex min-h-0 flex-1 flex-col" key={tab.id}>{content}</TabsSubtlePanel>;
   });
+  // In a line the part takes the height it needs; a file or a list opened from it has the window's.
+  if (alone) return <ResourceNavigation.Provider value={openResource}><RuntimeAvailability.Provider value={runtimeAvailable}><div data-inspector-alone={alone} aria-label="Workspace Inspector" className={`flex min-w-0 flex-col ${view === alone && alone !== 'files' ? '' : 'h-[70dvh] min-h-0'}`}>
+    {view === alone ? null : <Button variant="ghost" size="compact" className="mb-1 shrink-0 self-start" onClick={() => setView(alone)}><ArrowLeft width={14} height={14} strokeWidth={1.5} />Back</Button>}
+    {body}
+  </div></RuntimeAvailability.Provider></ResourceNavigation.Provider>;
   return <ResourceNavigation.Provider value={openResource}><RuntimeAvailability.Provider value={runtimeAvailable}><div className={`flex h-full min-h-0 flex-col ${full ? 'bg-background' : 'bg-surface-2'}`} aria-label="Workspace Inspector" data-inspector-layout={full ? 'full' : 'side'}>
     {!runtimeAvailable && !whole ? <p className="px-4 pt-3 text-caption text-muted-foreground">Cloud Inspector · Saved records. Live files, processes, terminals, and services are unavailable.</p> : null}
     {props.waitingScripts?.length && !whole ? <WaitingScripts scripts={props.waitingScripts} /> : null}

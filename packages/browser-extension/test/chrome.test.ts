@@ -73,7 +73,7 @@ describe('turning GitSpace off and on in this Chrome', () => {
     expect(chrome.sockets.length).toBe(opened);
 
     expect(await chrome.popup({ setEnabled: { enabled: true } })).toMatchObject({ enabled: true, connection: 'connecting' });
-    expect(chrome.sockets.length).toBe(opened + 1);
+    await chrome.waitFor(() => chrome.sockets.length === opened + 1);
     expect(chrome.local.has('enabled')).toBe(false);
   });
 
@@ -86,7 +86,7 @@ describe('turning GitSpace off and on in this Chrome', () => {
     expect(chrome.alarms.get('relay-enable')).toEqual({ when: reenableAt });
     const opened = chrome.sockets.length;
     await chrome.alarm('relay-enable');
-    expect(chrome.sockets.length).toBe(opened + 1);
+    await chrome.waitFor(() => chrome.sockets.length === opened + 1);
     expect(await chrome.popup({ popupState: true })).toMatchObject({ enabled: true, reenableAt: null });
   });
 

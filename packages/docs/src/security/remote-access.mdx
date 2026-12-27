@@ -25,6 +25,8 @@ A passkey is a WebAuthn credential bound to the account host, requiring user ver
 
 Passkey sign-in on a new browser: GitSpace issues an invitation naming the new browser's device key, valid two minutes, and the passkey signs its hash. The registration and the assertion travel in the device grant, so every verifier, including machines, checks the passkey's signature itself. GitSpace's servers hold no key that can mint a device.
 
+[**Joining with GitHub**](/teams#join-with-github) needs no such key either. Someone who joins makes their passkey first, and the next open browser of an Owner or Admin signs its registration, for this team's address only, as a new Member's. It signs only for an organization an Owner or Admin let in: whoever does so signs that with their browser, and every other browser checks the signature up to the account root before it signs for anybody. Within such an organization the browsers sign without asking, for whoever your account's Worker says GitHub answered for. So while joining is on, you trust the Worker's code with who gets in as a Member. Leave joining off if every new person should take a click.
+
 Sensitive actions take a step-up: a passkey assertion over a one-time challenge naming the exact action and its targets, for one browser, expiring after two minutes. Enrolling or revoking a passkey, creating a browser invitation link, and opening or answering a secure-input request need one. The recovery key can sign the same challenge instead. Revoking a passkey stops its sign-ins and step-ups; browsers it already connected stay until revoked. See `docs/PASSKEYS-DESIGN.md` in the repository.
 
 ## Machine identity
@@ -42,6 +44,8 @@ Account creation or recovery in the web page creates a short-lived signed browse
 Browser RPC requests are signed. Verification binds a request to the enrolled device and detects changes to the signed request.
 
 Private workspace-service browser sessions require `rpc.write`, not just `rpc.read`. The Worker checks that authority when approving access and when validating an existing session. A signed tunnel request may come from a user-, project-, or workspace-scoped device; admission verifies the actual method and body without granting downstream RPC capabilities.
+
+A service's login is a cookie on the service's own hostname, never forwarded to the app. A frame inside GitSpace has one of its own (`SameSite=None`, `Partitioned`), apart from the one a tab has. Browsers separate it by site only, so the Worker accepts it only when the service's own page asks, or when a page of this account loads the frame (`Sec-Fetch-Site`, `Origin`, `Referer`). GitSpace sets no rule about who may embed a service; that is the app's to say.
 
 Device-signed tunnel uploads must declare `Content-Length`, capped at 64 MiB. The signed header includes the body SHA-256. Authentication checks the signature, timestamp, and current device authority before reading the body. The relay streams the upload and verifies its length and digest before sending normal EOF. A mismatch aborts the request, but cannot undo bytes already delivered to the service.
 

@@ -103,7 +103,7 @@ it('shows a holder the current turn\'s notes collapsed, and Include stages a chi
   const edited = note('note-1', 'principal-jules', 'Use the slot holds table', { state: 'included', decidedBy: 'principal-maya', includedText: 'Use slot_holds, not bookings' });
   calls.include.mockResolvedValueOnce({ status: 'ok', value: { note: edited, writer: 'Jules Park' } });
   const sent: ShownNote[][] = [];
-  await act(async () => { await staging?.deliver('Go ahead', async (_message, _decisions, _comments, _answers, notes) => { sent.push([...notes]); }); });
+  await act(async () => { if (staging) await staging.deliver('Go ahead', staging.carries(), async (_message, _decisions, _comments, _answers, notes) => { sent.push([...notes]); }); });
   expect(calls.include).toHaveBeenLastCalledWith({ workspaceId: 'w-holds', noteId: 'note-1', text: 'Use slot_holds, not bookings' });
   expect(sent).toEqual([[{ noteId: 'note-1', text: 'Use slot_holds, not bookings', writer: 'Jules Park', anchor: null }]]);
 });

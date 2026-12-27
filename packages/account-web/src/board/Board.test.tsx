@@ -8,15 +8,11 @@ import { AppSidebar, type AppSidebarProps, type SidebarProject, type SidebarWork
 import { navigateProductUrl, productRouteFromLocation } from '../routes.js';
 import type { GraphRelations } from '../sidebar/project-graph.js';
 
-// What waits is listed in Waits.test.tsx: here the board is its columns, without the list. The factory runs before the
-// file's static imports, so it loads React itself.
+// The Inbox has its own tests (inbox/). The factory runs before the file's static imports, so it loads React itself.
 vi.mock('../inbox/index.js', async () => {
   const { createContext } = await import('react');
   return {
-    InboxSourcesContext: createContext({}),
-    // The rail's badge reads the Inbox's count, not the number of orange workspaces (3 in these rows).
-    useInboxCount: () => 7,
-    useWaitingSummary: () => null,
+    InboxSourcesContext: createContext({}), InboxButton: () => null, InboxPage: () => null, readOpenLine: () => null, useWaitingSummary: () => null,
   };
 });
 
@@ -31,11 +27,11 @@ function status(color: WorkspaceStatusColor) {
   return { primaryColor: color, agents: { green: color === 'green' ? 1 : 0, blue: 0, orange: color === 'orange' ? 1 : 0, red: color === 'red' ? 1 : 0 }, machines: { attached: 1, online: 1, ready: 1 }, sync: { conflicts: 0, problems: 0 } };
 }
 
-interface Spec { id: string; phase: WorkspacePhase; color: WorkspaceStatusColor; stackedOn?: string; dependsOn?: readonly string[]; stateSince?: string; waitingSince?: string }
+interface Spec { id: string; phase: WorkspacePhase; color: WorkspaceStatusColor; stackedOn?: string; dependsOn?: readonly string[]; stateSince?: string; waitingSince?: string; runs?: string }
 
 function project(id: string, name: string, specs: readonly Spec[]): SidebarProject {
   const workspaces: SidebarWorkspace[] = specs.map((spec) => ({ id: spec.id, projectId: id, name: spec.id, branch: `feature/${spec.id}`, closedAt: null, phase: spec.phase,
-    summary: { holder: { kind: 'cloud' }, closedAt: null, freshness: 'fresh', status: status(spec.color), preview: `${spec.id} is at work`,
+    summary: { holder: { kind: 'cloud' }, closedAt: null, freshness: 'fresh', status: { ...status(spec.color), ...(spec.runs ? { runs: { kind: 'command', name: spec.runs, since: null, more: 0 } } : {}) }, preview: `${spec.id} is at work`,
       stateSince: spec.stateSince ? new Date(spec.stateSince) : null, waitingSince: spec.waitingSince ? new Date(spec.waitingSince) : null } }));
   const relations = Object.fromEntries(specs.map((spec): [string, GraphRelations] => [spec.id, { dependsOn: spec.dependsOn ?? [], relatedTo: [], stackedOn: spec.stackedOn ?? null, position: null, aheadOfParent: null }]));
   return { id, name, lifecycle: 'active', workspaces, graph: { baseBranch: 'main', relations, pullRequests: {} } };
@@ -51,7 +47,7 @@ const PROJECTS: readonly SidebarProject[] = [
     { id: 'checkout', phase: 'ship', color: 'red' },
   ]),
   project('ledger', 'Ledger', [
-    { id: 'invoice-pdf', phase: 'code', color: 'green' },
+    { id: 'invoice-pdf', phase: 'code', color: 'green', runs: 'bun run render' },
     { id: 'bank-feed', phase: 'code', color: 'orange' },
   ]),
 ];
@@ -145,12 +141,12 @@ it('reflows the list into columns past the snap width, opens the board on releas
   await act(() => { edge.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: 600, clientY: 10, pointerId: 1 })); });
   // The list's grouping (Project here) is the columns'.
   expect(cards('crumb')).toContain('slot-holds');
-  expect(container.textContent).toContain('Release to show all work');
+  expect(container.textContent).toContain('Release to show the board');
   expect(location().pathname).toBe('/');
   await release(edge, 600);
   expect(location().pathname).toBe('/board');
-  // The workspace on screen stays open, beside the board.
-  expect(location().searchParams.get('workspace')).toBe('slot-holds');
+  // The board has the whole page; narrowing it leads back to the workspace that was open.
+  expect(location().searchParams.has('workspace')).toBe(false);
 
   panelWidth = 900;
   await drag(edge, 900, 400);
@@ -160,26 +156,10 @@ it('reflows the list into columns past the snap width, opens the board on releas
   expect(container.querySelector('[data-column]')).toBeNull();
 });
 
-it('closes the workspace beside the board when the divider is dragged to the window edge', async () => {
-  await show('/board?group=state&project=crumb&workspace=slot-holds');
-  panelWidth = 740;
-  const edge = container.querySelector('[data-sidebar-edge]');
-  if (!edge) throw new Error('No sidebar edge');
-  await drag(edge, 740, 1000);
-  await release(edge, 1000);
-  expect(location().pathname).toBe('/board');
-  expect(location().searchParams.get('workspace')).toBe('slot-holds');
-  await drag(edge, 740, 1400);
-  await release(edge, 1400);
-  expect(location().pathname).toBe('/board');
-  expect(location().searchParams.has('workspace')).toBe(false);
-  expect(location().searchParams.has('project')).toBe(false);
-});
-
-it('opens the board from the rail, which counts what needs you, and toggles it with B', async () => {
+it('opens the board from the rail, and toggles it with B', async () => {
   await show('/');
   const rail = container.querySelector<HTMLButtonElement>('[data-rail="board"]');
-  expect(rail?.getAttribute('aria-label')).toBe('Board, 7 need you');
+  expect(rail?.getAttribute('aria-label')).toBe('Board');
   await act(() => rail?.click());
   expect(location().pathname).toBe('/board');
   expect(container.querySelector('[data-rail="board"]')?.getAttribute('aria-current')).toBe('page');
@@ -205,6 +185,8 @@ it('puts each workspace in its grouping column with its stack whole under its he
   // The stacked workspace runs, but shows with its head, saying so; Running counts it.
   expect(column('needs-you').querySelector('[data-card="slot-picker-ui"]')?.textContent).toContain('Running · with its stack');
   expect(column('running').textContent).toMatch(/Running\s*2/u);
+  // A card says its agent's last words, or the command it left running.
+  expect([...container.querySelectorAll('[data-card="slot-holds"] [data-workspace-preview], [data-card="invoice-pdf"] [data-workspace-preview]')].map((line) => line.textContent)).toEqual(['slot-holds is at work', 'Runs: bun run render']);
 
   await show('/board?group=phase');
   expect(cards('plan')).toEqual(['loyalty-stamps']);
@@ -250,18 +232,11 @@ it('moves a card dragged to another Phase column, with Undo, and refuses a move 
   Reflect.deleteProperty(document, 'elementsFromPoint');
 });
 
-it('opens a card’s workspace beside the board, narrowing the board, and the whole board again once closed', async () => {
+it('has the whole page, and a card opens its workspace', async () => {
   await show('/board?group=state');
-  expect(container.querySelector<HTMLElement>('[data-slot="sidebar-wrapper"]')?.style.getPropertyValue('--sidebar-width')).toBe('1440px');
+  expect(container.querySelector<HTMLElement>('[data-slot="sidebar-wrapper"]')?.style.getPropertyValue('--sidebar-width')).toBe('100%');
   await act(() => container.querySelector<HTMLElement>('[data-card="bank-feed"]')?.click());
-  expect(location().pathname).toBe('/board');
-  expect(location().searchParams.get('project')).toBe('ledger');
-  expect(location().searchParams.get('workspace')).toBe('bank-feed');
-  expect(container.querySelector('[data-card="bank-feed"]')?.getAttribute('aria-current')).toBe('true');
-  expect(container.querySelector<HTMLElement>('[data-slot="sidebar-wrapper"]')?.style.getPropertyValue('--sidebar-width')).toBe('740px');
-  expect(onSelectWorkspace).not.toHaveBeenCalled();
-  await key('Escape');
-  expect(location().searchParams.has('workspace')).toBe(false);
+  expect(onSelectWorkspace).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'bank-feed', projectId: 'ledger' }));
 });
 
 it('keeps its grouping and project pick in the URL, and the list takes them on when it folds back', async () => {
@@ -280,9 +255,9 @@ it('keeps its grouping and project pick in the URL, and the list takes them on w
   expect(button('State').getAttribute('aria-pressed')).toBe('true');
   expect(container.textContent).toContain('Ledger');
   expect(container.textContent).not.toContain('Crumb');
-  // Opening the board again keeps the pick, and starts from what waits.
+  // Opening the board again keeps both.
   await key('b');
-  expect(location().searchParams.has('group')).toBe(false);
+  expect(location().searchParams.get('group')).toBe('state');
   expect(location().searchParams.get('projects')).toBe('ledger');
 });
 
@@ -293,11 +268,8 @@ it('returns from the whole board to the list with the last workspace opened, or 
   expect(location().pathname).toBe('/');
   expect(location().searchParams.get('workspace')).toBe('slot-holds');
 
-  await show('/board?group=state&project=ledger&workspace=bank-feed');
-  // Beside a workspace, its own header folds the board; the board has no Sidebar view.
-  expect([...document.querySelectorAll('button')].some((candidate) => candidate.getAttribute('aria-label') === 'Sidebar view')).toBe(false);
-  await key('Escape');
-  expect(location().searchParams.has('workspace')).toBe(false);
+  await show('/?project=ledger&workspace=bank-feed');
+  await key('b');
   await act(() => button('Sidebar view').click());
   expect(location().searchParams.get('project')).toBe('ledger');
   expect(location().searchParams.get('workspace')).toBe('bank-feed');

@@ -7,6 +7,7 @@
 // refused saying so until they decide. A person's own computer can read whatever reaches it and names whom it acts for
 // itself, so its owner must pass each secret's rule too (`machineOwner`).
 import type { PersonView } from '@gitspace/protocol/rpc-contract';
+import type { RuntimeScriptUnlocked } from '@gitspace/protocol-runtime/machine-controls';
 import { SPONSOR_REQUEST_TTL_MS } from '@gitspace/protocol/bots';
 import { HANDLE_ENFORCED_PEOPLE } from '@gitspace/protocol/teams';
 import { accountObject } from './account-objects.js';
@@ -110,6 +111,30 @@ export async function askSponsor(env: Env, accountId: string, input: { projectId
   return wait.refusal;
 }
 
+/** Unlocks login `name` with the values approved script run `runId` piped into `gitspace unlock` on machine `machineId`,
+ * for the person it runs as (`ProjectSecretsDO.unlockFromRun`): one who holds the workspace and did something in that run
+ * themselves, there or on a page its sign-in opened. A bot and a run nobody started unlock nothing, and neither does a run
+ * on somebody else's own computer. The audit row names the script, never a value. */
+export async function unlockFromScript(env: Env, accountId: string, input: { runId: string; principalId: string | null; machineId: string; machineOwner: string | null; projectId: string; workspaceId: string; attemptId: string; name: string; values: Readonly<Record<string, string>>; expiresAt: string }): Promise<RuntimeScriptUnlocked> {
+  const { principalId, name } = input, place = input.workspaceId === input.projectId ? null : input.workspaceId;
+  if (principalId === null) throw new Error(`Nobody started this run, so there is nobody to unlock ${name} for`);
+  const vault = accountObject(env.CREDENTIALS, accountId);
+  const people = await vault.teamPeople(), at = { principalId, projectId: input.projectId, workspaceId: place };
+  const [user, keeper, signedIn] = await Promise.all([
+    secretUserAmong(env, accountId, people, at), keeperAmong(env, accountId, people, { ...at, machineOwner: input.machineOwner }),
+    vault.signedInBy({ machineId: input.machineId, workspaceId: input.workspaceId, source: { kind: 'command', attemptId: input.attemptId } }, principalId),
+  ]);
+  if (keeper !== null) throw new Error(`${name} would be ${user.name}’s own, so it isn’t unlocked from ${keeper.name}’s computer`);
+  const { script, expiresAt, minutes } = await accountObject(env.PROJECT_SECRETS, accountId).unlockFromRun({
+    runId: input.runId, attemptId: input.attemptId, projectId: input.projectId, workspaceId: input.workspaceId, name, values: input.values, expiresAt: input.expiresAt, user, signedIn,
+  });
+  await vault.appendAccountAudit({
+    actor: principalId, via: null, viaDevice: input.machineId, action: 'secret.shell.open', subject: null, projectId: input.projectId, workspaceId: place,
+    detail: { name, scope: 'script', minutes: String(minutes), script },
+  });
+  return { person: user.name, expiresAt };
+}
+
 /** The values of a command's cleared shells `ids` (`ProjectSecretsDO.shellValues`), for `principalId`, whose shells
  * they are, in `projectId`'s workspace `workspaceId` (the project's id: its project space), pulled by machine
  * `machineId` for the command it was sent as `attemptId`. On someone else's own computer its owner must pass each
@@ -120,8 +145,21 @@ export async function deliverShellSecrets(env: Env, accountId: string, input: { 
   const at = { ...input, workspaceId: place };
   const [user, keeper] = await Promise.all([secretUserAmong(env, accountId, people, at), keeperAmong(env, accountId, people, at)]);
   const delivered = await accountObject(env.PROJECT_SECRETS, accountId).shellValues({ projectId: input.projectId, workspaceId: input.workspaceId, ids: input.ids, user, ...(keeper === null ? {} : { keeper }) });
-  await recordUses(env, accountId, { actor: { principalId: input.principalId, via: null, deviceId: input.machineId }, projectId: input.projectId, workspaceId: place, channel: 'shell', purpose: input.attemptId }, delivered);
+  // A login's variables are one use of it.
+  const uses = [...new Map(delivered.map((secret) => [secret.login ?? secret.name, { ...secret, name: secret.login ?? secret.name }])).values()];
+  await recordUses(env, accountId, { actor: { principalId: input.principalId, via: null, deviceId: input.machineId }, projectId: input.projectId, workspaceId: place, channel: 'shell', purpose: input.attemptId }, uses);
   return Object.fromEntries(delivered.map((secret) => [secret.name, secret.value]));
+}
+
+/** Whether each cleared shell `principalId` has open in `projectId` reaches their commands on machine `machineId` (null:
+ * no machine yet) in its workspace `workspaceId` (`ProjectSecretsDO.shellsReach`); none when they have none open. */
+export async function shellsReaching(env: Env, input: { principalId: string; projectId: string; workspaceId: string; machineId: string | null }): Promise<{ id: string; name: string; refused: string | null }[]> {
+  const library = accountObject(env.PROJECT_SECRETS, env.ACCOUNT_ID);
+  if ((await library.liveShells(input.projectId, input.principalId)).length === 0) return [];
+  const at = { principalId: input.principalId, projectId: input.projectId, workspaceId: input.workspaceId === input.projectId ? null : input.workspaceId };
+  const [people, machine] = await Promise.all([accountObject(env.CREDENTIALS, env.ACCOUNT_ID).teamPeople(), input.machineId === null ? null : accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).machineEntry(input.machineId)]);
+  const [user, keeper] = await Promise.all([secretUserAmong(env, env.ACCOUNT_ID, people, at), keeperAmong(env, env.ACCOUNT_ID, people, { ...at, machineOwner: machine?.owner ?? null })]);
+  return onEitherRelease<{ id: string; name: string; refused: string | null }[]>(async () => library.shellsReach({ projectId: input.projectId, workspaceId: input.workspaceId, user, ...(keeper === null ? {} : { keeper }) }), () => []);
 }
 
 /** The values of approved script run `runId`'s secrets (`ProjectSecretsDO.scriptRunValues`), for its person

@@ -383,7 +383,7 @@ describe('a proposed plan in a workspace conversation', () => {
     await mount([{ id: 'cm-0123456789ab', anchor: stagedComments[0]!.anchor, note: 'Refunds take the stamp back?', stagedAt: '2026-11-17T09:00:00.000Z', deviceId: 'browser' }]);
     expect([...container.querySelectorAll('[aria-label="Staged in your message"] > li')].map((chip) => chip.getAttribute('aria-label'))).toEqual(['Comment Refunds take the stamp back?']);
     await press(container.querySelector<HTMLButtonElement>('button[aria-label="Send"]') ?? undefined);
-    expect(onSend.mock.calls[0]?.[4]).toEqual(['cm-0123456789ab']);
+    expect(onSend.mock.calls[0]?.[4]).toEqual([{ id: 'cm-0123456789ab', note: 'Refunds take the stamp back?' }]);
     expect(answered).toEqual([]);
   });
 });

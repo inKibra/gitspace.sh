@@ -15,6 +15,7 @@ import { GitHubAppDO } from '../src/github-app.js';
 import worker from '../src/index.js';
 import { MachineRefusal, refusedThere } from '../src/machine-access.js';
 import type { SecretUser } from '../src/project-secrets.js';
+import { shellsReaching } from '../src/secret-delivery.js';
 import { hostnameServesWorkspace } from '../src/service-access.js';
 import { listComputers } from './machines.js';
 import { actAs } from './principals.js';
@@ -771,7 +772,7 @@ describe('a teammate’s command on someone’s laptop', () => {
     await secrets().putPersonal({ owner: env.ACCOUNT_ID, projectId: OVEN, name: 'OWN_LOGIN', value: 'maya-login' });
     await secrets().setAskRule({ projectId: OVEN, name: 'OWN_LOGIN', rule: { accountRoles: ['owner', 'admin'], projectRoles: [{ projectId: OVEN, roles: ['engineer'] }], whileHolding: true, delivery: { kind: 'shell', minutes: 15 }, shellForbidden: false }, roleIds: ['engineer'], updatedBy: env.ACCOUNT_ID });
     const maya: SecretUser = { actor: { principalId: env.ACCOUNT_ID, kind: 'person', accountRole: 'owner', projectRole: 'lead', holding: true, device: 'browser' }, name: 'Maya', roleIds: [], projectName: 'Oven Ops', roleNames: {} };
-    const shells = await secrets().openShells({ projectId: OVEN, workspaceId: TIMERS, names: ['SHARED', 'LEADS_ONLY', 'OWN_LOGIN'], minutes: 10, confirmedWith: null, user: maya });
+    const shells = await secrets().unlock({ projectId: OVEN, workspaceId: TIMERS, names: ['SHARED', 'LEADS_ONLY', 'OWN_LOGIN'], minutes: 10, confirmedWith: null, user: maya });
     const pull = async (machine: Machine) => {
       const place = await attach(machine, OVEN, TIMERS);
       const answers: Record<string, unknown> = {};
@@ -782,11 +783,11 @@ describe('a teammate’s command on someone’s laptop', () => {
       }
       return answers;
     };
-    expect(await pull('mina-laptop')).toMatchObject({
-      SHARED: { http: 200, value: { SHARED: 'SHARED-value' } },
-      LEADS_ONLY: { http: 400, message: expect.stringContaining('Mina’s computer gets only secrets Mina may use') },
-      OWN_LOGIN: { http: 400, message: 'OWN_LOGIN is Maya’s own, so it never goes to Mina’s computer' },
-    });
+    // What may not go to Mina's computer stays away, and the command runs without it.
+    expect(await pull('mina-laptop')).toMatchObject({ SHARED: { http: 200, value: { SHARED: 'SHARED-value' } }, LEADS_ONLY: { http: 200, value: {} }, OWN_LOGIN: { http: 200, value: {} } });
+    const reach = async (machineId: Machine) => Object.fromEntries((await shellsReaching(env, { principalId: env.ACCOUNT_ID, projectId: OVEN, workspaceId: TIMERS, machineId })).map((shell) => [shell.name, shell.refused]));
+    expect(await reach('mina-laptop')).toEqual({ SHARED: null, LEADS_ONLY: expect.stringContaining('Mina’s computer gets only secrets Mina may use'), OWN_LOGIN: 'OWN_LOGIN is Maya’s own, so it never goes to Mina’s computer' });
+    expect(await reach('team-mac')).toEqual({ SHARED: null, LEADS_ONLY: null, OWN_LOGIN: null });
     const everything = { SHARED: { http: 200 }, LEADS_ONLY: { http: 200, value: { LEADS_ONLY: 'LEADS_ONLY-value' } }, OWN_LOGIN: { http: 200, value: { OWN_LOGIN: 'maya-login' } } };
     expect(await pull('team-mac')).toMatchObject(everything);
     expect(await pull('maya-laptop')).toMatchObject(everything);

@@ -101,3 +101,17 @@ export async function githubRequest<T>(path: string, options: { method?: 'GET' |
   if (!parsed.success) throw new Error(`GitHub sent an unexpected answer (${method} ${response.status})`);
   return parsed.data;
 }
+
+const GraphqlAnswerSchema = z.object({ data: z.unknown(), errors: z.array(z.object({ type: z.string().optional(), message: z.string() })).optional() });
+/** GraphQL answers 200 to a request it refuses, with a type; these are the statuses REST gives for the same. */
+const GRAPHQL_STATUS: Readonly<Record<string, number>> = { NOT_FOUND: 404, FORBIDDEN: 403, INSUFFICIENT_SCOPES: 403, RATE_LIMITED: 429 };
+
+/** One GitHub GraphQL call, for what REST cannot do. Any error in the answer fails it. */
+export async function githubGraphql<T>(query: string, variables: Readonly<Record<string, string | number | null>>, options: { token: string; schema: z.ZodType<T> }): Promise<T> {
+  const answer = await githubRequest('/graphql', { method: 'POST', token: options.token, body: { query, variables }, schema: GraphqlAnswerSchema });
+  const error = answer.errors?.[0];
+  if (error) throw new GitHubApiError(GRAPHQL_STATUS[error.type ?? ''] ?? 422, `GitHub answered: ${error.message.slice(0, 200)}`);
+  const parsed = options.schema.safeParse(answer.data);
+  if (!parsed.success) throw new Error('GitHub sent an unexpected answer (GraphQL)');
+  return parsed.data;
+}
