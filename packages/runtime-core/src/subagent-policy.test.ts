@@ -22,6 +22,11 @@ test('a child uses only its own tools, the headless browser and the list of Chro
   expect(isSubagentToolCallAllowed('browser', { action: 'chromes' }, readOnly)).toBe(true);
   expect(isSubagentToolCallAllowed('agents', { op: 'send', to: 'parent', message: 'Result' }, readOnly)).toBe(true);
   expect(isSubagentToolCallAllowed('agents', { op: 'spawn', role: 'review', task: 'Nested' }, readOnly)).toBe(false);
+  // It reads what the workspace keeps; only one that may change things writes there.
+  const write = { method: 'write', changes: [{ name: 'ovens', value: 1, revision: 0 }] };
+  expect(isSubagentToolCallAllowed('space_data', { method: 'read', names: ['ovens'] }, readOnly)).toBe(true);
+  expect(isSubagentToolCallAllowed('space_data', write, readOnly)).toBe(false);
+  expect(isSubagentToolCallAllowed('space_data', write, [...readOnly, 'bash'])).toBe(true);
 });
 test('a child reads captures and replays one on the headless browser, but never on the user’s Chrome and never saves one as a skill', () => {
   const readOnly = [...SUBAGENT_READONLY_TOOLS], capture = '6f0c2a7e-1b2c-4d3e-8f90-a1b2c3d4e5f6';

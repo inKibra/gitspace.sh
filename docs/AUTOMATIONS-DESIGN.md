@@ -128,6 +128,20 @@ A script may read the board whatever starts it: `allow.board: 'read'` gives it `
 own project (id, name, phase, state, what each waits on, since when) and of no other. It is off unless granted and is
 shown on the approval card. A workspace's Space API cannot have it, since that answers whoever may call it.
 
+`allow.gitspace: { machines: 'read' }` gives it `ctx.gitspace.machines()` in the same way: GitSpace's own computers with
+their state, CPU, memory and disk, the team's and those of whoever switched the automation on. Everybody in the project
+sees what a script makes of them, so nobody else's own computers are among them.
+
+`allow.gitspace: { workspaces: { projects } }` gives it `ctx.gitspace.workspaces()`: the board's own rows, with goals,
+steps, holders and pull requests, and the first lines of the last messages where `lastMessages` is granted. It reads as
+whoever switched the automation on, by what they may see at that moment; when that is none of the projects any more, the
+run fails and says so, and writes nothing. Of any project but its own it gets names, phases and states only, again
+because everybody in the project sees what it makes of them. A Space API's script reads none of this. Its route in
+`allow.gitspace.show` answers each reader with what they may see themselves, and nobody but a person.
+
+A schedule whose script writes a workspace's values (`allow.data.write`) runs once as soon as it is switched on, then as
+planned: what shows the values would be empty until then.
+
 ## 5. Trust
 
 Outsiders' text must not reach an agent that has write tools, secrets or your machine.
@@ -139,7 +153,7 @@ Outsiders' text must not reach an agent that has write tools, secrets or your ma
 
 ## 5a. Agents and automations (decided 2026-10-27)
 
-- The project agent manages automations with its own tools (below). Workspace agents cannot: they link and unlink subjects, and ask the project agent for an automation. A workspace an automation started therefore cannot create automations. This is the rule `start` already follows (only the project agent starts workspaces).
+- The project agent manages automations with its own tools (below). A workspace's agent links and unlinks subjects, and may propose one kind of automation: a script that writes its own workspace's values and neither reaches another workspace nor writes to the drive. A person approves it like any other. For every other automation it asks the project agent, so a workspace an automation started cannot make a chain of them.
 - An automation the project agent creates is **Proposed**: it does nothing until a person switches it on. Its card names the agent, its reason and a link to the conversation. An agent's edit to an approved automation is a **Proposed change** beside it: the approved one goes on until a person uses the new version. Turning one off or deleting it needs no approval.
 - People act directly, through the web app or the GitSpace MCP server (decided 2026-10-27): the account operations `automations.list`, `create`, `update`, `delete`, `runNow`, `test` and `history` take effect at once, with no Proposed step, because an MCP client acts as the person who connected it. They replace `crons.*` in the account operations and as MCP tools (descriptions and annotations alongside the current ones in `packages/mcp-server`), and the `crons.*` tools are removed in the same cutover. The Proposed step applies only to agents running inside GitSpace.
 - Only people (the web app, MCP) change the trust list and the limits (concurrency, daily run cap, rounds per subject). Every automation runs under them, whoever made it.

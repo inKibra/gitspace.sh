@@ -58,7 +58,7 @@ export interface CardHandlers {
 
 
 /** Expandable Codemode Inspector inside an AutomationCard: auto-open for proposals, lazy-loads live channels & receipts. */
-function CodemodeAutomationDetails({ automation, busy, now }: { automation: AutomationView; busy: boolean; now: number }): ReactElement | null {
+function CodemodeAutomationDetails({ automation, project, busy, now }: { automation: AutomationView; project: AutomationsProject | undefined; busy: boolean; now: number }): ReactElement | null {
   const [open, setOpen] = useState(automation.proposal !== null);
   const [actionBusy, setActionBusy] = useState(false);
   const action = automation.action;
@@ -96,6 +96,7 @@ function CodemodeAutomationDetails({ automation, busy, now }: { automation: Auto
       onRefresh={loadLive ? refresh : undefined}
       onResetChannel={loadLive ? resetChannel : undefined}
       onFireTimer={loadLive ? fireTimer : undefined}
+      workspace={action.allow.data?.workspaceId === undefined ? undefined : workspaceLabel(project, automation.projectId, action.allow.data.workspaceId)}
     /> : null}
   </div>;
 }
@@ -135,7 +136,7 @@ export function AutomationCard({ automation, exceptions, index, project, bot, bu
         {automation.isDefault ? <Badge size="compact" color="gray">Default</Badge> : null}
       </span></CardTitle>
       <CardDescription><span className="flex flex-wrap items-center gap-1.5">
-        {proposal ? <><Badge size="compact" color="amber">{automation.changes ? 'Proposed change' : 'Proposed'}</Badge><span>by the project agent · {formatRelativeTime(proposal.proposedAt, now)}{automation.changes ? ` · ${automation.changes.name} goes on as it is until then` : ''}</span></>
+        {proposal ? <><Badge size="compact" color="amber">{automation.changes ? 'Proposed change' : 'Proposed'}</Badge><span>by {proposal.by ? `the agent of ${proposal.by.name}${proposal.by.automated ? ', which an automation started or messages' : ''}` : 'the project agent'} · {formatRelativeTime(proposal.proposedAt, now)}{automation.changes ? ` · ${automation.changes.name} goes on as it is until then` : ''}</span></>
           : automation.lastRun ? <><span>Last run {formatRelativeTime(automation.lastRun.at, now)}</span><RunBadge state={automation.lastRun.state} /></> : <span>No runs yet</span>}
         {!proposal && automation.enabledBy ? <span>· Enabled by {automation.enabledBy.name}</span> : null}
       </span></CardDescription>
@@ -171,7 +172,7 @@ export function AutomationCard({ automation, exceptions, index, project, bot, bu
         <Row label="Then">{actionReadback(automation, project)}</Row>
         <Row label={action.kind === 'codemode' ? 'Summary' : 'Instruction'}><span className="line-clamp-3 whitespace-pre-wrap text-muted-foreground">{action.kind === 'codemode' ? (action.explanation?.summary ?? action.code) : action.instruction}</span></Row>
       </dl>
-      <CodemodeAutomationDetails automation={automation} busy={busy} now={now} />
+      <CodemodeAutomationDetails automation={automation} project={project} busy={busy} now={now} />
     </CardContent>
     {proposal ? <CardFooter><div className="flex w-full min-w-0 flex-col gap-3">
       <p className="flex items-start gap-2 text-body"><MessageChatCircle className="mt-0.5 shrink-0 text-muted-foreground" width={16} height={16} strokeWidth={1.5} /><span className="min-w-0 [overflow-wrap:anywhere]"><span className="text-muted-foreground">You asked: </span>“{proposal.asked}”</span></p>

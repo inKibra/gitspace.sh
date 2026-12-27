@@ -138,6 +138,7 @@ test.each([false, true])('canonical agent name wins discovery and spawn regardle
     const { child } = await f.spawned({ op: 'spawn', agent: 'reviewer', task: 'Inspect' });
     expect((await child.agent(context)).instructions).toContain('CANONICAL PERSONA');
     expect((await child.agent(context)).instructions).not.toContain('LEGACY PERSONA');
+    expect((await child.agent(context)).instructions).toContain('never put a question card (ask=required) in it');
     const winner = report!.agents[0]!;
     const saved = (await f.controls.execute(String(f.root.id), { type: 'saveAgentDefinition', path: winner.path, expectedRevision: winner.revision, content: canonical.content.replace('CANONICAL PERSONA', 'CLOUD PERSONA') })).setup;
     expect(saved?.agents[0]?.source).toBe('cloud');

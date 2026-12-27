@@ -13,7 +13,7 @@ import { softwareAuthenticator } from '../../protocol/test/software-authenticato
 import { principalObject } from '../src/account-objects.js';
 import { CredentialVaultDO } from '../src/application.js';
 import { HostedRouteRegistryDO } from '../src/hosted-route-registry.js';
-import { leaveProject } from '../src/leaving.js';
+import { leaveProject, leaveTeam } from '../src/leaving.js';
 import { ProjectAuthorityDO, UserProjectIndexDO } from '../src/project-authority.js';
 import { automationValue, ProjectAutomationsDO } from '../src/project-automations.js';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
@@ -139,7 +139,7 @@ describe('leaving the team', () => {
     await vi.waitFor(async () => expect((await leftBy(owner, theo.principalId))?.workspaces).toEqual([{ projectId: storefront.projectId, project: 'Storefront', workspaceId: storefront.workspaceId, name: 'summer-menu' }]));
     const left = await leftBy(owner, theo.principalId);
     expect(left).toMatchObject({
-      name: 'Theo', by: { principalId: env.ACCOUNT_ID }, unfinished: [],
+      name: 'Theo', by: { principalId: env.ACCOUNT_ID }, organization: null, unfinished: [],
       machines: [{ machineId: 'theo-laptop', label: 'theo-laptop' }],
       automations: [{ projectId: storefront.projectId, project: 'Storefront', automationId: digest.id, revision: 1, name: 'Morning digest', when: 'Every day at 06:00 UTC', does: 'Messages the project agent' }],
       withoutLead: [{ projectId: storefront.projectId, project: 'Storefront' }],
@@ -226,6 +226,16 @@ describe('leaving the team', () => {
     expect(await leftBy(owner, theo.principalId)).toMatchObject({ unfinished: [] });
   });
 
+  it('removes somebody who left their organization on GitHub as GitSpace, but never an Owner', async () => {
+    const [owner, theo] = [await caller('owner'), await caller('member', 'Theo')];
+    const left = (principalId: string) => leaveTeam(env, { principalId, actor: null, organization: 'crumb-and-co', stopAgents: true, handBotsTo: {} });
+    expect(await left(owner.principalId)).toMatchObject({ status: 'error', error: { code: 'OWNER_STAYS' } });
+    expect(await left(theo.principalId)).toMatchObject({ status: 'ok', value: { revokedDevices: 1 } });
+    expect((await audited('github.leave')).map((row) => [row.actor, row.subject, row.detail.organization])).toEqual([['system', theo.principalId, 'crumb-and-co']]);
+    expect(await audited('person.remove')).toEqual([]);
+    expect(await leftBy(owner, theo.principalId)).toMatchObject({ by: null, organization: 'crumb-and-co' });
+  });
+
   it('forgets somebody who came back, and ends nothing of theirs any more', async () => {
     const [owner, theo] = [await caller('owner'), await caller('member', 'Theo')];
     const failing = vi.spyOn(HostedRouteRegistryDO.prototype, 'endSharesOf').mockRejectedValue(new Error('unreachable'));
@@ -244,12 +254,18 @@ describe('leaving the team', () => {
     await secrets.bootstrap({ userId: env.ACCOUNT_ID, vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(9)) });
     await secrets.putBotSecret({ bot: theo.principalId, name: 'OVEN_KEY', description: 'Opens the oven', value: 'crumble-crumble', updatedBy: theo.principalId });
     await personalSkills(env, env.ACCOUNT_ID, theo.principalId).create({ id: 'oven-notes', description: 'How the oven runs', text: 'Preheat it.' }, { standard: { projectSpaceEnabled: true, workspacesEnabled: true }, assignments: [] }, theo.principalId);
+    const chat = env.ASSISTANT_THREADS.getByName(`${env.ACCOUNT_ID}:assistant-chat:${theo.principalId}`);
+    await runInDurableObject(chat, (instance, state) => {
+      expect(instance.chatHeld(theo.principalId)).toBe(false);
+      state.storage.sql.exec("INSERT INTO assistant_chat_entries(entry_id, state, body) VALUES ('first', 'answered', ?)", new TextEncoder().encode('{}'));
+    });
     expect((await call(owner, 'people.left.deleteStored', { principalId: theo.principalId })).text).toContain('Theo is on the team');
     await value(owner, 'people.remove', { principalId: theo.principalId });
-    expect((await leftBy(owner, theo.principalId))?.stored).toEqual({ scripts: [], skills: ['oven-notes'], secrets: ['OVEN_KEY'] });
-    expect(await value(owner, 'people.left.deleteStored', { principalId: theo.principalId })).toEqual({ principalId: theo.principalId, deleted: 2 });
+    expect((await leftBy(owner, theo.principalId))?.stored).toEqual({ scripts: [], skills: ['oven-notes'], secrets: ['OVEN_KEY'], chat: true });
+    expect(await value(owner, 'people.left.deleteStored', { principalId: theo.principalId })).toEqual({ principalId: theo.principalId, deleted: 3 });
     expect((await leftBy(owner, theo.principalId))?.stored).toEqual({ scripts: [], skills: [], secrets: [] });
-    expect((await audited('person.stored-delete')).map((row) => [row.actor, row.subject, row.detail])).toEqual([[env.ACCOUNT_ID, theo.principalId, { count: '2' }]]);
+    expect(await runInDurableObject(chat, (instance) => instance.chatHeld(theo.principalId))).toBe(false);
+    expect((await audited('person.stored-delete')).map((row) => [row.actor, row.subject, row.detail])).toEqual([[env.ACCOUNT_ID, theo.principalId, { count: '3' }]]);
     // With nothing left to decide or stored, they are listed for 30 days.
     const leftDaysAgo = (days: number) => runInDurableObject(vault(), (_instance, state) => { state.storage.sql.exec('UPDATE team_leavings SET left_at = ?', Date.now() - days * 24 * 60 * 60_000); });
     await leftDaysAgo(29);
@@ -287,7 +303,7 @@ describe('leaving one project', () => {
     const { projectId } = await project('Storefront', 'summer-menu');
     await join(projectId, theo.principalId, 'engineer');
     const digest = await enable(projectId, 'Morning digest', theo, 'Theo');
-    const leave = () => leaveProject(env, { projectId, principalId: theo.principalId, actor: env.ACCOUNT_ID });
+    const leave = () => leaveProject(env, { projectId, principalId: theo.principalId, actor: null });
     const letGo = vi.spyOn(UserProjectIndexDO.prototype, 'leaveHandles').mockRejectedValueOnce(new Error('unreachable'));
     await expect(leave()).rejects.toThrow('unreachable');
     letGo.mockRestore();
@@ -297,13 +313,13 @@ describe('leaving one project', () => {
     expect(await leave()).toBe(true);
     pause.mockRestore();
     expect(await vault().leavingOf({ principalId: theo.principalId, projectId })).toMatchObject({ unfinished: ['automations'] });
-    // Recorded once: the refused try before it took them out of nothing.
-    expect(await audited('project.member.remove')).toHaveLength(1);
+    // GitHub took the project: whoever follows it records that.
+    expect(await audited('project.member.remove')).toEqual([]);
     await join(projectId, theo.principalId, 'engineer');
     await value(await caller('owner'), 'people.list');
     expect(await vault().leavingOf({ principalId: theo.principalId, projectId })).toBeNull();
     expect((await automations(projectId).list(projectId)).automations).toMatchObject([{ id: digest.id, enabled: true }]);
-    expect(await leaveProject(env, { projectId, principalId: 'p-nobody', actor: env.ACCOUNT_ID })).toBe(false);
+    expect(await leaveProject(env, { projectId, principalId: 'p-nobody', actor: null })).toBe(false);
   });
 });
 

@@ -103,7 +103,8 @@ export type BrowserWorkspaces = { getByName(name: string): {
   browserGroupReported(identity: { projectId: string; workspaceId: string }, group: RuntimeBrowsersDocumentGroup, owner: string | null): Promise<void>;
   browserCommentWrite(identity: { projectId: string; workspaceId: string }, write: RuntimeBrowserCommentWrite, by: RuntimeBrowserCommentAuthor, scope?: CommentScope): Promise<RuntimeBrowserCommentThread>;
   browserComments(identity: { projectId: string; workspaceId: string }, filter: RuntimeBrowserCommentFilter): Promise<RuntimeBrowserCommentThread[]>;
-  captureReplayAsked(identity: { projectId: string; workspaceId: string }, request: { captureId: string; pairingId: string; browser: string }): Promise<void>;
+  /** `owner`: whose the Chrome is, who asks; null for a team Chrome, where anybody may have. */
+  captureReplayAsked(identity: { projectId: string; workspaceId: string }, request: { captureId: string; pairingId: string; browser: string; owner: string | null }): Promise<void>;
   /** Everything began or ended for the workspace on one of its Chromes: its Browser tab reads it again. */
   browserEverythingChanged(identity: { projectId: string; workspaceId: string }): Promise<void>;
   /** You add a tab to the workspace from a Chrome's popup: the workspace's group on that Chrome, made or renewed. */
@@ -1381,7 +1382,7 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
     if (!group || await this.ctx.storage.get(`browser.account.revoked:${asked.groupId}`)) return;
     const grant = RuntimeAccountBrowserGroupRowSchema.parse(group), pairing = (await this.registry()).pairings.find(item => item.pairingId === pairingId);
     if (grant.placement.kind !== 'account-relay' || grant.placement.pairingId !== pairingId || !pairing) return;
-    await this.env.SPACE_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${grant.workspaceId}`).captureReplayAsked({ projectId: grant.projectId, workspaceId: grant.workspaceId }, { captureId: asked.captureId, pairingId, browser: chromeName(pairing) });
+    await this.env.SPACE_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${grant.workspaceId}`).captureReplayAsked({ projectId: grant.projectId, workspaceId: grant.workspaceId }, { captureId: asked.captureId, pairingId, browser: chromeName(pairing), owner: pairing.ownerPrincipal });
   }
   /** You renamed a saved capture on the extension's saved-capture card: renamed while its group is live on this Chrome
    * and the capture is that group's. */

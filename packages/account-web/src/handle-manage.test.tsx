@@ -62,7 +62,7 @@ async function render(role: ProjectRole, holders: readonly string[]): Promise<vo
   calls.read.mockResolvedValue(answered(holders));
   workspaceStatuses.receive({ type: 'status', projectId: 'p-crumb', workspaceId: 'w-review', status: idle, ...(holders.length ? { holders: [...holders] } : {}) });
   await act(() => root.render(<HandleContext.Provider value={handleApi('principal-me')}><StackToasts>
-    <HandleRequestsMenu projectId="p-crumb" projectName="Crumb" workspaceId="w-review" workspaceName="Review" />
+    <HandleRequestsMenu projectId="p-crumb" projectName="Crumb" workspaceId="w-review" workspaceName="Review" phase="plan" />
   </StackToasts></HandleContext.Provider>));
   await act(() => container.querySelector<HTMLElement>('[aria-label="Handle"]')!.click());
 }

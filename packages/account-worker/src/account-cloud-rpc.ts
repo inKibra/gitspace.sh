@@ -21,7 +21,7 @@ import {
   listProjectsContract, listDevicesContract, revokeDeviceContract,
   getComposioSetupContract, putComposioSetupContract, deleteComposioSetupContract,
   ensureGitSpaceProjectContract,
-  spaceViewContract, setWorkspaceRelationsContract, leaveStackContract, disbandStackContract, undoStackChangeContract, renameWorkspaceContract, createProjectContract, deploymentStatusContract, deploymentDiscardLaunchContract, deploymentBackToDefaultContract, deploymentLaunchPublishedContract, deploymentLaunchReleaseContract, deploymentCheckCanonicalContract,
+  spaceViewContract, setWorkspaceRelationsContract, leaveStackContract, disbandStackContract, undoStackChangeContract, renameWorkspaceContract, openWorkspaceWithContract, createProjectContract, deploymentStatusContract, deploymentDiscardLaunchContract, deploymentBackToDefaultContract, deploymentLaunchPublishedContract, deploymentLaunchReleaseContract, deploymentCheckCanonicalContract,
   environmentStateContract, recordIncidentContract, refreshProjectRemoteContract, projectOriginCheckContract, setProjectOriginCheckContract, setProjectFollowRewritesContract, setProjectAutoUpdateBaseContract,
 } from '@gitspace/protocol/rpc-contract';
 import { inferenceListContract, inferenceCreateContract, inferenceUpdateContract, inferenceDeleteContract, inferenceAssignContract } from '@gitspace/protocol/rpc-contract';
@@ -49,6 +49,7 @@ import { machineProfileCloudProcedures } from './account-machine-profiles-rpc.js
 import { scriptCloudProcedures } from './account-scripts-rpc.js';
 import { slackCloudProcedures } from './account-slack-rpc.js';
 import { assistantCloudProcedures } from './account-assistant-rpc.js';
+import { chatCloudProcedures } from './account-chat-rpc.js';
 import { storageIncidentProcedures } from './storage-quarantine.js';
 import { createCloudProject, projectOperationView, readCloudSpaceView } from './cloud-project.js';
 import { readCloudStackStatus } from './cloud-stack-status.js';
@@ -66,6 +67,7 @@ import { boardCloudProcedures } from './account-board-rpc.js';
 import { handleCloudProcedures } from './account-handle-rpc.js';
 import { needsYouCloudProcedures } from './account-needs-you-rpc.js';
 import { notesCloudProcedures } from './account-notes-rpc.js';
+import { workspaceDataProcedures } from './account-data-rpc.js';
 import { reviewCloudProcedures } from './account-review-rpc.js';
 import { saveTimesProcedures } from './save-times-rpc.js';
 import { namedTargets, openBatchAudit, type AuditConfirmation } from './audit-batch.js';
@@ -398,7 +400,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
   });
   const createProject = server.implement(createProjectContract).handler(async ({ input, errors }) => {
     try {
-      const { project, operation } = await createCloudProject(env, userId, input);
+      const { project, operation } = await createCloudProject(env, userId, principalId, input);
       // Whoever creates a project leads it (TEAMS-DESIGN Q13); an Owner already leads every project.
       if (accountRole !== 'owner') await projectIndex.putProjectMember({ projectId: project.id, principalId, roleId: 'lead', joinedVia: 'direct', addedBy: principalId });
       return ok({
@@ -483,6 +485,13 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
       if (!projectId) return err(errors.WorkspaceNotFound({ workspaceId: input.workspaceId }));
       return ok(await (await authorityFor(projectId)).undoStackChange(input.workspaceId, input.moved));
     } catch (error) { return err(errors.OperationFailed({ operation: 'put the stack back', message: message(error) })); }
+  });
+  const openWith = server.implement(openWorkspaceWithContract).handler(async ({ input: { workspaceId, app }, errors }) => {
+    try {
+      const projectId = await projectIndex.locateWorkspace(workspaceId, viewer);
+      if (!projectId) return err(errors.WorkspaceNotFound({ workspaceId }));
+      return ok({ opensWith: (await (await authorityFor(projectId)).setWorkspaceOpensWith(workspaceId, app)).opensWith ?? null });
+    } catch (error) { return err(errors.OperationFailed({ operation: 'choose what the workspace opens with', message: message(error) })); }
   });
   const rename = server.implement(renameWorkspaceContract).handler(async ({ input, errors }) => {
     try {
@@ -659,7 +668,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
     mail: mailCloudProcedures(env, userId, viewer, currentDevice),
     settings: { get: getSettings, update: updateSettings, reserveHandle, git: { get: getGit }, runtime: { get: getRuntime, set: setRuntime }, state: settingsState, agent: { get: getAgentPreferences, set: setAgentPreferences }, steps: firstStepsProcedures(env, userId, viewer, bot) },
     machines, machine: { createSandbox, updateNotes, updateAgentAttach, sleep, resume, destroy, remove, setOwner, image: { list: images, set: setImage, retry: retryImage, cancel: cancelImage, recover: recoverImage, defaults: { get: imageDefault, set: setImageDefault } }, profiles: machineProfileCloudProcedures(env, userId, viewer, through, confirmation) }, project: { list: projects, create: createProject, ensureGitSpace, remote: { refresh: refreshRemote, checkInterval, setCheckInterval, setFollowRewrites, setAutoUpdateBase }, ...lifecycle.project },
-    space: { view: spaceView }, workspace: { setRelations, leaveStack, disbandStack, undoStackChange, rename, stackStatus, saves: saveTimesProcedures(env, userId, viewer), handle: handleCloudProcedures(env, userId, viewer), notes: notesCloudProcedures(env, userId, deviceId, viewer), review: reviewCloudProcedures(env, userId, deviceId, viewer), ...lifecycle.workspace }, incidents: { record: recordIncident },
+    space: { view: spaceView }, workspace: { setRelations, leaveStack, disbandStack, undoStackChange, rename, openWith, stackStatus, saves: saveTimesProcedures(env, userId, viewer), handle: handleCloudProcedures(env, userId, viewer), notes: notesCloudProcedures(env, userId, deviceId, viewer), data: workspaceDataProcedures(env, userId, viewer), review: reviewCloudProcedures(env, userId, deviceId, viewer), ...lifecycle.workspace }, incidents: { record: recordIncident },
     devices: { list: devices, revoke }, deployment: { status: deploymentStatus, checkCanonical: deploymentCheckCanonical, discardLaunch: deploymentDiscardLaunch, backToDefault: deploymentBackToDefault, launchPublished: deploymentLaunchPublished, launchRelease: deploymentLaunchRelease },
     providers: providerCloudProcedures(env, userId, managesEveryone ? null : principalId), credits: creditsCloudProcedures(env),
     personal: { providers: personalProviderCloudProcedures(env, userId, principalId, bot), models: personModelProcedures(env, userId, principalId) },
@@ -671,7 +680,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
     storageIncidents: storageIncidentProcedures(env, viewer),
     github: githubCloudProcedures(env, viewer),
     slack: slackCloudProcedures(env, principalId, currentDevice),
-    assistant: assistantCloudProcedures(env, deviceId, viewer),
+    assistant: { ...assistantCloudProcedures(env, deviceId, viewer), chat: chatCloudProcedures(env, viewer, currentDevice) },
     ghost: { ask: ghostAsk },
     mcp: { ...configuration.mcp, composio: { ...configuration.mcp.composio, setup: { get: getComposio, put: setComposio, delete: deleteComposio } } },
     inspector: inspectorCloudProcedures(env, userId, viewer, currentDevice),

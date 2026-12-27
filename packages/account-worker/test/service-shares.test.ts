@@ -11,13 +11,12 @@ import {
   tunnelRequestMessageSchema,
 } from '@gitspace/protocol';
 import { credentialProtocolBase64, signCredentialAuthorityGrant } from '@gitspace/protocol/credential-vault';
-import { SERVICE_ASSERTION_HEADER, SERVICE_SHARE_COOKIE, verifyServiceAssertion, type ServiceCaller } from '@gitspace/protocol/service-access';
+import { SERVICE_ASSERTION_HEADER, SERVICE_SHARE_COOKIE, SERVICE_STATE_COOKIE, verifyServiceAssertion, type ServiceCaller } from '@gitspace/protocol/service-access';
 import { UserProjectIndexDO, type ProjectViewer } from '../src/project-authority.js';
 import { CredentialVaultDO } from '../src/application.js';
 import { GitHubAppDO } from '../src/github-app.js';
 import { HostedRouteRegistryDO } from '../src/hosted-route-registry.js';
 import { fetchInternalService } from '../src/service-access.js';
-import { SERVICE_STATE_COOKIE } from '../src/service-sessions.js';
 import { completeServiceGitHubSignIn, createServiceShare, revokeServiceShare, serviceSharesView, sharesOutsideTeam } from '../src/service-shares.js';
 import { computer } from './machines.js';
 import { network } from './network.js';
@@ -113,6 +112,8 @@ async function seedProjectAndRoute(): Promise<void> {
   });
   const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
   await index.put(project);
+  await index.putWorkspaceLocation(WORKSPACE, PROJECT);
+  network.use(http.get('https://api.github.com/repos/acme/crumb', () => HttpResponse.json({ id: 7 })));
   for (const [viewer, roleId] of [[LEAD, 'lead'], [ENGINEER, 'engineer'], [ADMIN, 'engineer']] as const) {
     await index.putProjectMember({ projectId: PROJECT, principalId: viewer.principalId, roleId, joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
   }
@@ -271,6 +272,9 @@ describe('3-mode hosted service sharing', () => {
     expect(location.searchParams.get('returnTo')).toBe('/dashboard');
     const state = location.searchParams.get('state')!;
     expect(extractCookie(gate, SERVICE_STATE_COOKIE)).toBe(state);
+    // GitHub's sign-in opens in no frame, and whoever sees the service in GitSpace has a login there.
+    const framed = await exports.default.fetch(new Request(`https://${URL_HOST}/dashboard`, { redirect: 'manual', headers: { 'sec-fetch-dest': 'iframe', 'sec-fetch-site': 'cross-site', referer: new URL('/', env.ACCOUNT_URL).href } }));
+    expect(new URL(framed.headers.get('location') ?? '').pathname).toBe('/service-access');
 
     // Issue a one-time ticket (as completeServiceGitHubSignIn does after verifying /repos/acme/crumb).
     const ticket = await env.HOSTED_ROUTES.getByName(URL_HOST).issueGitHubShareTicket({
@@ -499,6 +503,49 @@ describe('who may share a service outside the team', () => {
     for (const answer of [signedOut, stranger]) expect(answer).not.toContain('acme/crumb');
     network.use(http.get('https://api.github.com/repos/acme/crumb', () => HttpResponse.json({ id: 7 })));
     expect(JSON.parse(await info('__Host-gitspace-guide-reader=sealed'))).toMatchObject({ access: 'allowed', repositories: ['acme/crumb'] });
+  });
+
+  it('goes by the repository a project was connected to: another one that has its name lets nobody in, and makes no new GitHub access', async () => {
+    repositoryIs('private');
+    vi.spyOn(CredentialVaultDO.prototype, 'openGitHubReader').mockResolvedValue({ token: 'reader-token', login: 'samode' });
+    const answers = (id: number) => network.use(http.get('https://api.github.com/repos/acme/crumb', () => HttpResponse.json({ id })));
+    const ask = (path: string) => exports.default.fetch(new Request(`${env.ACCOUNT_URL}/v1/service-share/${path}`, { redirect: 'manual', headers: { cookie: '__Host-gitspace-guide-reader=sealed' } }));
+    const signIn = async () => new URL((await ask(`sign-in?hostname=${URL_HOST}&state=${crypto.randomUUID()}&returnTo=%2F`)).headers.get('location') ?? '').pathname;
+    answers(7);
+    // The share learns the number at its making, as one from before does when it is first used.
+    await share(LEAD, 'github', null);
+    expect(await signIn()).toBe('/__gitspace/github-share');
+    answers(8);
+    expect(await signIn()).toBe('/service-share');
+    const info = await ask(`info?hostname=${URL_HOST}`);
+    expect([info.status, await info.json()]).toEqual([403, { error: expect.stringContaining('lets nobody in now') }]);
+    expect((await serviceSharesView(env, LEAD, PROJECT, WORKSPACE, URL_HOST)).refusals.github).toContain('is a different repository now');
+    await expect(share(LEAD, 'github', null)).rejects.toThrow('is a different repository now');
+    answers(7);
+    expect(await signIn()).toBe('/__gitspace/github-share');
+    expect((await serviceSharesView(env, LEAD, PROJECT, WORKSPACE, URL_HOST)).refusals.github).toBeNull();
+  });
+
+  it('lets nobody in while GitSpace can’t tell which repository the project’s is, and one from before goes on once it can', async () => {
+    repositoryIs('private');
+    vi.spyOn(CredentialVaultDO.prototype, 'openGitHubReader').mockResolvedValue({ token: 'reader-token', login: 'samode' });
+    const ask = (path: string) => exports.default.fetch(new Request(`${env.ACCOUNT_URL}/v1/service-share/${path}`, { redirect: 'manual', headers: { cookie: '__Host-gitspace-guide-reader=sealed' } }));
+    const signIn = async () => new URL((await ask(`sign-in?hostname=${URL_HOST}&state=${crypto.randomUUID()}&returnTo=%2F`)).headers.get('location') ?? '').pathname;
+    const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+    const forget = () => runInDurableObject(index, (_instance, state) => { state.storage.sql.exec('DELETE FROM project_repository_numbers'); });
+    await share(LEAD, 'github', null);
+    // A share from before GitSpace kept numbers: the first visit learns it, where GitSpace can see the repository.
+    await forget();
+    expect(await signIn()).toBe('/__gitspace/github-share');
+    expect(await index.repositoryNumber(PROJECT, 'acme/crumb')).toBe(7);
+    // GitHub shows it to the visitor, and not to GitSpace.
+    await forget();
+    network.use(http.get('https://api.github.com/repos/acme/crumb', ({ request }) => request.headers.get('authorization') === 'Bearer reader-token' ? HttpResponse.json({ id: 7 }) : HttpResponse.json({ message: 'Not Found' }, { status: 404 })));
+    expect(await signIn()).toBe('/service-share');
+    const info = await ask(`info?hostname=${URL_HOST}`);
+    expect([info.status, await info.json()]).toEqual([403, { error: expect.stringContaining('can’t check which repository on GitHub it goes by. Ask whoever sent it') }]);
+    await expect(share(LEAD, 'github', null)).rejects.toThrow('The team’s GitHub App has to cover it');
+    expect(await index.repositoryNumber(PROJECT, 'acme/crumb')).toBeNull();
   });
 
   it('new GitHub access, which replaces what there is, does not end someone else’s without the permission', async () => {

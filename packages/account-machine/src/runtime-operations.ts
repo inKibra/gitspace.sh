@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { daemonClientForProject, SupervisorRequestError, type DaemonBrokerClient, type DaemonRequest, type DaemonStartSpec } from '@gitspace/supervisor';
 import type { DaemonSnapshot } from '@gitspace/supervisor/protocol';
-import { checkoutPath, checkpointRepositories, checkpointRepository, extraRepoId, runBashCommand, runSupervisorCommand, workspaceCommandEnvironment, type CheckoutRepository, type ExecutorOperationHandler, type LocalAttachment } from '@gitspace/runtime-machine';
+import { checkoutPath, checkpointRepositories, checkpointRepository, extraRepoId, runBashCommand, runSupervisorCommand, workspaceCommandEnvironment, type CheckoutRepository, type CommandStart, type ExecutorContent, type ExecutorOperationHandler, type LocalAttachment, type RunExecutorCommand } from '@gitspace/runtime-machine';
 import type { WorkspaceEnvironmentManager } from './workspace-environment.js';
 import type { LocalHttpService, WorkspaceServiceManager } from './workspace-services.js';
 import { cacheServiceOperation, runningHttpService } from './cache-services.js';
@@ -9,13 +9,14 @@ import { RuntimeServiceOperationSchema } from '@gitspace/protocol-runtime/servic
 import { createHash } from 'node:crypto';
 import type { CloudSpaceCheckpointAuthority } from './cloud-space-authority.js';
 import type { MachineMcpCoordinator } from './local-mcp.js';
-import { RuntimeProcessExitedInputSchema, RuntimeBashCommandArgumentsSchema, RuntimeProcArgumentsSchema, RuntimeLifecycleDispatchArgumentsSchema, RuntimeImportRefArgumentsSchema, RuntimePublishCommitArgumentsSchema, RuntimeMcpDiscoverArgumentsSchema, discoveredMcpTools } from '@gitspace/protocol-runtime';
+import { RuntimeProcessExitedInputSchema, RuntimeBashCommandArgumentsSchema, RuntimeProcArgumentsSchema, RuntimeLifecycleDispatchArgumentsSchema, RuntimeImportRefArgumentsSchema, RuntimePublishCommitArgumentsSchema, RuntimeMcpDiscoverArgumentsSchema, discoveredMcpTools, type RuntimeToolDispatch } from '@gitspace/protocol-runtime';
 import { repositoryBindingOf, type ArtifactsGitRemote } from './artifacts-git-remote.js';
 import { workspaceProcessRestart, workspaceProcessVisible } from './workspace-process.js';
 import { commitAttributionEnvironment, personGitHubEnvironment, type CommitHooks } from './commit-attribution.js';
 import { redactKnown } from '@gitspace/protocol/redact';
 import type { CheckoutLease, GitHubAttemptAccess } from './github-credential-helper.js';
-import { runApprovedScript, type ScriptPrompts, type ScriptSecrets } from './approved-scripts.js';
+import { runApprovedScript, type ScriptPrompts, type ScriptSecrets, type ScriptUnlocks } from './approved-scripts.js';
+import type { SignIns } from './sign-in.js';
 import { hardenedGitEnvironment } from './git-hardening.js';
 
 
@@ -34,19 +35,48 @@ function checkoutRepository(local: LocalAttachment, repoId: string | undefined):
   return target;
 }
 
+/** Stands for the output of a command whose secrets this machine no longer knows, and so can't redact. */
+const OUTPUT_LEFT_OUT = '[Output left out: GitSpace restarted on this machine since the command started, and the secrets unlocked for it have ended since]\n';
+
 /** A command's cleared shells (`shells` on its dispatch, TEAMS-DESIGN §12): their secrets' values by name, which the
  * account answers by the dispatch's attempt (`runtime.dispatch.secrets`). */
 export type ShellSecrets = (attachment: CheckoutLease, attemptId: string) => Promise<Record<string, string>>;
 
+/** How commands ask their person to sign in (`SignIns`). */
+export type CommandSignIns = Pick<SignIns, 'delivered' | 'pass' | 'ended' | 'promptLink' | 'linkPrompts'>;
+
 /** `commitHooks`: the wrapper hooks a command's commits run through, verified before each command that names them.
  * `github`: how a command sent as its person (`github` on its dispatch) reaches GitHub as them. `shells`: the values of
- * a command's cleared shells. `scriptSecrets`: an approved script run's secrets (`runApprovedScript`). `scriptPrompts`:
- * how its prompts reach a person. */
-export function machineOperationalTools(options: { environments: Pick<WorkspaceEnvironmentManager, 'acceptRun'>; services: WorkspaceServiceManager; reportProcessExit: ProcessExitReporter; authority: CloudSpaceCheckpointAuthority; environmentRevision: CloudSpaceCheckpointAuthority['environmentRevision']; mcp: MachineMcpCoordinator; gitRemote: Pick<ArtifactsGitRemote, 'publishRef'>; originEnvironment: (checkout: LocalAttachment, target: CheckoutRepository) => Promise<Record<string, string>>; commitHooks: CommitHooks; github: GitHubAttemptAccess; shells: ShellSecrets; scriptSecrets: ScriptSecrets; scriptPrompts: ScriptPrompts }): Record<string, ExecutorOperationHandler> {
+ * a command's cleared shells. `scriptSecrets`: an approved script run's secrets (`runApprovedScript`). `scriptUnlock`:
+ * how a login it unlocks reaches the account. `scriptPrompts`: how its prompts reach a person. `signIns`: how a command
+ * asks its person to sign in; without it, none does. */
+export function machineOperationalTools(options: { environments: Pick<WorkspaceEnvironmentManager, 'acceptRun'>; services: WorkspaceServiceManager; reportProcessExit: ProcessExitReporter; authority: CloudSpaceCheckpointAuthority; environmentRevision: CloudSpaceCheckpointAuthority['environmentRevision']; mcp: MachineMcpCoordinator; gitRemote: Pick<ArtifactsGitRemote, 'publishRef'>; originEnvironment: (checkout: LocalAttachment, target: CheckoutRepository) => Promise<Record<string, string>>; commitHooks: CommitHooks; github: GitHubAttemptAccess; shells: ShellSecrets; scriptSecrets: ScriptSecrets; scriptUnlock: ScriptUnlocks; scriptPrompts: ScriptPrompts; signIns?: CommandSignIns }): Record<string, ExecutorOperationHandler> {
   // Every secret value delivered to a bash command or an approved script here (`GH_TOKEN`, a cleared shell's secrets, a
-  // script run's), kept in memory: a command's result and any command's background logs are redacted for all of them
-  // (`redactKnown`).
-  const delivered = new Set<string>();
+  // script run's, a sign-in's code), kept in memory: a command's result and any command's background logs are redacted
+  // for all of them (`redactKnown`).
+  const delivered = options.signIns?.delivered ?? new Set<string>();
+  /** The cleared shells whose commands' output is redacted: each value one of them was sent with is in `delivered`. */
+  const known = new Set<string>();
+  const unknown = (dispatch: RuntimeToolDispatch) => dispatch.shells?.some(id => !known.has(id)) === true;
+  /** The values of `dispatch`'s cleared shells, asked by the command `attemptId`. One picked up after GitSpace restarted
+   * here (`again`) runs with values this process may no longer be told: they ended, or their person let go. */
+  const unlocked = async (dispatch: RuntimeToolDispatch, local: LocalAttachment, attemptId: string, again: boolean): Promise<Record<string, string>> => {
+    const { shells } = dispatch;
+    if (!shells || again && !unknown(dispatch)) return {};
+    const values = await options.shells(local.attachment, attemptId).catch((error: unknown) => { if (again) return {}; throw error; });
+    for (const value of Object.values(values)) delivered.add(value);
+    if (!again || Object.keys(values).length === shells.length) for (const id of shells) known.add(id);
+    return values;
+  };
+  /** Runs a command that may ask its person to sign in. How that went follows its output, for its agent. */
+  const asking = async (dispatch: RuntimeToolDispatch, local: LocalAttachment, call: CommandStart | undefined, run: (runCommand: RunExecutorCommand) => Promise<ExecutorContent>): Promise<ExecutorContent> => {
+    const pass = options.signIns?.pass(local.attachment.workspaceId, { kind: 'command', attemptId: dispatch.attemptId });
+    let content: ExecutorContent;
+    try { content = await run(command => runSupervisorCommand({ ...command, call, env: { ...command.env, ...pass } })); }
+    catch (error) { await options.signIns?.ended(local, dispatch.attemptId); throw error; }
+    const lines = await options.signIns?.ended(local, dispatch.attemptId) ?? [];
+    return lines.length === 0 ? content : [...content, { type: 'text', text: lines.map(line => `\n[${line}]`).join('') }];
+  };
   return {
     // Fetches into a private ref and publishes from there: the base checkout's HEAD, index and branches never change.
     // The first repository's project repository is `project-<projectId>`; another's is the base workspace's copy of it.
@@ -118,29 +148,30 @@ export function machineOperationalTools(options: { environments: Pick<WorkspaceE
         RuntimeBashCommandArgumentsSchema,
         z.object({ op: z.enum(['logs', 'cancel']), attemptId: z.string().min(1), lines: z.number().int().positive().max(10_000).optional(), head: z.boolean().optional(), cursor: z.number().int().nonnegative().optional() }).strict(),
       ]).parse(dispatch.args);
-      if ('command' in args) return runBashCommand(dispatch, local, signal, {
-        runCommand: command => runSupervisorCommand({ ...command, call }), environmentRevision: options.environmentRevision,
+      if ('command' in args) return asking(dispatch, local, call, runCommand => runBashCommand(dispatch, local, signal, {
+        runCommand, environmentRevision: options.environmentRevision,
         environment: async checkout => {
           // Sent with `github`, git asks only the attempt's helper, even when the account answered no token now.
           const github = dispatch.github ? await options.github.attempt(local.attachment, dispatch.attemptId) : null;
           if (github?.token) delivered.add(github.token);
           // A cleared shell's secrets join this command's environment only (the supervisor writes their names to disk,
           // never their values), so the next command starts without them.
-          const shell = dispatch.shells ? await options.shells(local.attachment, dispatch.attemptId) : {};
-          for (const value of Object.values(shell)) delivered.add(value);
+          const shell = await unlocked(dispatch, local, dispatch.attemptId, call?.resume === true);
           return commitAttributionEnvironment(dispatch, { ...github ? personGitHubEnvironment(checkout, github) : checkout, ...shell }, options.commitHooks);
         },
-        redact: output => redactKnown(output, delivered),
-      });
+        redact: output => unknown(dispatch) ? OUTPUT_LEFT_OUT : redactKnown(output, delivered),
+      }));
       const client = await daemonClientForProject(local.rootPath);
       const name = `exec-${createHash('sha256').update(`${args.attemptId}:0`).digest('hex').slice(0, 40)}`;
       const described = await client.request({ op: 'describe', name }, signal);
       if (described.op !== 'describe' || described.daemon.owner !== args.attemptId) throw new Error('No background command with that id in this workspace');
+      if (args.op === 'logs') await unlocked(dispatch, local, args.attemptId, true);
       const result = args.op === 'cancel' ? await client.request({ op: 'stop', name, timeoutMs: 5000 }, signal)
         : await client.request({ op: 'logs', name, lines: args.lines, head: args.head, cursor: args.cursor }, signal);
-      return [{ type: 'text', text: JSON.stringify(result, (_key, child: unknown) => typeof child === 'string' ? redactKnown(child, delivered) : child) }];
+      const hidden = result.op === 'logs' && unknown(dispatch) ? { ...result, text: OUTPUT_LEFT_OUT } : result;
+      return [{ type: 'text', text: JSON.stringify(hidden, (_key, child: unknown) => typeof child === 'string' ? redactKnown(child, delivered) : child) }];
     },
-    script: (dispatch, local, signal, call) => runApprovedScript(dispatch, local, signal, { runCommand: command => runSupervisorCommand({ ...command, call }), environmentRevision: options.environmentRevision, secrets: options.scriptSecrets, prompts: options.scriptPrompts, delivered, pickedUp: call?.resume }),
+    script: (dispatch, local, signal, call) => asking(dispatch, local, call, runCommand => runApprovedScript(dispatch, local, signal, { runCommand, environmentRevision: options.environmentRevision, secrets: options.scriptSecrets, unlock: options.scriptUnlock, prompts: options.scriptPrompts, signIns: options.signIns, delivered, pickedUp: call?.resume })),
     proc: machineProcessOperation(options),
   };
 }
@@ -180,8 +211,9 @@ function reportExits(client: DaemonBrokerClient, started: DaemonSnapshot, identi
 }
 
 /** `environmentRevision`: the project's command environment, which a started process's environment is built on
- * (`workspaceCommandEnvironment`), and a restarted one's when its start gave no `env` of its own. */
-export function machineProcessOperation(options: { services: WorkspaceServiceManager; reportProcessExit: ProcessExitReporter; environmentRevision: CloudSpaceCheckpointAuthority['environmentRevision'] }): ExecutorOperationHandler {
+ * (`workspaceCommandEnvironment`), and a restarted one's when its start gave no `env` of its own. `signIns` as for
+ * `machineOperationalTools`. */
+export function machineProcessOperation(options: { services: WorkspaceServiceManager; reportProcessExit: ProcessExitReporter; environmentRevision: CloudSpaceCheckpointAuthority['environmentRevision']; signIns?: CommandSignIns }): ExecutorOperationHandler {
   const watching = new Set<string>();
   return async (dispatch, local, signal) => {
       const args = RuntimeProcArgumentsSchema.parse(dispatch.args);
@@ -196,7 +228,7 @@ export function machineProcessOperation(options: { services: WorkspaceServiceMan
         }
       };
       // The workspace's command environment, as an agent's `bash` gets it.
-      const commandEnvironment = async () => workspaceCommandEnvironment({ roots: { workspace: local.rootPath, firstRepository: checkpointRepository(local).root }, revision: await options.environmentRevision(local.attachment.projectId), projectId: local.attachment.projectId, workspaceId: local.attachment.workspaceId });
+      const commandEnvironment = async () => ({ ...await workspaceCommandEnvironment({ roots: { workspace: local.rootPath, firstRepository: checkpointRepository(local).root }, revision: await options.environmentRevision(local.attachment.projectId), projectId: local.attachment.projectId, workspaceId: local.attachment.workspaceId }), ...options.signIns?.pass(local.attachment.workspaceId, { kind: 'command', attemptId: dispatch.attemptId }) });
       /** An ad hoc process with a ready port gets its machine URL, and a workspace URL only where a pin points one at it. */
       const registerProcess = async (name: string, port: number) => {
         const service: LocalHttpService = { projectId: dispatch.projectId, workspaceId: dispatch.workspaceId, generation: dispatch.generation, source: 'process', name, ports: [{ name: 'http', port }] };

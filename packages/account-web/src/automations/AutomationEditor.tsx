@@ -454,6 +454,14 @@ export function AutomationEditor({ projectId, mayEnable, workspaces, github, mod
             <Switch label="Web fetch" checked={codemodeAllow.webFetch} onToggle={() => setCodemodeAllow(c => ({ ...c, webFetch: !c.webFetch }))} />
             <Switch label="Generate image" checked={codemodeAllow.generateImage} onToggle={() => setCodemodeAllow(c => ({ ...c, generateImage: !c.generateImage }))} />
             <Switch label="Read the board" checked={codemodeAllow.board === 'read'} onToggle={() => setCodemodeAllow(({ board, ...others }) => board === 'read' ? others : { ...others, board: 'read' })} />
+            <Switch label="Read machines" checked={codemodeAllow.gitspace?.machines === 'read'} onToggle={() => setCodemodeAllow(({ gitspace: { machines, ...rest } = {}, ...others }) => {
+              const gitspace = machines ? rest : { ...rest, machines: 'read' as const };
+              return Object.keys(gitspace).length ? { ...others, gitspace } : others;
+            })} />
+            <Switch label="Read this project’s workspaces" checked={codemodeAllow.gitspace?.workspaces !== undefined} onToggle={() => setCodemodeAllow(({ gitspace: { workspaces, ...rest } = {}, ...others }) => {
+              const gitspace = workspaces ? rest : { ...rest, workspaces: { projects: 'this' as const } };
+              return Object.keys(gitspace).length ? { ...others, gitspace } : others;
+            })} />
             <label className="flex items-center gap-1.5 text-caption text-muted-foreground">Max LLM calls
               <input type="number" min={0} max={16} value={codemodeMaxCalls} onChange={e => setCodemodeMaxCalls(Math.max(0, Math.min(16, Number(e.target.value) || 0)))} className="w-16 rounded border border-border bg-surface-2 px-2 py-0.5 font-mono text-caption text-foreground" />
             </label>
@@ -466,7 +474,7 @@ export function AutomationEditor({ projectId, mayEnable, workspaces, github, mod
               onChange={event => setCodemodeCode(event.currentTarget.value)}
               className={`${shape.input} w-full min-w-0 resize-y border border-border bg-surface-2 p-2.5 font-mono text-caption text-foreground outline-none focus-visible:ring-1 focus-visible:ring-[color:var(--focus-ring,#6B97FF)]`} />
           </Field>
-          <CodemodeInspector code={codemodeCode} allow={codemodeAllow} maxModelCalls={codemodeMaxCalls} timeoutMs={codemodeTimeoutMs} explanation={codemodeExplanation ?? null} />
+          <CodemodeInspector code={codemodeCode} allow={codemodeAllow} workspace={workspaces.find(({ id }) => id === codemodeAllow.data?.workspaceId)?.name} maxModelCalls={codemodeMaxCalls} timeoutMs={codemodeTimeoutMs} explanation={codemodeExplanation ?? null} />
         </div> : <>
           <Field label="Instruction" error={errors.instruction}>
             <textarea ref={instructionRef} aria-label="Instruction" aria-invalid={errors.instruction !== undefined || undefined} rows={5} value={instruction}

@@ -7,7 +7,7 @@ icon: sparkles
 
 # The assistant and MCP clients
 
-GitSpace has an MCP server. Apps such as Claude, ChatGPT and Claude Code connect to it as you, within the projects and permissions you give them. Through it, and through [Slack](/slack), you can ask GitSpace's assistant about your work.
+GitSpace's assistant answers questions about your work, in [your own chat with it](#your-chat-with-gitspace), in [Slack](/slack) and over MCP. GitSpace also has an MCP server: apps such as Claude, ChatGPT and Claude Code connect to it as you, within the projects and permissions you give them.
 
 ## Connect an MCP client
 
@@ -83,11 +83,26 @@ A script reads the board rows you can see and nothing else, and has 2 seconds. I
 
 The assistant answers questions about your work in GitSpace: what is waiting on you, how a workspace or project is going, where your pull requests stand, and why something looks the way it does. It sees only what you can see.
 
+### Your chat with GitSpace
+
+Press **⌘K** (Ctrl+K), or the magnifier in the sidebar, and the field finds workspaces, projects, branches and pull requests. **Tab** turns it to your chat with GitSpace, and back. Shift+Enter asks what you typed right away.
+
+It is one chat that goes on. Your questions and the answers stay until you delete them: one at a time, or all of them with **Delete all…**. Scroll up to read back, or go through it with the arrow keys. A search also lists what was said in the chat, below the workspaces.
+
+- **Only you can read it.** No Owner or Admin can, and no agent or MCP client that acts as you. It holds about 20 MB, which is several thousand questions; past that the oldest go. If you leave the team, it is kept unread with the other things you stored for yourself, until an Owner or Admin deletes them.
+- **It knows where you are.** A question is about what you have open unless it names something else. The assistant is given the last 20 questions and answers, or 4,000 words of them, and can search the rest of the chat.
+- **It keeps to your rights.** Each question is answered with what you may see then. An answer about a workspace you can no longer open keeps its words and loses its link.
+- **It goes on without the page.** You can close the dialog or reload during an answer: it is there when you come back.
+
+**Start a workspace for this**, under an answer, opens the new-workspace dialog filled in with the question and the answer, for you to change. Nothing starts until you create it, and the answer then points to the workspace.
+
+### Over MCP and in Slack
+
 Over MCP, call `gitspace_assistant_ask` with a `question` and an optional `thread`. It needs the **Talk to agents** permission. The answer returns with its `subject`, its `thread` and any `suggestions`. Pass the same `thread` to continue a conversation; otherwise the MCP session is the thread. Threads are private to you and are forgotten 14 days after their last use.
 
 In Slack, mention @GitSpace or send it a direct message. See [Slack](/slack#ask-gitspace).
 
-Questions about what is waiting on you, how a named workspace or project is going, or an overview of your projects are answered directly from GitSpace's records. Everything else, including "why" and "how" questions, goes to the assistant's agent. The agent reads GitSpace through the read-only tools you may call, as you. It can take up to 100 seconds and answers in at most 4,000 characters.
+Questions about what is waiting on you, how a named workspace or project is going, or an overview of your projects are answered directly from GitSpace's records. Everything else, including "why" and "how" questions, goes to the assistant's agent. The agent reads GitSpace through the read-only tools you may call, as you. It can take up to three minutes and answers in at most 4,000 characters.
 
 The assistant runs on the inference profile and model an Owner or Admin chose for it in **Settings › Inference**, under the list of profiles. Until then it uses the team's default profile and its Main model (else Fast). Your own provider accounts don't count. Without an available model, it says so: an Owner or Admin connects a provider in **Settings › Inference**.
 
@@ -96,6 +111,7 @@ The assistant runs on the inference profile and model an Owner or Admin chose fo
 The assistant never changes anything itself. When a change would answer your question, such as sending a prompt to a workspace, it returns a **suggestion**: the GitSpace tool, its arguments, and why.
 
 - Over MCP, each suggestion is `{ tool, arguments, why, task }`. Your client makes the call itself, as you, if you agree.
+- In your chat (⌘K), a suggestion has a **Do it** button under the answer. The change is made as you: your permissions apply, some changes ask for your passkey, and the audit log records it as yours.
 - In Slack, a suggestion has a **Do it** button. See [Do it](/slack#do-it).
 
 A suggestion lasts 15 minutes. The assistant doesn't suggest changes that decide something as you (answering an agent's question, approving), changes that run on a machine, or anything that carries a secret value: you do those in GitSpace.

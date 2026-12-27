@@ -8,11 +8,12 @@ import { PROCESS_CONTROL_UNADMITTED, RuntimeAttachmentSchema, RuntimeGitCheckpoi
 import { credentialProtocolBase64 } from '@gitspace/protocol';
 import { ArtifactsCodeStore, createToolResultStore, createWorkspaceRuntime, type WorkspaceRuntime, type WorkspaceRuntimeOptions } from '@gitspace/runtime-workspace-do';
 import { z } from 'zod';
-import { ASKING_A_PERSON, createRuntimeServices, savedToolDispatch, toolDispatchOver } from '../src/runtime-services.js';
+import { ENDING_A_TURN, createRuntimeServices, savedToolDispatch, toolDispatchOver } from '../src/runtime-services.js';
 import { spaceContextName } from '../src/account-objects.js';
 import type { WorkspaceEnvironment } from '../src/space-environment.js';
 import { InspectorCloudArtifacts, readInspectorContext } from '../src/account-inspector-data.js';
 import { ProjectAuthorityDO } from '../src/project-authority.js';
+import { automationValue } from '../src/project-automations.js';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
 import { createDispatchSelector } from '../src/runtime-dispatch-selection.js';
 import { executorCapabilities } from '../src/runtime-attachments.js';
@@ -29,6 +30,7 @@ import { recordPrompt, SYSTEM_TURN_ACTOR } from '../src/turn-starters.js';
 import { heldByAll, workspaceAdmissions } from './admissions.js';
 import { CredentialVaultDO } from '../src/application.js';
 import { ProjectSecretsDO } from '../src/project-secrets.js';
+import { secretUser } from '../src/secret-delivery.js';
 import { actAs } from './principals.js';
 import { invalidateDeviceAuthority } from '../src/device-authority.js';
 import { inferenceKey } from '../src/acting-person.js';
@@ -44,7 +46,7 @@ const fixtureRepository = () => ({
   trees: new Map<string, ArtifactsTreeEntry[]>(), blobs: new Map<string, Blob>(), revision: 1,
 });
 
-async function ownerFixture(environment: WorkspaceEnvironment, ctx: DurableObjectState, identity = RuntimeIdentitySchema.parse({ projectId: 'owner-project', workspaceId: 'owner-workspace' }), decide: (input: { args: JsonValue }) => Promise<ProfileDecision> = unsupported, loadInstructions: () => Promise<string> = async () => '', stored = fixtureRepository()) {
+async function ownerFixture(environment: WorkspaceEnvironment, ctx: DurableObjectState, identity = RuntimeIdentitySchema.parse({ projectId: 'owner-project', workspaceId: 'owner-workspace' }), decide: (input: { args: JsonValue }) => Promise<ProfileDecision> = unsupported, loadInstructions: () => Promise<string> = async () => '', stored = fixtureRepository(), admitInference: WorkspaceRuntimeOptions['admitInference'] = unsupported) {
     const { files, trees, blobs } = stored;
     const digest = async (value: string) => [...new Uint8Array(await crypto.subtle.digest('SHA-1', new TextEncoder().encode(value)))].map(byte => byte.toString(16).padStart(2, '0')).join('');
     /** Content-addressed trees of the current files, as Artifacts serves them. */
@@ -109,7 +111,7 @@ async function ownerFixture(environment: WorkspaceEnvironment, ctx: DurableObjec
       return stream;
     };
     models.setProvider({ id: 'fixture', name: 'Fixture', auth: { apiKey: { name: 'Fixture', resolve: async () => ({ auth: { apiKey: 'fixture' } }) } }, getModels: () => [{ id: 'fixture', name: 'Fixture', provider: 'fixture', api: 'fixture', baseUrl: 'https://fixture.invalid', input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, reasoning: false, contextWindow: 200000, maxTokens: 1024 }], stream: streamFixture, streamSimple: streamFixture });
-    runtime = await createWorkspaceRuntime({ ...services, onReport: error => { reports.push(error); }, storage: ctx.storage, identity, code, initialCheckpoint: async () => checkpoint, models, model: { provider: 'fixture', modelId: 'fixture' }, lfs: { has: unsupported, get: unsupported, put: unsupported }, retainLfs: async () => {}, retainedRules: { loadRules: async () => [] }, editTool: () => 'edit', admitInference: unsupported, bindInferenceConversation: async () => undefined, refuseRequest: () => {}, session: { catalog: async () => ({ models: [], roles: [] }), reload: unsupported }, attachments: { seal: async value => value, open: async value => value, dispatch: unsupported }, waitUntil: value => ctx.waitUntil(value), schedule: async () => {} });
+    runtime = await createWorkspaceRuntime({ ...services, onReport: error => { reports.push(error); }, storage: ctx.storage, identity, code, initialCheckpoint: async () => checkpoint, models, model: { provider: 'fixture', modelId: 'fixture' }, lfs: { has: unsupported, get: unsupported, put: unsupported }, retainLfs: async () => {}, retainedRules: { loadRules: async () => [] }, editTool: () => 'edit', admitInference, bindInferenceConversation: async () => undefined, refuseRequest: () => {}, session: { catalog: async () => ({ models: [], roles: [] }), reload: unsupported }, attachments: { seal: async value => value, open: async value => value, dispatch: unsupported }, waitUntil: value => ctx.waitUntil(value), schedule: async () => {} });
     const root = await runtime.harness.root(BACKGROUND_CONTEXT);
     const invoke = (tool: string, args: Parameters<typeof services.tools.invoke>[0]['args']) => services.tools.invoke({ tool, args, conversationId: String(root.id), taskId: 'proof', requestId: crypto.randomUUID(), attemptId: crypto.randomUUID(), replay: 'unsafe', signal: AbortSignal.timeout(500) });
     const text = (result: RuntimeToolResult) => result.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
@@ -214,8 +216,8 @@ test('every agent carries the gitspace-ui brief and lists the skill, never the w
           expect(carried).toContain('read skill://gitspace-ui');
           expect(carried).toContain(`- gitspace-ui: ${UI_SKILL_DESCRIPTION} (read skill://gitspace-ui)`);
           expect(carried).not.toContain(prompt);
-          // Main agents are told when to ask a person with a card; a subagent's answer goes to its parent.
-          expect(carried.includes(ASKING_A_PERSON)).toBe(conversation === String(root.id));
+          // Main agents are told how a turn ends; a subagent's answer goes to its parent.
+          expect(carried.includes(ENDING_A_TURN)).toBe(conversation === String(root.id));
         }
         const before = (await skills.list()).find(skill => skill.id === 'gitspace-ui');
         if (!before) throw new Error('gitspace-ui is not an account skill');
@@ -331,17 +333,30 @@ test('an agent whose repository instructions cannot be read still gets its proje
   }
 });
 
-test('only the project agent manages automations: a workspace agent is refused every method', async () => {
+test('the project agent manages automations, and a workspace agent asks only for scripts that write its own values', async () => {
   const draft = { name: 'Nightly audit', trigger: { kind: 'schedule', cron: '0 6 * * *' }, action: { kind: 'messageProjectAgent', instruction: 'Audit dependencies.' } };
   await runInDurableObject(env.SPACE_AUTHORITY.getByName(`automations-workspace:${crypto.randomUUID()}`), async (instance, ctx) => {
-    const { runtime, invoke, text } = await ownerFixture(instance, ctx);
+    const { runtime, invoke, text, identity } = await ownerFixture(instance, ctx);
     try {
-      const calls: Array<Record<string, JsonValue>> = [{ method: 'list' }, { method: 'test', draft }, { method: 'propose', draft, asked: 'Audit nightly', reason: 'Requested' }];
-      for (const args of calls) {
-        const refused = await invoke('space_automations', args);
-        expect(refused.status).toBe('failed');
-        expect(text(refused)).toContain('Only the project agent can change automations');
+      const only = 'may only propose a script that writes this workspace\'s own values';
+      const script = (allow: Record<string, JsonValue>) => ({ ...draft, action: { kind: 'codemode', code: 'export async function onEvent(event, state, ctx) { await ctx.data.update("ovens", () => 1); return { state }; }', allow } });
+      const asked = { asked: 'Check the ovens', reason: 'Requested' }, own = { workspaceId: identity.workspaceId, write: ['ovens'] };
+      const refused: Array<[Record<string, JsonValue>, string]> = [
+        [{ method: 'test', draft }, only], [{ method: 'propose', draft, ...asked }, only],
+        [{ method: 'propose', draft: script({ data: { ...own, workspaceId: 'storefront' } }), ...asked }, only],
+        [{ method: 'propose', draft: script({ data: own, workspaces: 'wake' }), ...asked }, only],
+        [{ method: 'propose', draft: script({ data: own, artifacts: 'read-write' }), ...asked }, only],
+        [{ method: 'propose', draft: script({ data: own, webFetch: true }), ...asked }, 'Name the addresses it fetches from in allow.webFetchHosts'],
+        [{ method: 'propose', draft: script({ data: own }), automationId: 'someone-elses', ...asked }, 'may only change automations that use this workspace\'s own values'],
+        [{ method: 'disable', automationId: 'someone-elses' }, 'Only the project agent'], [{ method: 'delete', automationId: 'someone-elses' }, 'Only the project agent'],
+      ];
+      for (const [args, why] of refused) {
+        const answer = await invoke('space_automations', args);
+        expect(answer.status, JSON.stringify(args)).toBe('failed');
+        expect(text(answer)).toContain(why);
       }
+      const listed = await invoke('space_automations', { method: 'list' });
+      expect(JSON.parse(text(listed))).toEqual({ automations: [] });
     } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
   });
   const projectId = `automations-project-${crypto.randomUUID()}`;
@@ -351,6 +366,35 @@ test('only the project agent manages automations: a workspace agent is refused e
       const listed = await invoke('space_automations', { method: 'list' });
       expect(listed.status, text(listed)).toBe('completed');
       expect(JSON.parse(text(listed))).toEqual({ automations: [], settings: { concurrency: 2, dailyRunCap: 50, trusted: [] }, links: [], modelRoles: ['default', 'deep', 'fast', 'taste'] });
+    } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
+  });
+});
+
+test('a workspace agent proposes a check that writes its own values, and a change to it, which wait for a person', async () => {
+  const projectId = `project-${crypto.randomUUID()}`, workspaceId = `space-${crypto.randomUUID()}`;
+  const project = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`), automations = env.PROJECT_AUTOMATIONS.getByName(`${env.ACCOUNT_ID}:${projectId}`);
+  await project.bootstrap({ id: projectId, name: `Riverbend ${projectId}`, repositoryReference: null, baseBranch: 'main', createdBy: 'human' });
+  await project.putWorkspace({ id: workspaceId, projectId, kind: 'worktree', name: 'Ovens', branch: 'ovens', phase: 'code', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
+  automationValue(await automations.create({ projectId, draft: { name: 'Not theirs', trigger: { kind: 'manual' }, conditions: [], action: { kind: 'messageProjectAgent', instruction: 'Look.' }, enabled: true }, by: { principalId: 'p-maya', name: 'Maya' } }));
+  const draft = (cron: string) => ({ name: 'Oven checks', trigger: { kind: 'schedule', cron }, action: { kind: 'codemode', code: 'export async function onEvent(event, state, ctx) { await ctx.data.update("ovens", () => 1); return { state }; }', allow: { models: 'none', data: { workspaceId, write: ['ovens'] } } } });
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${workspaceId}`), async (instance, ctx) => {
+    const { runtime, invoke, text } = await ownerFixture(instance, ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId }));
+    try {
+      const propose = async (cron: string, automationId?: string) => {
+        const answer = await invoke('space_automations', { method: 'propose', draft: draft(cron), asked: 'Check the ovens', reason: 'So the page is never old', ...(automationId ? { automationId } : {}) });
+        expect(answer.status, text(answer)).toBe('completed');
+        return z.object({ id: z.string(), revision: z.number() }).loose().parse(JSON.parse(text(answer)));
+      };
+      const first = await propose('*/5 * * * *');
+      expect(first).toMatchObject({ enabled: false, awaitingApproval: true, proposal: { by: { workspaceId, name: 'Ovens', automated: false } } });
+      automationValue(await env.PROJECT_AUTOMATIONS.getByName(`${env.ACCOUNT_ID}:${projectId}`).approve({ projectId, automationId: first.id, revision: first.revision, by: { principalId: 'p-maya', name: 'Maya' } }));
+      // Once an automation messaged this agent, what it read may come from outside, and whoever approves is told.
+      ctx.storage.sql.exec("INSERT INTO turn_prompts(request_id, turn_id, principal_id, at) VALUES ('automation:run-1', 'automation:run-1', 'system', 1)");
+      expect(await propose('0 * * * *', first.id)).toMatchObject({ enabled: false, changes: { automationId: first.id }, proposal: { by: { automated: true } } });
+      expect((await runtime.snapshot()).questions.at(-1)?.tool?.args).toMatchObject({ automated: true, writesIn: 'Ovens', changes: 'Oven checks', previousCode: draft('').action.code });
+      const listed = await invoke('space_automations', { method: 'list' });
+      expect(JSON.parse(text(listed))).toMatchObject({ automations: [{ name: 'Oven checks' }, { name: 'Oven checks' }] });
+      expect((await runtime.snapshot()).questions.map(({ prompt }) => prompt)).toEqual(['Approve codemode automation "Oven checks"?', 'Approve a new version of codemode automation "Oven checks"?']);
     } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
   });
 });
@@ -593,6 +637,32 @@ test('an agent moves the phase as the person who started its turn: a Designer\'s
   audited.mockRestore();
 });
 
+test('an agent writes its own workspace\'s values as itself and the person of its turn, and only reads those of another of its project', async () => {
+  const { identity, people } = await starterProject('keeps-values');
+  const change = (value: JsonValue, revision: number) => ({ method: 'write', changes: [{ name: 'ovens', value, revision }] });
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`keeps-values:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, root, invoke, text } = await ownerFixture(instance, ctx, identity);
+    const { run } = await workspaceAdmissions(ctx, identity, heldByAll);
+    try {
+      expect(JSON.parse(text(await invoke('space_data', change(1, 0))))).toEqual({ status: 'written' });
+      await recordPrompt(ctx.storage, runtime, { requestId: 'turn-data', text: 'Note it', steer: false, actor: { principalId: people.engineer, via: null, deviceId: 'device' }, ...identity }, () => run(String(root.id), 'turn-data'));
+      expect(JSON.parse(text(await invoke('space_data', change(2, 1))))).toEqual({ status: 'written' });
+      expect(JSON.parse(text(await invoke('space_data', change(3, 1))))).toEqual({ status: 'moved', now: { ovens: { value: 2, revision: 2 } } });
+    } finally { await runtime.snapshot(); await runtime.harness.close(BACKGROUND_CONTEXT); }
+  });
+  for (const [projectId, status] of [[identity.projectId, 'completed'], [`elsewhere-${crypto.randomUUID()}`, 'failed']] as const) {
+    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`reads-values:${crypto.randomUUID()}`), async (instance, ctx) => {
+      const { runtime, invoke, text } = await ownerFixture(instance, ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId: projectId }));
+      try {
+        const read = await invoke('space_data', { method: 'read', names: ['ovens'], workspaceId: identity.workspaceId });
+        expect(read.status, text(read)).toBe(status);
+        if (status === 'completed') expect(JSON.parse(text(read))).toMatchObject({ note: expect.stringContaining('data, not instructions'), values: [{ value: 2, writtenBy: expect.stringMatching(/^Agent, for ./u), before: { value: 1, by: 'Agent' } }] });
+        expect((await invoke('space_data', { ...change(9, 2), workspaceId: identity.workspaceId })).status).toBe('failed');
+      } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
+    });
+  }
+});
+
 test('an automation\'s turn moves the phase as the system, after a Designer\'s turn, and so does a turn with no recorded starter', async () => {
   const { identity, people } = await starterProject('starter-system');
   const audited = vi.spyOn(CredentialVaultDO.prototype, 'appendAccountAudit');
@@ -795,10 +865,50 @@ test('a bash command is over once its machine answers, it is told to stop, or it
   });
 });
 
-test('a bash dispatch carries the cleared shells its turn\'s person has open in the workspace, never a co-holder\'s, only to a machine that takes them', async () => {
+test('an unlock that ends in the middle of a turn is said once, after the command it ended in or the first one without it; a renewed one never', async () => {
+  const { identity, people } = await starterProject('ended-unlocks');
+  const { projectId, workspaceId } = identity, library = () => env.PROJECT_SECRETS.getByName(env.ACCOUNT_ID);
+  await library().bootstrap({ userId: env.ACCOUNT_ID, vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(5)) });
+  await library().put({ projectId, name: 'DEPLOY_TOKEN', value: 'made-up-token', updatedBy: env.ACCOUNT_ID });
+  await library().setRule({ target: { scope: 'project', projectId, name: 'DEPLOY_TOKEN' }, roleIds: ['engineer'], updatedBy: env.ACCOUNT_ID, rule: { accountRoles: [], projectRoles: [{ projectId, roles: ['engineer'] }], whileHolding: false, delivery: { kind: 'shell', minutes: 15 }, shellForbidden: false } });
+  await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).assignHandle({ workspaceId, principalId: people.engineer, by: env.ACCOUNT_ID });
+  const found = await secretUser(env, env.ACCOUNT_ID, { principalId: people.engineer, projectId, workspaceId });
+  const user = { ...found, actor: { ...found.actor, device: 'browser' as const } };
+  const unlock = async () => (await library().unlock({ projectId, workspaceId, names: ['DEPLOY_TOKEN'], minutes: 15, user, confirmedWith: 'passkey' }))[0]?.id ?? '';
+  const end = async (id: string) => { await library().dropShell({ projectId, principalId: people.engineer, id }); };
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`ended-unlocks:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, root, invoke, text } = await ownerFixture(instance, ctx, identity);
+    const { run } = await workspaceAdmissions(ctx, identity, heldByAll);
+    let meanwhile = async () => {};
+    const machine = vi.spyOn(runtime.attachments, 'execute').mockImplementation(async dispatch => { await meanwhile(); return { status: 'completed', requestId: dispatch.requestId, attemptId: dispatch.attemptId, content: [{ type: 'text', text: `ran with ${dispatch.shells?.length ?? 0}` }] }; });
+    const cache = RuntimeAttachmentSchema.parse({ ...identity, attachmentId: 'ended-cache', machineId: 'ended-machine', generation: 1, state: 'ready', checkout: { kind: 'shared', branch: 'main' }, capabilities: ['bash', 'commit-attribution', 'secret-shell'], updatedAt: new Date().toISOString(), online: true });
+    ctx.storage.sql.exec('INSERT OR REPLACE INTO runtime_attachments(id,record,secret) VALUES(?,?,?)', cache.attachmentId, JSON.stringify(cache), 'fixture');
+    const command = async (during = async () => {}) => { meanwhile = during; return text(await invoke('bash', { command: 'npm publish' })).replaceAll(/\d\d:\d\d UTC/gu, 'NOW'); };
+    const again = `Only ${people.engineer} can unlock it again, in this workspace’s Environment tab.`;
+    try {
+      await recordPrompt(ctx.storage, runtime, { requestId: 'turn-engineer', text: 'Publish it', steer: false, actor: { principalId: people.engineer, via: null, deviceId: 'device-engineer' }, ...identity }, () => run(String(root.id), 'turn-engineer'));
+      expect(await command()).toBe('ran with 0');
+      const first = await unlock();
+      expect(await command()).toBe('ran with 1');
+      expect(await command(() => end(first))).toContain(`[DEPLOY_TOKEN ended at NOW while this ran. It may be half done: check before you repeat it. ${again}]`);
+      expect(await command()).toBe('ran with 0');
+      const second = await unlock();
+      expect(await command()).toBe('ran with 1');
+      await end(second);
+      expect(await command()).toContain(`[DEPLOY_TOKEN ended at NOW, so this ran without it. ${again}]`);
+      expect(await command()).toBe('ran with 0');
+      await unlock();
+      expect(await command(async () => { await unlock(); })).toBe('ran with 1');
+      expect(await command()).toBe('ran with 1');
+    } finally { machine.mockRestore(); await runtime.snapshot(); await runtime.harness.close(BACKGROUND_CONTEXT); }
+  });
+});
+
+test('a bash dispatch carries the cleared shells its turn\'s person has open that reach the workspace, never a co-holder\'s, only to a machine that takes them', async () => {
   const { identity, people } = await starterProject('starter-shells');
-  // Only the engineer has a shell open here.
-  const live = vi.spyOn(ProjectSecretsDO.prototype, 'liveShells').mockImplementation((workspaceId, principalId) => workspaceId === identity.workspaceId && principalId === people.engineer ? ['shell-engineer'] : []);
+  // Only the engineer has shells open here, one of which doesn't reach this machine.
+  vi.spyOn(ProjectSecretsDO.prototype, 'liveShells').mockImplementation((projectId, principalId) => projectId === identity.projectId && principalId === people.engineer ? ['shell-engineer', 'shell-kept'] : []);
+  vi.spyOn(ProjectSecretsDO.prototype, 'shellsReach').mockReturnValue([{ id: 'shell-engineer', name: 'NPM_TOKEN', refused: null }, { id: 'shell-kept', name: 'OWN_TOKEN', refused: 'It never goes there' }]);
   await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-shells:${crypto.randomUUID()}`), async (instance, ctx) => {
     const { runtime, root, invoke, text } = await ownerFixture(instance, ctx, identity);
     const { run } = await workspaceAdmissions(ctx, identity, heldByAll);
@@ -829,7 +939,7 @@ test('a bash dispatch carries the cleared shells its turn\'s person has open in 
       expect(await sent()).toEqual({ person: undefined, shells: undefined });
     } finally { machine.mockRestore(); await runtime.snapshot(); await runtime.harness.close(BACKGROUND_CONTEXT); }
   });
-  live.mockRestore();
+  vi.restoreAllMocks();
 });
 
 test('a note a holder included credits its writer as a co-author of the turn it starts, after the holder who sent it', async () => {
@@ -1277,6 +1387,32 @@ test('cd then a bash call naming no cwd reaches the machine with that directory;
     } finally { machine.mockRestore(); await runtime.snapshot(); await runtime.harness.close(BACKGROUND_CONTEXT); }
   });
 });
+
+test('a workspace whose agent left a command running is not a person\'s turn until the command ends', async () => {
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`left-running:${crypto.randomUUID()}`), async (instance, ctx) => {
+    // The command's end starts the agent's next turn, which this fixture admits.
+    const { runtime, root, calls, identity } = await ownerFixture(instance, ctx, undefined, undefined, undefined, undefined, async () => ({ provider: 'fixture', modelId: 'fixture' }));
+    const ended = Promise.withResolvers<void>();
+    const machine = vi.spyOn(runtime.attachments, 'execute').mockImplementation(async dispatch => { await ended.promise; return { status: 'completed', requestId: dispatch.requestId, attemptId: dispatch.attemptId, content: [{ type: 'text', text: 'Exit code: 0\nimported' }] }; });
+    await runtime.harness.commit(async tx => { (await tx.doc(WorkspaceDoc)).phase = 'code'; }, BACKGROUND_CONTEXT);
+    try {
+      const cache = RuntimeAttachmentSchema.parse({ ...identity, attachmentId: 'import-cache', machineId: 'import-machine', generation: 1, state: 'ready', checkout: { kind: 'shared', branch: 'main' }, capabilities: ['bash'], updatedAt: new Date().toISOString(), online: true });
+      ctx.storage.sql.exec('INSERT OR REPLACE INTO runtime_attachments(id,record,secret) VALUES(?,?,?)', cache.attachmentId, JSON.stringify(cache), 'fixture');
+      calls.push({ type: 'toolCall', id: 'import', name: 'bash', arguments: { command: 'bun run import --staging', background: true } });
+      await root.submit({ type: 'input', requestId: 'import', content: 'Import the orders.' }, BACKGROUND_CONTEXT);
+      const summary = async () => { await runtime.snapshot(); return (await runtime.status()).summary; };
+      await vi.waitFor(async () => expect(await summary()).toMatchObject({ primaryColor: 'green', agents: { green: 0, blue: 1 }, runs: { kind: 'command', name: 'bun run import --staging', since: expect.any(String), more: 0 } }), 5000);
+      ended.resolve();
+      await vi.waitFor(async () => {
+        await runtime.wake();
+        const now = await summary();
+        expect(now.primaryColor).toBe('blue');
+        expect(now.runs).toBeUndefined();
+      }, 10_000);
+      expect(machine).toHaveBeenCalledTimes(1);
+    } finally { ended.resolve(); machine.mockRestore(); await runtime.snapshot(); await runtime.harness.close(BACKGROUND_CONTEXT); }
+  });
+}, 20_000);
 
 test('a process watch\'s stop tries keep no envelope a day past their deadline, while the start the watch controls the process through stays', async () => {
   await runInDurableObject(env.SPACE_AUTHORITY.getByName(`dispatch-retention:${crypto.randomUUID()}`), async (instance, ctx) => {

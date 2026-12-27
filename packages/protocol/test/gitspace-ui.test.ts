@@ -388,12 +388,11 @@ describe('The drawing brief', () => {
     expect(UI_BLOCK_BRIEF.length).toBeLessThanOrEqual(5500);
   });
 
-  it('asks for a required AskCard on decisions, names the example reply, prefers specific blocks and Copy as Markdown', () => {
-    expect(UI_BLOCK_BRIEF).toContain('AskCard ask=required when they say they\'ll decide ("I\'ll make the call", "let me pick"), even if they also ask your pick, or you\'re blocked on their choice: compare, recommend one, end with it');
-    expect(UI_BLOCK_BRIEF).toContain('Asked only for your pick? Recommend and continue.');
+  it('names the example reply for options, prefers specific blocks and Copy as Markdown, and leaves when to ask to the main agents\' rule', () => {
     const decision = UI_REPLY_EXAMPLES.find((example) => example.title === 'Options compared, then the person decides');
-    expect(UI_BLOCK_BRIEF).toContain(`example reply "${decision?.title ?? 'missing'}"`);
-    expect(UI_BLOCK_BRIEF).toContain('- options: Tradeoffs; a schema change: SchemaDiff; events: Timeline');
+    expect(UI_BLOCK_BRIEF).toContain(`- options: Tradeoffs (example reply "${decision?.title ?? 'missing'}"); a schema change: SchemaDiff; events: Timeline`);
+    // Subagents read the brief too, and they never ask a person.
+    expect(UI_BLOCK_BRIEF).not.toMatch(/they'll decide|your pick/u);
     expect(UI_BLOCK_BRIEF).toContain('Prefer these specific blocks to a Table.');
     expect(UI_BLOCK_BRIEF).toContain('Draw even when the person will paste the result elsewhere: every block has Copy as Markdown.');
     const skill = uiBlockPrompt();

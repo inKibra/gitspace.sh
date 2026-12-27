@@ -1,29 +1,14 @@
-// The Inbox as the board and the rail use it: the rows about no single workspace (rows.tsx), the sources under one
-// provider (data.ts), and the count the rail's badge and Needs you show (model.ts, decision 2a).
-import { useMemo } from 'react';
+// The Inbox: its page and button, and the sources both read under one provider (data.ts).
 import type { WaitingItem } from '@gitspace/protocol-workspace';
 import { useInboxSources } from './data.js';
 import { useHeldActions } from './held.js';
-import { inboxCount, needsYou, workspaceItems, type Scope } from './model.js';
+import { workspaceItems } from './model.js';
 
+export { InboxButton } from './InboxButton.js';
+export { InboxPage } from './InboxPage.js';
 export { InboxProvider, InboxSourcesContext } from './data.js';
-export { ActRows, ReadRows, useAccountRows, waitedFor, type OpenWorkspace } from './rows.js';
-export type { Scope } from './model.js';
-
-/** The badge's count in `scope` (null: every project): fresh rows that block work, issues and stale rows left out. */
-export function useInboxCount(scope: Scope): number {
-  const sources = useInboxSources();
-  const held = useHeldActions();
-  return inboxCount(sources, scope, key => held.cleared(key), Date.now());
-}
-
-/** The workspaces with a counted row: the Needs you filter. */
-export function useNeedsYou(): ReadonlySet<string> {
-  const sources = useInboxSources();
-  const held = useHeldActions();
-  const revision = held.revision();
-  return useMemo(() => needsYou(sources, key => held.cleared(key), Date.now()), [sources, held, revision]);
-}
+export { LinePartContext, LineWorkspaceContext, type LinePart } from './line-part.js';
+export { readOpenLine } from './location.js';
 
 const SUMMARY_KIND: Record<WaitingItem['kind'], 'question' | 'plan' | 'problem' | 'approval'> = {
   ask: 'question', plan: 'plan', approval: 'approval', 'lifecycle-approval': 'approval', script: 'approval', takeover: 'question', 'secure-input': 'question', 'mcp-elicitation': 'question',

@@ -6,9 +6,11 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { createAssistantMessageEventStream, createModels, type AssistantMessage, type Context } from '@earendil-works/pi-ai';
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context';
 import { credentialProtocolBase64 } from '@gitspace/protocol';
-import { questionState, RuntimeGitCheckpointSchema, RuntimeIdentitySchema, type RuntimeSecureInputQuestion } from '@gitspace/protocol-runtime';
+import { questionState, RuntimeGitCheckpointSchema, RuntimeIdentitySchema, type RuntimeBrowserCapture, type RuntimeSecureInputQuestion } from '@gitspace/protocol-runtime';
+import type { CommentAnchor } from '@gitspace/protocol-runtime/comments';
 import type { RuntimeSessionCommand } from '@gitspace/protocol-runtime/session-controls';
-import { postQuestion, postScriptApproval, QuestionsDoc } from '@gitspace/runtime-core';
+import { shellDelivery } from '@gitspace/protocol/secret-rules';
+import { postQuestion, postScriptApproval, QuestionsDoc, StagedCommentsDoc } from '@gitspace/runtime-core';
 import { createWorkspaceRuntime, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
 import { afterEach, expect, test, vi } from 'vitest';
 import type { z } from 'zod';
@@ -18,7 +20,10 @@ import { secretUser } from '../src/secret-delivery.js';
 import { autofillSecret } from '../src/secure-input.js';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
 import { connectionUser, recordPrompt, turnCommitCredits, type TurnActor } from '../src/turn-starters.js';
+import { commandShells, offTold, othersWords } from '../src/turn-words.js';
 import { workspaceAdmissions } from './admissions.js';
+import { writeWorkspaceComment } from '../src/browser-comments.js';
+import { workspaceDrive } from '../src/workspace-drive.js';
 import { actAs } from './principals.js';
 
 afterEach(() => { vi.restoreAllMocks(); });
@@ -114,7 +119,7 @@ async function opened(instance: SpaceAuthorityDO, ctx: DurableObjectState, ident
     code: { readFile: async () => null, listSnapshotPaths: async () => [], changedSnapshotPaths: unsupported, mergeSnapshot: unsupported, writeSnapshot: unsupported, reader: () => ({ readTree: async () => [], readBlob: async () => null, close: async () => {} }) },
     initialCheckpoint: async () => checkpoint, lfs: { has: unsupported, get: unsupported, put: unsupported }, retainLfs: async () => {}, retainedRules: { loadRules: async () => [] }, editTool: () => 'edit',
     async admitInference(input) { const { spokenBy } = await inference.admitInference(input); return { provider: 'fixture', modelId: 'fixture', ...(spokenBy === undefined ? {} : { spokenBy }) }; },
-    bindInferenceConversation: inference.bindInferenceConversation, refuseRequest: () => {},
+    bindInferenceConversation: inference.bindInferenceConversation, refuseRequest: () => {}, words: othersWords(env, ctx.storage, identity),
     session: { catalog: async () => ({ models: [], roles: [] }), reload: unsupported },
     attachments: { seal: async value => value, open: async value => value, dispatch: unsupported },
     onReport: error => { failures.push(error); }, waitUntil: promise => { ctx.waitUntil(promise); }, schedule: async () => {},
@@ -160,6 +165,161 @@ async function inWorkspace(place: { identity: Identity }, use: (f: Opened, insta
     try { await use(f, instance, ctx); } finally { await f.close(); }
   });
 }
+
+test('what Maya unlocked is in her turns while every word there is hers: agents, automations and comments wait for them to end, and whoever else speaks switches it off until her next message', async () => {
+  const place = await bakery(), { identity, maya, theo, mina, index, secrets, hold, letGo } = place, { projectId } = identity;
+  await secrets.put({ projectId, name: 'DEPLOY_TOKEN', value: 'fresh-rolls', updatedBy: env.ACCOUNT_ID });
+  await secrets.setRule({ target: { scope: 'project', projectId, name: 'DEPLOY_TOKEN' }, roleIds: (await index.projectRoles()).map(role => role.roleId), updatedBy: env.ACCOUNT_ID,
+    rule: { accountRoles: [], projectRoles: [{ projectId, roles: ['engineer'] }], whileHolding: true, delivery: shellDelivery(720), shellForbidden: false } });
+  const user = await secretUser(env, env.ACCOUNT_ID, { principalId: maya.principalId, ...identity });
+  const [unlock] = await secrets.unlock({ ...identity, names: ['DEPLOY_TOKEN'], minutes: 720, confirmedWith: 'passkey', user: { ...user, actor: { ...user.actor, device: 'browser' } } });
+  if (!unlock) throw new Error('Nothing was unlocked');
+  const off = (who: string) => ({ ids: [], off: `[${who}, so ${maya.principalId}’s DEPLOY_TOKEN is off until ${maya.principalId}’s next message.]` }), here = { ids: [unlock.id], off: null };
+  await inWorkspace(place, async (f, instance, ctx) => {
+    /** What a command of the newest request gets of what Maya unlocked. */
+    const command = async () => commandShells(env, ctx.storage, identity, await actingFor(ctx.storage, f.conversationId), 'team-mac');
+    /** Maya's turn, running until its `end` is called; `said` tells what a line of the transcript holds. */
+    const turn = async (text = 'Deploy the timers.') => {
+      const held = Promise.withResolvers<void>(), running = f.nextRequest();
+      f.script.push({ text: 'Looking.', gate: held.promise });
+      await f.session(maya, { type: 'prompt', text });
+      await running;
+      return held.resolve;
+    };
+    const automation = (text: string) => instance.runtimeAutomationSubmit({ ...identity, requestId: `automation:${crypto.randomUUID()}`, text });
+    /** Ends the turn; the text and person of each request after it, and what its commands got. */
+    const rest = async (end: () => void, count: number) => {
+      const before = f.ran.length, seen: unknown[] = [];
+      for (let request = 1; request <= count; request++) {
+        const held = Promise.withResolvers<void>(), next = f.nextRequest();
+        f.script.push({ text: 'Done.', gate: held.promise });
+        end();
+        await next;
+        seen.push([f.ran[before + request - 1]?.heard, f.ran[before + request - 1]?.principalId, await command()]);
+        end = held.resolve;
+      }
+      end();
+      await f.idle();
+      expect(f.ran).toHaveLength(before + count);
+      return seen;
+    };
+    // Her own message, steered in, is hers.
+    let end = await turn();
+    expect(await command()).toEqual(here);
+    await f.session(maya, { type: 'prompt', text: 'Staging first.', streamingBehavior: 'steer' });
+    expect(await rest(end, 1)).toEqual([['Staging first.', maya.principalId, here]]);
+    // Theo holds the workspace too and steers.
+    end = await turn();
+    await f.session(theo, { type: 'prompt', text: 'Mind the crust.', streamingBehavior: 'steer' });
+    expect(await command()).toEqual(here);
+    expect(await rest(end, 1)).toEqual([['Mind the crust.', maya.principalId, off(`${theo.principalId} wrote`)]]);
+    // Her next message has it again. An automation's message and another agent's wait for that turn to end, and so do a
+    // comment and a line that starts no turn.
+    end = await turn();
+    expect(await command()).toEqual(here);
+    await automation('A review asks for changes.');
+    await instance.runtimeStartFromProject(identity, { name: 'Oven timers', from: projectId, requestId: `start:${crypto.randomUUID()}`, text: 'Instruction from the project agent', whenBusy: 'steer', onDone: 'quiet', actor: maya });
+    await expect(f.session(maya, { type: 'promoteQueuedMessage', index: 0 })).rejects.toThrow('An automation or another agent wrote this message');
+    await f.runtime.browserEvent({ kind: 'page-comment', requestId: 'page-comment:1', sender: { id: 'thread', name: 'Sam (guest)' }, text: 'Sam commented: make it blue', payload: null });
+    await instance.runtimeAutomationNotice({ ...identity, requestId: 'automation:line', text: 'A comment on the pull request.' });
+    const lines = async () => (await (await f.runtime.transcript(f.conversationId)).text()).includes('A comment on the pull request.');
+    expect([await command(), await lines()]).toEqual([here, false]);
+    expect(await rest(end, 3)).toEqual([
+      ['A review asks for changes.', 'system', { ids: [], off: null }],
+      ['Instruction from the project agent', maya.principalId, off('An automation or another agent wrote')],
+      [expect.stringContaining('make it blue'), maya.principalId, off('An automation or another agent wrote')],
+    ]);
+    expect(await lines()).toBe(true);
+    // Alone, the comment starts a turn that goes on as hers, without it.
+    await (await turn())();
+    await f.idle();
+    const commented = f.nextRequest();
+    await f.runtime.browserEvent({ kind: 'page-comment', requestId: 'page-comment:2', sender: { id: 'thread', name: 'Sam (guest)' }, text: 'Sam commented: make it green', payload: null });
+    await commented;
+    expect(await command()).toEqual(off('Sam (guest) commented'));
+    await f.idle();
+    // Mina, who doesn't hold the workspace, answers the card: the turn goes on as Maya's, and says so once.
+    const id = await f.askedIn(maya), answered = f.nextRequest();
+    await instance.runtimeAnswer({ ...identity, questionId: id, answer: yes(id) }, { principalId: mina.principalId, via: null, deviceId: mina.deviceId ?? '', kind: 'browser', canApprove: true, lifecycleControl: false, automationsRefusal: null });
+    await answered;
+    expect(await command()).toEqual(off(`${mina.principalId} answered`));
+    offTold(ctx.storage, (await actingFor(ctx.storage, f.conversationId)).turnId ?? '');
+    expect(await command()).toEqual({ ids: [], off: null });
+    await f.idle();
+    // A saved capture. Asked for from her own Chrome while her turn runs, a replay is her word; from Theo's, or from a
+    // team Chrome, it waits for a turn of its own.
+    const drive = workspaceDrive(env, identity), captured = async () => {
+      const captureId = crypto.randomUUID();
+      const capture: RuntimeBrowserCapture = { version: 2, captureId, name: 'Order a cake', by: 'you', source: 'relay', browser: 'Counter', page: { url: 'https://storefront.example/cakes', title: 'Cakes' }, target: null, startedAt: '2026-12-01T10:00:00.000Z', endedAt: '2026-12-01T10:00:14.000Z', state: 'saved', reason: null, tracks: { steps: { path: 'steps.json', count: 1 } } };
+      await drive.write(`browser/captures/${captureId}/capture.json`, 'application/json', new TextEncoder().encode(JSON.stringify(capture)));
+      return captureId;
+    };
+    const replay = (captureId: string, owner?: string | null) => instance.captureReplayAsked(identity, { captureId, pairingId: 'counter', browser: 'Counter', ...(owner === undefined ? {} : { owner }) });
+    const comment = (captureId: string, by: { principalId?: string; name: string; guest: boolean }) => writeWorkspaceComment(ctx.storage, { op: 'comment', source: { kind: 'capture', captureId, atMs: 0 }, page: { url: 'https://storefront.example/cakes', title: 'Cakes' }, anchor: { role: 'heading', name: 'Cakes', selector: 'h1', box: { x: 0, y: 0, w: 0.5, h: 0.1 } }, text: 'Make it bigger' }, { kind: 'person', ...by });
+    const plain = await captured();
+    end = await turn();
+    await replay(plain, maya.principalId);
+    expect(await rest(end, 1)).toEqual([[expect.stringContaining('Order a cake'), maya.principalId, here]]);
+    for (const [owner, name] of [[theo.principalId, theo.principalId], [null, 'Somebody at Chrome "Counter"'], [undefined, 'Somebody at Chrome "Counter"']] as const) {
+      end = await turn();
+      await replay(plain, owner);
+      expect(await command()).toEqual(here);
+      expect(await rest(end, 1)).toEqual([[expect.stringContaining('Order a cake'), maya.principalId, off(`${name} asked for a replay`)]]);
+    }
+    // What she commented on it is hers; what others did is theirs, though she asks, or names it in her message.
+    await comment(plain, { principalId: maya.principalId, name: 'Maya', guest: false });
+    end = await turn();
+    await replay(plain, maya.principalId);
+    expect(await rest(end, 1)).toEqual([[expect.stringContaining('Order a cake'), maya.principalId, here]]);
+    end = await turn(`Do capture://${plain} again.`);
+    expect(await command()).toEqual(here);
+    end();
+    await f.idle();
+    const discussed = await captured();
+    await comment(discussed, { name: 'Sam', guest: true });
+    end = await turn();
+    await replay(discussed, maya.principalId);
+    expect(await rest(end, 1)).toEqual([[expect.stringContaining('Order a cake'), maya.principalId, off('Sam (guest) commented')]]);
+    end = await turn(`Do capture://${discussed} again.`);
+    expect(await command()).toEqual(off('Sam (guest) commented'));
+    end();
+    await f.idle();
+    end = await turn();
+    expect(await command()).toEqual(here);
+    end();
+    await f.idle();
+    // What stood in her message box when she sent it is hers: a note of Mina's on a line of the repository, and a comment
+    // Theo put there.
+    const line = (start: number): CommentAnchor => ({ document: { kind: 'repo', path: 'src/oven.ts', commit: 'c'.repeat(40) }, target: { kind: 'lines', exhibit: 'repo', side: 'head', start, end: start, blobId: 'd'.repeat(40), text: { above: null, lines: 'bake(rye);', below: null } }, quote: 'bake(rye);' });
+    const note = await instance.workspaceNoteAdd(identity, { author: mina.principalId, via: null, text: 'Rye needs longer', anchor: line(8) });
+    await instance.workspaceNoteInclude(identity, { noteId: note.noteId, by: maya.principalId, holders: [], include: true });
+    await f.session(theo, { type: 'stageComment', anchor: line(9), note: 'And cooler' });
+    const [theirs] = (await f.runtime.harness.snapshot(StagedCommentsDoc, BACKGROUND_CONTEXT))?.items ?? [];
+    if (!theirs) throw new Error('Nothing is staged');
+    const sending = f.nextRequest(), held = Promise.withResolvers<void>();
+    f.script.push({ text: 'Looking.', gate: held.promise });
+    await f.session(maya, { type: 'prompt', text: 'Do these.', notes: [{ noteId: note.noteId, text: 'Rye needs longer' }], comments: [{ id: theirs.id, note: theirs.note }] });
+    await sending;
+    expect(f.ran.at(-1)?.heard).toContain('Rye needs longer');
+    expect(f.ran.at(-1)?.heard).toContain('And cooler');
+    expect(await command()).toEqual(here);
+    held.resolve();
+    await f.idle();
+    // She lets go while her turn runs, and takes it back.
+    end = await turn();
+    await letGo(maya);
+    expect(await command()).toEqual({ ids: [], off: null });
+    await hold(maya);
+    expect(await command()).toEqual(here);
+    end();
+    await f.idle();
+    // Once it is ended, an automation steers her turn as it always did.
+    expect(await env.PROJECT_SECRETS.getByName(env.ACCOUNT_ID).dropShell({ projectId, principalId: maya.principalId, id: unlock.id })).not.toBeNull();
+    end = await turn();
+    await automation('A check failed.');
+    expect(await rest(end, 1)).toEqual([['A check failed.', maya.principalId, { ids: [], off: null }]]);
+  });
+}, 60_000);
 const asMaya = (maya: TurnActor, via: string | null = null) => ({ principalId: maya.principalId, via, github: maya.principalId, secret: 'warm-bread' });
 const asTheo = (theo: TurnActor, via: string | null = null) => ({ principalId: theo.principalId, via, github: theo.principalId, secret: 'refused' });
 const asNobody = { principalId: 'system', via: null, github: null, secret: 'refused' };
@@ -280,6 +440,31 @@ test('a card answered on its own page or decided elsewhere runs as whoever did: 
       await f.runtime.harness.commit(tx => postScriptApproval(tx, f.conversationId, { scriptId: 'warm-up', n, name: 'warm-up' }), BACKGROUND_CONTEXT);
       await instance.runtimeScriptDecided(identity, { scriptId: 'warm-up', n, outcome: 'approved', text: `warm-up v${n} was decided.`, starter });
       expect(await f.after(2 + n)).toMatchObject(expected);
+    }
+  });
+}, 60_000);
+
+test('a proposal decided on its page closes the card in the conversation that proposed it, and its agent hears it once, from whoever decided', async () => {
+  const place = await bakery(), { identity, maya, theo } = place;
+  await inWorkspace(place, async (f, instance) => {
+    f.script.push({ text: 'Asked.' });
+    await f.session(maya, { type: 'prompt', text: 'Watch the ovens.' });
+    await f.idle();
+    const cards = [['space-automation:checks:3:a', 'space-automation:checks:', true], ['space-api:sha256-1:b', 'space-api:', false]] as const;
+    for (const [id] of cards) await f.runtime.harness.commit(tx => postQuestion(tx, { id, conversationId: f.conversationId, kind: 'approval', prompt: 'Approve?', choices: ['Approve', 'Reject'] }), BACKGROUND_CONTEXT);
+    for (const [index, [id, card, approved]] of cards.entries()) {
+      const decide = () => instance.runtimeProposalDecided(identity, { card, approved, text: `Decided ${index}.`, starter: { ...theo, deviceId: null } });
+      await decide();
+      const ran = await f.after(2 + index);
+      expect(ran).toMatchObject(asTheo(theo));
+      expect(ran.heard).toContain(`Decided ${index}.`);
+      // Decided already, or never asked here: nothing more is said.
+      await decide();
+      await f.idle();
+      expect(f.ran).toHaveLength(2 + index);
+      const asked = (await f.runtime.snapshot()).questions.find(question => question.id === id);
+      expect(asked && questionState(asked)).toBe('answered');
+      expect(asked?.answer).toEqual({ approved });
     }
   });
 }, 60_000);

@@ -59,6 +59,7 @@ const TARGETED: Readonly<Record<string, (input: unknown) => ScopedTargets | null
   'workspace.archive': projectAndSpaceIdTarget,
   'workspace.restore': spaceIdTarget,
   'workspace.rename': workspaceTarget,
+  'workspace.openWith': workspaceTarget,
   'workspace.setRelations': workspaceTarget,
   'workspace.leaveStack': workspaceTarget,
   'workspace.disbandStack': workspaceTarget,
@@ -91,6 +92,8 @@ const TARGETED: Readonly<Record<string, (input: unknown) => ScopedTargets | null
   'spaceApi.save': spaceTarget,
   'spaceApi.disable': spaceTarget,
   'spaceApi.test': spaceTarget,
+  'spaceApi.call': spaceTarget,
+  'spaceApi.act': spaceTarget,
   'spaceApi.resetChannel': spaceTarget,
   'spaceApi.mintOidcToken': spaceTarget,
   'spaceApi.rotateOidcKeys': spaceTarget,
@@ -198,6 +201,8 @@ const TARGETED: Readonly<Record<string, (input: unknown) => ScopedTargets | null
   'workspace.notes.dismiss': workspaceTarget,
   'workspace.notes.include': workspaceTarget,
   'workspace.notes.takeBack': workspaceTarget,
+  'workspace.data.list': workspaceTarget,
+  'workspace.data.putBack': workspaceTarget,
   // A workspace's review: reading it, asking for one as a holder, and saying what one thinks, which a bot may not
   // (`account-review-rpc.ts`).
   'workspace.review.get': workspaceTarget,

@@ -34,6 +34,12 @@ const AutomationCardArgsSchema = z.object({
   name: z.string(),
   reason: z.string().optional(),
   asked: z.string().optional(),
+  writesIn: z.string().optional(),
+  /** An automation started the workspace whose agent proposed it, or messaged that agent. */
+  automated: z.boolean().optional(),
+  /** The approved automation this would change, by name, which goes on until then, and its script now. */
+  changes: z.string().optional(),
+  previousCode: z.string().nullable().optional(),
   action: z.object({
     kind: z.literal('codemode'),
     code: z.string(),
@@ -71,12 +77,12 @@ export function CodemodeApprovalCard({ question, cards }: { question: RuntimeQue
 
   const title = spaceApiData
     ? `Space API proposal · ${spaceApiData.draft.description}`
-    : `Codemode automation proposal · ${autoData!.name}`;
+    : autoData!.changes ? `New version of ${autoData!.changes}` : `Codemode automation proposal · ${autoData!.name}`;
   const subtitle = spaceApiData
     ? spaceApiData.reason ?? ''
     : autoData!.reason ?? autoData!.asked ?? '';
   const code = spaceApiData ? spaceApiData.draft.code : autoData!.action.code;
-  const previousCode = spaceApiData ? (spaceApiData.previousCode ?? null) : null;
+  const previousCode = (spaceApiData ?? autoData)?.previousCode ?? null;
   const allow: CodemodeAllow = spaceApiData ? spaceApiData.draft.allow : autoData!.action.allow;
   const maxModelCalls = spaceApiData ? spaceApiData.draft.maxModelCalls : autoData!.action.maxModelCalls;
   const timeoutMs = spaceApiData ? spaceApiData.draft.timeoutMs : autoData!.action.timeoutMs;
@@ -120,6 +126,8 @@ export function CodemodeApprovalCard({ question, cards }: { question: RuntimeQue
       <div className="flex min-w-0 flex-col gap-0.5">
         <strong className="text-body font-semibold text-foreground [overflow-wrap:anywhere]">{title}</strong>
         {subtitle ? <span className="text-caption text-muted-foreground [overflow-wrap:anywhere]">{subtitle}</span> : null}
+        {autoData?.changes ? <span className="text-caption text-muted-foreground">The approved one goes on until you use this.</span> : null}
+        {autoData?.automated ? <span className="text-caption text-foreground">An automation started or messages this agent, so what it read may come from outside.</span> : null}
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-1.5">
         {routes.map(route => <Badge key={route} size="compact" color="gray">{route}</Badge>)}
@@ -132,6 +140,7 @@ export function CodemodeApprovalCard({ question, cards }: { question: RuntimeQue
         code={code}
         previousCode={previousCode}
         allow={allow}
+        workspace={autoData?.writesIn}
         maxModelCalls={maxModelCalls}
         timeoutMs={timeoutMs}
         explanation={explanation}
@@ -166,7 +175,7 @@ export function CodemodeApprovalCard({ question, cards }: { question: RuntimeQue
       <Button variant="ghost" size="sm" type="button" disabled={busy} onClick={() => void submit(false, null)}>Decline</Button>
       <Button variant="secondary" size="sm" type="button" disabled={busy} onClick={() => setRequestingChanges(true)}>Request changes</Button>
       <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => void submit(true, null)}>
-        {isSpaceApi ? 'Approve & activate' : 'Approve & switch on'}
+        {isSpaceApi ? 'Approve & activate' : autoData?.changes ? 'Use this version' : 'Approve & switch on'}
       </Button>
     </div> : null}
   </section>;

@@ -130,7 +130,7 @@ export const RuntimeAgentsArgumentsSchema = z.union([
 export function runtimeOperationIsReadOnly(name: string, args: z.infer<typeof RuntimeJsonSchema>): boolean {
   if (['read', 'grep', 'code_search', 'find', 'web_search', 'web_fetch', 'history_search', 'history_read', 'chatter_read', 'ghost_ask', 'ast_grep', 'mcp_discover', 'workspace_status', 'wait', 'blocks', 'decide'].includes(name)) return true;
   if (!args || typeof args !== 'object' || Array.isArray(args)) return false;
-  if (['machines', 'agents', 'bash', 'proc', 'sync_machine'].includes(name)) return ['list', 'status', 'describe', 'logs', 'wait', 'diff'].includes(String(args.op));
+  if (['machines', 'agents', 'bash', 'proc', 'sync_machine', 'pull_request_threads'].includes(name)) return ['list', 'status', 'describe', 'logs', 'wait', 'diff'].includes(String(args.op));
   if (name === 'sync') return ['status', 'diff', 'backups'].includes(String(args.method));
   if (name === 'service') return args.op === 'list' || args.op === 'logs';
   if (name === 'browser') return args.action === 'chromes';
@@ -284,6 +284,18 @@ export const RuntimeSlackPostArgumentsSchema = z.object({
   }
 });
 export type RuntimeSlackPostArguments = z.infer<typeof RuntimeSlackPostArgumentsSchema>;
+const pullRequest = {
+  number: z.number().int().positive().describe('The pull request\'s number; it must be linked to this workspace and open.'),
+  repository: z.string().regex(/^[^/\s]+\/[^/\s]+$/u).max(200).optional().describe('Its repository as owner/name, when this workspace has pull requests with that number in several.'),
+};
+const threadId = z.string().min(1).max(200).describe('The thread\'s id, from list.');
+/** `pull_request_threads`: read, answer and resolve the review threads of this workspace's own pull requests. */
+export const RuntimePullRequestThreadsArgumentsSchema = z.discriminatedUnion('op', [
+  z.strictObject({ op: z.literal('list').describe('List the pull request\'s open review threads: path, line, comments and id.'), ...pullRequest, resolved: z.boolean().optional().describe('true: list the resolved ones too.') }),
+  z.strictObject({ op: z.literal('reply').describe('Reply in a thread, and resolve it with resolve: true.'), ...pullRequest, threadId, text: z.string().trim().min(1).max(10_000).describe('The reply, in Markdown: what you changed, or why not. Everyone who can read the pull request sees it.'), resolve: z.boolean().optional().describe('true: also resolve the thread, once what it asks is dealt with.') }),
+  z.strictObject({ op: z.literal('resolve').describe('Resolve a thread without a reply.'), ...pullRequest, threadId }),
+]);
+export type RuntimePullRequestThreadsArguments = z.infer<typeof RuntimePullRequestThreadsArgumentsSchema>;
 /** `ghost_ask` (docs/GHOSTS-DESIGN.md §5.1): a new ghost of one session of the project (this conversation when both ids
  * are left out; a workspace's main conversation when only `conversationId` is), reading up to entry `until` when given,
  * or with `ghostId` alone a follow-up to a live ghost this conversation started. */
@@ -398,6 +410,7 @@ export const RuntimeScriptArgumentsSchema = z.discriminatedUnion('method', [
     secrets: z.array(z.string()).default([]).describe('Secret names it reads, as set for this project or the team. Every secret, input and prompt name is UPPER_SNAKE_CASE (a capital letter, then capital letters, digits and underscores, like DATABASE_URL), and no name is declared twice.'),
     inputs: z.array(z.record(z.string(), RuntimeJsonSchema)).default([]).describe('Typed inputs, each name UPPER_SNAKE_CASE like TARGET_ENV: {name, kind:"enum", values:[…]} or {name, kind:"pattern", pattern, example}; never free text.'),
     prompts: z.array(z.record(z.string(), RuntimeJsonSchema)).default([]).describe('What it asks a person while running, each name UPPER_SNAKE_CASE like CONFIRM_CODE: {name, label, kind: "code"|"password"|"choice"|"link", answeredBy: "holder"|"scope"}, with choices for a choice and an optional pattern for code or password.'),
+    unlocks: z.array(z.record(z.string(), RuntimeJsonSchema)).default([]).describe('Logins it unlocks for the person it runs as, for every command in their turns, not only this script: {name, variables, until}, like {name:"AWS", variables:["AWS_ACCESS_KEY_ID","AWS_SECRET_ACCESS_KEY","AWS_SESSION_TOKEN"], until:"AWS_CREDENTIAL_EXPIRATION"}. The body pipes VARIABLE=value lines into `gitspace unlock AWS`; until names the line that says when it ends. It needs a prompt: only that person gets it, and only their own answer in that run unlocks anything.'),
     network: z.array(z.string()).default([]).describe('Hosts it reaches, like api.example.com or *.example.com:443; declared, not enforced.'),
     profile: z.string().nullable().default(null).describe('The machine profile id it runs on; null for any.'),
     files: z.array(z.string().min(1).max(4096)).max(64).optional().describe('Files the script runs that GitSpace can\'t find by reading it, such as one whose path it builds. The files its commands name, and those they import or source, are found without this. Whoever approves it reads every one, and an approved version runs only while each still holds the same.'),
@@ -423,7 +436,8 @@ export type RuntimeScriptArguments = z.infer<typeof RuntimeScriptArgumentsSchema
  * (`runtime.script.secrets`). `prompts`: the names and kinds of the prompts the version declares, sent only to a
  * machine that relays them (`SCRIPT_PROMPTS_FEATURE`); its `gitspace prompt` asks only these. `files`: each file of the
  * working copy the version runs, by its path from `cwd`, with the hash it was approved with, sent only to a machine
- * that checks them (`SCRIPT_FILES_FEATURE`). */
+ * that checks them (`SCRIPT_FILES_FEATURE`). `unlocks`: the logins the version unlocks, sent only to a machine that
+ * takes them (`SCRIPT_UNLOCK_FEATURE`); its `gitspace unlock` takes only these. */
 export const RuntimeScriptDispatchArgumentsSchema = RuntimeDispatchSelectionSchema.extend({
   runId: z.string().min(1).max(64),
   scriptId: z.string().min(1).max(64),
@@ -435,6 +449,7 @@ export const RuntimeScriptDispatchArgumentsSchema = RuntimeDispatchSelectionSche
   cwd: path.optional(),
   prompts: z.array(z.strictObject({ name: z.string().regex(/^[A-Z][A-Z0-9_]*$/u), kind: z.enum(['code', 'password', 'choice', 'link']) })).min(1).max(16).optional(),
   files: z.array(z.strictObject({ path: z.string().min(1).max(4096), hash: z.string().regex(/^sha256:[0-9a-f]{64}$/u) })).min(1).max(64).optional(),
+  unlocks: z.array(z.strictObject({ name: z.string().regex(/^[A-Z][A-Z0-9_]*$/u), variables: z.array(z.string().regex(/^[A-Z][A-Z0-9_]*$/u)).min(1).max(16), until: z.string().regex(/^[A-Z][A-Z0-9_]*$/u) })).min(1).max(4).optional(),
 }).strict();
 export type RuntimeScriptDispatchArguments = z.infer<typeof RuntimeScriptDispatchArgumentsSchema>;
 /** `import_ref` runs on a machine holding the project's base checkout: it fetches one origin ref with the machine's own git

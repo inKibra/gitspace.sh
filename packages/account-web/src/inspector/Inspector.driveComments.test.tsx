@@ -138,8 +138,8 @@ beforeEach(() => {
   runtime = { staged: [], sent: [], replies: [], rows: [], revision: 0 };
   requested = [];
   onSend.mockReset();
-  onSend.mockImplementation(async (text, _behavior, _draft, _decisions, ids = []) => {
-    const carried = runtime.staged.filter((each) => ids.includes(each.id));
+  onSend.mockImplementation(async (text, _behavior, _draft, _decisions, comments = []) => {
+    const carried = runtime.staged.filter((each) => comments.some(({ id }) => id === each.id));
     const turn = `t${runtime.rows.length / 2 + 1}`;
     const said = commentsMessage(text, carried.map(({ id, anchor, note }) => ({ id, anchor, note })));
     const replied = carried.map((each) => `${fence}gitspace-ui\n${JSON.stringify({ root: 'r', elements: { r: { type: 'Reply', props: { comment: each.id, text: `Answering: ${each.note}` }, children: [] } } })}\n${fence}`).join('\n\n');
@@ -148,7 +148,7 @@ beforeEach(() => {
       const id = `${turn}:${role}`;
       return { id, ordinal: runtime.rows.length + index + 1, turnId: turn, turnStatus: 'done', item: { id, type: 'message', role, text: body }, truncated: false, contentBytes: 0 };
     })];
-    runtime.staged = runtime.staged.filter((each) => !ids.includes(each.id));
+    runtime.staged = runtime.staged.filter((each) => !comments.some(({ id }) => id === each.id));
     runtime.sent = [...runtime.sent, ...carried.map(({ id, anchor }) => ({ id, anchor, message: `${turn}:user` }))];
     runtime.replies = [...runtime.replies, ...carried.map((each) => ({ row: `${turn}:assistant`, comment: each.id }))];
     runtime.revision += 1;
@@ -283,7 +283,7 @@ it('opens a drive doc comment linked from the chat in the Inspector at its file'
   const anchor: CommentAnchor = { document: { kind: 'drive', path: url, hash: `sha256:${'1'.repeat(64)}` }, target: { kind: 'block', id: 'drive#deploy' }, quote: 'Timeline: Deploy' };
   const turn: GitSpaceShellProps['turns'][number] = { ...verticalSliceFixture.turns[0]!, user: { id: 'turn-1-user', type: 'message', role: 'user', text: commentsMessage('See this', [{ id: 'cm-000000000001', anchor, note: 'Why so long?' }]) } };
   await act(async () => root.render(<GitSpaceShell {...verticalSliceFixture} turns={[turn]} onSend={async () => undefined}
-    renderInspector={(_onClose, initialView, _resource, _openTerminal, guideSection, driveFocus) => <Inspector {...props} initialView={initialView === 'review' ? 'guide' : initialView} guideSection={guideSection} driveFocus={driveFocus} />} />));
+    renderInspector={(_onClose, initialView, _resource, _openTerminal, guideSection, driveFocus) => <Inspector {...props} initialView={initialView === 'review' ? 'guide' : typeof initialView === 'object' ? 'app' : initialView} guideSection={guideSection} driveFocus={driveFocus} />} />));
   const link = container.querySelector<HTMLButtonElement>('[data-sent-comment="cm-000000000001"] button');
   expect(link?.textContent).toContain('release-plan.md');
   await act(async () => link!.click());

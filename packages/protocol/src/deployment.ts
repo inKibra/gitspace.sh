@@ -340,9 +340,13 @@ export const SCRIPT_PROMPTS_FEATURE = 'script-prompts';
  * each with its hash, and one that no longer holds what was approved refuses the run before its secrets are pulled. The
  * cloud runs a version that names files only on a machine that reports it. */
 export const SCRIPT_FILES_FEATURE = 'approved-script-files';
+/** The feature of a machine whose approved scripts unlock a login (TEAMS-DESIGN §12): the run's `gitspace unlock NAME`
+ * takes the declared variables from its input, which are redacted there from then on, and sends them to the account
+ * (`runtime.script.unlock`). The cloud runs a version that declares one only on a machine that reports it. */
+export const SCRIPT_UNLOCK_FEATURE = 'script-unlock';
 /** What this build of the machine reports in `features`. `repositories`: its acquisition checks out each of a
  * workspace's repositories in its folder, so it takes workspaces whose layout needs it (`layoutNeeds`). */
-export const MACHINE_FEATURES: readonly string[] = ['repositories', COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE, SECRET_SHELL_FEATURE, MCP_HOST_FEATURE, MCP_TEST_FEATURE, PROJECT_ENVIRONMENT_FEATURE, MCP_MACHINE_ENV_FEATURE, APPROVED_SCRIPTS_FEATURE, SCRIPT_PROMPTS_FEATURE, SCRIPT_FILES_FEATURE];
+export const MACHINE_FEATURES: readonly string[] = ['repositories', COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE, SECRET_SHELL_FEATURE, MCP_HOST_FEATURE, MCP_TEST_FEATURE, PROJECT_ENVIRONMENT_FEATURE, MCP_MACHINE_ENV_FEATURE, APPROVED_SCRIPTS_FEATURE, SCRIPT_PROMPTS_FEATURE, SCRIPT_FILES_FEATURE, SCRIPT_UNLOCK_FEATURE];
 /** Whether a machine could confine the commands it runs for a workspace (#173): `landlock-abi-N` on Linux, N the
  * kernel's Landlock ABI version; `seatbelt` on macOS with `sandbox-exec`; `unavailable` otherwise. The machine measures
  * it when it starts and reports it in `features` as `command-sandbox:<value>` (`commandSandboxFeature`), after its

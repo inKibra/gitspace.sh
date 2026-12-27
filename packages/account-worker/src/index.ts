@@ -59,9 +59,10 @@ import { fetchInternalService, isHostedServiceHostname, isWorkspaceServiceHostna
 import { serveIngress } from './service-ingress.js';
 import { serveServiceTokenRefresh } from './service-tokens.js';
 import { forwardSharedServiceRequest, handleServiceShareRedeem } from './service-shares.js';
-import { SERVICE_SHARE_COOKIE } from '@gitspace/protocol/service-access';
+import { SERVICE_COOKIE, SERVICE_FRAME_COOKIE, SERVICE_FRAME_STATE_COOKIE, SERVICE_SHARE_COOKIE, SERVICE_STATE_COOKIE } from '@gitspace/protocol/service-access';
+import { admitsServiceFrame, loadsServiceFrame, refuseServiceFrame, SERVICE_FRAME_COOKIE_ATTRIBUTES, serviceFrameAnswer } from './service-frame.js';
 import { SERVICE_TOKEN_REFRESH_PATH } from '@gitspace/protocol-environment';
-import { ServiceSessions, ServiceSessionSchema, ServiceVisitSchema, sameServiceCaller, type ServiceSession, type ServiceVisit, type ServiceWorkspace, serviceCookie, safeServiceReturn, SERVICE_COOKIE, SERVICE_SESSION_MS, SERVICE_STATE_COOKIE } from './service-sessions.js';
+import { ServiceSessions, ServiceSessionSchema, ServiceVisitSchema, sameServiceCaller, type ServiceSession, type ServiceVisit, type ServiceWorkspace, serviceCookie, safeServiceReturn, SERVICE_SESSION_MS } from './service-sessions.js';
 import { AccountBrowserRelay, BROWSER_SCRIPT_PATH, browserRelayArchive } from './browser-relay.js';
 import { browserProjectManager, browserTeam, teamBrowserManager, type BrowserUse, type BrowserViewer } from './browser-owners.js';
 import { BROWSER_UPLOAD_PATH, browserRouteReply, readBrowserSignedRequest, serveBrowserUpload, type BrowserSignedRequest, type BrowserUploadStep } from './browser-upload.js';
@@ -70,12 +71,13 @@ import { BROWSER_SHARE_PATH, bearerMatchesSecret, browserShareAccount, serveBrow
 import { BROWSER_WATCH_INTERNAL_PATH, browserViewerActive, serveBrowserWatch } from './browser-watch.js';
 import { serveBrowserCaptureShare, type CaptureShareViewer } from './browser-capture-share.js';
 import { serveSecureInput } from './secure-input.js';
+import { serveSignIn } from './sign-ins.js';
 import { serveConfirmation } from './confirm-action.js';
 import { CONFIRM_API_PATH } from '@gitspace/protocol/confirmations';
 import { serveSecretShell } from './secret-shell.js';
 import { SECRET_SHELL_API_PATH } from '@gitspace/protocol/secret-shell';
 import { BROWSER_CAPTURE_SHARE_PATH, type RuntimeBrowserCaptureShareComment } from '@gitspace/protocol-runtime';
-import { BROWSER_WATCH_PATH, DICTATION_PATH, GHOST_PATH, SECURE_INPUT_API_PATH } from '@gitspace/protocol-runtime';
+import { BROWSER_WATCH_PATH, DICTATION_PATH, GHOST_PATH, SECURE_INPUT_API_PATH, SIGN_IN_API_PATH } from '@gitspace/protocol-runtime';
 import { serveDictation, workersAiDictation } from './dictation.js';
 import { serveGhost } from './ghost.js';
 import { mintUploadLink, serveUploadLink } from './upload-link.js';
@@ -1366,7 +1368,7 @@ export default {
             return jsonError(404, 'SPACE_NOT_FOUND', 'No workspace is at this address, or it belongs to a project you’re not in. A Lead of the project can add you.');
           }
           caller = { kind: 'person', subject: device.deviceId };
-          asker = { principalId, accountRole, prompts: deviceHasCapability(device, 'session.prompt'), administers: deviceCanAdminister(device, 'account.admin') };
+          asker = { principalId, accountRole, prompts: deviceHasCapability(device, 'session.prompt'), administers: deviceCanAdminister(device, 'account.admin'), scope: device.scope };
         }
       }
       if (!caller) return jsonError(401, 'SPACE_API_UNAUTHORIZED', 'Valid ES256 OIDC Bearer token or signed GitSpace device header is required');
@@ -1551,35 +1553,52 @@ export default {
         }
       }
       const relay = env.RELAY.getByName(env.RELAY_NAME);
+      const tabLogin = serviceCookie(request, SERVICE_COOKIE);
+      const frame = loadsServiceFrame(request), admitted = admitsServiceFrame(request, env);
+      const frameLogin = admitted ? serviceCookie(request, SERVICE_FRAME_COOKIE) : null;
       if (url.pathname === '/__gitspace/logout') {
         if (request.method !== 'POST') return jsonError(405, 'METHOD_NOT_ALLOWED', 'Service logout requires POST');
-        await relay.serviceLogout(serviceCookie(request, SERVICE_COOKIE), url.hostname);
+        for (const login of [tabLogin, frameLogin]) if (login !== null) await relay.serviceLogout(login, url.hostname);
         const headers = new Headers({ 'cache-control': 'no-store' });
         headers.append('set-cookie', `${SERVICE_COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0`);
+        headers.append('set-cookie', `${SERVICE_FRAME_COOKIE}=; ${SERVICE_FRAME_COOKIE_ATTRIBUTES}; Max-Age=0`);
         headers.append('set-cookie', `${SERVICE_SHARE_COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0`);
         return new Response(null, { status: 204, headers });
       }
       if (url.pathname === '/__gitspace/auth') {
-        const redeemed = await relay.serviceRedeem(url.searchParams.get('ticket') ?? '', url.hostname, serviceCookie(request, SERVICE_STATE_COOKIE));
-        if (!redeemed) return jsonError(401, 'SERVICE_TICKET_REJECTED', 'Service login expired or was already used');
-        const headers = new Headers({ location: redeemed.returnTo, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
-        headers.append('set-cookie', `${SERVICE_COOKIE}=${redeemed.token}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${SERVICE_SESSION_MS / 1000}`);
-        headers.append('set-cookie', `${SERVICE_STATE_COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0`);
+        const state = serviceCookie(request, frame ? SERVICE_FRAME_STATE_COOKIE : SERVICE_STATE_COOKIE);
+        if (frame && (!admitted || state === null)) return refuseServiceFrame('login', '/');
+        const redeemed = await relay.serviceRedeem(url.searchParams.get('ticket') ?? '', url.hostname, state);
+        if (!redeemed) return frame ? refuseServiceFrame('ticket', '/') : jsonError(401, 'SERVICE_TICKET_REJECTED', 'Service login expired or was already used');
+        // In a frame the next request must still say that this install's page loads it.
+        const headers = new Headers({ location: redeemed.returnTo, 'cache-control': 'no-store', 'referrer-policy': frame ? 'strict-origin' : 'no-referrer' });
+        const [login, approval, attributes] = frame
+          ? [SERVICE_FRAME_COOKIE, SERVICE_FRAME_STATE_COOKIE, SERVICE_FRAME_COOKIE_ATTRIBUTES]
+          : [SERVICE_COOKIE, SERVICE_STATE_COOKIE, 'Path=/; Secure; HttpOnly; SameSite=Lax'];
+        headers.append('set-cookie', `${login}=${redeemed.token}; ${attributes}; Max-Age=${SERVICE_SESSION_MS / 1000}`);
+        headers.append('set-cookie', `${approval}=; ${attributes}; Max-Age=0`);
         return new Response(null, { status: 303, headers });
       }
-      const session = await relay.serviceValidate(serviceCookie(request, SERVICE_COOKIE), url.hostname);
+      const session = tabLogin === null ? null : await relay.serviceValidate(tabLogin, url.hostname);
       if (session) return fetchInternalService(env, session.caller, request, session, resolved);
+      const framed = frameLogin === null ? null : await relay.serviceValidate(frameLogin, url.hostname);
+      if (framed) return serviceFrameAnswer(request, await fetchInternalService(env, framed.caller, request, framed, resolved));
       // Modes 2 & 3: Active share cookie (private share link or GitHub repo sign-in).
       const visit = await linkVisit();
       if (visit && resolved) return forwardSharedServiceRequest(env, request, resolved, visit);
       if (request.headers.get('upgrade')?.toLowerCase() === 'websocket') return jsonError(401, 'SERVICE_LOGIN_REQUIRED', 'Open this service in the browser to approve access');
+      const returnTo = safeServiceReturn(`${url.pathname}${url.search}`) ? `${url.pathname}${url.search}` : '/';
+      // Only a page of this install can have the approval in its frame.
+      if (frame && !admitted) return refuseServiceFrame('login', returnTo);
       const state = crypto.randomUUID();
-      const gatePath = resolved?.githubShare && resolved.githubShare.tenant === env.ACCOUNT_ID ? '/service-share' : '/service-access';
+      // Whoever sees the frame is in GitSpace; GitHub's sign-in, for a share's visitors, opens in no frame.
+      const gatePath = !frame && resolved?.githubShare && resolved.githubShare.tenant === env.ACCOUNT_ID ? '/service-share' : '/service-access';
       const approval = new URL(gatePath, env.ACCOUNT_URL);
       approval.searchParams.set('hostname', url.hostname);
       approval.searchParams.set('state', state);
-      approval.searchParams.set('returnTo', safeServiceReturn(`${url.pathname}${url.search}`) ? `${url.pathname}${url.search}` : '/');
-      return new Response(null, { status: 303, headers: { location: approval.href, 'cache-control': 'no-store', 'set-cookie': `${SERVICE_STATE_COOKIE}=${state}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=300` } });
+      approval.searchParams.set('returnTo', returnTo);
+      const stateCookie = frame ? `${SERVICE_FRAME_STATE_COOKIE}=${state}; ${SERVICE_FRAME_COOKIE_ATTRIBUTES}` : `${SERVICE_STATE_COOKIE}=${state}; Path=/; Secure; HttpOnly; SameSite=Lax`;
+      return new Response(null, { status: 303, headers: { location: approval.href, 'cache-control': 'no-store', 'set-cookie': `${stateCookie}; Max-Age=300` } });
     }
     if (url.pathname === '/api/browser-relay/extension') return env.RELAY.getByName(env.RELAY_NAME).fetch(request);
     // A short pairing code typed into your Chrome's extension popup: public, so the relay limits wrong codes per address
@@ -1616,6 +1635,8 @@ export default {
     if (url.pathname === BROWSER_WATCH_PATH) return serveBrowserWatch(request, env);
     // The secure-input page's requests, signed by a signed-in GitSpace browser of this account (`secure-input.ts`).
     if (url.pathname === SECURE_INPUT_API_PATH) return serveSecureInput(request, env);
+    // The sign-in card's requests, signed by a signed-in GitSpace browser of this account (`sign-ins.ts`).
+    if (url.pathname === SIGN_IN_API_PATH) return serveSignIn(request, env);
     // The confirmation page's requests, signed by a signed-in GitSpace browser of this account (`confirm-action.ts`).
     if (url.pathname === CONFIRM_API_PATH) return serveConfirmation(request, env);
     // The Environment panel's cleared shells, from a signed-in GitSpace browser of this account (`secret-shell.ts`).

@@ -3,7 +3,7 @@ import type { AskBlock, TransportBlock, TurnBlock } from '@gitspace/blocks';
 import type { SessionControlView, StackStatus } from '@gitspace/protocol';
 import type { AgentSessionRenderState, SessionHistoryPage, SessionHistoryPageRequest } from '@gitspace/protocol-agent';
 import type { RuntimeMessageDecision, SessionControlView as RuntimeSessionControlView } from '@gitspace/protocol-runtime/session-controls';
-import type { CommentAnchor, IncludedNote, SentAnswer } from '@gitspace/protocol-runtime/comments';
+import type { CommentAnchor, CarriedComment, IncludedNote, SentAnswer } from '@gitspace/protocol-runtime/comments';
 import type { WorkspaceStatusColor, WorkspaceStatusSummary } from '@gitspace/protocol-workspace';
 import type { BaseRewrite, RemoteBranchState, WorkspaceLifecycle } from '@gitspace/protocol/project-authority';
 import { workspaceLayoutOf } from '@gitspace/protocol/workspace-repositories';
@@ -35,15 +35,19 @@ import {
   Tooltip,
   useShape,
 } from '@gitspace/ui';
-import { Archive, ArrowDown, Check, ChevronDown, GitBranch01, LayoutRight, RefreshCcw01, Star01, Terminal, XClose } from '@untitledui/icons';
+import { Archive, ArrowDown, Check, ChevronDown, GitBranch01, RefreshCcw01, Star01, Terminal, XClose } from '@untitledui/icons';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { AccountSidebarContext, AppSidebar, PhaseMenuItems, PhasePermissionContext, type AppSidebarProps, type SidebarDeploymentProps, type SidebarProject, type SidebarSpaceSummary } from './AppSidebar.js';
-import { BoardBesideContext, PHONE_WIDTH } from './board/beside.js';
+import { LinePartContext } from './inbox/line-part.js';
+import { LineReview } from './inbox/LineReview.js';
+import { LastMessage } from './chat/LastMessage.js';
 import { phaseRefusal } from './sidebar/stack-rules.js';
 import { StackToasts, useStackToast } from './sidebar/stack-toast.js';
 import { Composer, type ComposerProps, type SendBehavior } from './Composer.js';
 import type { ArtifactUploadClient } from './inspector/artifact-upload.js';
 import { InspectorLayout } from './inspector/inspector-shared.js';
+import { InspectorButton } from './inspector/InspectorButton.js';
+import { useCardRoom, type InspectorSection } from './inspector/mini-map.js';
 import { useInference } from './InferenceContext.js';
 import { AccountDirectoryContext } from './useAccountDirectory.js';
 import type { AppView } from './routes.js';
@@ -55,6 +59,7 @@ import { TurnTranscript } from './chat/TurnTranscript.js';
 import { VirtualTranscript } from './VirtualTranscript.js';
 import { TranscriptTurnTimeline } from './TranscriptTurnTimeline.js';
 import type { TranscriptHistory } from './useTranscriptHistory.js';
+import { SignInCards } from './SignInCards.js';
 import { WorkspaceTerminals, type WorkspaceTerminalsProps } from './WorkspaceTerminals.js';
 import { WorkspacePicker, type WorkspacePickerItem } from './WorkspacePicker.js';
 import { glyph } from './glyph.js';
@@ -182,7 +187,7 @@ export interface SessionControlsProps {
 
 export interface CreateProjectInput { name: string; baseBranch: string | null; repositoryUrl: string | null; /** The project's other repositories, each in its own folder beside the first; absent for a project of one. */ extraRepositoryUrls?: string[] }
 export interface CreateWorkspaceInput { projectId: string; name: string; branch: string; phase: WorkspaceView['phase']; sourceKind: 'base' | 'branch' | 'workspace' | 'pull-request' | 'tag' | 'commit'; sourceRef: string; dependsOn: readonly string[]; /** The project repositories it checks out, by id; absent (every one) for a project of one repository. */ repositories?: string[]; /** Conversation context handoff when `sourceKind` is `'workspace'` or `'base'`. */ context?: { mode: 'none' } | { mode: 'clone' } | { mode: 'select'; compaction?: boolean; entries?: Array<number | [number, number]>; drive?: string[]; ghostRef?: boolean }; /** Optional initial prompt submitted to start the workspace after creation. */ prompt?: string }
-export interface CreateWorkspaceLaunch { projectId: string; phase?: WorkspaceView['phase']; sourceKind?: CreateWorkspaceInput['sourceKind']; sourceRef?: string; contextChoice?: 'none' | 'clone' | 'select' }
+export interface CreateWorkspaceLaunch { projectId: string; phase?: WorkspaceView['phase']; sourceKind?: CreateWorkspaceInput['sourceKind']; sourceRef?: string; contextChoice?: 'none' | 'clone' | 'select'; /** What the dialog starts filled in with, for the person to change. */ words?: { name: string; branch: string; prompt: string }; /** Told of the workspace once it is made. */ onCreated?(workspaceId: string): void }
 export const OpenCreateWorkspaceContext = createContext<((launch: CreateWorkspaceLaunch) => void) | null>(null);
 export interface ProviderAuthView { id: string; name: string; hasAuth: boolean }
 export interface GitSpaceShellProps {
@@ -208,7 +213,7 @@ export interface GitSpaceShellProps {
    * staged comments that go with it, whose lines and data the workspace adds after `text`; `answers`: the staged
    * answers that go with it, which the workspace records as their questions' answers and adds after `text`; `notes`: the
    * workspace notes the person included, each with the text they send for it, which the account adds after `text`. */
-  onSend?: (text: string, behavior?: SendBehavior, draft?: Pick<WorkspaceDraftCapture, 'draftRevision' | 'text'>, decisions?: RuntimeMessageDecision[], comments?: readonly string[], answers?: readonly SentAnswer[], notes?: readonly IncludedNote[]) => void | Promise<void>;
+  onSend?: (text: string, behavior?: SendBehavior, draft?: Pick<WorkspaceDraftCapture, 'draftRevision' | 'text'>, decisions?: RuntimeMessageDecision[], comments?: readonly CarriedComment[], answers?: readonly SentAnswer[], notes?: readonly IncludedNote[]) => void | Promise<void>;
   draft?: WorkspaceDraftBinding;
   /** Present when composer attachments may be uploaded into the session's drive under `uploads/<date>/`. */
   artifactUpload?: ArtifactUploadClient;
@@ -254,7 +259,9 @@ export interface GitSpaceShellProps {
   /** Opens the Inspector docked beside the conversation on first render. */
   defaultInspectorOpen?: boolean;
   /** `initialView` `review`: the Review Guide, or the changed files where there is none. `guideSection`: open the Review Guide at the section of this guide entity (`section:<id>`, `exhibit:<section id>:<path>`; a new `serial` opens it again). `driveFocus`: open the drive file a comment is on, scrolled to its anchor (a new `serial` opens it again). */
-  renderInspector?: (onClose: () => void, initialView: 'environment' | 'browser' | 'goal' | 'review' | undefined, resource: ViewRequest | undefined, openTerminal: (name: string) => void, guideSection?: { entity: string; serial: number }, driveFocus?: { anchor: CommentAnchor; serial: number }, outsideTranscript?: { traceId: string; serial: number }) => ReactNode;
+  renderInspector?: (onClose: () => void, initialView: InspectorSection | undefined, resource: ViewRequest | undefined, openTerminal: (name: string) => void, guideSection?: { entity: string; serial: number }, driveFocus?: { anchor: CommentAnchor; serial: number }, outsideTranscript?: { traceId: string; serial: number }) => ReactNode;
+  /** What stands beside the conversation for the closed Inspector; `shown` false while it is open or the page is narrow. */
+  renderClosedInspector?: (shown: boolean, onOpen: (target: InspectorSection | ViewRequest) => void) => ReactNode;
   renderEnvironmentStatus?: (onInspect: () => void, onRevealTerminal: (name: string) => void) => ReactNode;
   /** The project's Chatter button, in the header next to Ask a ghost; its pane drops down under it. */
   chatter?: ReactNode;
@@ -434,7 +441,7 @@ function RetryCountdown({ retry }: { retry: { at: string; error: string } }) {
 }
 
 // ── Agent canvas ──
-function AgentCanvas({ workspace, mainAgent, sessionControls, controlsError, onRetryControls, onRetryAgent, onContinueAgent, turns, transcript, history, transport, onSend, draft, artifactUpload, sessionCommand, pending, error, providers, skills, access, notes, noteBar, heldBy }: {
+function AgentCanvas({ workspace, mainAgent, sessionControls, controlsError, onRetryControls, onRetryAgent, onContinueAgent, turns, transcript, history, transport, onSend, draft, artifactUpload, sessionCommand, pending, error, providers, skills, access, notes, noteBar, heldBy, line }: {
   workspace: AgentScopeView;
   mainAgent: GitSpaceShellProps['mainAgent'];
   sessionControls?: SessionControlsProps;
@@ -458,6 +465,8 @@ function AgentCanvas({ workspace, mainAgent, sessionControls, controlsError, onR
   notes?: ReactNode;
   noteBar?: ReactNode;
   heldBy?: ReactNode;
+  /** In a line of the Inbox: the last message alone, to answer (with the composer) or to read. */
+  line?: 'answer' | 'read';
 }) {
   const shape = useShape();
   // An archived workspace's agent is gone; its banner offers a ghost of it instead.
@@ -514,7 +523,7 @@ function AgentCanvas({ workspace, mainAgent, sessionControls, controlsError, onR
   };
   useToasts([
     history?.error ? { key: `transcript-history:${history.error}`, tone: 'error', persistent: true, message: `Transcript history could not be loaded: ${history.error}`, action: { label: 'Retry transcript', onClick: history.onRetry, pending: history.loading } } : null,
-    mainAgent?.errorMessage || mainAgent?.failed ? {
+    !line && (mainAgent?.errorMessage || mainAgent?.failed) ? {
       key: `agent-failure:${mainAgent.failureId ?? ''}:${mainAgent.errorMessage ?? ''}`, tone: 'error', persistent: true,
       message: `Agent failure: ${mainAgent.errorMessage ?? 'No failure reason was recorded for this session.'}${continueError ? ` · ${continueError}` : ''}`,
       action: mainAgent.failed && onContinueAgent && !running ? { label: 'Continue', onClick: () => void continueRun(), pending: continuing } : undefined,
@@ -580,6 +589,47 @@ function AgentCanvas({ workspace, mainAgent, sessionControls, controlsError, onR
     const element = viewport.current;
     if (!virtualTranscript && element && following.current && touchStartTop.current === null) element.scrollTop = element.scrollHeight;
   }, [turns, transport, outbox.messages, composerOverlayHeight, virtualTranscript]);
+  // The question over the composer, the notes, and the composer or what stands in its place.
+  const composing = <>
+    {standaloneAsk && pendingAsk && sessionControls
+      ? <div data-question={pendingAsk.id} className={`${shape.container} pointer-events-auto mb-2 flex max-h-[50dvh] flex-col gap-2 overflow-y-auto bg-surface-3 p-3 shadow-surface-3`}>
+          {pendingAsk.links.length
+            ? <nav aria-label="Review before answering" className="flex flex-wrap gap-3 text-caption">
+                {pendingAsk.links.map((link) => <ResourceLink key={link.uri} href={link.uri} className="text-foreground underline underline-offset-2">{link.label}</ResourceLink>)}
+              </nav>
+            : null}
+          <AskBlockView key={standaloneAsk.id} item={standaloneAsk} plainPrompt />
+        </div>
+      : null}
+    {access ? null : <SignInCards workspaceId={workspace.id} terminal={null} />}
+    {notes}
+    {access
+      ? <>
+          <p role="status" className={`${shape.container} pointer-events-auto mb-2 bg-surface-3 px-3 py-2 text-caption text-muted-foreground shadow-surface-1`}>{access.notice}</p>
+          <div inert className="opacity-50"><Composer workspace={workspace} draft={draft} artifactUpload={artifactUpload} sessionCommand={sessionCommand} controls={sessionControls} providers={providers} skills={skills} running={running} onSend={onSend} pending={pending} recovering={mainAgent?.recovering} outbox={outbox} /></div>
+        </>
+      : idle
+        ? <div className={`${shape.container} pointer-events-auto flex items-center gap-3 bg-surface-3 p-3 shadow-surface-3`}>
+            <span className="text-muted-foreground">{workspace.closedAt ? <Archive width={16} height={16} strokeWidth={1.5} /> : <StatusDot color="orange" />}</span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-body text-foreground">{idleTitle}</span>
+              <span className="block text-caption text-muted-foreground">{idleDetail}</span>
+            </span>
+            {!workspace.closedAt ? <Button variant="secondary" size="compact" className="min-h-10" loading={opening || mainAgent?.recovering === true} disabled={opening || mainAgent?.recovering === true || !onRetryAgent} onClick={() => void open()} leadingIcon={glyph(RefreshCcw01)}>{mainAgent?.recovering ? 'Recovering…' : opening ? 'Retrying agent…' : 'Retry agent'}</Button>
+              : ghostWorkspace ? <button type="button" onClick={() => summonGhost(ghostWorkspace)} className="ghost-ask inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-3 text-[12px] font-medium"><GhostGlyph size={14} />Ask a ghost</button> : null}
+            {openError ? <p role="alert" className="text-caption text-destructive">{openError}</p> : null}
+          </div>
+        : <><UnfinishedComments artifactUpload={artifactUpload} /><MessageOrNote noteBar={noteBar} heldBy={heldBy} draft={draft}><Composer workspace={workspace} draft={draft} artifactUpload={artifactUpload} sessionCommand={sessionCommand} controls={sessionControls} providers={providers} skills={skills} running={running} onSend={onSend} pending={pending} recovering={mainAgent?.recovering} error={error} outbox={outbox} /></MessageOrNote></>}
+  </>;
+  // In a line every card and the composer have the line's width.
+  if (line) return <div data-line-conversation={line} className="flex min-w-0 flex-col gap-5 [&_.max-w-\[520px\]]:max-w-none [&_.max-w-xl]:max-w-none">
+    {access ? access.card : transcript ? <LastMessage history={transcript} running={mainAgent?.state === 'running' || mainAgent?.state === 'retrying'} tail={<OutgoingMessages outbox={outbox} />} /> : null}
+    {line === 'answer' && mainAgent?.failed && !running ? <div role="alert" className="flex flex-wrap items-center gap-3 rounded-xl border border-border px-3 py-2 text-body">
+      <span className="min-w-0 flex-1 basis-60 text-foreground [overflow-wrap:anywhere]">{mainAgent.errorMessage ?? 'Its agent stopped, without saying why.'}{continueError ? <span className="block text-destructive">{continueError}</span> : null}</span>
+      {onContinueAgent ? <Button variant="primary" size="compact" loading={continuing} disabled={continuing} onClick={() => void continueRun()}>Continue</Button> : null}
+    </div> : null}
+    {line === 'answer' ? <div data-line-composer="">{composing}</div> : null}
+  </div>;
   return <div className="relative flex min-h-0 min-w-0 flex-1 flex-col" style={{ '--composer-overlay-height': `${composerOverlayHeight}px` } as CSSProperties}>
     <ScrollArea ref={bindTranscriptViewport} onTouchStartCapture={transcript ? undefined : onTranscriptTouchStart} onTouchEndCapture={transcript ? undefined : onTranscriptTouchEnd} onTouchCancelCapture={transcript ? undefined : onTranscriptTouchEnd} className="min-h-0 flex-1" viewportClassName="h-full">
       {access
@@ -591,34 +641,7 @@ function AgentCanvas({ workspace, mainAgent, sessionControls, controlsError, onR
     {!access ? <TranscriptTurnTimeline transcript={transcript} turns={turns} viewportContainer={scrollAreaRoot} /> : null}
     <div ref={composerOverlay} data-composer-overlay className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex justify-center px-6 pb-4">
       <div className="w-full max-w-xl">
-        {standaloneAsk && pendingAsk && sessionControls
-          ? <div data-question={pendingAsk.id} className={`${shape.container} pointer-events-auto mb-2 flex max-h-[50dvh] flex-col gap-2 overflow-y-auto bg-surface-3 p-3 shadow-surface-3`}>
-              {pendingAsk.links.length
-                ? <nav aria-label="Review before answering" className="flex flex-wrap gap-3 text-caption">
-                    {pendingAsk.links.map((link) => <ResourceLink key={link.uri} href={link.uri} className="text-foreground underline underline-offset-2">{link.label}</ResourceLink>)}
-                  </nav>
-                : null}
-              <AskBlockView key={standaloneAsk.id} item={standaloneAsk} plainPrompt />
-            </div>
-          : null}
-        {notes}
-        {access
-          ? <>
-              <p role="status" className={`${shape.container} pointer-events-auto mb-2 bg-surface-3 px-3 py-2 text-caption text-muted-foreground shadow-surface-1`}>{access.notice}</p>
-              <div inert className="opacity-50"><Composer workspace={workspace} draft={draft} artifactUpload={artifactUpload} sessionCommand={sessionCommand} controls={sessionControls} providers={providers} skills={skills} running={running} onSend={onSend} pending={pending} recovering={mainAgent?.recovering} outbox={outbox} /></div>
-            </>
-          : idle
-            ? <div className={`${shape.container} pointer-events-auto flex items-center gap-3 bg-surface-3 p-3 shadow-surface-3`}>
-                <span className="text-muted-foreground">{workspace.closedAt ? <Archive width={16} height={16} strokeWidth={1.5} /> : <StatusDot color="orange" />}</span>
-                <span className="min-w-0 flex-1">
-                  <span className="block text-body text-foreground">{idleTitle}</span>
-                  <span className="block text-caption text-muted-foreground">{idleDetail}</span>
-                </span>
-                {!workspace.closedAt ? <Button variant="secondary" size="compact" className="min-h-10" loading={opening || mainAgent?.recovering === true} disabled={opening || mainAgent?.recovering === true || !onRetryAgent} onClick={() => void open()} leadingIcon={glyph(RefreshCcw01)}>{mainAgent?.recovering ? 'Recovering…' : opening ? 'Retrying agent…' : 'Retry agent'}</Button>
-                  : ghostWorkspace ? <button type="button" onClick={() => summonGhost(ghostWorkspace)} className="ghost-ask inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-3 text-[12px] font-medium"><GhostGlyph size={14} />Ask a ghost</button> : null}
-                {openError ? <p role="alert" className="text-caption text-destructive">{openError}</p> : null}
-              </div>
-            : <><UnfinishedComments artifactUpload={artifactUpload} /><MessageOrNote noteBar={noteBar} heldBy={heldBy} draft={draft}><Composer workspace={workspace} draft={draft} artifactUpload={artifactUpload} sessionCommand={sessionCommand} controls={sessionControls} providers={providers} skills={skills} running={running} onSend={onSend} pending={pending} recovering={mainAgent?.recovering} error={error} outbox={outbox} /></MessageOrNote></>}
+        {composing}
         <BranchLine branch={workspace.branch} />
       </div>
     </div>
@@ -765,14 +788,14 @@ function parseSelectedEntries(raw: string): Array<number | [number, number]> {
   return out;
 }
 
-export function CreateWorkspaceDialog({ projectId, repositories = [], workspaces, initialPhase = 'plan', initialSourceKind = 'base', initialSourceRef = '', initialContextChoice = 'none', note, onOpenChange, onSubmit, pending, error }: { projectId: string | null; /** The project's repositories; a checklist shows when there are several. */ repositories?: ProjectLifecycleView['repositories']; workspaces: readonly WorkspacePickerItem[]; initialPhase?: WorkspaceView['phase']; initialSourceKind?: CreateWorkspaceInput['sourceKind']; initialSourceRef?: string; initialContextChoice?: 'none' | 'clone' | 'select'; /** A line under the title, such as where a ghost's draft goes. */ note?: string; onOpenChange(open: boolean): void; onSubmit(input: CreateWorkspaceInput): Promise<void>; pending: boolean; error: string | null }) {
-  const [form, setForm] = useState<Record<'name' | 'branch' | 'sourceRef', string>>({ name: '', branch: '', sourceRef: initialSourceRef });
+export function CreateWorkspaceDialog({ projectId, repositories = [], workspaces, initialPhase = 'plan', initialSourceKind = 'base', initialSourceRef = '', initialContextChoice = 'none', words, note, onOpenChange, onSubmit, pending, error }: { projectId: string | null; /** The project's repositories; a checklist shows when there are several. */ repositories?: ProjectLifecycleView['repositories']; workspaces: readonly WorkspacePickerItem[]; initialPhase?: WorkspaceView['phase']; initialSourceKind?: CreateWorkspaceInput['sourceKind']; initialSourceRef?: string; initialContextChoice?: 'none' | 'clone' | 'select'; /** What its name, branch and first prompt start as. */ words?: CreateWorkspaceLaunch['words']; /** A line under the title, such as where a ghost's draft goes. */ note?: string; onOpenChange(open: boolean): void; onSubmit(input: CreateWorkspaceInput): Promise<void>; pending: boolean; error: string | null }) {
+  const [form, setForm] = useState<Record<'name' | 'branch' | 'sourceRef', string>>({ name: words?.name ?? '', branch: words?.branch ?? '', sourceRef: initialSourceRef });
   const [sourceKind, setSourceKind] = useState<CreateWorkspaceInput['sourceKind']>(initialSourceKind);
   const [phase, setPhase] = useState<WorkspaceView['phase']>(initialPhase);
   const [contextChoice, setContextChoice] = useState<'none' | 'clone' | 'select'>(initialContextChoice);
   const [entriesInput, setEntriesInput] = useState('');
   const [includeCompaction, setIncludeCompaction] = useState(true);
-  const [initialPrompt, setInitialPrompt] = useState('');
+  const [initialPrompt, setInitialPrompt] = useState(words?.prompt ?? '');
   const [dependsOn, setDependsOn] = useState<string[]>([]);
   const [chosen, setChosen] = useState<string[]>(() => repositories.map((entry) => entry.id));
   const checklist = repositories.length > 1;
@@ -957,11 +980,11 @@ export function GitSpaceShell(props: GitSpaceShellProps) {
   return <Toasts><StackToasts><Shell {...props} /></StackToasts></Toasts>;
 }
 
-function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent, turns, transcript, history, transport, runtimeSummary, machines = [], onSend, draft, artifactUpload, sessionCommand, resolveResourceFile, sessionControls, controlsError, onRetryControls, onRetryAgent, onContinueAgent, onSetWorkspacePhase, onUpdateBase, projectOperation, sendPending = false, sendError, onSelectWorkspace, onSelectProject, onArchiveWorkspace, onCreateProject, onCreateWorkspace, onOpenSettings, onNavigateView, terminals, skills, defaultInspectorOpen = false, renderInspector, renderEnvironmentStatus, chatter, handle: handleMenu, strip, notes, noteBar, heldBy, providers, deployment, access }: GitSpaceShellProps) {
+function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent, turns, transcript, history, transport, runtimeSummary, machines = [], onSend, draft, artifactUpload, sessionCommand, resolveResourceFile, sessionControls, controlsError, onRetryControls, onRetryAgent, onContinueAgent, onSetWorkspacePhase, onUpdateBase, projectOperation, sendPending = false, sendError, onSelectWorkspace, onSelectProject, onArchiveWorkspace, onCreateProject, onCreateWorkspace, onOpenSettings, onNavigateView, terminals, skills, defaultInspectorOpen = false, renderInspector, renderClosedInspector, renderEnvironmentStatus, chatter, handle: handleMenu, strip, notes, noteBar, heldBy, providers, deployment, access }: GitSpaceShellProps) {
   const accountSidebar = useContext(AccountSidebarContext);
   const accountDirectory = useContext(AccountDirectoryContext);
   const openCreateWorkspace = useContext(OpenCreateWorkspaceContext);
-  const beside = useContext(BoardBesideContext);
+  const part = useContext(LinePartContext);
   // The address bar's own requests: a capture (`?capture=<id>`, the extension's "Open in GitSpace") opens the Browser tab,
   // which plays it; one naming the Environment panel (`?panel=environment`, an MCP client's link to an approval waiting
   // there) opens its Environment tab.
@@ -977,10 +1000,10 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
   /** What the Inspector's viewer shows, over the whole window; Escape or Back returns. */
   const [viewerWhole, setViewerWhole] = useState(shownAlone !== null);
   const viewerRoom = useMemo(() => ({ whole: viewerWhole, alone: shownAlone !== null, onWhole: setViewerWhole }), [viewerWhole, shownAlone]);
-  const [inspectorSection, setInspectorSection] = useState<'environment' | 'browser' | 'goal' | 'review' | undefined>(linkedSection);
+  const [inspectorSection, setInspectorSection] = useState<InspectorSection | undefined>(linkedSection);
   const openEnvironment = (): void => { setInspectorSection('environment'); setInspectorOpen(true); };
   /** Opens the Inspector at `section`, also when it showed that before. */
-  const openSection = (section: 'environment' | 'browser' | 'review'): void => {
+  const openSection = (section: InspectorSection): void => {
     // Cleared for a frame first: the Inspector follows its initial view when it changes.
     setInspectorSection(undefined);
     setInspectorOpen(true);
@@ -1030,10 +1053,12 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
     ? (workspace.kind === 'project' ? directoryProject?.baseSummary : directoryProject?.workspaces.find((space) => space.id === workspace.id)?.summary)
       ?? { holder: { kind: 'unknown' as const }, closedAt: null, freshness: 'unknown' as const }
     : fallbackSummary);
+  const record = directoryProject?.workspaces.find((space) => space.id === workspace.id)?.definition;
   // The base space shows its project's base branch against the origin; a workspace its own branch.
-  const remote = workspace.kind === 'project'
-    ? (accountDirectory?.projects ?? projects)?.find((item) => item.id === workspace.projectId)?.remote
-    : directoryProject?.workspaces.find((space) => space.id === workspace.id)?.definition?.remote;
+  const remote = workspace.kind === 'project' ? (accountDirectory?.projects ?? projects)?.find((item) => item.id === workspace.projectId)?.remote : record?.remote;
+  // A workspace with an app chosen for it opens with the Inspector, which shows the app first. Once, when it is entered:
+  // closed, it stays closed, whatever is chosen meanwhile.
+  useEffect(() => { if (record?.opensWith && part === null) setInspectorOpen(true); }, [workspace.id, record !== undefined]);
   const sidebarProjects = useMemo<SidebarProject[]>(() => {
     if (accountSidebar) return [];
     const byProject = new Map<string, SidebarProject>((projects ?? []).map((item) => [item.id, { id: item.id, name: item.name, lifecycle: item.lifecycle, remote: item.remote, workspaces: [] }]));
@@ -1140,6 +1165,8 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
   const ghostHere = useMemo((): GhostSubject => ({ projectId: workspace.projectId, workspaceId: workspace.id, workspaceName, archived: workspace.closedAt !== null, conversationId: null, title: null, until: null }), [workspace.projectId, workspace.id, workspaceName, workspace.closedAt]);
   const ghostPlacement = useGhosts().placement;
   useEffect(() => { if (ghostPlacement === 'dock' && onScreen) { setInspectorOpen(false); setInspectorFull(false); } }, [ghostPlacement]);
+  const workbench = useRef<HTMLDivElement>(null), inspectorPane = useRef<HTMLElement>(null);
+  const cardRoom = useCardRoom(workbench, ghostPlacement === 'dock' && onScreen);
   // The entry a ghost's citation jumped to lights up, then settles.
   const flashRow = transcript?.navigation?.flash ? transcript.navigation.rowId : null;
   useEffect(() => {
@@ -1220,14 +1247,29 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
     }
     if (renderInspector) { setResourceRequest({ spaceId: workspace.id, request }); setInspectorSection(undefined); setInspectorOpen(true); }
   };
+  /** Opens the closed Inspector there, without what it showed before; the keyboard goes along. */
+  const openClosedInspector = (target: InspectorSection | ViewRequest): void => {
+    setResourceRequest(null); setGuideSection(null); setDriveFocus(null); setOutsideTranscript(null);
+    if (typeof target === 'string' || 'app' in target) { setInspectorSection(target); setInspectorOpen(true); } else openResource(target);
+    requestAnimationFrame(() => inspectorPane.current?.focus());
+  };
+  const closeInspector = () => { setInspectorOpen(false); setInspectorFull(false); setViewerWhole(false); setInspectorSection(undefined); setResourceRequest(null); setGuideSection(null); setDriveFocus(null); setOutsideTranscript(null); };
+  const canvas = <AgentCanvas key={workspace.id} workspace={workspace} mainAgent={mainAgent} sessionControls={sessionControls} controlsError={controlsError} onRetryControls={onRetryControls} onRetryAgent={onRetryAgent} onContinueAgent={onContinueAgent} turns={turns} transcript={transcript} history={history} transport={transport} onSend={onSend} draft={draft} artifactUpload={artifactUpload} sessionCommand={sessionCommand} pending={sendPending} error={sendError} providers={providers} skills={skills} access={access ? { card: access.card(openEnvironment), notice: access.notice } : undefined} notes={notes} noteBar={noteBar} heldBy={heldBy} line={part === 'message' ? 'answer' : part === 'review' ? 'read' : undefined} />;
+  const inspector = () => renderInspector?.(closeInspector, inspectorSection, resourceRequest?.spaceId === workspace.id ? resourceRequest.request : undefined, (name) => { setRequestedTerminal({ spaceId: workspace.id, name }); setTerminalOpen(true); }, guideSection?.spaceId === workspace.id ? { entity: guideSection.entity, serial: guideSection.serial } : undefined, driveFocus?.spaceId === workspace.id ? { anchor: driveFocus.anchor, serial: driveFocus.serial } : undefined, outsideTranscript?.spaceId === workspace.id ? { traceId: outsideTranscript.traceId, serial: outsideTranscript.serial } : undefined);
+  // In a line of the Inbox: the part that waits. What a link in it opens shows in a dialog over the page.
+  const alone = (only: 'guide' | 'files' | 'environment') => <InspectorLayout.Provider value={{ full: false, onFull: () => {}, room: { whole: false, alone: false, onWhole: () => {} }, alone: only }}>{renderInspector?.(() => {}, only === 'environment' ? 'environment' : 'review', undefined, () => selectInspection(workspace.projectId, workspace.kind === 'workspace' ? workspace.id : null))}</InspectorLayout.Provider>;
+  const line = part === null ? null : <div data-line-part={part} className="flex min-w-0 flex-col gap-5">
+    {part === 'environment' ? alone('environment') : <>
+      <ReviewNavigation.Provider value={null}><div className="overflow-hidden rounded-xl border border-border empty:hidden">{strip}</div></ReviewNavigation.Provider>
+      {part === 'message' ? canvas : <LineReview spaceId={workspace.id} generation={workspace.generation} pull={pullRequests.find(({ state }) => state === 'open')} onSay={noteBar === undefined && onSend ? async (text) => { await onSend(text); } : null} guide={() => alone('guide')} message={canvas} changes={() => alone('files')} />}
+    </>}
+    {inspectorOpen && renderInspector ? <Dialog open onOpenChange={(open) => { if (!open) closeInspector(); }}><DialogContent className="flex h-[88dvh] w-[min(1100px,94vw)] max-w-none flex-col overflow-hidden p-0">
+      <DialogTitle className="sr-only">{workspaceName}</DialogTitle>
+      <InspectorLayout.Provider value={{ full: false, onFull: () => {}, room: { whole: false, alone: false, onWhole: () => {} } }}>{inspector()}</InspectorLayout.Provider>
+    </DialogContent></Dialog> : null}
+  </div>;
   const content = <GhostWorkspace.Provider value={ghostHere}><BlockReferences.Provider value={referenceTargets}><ResourceFiles.Provider value={resolveResourceFile ?? null}><ResourceNavigation.Provider value={renderInspector || onSelectWorkspace || onSelectProject ? openResource : null}><GuideSectionNavigation.Provider value={renderInspector ? (id: string) => openGuideEntity(`section:${id}`) : null}><DocumentNavigation.Provider value={renderInspector ? openDocument : null}><OutsideJournalOpenContext.Provider value={renderInspector ? openOutsideTranscript : null}>
-    {/* Beside the board, the header's sidebar toggle folds the board back to the list instead of hiding the sidebar; on a
-        phone, where no board shows beside it, it opens the list as everywhere. */}
-    <div data-workspace-panel className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" onClickCapture={beside ? (event) => {
-      if (window.innerWidth < PHONE_WIDTH || !(event.target instanceof Element) || !event.target.closest('[data-sidebar="trigger"]')) return;
-      event.stopPropagation();
-      beside.onFold();
-    } : undefined}>
+    {part ? line : <div data-workspace-panel className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       <SidebarInsetTopbar className="pr-3">
         <nav aria-label="Location" className="flex flex-[1_0_auto] items-center gap-2 text-body">
           {/* A phone has room for one name before the bar's buttons: the workspace's. */}
@@ -1266,26 +1308,25 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
             </Tooltip>
             {chatter}
             {terminals ? <Tooltip content="Terminals" side="bottom"><Button variant="ghost" size="icon-compact" aria-label="Open terminals" aria-pressed={terminalOpen} onClick={() => setTerminalOpen((value) => !value)}><Terminal width={16} height={16} strokeWidth={1.5} /></Button></Tooltip> : null}
-            {renderInspector ? <Tooltip content="Inspector" side="bottom"><Button variant="ghost" size="icon-compact" aria-label="Open Inspector" aria-pressed={inspectorOpen} onClick={() => { if (inspectorOpen && inspectorFull) setInspectorFull(false); else setInspectorOpen((value) => !value); }}><LayoutRight width={16} height={16} strokeWidth={1.5} /></Button></Tooltip> : null}
-            {/* A phone goes back by the bar above (`PhoneBoardBar`). */}
-            {beside ? <span className="flex items-center gap-1 max-md:hidden"><span aria-hidden className="mx-0.5 h-4 w-px bg-border" /><Tooltip content="Close · back to the whole board" side="bottom"><Button variant="ghost" size="icon-compact" aria-label="Close workspace" onClick={beside.onClose}><XClose width={16} height={16} strokeWidth={1.5} /></Button></Tooltip></span> : null}
+            {renderInspector ? <InspectorButton open={inspectorOpen} alone={!inspectorOpen && !cardRoom} onOpenAt={openClosedInspector} onToggle={() => { if (inspectorOpen && inspectorFull) setInspectorFull(false); else setInspectorOpen((value) => !value); }} /> : null}
         </div>
       </SidebarInsetTopbar>
       <ReviewNavigation.Provider value={renderInspector ? () => openSection('review') : null}>{strip}</ReviewNavigation.Provider>
 
       <div className="workspace-workbench" data-terminal-open={terminalOpen && !!terminals || undefined} style={{ '--inspector-width': `${inspectorWidth}px`, '--terminal-height': `${terminalHeight}px` } as CSSProperties}>
-            <div className="workspace-content" data-inspector-full={inspectorOpen && inspectorFull && !!renderInspector || undefined} data-viewer-whole={inspectorOpen && viewerWhole && !!renderInspector || undefined}>
+            <div ref={workbench} className="workspace-content" data-inspector-full={inspectorOpen && inspectorFull && !!renderInspector || undefined} data-viewer-whole={inspectorOpen && viewerWhole && !!renderInspector || undefined}>
               <div className="conversation-stage">
-                <GhostMainTranscript.Provider value={true}><AgentCanvas key={workspace.id} workspace={workspace} mainAgent={mainAgent} sessionControls={sessionControls} controlsError={controlsError} onRetryControls={onRetryControls} onRetryAgent={onRetryAgent} onContinueAgent={onContinueAgent} turns={turns} transcript={transcript} history={history} transport={transport} onSend={onSend} draft={draft} artifactUpload={artifactUpload} sessionCommand={sessionCommand} pending={sendPending} error={sendError} providers={providers} skills={skills} access={access ? { card: access.card(openEnvironment), notice: access.notice } : undefined} notes={notes} noteBar={noteBar} heldBy={heldBy} /></GhostMainTranscript.Provider>
+                <GhostMainTranscript.Provider value={true}>{canvas}</GhostMainTranscript.Provider>
               </div>
+              {renderClosedInspector?.(cardRoom && !inspectorOpen, openClosedInspector)}
               {inspectorOpen && renderInspector ? <InspectorResizeHandle width={inspectorWidth} onWidth={updateInspectorWidth} /> : null}
               {/* Opaque in every state: on narrow viewports the pane overlays the conversation, so a transparent loading or error state would still swallow its clicks. */}
-              {inspectorOpen && renderInspector ? <aside className="inspector-pane flex min-w-0 flex-col bg-surface-2" aria-label="Inspector"><InspectorLayout.Provider value={{ full: inspectorFull, onFull: setInspectorFull, room: viewerRoom }}>{renderInspector(() => { setInspectorOpen(false); setInspectorFull(false); setViewerWhole(false); setInspectorSection(undefined); setResourceRequest(null); setGuideSection(null); setDriveFocus(null); setOutsideTranscript(null); }, inspectorSection, resourceRequest?.spaceId === workspace.id ? resourceRequest.request : undefined, (name) => { setRequestedTerminal({ spaceId: workspace.id, name }); setTerminalOpen(true); }, guideSection?.spaceId === workspace.id ? { entity: guideSection.entity, serial: guideSection.serial } : undefined, driveFocus?.spaceId === workspace.id ? { anchor: driveFocus.anchor, serial: driveFocus.serial } : undefined, outsideTranscript?.spaceId === workspace.id ? { traceId: outsideTranscript.traceId, serial: outsideTranscript.serial } : undefined)}</InspectorLayout.Provider></aside> : null}
+              {inspectorOpen && renderInspector ? <aside ref={inspectorPane} tabIndex={-1} className="inspector-pane flex min-w-0 flex-col bg-surface-2 outline-none" aria-label="Inspector"><InspectorLayout.Provider value={{ full: inspectorFull, onFull: setInspectorFull, room: viewerRoom }}>{inspector()}</InspectorLayout.Provider></aside> : null}
               {ghostPlacement === 'dock' && onScreen ? <GhostDock here={ghostHere} /> : null}
             </div>
             {terminalOpen && terminals ? <><TerminalResizeHandle height={terminalHeight} onHeight={setTerminalHeight} /><section className="min-h-0 min-w-0 overflow-hidden"><WorkspaceTerminals key={terminals.spaceId} {...terminals} requestedName={requestedTerminal?.spaceId === workspace.id ? requestedTerminal.name : terminals.requestedName} onAttachMachine={renderInspector ? openEnvironment : undefined} onClose={() => setTerminalOpen(false)} /></section></> : null}
           </div>
-    </div>
+    </div>}
     {onCreateProject ? <CreateProjectDialog open={newProject} onOpenChange={(open) => { setNewProject(open); if (!open) setCreateError(null); }} pending={createPending} error={newProject ? createError : null} onSubmit={async (input) => {
       if (createPendingRef.current) return;
       createPendingRef.current = true;

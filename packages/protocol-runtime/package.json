@@ -25,6 +25,7 @@
     "./secure-input": "./src/secure-input.ts",
     "./mcp-elicitation": "./src/mcp-elicitation.ts",
     "./run-wait": "./src/run-wait.ts",
+    "./sign-in": "./src/sign-in.ts",
     "./workspace-board": "./src/workspace-board.ts"
   },
   "scripts": {

@@ -15,7 +15,8 @@ export const STALE_AFTER_MS = 2 * 24 * 60 * 60_000;
 /** One open item of one workspace, keyed for the tab's held actions. */
 export interface WorkspaceItem { key: string; projectId: string; workspaceId: string; item: WaitingItem }
 
-/** One execution waiting for approval, by content hash: where it is declared and which agents' questions wait on it. */
+/** One execution waiting for approval, by content hash: where it is declared and what waits on it: an agent's question
+ * (`questionId`), or a machine's setup, which nobody asked about (null). */
 export interface ApprovalEntry {
   key: string;
   projectId: string;
@@ -24,7 +25,7 @@ export interface ApprovalEntry {
   fileName: string | null;
   phase: string | null;
   declaredIn: readonly string[];
-  waiting: readonly { workspaceId: string; questionId: string; since: string | null }[];
+  waiting: readonly { workspaceId: string; questionId: string | null; since: string | null }[];
 }
 /** The approvals declared in one place of a project: on its base branch, or in one workspace. */
 export interface ApprovalGroup { key: string; projectId: string; place: { kind: 'base' } | { kind: 'workspace'; workspaceId: string }; entries: readonly ApprovalEntry[] }
@@ -35,8 +36,9 @@ export interface ApprovalGroup { key: string; projectId: string; place: { kind: 
  * `workspaces` wait for it), or a row the server's Needs you holds for the viewer (`automation`: a failing
  * automation; `api-clients`: the legacy API clients revoked soon, about no project; `environment`: an Environment
  * proposal to decide; `script-prompt`: a running approved script asks the viewer something on its prompt page;
- * `bot-secret`: a bot the viewer sponsors asks to use its own secret once; the server has already chosen who sees
- * each), or what waits for the viewer in Settings (`settings`, the same row its page shows). An alert whose newest
+ * `bot-secret`: a bot the viewer sponsors asks to use its own secret once; `sign-in`: a program in a workspace waits
+ * for the viewer to sign in on a page; the server has already chosen who sees each), or what waits for the viewer in
+ * Settings (`settings`, the same row its page shows). An alert whose newest
  * occurrence is over two days old is `stale`: folded and not counted; a paused object never is, since it blocks work. */
 export type AccountItem =
   | { key: string; kind: 'secret'; projectId: string; name: string; workspaces: readonly string[]; since: string | null; stale: false }
@@ -47,6 +49,7 @@ export type AccountItem =
   | { key: string; kind: 'environment'; projectId: string; item: Extract<NeedsYouItem, { kind: 'environment' }>; stale: false }
   | { key: string; kind: 'script-prompt'; projectId: string; item: Extract<NeedsYouItem, { kind: 'script-prompt' }>; stale: false }
   | { key: string; kind: 'bot-secret'; projectId: string; item: Extract<NeedsYouItem, { kind: 'bot-secret' }>; stale: false }
+  | { key: string; kind: 'sign-in'; projectId: string; item: Extract<NeedsYouItem, { kind: 'sign-in' }>; stale: false }
   | { key: string; kind: 'settings'; projectId: string | null; need: SettingsNeed; stale: false };
 
 /** One open issue: a Chatter issue topic, or the topics of the same key open in several projects, one row. Each place is
@@ -94,8 +97,7 @@ export type Scope = ReadonlySet<string> | null;
 function inScope(scope: Scope, projectId: string | null): boolean {
   return scope === null || projectId === null || scope.has(projectId);
 }
-
-export function fresh(since: string | null, now: number): boolean {
+function fresh(since: string | null, now: number): boolean {
   return since === null || now - Date.parse(since) <= STALE_AFTER_MS;
 }
 
@@ -120,17 +122,22 @@ function addressed(sources: InboxSources, row: WorkspaceStatusRow, item: Waiting
   return waitingItemAddressed({ principalId: sources.viewer, role, sponsors: sources.sponsors }, row, item, now);
 }
 
-/** Every open item addressed to the viewer at `now` of every live workspace in the scope, oldest first per workspace. */
+export function liveWorkspace({ archivedAt, lifecycle }: Pick<AccountDirectorySnapshot['workspaces'][number], 'archivedAt' | 'lifecycle'>): boolean {
+  return archivedAt === null && lifecycle === 'active';
+}
+
+/** Every open item addressed to the viewer at `now` of every live workspace in the scope, oldest first per workspace:
+ * archived work asks nothing any more. */
 export function workspaceItems(sources: InboxSources, scope: Scope, now: number): WorkspaceItem[] {
-  const live = liveProjects(sources);
-  return sources.rows.flatMap(row => live && !live.has(row.projectId) || !inScope(scope, row.projectId) ? []
+  const live = liveProjects(sources), over = new Set(sources.directory?.workspaces.filter(workspace => !liveWorkspace(workspace)).map(({ id }) => id));
+  return sources.rows.flatMap(row => live && !live.has(row.projectId) || over.has(row.workspaceId) || !inScope(scope, row.projectId) ? []
     : (row.waiting?.items ?? []).filter(item => addressed(sources, row, item, now)).map(item => ({ key: `${row.workspaceId}:${item.key}`, projectId: row.projectId, workspaceId: row.workspaceId, item })));
 }
 
 /** The approvals waiting in the scope, one entry per content hash and project, grouped by where they are declared: the
  * base branch (the project's own workspace) when it declares them, otherwise the first workspace that does. */
 export function approvalGroups(sources: InboxSources, scope: Scope): ApprovalGroup[] {
-  const entries = new Map<string, { projectId: string; hash: string; label: string; fileName: string | null; phase: string | null; declaredIn: string[]; waiting: { workspaceId: string; questionId: string; since: string | null }[] }>();
+  const entries = new Map<string, Omit<ApprovalEntry, 'key' | 'declaredIn' | 'waiting'> & { declaredIn: string[]; waiting: ApprovalEntry['waiting'][number][] }>();
   // An approval is addressed whatever the time, so any `now` reads the same ones.
   for (const { projectId, workspaceId, item } of workspaceItems(sources, scope, Date.now())) {
     if (item.kind !== 'lifecycle-approval' || !roleAllows(sources, projectId, 'environment.approve')) continue;
@@ -138,7 +145,7 @@ export function approvalGroups(sources: InboxSources, scope: Scope): ApprovalGro
       const key = `approval:${projectId}:${script.hash}`;
       const entry = entries.get(key) ?? { projectId, hash: script.hash, label: script.label, fileName: script.fileName, phase: script.phase, declaredIn: [], waiting: [] };
       if (!entry.declaredIn.includes(workspaceId)) entry.declaredIn.push(workspaceId);
-      entry.waiting.push({ workspaceId, questionId: item.key, since: item.since });
+      entry.waiting.push({ workspaceId, questionId: item.machineId === undefined ? item.key : null, since: item.since });
       entries.set(key, entry);
     }
   }
@@ -217,6 +224,8 @@ export function accountItems(sources: InboxSources, scope: Scope, now: number): 
     : item.kind === 'environment' ? [{ key: `needs-you:${item.id}`, kind: 'environment', projectId: item.projectId, item, stale: false }]
     : item.kind === 'script-prompt' ? [{ key: `needs-you:${item.id}`, kind: 'script-prompt', projectId: item.projectId, item, stale: false }]
     : item.kind === 'bot-secret' ? [{ key: `needs-you:${item.id}`, kind: 'bot-secret', projectId: item.projectId, item, stale: false }]
+    // Another person's sign-in is shown in its workspace only.
+    : item.kind === 'sign-in' ? item.signIn.ask === null || Date.parse(item.signIn.expiresAt) <= now ? [] : [{ key: `needs-you:${item.id}`, kind: 'sign-in', projectId: item.projectId, item, stale: false }]
     : [{ key: `needs-you:${item.id}`, kind: 'automation', projectId: item.projectId, item, stale: false }]);
   const settings = sources.needsYou.settings.filter(({ waitsFor, projectIds }) => waitsFor === null && (projectIds === null || projectIds.some(projectId => inScope(scope, projectId))))
     .map((need): AccountItem => ({ key: `settings:${need.id}`, kind: 'settings', projectId: need.projectIds?.length === 1 ? need.projectIds[0] ?? null : null, need, stale: false }));
@@ -263,34 +272,4 @@ export function issueItems(sources: InboxSources, scope: Scope): IssueItem[] {
       at: places[0] ? lastAt(places[0].topic) : 0,
     };
   }).sort((left, right) => right.at - left.at);
-}
-
-/** The scripts waiting for the viewer's approval that a workspace's agent submitted, each with its row of Settings
- * (`key`, as `accountItems` has it). */
-function submittedScripts(sources: InboxSources): { workspaceId: string; key: string }[] {
-  const { items, settings } = sources.needsYou;
-  return items.flatMap(item => item.kind === 'script' && item.script.workspaceId !== null && settings.some(({ id, waitsFor }) => waitsFor === null && id === `script:${item.script.scriptId}@${item.script.n}`) ? [{ workspaceId: item.script.workspaceId, key: `settings:script:${item.script.scriptId}@${item.script.n}` }] : []);
-}
-
-/**
- * What the Inbox badge and Needs you count in the scope (decision 2a): every fresh row of a workspace, each approval by
- * content hash (not once per asking workspace), each request for a handle, and the account's rows, a missing secret once
- * among them. Issue topics are listed, never counted; a row waiting longer than two days, one of a workspace the viewer
- * put off, or one cleared in this tab (held for Undo or sent), leaves the count.
- */
-export function inboxCount(sources: InboxSources, scope: Scope, cleared: (key: string) => boolean, now: number): number {
-  const later = putOff(sources, now), laterScripts = new Set(submittedScripts(sources).filter(({ workspaceId }) => later.has(workspaceId)).map(({ key }) => key));
-  const items = workspaceItems(sources, scope, now).filter(entry => entry.item.kind !== 'lifecycle-approval' && secretOf(entry.item) === null && !later.has(entry.workspaceId) && fresh(entry.item.since, now) && !cleared(entry.key)).length;
-  const requests = handleRequests(sources, scope, now).filter(({ workspaceId }) => !later.has(workspaceId)).length;
-  const approvals = approvalGroups(sources, scope).flatMap(group => group.entries).filter(entry => fresh(entrySince(entry), now) && !cleared(entry.key)).length;
-  const account = accountItems(sources, scope, now).filter(item => !item.stale && !laterScripts.has(item.key) && !cleared(item.key)).length;
-  return items + requests + approvals + account;
-}
-
-/** The workspaces with a counted row: Needs you lists these. A script waiting for the viewer's approval counts for the
- * workspace whose agent submitted it. */
-export function needsYou(sources: InboxSources, cleared: (key: string) => boolean, now: number): Set<string> {
-  const later = putOff(sources, now);
-  const waiting = workspaceItems(sources, null, now).filter(entry => fresh(entry.item.since, now) && !cleared(entry.key));
-  return new Set([...waiting, ...submittedScripts(sources), ...handleRequests(sources, null, now)].map(({ workspaceId }) => workspaceId).filter(workspaceId => !later.has(workspaceId)));
 }

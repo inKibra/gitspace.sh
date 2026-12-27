@@ -26,7 +26,7 @@ const LONGEST: Record<string, string[] | (() => Promise<string[]>)> = {
   USER_SETTINGS: personal, USER_SKILLS: personal, USER_MCP_CONNECTIONS: personal,
   PROJECT_AUTHORITY: inProject, PROJECT_AUTOMATIONS: inProject, PROJECT_CHATTER: inProject, SPACE_AUTHORITY: inProject,
   GHOSTS: [`${account}:ghost:${crypto.randomUUID()}`],
-  ASSISTANT_THREADS: async () => [assistantThreadName(account, await assistantThreadId({ surface: 'mcp', principalId: person, client: 'c'.repeat(200) }))],
+  ASSISTANT_THREADS: async () => [`${account}:assistant-chat:${person}`, assistantThreadName(account, await assistantThreadId({ surface: 'mcp', principalId: person, client: 'c'.repeat(200) }))],
   WORKSPACE_MAILBOX: [workspaceMailboxName(account, id, id)],
   // Their compact names. On Cloudflare these two are still called by their old ones, which a later release ends (750).
   SPACE_CONTEXT: [spaceContextNames(account, id, id).compact],
@@ -70,7 +70,7 @@ function doubt(name: string): string | null {
   // An id, a hostname or a constant by itself.
   if (/^(?:'[^']*'|[\w.]+(?: \?\? [\w.]+)?)$/u.test(name) || NAME_FUNCTIONS.test(name)) return null;
   // An id under the account's, the longest of which is above.
-  if (/^`\$\{[^}]+\}:(?:ghost:)?\$\{[^}]+\}`$/u.test(name)) return null;
+  if (/^`\$\{[^}]+\}:(?:ghost:|assistant-chat:)?\$\{[^}]+\}`$/u.test(name)) return null;
   return 'is a name made on the spot';
 }
 

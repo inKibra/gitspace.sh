@@ -66,16 +66,20 @@ import { workspaceUrl } from './board-rows.js';
 import type { BoardAutomation, BoardFiring } from './board-watches.js';
 import type { PausedForLeaver } from './project-authority.js';
 import { completedOperation, createCloudWorkspace, restoreCloudWorkspace, retryCloudWorkspaceCreation } from './cloud-workspace-lifecycle.js';
+import { allowBeforeGitSpace, olderAllow } from './older-grants.js';
 import type { PullRequestCheckSuite, PullRequestSettling } from './github-app.js';
 import { notifyBrowsers } from './live-notices.js';
 import { acrossRelease } from './release-worker.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 import { phaseRefusal } from './turn-starters.js';
+import { sharedWorkspaces } from './workspaces-as-data.js';
 import {
+  CodemodeAllowSchema,
   CodemodeAutomationStepResultSchema,
   analyzeCodemodeScript,
   AUTOMATION_SHIP_REFUSAL,
   codemodeActionPermitted,
+  type CodemodeAllow,
   type CodemodeChannelView,
   type CodemodeReturnedAction,
   type CodemodeStepReceipt,
@@ -87,6 +91,7 @@ import {
   type CodemodeHostServices,
   type DueCodemodeTimer,
 } from './codemode-host.js';
+import type { ValueChange } from './workspace-data.js';
 
 const DAY_MS = 24 * 60 * 60_000;
 /** Runs kept per automation; older ended ones are deleted as new ones are recorded. */
@@ -191,12 +196,42 @@ const ProposalSchema = z.object({
   reason: z.string(),
   tested: z.array(z.object({ label: z.string(), result: z.string(), runs: z.boolean() })),
   proposedAt: z.number(),
+  /** The workspace whose agent proposed it; absent, the project agent did. `automated`: an automation started that
+   * workspace or messaged its agent, so what the agent read may come from outside. */
+  by: z.object({ workspaceId: z.string(), name: z.string(), automated: z.boolean() }).optional(),
 });
 type StoredProposal = z.infer<typeof ProposalSchema>;
 
+/** How an action is stored: a script whose grant an older release can't read says less of it (`olderAllow`), and beside
+ * it stand the grant as rc.164 reads it (`known`) and, where it reads GitSpace's state, the whole one. */
+function storedAction(action: AutomationAction): { json: string; known: string | null; whole: string | null } {
+  const older = action.kind === 'codemode' ? olderAllow(action.allow) : null;
+  if (action.kind !== 'codemode' || older === null) return { json: JSON.stringify(action), known: null, whole: null };
+  const known = allowBeforeGitSpace(action.allow);
+  return { json: JSON.stringify({ ...action, allow: older }), known: known && JSON.stringify(known), whole: action.allow.gitspace ? JSON.stringify(action.allow) : null };
+}
+const KeptGrantSchema = z.object({ revision: z.number(), proposed: z.number(), allow: CodemodeAllowSchema });
+/** The fullest grant kept beside a script's action that this release reads; null for every other, and for what an older
+ * release saved or approved since: whoever did saw the lesser one. */
+function wholeGrant(row: AutomationRow): CodemodeAllow | null {
+  for (const json of [row.whole_allow_json, row.allow_json]) {
+    const kept = json === null ? null : KeptGrantSchema.safeParse(JSON.parse(json));
+    if (kept?.success && kept.data.revision === row.revision && (kept.data.proposed === 1) === (row.proposal_json !== null)) return kept.data.allow;
+  }
+  return null;
+}
+
+/** When a schedule runs first once it is switched on. A check that writes a workspace's values runs at once: what shows
+ * them would be empty until the first due time. */
+function firstRunAt(cron: string | null, allow: CodemodeAllow | null, now: number): number | null {
+  if (cron === null) return null;
+  return (allow?.data?.write.length ?? 0) > 0 ? now : nextAutomationRunAt(cron, now);
+}
+
 /** What an automation does, for telling whether someone changed it since. */
 function definitionOf(row: AutomationRow): string {
-  return JSON.stringify([row.name, row.trigger_json, row.conditions_json, row.action_json, row.phases_json]);
+  const grant = wholeGrant(row);
+  return JSON.stringify([row.name, row.trigger_json, row.conditions_json, row.action_json, row.phases_json, ...(grant === null ? [] : [grant])]);
 }
 
 const SettingsSchema = z.object({
@@ -474,6 +509,10 @@ interface AutomationRow extends Record<string, SqlStorageValue> {
   change_of: string | null;
   change_base: string | null;
   change_name: string | null;
+  /** What `action_json` leaves out of a script's grant (`storedAction`), each with the revision it was saved at and
+   * whether it was a proposal then: the grant as rc.164 reads it, and the whole one where that release would refuse it. */
+  allow_json: string | null;
+  whole_allow_json: string | null;
   /** 1 while its latest ended run failed: Needs you has its row open. */
   failing: number;
 }
@@ -664,7 +703,9 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
           paused_for_name TEXT,
           change_of TEXT,
           change_base TEXT,
-          change_name TEXT
+          change_name TEXT,
+          allow_json TEXT,
+          whole_allow_json TEXT
         );
         CREATE TABLE IF NOT EXISTS automation_runs(
           id TEXT PRIMARY KEY,
@@ -796,6 +837,8 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     // Objects written before people's leaving paused their automations lack whose leaving did.
     if (automations.length > 0 && !automations.includes('paused_for')) sql.exec('ALTER TABLE automations ADD COLUMN paused_for TEXT; ALTER TABLE automations ADD COLUMN paused_for_name TEXT');
     if (automations.length > 0 && !automations.includes('change_of')) sql.exec('ALTER TABLE automations ADD COLUMN change_of TEXT; ALTER TABLE automations ADD COLUMN change_base TEXT; ALTER TABLE automations ADD COLUMN change_name TEXT');
+    if (automations.length > 0 && !automations.includes('allow_json')) sql.exec('ALTER TABLE automations ADD COLUMN allow_json TEXT');
+    if (automations.length > 0 && !automations.includes('whole_allow_json')) sql.exec('ALTER TABLE automations ADD COLUMN whole_allow_json TEXT');
     // The release before knows no changes: one it switched on, or whose automation it deleted, is an automation of its own.
     if (automations.length > 0) sql.exec('UPDATE automations SET change_of=NULL, change_base=NULL, change_name=NULL WHERE change_of IS NOT NULL AND (proposal_json IS NULL OR change_of NOT IN (SELECT id FROM automations))');
     const recorded = columns('automation_runs');
@@ -888,6 +931,17 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     });
   }
 
+  /** The pull requests linked to one workspace, each with its repository as `owner/name`; one of a repository the project
+   * no longer has is left out. What an agent may do on GitHub in its own pull requests is decided by these. */
+  async workspacePullRequests(projectIdInput: string, workspaceId: string): Promise<Array<{ repository: string; number: number }>> {
+    const repositories = await this.repositories(this.ensureProject(projectIdInput));
+    return this.rows<LinkRow>("SELECT * FROM automation_links WHERE subject_key LIKE 'pr:%' AND workspace_id = ? ORDER BY linked_at DESC, subject_key", workspaceId).flatMap(row => {
+      const { number } = AutomationSubjectSchema.parse(JSON.parse(row.subject_json));
+      const repository = repositories[row.repository === null ? 0 : repositoryIndex(repositories, row.repository)];
+      return repository && number !== null ? [{ repository, number }] : [];
+    });
+  }
+
   /** A person's automation (`by`): it takes effect at once. */
   async create(input: { projectId: string; draft: AutomationDraftInput; by: EnabledBy }): Promise<AutomationOutcome<AutomationView>> {
     return settled(async () => {
@@ -923,7 +977,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
   /** The project agent's automation, new or a change to one: it is Proposed and does not run until a person approves
    * it. A change to an approved automation waits beside it, one at a time, and that automation goes on as it is. Its test
    * is kept with it: the coming schedule times, or what it would do with recent recorded events. */
-  async propose(input: { projectId: string; automationId?: string; draft: AutomationDraftInput; conversationId: string; asked: string; reason: string }): Promise<AutomationOutcome<AutomationView>> {
+  async propose(input: { projectId: string; automationId?: string; draft: AutomationDraftInput; conversationId: string; by?: StoredProposal['by']; asked: string; reason: string }): Promise<AutomationOutcome<AutomationView>> {
     return settled(async () => {
       const projectId = this.ensureProject(input.projectId);
       const named = input.automationId === undefined ? null : this.requiredAutomation(input.automationId);
@@ -933,7 +987,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       const now = Date.now();
       const tested = draft.trigger.kind === 'schedule' || draft.trigger.kind === 'manual' || draft.trigger.kind === 'board' ? dryRun(draft, targetName, 'a person', now).results
         : [...(await this.eventTest(projectId, { ...draft, targetName, id: '' }, null).catch((error: unknown) => ({ results: [{ label: 'Recorded events', result: `Not tested: ${errorMessage(error)}`, runs: false }] }))).results];
-      const proposal = { conversationId: input.conversationId, asked: input.asked, reason: input.reason, tested, proposedAt: now };
+      const proposal = { conversationId: input.conversationId, ...(input.by === undefined ? {} : { by: input.by }), asked: input.asked, reason: input.reason, tested, proposedAt: now };
       const id = original === null
         ? this.save({ id: named?.id ?? null, draft, targetName, proposal, createdBy: 'projectAgent', defaultKey: named?.default_key ?? null, enabledBy: null })
         : this.save({
@@ -959,8 +1013,8 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
         return this.automationView(projectId, this.requiredAutomation(id));
       }
       if (automation.proposal_json !== null) {
-        this.ctx.storage.sql.exec('UPDATE automations SET proposal_json=NULL, enabled=1, next_run_at=?, updated_at=?, enabled_by=?, enabled_by_name=?, paused_for=NULL, paused_for_name=NULL WHERE id=?',
-          automation.cron === null ? null : nextAutomationRunAt(automation.cron, Date.now()), Date.now(), input.by.principalId, input.by.name, automation.id);
+        this.ctx.storage.sql.exec("UPDATE automations SET proposal_json=NULL, allow_json=json_set(allow_json, '$.proposed', 0), whole_allow_json=json_set(whole_allow_json, '$.proposed', 0), enabled=1, next_run_at=?, updated_at=?, enabled_by=?, enabled_by_name=?, paused_for=NULL, paused_for_name=NULL WHERE id=?",
+          firstRunAt(automation.cron, wholeGrant(automation), Date.now()), Date.now(), input.by.principalId, input.by.name, automation.id);
         await this.changed(projectId);
       }
       return this.automationView(projectId, this.requiredAutomation(automation.id));
@@ -1210,7 +1264,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
    * it is not read again while it waits for a slot. One GitHub cannot answer for is delivered without waiting. The
    * timeline says what it waited for.
    */
-  private async settle(run: RunRow, now: number): Promise<void> {
+  private async settle(projectId: string, run: RunRow, now: number): Promise<void> {
     const events = runEvents(run);
     const first = events[0];
     const subject = run.subject_json === null ? null : AutomationSubjectSchema.parse(JSON.parse(run.subject_json));
@@ -1218,7 +1272,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     if (!first || subject?.kind !== 'pullRequest' || subject.number === null || (!checks && !events.some(event => FEEDBACK_EVENTS[event.event]))) return;
     const named = automationSubjectName(subject);
     const authors = [...new Set(events.flatMap(event => FEEDBACK_EVENTS[event.event] && event.author !== null && isBotLogin(event.author) ? [event.author] : []))];
-    const read: PullRequestSettling | { error: string } = await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).pullRequestSettling(first.repository, subject.number, authors)
+    const read: PullRequestSettling | { error: string } = await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).pullRequestSettling(first.repository, subject.number, authors, projectId)
       .then(result => {
         // An RPC result holds its call's resources until disposed: keep a plain copy and free them now.
         const copy = structuredClone(result);
@@ -1390,7 +1444,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     const projectId = this.ensureProject(input.projectId);
     const repository = await this.repository(projectId);
     if (repository === null) return [];
-    const events = await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).recordedEvents(repository, input.limit);
+    const events = await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).recordedEvents(repository, input.limit, projectId);
     return events.map(event => ({ deliveryId: event.deliveryId, event: automationEventName(event), label: describeAutomationEvent(event), receivedAt: new Date(event.receivedAt) }));
   }
 
@@ -1400,7 +1454,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     const projectId = this.ensureProject(input.projectId);
     const repository = await this.repository(projectId);
     if (repository === null) return { people: [], bots: [] };
-    const recorded = await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).recordedAuthors(repository, [...new Set(input.events)], SUGGESTED_AUTHOR_EVENTS);
+    const recorded = await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).recordedAuthors(repository, [...new Set(input.events)], SUGGESTED_AUTHOR_EVENTS, projectId);
     const seen = new Map<string, { login: string; count: number; lastSeenAt: Date }>();
     for (const { login, receivedAt } of recorded) {
       const known = seen.get(login.toLowerCase());
@@ -1561,7 +1615,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       due.push({ row, cron: row.cron, automation, firing, plan });
     }
     // A pull request's batch due for delivery settles first: it may wait longer for check suites or a review bot.
-    await Promise.all(this.rows<RunRow>("SELECT * FROM automation_runs WHERE state='queued' AND batch_key IS NOT NULL AND deliver_at <= ?", now).map(run => this.settle(run, now)));
+    await Promise.all(this.rows<RunRow>("SELECT * FROM automation_runs WHERE state='queued' AND batch_key IS NOT NULL AND deliver_at <= ?", now).map(run => this.settle(projectId, run, now)));
     this.ctx.storage.transactionSync(() => {
       for (const { row, cron, automation, firing, plan } of due) {
         // Changed while its plan was read: the next alarm plans it again.
@@ -1694,7 +1748,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
         if (actor.endsWith('[bot]')) return { trusted: true, label: `@${actor} is an app on the repository` };
         if (this.rows('SELECT login FROM automation_trusted WHERE login=?', actor).length > 0) return { trusted: true, label: `@${actor} is on the trust list` };
         try {
-          return await github.canWrite(event.repository, actor)
+          return await github.canWrite(event.repository, actor, projectId)
             ? { trusted: true, label: `@${actor} has write access` }
             : { trusted: false, label: `@${actor} has no write access and is not on the trust list` };
         } catch (error) {
@@ -1706,7 +1760,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
         if (event.changedFiles !== null) return event.changedFiles;
         const pull = event.subjects.find(subject => subject.kind === 'pullRequest');
         if (!pull?.number) return [];
-        return github.pullRequestFiles(event.repository, pull.number);
+        return github.pullRequestFiles(event.repository, pull.number, projectId);
       }),
     };
   }
@@ -1775,7 +1829,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     const row = this.linkRow(key);
     if (!row || repository === '') return false;
     try {
-      const result = await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).pullRequestState(repository, number);
+      const result = await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).pullRequestState(repository, number, projectId);
       // An RPC result holds its call's resources until disposed: keep a plain copy and free them now.
       const read = structuredClone(result);
       result[Symbol.dispose]();
@@ -1971,7 +2025,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       if (repository === null) refuse('trigger', 'This project has no GitHub repository, so it receives no GitHub events');
       if (deliveryId !== null) events = [await this.recordedEvent(projectId, deliveryId)];
       else {
-        const recent = await github.recordedEvents(repository, TESTED_DELIVERIES);
+        const recent = await github.recordedEvents(repository, TESTED_DELIVERIES, projectId);
         events = recent.map(event => AutomationEventSchema.parse(event)).filter(event => triggerMatches(trigger, event)).slice(0, TESTED_EVENTS);
       }
       source = `GitSpace has recorded no event for ${repository} that this trigger starts on`;
@@ -2131,9 +2185,10 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     const now = Date.now();
     const cron = draft.trigger.kind === 'schedule' ? draft.trigger.cron : null;
     const enabled = input.proposal === null && draft.enabled;
-    const nextRunAt = cron !== null && enabled ? nextAutomationRunAt(cron, now) : null;
+    const nextRunAt = enabled ? firstRunAt(cron, draft.action.kind === 'codemode' ? draft.action.allow : null, now) : null;
     const proposal = input.proposal === null ? null : JSON.stringify(input.proposal);
-    const definition = [JSON.stringify(draft.trigger), JSON.stringify(draft.conditions), JSON.stringify(draft.action), draft.phases === undefined ? null : JSON.stringify(draft.phases)];
+    const action = storedAction(draft.action);
+    const definition = [JSON.stringify(draft.trigger), JSON.stringify(draft.conditions), action.json, draft.phases === undefined ? null : JSON.stringify(draft.phases)];
     const by = enabled ? input.enabledBy : null;
     return this.ctx.storage.transactionSync(() => {
       if (this.rows('SELECT id FROM automations WHERE name=? AND id IS NOT ?', draft.name, input.change?.of ?? input.id).length > 0) refuse('name', `An automation named "${draft.name}" already exists`);
@@ -2141,18 +2196,17 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       // A name belongs to one automation, so a change that waits is stored under a name of its own and keeps the one it proposes.
       const name = input.change ? `${draft.name} (change ${id.slice(0, 8)})` : draft.name;
       const change = [input.change?.of ?? null, input.change?.base ?? null, input.change ? draft.name : null];
-      if (input.id === null) {
-        this.ctx.storage.sql.exec(`
-          INSERT INTO automations(id, revision, name, trigger_json, conditions_json, action_json, phases_json, cron, target_name, enabled, created_by, default_key, proposal_json, next_run_at, created_at, updated_at, enabled_by, enabled_by_name, change_of, change_base, change_name)
-          VALUES(?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `, id, name, ...definition, cron, input.targetName, enabled ? 1 : 0, input.createdBy, input.defaultKey, proposal, nextRunAt, now, now, by?.principalId ?? null, by?.name ?? null, ...change);
-        return id;
-      }
-      this.ctx.storage.sql.exec(`
+      if (input.id === null) this.ctx.storage.sql.exec(`
+        INSERT INTO automations(id, revision, name, trigger_json, conditions_json, action_json, phases_json, cron, target_name, enabled, created_by, default_key, proposal_json, next_run_at, created_at, updated_at, enabled_by, enabled_by_name, change_of, change_base, change_name)
+        VALUES(?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `, id, name, ...definition, cron, input.targetName, enabled ? 1 : 0, input.createdBy, input.defaultKey, proposal, nextRunAt, now, now, by?.principalId ?? null, by?.name ?? null, ...change);
+      else this.ctx.storage.sql.exec(`
         UPDATE automations SET revision=revision+1, name=?, trigger_json=?, conditions_json=?, action_json=?, phases_json=?, cron=?, target_name=?, enabled=?, proposal_json=?, next_run_at=?, updated_at=?,
           enabled_by=COALESCE(?, enabled_by), enabled_by_name=COALESCE(?, enabled_by_name), paused_for=NULL, paused_for_name=NULL, change_of=?, change_base=?, change_name=?
         WHERE id=?
       `, name, ...definition, cron, input.targetName, enabled ? 1 : 0, proposal, nextRunAt, now, by?.principalId ?? null, by?.name ?? null, ...change, id);
+      const beside = (json: string) => `CASE WHEN ${json} IS NULL THEN NULL ELSE json_object('revision', revision, 'proposed', proposal_json IS NOT NULL, 'allow', json(${json})) END`;
+      this.ctx.storage.sql.exec(`UPDATE automations SET allow_json=${beside('?1')}, whole_allow_json=${beside('?2')} WHERE id=?3`, action.known, action.whole, id);
       return id;
     });
   }
@@ -2193,7 +2247,16 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
         if (workspace.lifecycle !== 'active') refuse('action.workspaceId', `Workspace ${workspace.name} is ${workspace.lifecycle}; choose an active workspace`);
         return workspace.name;
       }
-      case 'codemode': return 'codemode reducer';
+      case 'codemode': {
+        const { data, gitspace } = action.allow;
+        if (gitspace?.show !== undefined) refuse('action.allow', 'allow.gitspace.show is a Space API\'s: an automation has no routes');
+        if (data === undefined) return 'codemode reducer';
+        if (data.show !== undefined) refuse('action.allow', 'allow.data.show is a Space API\'s: an automation has no routes');
+        if (data.workspaceId === undefined) refuse('action.allow', 'Name the workspace whose values it uses in allow.data.workspaceId');
+        const workspace = await accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).getWorkspace(data.workspaceId);
+        if (!workspace) refuse('action.allow', `Workspace ${data.workspaceId} is not a workspace of this project`);
+        return 'codemode reducer';
+      }
     }
   }
 
@@ -2224,7 +2287,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     if (trigger.repository !== null) return trigger.repository;
     const own = await this.repository(projectId);
     if (own === null) return null;
-    if (!this.upstreams.has(own.toLowerCase())) this.upstreams.set(own.toLowerCase(), await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).upstreamOf(own));
+    if (!this.upstreams.has(own.toLowerCase())) this.upstreams.set(own.toLowerCase(), await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).upstreamOf(own, projectId));
     return this.upstreams.get(own.toLowerCase()) ?? own;
   }
 
@@ -2232,7 +2295,8 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
   private async watchedEvents(projectId: string, trigger: Extract<AutomationTrigger, { kind: 'watch' }>, limit = Infinity): Promise<AutomationEvent[]> {
     const repository = await this.watchedRepository(projectId, trigger);
     if (repository === null) refuse('trigger.repository', 'This project has no GitHub repository: name the repository to watch');
-    const items = await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).watchedItems(repository, trigger.on);
+    const own = (await this.repositories(projectId)).some(name => name.toLowerCase() === repository.toLowerCase());
+    const items = await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).watchedItems(repository, trigger.on, own ? projectId : null);
     return items.slice(0, limit).map(item => {
       const event = watchedEvent({ repository, item, deliveryId: `watch:${repository}`, receivedAt: Date.now(), fromApp: false });
       return { ...event, deliveryId: `watch:${repository}:${event.watchKey ?? ''}` };
@@ -2296,7 +2360,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
 
   private async recordedEvent(projectId: string, deliveryId: string): Promise<AutomationEvent> {
     const repository = await this.repository(projectId);
-    const event = repository === null ? null : await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).recordedEvent(repository, deliveryId);
+    const event = repository === null ? null : await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).recordedEvent(repository, deliveryId, projectId);
     if (!event) refuse('deliveryId', `GitSpace has no recorded delivery ${deliveryId} for this project's repository`);
     return AutomationEventSchema.parse(event);
   }
@@ -2454,11 +2518,12 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
   }
 
   private automation(row: AutomationRow): Automation {
+    const action = AutomationActionSchema.parse(JSON.parse(row.action_json)), grant = wholeGrant(row);
     return {
       id: row.id, name: row.change_name ?? row.name, targetName: row.target_name,
       trigger: AutomationTriggerSchema.parse(JSON.parse(row.trigger_json)),
       conditions: z.array(AutomationConditionSchema).parse(JSON.parse(row.conditions_json)),
-      action: AutomationActionSchema.parse(JSON.parse(row.action_json)),
+      action: action.kind === 'codemode' && grant !== null ? { ...action, allow: grant } : action,
       ...(row.phases_json === null ? {} : { phases: AutomationPhasesSchema.parse(JSON.parse(row.phases_json)) }),
     };
   }
@@ -2611,13 +2676,30 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     return this.codemodeState.listReceipts(automation.id, 1)[0] ?? null;
   }
 
-  /** Builds read-only GitHub + project-profile inference services scoped to one codemode automation step. */
-  private buildCodemodeServices(projectId: string, automationId: string, event: AutomationEvent | null, linked: LinkedTarget | null): CodemodeHostServices {
+  /** Why a script can't use the workspace's values it was granted, as the plan its run ends with; null when it can. */
+  private async withoutData(projectId: string, workspaceId: string | undefined): Promise<RunPlan | null> {
+    if (workspaceId === undefined) return null;
+    const workspace = await accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).getWorkspace(workspaceId);
+    if (!workspace || workspace.lifecycle === 'deleting') return failedPlan('Failed: the workspace whose values it uses is gone');
+    return workspace.lifecycle === 'archived' || workspace.lifecycle === 'archiving' ? failedPlan(`Skipped: ${workspace.name} is archived`, 'skipped') : null;
+  }
+
+  /** Builds what one step of a script may use: read-only GitHub, the project's inference profile, its folder of the drive
+   * and the values of the workspace its grant names. */
+  private buildCodemodeServices(projectId: string, automation: Automation, event: AutomationEvent | null, linked: LinkedTarget | null): CodemodeHostServices {
+    const automationId = automation.id, from = automation.action.kind === 'codemode' ? automation.action.allow.data?.workspaceId : undefined;
     const base = createProjectCodemodeServices(this.env, projectId, linked?.workspaceId ?? null);
     const githubApp = accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID);
     const driveTarget = { projectId, workspaceId: linked?.workspaceId ?? projectId };
+    // A watch may name a repository no project has.
+    const reads = event === null || event.watchKey === null ? projectId : null;
     return {
       ...base,
+      ...(from === undefined ? {} : { data: {
+        read: async (names: readonly string[]) => JSON.parse(await accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${from}`).workspaceDataRead({ projectId, workspaceId: from }, names)),
+        write: async (changes: readonly ValueChange[]) => JSON.parse(await accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${from}`).workspaceDataWrite(
+          { projectId, workspaceId: from }, JSON.stringify(changes), { kind: 'automation', automationId, name: automation.name })),
+      } }),
       artifacts: {
         read: async (path: string) => {
           const { workspaceDrive } = await import('./workspace-drive.js');
@@ -2636,7 +2718,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
           const repo = event?.repository ?? await this.repository(projectId);
           const prNumber = num ?? event?.subjects.find(s => s.kind === 'pullRequest')?.number ?? null;
           if (!repo || prNumber === null) return null;
-          const settling = await githubApp.pullRequestSettling(repo, prNumber, []);
+          const settling = await githubApp.pullRequestSettling(repo, prNumber, [], reads);
           const copy = structuredClone(settling);
           settling[Symbol.dispose]();
           const running = copy.suites.filter(s => s.status !== 'completed' && !neverStarted(s));
@@ -2654,19 +2736,30 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
           const repo = event?.repository ?? await this.repository(projectId);
           const prNumber = num ?? event?.subjects.find(s => s.kind === 'pullRequest')?.number ?? null;
           if (!repo || prNumber === null) return [];
-          return githubApp.pullRequestFiles(repo, prNumber);
+          return githubApp.pullRequestFiles(repo, prNumber, reads);
         },
         listCheckRuns: async () => {
           const repo = event?.repository ?? await this.repository(projectId);
           const prNumber = event?.subjects.find(s => s.kind === 'pullRequest')?.number ?? null;
           if (!repo || prNumber === null) return [];
-          const settling = await githubApp.pullRequestSettling(repo, prNumber, []);
+          const settling = await githubApp.pullRequestSettling(repo, prNumber, [], reads);
           const suites = structuredClone(settling.suites);
           settling[Symbol.dispose]();
           return suites;
         },
       },
       board: async () => acrossRelease(async () => accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).projectBoard(projectId)),
+      // Everybody in the project sees what a script makes of them, so a person's own computers are read only for an
+      // automation that person switched on.
+      machines: async () => {
+        const by = this.rows<{ enabled_by: string | null }>('SELECT enabled_by FROM automations WHERE id=?', automationId)[0]?.enabled_by ?? null;
+        return (await accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID).listMachines()).filter(({ owner, desiredState }) => desiredState !== 'removed' && (owner === undefined || owner === by))
+          .map(({ id, label, state, telemetry }) => ({ id, label, state, measuredAt: telemetry?.measuredAt ?? null, cpu: telemetry?.cpu ?? null, memory: telemetry?.memory ?? null, disk: telemetry?.disk ?? null }));
+      },
+      workspaces: async (grant) => {
+        const row = this.rows<{ enabled_by: string | null; enabled_by_name: string | null }>('SELECT enabled_by, enabled_by_name FROM automations WHERE id=?', automationId)[0];
+        return sharedWorkspaces(this.env, row?.enabled_by ? { principalId: row.enabled_by, name: row.enabled_by_name ?? 'Whoever' } : null, projectId, grant);
+      },
     };
   }
 
@@ -2694,7 +2787,9 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     const actionConfig = automation.action;
     const unitId = automation.id || 'dry-run';
     const priorState = automation.id ? this.codemodeState.getState(automation.id, defaultChannel) : {};
-    const services = this.buildCodemodeServices(projectId, automation.id, event, linked);
+    const closed = await this.withoutData(projectId, actionConfig.allow.data?.workspaceId);
+    if (closed !== null) return { ...closed, checks, timeline };
+    const services = this.buildCodemodeServices(projectId, automation, event, linked);
     const entry = trigger === 'timer' ? 'onTimer' : 'onEvent';
     const result = await executeCodemodeUnit({
       loader: this.env.CODEMODE_LOADER,
@@ -2750,7 +2845,8 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     const directives = [...(step.timer ? [step.timer] : []), ...(step.timers ?? [])];
     // An event's or the board's script decides whether to act on it. One on a clock, or run by a person, that keeps data
     // and gives no reason for doing nothing did what it is for: it checked.
-    const kept = trigger !== 'github' && trigger !== 'board' && step.state !== undefined && step.reason === undefined;
+    const wrote = step.state !== undefined || result.calls.some(({ capability, ok }) => ok && capability === 'ctx.data.update');
+    const kept = trigger !== 'github' && trigger !== 'board' && wrote && step.reason === undefined;
     const summary = step.summary ?? step.reason ?? (step.action ? `Codemode returned ${step.action.kind}` : directives.some(d => 'delayMs' in d) ? 'Debounced by codemode timer' : kept ? 'Kept its data' : 'Skipped by codemode');
 
     let stateChanged = false;
@@ -2927,6 +3023,12 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       bodyText: input.bodyText,
       authKind: input.authKind,
     };
+    const closed = automation.action.kind === 'codemode' ? await this.withoutData(projectId, automation.action.allow.data?.workspaceId) : null;
+    if (closed !== null) {
+      this.ctx.storage.transactionSync(() => this.recordRun(automation, firing, closed, now));
+      await this.changed(projectId);
+      return JSON.stringify({ ok: false, status: 409, summary: closed.ended?.outcome });
+    }
 
     let plan: RunPlan;
     let syncStatus = 200;
@@ -2935,7 +3037,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     if (automation.action.kind === 'codemode') {
       const actionConfig = automation.action;
       const priorState = this.codemodeState.getState(automation.id, input.channel);
-      const services = this.buildCodemodeServices(projectId, automation.id, null, null);
+      const services = this.buildCodemodeServices(projectId, automation, null, null);
       const result = await executeCodemodeUnit({
         loader: this.env.CODEMODE_LOADER,
         manifest: {
@@ -2989,7 +3091,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
           syncResponse = step.response;
           const targetChannel = step.channel ?? input.channel;
           const directives = [...(step.timer ? [step.timer] : []), ...(step.timers ?? [])];
-          const kept = step.state !== undefined && step.reason === undefined;
+          const kept = (step.state !== undefined || result.calls.some(({ capability, ok }) => ok && capability === 'ctx.data.update')) && step.reason === undefined;
           let summary = step.summary ?? step.reason ?? (step.action ? `Webhook codemode returned ${step.action.kind}` : directives.length > 0 ? 'Debounced by codemode timer' : kept ? 'Kept its data' : 'Handled webhook');
           let stateChanged = false;
           let timerKey: string | null = null;

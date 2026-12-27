@@ -3,8 +3,11 @@ import { createDeviceBinding, credentialProtocolBase64, signDeviceInvite, signRp
 import { env, exports } from 'cloudflare:workers';
 import { runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
+import { SERVICE_COOKIE, SERVICE_FRAME_COOKIE, SERVICE_FRAME_STATE_COOKIE, SERVICE_STATE_COOKIE } from '@gitspace/protocol/service-access';
 import { fetchInternalService } from '../src/service-access.js';
-import { SERVICE_COOKIE, SERVICE_STATE_COOKIE, safeServiceReturn } from '../src/service-sessions.js';
+import { serviceFrameAnswer } from '../src/service-frame.js';
+import { safeServiceReturn } from '../src/service-sessions.js';
+import { actAs } from './principals.js';
 import { tenantRootPrivateKey } from './setup.js';
 
 async function enrollBrowser() {
@@ -169,5 +172,129 @@ describe('private hosted service access', () => {
     const response = await fetchInternalService(env, { kind: 'cloud', accountId: env.ACCOUNT_ID, projectId: 'project-a', workspaceId: 'space-a' }, new Request(`https://${offline}/`));
     expect(response.status).toBe(503);
     expect(await response.text()).toBe('Service is offline on desktop');
+  });
+});
+
+describe('a private service in a frame of GitSpace', () => {
+  const gitspace = new URL(env.ACCOUNT_URL).origin;
+  const neighbour = 'https://bakery-next-door.gitspace.sh', sibling = `https://other--space-a--${env.TENANT_ID}-srv.gssh.dev`;
+  /** What a browser says when a page at `from` loads the service in a frame. */
+  const load = (from: string) => ({ 'sec-fetch-dest': 'iframe', 'sec-fetch-mode': 'navigate', 'sec-fetch-site': 'cross-site', referer: `${from}/` });
+  const ask = (path: string, headers: Record<string, string>, method = 'GET') => exports.default.fetch(new Request(`https://${hostname}${path}`, { method, headers, redirect: 'manual' }));
+  /** A frame's login. The service's machine is offline: a request that is let in answers 503. */
+  async function login() {
+    await lease();
+    const relay = env.RELAY.getByName(env.RELAY_NAME), state = crypto.randomUUID(), deviceId = await enrollBrowser();
+    const session = await relay.serviceRedeem(await relay.serviceApprove({ hostname, deviceId, state, returnTo: '/' }), hostname, state);
+    if (!session) throw new Error('Session missing');
+    return { deviceId, token: session.token, cookie: `${SERVICE_FRAME_COOKIE}=${session.token}` };
+  }
+
+  it('logs in there with cookies of its own, by a code that works once', async () => {
+    await lease();
+    const gate = await ask('/menu?day=1', load(gitspace));
+    const approval = new URL(gate.headers.get('location') ?? '');
+    expect([gate.status, approval.origin, approval.pathname, approval.searchParams.get('returnTo')]).toEqual([303, gitspace, '/service-access', '/menu?day=1']);
+    const state = approval.searchParams.get('state') ?? '';
+    expect(gate.headers.getSetCookie()).toEqual([`${SERVICE_FRAME_STATE_COOKIE}=${state}; Path=/; Secure; HttpOnly; SameSite=None; Partitioned; Max-Age=300`]);
+
+    const ticket = await env.RELAY.getByName(env.RELAY_NAME).serviceApprove({ hostname, deviceId: await enrollBrowser(), state, returnTo: '/menu?day=1' });
+    const redeem = () => ask(`/__gitspace/auth?ticket=${ticket}`, { ...load(gitspace), cookie: `${SERVICE_FRAME_STATE_COOKIE}=${state}` });
+    const redeemed = await redeem();
+    expect([redeemed.status, redeemed.headers.get('location'), redeemed.headers.get('referrer-policy')]).toEqual([303, '/menu?day=1', 'strict-origin']);
+    const [session = '', cleared] = redeemed.headers.getSetCookie();
+    expect(session).toMatch(new RegExp(`^${SERVICE_FRAME_COOKIE}=[^;]+; Path=/; Secure; HttpOnly; SameSite=None; Partitioned; Max-Age=28800$`, 'u'));
+    expect(cleared).toBe(`${SERVICE_FRAME_STATE_COOKIE}=; Path=/; Secure; HttpOnly; SameSite=None; Partitioned; Max-Age=0`);
+
+    // Who may embed a service is its app's to say: GitSpace adds no rule about it.
+    const page = await ask('/menu?day=1', { ...load(gitspace), cookie: session.split(';', 1)[0] ?? '' });
+    expect([page.status, page.headers.get('content-security-policy')]).toEqual([503, null]);
+    const again = await redeem();
+    expect(again.status).toBe(401);
+    expect(again.headers.getSetCookie()).toEqual([]);
+    const text = await again.text();
+    expect(text).toContain('Reload the service to approve it again.');
+    expect(text.match(/<a [^>]*>/gu)).toEqual(['<a href="/" target="_blank" rel="noreferrer">']);
+  });
+
+  it('says in a sentence that the browser keeps no login there, and offers a tab', async () => {
+    await lease();
+    const state = crypto.randomUUID(), relay = env.RELAY.getByName(env.RELAY_NAME);
+    const ticket = await relay.serviceApprove({ hostname, deviceId: await enrollBrowser(), state, returnTo: '/' });
+    const refused = await ask(`/__gitspace/auth?ticket=${ticket}`, load(gitspace));
+    expect(refused.status).toBe(401);
+    const text = await refused.text();
+    expect(text).toContain('This browser doesn’t keep a private service’s login inside another page.');
+    expect(text).toContain('<a href="/" target="_blank" rel="noreferrer">Open in a tab</a>');
+    // A tab reads what it read before.
+    expect(await (await ask(`/__gitspace/auth?ticket=${ticket}`, {})).json()).toMatchObject({ error: { code: 'SERVICE_TICKET_REJECTED' } });
+  });
+
+  it('admits what the service’s own page asks', async () => {
+    const { cookie } = await login();
+    const own = { cookie, 'sec-fetch-site': 'same-origin' };
+    expect((await ask('/data', { ...own, 'sec-fetch-dest': 'empty' })).status).toBe(503);
+    expect((await ask('/next', { ...own, 'sec-fetch-dest': 'iframe', 'sec-fetch-mode': 'navigate' })).status).toBe(503);
+    expect((await ask('/order', { ...own, origin: `https://${hostname}` }, 'POST')).status).toBe(503);
+    // Browsers send a WebSocket with its origin alone.
+    expect((await ask('/live', { cookie, origin: `https://${hostname}`, upgrade: 'websocket' })).status).toBe(503);
+  });
+
+  it.each([
+    ['another account’s page', neighbour, 'cross-site'],
+    ['another service in GitSpace', sibling, 'same-site'],
+  ])('gives %s nothing, though the browser sends the cookie', async (_who, from, site) => {
+    const { cookie } = await login();
+    const foreign = { cookie, 'sec-fetch-site': site, referer: `${from}/` };
+    const frame = await ask('/', { ...foreign, 'sec-fetch-dest': 'iframe', 'sec-fetch-mode': 'navigate' });
+    expect([frame.status, frame.headers.getSetCookie()]).toEqual([401, []]);
+    // A link in its frame would be the service's own page asking: the only one opens a tab.
+    expect((await frame.text()).match(/<a [^>]*>/gu)).toEqual(['<a href="/" target="_blank" rel="noreferrer">']);
+    // A login code that ends up in its frame starts no login there, whoever approved it.
+    const state = crypto.randomUUID();
+    const ticket = await env.RELAY.getByName(env.RELAY_NAME).serviceApprove({ hostname, deviceId: await enrollBrowser(), state, returnTo: '/' });
+    const code = await ask(`/__gitspace/auth?ticket=${ticket}`, { ...foreign, cookie: `${SERVICE_FRAME_STATE_COOKIE}=${state}`, 'sec-fetch-dest': 'iframe', 'sec-fetch-mode': 'navigate' });
+    expect([code.status, code.headers.getSetCookie()]).toEqual([401, []]);
+    for (const dest of ['image', 'script', 'empty']) {
+      const answer = await ask('/', { ...foreign, 'sec-fetch-dest': dest, 'sec-fetch-mode': 'no-cors' });
+      expect([dest, answer.status, new URL(answer.headers.get('location') ?? '').pathname]).toEqual([dest, 303, '/service-access']);
+    }
+    expect((await ask('/order', { ...foreign, origin: from }, 'POST')).status).toBe(403);
+    expect((await ask('/live', { cookie, origin: from, upgrade: 'websocket' })).status).toBe(403);
+  });
+
+  it('admits nothing where the browser doesn’t say who asks', async () => {
+    const { cookie } = await login();
+    const { referer: _referer, ...silent } = load(gitspace);
+    expect((await ask('/', { ...silent, cookie })).status).toBe(401);
+    expect((await ask('/', { cookie })).status).toBe(303);
+    expect((await ask('/', { cookie, referer: `${gitspace}/`, 'sec-fetch-dest': 'image', 'sec-fetch-site': 'cross-site' })).status).toBe(303);
+  });
+
+  it('ends with a logout, and at the next request of whoever left the project', async () => {
+    const { cookie, token } = await login();
+    const out = await ask('/__gitspace/logout', { cookie, origin: `https://${hostname}` }, 'POST');
+    expect(out.headers.getSetCookie()).toContain(`${SERVICE_FRAME_COOKIE}=; Path=/; Secure; HttpOnly; SameSite=None; Partitioned; Max-Age=0`);
+    expect(await env.RELAY.getByName(env.RELAY_NAME).serviceValidate(token, hostname)).toBeNull();
+
+    const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+    const project = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:project-a`);
+    const created = await project.bootstrap({ id: 'project-a', name: 'Oven Ops', repositoryReference: null, baseBranch: 'main', createdBy: 'human' });
+    await index.put(await project.setProjectLifecycle(created.revision, 'active'));
+    await index.putWorkspaceLocation('space-a', 'project-a');
+    const mina = await login();
+    await actAs(mina.deviceId, 'mina', 'member');
+    await index.putProjectMember({ projectId: 'project-a', principalId: 'mina', roleId: 'lead', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+    expect((await ask('/', { ...load(gitspace), cookie: mina.cookie })).status).toBe(503);
+    await index.leaveHandles({ principalId: 'mina', projectId: 'project-a', leftAt: Date.now(), people: [] });
+    expect((await ask('/', { ...load(gitspace), cookie: mina.cookie })).status).toBe(303);
+  });
+
+  it('leaves an app’s answer as it is, but for a redirect that would hide who loads the frame', () => {
+    const request = new Request(`https://${hostname}/menu`, { headers: load(gitspace) });
+    const answer = new Response('menu', { headers: { 'x-frame-options': 'DENY', 'content-security-policy': "frame-ancestors 'none'", 'referrer-policy': 'no-referrer' } });
+    expect(serviceFrameAnswer(request, answer)).toBe(answer);
+    const to = (location: string) => serviceFrameAnswer(request, new Response(null, { status: 302, headers: { location, 'referrer-policy': 'no-referrer' } })).headers.get('referrer-policy');
+    expect([to('/today'), to(`https://${hostname}/today`), to('https://example.com/')]).toEqual(['strict-origin', 'strict-origin', 'no-referrer']);
   });
 });

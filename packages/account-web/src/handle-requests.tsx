@@ -7,9 +7,10 @@ import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogH
 import { handleDeciders } from '@gitspace/protocol/bots';
 import { DEFAULT_PROJECT_ROLES, whyHandle } from '@gitspace/protocol/teams';
 import { HANDLE_REQUEST_NOTE_MAX, type HandleRequest, type WorkspaceHandle, type WorkspaceWaits } from '@gitspace/protocol/rpc-contract';
+import type { WorkspacePhase } from '@gitspace/protocol-workspace';
 import { useContext, useEffect, useState } from 'react';
 import { Refusal } from './AppSidebar.js';
-import { TookMessageContext } from './board/waits-context.js';
+import { AskForReview, AskForReviewItem, useMayAsk } from './AskForReview.js';
 import { LiveHandleMenu, useHandle, useHandleHolders, useViewerProjectRole } from './handle.js';
 import { useHandleManage } from './handle-manage.js';
 import { decideHandleRequest, InboxSourcesContext } from './inbox/data.js';
@@ -68,15 +69,16 @@ function ReadOnOpen({ read }: { read(): void }) {
   return null;
 }
 
-/** The header's handle menu with Ask for the handle (anyone but a holder, while it is held), then Take over, Assign and
- * Release for roles that may (`useHandleManage`), and their dialogs. */
-export function HandleRequestsMenu({ projectId, projectName, workspaceId, workspaceName }: { projectId: string; projectName: string; workspaceId: string; workspaceName: string }) {
+/** The header's handle menu with Ask for the handle (anyone but a holder, while it is held) or Ask for review (a holder,
+ * in Work and Review), then Take over, Assign and Release for roles that may (`useHandleManage`), and their dialogs.
+ * `phase`: null once the workspace is archived. */
+export function HandleRequestsMenu({ projectId, projectName, workspaceId, workspaceName, phase }: { projectId: string; projectName: string; workspaceId: string; workspaceName: string; phase: WorkspacePhase | null }) {
   const handle = useHandle();
   const holders = useHandleHolders(workspaceId);
   const role = useViewerProjectRole(projectId);
   const manage = useHandleManage({ projectId, projectName, workspaceId, workspaceName, holders, role, from: 2 });
   const [requests, setRequests] = useState<readonly HandleRequest[]>([]);
-  const [asking, setAsking] = useState(false);
+  const [asking, setAsking] = useState(false), [reviewing, setReviewing] = useState(false), mayAskForReview = useMayAsk(workspaceId, phase);
   // Whoever holds it, or sponsors a bot that does, is asked, in the strip below, and asks nobody; a free workspace has
   // nobody to ask.
   const mayAsk = handle !== null && holders.length > 0 && !holders.some((holder) => holder === handle.principalId || handle.sponsors.get(holder) === handle.principalId);
@@ -97,12 +99,13 @@ export function HandleRequestsMenu({ projectId, projectName, workspaceId, worksp
   const items = mayAsk ? <>
     <ReadOnOpen read={read} />
     <MenuItem index={1} label={`Ask ${askedNames} for the handle`} disabled={refusal !== null} onSelect={() => setAsking(true)} />{refusal ? <Refusal why={refusal} /> : null}
-  </> : null;
+  </> : mayAskForReview ? <AskForReviewItem index={1} projectId={projectId} workspaceId={workspaceId} onSelect={() => setReviewing(true)} /> : null;
 
   return <>
     <LiveHandleMenu projectId={projectId} projectName={projectName} workspaceId={workspaceId} workspaceName={workspaceName} requestItems={items} manageItems={manage.items} />
     {manage.dialog}
     <AskHandleDialog open={asking} onClose={() => setAsking(false)} workspaceId={workspaceId} workspaceName={workspaceName} onAsked={(after) => setRequests(after.requests)} />
+    {reviewing ? <AskForReview projectId={projectId} workspaceId={workspaceId} phase={phase} onClose={() => setReviewing(false)} /> : null}
   </>;
 }
 
@@ -117,7 +120,7 @@ export function HandleStrip({ workspaceId, workspaceName }: { workspaceId: strin
 type HandleAnswerMode = 'decline' | 'hand-over' | 'add';
 function HandleAnswer({ request, workspaceName }: { request: WorkspaceWaits['requests'][number]; workspaceName: string }) {
   const { workspaceId, requestId, requester: { name }, note } = request;
-  const handle = useHandle(), holders = useHandleHolders(workspaceId), toast = useStackToast(), tookMessage = useContext(TookMessageContext);
+  const handle = useHandle(), holders = useHandleHolders(workspaceId), toast = useStackToast();
   const [mode, setMode] = useState<HandleAnswerMode | null>(null);
   const [state, setState] = useState<'open' | 'sending' | 'sent'>('open');
   // The holder the viewer answers for is a bot they sponsor, unless they hold it themself.
@@ -134,7 +137,6 @@ function HandleAnswer({ request, workspaceName }: { request: WorkspaceWaits['req
     try {
       await decideHandleRequest(workspaceId, requestId, chosen);
       setState('sent');
-      tookMessage(workspaceId);
       toast.applied(answers[chosen].said, null);
     } catch (failure) { setState('open'); toast.refused(failure, 'Answer the request'); }
   };

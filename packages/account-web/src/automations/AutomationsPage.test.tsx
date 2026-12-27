@@ -142,9 +142,10 @@ it('switches a proposal on at the revision the card shows', async () => {
 });
 
 it('says that the approved automation goes on while a change to it waits', async () => {
-  await renderProject([{ ...proposed, changes: { automationId: 'live', name: 'Nightly audit' } }]);
+  await renderProject([{ ...proposed, proposal: proposed.proposal && { ...proposed.proposal, by: { workspaceId: 'ovens', name: 'Ovens', automated: true } }, changes: { automationId: 'live', name: 'Nightly audit' } }]);
   expect(container.textContent).toContain('Proposed change');
   expect(container.textContent).toContain('Nightly audit goes on as it is until then');
+  expect(container.textContent).toContain('by the agent of Ovens, which an automation started or messages');
   expect(button('Use this version')).toBeTruthy();
 });
 

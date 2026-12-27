@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { OtherAuthor } from './turn-words.js';
 import {
   BROWSER_COMMENT_REPLIES, BROWSER_COMMENT_THREADS_KEPT, RuntimeBrowserCommentFilterSchema, RuntimeBrowserCommentThreadSchema, browserCommentMayResolve, browserCommentPageKey,
   type RuntimeBrowserComment, type RuntimeBrowserCommentAuthor, type RuntimeBrowserCommentFilter, type RuntimeBrowserCommentSource, type RuntimeBrowserCommentThread, type RuntimeBrowserCommentWrite,
@@ -29,7 +30,7 @@ export type CommentScope = { shareId?: string; captureId?: string };
 /** What a write did: the thread as it is now, the comment it added (null for a resolve), and whether anything changed. */
 export type CommentWritten = { thread: RuntimeBrowserCommentThread; added: RuntimeBrowserComment | null; changed: boolean };
 /** A `page-comment` conversation event for the workspace's main conversation. */
-export type CommentEvent = { kind: 'page-comment'; requestId: string; sender: { id: string; name: string }; text: string; payload: { threadId: string; commentId: string; reply: boolean; page: { url: string; title: string }; by: string; guest: boolean; source: RuntimeBrowserCommentSource } };
+export type CommentEvent = { kind: 'page-comment'; requestId: string; sender: { id: string; name: string }; text: string; payload: { threadId: string; commentId: string; reply: boolean; page: { url: string; title: string }; by: string; guest: boolean; source: RuntimeBrowserCommentSource }; words: OtherAuthor[] };
 /** Where a change to the workspace's comments is announced (`announceComment`). `relay` is absent when the relay made
  * the change, and tells the share viewers and Chromes itself. */
 export type CommentAnnouncer = { live(): void; event(event: CommentEvent): Promise<void>; relay?(thread: RuntimeBrowserCommentThread): Promise<void> };
@@ -127,6 +128,10 @@ export async function writeWorkspaceComment(storage: CommentStorage, write: Runt
   });
 }
 
+/** Whose words a person's comment is: their principal's, or for a guest and a comment from before principals were kept,
+ * the name shown on it. */
+export const commentAuthor = (by: Extract<RuntimeBrowserComment['by'], { kind: 'person' }>): OtherAuthor => ({ author: by.principalId ?? `${by.name}${by.guest ? ' (guest)' : ''}`, how: 'commented' });
+
 /** The conversation event for a person's new comment or reply: the main agent hears who said what, where, and the
  * thread to answer in. Agents' own comments make none. */
 export function commentEvent(comment: RuntimeBrowserComment, root: RuntimeBrowserComment): CommentEvent | null {
@@ -141,6 +146,7 @@ export function commentEvent(comment: RuntimeBrowserComment, root: RuntimeBrowse
     kind: 'page-comment', requestId: `page-comment:${comment.id}`, sender: { id: root.id, name: who },
     text: `${said}\nThread ${root.id}. Read it with web_browser {action:"comments"}, answer with {action:"commentReply", threadId:"${root.id}", text} (shown as you on the page and to its viewers), and resolve it with {action:"commentResolve", threadId:"${root.id}"} once it is handled.`,
     payload: { threadId: root.id, commentId: comment.id, reply: comment.parentId !== null, page: { url: root.page.url, title: root.page.title }, by: comment.by.name, guest: comment.by.guest, source },
+    words: [commentAuthor(comment.by)],
   };
 }
 

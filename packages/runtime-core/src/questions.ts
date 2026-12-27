@@ -285,9 +285,9 @@ export async function closeConversationQuestions(tx: Tx, conversations: Readonly
  * `tx`, the commit that takes the input. The conversation hears that input, not an event per question. Closing approves
  * and runs nothing: a proposed plan stays proposed and unapproved for the agent to revise or propose again, and a
  * lifecycle approval or take-over card is declined. A take-over card whose tab the person holds stays open: their
- * handback ends it. The conversation's newest entry is recorded (`BlockAsksDoc.replied`): a block ask in a reply up to it
- * whose question is not posted yet is posted closed (`postBlockAsks`). Reads before it writes, so it runs before the input
- * is admitted in `tx`.
+ * handback ends it. An answer given on a card (no `message`) leaves the cards of proposals open. The conversation's
+ * newest entry is recorded (`BlockAsksDoc.replied`): a block ask in a reply up to it whose question is not posted yet is
+ * posted closed (`postBlockAsks`). Reads before it writes, so it runs before the input is admitted in `tx`.
  */
 export async function closeRepliedQuestions(tx: Tx, conversationId: ConversationId, answered: readonly string[] = [], message?: string): Promise<void> {
   // An answer to a question that is over refuses the message as the questions stand, before this closes any of them.
@@ -300,8 +300,10 @@ export async function closeRepliedQuestions(tx: Tx, conversationId: Conversation
   const closed: string[] = [];
   for (const question of items) {
     // A take-over card whose tab the person holds ends by their handback; an approved script's version is decided on
-    // its approval card, whatever is said in the chat.
+    // its approval card, whatever is said in the chat. A proposed automation or Space API waits beside the conversation:
+    // the answer to another card leaves its card open, a message closes it.
     if (question.conversationId !== String(conversationId) || answered.includes(question.id) || questionState(question) !== 'open' || question.takeover?.holder === 'you' || question.kind === 'script-approval') continue;
+    if (message === undefined && (question.tool?.name === 'space_automations' || question.tool?.name === 'space_api')) continue;
     question.closed = { reason: 'replied', at };
     if (message !== undefined) question.message = message;
     closed.push(question.id);

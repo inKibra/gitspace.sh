@@ -21,7 +21,7 @@ const NO_SPONSORS: ReadonlyMap<string, string | null> = new Map();
 const incidentsSource = liveState('inbox:storage-incidents', [accountLiveKey('storage-incidents')], signal => rpcClient.storageIncidents.list({}, { signal }));
 const NEEDS_YOU = 'inbox:needs-you';
 /** A changed inference profile may stop work, or let it go on. */
-const needsYouSource = liveState(NEEDS_YOU, [accountLiveKey('needs-you'), accountLiveKey('inference')], signal => rpcClient.needsYou.list({ signInLinks: true }, { signal }));
+const needsYouSource = liveState(NEEDS_YOU, [accountLiveKey('needs-you'), accountLiveKey('inference')], signal => rpcClient.needsYou.list({ signInLinks: true, signIns: true }, { signal }));
 const NOTHING_WAITS: InboxSources['needsYou'] = { items: [], notices: [], settings: [], unread: [] };
 const NO_REVIEWS: InboxSources['reviews'] = [];
 /** Reads again what needs the viewer, after they dealt with some of it here. */
@@ -123,6 +123,11 @@ export async function decideHandleRequest(workspaceId: string, requestId: string
 /** Answers a lifecycle card as its own buttons do. */
 export async function answerLifecycle(projectId: string, workspaceId: string, questionId: string, answer: RuntimeLifecycleApprovalAnswer): Promise<void> {
   await done(rpcClient.runtime.answer({ ...RuntimeIdentitySchema.parse({ projectId, workspaceId }), questionId, answer }));
+}
+
+/** Approves one script by its content; the setup that waits for it on a machine goes on by itself. */
+export async function approveScript(workspaceId: string, executionHash: string, scope: 'project' | 'workspace'): Promise<void> {
+  await done(rpcClient.environment.approve({ spaceId: workspaceId, scope, executionHash }));
 }
 
 export async function startMachine(machineId: string): Promise<void> {
