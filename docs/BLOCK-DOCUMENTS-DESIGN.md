@@ -161,13 +161,14 @@ the file as it is now.
 - **What is kept:** `MediaPinsDoc` (`runtime-core/src/documents.ts`), a rewindable conversation document that forks as
   of the fork point: `{ [driveUrl]: 'sha256:…' }` per message, a person's by its request id, a reply by its model
   message's `timestamp`. A file that does not exist then is not pinned and stays live. Nothing can rebuild it: the
-  drive keeps no record of which version was current when.
+  drive keeps when each version was written, and not which one a message was looking at.
 - **Reading:** the transcript reader puts a message's pins on its event (`payload.pins`) and its row (`pins`); the
   page asks `inspector.artifacts.file` for `pins[url]` (or the current version without one), and a pinned image whose
   file has changed since shows an "updated since" mark that opens the file as it is now. Messages from before pins
   stay live.
 - **Drive cleanup:** any future removal of drive versions (old manifests' objects, superseded blobs) must keep every
-  version a `MediaPinsDoc` of any conversation names, or those messages lose what they showed.
+  version a `MediaPinsDoc` of any conversation names, or those messages lose what they showed. The viewer's **What
+  changed** reads the old lists too, and ends where they do.
 
 ## 6. Change Guide walkthrough
 

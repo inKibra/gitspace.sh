@@ -27,6 +27,7 @@ import type { NumberedCallout } from '../viewer/callouts.js';
 import type { LiveView, ViewRequest } from '../viewer/live-view.js';
 import type { ViewFrame } from '../viewer/room.js';
 import type { PageWidth } from '../viewer/ViewerFrame.js';
+import type { RequestVersions } from '../viewer/WhatChanged.js';
 import { IssuesView, openIssueCount, type IssuesViewProps } from './IssuesView.js';
 import { type InspectorArtifactContent, type ArtifactReference, InspectorLayout, RuntimeAvailability, openWorkspaceFirst, ic, artifactId, Padded } from './inspector-shared.js';
 import { GoalSurface, WorkflowDocument, RubricDocument } from './GoalSurface.js';
@@ -119,6 +120,8 @@ export interface InspectorProps {
   driveFocus?: { anchor: CommentAnchor; serial: number };
   /** Reads a resource a link named; `hash` asks for a drive file's earlier version (the one a ghost read). */
   onRequestResource?(uri: string, signal?: AbortSignal, hash?: string): Promise<InspectorArtifactContent>;
+  /** Asks for the versions a drive file had before the one named, or before its current one. */
+  onRequestVersions?: RequestVersions;
   artifactActions?: ArtifactActionsHandlers;
   /** Present when the viewer may upload files into the drive this space writes. */
   artifactUpload?: ArtifactUploadClient;
@@ -494,14 +497,14 @@ export function Inspector(props: InspectorProps) {
           saveCutout, commenting, callouts: explained[document.id]?.hash === activeArtifact?.hash ? explained[document.id]?.callouts : undefined,
           onShowVersion: activeArtifact && props.onRequestResource ? (hash) => openResource({ uri: activeArtifact.url, hash }) : null,
         }}
+        versions={{ onRequest: props.onRequestResource, onVersions: props.onRequestVersions }}
         actions={props.artifactActions ?? null}
       />;
       case 'resource': {
         const resource = parseResourceUri(document.target);
-        // The drive's current version of the file, so the document reads it again once the path gets new bytes; or the
-        // earlier version asked for, which never changes.
-        const version = document.hash ?? (resource?.kind === 'drive' ? driveFiles.find((file) => file.scope === (resource.mount ?? props.drive?.own) && file.path === resource.path)?.hash ?? null : null);
-        return <ResourcePane key={`${props.overview.spaceId}:${document.id}`} frame={frame} uri={document.target} version={version} {...document.hash === undefined ? {} : { hash: document.hash }} marking={{ saveCutout, commenting, callouts: explained[document.id]?.callouts }} onRequest={props.onRequestResource} />;
+        // The drive's current version of the file, so the document reads it again once the path gets new bytes.
+        const version = resource?.kind === 'drive' ? driveFiles.find((file) => file.scope === (resource.mount ?? props.drive?.own) && file.path === resource.path)?.hash ?? null : null;
+        return <ResourcePane key={`${props.overview.spaceId}:${document.id}`} frame={frame} uri={document.target} version={version} {...document.hash === undefined ? {} : { hash: document.hash }} marking={{ saveCutout, commenting, callouts: explained[document.id]?.callouts }} onRequest={props.onRequestResource} onVersions={props.onRequestVersions} />;
       }
     }
   };
