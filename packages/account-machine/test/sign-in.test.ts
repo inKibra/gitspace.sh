@@ -44,9 +44,10 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-/** A machine whose account answers `runtime.signIn` with `account`; `bash(command)` runs one as an agent's call does. */
-async function machine(account: (input: MachineSignInInput, signIns: SignIns) => Promise<MachineSignInReply>) {
-  const root = await mkdtemp(join(tmpdir(), 'gitspace-sign-in-test-'));
+/** A machine whose account answers `runtime.signIn` with `account`; `bash(command)` runs one as an agent's call does. `home`: a folder
+ * all of it lies in besides. */
+async function machine(account: (input: MachineSignInInput, signIns: SignIns) => Promise<MachineSignInReply>, home = '') {
+  const top = await mkdtemp(join(tmpdir(), 'gitspace-sign-in-test-')), root = join(top, home);
   const repo = join(root, 'repo'), folder = join(root, 'browser');
   await mkdir(join(repo, 'node_modules', '.bin'), { recursive: true });
   execFileSync('git', ['init', '-q', '-b', 'main', repo], { env: { PATH: process.env.PATH, HOME: root } });
@@ -74,8 +75,8 @@ async function machine(account: (input: MachineSignInInput, signIns: SignIns) =>
   cleanups.push(async () => {
     await (await daemonClientForProject(repo)).request({ op: 'shutdown' }).catch(() => undefined);
     await signIns.close();
-    execFileSync('chmod', ['-R', 'u+w', root]);
-    await rm(root, { recursive: true, force: true });
+    execFileSync('chmod', ['-R', 'u+w', top]);
+    await rm(top, { recursive: true, force: true });
   });
   const bash = async (command: string, attemptId: string = crypto.randomUUID()): Promise<string> => {
     const dispatch = RuntimeToolDispatchSchema.parse({
@@ -145,6 +146,17 @@ test('a tool that only prints its link gets a card and its answer too, named by 
   const output = await m.bash(run('echo Open'));
   expect(output).toContain('Signed in with [redacted] to /oauth/callback');
   expect(m.told.map(told => told.event === 'ask' ? told.program : told.event)).toEqual(['storefront-cli', 'ended']);
+}, 30_000);
+
+test.each(['xdg-open', 'echo Open'])('in a home folder too long for a socket’s address, a tool that runs `%s` with its page gets its answer too', async opener => {
+  const finished = Promise.withResolvers<void>();
+  const m = await machine(async (input, signIns) => {
+    if (input.event === 'ended') { await finished.promise; return { ended: [] }; }
+    void ask(signIns, input, true).then(() => finished.resolve());
+    return { asked: true };
+  }, 'maria-magdalena.von-hohenstaufen-weiler/.config/gitspace/machine-of-the-riverbend-bakery');
+  expect(m.signIns().socket.length).toBeGreaterThan(107);
+  expect(await m.bash(run(opener))).toContain('Signed in with [redacted] to /oauth/callback');
 }, 30_000);
 
 test('an approved script’s prompt-link has one card for a page: the sign-in’s when its answer comes back, else its own', async () => {

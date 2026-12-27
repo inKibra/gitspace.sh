@@ -23,7 +23,8 @@ const NAMES = ['gitspace-browser', 'xdg-open', 'open', 'wslview', 'sensible-brow
 // Asked for anything but an https page (a dev server's `http://localhost:3000`, a Mac's `open` for a file), a helper runs
 // the system's program of its name, and `gitspace-browser` the one that opens links there, as if neither it nor `BROWSER`
 // were set: a tool that found `BROWSER` names it to a Mac's `open` as an app (`-a`), and `xdg-open` runs `BROWSER` in
-// turn. The pass goes in on stdin, so no process list shows it. `ps` names the program that asked, past openers' own
+// turn. The pass goes in on stdin, so no process list shows it, and it is asked from the socket's own folder, since the
+// whole path may be too long for a socket's address. `ps` names the program that asked, past openers' own
 // scripts. It all runs as the command's own, with the command's `PATH`: GitSpace itself never runs a helper.
 const HELPER = `#!/bin/sh
 here=\${0%/*}
@@ -62,7 +63,7 @@ for step in 1 2 3; do
     *) break;;
   esac
 done
-answer=$(printf 'header = "authorization: Bearer %s"\\n' "\${${SIGN_IN_ENV}:-none}" | curl --config - --silent --show-error --noproxy '*' --unix-socket "$here/sign-in.sock" --write-out ' %{http_code}' --data-urlencode "url=$url" --data-urlencode "program=$program" http://localhost/) || exit 1
+answer=$(cd "$here" && printf 'header = "authorization: Bearer %s"\\n' "\${${SIGN_IN_ENV}:-none}" | curl --config - --silent --show-error --noproxy '*' --unix-socket sign-in.sock --write-out ' %{http_code}' --data-urlencode "url=$url" --data-urlencode "program=$program" http://localhost/) || exit 1
 [ "\${answer##* }" = 200 ] && exit 0
 printf 'GitSpace: %s\\n' "\${answer% *}" >&2
 exit 1

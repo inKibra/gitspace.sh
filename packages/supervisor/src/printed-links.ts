@@ -1,10 +1,10 @@
 // Some tools only print their sign-in link. When a printed link's page answers on this computer's own address, and the
 // program that printed it, or one it started, listens there, the broker asks for the link as GitSpace's helper does
 // (`sign-in.ts` in account-machine): with the process's own pass, at the socket the machine named when it started the
-// broker. It starts nothing for that but `/bin/ps`, and nothing the process sets but its pass is used. A link in a file
-// or a log makes no card, since nothing there waits for it. A link broken over several lines is missed.
+// broker. It starts nothing for that but `/bin/ps` and `curl`, and nothing the process sets but its pass is used. A link
+// in a file or a log makes no card, since nothing there waits for it. A link broken over several lines is missed.
 import { execFile } from 'node:child_process';
-import { request } from 'node:http';
+import { basename, dirname } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { listenersUnder, programAt } from './loopback.js';
@@ -61,12 +61,14 @@ export class PrintedLinks {
     }
   }
 
-  /** How that goes is not said: the program printed its link, and waits whether a card stands or not. */
+  /** How that goes is not said: the program printed its link, and waits whether a card stands or not. `curl` asks from the
+   * socket's own folder, as the helper does, since the whole path may be too long for a socket's address. The pass goes
+   * in on stdin with the rest, so no process list shows it. */
   private ask(url: string, program: string): Promise<void> {
     const { promise, resolve, reject } = Promise.withResolvers<void>();
-    const asking = request({ socketPath: this.socket, method: 'POST', path: '/', headers: { authorization: `Bearer ${this.pass}` }, signal: AbortSignal.any([this.ended.signal, AbortSignal.timeout(ASK_MS)]) }, response => { response.resume(); response.once('end', resolve); });
-    asking.once('error', reject);
-    asking.end(new URLSearchParams({ url, program }).toString());
+    const asking = execFile('curl', ['-q', '--config', '-'], { cwd: dirname(this.socket), signal: this.ended.signal, timeout: ASK_MS }, error => { if (error) reject(error); else resolve(); });
+    const options = [['header', `authorization: Bearer ${this.pass}`], ['data-urlencode', `url=${url}`], ['data-urlencode', `program=${program}`], ['unix-socket', basename(this.socket)], ['noproxy', '*'], ['url', 'http://localhost/']] as const;
+    asking.stdin?.on('error', () => undefined).end(`silent\n${options.map(([name, value]) => `${name} = "${value.replace(/\p{Cc}/gu, ' ').replace(/["\\]/gu, '\\$&')}"\n`).join('')}`);
     return promise;
   }
 
