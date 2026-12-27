@@ -637,8 +637,11 @@ describe('services', () => {
     expect(woken).toEqual([]);
     expect(await call('/bake')).toBe('HTTP 200 /bake');
     expect(woken).toEqual([expect.stringContaining('Check the timers')]);
-    await role('p-mina', 'viewer');
+    // A Contributor runs the script, which may not move the workspace into Review for them; who only looks runs none.
+    await role('p-mina', 'contributor');
     expect(await call('/move')).toContain("can't");
+    await role('p-mina', 'viewer');
+    expect(await minaBrowser.post(`/api/spaces/${TIMERS}/api/move`, {})).toMatchObject({ http: 403 });
     expect(woken).toHaveLength(1);
     // A service the team let in with a token is no person, and does what was approved.
     const { token } = await space(TIMERS).spaceApiMintOidcToken(id, { issuer: 'https://auth.test', subject: 'till' });
