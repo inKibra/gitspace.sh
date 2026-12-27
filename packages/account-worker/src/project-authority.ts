@@ -55,6 +55,7 @@ import { z } from 'zod';
 import { WorkspaceJournalLinesSchema, type WorkspaceJournalLine } from '@gitspace/protocol-runtime';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 import { acrossRelease } from './release-worker.js';
+import { ReviewSummarySchema, type ReviewSummary } from './workspace-review.js';
 import type { WorkspaceServiceUrl } from './workspace-service-urls.js';
 import { EMPTY_ENVIRONMENT_SNAPSHOT, EnvironmentImportSchema, EnvironmentImportStateSchema, EnvironmentRevisionSchema, EnvironmentSnapshotSchema, changedSections, proposalStale, rebase, snapshotError, type EnvironmentRevision, type EnvironmentRevisionsView, type EnvironmentSnapshot, type EnvironmentVariants } from '@gitspace/protocol/environment-revisions';
 import type { EnvironmentImportRead } from './environment-import.js';
@@ -630,6 +631,9 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS workspace_stars_principal ON workspace_stars(principal_id, starred_at DESC)');
       // Workspaces somebody put off in their own Board: until a time (null: none), or until the row's `since` is another.
       this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS workspace_later(principal_id TEXT NOT NULL,workspace_id TEXT NOT NULL,until INTEGER,since TEXT,at INTEGER NOT NULL,PRIMARY KEY(principal_id,workspace_id))');
+      // Reviews by workspace, as the lists of those asked and of its holders show them (`workspace.review.list`); the
+      // workspace's own object keeps the review, from which each row can be made again.
+      this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS workspace_reviews(workspace_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,review_json TEXT NOT NULL)');
       // Who shares which service URL (`service-shares.ts`); `ending`: they left, and their shares there are still to end.
       this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS service_sharers(hostname TEXT NOT NULL,workspace_id TEXT NOT NULL,project_id TEXT NOT NULL,principal_id TEXT NOT NULL,ending INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(hostname,workspace_id,principal_id))');
       // What people who left were driving (`leaveHandles`), of the team (`scope` '') or of one project; `settled`: someone
@@ -817,7 +821,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     const before = new Set(this.memberships(principalId).keys());
     const released = this.ctx.storage.transactionSync(() => this.takeOut(projectId, principalId) ? this.dropHandles(principalId, projectId) : null);
     if (released === null) return null;
-    for (const handle of released) this.sendHolders(handle.workspaceId);
+    for (const handle of released) this.sendHolders(handle.workspaceId, { left: [principalId] });
     this.sendLeft(principalId, projectId);
     this.resendMemberships(principalId, before);
     this.broadcastDirectory();
@@ -854,7 +858,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       }
     });
     const workspaces = this.leftHandles(principalId, projectId);
-    for (const handle of workspaces) this.sendHolders(handle.workspaceId);
+    for (const handle of workspaces) this.sendHolders(handle.workspaceId, { left: [principalId] });
     this.sendLeft(principalId, projectId);
     if (projectId !== null) {
       this.resendMemberships(principalId, before);
@@ -931,7 +935,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
    * changes nothing. */
   async releaseHandles(principalIds: readonly string[]): Promise<{ principalId: string; workspaceId: string; projectId: string }[]> {
     const released = this.ctx.storage.transactionSync(() => principalIds.flatMap((principalId) => this.dropHandles(principalId, null).map((handle) => ({ principalId, ...handle }))));
-    for (const workspaceId of new Set(released.map((handle) => handle.workspaceId))) this.sendHolders(workspaceId);
+    for (const [workspaceId, handles] of Map.groupBy(released, (handle) => handle.workspaceId)) this.sendHolders(workspaceId, { left: handles.map((handle) => handle.principalId) });
     for (const principalId of principalIds) this.sendLeft(principalId, null);
     await closeShellsOnLetGo(this.env, principalIds.map((principalId) => ({ principalId, workspaceId: null })));
     await this.endLeftShares();
@@ -1174,13 +1178,18 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
 
   /** A workspace's holders changed: its status row goes to the tabs (`sendStatus`), and a `settings` notice naming it to
    * the machines, whose checkouts of it apply its new first holder's Git profile (`runtime.repository.originAccess`). One
-   * that somebody drives is no longer what someone who left was driving. */
-  private sendHolders(workspaceId: string): void {
+   * that somebody drives is no longer what someone who left was driving. The workspace notes its commits and who held it
+   * until now (without those who `joined`, with those who `left`), so that a review knows whose a file's change is. */
+  private sendHolders(workspaceId: string, { joined = [], left = [] }: { joined?: readonly string[]; left?: readonly string[] }): void {
     this.ctx.storage.sql.exec('UPDATE left_handles SET settled=1 WHERE workspace_id=? AND settled=0 AND EXISTS (SELECT 1 FROM workspace_handles h WHERE h.workspace_id=left_handles.workspace_id)', workspaceId);
     this.sendStatus(workspaceId);
     this.sendWaits();
     this.watches.changed();
     this.ctx.waitUntil(notifyMachines(this.env, 'all', ['settings'], { workspaceId }));
+    const before = [...new Set([...this.handleHolders(workspaceId).map((holder) => holder.principalId).filter((principalId) => !joined.includes(principalId)), ...left])];
+    this.ctx.waitUntil(accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${workspaceId}`).reviewHandMoved(before).catch((error: unknown) => {
+      console.error(JSON.stringify({ event: 'review_hand_failed', workspaceId, message: error instanceof Error ? error.message : String(error) }));
+    }));
   }
 
   /** Who asks for a handle, who is asked, or what somebody put off changed: every page reads its own (`workspaceWaits`). */
@@ -1344,7 +1353,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       this.ctx.storage.sql.exec("INSERT INTO workspace_handles(workspace_id,project_id,principal_id,since,via,by) VALUES(?,?,?,?,'claim',NULL)", input.workspaceId, projectId, input.principalId, Date.now());
       return true;
     });
-    if (claimed) this.sendHolders(input.workspaceId);
+    if (claimed && input.principalId !== null) this.sendHolders(input.workspaceId, { joined: [input.principalId] });
     return this.handleHolders(input.workspaceId).map((holder) => holder.principalId);
   }
 
@@ -1355,7 +1364,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     const projectId = this.workspaceProject(input.workspaceId);
     if (this.handleHolders(input.workspaceId).length > 0) return { status: 'held', handle: this.handleOf(input.workspaceId, projectId) };
     this.ctx.storage.sql.exec('INSERT INTO workspace_handles(workspace_id,project_id,principal_id,since,via,by) VALUES(?,?,?,?,?,NULL)', input.workspaceId, projectId, input.principalId, Date.now(), input.via);
-    this.sendHolders(input.workspaceId);
+    this.sendHolders(input.workspaceId, { joined: [input.principalId] });
     return { status: 'claimed', handle: this.handleOf(input.workspaceId, projectId) };
   }
 
@@ -1372,7 +1381,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       return gone;
     });
     if (released) {
-      this.sendHolders(input.workspaceId);
+      this.sendHolders(input.workspaceId, { left: [input.principalId] });
       await closeShellsOnLetGo(this.env, [input]);
     }
     return { released, handle: this.handleOf(input.workspaceId, projectId) };
@@ -1395,7 +1404,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       return { status: 'taken' as const, replaced: holders };
     });
     if (outcome.status === 'taken') {
-      this.sendHolders(input.workspaceId);
+      this.sendHolders(input.workspaceId, { joined: [input.principalId], left: outcome.replaced });
       await closeShellsOnLetGo(this.env, outcome.replaced.map((principalId) => ({ principalId, workspaceId: input.workspaceId })));
     }
     return { ...outcome, handle: this.handleOf(input.workspaceId, projectId) };
@@ -1413,7 +1422,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       this.ctx.storage.sql.exec("UPDATE handle_requests SET state='cancelled',decided_at=? WHERE workspace_id=? AND requester=? AND state='open'", now, input.workspaceId, input.principalId);
       return 'assigned' as const;
     });
-    if (status === 'assigned') this.sendHolders(input.workspaceId);
+    if (status === 'assigned') this.sendHolders(input.workspaceId, { joined: [input.principalId] });
     return { status, handle: this.handleOf(input.workspaceId, projectId) };
   }
 
@@ -1459,7 +1468,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       return { status: 'decided' as const, requester: request.requester };
     });
     if (outcome.status === 'decided') {
-      if (input.mode === 'decline') this.sendWaits(); else this.sendHolders(input.workspaceId);
+      if (input.mode === 'decline') this.sendWaits(); else this.sendHolders(input.workspaceId, { joined: [outcome.requester], left: input.mode === 'hand-over' ? [input.holder] : [] });
     }
     return { ...outcome, handle: this.handleOf(input.workspaceId, projectId) };
   }
@@ -1488,6 +1497,29 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     else this.ctx.storage.sql.exec('DELETE FROM workspace_later WHERE principal_id=? AND workspace_id=?', viewer.principalId, workspaceId);
     this.sendWaits();
     return true;
+  }
+
+  /** Keeps a workspace's review as the lists show it; every page reads its own again when it changed. */
+  workspaceReviewed(workspaceId: string, review: ReviewSummary): void {
+    const projectId = this.workspaceProject(workspaceId), json = JSON.stringify(ReviewSummarySchema.parse(review));
+    const kept = this.ctx.storage.sql.exec<{ review_json: string }>('SELECT review_json FROM workspace_reviews WHERE workspace_id=?', workspaceId).toArray()[0];
+    if (kept?.review_json === json) return;
+    this.ctx.storage.sql.exec('INSERT OR REPLACE INTO workspace_reviews(workspace_id,project_id,review_json) VALUES(?,?,?)', workspaceId, projectId, json);
+    this.sendWaits();
+  }
+
+  /** The reviews `viewer` is asked for and those of workspaces they hold, in the projects they see. Who left the team or
+   * the project is asked no more. */
+  workspaceReviews(viewer: ProjectViewer): (ReviewSummary & { workspaceId: string; projectId: string })[] {
+    const { sql } = this.ctx.storage, projects = viewer.accountRole === 'owner' ? null : this.memberships(viewer.principalId);
+    const held = new Set(sql.exec<{ workspace_id: string }>('SELECT workspace_id FROM workspace_handles WHERE principal_id=?', viewer.principalId).toArray().map((row) => row.workspace_id));
+    const gone = new Set(sql.exec<{ who: string }>("SELECT principal_id || ' ' || project_id AS who FROM gone_people").toArray().map(({ who }) => who));
+    return sql.exec<{ workspace_id: string; project_id: string; review_json: string }>('SELECT r.workspace_id,p.project_id,r.review_json FROM workspace_reviews r JOIN workspace_projects p USING(workspace_id) ORDER BY r.workspace_id').toArray().flatMap((row) => {
+      if (projects !== null && !projects.has(row.project_id)) return [];
+      const review = ReviewSummarySchema.parse(JSON.parse(row.review_json));
+      const people = review.people.filter(({ principalId }) => !gone.has(`${principalId} `) && !gone.has(`${principalId} ${row.project_id}`));
+      return people.length && (held.has(row.workspace_id) || people.some(({ principalId }) => principalId === viewer.principalId)) ? [{ ...review, people, workspaceId: row.workspace_id, projectId: row.project_id }] : [];
+    });
   }
 
   /** Every status row of the projects one view shows. */
@@ -2015,6 +2047,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     this.ctx.storage.sql.exec('DELETE FROM handle_seeds WHERE workspace_id=?', workspaceId);
     this.ctx.storage.sql.exec('DELETE FROM workspace_stars WHERE workspace_id=?', workspaceId);
     this.ctx.storage.sql.exec('DELETE FROM workspace_later WHERE workspace_id=?', workspaceId);
+    this.ctx.storage.sql.exec('DELETE FROM workspace_reviews WHERE workspace_id=?', workspaceId);
     this.ctx.storage.sql.exec('DELETE FROM service_sharers WHERE workspace_id=?', workspaceId);
     this.ctx.storage.sql.exec('DELETE FROM left_handles WHERE workspace_id=?', workspaceId);
     return this.ctx.storage.sql.exec(

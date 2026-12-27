@@ -57,7 +57,8 @@ import {
   addNote, closeOpenNotes, deleteNote, dismissNote, editNote, hasLegacyNotes, includeNote, listNotes, markNotesSent, messageNotes, migrateLegacyNotes, newestNoteTurn, readNote,
   replyToNote, takeBackNote,
 } from './workspace-notes.js';
-import type { WorkspaceNote } from '@gitspace/protocol/rpc-contract';
+import { askReview, markReview, readReview, recordHand, type ReviewAsk, type ReviewNow } from './workspace-review.js';
+import type { ReviewDecision, WorkspaceNote } from '@gitspace/protocol/rpc-contract';
 import { notesMessage, type CommentAnchor } from '@gitspace/protocol-runtime/comments';
 import type { AuditChange } from '@gitspace/protocol/audit';
 import { AUTOMATION_REQUEST_PREFIX } from './project-automations.js';
@@ -1490,6 +1491,45 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const note = addNote(this.ctx.storage, { ...input, turn });
     this.notesChanged(identity);
     return note;
+  }
+  /** Tabs showing this workspace's review read it again. */
+  private reviewChanged(identity: RuntimeIdentity): void {
+    this.changes.mark(`review:${identity.workspaceId}`);
+    this.changes.wake();
+  }
+  /** Each repository's committed HEAD, from stored state only. */
+  private committedHeads(): Record<string, string> {
+    const [first] = workspaceRepositories(readWorkspaceMetadata(this.ctx.storage) ?? {});
+    return first ? Object.fromEntries(Object.entries(readWorkspaceState(this.ctx.storage, first).state.repositories).flatMap(([repoId, { head }]) => head === null ? [] : [[repoId, head]])) : {};
+  }
+  /** The review as it is kept (`workspace-review.ts`), and each repository's HEAD now. */
+  async review(raw: unknown): Promise<ReviewNow> {
+    await this.runtimeAccess(raw, false);
+    await this.runtimeCodeCheckpoint(raw);
+    return { ...readReview(this.ctx.storage), heads: this.committedHeads() };
+  }
+  /** The handle changes hands: what was committed so far is of those who held it until now (`before`). */
+  async reviewHandMoved(before: readonly string[]): Promise<void> {
+    if (await this.hasCloudRuntime()) recordHand(this.ctx.storage, before, this.committedHeads());
+  }
+  async reviewAsk(raw: unknown, input: ReviewAsk): Promise<void> {
+    await this.runtimeAccess(raw, true);
+    askReview(this.ctx.storage, input);
+    this.reviewChanged(RuntimeIdentitySchema.parse(raw));
+  }
+  /** What a person says of version `n`. That it needs changes is also a note for the holders, on the newest turn; both
+   * are kept, or neither. */
+  async reviewMark(raw: unknown, n: number, mark: { principalId: string; via: string | null; decision: ReviewDecision; note: string | null }): Promise<void> {
+    const identity = await this.notesAccess(raw, true), { principalId, via, decision, note } = mark;
+    if (decision === 'changes') {
+      const turn = newestNoteTurn(await (await this.getRuntime(identity)).commentTurns());
+      this.ctx.storage.transactionSync(() => {
+        const { noteId, text } = addNote(this.ctx.storage, { author: principalId, via, text: note ?? '', turn, anchor: null });
+        markReview(this.ctx.storage, n, { principalId, decision, note: text, noteId, via });
+      });
+      this.notesChanged(identity);
+    } else markReview(this.ctx.storage, n, { principalId, decision, note, noteId: null, via });
+    this.reviewChanged(identity);
   }
   async workspaceNoteEdit(raw: unknown, input: { noteId: string; by: string; text: string }): Promise<WorkspaceNote> {
     const identity = await this.notesAccess(raw, true);

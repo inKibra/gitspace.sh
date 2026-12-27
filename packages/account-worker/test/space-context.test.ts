@@ -158,8 +158,7 @@ describe('SpaceContextDO', () => {
       },
     }, null));
     guide = await inside('inspector-review', (context) => context.markGuideSectionRead({ ...identity, revision: guide.revision, headCommit: head, reviewerId: 'human-a', sectionId: 'portable' }));
-    guide = await inside('inspector-review', (context) => context.setGuideApproval({ ...identity, revision: guide.revision, headCommit: head, reviewerId: 'human-a', decision: 'approved', note: null }));
-    expect(guide.reviewerStates[0]).toMatchObject({ revision: 1, headCommit: head, decision: 'approved', readSectionIds: ['portable'] });
+    expect(guide.reviewerStates[0]).toMatchObject({ revision: 1, headCommit: head, readSectionIds: ['portable'] });
 
     await seedThread('inspector-review', 'thread-a', { kind: 'line', path: 'src/Inspector.tsx', generation: 7, baseCommit: head, headCommit: head, blobId: head, side: 'head', startLine: 4, endLine: 4 }, [
       { id: 'message-a', authorId: 'human-a', body: 'Keep this identity stable.', createdAt: at },

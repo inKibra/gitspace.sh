@@ -13,6 +13,7 @@ import { createAccountGitLfsStore } from './git-lfs-store.js';
 import { compareCloudHistory } from './cloud-stack-status.js';
 import { gitFilePatch, type PatchSide } from './git-patch.js';
 import { GitObjects, type CachedPatch } from './git-object-cache.js';
+import type { ReviewChange, ReviewCommits } from './workspace-review.js';
 
 /** The same limits the cloud `read` tool enforces. */
 const CLOUD_FILE_READ_LIMIT = 8 * 1024 * 1024;
@@ -244,6 +245,16 @@ export async function reviewAnchorContextOf(env: Env, userId: string, source: In
     return head ? [[repo.repoId, head]] : [];
   }));
   return { generation: source.placement?.generation ?? 0, headCommit, repositories };
+}
+
+/** `heads` of the workspace's repositories, each with the base it is compared with: its merge base with that
+ * repository's base branch in the project. */
+export async function reviewCommits(env: Env, source: InspectorCloudContext, heads: Readonly<Record<string, string>>): Promise<ReviewCommits> {
+  const list = workspaceRepositories(source.workspace), held = list.filter(repo => Object.hasOwn(heads, repo.repoId));
+  return withObjects(env, held.map(repo => artifactsRepositoryOf(list, source.workspace.id, repo.repoId)), async objects => Object.fromEntries(await Promise.all(held.map(async (repo, index) => {
+    const head = heads[repo.repoId]!;
+    return [repo.repoId, { path: repo.path, head, base: await repositoryBase(env, source.project, repo, objects[index]!, head, projectBaseOf(source.project, repo).branch) }] as const;
+  }))));
 }
 
 /**
@@ -671,6 +682,37 @@ function omittedOversizedPatch(path: string, reason: string): CachedPatch {
     binary: true,
     sizes: [null, null],
   };
+}
+
+/**
+ * Every file whose change `commits` hold, with a fingerprint of the change: a hash of the file's path and patch without
+ * its blob ids and line numbers, so that it stays the same while the change reads the same, wherever it has moved to. A
+ * binary file, and one whose content is past what a request reads, is told by its two blobs instead. A change `known`
+ * holds between the same blobs is taken from there.
+ */
+export async function cloudReviewChanges(env: Env, userId: string, source: InspectorCloudContext, commits: PinnedCommits, known: readonly ReviewChange[]): Promise<ReviewChange[]> {
+  const earlier = new Map(known.map(change => [change.path, change]));
+  return withPinnedCloudCheckout(env, source, commits, async checkout => {
+    const listed = await selectedChanges(checkout.repositories.map(at => ({ at, selected: null })), 'base');
+    const budget: Budget = { remaining: CLOUD_FILE_READ_LIMIT };
+    const found: ReviewChange[] = new Array(listed.length);
+    await forEachLimited(listed, DIFF_CONCURRENCY, async (change, index) => {
+      const { path, at } = change;
+      const before = change.before ? `${change.before.oid} ${change.before.mode}` : null, after = change.after ? `${change.after.oid} ${change.after.mode}` : null;
+      const same = earlier.get(path);
+      if (same?.before === before && same.after === after) { found[index] = same; return; }
+      let patch: CachedPatch | null = null;
+      try { patch = await filePatch(env, userId, source, change, budget, () => new CloudDiffBudgetError()); }
+      catch (error) { if (!(error instanceof CloudDiffBudgetError)) throw error; }
+      const reads = patch === null || patch.binary ? `${before}\n${after}` : patch.patch.split('\n').filter(line => !line.startsWith('index ') && !line.startsWith('@@ ')).join('\n');
+      const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${path}\n${reads}`)));
+      found[index] = {
+        path, repoId: at.repo.repoId, status: !change.before ? 'added' : !change.after ? 'deleted' : 'modified', before, after,
+        additions: patch?.additions ?? null, deletions: patch?.deletions ?? null, fingerprint: [...hash].map(byte => byte.toString(16).padStart(2, '0')).join(''),
+      };
+    });
+    return found;
+  });
 }
 
 /**

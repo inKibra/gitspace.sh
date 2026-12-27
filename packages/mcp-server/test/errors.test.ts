@@ -29,6 +29,9 @@ async function toolError(backend: () => Response): Promise<unknown> {
   } finally { await client.close(); }
 }
 
+/** Longer than the 5 s every other test has: listing the whole catalog, with the schema of each tool, takes a new
+ * connection about 5 s on a busy computer. */
+const CATALOG_MS = 20_000;
 describe('MCP tool failure detail', () => {
   test('does not expose human authorization or forward it through generic runtime tools', async () => {
     let backendCalls = 0;
@@ -45,7 +48,7 @@ describe('MCP tool failure detail', () => {
       const names = tools.map(tool => tool.name);
       expect(names).toContain('gitspace_runtime_snapshot');
       expect(names).toContain('gitspace_runtime_watch');
-      for (const name of ['gitspace_runtime_answer', 'gitspace_session_set_approval', 'gitspace_session_answer_ask', 'gitspace_terminals_live', 'gitspace_inspector_guide_set_approval']) expect(names).not.toContain(name);
+      for (const name of ['gitspace_runtime_answer', 'gitspace_session_set_approval', 'gitspace_session_answer_ask', 'gitspace_terminals_live', 'gitspace_workspace_review_mark']) expect(names).not.toContain(name);
       for (const action of ['status', 'setup', 'start', 'stop', 'test']) {
         const name = `gitspace_browser_relay_${action}`;
         expect(names).not.toContain(name);
@@ -61,7 +64,7 @@ describe('MCP tool failure detail', () => {
       }
       expect(backendCalls).toBe(0);
     } finally { await client.close(); }
-  });
+  }, CATALOG_MS);
 
   test('lets a connection granted operator.decide decide as the person, but never reach what only a browser can do', async () => {
     const forwarded: string[] = [];
@@ -80,7 +83,7 @@ describe('MCP tool failure detail', () => {
     }));
     try {
       const names = (await client.listTools()).tools.map(tool => tool.name);
-      for (const name of ['gitspace_runtime_answer', 'gitspace_inspector_guide_set_approval', 'gitspace_inspector_requirement_set_acceptance', 'gitspace_github_person_set', 'gitspace_storage_incidents_pause']) expect(names).toContain(name);
+      for (const name of ['gitspace_runtime_answer', 'gitspace_workspace_review_mark', 'gitspace_inspector_requirement_set_acceptance', 'gitspace_github_person_set', 'gitspace_storage_incidents_pause']) expect(names).toContain(name);
       for (const name of ['gitspace_terminals_live', 'gitspace_runtime_browser_trust', 'gitspace_providers_login_start', 'gitspace_github_app_start', 'gitspace_github_request_record']) expect(names).not.toContain(name);
       for (const [name, payload] of [
         ['gitspace_runtime_session', { command: { type: 'answerAsk', id: 'q', answers: [] } }],
@@ -88,7 +91,7 @@ describe('MCP tool failure detail', () => {
       ] as const) await client.callTool({ name, arguments: { projectId: 'p', workspaceId: 's', ...payload } }).catch(error => error);
       expect(forwarded).toEqual(['runtime.session', 'chatter.fileIssue']);
     } finally { await client.close(); }
-  });
+  }, CATALOG_MS);
 
   test('rejects unnamed machine tools and removed APIs without forwarding, but preserves an explicit target', async () => {
     const requests: unknown[] = [];

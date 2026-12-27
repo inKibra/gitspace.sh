@@ -435,11 +435,6 @@ describe('Inspector administrative authority', () => {
     // Stored, not only read back folded: the rows name the principal.
     const context = env.SPACE_CONTEXT.getByName(spaceContextName(env, owner.userId, projectId, spaceId));
     expect(await runInDurableObject(context, (_instance, state) => state.storage.sql.exec<{ reviewer_id: string }>('SELECT DISTINCT reviewer_id FROM inspector_guide_section_reads').toArray())).toEqual([{ reviewer_id: owner.userId }]);
-    expect((await SELF.fetch(ordinary.request(single('inspector.guide.setApproval', { expectedGeneration: 0, input: { ...review, decision: 'approved', note: null } })))).status).toBe(403);
-    // Approving a guide decides as the person: account administration alone does not.
-    expect((await SELF.fetch(administrator.request(single('inspector.guide.setApproval', { expectedGeneration: 0, input: { ...review, decision: 'approved', note: null } })))).status).toBe(403);
-    expect(await invoke(owner, 'inspector.guide.setApproval', { ...review, decision: 'approved', note: null })).toMatchObject({ status: 'ok', value: { reviewerStates: [{ reviewerId: owner.userId, decision: 'approved' }] } });
-    expect(await runInDurableObject(context, (_instance, state) => state.storage.sql.exec<{ reviewer_id: string }>('SELECT reviewer_id FROM inspector_guide_reviewer_state').toArray())).toEqual([{ reviewer_id: owner.userId }]);
   });
 
   it('lets only the person, or a client they let decide as them, accept a requirement, recorded as the principal the deciding device acts as', async () => {
@@ -587,7 +582,7 @@ describe('Review Guide revisions', () => {
     expect(await read('inspector.guide.get', { revision: 7 })).toMatchObject({ status: 'error', error: { _tag: 'gitspace/inspector-state', data: { message: 'Review Guide revision 7 does not exist' } } });
   });
 
-  it('folds the review rows a device wrote before reviews named principals into its principal\'s: one reviewer, keeping their reads and approval until they decide again', async () => {
+  it('folds the review rows a device wrote before reviews named principals into its principal\'s: one reviewer, keeping their reads and what they approved then', async () => {
     const person = await account();
     const { projectId, spaceId } = await inspectorWorkspace(person.userId);
     everyCommitInCloud();
@@ -606,10 +601,6 @@ describe('Review Guide revisions', () => {
       .toMatchObject({ status: 'ok', value: { reviewerStates: [{ reviewerId: person.userId, decision: 'approved', note: 'Looks right', readSectionIds: ['first', 'second'] }] } });
     expect(parse(await (await SELF.fetch(person.request(single('inspector.guide.revisions', { spaceId, expectedGeneration: 0 })))).text()))
       .toMatchObject({ status: 'ok', value: [{ revision: 1, readerIds: [person.userId] }] });
-    // A new decision is the reviewer's latest, even back to pending: the device's row gives way to it.
-    expect(await invoke('inspector.guide.setApproval', { ...identity, revision: 1, headCommit, reviewerId: person.deviceId, decision: 'pending', note: null }))
-      .toMatchObject({ status: 'ok', value: { reviewerStates: [{ reviewerId: person.userId, decision: 'pending', note: null, readSectionIds: ['first', 'second'] }] } });
-    expect(await runInDurableObject(context, (_instance, state) => state.storage.sql.exec<{ reviewer_id: string }>('SELECT reviewer_id FROM inspector_guide_reviewer_state').toArray().map(row => row.reviewer_id))).toEqual([person.userId]);
   });
 
   it('edits one section at a time over RPC, each a new revision, refusing a stale revision', async () => {
@@ -2847,16 +2838,6 @@ describe('project actions by project role', () => {
     const answer = { projectId, workspaceId: spaceId, questionId: 'q-1', answer: { approved: true, note: null } };
     for (const fixture of [designer, engineer, owner]) await call(fixture, 'runtime.answer', answer);
     expect(answered.mock.calls.map(([, actor]) => [actor.canApprove, actor.lifecycleControl])).toEqual([[false, false], [true, true], [true, true]]);
-  });
-
-  it('approves a Review Guide only with a role that may move into Ship (Lead, Admin, Owner — not Engineer or Contributor)', async () => {
-    const owner = await account(capabilities);
-    const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
-    const [contributor, engineer, lead] = await Promise.all(['contributor', 'engineer', 'lead'].map((roleId) => member([[projectId, roleId]])));
-    const approve = { projectId, spaceId, revision: 1, headCommit: 'a'.repeat(40), reviewerId: 'ignored', decision: 'approved', note: null };
-    expect(await call(contributor, 'inspector.guide.setApproval', approve)).toEqual(refusal(`Your project role in ${name(projectId)} (Contributor) can't move into Ship`));
-    expect(await call(engineer, 'inspector.guide.setApproval', approve)).toEqual(refusal(`Your project role in ${name(projectId)} (Engineer) can't move into Ship`));
-    expect((await call(lead, 'inspector.guide.setApproval', approve)).text).not.toContain('PROJECT_ROLE_FORBIDDEN');
   });
 
   it('refuses a session\'s phase move, settings and driving to a role without them, and approves plans in prompts only with Work', async () => {

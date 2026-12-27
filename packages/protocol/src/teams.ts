@@ -823,7 +823,6 @@ export const PROCEDURE_POLICY = {
   'inspector.guide.removeSection': drive,
   'inspector.guide.moveSection': drive,
   'inspector.guide.markSectionRead': visible,
-  'inspector.guide.setApproval': { project: 'phase.ship' },
   'inspector.guide.diff': visible,
   'inspector.guide.revisions': visible,
   'inspector.guide.get': visible,
@@ -910,6 +909,12 @@ export const PROCEDURE_POLICY = {
   'workspace.notes.dismiss': visible,
   'workspace.notes.include': visible,
   'workspace.notes.takeBack': visible,
+  // Only holders ask (`drive`), and whoever sees the workspace may say what they think of it: whether it counts doesn't
+  // come from their role. A bot may not, which the handler checks. The list holds what the caller has a part in.
+  'workspace.review.list': personal,
+  'workspace.review.get': visible,
+  'workspace.review.ask': drive,
+  'workspace.review.mark': visible,
   // Terminals run on a ready machine already attached to the workspace (`runtimeTerminalMachine`): reading is any
   // project member's (`visible`); opening, typing into or stopping one is `terminalDrive`.
   'terminals.events': visible,

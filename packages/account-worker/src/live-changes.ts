@@ -9,6 +9,7 @@ function liveKeyOfResource(resource: string): LiveKey {
     case 'project': return projectLiveKey(id, 'project');
     case 'environment':
     case 'notes':
+    case 'review':
     case 'space': return workspaceLiveKey(id, kind);
     default: return accountLiveKey(resource);
   }

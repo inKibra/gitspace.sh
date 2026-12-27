@@ -92,7 +92,6 @@ import {
   RepositoryTreeEntryCodec,
   ReviewThreadViewCodec,
   RubricViewCodec,
-  SetGuideApprovalInputCodec,
   SetRequirementAcceptanceInputCodec,
   StartJournalPhaseInputCodec,
   WaiveWorkflowGateInputCodec,
@@ -3631,6 +3630,76 @@ export const takeBackWorkspaceNoteContract = gitspaceRpc
   .output(WorkspaceNoteCodec)
   .errors(noteErrors)
   .mutation();
+/** What somebody says of a version they looked at: it may go as it is, or something has to change first. */
+export const ReviewDecisionCodec = wire.enum(['lgtm', 'changes']);
+export type ReviewDecision = InputOf<typeof ReviewDecisionCodec>;
+/** The longest note with a decision: it is a workspace note. */
+export const REVIEW_NOTE_MAX = WORKSPACE_NOTE_MAX;
+/** Files a review names; `fileCount` counts them all. */
+export const REVIEW_FILES_SHOWN = 500;
+/**
+ * A workspace's review. A version is a set of commits, each repository's head against its base, taken when a holder asks;
+ * null before the first. `people`: whom the holder asks now (`asked`), and whoever else said something of this version;
+ * `said` is null for those still to look, also when they said something of an earlier version. `ownFiles`: how many of the
+ * version's files became what they are while that person held the handle; what they say doesn't count for those. `here`:
+ * they can still open the workspace; what somebody who can't said holds nothing up. A `changes` is also the workspace
+ * note `noteId`. `changed`: files whose change is another than in the version, or that it doesn't have (without a version:
+ * every changed file); null when the commits could not be compared, `problem` saying why. `uncommitted`: files with
+ * changes no commit has, which no version has either.
+ */
+export const WorkspaceReviewCodec = wire.object({
+  workspaceId: wire.string,
+  version: wire.nullable(wire.object({
+    n: wire.integer({ min: 1 }), at: wire.string, askedBy: NamedPrincipalCodec,
+    repositories: wire.array(wire.object({ repoId: wire.string, path: wire.string, head: wire.string, base: wire.string })),
+    files: wire.array(wire.object({ path: wire.string, status: wire.enum(['added', 'modified', 'deleted']), additions: wire.nullable(wire.integer({ min: 0 })), deletions: wire.nullable(wire.integer({ min: 0 })) })),
+    fileCount: wire.integer({ min: 1 }),
+  })),
+  people: wire.array(wire.object({
+    principalId: wire.string, name: wire.string, asked: wire.boolean, here: wire.boolean, ownFiles: wire.integer({ min: 0 }),
+    said: wire.nullable(wire.object({ decision: ReviewDecisionCodec, at: wire.string, note: wire.nullable(wire.string), noteId: wire.nullable(wire.string), via: wire.nullable(wire.string) })),
+  })),
+  changed: wire.nullable(wire.integer({ min: 0 })),
+  uncommitted: wire.integer({ min: 0 }),
+  problem: wire.nullable(wire.string),
+});
+export type WorkspaceReview = InputOf<typeof WorkspaceReviewCodec>;
+const reviewErrors = { WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed };
+export const getWorkspaceReviewContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string }))
+  .output(WorkspaceReviewCodec)
+  .errors(reviewErrors)
+  .query();
+/** A holder asks `people` to look at the workspace as it is committed now, in place of whoever was asked before; nobody
+ * (`[]`) takes the request back. New commits make a new version, which everybody asked has to look at. */
+export const askWorkspaceReviewContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string, people: wire.array(wire.string) }))
+  .output(WorkspaceReviewCodec)
+  .errors(reviewErrors)
+  .mutation();
+/** What the caller says of `version`, in place of what they said of it before; refused once a newer version is out.
+ * `changes` needs a note, which it leaves for the holders as a workspace note. A person says it, never a bot. */
+export const markWorkspaceReviewContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string, version: wire.integer({ min: 1 }), decision: ReviewDecisionCodec, note: wire.nullable(wire.string) }))
+  .output(WorkspaceReviewCodec)
+  .errors(reviewErrors)
+  .mutation();
+/** The reviews the caller has a part in, as their list of waiting workspaces shows them: those they are asked for, and
+ * those of workspaces they hold. Read again on the live notice `waits`; it reads the project index alone. */
+export const WorkspaceReviewWaitCodec = wire.object({
+  workspaceId: wire.string, projectId: wire.string, version: wire.integer({ min: 1 }), askedBy: NamedPrincipalCodec, askedAt: wire.string, fileCount: wire.integer({ min: 1 }),
+  people: wire.array(wire.object({ principalId: wire.string, name: wire.string, said: wire.nullable(ReviewDecisionCodec) })),
+});
+export type WorkspaceReviewWait = InputOf<typeof WorkspaceReviewWaitCodec>;
+export const listWorkspaceReviewsContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(wire.array(WorkspaceReviewWaitCodec))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
 export const stackStatusContract = gitspaceRpc
   .procedure()
   .input(wire.object({ workspaceId: wire.string }))
@@ -4664,13 +4733,6 @@ export const inspectorMarkGuideSectionReadContract = gitspaceRpc
   .errors(inspectorMutationErrors)
   .mutation();
 
-export const inspectorSetGuideApprovalContract = gitspaceRpc
-  .procedure()
-  .input(wire.object({ expectedGeneration: wire.integer({ min: 0 }), input: SetGuideApprovalInputCodec }))
-  .output(ChangeGuideViewCodec)
-  .errors(inspectorMutationErrors)
-  .mutation();
-
 /** Where every space of the account lives right now; the routing table for clients that span machines. */
 export const SpacePlacementViewCodec = wire.object({
   spaceId: wire.string,
@@ -5169,7 +5231,6 @@ export const gitspaceContract = gitspaceRpc.contract({
       removeSection: inspectorRemoveChangeGuideSectionContract,
       moveSection: inspectorMoveChangeGuideSectionContract,
       markSectionRead: inspectorMarkGuideSectionReadContract,
-      setApproval: inspectorSetGuideApprovalContract,
       diff: inspectorGuideDiffContract,
       revisions: inspectorGuideRevisionsContract,
       get: inspectorGetGuideContract,
@@ -5236,6 +5297,7 @@ export const gitspaceContract = gitspaceRpc.contract({
       list: listWorkspaceNotesContract, add: addWorkspaceNoteContract, edit: editWorkspaceNoteContract, delete: deleteWorkspaceNoteContract,
       reply: replyWorkspaceNoteContract, dismiss: dismissWorkspaceNoteContract, include: includeWorkspaceNoteContract, takeBack: takeBackWorkspaceNoteContract,
     },
+    review: { list: listWorkspaceReviewsContract, get: getWorkspaceReviewContract, ask: askWorkspaceReviewContract, mark: markWorkspaceReviewContract },
   },
   terminals: {
     events: terminalEventsContract,
