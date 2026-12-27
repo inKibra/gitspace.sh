@@ -38,7 +38,7 @@ import { pinnedGitLfs, pinnedRipgrep } from '../../deployment/src/native-build.j
 import { CloudRuntimeClient } from './cloud-runtime-client.js';
 import { z } from 'zod';
 import { MACHINE_SIGN_IN_PATH } from '@gitspace/protocol-runtime/sign-in';
-import { RuntimeDispatchSecretsInputSchema, RuntimeDispatchSecretsSchema, RuntimeHistoryMissingInputSchema, RuntimeHistoryMissingSchema, RuntimeMcpHostCallInputSchema, RuntimeMcpHostCallSchema, RuntimeMcpTestCallSchema, RuntimeMcpTestInputSchema, RuntimeScriptUnlockedSchema, RuntimeScriptUnlockInputSchema } from '@gitspace/protocol-runtime/machine-controls';
+import { RuntimeDispatchSecretsInputSchema, RuntimeDispatchSecretsSchema, RuntimeHistoryMissingInputSchema, RuntimeHistoryMissingSchema, RuntimeMcpHostCallInputSchema, RuntimeMcpHostCallSchema, RuntimeMcpTestCallSchema, RuntimeMcpTestInputSchema, RuntimeScriptUnlockedSchema, RuntimeScriptUnlockInputSchema, RuntimeTerminalSecretsInputSchema, RuntimeTerminalSecretsSchema } from '@gitspace/protocol-runtime/machine-controls';
 import { hostMcpCall, testMcpCall } from './local-mcp.js';
 import { ScriptInputInbox, scriptPromptInput, serveScriptInput } from './approved-scripts.js';
 import { createMachineExecutor, type MachineExecutorRuntime, type WorkspaceIdentity } from './runtime-executor.js';
@@ -236,7 +236,13 @@ export async function startMachineRuntime() {
     pendingLiveNotices.set(notice.resource, notice);
     void deliverLiveNotices().catch((error: unknown) => console.error('[gitspace-live]', error));
   };
-  const terminals = new WorkspaceHubTerminalCoordinator(machineId, checkouts, undefined, announceLive, signIns);
+  const terminals = new WorkspaceHubTerminalCoordinator(machineId, checkouts, undefined, announceLive, signIns, async (spaceId, deviceId) => {
+    const local = readyCheckout(spaceId);
+    if (!local) throw new Error('This machine holds no ready checkout of that workspace');
+    const unlocked = await cloudRuntime.call('runtime.terminal.secrets', RuntimeTerminalSecretsInputSchema.parse({ ...local.attachment, deviceId }), RuntimeTerminalSecretsSchema);
+    for (const value of Object.values(unlocked.values)) signIns.delivered.add(value);
+    return unlocked;
+  });
   const serviceManager = new WorkspaceServiceManager(
     checkouts,
     terminals,
@@ -275,7 +281,11 @@ export async function startMachineRuntime() {
   const settled = async (topic: RelayNoticeTopic, read: Promise<void>, workspace: WorkspaceIdentity | null = null) => { await read; noticeRetries.settled(topic, workspace); };
   const noticeTargets: MachineNoticeTargets = {
     projectOf: workspaceId => executorRuntime?.journal.attachments().find(local => local.attachment.workspaceId === workspaceId)?.attachment.projectId ?? null,
-    connected: () => releases.updateFirst(),
+    connected: () => {
+      releases.updateFirst();
+      // A notice sent while nothing was connected is lost.
+      for (const spaceId of checkouts.list()) void terminals.handleMoved(spaceId).catch((error: unknown) => noticeTargets.failed('settings', error));
+    },
     assignments: workspace => settled('assignments', (async () => { await executorRuntime?.sync(workspace ?? undefined); })(), workspace),
     snapshot: async (workspaceId) => { await executorRuntime?.refreshWorkspace(workspaceId); },
     release: () => settled('release', releases.nudge()),
@@ -284,6 +294,7 @@ export async function startMachineRuntime() {
     settings: async workspaceIds => {
       if (workspaceIds === null) return settled('settings', settings.refresh());
       const held = machineCheckouts().filter(local => local.attachment.state !== 'detached' && workspaceIds.has(local.attachment.workspaceId));
+      await Promise.all([...workspaceIds].map(spaceId => terminals.handleMoved(spaceId)));
       if (held.length > 0) await gitIdentity.apply(await settings.getUserSettings(), held);
     },
     environment: (workspaceId) => { void environments.environmentChanged(workspaceId).catch((error: unknown) => noticeTargets.failed('environment', error)); },

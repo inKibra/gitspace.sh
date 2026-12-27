@@ -96,6 +96,7 @@ async function browser(label: string, principalId: string | null, accountRole: '
   if (enrolled.status !== 'ok') throw new Error(enrolled.error.message);
   if (principalId !== null) await actAs(deviceId, principalId, accountRole);
   return {
+    deviceId,
     post: async (path: string, value: unknown) => {
       const body = new TextEncoder().encode(JSON.stringify(value));
       return answered(await worker.fetch(new Request(`${env.ACCOUNT_URL}${path}`, { method: 'POST', body, headers: { origin: env.ACCOUNT_URL, 'content-type': 'application/json', 'x-gitspace-device': signRpcRequest({ deviceId, signingPrivateKey: key, method: 'POST', path, body }) } }), env));
@@ -791,6 +792,19 @@ describe('a teammate’s command on someone’s laptop', () => {
     const everything = { SHARED: { http: 200 }, LEADS_ONLY: { http: 200, value: { LEADS_ONLY: 'LEADS_ONLY-value' } }, OWN_LOGIN: { http: 200, value: { OWN_LOGIN: 'maya-login' } } };
     expect(await pull('team-mac')).toMatchObject(everything);
     expect(await pull('maya-laptop')).toMatchObject(everything);
+  });
+
+  it('a terminal gets what its person unlocked while they hold the workspace, and is told once they don’t', async () => {
+    const mayaBrowser = await browser('maya-terminal', null), minaBrowser = await browser('mina-terminal', 'p-mina');
+    await index().claimHandle({ workspaceId: TIMERS, principalId: env.ACCOUNT_ID, via: 'claim' });
+    await secrets().put({ projectId: OVEN, name: 'SHARED', value: 'SHARED-value', updatedBy: env.ACCOUNT_ID });
+    await rule('SHARED', ['engineer'], { kind: 'shell', minutes: 15 });
+    await secrets().unlock({ projectId: OVEN, workspaceId: TIMERS, names: ['SHARED'], minutes: 10, confirmedWith: null, user: { actor: { principalId: env.ACCOUNT_ID, kind: 'person', accountRole: 'owner', projectRole: 'lead', holding: true, device: 'browser' }, name: 'Maya', roleIds: [], projectName: 'Oven Ops', roleNames: {} } });
+    const place = await attach('team-mac', OVEN, TIMERS), ask = async (deviceId: string) => (await control('team-mac', 'runtime.terminal.secrets', { ...place, deviceId })).value;
+    expect(await ask(mayaBrowser.deviceId)).toEqual({ holds: true, values: { SHARED: 'SHARED-value' } });
+    expect(await ask(minaBrowser.deviceId)).toEqual({ holds: false, values: {} });
+    await index().releaseHandle({ workspaceId: TIMERS, principalId: env.ACCOUNT_ID });
+    expect(await ask(mayaBrowser.deviceId)).toEqual({ holds: false, values: {} });
   });
 
   it('gives an approved script’s secrets there only when the laptop’s person may use them too', async () => {

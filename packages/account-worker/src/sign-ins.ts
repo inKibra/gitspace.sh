@@ -114,6 +114,13 @@ export function lastWords(messages: RuntimeSnapshot['conversations'][number]['me
 }
 
 type AskingMachine = Pick<AdmittedMachine, 'label' | 'owner'>;
+/** Whose terminal on `machine` is, which device `deviceId` opened; null for nobody's. The machine names the device, and
+ * someone's own computer opens terminals for its owner. */
+export async function terminalPerson(env: Env, machine: Pick<AdmittedMachine, 'owner'>, deviceId: string): Promise<string | null> {
+  const view = await deviceAuthority(env).current();
+  const principalId = view?.device(deviceId, Date.now()) ? view.devicePrincipal(deviceId)?.principalId : undefined;
+  return principalId === undefined || (machine.owner !== null && machine.owner.principalId !== principalId) ? null : principalId;
+}
 async function askedOf(env: Env, machine: AskingMachine, input: Extract<MachineSignInInput, { event: 'ask' }>): Promise<Asked> {
   const nobody = { refused: 'nobody started this, so there is nobody to ask' }, { source } = input;
   if (source.kind === 'command') {
@@ -124,10 +131,8 @@ async function askedOf(env: Env, machine: AskingMachine, input: Extract<MachineS
     const { principalId, ...rest } = sent;
     return principalId === null ? nobody : { ...rest, principalId };
   }
-  const view = await deviceAuthority(env).current();
-  const principalId = view?.device(source.deviceId, Date.now()) ? view.devicePrincipal(source.deviceId)?.principalId : undefined;
-  // The machine names the device. Someone's own computer opens terminals for its owner.
-  if (principalId === undefined || (machine.owner !== null && machine.owner.principalId !== principalId)) return nobody;
+  const principalId = await terminalPerson(env, machine, source.deviceId);
+  if (principalId === null) return nobody;
   return { principalId, command: null, conversationId: null, why: null };
 }
 

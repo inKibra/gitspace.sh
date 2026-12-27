@@ -63,7 +63,7 @@ export function ClearedShells({ projectId, workspaceId, viewerId, shells, offers
       <h3 className="text-caption font-medium text-muted-foreground">Unlocked secrets</h3>
       {left.length ? <Button variant="ghost" size="compact" leadingIcon={FingerprintIcon} onClick={() => setOpening({ offers: left, renew: null })}>Unlock…</Button> : null}
     </div>
-    <p className="text-caption text-muted-foreground">Commands in your turns get what you unlock, in every workspace of this project you hold. GitSpace blacks it out of their output, but whatever runs in your turns can use it and copy it.</p>
+    <p className="text-caption text-muted-foreground">Commands in your turns and terminals you open get what you unlock, in every workspace of this project you hold. GitSpace blacks it out of their output, but whatever runs in your turns can use it and copy it.</p>
     {open.length ? <CardGroup border="outlined" separated proximityHover={false}>
       {open.map((shell, index) => {
         const mine = shell.principalId === viewerId, ends = new Date(shell.expiresAt), remaining = Math.ceil((ends.getTime() - now) / 60_000);
@@ -108,7 +108,7 @@ export function OpenShellDialog({ projectId, workspaceId, offers, renew = null, 
     <DialogContent size="sm">
       <DialogHeader>
         <DialogTitle>{renew ? `Renew ${renew}` : 'Unlock secrets'}</DialogTitle>
-        <DialogDescription>Commands in your turns get them in their environment, in every workspace of this project you hold. Somebody else’s words in a turn switch them off until your next message.</DialogDescription>
+        <DialogDescription>Commands in your turns and terminals you open get them in their environment, in every workspace of this project you hold. Somebody else’s words in a turn switch them off until your next message.</DialogDescription>
       </DialogHeader>
       {confirming ? <>
         <p className="mb-3 text-caption [overflow-wrap:anywhere]">{chosen.join(', ')} · {lengthText(minutes)} · confirm with your passkey.</p>

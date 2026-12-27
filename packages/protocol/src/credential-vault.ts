@@ -131,6 +131,9 @@ export const controlOperationSchema = z.enum([
    *  (`RuntimeScriptUnlockInputSchema`): taken only from a running, approved version that declares it, in a run that
    *  person answered. It carries plaintext values. `credential.access`. */
   'runtime.script.unlock',
+  /** What the person who opens a terminal has unlocked, by their device (`RuntimeTerminalSecretsInputSchema`), and whether
+   *  they still hold the workspace. It carries plaintext values. `credential.access`. */
+  'runtime.terminal.secrets',
   /** A program in a workspace wants its person to sign in on a page, or the command that did ended
    *  (`MachineSignInInputSchema`): the person is read from the attempt or terminal it names. `space.control`. */
   'runtime.signIn',

@@ -121,6 +121,7 @@ export const TEAM_MACHINE_RULES: Readonly<Record<ControlOperation, TeamRuleOf>> 
   'runtime.script.secrets': handled,
   'runtime.script.prompt': handled,
   'runtime.script.unlock': handled,
+  'runtime.terminal.secrets': handled,
   'runtime.signIn': handled,
   'runtime.browser.authority': handled,
   'runtime.snapshot': handled,

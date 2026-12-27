@@ -168,6 +168,7 @@ export const MACHINE_RULES: Readonly<Record<ControlOperation, RuleOf>> = {
   'runtime.script.prompt': read,
   // It is the run's person's, who must hold the workspace, and never comes from somebody else's computer (`unlockFromScript`).
   'runtime.script.unlock': read,
+  'runtime.terminal.secrets': read,
   'runtime.signIn': read,
   // Queued for this machine, which hosts the server, and claimed once; it needs no checkout of the workspace.
   'runtime.mcp.call': own,

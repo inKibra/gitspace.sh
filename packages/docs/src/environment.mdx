@@ -161,7 +161,8 @@ When it ends while a command runs, the agent reads that the command may be half 
 - **Agents, automations and other people's comments wait.** While something you unlocked is in the running turn, their messages get a turn of their own when it ends, without your secrets. So does a replay somebody else asks for. GitSpace's own notices still arrive at once.
 - **Handing the workspace over** ends nothing: commands there stop getting your secrets, and get them again if you take it back. A command that is already running finishes with what it has. Leaving the project or the team ends it for good.
 - **Somebody else's computer** never gets a value that is your own, and gets a shared one only if its owner may use it too. The panel then says **Not here**.
-- Processes, services, setup scripts and terminals don't get it.
+- **Terminals you open** after you unlocked it have it too. One that is already open doesn't: open a new one. A terminal keeps what it started with, also past its end, and shows what a command prints. When you stop holding the workspace, GitSpace ends your terminals that have it.
+- Processes, services and setup scripts don't get it.
 
 While a secret is unlocked, whatever runs in your turns can use it for everything it allows, and can copy it. **End now** doesn't take back what was copied: replace the value where it was made. A command that prints the value itself shows `[redacted]` in GitSpace, but its raw output stays in a file on the computer it ran on, which only that computer's user can read.
 
