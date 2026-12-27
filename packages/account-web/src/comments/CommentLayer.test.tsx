@@ -6,6 +6,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CommentLayerProvider, CommentMessage, gutterSlot, openRows, SentComments } from './CommentLayer.js';
 import { WorkspaceNotes, type WorkspaceNotesValue } from '../notes-context.js';
+import type { WorkspaceNote } from '@gitspace/protocol/rpc-contract';
 import { SmallMarks } from '../viewer/small-marks.js';
 
 function row(turnId: string, item: TranscriptItem, ordinal: number): TranscriptRow {
@@ -137,6 +138,20 @@ describe('the chat after a notice', () => {
       anchor: { document: { kind: 'repo', path: 'src/100%/oven.ts', commit: 'a'.repeat(40) }, target: { kind: 'lines', exhibit: 'repo', side: 'base', start: 8, end: 9, blobId: null }, quote: 'const fan = true;' },
     }]} />));
     expect(container.querySelector('[data-sent-comment] button')?.textContent).toBe('oven.ts · Lines 8–9 before the change');
+  });
+
+  it('shows a note on a file though the agent has had no turn here', async () => {
+    const file = { path: 'drive://workspace/menu.jpg', hash: 'sha256:1' }, unused = async (): Promise<never> => { throw new Error('Unexpected call'); };
+    const note: WorkspaceNote = {
+      noteId: 'note-1', author: 'mina', via: null, text: 'Larger date', turn: null, createdAt: '2026-12-27T10:00:00.000Z', editedAt: null, state: 'open', decidedBy: null, decidedAt: null, includedText: null, replies: [],
+      anchor: { document: { kind: 'drive', ...file }, target: { kind: 'area', block: 'drive', area: { x: 0.5, y: 0.5, w: 0, h: 0 } }, quote: 'Monday' },
+    };
+    const notes: WorkspaceNotesValue = {
+      notes: [note, { ...note, noteId: 'note-2', anchor: null }], me: 'theo', holders: ['theo'], holding: true, writing: false, posting: true, lead: false, archived: false, nameOf: (id) => id, myName: 'Theo', current: () => false, included: [],
+      add: unused, edit: unused, remove: unused, reply: unused, dismiss: unused, include: unused, takeBack: unused, setIncludedText: () => undefined, flushEdits: unused,
+    };
+    await act(async () => root.render(<WorkspaceNotes.Provider value={notes}><CommentLayerProvider conversationId="c" document={{ staged: [], lookupRevision: 0, window: null }} rows={[]} request={unused}><SmallMarks file={file} /></CommentLayerProvider></WorkspaceNotes.Provider>));
+    expect(container.querySelector('[data-small-marks]')?.getAttribute('data-small-marks')).toBe('1');
   });
 
   it('shows the comments on every one of 300 pictures, asking no lookup for more files than it takes', async () => {

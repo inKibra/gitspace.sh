@@ -152,10 +152,11 @@ export function CommentLayerProvider({ conversationId, document, rows, generatio
     // Workspace notes go in the margin like comments: on their anchors, and one without an anchor on an older turn on
     // that turn's last agent message (the current turn's are in the notes strip).
     const noted = (workspaceNotes?.notes ?? []).flatMap((note): CommentNote[] => {
-      if (note.turn === null || note.turn.conversationId !== conversationId) return [];
+      // One on a document can come before the agent's first turn: somebody works there in a terminal.
+      if (note.turn === null ? note.anchor === null || note.anchor.document.kind === 'turn' : note.turn.conversationId !== conversationId) return [];
       // A note on a drive file that a holder sent on is a comment from then on, with the agent's answer.
       if (note.anchor !== null) return sentIds.has(noteCommentId(note.noteId)) ? [] : [{ id: note.noteId, anchor: note.anchor, note: note.text, state: 'note', replies: [] }];
-      if (workspaceNotes?.current(note)) return [];
+      if (note.turn === null || workspaceNotes?.current(note)) return [];
       const turnId = note.turn.turnId;
       const last = rows.findLast((row) => row.turnId === turnId && row.item.type === 'message' && row.item.role === 'assistant');
       return last ? [{ id: note.noteId, anchor: { document: { kind: 'turn', conversationId, turnId }, target: { kind: 'entity', ref: last.id }, quote: '' }, note: note.text, state: 'note', replies: [] }] : [];
