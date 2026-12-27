@@ -100,6 +100,9 @@ export async function createMachineExecutor(options: {
   /** Whether the checkout's workspace no longer runs its repository's `.gitspace/lifecycle` scripts
    * (`workspaceLifecycleRetired`). */
   lifecycleRetired(local: LocalAttachment): Promise<boolean>;
+  /** Resolves once the machine runs the release it should, or goes on without it; null when it need not wait. Versions
+   * from elsewhere wait for it, changes made here are sent. */
+  upToDate?(): Promise<void> | null;
   /** How Git reaches remotes other than Artifacts from one repository of a checkout (its origin, its submodules). */
   originEnvironment(checkout: LocalAttachment, target: CheckoutRepository): Promise<Record<string, string>>;
   artifactFsBinary?: string;
@@ -336,6 +339,25 @@ export async function createMachineExecutor(options: {
     return true;
   };
   const publishMs = options.publishDeadlineMs ?? PUBLISH_DEADLINE_MS;
+  /** Waits while this machine may have to update before it takes what others changed (`upToDate`), or until `sooner`. */
+  const versionsMayCome = async (signal: AbortSignal = stopping.signal, sooner?: Promise<void>): Promise<void> => {
+    const updated = options.upToDate?.();
+    if (!updated) return;
+    const ended = Promise.withResolvers<never>(), end = () => ended.reject(signal.reason);
+    signal.addEventListener('abort', end, { once: true });
+    if (signal.aborted) end();
+    try { await Promise.race([updated, ended.promise, ...sooner ? [sooner] : []]); } finally { signal.removeEventListener('abort', end); }
+  };
+  /** The syncs before and after commands. A command would run on old files, so none waits for an update, nor does an
+   * install it queues behind. */
+  let forCommands = 0, commanded = Promise.withResolvers<void>();
+  const forCommand = async (sync: () => Promise<unknown>): Promise<void> => {
+    forCommands++;
+    commanded.resolve();
+    commanded = Promise.withResolvers<void>();
+    try { await sync(); } finally { forCommands--; }
+  };
+  const installsMayCome = async (signal?: AbortSignal) => { if (forCommands === 0) await versionsMayCome(signal, commanded.promise); };
   /** Sends what changed in one repository of the checkout, the first unless `target` names another. A capture still
    * running when `deadline` ends, `publishMs` without one, is dropped without waiting for it, which stops the git and
    * cloud calls it runs; the snapshot it journaled is sent by the next capture. */
@@ -395,7 +417,12 @@ export async function createMachineExecutor(options: {
           if (accepted.worktreeCommit !== checkpoint.worktreeCommit) {
             // Journaled before the install, so one a stopped process leaves half way is finished (`drainPendingInstall`).
             snapshots.query('UPDATE snapshots SET pending=NULL, pending_install=? WHERE attachment=?').run(JSON.stringify({ from: checkpoint, target: accepted }), key);
-            try { await receive(local, target, accepted, () => install(local, checkpoint, accepted, false, streamSignal, target)); }
+            try {
+              await receive(local, target, accepted, async () => {
+                if (!sameGitState(checkpoint, accepted)) await installsMayCome(streamSignal);
+                return install(local, checkpoint, accepted, false, streamSignal, target);
+              });
+            }
             catch (error) {
               if (!streamSignal.aborted) await sendFrom(target, key, checkpoint);
               throw error;
@@ -476,7 +503,12 @@ export async function createMachineExecutor(options: {
       // of its files is never taken for changes made here.
       const interrupted = pendingInstallOf(key);
       if (interrupted) {
-        try { await receive(local, target, interrupted.target, () => drainPendingInstall(local, key, signal ?? timeoutSignal(publishMs, 'Completing pending snapshot install timed out'), target)); }
+        try {
+          await receive(local, target, interrupted.target, async () => {
+            await installsMayCome(signal);
+            return drainPendingInstall(local, key, signal ?? timeoutSignal(publishMs, 'Completing pending snapshot install timed out'), target);
+          });
+        }
         catch (error) {
           if (stopping.signal.aborted || (unapplied.get(key)?.stamp ?? null) === null) throw error;
           await sendFrom(target, key, interrupted.from);
@@ -670,6 +702,7 @@ export async function createMachineExecutor(options: {
     let read = snapshotReads.get(workspaceId);
     if (!read) {
       read = coalesced(async () => {
+        await versionsMayCome();
         for (const local of journal.attachments()) {
           const { attachment } = local;
           if (attachment.workspaceId !== workspaceId || attachment.state !== 'ready' || !checkpointRepositories(local).some(target => committedOf(keyOf(attachment, extraRepoId(local, target))))) continue;
@@ -825,7 +858,7 @@ export async function createMachineExecutor(options: {
             const target = checkpointRepository(local), key = keyOf(local.attachment);
             const wanted = pendingInstallOf(key)?.target ?? (committedOf(key)?.worktreeCommit === dispatch.snapshot?.worktreeCommit ? undefined : dispatch.snapshot);
             if (wanted && !await stillRefused(target, key, wanted)) {
-              await reconcile(local, dispatch.snapshot, AbortSignal.any([signal, timeoutSignal(15_000, 'Pre-bash sync timed out')]), target, true).catch(fenceFailed(key, '[runtime-bash-presync]'));
+              await forCommand(() => reconcile(local, dispatch.snapshot, AbortSignal.any([signal, timeoutSignal(15_000, 'Pre-bash sync timed out')]), target, true).catch(fenceFailed(key, '[runtime-bash-presync]')));
             }
           }
           const content = await options.operations!.bash!(dispatch, local, signal, call);
@@ -834,10 +867,10 @@ export async function createMachineExecutor(options: {
             // Post-bash capture fence (cloud-machine-sync.qnt Fix 2): flush local bash mutations immediately before
             // returning the tool result so the agent's next cloud write/edit builds on top of them cleanly.
             const deadline = AbortSignal.any([stopping.signal, timeoutSignal(15_000, 'Post-bash sync timed out')]);
-            await Promise.all(checkpointRepositories(local).map(async target => {
+            await forCommand(() => Promise.all(checkpointRepositories(local).map(async target => {
               const key = keyOf(local.attachment, extraRepoId(local, target));
               await reconcile(local, undefined, deadline, target, true).catch(fenceFailed(key, '[runtime-bash-postsync]'));
-            }));
+            })));
           }
           return content;
         },
@@ -1382,6 +1415,7 @@ export async function createMachineExecutor(options: {
   };
   /** One machine-wide read in flight; notices during it cost exactly one more read, which sees what they announced. */
   const readMachine = coalesced(async () => {
+    await versionsMayCome();
     const held = new Set(journal.attachments().filter(local => local.attachment.state !== 'detached').map(local => local.attachment.workspaceId));
     const result = await readAssignments(null).catch((error: unknown) => {
       if (!stopping.signal.aborted) readFailed(held, message(error));
@@ -1398,6 +1432,7 @@ export async function createMachineExecutor(options: {
     let read = workspaceReads.get(workspace.workspaceId);
     if (!read) {
       read = coalesced(async () => {
+        await versionsMayCome();
         const { assignments } = await readAssignments(workspace).catch((error: unknown) => {
           if (!stopping.signal.aborted) readFailed([workspace.workspaceId], message(error));
           throw error;

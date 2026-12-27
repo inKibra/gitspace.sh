@@ -142,6 +142,8 @@ export interface Faults {
   obtained: (() => Promise<void>) | null;
   /** While set, nothing can be fetched. */
   offline: boolean;
+  /** While set, this machine may have to update: called each time something waits for that. */
+  updating: (() => Promise<void>) | null;
 }
 
 export interface JournalRow {
@@ -198,7 +200,7 @@ export async function machine(root: string, name: string, clouds: readonly Cloud
     await restoreGitIntermediateCheckpoint({ repositoryPath: path, checkpoint: cloud.current, branch: cloud.current.branch });
   }
   const first = folders[0]!;
-  const faults: Faults = { answered: null, loseAnswer: false, obtained: null, offline: false };
+  const faults: Faults = { answered: null, loseAnswer: false, obtained: null, offline: false, updating: null };
   const fetched: string[] = [], problems: string[] = [], own = new Set<string>();
   let attachment = RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', machineId: name, attachmentId: 'attachment', generation: 0, checkout: { kind: 'shared', branch: 'main' }, state: 'attaching', capabilities: [], updatedAt: new Date().toISOString() });
   const source = () => {
@@ -234,7 +236,7 @@ export async function machine(root: string, name: string, clouds: readonly Cloud
     checkpointClock: clock, checkpointEvents: () => () => {},
     cloud: new Client({ baseUrl: 'https://sync-machines.invalid', userId: 'account', machineId: name, signingPrivateKey: new Uint8Array(32) }),
     gitRemote: new Remote({ credentials: async () => ({ remote: REMOTE, plaintext: 'offline', expiresAt: new Date(Date.now() + 3_600_000).toISOString() }) }),
-    prepareAttachment: async () => {}, lifecycleRetired: async () => false, originEnvironment: async () => ({}),
+    prepareAttachment: async () => {}, lifecycleRetired: async () => false, originEnvironment: async () => ({}), upToDate: () => faults.updating?.() ?? null,
     operations: { bash: async () => [{ type: 'text', text: 'done' }] },
     lfs: {
       read: async () => { const { obtained } = faults; faults.obtained = null; await obtained?.(); return access; },
