@@ -23,7 +23,7 @@ let github: {
   /** What the installation was granted; a token asking for more is refused. */
   granted: Record<string, string>;
   /** Every token asked for: its repositories and permissions. */
-  minted: Array<{ repository_ids: number[]; permissions: Record<string, string> }>;
+  minted: Array<{ repositories: string[]; permissions: Record<string, string> }>;
   /** Every request a token made that changes something. */
   writes: string[];
   requests: number;
@@ -32,7 +32,7 @@ let github: {
 
 const allows = (granted: Record<string, string>, name: string, level: string) => granted[name] === 'write' || granted[name] === level;
 const forbidden = (path: string) => HttpResponse.json({ data: { [path]: null }, errors: [{ type: 'FORBIDDEN', path: [path], message: 'Resource not accessible by integration' }] });
-const permissionsOf = (request: { headers: { get(name: string): string | null } }) => z.record(z.string(), z.string()).parse(JSON.parse(atob(request.headers.get('authorization')?.replace(/^Bearer token-/u, '') ?? '')));
+const permissionsOf = (request: Request) => z.record(z.string(), z.string()).parse(JSON.parse(atob(request.headers.get('authorization')?.replace(/^Bearer token-/u, '') ?? '')));
 const GraphqlRequestSchema = z.object({ query: z.string(), variables: z.object({ number: z.number().optional(), thread: z.string().optional(), after: z.string().nullish(), owner: z.string().optional(), name: z.string().optional() }) });
 const PAGE = 2;
 
@@ -172,7 +172,7 @@ describe('pull_request_threads', () => {
       more: false,
     });
     expect(await receipts({ op: 'list', number: 7, repository: 'Crumb-Co/Storefront', resolved: true })).toMatchObject({ threads: [{ id: 'PRRT_total' }, { id: 'PRRT_done', resolved: true }, { id: 'PRRT_old' }] });
-    expect(github.minted).toEqual([{ repository_ids: [7100], permissions: { pull_requests: 'read', metadata: 'read' } }]);
+    expect(github.minted).toEqual([{ repositories: ['storefront'], permissions: { pull_requests: 'read', metadata: 'read' } }]);
     expect(github.writes).toEqual([]);
   });
 
