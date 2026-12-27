@@ -72,3 +72,14 @@ it('opens a workspace with the app whoever drives chose, for everybody', async (
   expect(await theo('workspace.openWith', { workspaceId, app: null })).toMatchObject({ value: { opensWith: null } });
   expect(await authority.getWorkspace(workspaceId)).not.toHaveProperty('opensWith');
 });
+
+it('pins a workspace beside the project agent for everybody, and puts it back in the phase it had', async () => {
+  const place = await bakery(), workspaceId = place.spaceId, authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${place.projectId}`);
+  const theo = await member(place.projectId, 'lead', 'theo'), mina = await member(place.projectId, 'viewer', 'mina'), before = await authority.getWorkspace(workspaceId);
+  expect(await theo('workspace.handle.claim', { workspaceId })).toMatchObject({ status: 'ok' });
+  expect(await theo('workspace.pin', { workspaceId, pinned: true })).toMatchObject({ value: { pinned: true } });
+  expect(await mina('workspace.pin', { workspaceId, pinned: false })).toMatchObject({ status: 'error', http: 403 });
+  expect(await authority.getWorkspace(workspaceId)).toMatchObject({ pinned: true, phase: before?.phase });
+  expect(await theo('workspace.pin', { workspaceId, pinned: false })).toMatchObject({ value: { pinned: false } });
+  expect(await authority.getWorkspace(workspaceId)).not.toHaveProperty('pinned');
+});

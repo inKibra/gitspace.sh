@@ -235,6 +235,7 @@ interface WorkspaceRow extends Record<string, SqlStorageValue>, RemoteColumns {
   /** `CloudWorkspaceDefinition.repositories` as JSON; null in rows recorded before the list, which read as its default. */
   repositories_json: string | null;
   opens_with: string | null;
+  pinned: string | null;
 }
 
 interface OperationRow extends Record<string, SqlStorageValue> {
@@ -424,6 +425,7 @@ function workspaceDefinition(row: WorkspaceRow): CloudWorkspaceDefinition {
     remote: remoteState(row),
     repositories: workspaceRepositories(row.repositories_json ? { repositories: cloudWorkspaceDefinitionSchema.shape.repositories.parse(JSON.parse(row.repositories_json)) } : {}),
     ...(row.opens_with ? { opensWith: row.opens_with } : {}),
+    ...(row.pinned ? { pinned: true } : {}),
     archivedAt: row.archived_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -2371,7 +2373,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
       }
       try { this.ctx.storage.sql.exec('ALTER TABLE workspaces ADD COLUMN source_commit TEXT'); }
       catch (error) { if (!(error instanceof Error) || !/duplicate column name/u.test(error.message)) throw error; }
-      for (const column of ['repositories_json', 'opens_with']) {
+      for (const column of ['repositories_json', 'opens_with', 'pinned']) {
         try { this.ctx.storage.sql.exec(`ALTER TABLE workspaces ADD COLUMN ${column} TEXT`); }
         catch (error) { if (!(error instanceof Error) || !/duplicate column name/u.test(error.message)) throw error; }
       }
@@ -3279,6 +3281,18 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     if ((current.opensWith ?? null) === opensWith) return current;
     return this.commit('workspace', workspaceId, () => {
       this.ctx.storage.sql.exec('UPDATE workspaces SET opens_with=?,revision=revision+1,updated_at=? WHERE workspace_id=?', opensWith, new Date().toISOString(), workspaceId);
+      return workspaceDefinition(this.ctx.storage.sql.exec<WorkspaceRow>('SELECT * FROM workspaces WHERE workspace_id=?', workspaceId).one());
+    });
+  }
+
+  /** Pins a workspace beside the project agent, or puts it back in its phase, for everybody. */
+  setWorkspacePinned(workspaceId: string, pinned: boolean): CloudWorkspaceDefinition {
+    const current = this.getWorkspace(workspaceId);
+    if (!current || current.kind === 'base') throw new Error('Only a workspace is pinned');
+    if (current.lifecycle === 'archived' || current.lifecycle === 'deleting') throw new Error(`Workspace ${current.name} is ${current.lifecycle}`);
+    if ((current.pinned ?? false) === pinned) return current;
+    return this.commit('workspace', workspaceId, () => {
+      this.ctx.storage.sql.exec('UPDATE workspaces SET pinned=?,revision=revision+1,updated_at=? WHERE workspace_id=?', pinned ? '1' : null, new Date().toISOString(), workspaceId);
       return workspaceDefinition(this.ctx.storage.sql.exec<WorkspaceRow>('SELECT * FROM workspaces WHERE workspace_id=?', workspaceId).one());
     });
   }

@@ -1,4 +1,11 @@
-import { INBOX_LINE_PARAM, navigateProductUrl } from '../routes.js';
+import { INBOX_LINE_PARAM, navigateProductUrl, setProductRoute } from '../routes.js';
+
+/** Goes to a line of the Inbox, from any page. */
+export function openInboxLine(key: string): void {
+  const url = setProductRoute(new URL(window.location.href), 'inbox');
+  url.searchParams.set(INBOX_LINE_PARAM, key);
+  navigateProductUrl(url);
+}
 
 /** The Inbox's open line, as the address names it; null when none is. */
 export function readOpenLine(): string | null {

@@ -433,6 +433,7 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'workspace.undoStackChange': 'cloud',
   'workspace.rename': 'cloud',
   'workspace.openWith': 'cloud',
+  'workspace.pin': 'cloud',
   'workspace.stackStatus': 'cloud',
   'workspace.handle.read': 'cloud',
   'workspace.handle.claim': 'cloud',

@@ -3448,6 +3448,14 @@ export const openWorkspaceWithContract = gitspaceRpc
   .output(wire.object({ opensWith: wire.nullable(wire.string) }))
   .errors({ WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed })
   .mutation();
+/** Whether a workspace stands beside its project's agent, outside the phases, for everybody; it keeps its phase for when
+ * it goes back. */
+export const pinWorkspaceContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string, pinned: wire.boolean }))
+  .output(wire.object({ pinned: wire.boolean }))
+  .errors({ WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
 /** What a workspace is called; its id and branch stay. */
 export const renameWorkspaceContract = gitspaceRpc
   .procedure()
@@ -5384,6 +5392,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     undoStackChange: undoStackChangeContract,
     rename: renameWorkspaceContract,
     openWith: openWorkspaceWithContract,
+    pin: pinWorkspaceContract,
     stackStatus: stackStatusContract,
     saves: { list: listWorkspaceSavesContract, read: readWorkspaceSavesContract },
     handle: {

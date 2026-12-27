@@ -238,6 +238,8 @@ export const cloudWorkspaceDefinitionSchema = z.object({
   repositories: z.array(WorkspaceRepositorySchema).min(1).max(64).optional(),
   /** The app of its drive it opens with, by name, for everybody; absent for none. */
   opensWith: z.string().min(1).max(160).optional(),
+  /** Stands beside the project agent, outside the phases, for everybody: work that goes on for good. Absent when not. */
+  pinned: z.literal(true).optional(),
   archivedAt: z.string().datetime().nullable(),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),

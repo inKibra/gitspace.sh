@@ -1,28 +1,26 @@
 import { Tooltip, useSidebar } from '@gitspace/ui';
 import { useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 
-/** Past this width the sidebar's groups are the board's columns; released there, the board opens. */
-export const BOARD_SNAP = 520;
 /** The narrowest the list goes, and how far past it a drag folds the sidebar away (the kit rail's clamp). */
 const MIN = 160;
 const COLLAPSE_SLOP = 56;
 
-interface Drag { x: number; width: number; last: number; moved: boolean; collapsed: boolean; columns: boolean }
+interface Drag { x: number; width: number; last: number; moved: boolean; collapsed: boolean }
 
 /**
- * The sidebar's right edge. Dragged, it resizes the sidebar live, past the kit rail's clamp up to the window's edge; past
- * the snap width the list reflows into columns (`onReflow`), and released there the board opens (`onRelease`). Dragged well past the narrowest it folds the sidebar away, and a press that never
+ * The sidebar's right edge. Dragged, it resizes the sidebar live, past the kit rail's clamp up to the window's edge:
+ * it keeps the width it is released at (`onRelease`), or becomes the Board where that leaves the workspace less than `room`. Dragged well past the narrowest it folds the sidebar away, and a press that never
  * moved folds it too, as the kit rail does. While it moves the width spring is off, so the panel follows the pointer.
  */
-export function SidebarEdge({ onReflow, onRelease }: { onReflow(columns: boolean): void; onRelease(width: number): void }) {
+export function SidebarEdge({ room, onRelease }: { room: number; onRelease(width: number): void }) {
   const { setIsResizing, setWidth, setOpen, toggleSidebar } = useSidebar();
-  const [active, setActive] = useState(false);
+  const [active, setActive] = useState(false), [opens, setOpens] = useState(false);
   const drag = useRef<Drag | null>(null);
   const down = (event: ReactPointerEvent<HTMLDivElement>): void => {
     const panel = event.currentTarget.closest<HTMLElement>('[data-slot="sidebar"]');
     if (!panel || event.button !== 0) return;
     event.currentTarget.setPointerCapture(event.pointerId);
-    drag.current = { x: event.clientX, width: panel.offsetWidth, last: panel.offsetWidth, moved: false, collapsed: false, columns: panel.offsetWidth >= BOARD_SNAP };
+    drag.current = { x: event.clientX, width: panel.offsetWidth, last: panel.offsetWidth, moved: false, collapsed: false };
   };
   const move = (event: ReactPointerEvent<HTMLDivElement>): void => {
     const current = drag.current;
@@ -37,8 +35,7 @@ export function SidebarEdge({ onReflow, onRelease }: { onReflow(columns: boolean
     if (current.collapsed) { current.collapsed = false; setOpen(true); }
     current.last = Math.max(MIN, Math.min(window.innerWidth, raw));
     setWidth(`${current.last}px`);
-    const columns = current.last >= BOARD_SNAP;
-    if (columns !== current.columns) { current.columns = columns; onReflow(columns); }
+    setOpens(window.innerWidth - current.last < room);
   };
   const end = (): Drag | null => {
     const current = drag.current;
@@ -59,8 +56,8 @@ export function SidebarEdge({ onReflow, onRelease }: { onReflow(columns: boolean
     const current = end();
     if (current?.moved && !current.collapsed) onRelease(current.last);
   };
-  return <Tooltip content={<span>Drag to resize · past {BOARD_SNAP} px it opens the board <kbd className="ml-1 rounded border border-border px-1 font-mono text-[10px]">B</kbd></span>} side="right" followCursor="y" forceOpen={active ? false : undefined}>
-    <div role="separator" aria-orientation="vertical" aria-label="Resize the sidebar; past the snap width it opens the board" data-sidebar-edge=""
+  return <Tooltip content={<span>{opens && active ? 'Release for the Board' : 'Drag: wider shows more, all the way is the Board'} <kbd className="ml-1 rounded border border-border px-1 font-mono text-[10px]">B</kbd></span>} side="right" followCursor="y" forceOpen={active ? opens : undefined}>
+    <div role="separator" aria-orientation="vertical" aria-label="Resize the sidebar; all the way to the right it is the Board" data-sidebar-edge=""
       onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel}
       className={`absolute inset-y-0 right-0 z-30 w-2 cursor-col-resize touch-none after:absolute after:inset-y-0 after:right-0 after:w-px after:transition-colors after:duration-80 hover:after:bg-foreground/25 ${active ? 'after:bg-[#6B97FF]' : 'after:bg-transparent'}`} />
   </Tooltip>;

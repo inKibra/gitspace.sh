@@ -135,13 +135,13 @@ export function inboxOf(sources: InboxSources, pullsOf: PullsOf, scope: Scope, n
   const scripts = Map.groupBy(versions, ({ workspaceId }) => workspaceId), submitted = new Set(versions.map(({ scriptId, n }) => `script:${scriptId}@${n}`));
   const lines: InboxLine[] = [], done: MergedLine[] = [], over = new Set<string>();
 
-  const look = (place: { id: string; name: string; projectId: string; phase: WorkspacePhase | null; stackedOn: string | null; agent: boolean }): void => {
+  const look = (place: { id: string; name: string; projectId: string; phase: WorkspacePhase | null; stackedOn: string | null; agent: boolean; pinned: boolean }): void => {
     const row = rows.get(place.id);
     if (!row) return;
     const pulls = pullsOf(place.projectId)?.[place.id] ?? [];
     const line = { projectId: place.projectId, workspaceId: place.id, workspace: place.name, about: aboutWork(row, viewer), holdsUp: holdsUp.get(place.id) ?? [], label: null, more: 0 };
-    // Merged work asks nothing any more: what its agent still waits for goes with it.
-    if (merged(pulls, place.phase)) {
+    // Merged work asks nothing any more: what its agent still waits for goes with it. A pinned workspace is never over.
+    if (!place.pinned && merged(pulls, place.phase)) {
       over.add(place.id);
       if (!yours(sources, row)) return;
       const left = row.goal && row.goal.met < row.goal.total ? `${row.goal.met} of ${row.goal.total} requirements met` : null;
@@ -170,7 +170,7 @@ export function inboxOf(sources: InboxSources, pullsOf: PullsOf, scope: Scope, n
     // still open waits for that one. Without a pull request it is ready once it is in Review, for a week.
     const on = place.stackedOn === null ? [] : pullsOf(place.projectId)?.[place.stackedOn] ?? [];
     const ready = live.length ? live.every(({ state, checks }) => state === 'open' && checks !== 'failing' && checks !== 'pending') && !on.some(({ state }) => state === 'open' || state === 'draft')
-      : place.phase === 'review' && row.since !== null && now - Date.parse(row.since) < UNREVIEWED_MS;
+      : !place.pinned && place.phase === 'review' && row.since !== null && now - Date.parse(row.since) < UNREVIEWED_MS;
     if (ready && place.agent && row.status.primaryColor === 'blue' && yours(sources, row) && pullsOf(place.projectId) !== null) {
       lines.push({ ...named, about: (review && reviewStands(review.people.filter(({ principalId }) => principalId !== viewer))) ?? line.about, since: row.since });
       return;
@@ -178,8 +178,8 @@ export function inboxOf(sources: InboxSources, pullsOf: PullsOf, scope: Scope, n
   };
   for (const project of directory.projects) {
     if (project.archivedAt !== null || project.lifecycle === 'deleting' || scope !== null && !scope.has(project.id)) continue;
-    look({ id: project.id, name: 'Project agent', projectId: project.id, phase: null, stackedOn: null, agent: false });
-    for (const workspace of directory.workspaces) if (workspace.projectId === project.id && workspace.kind === 'worktree' && liveWorkspace(workspace)) look({ id: workspace.id, name: workspace.name, projectId: project.id, phase: workspace.phase, stackedOn: workspace.relations?.stackedOn ?? null, agent: true });
+    look({ id: project.id, name: 'Project agent', projectId: project.id, phase: null, stackedOn: null, agent: false, pinned: false });
+    for (const workspace of directory.workspaces) if (workspace.projectId === project.id && workspace.kind === 'worktree' && liveWorkspace(workspace)) look({ id: workspace.id, name: workspace.name, projectId: project.id, phase: workspace.phase, stackedOn: workspace.relations?.stackedOn ?? null, agent: true, pinned: workspace.pinned ?? false });
   }
 
   const nameOf = (id: string): string => workspaces.get(id)?.name ?? 'the project agent';

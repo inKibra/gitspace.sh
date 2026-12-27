@@ -11,11 +11,11 @@ import { workspaceStatuses, type WorkspaceStatuses } from './workspace-statuses.
 
 export type Directory = Record<string, Pick<SidebarProject, 'workspaces' | 'baseSummary' | 'error'>>;
 
-/** What a status row says of a workspace beyond its status: its agent's last message, its goal, since when it is in its
+/** What a status row says of a workspace beyond its status: its agent's last message, its goal, its Review Guide's title, what a person last wrote there, since when it is in its
  * state, since when its oldest open item waits (the items come oldest first), and its handle holders. */
-function rowParts(row: WorkspaceStatusRow | undefined): Pick<SidebarSpaceSummary, 'preview' | 'goal' | 'stateSince' | 'waitingSince' | 'handleHolders'> {
+function rowParts(row: WorkspaceStatusRow | undefined): Pick<SidebarSpaceSummary, 'preview' | 'goal' | 'guide' | 'asked' | 'stateSince' | 'waitingSince' | 'handleHolders'> {
   const waitingSince = row?.waiting?.items[0]?.since;
-  return { preview: row?.preview ?? null, goal: row?.goal ?? null, stateSince: row?.since ? new Date(row.since) : null, waitingSince: waitingSince ? new Date(waitingSince) : null, handleHolders: row?.holders ?? [] };
+  return { preview: row?.preview ?? null, goal: row?.goal ?? null, guide: row?.guide ?? null, asked: row?.asked ?? null, stateSince: row?.since ? new Date(row.since) : null, waitingSince: waitingSince ? new Date(waitingSince) : null, handleHolders: row?.holders ?? [] };
 }
 
 export interface WorkspaceProjection {
@@ -179,7 +179,7 @@ export function useWorkspaceProjection(projects: readonly Pick<ProjectLifecycleV
         const row = statuses.get(id);
         const status = row?.status;
         const parts = rowParts(row);
-        if (status === summary.status && parts.preview === (summary.preview ?? null) && parts.goal === (summary.goal ?? null)
+        if (status === summary.status && parts.preview === (summary.preview ?? null) && parts.goal === (summary.goal ?? null) && parts.guide === (summary.guide ?? null) && parts.asked?.text === summary.asked?.text
           && parts.stateSince?.getTime() === summary.stateSince?.getTime() && parts.waitingSince?.getTime() === summary.waitingSince?.getTime()) return summary;
         changed = true;
         return { ...summary, status, ...parts, freshness: status ? 'fresh' : 'unknown' };
