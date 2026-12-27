@@ -218,6 +218,18 @@ describe('waitFor', () => {
     expect(await look(maya, handle)).toMatchObject({ message: 'working then failed', workspaces: [{ name: 'oven', now: { state: 'failed' } }] });
   });
 
+  it('ends the wait for a merge once the workspace has worked and stopped, not on the state it was in before the prompt', async () => {
+    const { maya, projectId, id } = await bakery(['oven']);
+    await report(projectId, id('oven'), 'blue');
+    // The script of `MERGE_CALLS` (`mcp-server/src/descriptions/workspaces.ts`).
+    const handle = await begin(maya, { workspaceIds: [id('oven')], until: script('(before, now) => now[0].since !== before[0].since && now[0].state !== \'working\'') });
+    expect(await look(maya, handle)).toMatchObject({ outcome: 'still waiting' });
+    await report(projectId, id('oven'), 'green');
+    expect(await look(maya, handle)).toMatchObject({ outcome: 'still waiting' });
+    await report(projectId, id('oven'), 'blue');
+    await expect.poll(async () => (await look(maya, handle)).outcome).toBe('happened');
+  });
+
   it('gives a script no network, secret, model or other capability', async () => {
     const { maya, projectId } = await bakery(['oven']);
     const outside = vi.spyOn(globalThis, 'fetch');

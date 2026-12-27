@@ -35,6 +35,7 @@ const BUILT_IN: Readonly<Record<string, string>> = {
   'workspace-lifecycle': 'Sets up workspaces, and submits a script when a job needs a secret.',
   'integration-code-mode': 'Combines the tools of your plugins in one step.',
   'working-with-workspaces': 'Splits work into workspaces, and hands each what it needs to know.',
+  'workspace-merge': 'Gets a workspace’s own pull requests merged, and says what is missing.',
   'gitspace-ui': 'Draws tables, charts and diagrams in replies.',
 };
 

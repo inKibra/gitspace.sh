@@ -8,6 +8,7 @@ import { procedureJsonRepresentation } from '@gitspace/protocol/json-representat
 import { DEFAULT_SKILLS } from '@gitspace/protocol/default-skills';
 import { gitspaceContract, inspectorGuideRevisionsContract, readSkillContract, runtimeSubmitContract, skillLibraryContract } from '@gitspace/protocol/rpc-contract';
 import { buildToolCatalog, normalizeToolInput } from '../src/catalog.js';
+import { MERGE_CALLS } from '../src/descriptions/workspaces.js';
 import { deriveBranchFromName } from '../src/ergonomics.js';
 import { createGitSpaceMcpHandler } from '../src/index.js';
 
@@ -222,6 +223,25 @@ describe('MCP tool ergonomics & schema hygiene', () => {
       expect(text).toContain('1 PR → ≤ 1 active workspace');
       expect(text).toContain('inspector.traces.attach');
       expect(text).toContain('ghost.ask');
+
+      // Every client is told near the front of the instructions who merges, and finds the calls on both tools it needs.
+      expect((client.getInstructions() ?? '').slice(0, 500)).toContain('is merged by that workspace, never by you with gh pr merge');
+      for (const name of ['gitspace_workspace_prompt', 'gitspace_automations_list']) expect(byName.get(name)?.tool.description).toContain(MERGE_CALLS);
+      const subject = { kind: 'pullRequest', number: 214 }, projectId = 'proj-1', workspaceId = 'ws-1';
+      const script = '(before, now) => now[0].since !== before[0].since && now[0].state !== \'working\'';
+      expect(MERGE_CALLS).toContain(script);
+      for (const [name, input] of [
+        ['gitspace_automations_list', { projectId }],
+        ['gitspace_automations_link', { projectId, workspaceId, subject }],
+        ['gitspace_wait_for', { workspaceIds: [workspaceId], timeoutSeconds: 3600, callSeconds: 0, until: { kind: 'script', script } }],
+        ['gitspace_workspace_prompt', { projectId, workspaceId, text: 'Get pull request #214 merged. The person said: merge it' }],
+        ['gitspace_wait_for', { handle: 'wait-1' }],
+        ['gitspace_board', { projectId }],
+      ] as const) {
+        expect(MERGE_CALLS).toContain(name);
+        expect(validator.getValidator(byName.get(name)!.tool.inputSchema as never)(input).valid, name).toBe(true);
+      }
+      expect(text).toContain('A pull request\'s own workspace gets it merged');
     } finally {
       await client.close();
     }
