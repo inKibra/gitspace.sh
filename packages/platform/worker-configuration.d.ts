@@ -13,6 +13,8 @@ interface Env {
   /** The install's domains (`@gitspace/protocol-environment/domains`); unset, GitSpace's own. */
   ACCOUNT_DOMAIN?: string;
   SERVICE_DOMAIN?: string;
+  /** The zone whose Email Routing hands every message to this Worker (`tenant-mail.ts`); unset, teams have no mail. */
+  MAIL_DOMAIN?: string;
   PLATFORM_URL: string;
   PLATFORM_SERVICE_NAME: string;
   PUBLIC_ASSETS_SERVICE: string;

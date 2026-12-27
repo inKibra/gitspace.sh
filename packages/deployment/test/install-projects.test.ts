@@ -71,6 +71,7 @@ describe('resource sources', () => {
     'release-channel': 'services',
     'account-domain': 'vars',
     'service-domain': 'vars',
+    'mail-domain': null,
     'sandbox-service': 'services',
     literal: 'vars',
   };
@@ -91,7 +92,7 @@ describe('resource sources', () => {
       for (const resource of metadata.resources) if (keysBinding(account, resource.name).includes(key)) bound.add(resource.name);
     }
     const unbound = metadata.resources.filter(resource => !bound.has(resource.name)).map(resource => resource.name).sort();
-    expect(unbound).toEqual(['PLATFORM_SERVICE', 'PLATFORM_TOKEN', 'PLATFORM_URL']);
+    expect(unbound).toEqual(['INBOUND_MAIL_DOMAIN', 'PLATFORM_SERVICE', 'PLATFORM_TOKEN', 'PLATFORM_URL']);
   });
 });
 

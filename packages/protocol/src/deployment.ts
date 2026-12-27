@@ -83,7 +83,7 @@ export const workerBundleSchema = z.object({
 /** Worker metadata the platform needs to upload the worker; derived from the workspace's wrangler config. */
 /** The resource sources this code binds. A release names only these when it is built. `sandbox-service` is a direct
  * install's own sandbox Worker: only the install kit binds it, and GitSpace's platform deployer skips it as unknown. */
-export const resourceSourceSchema = z.enum(['object-storage', 'object-storage-name', 'artifacts', 'worker-loader', 'browser-rendering', 'workers-ai', 'images', 'tenant-id', 'account-id', 'root-public-key', 'provider-token', 'platform-url', 'platform-service', 'application-url', 'transport-url', 'public-assets', 'release-channel', 'account-domain', 'service-domain', 'sandbox-service', 'literal']);
+export const resourceSourceSchema = z.enum(['object-storage', 'object-storage-name', 'artifacts', 'worker-loader', 'browser-rendering', 'workers-ai', 'images', 'tenant-id', 'account-id', 'root-public-key', 'provider-token', 'platform-url', 'platform-service', 'application-url', 'transport-url', 'public-assets', 'release-channel', 'account-domain', 'service-domain', 'mail-domain', 'sandbox-service', 'literal']);
 export type ResourceSource = z.infer<typeof resourceSourceSchema>;
 
 export const workerReleaseMetadataSchema = z.object({

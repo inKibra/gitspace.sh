@@ -102,7 +102,7 @@ export { ProjectChatterDO } from './project-chatter.js';
 export { AccountAuditDO } from './audit-log.js';
 export { MailboxRegistryDO } from './mailbox-registry.js';
 export { WorkspaceMailboxDO } from './workspace-mailbox.js';
-import { handleInboundEmail, type InboundEmailMessage } from './account-mail-rpc.js';
+import { handleInboundEmail, platformMail, type InboundEmailMessage } from './account-mail-rpc.js';
 export { AssistantThreadDO } from './assistant-thread.js';
 declare const GITSPACE_WORKER_SHA: string | undefined;
 const WORKER_VERSION = typeof GITSPACE_WORKER_SHA === 'string' ? GITSPACE_WORKER_SHA : 'channel';
@@ -1496,6 +1496,13 @@ export default {
       if (!bearerMatchesSecret(request, inbound.token)) return jsonError(401, 'PROVIDER_UNAUTHORIZED', 'Provider storage authorization is required');
       if (request.method !== 'POST') return jsonError(405, 'METHOD_NOT_ALLOWED', 'Storage control requires POST');
       return platformStorageControl(request, env);
+    }
+    if (url.pathname === '/__platform/mail') {
+      const inbound = accountHost(env).inbound;
+      if (!inbound) return jsonError(404, 'NOT_FOUND', 'Platform route not found');
+      if (!bearerMatchesSecret(request, inbound.token)) return jsonError(401, 'PROVIDER_UNAUTHORIZED', 'Provider mail authorization is required');
+      if (request.method !== 'POST') return jsonError(405, 'METHOD_NOT_ALLOWED', 'Mail delivery requires POST');
+      return platformMail(request, env);
     }
     if (url.pathname.startsWith('/__platform/objects/')) {
       const inbound = accountHost(env).inbound;

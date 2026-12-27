@@ -18,6 +18,8 @@ export const MAX_BLOCKED_PER_WORKSPACE = 100;
 export const MAX_SEND_PER_HOUR = 30;
 export const MAX_RAW_MAIL_BYTES = 10 * 1024 * 1024;
 export const MAX_INLINE_BODY_CHARS = 256 * 1024;
+/** What an account answers the platform that hands it a message: why it refused it, null for one it took. */
+export const PlatformMailReplySchema = z.object({ rejected: z.string().nullable() });
 
 const CONTACT_PATTERN = /^(?:\*@(?:(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+)|[^\s@<>(),;:"\\]+@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+)$/iu;
 
