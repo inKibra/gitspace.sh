@@ -1,6 +1,6 @@
-// Every procedure that names a project or a workspace answers only the people of that project. It asks each one of the
-// contract, so a new procedure is asked too: one that isn't refused fails here until it checks, or says below why it
-// needn't.
+// Every procedure that names a project or a workspace, asked with a whole input as somebody of another project: also one
+// that names the place further inside its input or in a list, and a workspace of another project together with one's own.
+// `outside-project.test.ts` asks with the place alone, which the procedure policy decides before anything runs.
 import { env } from 'cloudflare:test';
 import { accountRpcAuthority } from '@gitspace/protocol/account-rpc';
 import { procedureJsonRepresentation } from '@gitspace/protocol/json-representation';
@@ -9,25 +9,11 @@ import { afterEach, beforeEach, expect, it } from 'vitest';
 import { z } from 'zod';
 import { bakery, member } from './bakery.js';
 
-const PASSKEY = 'asks for a passkey first; the project is checked after it';
-const NO_SCRIPT = 'finds no script by that id; a decision is taken in the script’s own project';
 /** What isn't refused to somebody outside the project, and why that is right. */
 const ANSWERED: Record<string, string> = {
-  'assistant.ask': 'answers from what the person sees',
-  'automations.exceptions.set (in their own project)': 'finds no such automation',
-  'chatter.fileIssue (in their own project)': 'finds no such topic',
-  'chatter.issues (in their own project)': 'reads their own project’s',
   'inference.profile.create': 'takes a team role; no input here leads to one',
-  'inspector.availability': 'says unavailable, as for what doesn’t exist',
-  'inspector.availability (in their own project)': 'says unavailable, as for what doesn’t exist',
-  'inspector.traces.bootstrap': 'only signs what they send; the project is checked where it arrives',
-  'inspector.traces.bootstrap (in their own project)': 'only signs what they send; the project is checked where it arrives',
-  'mcp.grants.put': 'finds no such connection; the project is checked before the grant',
   'people.setStar': 'keeps no star, and says so as for what doesn’t exist',
   'personal.models.set': 'keeps their own choice, which only they use',
-  'project.archive': PASSKEY, 'project.delete': PASSKEY, 'project.resetBase': PASSKEY, 'project.setBaseBranch': PASSKEY,
-  'scripts.approve': PASSKEY, 'scripts.revoke': PASSKEY, 'secrets.asks.rule.set': PASSKEY,
-  'scripts.approvers': NO_SCRIPT, 'scripts.decline': NO_SCRIPT, 'scripts.edit': NO_SCRIPT, 'scripts.forward': NO_SCRIPT, 'scripts.requestChanges': NO_SCRIPT,
   'secrets.bot.rule.set': 'is a bot’s, for its own secrets',
 };
 
