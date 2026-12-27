@@ -1451,9 +1451,12 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     let turn = newestNoteTurn(window);
     if (input.anchor !== null) {
       const { document } = input.anchor;
-      if (document.kind !== 'turn') throw new Error('A note goes on what the agent wrote in the chat, not on the Goal, the Review Guide or a drive doc');
-      if (document.conversationId !== window.conversationId || !window.turns.includes(document.turnId)) throw new Error('Notes go on what the agent wrote since the last message');
-      turn = { conversationId: document.conversationId, turnId: document.turnId };
+      // One on a drive file stays open for as long as the file does, and belongs to the newest turn.
+      if (document.kind === 'goal' || document.kind === 'guide') throw new Error('A note goes on what the agent wrote in the chat or on a file in the drive, not on the Goal or the Review Guide');
+      if (document.kind === 'turn') {
+        if (document.conversationId !== window.conversationId || !window.turns.includes(document.turnId)) throw new Error('Notes go on what the agent wrote since the last message');
+        turn = { conversationId: document.conversationId, turnId: document.turnId };
+      }
     }
     const note = addNote(this.ctx.storage, { ...input, turn });
     this.notesChanged(identity);
@@ -1630,13 +1633,13 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     if (input.command.type !== 'prompt') return Response.json(await runtime.session(input.conversationId, input.command, actor.canApprove, deviceId, actor.by?.principalId));
     // A prompt sent with no request id gets one here, which its records and the conversation share. An assistant task's
     // (`assistant:`, assistant-tasks.ts) is watched, so its turn reports to the asker's thread. The notes the sender
-    // included go as "Note from <writer>" lines with the text they send for each, their writers credited with the turn's
-    // commits; once the prompt is taken they are sent.
+    // included go as "Note from <writer>" lines, those on a drive file as comments that name their writer, with the text
+    // they send for each, their writers credited with the turn's commits; once the prompt is taken they are sent.
     const { notes: included = [], ...prompt } = input.command;
     if (included.length) await this.notesMigrated(input);
     const notes = messageNotes(this.ctx.storage, { by: by.principalId, notes: included });
     const people = notes.length ? new Map((await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).teamPeople()).map((person) => [person.principalId, person.displayName ?? person.email ?? person.principalId])) : new Map<string, string>();
-    const text = notes.length ? notesMessage(prompt.text, notes.map((note, index) => ({ writer: people.get(note.author) ?? note.author, quote: note.anchor?.quote ?? null, text: included[index]?.text ?? note.text }))) : prompt.text;
+    const text = notes.length ? notesMessage(prompt.text, notes.map((note, index) => ({ noteId: note.noteId, anchor: note.anchor, writer: people.get(note.author) ?? note.author, text: included[index]?.text ?? note.text }))) : prompt.text;
     const requestId = prompt.requestId ?? crypto.randomUUID();
     await this.emitPrompterNotice(runtime, input, requestId, by);
     const command = { ...prompt, text, requestId };

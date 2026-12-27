@@ -155,11 +155,23 @@ export const MESSAGE_NOTES_MAX = 50;
 export const IncludedNoteSchema = z.object({ noteId: z.string().min(1).max(128), text: CommentNoteSchema }).strict();
 export type IncludedNote = z.infer<typeof IncludedNoteSchema>;
 
-/** The message a send delivers with included notes: the person's text, then each note's line, "Note from <writer>"
- * and the quote it was left on, followed by the text the holder sends for it. */
-export function notesMessage(text: string, notes: readonly { writer: string; quote: string | null; text: string }[]): string {
-  const lines = notes.map((note) => `Note from ${note.writer}${note.quote ? ` on “${commentExcerpt(note.quote, 80)}”` : ''}:\n${note.text.trim()}`);
-  return [text.trim(), ...lines].filter(Boolean).join('\n\n');
+/** The comment a note on a drive file becomes when a holder sends it on: the agent answers it as any other, and the
+ * answer is found from the note. */
+export function noteCommentId(noteId: string): string {
+  return `cm-${noteId.replace(/^note-/u, '').replaceAll('-', '').slice(0, 12)}`;
+}
+
+/** The message a send delivers with included notes, each with the text the holder sends for it: the person's text, then
+ * each note's line, "Note from <writer>" and the quote it was left on; then those on drive files, as comments from their
+ * writers. */
+export function notesMessage(text: string, notes: readonly { noteId: string; writer: string; anchor: CommentAnchor | null; text: string }[]): string {
+  const lines: string[] = [];
+  const onFiles: SentComment[] = [];
+  for (const note of notes) {
+    if (note.anchor?.document.kind === 'drive') onFiles.push({ id: noteCommentId(note.noteId), anchor: note.anchor, note: note.text.trim(), by: note.writer.slice(0, 200) });
+    else lines.push(`Note from ${note.writer}${note.anchor?.quote ? ` on “${commentExcerpt(note.anchor.quote, 80)}”` : ''}:\n${note.text.trim()}`);
+  }
+  return commentsMessage([text.trim(), ...lines].filter(Boolean).join('\n\n'), onFiles);
 }
 
 /** An answer as people read it: a plan approval's decision and note, an ask's chosen options and written text. */

@@ -17,7 +17,7 @@ import type { WaitingItem } from '@gitspace/protocol-workspace';
 import type { ChatterTopicAction } from '@gitspace/protocol/chatter-contract';
 import { GitSpaceMarkdown } from '../GitSpaceMarkdown.js';
 import { noticeTitle } from '../PeoplePage.js';
-import { automationsUrl, environmentRevisionUrl, navigateProductUrl, projectSettingsUrl, settingsUrl } from '../routes.js';
+import { automationsUrl, environmentRevisionUrl, navigateProductUrl, projectSettingsUrl, settingsUrl, workspaceNoteUrl } from '../routes.js';
 import { StorageInspection } from '../StorageIncidents.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
 import { actOnTopic, answerLifecycle, clearNotice, pauseObject, resumeObject, retryAutomationRun, retryProblem, runLog, sendAnswer, setMachineDismissed, startMachine, useInboxSources, type AnswerValue } from './data.js';
@@ -427,6 +427,7 @@ function NoticeRow({ notice, held, now }: { notice: PrincipalNotice; held: HeldA
         <span className="text-[13.5px] font-medium text-foreground">{noticeTitle(notice)}</span>
         <span className="text-[12px] leading-snug text-muted-foreground">{waited === null ? '' : `${waited} ago · `}not counted</span>
       </div>
+      {notice.kind === 'note.answered' ? <Button variant="secondary" size="compact" onClick={() => navigateProductUrl(workspaceNoteUrl(notice.workspace.projectId, notice.workspace.workspaceId, notice.noteId))}>Show</Button> : null}
       <Button variant="ghost" size="compact" onClick={() => held.hold(key, { label: 'Cleared', about: `notice from ${notice.actor}`, run: () => clearNotice(notice.id) })}>Got it</Button>
     </div>
   </Held></ColumnCard>;

@@ -58,6 +58,8 @@ export type RuntimeHarnessOptions = {
   /** A failure the runtime records: `source` names where it happened (a task's kind, `alarm`, `cloud publication`), so
    * every occurrence of one failure files under one topic. */
   onReport(error: unknown, source: string): void;
+  /** Every comment the agents have answered with a Reply block: told at open, and again when the comment lookup moves. */
+  onAnswered?(comments: ReadonlySet<string>): void;
   /** When pi next needs this session to run, for a sleeping task (`at`); the host arms its own wake, pi keeps no timer. */
   onWake?(wake: Wake): void;
   admitInference(input: { conversationId: string; requestId: string; parentConversationId?: string; selection?: ModelSelectionIntent }): Promise<InferenceModelAdmission>;
@@ -396,11 +398,21 @@ export async function createRuntimeHarness(options: RuntimeHarnessOptions) {
         failed = false;
         await followStoredEntries(harness, options.storage);
       } else if (observed) await followStoredEntries(harness, options.storage, observed);
+      await tellAnswered();
     }).catch((error: unknown) => {
       failed = true;
       if (!closing) options.onReport(error, 'entry follow-up');
     });
     return following;
+  };
+  /** Tells the host which comments have an answer, once more of them do. */
+  let told = 0;
+  const tellAnswered = async (): Promise<void> => {
+    if (!options.onAnswered) return;
+    const lookup = await harness.snapshot(CommentLookupDoc, BACKGROUND_CONTEXT);
+    if (!lookup || lookup.revision === told) return;
+    told = lookup.revision;
+    options.onAnswered(new Set(Object.values(lookup.replies).flat()));
   };
   harness.observeCommits({ end() {}, advance(publication) {
     let stored: StoredEntries | null = null;

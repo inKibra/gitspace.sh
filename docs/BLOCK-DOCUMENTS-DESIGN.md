@@ -99,11 +99,21 @@ Review threads (`inspector_review_*`, `space_review`) are retired: existing thre
 old anchors; new comments use this layer.
 
 **Notes are comments by people who don't hold the workspace** (docs/TEAMS-DESIGN.md §6). They use the same anchors
-(`turn` documents only) and the same gestures on the same rows of the comment window, labelled "+ Note", and show in
+(a `turn` or a `drive` document) and the same gestures, labelled "+ Note" on the rows of the comment window, and show in
 the margin like comments. They are not transcript things: a note and its person-to-person thread live in the workspace
 object (`turn_notes`, `turn_note_replies`), keep the turn they were written on, and reach the agent only when a holder
 includes one in a message, as the holder's edited text after "Note from <writer>" (`notesMessage`), before the staged
-answers' and comments' lines.
+answers' and comments' lines. One on a drive file goes as a comment that names its writer (`by`, its id made from the
+note's, `noteCommentId`): the agent answers it with a `Reply` like any other, the answer shows at its place, and the
+writer gets the notice `note.answered`, whose Show opens the file at the comment (`?note=<id>`).
+
+**Comments on a picture or page** (`account-web/src/viewer/marks.tsx`) are made in the Inspector's viewer: **Comment**,
+then a click for a point or a drag for an area; the words are written beside the picture, or under it where the viewer is
+narrower than 640 px. Marks are orange with the writer's initial, hollow once answered. Those on another version of the
+file are listed without a mark, with **Show that version**. While its comments show, a page is laid out at exactly 1280 or
+390 px, so a place is the same on every screen, and marks made at the other width are left out until one is looked at,
+which changes the width. A sealed page is asked by message for its size, its scroll and
+the words under a place, by a script put before its own (`page-marks.ts`); a page whose policy blocks scripts takes none.
 
 ## 5. Typed blocks
 

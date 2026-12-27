@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { STAGED_CHOICE_DATA } from './session-controls.js';
-import { CommentsDocumentSchema, commentsMessage, findTextQuote, messageComments, textQuoteAt, withoutComments, type SentComment } from './comments.js';
+import { CommentsDocumentSchema, commentsMessage, findTextQuote, messageComments, noteCommentId, notesMessage, textQuoteAt, withoutComments, type SentComment } from './comments.js';
 
 describe('a text-quote anchor', () => {
   const reply = 'Use KV for the session cache. KV keeps reads at the edge; D1 would add a hop. Use KV for flags too.';
@@ -59,6 +59,14 @@ describe('comments in a message', () => {
     const sentOn: SentComment = { ...place, by: 'Ines Duarte' };
     expect(commentsMessage('', [sentOn])).toContain('at 29% across and 16% down, from Ines Duarte: Make this shorter\n');
     expect(messageComments(commentsMessage('', [sentOn]))).toEqual([sentOn]);
+  });
+
+  test('from a note on a file go as a comment of its writer, after the notes on the chat', () => {
+    const anchor: SentComment['anchor'] = { document: { kind: 'drive', path: 'drive://workspace/poster.jpg', hash: 'sha256:1' }, target: { kind: 'area', block: 'drive', area: { x: 0.5, y: 0.5, w: 0, h: 0 } }, quote: 'poster.jpg' };
+    const noteId = 'note-0a1b2c3d-4e5f-4000-8000-000000000001';
+    const message = notesMessage('Go ahead', [{ noteId, writer: 'Mina', anchor, text: 'Larger date' }, { noteId: 'note-2', writer: 'Theo', anchor: null, text: 'Add a test' }]);
+    expect(message).toStartWith('Go ahead\n\nNote from Theo:\nAdd a test\n\nComment on “poster.jpg” in drive://workspace/poster.jpg, at 50% across and 50% down, from Mina: Larger date\n');
+    expect(messageComments(message)).toEqual([{ id: noteCommentId(noteId), anchor, note: 'Larger date', by: 'Mina' }]);
   });
 });
 

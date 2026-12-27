@@ -70,6 +70,7 @@ import { BlockReferences, type BlockReferenceTargets } from './blocks/references
 import { GuideSectionNavigation } from './chat/staging.js';
 import { anchorEntity } from './comments/CommentLayer.js';
 import { DocumentNavigation } from './comments/context.js';
+import { WorkspaceNotes } from './notes-context.js';
 import { OutgoingMessages, useOutbox, type OutboxArrivals, type SentMessage } from './chat/outbox.js';
 import { Toasts, useToasts } from './toasts.js';
 import { GhostGlyph } from './ghost/ghost-parts.js';
@@ -1179,6 +1180,18 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
     shownEntry.current = linkedEntry;
     transcript.jumpToOrdinal(parsed);
   }, [linkedEntry, transcript, transcriptReady]);
+  // A link to a note on a drive file (`?note=<id>`, the notice that the agent answered it) opens the file there, once each
+  // time the address names it.
+  const linkedNote = link?.get('note') ?? null;
+  const shownNote = useRef<string | null>(null);
+  const workspaceNotes = useContext(WorkspaceNotes)?.notes;
+  useEffect(() => {
+    if (!linkedNote) { shownNote.current = null; return; }
+    const anchor = workspaceNotes?.find((note) => note.noteId === linkedNote)?.anchor;
+    if (shownNote.current === linkedNote || anchor?.document.kind !== 'drive') return;
+    shownNote.current = linkedNote;
+    openDocument(anchor);
+  }, [linkedNote, workspaceNotes]);
   const openResource = (request: ViewRequest): void => {
     const parsed = 'uri' in request ? parseResourceUri(request.uri) : null;
     if (parsed?.kind === 'workspace') {

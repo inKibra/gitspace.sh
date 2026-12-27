@@ -458,9 +458,9 @@ export function leaveProjectSettings(projectId: string): void {
   returnFromSettings(shown === null || shown === projectId ? held : null, inspectionUrl(projectId, null));
 }
 
-/** What a link into one workspace asks to see there: a message, a question's card, an Inspector panel, a capture, or one
- * thing alone in a window of its own. */
-const WORKSPACE_LINK_PARAMS = ['entry', 'question', 'panel', 'capture', SHOW_PARAM];
+/** What a link into one workspace asks to see there: a message, a question's card, a note, an Inspector panel, a capture,
+ * or one thing alone in a window of its own. */
+const WORKSPACE_LINK_PARAMS = ['entry', 'question', 'note', 'panel', 'capture', SHOW_PARAM];
 
 /** The address of a project's agent view: one of its workspaces, or the project agent's when `workspaceId` is null. */
 function inspectionUrl(projectId: string, workspaceId: string | null): URL {
@@ -481,6 +481,13 @@ export function selectInspection(projectId: string, workspaceId: string | null):
 export function viewWindowUrl(projectId: string, spaceId: string, shown: Parameters<typeof showParam>[0]): URL {
   const url = inspectionUrl(projectId, spaceId === projectId ? null : spaceId);
   url.searchParams.set(SHOW_PARAM, showParam(shown));
+  return url;
+}
+
+/** The address of a note in a workspace: what it is on opens there, with the note and what was answered beside it. */
+export function workspaceNoteUrl(projectId: string, spaceId: string, noteId: string): URL {
+  const url = inspectionUrl(projectId, spaceId === projectId ? null : spaceId);
+  url.searchParams.set('note', noteId);
   return url;
 }
 

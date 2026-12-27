@@ -11,7 +11,7 @@
 // <writer>" lines. A proposed plan is not staged: its Approve plan answers at once, with the composer's draft as the
 // approval's note (`draft`).
 import { Button } from '@gitspace/ui';
-import { answerShown, answersMessage, commentExcerpt, commentsMessage, notesMessage, type IncludedNote, type SentAnswer, type SentComment, type StagedAnswer } from '@gitspace/protocol-runtime/comments';
+import { answerShown, answersMessage, commentExcerpt, commentsMessage, notesMessage, type CommentAnchor, type IncludedNote, type SentAnswer, type SentComment, type StagedAnswer } from '@gitspace/protocol-runtime/comments';
 import { RuntimeMessageDecisionSchema, type RuntimeMessageDecision } from '@gitspace/protocol-runtime/session-controls';
 import { Annotation, CheckCircle, GitPullRequest, MessageChatCircle, MessageQuestionCircle, StickerSquare, XClose } from '@untitledui/icons';
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ComponentType, type ReactNode, type SVGProps } from 'react';
@@ -48,9 +48,9 @@ export interface StagedBlock {
 /** A staged answer as a send carries it: the answer, and its question's prompt for the message's line. */
 export interface ShownAnswer { prompt: string; sent: SentAnswer }
 
-/** An included note as a send carries it: the note and the text the person sends for it, and its writer and quote for
- * the message's line (`notesMessage`). */
-export interface ShownNote extends IncludedNote { writer: string; quote: string | null }
+/** An included note as a send carries it: the note and the text the person sends for it, its writer, and what it is on
+ * (`notesMessage`). */
+export interface ShownNote extends IncludedNote { writer: string; anchor: CommentAnchor | null }
 
 /** The composer's draft as a card that sends it reads it: its text, and how the composer empties. */
 export interface ComposerDraft { text: string; clear(): void }
@@ -161,7 +161,7 @@ export function ComposerStagingProvider({ children, answers = NO_ANSWERS }: { ch
   // The workspace notes the person included, with the text they send for each, as the send carries them.
   const workspaceNotes = useContext(WorkspaceNotes);
   const included = workspaceNotes?.included ?? NO_NOTES;
-  const notes = useMemo(() => included.map(({ note, writer, text }): ShownNote => ({ noteId: note.noteId, text, writer, quote: note.anchor?.quote ?? null })), [included]);
+  const notes = useMemo(() => included.map(({ note, writer, text }): ShownNote => ({ noteId: note.noteId, text, writer, anchor: note.anchor })), [included]);
   const latestNotes = useRef(notes);
   latestNotes.current = notes;
   const takeBack = workspaceNotes?.takeBack;
@@ -220,7 +220,7 @@ export function ComposerStagingProvider({ children, answers = NO_ANSWERS }: { ch
     ...shown.map(({ prompt, sent }): StagedChip => ({ key: sent.questionId, kind: 'question', label: commentExcerpt(answerShown(sent.answer), 60), detail: `to “${commentExcerpt(prompt, 40)}”`, payload: null })),
     ...comments.map((comment): StagedChip => ({ key: comment.id, kind: 'comment', label: commentExcerpt(comment.note, 60), detail: `on “${commentExcerpt(comment.anchor.quote, 40)}”`, payload: null })),
     ...notes.map((note): StagedChip => ({
-      key: note.noteId, kind: 'note', label: `${note.writer}: ${commentExcerpt(note.text, 60)}`, ...(note.quote ? { detail: `on “${commentExcerpt(note.quote, 40)}”` } : {}), payload: null,
+      key: note.noteId, kind: 'note', label: `${note.writer}: ${commentExcerpt(note.text, 60)}`, ...(note.anchor?.quote ? { detail: `on “${commentExcerpt(note.anchor.quote, 40)}”` } : {}), payload: null,
       ...(setIncludedText ? { edit: { text: note.text, set: (text: string) => setIncludedText(note.noteId, text) } } : {}),
     })),
   ], [staged, shown, comments, notes, setIncludedText]);

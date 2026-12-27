@@ -17,7 +17,7 @@ import type { TranscriptRow } from '@gitspace/blocks';
 import { blockReplies } from '@gitspace/protocol/gitspace-ui';
 import {
   COMMENT_EXACT_MAX, COMMENT_QUOTE_MAX, CommentsDocumentSchema, commentExcerpt, findTextQuote, messageComments, textQuoteAt,
-  type CommentAnchor, type CommentDocument, type CommentLookup, type CommentTarget, type OpenDocumentKind, type SentComment,
+  noteCommentId, type CommentAnchor, type CommentDocument, type CommentLookup, type CommentTarget, type OpenDocumentKind, type SentComment,
 } from '@gitspace/protocol-runtime/comments';
 import type { RuntimeSessionCommand, RuntimeSessionResult } from '@gitspace/protocol-runtime/session-controls';
 import { Badge, Button, useShape } from '@gitspace/ui';
@@ -75,17 +75,19 @@ async function rowText(request: (command: RuntimeSessionCommand) => Promise<Runt
  * (the runtime's lookup, asked again when its revision moves or another drive doc shows), and the loaded rows that take
  * new ones (in the document's comment window). A Goal, Guide or drive doc comment's note and replies are read from the
  * transcript when their messages are not loaded. */
-export function CommentLayerProvider({ conversationId, document, rows, generation = null, request, author = 'You', children }: {
+export function CommentLayerProvider({ conversationId, document, rows, generation = null, request, children }: {
   conversationId: string | undefined;
   document: unknown;
   rows: readonly TranscriptRow[];
   /** The transcript's generation, which reads rows that are not loaded. */
   generation?: string | null;
   request(command: RuntimeSessionCommand): Promise<RuntimeSessionResult>;
-  author?: string;
   children: ReactNode;
 }) {
   const workspaceNotes = useContext(WorkspaceNotes);
+  // Comments are the holders': the viewer's own, unless others hold the workspace.
+  const holder = workspaceNotes?.writing ? workspaceNotes.holders : [];
+  const author = holder.length === 0 ? 'You' : holder.map((principalId) => workspaceNotes?.nameOf(principalId)).join(' or ');
   const parsed = useMemo(() => CommentsDocumentSchema.safeParse(document ?? { staged: [], lookupRevision: 0 }), [document]);
   const staged = parsed.success ? parsed.data.staged : null;
   const revision = parsed.success ? parsed.data.lookupRevision : 0;
@@ -159,7 +161,8 @@ export function CommentLayerProvider({ conversationId, document, rows, generatio
     // that turn's last agent message (the current turn's are in the notes strip).
     const noted = (workspaceNotes?.notes ?? []).flatMap((note): CommentNote[] => {
       if (note.turn === null || note.turn.conversationId !== conversationId) return [];
-      if (note.anchor !== null) return [{ id: note.noteId, anchor: note.anchor, note: note.text, state: 'note', replies: [] }];
+      // A note on a drive file that a holder sent on is a comment from then on, with the agent's answer.
+      if (note.anchor !== null) return sentIds.has(noteCommentId(note.noteId)) ? [] : [{ id: note.noteId, anchor: note.anchor, note: note.text, state: 'note', replies: [] }];
       if (workspaceNotes?.current(note)) return [];
       const turnId = note.turn.turnId;
       const last = rows.findLast((row) => row.turnId === turnId && row.item.type === 'message' && row.item.role === 'assistant');
@@ -420,9 +423,10 @@ function editorStyle({ place, margin }: EditorAt): CSSProperties {
  * input outside itself). */
 export const CommentEditorHost = createContext<HTMLElement | null>(null);
 
-/** A note being written: a small card beside the place it is about, with the quoted text above the box; in a lightbox,
- * in its comment panel. Saving stages it (a workspace note in `note` mode); a refusal shows in the card. */
-function NoteEditor({ quote, label, at, onSave, onCancel }: { quote: string | null; label: string; at: EditorAt; onSave(note: string): Promise<void>; onCancel(): void }) {
+/** A note being written: a small card beside the place it is about, with the quoted text above the box; in a
+ * `CommentEditorHost` it fills the host, and `at` may be null. Saving stages it (a workspace note in `note` mode); a
+ * refusal shows in the card. */
+export function NoteEditor({ quote, label, at, onSave, onCancel }: { quote: string | null; label: string; at: EditorAt | null; onSave(note: string): Promise<void>; onCancel(): void }) {
   const shape = useShape();
   const host = useContext(CommentEditorHost);
   const noting = useContext(CommentLayer)?.mode === 'note';
@@ -438,7 +442,7 @@ function NoteEditor({ quote, label, at, onSave, onCancel }: { quote: string | nu
   };
   return createPortal(<div role="dialog" aria-label={`${noting ? 'Note' : 'Comment'} on ${label}`} data-comment-editor=""
     className={`${shape.container} z-50 flex flex-col gap-2 border border-border bg-background p-2.5 text-left shadow-lg ${host ? 'w-full' : 'w-80 max-w-[calc(100vw-2rem)]'}`}
-    style={host ? undefined : active ? editorStyle(at) : { display: 'none' }}
+    style={host ? undefined : active && at ? editorStyle(at) : { display: 'none' }}
     onKeyDown={(event) => { event.stopPropagation(); if (event.key === 'Escape') onCancel(); if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) save(); }}
     onClick={(event) => event.stopPropagation()}>
     <span className="flex items-center gap-1.5 text-caption font-medium text-muted-foreground"><Annotation width={13} height={13} />{label}</span>
