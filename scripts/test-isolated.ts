@@ -17,12 +17,15 @@
  * Usage: bun scripts/test-isolated.ts pathPrefix [pathPrefix ...]
  */
 
-import { readdirSync, statSync } from 'fs';
+import { mkdirSync, readdirSync, rmSync, statSync } from 'fs';
+import { homedir } from 'os';
 import { join } from 'path';
 
 const roots = process.argv.slice(2);
 if (roots.length === 0) throw new Error('Name the package test directories to run; use bun run test:packages for all packages.');
-const searchRoots = roots;
+// A package's own script names its folder first, so files named after it (`bun run test test/one.test.ts`) are all that runs.
+const named = roots.filter(root => /\.test\.tsx?$/u.test(root));
+const searchRoots = named.length > 0 ? named : roots;
 const CONCURRENCY = Math.max(2, Math.min(8, (navigator.hardwareConcurrency ?? 4) - 1));
 
 function findTests(dir: string, out: string[]): void {
@@ -46,6 +49,26 @@ if (files.length === 0) {
   process.exit(1);
 }
 
+// The tests' home folder: whoever runs them has real logins in theirs (`test-home.ts`). It is not in /tmp, which a
+// workspace's sandbox replaces, and its path is short, for the socket files under it. One whose run was killed goes with
+// the next run.
+const own = homedir(), HOMES = '.gst-';
+for (const name of readdirSync(own).filter(entry => entry.startsWith(HOMES))) {
+  try { process.kill(Number(name.slice(HOMES.length)), 0); }
+  catch (error) { if (error instanceof Error && 'code' in error && error.code === 'ESRCH') rmSync(join(own, name), { recursive: true, force: true }); }
+}
+const home = join(own, `${HOMES}${process.pid}`);
+mkdirSync(home, { mode: 0o700 });
+function removeHome(): void { rmSync(home, { recursive: true, force: true, maxRetries: 3 }); }
+const env = {
+  ...process.env, HOME: home, GITSPACE_TEST_HOME: home,
+  // Programs GitSpace downloads, which hold nothing of anybody's.
+  GITSPACE_NATIVE_CACHE: process.env.GITSPACE_NATIVE_CACHE ?? join(own, '.cache/gitspace/native'),
+  GITSPACE_CONTAINER_PROGRAMS: process.env.GITSPACE_CONTAINER_PROGRAMS ?? join(own, '.cache/gitspace/container-programs'),
+};
+const running = new Set<{ kill(): void }>();
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.once(signal, () => { for (const proc of running) proc.kill(); removeHome(); process.exit(1); });
+
 console.log(`Running ${files.length} test files in isolated processes (concurrency ${CONCURRENCY})…\n`);
 
 const failed: string[] = [];
@@ -55,8 +78,11 @@ async function runOne(file: string): Promise<void> {
   const proc = Bun.spawn(['bun', 'test', file], {
     stdout: 'pipe',
     stderr: 'pipe',
+    env,
   });
+  running.add(proc);
   const code = await proc.exited;
+  running.delete(proc);
   done += 1;
   const tag = `[${done}/${files.length}]`;
   if (code === 0) {
@@ -83,6 +109,7 @@ await Promise.all(
   }),
 );
 
+removeHome();
 console.log(`\n${failed.length === 0 ? '\x1b[32m' : '\x1b[31m'}${files.length - failed.length}/${files.length} files passed\x1b[0m`);
 if (failed.length > 0) {
   console.log('\nFailed files:');

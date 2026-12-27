@@ -162,12 +162,13 @@ describe.skipIf(sandboxLevel(measured) !== 'full').each(levels)('project homes, 
     await m.workspace('one');
     await m.run('one', 'echo theirs > ~/note');
     m.account.secrets = { PACKAGE_TOKEN: 'tok-9f3b6c1d' };
-    m.account.body = `cat ${m.home('one')}/note ${homedir()}/.bashrc; ls ${homedir()}/.ssh && echo LISTED; env | cut -d= -f1 | grep -E 'GATEWAY|OIDC|GH_|SSH' ; echo "token $PACKAGE_TOKEN"; echo kept > ~/kept`;
+    await writeFile(join(m.root, 'login'), 'maya-login');
+    m.account.body = `cat ${m.home('one')}/note ${m.root}/login; env | cut -d= -f1 | grep -E 'GATEWAY|OIDC|GH_|SSH' ; echo "token $PACKAGE_TOKEN"; echo kept > ~/kept`;
     await m.homes.keep(PROJECT);
     const { result, exitCode } = m.account.ends[0] ?? {};
     expect(exitCode).toBe(0);
     expect(result?.output).not.toContain('theirs');
-    expect(result?.output).not.toContain('LISTED');
+    expect(result?.output).not.toContain('maya-login');
     expect(result?.output).not.toMatch(/GATEWAY|OIDC|GH_|SSH/u);
     expect(result?.output).toContain('token [redacted]');
     expect(result?.made?.files).toBe(1);

@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm, symlink } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { RuntimeAttachmentSchema, RuntimeToolDispatchSchema } from '@gitspace/protocol-runtime';
@@ -49,7 +49,8 @@ test('no absolute path outside /tmp, and no /tmp symlink leading out of it, reac
   const work = await scratch('gitspace-agent-scratch-');
   const outside = await scratch('.gitspace-outside-tmp-', homedir());
   await symlink(outside, join(work, 'escape'));
-  await expect(run(checkout, 'read', { path: join(homedir(), '.bashrc') })).rejects.toThrow('Absolute paths must be inside /tmp');
+  await writeFile(join(outside, 'notes.txt'), 'mina-notes');
+  await expect(run(checkout, 'read', { path: join(outside, 'notes.txt') })).rejects.toThrow('Absolute paths must be inside /tmp');
   await expect(run(checkout, 'write', { path: '/tmp/../etc/gitspace-escape', content: 'x' })).rejects.toThrow('Absolute paths must be inside /tmp');
   await expect(run(checkout, 'write', { path: join(work, 'escape', 'planted.txt'), content: 'x' })).rejects.toThrow('leads outside /tmp');
   await expect(run(checkout, 'write', { path: '../outside.txt', content: 'x' })).rejects.toThrow('../outside.txt leads outside');

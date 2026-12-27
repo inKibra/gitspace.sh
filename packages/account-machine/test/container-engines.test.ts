@@ -84,7 +84,7 @@ describe.skipIf(!possible || !required)('a project’s container engine', () => 
   const eventually = async (what: () => Promise<boolean>) => { for (let tries = 0; tries < 240 && !await what(); tries++) await Bun.sleep(500); return what(); };
 
   beforeAll(async () => {
-    programs = installContainerPrograms(join(homedir(), '.cache/gitspace/container-programs'));
+    programs = installContainerPrograms(process.env.GITSPACE_CONTAINER_PROGRAMS ?? join(homedir(), '.cache/gitspace/container-programs'));
     engines = make();
     await engines.look();
     await fixture.open();
@@ -109,12 +109,13 @@ describe.skipIf(!possible || !required)('a project’s container engine', () => 
   }, 3 * MINUTES);
 
   test('a container with every right finds no other project, login, key or program of the computer', async () => {
+    await writeFile(join(homedir(), 'mayas-login'), 'maya-login');
     const { output } = await engineRoot([
-      `cat ${secret}`, `ls -a ${homedir()}`, `ls ${state} ${join(state, 'executor')}`, 'ps -eo comm', `find / -name 'control.sock' -o -name '.ssh' -o -name 'attempts.sqlite' 2>/dev/null`,
+      `cat ${secret}`, `cat ${homedir()}/mayas-login`, `ls ${state} ${join(state, 'executor')}`, 'ps -eo comm', `find / -name 'control.sock' -o -name 'mayas-login' -o -name 'attempts.sqlite' 2>/dev/null`,
       'mount -t ext4 /dev/vda1 /mnt', 'mknod /run/disk b 253 0', 'mount -t devtmpfs none /run && ls /run/kmsg', 'echo x > /proc/sys/kernel/core_pattern', 'echo h > /proc/sysrq-trigger',
     ].join('; '));
     expect(output).not.toContain('prices of ledger');
-    expect(output).not.toMatch(/control\.sock|\.ssh|attempts\.sqlite|team-ssh-key|bun test/u);
+    expect(output).not.toMatch(/control\.sock|mayas-login|attempts\.sqlite|team-ssh-key|bun test/u);
     expect(output).toMatch(/^dockerd$/mu);
     expect(output.match(/can't open|cannot access|No such file/gu)?.length).toBeGreaterThanOrEqual(2);
     expect(output).toMatch(/core_pattern: Permission denied/u);

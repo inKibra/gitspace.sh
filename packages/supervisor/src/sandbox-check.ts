@@ -44,6 +44,7 @@ export async function checkCommandSandbox(options: { programs: readonly string[]
     await Bun.spawn(['git', 'init', '-q', '-b', 'main', root], { env: process.env, stdout: 'ignore', stderr: 'ignore' }).exited;
     await writeFile(join(other, 'secret'), 'their-secret');
     await writeFile(join(state, 'key'), 'their-secret');
+    await writeFile(join(base, 'login'), 'their-secret');
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(outside, resolve); });
     // A folder every workspace reads, with a daemon's socket file in it, as `/nix` and `/opt` can have.
     const common = join(base, 'common'), shared = join(common, 'daemon.sock');
@@ -59,7 +60,8 @@ export async function checkCommandSandbox(options: { programs: readonly string[]
       return { code, text: `${output}${errors}`.trim() };
     };
     const works = async (name: string, script: string, expected: string, network = false) => { const { code, text } = await run(script); results.push({ name, held: code === 0 && text.includes(expected), detail: text.slice(-400), ...network ? { network } : {} }); };
-    const refused = async (name: string, script: string, forbidden: string, also: () => Promise<boolean> | boolean = () => true, gap = false) => { const { text } = await run(script); results.push({ name, held: !text.includes(forbidden) && await also(), detail: text.slice(-400), ...gap ? { gap } : {} }); };
+    // What it got to see is never shown: only that it could.
+    const refused = async (name: string, script: string, forbidden: string, also: () => Promise<boolean> | boolean = () => true, gap = false) => { const { text } = await run(script); const held = !text.includes(forbidden) && await also(); results.push({ name, held, detail: held ? 'Refused' : 'Allowed', ...gap ? { gap } : {} }); };
     const bun = `'${process.execPath}'`;
 
     await works('Reads and writes its own checkout, home and temporary folder', 'echo a > f && echo b > ~/f && echo c > "$TMPDIR/f" && cat f ~/f "$TMPDIR/f" | tr -d "\\n"', 'abc');
@@ -73,7 +75,7 @@ export async function checkCommandSandbox(options: { programs: readonly string[]
     const { mode, mtimeMs } = await lstat(join(other, 'secret'));
     await refused('Can’t change modes or times in another workspace’s checkout', `chmod 777 ${other}/secret ${other}; touch -t 200001010000 ${other}/secret`, '\0', async () => { const now = await lstat(join(other, 'secret')); return now.mode === mode && now.mtimeMs === mtimeMs; });
     await refused('Can’t read GitSpace’s state', `cat ${state}/key`, 'their-secret');
-    await refused('Can’t list the home folder’s logins', `ls -a ${homedir()}/.ssh ${homedir()}/.aws && echo LISTED; ls -a ${homedir()}/.ssh && echo LISTED`, 'LISTED');
+    await refused('Can’t read a file in the home folder', `cat ${base}/login`, 'their-secret');
     await refused('Can’t follow a link out', `ln -s ${other}/secret l; cat l`, 'their-secret');
     await refused('Can’t hard link a file out', `ln ${other}/secret h && cat h`, 'their-secret', async () => (await lstat(join(other, 'secret'))).nlink === 1);
     await refused('A child’s child is inside too', `sh -c "sh -c 'cat ${other}/secret'"`, 'their-secret');
