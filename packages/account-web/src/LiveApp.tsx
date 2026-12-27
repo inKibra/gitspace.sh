@@ -81,10 +81,7 @@ import { RevokeCredentialDialog, type RevokeTarget } from './settings/team-flows
 import { refusalOf } from './settings/team-kit.js';
 import { accountLiveKey, workspaceLiveKey } from '@gitspace/protocol/live-notice';
 import { ProjectGraphsContext, useProjectGraphs } from './sidebar/project-graph.js';
-import { BoardBesideContext } from './board/beside.js';
-import { closeBeside, foldBoard } from './board/location.js';
-import { PhoneBoardBar } from './board/WaitsBar.js';
-import { WaitsProvider } from './board/WaitsProvider.js';
+import { LinePartContext, LineWorkspaceContext, type LinePart } from './inbox/line-part.js';
 import { InboxProvider } from './inbox/index.js';
 import { StackToasts } from './sidebar/stack-toast.js';
 import { RuntimeWorkspace, type RuntimeInspectorContext } from './RuntimeWorkspace.js';
@@ -590,9 +587,7 @@ function AccountFrame({ children }: { children: ReactNode }) {
   const projectValues = useMemo(() => retainedProjects ?? [], [retainedProjects]);
   const { directory, acceptRuntime } = useWorkspaceProjection(projectValues);
   // A link naming the project's own id as its workspace opens the base space, which the shell selects as null.
-  const live = (route === 'agent' || route === 'board') && runtimeSidebar?.selected?.projectId === projectId && runtimeSidebar.selected.workspaceId === (workspaceId === projectId ? null : workspaceId) ? runtimeSidebar : null;
-  // The workspace beside the board: its header's sidebar toggle folds the board, its ✕ leaves the whole board.
-  const beside = useMemo(() => route === 'board' && projectId ? { onFold: () => foldBoard(null), onClose: closeBeside } : null, [route, projectId]);
+  const live = route === 'agent' && runtimeSidebar?.selected?.projectId === projectId && runtimeSidebar.selected.workspaceId === (workspaceId === projectId ? null : workspaceId) ? runtimeSidebar : null;
   const operations = useAccountOperations();
   const graphProjects = useMemo(() => projectValues.filter((project) => project.lifecycle !== 'archived' && project.lifecycle !== 'deleting'), [projectValues]);
   const directoryWorkspaces = useAccountDirectorySnapshot().value?.workspaces;
@@ -673,12 +668,12 @@ function AccountFrame({ children }: { children: ReactNode }) {
   }, [viewer, directoryProjects]);
   const projectAllows = useCallback((permittedId: string, action: ProjectAction) => directoryProjects?.find((candidate) => candidate.id === permittedId)?.viewerRole?.allowed.includes(action) ?? true, [directoryProjects]);
   useEffect(watchFrontend, []);
-  return <PersonalStarsProvider><RecentSessionsProvider><PhasePermissionContext.Provider value={phasePermissionRefusal}><ProjectPermissionContext.Provider value={projectAllows}><AccountWorkActionsContext.Provider value={actions}><OpenCreateWorkspaceContext.Provider value={openCreateWorkspace}><AccountSidebarContext.Provider value={setRuntimeSidebar}><AccountDirectoryContext.Provider value={accountDirectory}><ProjectGraphsContext.Provider value={graphs}><BoardBesideContext.Provider value={beside}><HandleProvider><InboxProvider><StackToasts>
+  return <PersonalStarsProvider><RecentSessionsProvider><PhasePermissionContext.Provider value={phasePermissionRefusal}><ProjectPermissionContext.Provider value={projectAllows}><AccountWorkActionsContext.Provider value={actions}><OpenCreateWorkspaceContext.Provider value={openCreateWorkspace}><AccountSidebarContext.Provider value={setRuntimeSidebar}><AccountDirectoryContext.Provider value={accountDirectory}><ProjectGraphsContext.Provider value={graphs}><LineWorkspaceContext.Provider value={lineWorkspace}><HandleProvider><InboxProvider><StackToasts>
     {graphReaders}
     {/* Settings covers the frame, which stays mounted and quiet under it, as a hidden pane does. */}
-    <PaneContext.Provider value={fullPage ? COVERED_FRAME : null}><RegionShown.Provider value={!fullPage}><WaitsProvider location={location} onBoard={route === 'board'}><SidebarProvider className={fullPage ? 'hidden' : 'gitspace-shell'} inert={fullPage} shortcut={fullPage ? null : undefined} persist={false} width="19rem">
+    <PaneContext.Provider value={fullPage ? COVERED_FRAME : null}><RegionShown.Provider value={!fullPage}><SidebarProvider className={fullPage ? 'hidden' : 'gitspace-shell'} inert={fullPage} shortcut={fullPage ? null : undefined} persist={false} width="19rem">
       <ChatterVolumesProvider projectIds={sidebarProjects.map((project) => project.id)}>
-      <AppSidebar {...(live ?? globalSidebar)} view={frameView} onView={navigate} selected={(route === 'agent' || route === 'board') && projectId ? { projectId, workspaceId } : null} projects={sidebarProjects} machines={(machineValues ?? []).filter((machine) => machine.state === 'online' && machine.rpcEndpoint !== null).map(({ id, label }) => ({ id, label }))} onSelectProject={(id) => selectInspection(id, null)} onSelectWorkspace={(workspace) => selectInspection(workspace.projectId, workspace.id)} onOpenCommandK={() => setCommandKOpen(true)} onOpenSettings={(page) => navigateProductUrl(settingsUrl(page ?? null))}
+      <AppSidebar {...(live ?? globalSidebar)} view={frameView} onView={navigate} selected={route === 'agent' && projectId ? { projectId, workspaceId } : null} projects={sidebarProjects} machines={(machineValues ?? []).filter((machine) => machine.state === 'online' && machine.rpcEndpoint !== null).map(({ id, label }) => ({ id, label }))} onSelectProject={(id) => selectInspection(id, null)} onSelectWorkspace={(workspace) => selectInspection(workspace.projectId, workspace.id)} onOpenCommandK={() => setCommandKOpen(true)} onOpenSettings={(page) => navigateProductUrl(settingsUrl(page ?? null))}
         releasePendingSpaceId={releasePendingSpaceId}
         onReleaseMachines={async (spaceId) => {
           if (releasePendingSpaceId) return;
@@ -700,10 +695,9 @@ function AccountFrame({ children }: { children: ReactNode }) {
         onUndoStackChange={undoStackChange}
       />
       </ChatterVolumesProvider>
-      {/* The whole board leaves no room beside it: the page shows only with a workspace open beside the board. */}
-      <SidebarInset className={`min-w-0 overflow-hidden ${route === 'board' && !projectId ? 'hidden' : ''}`}>
+      {/* The board and the Inbox have the whole page. */}
+      <SidebarInset className={`min-w-0 overflow-hidden ${route === 'board' || route === 'inbox' ? 'hidden' : ''}`}>
         {!live ? <SidebarInsetTopbar><nav aria-label="Location" className="min-w-0"><span aria-current="page" className="truncate text-body font-medium">{frameView === 'agent' || frameView === 'board' ? projectValues.find((project) => project.id === projectId)?.name ?? 'Your account' : PRODUCT_ROUTE_LABELS[frameView]}</span></nav></SidebarInsetTopbar> : null}
-        {route === 'board' ? <PhoneBoardBar /> : null}
         <KeptWorkspaces />
         {fullPage ? null : <>{children}{lfsTransition.dialog}</>}
       </SidebarInset>
@@ -715,7 +709,7 @@ function AccountFrame({ children }: { children: ReactNode }) {
         finally { createPendingRef.current = false; setCreatePending(false); }
       }} />
       <GhostLayer onOpenWorkspace={selectInspection} />
-    </SidebarProvider></WaitsProvider></RegionShown.Provider></PaneContext.Provider>
+    </SidebarProvider></RegionShown.Provider></PaneContext.Provider>
     {fullPage ? <div className="gitspace-shell flex">{children}{lfsTransition.dialog}</div> : null}
     <CommandKModal
       open={commandKOpen}
@@ -728,7 +722,7 @@ function AccountFrame({ children }: { children: ReactNode }) {
       onNavigateView={navigate}
       onOpenSettings={(page) => navigateProductUrl(settingsUrl(page ?? null))}
     />
-  </StackToasts></InboxProvider></HandleProvider></BoardBesideContext.Provider></ProjectGraphsContext.Provider></AccountDirectoryContext.Provider></AccountSidebarContext.Provider></OpenCreateWorkspaceContext.Provider></AccountWorkActionsContext.Provider></ProjectPermissionContext.Provider></PhasePermissionContext.Provider></RecentSessionsProvider></PersonalStarsProvider>;
+  </StackToasts></InboxProvider></HandleProvider></LineWorkspaceContext.Provider></ProjectGraphsContext.Provider></AccountDirectoryContext.Provider></AccountSidebarContext.Provider></OpenCreateWorkspaceContext.Provider></AccountWorkActionsContext.Provider></ProjectPermissionContext.Provider></PhasePermissionContext.Provider></RecentSessionsProvider></PersonalStarsProvider>;
 }
 
 const noopSetSidebar: NonNullable<ContextType<typeof AccountSidebarContext>> = () => {};
@@ -765,7 +759,7 @@ function KeptWorkspaces() {
   const workspaceId = named === projectId ? null : named;
   const { failure, missing } = useProjectListing(projectId);
   const route = productRouteFromLocation(location);
-  const open = projectId !== '' && (route === 'agent' || route === 'board') && failure === null && !missing
+  const open = projectId !== '' && route === 'agent' && failure === null && !missing
     && location.searchParams.get('mode') !== 'onboarding' && settings?.onboardingComplete !== false;
   const panes = useKeptPanes(open ? { projectId, workspaceId } : null, (pane) => {
     const project = account?.projects.find((candidate) => candidate.id === pane.projectId);
@@ -815,6 +809,15 @@ const WorkspacePane = memo(function WorkspacePane({ projectId, workspaceId, sear
     </AccountSidebarContext.Provider></RegionShown.Provider></PaneContext.Provider>
   </div>;
 });
+
+/** A workspace opened in a line of the Inbox: its own page, which shows only the part that waits (`LinePartContext`). */
+function LineWorkspace({ projectId, workspaceId, part }: { projectId: string; workspaceId: string; part: LinePart }) {
+  const root = useRef<HTMLDivElement>(null), pane = useMemo(() => ({ search: '', root }), []);
+  return <div ref={root} data-line-workspace={workspaceId}><PaneContext.Provider value={pane}><AccountSidebarContext.Provider value={noopSetSidebar}><LinePartContext.Provider value={part}>
+    <RuntimeWorkspace projectId={projectId} workspaceId={workspaceId} onOpenSettings={(page) => navigateProductUrl(settingsUrl(page ?? null))} onSelectProject={(id) => selectInspection(id, null)} onSelectWorkspace={(id) => selectInspection(projectId, id)} renderInspector={(context) => <RuntimeInspector context={context} />} />
+  </LinePartContext.Provider></AccountSidebarContext.Provider></PaneContext.Provider></div>;
+}
+const lineWorkspace = (props: Parameters<typeof LineWorkspace>[0]) => <LineWorkspace key={props.workspaceId} {...props} />;
 
 /** The Inspector of the open workspace, as the principal this browser acts as reviews it. */
 export function RuntimeInspector({ context }: { context: RuntimeInspectorContext }) {
@@ -1653,7 +1656,7 @@ function AccountProductRoute() {
   useEffect(() => liveNotices.reportWhere(shownWorkspace), [shownWorkspace]);
   const page = projectSettings ? <AccountProjectSettings projectId={projectSettings.projectId} page={projectSettings.page} atMenu={settingsAtMenu(location)} />
     : route === 'projects' ? <AccountWork />
-      : route === 'board' ? location.searchParams.has('project') ? <GitSpaceProduct /> : null
+      : route === 'board' || route === 'inbox' ? null
       : route === 'people' ? <AccountPeople />
       : route === 'machines' ? <AccountMachines />
       : route === 'browsers' ? <AccountBrowsers />

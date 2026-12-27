@@ -37,7 +37,7 @@ const snapshotOf = (more: { online?: boolean; status?: 'idle' | 'running' } = {}
   attachments: more.online === undefined ? [] : [{ projectId, workspaceId, attachmentId: 'at-1', machineId, generation: 1, checkout: { kind: 'shared', branch: 'main' }, state: 'ready', capabilities: ['service'], updatedAt: stamp, online: more.online }],
 });
 const inbox = (items: readonly WaitingItem[]): InboxSources => {
-  const row: WorkspaceStatusRow = { projectId, workspaceId, status: emptyWorkspaceStatus, preview: null, waiting: { items: [...items], more: 0 }, goal: null, since: null, holders: ['maya'] };
+  const row: WorkspaceStatusRow = { projectId, workspaceId, status: emptyWorkspaceStatus, preview: null, waiting: { items: [...items], more: 0 }, goal: null, asked: null, guide: null, since: null, holders: ['maya'] };
   return { rows: [row], directory: null, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: 'maya', managesStorage: true, sponsors: new Map(), waits: null, reviews: [], needsYou: { items: [], notices: [], settings: [], unread: [] } };
 };
 const setupFailed: WaitingItem = { kind: 'setup-failed', key: 'setup', since: stamp, title: 'Oven sensors', characters: 12, machineId, phase: 'checks', runId: null, lastLine: 'fnm: command not found' };

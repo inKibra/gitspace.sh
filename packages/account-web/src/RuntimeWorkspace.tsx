@@ -51,7 +51,6 @@ import { useLiveChanges } from './live-notices.js';
 import { useEventRefresh, useProjectChanges } from './SynchronizationProvider.js';
 import { RepositoryAccessCard, useRepositoryBridgeToasts } from './GitHubAccess.js';
 import { useToasts } from './toasts.js';
-import { TookMessageContext } from './board/waits-context.js';
 import { operationActive, OperationStatusLine } from './OperationProgress.js';
 import { copyProjectInAndAttach, startProjectGitHubInstall, updateProjectBase } from './project-origin.js';
 import { useKeptWords } from './useKeptWords.js';
@@ -187,15 +186,11 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, inspectionSaved = 
   const failureId = conversation?.messages.findLast(message => message.role === 'user' || message.role === 'assistant')?.id;
   const session = useCloudSessionControls(snapshot, conversationId);
   const value = session.result?.control;
-  const tookMessage = useContext(TookMessageContext);
   const { take, free } = useTakeFree(snapshot.workspaceId);
   const run: typeof session.run = async (...sent) => {
     const [{ type }] = sent, starts = type === 'prompt' || type === 'resume' || type === 'continue';
     if (starts) await take?.();
-    const result = await session.run(...sent);
-    // What sets the agent going again: the Board opens the next workspace that waits.
-    if (starts) tookMessage(snapshot.workspaceId);
-    return result;
+    return session.run(...sent);
   };
   const inference = useInference();
   const deployment = useResultQuery(rpcClient.deployment.status, {}, { enabled: inspection.project.role === 'gitspace-source' });
@@ -338,8 +333,7 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, inspectionSaved = 
       await take?.();
       const response = await rpcClient.runtime.answer({ ...identity, questionId, answer });
       if (response.status === 'error') throw response.error;
-      tookMessage(identity.workspaceId);
-    } }), [snapshot.questions, sessionCommand, identity, tookMessage, take]);
+    } }), [snapshot.questions, sessionCommand, identity, take]);
   const servicesBridge = useMemo<WorkspaceServicesBridge>(() => {
     type ListedMachine = Extract<RuntimeServiceResult, { op: 'list' }>['machines'][number];
     const flatten = (machines: readonly ListedMachine[]): WorkspaceServiceRecord[] =>

@@ -1,3 +1,4 @@
+import { WORKSPACE_WORDS_MAX } from '@gitspace/protocol/account-directory';
 import { accountObject } from './account-objects.js';
 import { attributedPrincipals, authorPrincipals } from './device-authority.js';
 import {
@@ -706,6 +707,7 @@ export class SpaceContextDO extends BudgetedDurableObject {
         this.ctx.storage.sql.exec('INSERT INTO inspector_guide_sections (revision, section_id, ordinal, value_json) VALUES (?, ?, ?, ?)', revision, section.id, ordinal, JSON.stringify(section));
       }
       this.bump();
+      this.ctx.waitUntil(this.reportGuide(identity, parsed.guide.title));
       return this.readChangeGuide(identity, fold)!;
     });
   }
@@ -1177,6 +1179,13 @@ export class SpaceContextDO extends BudgetedDurableObject {
     const head = goal ? { title: goal.title.slice(lead?.[0].length ?? 0).slice(0, 120), emoji: lead?.[1] ?? null, met: counts.met ?? 0, total: counts.total } : null;
     try { await acrossRelease(() => accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).setWorkspaceGoal({ projectId: identity.projectId, workspaceId: identity.spaceId, goal: head })); }
     catch (error) { console.error(JSON.stringify({ event: 'workspace_goal_report_failed', workspaceId: identity.spaceId, error: error instanceof Error ? error.message : String(error) })); }
+  }
+
+  /** Sends the Review Guide's title to the account's index, where the Inbox names the review by it. A failed send is only
+   * logged: the next revision sends it again. */
+  private async reportGuide(identity: InspectorIdentity, title: string): Promise<void> {
+    try { await acrossRelease(() => accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).setWorkspaceGuide({ projectId: identity.projectId, workspaceId: identity.spaceId, title: title.slice(0, WORKSPACE_WORDS_MAX) })); }
+    catch (error) { console.error(JSON.stringify({ event: 'workspace_guide_report_failed', workspaceId: identity.spaceId, error: error instanceof Error ? error.message : String(error) })); }
   }
 
   private journalRecord(identity: InspectorIdentity, row: JournalRow): JournalEntryView {

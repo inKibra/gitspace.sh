@@ -55,7 +55,8 @@ const PHASE_BADGE: Record<string, string> = {
 };
 
 const QUICK_VIEWS: ReadonlyArray<{ id: string; label: string; keywords: string; view: AppView | 'settings' }> = [
-  { id: 'view:board', label: 'Board', keywords: 'board inbox overview kanban', view: 'board' },
+  { id: 'view:inbox', label: 'Inbox', keywords: 'inbox questions reviews approvals waiting', view: 'inbox' },
+  { id: 'view:board', label: 'Board', keywords: 'board overview kanban', view: 'board' },
   { id: 'view:automations', label: 'Automations', keywords: 'automations github webhooks triggers', view: 'automations' },
   { id: 'view:machines', label: 'Machines', keywords: 'machines ec2 cloud sandbox', view: 'machines' },
   { id: 'view:settings', label: 'Settings', keywords: 'settings profile slack team inference', view: 'settings' },

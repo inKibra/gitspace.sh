@@ -23,7 +23,7 @@ let watched: ViewRequest[];
 beforeEach(() => { container = document.createElement('div'); document.body.append(container); root = createRoot(container); requested = []; watched = []; });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); });
 async function render(questions: RuntimeQuestion[]) {
-  const cards: QuestionCards = { questions, async request(command) { requested.push(command); return { control }; }, async answer() { throw new Error('A take-over card has no lifecycle answer'); } };
+  const cards: QuestionCards = { questions, async request(command) { if (command.type !== 'browserPreview') requested.push(command); return { control }; }, async answer() { throw new Error('A take-over card has no lifecycle answer'); } };
   await act(async () => root.render(<ResourceNavigation.Provider value={(request) => { watched.push(request); }}><QuestionCardsContext.Provider value={cards}><TranscriptItemView item={block} active /></QuestionCardsContext.Provider></ResourceNavigation.Provider>));
 }
 function buttons(): string[] { return [...container.querySelectorAll('button')].map(button => button.textContent?.trim() ?? ''); }
@@ -34,6 +34,7 @@ async function click(text: string) {
 }
 
 it('shows why the agent asks, the browser and the tab; Take over on Chrome takes the tab and brings it to the front', async () => {
+  // The picture of the tab is asked for apart from what a click asks.
   await render([question(chrome)]);
   expect(container.querySelector('section')?.getAttribute('aria-label')).toBe('Take over · Studio desktop');
   expect(container.textContent).toContain('Sign in to GitHub; I cannot enter your password.');

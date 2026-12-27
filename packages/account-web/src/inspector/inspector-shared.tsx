@@ -35,8 +35,9 @@ export function diffIdentities(diff: RepositoryDiffView, path: string): Record<'
 }
 export const RuntimeAvailability = createContext(true);
 /** The pane the Inspector is mounted in: beside the conversation, or at full width in its place; and the room its viewer
- * has, up to the whole window. Absent where the Inspector has no conversation to replace. */
-export const InspectorLayout = createContext<{ full: boolean; onFull(full: boolean): void; room: ViewerRoom } | null>(null);
+ * has, up to the whole window. `alone`: the one part it shows, without its tabs, in a line of the Inbox. Absent where
+ * the Inspector has no conversation to replace. */
+export const InspectorLayout = createContext<{ full: boolean; onFull(full: boolean): void; room: ViewerRoom; alone?: 'guide' | 'files' | 'environment' } | null>(null);
 export const openWorkspaceFirst = 'Open this workspace on a machine first';
 export const repositoryModes: ReadonlyArray<{ id: RepositoryMode; label: string }> = [
   { id: 'current', label: 'Current files' },
