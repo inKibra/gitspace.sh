@@ -47,7 +47,8 @@ class Artifacts {
     this.code = new ArtifactsCodeStore({ get: () => this.ask('open', () => repo), create: unsupported, import: unsupported, delete: unsupported, list: unsupported });
   }
 
-  private version(name: string, notes: string, checkpointRef: string): RuntimeGitCheckpoint {
+  /** A version or snapshot whose `notes/1.txt` holds `notes`, not committed by anybody, with commits of its own. */
+  version(name: string, notes: string, checkpointRef: string): RuntimeGitCheckpoint {
     const commit = (part: string, of: string) => { this.commits.set(oid(part), { treeHash: of, committedAt: 1_700_000_000 }); return oid(part); };
     const committed = this.tree('one'), files = this.tree(notes);
     return {
@@ -83,11 +84,11 @@ class Artifacts {
     return this.ask('write: send', () => { this.refs.set(ref, to); return new Response(`${packet('unpack ok\n')}${packet(`ok ${CHECKPOINT}\n`)}0000`); });
   }
 
-  /** Saves the machine's snapshot as the workspace does, noting the waits. */
-  async save() {
+  /** Saves the machine's snapshot `machine` after the version `previous` as the workspace does, noting the waits. */
+  async save(previous = this.cloud, machine = this.machine) {
     const request = spyOn(globalThis, 'fetch').mockImplementation(Object.assign((...call: Parameters<typeof fetch>) => this.push(...call), { preconnect: fetch.preconnect }));
     this.waits.length = 0;
-    try { return await this.code.mergeSnapshot({ repository: 'work', workspaceId: 'work', previous: this.cloud, base: this.cloud, machine: this.machine }); }
+    try { return await this.code.mergeSnapshot({ repository: 'work', workspaceId: 'work', previous, base: previous, machine }); }
     finally { request.mockRestore(); }
   }
 }
@@ -99,13 +100,23 @@ test('a save of one changed file waits for Artifacts this often, however many fo
     expect(artifacts.refs.get(CHECKPOINT)).toBe(saved.value.worktreeCommit);
     expect(artifacts.waits).toEqual([
       ['open'],
-      // Whether the snapshot arrived, and what the merge reads first.
+      // Whether the snapshot arrived, what the merge reads first, and the version before.
       ['commit'],
       ['folder'], ['folder'], ['file'],
-      ['commit'], ['commit'],
       ['address', 'token'], ['write: state'], ['write: send'], ['revoke'],
     ]);
   }
+});
+
+test('a save after a version that Artifacts no longer has as its newest is refused, though the workspace kept that version', async () => {
+  const artifacts = new Artifacts(), first = await artifacts.save();
+  if (first.isErr()) throw first.error;
+  const elsewhere = oid('moved by somebody else');
+  artifacts.refs.set(CHECKPOINT, elsewhere);
+  const saved = await artifacts.save(first.value, artifacts.version('later', 'three', 'refs/gitspace/spaces/machine/snapshot'));
+  expect(saved.isErr() && saved.error.message).toContain(`Snapshot conflict: checkpoint ref has advanced (${CHECKPOINT} is at ${elsewhere}; this write starts from ${first.value.worktreeCommit}`);
+  expect(artifacts.waits.flat()).not.toContain('write: send');
+  expect(artifacts.refs.get(CHECKPOINT)).toBe(elsewhere);
 });
 
 test('nothing is written of a snapshot any of whose commits did not arrive', async () => {

@@ -204,6 +204,11 @@ export class ArtifactsCodeStore {
   /** With `storage`, a workspace object's, those objects outlive its sleep. */
   constructor(private readonly binding: Artifacts, private readonly storage?: Pick<DurableObjectStorage, 'sql'>) {}
 
+  private objectsOf(repository: string): SnapshotObjects {
+    if (this.written?.repository !== repository) this.written = { repository, objects: new SnapshotObjects(this.storage ? { storage: this.storage, repository } : undefined) };
+    return this.written.objects;
+  }
+
   async writeSnapshot(input: WriteSnapshotInput & Partial<SaveSteps>) {
     const waiting: SaveSteps['waiting'] = input.waiting ?? (call => call());
     const opened = await Result.tryPromise({
@@ -213,8 +218,7 @@ export class ArtifactsCodeStore {
     if (opened.isErr()) return opened;
     input.mark?.('open');
     const repo = opened.value;
-    if (this.written?.repository !== input.repository) this.written = { repository: input.repository, objects: new SnapshotObjects(this.storage ? { storage: this.storage, repository: input.repository } : undefined) };
-    try { return await writeArtifactsSnapshot(timedRepository(repo, waiting), { ...input, objects: this.written.objects }, (url, init) => waiting(() => fetch(url, init))); }
+    try { return await writeArtifactsSnapshot(timedRepository(repo, waiting), { ...input, objects: this.objectsOf(input.repository) }, (url, init) => waiting(() => fetch(url, init))); }
     finally { await waiting(() => disposeArtifactsRepository(repo)); input.mark?.('dispose'); }
   }
 
@@ -223,7 +227,7 @@ export class ArtifactsCodeStore {
     const opened = await Result.tryPromise({ try: () => waiting(() => this.binding.get(repositorySchema.parse(input.repository))), catch: error => new ArtifactsSnapshotError({ operation: 'openRepository', certainty: 'not-published', message: String(error) }) });
     if (opened.isErr()) return opened;
     input.mark?.('open');
-    const repo = opened.value;
+    const repo = opened.value, objects = this.objectsOf(input.repository);
     try {
       const paced = timedRepository(pacedRepository(repo), waiting);
       const plan = await Result.tryPromise({
@@ -234,9 +238,14 @@ export class ArtifactsCodeStore {
           const arrived = Promise.all([...new Set([indexCommit, trackedWorktreeCommit, worktreeCommit, ...(headCommit === null ? [] : [headCommit])])].map(async commit => {
             if (!await paced.readCommit(commit)) throw new Error('Checkpoint commit was not published');
           }));
+          // What the version is written after. Kept from when it was written or read, unless this workspace never did.
+          const before = Promise.all([input.previous.worktreeCommit, input.previous.trackedWorktreeCommit].map(async commit => {
+            const found = objects.commit(commit) ? null : await paced.readCommit(commit);
+            if (found) objects.keepCommit(commit, found);
+          }));
           const [planned] = await Promise.all([
             planSnapshotMerge(paced, input.base, input.previous, input.machine, input).catch(async (error: unknown) => { await arrived; throw error; }),
-            arrived,
+            arrived, before,
           ]);
           return planned;
         },
@@ -244,7 +253,7 @@ export class ArtifactsCodeStore {
       });
       if (plan.isErr()) return plan;
       input.mark?.('plan');
-      return await writeArtifactsSnapshot(paced, { ...input, ...plan.value }, (url, init) => waiting(() => fetch(url, init)));
+      return await writeArtifactsSnapshot(paced, { ...input, ...plan.value, objects }, (url, init) => waiting(() => fetch(url, init)));
     } finally { await waiting(() => disposeArtifactsRepository(repo)); input.mark?.('dispose'); }
   }
 

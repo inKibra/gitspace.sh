@@ -703,7 +703,8 @@ export async function writeArtifactsSnapshot(repo: Pick<ArtifactsRepo, 'readComm
       hydratedEntries += entries.length;
       if (hydratedEntries > 200_000) throw new Error('Snapshot tree entry budget exceeded');
       trees.set(oid, entries);
-      input.objects?.keepTree(oid, entries);
+      // A merge can read thousands; only a tool's write, which edits a few folders again and again, keeps them.
+      if (!input.machine) input.objects?.keepTree(oid, entries);
       return entries;
     };
     /** Whether a file of this snapshot, one written here or one the repository holds, has conflict markers. */
@@ -825,7 +826,7 @@ export async function writeArtifactsSnapshot(repo: Pick<ArtifactsRepo, 'readComm
     try { await publishSnapshotPack({ remote: info.remote, auth: { kind: 'bearer', token: token.plaintext }, ref: checkpointRef, previous: previous.worktreeCommit, commit: worktreeCommit, pack: packed.packfile, signal: input.signal, onPublicationState: state => { certainty = state; } }, request); input.mark?.('receivePack'); }
     finally { await repo.revokeToken(token.id); input.mark?.('revoke'); }
     if (input.objects) {
-      for (const [oid, entries] of written) input.objects.keepTree(oid, entries);
+      if (!input.machine) for (const [oid, entries] of written) input.objects.keepTree(oid, entries);
       input.objects.keepCommit(trackedWorktreeCommit, { treeHash: trackedTree, committedAt: identity.timestamp });
       input.objects.keepCommit(worktreeCommit, { treeHash: worktreeTree, committedAt: identity.timestamp });
     }
