@@ -12,6 +12,7 @@ import { ArtifactsCodeStore, projectCode } from '@gitspace/runtime-workspace-do'
 import { workspaceLayoutOf } from '@gitspace/protocol/workspace-repositories';
 import { accountAccessResponse, activeAccount } from './account-access.js';
 import { AutomationEventSchema, automationEvent, type AutomationEvent, type WatchedItem } from './automation-events.js';
+import type { PullRequestFacts } from '@gitspace/protocol/account-directory';
 import { isBotLogin, type AutomationWatchOn, type PullRequestState } from '@gitspace/protocol/automations-contract';
 import type { TeamActor } from './application.js';
 import { GitHubApiError, base64url, githubRequest } from './github-api.js';
@@ -35,6 +36,30 @@ import { projectBranches } from './project-remote.js';
 import { acrossRelease } from './release-worker.js';
 import { slackNotifyThreadMilestoneBestEffort, slackPostBestEffort } from './slack-app.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
+
+/** How long GitHub gets to work out whether a pull request conflicts before it is asked again. */
+const MERGEABLE_WAIT_MS = 3_000;
+const PullRequestReadSchema = z.object({
+  state: z.enum(['open', 'closed']), draft: z.boolean().optional(), merged: z.boolean(), title: z.string(), html_url: z.string(), head: z.object({ sha: z.string() }),
+  mergeable: z.boolean().nullable().optional(), base: z.object({ ref: z.string() }).optional(),
+  changed_files: z.number().int().nonnegative().optional(), additions: z.number().int().nonnegative().optional(), deletions: z.number().int().nonnegative().optional(),
+});
+const PullRequestReviewSchema = z.object({ state: z.string(), user: z.object({ login: z.string(), type: z.string().optional() }).nullable() });
+
+/** What a pull request's reviews, oldest first, come to: each person's latest that decides, a dismissed one deciding
+ * nothing. A comment decides nothing either, and leaves what its author said before. */
+function reviewOutcome(reviews: readonly z.infer<typeof PullRequestReviewSchema>[]): PullRequestFacts['review'] {
+  const latest = new Map<string, string>();
+  for (const { state, user } of reviews) if (user && user.type !== 'Bot' && !isBotLogin(user.login) && (state === 'APPROVED' || state === 'CHANGES_REQUESTED' || state === 'DISMISSED')) latest.set(user.login, state);
+  const states = [...latest.values()];
+  return states.includes('CHANGES_REQUESTED') ? 'changes' : states.includes('APPROVED') ? 'approved' : 'none';
+}
+
+/** Checks that passed of all that count: a skipped or neutral one says nothing about the commit. */
+function checksCounted(runs: readonly { status: string; conclusion: string | null }[], statuses: readonly { state: string }[]): PullRequestFacts['checks'] {
+  const counting = runs.filter(({ conclusion }) => conclusion !== 'skipped' && conclusion !== 'neutral');
+  return { passed: counting.filter(({ conclusion }) => conclusion === 'success').length + statuses.filter(({ state }) => state === 'success').length, total: counting.length + statuses.length };
+}
 
 const STATE_TTL_MS = 15 * 60_000;
 /** How long an installation nothing explains stays before GitSpace uninstalls it: a setup callback carrying GitSpace's
@@ -1115,16 +1140,26 @@ export class GitHubAppDO extends BudgetedDurableObject {
     }
   }
 
-  /** The state, title and link of a pull request of `projectId`'s repository, and its head commit's check runs and commit
-   * statuses together (see `PullRequestState`), read through the installation covering its repository. */
-  async pullRequestState(repository: string, number: number, projectId: string): Promise<PullRequestState & { title: string; url: string }> {
-    const own = await this.ownNumber(repository, projectId);
-    const at = addressOf(repository, own);
+  /** The state, title and link of a pull request of `projectId`'s repository, and its head commit's check runs and commit statuses together (see
+   * `PullRequestState`), read through the installation covering its repository; of an open one also its `facts`, null
+   * when its reviews can't be read. GitHub works conflicts out when first asked, so it is asked once more when it
+   * hasn't. */
+  async pullRequestState(repository: string, number: number, projectId: string): Promise<PullRequestState & { title: string; url: string; facts: PullRequestFacts | null }> {
+    const own = await this.ownNumber(repository, projectId), at = addressOf(repository, own);
     const token = (await this.installationToken(repository, own, { pull_requests: 'read', checks: 'read', statuses: 'read', metadata: 'read' }, `Reading ${repository} pull request #${number}`)).token;
-    const pull = await githubRequest(`${at}/pulls/${number}`, { token, schema: z.object({ state: z.enum(['open', 'closed']), draft: z.boolean().optional(), merged: z.boolean(), title: z.string(), html_url: z.string(), head: z.object({ sha: z.string() }) }) });
-    const [runs, statuses] = await Promise.all([
+    const read = () => githubRequest(`${at}/pulls/${number}`, { token, schema: PullRequestReadSchema });
+    let pull = await read();
+    if (pull.state === 'open' && pull.mergeable === null) {
+      await scheduler.wait(MERGEABLE_WAIT_MS);
+      pull = await read();
+    }
+    const [runs, statuses, review] = await Promise.all([
       githubRequest(`${at}/commits/${pull.head.sha}/check-runs?per_page=100`, { token, schema: z.object({ check_runs: z.array(z.object({ status: z.string(), conclusion: z.string().nullable() })) }) }),
       githubRequest(`${at}/commits/${pull.head.sha}/status`, { token, schema: z.object({ statuses: z.array(z.object({ state: z.string() })) }) }),
+      pull.state !== 'open' ? null : githubRequest(`${at}/pulls/${number}/reviews?per_page=100`, { token, schema: z.array(PullRequestReviewSchema) }).then(reviewOutcome).catch((error: unknown) => {
+        console.warn(JSON.stringify({ event: 'pull_request_reviews_unread', repository, number, error: error instanceof Error ? error.message : String(error) }));
+        return null;
+      }),
     ]);
     const outcomes = [
       ...runs.check_runs.map(run => run.status !== 'completed' ? 'pending' : Object.hasOwn(FAILED_CONCLUSIONS, run.conclusion ?? '') ? 'failing' : 'passing'),
@@ -1134,6 +1169,10 @@ export class GitHubAppDO extends BudgetedDurableObject {
       state: pull.merged ? 'merged' : pull.state === 'closed' ? 'closed' : pull.draft ? 'draft' : 'open',
       checks: outcomes.includes('failing') ? 'failing' : outcomes.includes('pending') ? 'pending' : outcomes.length ? 'passing' : 'none',
       readAt: new Date().toISOString(), title: pull.title, url: pull.html_url,
+      facts: review === null || pull.base === undefined ? null : {
+        checks: checksCounted(runs.check_runs, statuses.statuses), conflicts: pull.mergeable == null ? null : !pull.mergeable, review,
+        base: pull.base.ref, files: pull.changed_files ?? 0, added: pull.additions ?? 0, removed: pull.deletions ?? 0,
+      },
     };
   }
 

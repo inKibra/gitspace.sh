@@ -126,7 +126,7 @@ function workspaceSummary() {
 }
 
 function row(label: string): HTMLElement {
-  const element = [...container.querySelectorAll<HTMLElement>('[data-sidebar="menu-button"], [data-workspace] > button')].find((candidate) => candidate.textContent?.startsWith(label));
+  const element = [...container.querySelectorAll<HTMLElement>('[data-sidebar="menu-button"], [data-workspace] > button')].find((candidate) => candidate.title.startsWith(`${label} · `));
   if (!element) throw new Error(`Missing sidebar row: ${label}`);
   return element;
 }
@@ -139,28 +139,27 @@ it('populates every project and holder independently of the selected pane', asyn
   expect(directory.a?.workspaces[0]?.definition).toMatchObject({ name: 'Alpha work', branch: 'feature', phase: 'code' });
   expect(directory.b?.baseSummary?.holder.kind).toBe('released');
   expect(directory.b?.workspaces[0]?.summary?.holder.kind).toBe('released');
-  const betaCircle = row('Beta work').querySelector('.status-dot');
-  expect(betaCircle).not.toBeNull();
+  const betaRow = row('Beta work');
   await act(async () => { root.render(<Probe scene={scene} selected={{ projectId: 'a', workspaceId: 'a-work' }} view="agent" />); });
-  expect(row('Beta work').querySelector('.status-dot')).toBe(betaCircle);
+  expect(row('Beta work')).toBe(betaRow);
   expect(directory.b?.workspaces[0]?.summary?.status).toBeUndefined();
 });
 
 it('shows a cloud workspace by its status row, without its stale legacy placement or any machine', async () => {
   const scene = fixture();
   scene.cloud.add('a-work');
-  const goal = { title: 'Hold a pickup slot while the customer pays', emoji: null, met: 3, total: 5, step: { index: 2, count: 4, title: 'Redis-backed hold' } };
+  const goal = { title: 'Hold a pickup slot while the customer pays', emoji: null, met: 3, ready: 1, total: 5, step: { index: 2, count: 4, title: 'Redis-backed hold' } };
   const waitingItem = { kind: 'ask' as const, key: 'q-1', since: '2026-11-23T08:00:00.000Z', title: 'Which hold length?', characters: 18, conversation: { id: 'main', agent: null }, choices: [] };
   statuses.receive({ type: 'statuses', rows: [{ projectId: 'a', workspaceId: 'a-work', status: waiting, preview: 'The migration failed. · Timeline: Deploy', goal, since: '2026-11-23T09:00:00.000Z', waiting: { items: [waitingItem], more: 0 }, holders: ['principal-rina'] }] });
   await act(async () => { root.render(<Probe scene={scene} />); });
-  expect(workspaceSummary()).toEqual({ closedAt: null, holder: { kind: 'cloud' }, status: waiting, preview: 'The migration failed. · Timeline: Deploy', goal, stateSince: new Date('2026-11-23T09:00:00.000Z'), waitingSince: new Date('2026-11-23T08:00:00.000Z'), handleHolders: ['principal-rina'], freshness: 'fresh', refreshing: false });
+  expect(workspaceSummary()).toEqual({ closedAt: null, holder: { kind: 'cloud' }, status: waiting, preview: 'The migration failed. · Timeline: Deploy', goal, asked: null, guide: null, work: null, picture: null, pulls: [], stateSince: new Date('2026-11-23T09:00:00.000Z'), waitingSince: new Date('2026-11-23T08:00:00.000Z'), handleHolders: ['principal-rina'], freshness: 'fresh', refreshing: false });
   // The goal moves with the row's next message; a row without holders is free.
   const next = { ...goal, met: 4, step: { index: 3, count: 4, title: 'Release on payment or timeout' } };
   await act(async () => { statuses.receive({ type: 'status', projectId: 'a', workspaceId: 'a-work', status: waiting, preview: 'The migration failed. · Timeline: Deploy', goal: next }); });
   expect(workspaceSummary()?.goal).toEqual(next);
   expect(workspaceSummary()?.handleHolders).toEqual([]);
   expect(directory.a?.baseSummary?.holder).toEqual({ kind: 'held', machineId: 'desk', label: 'Desk machine' });
-  expect(row('Alpha work').getAttribute('title')).toBe('feature · Waiting');
+  expect(row('Alpha work').getAttribute('title')).toBe('Alpha work · feature · Waiting');
   expect(container.textContent).not.toContain('Desk machine');
 });
 
@@ -173,9 +172,9 @@ it('updates one unopened cloud row and its last-message preview from its status 
   await act(async () => { statuses.receive({ type: 'status', projectId: 'a', workspaceId: 'a-work', status: waiting }); });
   expect(directory.a?.workspaces[0]?.summary).toMatchObject({ holder: { kind: 'cloud' }, status: waiting, freshness: 'fresh', preview: null });
   expect(directory.a?.baseSummary?.status).toEqual(working);
-  expect(row('Alpha work').getAttribute('title')).toBe('feature · Waiting');
+  expect(row('Alpha work').getAttribute('title')).toBe('Alpha work · feature · Waiting');
   // A new last message with the same status shows its preview.
-  await act(async () => { statuses.receive({ type: 'status', projectId: 'a', workspaceId: 'a-work', status: waiting, preview: 'Rolled back. · Timeline: Deploy' }); });
+  await act(async () => { statuses.receive({ type: 'status', projectId: 'a', workspaceId: 'a-work', status: waiting, preview: 'Rolled back. · Timeline: Deploy', since: new Date().toISOString() }); });
   expect(directory.a?.workspaces[0]?.summary).toMatchObject({ status: waiting, preview: 'Rolled back. · Timeline: Deploy' });
   expect(row('Alpha work').textContent).toContain('Rolled back. · Timeline: Deploy');
 });
@@ -183,15 +182,15 @@ it('updates one unopened cloud row and its last-message preview from its status 
 it('shows a machine-held workspace by its status row and updates it when the row changes', async () => {
   const scene = fixture();
   await act(async () => { root.render(<Probe scene={scene} />); });
-  expect(workspaceSummary()).toEqual({ closedAt: null, generation: 1, holder: { kind: 'held', machineId: 'desk', label: 'Desk machine' }, status: working, preview: null, goal: null, stateSince: null, waitingSince: null, handleHolders: [], freshness: 'fresh', refreshing: false, detail: null });
-  expect(row('Alpha work').getAttribute('title')).toBe('feature · Working');
+  expect(workspaceSummary()).toEqual({ closedAt: null, generation: 1, holder: { kind: 'held', machineId: 'desk', label: 'Desk machine' }, status: working, preview: null, goal: null, asked: null, guide: null, work: null, picture: null, pulls: [], stateSince: null, waitingSince: null, handleHolders: [], freshness: 'fresh', refreshing: false, detail: null });
+  expect(row('Alpha work').getAttribute('title')).toBe('Alpha work · feature · Working');
   await act(async () => { statuses.receive({ type: 'status', projectId: 'a', workspaceId: 'a-work', status: waiting }); });
   expect(workspaceSummary()).toMatchObject({ holder: { kind: 'held', machineId: 'desk' }, status: waiting, freshness: 'fresh' });
   // A claim changes only the row's holders; the summary takes them.
   await act(async () => { statuses.receive({ type: 'status', projectId: 'a', workspaceId: 'a-work', status: waiting, holders: ['principal-rina'] }); });
   expect(workspaceSummary()?.handleHolders).toEqual(['principal-rina']);
   expect(directory.a?.baseSummary?.status).toEqual(working);
-  expect(row('Alpha work').getAttribute('title')).toBe('feature · Waiting');
+  expect(row('Alpha work').getAttribute('title')).toBe('Alpha work · feature · Waiting');
   await act(async () => { statuses.receive({ type: 'statuses', rows: [{ projectId: 'a', workspaceId: 'a', status: working }] }); });
   expect(workspaceSummary()).toMatchObject({ holder: { kind: 'held', machineId: 'desk' }, freshness: 'unknown' });
   expect(workspaceSummary()?.status).toBeUndefined();
@@ -220,7 +219,7 @@ it('keeps an open pane\'s accepted activity over an older status row across dire
   expect(workspaceSummary()).toMatchObject({ status: { primaryColor: 'blue' }, freshness: 'stale' });
   await refresh();
   expect(workspaceSummary()).toMatchObject({ status: { primaryColor: 'blue' }, freshness: 'stale' });
-  expect(row('Alpha work').querySelector('.status-dot')?.hasAttribute('data-pulse')).toBe(false);
+  expect(row('Alpha work').querySelector('[data-state-chip]')?.textContent).not.toBe('Running');
 });
 
 it('rejects active observations after cloud close and across holder or generation changes', async () => {

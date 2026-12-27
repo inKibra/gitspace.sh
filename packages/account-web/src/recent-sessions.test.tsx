@@ -11,7 +11,8 @@ import {
   visibleRecentSessions,
   type RecentSessionsState,
 } from './recent-sessions.js';
-import { matches, type RowItem } from './sidebar/rows.js';
+import { shows, workOf } from './board/work.js';
+import type { RowItem } from './sidebar/rows.js';
 
 describe('recent-sessions engine & Starred filter', () => {
   it('keeps Recent rows slot-stable when switching among visible items and replaces the least-recently-engaged slot on overflow', () => {
@@ -97,9 +98,9 @@ describe('recent-sessions engine & Starred filter', () => {
       id: 'ws-1', name: 'Demo', branch: 'demo', dependsOn: [], relatedTo: [], stackedOn: null,
       position: null, aheadOfParent: null, known: true, status: undefined,
       workspace: { id: 'ws-1', projectId: 'p1', name: 'Demo', branch: 'demo', closedAt: null } as RowItem['workspace'],
-      summary: undefined, state: 'waiting', phase: 'code', handleHolders: [], mine: false, starred: true, waitingOn: null,
+      summary: undefined, state: 'waiting', phase: 'code', handleHolders: [], mine: false, starred: true, pinned: false, waitingOn: null,
     } satisfies RowItem;
-    expect(matches(base, 'starred')).toBe(true);
-    expect(matches({ ...base, starred: false }, 'starred')).toBe(false);
+    const works = workOf([{ name: 'Demo', items: [base, { ...base, id: 'ws-2', starred: false }], pullRequests: {} }], null, null, Date.now());
+    expect(works.filter((work) => shows(work, 'starred')).map(({ item }) => item.id)).toEqual(['ws-1']);
   });
 });

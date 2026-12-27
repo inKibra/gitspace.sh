@@ -1056,9 +1056,9 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
   const record = directoryProject?.workspaces.find((space) => space.id === workspace.id)?.definition;
   // The base space shows its project's base branch against the origin; a workspace its own branch.
   const remote = workspace.kind === 'project' ? (accountDirectory?.projects ?? projects)?.find((item) => item.id === workspace.projectId)?.remote : record?.remote;
-  // A workspace with an app chosen for it opens with the Inspector, which shows the app first. Once, when it is entered:
+  // A workspace with an app chosen for it, and a pinned one, open with the Inspector, which shows the app first. Once, when it is entered:
   // closed, it stays closed, whatever is chosen meanwhile.
-  useEffect(() => { if (record?.opensWith && part === null) setInspectorOpen(true); }, [workspace.id, record !== undefined]);
+  useEffect(() => { if ((record?.opensWith || record?.pinned) && part === null) setInspectorOpen(true); }, [workspace.id, record !== undefined]);
   const sidebarProjects = useMemo<SidebarProject[]>(() => {
     if (accountSidebar) return [];
     const byProject = new Map<string, SidebarProject>((projects ?? []).map((item) => [item.id, { id: item.id, name: item.name, lifecycle: item.lifecycle, remote: item.remote, workspaces: [] }]));

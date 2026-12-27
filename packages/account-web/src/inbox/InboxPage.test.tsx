@@ -23,7 +23,7 @@ const NAMES: Record<string, string> = { crumb: 'Storefront', oven: 'Oven Ops' };
 /** A workspace whose agent asks, since that many minutes. */
 function asks(projectId: string, workspaceId: string, minutes: number): WorkspaceStatusRow {
   const since = new Date(NOW - minutes * 60_000).toISOString();
-  return { projectId, workspaceId, status: { ...emptyWorkspaceStatus, primaryColor: 'orange' }, preview: null, goal: null, asked: null, guide: null, since, holders: ['p-maya'],
+  return { projectId, workspaceId, status: { ...emptyWorkspaceStatus, primaryColor: 'orange' }, preview: null, goal: null, asked: null, guide: null, work: null, picture: null, pulls: [], since, holders: ['p-maya'],
     waiting: { more: 0, items: [{ kind: 'ask', key: `q:${workspaceId}`, since, title: `What of ${workspaceId}?`, characters: 12, conversation: { id: 'main', agent: null }, choices: [] }] } };
 }
 function sources(rows: WorkspaceStatusRow[]): InboxSources {

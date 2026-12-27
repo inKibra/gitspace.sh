@@ -11,7 +11,7 @@ import {
 import type { TranscriptEvent } from '@gitspace/protocol/transcript';
 import { canonicalDriveResourceUrl, createResourcePreview, parseResourceUri, resourceMediaType } from '@gitspace/protocol/resource-uri';
 import { streamBytes } from '@gitspace/protocol-workspace';
-import type { ArtifactScopeAt, ProjectAuthorityDO } from './project-authority.js';
+import type { ArtifactScopeAt, ProjectAuthorityDO, UserProjectIndexDO } from './project-authority.js';
 import type { SpaceAuthorityRecord } from '@gitspace/protocol-workspace';
 import type { SpaceContextDO } from './space-context.js';
 import { transcriptContentPageSchema, transcriptPageSchema, type TranscriptContentRequest, type TranscriptPageRequest } from '@gitspace/blocks';
@@ -93,6 +93,16 @@ async function digest(bytes: Uint8Array): Promise<`sha256:${string}`> {
 /** A drive URL with each path segment encoded, so names with ':' or '%' read back as written. */
 function driveUrl(mount: string, path: string): string {
   return `drive://${mount}/${path.split('/').map(encodeURIComponent).join('/')}`;
+}
+
+/** The smallest picture worth a card: below it are test squares, icons and blank frames. */
+const WORK_PICTURE_BYTES = 4_096;
+const PICTURE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/avif', 'image/gif'];
+
+/** Whether a drive file shows what a workspace made: a picture that nobody uploaded, that is no comment's cutout and no
+ * small copy of another. */
+export function isWorkPicture({ path, mediaType, size }: { path: string; mediaType: string | null; size: number }): boolean {
+  return mediaType !== null && PICTURE_TYPES.includes(mediaType) && size >= WORK_PICTURE_BYTES && !/^(?:uploads|browser\/comments)\//u.test(path) && !/(?:^|\/)thumbnail\.[^/]+$/u.test(path);
 }
 
 /** Drive files: per-scope names in the tenant store (see `DriveFiles`), encrypted at rest under the scope's key. */
@@ -447,6 +457,7 @@ export class InspectorCloudArtifacts {
       const manifestHash = await this.persistManifest(scope, generation, entries.filter((entry) => !paths.has(entry.path)));
       try {
         await this.source.authority.putArtifactScope({ id: scope.id, workspaceId: scope.workspaceId, generation, manifestHash, expectedGeneration: scope.generation, committedAt });
+        await this.board('workspace_picture_not_dropped', (index) => index.dropWorkspacePicture({ workspaceId: scope.workspaceId, urls: [...urls] }));
         return this.catalog();
       } catch (error) {
         if (attempt === ARTIFACT_WRITE_ATTEMPTS || !(error instanceof Error) || !error.message.startsWith('Artifact scope generation conflict')) throw error;
@@ -545,11 +556,25 @@ export class InspectorCloudArtifacts {
       const manifestHash = await this.persistManifest(scope, generation, entries.values());
       try {
         const committed = await this.source.authority.putArtifactScope({ id: scope.id, workspaceId: scope.workspaceId, generation, manifestHash, expectedGeneration: scope.generation, committedAt: writtenAt });
+        await this.showPicture(artifact);
         return { artifact, generation, committedAt: committed.updatedAt };
       } catch (error) {
         if (attempt === ARTIFACT_WRITE_ATTEMPTS || !(error instanceof Error) || !error.message.startsWith('Artifact scope generation conflict')) throw error;
       }
     }
+  }
+
+  /** A picture made in the workspace is what its card on the Board shows. */
+  private async showPicture(artifact: { url: string; path: string; hash: string; size: number; mediaType: string | null; workspaceId: string | null; writtenAt: string }): Promise<void> {
+    const { workspaceId } = artifact;
+    if (workspaceId === null || !isWorkPicture(artifact)) return;
+    await this.board('workspace_picture_not_kept', (index) => index.setWorkspacePicture({ projectId: this.source.project.id, workspaceId, picture: { url: artifact.url, hash: artifact.hash, size: artifact.size, at: artifact.writtenAt } }));
+  }
+
+  /** Tells the account's index something of a card. The file is stored whatever comes of it: a failure is only logged. */
+  private async board(failed: string, tell: (index: DurableObjectStub<UserProjectIndexDO>) => Promise<unknown>): Promise<void> {
+    try { await acrossRelease(() => tell(accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID))); }
+    catch (error) { console.error(JSON.stringify({ event: failed, error: error instanceof Error ? error.message : String(error) })); }
   }
 
   /** Staged upload objects live under the account prefix until commit or abort removes them, encrypted under the

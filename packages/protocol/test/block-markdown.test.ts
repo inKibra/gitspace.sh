@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { blockMarkdown, decisionMarkdown, evidenceMarkdown, guideSectionMarkdown, messagePreview, requirementMarkdown } from '../src/block-markdown.js';
+import { blockMarkdown, decisionMarkdown, evidenceMarkdown, guideSectionMarkdown, messagePreview, requirementMarkdown, turnOutcome } from '../src/block-markdown.js';
 import type { EvidenceReference, JournalEntryView } from '../src/inspector-contract.js';
 import { extractBlocks, fenceSpec, gitspaceUiCatalog } from '../src/gitspace-ui.js';
 
@@ -328,6 +328,23 @@ describe('record Markdown', () => {
       '### §2 Parse headers', '*behavior*', 'Reads v2.', 'Checks the version first.', '**Why:** v2 files carry one.', '> **Risk:** v1 files still load.', diagram,
       '- `src/parse.ts`: The check.\n  - lines 3–9: version', '**Evidence**\n- **Tests**: run `run-7`, exit code 0',
     ].join('\n\n'));
+  });
+});
+
+describe('turnOutcome', () => {
+  it('is the first sentence of the last paragraph of prose, without markup', () => {
+    expect(turnOutcome('It goes live tonight.\n\n**Rye bread** can be ordered by [phone](https://riverbend.example). The old form is gone.', 200)).toBe('Rye bread can be ordered by phone.');
+    expect(turnOutcome('The oven list is sorted by version 2.1 now', 200)).toBe('The oven list is sorted by version 2.1 now');
+  });
+  it('passes over what stands after it or beside it: a block, code, a heading, a list and the line before one', () => {
+    const card = '```gitspace-ui AskCard id=merge-14 ask=required\n{"question":"Merge #14?"}\n```';
+    expect(turnOutcome(`The loaf counter works.\n\n${card}`, 200)).toBe('The loaf counter works.');
+    expect(turnOutcome('The loaf counter works.\n\nStill open:\n\n- the rye price\n- the sign\n\n## Notes\n\n```sh\nbun test\n```', 200)).toBe('The loaf counter works.');
+    expect(turnOutcome(card, 200)).toBeNull();
+    expect(turnOutcome('', 200)).toBeNull();
+  });
+  it('cuts a long sentence', () => {
+    expect(turnOutcome('Every loaf in the shop has its own label now.', 20)).toBe('Every loaf in the s…');
   });
 });
 

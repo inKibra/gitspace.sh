@@ -1279,6 +1279,7 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "idempotentHint": true,
     "openWorldHint": false
   },
+  "workspace.pin": { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   "workspace.openWith": { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   "workspace.rename": {
     "readOnlyHint": false,

@@ -900,6 +900,7 @@ export const PROCEDURE_POLICY = {
   'workspace.undoStackChange': workspaceWrite,
   'workspace.rename': workspaceWrite,
   'workspace.openWith': drive,
+  'workspace.pin': workspaceWrite,
   'workspace.stackStatus': visible,
   'workspace.search': personal,
   // The handle: reading needs membership; claiming a free workspace needs `workspace.claim`. Anyone lets go of their

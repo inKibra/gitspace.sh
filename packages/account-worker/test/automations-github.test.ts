@@ -552,6 +552,54 @@ describe('automations on GitHub events', () => {
     expect(await automations.pullRequestLinks(projectId)).toEqual([{ workspaceId: searchId, number: 14, state: expect.objectContaining({ state: 'merged', checks: 'passing' }) }]);
   });
 
+  it('says of an open pull request what its reviews come to, whether it conflicts and how large it is, read again on a review and on a push to its base', async () => {
+    const { projectId, searchId, authority, automations, send } = await installed(['bradleat']);
+    const head = commit('7'), review = (state: string, login: string, type = 'User') => ({ state, user: { login, type } });
+    const onGitHub = { mergeable: [null, true] as (boolean | null)[], reviews: [review('APPROVED', 'crumb-review[bot]', 'Bot'), review('COMMENTED', 'maya')], open: true };
+    network.use(
+      http.get(`${NUMBERED}/pulls/14`, () => HttpResponse.json({
+        state: onGitHub.open ? 'open' : 'closed', draft: false, merged: !onGitHub.open, title: 'Search ranking', html_url: 'https://github.com/inKibra/pantry/pull/14', head: { sha: head }, base: { ref: 'main' },
+        mergeable: onGitHub.mergeable.length > 1 ? onGitHub.mergeable.shift() : onGitHub.mergeable[0], changed_files: 4, additions: 27, deletions: 2,
+      })),
+      http.get(`${NUMBERED}/pulls/14/reviews`, () => HttpResponse.json(onGitHub.reviews)),
+      http.get(`${NUMBERED}/commits/${head}/check-runs`, () => HttpResponse.json({ check_runs: [{ status: 'completed', conclusion: 'success' }, { status: 'completed', conclusion: 'skipped' }, { status: 'in_progress', conclusion: null }] })),
+      http.get(`${NUMBERED}/commits/${head}/status`, () => HttpResponse.json({ statuses: [{ state: 'success' }] })),
+    );
+    const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+    const row = (workspaceId: string) => runInDurableObject(index, (_instance, state) => state.storage.sql.exec<{ json: string }>('SELECT pulls_json AS json FROM workspace_pulls WHERE workspace_id=?', workspaceId).toArray().flatMap(({ json }) => JSON.parse(json)));
+    const facts = async () => (await row(searchId))[0];
+    automationValue(await automations.link({ projectId, subject: { kind: 'pullRequest', number: 14 }, workspaceId: searchId, source: 'person', detail: 'Brad' }));
+    // GitHub hadn't worked out whether it conflicts, and was asked once more. A bot's approval is nobody's.
+    const first = { number: 14, title: 'Search ranking', draft: false, checks: { passed: 2, total: 3 }, conflicts: false, review: 'none', base: 'main', files: 4, added: 27, removed: 2 };
+    expect(await facts()).toEqual(first);
+    // What a release before the facts, and an open tab of one, reads of the link stays as it was.
+    expect(Object.keys((await automations.list(projectId)).links[0] ?? {})).not.toContain('facts');
+    await runInDurableObject(automations, (_instance, state) => {
+      expect(Object.keys(JSON.parse(state.storage.sql.exec<{ json: string }>("SELECT pull_request_json AS json FROM automation_links WHERE subject_key='pr:14'").one().json))).toEqual(['state', 'checks', 'readAt']);
+    });
+    onGitHub.reviews.push(review('CHANGES_REQUESTED', 'maya'), review('APPROVED', 'maya'));
+    await send('pull_request_review', { action: 'submitted', sender: { login: 'maya' }, review: { state: 'approved', body: '', html_url: 'https://github.com/inKibra/pantry/pull/14#r1', user: { login: 'maya' } }, pull_request: pull(14, { author: 'bradleat', head: 'feature/search' }) });
+    await vi.waitFor(async () => expect(await facts()).toEqual({ ...first, review: 'approved' }));
+    // One linked before the facts were kept gets them with the next push, wherever it goes.
+    await runInDurableObject(automations, (_instance, state) => { state.storage.sql.exec("UPDATE automation_links SET facts_json=NULL WHERE subject_key='pr:14'"); });
+    await send('push', { ref: 'refs/heads/other', after: commit('6'), deleted: false, sender: { login: 'maya' }, commits: [] });
+    await vi.waitFor(() => runInDurableObject(automations, (_instance, state) => { expect(state.storage.sql.exec("SELECT 1 FROM automation_links WHERE subject_key='pr:14' AND facts_json IS NOT NULL").toArray()).toHaveLength(1); }), 5_000);
+    onGitHub.mergeable = [false];
+    await send('push', { ref: 'refs/heads/other', after: commit('8'), deleted: false, sender: { login: 'maya' }, commits: [] });
+    await send('push', { ref: 'refs/heads/main', after: commit('9'), deleted: false, sender: { login: 'maya' }, commits: [] });
+    await vi.waitFor(async () => expect(await facts()).toEqual({ ...first, review: 'approved', conflicts: true }));
+    // Linked to another workspace, it leaves this one's row for that one's.
+    const otherId = `other-${crypto.randomUUID()}`;
+    await authority.putWorkspace({ id: otherId, projectId, kind: 'worktree', name: 'other-work', branch: 'other', phase: 'code', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
+    automationValue(await automations.link({ projectId, subject: { kind: 'pullRequest', number: 14 }, workspaceId: otherId, source: 'person', detail: 'Brad', replace: true }));
+    expect(await facts()).toBeUndefined();
+    expect(await row(otherId)).toEqual([{ ...first, review: 'approved', conflicts: true }]);
+    // Merged, there is nothing left to say.
+    onGitHub.open = false;
+    await send('pull_request', { action: 'closed', sender: { login: 'bradleat' }, pull_request: { ...pull(14, { author: 'bradleat', head: 'feature/search' }), state: 'closed', merged: true } });
+    await vi.waitFor(async () => expect(await row(otherId)).toEqual([]));
+  }, 20_000);
+
   it('keys pull requests by repository in a project with two: same-numbered ones link apart, an old pr:<n> link stays the first repository\'s, and deliveries route by repository', async () => {
     const { projectId, searchId, authority, automations, send } = await installed(['bradleat']);
     const otherId = `other-${crypto.randomUUID()}`;

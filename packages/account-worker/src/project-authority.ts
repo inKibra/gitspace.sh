@@ -30,7 +30,7 @@ import { LiveChanges } from './live-changes.js';
 import { accountLiveKey, liveClientMessageSchema, liveKeyId, liveNoticeSchema, MAX_LIVE_SUBSCRIPTIONS, type LiveKey, type LiveNotice, type LiveNoticeMessage } from '@gitspace/protocol/live-notice';
 import { notifyBrowsers } from './live-notices.js';
 import { AccountDirectoryProjection, DirectoryPublisher, directoryPublicationSchema, type DirectoryPublication } from './account-directory.js';
-import { accountDirectorySlices, workspaceStatusRowSchema, type AccountDirectoryMessage, type AccountDirectorySnapshot, type JoinableProject, type WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
+import { accountDirectorySlices, workspacePictureSchema, workspaceStatusRowSchema, type AccountDirectoryMessage, type AccountDirectorySnapshot, type JoinableProject, type WorkspacePicture, type WorkspacePull, type WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
 import { sliceCeiling, type SliceCeiling } from '@gitspace/protocol/mcp-slice';
 import { ACCOUNT_ROLES, DEFAULT_PROJECT_ROLES, HANDLE_REQUEST_TTL_MS, isProjectAction, seesMachine, whyAccount, whyMembers, type AccountAction, type AccountRole, type ProjectAction, type ProjectRole } from '@gitspace/protocol/teams';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
@@ -238,6 +238,7 @@ interface WorkspaceRow extends Record<string, SqlStorageValue>, RemoteColumns {
   /** `CloudWorkspaceDefinition.repositories` as JSON; null in rows recorded before the list, which read as its default. */
   repositories_json: string | null;
   opens_with: string | null;
+  pinned: string | null;
 }
 
 interface OperationRow extends Record<string, SqlStorageValue> {
@@ -427,6 +428,7 @@ function workspaceDefinition(row: WorkspaceRow): CloudWorkspaceDefinition {
     remote: remoteState(row),
     repositories: workspaceRepositories(row.repositories_json ? { repositories: cloudWorkspaceDefinitionSchema.shape.repositories.parse(JSON.parse(row.repositories_json)) } : {}),
     ...(row.opens_with ? { opensWith: row.opens_with } : {}),
+    ...(row.pinned ? { pinned: true } : {}),
     archivedAt: row.archived_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -643,13 +645,15 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
         try { this.ctx.storage.sql.exec(`ALTER TABLE user_projects ADD COLUMN ${column}`); }
         catch (error) { if (!(error instanceof Error) || !/duplicate column name/u.test(error.message)) throw error; }
       }
-      for (const column of ['waiting_json TEXT', 'since TEXT', 'last_reply TEXT', 'status_cursor INTEGER', 'last_reply_source TEXT', 'preview TEXT', 'plan_step_json TEXT', 'asked_json TEXT']) {
+      for (const column of ['waiting_json TEXT', 'since TEXT', 'last_reply TEXT', 'status_cursor INTEGER', 'last_reply_source TEXT', 'preview TEXT', 'plan_step_json TEXT', 'asked_json TEXT', 'work_json TEXT']) {
         try { this.ctx.storage.sql.exec(`ALTER TABLE workspace_statuses ADD COLUMN ${column}`); }
         catch (error) { if (!(error instanceof Error) || !/duplicate column name/u.test(error.message)) throw error; }
       }
       this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS workspace_journals(workspace_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,journal_json TEXT NOT NULL)');
       this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS workspace_goals(workspace_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,goal_json TEXT NOT NULL)');
       this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS workspace_guides(workspace_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,title TEXT NOT NULL)');
+      this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS workspace_pictures(workspace_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,picture_json TEXT NOT NULL)');
+      this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS workspace_pulls(workspace_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,pulls_json TEXT NOT NULL)');
       this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS workspace_stars(principal_id TEXT NOT NULL, workspace_id TEXT NOT NULL, starred_at INTEGER NOT NULL, PRIMARY KEY(principal_id, workspace_id))');
       this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS workspace_stars_principal ON workspace_stars(principal_id, starred_at DESC)');
       // Workspaces somebody put off in their own Board: until a time (null: none), or until the row's `since` is another.
@@ -1233,20 +1237,20 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     const cursor = z.number().int().nonnegative().parse(row.cursor);
     const summary = JSON.stringify(status);
     const waiting = JSON.stringify(parsed.waiting ?? legacyWaiting(LegacyWaitingOnSchema.parse(row.waitingOn ?? null)));
-    const planStep = JSON.stringify(WorkspacePlanStepSchema.nullable().parse(row.planStep ?? null)), asked = JSON.stringify(parsed.asked);
+    const planStep = JSON.stringify(WorkspacePlanStepSchema.nullable().parse(row.planStep ?? null)), asked = JSON.stringify(parsed.asked), work = JSON.stringify(parsed.work);
     const lastReply = WorkspaceReportSchema.shape.lastReply.parse(row.lastReply);
     const source = JSON.stringify(WorkspaceReportSchema.shape.lastReplySource.parse(row.lastReplySource ?? null));
-    const stored = this.ctx.storage.sql.exec<{ summary: string; waiting_json: string | null; plan_step_json: string | null; since: string | null; last_reply: string | null; last_reply_source: string | null; status_cursor: number | null; preview: string | null; asked_json: string | null }>('SELECT summary,waiting_json,plan_step_json,since,last_reply,last_reply_source,status_cursor,preview,asked_json FROM workspace_statuses WHERE workspace_id=?', workspaceId).toArray()[0];
+    const stored = this.ctx.storage.sql.exec<{ summary: string; waiting_json: string | null; plan_step_json: string | null; since: string | null; last_reply: string | null; last_reply_source: string | null; status_cursor: number | null; preview: string | null; asked_json: string | null; work_json: string | null }>('SELECT summary,waiting_json,plan_step_json,since,last_reply,last_reply_source,status_cursor,preview,asked_json,work_json FROM workspace_statuses WHERE workspace_id=?', workspaceId).toArray()[0];
     if (stored?.status_cursor != null && cursor < stored.status_cursor) return;
     this.words.worked(projectId, workspaceId);
-    const shown = stored?.summary === summary && stored.preview === preview && stored.waiting_json === waiting && (stored.plan_step_json ?? 'null') === planStep && (stored.asked_json ?? 'null') === asked;
+    const shown = stored?.summary === summary && stored.preview === preview && stored.waiting_json === waiting && (stored.plan_step_json ?? 'null') === planStep && (stored.asked_json ?? 'null') === asked && (stored.work_json ?? 'null') === work;
     if (shown && stored?.last_reply === lastReply && (stored.last_reply_source ?? 'null') === source) {
       this.ctx.storage.sql.exec('UPDATE workspace_statuses SET status_cursor=? WHERE workspace_id=?', cursor, workspaceId);
       return;
     }
     const activityChanged = !stored || stored.waiting_json !== waiting || workspaceStatusRowSchema.shape.status.parse(JSON.parse(stored.summary)).primaryColor !== status.primaryColor;
     const since = activityChanged ? new Date().toISOString() : stored?.since ?? null;
-    this.ctx.storage.sql.exec('INSERT INTO workspace_statuses(workspace_id,project_id,summary,waiting_json,plan_step_json,since,last_reply,last_reply_source,status_cursor,preview,asked_json) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(workspace_id) DO UPDATE SET project_id=excluded.project_id,summary=excluded.summary,waiting_json=excluded.waiting_json,plan_step_json=excluded.plan_step_json,since=excluded.since,last_reply=excluded.last_reply,last_reply_source=excluded.last_reply_source,status_cursor=excluded.status_cursor,preview=excluded.preview,asked_json=excluded.asked_json', workspaceId, projectId, summary, waiting, planStep, since, lastReply, source, cursor, preview, asked);
+    this.ctx.storage.sql.exec('INSERT INTO workspace_statuses(workspace_id,project_id,summary,waiting_json,plan_step_json,since,last_reply,last_reply_source,status_cursor,preview,asked_json,work_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(workspace_id) DO UPDATE SET project_id=excluded.project_id,summary=excluded.summary,waiting_json=excluded.waiting_json,plan_step_json=excluded.plan_step_json,since=excluded.since,last_reply=excluded.last_reply,last_reply_source=excluded.last_reply_source,status_cursor=excluded.status_cursor,preview=excluded.preview,asked_json=excluded.asked_json,work_json=excluded.work_json', workspaceId, projectId, summary, waiting, planStep, since, lastReply, source, cursor, preview, asked, work);
     if (!shown) this.sendStatus(workspaceId);
     if (activityChanged) this.watches.changed();
   }
@@ -1268,6 +1272,36 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     this.words.changed(projectId, workspaceId);
     if (this.ctx.storage.sql.exec<{ title: string }>('SELECT title FROM workspace_guides WHERE workspace_id=?', workspaceId).toArray()[0]?.title === title) return;
     this.ctx.storage.sql.exec('INSERT OR REPLACE INTO workspace_guides(workspace_id,project_id,title) VALUES(?,?,?)', workspaceId, projectId, title);
+    this.sendStatus(workspaceId);
+  }
+
+  /** The newest picture made in a workspace. The tabs get it with the row's next change: while its agent makes pictures
+   * its turn goes on, and that turn's end is one. */
+  setWorkspacePicture({ projectId, workspaceId, picture }: { projectId: string; workspaceId: string; picture: WorkspacePicture }): void {
+    this.ctx.storage.sql.exec('INSERT OR REPLACE INTO workspace_pictures(workspace_id,project_id,picture_json) VALUES(?,?,?)', workspaceId, projectId, JSON.stringify(workspacePictureSchema.parse(picture)));
+  }
+
+  /** Every open pull request linked to a workspace of a project, by workspace: the rows of those that changed are sent. */
+  setProjectPulls({ projectId, pulls }: { projectId: string; pulls: Readonly<Record<string, readonly WorkspacePull[]>> }): void {
+    const sql = this.ctx.storage.sql, stored = new Map(sql.exec<{ workspace_id: string; pulls_json: string }>('SELECT workspace_id,pulls_json FROM workspace_pulls WHERE project_id=?', projectId).toArray().map((row) => [row.workspace_id, row.pulls_json]));
+    for (const [workspaceId, open] of Object.entries(pulls)) {
+      const now = JSON.stringify(open), before = stored.get(workspaceId);
+      stored.delete(workspaceId);
+      if (now === before) continue;
+      sql.exec('INSERT OR REPLACE INTO workspace_pulls(workspace_id,project_id,pulls_json) VALUES(?,?,?)', workspaceId, projectId, now);
+      this.sendStatus(workspaceId);
+    }
+    for (const workspaceId of stored.keys()) {
+      sql.exec('DELETE FROM workspace_pulls WHERE workspace_id=?', workspaceId);
+      this.sendStatus(workspaceId);
+    }
+  }
+
+  /** Files were deleted from a workspace's drive: a picture among them is shown no more. */
+  dropWorkspacePicture({ workspaceId, urls }: { workspaceId: string; urls: readonly string[] }): void {
+    const stored = this.ctx.storage.sql.exec<{ url: string }>("SELECT json_extract(picture_json,'$.url') AS url FROM workspace_pictures WHERE workspace_id=?", workspaceId).toArray()[0];
+    if (!stored || !urls.includes(stored.url)) return;
+    this.ctx.storage.sql.exec('DELETE FROM workspace_pictures WHERE workspace_id=?', workspaceId);
     this.sendStatus(workspaceId);
   }
 
@@ -1380,18 +1414,18 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     const reported = workspaceId === undefined ? '' : ' WHERE s.workspace_id=?';
     const held = workspaceId === undefined ? '' : ' AND p.workspace_id=?';
     const holdersOf = (column: string) => `(SELECT json_group_array(principal_id) FROM (SELECT h.principal_id FROM workspace_handles h WHERE h.workspace_id=${column} ORDER BY h.since,h.principal_id)) AS holders_json`;
-    return this.ctx.storage.sql.exec<{ workspace_id: string; project_id: string; summary: string | null; preview: string | null; waiting_json: string | null; plan_step_json: string | null; since: string | null; asked_json: string | null; goal_json: string | null; guide: string | null; holders_json: string }>(
-      `SELECT s.workspace_id,s.project_id,s.summary,s.preview,s.waiting_json,s.plan_step_json,s.since,s.asked_json,g.goal_json,(SELECT title FROM workspace_guides w WHERE w.workspace_id=s.workspace_id) AS guide,${holdersOf('s.workspace_id')}
+    return this.ctx.storage.sql.exec<{ workspace_id: string; project_id: string; summary: string | null; preview: string | null; waiting_json: string | null; plan_step_json: string | null; since: string | null; asked_json: string | null; work_json: string | null; goal_json: string | null; guide: string | null; picture_json: string | null; pulls_json: string | null; holders_json: string }>(
+      `SELECT s.workspace_id,s.project_id,s.summary,s.preview,s.waiting_json,s.plan_step_json,s.since,s.asked_json,s.work_json,g.goal_json,(SELECT title FROM workspace_guides w WHERE w.workspace_id=s.workspace_id) AS guide,(SELECT picture_json FROM workspace_pictures w WHERE w.workspace_id=s.workspace_id) AS picture_json,(SELECT pulls_json FROM workspace_pulls w WHERE w.workspace_id=s.workspace_id) AS pulls_json,${holdersOf('s.workspace_id')}
        FROM workspace_statuses s LEFT JOIN workspace_goals g ON g.workspace_id=s.workspace_id${reported}
        UNION ALL
-       SELECT p.workspace_id,p.project_id,NULL,NULL,NULL,NULL,NULL,NULL,g.goal_json,NULL,${holdersOf('p.workspace_id')}
+       SELECT p.workspace_id,p.project_id,NULL,NULL,NULL,NULL,NULL,NULL,NULL,g.goal_json,NULL,NULL,NULL,${holdersOf('p.workspace_id')}
        FROM workspace_projects p LEFT JOIN workspace_goals g ON g.workspace_id=p.workspace_id
        WHERE EXISTS (SELECT 1 FROM workspace_handles h WHERE h.workspace_id=p.workspace_id) AND NOT EXISTS (SELECT 1 FROM workspace_statuses s WHERE s.workspace_id=p.workspace_id)${held}`,
       ...(workspaceId === undefined ? [] : [workspaceId, workspaceId])).toArray()
       .map(row => {
         const holders = z.array(z.string()).parse(JSON.parse(row.holders_json));
         const shown = workspaceStatusRowSchema.parse({
-          projectId: row.project_id, workspaceId: row.workspace_id, status: row.summary === null ? emptyWorkspaceStatus : JSON.parse(row.summary), preview: row.preview, waiting: JSON.parse(row.waiting_json ?? 'null'), since: row.since, asked: JSON.parse(row.asked_json ?? 'null'), guide: row.guide,
+          projectId: row.project_id, workspaceId: row.workspace_id, status: row.summary === null ? emptyWorkspaceStatus : JSON.parse(row.summary), preview: row.preview, waiting: JSON.parse(row.waiting_json ?? 'null'), since: row.since, asked: JSON.parse(row.asked_json ?? 'null'), guide: row.guide, work: JSON.parse(row.work_json ?? 'null'), picture: JSON.parse(row.picture_json ?? 'null'), pulls: JSON.parse(row.pulls_json ?? '[]'),
           goal: row.goal_json === null ? null : { ...JSON.parse(row.goal_json), step: JSON.parse(row.plan_step_json ?? 'null') },
           ...(holders.length > 0 ? { holders } : {}),
         });
@@ -2149,6 +2183,8 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     this.ctx.storage.sql.exec('DELETE FROM workspace_goals WHERE project_id=?', projectId);
     this.ctx.storage.sql.exec('DELETE FROM workspace_guides WHERE project_id=?', projectId);
     this.words.forget({ projectId });
+    this.ctx.storage.sql.exec('DELETE FROM workspace_pictures WHERE project_id=?', projectId);
+    this.ctx.storage.sql.exec('DELETE FROM workspace_pulls WHERE project_id=?', projectId);
     this.ctx.storage.sql.exec('DELETE FROM automation_summaries WHERE project_id=?', projectId);
     this.ctx.storage.sql.exec('DELETE FROM board_triggers WHERE project_id=?', projectId);
     this.ctx.storage.sql.exec('DELETE FROM project_members WHERE project_id=?', projectId);
@@ -2183,6 +2219,8 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     this.ctx.storage.sql.exec('DELETE FROM workspace_goals WHERE workspace_id=?', workspaceId);
     this.ctx.storage.sql.exec('DELETE FROM workspace_guides WHERE workspace_id=?', workspaceId);
     this.words.forget({ workspaceId });
+    this.ctx.storage.sql.exec('DELETE FROM workspace_pictures WHERE workspace_id=?', workspaceId);
+    this.ctx.storage.sql.exec('DELETE FROM workspace_pulls WHERE workspace_id=?', workspaceId);
     this.ctx.storage.sql.exec('DELETE FROM workspace_handles WHERE workspace_id=?', workspaceId);
     this.ctx.storage.sql.exec('DELETE FROM handle_requests WHERE workspace_id=?', workspaceId);
     this.ctx.storage.sql.exec('DELETE FROM handle_seeds WHERE workspace_id=?', workspaceId);
@@ -2463,7 +2501,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
       }
       try { this.ctx.storage.sql.exec('ALTER TABLE workspaces ADD COLUMN source_commit TEXT'); }
       catch (error) { if (!(error instanceof Error) || !/duplicate column name/u.test(error.message)) throw error; }
-      for (const column of ['repositories_json', 'opens_with']) {
+      for (const column of ['repositories_json', 'opens_with', 'pinned']) {
         try { this.ctx.storage.sql.exec(`ALTER TABLE workspaces ADD COLUMN ${column} TEXT`); }
         catch (error) { if (!(error instanceof Error) || !/duplicate column name/u.test(error.message)) throw error; }
       }
@@ -3371,6 +3409,18 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     if ((current.opensWith ?? null) === opensWith) return current;
     return this.commit('workspace', workspaceId, () => {
       this.ctx.storage.sql.exec('UPDATE workspaces SET opens_with=?,revision=revision+1,updated_at=? WHERE workspace_id=?', opensWith, new Date().toISOString(), workspaceId);
+      return workspaceDefinition(this.ctx.storage.sql.exec<WorkspaceRow>('SELECT * FROM workspaces WHERE workspace_id=?', workspaceId).one());
+    });
+  }
+
+  /** Pins a workspace beside the project agent, or puts it back in its phase, for everybody. */
+  setWorkspacePinned(workspaceId: string, pinned: boolean): CloudWorkspaceDefinition {
+    const current = this.getWorkspace(workspaceId);
+    if (!current || current.kind === 'base') throw new Error('Only a workspace is pinned');
+    if (current.lifecycle === 'archived' || current.lifecycle === 'deleting') throw new Error(`Workspace ${current.name} is ${current.lifecycle}`);
+    if ((current.pinned ?? false) === pinned) return current;
+    return this.commit('workspace', workspaceId, () => {
+      this.ctx.storage.sql.exec('UPDATE workspaces SET pinned=?,revision=revision+1,updated_at=? WHERE workspace_id=?', pinned ? '1' : null, new Date().toISOString(), workspaceId);
       return workspaceDefinition(this.ctx.storage.sql.exec<WorkspaceRow>('SELECT * FROM workspaces WHERE workspace_id=?', workspaceId).one());
     });
   }

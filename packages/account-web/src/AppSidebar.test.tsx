@@ -5,7 +5,7 @@ import type { CloudWorkspaceDefinition } from '@gitspace/protocol/project-author
 import { verticalSliceFixture } from './App.js';
 import { AppSidebar, type AppSidebarProps, type SidebarDeploymentProps, type SidebarProject, type SidebarWorkspace } from './AppSidebar.js';
 import { HandleContext, type HandleApi } from './handle.js';
-import { matches, rowItem } from './sidebar/rows.js';
+import { rowItem } from './sidebar/rows.js';
 import type { GraphRelations } from './sidebar/project-graph.js';
 
 const base: AppSidebarProps = {
@@ -37,14 +37,13 @@ describe('AppSidebar Source pill', () => {
     expect(html).not.toContain('>Closed<');
   });
 
-  it('keeps workspace creation on the base-space row, not beside new project', () => {
+  it('makes a new workspace in the one project shown, from the head of the list', () => {
     const html = renderToStaticMarkup(<SidebarProvider persist={false}><AppSidebar
       {...base}
       onNewProject={() => undefined}
       onNewWorkspace={() => undefined}
       deployment={null}
     /></SidebarProvider>);
-    expect(html).toContain('aria-label="New project"');
     expect(html).toContain('aria-label="New workspace in ');
     expect(html).not.toContain('aria-label="New workspace"');
   });
@@ -59,12 +58,11 @@ describe('AppSidebar Source pill', () => {
       ]}
       deployment={null}
     /></SidebarProvider>);
-    expect(html).toContain('Built-in GitSpace');
-    expect(html).toContain('Other project');
+    // Agents of several projects with nothing going on share a line.
+    expect(html).toMatch(/Project agents<span[^>]*>2</u);
     expect(html).toContain('Saved workspace');
-    expect(html).not.toContain('Space actions for');
     // Nothing has been read for these rows yet: no status is not a warning.
-    expect(html.slice(html.indexOf('>Projects<'))).not.toContain('#f97316');
+    expect(html.slice(html.indexOf('Project agents'))).not.toContain('#f97316');
   });
 
   it('uses status circles for unknown and stale scopes, pulsing only freshly confirmed running status', () => {
@@ -86,10 +84,10 @@ describe('AppSidebar Source pill', () => {
       ]}
       deployment={null}
     /></SidebarProvider>);
-    expect(html.match(/class="status-dot"/g)).toHaveLength(4);
-    expect(html.match(/data-pulse="true"/g)).toHaveLength(1);
+    // The agent at work has its own row, and what could not be read is said there.
+    expect(html).toContain('title="Active project · project agent · Working · Status read timed out"');
+    expect(html).toContain('Could not be read');
     expect(html).toContain('data-freshness="stale"');
-    expect(html).toContain('data-freshness="unknown"');
     expect(html).toContain('aria-description="Status read timed out"');
   });
 });
@@ -98,7 +96,7 @@ describe('AppSidebar selected status', () => {
   it('renders the open pane status for the selected row, even when the directory last saw something else', () => {
     const status = { ...verticalSliceFixture.baseSpace.status, primaryColor: 'blue' as const };
     const holder = { kind: 'held' as const, machineId: 'desk', label: 'Desk' };
-    const directoryRow = { id: 'open', projectId: 'active', name: 'Open workspace', branch: 'main', closedAt: null, summary: { holder, closedAt: null, status, freshness: 'fresh' as const } };
+    const directoryRow = { id: 'open', projectId: 'active', name: 'Open workspace', branch: 'main', closedAt: null, summary: { holder, closedAt: null, status, stateSince: new Date(), freshness: 'fresh' as const } };
     const html = renderToStaticMarkup(<SidebarProvider persist={false}><AppSidebar
       {...base}
       selected={{ projectId: 'active', workspaceId: 'open' }}
@@ -106,8 +104,8 @@ describe('AppSidebar selected status', () => {
       projects={[{ id: 'active', name: 'Active project', workspaces: [directoryRow, { ...directoryRow, id: 'other', name: 'Other workspace' }] }]}
       deployment={null}
     /></SidebarProvider>);
-    expect(html).toContain('title="main · Status unavailable"');
-    expect(html).toContain('title="main · Waiting"');
+    expect(html).toContain('title="Open workspace · main · Status unavailable"');
+    expect(html).toContain('title="Other workspace · main · Waiting"');
   });
 
   it('never names a machine, and shows a cloud workspace by its runtime status alone', () => {
@@ -125,9 +123,9 @@ describe('AppSidebar selected status', () => {
       ] }]}
       deployment={null}
     /></SidebarProvider>);
-    expect(html).toContain('title="main · Waiting"');
-    expect(html).toContain('title="idle · Cloud workspace"');
-    expect(html).toContain('title="legacy · Waiting"');
+    expect(html).toContain('title="Open cloud workspace · main · Waiting"');
+    expect(html).toContain('title="Other cloud workspace · idle · Cloud workspace"');
+    expect(html).toContain('title="Legacy workspace · legacy · Waiting"');
     expect(html).toContain('title="Active project · project agent · Waiting"');
     expect(html).not.toContain('Status unavailable');
     expect(html).not.toContain('Cloudflare 1234');
@@ -155,8 +153,8 @@ describe('AppSidebar selected status', () => {
       selected={{ projectId: 'active', workspaceId: 'open' }}
       selectedSummary={{ holder: { kind: 'cloud' }, closedAt: null, status, freshness: 'fresh' }}
       projects={[{ id: 'active', name: 'Active project', workspaces: [
-        { ...row, id: 'open', name: 'Open workspace', summary: { holder: { kind: 'cloud' }, closedAt: null, status, freshness: 'fresh', preview: 'The migration failed. · Timeline: Deploy' } },
-        { ...row, id: 'other', name: 'Other workspace', branch: 'other', summary: { holder: { kind: 'cloud' }, closedAt: null, status, freshness: 'fresh', preview: 'Tests pass. · Tradeoffs: Where do replies live?' } },
+        { ...row, id: 'open', name: 'Open workspace', summary: { holder: { kind: 'cloud' }, closedAt: null, status, freshness: 'fresh', stateSince: new Date(), preview: 'The migration failed. · Timeline: Deploy' } },
+        { ...row, id: 'other', name: 'Other workspace', branch: 'other', summary: { holder: { kind: 'cloud' }, closedAt: null, status, freshness: 'fresh', stateSince: new Date(), preview: 'Tests pass. · Tradeoffs: Where do replies live?' } },
       ] }]}
       deployment={null}
     /></SidebarProvider>);
@@ -174,19 +172,19 @@ describe('AppSidebar selected status', () => {
       selected={null}
       projects={[{ id: 'active', name: 'Active project', workspaces: [
         { ...row, id: 'import', name: 'Import', summary: { ...summary, status: { ...status, primaryColor: 'green', runs: { kind: 'command', name: 'bun run import', since: null, more: 1 } } } },
-        { ...row, id: 'review', name: 'Review', summary: { ...summary, status: { ...status, primaryColor: 'green', runs: { kind: 'agent', name: 'reviewer', since: null, more: 0 } } } },
+        { ...row, id: 'recipes', name: 'Recipes', summary: { ...summary, status: { ...status, primaryColor: 'green', runs: { kind: 'agent', name: 'reviewer', since: null, more: 0 } } } },
         { ...row, id: 'menu', name: 'Menu', summary: { ...summary, status: { ...status, primaryColor: 'green' } } },
       ] }]}
       deployment={null}
     /></SidebarProvider>);
-    expect([...html.matchAll(/data-workspace-preview="" class="[^"]*">([^<]*)</gu)].map((match) => match[1])).toEqual(['Runs: bun run import and 1 more', 'Runs: reviewer (subagent)', 'It runs.']);
+    expect([...html.matchAll(/data-workspace-preview="" class="[^"]*">([^<]*)</gu)].map((match) => match[1])).toEqual(['Runs: bun run import and 1 more', 'It runs.', 'Runs: reviewer (subagent)']);
   });
 
   it('says whom an agent waits on to a viewer it is not addressed to, a Lead on a free workspace their role may not assign; Needs you follows', () => {
     const status = { ...verticalSliceFixture.baseSpace.status, primaryColor: 'orange' as const, agents: { ...verticalSliceFixture.baseSpace.status.agents, orange: 1 } };
     const row = { projectId: 'active', branch: 'main', closedAt: null };
     const names: Readonly<Record<string, string>> = { 'principal-rina': 'Rina Okafor', 'principal-theo': 'Theo Lind' };
-    const workspace = (id: string, handleHolders: readonly string[]): SidebarWorkspace => ({ ...row, id, name: id, branch: id, summary: { holder: { kind: 'cloud' }, closedAt: null, status, freshness: 'fresh', preview: `${id} asks`, handleHolders } });
+    const workspace = (id: string, handleHolders: readonly string[]): SidebarWorkspace => ({ ...row, id, name: id, branch: id, summary: { holder: { kind: 'cloud' }, closedAt: null, status, freshness: 'fresh', stateSince: new Date(), preview: `${id} asks`, handleHolders } });
     const workspaces = [workspace('theirs', ['principal-rina', 'principal-theo']), workspace('mine', ['principal-me']), workspace('free', [])];
     const sidebar = (mayAssign: boolean) => {
       const handle: HandleApi = { principalId: 'principal-me', viewerName: 'Me', nameOf: (id) => id === 'principal-me' ? 'You' : names[id] ?? 'Someone', sponsors: new Map(), mayAssign: (projectId) => projectId !== 'active' || mayAssign, claim: async () => [], release: async () => [] };
@@ -196,12 +194,12 @@ describe('AppSidebar selected status', () => {
         projects={[{ id: 'active', name: 'Active project', workspaces }]}
         deployment={null}
       /></SidebarProvider></HandleContext.Provider>);
-      const waits = [...html.matchAll(/data-workspace="([^"]+)"[\s\S]*?(?:data-waiting-on="" class="[^"]*">([^<]*)<|data-workspace-preview)/gu)].map((match) => [match[1], match[2] ?? null]);
-      return { waits, needsYou: workspaces.map((entry) => rowItem(entry, undefined, handle)).filter((item) => matches(item, 'needs-you')).map((item) => item.id) };
+      const waits = Object.fromEntries([...html.matchAll(/data-workspace="([^"]+)"[\s\S]*?data-workspace-preview="" class="[^"]*">([^<]*)</gu)].map((match) => [match[1], match[2]]));
+      return { waits, needsYou: workspaces.map((entry) => rowItem(entry, undefined, handle)).filter((item) => item.state === 'needs-you').map((item) => item.id) };
     };
     // A role that may assign (a Lead, or no role sent: a solo account, an older worker) is asked on a free workspace.
-    expect(sidebar(true)).toEqual({ waits: [['theirs', 'Waiting on Rina Okafor and Theo Lind'], ['mine', null], ['free', null]], needsYou: ['mine', 'free'] });
-    expect(sidebar(false)).toEqual({ waits: [['theirs', 'Waiting on Rina Okafor and Theo Lind'], ['mine', null], ['free', 'Waiting on a Lead']], needsYou: ['mine'] });
+    expect(sidebar(true)).toEqual({ waits: { theirs: 'Waiting on Rina Okafor and Theo Lind', mine: 'mine asks', free: 'free asks' }, needsYou: ['mine', 'free'] });
+    expect(sidebar(false)).toEqual({ waits: { theirs: 'Waiting on Rina Okafor and Theo Lind', mine: 'mine asks', free: 'Waiting on a Lead' }, needsYou: ['mine'] });
   });
 
   it('marks the projects and workspaces whose origin is ahead of their copy, apart from their status', () => {
@@ -215,7 +213,8 @@ describe('AppSidebar selected status', () => {
         workspaces: ['ahead', 'current'].map((id) => ({ id, projectId: 'tracked', name: id, branch: `feature/${id}`, closedAt: null, definition: definition(id, id === 'ahead') })) },
       { id: 'current', name: 'Current', lifecycle: 'active', remote: { head: 'c'.repeat(40), checkedAt, behind: false }, workspaces: [] },
     ]} /></SidebarProvider>);
-    expect(html.match(/aria-label="Behind origin"/gu)).toHaveLength(2);
+    // A project's own is in the project menu, and on its agent's row.
+    expect(html.match(/aria-label="Behind origin"/gu)).toHaveLength(1);
     expect(html).toContain('title="Behind origin/feature/ahead"');
     expect(html).not.toContain('title="Behind origin/feature/current"');
   });
@@ -229,7 +228,7 @@ const stackedOn = (parent: string | null, extra: Partial<GraphRelations> = {}): 
  * bakery-payments waits on bakery-stock. Listed out of stacking order, as the directory lists them. */
 const stackedProject: SidebarProject = {
   id: 'stacks', name: 'Stacks',
-  workspaces: ['bakery-web', 'bakery-payments', 'bakery-api', 'bakery-core', 'bakery-admin', 'bakery-stock'].map((id) => ({ id, projectId: 'stacks', name: id, branch: `feature/${id}`, closedAt: null, phase: id === 'bakery-payments' ? 'review' : 'code' })),
+  workspaces: ['bakery-web', 'bakery-payments', 'bakery-api', 'bakery-core', 'bakery-admin', 'bakery-stock'].map((id) => ({ id, projectId: 'stacks', name: id, branch: `feature/${id}`, closedAt: null, summary: { holder: { kind: 'cloud' }, closedAt: null, freshness: 'unknown', stateSince: new Date() }, phase: id === 'bakery-payments' ? 'review' : 'code' })),
   graph: {
     baseBranch: 'develop',
     relations: {
@@ -253,45 +252,19 @@ const rowOf = (html: string, id: string) => {
 };
 
 describe('AppSidebar stacks', () => {
-  it('nests each stack under the workspace it builds on, depth-first through a fork, never deeper than one level', () => {
-    const html = renderStacks(stackedProject);
-    // Each row in sidebar order with its left inset.
-    expect([...html.matchAll(/data-workspace="([^"]+)"[^>]*><button[^>]*?style="padding-left:(\d+)px"/gu)].map((match) => [match[1], Number(match[2])]))
-      .toEqual([['bakery-payments', 14], ['bakery-core', 14], ['bakery-admin', 30], ['bakery-api', 30], ['bakery-web', 30], ['bakery-stock', 14]]);
-    expect(html).toContain('title="Stacked on bakery-core: it merges after it');
-    expect(html).toContain('title="Stacked on bakery-api: it merges after it');
-    // Its open pull request with failing checks first, the merged one counted after it.
-    expect(html).toMatch(/data-pr-state="open"[^>]*>#42<svg[^>]*aria-label="checks fail"/u);
-    expect(html).toContain('+1');
-    expect(html).not.toContain('#40');
-  });
-
-  it('orders the workspaces stacked on the same one furthest phase first (Ship, Review, Work, Plan), then by name', () => {
-    const workspace = (id: string, name: string, phase: 'plan' | 'code' | 'review' | 'ship') => ({ id, projectId: 'oven', name, branch: `feature/${id}`, closedAt: null, phase });
-    // Ids run against the names, so only the names can put Apple pie before Bagels.
-    const html = renderStacks({ id: 'oven', name: 'Oven',
-      workspaces: [workspace('w1', 'Rye', 'plan'), workspace('w2', 'Bagels', 'code'), workspace('w3', 'Oven core', 'ship'), workspace('w4', 'Croissants', 'review'), workspace('w5', 'Apple pie', 'code'), workspace('w6', 'Scones', 'plan')],
-      graph: { baseBranch: 'develop', pullRequests: {}, relations: {
-        w1: stackedOn('w3'), w2: stackedOn('w3'), w4: stackedOn('w3'), w5: stackedOn('w3'), w6: stackedOn('w2'),
-      } } });
-    // Oven core, then Croissants (Review), Apple pie and Bagels (Work; Scones on Bagels), Rye (Plan).
-    expect([...html.matchAll(/data-workspace="([^"]+)"/gu)].map((match) => match[1])).toEqual(['w3', 'w4', 'w5', 'w2', 'w6', 'w1']);
-  });
-
-  it('tags the head of a stack that has members, and puts "on <parent>" on the name line with the full text in its title', () => {
-    const html = renderStacks(stackedProject);
-    expect(rowOf(html, 'bakery-core')).toContain('>head</span>');
-    for (const id of ['bakery-api', 'bakery-web', 'bakery-payments', 'bakery-stock']) expect(rowOf(html, id)).not.toContain('>head</span>');
-    const api = rowOf(html, 'bakery-api');
-    // After the name and before the phase pips that open the second line; it gives way before the name does.
-    expect(api.indexOf('>bakery-api</span>')).toBeLessThan(api.indexOf('>on bakery-core</span>'));
-    expect(api.indexOf('>on bakery-core</span>')).toBeLessThan(api.indexOf('aria-label="Phase: Work"'));
-    expect(api).toMatch(/shrink-\[1000\][^>]*title="Stacked on bakery-core: it merges after it\. 2 commits behind bakery-core\. to take it in: git rebase feature\/bakery-core"/u);
-    // How far behind sits on the second line; the row's title says it all.
-    expect(api.indexOf('aria-label="Phase: Work"')).toBeLessThan(api.indexOf('title="2 commits behind bakery-core">2 behind</span>'));
-    expect(api).toContain('title="feature/bakery-api · Status unknown · on bakery-core · 2 behind"');
+  it('says on a row what it is stacked on, how far behind, and its pull request', () => {
+    const html = renderStacks(stackedProject), api = rowOf(html, 'bakery-api');
+    expect(api).toContain('>on bakery-core</span>');
+    expect(api).toMatch(/title="Stacked on bakery-core: it merges after it\. 2 commits behind bakery-core\. to take it in: git rebase feature\/bakery-core"/u);
+    expect(api).toContain('title="2 commits behind bakery-core">2 behind</span>');
+    expect(api).toContain('title="bakery-api · feature/bakery-api · Cloud workspace · on bakery-core · 2 behind"');
     // Up to date: no marker.
     expect(rowOf(html, 'bakery-web')).not.toContain(' behind</span>');
+    // Its open pull request with failing checks first, the merged one counted after it; its title names the work.
+    const payments = rowOf(html, 'bakery-payments');
+    expect(payments).toMatch(/data-pr-state="open"[^>]*>#42<svg[^>]*aria-label="checks fail"/u);
+    expect(payments).toContain('+1');
+    expect(payments).toContain('>Card payments at checkout</span>');
   });
 
   it('marks a merged parent before a rewritten base before commits behind, and a legacy member ahead of its parent as a warning', () => {
@@ -321,12 +294,11 @@ describe('AppSidebar stacks', () => {
     }
   });
 
-  it('lists a member of an archived merged parent at the top level, still on its parent and asking to restack', () => {
+  it('keeps a member of an archived merged parent on its parent, asking to restack', () => {
     const archivedParent = { id: 'bakery-old', projectId: 'stacks', name: 'bakery-old', branch: 'feature/bakery-old', closedAt: new Date('2026-11-01T00:00:00.000Z'), phase: 'ship' as const };
     const html = renderStacks({ ...stackedProject, workspaces: [...stackedProject.workspaces, archivedParent], graph: { baseBranch: 'develop', pullRequests: {}, relations: {
       'bakery-api': stackedOn('bakery-old', { position: position('bakery-old', 0, { parentMerged: 'merged' }) }),
     } } });
-    expect(html).toMatch(/data-workspace="bakery-api"[^>]*><button[^>]*?style="padding-left:14px"/u);
     const api = rowOf(html, 'bakery-api');
     expect(api).toContain('>on bakery-old</span>');
     expect(api).toContain('>merged — restack onto develop</span>');
@@ -357,7 +329,7 @@ describe('AppSidebar archived projects', () => {
     expect(html).toContain('Live project');
     expect(html).not.toContain('Import check');
     expect(html).not.toContain('Block fluency eval');
-    expect(html).toMatch(/aria-expanded="false"[^>]*>.*?Archived projects.*?data-sidebar="menu-badge"[^>]*>2</u);
+    expect(html).toMatch(/aria-expanded="false"[^>]*>.*?Archived projects<\/span><span[^>]*>2</u);
     expect(html.indexOf('Live project')).toBeLessThan(html.indexOf('Archived projects'));
   });
 
@@ -368,7 +340,6 @@ describe('AppSidebar archived projects', () => {
     expect(html).toContain('Block fluency eval');
     expect(html).toContain('aria-label="New workspace in Live project"');
     expect(html).not.toContain('aria-label="New workspace in Import check"');
-    expect(html).toContain('aria-label="Expand Import check"');
     expect(html).toMatch(/<button[^>]*class="[^"]*opacity-60[^"]*"[^>]*>(?:(?!<\/button>).)*Import check/u);
   });
 

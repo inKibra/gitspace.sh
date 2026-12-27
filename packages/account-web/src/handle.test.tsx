@@ -8,7 +8,8 @@ import type { SidebarWorkspace } from './AppSidebar.js';
 import { GitSpaceShell, type GitSpaceShellProps, type WorkspaceView } from './GitSpaceShell.js';
 import { HandleChips, HandleContext, HandleMenu, type HandleApi } from './handle.js';
 import { FilterBar } from './sidebar/FilterBar.js';
-import { matches, rowItem } from './sidebar/rows.js';
+import { shows, workOf, type WorkFilter } from './board/work.js';
+import { rowItem } from './sidebar/rows.js';
 
 let root: Root;
 let container: HTMLDivElement;
@@ -96,16 +97,16 @@ it('a Viewer sees Claim disabled with why; a held workspace names its holder', a
   expect(document.body.textContent).toContain(`Rina Okafor holds ${open.name}: ask for the handle`);
 });
 
-it('Mine keeps the workspaces the viewer holds and Free those no one holds, with their counts', async () => {
+it('Mine keeps the workspaces the viewer holds and Free those no one holds, with their counts, behind the dots beside the filters', async () => {
   const workspace = (id: string, handleHolders: readonly string[]): SidebarWorkspace => ({ id, projectId: 'project-a', name: id, branch: id, closedAt: null, summary: { closedAt: null, holder: { kind: 'cloud' }, handleHolders } });
   const items = [workspace('mine', ['principal-me', 'principal-rina']), workspace('theirs', ['principal-rina']), workspace('free', [])].map((entry) => rowItem(entry, undefined, api('principal-me')));
-  expect(items.filter((entry) => matches(entry, 'mine')).map((entry) => entry.id)).toEqual(['mine']);
-  expect(items.filter((entry) => matches(entry, 'free')).map((entry) => entry.id)).toEqual(['free']);
+  const works = workOf([{ name: 'A', items, pullRequests: {} }], null, null, Date.now());
+  const shown = (filter: WorkFilter) => works.filter((work) => shows(work, filter)).map(({ item }) => item.id);
+  expect([shown('mine'), shown('free')]).toEqual([['mine'], ['free']]);
   const onFilter = vi.fn();
-  await act(() => root.render(<FilterBar projects={[{ id: 'project-a', name: 'A' }]} items={items} everyItem={items} filter="all" onFilter={onFilter} groupBy="project" onGroupBy={() => undefined} picked={[]} onPick={() => undefined} inline={false} resting={false} />));
-  const button = (label: string) => Array.from(container.querySelectorAll('button')).find((candidate) => candidate.textContent?.startsWith(label));
-  expect(button('Mine')?.textContent).toBe('Mine1');
-  expect(button('Free')?.textContent).toBe('Free1');
-  await act(() => button('Free')!.click());
+  await act(() => root.render(<FilterBar page={false} projects={[{ id: 'project-a', name: 'A' }]} works={works} everyWork={works} filter="all" onFilter={onFilter} picked={[]} onPick={() => undefined} resting={false} menu={() => null} marks={() => null} add={null} />));
+  await act(() => container.querySelector<HTMLButtonElement>('button[aria-label="More filters"]')!.click());
+  expect(Array.from(document.querySelectorAll('[role^="menuitem"]'), (item) => item.getAttribute('aria-label'))).toEqual(['Starred · 0', 'Mine · 1', 'Free · 1']);
+  await act(() => document.querySelector<HTMLElement>('[role^="menuitem"][aria-label="Free · 1"]')!.click());
   expect(onFilter).toHaveBeenCalledWith('free');
 });

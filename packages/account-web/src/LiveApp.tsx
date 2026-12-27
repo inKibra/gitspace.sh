@@ -625,6 +625,12 @@ function AccountFrame({ children }: { children: ReactNode }) {
       if (result.status === 'error') throw result.error;
     } finally { refreshInspection(); }
   };
+  const setPinned: NonNullable<AppSidebarProps['onSetPinned']> = async (workspaceId, pinned) => {
+    try {
+      const result = await rpcClient.workspace.pin({ workspaceId, pinned });
+      if (result.status === 'error') throw result.error;
+    } finally { refreshInspection(); }
+  };
   // A head's stack handed on or disbanded, and its Undo; the project's relations are read again before the pill says
   // what moved.
   const changeStack: NonNullable<AppSidebarProps['onChangeStack']> = async (stackProjectId, headId, newHeadId, expected) => {
@@ -703,6 +709,7 @@ function AccountFrame({ children }: { children: ReactNode }) {
         failedAutomationRuns={automationSummaries.reduce((sum, summary) => sum + summary.failedToday, 0)}
         onSetRelations={setRelations}
         onSetPhase={setPhase}
+        onSetPinned={setPinned}
         onChangeStack={changeStack}
         onUndoStackChange={undoStackChange}
       />

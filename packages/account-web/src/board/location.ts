@@ -1,32 +1,24 @@
-import { BOARD_GROUP_PARAM, BOARD_PROJECTS_PARAM, navigateProductUrl, setProductRoute, withoutWorkspaceLink } from '../routes.js';
-import { GROUP_BYS, type SidebarGroupBy } from '../sidebar/rows.js';
+import { BOARD_PROJECTS_PARAM, navigateProductUrl, setProductRoute, withoutWorkspaceLink } from '../routes.js';
 
-/** What the board shows: the columns' grouping and the picked projects (none: all). */
-export type BoardState = { group: SidebarGroupBy; projects: readonly string[] };
-
-/** The board as its URL says it: the grouping and the picked projects, each null where the URL names none. */
-export function readBoardLocation({ searchParams }: Pick<URL, 'searchParams'>): { group: SidebarGroupBy | null; projects: readonly string[] | null } {
-  return {
-    group: GROUP_BYS.find((option) => option.id === searchParams.get(BOARD_GROUP_PARAM))?.id ?? null,
-    projects: searchParams.get(BOARD_PROJECTS_PARAM)?.split(',').filter(Boolean) ?? null,
-  };
+/** The projects the board shows, as its URL says it; null where the URL names none. */
+export function readBoardProjects({ searchParams }: Pick<URL, 'searchParams'>): readonly string[] | null {
+  return searchParams.get(BOARD_PROJECTS_PARAM)?.split(',').filter(Boolean) ?? null;
 }
 
-function withBoard(url: URL, { group, projects }: BoardState): URL {
-  url.searchParams.set(BOARD_GROUP_PARAM, group);
+function withProjects(url: URL, projects: readonly string[]): URL {
   if (projects.length) url.searchParams.set(BOARD_PROJECTS_PARAM, projects.join(','));
   else url.searchParams.delete(BOARD_PROJECTS_PARAM);
   return url;
 }
 
-/** Opens the board as `state` says; it has the whole page. */
-export function openBoard(state: BoardState): void {
-  navigateProductUrl(withBoard(withoutWorkspaceLink(setProductRoute(new URL(window.location.href), 'board')), state));
+/** Opens the board on `projects` (none: all); it has the whole page. */
+export function openBoard(projects: readonly string[]): void {
+  navigateProductUrl(withProjects(withoutWorkspaceLink(setProductRoute(new URL(window.location.href), 'board')), projects));
 }
 
-/** Rewrites the open board's grouping or project pick, in place. */
-export function setBoard(state: BoardState): void {
-  navigateProductUrl(withBoard(new URL(window.location.href), state), 'replace');
+/** Rewrites the open board's project pick, in place. */
+export function setBoard(projects: readonly string[]): void {
+  navigateProductUrl(withProjects(new URL(window.location.href), projects), 'replace');
 }
 
 /** Folds the board, or the Inbox, back to the list with `open` open (null: none, the list alone). */
@@ -37,20 +29,6 @@ export function foldBoard(open: { projectId: string; workspaceId: string } | nul
     url.searchParams.set('workspace', open.workspaceId);
   }
   navigateProductUrl(url);
-}
-
-const GROUP_BY_KEY = 'gitspace.sidebar.groupBy';
-
-/** The grouping this browser last chose for the list and the columns. */
-export function readGroupBy(): SidebarGroupBy {
-  if (typeof window === 'undefined') return 'project';
-  let stored: string | null = null;
-  try { stored = window.localStorage.getItem(GROUP_BY_KEY); } catch { /* private mode */ }
-  return GROUP_BYS.find((option) => option.id === stored)?.id ?? 'project';
-}
-
-export function storeGroupBy(group: SidebarGroupBy): void {
-  try { window.localStorage.setItem(GROUP_BY_KEY, group); } catch { /* private mode */ }
 }
 
 const PICKED_KEY = 'gitspace.sidebar.projects';

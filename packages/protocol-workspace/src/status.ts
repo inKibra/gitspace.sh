@@ -125,9 +125,15 @@ export function mainQuestion(waiting: WorkspaceWaiting): WorkspaceQuestionHead |
 /** The step of the main conversation's plan in effect being worked on: 1-based, of `count`, its title cut to 80. */
 export const WorkspacePlanStepSchema = z.object({ index: z.number().int().positive(), count: z.number().int().positive(), title: z.string().max(80) });
 export type WorkspacePlanStep = z.infer<typeof WorkspacePlanStepSchema>;
+/** Characters of what a workspace's row says of its work. */
+export const WORK_WORDS_MAX = 200;
+/** The main conversation's to-do list as the board's cards show it: how many items are done of all, the first one being
+ * worked on (`more`: how many others are too), and the first one not begun. */
+export const WorkspaceTodoSchema = z.object({ done: count, total: count, running: z.string().max(WORK_WORDS_MAX).nullable(), more: count, next: z.string().max(WORK_WORDS_MAX).nullable() });
+export type WorkspaceTodo = z.infer<typeof WorkspaceTodoSchema>;
 /** A workspace's goal as the board's cards show it: its title (a leading emoji taken out as `emoji`), requirements
- * accepted of all, and the plan step being worked on (null without an approved plan with a step left). */
-export const WorkspaceGoalSummarySchema = z.object({ title: z.string().max(120), emoji: z.string().max(16).nullable(), met: count, total: count, step: WorkspacePlanStepSchema.nullable() });
+ * accepted and ready to accept of all, and the plan step being worked on (null without an approved plan with a step left). */
+export const WorkspaceGoalSummarySchema = z.object({ title: z.string().max(120), emoji: z.string().max(16).nullable(), met: count, /** Shown to be done, for a person to accept; 0 in goals stored before it. */ ready: count.default(0), total: count, step: WorkspacePlanStepSchema.nullable() });
 export type WorkspaceGoalSummary = z.infer<typeof WorkspaceGoalSummarySchema>;
 /** The goal's part of the summary, as the workspace's goal record gives it: the plan step comes from its runtime. */
 export const WorkspaceGoalHeadSchema = WorkspaceGoalSummarySchema.omit({ step: true });
@@ -142,6 +148,10 @@ export const WorkspaceReportSchema = z.object({
   waiting: WorkspaceWaitingSchema.default(emptyWaiting),
   /** The main conversation's plan step being worked on (null in reports stored before it). */
   planStep: WorkspacePlanStepSchema.nullable().default(null),
+  /** The main conversation's to-do list; null without one, and in reports stored before it. */
+  todo: WorkspaceTodoSchema.nullable().default(null),
+  /** When the main conversation's latest assistant text was written; null in reports stored before it. */
+  repliedAt: z.string().datetime().nullable().default(null),
   /** The main conversation's failure, when its last model request failed. */
   failure: z.string().nullable(),
   /** The main conversation's latest assistant text, cut to 280 characters. */

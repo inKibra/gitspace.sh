@@ -1190,13 +1190,13 @@ export class SpaceContextDO extends BudgetedDurableObject {
     catch (error) { console.error(JSON.stringify({ event: 'workspace_journal_report_failed', workspaceId: identity.spaceId, error: error instanceof Error ? error.message : String(error) })); }
   }
 
-  /** Sends the goal's title, its leading emoji and how many requirements are accepted to the account's index, where the
-   * board's cards read them. A failed send is only logged: the next goal change sends it again. */
+  /** Sends the goal's title, its leading emoji and how many requirements are accepted and ready to accept to the
+   * account's index, where the board's cards read them. A failed send is only logged: the next goal change sends it again. */
   private async reportGoal(identity: InspectorIdentity): Promise<void> {
     const goal = this.goalRow();
-    const counts = this.ctx.storage.sql.exec<{ total: number; met: number | null }>("SELECT COUNT(*) AS total, SUM(status = 'accepted') AS met FROM inspector_goal_requirements").one();
+    const counts = this.ctx.storage.sql.exec<{ total: number; met: number | null; ready: number | null }>("SELECT COUNT(*) AS total, SUM(status = 'accepted') AS met, SUM(status = 'review') AS ready FROM inspector_goal_requirements").one();
     const lead = goal ? /^(\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*)\s*/u.exec(goal.title) : null;
-    const head = goal ? { title: goal.title.slice(lead?.[0].length ?? 0).slice(0, 120), emoji: lead?.[1] ?? null, met: counts.met ?? 0, total: counts.total } : null;
+    const head = goal ? { title: goal.title.slice(lead?.[0].length ?? 0).slice(0, 120), emoji: lead?.[1] ?? null, met: counts.met ?? 0, ready: counts.ready ?? 0, total: counts.total } : null;
     try { await acrossRelease(() => accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).setWorkspaceGoal({ projectId: identity.projectId, workspaceId: identity.spaceId, goal: head })); }
     catch (error) { console.error(JSON.stringify({ event: 'workspace_goal_report_failed', workspaceId: identity.spaceId, error: error instanceof Error ? error.message : String(error) })); }
   }

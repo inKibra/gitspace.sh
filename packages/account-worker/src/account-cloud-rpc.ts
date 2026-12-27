@@ -21,7 +21,7 @@ import {
   listProjectsContract, listDevicesContract, revokeDeviceContract,
   getComposioSetupContract, putComposioSetupContract, deleteComposioSetupContract,
   ensureGitSpaceProjectContract,
-  spaceViewContract, setWorkspaceRelationsContract, leaveStackContract, disbandStackContract, undoStackChangeContract, renameWorkspaceContract, openWorkspaceWithContract, createProjectContract, deploymentStatusContract, deploymentDiscardLaunchContract, deploymentBackToDefaultContract, deploymentLaunchPublishedContract, deploymentLaunchReleaseContract, deploymentCheckCanonicalContract,
+  spaceViewContract, setWorkspaceRelationsContract, leaveStackContract, disbandStackContract, undoStackChangeContract, renameWorkspaceContract, openWorkspaceWithContract, pinWorkspaceContract, createProjectContract, deploymentStatusContract, deploymentDiscardLaunchContract, deploymentBackToDefaultContract, deploymentLaunchPublishedContract, deploymentLaunchReleaseContract, deploymentCheckCanonicalContract,
   environmentStateContract, recordIncidentContract, refreshProjectRemoteContract, projectOriginCheckContract, setProjectOriginCheckContract, setProjectFollowRewritesContract, setProjectAutoUpdateBaseContract,
 } from '@gitspace/protocol/rpc-contract';
 import { inferenceListContract, inferenceCreateContract, inferenceUpdateContract, inferenceDeleteContract, inferenceAssignContract } from '@gitspace/protocol/rpc-contract';
@@ -493,6 +493,13 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
       return ok({ opensWith: (await (await authorityFor(projectId)).setWorkspaceOpensWith(workspaceId, app)).opensWith ?? null });
     } catch (error) { return err(errors.OperationFailed({ operation: 'choose what the workspace opens with', message: message(error) })); }
   });
+  const pin = server.implement(pinWorkspaceContract).handler(async ({ input: { workspaceId, pinned }, errors }) => {
+    try {
+      const projectId = await projectIndex.locateWorkspace(workspaceId, viewer);
+      if (!projectId) return err(errors.WorkspaceNotFound({ workspaceId }));
+      return ok({ pinned: (await (await authorityFor(projectId)).setWorkspacePinned(workspaceId, pinned)).pinned ?? false });
+    } catch (error) { return err(errors.OperationFailed({ operation: pinned ? 'pin the workspace' : 'unpin the workspace', message: message(error) })); }
+  });
   const rename = server.implement(renameWorkspaceContract).handler(async ({ input, errors }) => {
     try {
       const projectId = await projectIndex.locateWorkspace(input.workspaceId, viewer);
@@ -668,7 +675,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
     mail: mailCloudProcedures(env, userId, viewer, currentDevice),
     settings: { get: getSettings, update: updateSettings, reserveHandle, git: { get: getGit }, runtime: { get: getRuntime, set: setRuntime }, state: settingsState, agent: { get: getAgentPreferences, set: setAgentPreferences }, steps: firstStepsProcedures(env, userId, viewer, bot) },
     machines, machine: { createSandbox, updateNotes, updateAgentAttach, sleep, resume, destroy, remove, setOwner, image: { list: images, set: setImage, retry: retryImage, cancel: cancelImage, recover: recoverImage, defaults: { get: imageDefault, set: setImageDefault } }, profiles: machineProfileCloudProcedures(env, userId, viewer, through, confirmation) }, project: { list: projects, create: createProject, ensureGitSpace, remote: { refresh: refreshRemote, checkInterval, setCheckInterval, setFollowRewrites, setAutoUpdateBase }, ...lifecycle.project },
-    space: { view: spaceView }, workspace: { setRelations, leaveStack, disbandStack, undoStackChange, rename, openWith, stackStatus, search: searchProcedure(env, viewer, scope), saves: saveTimesProcedures(env, userId, viewer), handle: handleCloudProcedures(env, userId, viewer), notes: notesCloudProcedures(env, userId, deviceId, viewer), data: workspaceDataProcedures(env, userId, viewer), review: reviewCloudProcedures(env, userId, deviceId, viewer), ...lifecycle.workspace }, incidents: { record: recordIncident },
+    space: { view: spaceView }, workspace: { setRelations, leaveStack, disbandStack, undoStackChange, rename, openWith, pin, stackStatus, search: searchProcedure(env, viewer, scope), saves: saveTimesProcedures(env, userId, viewer), handle: handleCloudProcedures(env, userId, viewer), notes: notesCloudProcedures(env, userId, deviceId, viewer), data: workspaceDataProcedures(env, userId, viewer), review: reviewCloudProcedures(env, userId, deviceId, viewer), ...lifecycle.workspace }, incidents: { record: recordIncident },
     devices: { list: devices, revoke }, deployment: { status: deploymentStatus, checkCanonical: deploymentCheckCanonical, discardLaunch: deploymentDiscardLaunch, backToDefault: deploymentBackToDefault, launchPublished: deploymentLaunchPublished, launchRelease: deploymentLaunchRelease },
     providers: providerCloudProcedures(env, userId, managesEveryone ? null : principalId), credits: creditsCloudProcedures(env),
     personal: { providers: personalProviderCloudProcedures(env, userId, principalId, bot), models: personModelProcedures(env, userId, principalId) },

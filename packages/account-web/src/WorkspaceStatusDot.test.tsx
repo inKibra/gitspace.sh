@@ -27,24 +27,25 @@ afterEach(async () => {
 });
 
 const agents = (counts: Partial<WorkspaceStatusSummary['agents']>) => ({ ...emptyWorkspaceStatus.agents, ...counts });
-const cases: Array<{ name: string; summary: SidebarSpaceSummary; color: string }> = [
-  { name: 'a running task', summary: { holder: { kind: 'cloud' }, closedAt: null, freshness: 'fresh', status: { ...emptyWorkspaceStatus, primaryColor: 'green', agents: agents({ green: 1 }) } }, color: '#22c55e' },
-  { name: 'an approval', summary: { holder: { kind: 'cloud' }, closedAt: null, freshness: 'fresh', status: { ...emptyWorkspaceStatus, primaryColor: 'orange', agents: agents({ orange: 1 }) } }, color: '#f97316' },
-  { name: 'a failure', summary: { holder: { kind: 'cloud' }, closedAt: null, freshness: 'fresh', status: { ...emptyWorkspaceStatus, primaryColor: 'red', agents: agents({ red: 1 }) } }, color: '#ef4444' },
-  { name: 'an agent waiting for the user', summary: { holder: { kind: 'cloud' }, closedAt: null, freshness: 'fresh', status: { ...emptyWorkspaceStatus, primaryColor: 'blue', agents: agents({ blue: 1 }) } }, color: '#3b82f6' },
-  { name: 'running work the browser cannot confirm', summary: { holder: { kind: 'cloud' }, closedAt: null, freshness: 'stale', status: { ...emptyWorkspaceStatus, primaryColor: 'green', agents: agents({ green: 1 }) } }, color: '#f97316' },
+const cases: Array<{ name: string; chip: string; summary: SidebarSpaceSummary; color: string }> = [
+  { name: 'a running task', chip: 'Running', summary: { holder: { kind: 'cloud' }, closedAt: null, stateSince: new Date(), freshness: 'fresh', status: { ...emptyWorkspaceStatus, primaryColor: 'green', agents: agents({ green: 1 }) } }, color: '#22c55e' },
+  { name: 'an approval', chip: 'Question', summary: { holder: { kind: 'cloud' }, closedAt: null, stateSince: new Date(), freshness: 'fresh', status: { ...emptyWorkspaceStatus, primaryColor: 'orange', agents: agents({ orange: 1 }) } }, color: '#f97316' },
+  { name: 'a failure', chip: 'Stuck', summary: { holder: { kind: 'cloud' }, closedAt: null, stateSince: new Date(), freshness: 'fresh', status: { ...emptyWorkspaceStatus, primaryColor: 'red', agents: agents({ red: 1 }) } }, color: '#ef4444' },
+  { name: 'an agent waiting for the user', chip: 'Finished', summary: { holder: { kind: 'cloud' }, closedAt: null, stateSince: new Date(), freshness: 'fresh', status: { ...emptyWorkspaceStatus, primaryColor: 'blue', agents: agents({ blue: 1 }) } }, color: '#3b82f6' },
+  { name: 'running work the browser cannot confirm', chip: 'Status unavailable', summary: { holder: { kind: 'cloud' }, closedAt: null, stateSince: new Date(), freshness: 'stale', status: { ...emptyWorkspaceStatus, primaryColor: 'green', agents: agents({ green: 1 }) } }, color: '#f97316' },
 ];
 
-for (const { name, summary, color } of cases) {
-  it(`shows ${name} in the same color in the sidebar row, the header and the workspace picker`, async () => {
+for (const { name, chip, summary, color } of cases) {
+  it(`shows ${name} in the same color in the header and the workspace picker, and in words in the sidebar row`, async () => {
     const workspace = verticalSliceFixture.workspace;
     await act(async () => root.render(<GitSpaceShell {...verticalSliceFixture} runtimeSummary={summary} onCreateWorkspace={async () => undefined} />));
     const dot = (element: Element | null | undefined) => element?.querySelector<HTMLElement>('.status-dot')?.style.color;
     const header = dot(container.querySelector('nav[aria-label="Location"]')?.parentElement);
-    const row = dot(container.querySelector(`button[title^="${workspace.branch} · "]`));
-    await act(async () => container.querySelector<HTMLElement>(`[aria-label="New workspace in ${workspace.projectName}"]`)!.click());
+    const row = container.querySelector(`button[title^="${workspace.name} · "] [data-state-chip]`)?.textContent;
+    await act(async () => container.querySelector<HTMLElement>('[aria-label^="New workspace"]')!.click());
+    await act(async () => document.querySelector<HTMLElement>(`[role="menuitem"][aria-label="${workspace.projectName}"]`)?.click());
     // A picker card's accessible name sits on its overlay button; the dot is in the card around it.
     const picker = dot(document.body.querySelector(`[aria-label="Pick ${workspace.name}"]`)?.parentElement);
-    expect({ header, row, picker }).toEqual({ header: color, row: color, picker: color });
+    expect({ header, row, picker }).toEqual({ header: color, row: chip, picker: color });
   });
 }

@@ -9,13 +9,14 @@ import { accountDirectorySource } from './account-directory-transport.js';
 import type { SynchronizationSource } from './synchronization.js';
 import { workspaceStatuses, type WorkspaceStatuses } from './workspace-statuses.js';
 
+const NO_PULLS: NonNullable<SidebarSpaceSummary['pulls']> = [];
 export type Directory = Record<string, Pick<SidebarProject, 'workspaces' | 'baseSummary' | 'error'>>;
 
-/** What a status row says of a workspace beyond its status: its agent's last message, its goal, since when it is in its
+/** What a status row says of a workspace beyond its status: its agent's last message, its goal, its Review Guide's title, what a person last wrote there, how far its work is, its newest picture, its open pull requests, since when it is in its
  * state, since when its oldest open item waits (the items come oldest first), and its handle holders. */
-function rowParts(row: WorkspaceStatusRow | undefined): Pick<SidebarSpaceSummary, 'preview' | 'goal' | 'stateSince' | 'waitingSince' | 'handleHolders'> {
+function rowParts(row: WorkspaceStatusRow | undefined): Pick<SidebarSpaceSummary, 'preview' | 'goal' | 'guide' | 'asked' | 'work' | 'picture' | 'pulls' | 'stateSince' | 'waitingSince' | 'handleHolders'> {
   const waitingSince = row?.waiting?.items[0]?.since;
-  return { preview: row?.preview ?? null, goal: row?.goal ?? null, stateSince: row?.since ? new Date(row.since) : null, waitingSince: waitingSince ? new Date(waitingSince) : null, handleHolders: row?.holders ?? [] };
+  return { preview: row?.preview ?? null, goal: row?.goal ?? null, guide: row?.guide ?? null, asked: row?.asked ?? null, work: row?.work ?? null, picture: row?.picture ?? null, pulls: row?.pulls ?? NO_PULLS, stateSince: row?.since ? new Date(row.since) : null, waitingSince: waitingSince ? new Date(waitingSince) : null, handleHolders: row?.holders ?? [] };
 }
 
 export interface WorkspaceProjection {
@@ -179,7 +180,8 @@ export function useWorkspaceProjection(projects: readonly Pick<ProjectLifecycleV
         const row = statuses.get(id);
         const status = row?.status;
         const parts = rowParts(row);
-        if (status === summary.status && parts.preview === (summary.preview ?? null) && parts.goal === (summary.goal ?? null)
+        if (status === summary.status && parts.preview === (summary.preview ?? null) && parts.goal === (summary.goal ?? null) && parts.guide === (summary.guide ?? null) && parts.asked?.text === summary.asked?.text
+          && parts.work === (summary.work ?? null) && parts.picture === (summary.picture ?? null) && parts.pulls === (summary.pulls ?? NO_PULLS)
           && parts.stateSince?.getTime() === summary.stateSince?.getTime() && parts.waitingSince?.getTime() === summary.waitingSince?.getTime()) return summary;
         changed = true;
         return { ...summary, status, ...parts, freshness: status ? 'fresh' : 'unknown' };

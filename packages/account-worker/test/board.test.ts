@@ -94,7 +94,7 @@ describe('board', () => {
     await report(projectId, id('mayas'), 'blue');
     await report(projectId, id('sams'), 'orange', [ask('Seeds or no seeds?')]);
     await report(projectId, id('base'), 'green');
-    await index().setWorkspaceGoal({ projectId, workspaceId: id('stacked'), goal: { title: 'Loyalty stamps', emoji: null, met: 0, total: 2 } });
+    await index().setWorkspaceGoal({ projectId, workspaceId: id('stacked'), goal: { title: 'Loyalty stamps', emoji: null, met: 0, ready: 0, total: 2 } });
     await report(projectId, id('stacked'), 'green', [], { preview: `${long.slice(0, 159)}…`, step: { index: 2, count: 3, title: 'Print the stamp' } });
 
     const read = await board(maya, { projectId });
@@ -119,7 +119,7 @@ describe('board', () => {
     const id = await workspaces(projectId, names);
     for (const name of names) {
       await index().claimHandle({ workspaceId: id(name), principalId: maya.principalId, via: 'claim' });
-      await index().setWorkspaceGoal({ projectId, workspaceId: id(name), goal: { title: 'g'.repeat(120), emoji: null, met: 0, total: 2 } });
+      await index().setWorkspaceGoal({ projectId, workspaceId: id(name), goal: { title: 'g'.repeat(120), emoji: null, met: 0, ready: 0, total: 2 } });
       await report(projectId, id(name), 'orange', [{ ...ask('q'.repeat(200)), characters: 900 }], { preview: `${'m'.repeat(159)}…`, step: { index: 1, count: 2, title: 's'.repeat(80) } });
     }
     const pages = [await board(maya, { projectId })];

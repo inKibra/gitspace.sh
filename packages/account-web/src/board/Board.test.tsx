@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { cloudWorkspaceDefinitionSchema } from '@gitspace/protocol/project-authority';
 import type { WorkspacePhase, WorkspaceStatusColor } from '@gitspace/protocol-workspace';
 import { SidebarProvider } from '@gitspace/ui';
 import { act, useEffect, useState } from 'react';
@@ -16,23 +17,26 @@ vi.mock('../inbox/index.js', async () => {
   };
 });
 
+const NOW = '2026-12-27T21:30:00.000Z';
+const STARTED = new Date();
 let root: Root;
 let container: HTMLDivElement;
 let panelWidth = 304;
 let shownProjects: readonly SidebarProject[] = [];
 let onSetPhase: Mock<NonNullable<AppSidebarProps['onSetPhase']>>;
+let onSetPinned: Mock<NonNullable<AppSidebarProps['onSetPinned']>>;
 let onSelectWorkspace: Mock<AppSidebarProps['onSelectWorkspace']>;
 
 function status(color: WorkspaceStatusColor) {
   return { primaryColor: color, agents: { green: color === 'green' ? 1 : 0, blue: 0, orange: color === 'orange' ? 1 : 0, red: color === 'red' ? 1 : 0 }, machines: { attached: 1, online: 1, ready: 1 }, sync: { conflicts: 0, problems: 0 } };
 }
 
-interface Spec { id: string; phase: WorkspacePhase; color: WorkspaceStatusColor; stackedOn?: string; dependsOn?: readonly string[]; stateSince?: string; waitingSince?: string; runs?: string }
+interface Spec { id: string; phase: WorkspacePhase; color: WorkspaceStatusColor; pinned?: boolean; stackedOn?: string; dependsOn?: readonly string[]; stateSince?: string; waitingSince?: string; runs?: string }
 
 function project(id: string, name: string, specs: readonly Spec[]): SidebarProject {
-  const workspaces: SidebarWorkspace[] = specs.map((spec) => ({ id: spec.id, projectId: id, name: spec.id, branch: `feature/${spec.id}`, closedAt: null, phase: spec.phase,
+  const workspaces: SidebarWorkspace[] = specs.map((spec) => ({ id: spec.id, projectId: id, name: spec.id, branch: `feature/${spec.id}`, closedAt: null, phase: spec.phase, ...(spec.pinned ? { definition: cloudWorkspaceDefinitionSchema.parse({ id: spec.id, projectId: id, kind: 'worktree', name: spec.id, branch: `feature/${spec.id}`, phase: spec.phase, sourceKind: 'base', sourceRef: 'main', lifecycle: 'active', goalId: null, revision: 1, archivedAt: null, createdAt: NOW, updatedAt: NOW, pinned: true }) } : {}),
     summary: { holder: { kind: 'cloud' }, closedAt: null, freshness: 'fresh', status: { ...status(spec.color), ...(spec.runs ? { runs: { kind: 'command', name: spec.runs, since: null, more: 0 } } : {}) }, preview: `${spec.id} is at work`,
-      stateSince: spec.stateSince ? new Date(spec.stateSince) : null, waitingSince: spec.waitingSince ? new Date(spec.waitingSince) : null } }));
+      stateSince: spec.stateSince ? new Date(spec.stateSince) : STARTED, waitingSince: spec.waitingSince ? new Date(spec.waitingSince) : null } }));
   const relations = Object.fromEntries(specs.map((spec): [string, GraphRelations] => [spec.id, { dependsOn: spec.dependsOn ?? [], relatedTo: [], stackedOn: spec.stackedOn ?? null, position: null, aheadOfParent: null }]));
   return { id, name, lifecycle: 'active', workspaces, graph: { baseBranch: 'main', relations, pullRequests: {} } };
 }
@@ -65,7 +69,7 @@ function Frame() {
   const projectId = url.searchParams.get('project');
   return <SidebarProvider persist={false} width="19rem">
     <AppSidebar view={route === 'settings' ? 'agent' : route} onView={() => undefined} selected={projectId ? { projectId, workspaceId: url.searchParams.get('workspace') } : null}
-      projects={shownProjects} machines={[]} onSelectWorkspace={onSelectWorkspace} onSetPhase={onSetPhase} />
+      projects={shownProjects} machines={[]} onSelectWorkspace={onSelectWorkspace} onSetPhase={onSetPhase} onSetPinned={onSetPinned} />
   </SidebarProvider>;
 }
 
@@ -117,6 +121,7 @@ beforeEach(() => {
   panelWidth = 304;
   shownProjects = PROJECTS;
   onSetPhase = vi.fn(async () => undefined);
+  onSetPinned = vi.fn(async () => undefined);
   onSelectWorkspace = vi.fn();
   container = document.createElement('div');
   document.body.append(container);
@@ -130,30 +135,6 @@ afterEach(async () => {
   Reflect.deleteProperty(HTMLElement.prototype, 'offsetWidth');
   Reflect.deleteProperty(HTMLElement.prototype, 'setPointerCapture');
   vi.unstubAllGlobals();
-});
-
-it('reflows the list into columns past the snap width, opens the board on release, and narrows back to the list', async () => {
-  await show('/?project=crumb&workspace=slot-holds');
-  const edge = container.querySelector('[data-sidebar-edge]');
-  if (!edge) throw new Error('No sidebar edge');
-  await drag(edge, 300, 450);
-  expect(container.querySelector('[data-column]')).toBeNull();
-  await act(() => { edge.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: 600, clientY: 10, pointerId: 1 })); });
-  // The list's grouping (Project here) is the columns'.
-  expect(cards('crumb')).toContain('slot-holds');
-  expect(container.textContent).toContain('Release to show the board');
-  expect(location().pathname).toBe('/');
-  await release(edge, 600);
-  expect(location().pathname).toBe('/board');
-  // The board has the whole page; narrowing it leads back to the workspace that was open.
-  expect(location().searchParams.has('workspace')).toBe(false);
-
-  panelWidth = 900;
-  await drag(edge, 900, 400);
-  await release(edge, 400);
-  expect(location().pathname).toBe('/');
-  expect(location().searchParams.get('workspace')).toBe('slot-holds');
-  expect(container.querySelector('[data-column]')).toBeNull();
 });
 
 it('opens the board from the rail, and toggles it with B', async () => {
@@ -174,173 +155,105 @@ it('opens the board from the rail, and toggles it with B', async () => {
   expect(location().pathname).toBe('/board');
 });
 
-it('puts each workspace in its grouping column with its stack whole under its head, and narrows to the picked projects', async () => {
-  await show('/board?group=state');
-  expect(cards('needs-you')).toEqual(['slot-holds', 'slot-picker-ui', 'loyalty-stamps', 'bank-feed']);
-  expect(cards('running')).toEqual(['invoice-pdf']);
-  expect(cards('failed')).toEqual(['checkout']);
-  // A workspace that never reported waits; there is no Idle.
-  expect(cards('waiting')).toEqual(['menu-cache', 'allergen-labels']);
-  expect(container.querySelector('[data-column="idle"]')).toBeNull();
-  // The stacked workspace runs, but shows with its head, saying so; Running counts it.
-  expect(column('needs-you').querySelector('[data-card="slot-picker-ui"]')?.textContent).toContain('Running · with its stack');
-  expect(column('running').textContent).toMatch(/Running\s*2/u);
+/** Drags a card to where `under` says it is dropped: a column, or `pinned`. */
+async function dragCard(id: string, under: string): Promise<void> {
+  Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: () => [column(under)] });
+  const card = container.querySelector(`[data-card="${id}"]`);
+  if (!card) throw new Error(`No card ${id}`);
+  await act(() => { card.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 10, clientY: 10, button: 0 })); });
+  await act(() => { window.dispatchEvent(new PointerEvent('pointermove', { clientX: 300, clientY: 40 })); });
+  await act(async () => { window.dispatchEvent(new PointerEvent('pointerup', { clientX: 300, clientY: 40 })); });
+  Reflect.deleteProperty(document, 'elementsFromPoint');
+}
+
+it('keeps the width the list is dragged to, and becomes the board where no workspace fits beside it', async () => {
+  await show('/?project=ledger&workspace=bank-feed');
+  const edge = container.querySelector<HTMLElement>('[data-sidebar-edge]'), width = () => container.querySelector<HTMLElement>('[data-slot="sidebar-wrapper"]')?.style.getPropertyValue('--sidebar-width');
+  if (!edge) throw new Error('No edge');
+  await drag(edge, 304, 800);
+  await release(edge, 800);
+  expect([location().pathname, width()]).toEqual(['/', '800px']);
+  panelWidth = 800;
+  await drag(edge, 800, 1100);
+  await release(edge, 1100);
+  expect([location().pathname, width()]).toEqual(['/board', '100%']);
+});
+
+it('is always by phase: every phase stands there, an empty one too, with who needs you first', async () => {
+  await show('/board');
+  expect([...container.querySelectorAll<HTMLElement>('section[data-column]')].map(({ dataset }) => dataset.column)).toEqual(['plan', 'code', 'review', 'ship']);
+  expect(cards('code').slice(0, 2).toSorted()).toEqual(['bank-feed', 'slot-holds']);
+  expect(cards('code').slice(2).toSorted()).toEqual(['invoice-pdf', 'slot-picker-ui']);
+  expect(column('code').textContent).toMatch(/Work2 need you, 2 running/u);
+  expect(container.querySelector('[data-card="slot-picker-ui"]')?.textContent).toContain('On slot-holds');
   // A card says its agent's last words, or the command it left running.
-  expect([...container.querySelectorAll('[data-card="slot-holds"] [data-workspace-preview], [data-card="invoice-pdf"] [data-workspace-preview]')].map((line) => line.textContent)).toEqual(['slot-holds is at work', 'Runs: bun run render']);
+  expect(['slot-holds', 'invoice-pdf'].map((id) => container.querySelector(`[data-card="${id}"] [data-workspace-preview]`)?.textContent)).toEqual(['slot-holds is at work', 'Runs: bun run render']);
+  await show('/board?projects=ledger');
+  expect(['plan', 'code', 'review', 'ship'].map((phase) => cards(phase).length)).toEqual([0, 2, 0, 0]);
+});
 
-  await show('/board?group=phase');
-  expect(cards('plan')).toEqual(['loyalty-stamps']);
-  expect(cards('code')).toEqual(['slot-holds', 'slot-picker-ui', 'invoice-pdf', 'bank-feed']);
-  expect(cards('review')).toEqual(['menu-cache', 'allergen-labels']);
-  expect(cards('ship')).toEqual(['checkout']);
+it('filters by what the work is doing, the counts of the projects shown, and remembers it here', async () => {
+  await show('/board');
+  const running = () => [...container.querySelectorAll<HTMLButtonElement>('[aria-label="Filter workspaces"] button')].find((candidate) => candidate.textContent?.startsWith('Running'));
+  expect(running()?.textContent).toBe('Running2');
+  await act(() => running()?.click());
+  expect(['plan', 'code', 'review', 'ship'].map((phase) => cards(phase).length)).toEqual([0, 2, 0, 0]);
+  await act(() => root.unmount());
+  root = createRoot(container);
+  await show('/');
+  expect(running()?.getAttribute('aria-pressed')).toBe('true');
+  expect(cards('code').toSorted()).toEqual(['invoice-pdf', 'slot-picker-ui']);
+});
 
-  await show('/board?group=project');
-  expect(cards('crumb')).toHaveLength(6);
-  expect(cards('ledger')).toEqual(['invoice-pdf', 'bank-feed']);
-
-  await show('/board?group=phase&projects=ledger');
-  expect(cards('code')).toEqual(['invoice-pdf', 'bank-feed']);
-  expect(container.querySelector('[data-card="slot-holds"]')).toBeNull();
-
-  // The Needs you filter keeps a stack whole while any of it needs you, the rest faded.
-  await show('/board?group=phase');
-  await act(() => button('Needs you3').click());
-  expect(cards('code')).toEqual(['slot-holds', 'slot-picker-ui', 'bank-feed']);
-  expect(container.querySelector('[data-card="slot-picker-ui"]')?.className).toContain('opacity-40');
+it('pins a card dropped beside the project agent, and a pinned one dropped on a phase goes back there; both with Undo', async () => {
+  shownProjects = [...PROJECTS, project('ovens', 'Ovens', [{ id: 'oven-watch', phase: 'code', color: 'blue', pinned: true, stateSince: '2026-01-01T00:00:00.000Z' }])];
+  await show('/board');
+  // Pinned work is in no phase, and not quiet however old.
+  expect(cards('pinned')).toContain('oven-watch');
+  expect(['plan', 'code', 'review', 'ship'].flatMap(cards)).not.toContain('oven-watch');
+  await dragCard('menu-cache', 'pinned');
+  expect(onSetPinned).toHaveBeenLastCalledWith('menu-cache', true);
+  await act(async () => button('Undo').click());
+  expect(onSetPinned).toHaveBeenLastCalledWith('menu-cache', false);
+  await dragCard('oven-watch', 'review');
+  expect(onSetPinned).toHaveBeenLastCalledWith('oven-watch', false);
+  expect(onSetPhase).toHaveBeenLastCalledWith('ovens', 'oven-watch', 'review', 'code');
+  await act(async () => button('Undo').click());
+  expect(onSetPhase).toHaveBeenLastCalledWith('ovens', 'oven-watch', 'code', 'review');
+  expect(onSetPinned).toHaveBeenLastCalledWith('oven-watch', true);
 });
 
 it('moves a card dragged to another Phase column, with Undo, and refuses a move the phase rule forbids', async () => {
-  let under = 'review';
-  Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: () => [column(under)] });
-  await show('/board?group=phase');
-  const dragCard = async (id: string): Promise<void> => {
-    const card = container.querySelector(`[data-card="${id}"]`);
-    if (!card) throw new Error(`No card ${id}`);
-    await act(() => { card.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 10, clientY: 10, button: 0 })); });
-    await act(() => { window.dispatchEvent(new PointerEvent('pointermove', { clientX: 300, clientY: 40 })); });
-    await act(() => { window.dispatchEvent(new PointerEvent('pointerup', { clientX: 300, clientY: 40 })); });
-  };
-  await dragCard('slot-picker-ui');
+  await show('/board');
+  await dragCard('slot-picker-ui', 'review');
   expect(onSetPhase).not.toHaveBeenCalled();
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('Stacked on slot-holds');
 
-  under = 'code';
-  await dragCard('loyalty-stamps');
+  await dragCard('loyalty-stamps', 'code');
   expect(onSetPhase).toHaveBeenCalledWith('crumb', 'loyalty-stamps', 'code', 'plan');
   await act(async () => button('Undo').click());
   expect(onSetPhase).toHaveBeenLastCalledWith('crumb', 'loyalty-stamps', 'plan', 'code');
-  Reflect.deleteProperty(document, 'elementsFromPoint');
 });
 
 it('has the whole page, and a card opens its workspace', async () => {
-  await show('/board?group=state');
+  await show('/board');
   expect(container.querySelector<HTMLElement>('[data-slot="sidebar-wrapper"]')?.style.getPropertyValue('--sidebar-width')).toBe('100%');
   await act(() => container.querySelector<HTMLElement>('[data-card="bank-feed"]')?.click());
   expect(onSelectWorkspace).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'bank-feed', projectId: 'ledger' }));
 });
 
-it('keeps its grouping and project pick in the URL, and the list takes them on when it folds back', async () => {
-  await show('/board?group=phase&projects=ledger');
-  expect(button('Phase').getAttribute('aria-pressed')).toBe('true');
-  expect(container.querySelector('[data-project-filter]')?.getAttribute('aria-label')).toBe('Project filter: Ledger');
-  await act(() => button('State').click());
-  expect(location().searchParams.get('group')).toBe('state');
-  expect(location().searchParams.get('projects')).toBe('ledger');
-  await show(location().pathname + location().search);
-  expect(button('State').getAttribute('aria-pressed')).toBe('true');
-  expect(cards('needs-you')).toEqual(['bank-feed']);
-  await key('b');
-  expect(location().pathname).toBe('/');
-  expect(location().searchParams.has('group')).toBe(false);
-  expect(button('State').getAttribute('aria-pressed')).toBe('true');
-  expect(container.textContent).toContain('Ledger');
-  expect(container.textContent).not.toContain('Crumb');
-  // Opening the board again keeps both.
-  await key('b');
-  expect(location().searchParams.get('group')).toBe('state');
-  expect(location().searchParams.get('projects')).toBe('ledger');
-});
-
 it('returns from the whole board to the list with the last workspace opened, or the board’s first', async () => {
-  await show('/board?group=state');
+  await show('/board');
   expect(button('Sidebar view')).toBeDefined();
   await act(() => button('Sidebar view').click());
   expect(location().pathname).toBe('/');
-  expect(location().searchParams.get('workspace')).toBe('slot-holds');
+  expect(location().searchParams.get('workspace')).toBe('bank-feed');
 
-  await show('/?project=ledger&workspace=bank-feed');
+  await show('/?project=crumb&workspace=menu-cache');
   await key('b');
   await act(() => button('Sidebar view').click());
-  expect(location().searchParams.get('project')).toBe('ledger');
-  expect(location().searchParams.get('workspace')).toBe('bank-feed');
-});
-
-it('orders Waiting and Running by their latest change and Needs you by what has waited longest, on the board and in the list, stacks whole', async () => {
-  shownProjects = [project('crumb', 'Crumb', [
-    { id: 'old-wait', phase: 'review', color: 'blue', stateSince: '2026-11-20T09:00:00Z' },
-    { id: 'never-reported', phase: 'plan', color: 'dim' },
-    { id: 'new-wait', phase: 'review', color: 'blue', stateSince: '2026-11-23T09:00:00Z' },
-    { id: 'mid-wait', phase: 'code', color: 'dim', stateSince: '2026-11-22T09:00:00Z' },
-    { id: 'old-run', phase: 'code', color: 'green', stateSince: '2026-11-23T08:00:00Z' },
-    { id: 'new-run', phase: 'code', color: 'green', stateSince: '2026-11-23T10:00:00Z' },
-    { id: 'asked-late', phase: 'code', color: 'orange', stateSince: '2026-11-20T09:00:00Z', waitingSince: '2026-11-23T07:00:00Z' },
-    { id: 'its-member', phase: 'code', color: 'green', stackedOn: 'asked-late', stateSince: '2026-11-23T11:00:00Z' },
-    { id: 'asked-early', phase: 'code', color: 'orange', stateSince: '2026-11-23T09:00:00Z', waitingSince: '2026-11-22T07:00:00Z' },
-  ])];
-  await show('/board?group=state');
-  expect(cards('waiting')).toEqual(['new-wait', 'mid-wait', 'old-wait', 'never-reported']);
-  expect(cards('running')).toEqual(['new-run', 'old-run']);
-  expect(cards('needs-you')).toEqual(['asked-early', 'asked-late', 'its-member']);
-
-  window.localStorage.setItem('gitspace.sidebar.groupBy', 'state');
-  await act(() => root.unmount());
-  root = createRoot(container);
-  await show('/');
-  const listed = [...container.querySelectorAll<HTMLElement>('[data-workspace]')].map((row) => row.dataset.workspace);
-  expect(listed).toEqual(['asked-early', 'asked-late', 'its-member', 'new-run', 'old-run', 'new-wait', 'mid-wait', 'old-wait', 'never-reported']);
-});
-
-it('folds a State or Phase heading in its own project only, each grouping remembered apart, across a reload; the board\'s columns fold on their own', async () => {
-  window.localStorage.setItem('gitspace.sidebar.groupBy', 'state');
-  await show('/');
-  // Crumb's headings come first, then Ledger's.
-  const heading = (label: string, project: 'crumb' | 'ledger'): HTMLButtonElement => {
-    const found = [...container.querySelectorAll<HTMLButtonElement>('[data-group-heading]')].filter((candidate) => candidate.textContent?.startsWith(label));
-    const one = found[project === 'crumb' ? 0 : 1];
-    if (!one) throw new Error(`No heading ${label} in ${project}`);
-    return one;
-  };
-  const listed = (id: string): boolean => container.querySelector(`[data-workspace="${id}"]`) !== null;
-  await act(() => heading('Needs you', 'crumb').click());
-  expect(heading('Needs you', 'crumb').getAttribute('aria-expanded')).toBe('false');
-  expect(heading('Needs you', 'crumb').textContent).toContain('2');
-  expect(listed('slot-holds') || listed('loyalty-stamps')).toBe(false);
-  // Ledger's Needs you is its own: still open.
-  expect(heading('Needs you', 'ledger').getAttribute('aria-expanded')).toBe('true');
-  expect(listed('bank-feed')).toBe(true);
-
-  // A reload keeps it folded.
-  await act(() => root.unmount());
-  root = createRoot(container);
-  await show('/');
-  expect(heading('Needs you', 'crumb').getAttribute('aria-expanded')).toBe('false');
-  expect(heading('Needs you', 'ledger').getAttribute('aria-expanded')).toBe('true');
-
-  // Phase's groups are folded on their own.
-  await act(() => button('Phase').click());
-  expect(listed('menu-cache')).toBe(true);
-  await act(() => heading('Review', 'crumb').click());
-  expect(listed('menu-cache')).toBe(false);
-  await act(() => button('State').click());
-  expect(heading('Needs you', 'crumb').getAttribute('aria-expanded')).toBe('false');
-  expect(heading('Waiting', 'crumb').getAttribute('aria-expanded')).toBe('true');
-
-  // The board's columns span every project and fold apart from the list's headings.
-  await key('b');
-  expect(column('needs-you').dataset.folded).toBeUndefined();
-  expect(cards('needs-you')).toEqual(expect.arrayContaining(['slot-holds', 'bank-feed']));
-  await key('b');
-  expect(heading('Needs you', 'crumb').getAttribute('aria-expanded')).toBe('false');
+  expect(location().searchParams.get('project')).toBe('crumb');
+  expect(location().searchParams.get('workspace')).toBe('menu-cache');
 });
 
 /** A phone's width, as the page and its media queries read it. */
@@ -352,12 +265,12 @@ const sheet = () => document.querySelector('[role="dialog"]');
 
 it('is the page itself on a phone, with the workspaces and the way to every other page on it', async () => {
   onPhone();
-  await show('/board?group=project');
+  await show('/board');
   expect(sheet()).toBeNull();
   const board = container.querySelector<HTMLElement>('[data-slot="sidebar"]');
   // The kit's own sidebar is hidden under this width; the board isn't in it.
   expect(board?.className).not.toMatch(/max-md:hidden|(^| )hidden/u);
-  expect(cards('crumb')).toContain('slot-holds');
+  expect(cards('code')).toContain('slot-holds');
   expect(board?.querySelector('nav[aria-label="Navigate"]')).not.toBeNull();
   expect(container.querySelector('button[aria-label="Sidebar view"]')).toBeNull();
 });
