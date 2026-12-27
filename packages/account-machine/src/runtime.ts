@@ -20,6 +20,7 @@ import { createServiceAccessClient } from './service-forward.js';
 import { WorkspaceEnvironmentManager } from './workspace-environment.js';
 import { createServerClock, credentialProtocolBase64, machineLiveNoticeSchema, machineLiveResource, projectRepositories, relayNoticeSchema, type MachineLiveNotice, type RelayNoticeTopic } from '@gitspace/protocol';
 import { checkoutRootOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
+import { MachineHoldsWork } from '@gitspace/protocol/machine-discard';
 import { untilAnswered } from './account-wait.js';
 import { coalesced } from './coalesced.js';
 import { createNoticeRetries, receiveMachineNotices, type MachineNoticeTargets } from './machine-notices.js';
@@ -346,7 +347,7 @@ export async function startMachineRuntime() {
     await serviceManager.dispose();
     await executorRuntime?.sync();
     const lost = await executorRuntime?.lostWithDisk();
-    if (lost) throw new Error(lost);
+    if (lost) throw lost;
     return { prepared: true, machineId };
   };
   const cancelReplacement = async () => {
@@ -403,7 +404,7 @@ export async function startMachineRuntime() {
         try { return Response.json(await operation); }
         catch (error) {
           try { await cancelReplacement(); } catch { /* The provider retries cancellation. */ }
-          return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 409 });
+          return Response.json({ error: error instanceof MachineHoldsWork ? { _tag: error._tag, message: error.message, work: error.work } : error instanceof Error ? error.message : String(error) }, { status: 409 });
         }
       }
       if (preparingReplacement) return Response.json({ error: 'Provider replacement preparation is active' }, { status: 409 });

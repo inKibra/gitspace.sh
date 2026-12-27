@@ -7,7 +7,8 @@ import { RuntimeAttachInputSchema } from '@gitspace/protocol-runtime';
 import { AttachmentStore, type AttachmentServices } from '@gitspace/runtime-workspace-do';
 import type { SpaceAuthorityRecord } from '@gitspace/protocol-workspace';
 import { controlFleetMachine } from '../src/application.js';
-import { CLOUD_MACHINE_IDLE_STOP_MS, MACHINE_PLACEMENT_READ_ATTEMPTS, type FleetCatalogDO } from '../src/fleet-catalog.js';
+import { CLOUD_MACHINE_AWAKE_TOLD_MS, CLOUD_MACHINE_IDLE_STOP_MS, MACHINE_PLACEMENT_READ_ATTEMPTS, type FleetCatalogDO } from '../src/fleet-catalog.js';
+import * as LiveNotices from '../src/live-notices.js';
 import { SpaceAuthorityDO } from '../src/index.js';
 import { network } from './network.js';
 import { tenantRootPrivateKey } from './setup.js';
@@ -24,13 +25,14 @@ const space = (workspaceId: string) => env.SPACE_AUTHORITY.getByName(`${env.ACCO
 beforeEach(() => env.CREDENTIALS.getByName(env.ACCOUNT_ID).bootstrap({ userId: env.ACCOUNT_ID, rootPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(tenantRootPrivateKey)), vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(55)) }));
 afterEach(() => { vi.restoreAllMocks(); });
 
-/** The provider answers each action for `sandbox` and records it. */
-function provider(): string[] {
+/** The provider answers each action for `sandbox` and records it. `refusal`: what the machine says instead of getting
+ * ready to be stopped. */
+function provider(refusal?: object): string[] {
   const actions: string[] = [];
   network.use(http.all(`${env.PLATFORM_URL}/__platform/tenants/${env.TENANT_ID}/provider/compute/*`, ({ request }) => {
     const action = new URL(request.url).pathname.split('/').at(-1) ?? '';
     actions.push(action);
-    if (action === 'prepare-replacement') return Response.json({ prepared: true });
+    if (action === 'prepare-replacement') return refusal === undefined ? Response.json({ prepared: true }) : Response.json({ error: refusal }, { status: 409 });
     if (action === 'cancel-replacement') return Response.json({ prepared: false });
     if (action === 'sleep') return Response.json({ status: 'ok', value: { ...sandbox, state: 'offline', desiredState: 'offline', rpcEndpoint: null, lifecycleRevision: 5 } });
     return Response.json({ status: 'ok', value: sandbox });
@@ -261,4 +263,37 @@ it('recovers from a workspace read that failed, clears the idle-stop status and 
   await idleCheck();
   expect(actions).toEqual(['status', 'prepare-replacement', 'sleep']);
   expect(await fleet.getMachine(sandbox.id)).toMatchObject({ state: 'offline', desiredState: 'offline', error: null });
+});
+
+it('keeps an idle machine running while work is only on it, tells of it after an hour, and stops it once the work is gone', async () => {
+  const fleet = catalog(), told = vi.spyOn(LiveNotices, 'notifyBrowsers');
+  const needsRead = () => told.mock.calls.filter(([, notices]) => JSON.stringify(notices).includes('needs-you')).length;
+  await fleet.putMachine(sandbox);
+  await workspaces(1);
+  const work = [{ projectId: 'fleet-project', workspaceId: 'fleet-workspace-00', what: 'large files in it are in no commit: art/sign.psd' }];
+  const actions = provider({ _tag: 'MachineHoldsWork', message: 'This machine has work that is nowhere else.', work });
+  const refused = async () => { await idleLongEnough(); await idleCheck(); };
+  await idleCheck();
+  await refused();
+  expect(actions).toEqual(['status', 'prepare-replacement', 'cancel-replacement', 'status']);
+  expect(await fleet.getMachine(sandbox.id)).toMatchObject({ state: 'online', desiredState: 'online', operationId: null, error: 'This machine has work that is nowhere else.' });
+  expect(await fleet.machinesKeptAwake()).toEqual([]);
+  // Refused again within the hour, it counts from the first time.
+  const [first] = await runInDurableObject(fleet, (_instance: FleetCatalogDO, state) => {
+    state.storage.sql.exec('UPDATE machine_awake SET since=since-?', CLOUD_MACHINE_AWAKE_TOLD_MS);
+    return state.storage.sql.exec<{ since: number }>('SELECT since FROM machine_awake').toArray();
+  });
+  expect(needsRead()).toBe(0);
+  await refused();
+  expect(await fleet.machinesKeptAwake()).toEqual([{ machineId: sandbox.id, since: first?.since, work }]);
+  expect(needsRead()).toBe(1);
+  await idleCheck();
+  expect(needsRead()).toBe(1);
+
+  network.resetHandlers();
+  provider();
+  await refused();
+  expect(await fleet.getMachine(sandbox.id)).toMatchObject({ state: 'offline', error: null });
+  expect(await fleet.machinesKeptAwake()).toEqual([]);
+  expect(needsRead()).toBe(2);
 });

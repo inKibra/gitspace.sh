@@ -1634,7 +1634,7 @@ describe('cloud workspace lifecycle with no machines', () => {
     const makeOp = (id: string, workspaceId: string | null, kind = 'workspace.create') => ({
       id, projectId: 'proj', workspaceId, kind, state: 'queued' as const, steps: [], error: null,
       summary: null, revision: 1, createdBy: 'account', createdAt: '2026-12-09T00:00:00.000Z', updatedAt: '2026-12-09T00:00:00.000Z',
-      dismissedAt: null, restack: null,
+      dismissedAt: null, restack: null, stays: null,
     });
     const parents = new Map<string, string | null>([
       ['w1', null], ['w2', null], ['w3', null], ['w4', 'w1'], ['w5', null],

@@ -288,6 +288,8 @@ export const ProjectOperationViewCodec = wire.object({
   summary: wire.nullable(wire.string),
   /** What it changed in the stacks (an archive and its Undo), or null. */
   restack: wire.nullable(StackRestackCodec),
+  /** What an archive or a deletion leaves on computers because it is in no commit, and where, as people read it, or null. */
+  stays: wire.nullable(wire.string),
   revision: wire.number,
   createdAt: wire.date,
   updatedAt: wire.date,

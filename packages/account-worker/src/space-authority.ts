@@ -8,7 +8,7 @@ import { notifyBrowsers } from './live-notices.js';
 import { cloudImageDiscardReceiptSchema, type CloudImageDiscardReceipt } from '@gitspace/protocol/cloud-image';
 import { artifactsRepositoryOf, workspaceRepositories, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import { DirectoryPublisher, type DirectoryPublication } from './account-directory.js';
-import { RuntimeApprovalAnswerSchema, RuntimeAttachmentSchema, RuntimeIdentitySchema, RuntimeLifecycleApprovalAnswerSchema, RuntimeProcessExitedInputSchema, RuntimeMachineIdSchema, RuntimeJsonSchema, RuntimeSubmitInputSchema, RuntimeCancelInputSchema, RuntimeAnswerInputSchema, RuntimeWatchInputSchema, RuntimeToolResultRequestSchema, WORKSPACE_TOOL_RESULTS_MAX_BYTES, type RuntimeAttachment, type RuntimeGitCheckpoint, type RuntimeSnapshot, type RuntimeSubmitInput } from '@gitspace/protocol-runtime';
+import { filesLeftOnMachines, RuntimeApprovalAnswerSchema, RuntimeAttachmentSchema, RuntimeIdentitySchema, RuntimeLifecycleApprovalAnswerSchema, RuntimeProcessExitedInputSchema, RuntimeMachineIdSchema, RuntimeJsonSchema, RuntimeSubmitInputSchema, RuntimeCancelInputSchema, RuntimeAnswerInputSchema, RuntimeWatchInputSchema, RuntimeToolResultRequestSchema, WORKSPACE_TOOL_RESULTS_MAX_BYTES, type RuntimeAttachment, type RuntimeGitCheckpoint, type RuntimeOnlyHereFiles, type RuntimeSnapshot, type RuntimeSubmitInput } from '@gitspace/protocol-runtime';
 import { approveExecutionsAsPerson } from './lifecycle-approvals.js';
 import { RuntimeBrowserCommentAuthorSchema, RuntimeBrowserCommentFilterSchema, RuntimeBrowserCommentWriteSchema, RuntimeBrowserHolderSchema, RuntimeBrowsersDocumentSchema, type RuntimeBrowserCommentAuthor, type RuntimeBrowserCommentFilter, type RuntimeBrowserCommentThread, type RuntimeBrowserCommentWrite, type RuntimeBrowserHolder, type RuntimeBrowsersDocumentGroup } from '@gitspace/protocol-runtime';
 import { BROWSER_GROUP_ROWS, retireWorkspaceBrowsers } from './runtime-browser.js';
@@ -388,6 +388,13 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       if (checkpoint) writeSourceCheckpoint(this.ctx.storage, repositoryKey(list, repo), checkpoint);
     }
     return writeWorkspaceMetadata(this.ctx.storage, adoptWorkspaceMetadata(readWorkspaceMetadata(this.ctx.storage), workspace, project));
+  }
+
+  /** The large files no commit holds on each machine this workspace is used on or last was (`filesLeftOnMachines`), read
+   * without starting the runtime. */
+  async filesLeft(): Promise<Array<{ machineId: string; left: RuntimeOnlyHereFiles }>> {
+    const attachments = this.storageBreakerStatus().quarantined ? this.unguardedStorage(() => this.attachmentRows()) : await this.storedAttachments();
+    return filesLeftOnMachines(attachments).map(({ attachment, left }) => ({ machineId: attachment.machineId, left }));
   }
 
   async runtimeMachineAttachments(machineId: string): Promise<RuntimeAttachment[]> {
@@ -2054,7 +2061,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const input = RuntimeAttachmentReadyInputSchema.parse(raw);
     const runtime = await this.getRuntime(input);
     const result = await (await this.attachmentController(input)).ready(input);
-    await runtime.cacheReady(input.attachmentId, input.generation);
+    await runtime.cacheReady(input.attachmentId, input.generation, async machineId => (await accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID).getMachine(machineId))?.label ?? machineId);
     runtime.publish();
     await this.publishMachineAssignments();
     return result;

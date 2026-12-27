@@ -13,8 +13,9 @@ import {
   credentialProtocolBase64,
   signCredentialAuthorityGrant,
 } from '@gitspace/protocol';
-import { RuntimeAssignmentsResultSchema, RuntimeAttachInputSchema, RuntimeGitCheckpointSchema, RuntimeIdentitySchema, RuntimeMachineIdSchema, RuntimeSnapshotSchema, RuntimeWorkspaceStatusSchema } from '@gitspace/protocol-runtime';
+import { filesLeftText, RuntimeAssignmentsResultSchema, RuntimeAttachInputSchema, RuntimeGitCheckpointSchema, RuntimeIdentitySchema, RuntimeMachineIdSchema, RuntimeSnapshotSchema, RuntimeWorkspaceStatusSchema } from '@gitspace/protocol-runtime';
 import { ArtifactsCodeStore, AttachmentStore } from '@gitspace/runtime-workspace-do';
+import { archiveCloudWorkspace, completedOperation, restoreCloudWorkspace } from '../src/cloud-workspace-lifecycle.js';
 import { computer } from './machines.js';
 import { Result } from 'better-result';
 import { z } from 'zod';
@@ -573,5 +574,45 @@ describe('machine notices', () => {
     expect(await notices(workspace.workspaceId)).toEqual([]);
     await report(undefined);
     await eventually(async () => (await machineStatus(workspace))?.onlyHere === null);
+  });
+
+  it('says which large files stay on which computer when a workspace is archived, and to the computer that has it next', async () => {
+    const workspace = await attachedWorkspace('left-files');
+    const { workspaceId } = workspace;
+    const [desktop] = await space(workspaceId).runtimeAttachmentRecords(workspace);
+    if (!desktop) throw new Error('Desktop is not attached');
+    const report = (onlyHere: { files: string[]; more: number; folder?: string }) => space(workspaceId).runtimeHeartbeat({
+      ...workspace, machineId, attachmentId: desktop.attachmentId, generation: desktop.generation,
+      executionObservation: { activeExecutions: 0, observedAt: new Date().toISOString(), materializedCommit: null },
+      cache: { state: 'live', platform: 'linux', lastSyncAt: null, unsent: 0, syncProblem: null, setup: [], onlyHere },
+    });
+    const archive = async () => {
+      const operation = await archiveCloudWorkspace(env, env.ACCOUNT_ID, { projectId, spaceId: workspaceId, expectedGeneration: 0 });
+      await completedOperation(env, operation);
+      return operation.stays;
+    };
+    const restore = async () => completedOperation(env, await restoreCloudWorkspace(env, env.ACCOUNT_ID, { spaceId: workspaceId, expectedGeneration: 0 }));
+    await report({ files: ['art/sign.psd'], more: 0, folder: '~/gitspace/spaces/oven-ops/left-files' });
+    const sentence = 'art/sign.psd is in no commit and stays on Desktop, in ~/gitspace/spaces/oven-ops/left-files.';
+    expect(await archive()).toBe(sentence);
+    await restore();
+    // Archived again without having been used, the file is still there.
+    expect(await archive()).toBe(sentence);
+    await restore();
+    await fleet().putMachine({ ...computer('laptop'), label: 'Laptop' });
+    const laptop = await runInDurableObject(space(workspaceId), async (_instance, state) => {
+      const vault = env.CREDENTIALS.getByName(env.ACCOUNT_ID);
+      const store = new AttachmentStore(state.storage, { seal: (secret, scope) => vault.sealRuntimeGrant(secret, scope), open: (ciphertext, scope) => vault.openRuntimeGrant(ciphertext, scope), dispatch: async () => { throw new Error('No dispatch in presence tests'); } });
+      return (await store.requestCache(RuntimeAttachInputSchema.omit({ generation: true }).parse({ ...workspace, machineId: 'laptop', checkout: { kind: 'shared', branch: 'main' }, capabilities: [] }), true)).attachment;
+    });
+    const ready = () => space(workspaceId).runtimeAttachmentReady({ ...workspace, machineId: 'laptop', attachmentId: laptop.attachmentId, generation: laptop.generation, commit: 'a'.repeat(40), prerequisitesComplete: true, capabilities: [] });
+    await ready();
+    await ready();
+    const told = (await (await space(workspaceId).runtimeTranscript(workspace, 'ndjson')).text()).split('\n').filter(line => line.includes('is in no commit'));
+    expect(told).toEqual([expect.stringContaining(sentence)]);
+  });
+
+  it('names three of many files that stay, and the machine alone when it does not say its folder', () => {
+    expect(filesLeftText({ files: ['a.psd', 'b.psd', 'c.psd', 'd.psd'], more: 2 }, 'Darktop')).toBe('a.psd, b.psd, c.psd and 3 more are in no commit and stay on Darktop.');
   });
 });

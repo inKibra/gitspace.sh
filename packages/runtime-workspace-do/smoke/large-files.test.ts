@@ -142,11 +142,11 @@ test('a large file nobody committed is named by the command, the sync state and 
   await mina.write(SIGN, 'by night, lit');
   expect(await mina.bash()).toBe(says(`1 large file is only on Mina's laptop until it is committed: ${SIGN}`));
   expect(await mina.bash()).toBe('done');
-  expect(await known(mina)).toEqual([[SIGN], [], { files: [SIGN], more: 0 }]);
+  expect(await known(mina)).toEqual([[SIGN], [], { files: [SIGN], more: 0, folder: mina.checkout }]);
   // By something that runs meanwhile: the sync state has them at once, the next command's answer names them all.
   for (const name of ['a', 'b', 'c']) await mina.write(`film/${name}.psd`, name);
   await mina.syncNow();
-  expect(await known(mina)).toEqual([[SIGN, 'film/a.psd', 'film/b.psd', 'film/c.psd'].toSorted(), [], { files: [SIGN, 'film/a.psd', 'film/b.psd', 'film/c.psd'].toSorted(), more: 0 }]);
+  expect(await known(mina)).toEqual([[SIGN, 'film/a.psd', 'film/b.psd', 'film/c.psd'].toSorted(), [], { files: [SIGN, 'film/a.psd', 'film/b.psd', 'film/c.psd'].toSorted(), more: 0, folder: mina.checkout }]);
   expect(await mina.bash()).toBe(says(`4 large files are only on Mina's laptop until they are committed: ${SIGN}, film/a.psd, film/b.psd and 1 more`));
   // Theo's has none of its own, though the version names hers.
   await theo.refresh();
@@ -255,4 +255,21 @@ for (const what of ['new', 'changed', 'staged'] as const) test(`archiving a work
   await theo.refresh();
   expect(await theo.archive()).toBe(`retired ${theo.checkout}`);
   expect(existsSync(theo.checkout)).toBe(false);
+}, 60_000);
+
+for (const what of ['new', 'changed', 'staged'] as const) for (const later of [false, true]) test(`a restored workspace has the ${what} large file nobody committed again on the computer it stayed on, ${later ? 'after a restart and with a newer version from another computer' : 'at once'}`, async () => {
+  const { mina, theo, holds, everywhere } = await shop(what === 'new' ? undefined : 'by day');
+  await mina.write(SIGN, 'by night, lit');
+  if (what === 'staged') await run(mina.checkout, 'add', SIGN);
+  await mina.bash();
+  const before = await inGit(mina);
+  await mina.archive();
+  if (later) {
+    await mina.stop(); await mina.start();
+    await theo.refresh(); await theo.write('menu.txt', 'buns\n'); await commit(theo, 'Buns'); await theo.bash();
+  }
+  await mina.restored();
+  expect([mina.failure(), await mina.read('menu.txt'), await holds(mina), await inGit(mina), (await mina.status()).onlyHere]).toEqual([null, later ? 'buns\n' : 'bread\n', 'by night, lit', before, [SIGN]]);
+  await commit(mina, 'Lit'); await mina.bash();
+  expect(await everywhere()).toEqual(all('by night, lit'));
 }, 60_000);

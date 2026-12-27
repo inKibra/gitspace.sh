@@ -4,7 +4,7 @@ import { Badge, Button, Card, CardContent, CardDescription, CardFooter, CardGrou
 import { Archive, Fingerprint01, FolderPlus, Plus, RefreshCcw01, Trash01, XClose } from '@untitledui/icons';
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { isGitSpaceSourceRepository, type BaseRewriteCounts, type CloudProjectOperation, type OriginCheckInterval, type ProjectCopyOperation } from '@gitspace/protocol';
-import { AccountSidebarContext, type SidebarSpaceSummary } from './AppSidebar.js';
+import { AccountSidebarContext, reportArchive, type SidebarArchive, type SidebarSpaceSummary } from './AppSidebar.js';
 import { CreateProjectDialog, CreateWorkspaceDialog, EmptyState, PageCanvas, PageHeader, PHASE_LABEL, PHASES, spaceHolderLabel, workspacePhaseLabel, workspaceStatusLabel, WorkspaceStatusDot, type GitSpaceShellProps, type ProjectLifecycleView, type SpaceHolderView, type WorkspaceView } from './GitSpaceShell.js';
 import { WorkspaceGraph, type WorkspaceGraphItem } from './WorkspaceGraph.js';
 import type { Directory } from './useAccountDirectory.js';
@@ -14,6 +14,7 @@ import { ProjectPermissionContext } from './project-permission.js';
 import { navigateProductUrl, projectSettingsUrl, setProductRoute, settingsOfProjectUrl, settingsUrl } from './routes.js';
 import { latestOperation, MachineCopyProgress, OperationCardActions, operationActive, OperationProgress, OperationStatusLine } from './OperationProgress.js';
 import { useToasts, type Toast } from './toasts.js';
+import { StackToasts, useStackToast } from './sidebar/stack-toast.js';
 import { checkProjectOrigin, copyProjectInAndAttach, resetProjectBase, startProjectGitHubInstall, updateProjectBase } from './project-origin.js';
 import { RepositoryAccessCard, type CopyMachine } from './GitHubAccess.js';
 import type { GitHubRepositoryReach } from '@gitspace/protocol/github';
@@ -29,7 +30,8 @@ export interface AccountWorkPagesProps {
   onRefresh(): void;
   onOpenWorkspace(projectId: string, workspaceId: string): void;
   onOpenProject(projectId: string): void;
-  actions: Pick<GitSpaceShellProps, 'onCreateProject' | 'onCreateWorkspace' | 'onArchiveWorkspace' | 'onRenameWorkspace' | 'onArchiveProject' | 'onRestoreProject' | 'onDeleteProject' | 'onDeleteWorkspace' | 'onSetWorkspaceRelations'> & {
+  actions: Pick<GitSpaceShellProps, 'onCreateProject' | 'onCreateWorkspace' | 'onRenameWorkspace' | 'onArchiveProject' | 'onRestoreProject' | 'onDeleteProject' | 'onDeleteWorkspace' | 'onSetWorkspaceRelations'> & {
+    onArchiveWorkspace?: (workspaceId: string) => Promise<SidebarArchive>;
     onReleaseMachines?: (workspaceId: string) => void | Promise<void>;
     onRestoreWorkspace?: (workspaceId: string) => void | Promise<void>;
     /** Switches the project's base branch; `proof` is the person's `project.base-branch.set` step-up. */
@@ -130,7 +132,7 @@ export function AccountWorkPages(props: AccountWorkPagesProps) {
     });
   }, [accountSidebar, projects, directory, canCreateProject, canCreateWorkspace]);
   useLayoutEffect(() => () => { accountSidebar?.(null); }, [accountSidebar]);
-  return <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+  return <StackToasts><div className="flex min-h-0 min-w-0 flex-1 flex-col">
     <DirectoryCoverage projects={projects} directory={directory} loading={loading} onRefresh={onRefresh} />
     <ProjectsView projects={projects} workspaces={workspaces} directory={directory} operations={operations} onOpen={open} onOpenProject={onOpenProject} {...actions}
       joinable={joinable?.accountRole === 'admin' && joinable.projects.length ? <JoinableProjects projects={joinable.projects} onJoin={joinable.onJoin} /> : null} />
@@ -148,7 +150,7 @@ export function AccountWorkPages(props: AccountWorkPagesProps) {
       catch (failure) { setError(rpcErrorMessage(failure, 'Create project')); }
       finally { pendingRef.current = false; setPending(false); }
     }} /> : null}
-  </div>;
+  </div></StackToasts>;
 }
 
 /** For an Admin, the projects they aren't in: a name-only card each, with Join project and the project's Environment,
@@ -184,7 +186,7 @@ function ProjectsView({ projects, workspaces, directory, operations, joinable, o
   onOpen: (workspace: AccountWorkspace) => void;
   onOpenProject?: (projectId: string) => void;
   onReleaseMachines?: AccountWorkPagesProps['actions']['onReleaseMachines'];
-  onArchiveWorkspace?: GitSpaceShellProps['onArchiveWorkspace'];
+  onArchiveWorkspace?: AccountWorkPagesProps['actions']['onArchiveWorkspace'];
   onRestoreWorkspace?: (workspaceId: string) => void | Promise<void>;
   onCreateProject?: GitSpaceShellProps['onCreateProject'];
   onCreateWorkspace?: GitSpaceShellProps['onCreateWorkspace'];
@@ -193,7 +195,7 @@ function ProjectsView({ projects, workspaces, directory, operations, joinable, o
   onDeleteProject?: GitSpaceShellProps['onDeleteProject'];
   onDeleteWorkspace?: GitSpaceShellProps['onDeleteWorkspace'];
 }) {
-  const machineRefusals = useMachineRefusals();
+  const machineRefusals = useMachineRefusals(), toast = useStackToast();
   const allows = useContext(ProjectPermissionContext);
   const [filter, setFilter] = useState<'active' | 'archived' | 'all'>('active');
   const [projectDialog, setProjectDialog] = useState(false);
@@ -264,7 +266,7 @@ function ProjectsView({ projects, workspaces, directory, operations, joinable, o
                 <CardFooter>
                   {operation?.state === 'failed' ? <OperationCardActions operation={operation} /> : operation ? null : <>
                     {onReleaseMachines && !workspace.creation ? <Tooltip content={releaseRefusal ?? 'Release machine caches; keep the cloud workspace and conversations'} side="top"><Button variant="ghost" size="icon-compact" aria-label={`Release machine caches for ${workspace.name}`} disabled={pending || releaseRefusal !== null} onClick={() => void run(() => onReleaseMachines(workspace.id))}><XClose width={16} height={16} strokeWidth={1.5} /></Button></Tooltip> : null}
-                    {onArchiveWorkspace && !workspace.creation && allows(project.id, 'workspace.archive') ? <Tooltip content="Archive workspace" side="top"><Button variant="ghost" size="icon-compact" aria-label={`Archive ${workspace.name}`} disabled={pending} onClick={() => void run(() => onArchiveWorkspace(workspace.id))}><Archive width={16} height={16} strokeWidth={1.5} /></Button></Tooltip> : null}
+                    {onArchiveWorkspace && !workspace.creation && allows(project.id, 'workspace.archive') ? <Tooltip content="Archive workspace" side="top"><Button variant="ghost" size="icon-compact" aria-label={`Archive ${workspace.name}`} disabled={pending} onClick={() => void run(async () => reportArchive(toast, workspace.name, await onArchiveWorkspace(workspace.id), () => `${workspace.name} archived`))}><Archive width={16} height={16} strokeWidth={1.5} /></Button></Tooltip> : null}
                     {onDeleteWorkspace && allows(project.id, 'workspace.delete') ? <Tooltip content="Delete workspace" side="top"><Button variant="ghost" size="icon-compact" aria-label={`Delete ${workspace.name}`} disabled={pending} onClick={() => void run(() => onDeleteWorkspace(workspace.id))}><Trash01 width={16} height={16} strokeWidth={1.5} /></Button></Tooltip> : null}
                   </>}
                 </CardFooter>
