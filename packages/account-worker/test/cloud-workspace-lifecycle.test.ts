@@ -3,8 +3,9 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import { createDeviceBinding, createSignedRpcFetch, credentialProtocolBase64, signDeviceInvite, type DeviceCapability } from '@gitspace/protocol';
 import { gitspaceContract } from '@gitspace/protocol/rpc-contract';
 import { createRoutedTransport } from '@gitspace/protocol/routed-transport';
-import { RuntimeAttachmentSchema, RuntimeIdentitySchema, RuntimeMachineIdSchema, RuntimeSnapshotSchema, type RuntimeSnapshot } from '@gitspace/protocol-runtime';
-import { ArtifactsCodeStore, GitDiscoveryError, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
+import { RuntimeAttachmentSchema, RuntimeIdentitySchema, RuntimeMachineIdSchema, RuntimeSnapshotSchema, RuntimeToolResultSchema, type RuntimeSnapshot } from '@gitspace/protocol-runtime';
+import { ArtifactsCodeStore, AttachmentStore, GitDiscoveryError, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
+import { z } from 'zod';
 import { createBrowserClient } from 'result-rpc/client';
 import { HttpResponse, http } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -785,6 +786,50 @@ describe('cloud workspace lifecycle with no machines', () => {
     const again = await run(client.workspace.archive({ projectId: project.id, spaceId: workspaceId, expectedGeneration: 0 }));
     await run(client.workspace.restore({ spaceId: workspaceId, expectedGeneration: 0, undoArchive: again.id }));
     expect(await attached()).toEqual([]);
+  }, 60_000);
+
+  it("an archive's Undo starts the declared services that ran, once each and when their computer is ready again, and says which did not start", async () => {
+    const { client, project, id, run } = await stacks('Archive services', [{ name: 'Oven timers', phase: 'code' }]);
+    const workspaceId = id('Oven timers'), place = RuntimeIdentitySchema.parse({ projectId: project.id, workspaceId });
+    const space = env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${workspaceId}`), fleet = env.FLEET_CATALOG.getByName(env.ACCOUNT_ID);
+    await listComputers(['oven-mac', 'shelf-mac']);
+    for (const machineId of ['oven-mac', 'shelf-mac']) await fleet.machinePresence(machineId, true);
+    const service = (name: string, state: string, source = 'declared') => ({ name, source, terminalName: name, state, url: null, machineUrl: null, ports: [] });
+    const here: Record<string, unknown[]> = { 'oven-mac': [service('board', 'ready'), service('docs', 'stopped'), service('dev', 'running', 'process')], 'shelf-mac': [service('timers', 'running')] };
+    const started: string[] = [];
+    vi.spyOn(AttachmentStore.prototype, 'execute').mockImplementation(async ({ requestId, attemptId, machineId, tool, args }) => {
+      const { op, name } = z.object({ op: z.string(), name: z.string().optional() }).parse(args);
+      if (tool !== 'service') throw new Error(`Unexpected tool ${tool}`);
+      if (op === 'list') return RuntimeToolResultSchema.parse({ requestId, attemptId, status: 'completed', content: [{ type: 'text', text: JSON.stringify(here[machineId]) }] });
+      started.push(`${op} ${name} on ${machineId}`);
+      return RuntimeToolResultSchema.parse(name === 'timers' ? { requestId, attemptId, status: 'failed', content: [], error: { code: 'service', message: 'Port 4100 is taken' } }
+        : { requestId, attemptId, status: 'completed', content: [{ type: 'text', text: JSON.stringify(service(name ?? '', 'ready')) }] });
+    });
+    const ready = async (machineId: string) => {
+      const attachment = (await space.runtimeAttachmentRecords(place)).find(item => item.machineId === machineId && item.state !== 'detached');
+      if (!attachment) throw new Error(`${machineId} is not attached`);
+      await space.runtimeAttachmentReady({ ...place, machineId, attachmentId: attachment.attachmentId, generation: attachment.generation, commit: commit('1'), prerequisitesComplete: true, capabilities: [] });
+    };
+    for (const machineId of ['oven-mac', 'shelf-mac']) { await space.runtimeCacheAttachmentRequest({ ...place, machineId }, undefined); await ready(machineId); }
+
+    const archived = await run(client.workspace.archive({ projectId: project.id, spaceId: workspaceId, expectedGeneration: 0 }));
+    await run(client.workspace.restore({ spaceId: workspaceId, expectedGeneration: 0, undoArchive: archived.id }));
+    expect(started).toEqual([]);
+    await ready('oven-mac');
+    await vi.waitFor(() => expect(started).toEqual(['start board on oven-mac']));
+    await ready('oven-mac');
+    await ready('shelf-mac');
+    await vi.waitFor(async () => expect(await (await space.runtimeTranscript(place, 'ndjson')).text()).toContain('The service timers ran on shelf-mac before this workspace was archived, and did not start again after the Undo: Port 4100 is taken'));
+    expect(started).toEqual(['start board on oven-mac', 'start timers on shelf-mac']);
+
+    // Restored later from Archived, it starts none.
+    await run(client.workspace.archive({ projectId: project.id, spaceId: workspaceId, expectedGeneration: 0 }));
+    await run(client.workspace.restore({ spaceId: workspaceId, expectedGeneration: 0 }));
+    await space.runtimeCacheAttachmentRequest({ ...place, machineId: 'oven-mac' }, undefined);
+    await ready('oven-mac');
+    // A start is not waited for: one sent wrongly has arrived by the end of the next archive.
+    await run(client.workspace.archive({ projectId: project.id, spaceId: workspaceId, expectedGeneration: 0 }));
+    expect(started).toHaveLength(2);
   }, 60_000);
 
   it('a head hands its stack to a member or disbands it in one write, a phase refusal names the members in the way, and the Undo puts back only what nobody moved since', async () => {
