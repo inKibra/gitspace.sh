@@ -66,6 +66,8 @@ const env = {
   GITSPACE_NATIVE_CACHE: process.env.GITSPACE_NATIVE_CACHE ?? join(own, '.cache/gitspace/native'),
   GITSPACE_CONTAINER_PROGRAMS: process.env.GITSPACE_CONTAINER_PROGRAMS ?? join(own, '.cache/gitspace/container-programs'),
 };
+// As on every machine: GitSpace needs Git LFS set up for the user it runs as.
+Bun.spawnSync(['git', 'lfs', 'install', '--skip-repo'], { env, stdout: 'ignore', stderr: 'inherit' });
 const running = new Set<{ kill(): void }>();
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.once(signal, () => { for (const proc of running) proc.kill(); removeHome(); process.exit(1); });
 
