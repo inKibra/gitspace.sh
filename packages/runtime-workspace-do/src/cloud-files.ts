@@ -569,7 +569,7 @@ export class CloudFileStore {
     });
     // The publishing machine installs the accepted snapshot from this answer.
     await this.storage.sync(); save?.mark('commitSync');
-    await this.flushRetention(); save?.mark('retention');
+    await this.retainBeforeAnswer(); save?.mark('retention');
     this.publish(machineId); this.pruneHistory(); return accepted;
   }
   execute(raw: Invocation, signal?: AbortSignal): Promise<RuntimeToolResult> {
@@ -813,7 +813,7 @@ export class CloudFileStore {
       }
     });
     await this.storage.sync(); save.mark('commitSync');
-    await this.flushRetention(); save.mark('retention');
+    await this.retainBeforeAnswer(); save.mark('retention');
     this.publish(); this.pruneHistory(); return completed;
   }
   /** The checkout holding a workspace path, from the state's `repositories`, and the path in it; a path in no
@@ -979,6 +979,11 @@ export class CloudFileStore {
     const results: RuntimeToolResult[] = [];
     for (const row of this.storage.sql.exec<{ input: string }>('SELECT input FROM runtime_cloud_files WHERE pending IS NOT NULL').toArray()) results.push(await this.execute(InvocationSchema.parse(JSON.parse(row.input))));
     return results;
+  }
+  /** Before a save is answered, the LFS objects its snapshot names are retained. A row without any only releases a
+   * machine's pins, which last until the outbox drains, as `publish` has it do: nobody waits for that. */
+  private async retainBeforeAnswer(): Promise<void> {
+    if (this.storage.sql.exec("SELECT commit_id FROM runtime_lfs_retention_outbox WHERE json_array_length(checkpoint,'$.lfs.objects')>0 LIMIT 1").toArray().length > 0) await this.flushRetention();
   }
   async flushRetention(): Promise<void> {
     do {

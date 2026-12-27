@@ -23,6 +23,7 @@ export class CacheCheckpointProof extends SpaceAuthorityDO {
     const checkpoint = empty ? RuntimeGitCheckpointSchema.parse({ ...supplied, lfs: { objects: [{ ...object, source: 'r2' }], heldBack: [] } }) : supplied;
     let sourceReads = 0;
     let retentionCalls = 0, rejectRetention = false, rejectRelease = false;
+    const background: Promise<unknown>[] = [];
     const ledger = new GitLfsRetention(this.ctx.storage);
     const uploader = `machine:${checkpoint.checkpointRef}`;
     if (empty) {
@@ -58,7 +59,7 @@ export class CacheCheckpointProof extends SpaceAuthorityDO {
       onReport: error => { throw error; }, admitInference: unsupported, bindInferenceConversation: async () => undefined, refuseRequest: unsupported,
       session: { catalog: async () => ({ models: [], roles: [] }), reload: unsupported },
       attachments: { seal: async secret => secret, open: async secret => secret, dispatch: unsupported },
-      waitUntil: promise => this.ctx.waitUntil(promise), schedule: async () => {},
+      waitUntil: promise => { background.push(promise); this.ctx.waitUntil(promise); }, schedule: async () => {},
     });
     assert.deepEqual(this.ctx.storage.sql.exec('SELECT repo,singleton,generation,served_commit FROM code_search_state').toArray(), [{ repo: '', singleton: 1, generation: 3, served_commit: 'served' }]);
     // Use the real durable runtime without bootstrapping provider/inference adapters.
@@ -94,9 +95,8 @@ export class CacheCheckpointProof extends SpaceAuthorityDO {
       await recover().flushRetention();
       await runtime.snapshotCommit(publication);
       await runtime.snapshotCommit(publication);
-      // A commit naming a repository outside the workspace is refused by the authority's verification and by the runtime.
-      await assert.rejects(this.runtimeSnapshotCommit({ ...publication, repoId: 'lib' }), /lib names no repository of the workspace/u);
-      await assert.rejects(runtime.snapshotCommit({ ...publication, repoId: 'lib' }), /Repository lib is not in the workspace/u);
+      // A commit naming a repository outside the workspace is refused, through the workspace object too.
+      for (const target of [(commit: unknown) => this.runtimeSnapshotCommit(commit), (commit: unknown) => runtime.snapshotCommit(commit)]) await assert.rejects(target({ ...publication, repoId: 'lib' }), /Repository lib is not in the workspace/u);
       // The first repository's last retained LFS set is its row under the empty key.
       assert.deepEqual(this.ctx.storage.sql.exec<{ repo: string; singleton: number | null; lfs: string }>('SELECT repo,singleton,lfs FROM runtime_lfs_retention_last').toArray().map(row => [row.repo, row.singleton, JSON.parse(row.lfs).objects.length]), [['', 1, 1]]);
       ledger.retain(`publication:second-machine:${checkpoint.checkpointRef}`, [object]);
@@ -118,6 +118,12 @@ export class CacheCheckpointProof extends SpaceAuthorityDO {
     assert.match(JSON.stringify(messages[0]!.payload), /added\.bin: omitted/u);
     assert.match(JSON.stringify(messages[0]!.payload), /remain on the previous machine/u);
     const lease = { ...identity, machineId: result.attachment.machineId, attachmentId: result.attachment.attachmentId, generation: result.attachment.generation };
+    // A snapshot without LFS objects is answered with its release still to be told; the workspace tells it by itself.
+    const { lfs: _lfs, ...plain } = supplied, told = retentionCalls, underway = background.length;
+    await runtime.snapshotCommit(RuntimeSnapshotCommitInputSchema.parse({ ...identity, attachmentId: lease.attachmentId, generation: lease.generation, checkpoint: { ...plain, worktreeCommit: 'd'.repeat(40) }, previousWorktreeCommit: checkpoint.worktreeCommit }));
+    await Promise.all(background.slice(underway));
+    assert.equal(retentionCalls, told + 1, 'The release is told once');
+    assert.equal(this.ctx.storage.sql.exec('SELECT commit_id FROM runtime_lfs_retention_outbox').toArray().length, 0, 'Nothing is left to tell');
     runtime.attachments.detach(lease);
     assert.equal((await runtime.attachments.assignments(lease.machineId)).length, 0, 'Detached cache disappears from assignments');
     return Response.json({ passed: true });
