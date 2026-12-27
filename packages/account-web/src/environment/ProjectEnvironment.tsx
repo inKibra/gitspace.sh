@@ -14,6 +14,7 @@ import {
 import { PageCanvas, PageHeader } from '../GitSpaceShell.js';
 import { rpcClient } from '../rpc-client.js';
 import { Field, FlowDialog, FlowError, FlowSuccess, Hint, Note, Pill, Row, Rows, Section, Summary, refusalOf } from '../settings/team-kit.js';
+import { ProjectCommands } from './ProjectCommands.js';
 import { ProjectProfiles } from './ProjectProfiles.js';
 import { environmentRevisionFromUrl } from '../routes.js';
 import { whyAccount, type AccountRole, type ProjectAction } from '@gitspace/protocol/teams';
@@ -234,6 +235,7 @@ export function ProjectEnvironment({ projectId, projectName, access, proposesLib
           </Row>)}</Rows>
         </Section> : null}
       </>}
+      <ProjectCommands projectId={projectId} projectName={projectName} mayChange={access === 'save'} />
       {scripts}
       <Section title="Workspace setup" description={`What ${projectName}’s base space runs and opens today: machines, services, scripts and browser sites.`}>{setup}</Section>
     </div>

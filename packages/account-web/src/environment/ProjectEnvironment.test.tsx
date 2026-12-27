@@ -8,15 +8,21 @@ import { DEFAULT_PROJECT_ROLES } from '@gitspace/protocol/teams';
 import { ProjectSettingsPage } from '../settings/project.js';
 import { environmentAccess, ProjectEnvironment, type EnvironmentAccess } from './ProjectEnvironment.js';
 
-const rpc = vi.hoisted(() => ({ list: vi.fn(), save: vi.fn(), rollBack: vi.fn(), propose: vi.fn(), approve: vi.fn(), decline: vi.fn(), import: vi.fn(), reimport: vi.fn(), members: vi.fn(), profiles: vi.fn(), proposeProfile: vi.fn(), machines: vi.fn(), people: vi.fn(), runPhase: vi.fn(), runChecks: vi.fn() }));
+const rpc = vi.hoisted(() => ({ list: vi.fn(), save: vi.fn(), rollBack: vi.fn(), propose: vi.fn(), approve: vi.fn(), decline: vi.fn(), import: vi.fn(), reimport: vi.fn(), members: vi.fn(), profiles: vi.fn(), proposeProfile: vi.fn(), machines: vi.fn(), people: vi.fn(), runPhase: vi.fn(), runChecks: vi.fn(), commandSettings: vi.fn(), setOwnSandboxes: vi.fn(), proven: vi.fn() }));
 vi.mock('../rpc-client.js', () => ({
   rpcClient: {
     environment: { revisions: { list: rpc.list, save: rpc.save, rollBack: rpc.rollBack, propose: rpc.propose, approve: rpc.approve, decline: rpc.decline, import: rpc.import, reimport: rpc.reimport }, runPhase: rpc.runPhase, runChecks: rpc.runChecks },
     projects: { members: { list: rpc.members } },
+    project: { commands: { settings: rpc.commandSettings } },
     machine: { profiles: { list: rpc.profiles, propose: rpc.proposeProfile } },
     machines: rpc.machines,
     people: { list: rpc.people },
   },
+  stepUpRpcClient: (proof: string) => { rpc.proven(proof); return { project: { commands: { setOwnSandboxes: rpc.setOwnSandboxes } } }; },
+}));
+// A proof names what it confirms.
+vi.mock('../passkeys.js', () => ({
+  requestStepUp: async (action: { purpose: string; targets: string[] }) => ({ action, required: true, passkeyAvailable: true, expiresAt: Date.now() + 120_000, withPasskey: async () => [action.purpose, ...action.targets].join(' '), withRecoveryKey: async () => '' }),
 }));
 
 const ok = <T,>(value: T) => ({ status: 'ok', value });
@@ -44,6 +50,7 @@ beforeEach(() => {
   rpc.profiles.mockResolvedValue(ok({ profiles: [], readiness: [], teamApprovals: [], proposals: [], decisions: [] }));
   rpc.machines.mockResolvedValue(ok([]));
   rpc.people.mockResolvedValue(ok([{ principalId: 'maya', displayName: 'Maya Chen' }, { principalId: 'ada', displayName: 'Ada Lovelace' }]));
+  rpc.commandSettings.mockResolvedValue(ok({ ownSandboxes: false }));
 });
 afterEach(async () => {
   await act(() => root.unmount());
@@ -79,6 +86,26 @@ async function render(access: EnvironmentAccess, view: EnvironmentRevisionsView 
   await act(async () => root.render(<ProjectEnvironment projectId="crumb" projectName="Crumb" access={access} proposesLibrary={proposesLibrary} scripts={<p data-scripts="">Approved scripts</p>} setup={<p data-setup="">Base space setup</p>} />));
   await settle();
 }
+
+it('lets a Lead allow programs a sandbox of their own with a passkey, and says what it gives up and what to start again', async () => {
+  const section = () => document.querySelector('section[aria-label="Command sandbox"]')?.textContent ?? '';
+  await render('propose');
+  expect(section()).toContain('Programs here may set up a sandbox of their own Off');
+  expect(buttons('Turn on…')).toHaveLength(0);
+  await render('save');
+  await click('Turn on…');
+  const dialog = () => document.querySelector('[role="dialog"]')?.textContent ?? '';
+  expect(dialog()).toContain('loses the second of its two locks');
+  expect(dialog()).toContain('services, terminals, and processes an agent started');
+  rpc.setOwnSandboxes.mockResolvedValue(ok({ ownSandboxes: true }));
+  await click('Turn on with passkey');
+  expect(rpc.proven).toHaveBeenCalledWith('project.own-sandboxes.set crumb allow');
+  expect(rpc.setOwnSandboxes).toHaveBeenCalledWith({ projectId: 'crumb', allowed: true });
+  expect(dialog()).toContain('Restart those that need it');
+  await click('Done');
+  expect(section()).toContain('Programs here may set up a sandbox of their own On');
+  expect(buttons('Turn off…')).toHaveLength(1);
+});
 
 it('shows a Lead the current revision with Edit and Roll back, and a member Propose only', async () => {
   await render('save');

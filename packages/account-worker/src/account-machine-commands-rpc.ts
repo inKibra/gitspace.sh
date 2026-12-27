@@ -1,10 +1,10 @@
-// What people set for the commands on a machine, its command sandbox, and whose computer it is. The procedure policy has
-// checked Owners' and Admins' calls.
+// What people set for the commands on a machine, its command sandbox, and whose computer it is; and for the commands of a
+// project's workspaces on every machine. The procedure policy has checked who may change each.
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import type { GitSpaceRpcContext } from '@gitspace/protocol';
 import {
-  endEarlierProgramsContract, machineOwnerChangeContract, readMachineCommandSettingsContract, setMachineOwnerContract, updateMachineCommandSandboxContract,
+  endEarlierProgramsContract, machineOwnerChangeContract, readMachineCommandSettingsContract, readProjectCommandSettingsContract, setMachineOwnerContract, setProjectOwnSandboxesContract, updateMachineCommandSandboxContract,
 } from '@gitspace/protocol/rpc-contract';
 import { seesMachine } from '@gitspace/protocol/teams';
 import { accountObject } from './account-objects.js';
@@ -14,6 +14,23 @@ import { notifyMachines } from './machine-notices.js';
 import type { ProjectViewer } from './project-authority.js';
 
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
+
+export function projectCommandProcedures(env: Env, userId: string) {
+  const server = serverRpc.context<GitSpaceRpcContext>();
+  const catalog = accountObject(env.FLEET_CATALOG, userId);
+  const settings = server.implement(readProjectCommandSettingsContract).handler(async ({ input, errors }) => {
+    try { return ok({ ownSandboxes: (await catalog.projectCommands(input.projectId)).ownSandboxes === true }); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'read project command settings', message: message(error) })); }
+  });
+  const setOwnSandboxes = server.implement(setProjectOwnSandboxesContract).handler(async ({ input, errors }) => {
+    try {
+      const { ownSandboxes } = await catalog.setProjectCommands(input.projectId, { ownSandboxes: input.allowed });
+      await notifyMachines(env, await catalog.projectMachines(input.projectId), ['settings']);
+      return ok({ ownSandboxes: ownSandboxes === true });
+    } catch (error) { return err(errors.OperationFailed({ operation: 'change whether programs may set up a sandbox of their own', message: message(error) })); }
+  });
+  return { settings, setOwnSandboxes };
+}
 
 export function machineCommandProcedures(env: Env, userId: string, viewer: ProjectViewer) {
   const server = serverRpc.context<GitSpaceRpcContext>();

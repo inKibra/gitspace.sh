@@ -166,6 +166,23 @@ describe.skipIf(!possible || !required)('a project’s container engine', () => 
     expect(await run(['docker', 'run', '--rm', '--pull=never', '-v', `${kitchen.rootPath}:/k`, ALPINE, 'cat', '/k/dough.txt'], kitchen)).toEqual({ code: 0, output: 'dough of kitchen\n' });
   }, 3 * MINUTES);
 
+  test('a container started in the place of another answers at once, though it has a new hardware address', async () => {
+    const port = 20_000 + Math.floor(Math.random() * 10_000);
+    expect(await docker('network', 'create', 'counters')).toMatchObject({ code: 0 });
+    // While another container is there, the network goes on as it was.
+    expect(await docker('run', '-d', '--name', 'till', '--network', 'counters', ALPINE, 'sleep', '3600')).toMatchObject({ code: 0 });
+    for (let round = 0; round < 2; round++) {
+      expect(await docker('run', '-d', '--name', 'counter', '--network', 'counters', '-p', `${port}:6379`, REDIS)).toMatchObject({ code: 0 });
+      const ping = () => run(['timeout', '1', 'bash', '-c', `exec 3<>/dev/tcp/127.0.0.1/${port}; echo PING >&3; head -1 <&3`]);
+      let answered = false;
+      for (const until = Date.now() + 10_000; !answered && Date.now() < until;) answered = (await ping()).output.includes('PONG');
+      expect(answered).toBe(true);
+      expect(await docker('rm', '-f', 'counter')).toMatchObject({ code: 0 });
+    }
+    await docker('rm', '-f', 'till');
+    await docker('network', 'rm', 'counters');
+  }, 3 * MINUTES);
+
   test('Compose’s services answer on this computer, and keep their data when the engine ends', async () => {
     const port = 20_000 + Math.floor(Math.random() * 10_000);
     await writeFile(join(storefront.rootPath, 'docker-compose.yml'), `services:\n  basket:\n    image: ${REDIS}\n    ports: ["${port}:6379"]\n    volumes: ["basketdata:/data"]\nvolumes:\n  basketdata:\n`);

@@ -124,11 +124,21 @@ Owners and Admins choose **on**, **required** or **off** for a machine in **Sett
 - **required**: commands run only where the computer applies the whole sandbox. Choose it for a team machine whose projects must never share a computer without it.
 - **off**: no sandbox.
 
-On Linux the sandbox uses user, mount and PID namespaces, with Landlock where the computer allows no namespaces or commands run as `root`. On macOS it uses Seatbelt.
-
-On a machine that says **Full**, programs that set up a sandbox of their own, such as `bwrap` or `unshare`, work in a workspace, and theirs reaches no more than the workspace does. In a cloud machine, whose commands are `root`, they don't.
+On Linux the sandbox uses user, mount and PID namespaces with Landlock, and on macOS Seatbelt.
 
 **On a Mac the sandbox is off until somebody turns it on.** Nobody has tried it on one yet, so commands on a Mac can use every project and login on the computer, as before. On a team Mac the list warns about that, since other people's work runs there; on your own it doesn't. When an Owner or Admin turns it on, GitSpace tries the whole sandbox first and applies it only if it holds; the panel says which. Tools such as `aws` then start [signed out](#signing-in-to-tools). `gitspace machine check-sandbox` tries it on that Mac without turning it on.
+
+### Programs that need a sandbox of their own
+
+Some tools put what they start into a sandbox themselves, with `bwrap` or `unshare --mount`: build systems, test runners, runtimes for other people's code. In a workspace they fail with a message such as `bwrap: Failed to make / slave: Operation not permitted`, because the command sandbox allows no mounts. The command's result then says who can change that.
+
+A Lead of the project, or an Owner or Admin, turns it on under **Project settings › Environment › Command sandbox**: **Programs here may set up a sandbox of their own**. It takes a passkey, and the audit log records it. It is off by default, and nothing in the repository can turn it on.
+
+**What it gives up.** The command sandbox has two locks. The first is a view of files and processes of the workspace's own, in which other projects, logins and GitSpace's keys don't exist. The second, Landlock, refuses other files once more, and every mount with them. With the setting on, this project's commands run behind the first lock alone. A program's own sandbox reaches no more than its workspace does, but a flaw in the first lock, or in the part of Linux that mounts folders, is no longer caught by the second. Other projects on the machine keep both.
+
+**Where it counts.** On Linux machines that say **Full** and don't run commands as `root`. On a machine that says **Partial**, on a cloud machine and on a Mac it does nothing.
+
+**When it counts.** For new commands, services and terminals, at once. What already runs keeps its rules until it is started again: restart the services that need it, open a new terminal, and have the agent start its processes again. The same goes for turning it off.
 
 ### Signing in to tools
 
@@ -198,6 +208,7 @@ After that `docker`, `docker compose` and `docker build` work in every workspace
 - **Folders**: only a checkout can be mounted. A folder elsewhere fails with `read-only file system`. One in `/tmp`, the workspace's own temporary folder, is mounted empty, without an error.
 - **Files a container makes** as a user other than `root` belong to that user: a workspace's own commands can't change them. `docker run --rm -v "$PWD:/w" alpine chown -R root /w` gives them back.
 - **Limits on memory and CPU** (`--memory`, `--cpus`) have no effect.
+- **Privileged containers** (`--privileged`) work, and reach no more than the project's other containers. A tool that needs a sandbox of its own runs in one without [the setting for it](#programs-that-need-a-sandbox-of-their-own).
 
 An engine starts with the first request, in about a second, and uses about 120 MB of memory. It ends 15 minutes after the last request unless a container runs, and when the project's last open workspace on the machine closes. Images and volumes stay, and containers start again by `docker compose up` or `docker start`. When a workspace is archived, the containers and volumes Compose made from its checkout go with it. When the project's last checkout leaves the machine, so does everything its Docker kept there.
 

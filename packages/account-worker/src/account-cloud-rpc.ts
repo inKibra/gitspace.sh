@@ -45,7 +45,7 @@ import { runtimeCloudProcedures } from './account-runtime-rpc.js';
 import { speechCloudProcedures } from './speech.js';
 import { creditsCloudProcedures, personalProviderCloudProcedures, providerCloudProcedures } from './account-provider-rpc.js';
 import { githubCloudProcedures } from './account-github-rpc.js';
-import { machineCommandProcedures } from './account-machine-commands-rpc.js';
+import { machineCommandProcedures, projectCommandProcedures } from './account-machine-commands-rpc.js';
 import { machineProfileCloudProcedures } from './account-machine-profiles-rpc.js';
 import { scriptCloudProcedures } from './account-scripts-rpc.js';
 import { slackCloudProcedures } from './account-slack-rpc.js';
@@ -648,7 +648,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
     chatter: chatterCloudProcedures(env, userId, deviceId, viewer),
     mail: mailCloudProcedures(env, userId, viewer, currentDevice),
     settings: { get: getSettings, update: updateSettings, reserveHandle, git: { get: getGit }, runtime: { get: getRuntime, set: setRuntime }, state: settingsState, agent: { get: getAgentPreferences, set: setAgentPreferences }, steps: firstStepsProcedures(env, userId, viewer, bot) },
-    machines, machine: { createSandbox, updateNotes, updateAgentAttach, ...machineCommandProcedures(env, userId, viewer), sleep, resume, destroy, remove, image: { list: images, set: setImage, retry: retryImage, cancel: cancelImage, recover: recoverImage, defaults: { get: imageDefault, set: setImageDefault } }, profiles: machineProfileCloudProcedures(env, userId, viewer, through, confirmation) }, project: { list: projects, create: createProject, ensureGitSpace, remote: { refresh: refreshRemote, checkInterval, setCheckInterval, setFollowRewrites, setAutoUpdateBase }, ...lifecycle.project },
+    machines, machine: { createSandbox, updateNotes, updateAgentAttach, ...machineCommandProcedures(env, userId, viewer), sleep, resume, destroy, remove, image: { list: images, set: setImage, retry: retryImage, cancel: cancelImage, recover: recoverImage, defaults: { get: imageDefault, set: setImageDefault } }, profiles: machineProfileCloudProcedures(env, userId, viewer, through, confirmation) }, project: { list: projects, create: createProject, ensureGitSpace, remote: { refresh: refreshRemote, checkInterval, setCheckInterval, setFollowRewrites, setAutoUpdateBase }, commands: projectCommandProcedures(env, userId), ...lifecycle.project },
     space: { view: spaceView }, workspace: { setRelations, leaveStack, disbandStack, undoStackChange, rename, stackStatus, handle: handleCloudProcedures(env, userId, viewer), notes: notesCloudProcedures(env, userId, deviceId, viewer), ...lifecycle.workspace }, incidents: { record: recordIncident },
     devices: { list: devices, revoke }, deployment: { status: deploymentStatus, checkCanonical: deploymentCheckCanonical, discardLaunch: deploymentDiscardLaunch, backToDefault: deploymentBackToDefault, launchPublished: deploymentLaunchPublished, launchRelease: deploymentLaunchRelease },
     providers: providerCloudProcedures(env, userId, managesEveryone ? null : principalId), credits: creditsCloudProcedures(env),

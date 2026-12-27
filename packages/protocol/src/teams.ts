@@ -875,6 +875,9 @@ export const PROCEDURE_POLICY = {
   'project.remote.setCheckInterval': settings,
   'project.remote.setFollowRewrites': settings,
   'project.remote.setAutoUpdateBase': settings,
+  // Leads, and Owners and Admins in every project, as for its Instructions.
+  'project.commands.settings': instructionsRead,
+  'project.commands.setOwnSandboxes': instructions,
   'project.delete': settings,
   'project.operation': visible,
   'project.operations.retry': settings,
@@ -1199,6 +1202,7 @@ export function projectActionsFor(path: GitSpaceProcedurePath, input: unknown): 
 export const PROCEDURE_STEP_UP = {
   'project.setBaseBranch': 'project.base-branch.set',
   'project.resetBase': 'project.base.reset',
+  'project.commands.setOwnSandboxes': 'project.own-sandboxes.set',
   'project.archive': 'project.archive',
   'project.delete': 'project.delete',
   'secrets.rule.set': 'secret.rule.set',
@@ -1231,6 +1235,7 @@ export interface ProcedureStepUp {
 const StepUpProjectInput = z.object({ projectId: z.string().min(1) });
 const StepUpBaseBranchInput = StepUpProjectInput.extend({ baseBranch: z.string().min(1) });
 const StepUpBaseResetInput = StepUpProjectInput.extend({ to: z.enum(['origin', 'previous']), expected: z.string().min(1) });
+const StepUpOwnSandboxesInput = StepUpProjectInput.extend({ allowed: z.boolean() });
 const StepUpSecretRuleInput = z.object({
   scope: z.enum(['team', 'project']), projectId: z.string().min(1).optional(), name: z.string().min(1),
   change: z.object({ kind: z.literal('rule') }).or(z.object({ kind: z.literal('shellForbidden'), forbidden: z.boolean() })),
@@ -1403,6 +1408,12 @@ export function procedureStepUp(path: string, input: unknown): ProcedureStepUp |
     if (!parsed.success) return refused;
     const { projectId, baseBranch } = parsed.data;
     return { action: { purpose, targets: [projectId, baseBranch] }, projectId, change: (project) => `Switch ${project}'s base branch to ${baseBranch}` };
+  }
+  if (path === 'project.commands.setOwnSandboxes') {
+    const parsed = StepUpOwnSandboxesInput.safeParse(input);
+    if (!parsed.success) return refused;
+    const { projectId, allowed } = parsed.data;
+    return { action: { purpose, targets: [projectId, allowed ? 'allow' : 'forbid'] }, projectId, change: (project) => `${allowed ? 'Let' : 'Stop letting'} programs in ${project} set up a sandbox of their own` };
   }
   const parsed = StepUpProjectInput.safeParse(input);
   if (!parsed.success) return refused;

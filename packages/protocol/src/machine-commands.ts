@@ -9,3 +9,13 @@ export const machineCommandSettingsSchema = z.object({
   endEarlierAt: z.string().optional(),
 });
 export type MachineCommandSettings = z.infer<typeof machineCommandSettingsSchema>;
+
+/** What people set for the commands of a project's workspaces, on every machine. `ownSandboxes`: programs may set up a
+ * sandbox of their own; absent is no. */
+export const projectCommandSettingsSchema = z.object({ ownSandboxes: z.boolean().optional() });
+export type ProjectCommandSettings = z.infer<typeof projectCommandSettingsSchema>;
+
+/** What a machine reads of both (`catalog.machine.commands`). `ownSandboxProjects`: the projects among those it holds a
+ * workspace of whose programs may set up a sandbox of their own; an account on an earlier release names none. */
+export const machineCommandsReadSchema = machineCommandSettingsSchema.extend({ ownSandboxProjects: z.array(z.string()).default([]) });
+export type MachineCommandsRead = z.infer<typeof machineCommandsReadSchema>;

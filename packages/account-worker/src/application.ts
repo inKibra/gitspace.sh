@@ -7511,7 +7511,7 @@ const worker = {
               value = owner === null ? machines : machines.filter(item => seesMachine(owner, item.owner));
               break;
             }
-            case 'catalog.machine.commands': value = await accountObject(env.FLEET_CATALOG, body.userId).machineCommands(machine.id); break;
+            case 'catalog.machine.commands': value = await accountObject(env.FLEET_CATALOG, body.userId).machineCommandsRead(machine.id); break;
             default: throw new Error('Unsupported catalog operation');
           }
           return Response.json({ status: 'ok', value }, { headers: { 'cache-control': 'no-store' } });

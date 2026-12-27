@@ -131,6 +131,10 @@ describe('auditSentence', () => {
       { actor: 'Theo Park', text: 'Started service web on studio for slot-holds in Crumb' }],
     ['every service stopped', { actor: 'theo', action: 'runtime.services', subject: null, projectId: 'crumb', workspaceId: 'w-1', detail: { op: 'stopAll', machine: 'studio', workspace: 'slot-holds' } },
       { actor: 'Theo Park', text: 'Stopped services on studio for slot-holds in Crumb' }],
+    ['a project whose programs may set up a sandbox', { actor: 'maya', action: 'project.commands.setOwnSandboxes', subject: null, projectId: 'crumb', confirmedWith: 'cred-1', detail: { ...recordedCall('project.commands.setOwnSandboxes', { projectId: 'crumb', allowed: true })?.detail } },
+      { actor: 'Maya Chen', text: 'Let programs set up a sandbox of their own in Crumb · confirmed with Maya Chen’s passkey' }],
+    ['a project whose programs no longer may', { actor: 'maya', action: 'project.commands.setOwnSandboxes', subject: null, projectId: 'crumb', detail: { ...recordedCall('project.commands.setOwnSandboxes', { projectId: 'crumb', allowed: false })?.detail } },
+      { actor: 'Maya Chen', text: 'Stopped letting programs set up a sandbox of their own in Crumb' }],
   ];
   it('has words for every change a procedure records, never the procedure’s name', () => {
     const said = (action: AuditChange['action']) => auditSentence(auditEntry('test:1', 0, { actor: 'theo', action, subject: null, projectId: null, detail: {} }), names).text;

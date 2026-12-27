@@ -32,7 +32,7 @@ import { hashBytes, verifiedBytes, type BlobHash, type DataWorkspace, type Strea
 import type { EffectiveSecretMetadata } from '@gitspace/protocol/rpc-contract';
 import { EnvironmentRevisionTerminalSchema, type EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
 import { ProjectHomeScriptSchema, ProjectHomeStartSchema, type ProjectHomeFinishInput, type ProjectHomeScript, type ProjectHomeStart, type ProjectHomeStartInput } from '@gitspace/protocol/project-home';
-import { machineCommandSettingsSchema, type MachineCommandSettings } from '@gitspace/protocol/machine-commands';
+import { machineCommandsReadSchema, type MachineCommandsRead } from '@gitspace/protocol/machine-commands';
 import { cloudResponseRay, withCloudRequestDiagnostics, type UploadDiagnostics } from './cloud-request-diagnostics.js';
 import { EnvironmentError, EnvironmentFailureSchema, ProjectMachineProfilesSchema, ServiceTokenGrantSchema, SignedCallersSchema, type EnvironmentLifecycleAuthority, type HostedIngressRegistration, type LifecycleMutation, type LifecycleState, type LifecycleRunLog, type ProjectMachineProfile, type ServiceIngressGroup, type ServiceTokenGrant, type ServiceTokenRequest } from '@gitspace/protocol-environment';
 
@@ -568,9 +568,10 @@ export class CloudSpaceCheckpointAuthority implements EnvironmentLifecycleAuthor
     return this.call('catalog.machine.list', {});
   }
 
-  /** What people set for the commands on this machine; null from an account on a release that keeps none. */
-  async getMachineCommands(): Promise<MachineCommandSettings | null> {
-    try { return machineCommandSettingsSchema.parse(await this.call('catalog.machine.commands', {})); }
+  /** What people set for the commands on this machine and of the projects it holds; null from an account on a release that
+   * keeps none. */
+  async getMachineCommands(): Promise<MachineCommandsRead | null> {
+    try { return machineCommandsReadSchema.parse(await this.call('catalog.machine.commands', {})); }
     catch (error) {
       if (error instanceof CloudSpaceAuthorityError && error.code === 'BAD_REQUEST') return null;
       throw error;

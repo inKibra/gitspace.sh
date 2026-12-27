@@ -18,7 +18,7 @@ import { WorkspaceServiceManager } from './workspace-services.js';
 import { cacheServiceOperation, rehydrateServiceRoutes } from './cache-services.js';
 import { BoundaryRenewal } from './boundary-renewal.js';
 import { allowedCommandSandbox, applyCommandSandboxSetting, commandSandboxReport, sourcePrograms, startCommandSandbox } from './command-sandbox.js';
-import type { MachineCommandSettings } from '@gitspace/protocol/machine-commands';
+import type { MachineCommandsRead } from '@gitspace/protocol/machine-commands';
 import { ContainerEngines } from './container-engines.js';
 import { WorkspaceGateway } from './workspace-gateway.js';
 import { serveSsh } from './ssh-relay.js';
@@ -100,7 +100,7 @@ export async function startMachineRuntime() {
   // Every checkout this machine holds: a command's boundary, and a service's answer, is its own checkout's.
   const machineCheckouts = () => executorRuntime?.journal.attachments() ?? [];
   /** What people set for the commands here, as the account last answered; null until it does. */
-  let commands: MachineCommandSettings | null = null;
+  let commands: MachineCommandsRead | null = null;
   const engines = new ContainerEngines({
     environmentRoot, sandbox: commandSandbox,
     checkouts: () => executorRuntime?.journal.attachments().map(({ attachment, rootPath }) => ({ projectId: attachment.projectId, rootPath, open: attachment.state !== 'detached' })) ?? null,
@@ -114,7 +114,7 @@ export async function startMachineRuntime() {
       return local ? {
         workspaceId: local.attachment.workspaceId, rootPath: local.rootPath, repositories: checkpointRepositories(local).map(target => target.root),
         objects: checkpointRepositories(local).map(target => objectStorePath(managedSpaceRoot, local.attachment.projectId, target.repo.repoId)),
-        containers: engines.of(local.attachment.projectId),
+        containers: engines.of(local.attachment.projectId), ownSandboxes: commands?.ownSandboxProjects.includes(local.attachment.projectId),
       } : null;
     },
     checkoutRoots: () => [managedSpaceRoot, ...machineCheckouts().map(entry => entry.rootPath)],
@@ -355,7 +355,7 @@ export async function startMachineRuntime() {
     if (startupCommitted) void renewal.run();
     await releases.nudge();
   };
-  /** Applies what people set for the commands on this machine. */
+  /** Applies what people set for the commands on this machine and of the projects it holds. */
   const readCommandSettings = async () => {
     const read = await authority.getMachineCommands();
     if (!read) return;
@@ -566,6 +566,8 @@ export async function startMachineRuntime() {
     } },
     prepareAttachment: async (local, signal, progress) => {
       await gateway.directory(local.attachment.workspaceId);
+      // What its project set counts from its first command. Without an answer the project gets less until one comes.
+      await readCommandSettings().catch((error: unknown) => noticeTargets.failed('settings', error));
       await gitIdentity.apply(await settings.getUserSettings(), [local]);
       await environments.prepareAttachment(local, signal, progress);
     },

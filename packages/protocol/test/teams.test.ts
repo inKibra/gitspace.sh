@@ -233,9 +233,9 @@ describe('a project’s Instructions', () => {
     expect(whyInstructions({ accountRole: 'member', projectRole: DEFAULT_PROJECT_ROLES.engineer }, 'Crumb')).toBe("Your project role in Crumb (Engineer) can't edit project settings");
     expect(whyInstructions({ accountRole: 'member', projectRole: null }, 'Crumb')).toBe('You’re not a member of Crumb');
   });
-  it('passes an Admin’s Environment revision writes and reads in every project, and nothing else', () => {
+  it('passes an Admin’s changes to a project’s Environment and reads of it in every project, and nothing else', () => {
     const project = { projectId: 'crumb' };
-    const instructions = ['environment.revisions.list', 'environment.revisions.get', 'environment.revisions.save', 'environment.revisions.rollBack', 'environment.revisions.approve', 'environment.revisions.decline', 'environment.revisions.import', 'environment.revisions.reimport'];
+    const instructions = ['environment.revisions.list', 'environment.revisions.get', 'environment.revisions.save', 'environment.revisions.rollBack', 'environment.revisions.approve', 'environment.revisions.decline', 'environment.revisions.import', 'environment.revisions.reimport', 'project.commands.settings', 'project.commands.setOwnSandboxes'];
     const reached = (role: AccountRole) => Object.keys(PROCEDURE_POLICY).filter((path) => isGitSpaceProcedurePath(path) && teamReaches(path, project, role));
     expect(reached('admin')).toEqual(instructions);
     expect(reached('owner')).toEqual(instructions);
@@ -288,6 +288,9 @@ describe('procedure policy', () => {
       // A base reset names the direction and the copy's head the person saw, so a proof for another head confirms nothing.
       ['project.resetBase', { projectId: 'crumb', to: 'origin', expected: 'a'.repeat(40) }, { purpose: 'project.base.reset', targets: ['crumb', 'origin', 'a'.repeat(40)] }, 'crumb', 'Reset Crumb\'s base branch from aaaaaaa to origin\'s rewritten history'],
       ['project.resetBase', { projectId: 'crumb', to: 'previous', expected: 'b'.repeat(40) }, { purpose: 'project.base.reset', targets: ['crumb', 'previous', 'b'.repeat(40)] }, 'crumb', 'Restore Crumb\'s base branch to the head its last reset replaced'],
+      // Its proof says which way it was changed.
+      ['project.commands.setOwnSandboxes', { projectId: 'crumb', allowed: true }, { purpose: 'project.own-sandboxes.set', targets: ['crumb', 'allow'] }, 'crumb', 'Let programs in Crumb set up a sandbox of their own'],
+      ['project.commands.setOwnSandboxes', { projectId: 'crumb', allowed: false }, { purpose: 'project.own-sandboxes.set', targets: ['crumb', 'forbid'] }, 'crumb', 'Stop letting programs in Crumb set up a sandbox of their own'],
       ['secrets.rule.set', { scope: 'project', projectId: 'crumb', name: 'DEPLOY_KEY', change: { kind: 'rule', rule: {} } }, { purpose: 'secret.rule.set', targets: ['project', 'crumb', 'DEPLOY_KEY'] }, 'crumb', 'Change the rule for Crumb\'s secret DEPLOY_KEY'],
       ['secrets.rule.set', { scope: 'team', projectId: 'crumb', name: 'SHARED', change: { kind: 'shellForbidden', forbidden: true } }, { purpose: 'secret.rule.set', targets: ['team', 'SHARED'] }, null, 'Forbid the cleared shell for team secret SHARED'],
       // An ask's rule names `ask`, so a proof for a project secret of the same name confirms nothing.
@@ -320,7 +323,7 @@ describe('procedure policy', () => {
       expect([stepUp?.action, stepUp?.projectId, stepUp?.change('Crumb')]).toEqual([action, projectId, change]);
     }
     expect(Object.keys(PROCEDURE_STEP_UP).sort()).toEqual([
-      'bots.create', 'bots.secretRequests.decide', 'invites.create', 'invites.resend', 'machine.profiles.approve', 'machine.profiles.approveForTeam', 'machine.profiles.machineDecision', 'machine.profiles.save', 'people.cutOff', 'people.remove', 'people.revoke', 'people.setAccountRole', 'people.signInLink', 'project.archive', 'project.delete', 'project.resetBase', 'project.setBaseBranch', 'scripts.approve', 'scripts.revoke', 'secrets.asks.rule.set', 'secrets.rule.set',
+      'bots.create', 'bots.secretRequests.decide', 'invites.create', 'invites.resend', 'machine.profiles.approve', 'machine.profiles.approveForTeam', 'machine.profiles.machineDecision', 'machine.profiles.save', 'people.cutOff', 'people.remove', 'people.revoke', 'people.setAccountRole', 'people.signInLink', 'project.archive', 'project.commands.setOwnSandboxes', 'project.delete', 'project.resetBase', 'project.setBaseBranch', 'scripts.approve', 'scripts.revoke', 'secrets.asks.rule.set', 'secrets.rule.set',
     ]);
     // What is cut off of a lost device is part of what the passkey signs.
     const cut = { principalId: 'p-1', devices: ['d-1'], passkeys: [], mcpClients: [], machines: [], chromes: [] };

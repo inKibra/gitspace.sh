@@ -1,6 +1,6 @@
 // Two workspaces of two projects on one machine, with its command sandbox as the machine sets it up, for tests that try
-// to leave one of them. Each boundary this computer can apply is tried: the whole one, and Landlock without namespaces
-// (as where the system blocks them).
+// to leave one of them. Each boundary this computer can apply is tried: the whole one, Landlock without namespaces (as
+// where the system blocks them), and the whole one of a project whose programs may set up sandboxes of their own.
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -18,13 +18,17 @@ const shared = await sourcePrograms(join(import.meta.dir, '../../..'));
  * (`gitspace machine allow-full-sandbox`), else one of the test's own. */
 export const launchers = process.env.GITSPACE_SANDBOX_LAUNCHERS ?? join(base, 'launchers');
 export const measured: SandboxMeasurement = linux ? await measureCommandSandbox(launchers) : { namespaces: false, landlock: 0, sockets: false, seatbelt: false };
-const states: [string, 'full' | 'partial', SandboxMeasurement][] = [
+/** What a boundary is made of: what the computer can apply, and whether people let the project's programs set up a
+ * sandbox of their own. */
+export type Applied = SandboxMeasurement & { ownSandboxes?: boolean };
+const states: [string, 'full' | 'partial', Applied][] = [
   ['full', 'full', measured],
   ['partial', 'partial', { ...measured, namespaces: false }],
+  ['full with sandboxes of its own', 'full', { ...measured, ownSandboxes: true }],
 ];
 /** Those this computer can apply as this process runs. The others are left out, never tried with nothing around the
  * commands. */
-export const boundaries = states.filter(([, level, applied]) => sandboxLevel(applied) === level).map(([name, , applied]): [string, SandboxMeasurement] => [name, applied]);
+export const boundaries = states.filter(([, level, applied]) => sandboxLevel(applied) === level).map(([name, , applied]): [string, Applied] => [name, applied]);
 /** Why some are missing, for the test that requires all of them. */
 export const missing = states.filter(([name]) => !boundaries.some(([applied]) => applied === name)).map(([name]) => `${name}${measured.watched ? ': something watches this process’s system calls already (another sandbox?); run the tests from an ordinary terminal' : ''}`);
 /** Whether this computer can apply any; tests that need one skip where it can't. */
@@ -80,7 +84,7 @@ export function attachment(projectId: string, workspaceId: string, rootPath: str
 
 /** `storefront` is the workspace commands try to leave; `secret` is a file of `ledger`, a workspace of another project.
  * `engines`: the projects' container engines, for a test of those. */
-export function boundaryFixture(name: string, applied: SandboxMeasurement, engines?: Pick<ContainerEngines, 'of' | 'open'>) {
+export function boundaryFixture(name: string, applied: Applied, engines?: Pick<ContainerEngines, 'of' | 'open'>) {
   const root = join(base, name.replace(/\B\w|\s/gu, ''));
   const state = join(root, 'state');
   const storefront = attachment('riverbend-bakery', 'storefront', join(root, 'spaces/riverbend-bakery/storefront'));
@@ -97,7 +101,7 @@ export function boundaryFixture(name: string, applied: SandboxMeasurement, engin
     environmentRoot: state, launchers, measured: applied, setting: 'on', shared, checkoutRoots: () => [join(root, 'spaces')],
     workspaceOf: path => {
       const local = checkouts.find(entry => path === entry.rootPath || path.startsWith(`${entry.rootPath}/`));
-      return local ? { workspaceId: local.attachment.workspaceId, rootPath: local.rootPath, repositories: [local.rootPath], objects: [join(root, 'spaces/.gitspace-objects', local.attachment.projectId)], containers: engines?.of(local.attachment.projectId) } : null;
+      return local ? { workspaceId: local.attachment.workspaceId, rootPath: local.rootPath, repositories: [local.rootPath], objects: [join(root, 'spaces/.gitspace-objects', local.attachment.projectId)], containers: engines?.of(local.attachment.projectId), ownSandboxes: applied.ownSandboxes } : null;
     },
     temporaryFolder,
     beforeUse: async workspace => {

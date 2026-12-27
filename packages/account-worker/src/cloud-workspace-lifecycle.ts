@@ -1040,6 +1040,7 @@ async function runProjectDelete({ env, userId, authority, operation, advance }: 
   await accountObject(env.PROJECT_AUTOMATIONS, `${userId}:${projectId}`).erase();
   // Its Chatter goes with it: posts, topics and the expiry alarm.
   await accountObject(env.PROJECT_CHATTER, `${userId}:${projectId}`).erase();
+  await accountObject(env.FLEET_CATALOG, userId).forgetProjectCommands(projectId);
   await accountObject(env.USER_PROJECTS, userId).remove(projectId);
   // On R2 every drive, workspace and LFS object of the project becomes unreadable with its scope's key (`TenantStore`).
   for (const scope of [`lfs:${projectId}`, `space:${projectId}`, ...workspaces.map(workspace => `space:${workspace.id}`)]) await forgetTenantScope(env, scope);

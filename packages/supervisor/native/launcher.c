@@ -502,7 +502,9 @@ static void rule(struct sock_filter filter) {
 #define RULE(...) rule((struct sock_filter)__VA_ARGS__)
 
 /** Rules for one kind of program: `refused` calls answer that they don't exist, a socket is of a family that stays on
- * this computer's network or in files, and `fcntl` and `fcntl64` take no lease on a file. */
+ * this computer's network or in files, and `fcntl` and `fcntl64` take no lease on a file. An engine also makes packet
+ * sockets, which see its own network alone: Docker announces a container's new hardware address through one. Without that
+ * a container started in the place of another can't be reached until the old one's address is forgotten. */
 static void rules_for(uint32_t arch, uint32_t socket_call, uint32_t fcntl_call, uint32_t fcntl64_call, const uint32_t *refused, size_t count) {
   const uint32_t controls[] = { fcntl_call, fcntl64_call };
   RULE(LOAD(arch));
@@ -528,8 +530,8 @@ static void rules_for(uint32_t arch, uint32_t socket_call, uint32_t fcntl_call, 
   RULE(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, socket_call, 1, 0));
   RULE(ANSWER(SECCOMP_RET_ALLOW));
   RULE(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0])));
-  const uint32_t families[] = { AF_UNIX, AF_INET, AF_INET6, AF_NETLINK };
-  for (size_t index = 0; index < sizeof families / sizeof *families; index++) {
+  const uint32_t families[] = { AF_UNIX, AF_INET, AF_INET6, AF_NETLINK, AF_PACKET };
+  for (size_t index = 0; index < (as_engine ? 5 : 4); index++) {
     RULE(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, families[index], 0, 1));
     RULE(ANSWER(SECCOMP_RET_ALLOW));
   }
@@ -598,28 +600,79 @@ static int in_boundary(int place, int reading) {
   return 0;
 }
 
-/** Whether the socket file `place` holds open is in a folder of the workspace's or in one lent to it. Every other folder
- * it can read may hold a daemon's. Its name doesn't settle it, since a program can show one folder at the place of another
- * in a view of its own: the same file has to stand there in this process's view. */
-static int own_socket(int place) {
-  char link[64], path[4096];
+/** Where the file `place` holds open lies in its file system, whatever folder shows it: its name in the view it was opened
+ * in, with the place of its mount there exchanged for what that mount shows (`list`, a program's `mountinfo`). Returns 0
+ * when the list doesn't have it. */
+static int file_system_path(int place, const char *list, char *found, size_t size) {
+  char path[4096], line[8448], shows[4096], at[4096];
+  snprintf(path, sizeof path, "/proc/self/fdinfo/%d", place);
+  int wanted = -1, mount;
+  FILE *file = fopen(path, "re");
+  while (file && fgets(line, sizeof line, file)) if (sscanf(line, "mnt_id: %d", &wanted) == 1) break;
+  if (file) fclose(file);
+  snprintf(line, sizeof line, "/proc/self/fd/%d", place);
+  ssize_t length = readlink(line, path, sizeof path - 1);
+  if (wanted < 0 || length <= 0) return 0;
+  path[length] = 0;
+  int known = 0;
+  file = fopen(list, "re");
+  while (file && !known && fgets(line, sizeof line, file)) known = sscanf(line, "%d %*d %*s %4095s %4095s", &mount, shows, at) == 3 && mount == wanted;
+  if (file) fclose(file);
+  if (!known) return 0;
+  // The list writes a space, a tab, a line's end and a backslash as `\` and three octal digits.
+  char *const names[] = { shows, at };
+  for (int index = 0; index < 2; index++) {
+    char *to = names[index];
+    for (const char *from = names[index]; *from; to++) {
+      if (*from == '\\' && from[1] && from[2] && from[3]) { *to = (char)((from[1] - '0') * 64 + (from[2] - '0') * 8 + from[3] - '0'); from += 4; }
+      else *to = *from++;
+    }
+    *to = 0;
+  }
+  size_t skipped = strcmp(at, "/") ? strlen(at) : 0;
+  if (strncmp(path, at, skipped) || (path[skipped] && path[skipped] != '/')) return 0;
+  int written = snprintf(found, size, "%s%s", strcmp(shows, "/") ? shows : "", path + skipped);
+  return written > 0 && (size_t)written < size;
+}
+
+/** What follows `folder` in `path`, from its slash; NULL where `path` isn't beneath it. */
+static const char *beneath(const char *path, const char *folder) {
+  size_t size = strcmp(folder, "/") ? strlen(folder) : 0;
+  return !strncmp(path, folder, size) && path[size] == '/' ? path + size : NULL;
+}
+
+/** Whether the socket file `place` holds open, for process `pid`, is in a folder of the workspace's or in one lent to it.
+ * Every other folder it can read may hold a daemon's. A program can show one folder at the place of another in a view of
+ * its own, so neither its name there nor that view's list of mounts settles it: they only say where to look, and the same
+ * file has to stand there in this process's view. */
+static int own_socket(int place, uint32_t pid) {
+  char link[64], path[4096], shown[4096], folder_shown[4096];
   struct stat asked, there;
   snprintf(link, sizeof link, "/proc/self/fd/%d", place);
   ssize_t length = readlink(link, path, sizeof path - 1);
   if (length <= 0 || fstat(place, &asked)) return 0;
   path[length] = 0;
-  for (size_t index = 0; index < entry_count; index++) {
-    const struct entry *entry = &entries[index];
-    if (entry->kind != WRITE && entry->kind != LEND && entry->kind != TEMP) continue;
-    const char *const shown[] = { entry->path, "/tmp", "/var/tmp" };
-    for (int name = 0; name < (entry->kind == TEMP ? 3 : 1); name++) {
-      size_t size = strlen(shown[name]);
-      if (strncmp(path, shown[name], size) || path[size] != '/') continue;
+  snprintf(link, sizeof link, "/proc/%u/mountinfo", pid);
+  // By its name first, as nearly every program has it.
+  for (int by_mount = 0; by_mount < 2; by_mount++) {
+    if (by_mount && !file_system_path(place, link, shown, sizeof shown)) return 0;
+    for (size_t index = 0; index < entry_count; index++) {
+      const struct entry *entry = &entries[index];
+      if (entry->kind != WRITE && entry->kind != LEND && entry->kind != TEMP) continue;
       int folder = open(entry->path, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-      int found = folder < 0 ? -1 : open_beneath(folder, path + size, O_NOFOLLOW);
-      int same = found >= 0 && !fstat(found, &there) && there.st_dev == asked.st_dev && there.st_ino == asked.st_ino;
-      if (found >= 0) close(found);
-      if (folder >= 0) close(folder);
+      if (folder < 0) continue;
+      const char *names[3] = { NULL, NULL, NULL };
+      if (!by_mount) {
+        names[0] = beneath(path, entry->path);
+        if (entry->kind == TEMP) { names[1] = beneath(path, "/tmp"); names[2] = beneath(path, "/var/tmp"); }
+      } else if (file_system_path(folder, "/proc/self/mountinfo", folder_shown, sizeof folder_shown)) names[0] = beneath(shown, folder_shown);
+      int same = 0;
+      for (int name = 0; name < 3 && !same; name++) {
+        int found = names[name] ? open_beneath(folder, names[name], O_NOFOLLOW) : -1;
+        same = found >= 0 && !fstat(found, &there) && there.st_dev == asked.st_dev && there.st_ino == asked.st_ino;
+        if (found >= 0) close(found);
+      }
+      close(folder);
       if (same) return 1;
     }
   }
@@ -688,7 +741,7 @@ static int prepare(int listener, const struct seccomp_notif *request, struct con
   int error = errno;
   close(base);
   if (place < 0) return -error;
-  if (!own_socket(place)) { close(place); return -EACCES; }
+  if (!own_socket(place, request->pid)) { close(place); return -EACCES; }
   // The file just checked, whatever its name leads to now. It stays open for the connection.
   connection->place = place;
   struct sockaddr_un direct = { .sun_family = AF_UNIX };

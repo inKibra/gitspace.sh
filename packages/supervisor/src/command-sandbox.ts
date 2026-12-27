@@ -50,11 +50,6 @@ export type SandboxSetting = 'on' | 'required' | 'off';
  * folders. The private file view covers the first alone; the second makes Landlock unusable. */
 const PARTIAL_LANDLOCK = 3;
 const USABLE_LANDLOCK = 2;
-/** Whether a boundary also applies Landlock's rules. Under them the kernel refuses every mount, and programs that make a
- * sandbox of their own (`bwrap`, `unshare`) need some. A private file view keeps the rest out without them, in a view a
- * program makes inside it too. Commands that are root keep them: root could write the kernel's settings through a /proc
- * it mounted. */
-const appliesLandlock = (measured: SandboxMeasurement): boolean => measured.landlock >= USABLE_LANDLOCK && (!measured.namespaces || process.getuid?.() === 0);
 
 export function sandboxLevel(measured: SandboxMeasurement): SandboxLevel {
   if (measured.seatbelt) return measured.gaps ? 'partial' : 'full';
@@ -117,6 +112,8 @@ export interface SandboxWorkspace {
   /** The project's container engine (`ContainerEngines`): the folder of its socket, Docker's command and its plugins.
    * `setup`: an administrator of the computer can give projects one. Absent where the computer can't. */
   readonly containers?: 'setup' | { readonly socket: string; readonly client: string; readonly plugins: string };
+  /** People let the project's programs set up a sandbox of their own (`ownSandboxes`). */
+  readonly ownSandboxes?: boolean;
 }
 
 /** One path a program inside may use. `lend`: as `read`, and programs may connect to the socket files in it. `pin`: it
@@ -179,6 +176,8 @@ const NOT_SIGNED_IN: readonly { name: string; missing: RegExp; instead?: string 
   { name: 'Claude Code', missing: /Not logged in · Please run \/login/u },
   { name: 'The GitHub command (gh)', missing: /gh auth login/u, instead: 'Once the project is connected to GitHub, commands get a token of their own for its repositories.' },
 ];
+/** What programs say when the kernel refuses them a mount in a view of their own, which Landlock makes it do. */
+const REFUSED_MOUNT = /^bwrap: .*(?:Operation not permitted|Permission denied)|^unshare: cannot change root filesystem propagation|^mount: .*: (?:permission denied|mount failed)|\b(?:mount|pivot_root)\b.*(?:Operation not permitted|EPERM)/mu;
 
 const LINUX_SYSTEM = ['/usr', '/bin', '/sbin', '/lib', '/lib32', '/lib64', '/libx32', '/etc', '/opt', '/nix', '/sys', '/run/current-system', '/home/linuxbrew/.linuxbrew', '/var/cache/fontconfig', '/var/lib/dpkg'];
 
@@ -573,8 +572,10 @@ export class CommandSandbox {
    * which run many times a minute; each still has its own process list and rules, and alone sees the folders in `extra`.
    * The workspace's own commands can't reach it. */
   async confineGit(path: string, argv: readonly string[], extra: readonly SandboxGrant[], cwd = path): Promise<{ argv: string[]; cwd: string } | null> {
-    const workspace = this.workspace(path);
-    if (!workspace) return null;
+    const found = this.workspace(path);
+    if (!found) return null;
+    // Only the workspace's own programs may be let set up a sandbox.
+    const workspace = { ...found, ownSandboxes: false };
     if (this.options.measured.seatbelt) { const command = await this.confine(path, argv, { extra }); return command && { argv: command.argv, cwd }; }
     const lines = extra.flatMap(grant => ['--extra', policyLine(grant)]);
     const { file, digest: policy, places } = await this.boundary(workspace, {}, true);
@@ -601,9 +602,20 @@ export class CommandSandbox {
     return this.launcher;
   }
 
+  /** Whether the programs of `workspace` can set up a sandbox of their own (`bwrap`, `unshare --mount`), and why not.
+   * Under Landlock the kernel refuses every mount, and those need some; so their boundary leaves it out where the project
+   * was let. The private file view keeps the rest out without it, in a view a program makes inside it too, so there is
+   * nothing to leave out where a computer allows no such view (`partial`). Commands that are root (a cloud machine's) keep
+   * it: root could write the kernel's settings through a /proc it mounted. */
+  private ownSandboxes(workspace: SandboxWorkspace): 'yes' | 'not allowed' | 'not on this machine' {
+    const { measured } = this.options;
+    if (measured.seatbelt || !measured.namespaces || process.getuid?.() === 0) return 'not on this machine';
+    return workspace.ownSandboxes ? 'yes' : 'not allowed';
+  }
+
   /** The workspace's policy file, as written in the last seconds where `reuse` allows it. */
   private boundary(workspace: SandboxWorkspace, options: BoundaryOptions, reuse: boolean): Promise<Boundary> {
-    const key = JSON.stringify([workspace.workspaceId, workspace.rootPath, workspace.repositories, options.extra ?? [], options.listen ?? null]);
+    const key = JSON.stringify([workspace.workspaceId, workspace.rootPath, workspace.repositories, workspace.ownSandboxes === true, options.extra ?? [], options.listen ?? null]);
     const known = options.listen === undefined && reuse ? this.recent.get(key) : undefined;
     if (known && Date.now() - known.at < RECENT_MS) return known.boundary;
     const boundary = this.policy(workspace, options);
@@ -620,7 +632,7 @@ export class CommandSandbox {
     const { measured } = this.options;
     const policy = measured.seatbelt ? seatbeltProfile(grants, { listen: options.listen, home: await realpath(homedir()) }) : [
       `namespaces\t${measured.namespaces ? 1 : 0}`,
-      `landlock\t${appliesLandlock(measured) ? 1 : 0}`,
+      `landlock\t${measured.landlock >= USABLE_LANDLOCK && this.ownSandboxes(workspace) !== 'yes' ? 1 : 0}`,
       'sockets\t1',
       `scratch\t${this.gitScratch()}`,
       ...lines,
@@ -661,6 +673,10 @@ export class CommandSandbox {
     for (const target of [...readOnly].slice(0, 5)) notes.push(`${target} is read-only for this workspace’s commands.`);
     if (workspace.containers === undefined && /docker\.sock|docker (?:daemon|API)|docker: (?:command )?not found|docker.*Permission denied/iu.test(output)) notes.push('Docker is not available to this workspace’s commands: the computer’s own can open every file on it, other projects’ included, and this computer can’t give projects one of their own.');
     if (/no new privileges|sudo: (?:effective uid|unable|\/)|must be setuid/u.test(output)) notes.push('sudo does not work in this workspace’s commands: they never get more rights than they start with. Ask a person to install what needs it.');
+    const sandboxes = this.ownSandboxes(workspace);
+    if (sandboxes !== 'yes' && !this.options.measured.seatbelt && REFUSED_MOUNT.test(output)) notes.push(sandboxes === 'not allowed'
+      ? 'Programs in this project may not set up a sandbox of their own (`bwrap`, `unshare --mount`), so no command can mount anything. A Lead of the project, or an Owner or Admin of the team, can allow it: Project settings › Environment › Command sandbox.'
+      : 'Programs can’t set up a sandbox of their own (`bwrap`, `unshare --mount`) on this machine, whatever the project allows: that needs a machine that says Full and whose commands aren’t root. Use one, or do it in a container.');
     for (const { name, missing, instead } of NOT_SIGNED_IN) if (missing.test(output)) notes.push(`${name} isn’t signed in here: a workspace’s commands have a home folder of their own, without the logins of the computer’s user. ${instead ?? 'Whoever holds this workspace can sign in in its terminal. Ask them with a question card, and never for a token or password in the chat.'}`);
     if (!notes.length) return '';
     return `\n[GitSpace sandbox]\n${notes.map(note => `- ${note}`).join('\n')}\n- Trying again won’t change this. Ask a person if the work needs it.\n`;

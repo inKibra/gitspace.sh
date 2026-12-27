@@ -975,6 +975,23 @@ export const setProjectAutoUpdateBaseContract = gitspaceRpc
   .output(wire.object({ enabled: wire.boolean }))
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
   .mutation();
+
+/** What people set for the commands of a project's workspaces, on every machine. `ownSandboxes`: programs may set up a
+ * sandbox of their own (`bwrap`, `unshare --mount`); off until somebody allows it. */
+const ProjectCommandSettingsCodec = wire.object({ ownSandboxes: wire.boolean });
+export const readProjectCommandSettingsContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ projectId: wire.string }))
+  .output(ProjectCommandSettingsCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+export const setProjectOwnSandboxesContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ projectId: wire.string, allowed: wire.boolean }))
+  .output(ProjectCommandSettingsCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
 /** One branch on a project's origin and the commit it names, as a machine read it (`project.remote.branches`). */
 const OriginBranchCodec = wire.object({ branch: wire.string, commit: wire.string });
 
@@ -5194,6 +5211,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     seed: projectSeedContract,
     seedOperation: projectSeedOperationContract,
     remote: { refresh: refreshProjectRemoteContract, branches: projectOriginBranchesContract, checkInterval: projectOriginCheckContract, setCheckInterval: setProjectOriginCheckContract, setFollowRewrites: setProjectFollowRewritesContract, setAutoUpdateBase: setProjectAutoUpdateBaseContract },
+    commands: { settings: readProjectCommandSettingsContract, setOwnSandboxes: setProjectOwnSandboxesContract },
     delete: deleteProjectContract,
     operation: projectOperationContract,
     operations: { retry: retryProjectOperationContract, dismiss: dismissProjectOperationContract },

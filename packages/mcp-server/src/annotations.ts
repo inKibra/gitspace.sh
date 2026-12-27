@@ -1211,6 +1211,8 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "project.remote.setCheckInterval": { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   "project.remote.setFollowRewrites": { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   "project.remote.setAutoUpdateBase": { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  "project.commands.settings": { readOnlyHint: true, openWorldHint: false },
+  "project.commands.setOwnSandboxes": { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   "project.delete": {
     "readOnlyHint": false,
     "destructiveHint": true,

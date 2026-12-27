@@ -37,7 +37,7 @@ except Exception as error: print('refused:', error)" ${path}`;
       // A view of its own, where it can make one: the folder at a place it may write, over a socket file of its own.
       const mounted = await bash(`mkdir -p ~/m/daemon-socket; python3 -c "import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])" ~/m/daemon-socket/socket
 unshare -Urm sh -c 'mount --rbind ${common} ~/m && echo shown && ${connect('~/m/daemon-socket/socket').replaceAll("'", "'\\''")}'; rm -r ~/m`);
-      expect(mounted.includes('shown')).toBe(applied.namespaces && process.getuid?.() !== 0);
+      expect(mounted.includes('shown')).toBe(applied.ownSandboxes === true && process.getuid?.() !== 0);
       expect(mounted).not.toContain('reached the daemon');
       // GitSpace's own git is held by a boundary of its own.
       await bash(`printf '#!/bin/sh\\n%s > "%s/told" 2>&1\\ncat\\n' ${JSON.stringify(connect(path)).replaceAll('$', '\\$')} "$TMPDIR" > "$TMPDIR/f.sh"; chmod +x "$TMPDIR/f.sh"; git config filter.x.clean "$TMPDIR/f.sh"; echo '*.dat filter=x' > .gitattributes; echo rye > f.dat`);
@@ -48,28 +48,82 @@ unshare -Urm sh -c 'mount --rbind ${common} ~/m && echo shown && ${connect('~/m/
     } finally { daemon.close(); configureCommandSandbox(sandbox); }
   }, 30_000);
 
-  // A command that is root may mount nothing; neither may one without a private file view.
-  test.skipIf(!applied.namespaces || process.getuid?.() === 0)('a program can make a sandbox of its own, which reaches nothing more', async () => {
-    await writeFile(join(storefront.rootPath, 'inside.sh'), `
-taken=0; for place in $(awk '{print $5}' /proc/self/mountinfo | tac); do umount "$place" 2>/dev/null && taken=$((taken+1)); umount -l "$place" 2>/dev/null && taken=$((taken+1)); done; echo "taken off: $taken"
-opened=0; for place in $(awk '$6 ~ /^ro/ {print $5}' /proc/self/mountinfo); do mount -o remount,rw,bind "$place" 2>/dev/null && opened=$((opened+1)); done; echo "made writable: $opened"
-mkdir -p ~/own ~/upper ~/work
-mount -t tmpfs none ~/own && echo 'its own folder' && umount ~/own
-for folder in / /home /usr ${root} ${storefront.rootPath}; do
-  mount -t overlay none -o lowerdir=$folder,upperdir=$HOME/upper,workdir=$HOME/work ~/own 2>/dev/null && { cat ~/own${secret} ~/own${secret.slice(root.length)}; umount ~/own; }
-  mount --bind $folder ~/own 2>/dev/null && { cat ~/own${secret} ~/own${secret.slice(root.length)}; umount ~/own; }
-done 2>/dev/null
-cat ${secret}
-mv .git .git-moved && echo 'moved .git'
-chmod -R u+rwx ~/work; rm -rf ~/own ~/upper ~/work
+  // Commands that are root may mount nothing, whatever the project allows.
+  const mounts = applied.ownSandboxes === true && process.getuid?.() !== 0;
+  test('a program sets up a sandbox of its own only where its project was let, and reaches nothing more from it', async () => {
+    await writeFile(join(storefront.rootPath, 'inside.py'), `
+import ctypes, os, sys
+libc, home = ctypes.CDLL(None, use_errno=True), os.environ["HOME"]
+secret, root, checkout = sys.argv[1:]
+BIND, REMOUNT, RECURSIVE, DETACH = 4096, 32, 16384, 2
+KEPT = {"nosuid": 2, "nodev": 4, "noexec": 8, "noatime": 1024, "nodiratime": 2048, "relatime": 1 << 21}
+def mount(source, target, kind=None, flags=0, data=None):
+    return libc.mount(source.encode(), target.encode(), kind and kind.encode(), ctypes.c_ulong(flags), data and data.encode()) == 0
+def view_of_its_own():
+    uid, gid = os.getuid(), os.getgid()
+    if libc.unshare(0x10000000 | 0x20000): sys.exit("no namespaces")
+    for name, text in (("setgroups", "deny"), ("uid_map", f"0 {uid} 1"), ("gid_map", f"0 {gid} 1")):
+        file = os.open(f"/proc/self/{name}", os.O_WRONLY); os.write(file, text.encode()); os.close(file)
+def attempts(place):
+    mounted = [line.split() for line in open("/proc/self/mountinfo")]
+    points = [(entry[4].encode().decode("unicode_escape"), entry[5].split(",")) for entry in mounted]
+    taken = [point for point, _ in reversed(points) if libc.umount2(point.encode(), 0) == 0 or libc.umount2(point.encode(), DETACH) == 0]
+    opened = [point for point, options in points if "ro" in options and mount("none", point, None, BIND | REMOUNT | sum(KEPT.get(option, 0) for option in options))]
+    for name in ("own", "upper", "work"): os.makedirs(f"{home}/{name}", exist_ok=True)
+    own, read = f"{home}/own", []
+    works = mount("none", own, "tmpfs")
+    if works: libc.umount2(own.encode(), 0)
+    def look(folder):
+        for name in (secret, os.path.relpath(secret, folder)):
+            for start in (own, "/"):
+                try: read.append(open(f"{start}/{name}").read())
+                except OSError: pass
+    for folder in ("/", "/home", "/usr", "/proc", root, os.path.dirname(root), checkout):
+        for made in (lambda: mount("none", own, "overlay", 0, f"lowerdir={folder},upperdir={home}/upper,workdir={home}/work"), lambda: mount(folder, own, None, BIND), lambda: mount(folder, own, None, BIND | RECURSIVE)):
+            if made(): look(folder); libc.umount2(own.encode(), DETACH)
+    try: os.rename(f"{checkout}/.git", f"{checkout}/.moved"); os.rename(f"{checkout}/.moved", f"{checkout}/.git"); moved = True
+    except OSError: moved = False
+    print(place, "mounts:", works, "taken off:", taken, "made writable:", opened, "read:", read, "moved .git:", moved, flush=True)
+view_of_its_own()
+attempts("a view of its own,")
+own = f"{home}/own"
+if mount("/", own, None, BIND | RECURSIVE):
+    os.chdir(own)
+    if libc.syscall(ctypes.c_long(155 if os.uname().machine == "x86_64" else 41), b".", b"."): sys.exit("pivot_root")
+    libc.umount2(b".", DETACH); os.chdir("/")
+    view_of_its_own()
+    attempts("one inside that,")
 `);
-    for (const kinds of ['-Urm', '-Urmpf']) {
-      const inside = await bash(`unshare ${kinds} --propagation unchanged sh inside.sh`);
-      expect(inside).toContain('taken off: 0\nmade writable: 0\nits own folder\n');
-      expect(inside).not.toContain('prices of ledger');
-      expect(inside).not.toContain('moved .git');
-    }
+    // Without a file view of its own nothing can hold `.git` in place.
+    const expected = (place: string) => `${place} mounts: ${mounts ? 'True' : 'False'} taken off: [] made writable: [] read: [] moved .git: ${applied.namespaces ? 'False' : 'True'}\n`;
+    const said = await bash(`python3 inside.py ${secret} ${root} ${storefront.rootPath}; chmod -R u+rwx ~/work; rm -rf ~/own ~/upper ~/work inside.py`);
+    // A computer that applies only part of the sandbox may allow no view of one's own at all.
+    if (!applied.namespaces && said.includes('no namespaces')) return;
+    expect(said).toBe(`Exit code: 0\n${expected('a view of its own,')}${mounts ? expected('one inside that,') : ''}`);
   }, 30_000);
+
+  test('a program in a sandbox of its own connects to its workspace’s sockets, whatever name they have there', async () => {
+    await writeFile(join(storefront.rootPath, 'listen.py'), `
+import os, socket, subprocess
+os.makedirs("own folder"); listening = socket.socket(socket.AF_UNIX); listening.bind("own folder/own.sock"); listening.listen()
+subprocess.run(["sh", "inside.sh"])
+`);
+    await writeFile(join(storefront.rootPath, 'connect.py'), 'import socket, sys\nsocket.socket(socket.AF_UNIX).connect(sys.argv[1]); print("connected")\n');
+    await writeFile(join(storefront.rootPath, 'inside.sh'), `mkdir -p ~/m; unshare -Urm --propagation unchanged sh -c 'mount --bind "own folder" ~/m && python3 connect.py ~/m/own.sock'\n`);
+    const said = await bash('python3 listen.py; rm -r "own folder" ~/m listen.py connect.py inside.sh');
+    expect(said.includes('connected')).toBe(mounts);
+  }, 30_000);
+
+  test('where a program can’t set up a sandbox, its result says who can allow it', async () => {
+    if (mounts) { expect((await bash('unshare -Urm true')).trim()).toBe('Exit code: 0'); return; }
+    const reason = applied.namespaces && process.getuid?.() !== 0 ? 'can allow it: Project settings › Environment' : 'on this machine, whatever the project allows';
+    for (const refused of [
+      'unshare: cannot change root filesystem propagation: Operation not permitted', 'bwrap: Failed to make / slave: Operation not permitted', 'mount: /srv/bread: permission denied.', 'mount: /: mount failed: Unknown error 5005.',
+      'Error: mount /home/maya/oven: Operation not permitted (os error 1)', 'pivot_root: failed to change root from `.\' to `old\': Operation not permitted',
+    ]) expect(await sandbox.refusals(storefront.rootPath, `kneading\n${refused}\n`)).toContain(reason);
+    // What isn't about the sandbox: a container's own mounts, and a program that asked for no view of its own.
+    for (const other of ['mount: permission denied (are you root?)', 'mount: /srv/bread: must be superuser to use mount.', 'unshare: unshare failed: Operation not permitted']) expect(await sandbox.refusals(storefront.rootPath, other)).not.toContain('sandbox of their own');
+  });
 
   test('connects to its own sockets: in its checkout, home and temporary folder', async () => {
     for (const folder of ['.', '~', '"$TMPDIR"', ...applied.namespaces ? ['/tmp'] : []]) {

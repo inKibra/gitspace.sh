@@ -16,7 +16,7 @@ import { assignedCapabilities } from '@gitspace/runtime-workspace-do';
 import { layoutNeeds, machineCapabilities, MachineWorkspaceAssignmentsSchema, type MachineWorkspaceAssignments } from './runtime-attachments.js';
 import { DirectoryPublisher, type DirectoryPublication } from './account-directory.js';
 import type { FleetMachineDefinition } from '@gitspace/protocol/account-directory';
-import { machineCommandSettingsSchema, type MachineCommandSettings } from '@gitspace/protocol/machine-commands';
+import { machineCommandSettingsSchema, projectCommandSettingsSchema, type MachineCommandSettings, type MachineCommandsRead, type ProjectCommandSettings } from '@gitspace/protocol/machine-commands';
 import { needsYouChanged } from './needs-you/reader.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 import { MachineProfileStore } from './machine-profiles.js';
@@ -186,6 +186,7 @@ export class FleetCatalogDO extends BudgetedDurableObject {
         CREATE TABLE IF NOT EXISTS machine_tasks(machine_id TEXT NOT NULL,kind TEXT NOT NULL,project_id TEXT NOT NULL,ref TEXT NOT NULL,asked_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,release_sha TEXT,PRIMARY KEY(machine_id,kind,project_id,ref));
         CREATE TABLE IF NOT EXISTS machine_placement_reads(workspace_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,failures INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS machine_commands(machine_id TEXT PRIMARY KEY,settings_json TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS project_commands(project_id TEXT PRIMARY KEY,settings_json TEXT NOT NULL);
       `);
       this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS machine_operations(machine_id TEXT PRIMARY KEY,operation_id TEXT NOT NULL,deadline_at INTEGER NOT NULL)');
       // Transitions written before operation leases existed lease from their last write.
@@ -1231,6 +1232,24 @@ export class FleetCatalogDO extends BudgetedDurableObject {
     const next = { ...this.machineCommands(machineId), ...change };
     this.ctx.storage.sql.exec('INSERT INTO machine_commands(machine_id,settings_json) VALUES(?,?) ON CONFLICT(machine_id) DO UPDATE SET settings_json=excluded.settings_json', machineId, JSON.stringify(next));
     return next;
+  }
+
+  /** What people set for the commands of a project's workspaces. Not in the project's record, for the same reason. */
+  projectCommands(projectId: string): ProjectCommandSettings {
+    const row = this.ctx.storage.sql.exec<{ settings_json: string }>('SELECT settings_json FROM project_commands WHERE project_id=?', projectId).toArray()[0];
+    return projectCommandSettingsSchema.parse(row === undefined ? {} : JSON.parse(row.settings_json));
+  }
+  setProjectCommands(projectId: string, change: ProjectCommandSettings): ProjectCommandSettings {
+    const next = { ...this.projectCommands(projectId), ...change };
+    this.ctx.storage.sql.exec('INSERT INTO project_commands(project_id,settings_json) VALUES(?,?) ON CONFLICT(project_id) DO UPDATE SET settings_json=excluded.settings_json', projectId, JSON.stringify(next));
+    return next;
+  }
+  /** A deleted project's settings go with it. */
+  forgetProjectCommands(projectId: string): void { this.ctx.storage.sql.exec('DELETE FROM project_commands WHERE project_id=?', projectId); }
+  /** What `machineId` reads of both kinds of settings: of projects, only those it holds a workspace of. */
+  async machineCommandsRead(machineId: string): Promise<MachineCommandsRead> {
+    const held = new Set((await this.machineWorkspaces(machineId)).map(({ projectId }) => projectId));
+    return { ...this.machineCommands(machineId), ownSandboxProjects: [...held].filter((projectId) => this.projectCommands(projectId).ownSandboxes === true) };
   }
 
   /** A cloud-issued destroy confirmation for a cloud machine whose runtime could not checkpoint. It is bound to the

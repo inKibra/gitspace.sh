@@ -480,6 +480,9 @@ export const passkeyCeremonyPurposeSchema = z.enum([
   /** Reset a project's copy of its base branch to origin's rewritten history, or restore the head the last reset
    * replaced; targets: the project id, `origin` or `previous`, the copy's head the person saw. */
   'project.base.reset',
+  /** Let a project's programs set up a sandbox of their own, or no longer; targets: the project id, `allow` or
+   * `forbid`. */
+  'project.own-sandboxes.set',
   /** Archive a project; target: its id. */
   'project.archive',
   /** Delete a project; target: its id. */

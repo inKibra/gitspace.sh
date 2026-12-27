@@ -594,6 +594,8 @@ export const PROCEDURE_AUDIT = {
   'project.remote.setCheckInterval': setting,
   'project.remote.setFollowRewrites': setting,
   'project.remote.setAutoUpdateBase': setting,
+  'project.commands.settings': null,
+  'project.commands.setOwnSandboxes': resource,
   'project.delete': setting,
   'project.operation': null,
   'project.operations.retry': setting,
@@ -651,10 +653,12 @@ export const PROCEDURE_AUDIT = {
 
 const AttachmentCall = z.object({ machineId: z.string().min(1) });
 const ServicesCall = z.object({ command: z.object({ op: z.string(), machineId: z.string().optional(), name: z.string().optional() }) });
+const OwnSandboxesCall = z.object({ allowed: z.boolean() });
 /** What the RPC layer's row says of a call beyond who, where and which procedure: the machine it names and `detail`; null
  * when the call only reads. */
 export function recordedCall(path: string, input: unknown): { machineId: string | null; detail: Readonly<Record<string, string>> } | null {
   if (path === 'runtime.attachment.cache.request' || path === 'runtime.attachment.detach') return { machineId: AttachmentCall.safeParse(input).data?.machineId ?? null, detail: {} };
+  if (path === 'project.commands.setOwnSandboxes') return { machineId: null, detail: { allowed: OwnSandboxesCall.safeParse(input).data?.allowed ? 'yes' : 'no' } };
   const command = path === 'runtime.services' ? ServicesCall.safeParse(input).data?.command : undefined;
   if (command === undefined) return { machineId: null, detail: {} };
   if (command.op === 'list' || command.op === 'logs') return null;
@@ -1132,6 +1136,7 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'note.dismiss': said = `Dismissed ${possessive(subject)} note in ${text(detail, 'workspace') || 'a workspace'}: “${text(detail, 'excerpt')}”`; break;
     case 'runtime.attachment.cache.request': said = `Attached ${text(detail, 'machine') || 'a machine'} to ${text(detail, 'workspace') || 'a workspace'}`; break;
     case 'runtime.attachment.detach': said = `Detached ${text(detail, 'machine') || 'a machine'} from ${text(detail, 'workspace') || 'a workspace'}`; break;
+    case 'project.commands.setOwnSandboxes': said = `${text(detail, 'allowed') === 'yes' ? 'Let' : 'Stopped letting'} programs set up a sandbox of their own`; break;
     case 'runtime.services': {
       const op = text(detail, 'op');
       const verb = op.startsWith('start') ? 'Started' : op.startsWith('stop') ? 'Stopped' : op === 'restart' ? 'Restarted' : 'Changed';
