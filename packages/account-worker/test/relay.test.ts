@@ -665,7 +665,7 @@ describe('portable RelayDO', () => {
     const closed = new Promise<CloseEvent>(resolve => client.addEventListener('close', resolve, { once: true }));
     if (reason === 'revocation') await env.CREDENTIALS.getByName(env.ACCOUNT_ID).revokeDeviceGrant(browserId);
     else if (reason === 'logout') await exports.default.fetch(new Request(`https://${hostname}/__gitspace/logout`, { method: 'POST', headers: { origin: `https://${hostname}`, cookie: `__Host-gitspace-service=${session.token}` } }));
-    else if (reason === 'leaving the project') await index.leaveHandles({ principalId: 'mina', projectId: 'project-a', leftAt: Date.now(), people: [] });
+    else if (reason === 'leaving the project') await index.leaveHandles({ principalId: 'mina', projectId: 'project-a', leftAt: Date.now(), people: [], by: 'maya' });
     else {
       vi.spyOn(Date, 'now').mockReturnValue(Date.now() + SERVICE_SESSION_MS + 1);
       await runDurableObjectAlarm(relay);

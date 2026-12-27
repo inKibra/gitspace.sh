@@ -286,7 +286,7 @@ describe('a private service in a frame of GitSpace', () => {
     await actAs(mina.deviceId, 'mina', 'member');
     await index.putProjectMember({ projectId: 'project-a', principalId: 'mina', roleId: 'lead', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
     expect((await ask('/', { ...load(gitspace), cookie: mina.cookie })).status).toBe(503);
-    await index.leaveHandles({ principalId: 'mina', projectId: 'project-a', leftAt: Date.now(), people: [] });
+    await index.leaveHandles({ principalId: 'mina', projectId: 'project-a', leftAt: Date.now(), people: [], by: 'maya' });
     expect((await ask('/', { ...load(gitspace), cookie: mina.cookie })).status).toBe(303);
   });
 

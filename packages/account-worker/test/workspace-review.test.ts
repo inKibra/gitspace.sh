@@ -374,7 +374,7 @@ it('asks nobody who left, and takes no word from a bot or from a client that may
   await expect(ask(maya, outsider)).rejects.toThrow('isn’t in the project');
   await ask(maya, theo, sam);
   await mark(sam, 1, 'lgtm');
-  await index().leaveHandles({ principalId: sam.principalId, projectId, leftAt: Date.now(), people: [maya.principalId, theo.principalId] });
+  await index().leaveHandles({ principalId: sam.principalId, projectId, leftAt: Date.now(), people: [maya.principalId, theo.principalId], by: maya.principalId });
   expect((await listed(maya))[0]?.people.map(({ principalId }) => principalId)).toEqual([theo.principalId]);
   expect((await get(maya)).people.find(({ principalId }) => principalId === sam.principalId)).toMatchObject({ here: false, said: { decision: 'lgtm' } });
 

@@ -39,7 +39,7 @@ it('lists a request for the handle to whoever holds the workspace, until it is a
   await rpc(sam, 'workspace.handle.ask', { workspaceId: id('prices') });
   expect((await index().workspaceWaits({ principalId: maya.principalId, accountRole: 'member' }, [maya.principalId])).requests).toHaveLength(1);
   noticed();
-  await index().leaveHandles({ principalId: sam.principalId, projectId, leftAt: Date.now(), people: [maya.principalId, theo.principalId] });
+  await index().leaveHandles({ principalId: sam.principalId, projectId, leftAt: Date.now(), people: [maya.principalId, theo.principalId], by: maya.principalId });
   expect(noticed()).toBeGreaterThan(0);
   expect(await rpc(maya, 'needsYou.workspaces', {})).toMatchObject(waits([]));
 });
@@ -70,7 +70,7 @@ it('gives an automation’s question in a free workspace to whoever set it up, a
   await report(projectId, id('orders'), 'orange', [{ kind: 'ask', key: 'q-merge', ...base, title: 'Merge the order fix?', conversation: main, choices: [], automation: { name: 'Nightly orders', setUpBy: theo.principalId } }]);
   const asked = () => Promise.all([maya, theo].map((person) => rpc(person, 'board', { projectId })));
   expect(await asked()).toMatchObject([{ body: { value: { workspaces: [{ needsYou: false }] } } }, { body: { value: { workspaces: [{ needsYou: true }] } } }]);
-  await index().leaveHandles({ principalId: theo.principalId, projectId, leftAt: Date.now(), people: [maya.principalId] });
+  await index().leaveHandles({ principalId: theo.principalId, projectId, leftAt: Date.now(), people: [maya.principalId], by: maya.principalId });
   expect(await rpc(maya, 'board', { projectId })).toMatchObject({ body: { value: { workspaces: [{ needsYou: true }] } } });
   // Back in the project, it is theirs again.
   await index().putProjectMember({ projectId, principalId: theo.principalId, roleId: 'engineer', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
