@@ -50,12 +50,11 @@ import {
 import { WORKER_VERSION_HEADER } from '@gitspace/protocol/deployment';
 import application, { REQUEST_MAX_BYTES } from './application.js';
 import { CHANNEL_PREFIX, releaseFile } from './channel.js';
-import { forwardTunnelRequest, relayRequest, tunnelTarget, verifiedTunnelBody, TUNNEL_MAX_BODY_BYTES, TunnelBodyProofSchema, INTERNAL_TUNNEL_BODY_PROOF, INTERNAL_TUNNEL_MACHINE, INTERNAL_TUNNEL_PATH, INTERNAL_SIGNED_TARGET, INTERNAL_SERVICE_SESSION, INTERNAL_SERVICE_VISIT } from './relay-request.js';
+import { forwardTunnelRequest, relayRequest, tunnelTarget, INTERNAL_TUNNEL_MACHINE, INTERNAL_TUNNEL_PATH, INTERNAL_SIGNED_TARGET, INTERNAL_SERVICE_SESSION, INTERNAL_SERVICE_VISIT } from './relay-request.js';
 import { handleMcpRequest } from './mcp-server.js';
 import { buildOpenIdConfiguration, type SpaceApiAsker, type VerifiedOidcCaller } from './space-api.js';
 import type { CodemodeJson } from '@gitspace/protocol/codemode-unit';
 import { z } from 'zod';
-import { rpcBodySha256 } from '@gitspace/protocol/device-grant';
 import { fetchInternalService, isHostedServiceHostname, isWorkspaceServiceHostname, machineService, NO_SUCH_SERVICE, visibleService } from './service-access.js';
 import { serveIngress } from './service-ingress.js';
 import { serveServiceTokenRefresh } from './service-tokens.js';
@@ -117,7 +116,6 @@ const INTERNAL_HEADERS: Record<string, true> = {
   [INTERNAL_SIGNED_TARGET]: true,
   [INTERNAL_SERVICE_SESSION]: true,
   [INTERNAL_SERVICE_VISIT]: true,
-  [INTERNAL_TUNNEL_BODY_PROOF]: true,
 };
 const ARTIFACT_PATH = /^\/artifacts\/([a-f0-9]{64})$/u;
 const MAX_ARTIFACT_BYTES = 8 * 1024 * 1024;
@@ -949,12 +947,6 @@ export class UserRelayDO extends BudgetedDurableObject {
     const path = request.headers.get(INTERNAL_TUNNEL_PATH);
     const origin = request.headers.get('origin');
     if (!machineId || !path) return this.tunnelCors(jsonError(400, 'INVALID_TUNNEL', 'Tunnel target is missing'), origin);
-    let bodyProof: z.infer<typeof TunnelBodyProofSchema> | undefined;
-    const rawProof = request.headers.get(INTERNAL_TUNNEL_BODY_PROOF);
-    if (rawProof !== null) {
-      try { bodyProof = TunnelBodyProofSchema.parse(JSON.parse(rawProof)); }
-      catch { return jsonError(400, 'INVALID_TUNNEL', 'Tunnel body proof is invalid'); }
-    }
     let session: ServiceSession | undefined;
     const rawSession = request.headers.get(INTERNAL_SERVICE_SESSION);
     if (rawSession !== null) {
@@ -1019,7 +1011,7 @@ export class UserRelayDO extends BudgetedDurableObject {
       // One request belongs to one socket. A replacement never receives a replay.
       pending.dispatched = true;
       machine.send(JSON.stringify(start));
-      void this.sendRequestBody(requestId, pending, request.body && bodyProof ? verifiedTunnelBody(request.body, bodyProof) : request.body).catch((error) => {
+      void this.sendRequestBody(requestId, pending, request.body).catch((error) => {
         this.failTunnel(requestId, error instanceof Error ? error : new Error(String(error)));
       });
     } catch (error) {
@@ -1717,44 +1709,16 @@ export default {
 
     const artifact = ARTIFACT_PATH.exec(url.pathname);
     const tunnel = tunnelTarget(url);
-    if (tunnel && request.method === 'OPTIONS') {
-      const origin = request.headers.get('origin');
-      const allowedOrigin = accountUrl(domainsFromSettings(env), env.RELAY_NAME);
-      if (origin !== allowedOrigin) return jsonError(403, 'ORIGIN_REJECTED', 'Tunnel origin is not allowed');
-      return new Response(null, {
-        status: 204,
-        headers: {
-          'access-control-allow-origin': allowedOrigin,
-          'access-control-allow-methods': 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS',
-          'access-control-allow-headers': 'content-type, x-gitspace-device, x-gitspace-user',
-          'access-control-max-age': '86400',
-          vary: 'origin',
-        },
-      });
-    }
     if (tunnel) {
-      let bodyProof: z.infer<typeof TunnelBodyProofSchema> | undefined;
-      if (request.headers.has('x-gitspace-device')) {
-        // Admit identity only; the tunnel destination retains procedure and scope authorization.
-        const auth = await withDeviceAuthority(env, (view, now) => view.authorizeRequest({
-          header: request.headers.get('x-gitspace-device'), method: request.method, target: `${url.pathname}${url.search}`, body: null, capabilities: [], accountScope: false,
-        }, now));
-        if (auth.status === 'error') return Response.json(auth, { status: auth.error.code === DEVICE_AUTHORITY_UNAVAILABLE ? 503 : 401 });
-        const declared = request.headers.get('content-length');
-        if (declared === null && request.body !== null) return jsonError(411, 'REQUEST_LENGTH_REQUIRED', 'Tunnel uploads require Content-Length');
-        if (declared !== null && (!/^\d+$/u.test(declared) || !Number.isSafeInteger(Number(declared)))) return jsonError(400, 'REQUEST_LENGTH_INVALID', 'Invalid tunnel content length');
-        const length = declared === null ? 0 : Number(declared);
-        if (length > TUNNEL_MAX_BODY_BYTES) return jsonError(413, 'REQUEST_TOO_LARGE', 'Tunnel uploads are limited to 64 MiB');
-        bodyProof = { length, bodySha256: auth.value.bodySha256 };
-        if (!request.body && (length !== 0 || auth.value.bodySha256 !== rpcBodySha256(new Uint8Array()))) return jsonError(400, 'REQUEST_BODY_MISMATCH', 'Tunnel body does not match its signed digest and declared length');
-      } else {
-        const rejected = request.headers.has(MACHINE_GRANT_HEADER) ? await authorizedMachineRequest(request, env, null) : authorizedRootRequest(request, env);
-        if (rejected) return rejected;
-      }
+      // A person's call to a machine goes through /rpc, which decides on their project and role. A machine takes a call
+      // for the person whose device signed it, so none is carried here, whatever else signs the request.
+      if (request.headers.has('x-gitspace-device')) return jsonError(403, 'RPC_FORBIDDEN', 'Calls to a machine go through /rpc');
+      const rejected = request.headers.has(MACHINE_GRANT_HEADER) ? await authorizedMachineRequest(request, env, null) : authorizedRootRequest(request, env);
+      if (rejected) return rejected;
       const headers = new Headers(request.headers);
       for (const name of Object.keys(INTERNAL_HEADERS)) headers.delete(name);
       for (const name of ['x-forwarded-host', 'x-gitspace-service-assertion', 'x-gitspace-websocket-probe', 'x-gitspace-service-authorization']) headers.delete(name);
-      return forwardTunnelRequest(new Request(request, { headers }), env, tunnel, bodyProof);
+      return forwardTunnelRequest(new Request(request, { headers }), env, tunnel);
     }
 
     let rejected: Response | null;

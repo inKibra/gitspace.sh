@@ -4,7 +4,6 @@ import { env, exports } from 'cloudflare:workers';
 import { runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { tenantRootPrivateKey } from './setup.js';
-import worker from '../src/index.js';
 
 async function browserDevice(capabilities: DeviceCapability[], scope: DeviceScope = { kind: 'user' }) {
   const key = crypto.getRandomValues(new Uint8Array(32));
@@ -14,9 +13,7 @@ async function browserDevice(capabilities: DeviceCapability[], scope: DeviceScop
   const binding = createDeviceBinding({ inviteId: invite.invite.inviteId, deviceId: crypto.randomUUID(), signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(key)), label: 'Browser', boundAt: Date.now(), signingPrivateKey: key });
   const enrolled = await vault.enrollDevice({ invite, binding });
   if (enrolled.status !== 'ok') throw new Error(enrolled.error.message);
-  return { deviceId: binding.deviceId, signTunnel(path: string, method: string, body = new Uint8Array(), timestamp = Date.now()) {
-    return signRpcRequest({ deviceId: binding.deviceId, signingPrivateKey: key, method, path, body, timestamp });
-  }, tunnel(path: string, method: string, body = new Uint8Array()) {
+  return { deviceId: binding.deviceId, tunnel(path: string, method: string, body = new Uint8Array()) {
     return exports.default.fetch(new Request(new URL(path, env.ACCOUNT_URL), {
       method, ...(method === 'GET' ? {} : { body }),
       headers: { 'x-gitspace-device': signRpcRequest({ deviceId: binding.deviceId, signingPrivateKey: key, method, path, body }) },
@@ -61,62 +58,20 @@ describe('service browser request isolation', () => {
   it('does not serve public tunnel content to an unsigned browser', async () => {
     expect((await exports.default.fetch(new Request('https://relay.test/tunnel/offline-machine/page'))).status).toBe(401);
   });
-  it('admits signed project and workspace tunnel GETs without widening account RPC scope', async () => {
-    const scopes: DeviceScope[] = [{ kind: 'project', projectId: 'project-a' }, { kind: 'workspace', workspaceId: 'space-a' }];
+  it('carries no device-signed request to a machine, whatever the device may do', async () => {
+    const scopes: DeviceScope[] = [{ kind: 'user' }, { kind: 'project', projectId: 'project-a' }, { kind: 'workspace', workspaceId: 'space-a' }];
     for (const scope of scopes) {
-      const device = await browserDevice(['rpc.read'], scope);
-      const response = await device.tunnel('/tunnel/offline-machine/page?view=1', 'GET');
-      expect(response.status).toBe(503);
-      expect(await response.text()).toContain('MACHINE_OFFLINE');
-      expect((await device.request('/api/browser-relay/status')).status).toBe(403);
+      const device = await browserDevice(['rpc.read', 'rpc.write'], scope);
+      for (const [path, method] of [['/tunnel/offline-machine/page?view=1', 'GET'], ['/tunnel/offline-machine/rpc', 'POST'], ['/tunnel/offline-machine/upload', 'PUT']] as const) {
+        const response = await device.tunnel(path, method);
+        expect(response.status).toBe(403);
+        expect(await response.text()).toContain('RPC_FORBIDDEN');
+      }
     }
   });
-  it('admits a signed tunnel upload larger than the account RPC body cap', async () => {
-    const device = await browserDevice(['rpc.read']);
-    const response = await device.tunnel('/tunnel/offline-machine/upload', 'PUT', new Uint8Array(512 * 1024 + 1).fill(17));
-    expect(response.status).toBe(503);
-    expect(await response.text()).toContain('MACHINE_OFFLINE');
-  });
-  it.each(['malformed', 'unknown', 'expired', 'forged'] as const)('rejects %s upload authority before reading the body', async reason => {
-    const device = await browserDevice(['rpc.read']);
-    const path = '/tunnel/offline-machine/upload';
-    const header = reason === 'malformed' ? 'not-a-device-signature'
-      : reason === 'unknown' ? signRpcRequest({ deviceId: crypto.randomUUID(), signingPrivateKey: crypto.getRandomValues(new Uint8Array(32)), method: 'PUT', path, body: new Uint8Array() })
-      : reason === 'forged' ? signRpcRequest({ deviceId: device.deviceId, signingPrivateKey: crypto.getRandomValues(new Uint8Array(32)), method: 'PUT', path, body: new Uint8Array() })
-      : device.signTunnel(path, 'PUT', new Uint8Array(), Date.now() - 10 * 60_000);
-    let consumed = 0;
-    const body = new ReadableStream<Uint8Array>({
-      pull(controller) { consumed += 64 * 1024; controller.enqueue(new Uint8Array(64 * 1024)); if (consumed === 8 * 1024 * 1024) controller.close(); },
-    });
-    const response = await worker.fetch(new Request(new URL(path, env.ACCOUNT_URL), { method: 'PUT', headers: { 'x-gitspace-device': header, 'content-length': String(8 * 1024 * 1024) }, body }), env);
-    expect(response.status).toBe(401);
-    expect(consumed).toBeLessThanOrEqual(64 * 1024);
-    await body.cancel().catch(() => {});
-  });
-  it('rejects authenticated streaming uploads without a declared length before consumption', async () => {
-    const device = await browserDevice(['rpc.read']);
-    const path = '/tunnel/offline-machine/upload';
-    const bytes = new Uint8Array(64 * 1024);
-    let consumed = 0;
-    const body = new ReadableStream<Uint8Array>({ pull(controller) { consumed += bytes.byteLength; controller.enqueue(bytes); controller.close(); } });
-    const response = await worker.fetch(new Request(new URL(path, env.ACCOUNT_URL), { method: 'PUT', headers: { 'x-gitspace-device': device.signTunnel(path, 'PUT', bytes) }, body }), env);
-    expect(response.status).toBe(411);
-    expect(consumed).toBeLessThanOrEqual(64 * 1024);
-    await body.cancel().catch(() => {});
-  });
-  it('rejects a declared 90 MiB upload before reading its body', async () => {
-    const device = await browserDevice(['rpc.read']);
-    const path = '/tunnel/offline-machine/upload';
-    let consumed = 0;
-    const body = new ReadableStream<Uint8Array>({
-      pull(controller) { consumed += 64 * 1024; controller.enqueue(new Uint8Array(64 * 1024)); },
-    }, { highWaterMark: 0 });
-    const response = await worker.fetch(new Request(new URL(path, env.ACCOUNT_URL), {
-      method: 'PUT', headers: { 'x-gitspace-device': device.signTunnel(path, 'PUT'), 'content-length': String(90 * 1024 * 1024) }, body,
-    }), env);
-    expect(response.status).toBe(413);
-    expect(consumed).toBe(0);
-    await body.cancel();
+  it('refuses a project or workspace device the account\'s own routes', async () => {
+    const scopes: DeviceScope[] = [{ kind: 'project', projectId: 'project-a' }, { kind: 'workspace', workspaceId: 'space-a' }];
+    for (const scope of scopes) expect((await (await browserDevice(['rpc.read'], scope)).request('/api/browser-relay/status')).status).toBe(403);
   });
   it('rejects read-only service approval', async () => {
     const device = await browserDevice(['rpc.read']);
