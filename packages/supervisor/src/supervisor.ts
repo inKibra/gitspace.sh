@@ -7,6 +7,7 @@ import { createConnection } from 'node:net';
 import { z } from 'zod';
 import { DaemonSpecSchema, PROCESS_INSTANCE_REPLACED, StoredDaemonSchema, SupervisorRequestError, type DaemonRequest, type DaemonResponse } from './protocol.js';
 import { bootIdentity, descendants, processIdentity, sameProcess, signalIdentity } from './process-identity.js';
+import { askLoopback, listenersUnder } from './loopback.js';
 import { TerminalProjection } from './terminal-output.js';
 
 type Stored = z.infer<typeof StoredDaemonSchema>;
@@ -390,6 +391,11 @@ export class ProcessSupervisor {
   }
   async request(request: DaemonRequest, signal?: AbortSignal): Promise<DaemonResponse> {
     if (request.op === 'list') return { op: 'list', daemons: [...this.runs.values()].map(run => ({ ...run.stored.daemon })) };
+    if (request.op === 'loopback') {
+      const identities = [...this.runs.values()].flatMap(run => run.stored.identity && !finished(run) ? [run.stored.identity] : []);
+      const alive = await Promise.all(identities.map(async identity => await sameProcess(identity) ? [identity.pid] : []));
+      return { op: 'loopback', ...await askLoopback(request, listenersUnder(alive.flat())) };
+    }
     if (request.op === 'shutdown') {
       this.closing = true;
       for (const run of this.runs.values()) { run.stopping = true; clearTimeout(run.restart); }

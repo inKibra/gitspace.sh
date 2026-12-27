@@ -67,6 +67,9 @@ export const DaemonRequestSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('logs'), name, lines: z.number().int().positive().max(10000).optional(), head: z.boolean().optional(), grep: z.string().optional(), follow: z.boolean().optional(), cursor: z.number().int().nonnegative().optional(), renderTerminalRows: z.boolean().optional(), timeoutMs: timeout.optional() }),
   /** Long-poll until the inventory revision differs from `revision` (absent: answer at once) or the named process's output cursor differs from `cursor`. */
   z.object({ op: z.literal('watch'), revision: z.number().int().nonnegative().optional(), name: name.optional(), cursor: z.number().int().nonnegative().optional(), timeoutMs: timeout.optional() }),
+  /** Whether one of this broker's programs listens on this computer's own address (`loopback.ts`); with `path`, that
+   * program is sent one `GET` of it. */
+  z.object({ op: z.literal('loopback'), host: z.enum(['127.0.0.1', 'localhost', '[::1]']), port: z.number().int().min(1).max(65535), path: z.string().regex(/^\/[\x21-\x7e]*$/u).max(8192).optional() }),
   z.object({ op: z.literal('shutdown') }),
 ]);
 export type DaemonRequest = z.infer<typeof DaemonRequestSchema>;
@@ -81,6 +84,10 @@ export const DaemonResponseSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('logs'), state: DaemonStateSchema, text: z.string(), terminalText: z.string().optional(), cursor: z.number().int().nonnegative(), resync: z.enum(['cursor-expired', 'cursor-ahead']).optional() }),
   /** `revision` changes on every process start and state transition; `cursor` is the named process's output cursor, null when it is unknown. */
   z.object({ op: z.literal('watch'), revision: z.number().int().nonnegative(), cursor: z.number().int().nonnegative().nullable() }),
+  /** `listening`: one of this broker's programs would take it (asked without `path`); `nobody` listens; `elsewhere`: a
+   * program that isn't this broker's could take it, so nothing was sent; `taken`: sent and answered with `status`;
+   * `silent`: sent, without an answer. */
+  z.object({ op: z.literal('loopback'), outcome: z.enum(['listening', 'nobody', 'elsewhere', 'taken', 'silent']), status: z.number().int().nullable() }),
   z.object({ op: z.literal('shutdown') }),
 ]);
 export type DaemonResponse = z.infer<typeof DaemonResponseSchema>;
