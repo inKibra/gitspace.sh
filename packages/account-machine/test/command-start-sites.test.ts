@@ -9,7 +9,6 @@ const STARTS: Readonly<Record<string, string>> = {
   'account-machine/src/container-engines.ts': 'the launcher, which starts a project’s container engine in walls of its own, and the system’s find and chown in the same',
   'account-machine/src/container-programs.ts': 'the system’s tar, on a download whose digest was checked',
   'account-machine/src/deployment-launcher.ts': 'builds the account’s own release from GitSpace’s source, which only Owners and Admins launch',
-  'account-machine/src/git-checkpoint.ts': 'checkoutGit',
   'account-machine/src/git-command.ts': 'checkoutGit',
   'account-machine/src/git-lfs-origin.ts': 'checkoutProgram',
   'account-machine/src/git-lfs.ts': 'checkoutGit; the rest only ask whether Git LFS is set up',
