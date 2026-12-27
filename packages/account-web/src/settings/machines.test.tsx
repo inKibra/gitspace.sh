@@ -379,7 +379,22 @@ it('lets the team’s only Owner do so on a team machine they connected, only wh
   expect(logins()).toContain('It says “Full once this computer restarts” now, so those above are held back until then. Restart the computer first.');
   expect(button('Let a project use a login…')).toBeUndefined();
   expect(button('Take back AWS from Riverbend Bakery…')).toBeDefined();
-  for (const [decider, why] of [['several-owners', 'The team has several Owners'], ['connected-by-other', 'Somebody else connected this computer'], ['connection-unknown', 'run gitspace machine remove there'], ['no', 'The team’s Owner, or the person this computer is given to']] as const) {
+  // Where nobody knows who connected it, the viewer says so themselves, under the same passkey.
+  await show({ decider: 'connection-unknown', found: ['aws'], projects }, 'command-sandbox:full');
+  rpc.setLogin.mockResolvedValue(ok(read({ decider: 'you', found: ['aws'], logins: [use], projects })));
+  await click('Let a project use a login…');
+  await press(document.body.querySelector<HTMLElement>('[aria-label="Project"]'));
+  await press([...document.body.querySelectorAll<HTMLElement>('[role="option"]')].find((option) => option.textContent === 'Riverbend Bakery'));
+  expect(dialog()?.textContent).toContain('GitSpace doesn’t know who connected Studio desk. I set it up, and the logins on it are mine.');
+  const tick = dialog()?.querySelector<HTMLInputElement>('input[type="checkbox"]');
+  expect([tick?.checked, button('Let it in with passkey')?.disabled]).toEqual([false, true]);
+  await act(async () => tick?.click());
+  await click('Let it in with passkey');
+  expect(rpc.setLogin).toHaveBeenLastCalledWith({ machineId: 'studio', ...use, allowed: true, mine: true });
+  await click('Let a project use a login…');
+  expect(dialog()?.querySelector('input[type="checkbox"]')).toBeNull();
+  await click('Cancel');
+  for (const [decider, why] of [['several-owners', 'The team has several Owners'], ['connected-by-other', 'Somebody else connected this computer'], ['no', 'The team’s Owner, or the person this computer is given to']] as const) {
     await show({ decider }, 'command-sandbox:full');
     expect(logins()).toContain(why);
     expect(button('Let a project use a login…')).toBeUndefined();

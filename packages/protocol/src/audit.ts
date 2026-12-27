@@ -108,8 +108,9 @@ const DIRECT_ACTIONS = {
   'machine-profile.team-approve': 'setting',
   'machine-profile.machine-approve': 'setting',
   'machine-profile.machine-decline': 'setting',
-  /** A project may use a login of a computer's user, or no longer: `login` its tool, `machine` the computer's name. `why`
-   * where nobody took it back: another member joined, or the computer changed hands. */
+  /** A project may use a login of a computer's user, or no longer: `login` its tool, `machine` the computer's name. `mine`
+   * where the person also said that they set the computer up and its logins are theirs. `why` where nobody took it back:
+   * another member joined, or the computer changed hands. */
   'machine-login.allow': 'setting',
   'machine-login.end': 'setting',
   /** Approved scripts (TEAMS-DESIGN §14): `script` its name, `scriptId`, `n` the version, `scope` (`team`, `project`,
@@ -1071,7 +1072,7 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'machine-profile.team-approve': said = `Approved machine profile ${text(detail, 'profile')} version ${text(detail, 'n')} for team machines`; break;
     case 'machine-profile.machine-approve': said = `Approved machine profile ${text(detail, 'profile')} on ${text(detail, 'machine')}`; break;
     case 'machine-profile.machine-decline': said = `Declined machine profile ${text(detail, 'profile')} on ${text(detail, 'machine')}: ${text(detail, 'reason')}`; break;
-    case 'machine-login.allow': said = `Let ${project ?? 'a project'} use the ${text(detail, 'login')} login of ${text(detail, 'machine')}`; break;
+    case 'machine-login.allow': said = `Let ${project ?? 'a project'} use the ${text(detail, 'login')} login of ${text(detail, 'machine')}${text(detail, 'mine') ? ', and said that they set that computer up and its logins are theirs' : ''}`; break;
     case 'machine-login.end': said = `Ended ${project ?? 'a project'}’s use of the ${text(detail, 'login')} login of ${text(detail, 'machine')}${text(detail, 'why') ? `: ${text(detail, 'why')}` : ''}`; break;
     case 'script.submit': case 'script.approve': case 'script.forward': {
       const scope = text(detail, 'scope');

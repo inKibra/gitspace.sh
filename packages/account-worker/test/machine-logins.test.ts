@@ -62,7 +62,7 @@ async function project(name: string): Promise<string> {
   await index().put(await authority.setProjectLifecycle(created.revision, 'active'));
   return projectId;
 }
-async function allow(from: TestBrowser, use: { machineId: string; projectId: string; login: string }): Promise<unknown> {
+async function allow(from: TestBrowser, use: { machineId: string; projectId: string; login: string; mine?: boolean }): Promise<unknown> {
   const input = { ...use, allowed: true }, stepUp = procedureStepUp('machine.setLogin', input);
   if (!stepUp) throw new Error('Letting a login in takes a step-up');
   return value(from, 'machine.setLogin', input, await recoveryProof(from, stepUp.action));
@@ -130,14 +130,46 @@ it('the team’s only Owner lets one in on a team machine they connected, nobody
   expect((await catalog().machineCommands(machineId)).logins).toEqual([]);
 });
 
-it('nobody lets one in on a team machine somebody else connected, or nobody knows who', async () => {
+it('nobody lets one in on a team machine somebody else connected, whatever they say', async () => {
   const maya = await browser(), other = await browser();
   await actAs(other.deviceId, `p-ada-${crypto.randomUUID()}`, 'admin');
-  const projectId = await project('Ledger'), theirs = await computer(null, FULL, await paired(other)), unknown = await computer(null);
-  for (const [machineId, decider, why] of [[theirs, 'connected-by-other', 'Somebody else connected'], [unknown, 'connection-unknown', 'doesn’t know who connected']] as const) {
-    expect(await value(maya, 'machine.commandSettings', { machineId })).toEqual({ decider, found: [], logins: [], projects: [] });
-    await expect(allow(maya, { machineId, projectId, login: 'aws' })).rejects.toThrow(why);
-  }
+  const projectId = await project('Ledger'), machineId = await computer(null, FULL, await paired(other)), use = { machineId, projectId, login: 'aws' };
+  expect(await value(maya, 'machine.commandSettings', { machineId })).toEqual({ decider: 'connected-by-other', found: [], logins: [], projects: [] });
+  for (const mine of [false, true]) await expect(allow(maya, { ...use, mine })).rejects.toThrow('Somebody else connected');
+});
+
+it('where nobody knows who connected a team machine, its only Owner says that its logins are theirs, until it changes hands or somebody else is an Owner', async () => {
+  const maya = await browser(), admin = await browser(), mina = `p-mina-${crypto.randomUUID()}`;
+  await actAs((await browser()).deviceId, mina, 'member');
+  await actAs(admin.deviceId, `p-ada-${crypto.randomUUID()}`, 'admin');
+  const [projectId, second] = [await project('Ledger'), await project('Menu')], machineId = await computer(null), use = { machineId, projectId, login: 'aws' };
+  const decider = async () => z.object({ decider: z.string() }).parse(await value(maya, 'machine.commandSettings', { machineId })).decider;
+  expect(await value(maya, 'machine.commandSettings', { machineId })).toMatchObject({ decider: 'connection-unknown', found: ['aws', 'wrangler', 'pulumi'] });
+  expect(await value(admin, 'machine.commandSettings', { machineId })).toEqual({ decider: 'no', found: [], logins: [], projects: [] });
+  await expect(allow(maya, use)).rejects.toThrow('doesn’t know who connected');
+  await expect(allow(admin, { ...use, mine: true })).rejects.toThrow('Only the team’s Owner');
+  // The passkey confirms the statement too: one for the login alone doesn't carry it.
+  const alone = procedureStepUp('machine.setLogin', { ...use, allowed: true });
+  if (!alone) throw new Error('Letting a login in takes a step-up');
+  expect(await call(maya, 'machine.setLogin', { ...use, allowed: true, mine: true }, await recoveryProof(maya, alone.action))).not.toContain('"ok"');
+  expect(await decider()).toBe('connection-unknown');
+
+  expect(await allow(maya, { ...use, mine: true })).toMatchObject({ decider: 'you', logins: [{ projectId, login: 'aws' }] });
+  // It is said once for a machine.
+  expect(await allow(maya, { ...use, projectId: second })).toMatchObject({ decider: 'you' });
+  expect((await rows(machineId)).map((row) => row.detail.mine)).toEqual(['yes', undefined]);
+  for (const used of [projectId, second]) await value(maya, 'machine.setLogin', { ...use, projectId: used, allowed: false });
+  expect(await decider()).toBe('you');
+
+  await value(maya, 'people.setAccountRole', { principalId: mina, accountRole: 'owner' }, await recoveryProof(maya, { purpose: 'team.account-role.set', targets: [mina, 'owner'] }));
+  expect(await decider()).toBe('several-owners');
+  await value(maya, 'people.setAccountRole', { principalId: mina, accountRole: 'member' }, await recoveryProof(maya, { purpose: 'team.account-role.set', targets: [mina, 'member'] }));
+  expect(await decider()).toBe('connection-unknown');
+
+  await allow(maya, { ...use, mine: true });
+  await value(maya, 'machine.setOwner', { machineId, owner: env.ACCOUNT_ID });
+  await value(maya, 'machine.setOwner', { machineId, owner: null });
+  expect(await decider()).toBe('connection-unknown');
 });
 
 it('one is let in only where the sandbox is Full and the login is there, and what a computer has is for whoever decides', async () => {

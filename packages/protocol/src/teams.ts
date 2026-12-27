@@ -10,7 +10,7 @@ import { ChatterTopicActionSchema } from './chatter-contract.js';
 import { skillListScopeSchema, type SkillListScope } from './skills-contract.js';
 import type { RuntimeSessionCommand } from '@gitspace/protocol-runtime/session-controls';
 import { decodeDeviceInviteToken, type StepUpAction, type StepUpPurpose } from './device-grant.js';
-import { LOGIN_MEANS, MACHINE_LOGIN_NAMES, machineLoginSchema } from './machine-logins.js';
+import { LOGIN_MEANS, loginsAreMine, MACHINE_LOGIN_NAMES, machineLoginSchema } from './machine-logins.js';
 import { CUT_OFF_KINDS, cutOffDigest } from './people-contract.js';
 export type { AuditGroup } from './audit.js';
 
@@ -1248,7 +1248,7 @@ const StepUpProfileSaveInput = z.object({ id: z.string().min(1).optional(), name
 const StepUpProfileProposalInput = z.object({ proposalId: z.string().min(1), hash: z.string().min(1) });
 const StepUpProfileTeamInput = z.object({ id: z.string().min(1), hash: z.string().min(1) });
 const StepUpProfileMachineInput = z.object({ machineId: z.string().min(1), profileId: z.string().min(1), hash: z.string().min(1), decision: z.enum(['approved', 'declined']) });
-const StepUpMachineLoginInput = z.object({ machineId: z.string().min(1), projectId: z.string().min(1), login: machineLoginSchema, allowed: z.boolean() });
+const StepUpMachineLoginInput = z.object({ machineId: z.string().min(1), projectId: z.string().min(1), login: machineLoginSchema, allowed: z.boolean(), mine: z.boolean().optional() });
 const StepUpAccountRoleInput = z.object({ principalId: z.string().min(1), accountRole: z.enum(['owner', 'admin', 'member']) });
 const StepUpRemovePersonInput = z.object({ principalId: z.string().min(1) });
 const StepUpRevokeCredentialInput = z.object({ principalId: z.string().min(1), kind: z.enum(['device', 'passkey', 'mcp-client', 'plugin']), id: z.string().min(1) });
@@ -1366,10 +1366,10 @@ export function procedureStepUp(path: string, input: unknown): ProcedureStepUp |
   if (path === 'machine.setLogin') {
     const parsed = StepUpMachineLoginInput.safeParse(input);
     if (!parsed.success) return refused;
-    const { machineId, projectId, login, allowed } = parsed.data;
+    const { machineId, projectId, login, allowed, mine } = parsed.data;
     // Taking one back takes no passkey.
     if (!allowed) return null;
-    return { action: { purpose, targets: [machineId, projectId, login] }, projectId, change: (projectName) => `Let ${projectName} use the ${MACHINE_LOGIN_NAMES[login]} login of machine ${machineId}. ${LOGIN_MEANS}` };
+    return { action: { purpose, targets: [machineId, projectId, login, ...mine ? ['mine'] : []] }, projectId, change: (projectName) => `Let ${projectName} use the ${MACHINE_LOGIN_NAMES[login]} login of machine ${machineId}. ${LOGIN_MEANS}${mine ? ` ${loginsAreMine('it')}` : ''}` };
   }
   if (path === 'bots.secretRequests.decide') {
     const parsed = StepUpSponsorDecisionInput.safeParse(input);
