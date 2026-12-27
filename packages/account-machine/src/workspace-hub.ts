@@ -324,15 +324,16 @@ export class WorkspaceHubTerminalCoordinator {
     if (!this.unlocked || !this.checkouts.path(spaceId)) return;
     const { client } = await this.scope(spaceId), listed = await client.request({ op: 'list' });
     if (listed.op !== 'list') return;
-    for (const { name, owner, state } of listed.daemons) {
-      if (terminalKind(spaceId, owner) !== 'user' || state === 'exited' || state === 'failed') continue;
+    // Together: a shell takes seconds to end.
+    await Promise.all(listed.daemons.map(async ({ name, owner, state }) => {
+      if (terminalKind(spaceId, owner) !== 'user' || state === 'exited' || state === 'failed') return;
       const described = await client.request({ op: 'describe', name });
-      if (described.op !== 'describe' || !described.spec.envNames.includes(UNLOCKED_ENV)) continue;
+      if (described.op !== 'describe' || !described.spec.envNames.includes(UNLOCKED_ENV)) return;
       const deviceId = this.unlockedBy.get(name);
-      if (deviceId !== undefined && (await this.unlocked(spaceId, deviceId)).holds) continue;
+      if (deviceId !== undefined && (await this.unlocked?.(spaceId, deviceId))?.holds) return;
       await client.request({ op: 'stop', name, timeoutMs: 5_000 });
       this.unlockedBy.delete(name);
-    }
+    }));
   }
 
   async startService(
