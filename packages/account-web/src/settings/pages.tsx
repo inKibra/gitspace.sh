@@ -7,7 +7,7 @@
 // each person has of their own. Someone who manages a bot gets "Settings for" above them (Q-B9): picking a bot shows its
 // own pages in place of yours (`bot-settings.tsx`), addressed as `/settings?page=<id>&bot=<principal id>`.
 import { Button, type IconComponent } from '@gitspace/ui';
-import { BookOpen01, ClipboardCheck, Code02, Flag01, GitPullRequest, Globe02, Inbox01, Key01, LayersThree01, Lock01, Mail01, MessageChatCircle, MessageTextSquare01, Monitor01, PuzzlePiece01, Rocket02, Server01, Settings02, Stars01, Terminal, User01, Users01 } from '@untitledui/icons';
+import { BookOpen01, ClipboardCheck, Code02, Flag01, GitPullRequest, Globe02, Inbox01, Key01, LayersThree01, Lock01, Mail01, MessageChatCircle, MessageTextSquare01, Monitor01, PuzzlePiece01, Rocket02, Server01, Settings02, Stars01, Terminal, User01, UserPlus01, Users01 } from '@untitledui/icons';
 import { useContext, useEffect, type ComponentType, type ReactNode } from 'react';
 import { EmptyState, PageCanvas } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
@@ -32,6 +32,7 @@ import { BOT_PAGE_IDS, BOT_PAGES, BotSettingsPage, botPageOf, useManagedBots } f
 import { CanvasTop, FullPage, NavGroup, NavItem, SettingsCanvas, SettingsFor, Term, useAddressParam, type SettingsHeading } from './frame.js';
 import { InferencePage } from './inference.js';
 import { MyInferencePage } from './my-inference.js';
+import { NewPeoplePage, useLeads } from './new-people.js';
 import { NeedsBand, NeedsYouPage, useSettingsNeeds } from './needs.js';
 import { FirstStepsContext, FirstStepsPage, StepDone, useStepsTitle } from './first-steps.js';
 import { SecretsPage } from './secrets.js';
@@ -96,9 +97,11 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>>
   'my-scripts': { group: 'you', icon: glyph(Code02), ...SCRIPTS, Canvas: (props) => <ScriptsPage {...props} whose="yours" /> },
   'my-machines': { group: 'you', noun: 'machines', icon: glyph(Server01), description: <>Your own computers. They run only <Term of="workspace">workspaces</Term> you’re {DRIVING}.</>, learnMore: '/remote-access#connect-a-machine', Canvas: (props) => <MachinesSettings {...props} whose="yours" /> },
   'my-people': { group: 'you', membersOnly: true, icon: glyph(Users01), description: 'Who works on your projects, and what each of them can do there.', learnMore: '/teams#people', Canvas: (props) => <PeopleSettings {...props} whose="yours" /> },
+  'my-new-people': { group: 'you', membersOnly: true, icon: glyph(UserPlus01), description: 'What the team asks of somebody new, and what you add for the projects you lead.', Canvas: NewPeoplePage },
   passkeys: { group: 'you', icon: glyph(Key01), description: 'How you sign in, and the browsers you’re signed in on. Each browser has its own key, which you can revoke.', learnMore: '/remote-access#with-a-passkey', Canvas: PasskeysPage },
   mcp: { group: 'you', icon: glyph(Terminal), description: 'Apps that act as you, such as Claude or ChatGPT. Each gets only the projects and permissions you give it.', learnMore: '/assistant#connect-an-mcp-client', Canvas: McpClientsPage },
   people: { group: 'team', icon: glyph(Users01), description: 'Who is on the team, and what each person can do.', learnMore: '/teams#people', Canvas: (props) => <PeopleSettings {...props} whose="team" /> },
+  'new-people': { group: 'team', icon: glyph(UserPlus01), description: 'What somebody new is asked, in this order. You don’t have to change anything.', Canvas: NewPeoplePage },
   inference: { group: 'team', noun: 'inference', icon: glyph(Stars01), description: 'The models each project’s agents may use.', learnMore: '/teams#team-and-personal-resources', Canvas: InferencePage },
   plugins: { group: 'team', noun: 'plugins', icon: glyph(PuzzlePiece01), description: 'Apps and tools agents can use, such as GitHub or Linear.', learnMore: '/teams#team-and-personal-resources', Canvas: (props) => <PluginsSettings {...props} whose="team" /> },
   browsers: { group: 'team', icon: glyph(Monitor01), ...BROWSERS, Canvas: (props) => <BrowsersPage {...props} whose="team" /> },
@@ -136,6 +139,7 @@ export function SettingsPage({ page: named, bot: botId, atMenu, onOpenPage, onBa
     const own = away ? ownPageUrl(new URL(window.location.href)) : null;
     if (own !== null) navigateProductUrl(own, 'replace');
   }, [away, page, picked, row]);
+  const leads = useLeads();
   const managed = useManagedBots(viewer?.accountRole ?? null);
   const bot = botId === null ? null : managed.bots?.find((candidate) => candidate.principalId === botId) ?? null;
   const botPage = botPageOf(page);
@@ -152,7 +156,7 @@ export function SettingsPage({ page: named, bot: botId, atMenu, onOpenPage, onBa
     href={href(candidate, forBot)} active={active} note={candidate === 'start' && steps ? `${steps.steps.filter(({ done }) => done).length} of ${steps.steps.length}` : undefined}
     count={forBot !== null ? 0 : candidate === 'needs' ? needs.length : needs.filter((need) => need.page === candidate).length} onOpen={() => onOpenPage(candidate, forBot)} />;
   // First steps are listed while the viewer has some.
-  const listed = (candidate: SettingsPageId) => visible(candidate) && (!SETTINGS_PAGES[candidate].membersOnly || viewer?.accountRole === 'member') && (candidate !== 'start' || steps != null);
+  const listed = (candidate: SettingsPageId) => visible(candidate) && (!SETTINGS_PAGES[candidate].membersOnly || viewer?.accountRole === 'member') && (candidate !== 'start' || steps != null) && (candidate !== 'my-new-people' || leads);
   const group = (id: PageBase['group']) => SETTINGS_PAGE_IDS.filter((candidate) => SETTINGS_PAGES[candidate].group === id && listed(candidate))
     .map((candidate) => item(candidate, candidate === 'start' ? stepsTitle : SETTINGS_PAGE_LABELS[candidate], botId === null && candidate === page, null));
   const teamItems = group('team');

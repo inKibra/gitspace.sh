@@ -30,7 +30,7 @@ import { OpenedTrace } from './inspector/SyncedTraceTranscript.js';
 import type { InspectorDrive } from './inspector/DriveSurface.js';
 import { useWorkspaceIssues } from './inspector/useWorkspaceIssues.js';
 import { SpaceApiPanel } from './inspector/SpaceApiPanel.js';
-import { ACCOUNT_DIRECTORY_CHANGED, AUTOMATIONS_PROJECT_PARAM, AUTOMATIONS_RUN_PARAM, PEOPLE_PERSON_PARAM, PRODUCT_ROUTE_LABELS, SETTINGS_BOT_PARAM, SETTINGS_ITEM_PARAM, SETTINGS_PART_PARAM, automationsUrl, browserPluginsUrl, canonicalSettingsUrl, isGlobalView, leaveProjectSettings, leaveSettings, navigateProductUrl, peopleUrl, productRouteFromLocation, projectSettingsFromLocation, projectSettingsUrl, scriptApprovalFromPath, selectInspection, setProductRoute, settingsAtMenu, settingsForUrl, settingsPageFromLocation, settingsUrl, type AppView, type ProjectSettingsPageId } from './routes.js';
+import { inspectionUrl, ACCOUNT_DIRECTORY_CHANGED, AUTOMATIONS_PROJECT_PARAM, AUTOMATIONS_RUN_PARAM, PEOPLE_PERSON_PARAM, PRODUCT_ROUTE_LABELS, SETTINGS_BOT_PARAM, SETTINGS_ITEM_PARAM, SETTINGS_PART_PARAM, automationsUrl, browserPluginsUrl, canonicalSettingsUrl, isGlobalView, leaveProjectSettings, leaveSettings, navigateProductUrl, peopleUrl, productRouteFromLocation, projectSettingsFromLocation, projectSettingsUrl, scriptApprovalFromPath, selectInspection, setProductRoute, settingsAtMenu, settingsForUrl, settingsPageFromLocation, settingsUrl, type AppView, type ProjectSettingsPageId } from './routes.js';
 import { ScriptApprovalPage } from './scripts/ScriptApprovalCard.js';
 import { PersonalStarsProvider } from './personal-stars.js';
 import { Square } from './square/Square.js';
@@ -52,6 +52,7 @@ import { AccountConnectPage, JoinTeamPage } from './AccountConnectPage.js';
 import { JOIN_RETURN_PARAM } from '@gitspace/protocol/people-contract';
 import { joinOpen } from './github-join.js';
 import { JoinAdmissions } from './JoinAdmissions.js';
+import { JoiningPage } from './joining/JoiningPage.js';
 import { TeamDoorPage } from './TeamDoorPage.js';
 import { ServiceAccessApproval } from './ServiceAccessApproval.js';
 import { ScriptPromptPage, SecureInputPage } from './SecureInputPage.js';
@@ -81,7 +82,7 @@ import type { ViewRequest } from './viewer/live-view.js';
 import { canonicalDriveResourceUrl, parseResourceUri } from '@gitspace/protocol/resource-uri';
 import { loadDriveArtifact, loadInspectorResource } from './resource-content.js';
 import { artifactUploadRpcClient } from './artifact-upload-rpc.js';
-import { SynchronizationProvider, useAccountDirectorySnapshot, useAccountSettings, useAccountGitIdentity, useAccountRuntimeConfiguration, useAccountMachines, useAccountCloudImages, useAccountProjects, useEnvironmentSynchronization, useEventRefresh, useProjectChanges, useViewer } from './SynchronizationProvider.js';
+import { SynchronizationProvider, useAccountDirectorySnapshot, useAccountSettings, useIsJoining, useAccountGitIdentity, useAccountRuntimeConfiguration, useAccountMachines, useAccountCloudImages, useAccountProjects, useEnvironmentSynchronization, useEventRefresh, useProjectChanges, useViewer } from './SynchronizationProvider.js';
 import { liveNotices, useLiveChanges } from './live-notices.js';
 import { PeoplePage, PersonPage, type PersonProjectRole, type PlaceName } from './PeoplePage.js';
 import { RevokeCredentialDialog, type RevokeTarget } from './settings/team-flows.js';
@@ -683,6 +684,12 @@ function AccountFrame({ children }: { children: ReactNode }) {
   }, [viewer, directoryProjects]);
   const projectAllows = useCallback((permittedId: string, action: ProjectAction) => directoryProjects?.find((candidate) => candidate.id === permittedId)?.viewerRole?.allowed.includes(action) ?? true, [directoryProjects]);
   useEffect(watchFrontend, []);
+  const joining = useIsJoining();
+  // Somebody new sees nothing else until they are through, whatever address they opened.
+  if (joining && settingsValue) return <HandleProvider><InboxProvider><JoiningPage settings={settingsValue} projects={projectValues} creates={createsIn !== null} onSettings={async () => { await settings.refetch(); }} onDone={(to) => {
+    if (to.kind === 'create' && createsIn !== null) openCreateWorkspace({ projectId: createsIn });
+    navigateProductUrl(to.kind === 'workspace' ? inspectionUrl(to.projectId, to.workspaceId) : setProductRoute(new URL(window.location.origin), 'board'), 'replace');
+  }} /></InboxProvider></HandleProvider>;
   return <PersonalStarsProvider><RecentSessionsProvider><PhasePermissionContext.Provider value={phasePermissionRefusal}><ProjectPermissionContext.Provider value={projectAllows}><AccountWorkActionsContext.Provider value={actions}><OpenCreateWorkspaceContext.Provider value={openCreateWorkspace}><AccountSidebarContext.Provider value={setRuntimeSidebar}><AccountDirectoryContext.Provider value={accountDirectory}><ProjectGraphsContext.Provider value={graphs}><LineWorkspaceContext.Provider value={lineWorkspace}><HandleProvider><InboxProvider><StackToasts>
     {graphReaders}
     {/* Settings covers the frame, which stays mounted and quiet under it, as a hidden pane does. */}
@@ -1604,7 +1611,7 @@ function AccountPeople() {
     if (!personId || !viewer) return;
     let current = true;
     const own = personId === viewer.principalId;
-    void Promise.all([rpcClient.people.get({ principalId: personId }), rpcClient.people.connections({ principalId: personId }), own ? rpcClient.people.notices({ signInLinks: true }) : null]).then(([read, connected, notices]) => {
+    void Promise.all([rpcClient.people.get({ principalId: personId }), rpcClient.people.connections({ principalId: personId }), own ? rpcClient.people.notices({ signInLinks: true, onboarding: true }) : null]).then(([read, connected, notices]) => {
       if (!current) return;
       if (read.status === 'error') setPageError(refusalOf(read.error, 'Open this person'));
       else if (connected.status === 'error') setPageError(refusalOf(connected.error, 'Read what they connected'));

@@ -1,6 +1,7 @@
 // A person's square (`settings.square`): the steps there are for them, each read from what it is about whenever it is
 // asked, with what is connected by name. What they closed and which news they saw is stored with their settings.
 import { getSquareContract, setSquareContract } from '@gitspace/protocol/rpc-contract';
+import { isPlanFor } from '@gitspace/protocol/onboarding';
 import type { SquareStep, SquareStepView, SquareView } from '@gitspace/protocol/square';
 import type { GitSpaceRpcContext } from '@gitspace/protocol';
 import { MODEL_PROVIDER_NAMES } from '@gitspace/protocol-runtime/model-providers';
@@ -19,8 +20,8 @@ const FIRST_IDS: readonly FirstId[] = ['answer', 'start'];
 export async function squareOf(env: Env, userId: string, viewer: ProjectViewer): Promise<SquareView> {
   const { principalId } = viewer, staff = viewer.accountRole !== 'member';
   const own = principalObject(env.USER_SETTINGS, principalId), vault = accountObject(env.CREDENTIALS, userId);
-  const [state, facts, person, clients, slack, linked] = await Promise.all([
-    own.square(), stepFacts(env, userId, viewer), fact('person', accountObject(env.GITHUB_APP, userId).person(principalId)), fact('mcp', vault.mcpClientNames(principalId)),
+  const [state, joining, plan, facts, person, clients, slack, linked] = await Promise.all([
+    own.square(), own.joining(), accountObject(env.USER_SETTINGS, userId).onboardingPlan(), stepFacts(env, userId, viewer), fact('person', accountObject(env.GITHUB_APP, userId).person(principalId)), fact('mcp', vault.mcpClientNames(principalId)),
     fact('slack', acrossRelease(() => vault.slackState())), fact('slack-links', acrossRelease(() => vault.slackLinks(principalId))),
   ]);
   const { projects, machines, people, asked, skills, plugins, browsers, installed, accounts, invites, stands, code } = facts;
@@ -53,7 +54,16 @@ export async function squareOf(env: Env, userId: string, viewer: ProjectViewer):
   add(slackOn, 'slack', (linked?.links.length ?? 0) > 0);
   add(staff && !slackOn, 'team-slack', false);
   add(staff, 'invite', (invites?.length ?? 0) > 0 || (people?.filter(({ kind, status }) => kind === 'person' && status === 'active').length ?? 0) > 1);
-  return { steps, newsSince: state.newsSince, hidden: state.hidden };
+  const rest = { newsSince: state.newsSince, hidden: state.hidden };
+  // What the team set for somebody new is theirs only.
+  if (joining === null) return { steps, own: [], tips: [], tipsOff: [], ...rest };
+  const order = [...plan.join, ...plan.later], level = (id: string) => order.find((step) => step.id === id)?.level, at = (id: string) => order.findIndex((step) => step.id === id);
+  const theirs = plan.own.filter((entry) => isPlanFor(entry.for, projects ?? []));
+  return {
+    steps: steps.filter(({ id }) => level(id) !== 'off').sort((left, right) => at(left.id) - at(right.id)),
+    own: theirs.filter(({ id, kind }) => kind === 'step' && level(id) !== 'off').sort((left, right) => at(left.id) - at(right.id)).map((entry) => ({ entry, done: joining.ticked.includes(entry.id) })),
+    tips: theirs.filter(({ kind }) => kind === 'tip'), tipsOff: plan.tipsOff, ...rest,
+  };
 }
 
 /** `bot`: the caller is a bot, which has no square. */

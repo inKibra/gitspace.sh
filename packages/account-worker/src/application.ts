@@ -525,6 +525,8 @@ export interface TeamJoin {
   principalId: string;
   createdBy: string;
   projects: InviteProject[];
+  /** The workspace they were invited with. */
+  workspace: { projectId: string; workspaceId: string } | null;
 }
 
 /** What the join page shows before redeeming: whom an invitation is for, as what, and from whom. `inviter`: the
@@ -1023,6 +1025,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         -- A team invitation: the browser invitation of the same id holds its link's status, expiry and principal. A
         -- resend moves the row to its new link's id. memberships_applied: its projects and the person's onboarding were
         -- applied after they joined.
+        -- The workspace somebody is invited with: they hold it once they join.
+        CREATE TABLE IF NOT EXISTS invited_workspaces (principal_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, workspace_id TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS team_invites (
           invite_id TEXT PRIMARY KEY, email TEXT NOT NULL, account_role TEXT NOT NULL CHECK (account_role IN ('owner','admin','member')),
           projects_json TEXT NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL, memberships_applied INTEGER NOT NULL DEFAULT 0
@@ -2258,6 +2262,14 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     if (input.owner !== null && input.owner !== input.actor) this.needsYouChanged();
   }
 
+  /** Leaves `to` a notice about setting up, from `actor`: a reminder, or to each active Owner and Admin that somebody
+   * asks for a provider account for the team. */
+  leaveOnboardingNotice(input: { kind: 'onboarding.reminded'; to: string; actor: string } | { kind: 'inference.asked'; actor: string }): void {
+    const to = input.kind === 'onboarding.reminded' ? [input.to] : this.teamPeople().filter((person) => person.kind === 'person' && person.status === 'active' && person.accountRole !== 'member').map((person) => person.principalId);
+    for (const principalId of to) this.ctx.storage.sql.exec("INSERT INTO principal_notices(principal_id, at, kind, actor_principal, detail_json) VALUES (?, ?, ?, ?, '{}')", principalId, Date.now(), input.kind, input.actor);
+    this.needsYouChanged();
+  }
+
   /** Leaves each of `to` a handle notice from `actor`. */
   leaveHandleNotices(input: { to: readonly string[]; actor: string; notice: HandleNotice }): void {
     const at = Date.now();
@@ -2280,16 +2292,19 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   }
 
   /** `principalId`'s notices, newest first, or only those not cleared; the actor is named by display name, else email,
-   * else id, and GitSpace's own changes (`SYSTEM_ACTOR`) as GitSpace. Those about sign-in links only with `signInLinks`:
+   * else id, and GitSpace's own changes (`SYSTEM_ACTOR`) as GitSpace. Those about sign-in links only with `signInLinks`,
+   * those about setting up only with `onboarding`:
    * a page of an earlier release can't read a list with a kind it doesn't know. */
-  principalNotices(principalId: string, only: 'all' | 'uncleared' = 'all', signInLinks = false): PrincipalNotice[] {
+  principalNotices(principalId: string, only: 'all' | 'uncleared' = 'all', signInLinks = false, onboarding = false): PrincipalNotice[] {
     return this.ctx.storage.sql.exec<{ id: number; at: number; kind: string; detail_json: string; actor: string }>(`
       SELECT n.id, n.at, n.kind, n.detail_json, CASE WHEN n.actor_principal = ? THEN 'GitSpace' ELSE COALESCE(p.display_name, p.email, n.actor_principal) END AS actor
       FROM principal_notices n LEFT JOIN principals p ON p.principal_id = n.actor_principal
-      WHERE n.principal_id = ? AND (? = 'all' OR n.cleared_at IS NULL) AND (? = 1 OR n.kind NOT IN ('sign-in-link.made', 'sign-in-link.used')) ORDER BY n.id DESC LIMIT 100
-    `, SYSTEM_ACTOR, principalId, only, signInLinks ? 1 : 0).toArray().map((row): PrincipalNotice => {
+      WHERE n.principal_id = ? AND (? = 'all' OR n.cleared_at IS NULL) AND (? = 1 OR n.kind NOT IN ('sign-in-link.made', 'sign-in-link.used'))
+        AND (? = 1 OR n.kind NOT IN ('onboarding.reminded', 'inference.asked')) ORDER BY n.id DESC LIMIT 100
+    `, SYSTEM_ACTOR, principalId, only, signInLinks ? 1 : 0, onboarding ? 1 : 0).toArray().map((row): PrincipalNotice => {
       const base = { id: row.id, at: new Date(row.at).toISOString(), actor: row.actor };
       const detail: unknown = JSON.parse(row.detail_json);
+      if (row.kind === 'onboarding.reminded' || row.kind === 'inference.asked') return { ...base, kind: row.kind };
       if (row.kind === 'credential.revoked') {
         const credential = credentialNoticeDetailSchema.parse(detail);
         return { ...base, kind: 'credential.revoked', credential: { kind: credential.kind, label: credential.label } };
@@ -2559,7 +2574,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
    * person was removed, or whose invitations all lapsed, brings back that same principal; any other gets a new one.
    * The principal, the browser invitation carrying it and the team invitation are written in one transaction.
    */
-  createTeamInvite(input: { invite: SignedDeviceInvite; inviteSignerDeviceId?: string; email: string; accountRole: AccountRole; projects: readonly InviteProject[]; actor: TeamActor }): CredentialVaultResult<TeamInvite> {
+  createTeamInvite(input: { invite: SignedDeviceInvite; inviteSignerDeviceId?: string; email: string; accountRole: AccountRole; projects: readonly InviteProject[]; workspace?: { projectId: string; workspaceId: string }; actor: TeamActor }): CredentialVaultResult<TeamInvite> {
     const now = Date.now();
     const email = input.email.trim().toLowerCase();
     const { inviteId } = input.invite.invite;
@@ -2601,6 +2616,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         inviteId, signerDeviceId, credentialProtocolBase64.encode(deviceInvitePayload(input.invite.invite)), input.invite.invite.expiresAt, principalId);
       sql.exec('INSERT INTO team_invites(invite_id, email, account_role, projects_json, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)',
         inviteId, email, input.accountRole, JSON.stringify(input.projects), input.actor.principalId, now);
+      sql.exec('DELETE FROM invited_workspaces WHERE principal_id = ?', principalId);
+      if (input.workspace) sql.exec('INSERT INTO invited_workspaces(principal_id, project_id, workspace_id) VALUES (?, ?, ?)', principalId, input.workspace.projectId, input.workspace.workspaceId);
       this.audit({ actor: input.actor.principalId, action: 'invite.create', subject: principalId, detail: { inviteId, email, accountRole: input.accountRole, projects: input.projects.map((project) => `${project.projectId}:${project.roleId}`) }, confirmedWith, via: input.actor.via ?? null, viaDevice: input.actor.viaDevice ?? null });
       return { status: 'ok', value: null };
     });
@@ -2795,6 +2812,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       WHERE b.status = 'redeemed' AND t.memberships_applied = 0 AND (? IS NULL OR t.invite_id = ?) AND (? IS NULL OR b.principal_id = ?)
     `, inviteId, inviteId, principalId, principalId).toArray().map((row) => ({
       inviteId: row.invite_id, principalId: row.principal_id, createdBy: row.created_by, projects: INVITE_PROJECTS.parse(JSON.parse(row.projects_json)),
+      workspace: this.ctx.storage.sql.exec<{ projectId: string; workspaceId: string }>('SELECT project_id AS projectId, workspace_id AS workspaceId FROM invited_workspaces WHERE principal_id = ?', row.principal_id).toArray()[0] ?? null,
     }));
   }
 

@@ -356,8 +356,8 @@ made it, with the person as its subject and the link's id (`device.join`).
 One list in Settings (`?page=start`), above Needs you, replaces the wizard that ran for the first Owner only. It can be
 left and come back to, and nothing waits for it. It goes when every step is done or its person dismisses it.
 
-- **Who has one:** the team's first Owner, from the first time they open GitSpace, and everyone who joins from now on, by
-  invite or with GitHub. Nobody who was on the team before.
+- **Who has one:** the team's first Owner, from the first time they open GitSpace, and everyone who joined between
+  2026-12-26 and the pages after joining (SIMPLIFICATION 775), which whoever joins now goes through instead.
 - **For the team**, the first Owner only: name the team, connect GitHub, set up the Default inference profile, add a
   machine, and invite people (optional).
 - **For you**, everyone: a passkey, the secrets their projects ask them for, a skill of their own, an app of their own,

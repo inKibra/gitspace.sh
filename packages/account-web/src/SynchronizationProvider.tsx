@@ -62,6 +62,10 @@ export function useAccountSettings() {
   const snapshot = useSynchronizedResource('settings', settingsSource, savedSettings);
   return readSnapshot(snapshot, (value) => value.user);
 }
+/** Whether this person is still on the pages after joining (`joining/JoiningPage.tsx`). */
+export function useIsJoining(): boolean {
+  return useSynchronizedResource('settings', settingsSource, savedSettings).value?.joining === true;
+}
 /** The person looking: `principalId`, the principal this browser acts as, their `accountRole` (owner from a worker that
  * predates roles), the account `owner`'s principal with the name their profile gives (null when it gives none), and
  * what the `team` is called (null while nobody named it). Null until settings arrive from a worker that names

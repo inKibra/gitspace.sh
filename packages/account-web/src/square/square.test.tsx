@@ -10,7 +10,7 @@ import { Square } from './Square.js';
 import { SquareEnd } from './SquareEnd.js';
 
 const server = vi.hoisted((): { view: unknown; reads: number; changes: unknown[] } => ({ view: null, reads: 0, changes: [] }));
-vi.mock('../rpc-client.js', () => ({ rpcClient: { settings: { square: { set: async (change: unknown) => { server.changes.push(change); return { status: 'ok', value: {} }; } } } } }));
+vi.mock('../rpc-client.js', () => ({ rpcClient: { settings: { joining: { set: async (change: unknown) => { server.changes.push(change); return { status: 'ok', value: {} }; } }, square: { set: async (change: unknown) => { server.changes.push(change); return { status: 'ok', value: {} }; } } } } }));
 vi.mock('../SynchronizationProvider.js', () => ({
   useViewer: () => ({ accountRole: 'member', principalId: 'p-mina' }),
   useSynchronizedResource: () => {
@@ -21,7 +21,7 @@ vi.mock('../SynchronizationProvider.js', () => ({
 
 const step = (id: SquareStepView['id'], done = false, about: string[] = []): SquareStepView => ({ id, done, about });
 const newest = NEWS[0]?.at ?? null;
-const seen: SquareView = { steps: [step('answer', true), step('inference', true, ['Claude subscription']), step('mcp'), step('skill')], newsSince: newest, hidden: false };
+const seen: SquareView = { steps: [step('answer', true), step('inference', true, ['Claude subscription']), step('mcp'), step('skill')], own: [], tips: [], tipsOff: [], newsSince: newest, hidden: false };
 
 let root: Root, container: HTMLDivElement;
 const onCreate = vi.fn();
@@ -126,11 +126,11 @@ it('is gone under Settings and reads again what was done there', async () => {
 it('leads to where a step is done', async () => {
   server.view = { ...seen, steps: [step('inference'), step('start')] } satisfies SquareView;
   await show();
-  await press('Claude');
-  expect(window.location.search).toBe('?page=my-inference&do=connect%3Aclaude-subscription');
-  await press('Next');
   await press('New workspace');
   expect(onCreate).toHaveBeenCalledOnce();
+  await press('Next');
+  await press('Claude');
+  expect(window.location.search).toBe('?page=my-inference&do=connect%3Aclaude-subscription');
 });
 
 it('shows no tip about keys without a keyboard, and none about messages to somebody who can’t send one', () => {
@@ -139,4 +139,16 @@ it('shows no tip about keys without a keyboard, and none about messages to someb
   expect(tips(true, true)).toEqual(['tip:search', 'tip:comment', 'tip:steer', 'tip:ghost', 'tip:board', 'tip:star']);
   expect(firstCard(deckOf(seen, [], { staff: false, acts: true, keyboard: true, mac: true }))).toBe('mcp');
   expect([named(['A']), named(['A', 'B', 'C']), named(['A', 'B', 'C', 'D'])]).toEqual(['A', 'A, B and C', 'A, B and 2 more']);
+});
+
+it('has the team’s own steps after the first two, which their person ticks, and its tips before GitSpace’s that are on', async () => {
+  const by = { principalId: 'p-theo', name: 'Theo' }, whom = { kind: 'everybody' as const };
+  const view = { ...seen, steps: [step('answer', true), step('mcp', true)], own: [{ entry: { id: 'own-style', kind: 'step' as const, title: 'Read our style guide', text: '', link: 'https://riverbend.example/style', for: whom, by }, done: false }],
+    tips: [{ id: 'own-photos', kind: 'tip' as const, title: 'Ask Ines about the photos', text: '', link: null, for: whom, by }], tipsOff: ['ghost'] } satisfies SquareView;
+  expect(deckOf(view, [], { staff: false, acts: false, keyboard: false, mac: true }).map(({ id }) => id)).toEqual(['answer', 'own:own-style', 'mcp', 'tip:own-photos', 'tip:star']);
+  server.view = view;
+  await show();
+  expect([square()?.dataset.square, square()?.textContent?.includes('Theo asks you to do this.')]).toEqual(['own:own-style', true]);
+  await press('I’ve done it');
+  expect(server.changes).toEqual([{ kind: 'tick', id: 'own-style', done: true }]);
 });

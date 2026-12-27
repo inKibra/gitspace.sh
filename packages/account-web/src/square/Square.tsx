@@ -107,6 +107,7 @@ export function Square({ settingsOpen, free, onCreate }: { settingsOpen: boolean
   if (!drawn) return null;
   const go = ({ to }: CardAction): void => {
     if (to.kind === 'create') { onCreate?.(); return; }
+    if (to.kind === 'link') { window.open(to.url, '_blank', 'noopener,noreferrer'); return; }
     if (to.kind === 'waits') { navigateProductUrl(setProductRoute(new URL(window.location.href), 'inbox')); return; }
     const url = settingsForUrl(to.page, null);
     if (to.part !== undefined) url.searchParams.set(SETTINGS_PART_PARAM, to.part);
@@ -114,7 +115,7 @@ export function Square({ settingsOpen, free, onCreate }: { settingsOpen: boolean
     navigateProductUrl(url);
   };
   const newest = news[0]?.at ?? null;
-  const deck = <Deck view={view} news={news} staff={viewer.accountRole !== 'member'} acts={onCreate !== null} inline={place.kind === 'end'} onGo={go} onAway={() => setAway(true)}
+  const deck = <Deck view={view} news={news} staff={viewer.accountRole !== 'member'} acts={onCreate !== null} inline={place.kind === 'end'} onGo={go} onAway={() => setAway(true)} onTick={(id) => { void rpcClient.settings.joining.set({ kind: 'tick', id, done: true }).then(() => refetch.current()); }}
     onNews={() => { if (fresh && newest !== null) void changeSquare({ kind: 'news', at: newest }).then(() => refetch.current()); }}
     onClose={() => {
       setClosed(true);
@@ -128,8 +129,8 @@ const TONE: Readonly<Record<'step' | 'news' | 'tip' | 'done', string>> = { step:
 const HEADING = { step: 'Get started', mcp: 'Get started', news: 'New', tip: 'Tip' } as const;
 
 /** The deck itself. `inline`: it stands in the page, as wide as its list and as high as it needs. */
-export function Deck({ view, news, staff, acts, inline, onGo, onAway, onNews, onClose }: {
-  view: SquareView; news: typeof NEWS; staff: boolean; acts: boolean; inline: boolean; onGo(action: CardAction): void; onAway(): void; onNews(): void; onClose(): void;
+export function Deck({ view, news, staff, acts, inline, onGo, onAway, onTick, onNews, onClose }: {
+  view: SquareView; news: typeof NEWS; staff: boolean; acts: boolean; inline: boolean; onGo(action: CardAction): void; onAway(): void; onTick?(id: string): void; onNews(): void; onClose(): void;
 }) {
   const deck = useMemo(() => deckOf(view, news, { staff, acts, keyboard: window.matchMedia('(hover: hover)').matches, mac: /mac|iphone|ipad/iu.test(navigator.platform) }), [view, news, staff, acts]);
   // Named, not counted: a step that comes or goes leaves the card in front where it is.
@@ -156,7 +157,7 @@ export function Deck({ view, news, staff, acts, inline, onGo, onAway, onNews, on
       {card.lines.length ? <ul className="mt-1 flex list-disc flex-col gap-1 pl-4 text-[13px] leading-snug text-muted-foreground">{card.lines.map((line) => <li key={line}>{line}</li>)}</ul> : null}
       {card.done !== null ? <p className="mt-2 line-clamp-2 text-[13px] font-medium [overflow-wrap:anywhere]" style={{ color: `color-mix(in oklab, ${TONE.done} 70%, var(--foreground))` }}>{card.done}</p>
         : card.kind === 'mcp' ? <div className="mt-2 w-full"><McpAddress address={`${window.location.origin}/mcp`} onCopy={onAway} /></div>
-        : main ? <div className="mt-2.5 flex flex-wrap items-center gap-1.5"><Button variant="primary" size="compact" onClick={() => onGo(main)}>{main.label}</Button>{others.map((action, index) => <Button key={action.label} variant={index === others.length - 1 ? 'ghost' : 'primary'} size="compact" onClick={() => onGo(action)}>{action.label}</Button>)}</div> : null}
+        : main || card.tick !== undefined ? <div className="mt-2.5 flex flex-wrap items-center gap-1.5">{main ? <Button variant="primary" size="compact" onClick={() => onGo(main)}>{main.label}</Button> : null}{card.tick === undefined ? null : <Button variant={main ? 'ghost' : 'primary'} size="compact" onClick={() => onTick?.(card.tick ?? '')}>I’ve done it</Button>}{others.map((action, index) => <Button key={action.label} variant={index === others.length - 1 ? 'ghost' : 'primary'} size="compact" onClick={() => onGo(action)}>{action.label}</Button>)}</div> : null}
     </div>
     <footer className="grid shrink-0 grid-cols-2 divide-x divide-border border-t border-border text-[13px] font-semibold">
       <button type="button" disabled={at === 0} onClick={() => turn(-1)} className="flex items-center justify-center gap-1 py-2.5 hover:bg-hover focus-visible:outline-2 focus-visible:-outline-offset-2 disabled:pointer-events-none disabled:opacity-40"><ChevronLeft width={14} height={14} strokeWidth={1.9} />Prev</button>

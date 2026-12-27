@@ -2,7 +2,7 @@
 // news and the tips are the page's own.
 import type { IconComponent } from '@gitspace/ui';
 import type { SquareStep, SquareStepView, SquareView } from '@gitspace/protocol/square';
-import { BookOpen01, Dataflow03, GitBranch01, Lightbulb02, Lock01, LogIn04, MessageChatCircle, MessageTextSquare01, Monitor01, Plus, PuzzlePiece01, Server01, Stars02, UserPlus01 } from '@untitledui/icons';
+import { BookOpen01, CheckDone01, Dataflow03, GitBranch01, Lightbulb02, Lock01, LogIn04, MessageChatCircle, MessageTextSquare01, Monitor01, Plus, PuzzlePiece01, Server01, Stars02, UserPlus01 } from '@untitledui/icons';
 import type { ReactNode } from 'react';
 import { glyph } from '../glyph.js';
 import type { SettingsPageId } from '../routes.js';
@@ -10,9 +10,10 @@ import type { News } from './news.js';
 
 /** Where a card's button leads: a page of Settings (`does`: what to open there), the list of what waits, or a new
  * workspace. */
-export type CardAction = { label: string; to: { kind: 'settings'; page: SettingsPageId; part?: string; does?: string } | { kind: 'waits' } | { kind: 'create' } };
-/** `kind`: `mcp` shows the address to copy. `done`: what is connected, once the step is done. */
-export interface Card { id: string; kind: 'step' | 'mcp' | 'news' | 'tip'; icon: IconComponent; title: string; text: ReactNode; actions: readonly CardAction[]; done: string | null; lines: readonly string[] }
+export type CardAction = { label: string; to: { kind: 'settings'; page: SettingsPageId; part?: string; does?: string } | { kind: 'waits' } | { kind: 'create' } | { kind: 'link'; url: string } };
+/** `kind`: `mcp` shows the address to copy. `tick`: a step of the team's own, which its person ticks (`id` as the team has
+ * it). `done`: what is connected, once the step is done. */
+export interface Card { id: string; kind: 'step' | 'mcp' | 'news' | 'tip'; icon: IconComponent; title: string; text: ReactNode; actions: readonly CardAction[]; done: string | null; lines: readonly string[]; tick?: string }
 
 const settings = (label: string, page: SettingsPageId, more: { part?: string; does?: string } = {}): CardAction => ({ label, to: { kind: 'settings', page, ...more } });
 /** "Darktop, MacBook and 2 more". */
@@ -48,7 +49,7 @@ function wordsOf({ id, about, done }: SquareStepView, staff: boolean): Words {
 const Key = ({ children }: { children: ReactNode }) => <kbd className="rounded-md bg-active px-1.5 py-0.5 text-[12px] font-semibold text-foreground">{children}</kbd>;
 const Strong = ({ children }: { children: ReactNode }) => <b className="font-semibold text-foreground/85">{children}</b>;
 /** `keys`: only where there is a keyboard. `acts`: only for who may message agents. */
-const TIPS: ReadonlyArray<{ id: string; title: string; text(mac: boolean): ReactNode; keys?: true; acts?: true }> = [
+export const TIPS: ReadonlyArray<{ id: string; title: string; text(mac: boolean): ReactNode; keys?: true; acts?: true }> = [
   { id: 'search', keys: true, title: 'Find any workspace', text: (mac) => <>Press <Key>{mac ? '⌘ K' : 'Ctrl K'}</Key> and type a few letters of its name. Or ask GitSpace a question.</> },
   { id: 'comment', acts: true, title: 'Point instead of explaining', text: () => <>Select words in an agent’s message and choose <Strong>Comment</Strong>. It goes along with your next message.</> },
   { id: 'steer', acts: true, title: 'Say it right now', text: () => <>Your message waits until the agent is done. Choose <Strong>Steer</Strong> on it, and the agent reads it at once.</> },
@@ -59,10 +60,18 @@ const TIPS: ReadonlyArray<{ id: string; title: string; text(mac: boolean): React
 
 /** The cards of `view`, in order: the steps, what's new, the tips. `news`: what is new to them. */
 export function deckOf(view: SquareView, news: readonly News[], { staff, acts, keyboard, mac }: { staff: boolean; acts: boolean; keyboard: boolean; mac: boolean }): Card[] {
+  const step = (value: SquareStepView): Card => ({ id: value.id, kind: value.id === 'mcp' && !value.done ? 'mcp' : 'step', ...wordsOf(value, staff), done: value.done ? named(value.about) || 'Done' : null, lines: [] });
+  const first = view.steps.filter(({ id }) => id === 'answer' || id === 'start');
   return [
-    ...view.steps.map((step): Card => ({ id: step.id, kind: step.id === 'mcp' && !step.done ? 'mcp' : 'step', ...wordsOf(step, staff), done: step.done ? named(step.about) || 'Done' : null, lines: [] })),
+    ...first.map(step),
+    ...view.own.map(({ entry, done }): Card => ({
+      id: `own:${entry.id}`, kind: 'step', icon: glyph(CheckDone01), title: entry.title, text: entry.text || `${entry.by.name} asks you to do this.`, tick: entry.id,
+      actions: entry.link === null ? [] : [{ label: 'Open it', to: { kind: 'link', url: entry.link } }], done: done ? 'Done' : null, lines: [],
+    })),
+    ...view.steps.filter((value) => !first.includes(value)).map(step),
     ...(news.length ? [{ id: 'news', kind: 'news', icon: glyph(Stars02), title: 'What’s new', text: null, actions: [], done: null, lines: news.map(({ text }) => text) } satisfies Card] : []),
-    ...TIPS.filter((tip) => (keyboard || !tip.keys) && (acts || !tip.acts)).map((tip): Card => ({ id: `tip:${tip.id}`, kind: 'tip', icon: glyph(Lightbulb02), title: tip.title, text: tip.text(mac), actions: [], done: null, lines: [] })),
+    ...view.tips.map((entry): Card => ({ id: `tip:${entry.id}`, kind: 'tip', icon: glyph(Lightbulb02), title: entry.title, text: entry.text, actions: [], done: null, lines: [] })),
+    ...TIPS.filter((tip) => !view.tipsOff.includes(tip.id) && (keyboard || !tip.keys) && (acts || !tip.acts)).map((tip): Card => ({ id: `tip:${tip.id}`, kind: 'tip', icon: glyph(Lightbulb02), title: tip.title, text: tip.text(mac), actions: [], done: null, lines: [] })),
   ];
 }
 /** The card the square opens at: what's new, else the first step not done, else the first tip. */

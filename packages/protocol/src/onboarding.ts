@@ -24,7 +24,7 @@ const EntryText = { id: wire.string, kind: wire.enum(['step', 'tip']), title: wi
 const PlanDraftCodec = wire.object(EntryText);
 export type PlanDraft = InputOf<typeof PlanDraftCodec>;
 /** A step or tip of the team's own. A step is done when its person ticks it: nothing else can tell. */
-const PlanEntryCodec = wire.object({ ...EntryText, by: wire.object({ principalId: wire.string, name: wire.string }) });
+export const PlanEntryCodec = wire.object({ ...EntryText, by: wire.object({ principalId: wire.string, name: wire.string }) });
 export type PlanEntry = InputOf<typeof PlanEntryCodec>;
 
 const PlanStepCodec = wire.object({ id: wire.string, level: wire.enum(LEVELS) });

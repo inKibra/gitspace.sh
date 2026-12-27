@@ -429,3 +429,76 @@ describe('The square', () => {
     expect(await square(mina)).toMatchObject({ hidden: false, newsSince: '2026-12-27T00:00:00.000Z' });
   });
 });
+
+describe('What somebody new goes through', () => {
+  const Joining = z.object({ pages: z.array(z.object({ id: z.string(), must: z.boolean(), done: z.boolean() })), at: z.string(), asked: z.boolean(), works: z.boolean(), starts: z.boolean() }).nullable();
+  const joining = async (person: Person) => Joining.parse(await call(person, 'settings.joining.get', {}));
+  const pages = (view: z.infer<typeof Joining>) => view?.pages.map(({ id }) => id);
+  const change = (person: Person, input: unknown) => call(person, 'team.onboarding.set', input);
+  const step = (id: string, whom: unknown) => ({ kind: 'save', entry: { id, kind: 'step', title: 'Read our style guide', text: '', link: 'https://riverbend.example/style', for: whom } });
+  const newcomer = async (roleId: string) => {
+    const person = await browser({ name: 'Mina', accountRole: 'member' }), projectId = await project();
+    await join(projectId, person, roleId);
+    await env.USER_SETTINGS.getByName(person.principalId).beginJoining(null);
+    return { person, projectId };
+  };
+
+  it('gives somebody who joined only the pages they have something to do on, once, and nobody else any', async () => {
+    const [{ person: mina }, { person: jules }, old] = await Promise.all([newcomer('engineer'), newcomer('viewer'), browser({ name: 'Ada', accountRole: 'admin' })]);
+    expect(await joining(old)).toBeNull();
+    expect(pages(await joining(mina))).toEqual(['you', 'github', 'inference', 'mcp', 'ready']);
+    expect(pages(await joining(jules))).toEqual(['you', 'mcp', 'ready']);
+    await call(mina, 'settings.joining.set', { kind: 'at', page: 'mcp' });
+    expect((await joining(mina))?.at).toBe('mcp');
+    const state = z.object({ joining: z.boolean().optional() });
+    expect(state.parse(await call(mina, 'settings.state', {})).joining).toBe(true);
+    await call(mina, 'settings.joining.set', { kind: 'finish' });
+    expect([await joining(mina), state.parse(await call(mina, 'settings.state', {})).joining]).toEqual([null, undefined]);
+  });
+
+  it('asks the Owners and Admins once for a login, which is all somebody without one must do', async () => {
+    const [{ person: mina }, ada] = await Promise.all([newcomer('engineer'), browser({ name: 'Ada', accountRole: 'admin' })]);
+    const login = async () => (await joining(mina))?.pages.find(({ id }) => id === 'inference');
+    expect(await login()).toMatchObject({ must: true, done: false });
+    await call(mina, 'settings.joining.set', { kind: 'ask' });
+    await call(mina, 'settings.joining.set', { kind: 'ask' });
+    expect(await login()).toMatchObject({ done: true });
+    const notices = z.object({ notices: z.array(z.object({ kind: z.string() })) });
+    expect(notices.parse(await call(ada, 'needsYou.list', { onboarding: true })).notices.map(({ kind }) => kind)).toEqual(['inference.asked']);
+    // A page from before these can't read them.
+    expect(notices.parse(await call(ada, 'needsYou.list', {})).notices).toEqual([]);
+  });
+
+  it('lets an Owner or Admin change all of it, and a Lead only what is for a project they lead', async () => {
+    const [{ person: mina, projectId }, ada, theo] = await Promise.all([newcomer('engineer'), browser({ name: 'Ada', accountRole: 'admin' }), browser({ name: 'Theo', accountRole: 'member' })]);
+    await join(projectId, theo, 'lead');
+    const style = `own-${crypto.randomUUID()}`, other = await project();
+    await change(theo, step(style, { kind: 'project', projectId }));
+    await expect(change(theo, step('own-all', { kind: 'everybody' }))).rejects.toThrow('Only an Owner or Admin');
+    await expect(change(theo, step(style, { kind: 'project', projectId: other }))).rejects.toThrow('Only an Owner or Admin');
+    await expect(change(theo, { kind: 'level', id: 'mcp', level: 'off' })).rejects.toThrow('Only an Owner or Admin');
+    await expect(change(mina, step('own-mina', { kind: 'project', projectId }))).rejects.toThrow('Only an Owner or Admin');
+    expect(await joining(mina)).toMatchObject({ pages: [{ id: 'you' }, { id: 'github' }, { id: 'inference' }, { id: 'mcp' }, { id: style, must: true, done: false }, { id: 'ready' }] });
+    await change(ada, { kind: 'move', id: style, before: 'github' });
+    await change(ada, { kind: 'level', id: 'mcp', level: 'off' });
+    expect(pages(await joining(mina))).toEqual(['you', style, 'github', 'inference', 'ready']);
+    await call(mina, 'settings.joining.set', { kind: 'tick', id: style, done: true });
+    const square = z.object({ steps: z.array(z.object({ id: z.string() })), own: z.array(z.object({ entry: z.object({ id: z.string() }), done: z.boolean() })) }).parse(await call(mina, 'settings.square.get', {}));
+    expect(square.own).toEqual([{ entry: { id: style }, done: true }]);
+    expect(square.steps.map(({ id }) => id)).not.toContain('mcp');
+    await change(ada, { kind: 'remove', id: style });
+    await change(ada, { kind: 'standard' });
+  });
+
+  it('tells who still has something to do, to a Lead for their projects, and reminds them', async () => {
+    const [{ person: mina, projectId }, ada, theo, vera] = await Promise.all([newcomer('engineer'), browser({ name: 'Ada', accountRole: 'admin' }), browser({ name: 'Theo', accountRole: 'member' }), browser({ name: 'Vera', accountRole: 'member' })]);
+    await Promise.all([join(projectId, theo, 'lead'), join(projectId, vera, 'viewer')]);
+    const list = async (person: Person) => z.array(z.object({ principalId: z.string(), musts: z.array(z.object({ id: z.string(), done: z.boolean() })) })).parse(await call(person, 'team.onboarding.people', {}));
+    expect((await list(ada)).find(({ principalId }) => principalId === mina.principalId)?.musts.map(({ id }) => id)).toEqual(['you', 'inference', 'answer', 'start']);
+    expect((await list(theo)).map(({ principalId }) => principalId)).toEqual([mina.principalId]);
+    expect(await list(vera)).toEqual([]);
+    await call(theo, 'team.onboarding.remind', { principalId: mina.principalId });
+    expect(z.object({ notices: z.array(z.object({ kind: z.string(), actor: z.string() })) }).parse(await call(mina, 'needsYou.list', { onboarding: true })).notices).toEqual([expect.objectContaining({ kind: 'onboarding.reminded', actor: 'Theo' })]);
+    await expect(call(vera, 'team.onboarding.remind', { principalId: mina.principalId })).rejects.toThrow('nothing left');
+  });
+});
