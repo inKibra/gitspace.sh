@@ -92,8 +92,11 @@ test('a machine says what still runs outside until nothing does, and a start rem
   const told = () => { const features = reportedMachineFeatures(hostCommandSandboxReport(options.environmentRoot), options.environmentRoot); return [reportedCommandSandbox(features), reportedOutside(features)]; };
   await start();
   expect(told()).toEqual(['earlier', []]);
-  expect(await showOutside([{ workspaceId: 'storefront', programs: 2 }, { workspaceId: 'x'.repeat(80), programs: 1 }])).toBe(true);
-  expect(await showOutside([{ workspaceId: 'storefront', programs: 2 }])).toBe(false);
+  expect(await showOutside([{ workspaceId: 'storefront', programs: 2 }, { workspaceId: 'x'.repeat(80), programs: 1 }], ['riverbend-bakery'])).toBe(true);
+  // One whose name is too long to report is counted all the same.
+  expect(told()).toEqual(['earlier', [{ workspaceId: 'storefront', programs: 2 }, { workspaceId: '?', programs: 1 }]]);
+  expect(await showOutside([{ workspaceId: 'storefront', programs: 2 }], [])).toBe(true);
+  expect(await showOutside([{ workspaceId: 'storefront', programs: 2 }], [])).toBe(false);
   expect(told()).toEqual(['earlier', [{ workspaceId: 'storefront', programs: 2 }]]);
   await start();
   expect(told()).toEqual(['earlier', [{ workspaceId: 'storefront', programs: 2 }]]);

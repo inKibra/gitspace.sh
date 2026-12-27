@@ -3,7 +3,7 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { CONTAINERS_REPORTS, MACHINE_FEATURES, OUTSIDE_NAMED_MAX, commandSandboxFeature, containersFeature, homeCopiesFeature, outsideFeature, parseCommandSandbox, commandSandboxSettingSchema, type CommandSandboxReport, type CommandSandboxSetting } from '@gitspace/protocol/deployment';
+import { CONTAINERS_REPORTS, MACHINE_FEATURES, PROGRAMS_NAMED_MAX, commandSandboxFeature, containersFeature, homeCopiesFeature, olderDockerFeature, olderFeature, outsideDockerFeature, outsideFeature, parseCommandSandbox, commandSandboxSettingSchema, type CommandSandboxReport, type CommandSandboxSetting, type WorkspaceOlder, type WorkspaceOutside } from '@gitspace/protocol/deployment';
 import { BoundaryStrengthSchema, CommandSandbox, checkCommandSandboxApart, commandSandbox, computerStart, configureCommandSandbox, isBehind, measureCommandSandbox, type BoundaryStrength, type CommandSandboxOptions, type SandboxCheck, type SandboxMeasurement } from '@gitspace/supervisor';
 import { clonesFiles } from './project-home-files.js';
 
@@ -28,6 +28,8 @@ const unchosen = (platform: NodeJS.Platform): CommandSandboxSetting => platform 
 /** The boundary everything was last found in, and else what still ran outside of it, as features. */
 const insideFile = (environmentRoot: string) => join(environmentRoot, 'command-sandbox-inside');
 const outsideFile = (environmentRoot: string) => join(environmentRoot, 'command-sandbox-outside');
+/** What was last found running by the rules of an earlier release, as features. */
+const olderFile = (environmentRoot: string) => join(environmentRoot, 'command-sandbox-older');
 let inside: BoundaryStrength | null = null;
 /** The start of the computer (`computerStart`) during which this machine last ran commands with nothing around them;
  * empty when it never did. A program made then to go unnoticed (`programsLeft`) can run until the computer restarts. */
@@ -138,13 +140,21 @@ export async function allInside(strength: BoundaryStrength): Promise<void> {
   await replaceFile(reportFile(environmentRoot), commandSandboxReport());
 }
 
-/** Records what still runs outside, for the machine's report. Returns whether that is news. */
-export async function showOutside(running: readonly { workspaceId: string; programs: number }[]): Promise<boolean> {
+/** Records what still runs outside, or by rules that keep in less, for the machine's report: programs by workspace, and
+ * projects' Docker. Returns whether that is news. */
+export function showOutside(running: readonly WorkspaceOutside[], docker: readonly string[]): Promise<boolean> {
+  return record(outsideFile, [...running.map(outsideFeature), ...docker.map(outsideDockerFeature)]);
+}
+/** Records what goes on by the rules of an earlier release, which keep in as much. Returns whether that is news. */
+export function showOlder(running: readonly WorkspaceOlder[], docker: readonly string[]): Promise<boolean> {
+  return record(olderFile, [...running.map(olderFeature), ...docker.map(olderDockerFeature)]);
+}
+async function record(file: (environmentRoot: string) => string, features: readonly string[]): Promise<boolean> {
   const environmentRoot = commandSandbox()?.options.environmentRoot;
   if (environmentRoot === undefined) return false;
-  const text = running.slice(0, OUTSIDE_NAMED_MAX).flatMap(({ workspaceId, programs }) => outsideFeature(workspaceId, programs) ?? []).join('\n');
-  if (readText(outsideFile(environmentRoot)) === text) return false;
-  await replaceFile(outsideFile(environmentRoot), text);
+  const text = features.slice(0, PROGRAMS_NAMED_MAX).join('\n');
+  if (readText(file(environmentRoot)) === text) return false;
+  await replaceFile(file(environmentRoot), text);
   return true;
 }
 
@@ -200,7 +210,7 @@ export const containersReportFile = (environmentRoot: string) => join(environmen
 export function reportedMachineFeatures(report: CommandSandboxReport = commandSandboxReport(), environmentRoot = commandSandbox()?.options.environmentRoot): string[] {
   const features = [...MACHINE_FEATURES, commandSandboxFeature(report)];
   if (environmentRoot === undefined || !['full', 'partial', 'restricted', 'earlier', 'restart'].includes(report)) return features;
-  if (report === 'earlier') features.push(...readText(outsideFile(environmentRoot)).split('\n').filter(Boolean));
+  features.push(...readText((report === 'earlier' ? outsideFile : olderFile)(environmentRoot)).split('\n').filter(Boolean));
   const written = readText(containersReportFile(environmentRoot)), containers = CONTAINERS_REPORTS.find(value => value === written);
   if (containers) features.push(containersFeature(containers));
   const { projects, workspaces } = homeFolders(environmentRoot);

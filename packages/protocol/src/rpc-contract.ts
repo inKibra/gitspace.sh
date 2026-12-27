@@ -1334,8 +1334,9 @@ export const updateMachineCommandSandboxContract = gitspaceRpc
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
-/** Has a machine end at once what it started before its sandbox applied and still gives a moment
- * (`command-sandbox:earlier`). */
+/** Has a machine end at once what it started before its sandbox applied, or by rules that keep in less, and still gives a
+ * moment (`command-sandbox:earlier`). Where it runs none of that, it renews what goes on by older rules
+ * (`reportedOlder`). */
 export const endEarlierProgramsContract = gitspaceRpc
   .procedure()
   .input(wire.object({ machineId: wire.string }))

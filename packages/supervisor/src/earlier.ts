@@ -1,29 +1,30 @@
-// What GitSpace started for a workspace before the boundary its programs run in now applied: before an update, or before
-// the machine's setting or its computer changed. Such a program is outside, and does what the workspace's files or
-// messages tell it, so a machine ends it (`BoundaryRenewal` in `account-machine`).
+// What GitSpace started for a workspace before the rules its programs run by now applied: before an update, or before the
+// machine's setting or its computer changed. One that keeps in less does what the workspace's files or messages tell it,
+// so a machine ends it; one with other rules that keep in as much is named (`BoundaryRenewal` in `account-machine`).
 import { readdir, readFile, readlink } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { DaemonBrokerClient, readBrokerRecord, type BrokerRecord } from './client.js';
-import { isBehind, type BoundaryStrength } from './command-sandbox.js';
+import type { BoundaryStrength } from './command-sandbox.js';
 import { processIdentity, sameProcess, signalIdentity, supervisorHome } from './process-identity.js';
 import { ProcessIdentitySchema, SupervisorRequestError, type DaemonSnapshot, type ProcessIdentity } from './protocol.js';
 
 const FINISHED = ['exited', 'failed'];
 const exec = promisify(execFile);
 
-/** A process broker in less of a boundary than programs get now. `project`: the checkout it was started for. */
-export interface BrokerBehind { readonly directory: string; readonly project: string; readonly record: BrokerRecord; readonly client: DaemonBrokerClient; readonly live: readonly DaemonSnapshot[] }
+/** A process broker started with other rules than programs get now. `project`: the checkout it was started for. */
+export interface EarlierBroker { readonly directory: string; readonly project: string; readonly record: BrokerRecord; readonly client: DaemonBrokerClient; readonly live: readonly DaemonSnapshot[] }
 
-/** The brokers started in less of a boundary than `wanted` that still run. GitSpace's own are outside on purpose. */
-export async function brokersBehind(wanted: BoundaryStrength): Promise<BrokerBehind[]> {
-  const found: BrokerBehind[] = [];
+/** The brokers that still run and whose strength (null: no boundary) `which` picks. GitSpace's own are outside on
+ * purpose. */
+export async function brokersWith(which: (held: BoundaryStrength | null) => boolean): Promise<EarlierBroker[]> {
+  const found: EarlierBroker[] = [];
   for (const name of await readdir(supervisorHome()).catch(() => [])) {
     const directory = join(supervisorHome(), name);
     const record = await readBrokerRecord(directory);
-    if (!record || record.gitspace || !isBehind(record.strength ?? null, wanted)) continue;
+    if (!record || record.gitspace || !which(record.strength ?? null)) continue;
     const client = new DaemonBrokerClient(directory);
     const listed = await client.request({ op: 'list' }).catch(() => null);
     if (listed?.op !== 'list' && !(record.launcher && await sameProcess(record.launcher))) continue;
@@ -34,7 +35,7 @@ export async function brokersBehind(wanted: BoundaryStrength): Promise<BrokerBeh
 
 /** Ends a broker with everything it still runs. Its programs were stopped first; for up to `collectMs` it stays while
  * someone still asks how one ended. */
-export async function endBroker({ client, record }: Pick<BrokerBehind, 'client' | 'record'>, collectMs: number): Promise<void> {
+export async function endBroker({ client, record }: Pick<EarlierBroker, 'client' | 'record'>, collectMs: number): Promise<void> {
   const until = Date.now() + collectMs;
   while (await client.request({ op: 'shutdown', idle: Date.now() < until }).then(() => false, (error: unknown) => error instanceof SupervisorRequestError && error.code === 'IN_USE')) await Bun.sleep(250);
   if (!record.launcher) return;

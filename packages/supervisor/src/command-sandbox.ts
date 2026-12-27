@@ -16,6 +16,7 @@ import { z } from 'zod';
 import { LAUNCHER_BINARIES } from './launcher-binaries.js';
 import { ContainedFiles } from './contained-files.js';
 import { restrictsNamespaces } from './launcher-profile.js';
+import { RULES_BUILD, TIGHTENED } from './rules.js';
 import { seatbeltProfile } from './seatbelt.js';
 
 /** What this computer can apply. */
@@ -58,14 +59,17 @@ export function sandboxLevel(measured: SandboxMeasurement): SandboxLevel {
   return measured.namespaces ? 'full' : measured.landlock >= PARTIAL_LANDLOCK ? 'partial' : 'none';
 }
 
-/** Raised when a boundary keeps in what one of the same level didn't before: a machine then ends what runs in an older
- * one (`programsBehind`). */
-const SANDBOX_RULES = 2;
-export const BoundaryStrengthSchema = z.object({ level: z.enum(['partial', 'full']), rules: z.number().int() });
+/** What a program was started with: how much its boundary keeps in, the number of the rules (`TIGHTENED`) and their name
+ * (`RULES_BUILD`), which programs of an earlier release may lack. */
+export const BoundaryStrengthSchema = z.object({ level: z.enum(['partial', 'full']), rules: z.number().int(), build: z.string().optional() });
 export type BoundaryStrength = z.infer<typeof BoundaryStrengthSchema>;
 /** Whether a boundary of strength `held` (null: none) keeps in less than one of strength `wanted`. */
 export function isBehind(held: BoundaryStrength | null, wanted: BoundaryStrength): boolean {
   return held === null || held.rules < wanted.rules || (held.level === 'partial' && wanted.level === 'full');
+}
+/** Whether `held` is behind `wanted`, or was made by other rules that keep in as much. */
+export function hasOtherRules(held: BoundaryStrength | null, wanted: BoundaryStrength): boolean {
+  return isBehind(held, wanted) || held?.build !== wanted.build;
 }
 
 const NOTHING: SandboxMeasurement = { namespaces: false, landlock: 0, sockets: false, seatbelt: false };
@@ -111,7 +115,11 @@ export interface SandboxWorkspace {
   readonly objects: readonly string[];
   /** The project's container engine (`ContainerEngines`): the folder of its socket, Docker's command and its plugins.
    * `setup`: an administrator of the computer can give projects one. Absent where the computer can't. */
-  readonly containers?: 'setup' | { readonly socket: string; readonly client: string; readonly plugins: string };
+  readonly containers?: 'setup' | {
+    readonly socket: string; readonly client: string; readonly plugins: string;
+    /** GitSpace ended it for its older rules within the last minutes. */
+    readonly renewed?: boolean;
+  };
   /** People let the project's programs set up a sandbox of their own (`ownSandboxes`). */
   readonly ownSandboxes?: boolean;
 }
@@ -265,7 +273,7 @@ export class CommandSandbox {
   /** Whether this computer can apply a boundary though it can't now: commands are refused, never run without one. */
   get lost(): boolean { return this.level === 'none' && (this.options.expected === true || this.options.measured.watched === true); }
   /** How much of a boundary programs started now are in; null where they start in none. */
-  get strength(): BoundaryStrength | null { return this.applies && this.level !== 'none' ? { level: this.level, rules: SANDBOX_RULES } : null; }
+  get strength(): BoundaryStrength | null { return this.applies && this.level !== 'none' ? { level: this.level, rules: TIGHTENED.length, build: RULES_BUILD } : null; }
   /** Whether a workspace's programs can write at `path`: in a checkout here, or a workspace's private folders. */
   reaches(path: string): boolean { return this.holds(path) || inside(join(this.options.environmentRoot, 'workspaces'), resolve(path)); }
 
@@ -562,7 +570,8 @@ export class CommandSandbox {
     const workspace = this.workspace(path);
     if (!workspace) return null;
     const { file, digest: policy, places } = await this.boundary(workspace, options, argv.length > 0);
-    const name = digest(JSON.stringify([policy, await identity(places)])).slice(0, 32);
+    // Other rules make another boundary, so nothing new starts by the old ones where a program from before still runs.
+    const name = digest(JSON.stringify([policy, await identity(places), RULES_BUILD])).slice(0, 32);
     if (this.options.measured.seatbelt) return { digest: name, argv: [SEATBELT, '-f', file, ...argv] };
     return { digest: name, argv: [await this.launcherPath(), ...options.listen ? ['--listen', options.listen] : [], ...options.lock ? ['--lock', options.lock] : [], file, ...argv] };
   }
@@ -678,8 +687,11 @@ export class CommandSandbox {
       ? 'Programs in this project may not set up a sandbox of their own (`bwrap`, `unshare --mount`), so no command can mount anything. A Lead of the project, or an Owner or Admin of the team, can allow it: Project settings › Environment › Command sandbox.'
       : 'Programs can’t set up a sandbox of their own (`bwrap`, `unshare --mount`) on this machine, whatever the project allows: that needs a machine that says Full and whose commands aren’t root. Use one, or do it in a container.');
     for (const { name, missing, instead } of NOT_SIGNED_IN) if (missing.test(output)) notes.push(`${name} isn’t signed in here: a workspace’s commands have a home folder of their own, without the logins of the computer’s user. ${instead ?? 'Whoever holds this workspace can sign in in its terminal. Ask them with a question card, and never for a token or password in the chat.'}`);
-    if (!notes.length) return '';
-    return `\n[GitSpace sandbox]\n${notes.map(note => `- ${note}`).join('\n')}\n- Trying again won’t change this. Ask a person if the work needs it.\n`;
+    // Not something to ask a person about, so it comes without the advice below.
+    const again = typeof workspace.containers === 'object' && workspace.containers.renewed && /Cannot connect to the Docker daemon|error during connect|unexpected EOF|connection reset|broken pipe/iu.test(output)
+      ? '\n[GitSpace sandbox]\n- This project’s Docker was just started again, to run by this release’s rules. Its images and volumes are kept, and containers that ran are started again. Run the command again.\n' : '';
+    if (!notes.length) return again;
+    return `${again}\n[GitSpace sandbox]\n${notes.map(note => `- ${note}`).join('\n')}\n- Trying again won’t change this. Ask a person if the work needs it.\n`;
   }
 }
 

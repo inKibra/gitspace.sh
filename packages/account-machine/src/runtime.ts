@@ -345,7 +345,8 @@ export async function startMachineRuntime() {
         if (local) await cacheServiceOperation(serviceManager, local, { op: 'start', name });
       },
     },
-    checkouts: () => machineCheckouts().map(({ attachment, rootPath }) => ({ workspaceId: attachment.workspaceId, rootPath })),
+    checkouts: () => machineCheckouts().map(({ attachment, rootPath }) => ({ projectId: attachment.projectId, workspaceId: attachment.workspaceId, rootPath })),
+    engines,
     endBrowsers: async wanted => { await executorRuntime?.endBrowsers(wanted); },
     changed: () => { void releases.nudge(); },
   });
@@ -359,10 +360,11 @@ export async function startMachineRuntime() {
   const readCommandSettings = async () => {
     const read = await authority.getMachineCommands();
     if (!read) return;
-    const earlier = commands?.endEarlierAt;
+    const before = commands;
     commands = read;
     if (await applyCommandSandboxSetting(read.commandSandbox)) await sandboxChanged();
-    if (read.endEarlierAt !== earlier) renewal.endNow();
+    // Asked for since this process last read, not at some time before it started.
+    if (before && read.endEarlierAt !== before.endEarlierAt) renewal.endNow();
   };
   const rehydrateRoutes = (local: LocalAttachment) => rehydrateServiceRoutes(serviceManager, local)
     .catch((error: unknown) => console.error('[gitspace-services]', local.attachment.workspaceId, error));
@@ -612,7 +614,9 @@ export async function startMachineRuntime() {
   const allowed = setInterval(() => {
     void allowedCommandSandbox().then(changed => changed ? sandboxChanged() : undefined).catch((error: unknown) => console.error('[gitspace-sandbox]', error))
       // The same for `gitspace machine allow-docker`.
-      .then(() => engines.look()).then(changed => changed ? releases.nudge() : undefined).catch((error: unknown) => console.error('[gitspace-containers]', error));
+      .then(() => engines.look()).then(changed => changed ? releases.nudge() : undefined).catch((error: unknown) => console.error('[gitspace-containers]', error))
+      // What went on by older rules may have ended, or been started again.
+      .then(() => startupCommitted ? renewal.name() : undefined).catch((error: unknown) => console.error('[gitspace-sandbox]', error));
   }, 60_000);
 
   let stopping = false;

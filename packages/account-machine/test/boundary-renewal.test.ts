@@ -28,8 +28,8 @@ describe.skipIf(!full).each(['off', 'partial'] as const)('from %s to the whole s
   let changes = 0;
   const services = new WorkspaceServiceManager({ path: () => null, rootFiles: () => null, projectId: () => null, list: () => [], use: async () => {}, environmentRevision: async () => null, signedCallers: async () => null }, hub, 'machine', state, null, null, new HostedRoutesFake([{ id: 'machine', label: 'desk' }]).authority('machine'));
   const renewal = (momentMs: number) => new BoundaryRenewal({
-    environmentRoot: state, momentMs, terminals: hub, endBrowsers: async () => {}, changed: () => { changes += 1; },
-    checkouts: () => checkouts.map(local => ({ workspaceId: local.attachment.workspaceId, rootPath: local.rootPath })),
+    environmentRoot: state, momentMs, terminals: hub, endBrowsers: async () => {}, changed: () => { changes += 1; }, engines: { startedWith: async () => [], renew: async () => {} },
+    checkouts: () => checkouts.map(local => ({ projectId: local.attachment.projectId, workspaceId: local.attachment.workspaceId, rootPath: local.rootPath })),
     services: {
       start: async (workspaceId, name) => {
         started.push(name);

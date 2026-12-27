@@ -5,7 +5,7 @@
 import type { UserSettings } from '@gitspace/protocol';
 import type { FleetMachineDefinition } from '@gitspace/protocol/account-directory';
 import { cloudImageOperationActive, cloudImageOperationCancellable, type CloudImageState } from '@gitspace/protocol/cloud-image';
-import { commandSandboxDetail, commandSandboxLabel, commandSandboxWarns, containersDetail, homeCopiesDetail, reportedCommandSandbox, reportedContainers, reportedHomeCopies, reportedOutside, UPDATE_HOLD_LIMIT_MS } from '@gitspace/protocol/deployment';
+import { commandSandboxDetail, commandSandboxLabel, commandSandboxWarns, containersDetail, homeCopiesDetail, reportedCommandSandbox, reportedContainers, reportedHomeCopies, UPDATE_HOLD_LIMIT_MS } from '@gitspace/protocol/deployment';
 import { whyAccount } from '@gitspace/protocol/teams';
 import { Button, DropdownContent, DropdownMenu, DropdownTrigger, MenuItem, Select, SelectContent, SelectItem, SelectTrigger, Switch } from '@gitspace/ui';
 import { ChevronDown, Plus } from '@untitledui/icons';
@@ -13,7 +13,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { EmptyState, StatusDot } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
 import { machineRuns } from '../machine-runs.js';
-import { EarlierPrograms, ResourceGauge } from '../MachinesPage.js';
+import { EarlierPrograms, OlderPrograms, ResourceGauge } from '../MachinesPage.js';
 import { OutOfStepNotice } from '../OutOfStep.js';
 import { machineUpdate, UPDATE_WAITS, type MachineUpdate } from '../release.js';
 import { navigateProductUrl, SETTINGS_ITEM_PARAM, settingsForUrl } from '../routes.js';
@@ -226,6 +226,11 @@ function MachinePanel({ item, project, viewerId, manager, launches, teamImage, f
   const { id, label, owner } = machine;
   const [all, setAll] = useState(false);
   const cloud = machine.kind === 'sandbox';
+  const onIt = runs.map((run) => ({ id: run.projectId, name: run.project }));
+  const endEarlier = async () => {
+    const answer = await rpcClient.machine.endEarlierPrograms({ machineId: id });
+    if (answer.status === 'error') throw answer.error;
+  };
   const manages = manager || owner === viewerId;
   const theirs = owner !== undefined && owner !== viewerId;
   const operation = cloudImageOperationActive(image) ? image?.operation ?? null : null;
@@ -263,10 +268,7 @@ function MachinePanel({ item, project, viewerId, manager, launches, teamImage, f
     {warns ? <Callout warn={manages} title={`Command sandbox: ${commandSandboxLabel(sandbox, shared)}.`}>
       <span>{commandSandboxDetail(sandbox, shared, manager)}</span>
       {sandbox === 'restart' && cloud ? <span>For a cloud machine, that is Stop and then Start.</span> : null}
-      {sandbox === 'earlier' ? <EarlierPrograms outside={reportedOutside(features)} runs={runs} label={label} onEnd={manager ? async () => {
-        const answer = await rpcClient.machine.endEarlierPrograms({ machineId: id });
-        if (answer.status === 'error') throw answer.error;
-      } : null} /> : null}
+      {sandbox === 'earlier' ? <EarlierPrograms features={features} runs={runs} projects={onIt} label={label} onEnd={manager ? endEarlier : null} /> : null}
     </Callout> : null}
     <PanelSection title={`Workspaces${project === null ? '' : ` in ${project}`} · ${runs.length}`}>
       {runs.length ? <ul className="flex flex-col gap-1.5">{(all ? ordered : ordered.slice(0, folded)).map((run) => <li key={`${run.projectId}/${run.workspaceId ?? ''}`} className="flex flex-col gap-1">
@@ -291,6 +293,7 @@ function MachinePanel({ item, project, viewerId, manager, launches, teamImage, f
       <Summary rows={[['Now', commandSandboxLabel(sandbox, shared)],
         ['Setting', <span key="setting" className="flex flex-wrap items-center justify-between gap-2">{settings.value === null ? settings.error ?? 'Reading…' : setting === null ? 'Not chosen' : SANDBOX_SETTING[setting]}{manager && settings.value !== null ? <Button variant="tertiary" size="compact" aria-label="Change the command sandbox…" disabled={busy} onClick={() => flows.open({ kind: 'sandbox', machineId: id, now: setting, untried: sandbox === 'untried' })}>Change…</Button> : null}</span>]]} />
       {warns ? null : <Hint>{commandSandboxDetail(sandbox, shared, manager)}</Hint>}
+      {machine.state === 'online' && sandbox !== 'earlier' ? <OlderPrograms features={features} runs={runs} projects={onIt} label={label} onRenew={manager ? endEarlier : null} /> : null}
       {containers ? <Hint>{containersDetail(containers)}</Hint> : null}
       {copies ? <Hint>{homeCopiesDetail(copies)}</Hint> : null}
     </PanelSection>

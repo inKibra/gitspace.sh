@@ -13,7 +13,7 @@ import { connect } from 'node:net';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import type { ContainersReport } from '@gitspace/protocol/deployment';
-import { CommandSandbox, ContainedFiles, measureCommandSandbox, type SandboxWorkspace } from '@gitspace/supervisor';
+import { BoundaryStrengthSchema, CommandSandbox, ContainedFiles, measureCommandSandbox, type BoundaryStrength, type SandboxWorkspace } from '@gitspace/supervisor';
 import { containersReportFile } from './command-sandbox.js';
 import { containerSystem, installContainerPrograms, installedContainerPrograms, removeOldContainerPrograms, type ContainerPrograms, type ContainerSystem, type ExtraIds, type InstalledContainerPrograms } from './container-programs.js';
 
@@ -24,7 +24,11 @@ const IDLE_SECONDS = 15 * 60;
 /** How long after a failed download of a new version it is tried again. */
 const RETRY_MS = 30 * 60_000;
 
-const EngineSchema = z.object({ projectId: z.string().min(1), digest: z.string(), programs: z.string() });
+/** How long commands that lost the engine are told that it was started again. */
+const RENEWED_MS = 5 * 60_000;
+
+/** `strength`: the rules it was started by; absent from a release that kept none. */
+const EngineSchema = z.object({ projectId: z.string().min(1), digest: z.string(), programs: z.string(), strength: BoundaryStrengthSchema.optional() });
 type Engine = z.infer<typeof EngineSchema>;
 interface Ready { readonly programs: ContainerPrograms; readonly users: ExtraIds; readonly groups: ExtraIds }
 
@@ -59,6 +63,8 @@ export class ContainerEngines {
   private readonly turns = new Map<string, Promise<unknown>>();
   /** The folders each project's engine was last told of, and which folder stood there. */
   private readonly told = new Map<string, Map<string, string>>();
+  /** When each project's engine was last ended for older rules. */
+  private readonly renewed = new Map<string, number>();
 
   constructor(private readonly options: ContainerEnginesOptions) {}
 
@@ -78,7 +84,7 @@ export class ContainerEngines {
     const report = this.report;
     if (report !== 'ready' || !this.ready) return report === null ? undefined : 'setup';
     const { client, plugins } = this.ready.programs;
-    return { socket: join(this.folder(projectId), 'socket'), client, plugins };
+    return { socket: join(this.folder(projectId), 'socket'), client, plugins, renewed: Date.now() - (this.renewed.get(projectId) ?? 0) < RENEWED_MS };
   }
 
   /** Looks what the computer has now, and gets this build's versions of Docker's programs where only an earlier build's
@@ -138,7 +144,8 @@ export class ContainerEngines {
       `idle\t${this.options.idleSeconds ?? IDLE_SECONDS}`, `temp\t${temporary}`,
       ...SYSTEM.map(path => `read?\t${path}`), `read\t${ready.programs.engine}`, `read\t${launcher}`, `read\t${daemon}`, `write\t${storage}`,
     ];
-    const engine: Engine = { projectId, digest: createHash('sha256').update(JSON.stringify([settings, base])).digest('hex'), programs: ready.programs.root };
+    const strength = sandbox.strength ?? undefined;
+    const engine: Engine = { projectId, digest: createHash('sha256').update(JSON.stringify([settings, base, strength])).digest('hex'), programs: ready.programs.root, strength };
     const roots = await this.standing(projectId);
     let state = await ask(folder, 'status');
     // One that runs keeps what it started with, and with it its containers, until it has nothing to do.
@@ -189,6 +196,38 @@ export class ContainerEngines {
       if (entry?.isDirectory()) found.set(rootPath, `${entry.dev}:${entry.ino}`);
     }
     return found;
+  }
+
+  /** The engines here started by rules `which` picks (null: those of a release that kept none), and whether each runs or
+   * only waits for a request. */
+  async startedWith(which: (held: BoundaryStrength | null) => boolean): Promise<{ projectId: string; running: boolean }[]> {
+    const root = join(this.options.environmentRoot, 'engines'), found: { projectId: string; running: boolean }[] = [];
+    for (const name of await readdir(root).catch(() => [])) {
+      const engine = await readEngine(join(root, name));
+      if (!engine || engine.projectId === TRIED || !which(engine.strength ?? null)) continue;
+      // One that doesn't answer in time is there.
+      const state = await ask(join(root, name), 'status').catch(() => 'running');
+      if (state !== null) found.push({ projectId: engine.projectId, running: state === 'running' });
+    }
+    return found;
+  }
+
+  /** Ends the project's engine and has one ready that runs by the rules of now. Images, volumes and containers stay, and
+   * the containers that ran start again. */
+  renew(projectId: string): Promise<void> {
+    return this.turn(projectId, async () => {
+      const folder = this.folder(projectId), socket = join(folder, 'socket/docker.sock');
+      const failed = (error: unknown) => { console.error('[gitspace-containers]', projectId, message(error)); };
+      const ran = await ask(folder, 'status') === 'running'
+        ? await askDocker(socket, 'GET', '/containers/json', AbortSignal.timeout(20_000)).then(listed => ContainerListSchema.parse(listed)).catch((error: unknown) => { failed(error); return []; }) : [];
+      await ask(folder, 'stop');
+      this.told.delete(projectId);
+      if (!this.options.checkouts()?.some(checkout => checkout.open && checkout.projectId === projectId)) return;
+      this.renewed.set(projectId, Date.now());
+      await this.prepare(projectId);
+      // Listed newest first; one may need another that is older.
+      for (const { Id } of ran.toReversed()) await askDocker(socket, 'POST', `/containers/${Id}/start`, AbortSignal.timeout(120_000)).catch(failed);
+    });
   }
 
   /** Ends the engines of projects with no workspace open here, containers included. Their images and volumes stay. */
@@ -276,25 +315,27 @@ async function replace(path: string, text: string): Promise<void> {
   await rename(`${path}.next`, path);
 }
 
+/** Asks the engine itself. What is gone already, or done already, is no error. */
+async function askDocker(socket: string, method: 'GET' | 'POST' | 'DELETE', path: string, signal: AbortSignal): Promise<unknown> {
+  const response = await fetch(`http://docker${path}`, { method, unix: socket, signal });
+  const text = await response.text();
+  if (!response.ok && ![304, 404, 409].includes(response.status)) throw new Error(`Docker answered HTTP ${response.status}: ${text.slice(0, 200)}`);
+  return method === 'GET' ? JSON.parse(text) : null;
+}
+
 /** Deletes the containers Compose made from a file in `rootPath`, and the volumes and networks of their Compose projects
  * that no other checkout's containers use. */
 async function removeComposed(socket: string, rootPath: string): Promise<void> {
   const signal = AbortSignal.timeout(120_000);
-  const call = async (method: 'GET' | 'DELETE', path: string): Promise<unknown> => {
-    const response = await fetch(`http://docker${path}`, { method, unix: socket, signal });
-    const text = await response.text();
-    if (!response.ok && response.status !== 404 && response.status !== 409) throw new Error(`Docker answered HTTP ${response.status}: ${text.slice(0, 200)}`);
-    return method === 'GET' ? JSON.parse(text) : null;
-  };
-  const containers = ContainerListSchema.parse(await call('GET', '/containers/json?all=1'));
+  const containers = ContainerListSchema.parse(await askDocker(socket, 'GET', '/containers/json?all=1', signal));
   const own = containers.filter(({ Labels }) => { const folder = Labels?.[COMPOSE_FOLDER]; return folder === rootPath || folder?.startsWith(`${rootPath}/`); });
   const names = new Set(own.flatMap(({ Labels }) => Labels?.[COMPOSE_PROJECT] ?? []));
-  for (const { Id } of own) await call('DELETE', `/containers/${Id}?force=1&v=1`);
+  for (const { Id } of own) await askDocker(socket, 'DELETE', `/containers/${Id}?force=1&v=1`, signal);
   for (const name of names) {
     if (containers.some(container => !own.includes(container) && container.Labels?.[COMPOSE_PROJECT] === name)) continue;
     const filters = `filters=${encodeURIComponent(JSON.stringify({ label: [`${COMPOSE_PROJECT}=${name}`] }))}`;
-    for (const { Name } of VolumeListSchema.parse(await call('GET', `/volumes?${filters}`)).Volumes ?? []) await call('DELETE', `/volumes/${Name}`);
-    for (const { Id } of NetworkListSchema.parse(await call('GET', `/networks?${filters}`))) await call('DELETE', `/networks/${Id}`);
+    for (const { Name } of VolumeListSchema.parse(await askDocker(socket, 'GET', `/volumes?${filters}`, signal)).Volumes ?? []) await askDocker(socket, 'DELETE', `/volumes/${Name}`, signal);
+    for (const { Id } of NetworkListSchema.parse(await askDocker(socket, 'GET', `/networks?${filters}`, signal))) await askDocker(socket, 'DELETE', `/networks/${Id}`, signal);
   }
 }
 

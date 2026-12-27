@@ -354,8 +354,8 @@ export const MACHINE_FEATURES: readonly string[] = ['repositories', COMMIT_ATTRI
  * - `refused`: the computer can't apply the whole of it, and the machine is set to refuse commands without that;
  * - `lost`: the computer applied one before, or could if GitSpace were started elsewhere, and can't now: commands are
  *   refused until it can again or an Owner or Admin turns it off.
- * - `earlier`: programs it started before its sandbox applied, or kept less in, still run outside; it is ending them
- *   (`reportedOutside`);
+ * - `earlier`: programs it started before its sandbox applied, or by rules that keep in less, still run; it is ending
+ *   them (`reportedOutside`, `reportedDocker`);
  * - `restart`: `full`, but it ran without a sandbox since the computer started: what was made then to go unnoticed can
  *   still run outside.
  * The machine reports it in `features` as `command-sandbox:<value>`, after its build's `MACHINE_FEATURES`. */
@@ -378,22 +378,40 @@ export function reportedCommandSandbox(features: readonly string[]): CommandSand
   for (const feature of features) if (feature.startsWith(COMMAND_SANDBOX_FEATURE)) return parseCommandSandbox(feature.slice(COMMAND_SANDBOX_FEATURE.length));
   return null;
 }
-const OUTSIDE_FEATURE = 'outside:';
-/** How many workspaces a machine names whose programs still run outside. */
-export const OUTSIDE_NAMED_MAX = 12;
-/** Beside `command-sandbox:earlier`: how many programs of a workspace still run outside. Null for an id too long to
- * report. */
-export function outsideFeature(workspaceId: string, programs: number): string | null {
-  const feature = `${OUTSIDE_FEATURE}${workspaceId}=${programs}`;
-  return feature.length <= 64 ? feature : null;
+/** How many workspaces' programs and projects' Docker a machine names, of those outside or, when there are none, of those
+ * by older rules: its features have an end. */
+export const PROGRAMS_NAMED_MAX = 12;
+/** `<kind>:<id><counts>`. An id too long to report is `?`, which nothing is named. */
+function programsFeature(kind: string, id: string, counts = ''): string {
+  const feature = `${kind}:${id}${counts}`;
+  return feature.length <= 64 ? feature : `${kind}:?${counts}`;
 }
-/** How many programs of a workspace a machine still runs outside its sandbox. */
+/** How many programs of a workspace a machine still runs outside its sandbox, or by rules that keep in less. */
 export interface WorkspaceOutside { workspaceId: string; programs: number }
+/** Beside `command-sandbox:earlier`. */
+export function outsideFeature({ workspaceId, programs }: WorkspaceOutside): string { return programsFeature('outside', workspaceId, `=${programs}`); }
 export function reportedOutside(features: readonly string[]): WorkspaceOutside[] {
   return features.flatMap(feature => {
     const [, workspaceId, programs] = /^outside:(.+)=(\d+)$/u.exec(feature) ?? [];
     return workspaceId === undefined ? [] : [{ workspaceId, programs: Number(programs) }];
   });
+}
+/** What of a workspace goes on by the rules of an earlier release, which keep in as much: services, terminals, and other
+ * programs an agent started. */
+export interface WorkspaceOlder { workspaceId: string; services: number; terminals: number; others: number }
+export function olderFeature({ workspaceId, services, terminals, others }: WorkspaceOlder): string { return programsFeature('older', workspaceId, `=${services}.${terminals}.${others}`); }
+export function reportedOlder(features: readonly string[]): WorkspaceOlder[] {
+  return features.flatMap(feature => {
+    const [, workspaceId, services, terminals, others] = /^older:(.+)=(\d+)\.(\d+)\.(\d+)$/u.exec(feature) ?? [];
+    return workspaceId === undefined ? [] : [{ workspaceId, services: Number(services), terminals: Number(terminals), others: Number(others) }];
+  });
+}
+/** The same of projects' Docker. */
+export function outsideDockerFeature(projectId: string): string { return programsFeature('outside-docker', projectId); }
+export function olderDockerFeature(projectId: string): string { return programsFeature('older-docker', projectId); }
+/** The projects whose Docker is `outside`, or `older`. */
+export function reportedDocker(features: readonly string[], kind: 'outside' | 'older'): string[] {
+  return features.flatMap(feature => feature.startsWith(`${kind}-docker:`) ? [feature.slice(kind.length + '-docker:'.length)] : []);
 }
 /** A command sandbox as a person reads it. `shared`: on a team machine, where any project's work can run. */
 export function commandSandboxLabel(sandbox: CommandSandboxReport | null, shared = false): string {
@@ -425,7 +443,7 @@ export function commandSandboxDetail(sandbox: CommandSandboxReport | null, share
     case 'off': return 'An Owner or Admin turned the sandbox off: commands in any workspace can read and change every project, login and key here.';
     case 'refused': return `This computer can’t apply the whole sandbox, and an Owner or Admin set it to run no commands without it. On Ubuntu this may allow it, run there once by an administrator of the computer: ${ALLOW_FULL_SANDBOX}`;
     case 'lost': return 'This computer can keep projects apart, but not as GitSpace runs now, so it runs no commands. Restart GitSpace there from an ordinary terminal, not from inside another sandbox. If a system update changed it, an Owner or Admin can turn the sandbox off.';
-    case 'earlier': return 'New commands run in the sandbox. Programs GitSpace started before it applied still run outside, where they can reach other projects. GitSpace ends them once running commands are done, within a minute, and starts declared services again inside.';
+    case 'earlier': return 'New commands run in the sandbox. Programs GitSpace started before it applied, or before it got stricter, still run without that and may reach other projects. GitSpace ends them once running commands are done, within a minute, and starts declared services and projects’ Docker again.';
     case 'restart': return `Commands run in the whole sandbox. This machine ran without one since the computer last started, and a program somebody hid then could still run outside. Restarting the computer ends it (WSL: run wsl --shutdown in Windows).${short}`;
   }
 }

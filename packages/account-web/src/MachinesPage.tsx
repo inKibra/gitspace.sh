@@ -1,6 +1,6 @@
 import type { DeploymentStatusView } from '@gitspace/protocol';
 import type { FleetMachineDefinition } from '@gitspace/protocol/account-directory';
-import { commandSandboxDetail, commandSandboxLabel, commandSandboxWarns, homeCopiesDetail, reportedCommandSandbox, reportedHomeCopies, reportedOutside, type WorkspaceOutside } from '@gitspace/protocol/deployment';
+import { commandSandboxDetail, commandSandboxLabel, commandSandboxWarns, homeCopiesDetail, reportedCommandSandbox, reportedDocker, reportedHomeCopies, reportedOlder, reportedOutside } from '@gitspace/protocol/deployment';
 import { Badge, Button, Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@gitspace/ui';
 import { Monitor01, Server01, Settings01 } from '@untitledui/icons';
 import { Fragment, useState, type ReactElement, type ReactNode } from 'react';
@@ -97,18 +97,46 @@ function MachineWorkspaces({ machine, runs, onOpen }: { machine: string; runs: r
   </>;
 }
 
-/** What a machine still runs outside its sandbox, by workspace. One the viewer doesn't see is counted, not named. */
-export function EarlierPrograms({ outside, runs, onEnd, label }: { outside: readonly WorkspaceOutside[]; runs: readonly MachineRun[]; onEnd: (() => Promise<void>) | null; label: string }) {
+interface ProgramNames { features: readonly string[]; runs: readonly MachineRun[]; projects: readonly { id: string; name: string }[] }
+const workspaceName = (runs: ProgramNames['runs'], id: string) => runs.find((run) => (run.workspaceId ?? run.projectId) === id)?.name ?? 'another workspace';
+const dockerOf = ({ features, projects }: ProgramNames, kind: 'outside' | 'older') => reportedDocker(features, kind).map((id) => `the Docker of ${projects.find((project) => project.id === id)?.name ?? 'another project'}`);
+const counted = (count: number, one: string) => count === 0 ? [] : [`${count} ${one}${count === 1 ? '' : 's'}`];
+
+/** Asks a machine once, and says that it was asked or why not. */
+function AskMachine({ ask, label, idle, asked }: { ask(): Promise<void>; label: string; idle: string; asked: string }) {
   const [state, setState] = useState<'idle' | 'asking' | 'asked'>('idle');
   const [error, setError] = useState<string | null>(null);
-  const end = async () => {
+  const send = async () => {
     setState('asking');
-    try { await onEnd?.(); setState('asked'); setError(null); } catch (cause) { setState('idle'); setError(cause instanceof Error ? cause.message : String(cause)); }
+    try { await ask(); setState('asked'); setError(null); } catch (cause) { setState('idle'); setError(cause instanceof Error ? cause.message : String(cause)); }
   };
-  return <div data-earlier-programs="" className="flex flex-col items-start gap-1">
-    {outside.length ? <span className="text-foreground">Still outside: {outside.map(({ workspaceId, programs }) => `${programs} ${programs === 1 ? 'program' : 'programs'} of ${runs.find((run) => (run.workspaceId ?? run.projectId) === workspaceId)?.name ?? 'another workspace'}`).join(', ')}</span> : null}
-    {onEnd ? <Button variant="secondary" size="compact" aria-label={`End them now on ${label}`} disabled={state !== 'idle'} loading={state === 'asking'} onClick={() => void end()}>{state === 'asked' ? 'Ending them' : 'End them now'}</Button> : null}
+  return <>
+    <Button variant="secondary" size="compact" aria-label={`${idle} on ${label}`} disabled={state !== 'idle'} loading={state === 'asking'} onClick={() => void send()}>{state === 'asked' ? asked : idle}</Button>
     {error ? <span role="alert" className="text-destructive">{error}</span> : null}
+  </>;
+}
+
+/** What a machine still runs outside its sandbox, or by rules that keep in less, and is ending. What the viewer doesn't
+ * see is counted, not named. */
+export function EarlierPrograms({ onEnd, label, ...names }: ProgramNames & { onEnd: (() => Promise<void>) | null; label: string }) {
+  const outside = [...reportedOutside(names.features).map(({ workspaceId, programs }) => `${programs} ${programs === 1 ? 'program' : 'programs'} of ${workspaceName(names.runs, workspaceId)}`), ...dockerOf(names, 'outside')];
+  return <div data-earlier-programs="" className="flex flex-col items-start gap-1">
+    {outside.length ? <span className="text-foreground">Still outside: {outside.join(', ')}</span> : null}
+    {onEnd ? <AskMachine ask={onEnd} label={label} idle="End them now" asked="Ending them" /> : null}
+  </div>;
+}
+
+/** What goes on by the sandbox rules of an earlier release, which keep in as much, and how to renew it. */
+export function OlderPrograms({ onRenew, label, ...names }: ProgramNames & { onRenew: (() => Promise<void>) | null; label: string }) {
+  const older = [...reportedOlder(names.features).map(({ workspaceId, services, terminals, others }) => `${[...counted(services, 'service'), ...counted(terminals, 'terminal'), ...counted(others, 'other program')].join(', ')} of ${workspaceName(names.runs, workspaceId)}`), ...dockerOf(names, 'older')];
+  if (!older.length) return null;
+  return <div data-older-programs="" className="flex flex-col items-start gap-1">
+    <span className="text-foreground">Started by an earlier release’s sandbox rules: {older.join('; ')}.</span>
+    <span className="text-muted-foreground">They are in a sandbox too, and go on until someone starts them again: restart the services, and open new terminals. A project’s Docker starts anew 15 minutes after its last container stopped. What a database in it stores is kept.</span>
+    {onRenew ? <>
+      <span className="text-muted-foreground">Or renew all of it now: this ends the terminals and other programs, and starts the services and Docker’s containers again.</span>
+      <AskMachine ask={onRenew} label={label} idle="Renew them now" asked="Renewing them" />
+    </> : null}
   </div>;
 }
 
@@ -159,7 +187,8 @@ export function MachinesPage({ machines, placements, workspaces, projects, serve
                     {machine.error ? <span role="alert" className="text-destructive">{machine.error}</span> : null}
                     <span role={release.tone === 'warning' ? 'alert' : undefined} className={release.tone === 'warning' ? 'text-warning' : 'text-muted-foreground'}>{release.text}</span>
                     <span role={commandSandboxWarns(sandbox, shared) ? 'alert' : undefined} className={commandSandboxWarns(sandbox, shared) ? 'text-warning' : 'text-muted-foreground'}>Command sandbox: {commandSandboxLabel(sandbox, shared)}. {commandSandboxDetail(sandbox, shared)}{sandbox === 'restricted' ? <> <a className="underline" href="https://docs.gitspace.sh/security/remote-access#the-whole-sandbox-on-ubuntu" target="_blank" rel="noreferrer">What that does</a></> : null}</span>
-                    {sandbox === 'earlier' ? <EarlierPrograms outside={reportedOutside(features)} runs={placed} onEnd={onEndEarlier && isOnline ? () => onEndEarlier(machine.id) : null} label={machine.label} /> : null}
+                    {sandbox === 'earlier' ? <EarlierPrograms features={features} runs={placed} projects={projects} onEnd={onEndEarlier && isOnline ? () => onEndEarlier(machine.id) : null} label={machine.label} />
+                      : isOnline ? <OlderPrograms features={features} runs={placed} projects={projects} onRenew={onEndEarlier ? () => onEndEarlier(machine.id) : null} label={machine.label} /> : null}
                     {copies ? <span data-home-copies={copies} className="text-muted-foreground">{homeCopiesDetail(copies)}{copies === 'full' ? <> <a className="underline" href="https://docs.gitspace.sh/environment#instant-copies" target="_blank" rel="noreferrer">How to set that up</a></> : null}</span> : null}
                     {telemetry ? <div data-machine-telemetry="" className="my-1.5 flex flex-col gap-2 rounded-lg bg-surface-2 p-2.5 shadow-[inset_0_0_0_1px_var(--border)]">
                       <div className="grid grid-cols-3 gap-2.5">

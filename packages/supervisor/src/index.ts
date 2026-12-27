@@ -1,8 +1,9 @@
 export { daemonClientForProject, gitSpaceClientFor, closeDaemonClients, hasLiveBroker, stopProjectBrokers, DaemonBrokerClient } from './client.js';
 export { ContainedFiles, ContainedPathError, type ContainedContent } from './contained-files.js';
 export type { ContainedWatcher } from './inotify.js';
-export { BoundaryStrengthSchema, CommandSandbox, CommandSandboxRefusal, SandboxMeasurementSchema, commandSandbox, configureCommandSandbox, confinedCommand, gitScratchRoot, isBehind, measureCommandSandbox, sandboxLevel, type BoundaryStrength, type CommandSandboxOptions, type SandboxGrant, type SandboxLevel, type SandboxMeasurement, type SandboxSetting, type SandboxWorkspace } from './command-sandbox.js';
-export { brokersBehind, endBroker, endPrograms, noteEnded, programsLeft, whyEnded, type BrokerBehind, type ProgramLeft } from './earlier.js';
+export { BoundaryStrengthSchema, CommandSandbox, CommandSandboxRefusal, SandboxMeasurementSchema, commandSandbox, configureCommandSandbox, confinedCommand, gitScratchRoot, hasOtherRules, isBehind, measureCommandSandbox, sandboxLevel, type BoundaryStrength, type CommandSandboxOptions, type SandboxGrant, type SandboxLevel, type SandboxMeasurement, type SandboxSetting, type SandboxWorkspace } from './command-sandbox.js';
+export { RULES_BUILD, TIGHTENED } from './rules.js';
+export { brokersWith, endBroker, endPrograms, noteEnded, programsLeft, whyEnded, type EarlierBroker, type ProgramLeft } from './earlier.js';
 export { checkoutGit, checkoutProgram, gitCommandName, gitOutput, GitScratch, hardenedGitEnvironment, inheritedCommandEnvironment, ownGit, withGitConfig, type GitInput, type GitOptions, type GitProcess } from './git.js';
 export { launcherProfile } from './launcher-profile.js';
 export { computerStart, getDaemonRuntimeDir, processIdentity, sameProcess, supervisorHome } from './process-identity.js';

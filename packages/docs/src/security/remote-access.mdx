@@ -156,15 +156,26 @@ On a machine without a sandbox, a tool you sign in to is signed in for the whole
 
 ### When the sandbox starts to apply
 
-A program started before the sandbox applied runs outside it. So when a machine gets a release that brings or tightens the sandbox, when someone turns it on, or when a computer is allowed the whole of it, GitSpace ends what it started for workspaces on that machine:
+A program started before the sandbox applied runs outside it, and one started before a release closed a hole in the sandbox still has that hole. So when a machine gets a release that brings the sandbox or closes a hole in it, when someone turns it on, or when a computer is allowed the whole of it, GitSpace ends what it started for workspaces on that machine:
 
 - Running commands and open terminals get up to a minute. A terminal says so above its screen. Save what is open in an editor there.
-- Declared services start again, inside.
+- Declared services start again, inside. So does a [project's Docker](#docker-for-each-project), with the containers that ran in it. Images, volumes and what a database stored are kept.
 - Terminals, processes an agent or a person started, and programs a command left running stay ended. A closed terminal keeps its last screen, with why it closed, until you dismiss it or the machine restarts. The agent is told why a command or process of its ended.
 
 Your own programs on the computer are left alone, and so is what approved machine setup started. One exception: releases without the sandbox did not mark what setup started, so the first update from one ends that too. Run the setup again.
 
-Until all of it is gone the label says **Not everything is inside yet** and how many programs of which workspace still run. Owners and Admins can press **End them now**.
+Until all of it is gone the label says **Not everything is inside yet** and names how many programs of which workspace, and which projects' Docker, still run. Owners and Admins can press **End them now**.
+
+### After an update with other rules
+
+Most updates change the sandbox's rules without closing a hole in them. What runs then goes on, in the sandbox it was started in, and new commands get the new rules. The machine's panel names what is left under **Started by an earlier release's sandbox rules**. Nothing has to be done. To renew it:
+
+- **Services:** restart them.
+- **Terminals and what an agent started:** end them and start them again.
+- **A project's Docker:** it starts anew 15 minutes after its last container stopped.
+- **All of it at once:** Owners and Admins press **Renew them now**. Services and Docker's containers start again; terminals and other programs end.
+
+A container that starts again keeps its files, and a database keeps what it stored. When a release does close a hole, GitSpace ends all of it by itself, as described above.
 
 A program somebody made to go unnoticed can survive that. Restarting the computer ends it. So after a time without a sandbox (an earlier release, or the setting **off**) the label says **Full once this computer restarts**, and **Full** after the restart. Restart it when it suits the people who work there: on Windows with WSL run `wsl --shutdown` in Windows, and for a cloud machine press **Stop**, then **Start**. Commands run in the sandbox meanwhile. What somebody planted on the computer before it had a sandbox, such as a line in a shell profile or a cron job, isn't undone by any of this.
 

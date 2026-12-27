@@ -119,13 +119,13 @@ it('says what still runs outside a machine’s sandbox, by workspace, and lets O
   const onEndEarlier = vi.fn<NonNullable<MachinesPageProps['onEndEarlier']>>().mockRejectedValueOnce(new Error('The machine did not answer')).mockResolvedValue(undefined);
   const show = (end: MachinesPageProps['onEndEarlier']) => act(() => root.render(<MachinesPage servers={[]} viewerId={null} people={[]} placements={[]} projects={[{ id: 'bakery', name: 'Riverbend Bakery' }]}
     workspaces={[{ id: 'menu', projectId: 'bakery', name: 'New menu', attachedMachineIds: ['desk'] }]} machines={[machine('desk', 'Linux desk', 'online', 'physical')]}
-    deployment={{ ...deploymentStatusFixture, machineFeatures: { desk: ['command-sandbox:earlier', 'outside:menu=2', 'outside:unseen=1'] } }}
+    deployment={{ ...deploymentStatusFixture, machineFeatures: { desk: ['command-sandbox:earlier', 'outside:menu=2', 'outside:unseen=1', 'outside-docker:bakery'] } }}
     error={null} onOpenWorkspace={vi.fn()} onConfigure={vi.fn()} onEndEarlier={end} />));
   const button = () => container.querySelector<HTMLButtonElement>('button[aria-label="End them now on Linux desk"]');
   await show(undefined);
   expect(container.querySelector('[data-machine="desk"] [role="alert"]')?.textContent).toContain('Command sandbox: Not everything is inside yet.');
   // A workspace the viewer doesn't see is counted, not named.
-  expect(container.querySelector('[data-earlier-programs]')?.textContent).toBe('Still outside: 2 programs of New menu, 1 program of another workspace');
+  expect(container.querySelector('[data-earlier-programs]')?.textContent).toBe('Still outside: 2 programs of New menu, 1 program of another workspace, the Docker of Riverbend Bakery');
   expect(button()).toBeNull();
   await show(onEndEarlier);
   await act(async () => button()?.click());
@@ -133,6 +133,23 @@ it('says what still runs outside a machine’s sandbox, by workspace, and lets O
   await act(async () => button()?.click());
   expect(onEndEarlier).toHaveBeenLastCalledWith('desk');
   expect([button()?.textContent, button()?.disabled]).toEqual(['Ending them', true]);
+});
+
+it('names what goes on by an earlier release’s sandbox rules, how to renew it, and renews it when asked', async () => {
+  const renew = vi.fn<NonNullable<MachinesPageProps['onEndEarlier']>>().mockResolvedValue(undefined);
+  const show = (features: string[], end: MachinesPageProps['onEndEarlier']) => act(() => root.render(<MachinesPage servers={[]} viewerId={null} people={[]} placements={[]} projects={[{ id: 'bakery', name: 'Riverbend Bakery' }]}
+    workspaces={[{ id: 'menu', projectId: 'bakery', name: 'New menu', attachedMachineIds: ['desk'] }]} machines={[machine('desk', 'Linux desk', 'online', 'physical')]}
+    deployment={{ ...deploymentStatusFixture, machineFeatures: { desk: ['command-sandbox:full', ...features] } }} error={null} onOpenWorkspace={vi.fn()} onConfigure={vi.fn()} onEndEarlier={end} />));
+  const older = () => container.querySelector('[data-older-programs]');
+  await show([], renew);
+  expect(older()).toBeNull();
+  await show(['older:menu=2.1.0', 'older:?=0.0.1', 'older-docker:bakery', 'older-docker:unseen'], undefined);
+  expect(older()?.textContent).toContain('rules: 2 services, 1 terminal of New menu; 1 other program of another workspace; the Docker of Riverbend Bakery; the Docker of another project.');
+  expect(older()?.textContent).toContain('What a database in it stores is kept.');
+  expect(older()?.querySelector('button')).toBeNull();
+  await show(['older:menu=2.1.0'], renew);
+  await act(async () => older()?.querySelector('button')?.click());
+  expect(renew).toHaveBeenCalledWith('desk');
 });
 
 it('says whether a machine copies project homes instantly or slowly, and how to make them instant', async () => {

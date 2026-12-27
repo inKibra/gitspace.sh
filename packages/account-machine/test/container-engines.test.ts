@@ -7,7 +7,11 @@ import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { ContainedFiles, sandboxLevel } from '@gitspace/supervisor';
+import { z } from 'zod';
+import { brokersWith, closeDaemonClients, ContainedFiles, daemonClientForProject, sandboxLevel, supervisorHome, type BoundaryStrength } from '@gitspace/supervisor';
+import { reportedDocker } from '@gitspace/protocol/deployment';
+import { BoundaryRenewal } from '../src/boundary-renewal.js';
+import { allInside, reportedMachineFeatures } from '../src/command-sandbox.js';
 import { ContainerEngines } from '../src/container-engines.js';
 import { containerSystem, installContainerPrograms, type ContainerPrograms } from '../src/container-programs.js';
 import { applicable, attachment, boundaryFixture, HOLD_NAMESPACES, measured, removeBoundaryFixtures, TAKE_LEASE } from './boundary-fixture.js';
@@ -209,6 +213,67 @@ describe.skipIf(!possible || !required)('a project’s container engine', () => 
     await engines.look();
     expect(await docker('compose', 'up', '-d')).toMatchObject({ code: 0 });
     expect(await eventually(async () => await ask('GET bread') === '$1\r\n7\r\n')).toBe(true);
+  }, 8 * MINUTES);
+
+  test('one an earlier release’s rules started goes on or is ended, as they need, and its database and a declared service come back', async () => {
+    const { strength } = sandbox, started: string[] = [], file = join(await engineFolder('riverbend-bakery'), 'engine.json');
+    if (!strength) throw new Error('No boundary applies');
+    expect((await docker('run', '-d', '--name', 'till', '-v', 'till:/data', REDIS)).code).toBe(0);
+    const asked = (...argv: string[]) => docker('exec', 'till', 'redis-cli', ...argv).then(({ output }) => output.trim());
+    await eventually(async () => await asked('ping') === 'PONG');
+    expect([await asked('set', 'bread', 'rye'), await asked('save')]).toEqual(['OK', 'OK']);
+    const since = () => docker('inspect', '-f', '{{.Id}} {{.State.StartedAt}}', 'till').then(({ output }) => output.trim().split(' '));
+    const record = async (path: string, by: BoundaryStrength) => writeFile(path, JSON.stringify({ ...z.record(z.string(), z.unknown()).parse(JSON.parse(await readFile(path, 'utf8'))), strength: by }));
+    const renewal = new BoundaryRenewal({
+      environmentRoot: state, engines, terminals: { announceEnding: () => {}, keepLast: async () => {} }, endBrowsers: async () => {}, changed: () => {},
+      checkouts: () => checkouts.map(({ attachment: { projectId, workspaceId }, rootPath }) => ({ projectId, workspaceId, rootPath })),
+      // A service that needs the database: it is there again before the service starts.
+      services: { start: async (_workspaceId, name) => { started.push(`${name} finds ${await asked('get', 'bread')}`); }, startAttached: async () => {} },
+    });
+    /** The engine and a declared service, as a release with the rules of `by` left them. */
+    const leftBy = async (by: BoundaryStrength) => {
+      const broker = await daemonClientForProject(storefront.rootPath);
+      await broker.request({ op: 'start', owner: 'gitspace:storefront:service:shop', spec: { name: 'gitspace-svc-storefront-shop', application: '/bin/sleep', args: ['600'], cwd: storefront.rootPath, env: { PATH: '/usr/bin:/bin' }, inheritEnv: false, pty: false, restart: 'no', persist: true, detached: false } });
+      for (const name of await readdir(supervisorHome())) if (await readFile(join(supervisorHome(), name, 'broker.json'), 'utf8').then(text => text.includes(storefront.rootPath), () => false)) await record(join(supervisorHome(), name, 'broker.json'), by);
+      await closeDaemonClients();
+      await record(file, by);
+    };
+    const docks = (kind: 'outside' | 'older') => reportedDocker(reportedMachineFeatures(), kind);
+
+    // Rules that keep in as much: both go on and are named, until someone asks for the new ones.
+    const before = await since();
+    await leftBy({ ...strength, build: 'an earlier release' });
+    await allInside(strength);
+    await renewal.run();
+    expect([await since(), docks('older'), started]).toEqual([before, ['riverbend-bakery'], []]);
+    renewal.endNow();
+    await renewal.run();
+    const renewed = await since();
+    expect([renewed[0], docks('older'), started]).toEqual([before[0], [], ['shop finds rye']]);
+    expect(renewed[1]).not.toBe(before[1]);
+
+    // Rules that keep in less: ended once the command at work with the database is done, without anybody asking.
+    await leftBy({ level: 'full', rules: strength.rules - 1, build: 'an earlier release' });
+    await allInside({ level: 'full', rules: strength.rules - 1, build: 'an earlier release' });
+    const working = bash('docker exec till redis-cli get bread; while [ ! -f finish ]; do sleep 0.1; done; docker exec till redis-cli get bread');
+    await closeDaemonClients();
+    await eventually(async () => (await brokersWith(() => true)).some(({ live }) => live.some(({ name }) => name.startsWith('exec-'))));
+    for (const { directory } of await brokersWith(() => true)) await record(join(directory, 'broker.json'), { level: 'full', rules: strength.rules - 1, build: 'an earlier release' });
+    const ending = renewal.run();
+    await eventually(async () => docks('outside').length > 0);
+    await Bun.sleep(1_500);
+    expect([await since(), docks('outside')]).toEqual([renewed, ['riverbend-bakery']]);
+    await writeFile(join(storefront.rootPath, 'finish'), '');
+    expect(await working).toBe('Exit code: 0\nrye\nrye\n');
+    await ending;
+    const last = await since();
+    expect([last[0], await asked('get', 'bread'), started, docks('outside'), docks('older')]).toEqual([before[0], 'rye', ['shop finds rye', 'shop finds rye'], [], []]);
+    expect(last[1]).not.toBe(renewed[1]);
+    expect(await bash('echo "error during connect: unexpected EOF"; false')).toContain('This project’s Docker was just started again');
+    renewal.stop();
+    await docker('rm', '-f', '-v', 'till');
+    await docker('volume', 'rm', 'till');
+    await rm(join(storefront.rootPath, 'finish'));
   }, 8 * MINUTES);
 
   test('a checkout that goes takes its Compose containers and volumes along, and files of a container’s users can be deleted', async () => {
