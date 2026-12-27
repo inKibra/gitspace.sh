@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import { copyNegotiation, NEGOTIATION_WINDOW, readAdvertisedRefs, SnapshotObjects, transferCommit, writeArtifactsSnapshot, type ArtifactsFetch, type GitHttpAuth, type RuntimeGitCheckpoint } from '../src/artifacts-snapshot.js';
 import { ArtifactsCodeStore, artifactsWorkspaceRepository, projectCode } from '../src/artifacts.js';
 import { MARKER_SCAN_PATHS, planSnapshotMerge } from '../src/artifacts-merge.js';
+import type { SaveSteps } from '../src/save-times.js';
 import { artifactsPushRefusal, artifactsPushSize, GitLfsSnapshotSchema, streamBytes } from '@gitspace/protocol-workspace';
 
 const text = new TextEncoder();
@@ -312,6 +313,41 @@ for (const empty of [false, true]) test(`initial checkpoint distinguishes ${empt
       expect(new TextDecoder().decode((await git.readBlob({ fs, dir: f.dir, oid: written.value.worktreeCommit, filepath: 'cloud.txt' })).blob)).toBe('before machine');
       expect(await git.listBranches({ fs, dir: f.dir })).toEqual([]);
     }
+  } finally { request.mockRestore(); await f.close(); }
+});
+
+test('a tool\'s write and a machine\'s snapshot ask Artifacts for nothing outside their clock, and name each step', async () => {
+  const f = await fixture();
+  let timed = 0;
+  const asked: string[] = [], untimed: string[] = [];
+  const ask = (what: string) => { asked.push(what); if (!timed) untimed.push(what); };
+  const request = spyOn(globalThis, 'fetch').mockImplementation(Object.assign((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => { ask('push'); return f.request(String(input), init); }, { preconnect: fetch.preconnect }));
+  const unsupported = async (): Promise<never> => { throw new Error('Unexpected repository operation'); };
+  const repo: ArtifactsRepo = {
+    ...f.repo, listTokens: unsupported, readBlob: unsupported, readFile: unsupported, fork: unsupported,
+    readCommit: oid => { ask('readCommit'); return f.repo.readCommit(oid); },
+    readTree: oid => { ask('readTree'); return f.repo.readTree(oid); },
+    info: () => { ask('info'); return f.repo.info(); },
+    createToken: () => { ask('createToken'); return f.repo.createToken(); },
+    revokeToken: () => { ask('revokeToken'); return f.repo.revokeToken(); },
+    [Symbol.dispose]() { ask('dispose'); },
+  };
+  const code = new ArtifactsCodeStore({ get: async () => { ask('open'); return repo; }, create: unsupported, import: unsupported, delete: unsupported, list: unsupported });
+  const steps: string[] = [];
+  const save: SaveSteps = {
+    mark: step => { steps.push(step); },
+    waiting: async call => { timed++; try { return await call(); } finally { timed--; } },
+  };
+  try {
+    const written = await code.writeSnapshot({ repository: 'fixture', workspaceId: 'new-workspace', previous: f.previous, mutations: [{ path: 'cloud.txt', content: text.encode('bread') }], ...save });
+    if (written.isErr()) throw written.error;
+    expect(steps).toEqual(['open', 'readParent', 'worktreeTree', 'trackedTree', 'pack', 'token', 'receivePack', 'revoke', 'dispose']);
+    steps.length = 0;
+    const merged = await code.mergeSnapshot({ repository: 'fixture', workspaceId: 'new-workspace', previous: written.value, base: written.value, machine: f.previous, ...save });
+    if (merged.isErr()) throw merged.error;
+    expect(steps).toEqual(['open', 'plan', 'readParent', 'worktreeTree', 'trackedTree', 'pack', 'token', 'receivePack', 'revoke', 'dispose']);
+    expect(new Set(asked)).toEqual(new Set(['open', 'readCommit', 'readTree', 'info', 'createToken', 'push', 'revokeToken', 'dispose']));
+    expect(untimed).toEqual([]);
   } finally { request.mockRestore(); await f.close(); }
 });
 

@@ -8,6 +8,7 @@ import type { AttachmentStore } from './attachments.js';
 import type { ArtifactsCodeStore, ArtifactsSnapshotError } from './artifacts.js';
 import { validateSnapshotPath } from './artifacts-snapshot.js';
 import type { RepositoryConflicts } from './conflicts.js';
+import type { SaveSteps, SaveTimes } from './save-times.js';
 import { parseEnvironmentBundleJson } from '@gitspace/protocol-environment';
 import { artifactsRepositoryOf, listedPathOf, locate, workspaceRepositories, type LocatedPath, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import { advanceWorkspaceState, checkpointIdentity, keyByRepository, readWorkspaceState, repositoryKey, singletonOf, workspaceRepositoryState } from './workspace-state.js';
@@ -129,7 +130,7 @@ export class CloudFileStore {
   }
   /** `repositories` reads the workspace's list of repositories; without it the workspace is its one repository at `.`.
    * `initialCheckpoint` is a repository's first checkpoint, null while it has none to start from. */
-  constructor(private readonly storage: DurableObjectStorage, private readonly attachments: Pick<AttachmentStore, 'list'>, private readonly code: Pick<ArtifactsCodeStore, 'readFile' | 'writeSnapshot' | 'mergeSnapshot' | 'listSnapshotPaths' | 'changedSnapshotPaths'> & Partial<Pick<ArtifactsCodeStore, 'readCommit'>>, private readonly workspaceId: string, private readonly publish: (source?: string) => void, private readonly lfs: GitLfsStore, private readonly retainLfs: (checkpoint: Checkpoint, publicationId?: string) => Promise<void>, private readonly initialCheckpoint?: (repo: WorkspaceRepository) => Promise<Checkpoint | null>, private readonly documentMarkdown?: (name: string, bytes: Uint8Array<ArrayBuffer>) => Promise<string | null>, readonly repositories: () => readonly WorkspaceRepository[] = () => workspaceRepositories({})) {
+  constructor(private readonly storage: DurableObjectStorage, private readonly attachments: Pick<AttachmentStore, 'list'>, private readonly code: Pick<ArtifactsCodeStore, 'readFile' | 'writeSnapshot' | 'mergeSnapshot' | 'listSnapshotPaths' | 'changedSnapshotPaths'> & Partial<Pick<ArtifactsCodeStore, 'readCommit'>>, private readonly workspaceId: string, private readonly publish: (source?: string) => void, private readonly lfs: GitLfsStore, private readonly retainLfs: (checkpoint: Checkpoint, publicationId?: string) => Promise<void>, private readonly initialCheckpoint?: (repo: WorkspaceRepository) => Promise<Checkpoint | null>, private readonly documentMarkdown?: (name: string, bytes: Uint8Array<ArrayBuffer>) => Promise<string | null>, readonly repositories: () => readonly WorkspaceRepository[] = () => workspaceRepositories({}), private readonly saves?: SaveTimes) {
     storage.sql.exec('DROP TABLE IF EXISTS runtime_cloud_writer');
     storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_cloud_files(id TEXT PRIMARY KEY, input TEXT NOT NULL, pending TEXT, result TEXT)');
     storage.sql.exec('CREATE INDEX IF NOT EXISTS runtime_cloud_files_pending ON runtime_cloud_files(id) WHERE pending IS NOT NULL');
@@ -328,7 +329,7 @@ export class CloudFileStore {
   /** Authorization precedes durable intent; accepted publication recovery is noncancellable. `repoId` names the
    * repository the checkpoint is of (the first when absent); one outside the workspace's list is refused. Returns the
    * repository's accepted checkpoint. */
-  async commitMachine(checkpoint: Checkpoint, previous: string | null, machineId: string, authorize?: () => void, repoId?: string): Promise<Checkpoint> {
+  async commitMachine(checkpoint: Checkpoint, previous: string | null, machineId: string, authorize?: () => void, repoId?: string, save?: SaveSteps): Promise<Checkpoint> {
     const key = repositoryKey(this.repositories(), this.repositoryOf(repoId));
     // The first repository's publications keep the id and identity they had before repositories were named.
     const id = `${machineId}:${key ? `${key}:` : ''}${checkpoint.checkpointRef}:${checkpoint.worktreeCommit}`;
@@ -337,9 +338,11 @@ export class CloudFileStore {
     if (active) return active.then(accepted => {
       const saved = this.storage.sql.exec<{ input: string }>('SELECT input FROM runtime_machine_publications WHERE id=?', id).toArray()[0];
       if (saved?.input !== identity) throw new Error('Machine snapshot publication identity changed');
+      // The machine asked again for a save still running: this call only waited for that one.
+      save?.mark('waited for the same save');
       return accepted;
     });
-    const publication = this.serialize(() => this.publishMachine(id, identity, checkpoint, previous, machineId, key, authorize)).finally(() => this.machineRunning.delete(id));
+    const publication = this.serialize(() => this.publishMachine(id, identity, checkpoint, previous, machineId, key, authorize, true, save)).finally(() => this.machineRunning.delete(id));
     this.machineRunning.set(id, publication);
     return publication;
   }
@@ -389,7 +392,7 @@ export class CloudFileStore {
       if (skip?.kind === 'cloud' && skip.id === row.id) continue;
       const pending = PendingSchema.parse(JSON.parse(row.pending));
       if ((pending.repoId ?? '') !== key) continue;
-      try { await this.finish(pending, () => {}, false); } catch { /* leave for its own retry if uncertain */ }
+      try { await this.finish(pending, { mark: () => undefined, waiting: call => call() }, false); } catch { /* leave for its own retry if uncertain */ }
       const now = this.checkpointOf(repo);
       if (now && now.worktreeCommit === advancedOid) return now;
     }
@@ -463,7 +466,8 @@ export class CloudFileStore {
     }
     return null;
   }
-  private async publishMachine(id: string, identity: string, checkpoint: Checkpoint, previous: string | null, machineId: string, key: string, authorize?: () => void, allowReconcile = true): Promise<Checkpoint> {
+  private async publishMachine(id: string, identity: string, checkpoint: Checkpoint, previous: string | null, machineId: string, key: string, authorize?: () => void, allowReconcile = true, save?: SaveSteps): Promise<Checkpoint> {
+    save?.mark('queue');
     const saved = this.storage.sql.exec<{ input: string; pending: string | null; checkpoint: string | null }>('SELECT input,pending,checkpoint FROM runtime_machine_publications WHERE id=?', id).toArray()[0];
     if (saved && saved.input !== identity) throw new Error('Machine snapshot publication identity changed');
     if (saved?.checkpoint) { await this.flushRetention(); return RuntimeGitCheckpointSchema.parse(JSON.parse(saved.checkpoint)); }
@@ -493,7 +497,8 @@ export class CloudFileStore {
     }
     try {
       await this.storage.sync();
-      return await this.finishMachine(id, pending);
+      save?.mark('pendingSync');
+      return await this.finishMachine(id, pending, save);
     } catch (error) {
       if (allowReconcile && current && error instanceof MachinePublicationRejected) {
         const conflict = this.parseAdvancedCheckpointConflict(error.message);
@@ -501,7 +506,7 @@ export class CloudFileStore {
           const reconciled = await this.reconcileAdvancedRef(repo, key, current, conflict.old, { kind: 'machine', id });
           if (reconciled && reconciled.worktreeCommit !== current.worktreeCommit) {
             // Re-plan once against the reconciled checkpoint (preserving original `base` for 3-way merge).
-            return await this.publishMachine(id, identity, checkpoint, previous, machineId, key, undefined, false);
+            return await this.publishMachine(id, identity, checkpoint, previous, machineId, key, undefined, false, save);
           }
         }
       }
@@ -540,11 +545,11 @@ export class CloudFileStore {
     this.machineRunning.set(id, resumed);
     return resumed;
   }
-  private async finishMachine(id: string, pending: z.infer<typeof MachinePendingSchema>): Promise<Checkpoint> {
+  private async finishMachine(id: string, pending: z.infer<typeof MachinePendingSchema>, save?: SaveSteps): Promise<Checkpoint> {
     const { checkpoint, previous, current, base, machineId } = pending;
     const key = pending.repoId ?? '';
     const repo = this.repositoryOf(key || undefined);
-    const merged = this.published(await this.code.mergeSnapshot({ repository: artifactsRepositoryOf(this.repositories(), this.workspaceId, repo.repoId), workspaceId: this.workspaceId, previous: current ?? checkpoint, base: base ?? checkpoint, machine: checkpoint, forcePublication: current === null, planned: next => this.notePlanned('runtime_machine_publications', id, next) }), pending.planned);
+    const merged = this.published(await this.code.mergeSnapshot({ repository: artifactsRepositoryOf(this.repositories(), this.workspaceId, repo.repoId), workspaceId: this.workspaceId, previous: current ?? checkpoint, base: base ?? checkpoint, machine: checkpoint, forcePublication: current === null, planned: next => this.notePlanned('runtime_machine_publications', id, next), ...save }), pending.planned);
     // The step is named in the message: the provider's own errors ("An internal error occurred.") do not say which call failed.
     if (merged.isErr()) {
       const message = `${merged.error.operation}: ${merged.error.message}`;
@@ -563,7 +568,9 @@ export class CloudFileStore {
       this.storage.sql.exec('UPDATE runtime_machine_publications SET pending=NULL,checkpoint=?,recorded_at=? WHERE id=?', JSON.stringify(accepted), Date.now(), id);
     });
     // The publishing machine installs the accepted snapshot from this answer.
-    await this.storage.sync(); await this.flushRetention(); this.publish(machineId); this.pruneHistory(); return accepted;
+    await this.storage.sync(); save?.mark('commitSync');
+    await this.flushRetention(); save?.mark('retention');
+    this.publish(machineId); this.pruneHistory(); return accepted;
   }
   execute(raw: Invocation, signal?: AbortSignal): Promise<RuntimeToolResult> {
     const input = InvocationSchema.parse(raw);
@@ -574,17 +581,23 @@ export class CloudFileStore {
     const started = performance.now();
     let last = started;
     const phases: Record<string, number> = {};
-    const mark = (phase: string) => { const now = performance.now(); phases[phase] = (phases[phase] ?? 0) + Math.round(now - last); last = now; };
-    const operation = () => { mark('queue'); return this.run(input, mark, signal); };
+    const clock = input.tool === 'read' || input.tool === 'find' ? undefined : this.saves?.begin('agent');
+    const save: SaveSteps = {
+      mark: phase => { const now = performance.now(); phases[phase] = (phases[phase] ?? 0) + Math.round(now - last); last = now; clock?.mark(phase); },
+      waiting: call => clock ? clock.waiting(call) : call(),
+    };
+    const operation = () => { save.mark('queue'); return this.run(input, save, signal); };
     // Reads wait for every mutation admitted before them, so an agent reads its own writes; they never hold the queue.
     const promise = (input.tool === 'read' || input.tool === 'find' ? this.admission.then(operation) : this.serialize(operation)).catch(error => {
       const saved = this.assertIdentity(input);
       if (saved?.pending && !(error instanceof CloudPublicationUncertain)) throw new CloudPublicationUncertain({ attemptId: input.attemptId, message: error instanceof Error ? error.message : String(error) });
       throw error;
     }).then(result => {
+      // A call that published nothing (a refused edit, an answer kept from before) is no save.
+      if ('write.receivePack' in phases) clock?.end(result.status === 'completed'); else clock?.discard();
       console.log(JSON.stringify({ event: 'cloud_file_timing', workspaceId: this.workspaceId, tool: input.tool, status: result.status, totalMs: Math.round(performance.now() - started), phases }));
       return result;
-    }).finally(() => this.running.delete(input.attemptId));
+    }, error => { clock?.end(false); throw error; }).finally(() => this.running.delete(input.attemptId));
     this.running.set(input.attemptId, promise);
     return promise;
   }
@@ -593,10 +606,10 @@ export class CloudFileStore {
     if (row && row.input !== canonicalJson(input)) throw new Error('Cloud attempt identity was reused');
     return row;
   }
-  private async run(input: Invocation, mark: (phase: string) => void, signal?: AbortSignal, allowReconcile = true): Promise<RuntimeToolResult> {
+  private async run(input: Invocation, save: SaveSteps, signal?: AbortSignal, allowReconcile = true): Promise<RuntimeToolResult> {
     const saved = this.assertIdentity(input);
     if (saved?.result) { await this.flushRetention(); return RuntimeToolResultSchema.parse(JSON.parse(saved.result)); }
-    if (saved?.pending) return this.finish(PendingSchema.parse(JSON.parse(saved.pending)), mark, allowReconcile, signal);
+    if (saved?.pending) return this.finish(PendingSchema.parse(JSON.parse(saved.pending)), save, allowReconcile, signal);
     const result = (status: 'completed' | 'failed', text: string): RuntimeToolResult => {
       const content: RuntimeToolResult['content'] = [{ type: 'text', text }];
       return status === 'failed'
@@ -608,7 +621,7 @@ export class CloudFileStore {
       signal?.throwIfAborted();
       const readOnly = input.tool === 'read' || input.tool === 'find';
       const previous = readOnly ? await this.snapshot() ?? await this.initializeSnapshot() : await this.initializeSnapshot();
-      mark('init');
+      save.mark('init');
       if (!previous) throw new Error('Workspace has no committed source snapshot');
       const list = this.repositories();
       // Every repository's checkpoint; the first's is `previous`.
@@ -641,7 +654,7 @@ export class CloudFileStore {
         pending = { input, previous: checkpoint, mutations: [], conflicts: checkpoint.conflicts.filter(conflict => conflict !== 'HEAD'), ...(key ? { repoId: key } : {}) };
         this.storage.sql.exec('UPDATE runtime_cloud_files SET pending=? WHERE id=?', JSON.stringify(pending), input.attemptId);
         await this.storage.sync();
-        return this.finish(pending, mark, allowReconcile, signal);
+        return this.finish(pending, save, allowReconcile, signal);
       }
       if (input.tool === 'apply_patch') {
         const args = ApplyPatchArgumentsSchema.parse(input.args);
@@ -679,12 +692,12 @@ export class CloudFileStore {
         pending = { input, previous: target?.checkpoint ?? previous, mutations, ...(key ? { repoId: key } : {}) };
         this.storage.sql.exec('UPDATE runtime_cloud_files SET pending=? WHERE id=?', JSON.stringify(pending), input.attemptId);
         await this.storage.sync();
-        return this.finish(pending, mark);
+        return this.finish(pending, save);
       }
       const at = this.located(repositories, path);
       // The path's attributes and the file itself are read at once: neither depends on the other.
       const [trackedLfs, blob] = await Promise.all([this.isLfsPath(at), this.code.readFile(at.repository, at.checkpoint.worktreeCommit, at.repoPath)]);
-      mark('lookup');
+      save.mark('lookup');
       const read = async () => {
         if (!blob) throw new Error(`File not found: ${path}`);
         assertCloudReadSize(blob.size, path);
@@ -740,7 +753,7 @@ export class CloudFileStore {
       pending = { input, previous: at.checkpoint, mutations, ...(key ? { repoId: key } : {}) };
       this.storage.sql.exec('UPDATE runtime_cloud_files SET pending=? WHERE id=?', JSON.stringify(pending), input.attemptId);
       await this.storage.sync();
-      mark('pendingSync');
+      save.mark('pendingSync');
     } catch (error) {
       const failed = result('failed', error instanceof Error ? error.message : String(error));
       this.storage.transactionSync(() => {
@@ -751,10 +764,10 @@ export class CloudFileStore {
       });
       return failed;
     }
-    return this.finish(pending, mark, allowReconcile, signal);
+    return this.finish(pending, save, allowReconcile, signal);
   }
   /** Publishes a planned write into the repository `pending.repoId` names. */
-  private async finish(pending: z.infer<typeof PendingSchema>, mark: (phase: string) => void, allowReconcile = true, signal?: AbortSignal): Promise<RuntimeToolResult> {
+  private async finish(pending: z.infer<typeof PendingSchema>, save: SaveSteps, allowReconcile = true, signal?: AbortSignal): Promise<RuntimeToolResult> {
     const { input, previous } = pending;
     const key = pending.repoId ?? '';
     const repo = this.repositoryOf(key || undefined);
@@ -762,7 +775,7 @@ export class CloudFileStore {
     const supplied = input.tool === 'write' ? RuntimeWriteArgumentsSchema.parse(input.args).message : input.tool === 'edit' ? RuntimeEditArgumentsSchema.parse(input.args).message : input.tool === 'apply_patch' ? ApplyPatchArgumentsSchema.parse(input.args).message : input.tool === 'resolve_head' ? 'Resolve the HEAD conflict: keep the cloud\'s branch head' : undefined;
     const changed = [...new Set(pending.mutations.map(mutation => mutation.path))];
     const subject = supplied ?? `${input.tool} ${changed.length <= 3 ? changed.join(', ') : `${changed.slice(0, 3).join(', ')} and ${changed.length - 3} more`}`;
-    const written = this.published(await this.code.writeSnapshot({ repository: artifactsRepositoryOf(this.repositories(), this.workspaceId, repo.repoId), workspaceId: this.workspaceId, previous, message: `${subject}\n\nGitSpace-Tool: ${input.tool}\n`, mutations: pending.mutations.map(mutation => ({ path: mutation.path, content: mutation.content === null ? null : new TextEncoder().encode(mutation.content) })), ...(pending.conflicts ? { conflicts: pending.conflicts } : {}), mark: step => mark(`write.${step}`), planned: next => this.notePlanned('runtime_cloud_files', input.attemptId, next) }), pending.planned);
+    const written = this.published(await this.code.writeSnapshot({ repository: artifactsRepositoryOf(this.repositories(), this.workspaceId, repo.repoId), workspaceId: this.workspaceId, previous, message: `${subject}\n\nGitSpace-Tool: ${input.tool}\n`, mutations: pending.mutations.map(mutation => ({ path: mutation.path, content: mutation.content === null ? null : new TextEncoder().encode(mutation.content) })), ...(pending.conflicts ? { conflicts: pending.conflicts } : {}), mark: step => save.mark(`write.${step}`), waiting: save.waiting, planned: next => this.notePlanned('runtime_cloud_files', input.attemptId, next) }), pending.planned);
     if (written.isErr()) {
       if (written.error.certainty === 'unknown') throw new CloudPublicationUncertain({ attemptId: input.attemptId, message: written.error.message });
       if (allowReconcile) {
@@ -773,7 +786,7 @@ export class CloudFileStore {
             // Re-plan this cloud edit once against the reconciled checkpoint so adopted edits are preserved.
             this.storage.sql.exec('UPDATE runtime_cloud_files SET pending=NULL WHERE id=?', input.attemptId);
             await this.storage.sync();
-            return this.run(input, mark, signal, false);
+            return this.run(input, save, signal, false);
           }
         }
       }
@@ -799,8 +812,8 @@ export class CloudFileStore {
         this.storage.sql.exec('UPDATE runtime_snapshot_files_at SET commit_id=?,tree=? WHERE repo=?', accepted.worktreeCommit, accepted.worktreeTree, key);
       }
     });
-    await this.storage.sync(); mark('commitSync');
-    await this.flushRetention(); mark('retention');
+    await this.storage.sync(); save.mark('commitSync');
+    await this.flushRetention(); save.mark('retention');
     this.publish(); this.pruneHistory(); return completed;
   }
   /** The checkout holding a workspace path, from the state's `repositories`, and the path in it; a path in no

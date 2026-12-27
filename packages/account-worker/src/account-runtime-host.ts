@@ -108,10 +108,14 @@ export async function createAccountWorkspaceRuntime(
     if (!current || current.projectId !== identity.projectId || current.workspaceId !== identity.workspaceId) throw new Error('Workspace metadata is unavailable');
     return current;
   };
+  /** The names of the background work not settled yet. */
+  const background = new Map<symbol, string>();
   // Diagnostic for idle wakes (2026-10-22): remove once diagnosed. Background work this slow keeps the object awake.
   const waitUntil = (label: string, promise: Promise<unknown>) => {
-    const startedAt = Date.now();
+    const startedAt = Date.now(), id = Symbol(label);
+    background.set(id, label);
     ctx.waitUntil(promise.finally(() => {
+      background.delete(id);
       const durationMs = Date.now() - startedAt;
       if (durationMs >= 30_000) console.warn(JSON.stringify({ event: 'slow_wait_until', label, durationMs }));
     }));
@@ -348,6 +352,12 @@ export async function createAccountWorkspaceRuntime(
     version: WORKER_VERSION,
     waitUntil: promise => waitUntil('runtime', promise),
     schedule,
+    // The runtime names its own work in its marks.
+    background: () => [...background.values()].filter(label => label !== 'runtime'),
+    savesTold: speed => {
+      waitUntil('save speed', accountObject(env.ACCOUNT_STATE, 'account').recordSaveSpeed({ ...speed, projectId: identity.projectId, workspaceId: identity.workspaceId })
+        .catch((error: unknown) => console.error('Save speed was not recorded', { workspaceId: identity.workspaceId, error })));
+    },
     browsers: () => workspaceBrowsersDocument(ctx.storage),
     onReport: (error, source) => { waitUntil('runtime failure', reportFailure(source, error)); },
     attachments: {

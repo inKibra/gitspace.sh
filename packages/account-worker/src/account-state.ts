@@ -9,6 +9,7 @@ import { accountLiveKey } from '@gitspace/protocol/live-notice';
 import { notifyBrowsers } from './live-notices.js';
 import { BudgetedDurableObject, StorageIncidentReportSchema, StorageIncidentSchema, type StorageIncident, type StorageIncidentReport } from './storage-quarantine.js';
 import { FiledIssueListInputSchema, FiledIssueResolveInputSchema, FiledIssueSchema, type FiledIssue, type FiledIssueListInput, type FiledIssueResolveInput } from '@gitspace/protocol-runtime/workspace-controls';
+import type { WorkspaceSaveSpeed } from '@gitspace/protocol/rpc-contract';
 
 /** Storage incidents the account keeps, oldest first: past this, the oldest resolved ones are dropped. An object has at
  * most one active incident, and active ones are always kept. */
@@ -19,6 +20,9 @@ const STORAGE_INCIDENT_HISTORY_MS = 7 * 24 * 60 * 60_000;
 const STORAGE_ALERT_SNOOZE_MS = 6 * 60 * 60_000;
 /** Filed issues the account keeps: filing past this evicts the oldest resolved one, and is refused when all are open. */
 const FILED_ISSUE_LIMIT = 500;
+/** A workspace that saved nothing for this long is no longer listed. */
+const SAVE_SPEED_HISTORY_MS = 7 * 24 * 60 * 60_000;
+const SaveSpeedSchema = z.object({ projectId: z.string(), workspaceId: z.string(), at: z.string(), medianMs: z.number(), slowestMs: z.number(), saves: z.number(), slow: z.boolean() });
 
 // Refresh on use after 15 seconds; outage retries coalesce and wait 5 seconds. A successful platform observation stays
 // authoritative for 6 hours: an account's status rarely changes, and a platform that answers "blocked" ends access at
@@ -193,6 +197,19 @@ export class AccountStateDO extends BudgetedDurableObject {
     const evicted = new Set(incidents.filter(item => item.resolvedAt !== null).slice(0, Math.max(0, incidents.length - STORAGE_INCIDENT_LIMIT)));
     await this.ctx.storage.put('storage-incidents', incidents.filter(item => !evicted.has(item)));
     await notifyBrowsers(this.env, [{ ...accountLiveKey('storage-incidents'), version: Date.now() }]);
+  }
+
+  /** Keeps how long a workspace's newest saves took, in place of what it reported before. */
+  async recordSaveSpeed(speed: WorkspaceSaveSpeed): Promise<void> {
+    const others = (await this.listSaveSpeeds()).filter(item => item.workspaceId !== speed.workspaceId);
+    await this.ctx.storage.put('save-speeds', [...others, speed]);
+    await notifyBrowsers(this.env, [{ ...accountLiveKey('save-speeds'), version: Date.now() }]);
+  }
+
+  /** The workspaces that reported within `SAVE_SPEED_HISTORY_MS`, each once. */
+  async listSaveSpeeds(): Promise<WorkspaceSaveSpeed[]> {
+    const since = Date.now() - SAVE_SPEED_HISTORY_MS;
+    return z.array(SaveSpeedSchema).catch([]).parse(await this.ctx.storage.get('save-speeds')).filter(item => Date.parse(item.at) > since);
   }
 
   private async storageAlertSnoozes(): Promise<Record<string, number>> {

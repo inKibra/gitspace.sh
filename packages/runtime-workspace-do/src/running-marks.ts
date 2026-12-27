@@ -13,6 +13,8 @@ export type RunningMarks = {
   stage(step: string, detail: string): RunningStep;
   /** Whether work marked with the heartbeat is running now. */
   active(): boolean;
+  /** The names of the steps recorded now. */
+  running(): string[];
   /** One record per key (a conversation's turn, its compaction) counting attempts that have not finished. */
   unfinished: { begin(key: string): number; end(key: string): void };
   /** `onRequest` hears each request start with the characters its messages carry, and answers the call that ends it. */
@@ -84,6 +86,7 @@ export function createRunningMarks(sql: SqlStorage, onStart: () => void = () => 
     run,
     stage: (step, detail) => start(step, detail, false),
     active: () => awake.size > 0,
+    running: () => sql.exec<{ step: string }>('SELECT DISTINCT step FROM runtime_running').toArray().map(row => row.step),
     unfinished: {
       begin(key: string): number {
         const earlier = sql.exec<{ attempts: number }>('SELECT attempts FROM runtime_unfinished WHERE key=?', key).toArray()[0]?.attempts ?? 0;

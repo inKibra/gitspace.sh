@@ -3638,6 +3638,35 @@ export const stackStatusContract = gitspaceRpc
   .errors({ WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed })
   .query();
 
+/** How long a workspace's newest saves of its files in the cloud took: the median and the slowest of the last few.
+ * `slow`: long enough that commands stop waiting for them. */
+export const WorkspaceSaveSpeedCodec = wire.object({
+  projectId: wire.string, workspaceId: wire.string, at: wire.string,
+  medianMs: wire.number, slowestMs: wire.number, saves: wire.number, slow: wire.boolean,
+});
+export type WorkspaceSaveSpeed = InputOf<typeof WorkspaceSaveSpeedCodec>;
+/** The workspaces the caller sees whose files were saved in the last seven days, the slowest first. */
+export const listWorkspaceSavesContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(wire.array(WorkspaceSaveSpeedCodec))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+/** One save, by step, in milliseconds. `artifacts`: waiting for Cloudflare Artifacts to answer; `blocked`: the
+ * workspace's one thread was busy; `others`: what else it was doing, each with how long. The three overlap. */
+export const WorkspaceSaveCodec = wire.object({
+  at: wire.string, by: wire.enum(['machine', 'agent']), ok: wire.boolean, totalMs: wire.number,
+  steps: wire.array(wire.object({ step: wire.string, ms: wire.number, artifacts: wire.number, blocked: wire.number, others: wire.record(wire.number) })),
+});
+export type WorkspaceSave = InputOf<typeof WorkspaceSaveCodec>;
+/** A workspace's last saves, newest first: a machine's snapshots and the file tools' writes. */
+export const readWorkspaceSavesContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string }))
+  .output(wire.array(WorkspaceSaveCodec))
+  .errors({ WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed })
+  .query();
+
 /** A terminal runs on the one machine the caller names. The account forwards these calls only to
  * that machine, and for a cloud workspace only while it is a ready cache attachment of the workspace. */
 const terminalPlacementFields = { spaceId: wire.string, machineId: wire.string };
@@ -5198,6 +5227,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     undoStackChange: undoStackChangeContract,
     rename: renameWorkspaceContract,
     stackStatus: stackStatusContract,
+    saves: { list: listWorkspaceSavesContract, read: readWorkspaceSavesContract },
     handle: {
       read: readWorkspaceHandleContract, claim: claimWorkspaceHandleContract, release: releaseWorkspaceHandleContract, ask: askWorkspaceHandleContract, decide: decideWorkspaceHandleContract,
       takeOver: takeOverWorkspaceHandleContract, assign: assignWorkspaceHandleContract,

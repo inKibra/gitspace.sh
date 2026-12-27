@@ -4,7 +4,7 @@ import { RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
 import { requireVisibleWorkspace, requireWorkspaceAccess } from '../src/runtime-access.js';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
 import { ArtifactsCodeStore } from '@gitspace/runtime-workspace-do';
-import { checkoutSource } from '../src/runtime-attachments.js';
+import { checkoutSource, type CheckoutSourceFacts, type CheckoutSourceServices } from '../src/runtime-attachments.js';
 import { adoptWorkspaceMetadata, readWorkspaceMetadata, writeWorkspaceMetadata } from '../src/workspace-metadata.js';
 
 /** Every project authority access throws: a decision made against this env came from workspace-local state. */
@@ -101,12 +101,12 @@ describe('workspace runtime access', () => {
       const source = await checkoutSource({
         code: new ArtifactsCodeStore(env.ARTIFACTS),
         origin: async () => null,
-        sourceFacts: { read: async () => ({ commit: head, remote: 'https://example.com/work.git', requiresFiltersOrSubmodules: false }), write: async () => {} },
+        sourceFacts: { read: async () => ({ commit: head, remote: 'https://example.com/work.git' }), write: async () => {} },
         repositories: () => readWorkspaceMetadata(state.storage)?.repositories ?? [],
         checkpoints: () => { throw new Error('A workspace of one repository at . reads no other checkpoint'); },
       }, RuntimeIdentitySchema.parse({ projectId, workspaceId }), checkpoint);
       // One repository at `.`: the source every machine reads, with no `checkouts`.
-      expect(source).toEqual({ ref: checkpoint.checkpointRef, commit: head, requiresFiltersOrSubmodules: false, remote: 'https://example.com/work.git', origin: null, repositories, checkpoint });
+      expect(source).toEqual({ ref: checkpoint.checkpointRef, commit: head, requiresFiltersOrSubmodules: true, remote: 'https://example.com/work.git', origin: null, repositories, checkpoint });
     });
   });
 
@@ -121,7 +121,7 @@ describe('workspace runtime access', () => {
       code: new ArtifactsCodeStore(env.ARTIFACTS),
       origin: async (_projectId, repoId) => `https://github.com/example/${repoId}`,
       sourceFacts: {
-        read: async repo => ({ commit: repo.repoId === 'lib' ? lib.worktreeCommit : app.worktreeCommit, remote: remoteOf(repo.repoId), requiresFiltersOrSubmodules: repo.repoId === 'lib' }),
+        read: async repo => ({ commit: repo.repoId === 'lib' ? lib.worktreeCommit : app.worktreeCommit, remote: remoteOf(repo.repoId) }),
         write: async repo => { written.push(repo.repoId); },
       },
       repositories: () => repositories,
@@ -129,17 +129,39 @@ describe('workspace runtime access', () => {
     }, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'work' }), app);
     expect(written).toEqual([]);
     const checkouts = [
-      { repoId: 'origin', ref: app.checkpointRef, commit: app.worktreeCommit, requiresFiltersOrSubmodules: false, remote: remoteOf('origin'), origin: 'https://github.com/example/origin', checkpoint: app },
+      { repoId: 'origin', ref: app.checkpointRef, commit: app.worktreeCommit, requiresFiltersOrSubmodules: true, remote: remoteOf('origin'), origin: 'https://github.com/example/origin', checkpoint: app },
       { repoId: 'lib', ref: lib.checkpointRef, commit: lib.worktreeCommit, requiresFiltersOrSubmodules: true, remote: remoteOf('lib'), origin: 'https://github.com/example/lib', checkpoint: lib },
     ];
-    expect(source).toEqual({ ref: app.checkpointRef, commit: app.worktreeCommit, requiresFiltersOrSubmodules: false, remote: remoteOf('origin'), origin: 'https://github.com/example/origin', repositories, checkpoint: app, checkouts });
+    expect(source).toEqual({ ref: app.checkpointRef, commit: app.worktreeCommit, requiresFiltersOrSubmodules: true, remote: remoteOf('origin'), origin: 'https://github.com/example/origin', repositories, checkpoint: app, checkouts });
     // A repository with no checkpoint yet has no entry, until a machine's first publication gives it one.
     const unfilled = await checkoutSource({
       code: new ArtifactsCodeStore(env.ARTIFACTS), origin: async () => null,
-      sourceFacts: { read: async repo => ({ commit: app.worktreeCommit, remote: remoteOf(repo.repoId), requiresFiltersOrSubmodules: false }), write: async () => {} },
+      sourceFacts: { read: async repo => ({ commit: app.worktreeCommit, remote: remoteOf(repo.repoId) }), write: async () => {} },
       repositories: () => repositories, checkpoints: () => ({ origin: app }),
     }, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'work' }), app);
     expect(unfilled).toMatchObject({ checkouts: [{ repoId: 'origin' }] });
+  });
+
+  it('asks the repository only where it is, once for each version, whatever the version holds', async () => {
+    const versionOf = (commit: string) => ({ checkpointRef: 'refs/gitspace/spaces/work/checkpoints', headCommit: commit, branch: 'work', indexCommit: commit, trackedWorktreeCommit: commit, worktreeCommit: commit, indexTree: commit, worktreeTree: commit });
+    const asked: string[] = [];
+    let facts: CheckoutSourceFacts | null = null;
+    const services: CheckoutSourceServices = {
+      code: {
+        info: async name => {
+          asked.push(name);
+          return { id: name, name, description: null, defaultBranch: 'main', createdAt: '', updatedAt: '', lastPushAt: null, source: null, readOnly: false, remote: `https://artifacts.example.com/${name}.git` };
+        },
+      },
+      origin: async () => null, repositories: () => [{ repoId: 'origin', path: '.' }], checkpoints: () => ({}),
+      sourceFacts: { read: async () => facts, write: async (_repo, next) => { facts = next; } },
+    };
+    const identity = RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'work' });
+    for (const commit of ['a', 'a', 'b']) {
+      // A machine that checks this version out looks for submodules itself.
+      expect(await checkoutSource(services, identity, versionOf(commit.repeat(40)))).toMatchObject({ commit: commit.repeat(40), remote: 'https://artifacts.example.com/workspace-work.git', requiresFiltersOrSubmodules: true });
+    }
+    expect(asked).toEqual(['workspace-work', 'workspace-work']);
   });
 
   it('refuses a workspace in a project its person is not in, and never reads the project index for an Owner', async () => {

@@ -5,6 +5,7 @@ import { ARTIFACTS_COPY_DEPTH, ArtifactsSnapshotError, copyNegotiation, deleteRe
 import { changedSnapshotEntries, planSnapshotMerge, snapshotEntries } from './artifacts-merge.js';
 import type { RuntimeGitCheckpoint } from './artifacts-snapshot.js';
 import { artifactsRepositoryOf, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
+import type { SaveSteps } from './save-times.js';
 export { ArtifactsSnapshotError, type RuntimeGitCheckpoint, type SnapshotMutation, type WriteSnapshotInput } from './artifacts-snapshot.js';
 
 /** How an origin is read: null for a public origin read without credentials, or the credentials of a covered one,
@@ -83,6 +84,18 @@ function pacedRepository(repo: ArtifactsRepo): RepositoryReads {
     info: () => repo.info(),
     createToken: (scope, ttl) => repo.createToken(scope, ttl),
     revokeToken: id => repo.revokeToken(id),
+  };
+}
+/** `repo` with every call made through `waiting`, which times how long its caller waits for Artifacts. */
+function timedRepository(repo: RepositoryReads, waiting: SaveSteps['waiting']): RepositoryReads {
+  return {
+    readTree: oid => waiting(() => repo.readTree(oid)),
+    readBlob: (oid, maxBytes) => waiting(() => repo.readBlob(oid, maxBytes)),
+    readCommit: oid => waiting(() => repo.readCommit(oid)),
+    readFile: query => waiting(() => repo.readFile(query)),
+    info: () => waiting(() => repo.info()),
+    createToken: (scope, ttl) => waiting(() => repo.createToken(scope, ttl)),
+    revokeToken: id => waiting(() => repo.revokeToken(id)),
   };
 }
 
@@ -183,29 +196,33 @@ export class ArtifactsCodeStore {
   /** With `storage`, a workspace object's, those objects outlive its sleep. */
   constructor(private readonly binding: Artifacts, private readonly storage?: Pick<DurableObjectStorage, 'sql'>) {}
 
-  async writeSnapshot(input: WriteSnapshotInput) {
+  async writeSnapshot(input: WriteSnapshotInput & Partial<SaveSteps>) {
+    const waiting: SaveSteps['waiting'] = input.waiting ?? (call => call());
     const opened = await Result.tryPromise({
-      try: () => this.binding.get(repositorySchema.parse(input.repository)),
+      try: () => waiting(() => this.binding.get(repositorySchema.parse(input.repository))),
       catch: error => new ArtifactsSnapshotError({ operation: 'openRepository', certainty: 'not-published', message: error instanceof Error ? error.message : String(error) }),
     });
     if (opened.isErr()) return opened;
     input.mark?.('open');
     const repo = opened.value;
     if (this.written?.repository !== input.repository) this.written = { repository: input.repository, objects: new SnapshotObjects(this.storage ? { storage: this.storage, repository: input.repository } : undefined) };
-    try { return await writeArtifactsSnapshot(repo, { ...input, objects: this.written.objects }); }
-    finally { await disposeArtifactsRepository(repo); input.mark?.('dispose'); }
+    try { return await writeArtifactsSnapshot(timedRepository(repo, waiting), { ...input, objects: this.written.objects }, (url, init) => waiting(() => fetch(url, init))); }
+    finally { await waiting(() => disposeArtifactsRepository(repo)); input.mark?.('dispose'); }
   }
 
-  async mergeSnapshot(input: { repository: string; workspaceId: string; previous: RuntimeGitCheckpoint; base: RuntimeGitCheckpoint; machine: RuntimeGitCheckpoint; forcePublication?: boolean } & Pick<WriteSnapshotInput, 'planned'>) {
-    const opened = await Result.tryPromise({ try: () => this.binding.get(repositorySchema.parse(input.repository)), catch: error => new ArtifactsSnapshotError({ operation: 'openRepository', certainty: 'not-published', message: String(error) }) });
+  async mergeSnapshot(input: { repository: string; workspaceId: string; previous: RuntimeGitCheckpoint; base: RuntimeGitCheckpoint; machine: RuntimeGitCheckpoint; forcePublication?: boolean } & Pick<WriteSnapshotInput, 'planned'> & Partial<SaveSteps>) {
+    const waiting: SaveSteps['waiting'] = input.waiting ?? (call => call());
+    const opened = await Result.tryPromise({ try: () => waiting(() => this.binding.get(repositorySchema.parse(input.repository))), catch: error => new ArtifactsSnapshotError({ operation: 'openRepository', certainty: 'not-published', message: String(error) }) });
     if (opened.isErr()) return opened;
+    input.mark?.('open');
     const repo = opened.value;
     try {
-      const paced = pacedRepository(repo);
+      const paced = timedRepository(pacedRepository(repo), waiting);
       const plan = await Result.tryPromise({ try: () => planSnapshotMerge(paced, input.base, input.previous, input.machine, input), catch: error => new ArtifactsSnapshotError({ operation: 'planSnapshotMerge', certainty: 'not-published', message: String(error) }) });
       if (plan.isErr()) return plan;
-      return await writeArtifactsSnapshot(paced, { ...input, ...plan.value });
-    } finally { await disposeArtifactsRepository(repo); }
+      input.mark?.('plan');
+      return await writeArtifactsSnapshot(paced, { ...input, ...plan.value }, (url, init) => waiting(() => fetch(url, init)));
+    } finally { await waiting(() => disposeArtifactsRepository(repo)); input.mark?.('dispose'); }
   }
 
   async listSnapshotPaths(repository: string, tree: string): Promise<string[]> {

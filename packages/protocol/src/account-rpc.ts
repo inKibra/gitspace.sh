@@ -439,6 +439,8 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'workspace.handle.decide': 'cloud',
   'workspace.handle.takeOver': 'cloud',
   'workspace.handle.assign': 'cloud',
+  'workspace.saves.list': 'cloud',
+  'workspace.saves.read': 'cloud',
   'workspace.notes.list': 'cloud',
   'workspace.notes.add': 'cloud',
   'workspace.notes.edit': 'cloud',

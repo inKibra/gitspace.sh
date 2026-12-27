@@ -1279,6 +1279,8 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "workspace.handle.decide": { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   "workspace.handle.takeOver": { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   "workspace.handle.assign": { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  "workspace.saves.list": { readOnlyHint: true, openWorldHint: false },
+  "workspace.saves.read": { readOnlyHint: true, openWorldHint: false },
   "workspace.notes.list": { readOnlyHint: true, openWorldHint: false },
   "workspace.notes.add": { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   "workspace.notes.edit": { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
