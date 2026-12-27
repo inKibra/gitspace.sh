@@ -1772,18 +1772,6 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       const runtime = await this.getRuntime(input);
       const clock = save = runtime.saves.begin('machine', startedAt);
       clock.mark('openRuntime');
-      step = 'verify published commits';
-      const code = new ArtifactsCodeStore(this.env.ARTIFACTS);
-      // The commits are verified in the repository the commit names (the first when it names none); a name outside the
-      // workspace's list is refused.
-      const list = workspaceRepositories(readWorkspaceMetadata(this.ctx.storage) ?? {});
-      const repository = artifactsRepositoryOf(list, input.workspaceId, input.repoId ?? list[0]!.repoId);
-      const commits = new Set([input.checkpoint.indexCommit, input.checkpoint.trackedWorktreeCommit, input.checkpoint.worktreeCommit]);
-      if (input.checkpoint.headCommit !== null) commits.add(input.checkpoint.headCommit);
-      await Promise.all([...commits].map(async commit => {
-        if (!await clock.waiting(() => code.readCommit(repository, commit))) throw new Error('Checkpoint commit was not published');
-      }));
-      clock.mark('verify');
       step = 'commit snapshot';
       const result = await runtime.snapshotCommit(input, clock);
       // Before the machine hears back: its next machine-wide read must not offer it the checkpoint this one replaced.

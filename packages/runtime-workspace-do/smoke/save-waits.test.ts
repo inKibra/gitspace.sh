@@ -1,0 +1,120 @@
+import { expect, spyOn, test } from 'bun:test';
+import { ArtifactsCodeStore } from '../src/artifacts.js';
+import type { RuntimeGitCheckpoint } from '../src/artifacts-snapshot.js';
+
+/** How often a save waits for Artifacts, one wait after another. Calls under way together are answered together, so a
+ * group is one wait however many calls it has. What must be safe before something else is in an earlier group. */
+
+const oid = (name: string): string => new Bun.CryptoHasher('sha1').update(name).digest('hex');
+const packet = (line: string): string => `${(line.length + 4).toString(16).padStart(4, '0')}${line}`;
+const CHECKPOINT = 'refs/gitspace/spaces/work/checkpoints';
+/** Turns of the event loop without a new call after which those asked so far are answered. */
+const QUIET_TURNS = 25;
+
+/** Artifacts holding the version `cloud` and a machine's snapshot of it with `notes/1.txt` changed, among `folders` others. */
+class Artifacts {
+  readonly waits: string[][] = [];
+  readonly refs = new Map<string, string>();
+  readonly commits = new Map<string, { treeHash: string; committedAt: number }>();
+  readonly cloud: RuntimeGitCheckpoint;
+  readonly machine: RuntimeGitCheckpoint;
+  readonly code: ArtifactsCodeStore;
+  private readonly trees = new Map<string, ArtifactsTreeEntry[]>();
+  private asked: { name: string; answer: () => void }[] = [];
+  private turns = 0;
+
+  constructor(private readonly folders = 3) {
+    this.cloud = this.version('cloud', 'one', CHECKPOINT);
+    this.machine = this.version('machine', 'two', 'refs/gitspace/spaces/machine/snapshot');
+    this.refs.set(CHECKPOINT, this.cloud.worktreeCommit);
+    const unsupported = async (): Promise<never> => { throw new Error('Unexpected repository operation'); };
+    const info: ArtifactsRepoInfo = { id: 'work', name: 'work', description: null, defaultBranch: 'main', createdAt: '', updatedAt: '', lastPushAt: null, source: null, readOnly: false, remote: 'https://artifacts.invalid/work' };
+    const repo: ArtifactsRepo = {
+      ...info,
+      readCommit: hash => this.ask('commit', () => {
+        const found = this.commits.get(hash), person = { name: 'Maya', email: 'maya@example.invalid' };
+        return found ? { hash, treeHash: found.treeHash, parents: [], message: '', author: person, committer: person, authoredAt: found.committedAt, committedAt: found.committedAt } : null;
+      }),
+      readTree: hash => this.ask('folder', () => this.trees.get(hash) ?? null),
+      readBlob: () => this.ask('file', () => new Blob(['two\n'])),
+      info: () => this.ask('address', () => info),
+      createToken: () => this.ask('token', () => ({ id: 'lease', plaintext: 'secret', scope: 'write', expiresAt: '' })),
+      revokeToken: () => this.ask('revoke', () => true),
+      log: unsupported, listTokens: unsupported, readFile: unsupported, fork: unsupported,
+      // A handle closes in this process; Artifacts is not asked.
+      [Symbol.dispose]() {},
+    };
+    this.code = new ArtifactsCodeStore({ get: () => this.ask('open', () => repo), create: unsupported, import: unsupported, delete: unsupported, list: unsupported });
+  }
+
+  private version(name: string, notes: string, checkpointRef: string): RuntimeGitCheckpoint {
+    const commit = (part: string, of: string) => { this.commits.set(oid(part), { treeHash: of, committedAt: 1_700_000_000 }); return oid(part); };
+    const committed = this.tree('one'), files = this.tree(notes);
+    return {
+      checkpointRef, branch: 'main', headCommit: commit('head', committed), indexTree: committed, worktreeTree: files,
+      indexCommit: commit(`${name} index`, committed), trackedWorktreeCommit: commit(`${name} tracked`, files), worktreeCommit: commit(`${name} worktree`, files),
+    };
+  }
+  private tree(notes: string): string {
+    const folder = (name: string, content: string): ArtifactsTreeEntry => {
+      this.trees.set(oid(`folder ${content}`), [{ name: 'a.txt', hash: oid(content), mode: '100644', type: 'blob' }]);
+      return { name, hash: oid(`folder ${content}`), mode: '040000', type: 'tree' };
+    };
+    this.trees.set(oid(`root ${notes}`), [...Array.from({ length: this.folders }, (_, at) => folder(`f${at}`, `${at}`)), folder('notes', notes)]);
+    return oid(`root ${notes}`);
+  }
+  private ask<T>(name: string, work: () => T): Promise<T> {
+    const { promise, resolve, reject } = Promise.withResolvers<T>();
+    this.asked.push({ name, answer: () => { try { resolve(work()); } catch (error) { reject(error); } } });
+    this.turns = 0;
+    if (this.asked.length === 1) setImmediate(() => this.turn());
+    return promise;
+  }
+  private turn(): void {
+    if (++this.turns < QUIET_TURNS) { setImmediate(() => this.turn()); return; }
+    const group = this.asked;
+    this.asked = [];
+    this.waits.push([...new Set(group.map(call => call.name))].sort());
+    for (const call of group) call.answer();
+  }
+  private async push(input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]): Promise<Response> {
+    if (String(input).includes('/info/refs')) return this.ask('write: state', () => new Response(`${packet('# service=git-receive-pack\n')}0000${packet(`${this.refs.get(CHECKPOINT)} ${CHECKPOINT}\0report-status delete-refs\n`)}0000`));
+    const [, to = '', ref = ''] = new TextDecoder().decode(await new Response(init?.body).arrayBuffer()).slice(4).split('\0')[0]?.split(' ') ?? [];
+    return this.ask('write: send', () => { this.refs.set(ref, to); return new Response(`${packet('unpack ok\n')}${packet(`ok ${CHECKPOINT}\n`)}0000`); });
+  }
+
+  /** Saves the machine's snapshot as the workspace does, noting the waits. */
+  async save() {
+    const request = spyOn(globalThis, 'fetch').mockImplementation(Object.assign((...call: Parameters<typeof fetch>) => this.push(...call), { preconnect: fetch.preconnect }));
+    this.waits.length = 0;
+    try { return await this.code.mergeSnapshot({ repository: 'work', workspaceId: 'work', previous: this.cloud, base: this.cloud, machine: this.machine }); }
+    finally { request.mockRestore(); }
+  }
+}
+
+test('a save of one changed file waits for Artifacts this often, however many folders the workspace has', async () => {
+  for (const folders of [3, 300]) {
+    const artifacts = new Artifacts(folders), saved = await artifacts.save();
+    if (saved.isErr()) throw saved.error;
+    expect(artifacts.refs.get(CHECKPOINT)).toBe(saved.value.worktreeCommit);
+    expect(artifacts.waits).toEqual([
+      ['open'],
+      // Whether the snapshot arrived, and what the merge reads first.
+      ['commit'],
+      ['folder'], ['folder'], ['file'],
+      ['commit'], ['commit'],
+      ['address', 'token'], ['write: state'], ['write: send'], ['revoke'],
+    ]);
+  }
+});
+
+test('nothing is written of a snapshot any of whose commits did not arrive', async () => {
+  for (const missing of ['headCommit', 'indexCommit', 'trackedWorktreeCommit', 'worktreeCommit'] as const) {
+    const artifacts = new Artifacts(), commit = artifacts.machine[missing];
+    artifacts.commits.delete(commit ?? '');
+    const saved = await artifacts.save();
+    expect(saved.isErr() && { certainty: saved.error.certainty, message: saved.error.message }).toEqual({ certainty: 'not-published', message: 'Error: Checkpoint commit was not published' });
+    expect(artifacts.waits.flat().filter(call => call.startsWith('write') || call === 'token')).toEqual([]);
+    expect(artifacts.refs.get(CHECKPOINT)).toBe(artifacts.cloud.worktreeCommit);
+  }
+});

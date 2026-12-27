@@ -53,10 +53,10 @@ const LOADED_BLOB_BYTES = 8 * 1024 * 1024;
  * a failure to fetch them. A larger blob comes back unread: readers refuse it by its size, so its bytes are never
  * fetched (one that reads it anyway reads it outside the retry). */
 const loadedBlob = async (blob: Blob | null, maxBytes = LOADED_BLOB_BYTES) => blob && blob.size <= maxBytes ? new Blob([await blob.arrayBuffer()]) : blob;
-/** The repository handle as merges and listings use it: reads paced and retried, each tree read once (the versions a
- * merge compares share most of their directories), writes passed through. */
+/** The repository handle as merges and listings use it: reads paced and retried, each tree and commit read once (the
+ * versions a merge compares share most of their directories), writes passed through. */
 function pacedRepository(repo: ArtifactsRepo): RepositoryReads {
-  const trees = new Map<string, Promise<ArtifactsTreeEntry[] | null>>();
+  const trees = new Map<string, Promise<ArtifactsTreeEntry[] | null>>(), commits = new Map<string, Promise<ArtifactsCommitMetadata | null>>();
   let active = 0;
   const waiting: Array<() => void> = [];
   const read = async <T>(operation: string, oid: string, call: () => Promise<T>): Promise<T> => {
@@ -79,7 +79,15 @@ function pacedRepository(repo: ArtifactsRepo): RepositoryReads {
       return entries;
     },
     readBlob: (oid, maxBytes) => read('readBlob', oid, async () => loadedBlob(await repo.readBlob(oid), maxBytes)),
-    readCommit: oid => read('readCommit', oid, () => repo.readCommit(oid)),
+    readCommit: oid => {
+      let commit = commits.get(oid);
+      if (!commit) {
+        commit = read('readCommit', oid, () => repo.readCommit(oid));
+        commits.set(oid, commit);
+        void commit.catch(() => commits.delete(oid));
+      }
+      return commit;
+    },
     readFile: query => read('readFile', `${query.ref}:${query.path}`, async () => loadedBlob(await repo.readFile(query))),
     info: () => repo.info(),
     createToken: (scope, ttl) => repo.createToken(scope, ttl),
@@ -218,7 +226,22 @@ export class ArtifactsCodeStore {
     const repo = opened.value;
     try {
       const paced = timedRepository(pacedRepository(repo), waiting);
-      const plan = await Result.tryPromise({ try: () => planSnapshotMerge(paced, input.base, input.previous, input.machine, input), catch: error => new ArtifactsSnapshotError({ operation: 'planSnapshotMerge', certainty: 'not-published', message: String(error) }) });
+      const plan = await Result.tryPromise({
+        try: async () => {
+          // Asked together with what the merge reads first, and answered before anything is written: a version is never
+          // made of a snapshot whose commits did not arrive.
+          const { indexCommit, trackedWorktreeCommit, worktreeCommit, headCommit } = input.machine;
+          const arrived = Promise.all([...new Set([indexCommit, trackedWorktreeCommit, worktreeCommit, ...(headCommit === null ? [] : [headCommit])])].map(async commit => {
+            if (!await paced.readCommit(commit)) throw new Error('Checkpoint commit was not published');
+          }));
+          const [planned] = await Promise.all([
+            planSnapshotMerge(paced, input.base, input.previous, input.machine, input).catch(async (error: unknown) => { await arrived; throw error; }),
+            arrived,
+          ]);
+          return planned;
+        },
+        catch: error => new ArtifactsSnapshotError({ operation: 'planSnapshotMerge', certainty: 'not-published', message: String(error) }),
+      });
       if (plan.isErr()) return plan;
       input.mark?.('plan');
       return await writeArtifactsSnapshot(paced, { ...input, ...plan.value }, (url, init) => waiting(() => fetch(url, init)));
