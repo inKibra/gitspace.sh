@@ -20,7 +20,7 @@ async function member(projectId: string, roleId: string, name: string) {
   if (enrolled.status !== 'ok') throw new Error(enrolled.error.message);
   await actAs(binding.deviceId, principalId, 'member');
   await env.USER_PROJECTS.getByName(userId).putProjectMember({ projectId, principalId, roleId, joinedVia: 'direct', addedBy: userId });
-  return async (path: string, input: unknown): Promise<unknown> => {
+  const call = async (path: string, input: unknown): Promise<unknown> => {
     const body = stringify({ v: 1, path, input });
     const signature = signRpcRequest({ deviceId: binding.deviceId, method: 'POST', path: '/rpc', body: new TextEncoder().encode(body), signingPrivateKey: key });
     const headers = { 'content-type': 'application/result-rpc+devalue; sv=1', 'x-gitspace-user': userId, 'x-gitspace-device': signature };
@@ -28,6 +28,13 @@ async function member(projectId: string, roleId: string, name: string) {
     // A call refused before its procedure runs is answered as JSON; a procedure's answers come as devalue.
     return answer.headers.get('content-type')?.includes('devalue') ? parse(text) : { ...JSON.parse(text), status: 'error', http: answer.status };
   };
+  /** What an address of the account answers their signed GET. */
+  const visit = async (path: string) => {
+    const signature = signRpcRequest({ deviceId: binding.deviceId, method: 'GET', path, body: new Uint8Array(), signingPrivateKey: key });
+    const answer = await SELF.fetch(new Request(`https://${env.TENANT_ID}.gitspace.sh${path}`, { headers: { 'x-gitspace-user': userId, 'x-gitspace-device': signature } }));
+    return { status: answer.status, body: await answer.json() };
+  };
+  return Object.assign(call, { visit });
 }
 
 /** A project with one workspace, Ovens. */
@@ -64,7 +71,7 @@ it('says what GitSpace reads of a project’s repositories only to those in it',
 it('shows an app the workspace’s values with no script, and runs a route for the person who has it open without starting anything', async () => {
   const place = await bakery(), { projectId, spaceId } = place, id = { projectId, workspaceId: spaceId };
   const space = env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${spaceId}`);
-  const theo = await member(projectId, 'lead', 'theo'), mina = await member(projectId, 'viewer', 'mina'), sam = await member((await bakery()).projectId, 'lead', 'sam');
+  const theo = await member(projectId, 'lead', 'theo'), eli = await member(projectId, 'contributor', 'eli'), mina = await member(projectId, 'viewer', 'mina'), sam = await member((await bakery()).projectId, 'lead', 'sam');
   const save = (change: object) => theo('spaceApi.save', { ...place, draft: { ...draft, ...change } });
   const call = (caller: typeof mina, route: string, method: 'GET' | 'POST', body?: unknown) => caller('spaceApi.call', { ...place, app: 'ovens', route, method, ...(body === undefined ? {} : { body }) });
 
@@ -87,8 +94,15 @@ it('shows an app the workspace’s values with no script, and runs a route for t
     await ctx.data.update('scores', (now) => ({ ...now, [body.loaf]: body.score }));
     return { response: caller, action: { kind: 'messageWorkspace', instruction: 'Look at the scores' } };
   }` });
-  expect(await call(mina, '/score', 'POST', { loaf: 'rye', score: 5 })).toMatchObject({ value: { status: 200, body: { kind: 'person', principalId: expect.stringContaining('p-mina'), app: 'ovens' }, from: ['scores'] } });
+  expect(await call(eli, '/score', 'POST', { loaf: 'rye', score: 5 })).toMatchObject({ value: { status: 200, body: { kind: 'person', principalId: expect.stringContaining('p-eli'), app: 'ovens' }, from: ['scores'] } });
   expect(await space.spaceApiReceipts(id, 1)).toMatchObject([{ outcome: 'skipped', summary: expect.stringContaining('A call from an app doesn\'t message the agent') }]);
+  // Who only looks sees the values and runs no script, whatever the method.
+  expect(await call(mina, '/ovens', 'GET')).toMatchObject({ value: { status: 200 } });
+  for (const method of ['GET', 'POST'] as const) expect(await call(mina, '/score', method, method === 'POST' ? { loaf: 'rye', score: 1 } : undefined)).toMatchObject({ value: { status: 403, body: { error: expect.stringContaining('only looks') } } });
+  // The workspace's address asks the same of a person.
+  expect(await mina.visit(`/api/spaces/${spaceId}/api/ovens`)).toMatchObject({ status: 200, body: { ovens: { four: 164 } } });
+  expect(await mina.visit(`/api/spaces/${spaceId}/api/score`)).toMatchObject({ status: 403, body: { error: expect.stringContaining('only looks') } });
+  expect(await eli.visit(`/api/spaces/${spaceId}/api/who`)).toMatchObject({ status: 404 });
   expect(JSON.parse(await space.workspaceData(id))).toMatchObject({ values: [{ name: 'ovens' }, { name: 'scores', value: { rye: 5 }, writtenBy: { kind: 'route', route: '/score' } }] });
 });
 

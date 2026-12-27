@@ -637,8 +637,9 @@ export class SpaceApiController {
 
   // ── Live authenticated HTTP invocation (`onRequest`) ──
 
-  /** `refuses`: why whoever calls may not have the workspace do what the route returned, or null. */
-  async handleRequest(input: { request: SpaceApiInvokeRequest; services: CodemodeHostServices; refuses?: (action: SpaceApiSelfAction) => Promise<string | null> }): Promise<SpaceApiInvokeResult> {
+  /** `runs`: why whoever calls may not run a script here, or null; a route that only shows values asks nothing more than
+   * seeing the workspace. `refuses`: why they may not have the workspace do what the route returned, or null. */
+  async handleRequest(input: { request: SpaceApiInvokeRequest; services: CodemodeHostServices; runs?: () => Promise<string | null>; refuses?: (action: SpaceApiSelfAction) => Promise<string | null> }): Promise<SpaceApiInvokeResult> {
     const now = Date.now();
     const current = this.view();
     const channel = (input.request.channel ?? 'default').slice(0, CODEMODE_CHANNEL_MAX);
@@ -672,6 +673,8 @@ export class SpaceApiController {
     }
     const routeMatch = matchSpaceApiRoute(current.active.routes, input.request.route);
     if (!routeMatch) return makeError(404, `Route "${input.request.route}" is not declared on this Space API`);
+    const refused = await input.runs?.() ?? null;
+    if (refused !== null) return makeError(403, refused);
 
     const priorState = this.store.getState(SPACE_API_UNIT_ID, channel);
     const run = await executeCodemodeUnit({

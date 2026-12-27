@@ -2676,6 +2676,8 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
         // A service's subject reads "workspace:<id>:service:till".
         by: caller?.kind === 'oidc' ? caller.sub.replace(`workspace:${id.workspaceId}:`, '') : name ?? 'somebody',
       })),
+      // A script may write values, so a person whose role only looks (a Viewer) runs none, in an app or at its address.
+      ...(asker === undefined ? {} : { runs: async () => await principalRefusal(this.env, asker.principalId, id.projectId, 'workspace.claim') === null ? null : 'Your role in this project only looks, so you can\'t use this' }),
       // Nobody can prove that a person clicked in an app, so its calls start nothing, whoever has it open.
       ...(app !== undefined ? { refuses: async () => 'A call from an app doesn\'t message the agent or move the workspace' }
         : asker === undefined ? {} : { refuses: (action) => askerRefusal(this.env, asker, id, action) }),
