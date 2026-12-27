@@ -244,6 +244,18 @@ describe('bounded transcript previews', () => {
     expect(transcriptItemSchema.safeParse(image.item).success).toBe(true);
     expect(imageMessage.images![1]).toMatchObject({ data: large });
   });
+
+  it('keeps a message of 300 pictures within its row: the versions that fit, each whole', () => {
+    const version = `sha256:${'0123456789abcdef'.repeat(4)}`;
+    const pins = Object.fromEntries(Array.from({ length: 300 }, (_, index) => [`drive://workspace/shop/${index}.jpg`, version]));
+    const row = rowFor({ id: 'shop', type: 'message', role: 'assistant', text: 'Here they are. '.repeat(2000), pins, at: '2026-12-27T11:18:00.000Z' });
+    expect(row.truncated).toBe(true);
+    expect(transcriptRowSchema.safeParse(row).success).toBe(true);
+    const kept = row.item.type === 'message' ? row.item.pins ?? {} : {};
+    expect(Object.keys(kept).length).toBeGreaterThan(50);
+    expect(new Set(Object.values(kept))).toEqual(new Set([version]));
+    expect(row.item).toMatchObject({ at: '2026-12-27T11:18:00.000Z' });
+  });
 });
 
 describe('transcript paging boundary schemas', () => {

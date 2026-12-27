@@ -196,6 +196,19 @@ function previewValue(value: unknown, budget: { remaining: number; truncated: bo
       }
       if (field === 'id') continue;
       if (source[field] === undefined) continue;
+      if (field === 'pins') {
+        // The versions of the media a message shows: as many as fit, each whole. A cut one would name another version.
+        const pins = Object.entries(source.pins as Record<string, string>);
+        const kept = pins.filter(([url, version]) => {
+          const bytes = utf8Bytes(JSON.stringify([url, version]));
+          const fits = bytes + 256 <= budget.remaining;
+          if (fits) budget.remaining -= bytes;
+          return fits;
+        });
+        if (kept.length < pins.length) budget.truncated = true;
+        result.pins = Object.fromEntries(kept);
+        continue;
+      }
       budget.remaining -= utf8Bytes(JSON.stringify(field)) + 2;
       const next = previewValue(source[field], budget, field);
       if (next !== OMITTED) result[field] = next;
