@@ -124,7 +124,7 @@ The extension stops that one address in the tab it opened, for ten minutes at mo
 Some tools need another way:
 
 - **`gcloud` on Linux** looks for a screen first and prints a link when it finds none. `DISPLAY=:0 gcloud auth login` makes it open its page.
-- **Azure's `az login`** and other tools that get their answer as a form, not in the address: use the sign-in by code, `az login --use-device-code`.
+- **Azure's `az login`** and other tools whose page posts its answer as a form: the last page's address doesn't hold it, so there is nothing to paste. It works with the GitSpace extension. Without it, use the sign-in by code, `az login --use-device-code`.
 - **In a container** a tool reaches neither GitSpace's browser nor its own port from outside. Sign in outside the container, or use a code.
 - **On Windows with WSL**, a program that calls a Windows program itself (`cmd.exe /c start`, `powershell.exe`) opens its page on that computer, not in your browser, when commands there run without a sandbox.
 - **Setup scripts** ask nobody. Give them a [secret](/environment#secrets) instead.

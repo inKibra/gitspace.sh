@@ -18,16 +18,19 @@ import { WorkspaceHubTerminalCoordinator } from '../src/workspace-hub.js';
 /** Opens its page with `$OPENER`, waits for the answer as OAuth tools do, and prints what it got. */
 const TOOL = `const { createServer } = require('node:http');
 const { spawn } = require('node:child_process');
-const server = createServer((request, response) => {
+const server = createServer(async (request, response) => {
   const url = new URL(request.url, 'http://localhost');
+  let form = '';
+  for await (const part of request) form += part;
   response.writeHead(200, { 'content-type': 'text/html' }).end('<script>alert(1)</script>');
-  console.log('Signed in with ' + url.searchParams.get('code') + ' to ' + url.pathname);
+  console.log('Signed in with ' + (process.env.POSTED ? new URLSearchParams(form) : url.searchParams).get('code') + ' to ' + url.pathname);
   server.close();
 });
 server.listen(0, '127.0.0.1', () => {
   const page = new URL('https://login.example/authorize');
   page.searchParams.set('redirect_uri', 'http://127.0.0.1:' + server.address().port + '/oauth/callback');
   page.searchParams.set('state', 'state-1');
+  if (process.env.POSTED) page.searchParams.set('response_mode', 'form_post');
   const [command, ...args] = process.env.OPENER.split(' ');
   spawn(command === 'BROWSER' ? process.env.BROWSER : command, [...args, page.href], { stdio: 'inherit' }).on('exit', code => { if (code !== 0) { console.log('No browser: open ' + page.href); server.close(); } });
 });
@@ -86,8 +89,9 @@ async function machine(account: (input: MachineSignInInput, signIns: SignIns) =>
 /** What the account asks this machine about `input`'s page. */
 async function ask(signIns: SignIns, input: Extract<MachineSignInInput, { event: 'ask' }>, answered: boolean): Promise<unknown> {
   const way = signInLink(input.url)?.way;
-  if (way?.kind !== 'address') throw new Error('The link names no way back');
-  const body: MachineSignIn = { projectId: 'project', workspaceId: 'workspace', principalId: 'maya', address: way.address, path: answered ? `${way.address.path}?code=${encodeURIComponent(CODE)}&state=state-1` : null };
+  if (way === undefined || way.kind === 'none') throw new Error('The link names no way back');
+  const answer = `code=${encodeURIComponent(CODE)}&state=state-1`;
+  const body: MachineSignIn = { projectId: 'project', workspaceId: 'workspace', principalId: 'maya', address: way.address, ...!answered ? { path: null, form: null } : way.kind === 'form' ? { path: way.address.path, form: answer } : { path: `${way.address.path}?${answer}`, form: null } };
   return (await signIns.serve(new Request('http://machine/runtime/sign-in', { method: 'POST', body: JSON.stringify(body) }))).json();
 }
 const run = (opener: string) => `OPENER='${opener}' '${process.execPath}' node_modules/.bin/storefront-cli login`;
@@ -116,6 +120,18 @@ for (const opener of ['BROWSER', 'xdg-open', 'open', 'wslview', 'sensible-browse
     ]);
   }, 30_000);
 }
+
+test('a tool whose page posts its answer gets the form, and its code isn’t printed either', async () => {
+  const finished = Promise.withResolvers<void>();
+  const m = await machine(async (input, signIns) => {
+    if (input.event === 'ended') { await finished.promise; return { ended: [] }; }
+    void ask(signIns, input, true).then(() => finished.resolve());
+    return { asked: true };
+  });
+  const output = await m.bash(`POSTED=1 ${run('BROWSER')}`);
+  expect(output).toContain('Signed in with [redacted] to /oauth/callback');
+  expect(output).not.toContain(CODE);
+}, 30_000);
 
 test('a refused page leaves the tool to print its link, and a command that asked nobody says nothing more', async () => {
   const m = await machine(async () => ({ refused: 'nobody started this, so there is nobody to sign in' }));
@@ -160,7 +176,7 @@ test('a person’s terminal asks by its name and the device that opened it', asy
 
 test('nothing is sent once nobody waits, or while the workspace runs under an older process', async () => {
   const m = await machine(unexpected);
-  const input: MachineSignIn = { projectId: 'project', workspaceId: 'workspace', principalId: 'maya', address: { host: '127.0.0.1', port: 1, path: '/oauth/callback' }, path: '/oauth/callback?code=c' };
+  const input: MachineSignIn = { projectId: 'project', workspaceId: 'workspace', principalId: 'maya', address: { host: '127.0.0.1', port: 1, path: '/oauth/callback' }, path: '/oauth/callback?code=c', form: null };
   const post = async (signIns: SignIns, body: object) => (await signIns.serve(new Request('http://machine/', { method: 'POST', body: JSON.stringify(body) }))).json();
   expect(await post(m.signIns(), input)).toEqual({ outcome: 'gone' });
   expect(await post(m.signIns(), { ...input, workspaceId: 'another' })).toEqual({ outcome: 'gone' });

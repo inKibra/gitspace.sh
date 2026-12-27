@@ -50,7 +50,8 @@ vi.spyOn(window, 'postMessage').mockImplementation((...sent: unknown[]) => {
   port = isPort(given) ? given : null;
   if (port) port.onmessage = ({ data }) => { if (extension) port?.postMessage({ n: data.n, reply: extension(data.message) }); };
 });
-const heard = (done: () => boolean) => act(async () => { await vi.waitFor(() => { if (!done()) throw new Error('Not yet'); }); });
+// React applies what an `act` changed once it ends, so each look is after one.
+const heard = (done: () => boolean) => vi.waitFor(async () => { await act(async () => {}); if (!done()) throw new Error('Not yet'); });
 
 const shown = async (change: Partial<NonNullable<SignIn['ask']>> | null = {}, place: Partial<SignIn> = {}, terminal: string | null = null) => {
   const signIn: SignIn = { person: { principalId: 'maya', name: 'Maya' }, workspaceId: 'menu', workspace: 'Menu', machine: 'Studio', conversationId: 'main', terminal: null, expiresAt: new Date(Date.now() + 600_000).toISOString(), ask: change === null ? null : { ...ask, ...change }, ...place };
@@ -130,9 +131,10 @@ it('sends the pasted address once and keeps nothing of it; a wrong one is said a
   expect(text()).toBe('');
 });
 
-it('says to use a code where the answer can’t be passed on, and that a page without a way back goes on by itself', async () => {
+it('a page that posts its answer needs the extension or a code, and one without a way back goes on by itself', async () => {
   await shown({ way: 'form' });
   expect(button('Open the page')).toBeUndefined();
+  expect(text()).toContain('needs the GitSpace extension in Chrome');
   expect(text()).toContain('--use-device-code');
   await shown({ way: 'none', opened: true });
   expect(text()).toContain('Sign in on the page that opened. wrangler goes on by itself.');
@@ -163,7 +165,7 @@ it('with the extension the page opens there and its address goes to the program 
   await heard(() => text().includes('Sign in on the page that opened. wrangler goes on by itself.'));
   expect(opens).not.toHaveBeenCalled();
   expect(container.querySelector('input')).toBeNull();
-  expect(told.at(-1)).toEqual({ op: 'open', id, url: link, address: { host: '127.0.0.1', port: 8976, path: '/oauth/callback' }, state: 's', program: 'wrangler', workspace: 'Menu' });
+  expect(told.at(-1)).toEqual({ op: 'open', id, url: link, form: false, address: { host: '127.0.0.1', port: 8976, path: '/oauth/callback' }, state: 's', program: 'wrangler', workspace: 'Menu' });
 
   // An answer GitSpace can't pass on now is said in both places, and the card asks for the address.
   reply = { status: 502, body: { status: 'error', error: { code: 'SIGN_IN_UNREACHABLE', message: 'GitSpace can’t reach Studio just now. Try again.' } } };
@@ -195,6 +197,21 @@ it('links to the page when the extension opens no tab', async () => {
   await click('Open the page');
   await heard(() => container.querySelector('a') !== null);
   expect(container.querySelector('a')?.href).toBe('https://dash.cloudflare.example/oauth2/auth');
+});
+
+it('with the extension a page that posts its answer opens too, and the form goes with the address', async () => {
+  const address = 'http://localhost:8400/', link = `https://login.example/authorize?${new URLSearchParams({ redirect_uri: address, response_mode: 'form_post', state: 's' })}`;
+  reply = { status: 200, body: { status: 'ok', value: { outcome: 'open', url: link } } };
+  extension = message => message.op === 'ready' ? { ready: true, watching: [] } : message.op === 'open' ? { opened: true } : {};
+  await shown({ way: 'form' });
+  await heard(() => button('Open the page') !== undefined);
+  await click('Open the page');
+  await shown({ way: 'form', opened: true });
+  await heard(() => text().includes('goes on by itself'));
+  reply = { status: 200, body: { status: 'ok', value: { outcome: 'sent', ok: true } } };
+  port?.postMessage({ answer: { id, address, form: 'code=c&state=s' } });
+  await heard(() => text() === 'wrangler has the answer.');
+  expect(requests.at(-1)).toEqual({ op: 'answer', id, address, form: 'code=c&state=s' });
 });
 
 it('everybody else reads whom the workspace waits for; a terminal’s stands at that terminal; one that is over stands nowhere', async () => {

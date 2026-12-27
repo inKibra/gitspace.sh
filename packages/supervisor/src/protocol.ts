@@ -68,8 +68,8 @@ export const DaemonRequestSchema = z.discriminatedUnion('op', [
   /** Long-poll until the inventory revision differs from `revision` (absent: answer at once) or the named process's output cursor differs from `cursor`. */
   z.object({ op: z.literal('watch'), revision: z.number().int().nonnegative().optional(), name: name.optional(), cursor: z.number().int().nonnegative().optional(), timeoutMs: timeout.optional() }),
   /** Whether one of this broker's programs listens on this computer's own address (`loopback.ts`); with `path`, that
-   * program is sent one `GET` of it. */
-  z.object({ op: z.literal('loopback'), host: z.enum(['127.0.0.1', 'localhost', '[::1]']), port: z.number().int().min(1).max(65535), path: z.string().regex(/^\/[\x21-\x7e]*$/u).max(8192).optional() }),
+   * program is sent one `GET` of it, or a `POST` of `form` (URL-encoded) to it. */
+  z.object({ op: z.literal('loopback'), host: z.enum(['127.0.0.1', 'localhost', '[::1]']), port: z.number().int().min(1).max(65535), path: z.string().regex(/^\/[\x21-\x7e]*$/u).max(8192).optional(), form: z.string().max(16_384).optional() }),
   z.object({ op: z.literal('shutdown') }),
 ]);
 export type DaemonRequest = z.infer<typeof DaemonRequestSchema>;

@@ -7,17 +7,19 @@ import type { LoopbackAddress } from '@gitspace/protocol-runtime/sign-in';
 import { z } from 'zod';
 
 const ReadySchema = z.object({ ready: z.literal(true), watching: z.array(z.string()) });
-const MessageSchema = z.union([z.object({ n: z.number(), reply: z.unknown() }), z.object({ answer: z.object({ id: z.string(), address: z.string() }) })]);
-/** What the extension opens and stops: the link's page, and the address and `state` it names. */
-export type ExtensionPage = { url: string; address: LoopbackAddress; state: string | null; program: string; workspace: string };
+const MessageSchema = z.union([z.object({ n: z.number(), reply: z.unknown() }), z.object({ answer: z.object({ id: z.string(), address: z.string(), form: z.string().optional() }) })]);
+/** What the extension opens and stops: the link's page, and the address and `state` it names; `form`: the page posts its
+ * answer there. */
+export type ExtensionPage = { url: string; form: boolean; address: LoopbackAddress; state: string | null; program: string; workspace: string };
+type OnAnswer = (address: string, form: string | undefined) => void;
 
-type Connection = { ask(message: object): Promise<unknown>; readonly cards: Map<string, (address: string) => void> };
+type Connection = { ask(message: object): Promise<unknown>; readonly cards: Map<string, OnAnswer> };
 let connected: Connection | null = null;
 /** Outlives the cards: one that is gone still tells the extension's tab how it went. */
 function connection(): Connection {
   if (connected) return connected;
   const { port1: port, port2 } = new MessageChannel();
-  const replies = new Map<number, (reply: unknown) => void>(), cards = new Map<string, (address: string) => void>();
+  const replies = new Map<number, (reply: unknown) => void>(), cards = new Map<string, OnAnswer>();
   let last = 0;
   const ask = (message: object) => {
     const { promise, resolve } = Promise.withResolvers<unknown>(), n = ++last;
@@ -29,8 +31,8 @@ function connection(): Connection {
     const message = MessageSchema.safeParse(data).data;
     if (!message) return;
     if ('n' in message) { replies.get(message.n)?.(message.reply); replies.delete(message.n); return; }
-    const { id, address } = message.answer, card = cards.get(id);
-    if (card) card(address);
+    const { id, address, form } = message.answer, card = cards.get(id);
+    if (card) card(address, form);
     else void ask({ op: 'result', id, said: 'GitSpace shows another page now, so nothing was sent. Go back to the workspace there and choose Open again.' });
   };
   window.postMessage({ gitspaceSignIn: 'connect' }, window.location.origin, [port2]);
@@ -48,15 +50,16 @@ export interface SignInExtension {
   /** The sign-in is over: its address is stopped no longer. */
   stop(): void;
 }
-/** The extension for sign-in `id`; null where there is none, or `wanted` is false. `onAnswer` takes the address the browser came back to. */
-export function useSignInExtension(id: string, wanted: boolean, onAnswer: (address: string) => void): SignInExtension | null {
+/** The extension for sign-in `id`; null where there is none, or `wanted` is false. `onAnswer` takes the address the
+ * browser came back to, with the form it posted there if it did. */
+export function useSignInExtension(id: string, wanted: boolean, onAnswer: OnAnswer): SignInExtension | null {
   const [watching, setWatching] = useState<boolean | null>(null);
-  const answered = useEffectEvent((address: string) => { setWatching(false); onAnswer(address); });
+  const answered = useEffectEvent<OnAnswer>((address, form) => { setWatching(false); onAnswer(address, form); });
   useEffect(() => {
     if (!wanted) return;
     const { ask, cards } = connection();
     let current = true;
-    cards.set(id, address => answered(address));
+    cards.set(id, (address, form) => answered(address, form));
     // Nothing answers where there is no extension, and the card stays as it is.
     void ask({ op: 'ready' }).then(reply => {
       const ready = ReadySchema.safeParse(reply).data;

@@ -181,7 +181,7 @@ describe('signing in from a workspace', () => {
     expect(both.find(({ status }) => status === 200)?.value).toEqual({ outcome: 'sent', ok: true });
     const place = { projectId: PROJECT, workspaceId: WORKSPACE, principalId: 'p-theo', address: { host: '127.0.0.1', port: 8976, path: '/oauth/callback' } };
     const asked: unknown[] = relay.asked;
-    expect(asked).toEqual([{ ...place, path: null }, { ...place, path: `/oauth/callback?code=${CODE}&state=state-1` }]);
+    expect(asked).toEqual([{ ...place, path: null, form: null }, { ...place, path: `/oauth/callback?code=${CODE}&state=state-1`, form: null }]);
     expect(await theo.rows()).toEqual([]);
     expect(await tell({ event: 'ended', source })).toEqual({ ended: ['Sign-in at login.example: Theo sent the answer'] });
 
@@ -284,6 +284,18 @@ describe('signing in from a workspace', () => {
     expect(await theo.post({ op: 'open', id })).toMatchObject({ value: { outcome: 'open', url } });
     expect(await theo.post({ op: 'answer', id, address: BACK })).toMatchObject({ status: 400, error: { code: 'SIGN_IN_NO_ANSWER' } });
     expect(await tell({ event: 'ended', source })).toEqual({ ended: ['Sign-in at github.example: Theo opened the page'] });
+  }, 60_000);
+
+  it('hands over an answer the page posts as a form, with the form’s own state', async () => {
+    const relay = await connected(waits), source = await sent('attempt-1', 'p-theo'), address = 'http://localhost:8400/';
+    await tell({ event: 'ask', source, url: `https://login.example/authorize?${new URLSearchParams({ redirect_uri: address, response_mode: 'form_post', state: 'state-1' })}` });
+    const id = await idOf(theo);
+    expect((await theo.rows())[0]?.signIn.ask).toMatchObject({ way: 'form' });
+    expect(await theo.post({ op: 'open', id })).toMatchObject({ status: 200 });
+    for (const wrong of [{ address }, { address, form: `code=${CODE}&state=state-2` }, { address: 'http://localhost:8401/', form: `code=${CODE}&state=state-1` }]) expect(await theo.post({ op: 'answer', id, ...wrong })).toMatchObject({ status: 400, error: { code: 'SIGN_IN_WRONG_ADDRESS' } });
+    expect(await theo.post({ op: 'answer', id, address, form: `code=${CODE}&state=state-1` })).toMatchObject({ status: 200, value: { outcome: 'sent', ok: true } });
+    expect(relay.asked.at(-1)).toMatchObject({ path: '/', form: `code=${CODE}&state=state-1` });
+    expect(await storageText(vault())).not.toContain(CODE);
   }, 60_000);
 
   it('takes nothing from an API client, another site, or a browser with no signature', async () => {

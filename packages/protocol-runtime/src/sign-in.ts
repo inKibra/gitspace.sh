@@ -16,6 +16,8 @@ export const SIGN_IN_TTL_MS = 10 * 60_000;
 export const SIGN_IN_API_PATH = '/api/sign-in';
 export const MACHINE_SIGN_IN_PATH = '/runtime/sign-in';
 const LINK_MAX = 8192;
+/** The longest answer a page posts to a tool, URL-encoded. */
+const SIGN_IN_FORM_MAX = 16_384;
 
 /** An address on a tool's own computer. */
 export const LoopbackAddressSchema = z.strictObject({ host: z.enum(['127.0.0.1', 'localhost', '[::1]']), port: z.number().int().min(1).max(65535), path: z.string().startsWith('/').max(2048) });
@@ -24,10 +26,12 @@ export type LoopbackAddress = z.infer<typeof LoopbackAddressSchema>;
  * one. `form`: it posts the answer there, so the address alone lacks it. `none`: not through the browser. */
 export const SignInWaySchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('address'), address: LoopbackAddressSchema, state: z.string().max(4096).nullable() }),
-  z.strictObject({ kind: z.literal('form') }),
+  z.strictObject({ kind: z.literal('form'), address: LoopbackAddressSchema, state: z.string().max(4096).nullable() }),
   z.strictObject({ kind: z.literal('none') }),
 ]);
 export type SignInWay = z.infer<typeof SignInWaySchema>;
+/** A way that ends at an address on the tool's computer. */
+export type SignInReturn = Exclude<SignInWay, { kind: 'none' }>;
 /** A page a tool opens: its address, the site a person knows it by, and how it answers. */
 export const SignInLinkSchema = z.strictObject({ url: z.url().max(LINK_MAX), site: z.string().min(1).max(253), way: SignInWaySchema });
 export type SignInLink = z.infer<typeof SignInLinkSchema>;
@@ -46,7 +50,7 @@ function wayBack(query: URLSearchParams): SignInWay {
   if (!url || url.protocol !== 'http:' || url.port === '' || url.username || url.password || url.search || url.hash) return none;
   const address = LoopbackAddressSchema.safeParse({ host: url.hostname, port: Number(url.port), path: url.pathname });
   if (!address.success || state === undefined || mode === undefined) return none;
-  if (mode === 'form_post') return { kind: 'form' };
+  if (mode === 'form_post') return { kind: 'form', address: address.data, state };
   // What comes back behind a `#` never leaves the browser.
   const response = query.get('response_type');
   if ((mode !== null && mode !== 'query') || (response !== null && response !== 'code')) return none;
@@ -60,19 +64,20 @@ export function signInLink(text: string): SignInLink | null {
   return { url: url.href, site: url.host, way: wayBack(url.searchParams) };
 }
 
-/** What of an address a browser came back to goes to the tool (`denied`: the provider said no), or why it isn't this
- * sign-in's. */
-export type SignInAnswer = { readonly path: string; readonly denied: boolean } | { readonly refused: 'unreadable' | 'elsewhere' | 'another' | 'empty' };
+/** What of an address a browser came back to goes to the tool, with the `form` posted there if one was (`denied`: the
+ * provider said no), or why it isn't this sign-in's. */
+export type SignInAnswer = { readonly path: string; readonly form: string | null; readonly denied: boolean } | { readonly refused: 'unreadable' | 'elsewhere' | 'another' | 'empty' };
 /** Checks `text`, the address a browser came back to, against the one the sign-in's link named: the same host, port and
- * path, and the link's `state` when it has one. */
-export function signInAnswer(way: Extract<SignInWay, { kind: 'address' }>, text: string): SignInAnswer {
+ * path, and the link's `state` when it has one, which is in `form` for a page that posts its answer. */
+export function signInAnswer(way: SignInReturn, text: string, form: string | null = null): SignInAnswer {
   const url = text.length <= LINK_MAX ? URL.parse(text.trim()) : null;
   if (!url) return { refused: 'unreadable' };
   const { host, port, path } = way.address;
   if (url.protocol !== 'http:' || url.username || url.password || url.hostname !== host || url.port !== String(port) || url.pathname !== path) return { refused: 'elsewhere' };
-  if (url.search.length <= 1) return { refused: 'empty' };
-  if (way.state !== null && single(url.searchParams, 'state') !== way.state) return { refused: 'another' };
-  return { path: `${url.pathname}${url.search}`, denied: url.searchParams.has('error') };
+  const values = way.kind === 'form' ? new URLSearchParams(form ?? '') : url.searchParams;
+  if (values.size === 0) return { refused: 'empty' };
+  if (way.state !== null && single(values, 'state') !== way.state) return { refused: 'another' };
+  return { path: `${url.pathname}${url.search}`, form: way.kind === 'form' ? form : null, denied: values.has('error') };
 }
 
 /** What wants somebody to sign in: a command an agent's call or an approved script runs, by its attempt, or a terminal,
@@ -95,10 +100,10 @@ export const MachineSignInReplySchema = z.union([z.strictObject({ asked: z.liter
 export type MachineSignInReply = z.infer<typeof MachineSignInReplySchema>;
 
 /** What the account asks a machine (`MACHINE_SIGN_IN_PATH`): whether the workspace's program still waits at `address`,
- * or, with `path`, to hand it over. `principalId`: whose command it is. */
+ * or, with `path`, to hand it over, with the `form` posted to it if one was. `principalId`: whose command it is. */
 export const MachineSignInSchema = z.strictObject({
   projectId: z.string().min(1), workspaceId: z.string().min(1), principalId: z.string().min(1),
-  address: LoopbackAddressSchema, path: z.string().startsWith('/').max(LINK_MAX).nullable(),
+  address: LoopbackAddressSchema, path: z.string().startsWith('/').max(LINK_MAX).nullable(), form: z.string().max(SIGN_IN_FORM_MAX).nullable(),
 });
 export type MachineSignIn = z.infer<typeof MachineSignInSchema>;
 /** `waiting`: the program waits; `gone`: nothing does; `elsewhere`: a program that isn't the workspace's could take it,
@@ -111,11 +116,11 @@ export const MachineSignInOutcomeSchema = z.discriminatedUnion('outcome', [
 export type MachineSignInOutcome = z.infer<typeof MachineSignInOutcomeSchema>;
 
 const id = z.uuid();
-/** What the card sends, from its person's signed-in browser: open the page, the address the browser came back to, or
- * that they won't sign in. */
+/** What the card sends, from its person's signed-in browser: open the page, the address the browser came back to (with
+ * the `form` it posted there), or that they won't sign in. */
 export const SignInPageRequestSchema = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('open'), id }),
-  z.strictObject({ op: z.literal('answer'), id, address: z.string().min(1).max(LINK_MAX) }),
+  z.strictObject({ op: z.literal('answer'), id, address: z.string().min(1).max(LINK_MAX), form: z.string().max(SIGN_IN_FORM_MAX).optional() }),
   z.strictObject({ op: z.literal('decline'), id }),
 ]);
 export type SignInPageRequest = z.infer<typeof SignInPageRequestSchema>;

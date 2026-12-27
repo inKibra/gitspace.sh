@@ -439,6 +439,7 @@ export async function installed(options: { local?: Record<string, unknown>; live
       update: async (id: number, change: Partial<Group>) => { const found = groups.get(id); if (!found) throw new Error(`No group with id: ${id}.`); Object.assign(found, change); if (change.title !== undefined) titles.push(change.title); },
       onRemoved: { addListener() {} },
     },
+    webRequest: { onBeforeRequest: { addListener() {} } },
     windows: { update: async (windowId: number, change: { focused?: boolean }) => { if (change.focused) focusedWindows.push(windowId); } },
     alarms: {
       create: async (name: string, info: { when?: number; periodInMinutes?: number }) => { alarms.set(name, info); },

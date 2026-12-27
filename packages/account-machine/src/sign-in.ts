@@ -174,13 +174,13 @@ export class SignIns {
     return Response.json(await this.hand(input.data));
   }
 
-  private async hand({ workspaceId, address, path }: MachineSignIn): Promise<MachineSignInOutcome> {
+  private async hand({ workspaceId, address, path, form }: MachineSignIn): Promise<MachineSignInOutcome> {
     const local = this.checkout(workspaceId);
     if (local === null) return { outcome: 'gone' };
-    // The code, as the browser sent it and as the tool reads it; the rest of the address says nothing secret.
-    if (path !== null) for (const code of ['code', 'token'].flatMap(name => new URLSearchParams(path.slice(path.indexOf('?') + 1)).getAll(name))) this.delivered.add(code).add(encodeURIComponent(code));
+    // The code, as the browser sent it and as the tool reads it; the rest of the answer says nothing secret.
+    if (path !== null) for (const values of [path.slice(path.indexOf('?') + 1), form ?? '']) for (const code of ['code', 'token', 'id_token', 'access_token'].flatMap(name => new URLSearchParams(values).getAll(name))) this.delivered.add(code).add(encodeURIComponent(code));
     const broker = await this.options.brokerOf(local.rootPath);
-    const reply = await broker.request({ op: 'loopback', host: address.host, port: address.port, ...path === null ? {} : { path } }).catch((error: unknown) => {
+    const reply = await broker.request({ op: 'loopback', host: address.host, port: address.port, ...path === null ? {} : { path }, ...form === null ? {} : { form } }).catch((error: unknown) => {
       // A broker from before this request refuses its name.
       if (error instanceof SupervisorRequestError && error.message.includes('"op"')) return null;
       throw error;

@@ -18,9 +18,9 @@ async function broker() {
   supervisors.push({ root, supervisor });
   return supervisor;
 }
-/** A tool that listens at `host`, prints each request's first line and Host, and answers `answer`. */
+/** A tool that listens at `host`, prints each request on one line, and answers `answer`. */
 function tool(name: string, host: string, port: number, answer = 'HTTP/1.1 200 OK\r\n\r\n<script>alert(1)</script>'): DaemonStartSpec {
-  const script = `require('node:net').createServer(socket => { socket.once('data', data => { const lines = String(data).split('\\r\\n'); console.log('got ' + lines[0] + ' ' + lines[1]); socket.end(${JSON.stringify(answer)}); }); socket.on('error', () => {}); }).listen(${port}, ${JSON.stringify(host)}, () => console.log('up'))`;
+  const script = `require('node:net').createServer(socket => { socket.once('data', data => { console.log('got ' + String(data).split('\\r\\n').join(' ')); socket.end(${JSON.stringify(answer)}); }); socket.on('error', () => {}); }).listen(${port}, ${JSON.stringify(host)}, () => console.log('up'))`;
   // Under a shell, as a tool usually is: the listener is not the broker's direct child.
   return { name, application: '/bin/sh', args: ['-c', `"$RUNNER" -e "$SCRIPT"; true`], env: { RUNNER: process.execPath, SCRIPT: script }, cwd: tmpdir(), pty: false, restart: 'no', persist: true, detached: false };
 }
@@ -69,6 +69,17 @@ for (const [listens, host] of [['127.0.0.1', '127.0.0.1'], ['127.0.0.1', 'localh
     expect(await output(supervisor, 'tool')).toContain(`got GET /callback?code=a%20b&state=s HTTP/1.1 Host: ${host}:${port}`);
   }, 30_000);
 }
+
+test('an answer posted as a form is posted to the tool', async () => {
+  const supervisor = await broker(), port = await freePort();
+  await start(supervisor, tool('tool', '127.0.0.1', port));
+  expect(await supervisor.request({ op: 'loopback', host: 'localhost', port, path: '/', form: 'code=a%20é&state=s' })).toMatchObject({ outcome: 'taken' });
+  await supervisor.request({ op: 'wait', name: 'tool', pattern: 'code=', timeoutMs: 10_000 });
+  const got = await output(supervisor, 'tool');
+  expect(got).toContain('got POST / HTTP/1.1');
+  expect(got).toContain('Content-Length: 19');
+  expect(got).toContain('code=a%20é&state=s');
+}, 30_000);
 
 test('a port another workspace listens on gets nothing, nor does one nobody listens on', async () => {
   const mine = await broker(), other = await broker(), port = await freePort();

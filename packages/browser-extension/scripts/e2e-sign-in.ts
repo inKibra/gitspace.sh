@@ -29,7 +29,7 @@ const html = (body: string) => new Response(`<!doctype html><title>Page</title>$
 const reached: string[] = [];
 const tool = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) { const { pathname, search } = new URL(request.url); if (pathname !== '/favicon.ico') reached.push(pathname + search); return html('The tool'); } });
 const back = `http://127.0.0.1:${tool.port}/oauth/callback`;
-/** The provider: it goes back by a redirect, by a script, or from a page it opened in a new tab. */
+/** The provider: it goes back by a redirect, by a script, from a page it opened in a new tab, or with a form. */
 const provider = Bun.serve({
   hostname: '127.0.0.1', port: 0, tls: { key: Bun.file(join(root, 'key.pem')), cert: Bun.file(join(root, 'cert.pem')) },
   fetch(request) {
@@ -37,6 +37,7 @@ const provider = Bun.serve({
     if (url.pathname === '/redirect') return Response.redirect(address, 302);
     if (url.pathname === '/script') return html(`<script>location.href = ${JSON.stringify(address)}</script>`);
     if (url.pathname === '/child') return html(`<a id="next" target="_blank" rel="opener" href="/redirect?state=${url.searchParams.get('state')}">Continue</a>`);
+    if (url.pathname === '/form') return html(`<form method="post" action="${back}"><input name="code" value="code-form"><input name="state" value="${url.searchParams.get('state')}"></form><script>document.forms[0].submit()</script>`);
     return html('Provider');
   },
 });
@@ -72,9 +73,9 @@ try {
   const answers = (): Promise<unknown> => card.evaluate('window.answers.splice(0)');
   // The card's tab is behind the provider's, where Chrome draws no frames to wait by.
   const answered = async () => { await card.waitForFunction('window.answers.length > 0', { polling: 100, timeout: 10_000 }); return answers(); };
-  const open = async (id: string, path: string): Promise<Page> => {
+  const open = async (id: string, path: string, form = false): Promise<Page> => {
     const opening = browser.waitForTarget(target => target.url().startsWith(provider.url.origin) && target.url().endsWith(`?state=${id}`) || target.url().startsWith('chrome-extension://') && target.url().includes(`signed-in.html?said=Handing+the+answer+to+${id}+`));
-    check(`${id}: opens`, await ask({ op: 'open', id, url: `${provider.url.origin}/${path}?state=${id}`, address: { host: '127.0.0.1', port: tool.port, path: '/oauth/callback' }, state: id, program: id, workspace: 'Menu' }), { opened: true });
+    check(`${id}: opens`, await ask({ op: 'open', id, form, url: `${provider.url.origin}/${path}?state=${id}`, address: { host: '127.0.0.1', port: tool.port, path: '/oauth/callback' }, state: id, program: id, workspace: 'Menu' }), { opened: true });
     const page = await (await opening).page();
     if (!page) throw new Error('The provider’s tab has no page');
     return page;
@@ -92,6 +93,9 @@ try {
   const first = await open('child', 'child');
   await first.click('#next');
   check('a tab the provider opened: the card gets the address', await answered(), [{ id: 'child', address: `${back}?code=code-redirect&state=child` }]);
+  const posted = await open('form', 'form', true);
+  await posted.waitForFunction(`location.pathname === '/signed-in.html'`, { polling: 100, timeout: 10_000 });
+  check('a form: the card gets it', await answered(), [{ id: 'form', address: back, form: 'code=code-form&state=form' }]);
 
   // Another sign-in's address is stopped in the watched tab and goes nowhere; the rest of the port loads.
   const watched = await open('other', 'page');

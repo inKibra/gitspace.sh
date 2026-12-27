@@ -18,7 +18,7 @@ import { TabScreencast } from './screencast.ts';
 import { ChromeEverything, EVERYTHING_ORIGINS, powerStepCommand, stepReach } from './powers.ts';
 import { CaptureTracksInChrome } from './capture-tracks.ts';
 import { DOWNLOAD_URL_MAX, relaySignature, Upload } from './upload.ts';
-import { ChromeSignIns, SIGN_IN_ALARM } from './sign-in.ts';
+import { ChromeSignIns, SIGN_IN_ALARM, SIGN_IN_FORM_URLS } from './sign-in.ts';
 import { workspaceRequest } from './workspaces.ts';
 
 const endpoint = new URL('/api/browser-relay/extension', GITSPACE_ACCOUNT_URL).href.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:');
@@ -1884,6 +1884,7 @@ chrome.tabGroups.onRemoved.addListener(group => { void serially(async () => {
 // ── Signing in from a workspace: the address a tool waits for goes back to its card (`sign-in.ts`) ──
 const signIns = new ChromeSignIns(chrome, async tabId => { const { groupId } = await chrome.tabs.get(tabId); return (await workspaceGroups()).some(({ group }) => group.id === groupId); });
 chrome.tabs.onUpdated.addListener((tabId, change) => { if (change.url) void signIns.navigated(tabId, change.url).catch(() => {}); });
+chrome.webRequest.onBeforeRequest.addListener(({ tabId, method, url, requestBody }) => { if (method === 'POST') void signIns.posted(tabId, url, requestBody).catch(() => {}); }, { urls: SIGN_IN_FORM_URLS, types: ['main_frame'] }, ['requestBody']);
 chrome.tabs.onCreated.addListener(tab => { void signIns.created(tab).catch(() => {}); });
 chrome.tabs.onRemoved.addListener(tabId => { void signIns.removed(tabId).catch(() => {}); });
 // ── Comments (CommentTool): the in-page comment tool on tabs of workspace groups (`comments.ts`) ──

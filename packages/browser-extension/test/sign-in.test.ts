@@ -83,6 +83,19 @@ test('leaves another sign-in’s answer, and one with no state from another tab'
   expect(said).toHaveLength(1);
 });
 
+test('gives an answer posted as a form to the card, and takes none from an address or another tab’s form', async () => {
+  const { signIns, said, stops } = chromeWith(), address = 'http://localhost:8400/', posted = { code: ['code/1'], state: ['a+b'] };
+  await signIns.message(CARD, { ...asked, form: true, address: { host: 'localhost', port: 8400, path: '/' } });
+  expect([stops(11, address), stops(12, address)]).toEqual([true, false]);
+  await signIns.navigated(11, `${address}?code=x&state=a%2Bb`);
+  await signIns.posted(11, address, { formData: { ...posted, state: ['other'] } });
+  await signIns.posted(11, 'http://localhost:8401/', { formData: posted });
+  await signIns.posted(11, address, undefined);
+  expect(said).toEqual([]);
+  await signIns.posted(11, address, { formData: posted });
+  expect(said).toEqual([{ tab: 1, frameId: 0, message: { signInAnswer: { id: 'one', address, form: 'code=code%2F1&state=a%2Bb' } } }]);
+});
+
 test('a card that is gone gets nothing, and the tab says what to do', async () => {
   const { signIns, shows } = chromeWith({ card: () => false });
   await signIns.message(CARD, asked);

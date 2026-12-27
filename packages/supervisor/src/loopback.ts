@@ -121,7 +121,8 @@ function ask(socket: Socket, request: LoopbackRequest, path: string): Promise<nu
     if (status !== undefined) resolve(Number(status));
   });
   socket.once('close', () => resolve(null));
-  socket.write(`GET ${path} HTTP/1.1\r\nHost: ${request.host}:${request.port}\r\nAccept: text/html\r\nConnection: close\r\n\r\n`);
+  const { form } = request, headers = `Host: ${request.host}:${request.port}\r\nAccept: text/html\r\nConnection: close\r\n`;
+  socket.write(form === undefined ? `GET ${path} HTTP/1.1\r\n${headers}\r\n` : `POST ${path} HTTP/1.1\r\n${headers}Content-Type: application/x-www-form-urlencoded\r\nContent-Length: ${Buffer.byteLength(form)}\r\n\r\n${form}`);
   return promise;
 }
 

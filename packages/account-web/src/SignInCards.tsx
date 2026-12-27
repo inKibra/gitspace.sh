@@ -76,13 +76,13 @@ function SignInCard({ signIn, ask, onEnd }: { signIn: SignIn; ask: Ask; onEnd(sa
   }
   const taken = `${program} has the answer.`, refused = `${program} got the answer and didn’t accept it. See there what it says.`;
   /** Sends the address the browser came back to; false when the program didn't accept it. */
-  async function hand(given: string): Promise<boolean> {
-    const reply = await post({ op: 'answer', id: ask.id, address: given });
+  async function hand(given: string, form?: string): Promise<boolean> {
+    const reply = await post({ op: 'answer', id: ask.id, address: given, form });
     return reply.outcome === 'sent' && reply.ok;
   }
-  const extension = useSignInExtension(ask.id, ask.way === 'address', given => {
+  const extension = useSignInExtension(ask.id, ask.way !== 'none', (given, form) => {
     void run(async () => {
-      const ok = await hand(given).catch((failure: unknown) => { extension?.said(failure instanceof Error ? failure.message : 'That didn’t work. Go back to GitSpace and try again.'); throw failure; });
+      const ok = await hand(given, form).catch((failure: unknown) => { extension?.said(failure instanceof Error ? failure.message : 'That didn’t work. Go back to GitSpace and try again.'); throw failure; });
       extension?.said(ok ? `${taken} You can close this tab.` : refused);
       onEnd(ok ? taken : refused);
     });
@@ -94,7 +94,9 @@ function SignInCard({ signIn, ask, onEnd }: { signIn: SignIn; ask: Ask; onEnd(sa
     });
     if (!extension) { setBlocked(await openTab(url) ? null : await url); return; }
     const way = signInLink(await url)?.way;
-    setBlocked(way?.kind === 'address' && await extension.open({ url: await url, address: way.address, state: way.state, program, workspace: signIn.workspace }) ? null : await url);
+    const opened = way !== undefined && way.kind !== 'none' && await extension.open({ url: await url, form: way.kind === 'form', address: way.address, state: way.state, program, workspace: signIn.workspace });
+    if (!opened && ask.way === 'form') throw new Error('Your browser opened no tab. Try again.');
+    setBlocked(opened ? null : await url);
   });
   function send(event: FormEvent) {
     event.preventDefault();
@@ -107,6 +109,8 @@ function SignInCard({ signIn, ask, onEnd }: { signIn: SignIn; ask: Ask; onEnd(sa
   const closes = ask.opened && ask.command === null;
   const decline = () => run(async () => { await post({ op: 'decline', id: ask.id }); extension?.stop(); onEnd(closes ? null : 'Not signed in.'); });
   const waitsForAddress = ask.way === 'address' && ask.opened && !extension?.watching;
+  // A posted answer isn't in the address, so there is nothing to paste.
+  const needsExtension = ask.way === 'form' && extension === null;
   // Beside its buttons where there is room, as over a terminal, which it leaves in view.
   return <section aria-label={`Sign in at ${ask.site}`} data-sign-in={ask.id} className={`@container w-full shrink-0 border border-border bg-card shadow-surface-3 ${shape.container}`}><div className="@3xl:flex @3xl:items-end">
     <div className="flex min-w-0 flex-1 flex-col gap-2 px-4 pb-1 pt-3 @md:px-5 @3xl:gap-1.5 @3xl:pb-3">
@@ -119,9 +123,9 @@ function SignInCard({ signIn, ask, onEnd }: { signIn: SignIn; ask: Ask; onEnd(sa
         <p className="flex flex-wrap items-baseline gap-x-1.5 text-[12px] text-muted-foreground">at <span className="break-all font-mono text-[17px] font-semibold leading-snug text-foreground" data-sign-in-site>{ask.site}</span></p>
       </div>
       {ask.why === null ? null : <p className="text-[13px] leading-snug text-muted-foreground [overflow-wrap:anywhere]" data-sign-in-why>Why, in the agent’s words: “{ask.why}”</p>}
-      {ask.way === 'form' ? <p className="text-[13px] leading-relaxed text-foreground">{program} takes its answer in a way GitSpace can’t pass on. Start it again with its sign-in by code, often <span className="font-mono text-[12px]">--use-device-code</span>.</p>
+      {needsExtension ? <p className="text-[13px] leading-relaxed text-foreground">{program} takes its answer in a way that needs the GitSpace extension in Chrome, from Settings › Browsers. Or start it again with its sign-in by code, often <span className="font-mono text-[12px]">--use-device-code</span>.</p>
         : waitsForAddress ? <p className="text-[13px] leading-relaxed text-foreground">Sign in on the page that opened. If the last page doesn’t load, copy its whole address and paste it here.</p>
-          : ask.opened ? <p className="text-[13px] leading-relaxed text-foreground">Sign in on the page that opened. {program} goes on by itself.</p>
+          : ask.opened && (ask.way !== 'form' || extension?.watching) ? <p className="text-[13px] leading-relaxed text-foreground">Sign in on the page that opened. {program} goes on by itself.</p>
             : <p className="text-[13px] leading-relaxed text-foreground">If you sign in there, this command can use your account there, and so can everything else that runs in {signIn.workspace}. If you’re signed in there already, opening the page can be enough.</p>}
       {waitsForAddress ? <form ref={showField} id={`sign-in-${ask.id}`} className="scroll-mb-16" autoComplete="off" onSubmit={send}>
         <InputGroup className="w-full"><InputField index={0} label="Address of the last page" value={address} onChange={setAddress} placeholder="http://…" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} inputMode="url" disabled={busy} /></InputGroup>
@@ -133,7 +137,7 @@ function SignInCard({ signIn, ask, onEnd }: { signIn: SignIn; ask: Ask; onEnd(sa
       <span className="basis-full pl-1 text-caption text-muted-foreground @md:flex-1 @md:basis-0">This card waits until {shortTime(new Date(signIn.expiresAt))}</span>
       <span className="flex-1 @md:hidden" />
       <Button type="button" variant="ghost" size="sm" className="max-sm:min-h-10" disabled={busy} onClick={() => void decline()}>{closes ? 'Close' : 'Not now'}</Button>
-      {ask.way === 'form' ? null : <Button type="button" variant={ask.opened ? 'secondary' : 'primary'} size="sm" className="max-sm:min-h-10" disabled={busy} onClick={() => void open()}>{ask.opened ? 'Open again' : <>Open the page<LinkExternal01 width={13} height={13} aria-hidden /></>}</Button>}
+      {needsExtension ? null : <Button type="button" variant={ask.opened ? 'secondary' : 'primary'} size="sm" className="max-sm:min-h-10" disabled={busy} onClick={() => void open()}>{ask.opened ? 'Open again' : <>Open the page<LinkExternal01 width={13} height={13} aria-hidden /></>}</Button>}
       {waitsForAddress ? <Button type="submit" form={`sign-in-${ask.id}`} variant="primary" size="sm" className="max-sm:min-h-10" disabled={busy || !address.trim()} loading={busy}>Send</Button> : null}
     </div>
   </div></section>;

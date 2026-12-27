@@ -171,7 +171,7 @@ function howItWent({ detail: { link: { site, way }, opened }, end }: SignInRecor
     case 'elsewhere': return `Not signed in at ${site}: another program uses the port the answer goes to`;
     case 'restart': return `Not signed in at ${site}: run the command again`;
     case 'declined': return `Not signed in at ${site}: ${name} declined`;
-    case 'ended': case null: return opened ? way.kind === 'address' ? `Not signed in at ${site}: ${name} opened the page, and no answer came back before the command ended` : `Sign-in at ${site}: ${name} opened the page` : `Not signed in at ${site}: ${name} did not open the page before the command ended`;
+    case 'ended': case null: return opened ? way.kind === 'none' ? `Sign-in at ${site}: ${name} opened the page` : `Not signed in at ${site}: ${name} opened the page, and no answer came back before the command ended` : `Not signed in at ${site}: ${name} did not open the page before the command ended`;
   }
 }
 
@@ -193,12 +193,12 @@ function lost(end: Extract<SignInEnd, 'silent' | 'stopped' | 'elsewhere' | 'rest
   }
 }
 
-const BODY_MAX_BYTES = 16 * 1024;
+const BODY_MAX_BYTES = 32 * 1024;
 /**
  * `POST /api/sign-in` from the card (`SignInPageRequestSchema`), signed by a signed-in GitSpace browser of the person the
  * sign-in is for; no agent and no MCP client signs one. `open` asks the machine whether the program still waits, then
- * answers the page's address. `answer` checks the address the browser came back to against the link's, takes the
- * sign-in for it, once, and sends it to the machine. An address that isn't this sign-in's changes nothing.
+ * answers the page's address. `answer` checks the address the browser came back to, or the form it posted there, against
+ * the link's, takes the sign-in for it, once, and sends it to the machine. One that isn't this sign-in's changes nothing.
  */
 export async function serveSignIn(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'POST' || request.headers.get('origin') !== new URL(env.ACCOUNT_URL).origin) return failure(403, 'ORIGIN_REJECTED', 'Account origin required');
@@ -228,10 +228,10 @@ export async function serveSignIn(request: Request, env: Env): Promise<Response>
     if (await vault.signInEnd(detail.id, principalId, closed ? 'ended' : 'declined') && !closed) await audit('sign-in.decline');
     return success({ outcome: 'declined' });
   }
-  /** Asks the machine; null when it never got the question. */
-  const machine = async (path: string | null): Promise<MachineSignInOutcome | null> => {
-    if (link.way.kind !== 'address') throw new Error('This sign-in has no way back');
-    const ask: MachineSignIn = { projectId, workspaceId: detail.workspaceId, principalId, address: link.way.address, path };
+  /** Asks the machine whether the program waits, or to hand it `answer`; null when it never got the question. */
+  const machine = async (answer: { path: string; form: string | null } | null): Promise<MachineSignInOutcome | null> => {
+    if (link.way.kind === 'none') throw new Error('This sign-in has no way back');
+    const ask: MachineSignIn = { projectId, workspaceId: detail.workspaceId, principalId, address: link.way.address, path: answer?.path ?? null, form: answer?.form ?? null };
     // A program may answer only after it has asked its provider in turn (30 s, `loopback.ts` in the supervisor).
     const response = await dispatchMachineSignIn(env, { machineId: detail.machineId, path: MACHINE_SIGN_IN_PATH, body: JSON.stringify(ask), signal: AbortSignal.timeout(45_000) }).catch((error: unknown) => {
       if (error instanceof ExecutorNotConnected) return null;
@@ -241,7 +241,7 @@ export async function serveSignIn(request: Request, env: Env): Promise<Response>
   };
   const unreachable = failure(502, 'SIGN_IN_UNREACHABLE', `GitSpace can’t reach ${detail.machine} just now. Try again.`);
   if (page.data.op === 'open') {
-    if (link.way.kind === 'address') {
+    if (link.way.kind !== 'none') {
       const now = await machine(null).catch(() => null);
       if (now === null) return unreachable;
       const end = now.outcome === 'gone' ? 'stopped' : now.outcome === 'elsewhere' || now.outcome === 'restart' ? now.outcome : null;
@@ -250,8 +250,8 @@ export async function serveSignIn(request: Request, env: Env): Promise<Response>
     await vault.signInOpened(detail.id);
     return success({ outcome: 'open', url: link.url });
   }
-  if (link.way.kind !== 'address') return failure(400, 'SIGN_IN_NO_ANSWER', `${named(detail)} doesn’t wait for an address`);
-  const answer = signInAnswer(link.way, page.data.address);
+  if (link.way.kind === 'none') return failure(400, 'SIGN_IN_NO_ANSWER', `${named(detail)} doesn’t wait for an address`);
+  const answer = signInAnswer(link.way, page.data.address, page.data.form);
   if ('refused' in answer) {
     const { host, port, path } = link.way.address;
     return failure(400, 'SIGN_IN_WRONG_ADDRESS', answer.refused === 'another' ? 'That address is from another sign-in. Use the one the page you opened here ended on.'
@@ -260,7 +260,7 @@ export async function serveSignIn(request: Request, env: Env): Promise<Response>
   if (!await vault.signInTake(detail.id, principalId)) return failure(410, 'SIGN_IN_OVER', 'This sign-in is over');
   let taken: MachineSignInOutcome | null;
   // What failed may name the address, so none of it goes on. The program may have it.
-  try { taken = await machine(answer.path); } catch { taken = { outcome: 'silent' }; }
+  try { taken = await machine(answer); } catch { taken = { outcome: 'silent' }; }
   if (taken === null) { await vault.signInPutBack(detail.id); return unreachable; }
   await audit('sign-in.send');
   if (taken.outcome === 'taken') {

@@ -9,7 +9,8 @@
  * Only a page of the account's own site asks (`SIGN_IN_CARD_SCRIPT`), and only from a tab in no workspace group, since
  * agents use those. The rule covers the tab and tabs opened from it and, when the link has a `state`, that address with
  * that `state` in any tab, as when a provider goes on from an email. It goes with the answer, after ten minutes, or when
- * Chrome closes. The address is kept nowhere. It needs neither a pairing nor a connection to GitSpace.
+ * Chrome closes. A provider that posts its answer as a form (Microsoft's) is read as Chrome is about to send it. The
+ * address is kept nowhere. It needs neither a pairing nor a connection to GitSpace.
  */
 
 /** A regular expression that matches `text` and nothing else. */
@@ -21,11 +22,15 @@ const STORED = 'signIns';
 export const SIGN_IN_ALARM = 'signIns';
 /** The page a tab shows once its address was taken (`SIGN_IN_PAGE_HTML`). */
 export const SIGN_IN_PAGE = 'signed-in.html';
+/** The addresses a tool waits at, and where Chrome reports what is posted to them (`chrome.webRequest`). */
+const ON_THIS_COMPUTER = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):/u;
+export const SIGN_IN_FORM_URLS = ['http://127.0.0.1/*', 'http://localhost/*', 'http://[::1]/*'];
 
 /** An address on the tool's computer, as its link names it (`LoopbackAddress`). */
 type Address = { host: string; port: number; path: string };
-/** One watched sign-in: `card` is the tab whose card asked, `tabs` those that may come back without the link's `state`. */
-type Watch = { id: string; address: Address; state: string | null; program: string; workspace: string; card: number; tabs: number[]; until: number };
+/** One watched sign-in: `card` is the tab whose card asked, `tabs` those that may come back without the link's `state`;
+ * `form`: the provider posts its answer. */
+type Watch = { id: string; form: boolean; address: Address; state: string | null; program: string; workspace: string; card: number; tabs: number[]; until: number };
 /** A tab showing the extension's page for sign-in `id`, whose card has yet to say how it went. */
 type Handing = { id: string; tab: number };
 type Stored = { watches: Watch[]; handing: Handing[] };
@@ -75,11 +80,12 @@ export class ChromeSignIns {
   }
   private async keep(stored: Stored): Promise<void> {
     const addRules: Rule[] = [];
-    for (const { address: { host, port, path }, state, tabs } of stored.watches) {
-      const address = `^${literal(`http://${host}:${port}${path}`)}\\?`;
+    for (const { form, address: { host, port, path }, state, tabs } of stored.watches) {
+      // Only the answer has something after the address; a form is posted to the address itself.
+      const address = `^${literal(`http://${host}:${port}${path}`)}${form ? '(\\?|$)' : '\\?'}`;
       const rule = (regexFilter: string, tabIds?: number[]): Rule => ({ id: addRules.length + 1, priority: 1, action: { type: 'block' }, condition: { regexFilter, isUrlFilterCaseSensitive: true, resourceTypes: ['main_frame'], ...tabIds ? { tabIds } : {} } });
       if (tabs.length) addRules.push(rule(address, tabs));
-      const withState = state ? `${address}([^#]*&)?state=${literal(encodeURIComponent(state))}(&|#|$)` : null;
+      const withState = state && !form ? `${address}([^#]*&)?state=${literal(encodeURIComponent(state))}(&|#|$)` : null;
       if (withState && (await this.chrome.declarativeNetRequest.isRegexSupported({ regex: withState, isCaseSensitive: true })).isSupported) addRules.push(rule(withState));
     }
     const removeRuleIds = (await this.chrome.declarativeNetRequest.getSessionRules()).map(({ id }) => id);
@@ -107,7 +113,7 @@ export class ChromeSignIns {
     return {};
   }
 
-  private async open(card: CardTab, id: string, asked: { op?: unknown; url?: unknown; address?: unknown; state?: unknown; program?: unknown; workspace?: unknown }): Promise<SignInReply> {
+  private async open(card: CardTab, id: string, asked: { op?: unknown; url?: unknown; form?: unknown; address?: unknown; state?: unknown; program?: unknown; workspace?: unknown }): Promise<SignInReply> {
     const url = typeof asked.url === 'string' ? URL.parse(asked.url) : null, address = readAddress(asked.address);
     if (url?.protocol !== 'https:' || !address) return { error: 'This page can’t be opened' };
     if (await this.usedByAgents(card.id)) return { error: 'Agents use this tab' };
@@ -118,7 +124,7 @@ export class ChromeSignIns {
       await this.change(stored => {
         const earlier = stored.watches.find(watch => watch.id === id)?.tabs ?? [];
         stored.watches = [...stored.watches.filter(watch => watch.id !== id && watch.until > Date.now()), {
-          id, address, state: typeof asked.state === 'string' ? asked.state : null, program: short(asked.program, 'The program'), workspace: short(asked.workspace, 'your workspace'),
+          id, form: asked.form === true, address, state: typeof asked.state === 'string' ? asked.state : null, program: short(asked.program, 'The program'), workspace: short(asked.workspace, 'your workspace'),
           card: card.id, tabs: [...earlier, tab], until: Date.now() + WATCH_MS,
         }];
       });
@@ -132,12 +138,22 @@ export class ChromeSignIns {
 
   /** A tab goes to `text`: the address of a watched sign-in goes to its card, once. */
   async navigated(tab: number, text: string): Promise<void> {
-    if (!/^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):/u.test(text)) return;
-    const url = new URL(text);
-    if (url.search.length <= 1) return;
+    const url = ON_THIS_COMPUTER.test(text) ? URL.parse(text) : null;
+    if (url && url.search.length > 1) await this.answered(tab, url, null);
+  }
+  /** A page in `tab` posts a form to `text`, as `chrome.webRequest` names it: the answer of a provider that sends it so. */
+  async posted(tab: number, text: string, body: { formData?: Record<string, unknown[]>; raw?: { bytes?: ArrayBuffer }[] } | undefined): Promise<void> {
+    const url = ON_THIS_COMPUTER.test(text) ? URL.parse(text) : null;
+    if (!url || !body) return;
+    const form = body.formData ? new URLSearchParams(Object.entries(body.formData).flatMap(([name, values]) => values.map(value => [name, String(value)])))
+      : new URLSearchParams((body.raw ?? []).map(({ bytes }) => new TextDecoder().decode(bytes)).join(''));
+    if (form.size > 0) await this.answered(tab, url, form);
+  }
+  private async answered(tab: number, url: URL, form: URLSearchParams | null): Promise<void> {
+    const values = form ?? url.searchParams;
     const watch = await this.change(stored => {
-      const found = stored.watches.find(({ address, state, tabs, until }) => until > Date.now() && url.hostname === address.host && url.port === String(address.port) && url.pathname === address.path
-        && (state === null ? tabs.includes(tab) : url.searchParams.get('state') === state));
+      const found = stored.watches.find(({ form: posts, address, state, tabs, until }) => until > Date.now() && posts === (form !== null) && url.hostname === address.host && url.port === String(address.port) && url.pathname === address.path
+        && (state === null ? tabs.includes(tab) : values.get('state') === state));
       if (!found) return null;
       stored.watches = stored.watches.filter(other => other !== found);
       stored.handing = [...stored.handing.filter(other => other.id !== found.id), { id: found.id, tab }];
@@ -145,7 +161,8 @@ export class ChromeSignIns {
     });
     if (!watch) return;
     await this.show(tab, `Handing the answer to ${watch.program} in ${watch.workspace}…`, true);
-    const taken = !await this.usedByAgents(watch.card) && await this.chrome.tabs.sendMessage(watch.card, { signInAnswer: { id: watch.id, address: `${url.origin}${url.pathname}${url.search}` } }, { frameId: 0 }).catch(() => false);
+    const signInAnswer = { id: watch.id, address: `${url.origin}${url.pathname}${url.search}`, ...form ? { form: form.toString() } : {} };
+    const taken = !await this.usedByAgents(watch.card) && await this.chrome.tabs.sendMessage(watch.card, { signInAnswer }, { frameId: 0 }).catch(() => false);
     if (taken !== true) await this.said(watch.id, `${watch.program} got no answer: its card is no longer open in GitSpace. Go back to ${watch.workspace} there and choose Open again.`);
   }
 
