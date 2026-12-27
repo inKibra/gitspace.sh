@@ -258,11 +258,11 @@ async function dispatchMachineControl(env: Env, request: SignedControlRequest, {
     // A command's cleared shells (TEAMS-DESIGN §12): only for a dispatch this workspace sent this machine's current
     // checkout with `shells`, as the person it was sent for, each shell open now and its secret allowed by its rule.
     const input = RuntimeDispatchSecretsInputSchema.parse(payload);
-    if (input.machineId !== machine) throw new MachineRefusal('Cleared shell target does not match the authenticated machine');
+    if (input.machineId !== machine) throw new MachineRefusal('These unlocked secrets are for another machine');
     const access = await requireWorkspaceAccess(env, userId, input, false);
     const attachment = (await access.authority.runtimeAttachmentRecords(input))
       .find(item => item.attachmentId === input.attachmentId && item.machineId === machine && item.generation === input.generation);
-    if (!attachment || attachment.state === 'detached') throw new MachineRefusal('Cleared shells reach only a current assigned checkout');
+    if (!attachment || attachment.state === 'detached') throw new MachineRefusal('Unlocked secrets reach only a current assigned checkout');
     const sent = await acrossRelease(() => access.authority.runtimeAttemptShells(input)).catch(refusedThere);
     return deliverShellSecrets(env, userId, { principalId: sent.principalId, machineId: machine, machineOwner: owner?.principalId ?? null, projectId: input.projectId, workspaceId: input.workspaceId, ids: sent.shells, attemptId: input.attemptId }).catch(refusedThere);
   }

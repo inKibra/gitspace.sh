@@ -544,9 +544,9 @@ describe('account lifecycle authorization', () => {
     expect(await pull('attempt-shell')).toEqual({ status: 'ok', value: { TOKEN: 'shell-secret-value' } });
     // A command sent without shells, one sent to another checkout, and one never sent get nothing.
     for (const attemptId of ['attempt-plain', 'attempt-elsewhere', 'attempt-unknown']) {
-      expect({ attemptId, answer: await pull(attemptId) }).toMatchObject({ attemptId, answer: { status: 'error', error: { message: 'This command was not sent with cleared shells' } } });
+      expect({ attemptId, answer: await pull(attemptId) }).toMatchObject({ attemptId, answer: { status: 'error', error: { message: 'This command was sent without unlocked secrets' } } });
     }
-    expect(await pull('attempt-shell', { generation: 0 })).toMatchObject({ status: 'error', error: { message: 'Cleared shells reach only a current assigned checkout' } });
+    expect(await pull('attempt-shell', { generation: 0 })).toMatchObject({ status: 'error', error: { message: 'Unlocked secrets reach only a current assigned checkout' } });
     await keep('attempt-over', { shells: [shell.id], deadlineAt: '2026-01-01T00:00:00.000Z' });
     expect(await pull('attempt-over')).toMatchObject({ status: 'error', error: { message: 'This command has ended, so it gets no secrets any more' } });
     // Dropped: the same command's shell is no longer live.

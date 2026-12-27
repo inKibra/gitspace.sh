@@ -7,6 +7,7 @@ import { PHASE_LABEL, WorkspacePhaseSchema } from '@gitspace/protocol-workspace'
 import type { GitSpaceProcedurePath } from './account-rpc.js';
 import { accountRoleName, allowedEntryLabel, isAccountRole } from './teams.js';
 import { botActorLabel } from './bots.js';
+import { lengthText } from './secret-rules.js';
 
 /** The log's kinds. `agent` (per-person MCP grants) has no actions yet (TEAMS-DESIGN step 9); `bot` holds bots' own
  * changes and their sponsors' approvals (step 10). */
@@ -1049,7 +1050,7 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'secret.use': said = text(detail, 'channel') === 'autofill' ? `Filled ${secretLabel(detail)} on ${text(detail, 'autofill')} · value not shown`
       : text(detail, 'channel') === 'shell' ? `Delivered ${secretLabel(detail)}, unlocked with a passkey, to a command`
       : `Delivered ${secretLabel(detail)} to ${text(detail, 'channel') === 'connection' ? `the MCP connection ${text(detail, 'connection')}` : `the script ${text(detail, 'script')}`}`; break;
-    case 'secret.shell.open': said = `Unlocked ${secretLabel(detail)} for ${text(detail, 'minutes')} min`; break;
+    case 'secret.shell.open': said = `Unlocked ${secretLabel(detail)} for ${lengthText(Number(text(detail, 'minutes')))}`; break;
     case 'secret.shell.drop': said = `Ended the unlock of ${secretLabel(detail)}`; break;
     case 'secret.autofill': said = `Filled ${secretLabel(detail)} on ${text(detail, 'origin')} · value not shown`; break;
     case 'environment.revision.save': said = `Saved Environment revision ${text(detail, 'n')}: “${text(detail, 'summary')}”`; break;

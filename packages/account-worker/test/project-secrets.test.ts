@@ -269,7 +269,7 @@ describe('ProjectSecretsDO', () => {
       const target = { scope: 'team', name: 'SHARED' } as const;
       const set = (rule: unknown) => instance.setRule({ target, rule, roleIds: ROLES, updatedBy: 'p-owner' });
       expect(set({ ...TEAM_DEFAULT.rule, shellForbidden: true })).toMatchObject({ stored: true, rule: { shellForbidden: true } });
-      expect(() => set({ ...TEAM_DEFAULT.rule, shellForbidden: true, delivery: { kind: 'shell', minutes: 5 } })).toThrow('Shell delivery is forbidden');
+      expect(() => set({ ...TEAM_DEFAULT.rule, shellForbidden: true, delivery: { kind: 'shell', minutes: 5 } })).toThrow('Unlocking is forbidden');
       instance.grantAccount({ name: 'SHARED', projectId: 'project-a', ...GRANTED_BY });
       expect(instance.resolveRule(target, ROLES).rule).toEqual({ ...PROJECT_A_DEFAULT.rule, shellForbidden: true });
       expect(() => set({ ...TEAM_DEFAULT.rule, shellForbidden: true })).toThrow('Pick at least one role');
@@ -291,8 +291,8 @@ describe('ProjectSecretsDO', () => {
       expect(await delivered(instance, 'project-a', ['LOCAL'], 'workspace-a')).toEqual({ LOCAL: 'local-value' });
 
       expect(() => set({ ...leads, projectRoles: [] })).toThrow('Pick at least one role');
-      expect(() => set({ ...leads, shellForbidden: true })).toThrow('Shell delivery is forbidden for LOCAL');
-      expect(() => set({ ...leads, delivery: { kind: 'shell', minutes: 721 } })).toThrow('The rule for LOCAL is invalid');
+      expect(() => set({ ...leads, shellForbidden: true })).toThrow('Unlocking is forbidden for LOCAL');
+      expect(() => set({ ...leads, delivery: { kind: 'shell', minutes: 61 } })).toThrow('The rule for LOCAL is invalid');
       expect(() => set({ ...leads, delivery: { kind: 'sponsor' } })).toThrow('Only a bot’s own secret waits');
       expect(() => set({ ...leads, projectRoles: [{ projectId: 'project-b', roles: ['lead'] }] })).toThrow('its rule names only its own project’s roles');
       expect(() => set({ ...leads, projectRoles: [{ projectId: 'project-a', roles: ['auditor'] }] })).toThrow('No project role auditor exists');
@@ -520,7 +520,7 @@ describe('ProjectSecretsDO', () => {
         }]);
         expect(JSON.stringify(instance.listBotSecrets(BOT))).not.toContain('bot-own-value');
         expect(instance.setBotSecretRule({ bot: BOT, name: NAME, rule: always({ kind: 'sponsor' }), updatedBy: BOT }).rule.delivery).toEqual({ kind: 'sponsor' });
-        expect(() => instance.setBotSecretRule({ bot: BOT, name: NAME, rule: always({ kind: 'shell', minutes: 5 }), updatedBy: BOT })).toThrow(`A bot has no passkey, so ${NAME} never opens in a cleared shell`);
+        expect(() => instance.setBotSecretRule({ bot: BOT, name: NAME, rule: always({ kind: 'shell', minutes: 5 }), updatedBy: BOT })).toThrow(`A bot has no passkey, so it never unlocks ${NAME}`);
         expect(() => instance.setBotSecretRule({ bot: BOT, name: NAME, rule: { ...always(), accountRoles: ['member'] }, updatedBy: BOT })).toThrow('its rule names no roles');
         const replaced = await instance.putBotSecret({ bot: BOT, name: NAME, description: 'npm publish', value: 'bot-next-value', updatedBy: BOT });
         expect(replaced).toMatchObject({ revision: 2, description: 'npm publish', rule: { delivery: { kind: 'sponsor' } } });

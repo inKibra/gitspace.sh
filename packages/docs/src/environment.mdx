@@ -143,11 +143,11 @@ Each secret has a **rule**. A new project secret is for everyone in the project.
 | --- | --- |
 | **Scripts and plugins** | It goes only into [approved scripts](/approvals) and plugins that name it. Every new secret starts this way. |
 | **Those, and browser autofill on sites you name** | The workspace's browser also fills it on the HTTPS sites you list. The transcript reads that it was filled, without the value. |
-| **Those, and a shell after a passkey** | The holder can also [unlock it](#unlocking-a-secret) with their passkey for commands in their own turns, for as long as the rule allows, up to 12 hours. Never for bots. |
+| **Those, and commands once unlocked with a passkey** | The holder can also [unlock it](#unlocking-a-secret) for commands in their own turns, for as long as the rule allows, up to 12 hours. Never for bots. |
 
 A bot's own secret can instead require its sponsor to approve each use. There is no network or proxy delivery.
 
-Owners and Admins can turn on **Never in a shell** for any team or project secret. Owners and Admins change who can use a team secret, and roles with **Edit the rules of project secrets** (Lead by default) a project's.
+Owners and Admins can turn on **Never unlocked** for any team or project secret. Owners and Admins change who can use a team secret, and roles with **Edit the rules of project secrets** (Lead by default) a project's.
 
 Known values of 8 characters or more are replaced with `[redacted]` in command output, as best it can be. Values derived from a secret are not caught.
 
@@ -155,13 +155,13 @@ Known values of 8 characters or more are replaced with `[redacted]` in command o
 
 In a workspace you hold, open **Inspector › Environment › Unlocked secrets**, choose **Unlock…**, pick the secrets and for how long, and confirm with your passkey. Until it ends, commands in your turns have the values in their environment, in every workspace of the project you hold and on every team machine. **End now** stops it early.
 
-- **Your words only.** A turn has what you unlocked while every word in it is yours. When a co-holder steers it, or somebody who doesn't hold the workspace answers its question, it is off for the rest of that turn, and the agent is told. Your next message has it again.
-- **Agents, automations and comments wait.** While something you unlocked is in the running turn, their messages get a turn of their own when it ends, without your secrets. GitSpace's own notices still arrive at once.
+- **Your words only.** A turn has what you unlocked while every word in it is yours. When a co-holder steers it, or somebody who doesn't hold the workspace answers its question, it is off for the rest of that turn, and the agent is told. Your next message has it again. The same goes for a saved capture that others commented on, when you ask to replay it or name it in a message: their comments are their words.
+- **Agents, automations and other people's comments wait.** While something you unlocked is in the running turn, their messages get a turn of their own when it ends, without your secrets. So does a replay somebody else asks for. GitSpace's own notices still arrive at once.
 - **Handing the workspace over** ends nothing: commands there stop getting your secrets, and get them again if you take it back. A command that is already running finishes with what it has. Leaving the project or the team ends it for good.
 - **Somebody else's computer** never gets a value that is your own, and gets a shared one only if its owner may use it too. The panel then says **Not here**.
 - Processes, services, setup scripts and terminals don't get it.
 
-While a secret is unlocked, whatever runs in your turns can use it for everything it allows, and can copy it. **End now** doesn't take back what was copied: replace the value where it was made.
+While a secret is unlocked, whatever runs in your turns can use it for everything it allows, and can copy it. **End now** doesn't take back what was copied: replace the value where it was made. A command that prints the value itself shows `[redacted]` in GitSpace, but its raw output stays in a file on the computer it ran on, which only that computer's user can read.
 
 ## What changes with the first revision
 
@@ -172,6 +172,6 @@ A project moves to the Environment model the first time a revision is saved or a
 - Browser origins, the command environment and signed-caller routes come from the revision, not `.gitspace/bundle.json` or `.gitspace/services.json`.
 - Anything that needs a secret runs as an [approved script](/approvals).
 
-Services declared in `.gitspace/services.json`, browser-site, signed-caller and cleared-shell approvals, and workspace values keep working. A workspace that still holds live cloud resources recorded by `cloud/provision` keeps the repository's lifecycle until those resources are destroyed, so you can retire them with its `cloud/destroy` script.
+Services declared in `.gitspace/services.json`, browser-site and signed-caller approvals, unlocked secrets, and workspace values keep working. A workspace that still holds live cloud resources recorded by `cloud/provision` keeps the repository's lifecycle until those resources are destroyed, so you can retire them with its `cloud/destroy` script.
 
 Projects without a saved revision keep the repository's `.gitspace/` lifecycle. See [Workspace lifecycle](/workspace-lifecycle) and the [lifecycle reference](/lifecycle-reference).

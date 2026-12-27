@@ -19,8 +19,10 @@ import { DurableJobsDoc } from './jobs.js';
  * `mcp-result`: an MCP call GitSpace continued after the agent's turn (its server's questions answered, or its task
  * followed) finished (`mcp-elicitation.ts`).
  * `starter`: who gave the answer the event tells of, null when nobody did (it expired). Such an event starts a turn of
- * its own, which the host runs as them while they hold the workspace, and never joins another's. */
-export const ConversationEventSchema = z.object({ conversationId: z.string(), requestId: z.string(), kind: z.enum(['agent-message', 'command-completed', 'process-exited', 'machine-ready', 'workspace', 'browser-taken', 'browser-handback', 'capture-replay', 'page-comment', 'question', 'mcp-result']), sender: z.object({ id: z.string(), name: z.string() }).optional(), text: z.string(), payload: RuntimeJsonSchema.optional(), starter: RuntimeTurnStarterSchema.nullable().optional() });
+ * its own, which the host runs as them while they hold the workspace, and never joins another's.
+ * `words`: whose words a comment or a replay holds, each a person's principal, or the name shown for somebody without
+ * one, with what they did (“commented”); for `OthersWords`. */
+export const ConversationEventSchema = z.object({ conversationId: z.string(), requestId: z.string(), kind: z.enum(['agent-message', 'command-completed', 'process-exited', 'machine-ready', 'workspace', 'browser-taken', 'browser-handback', 'capture-replay', 'page-comment', 'question', 'mcp-result']), sender: z.object({ id: z.string(), name: z.string() }).optional(), text: z.string(), payload: RuntimeJsonSchema.optional(), starter: RuntimeTurnStarterSchema.nullable().optional(), words: z.array(z.object({ author: z.string(), how: z.string() })).optional() });
 export type ConversationEvent = z.infer<typeof ConversationEventSchema>;
 /** Who gave the answer that starts `event`'s turn; undefined for an event that is nobody's answer, which goes on as the
  * turn before it. An answer stored without its giver is nobody's. */
@@ -469,7 +471,8 @@ export function createConversationLifecycle(options: ConversationLifecycleOption
           if (current.stopped) return { kind: 'stopped' as const };
           if (!current.events.some(item => item.event.requestId === next.requestId && !isHandled(item))) return null;
           handleEvents(current, new Set([next.requestId]));
-          return ConversationEventSchema.parse(next);
+          const { words: _words, ...own } = next;
+          return own;
         }, context);
       };
       const check = async () => {

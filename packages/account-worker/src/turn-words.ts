@@ -11,9 +11,9 @@ import { shellsReaching } from './secret-delivery.js';
 
 /** Who else spoke in a turn: a principal, `SYSTEM_ACTOR` for an automation or another agent, or the name a comment or a
  * report carries. `how` reads after their name. */
-export interface OtherAuthor { readonly author: string; readonly how: 'answered' | 'wrote' | 'commented' | 'reported' }
+export interface OtherAuthor { readonly author: string; readonly how: string }
 
-/** The words of request `requestId`, which runs as somebody, are `by`'s. */
+/** Request `requestId`, which runs as somebody, holds words of `by`'s. */
 export function recordRequestWords(storage: DurableObjectStorage, requestId: string, by: OtherAuthor): void {
   storage.sql.exec('INSERT OR IGNORE INTO request_words(request_id, author, how) VALUES (?, ?, ?)', requestId, by.author, by.how);
 }
@@ -27,16 +27,16 @@ function enterTurn(storage: DurableObjectStorage, turnId: string, by: OtherAutho
 export function requestsEnter(storage: DurableObjectStorage, actor: AdmissionActor | undefined, requestIds: readonly string[]): void {
   if (actor === undefined || actor.principalId === SYSTEM_ACTOR) return;
   for (const requestId of requestIds) {
-    const [words] = storage.sql.exec<{ author: string; how: OtherAuthor['how'] }>('SELECT author, how FROM request_words WHERE request_id=?', requestId);
+    const [words] = storage.sql.exec<{ author: string; how: string }>('SELECT author, how FROM request_words WHERE request_id=?', requestId);
     const [prompt] = storage.sql.exec<{ principal_id: string }>('SELECT principal_id FROM turn_prompts WHERE request_id=?', requestId);
-    const by: OtherAuthor | null = words ?? (prompt === undefined ? null : { author: prompt.principal_id, how: 'wrote' });
-    if (by !== null && by.author !== actor.principalId) enterTurn(storage, actor.turnId, by);
+    // An answer or an agent's message runs as somebody whose words it isn't, so what it holds comes first.
+    for (const by of [...words ? [words] : [], ...prompt ? [{ author: prompt.principal_id, how: 'wrote' }] : []]) if (by.author !== actor.principalId) enterTurn(storage, actor.turnId, by);
   }
 }
 
 /** Who else spoke in turn `turnId`, first to last; `told`: its agent read that they did. */
 export function otherAuthors(storage: DurableObjectStorage, turnId: string): (OtherAuthor & { told: boolean })[] {
-  return storage.sql.exec<{ author: string; how: OtherAuthor['how']; told: number }>('SELECT author, how, told FROM turn_words WHERE turn_id=? ORDER BY rowid', turnId).toArray()
+  return storage.sql.exec<{ author: string; how: string; told: number }>('SELECT author, how, told FROM turn_words WHERE turn_id=? ORDER BY rowid', turnId).toArray()
     .map(row => ({ author: row.author, how: row.how, told: row.told === 1 }));
 }
 
@@ -86,12 +86,16 @@ export function othersWords(env: Env, storage: DurableObjectStorage, place: Plac
     return !actor.system && actor.turnId !== null && otherAuthors(storage, actor.turnId).length === 0
       && (await accountObject(env.PROJECT_SECRETS, env.ACCOUNT_ID).liveShells(place.projectId, actor.principalId)).length > 0;
   };
-  /** Whose words `event` brings into the turn its conversation is in. A subagent and its parent are one turn's; a message
-   * from an agent of another turn is that turn's person's, or whoever else spoke in it. */
+  /** Whose words `event` brings into the turn its conversation is in, when they are not all its person's. A subagent and
+   * its parent are one turn's; a message from an agent of another turn is that turn's person's, or whoever else spoke in
+   * it. A comment or a replay an earlier release kept says only who sent it. */
   const authorOf = async (event: ConversationEvent): Promise<OtherAuthor | null> => {
     const name = event.sender?.name ?? SYSTEM_ACTOR;
     if (event.kind === 'workspace') return { author: name, how: 'reported' };
-    if (event.kind === 'page-comment') return { author: name, how: 'commented' };
+    if (event.kind === 'page-comment' || event.kind === 'capture-replay') {
+      const { principalId } = await actingFor(storage, event.conversationId);
+      return (event.words ?? [{ author: name, how: event.kind === 'page-comment' ? 'commented' : 'asked for a replay' }]).find(by => by.author !== principalId) ?? null;
+    }
     if (event.kind !== 'agent-message' || event.sender === undefined) return null;
     const [from, to] = await Promise.all([actingFor(storage, event.sender.id), actingFor(storage, event.conversationId)]);
     if (from.turnId === to.turnId) return null;

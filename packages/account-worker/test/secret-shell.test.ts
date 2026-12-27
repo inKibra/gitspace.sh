@@ -102,5 +102,5 @@ test('a secret an Admin forbade in a shell never opens in one', async () => {
   const f = await fixture();
   await f.machine(['secret-shell']);
   await f.secrets.setRule({ target: { scope: 'project', projectId: f.projectId, name: 'TOKEN' }, rule: { ...f.rule, delivery: { kind: 'scripts' }, shellForbidden: true }, roleIds: [], updatedBy: env.ACCOUNT_ID });
-  expect(await f.post(f.owner, f.open(10), await f.proof(10))).toMatchObject({ status: 403, json: { error: { code: 'SECRET_SHELL_REFUSED', message: 'An Admin forbade shell delivery for TOKEN' } } });
+  expect(await f.post(f.owner, f.open(10), await f.proof(10))).toMatchObject({ status: 403, json: { error: { code: 'SECRET_SHELL_REFUSED', message: 'An Admin forbade unlocking TOKEN' } } });
 });

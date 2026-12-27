@@ -8,6 +8,7 @@ import { SECRET_SHELL_API_PATH, SecretShellAnswerSchema, secretShellStepUp, type
 import { z } from 'zod';
 import { createDeviceSignedFetch, DeviceRejectedError, loadDevice } from '../device.js';
 import { glyph } from '../glyph.js';
+import { useNow } from '../pane.js';
 import { StepUpPrompt, stepUpErrorMessage, useStepUp } from '../StepUpPrompt.js';
 
 const FingerprintIcon = glyph(Fingerprint01);
@@ -37,9 +38,9 @@ async function post(request: SecretShellRequest, proof: string | null = null): P
 }
 
 /**
- * What is unlocked in the workspace (TEAMS-DESIGN §12): each secret, whose unlock it is, until when, and why it is not
- * here or off in the turn running now, with End now on the viewer's own; and, for the secrets whose rule lets the viewer
- * unlock them (`offers`), a dialog that does with their passkey.
+ * What is unlocked in the workspace (TEAMS-DESIGN §12): each secret, whose unlock it is, until when (with what is left
+ * in its last hour), and why it is not here or off in the turn running now, with End now on the viewer's own; and, for
+ * the secrets whose rule lets the viewer unlock them (`offers`), a dialog that does with their passkey.
  */
 export function ClearedShells({ projectId, workspaceId, viewerId, shells, offers, onChanged }: {
   projectId: string; workspaceId: string; viewerId: string | null; shells: readonly OpenSecretShell[]; offers: readonly SecretShellOffer[]; onChanged(): void;
@@ -47,9 +48,10 @@ export function ClearedShells({ projectId, workspaceId, viewerId, shells, offers
   const [opening, setOpening] = useState(false);
   const [dropping, setDropping] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const now = useNow(15_000, shells.length > 0);
   if (shells.length === 0 && offers.length === 0) return null;
-  const now = Date.now();
-  const left = offers.filter(offer => !shells.some(shell => shell.principalId === viewerId && shell.name === offer.name));
+  const open = shells.filter(shell => Date.parse(shell.expiresAt) > now);
+  const left = offers.filter(offer => !open.some(shell => shell.principalId === viewerId && shell.name === offer.name));
   const drop = (id: string) => {
     setDropping(id);
     setError(null);
@@ -61,19 +63,20 @@ export function ClearedShells({ projectId, workspaceId, viewerId, shells, offers
       {left.length ? <Button variant="ghost" size="compact" leadingIcon={FingerprintIcon} onClick={() => setOpening(true)}>Unlock…</Button> : null}
     </div>
     <p className="text-caption text-muted-foreground">Commands in your turns get what you unlock, in every workspace of this project you hold. GitSpace blacks it out of their output, but whatever runs in your turns can use it and copy it.</p>
-    {shells.length ? <CardGroup border="outlined" separated proximityHover={false}>
-      {shells.map((shell, index) => {
-        const mine = shell.principalId === viewerId, ends = new Date(shell.expiresAt);
+    {open.length ? <CardGroup border="outlined" separated proximityHover={false}>
+      {open.map((shell, index) => {
+        const mine = shell.principalId === viewerId, ends = new Date(shell.expiresAt), remaining = Math.ceil((ends.getTime() - now) / 60_000);
         return <Card size="compact" index={index} key={shell.id} aria-label={`Unlocked ${shell.name}`}>
-          <CardHeader className="py-2.5"><CardTitle><span className="flex items-center gap-2">
-            <FingerprintIcon size={16} strokeWidth={1.5} className="text-muted-foreground" />
-            <code className="min-w-0 truncate font-mono text-body">{shell.name}</code>
-            <Badge className="ml-auto" size="compact" color={shell.notHere !== null || shell.off !== null ? 'gray' : ends.getTime() - now <= SOON_MINUTES * 60_000 ? 'amber' : 'green'}><time dateTime={shell.expiresAt}>until {ends.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time></Badge>
-            {mine ? <Button variant="ghost" size="compact" disabled={dropping !== null} loading={dropping === shell.id} onClick={() => drop(shell.id)}>End now</Button> : null}
+          <CardHeader className="py-2.5"><CardTitle><span className="flex min-h-8 items-center gap-2">
+            <FingerprintIcon size={16} strokeWidth={1.5} className="shrink-0 text-muted-foreground" />
+            <code className="min-w-0 break-all font-mono text-body">{shell.name}</code>
+            {mine ? <Button variant="ghost" size="compact" className="ml-auto shrink-0 whitespace-nowrap" disabled={dropping !== null} loading={dropping === shell.id} onClick={() => drop(shell.id)}>End now</Button> : null}
           </span></CardTitle>
-            <CardDescription>{mine ? 'Yours' : shell.person}{` · ${shell.scope === 'personal' ? 'own value' : `${shell.scope} secret`} · only ${mine ? 'your' : 'their'} turns`}</CardDescription>
-            {shell.notHere !== null ? <p className="text-caption text-warning">Not here: {shell.notHere}.</p> : null}
-            {shell.off !== null ? <p className="text-caption text-warning">Off in the turn running now: {shell.off}. {mine ? 'Your' : 'Their'} next message has it again.</p> : null}</CardHeader>
+            <CardDescription className="flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-muted-foreground">
+              <Badge className="shrink-0" size="compact" color={shell.notHere !== null || shell.off !== null ? 'gray' : remaining <= SOON_MINUTES ? 'amber' : 'green'}><time dateTime={shell.expiresAt}>until {ends.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</time>{remaining < 60 ? ` · ${lengthText(remaining)} left` : null}</Badge>
+              <span>{mine ? 'Yours' : shell.person}{` · ${shell.scope === 'personal' ? 'own value' : `${shell.scope} secret`} · only ${mine ? 'your' : 'their'} turns`}</span></CardDescription>
+            {shell.notHere !== null ? <p className="text-caption text-amber-800 dark:text-amber-200">Not here: {shell.notHere}.</p> : null}
+            {shell.off !== null ? <p className="text-caption text-amber-800 dark:text-amber-200">Off in the turn running now: {shell.off}. {mine ? 'Your' : 'Their'} next message has it again.</p> : null}</CardHeader>
         </Card>;
       })}
     </CardGroup> : <p className="text-caption text-muted-foreground">Nothing is unlocked here.</p>}
@@ -100,20 +103,26 @@ export function OpenShellDialog({ projectId, workspaceId, offers, onClose, onOpe
         <DialogDescription>Commands in your turns get them in their environment, in every workspace of this project you hold. Somebody else’s words in a turn switch them off until your next message.</DialogDescription>
       </DialogHeader>
       {confirming ? <>
-        <p className="text-caption">{chosen.join(', ')} · {lengthText(minutes)} · confirm with your passkey.</p>
+        <p className="mb-3 text-caption [overflow-wrap:anywhere]">{chosen.join(', ')} · {lengthText(minutes)} · confirm with your passkey.</p>
         {stepUp.error ? <p role="alert" className="text-caption text-destructive">{stepUp.error}</p> : null}
         <StepUpPrompt stepUp={stepUp.value} onProof={async proof => {
           try { await post(request, proof); onOpened(); }
           finally { stepUp.renew(); }
         }} />
       </> : <>
-        <CheckboxGroup checkedIndices={new Set(offers.flatMap((offer, index) => chosen.includes(offer.name) ? [index] : []))}>
-          {offers.map((offer, index) => <CheckboxItem key={offer.name} index={index} label={`${offer.name} · up to ${lengthText(offer.minutes)}`} checked={chosen.includes(offer.name)}
-            onToggle={() => setChosen(current => current.includes(offer.name) ? current.filter(name => name !== offer.name) : [...current, offer.name])} />)}
-        </CheckboxGroup>
-        <RadioGroup aria-label="For how long" value={String(minutes)} onValueChange={value => setPicked(Number(value))}>
-          {times.map((time, index) => <RadioItem key={time} index={index} value={String(time)} label={`For ${lengthText(time)}`} />)}
-        </RadioGroup>
+        <div className="flex flex-col gap-1">
+          <p className="text-caption font-medium text-muted-foreground">Which</p>
+          <CheckboxGroup checkedIndices={new Set(offers.flatMap((offer, index) => chosen.includes(offer.name) ? [index] : []))}>
+            {offers.map((offer, index) => <CheckboxItem key={offer.name} index={index} label={`${offer.name} · up to ${lengthText(offer.minutes)}`} checked={chosen.includes(offer.name)}
+              onToggle={() => setChosen(current => current.includes(offer.name) ? current.filter(name => name !== offer.name) : [...current, offer.name])} />)}
+          </CheckboxGroup>
+        </div>
+        <div className="mt-3 flex flex-col gap-1">
+          <p className="text-caption font-medium text-muted-foreground">For how long</p>
+          <RadioGroup aria-label="For how long" value={String(minutes)} onValueChange={value => setPicked(Number(value))}>
+            {times.map((time, index) => <RadioItem key={time} index={index} value={String(time)} label={lengthText(time)} />)}
+          </RadioGroup>
+        </div>
       </>}
       <DialogFooter>
         <Button variant="secondary" onClick={onClose}>Cancel</Button>

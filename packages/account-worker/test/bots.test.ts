@@ -131,7 +131,7 @@ it('gives a bot with a project role a scripts secret, and never a cleared shell'
   await secrets.setRule({ target: { scope: 'project', projectId, name: 'DEPLOY_KEY' }, rule: rule({ kind: 'shell', minutes: 30 }), roleIds, updatedBy: env.ACCOUNT_ID });
   const holding = { ...user, actor: { ...user.actor, holding: true } };
   await runInDurableObject(secrets, (instance) => {
-    expect(() => instance.unlock({ projectId, workspaceId: projectId, names: ['DEPLOY_KEY'], minutes: 5, user: holding, confirmedWith: null })).toThrow('A bot has no passkey, so DEPLOY_KEY never opens in its shell');
+    expect(() => instance.unlock({ projectId, workspaceId: projectId, names: ['DEPLOY_KEY'], minutes: 5, user: holding, confirmedWith: null })).toThrow('A bot has no passkey, so it never unlocks DEPLOY_KEY');
   });
 });
 

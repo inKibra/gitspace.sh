@@ -578,10 +578,10 @@ One model replaces the earlier step-up credentials and workspace credentials. Se
   - **only to approved scripts**, the default for sensitive secrets (section 14);
   - **browser autofill on named sites:** the browser fills the login form and the agent never sees the value. The
     transcript reads "Filled X on site · value not shown";
-  - **a cleared shell for 1 minute to 12 hours with a passkey.** An Admin can forbid the shell per secret. Never for
-    bots, which have no passkey. People read "unlock" and "End now". It is its person's in the project: it reaches the
-    commands of their turns in each workspace they hold, while every word of the turn is theirs (`turn-words.ts`,
-    SIMPLIFICATION 660). Never on somebody else's own computer for a value that is the person's own;
+  - **commands once a person unlocks it with a passkey, for 1 minute to 12 hours** (a cleared shell, in the code). An
+    Admin can forbid it per secret. Never for bots, which have no passkey. The unlock is its person's in the project: it
+    reaches the commands of their turns in each workspace they hold, while every word of the turn is theirs
+    (`turn-words.ts`, SIMPLIFICATION 660). Never on somebody else's own computer for a value that is the person's own;
   - for a bot's secrets, **"the sponsor approves each use with a passkey"**, through the sponsor's Needs you. Built,
     not deployed (SIMPLIFICATION 477, 482): a bot's own secrets under Settings for <bot> › <bot>'s secrets, managed by
     its sponsor, Owners and Admins; a bot's secret starts as only while holding, only to approved scripts, and takes

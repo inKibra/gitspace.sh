@@ -149,8 +149,9 @@ export type WorkspaceRuntime = {
   /** You took a tab the agent was using, or handed one back (docs/APERTURE-DESIGN.md §7.2), or asked for a capture's
    * steps to be replayed (§11); a person commented on a page or replied in a comment thread (§9): an event for the
    * main conversation, which starts a turn when it is idle (after the current one when it is busy). `starter`: who handed
-   * a tab back (null: its hold ended by itself), which answers the take-over card that asked for it. */
-  browserEvent(event: { kind: 'browser-taken' | 'browser-handback' | 'capture-replay' | 'page-comment'; requestId: string; sender: { id: string; name: string }; text: string; payload: JsonValue; starter?: RuntimeTurnStarter | null }): Promise<void>;
+   * a tab back (null: its hold ended by itself), which answers the take-over card that asked for it. `words`: whose words
+   * a comment or a replay holds (`ConversationEventSchema`). */
+  browserEvent(event: { kind: 'browser-taken' | 'browser-handback' | 'capture-replay' | 'page-comment'; requestId: string; sender: { id: string; name: string }; text: string; payload: JsonValue; starter?: RuntimeTurnStarter | null; words?: { author: string; how: string }[] }): Promise<void>;
   /** Secure input (docs/APERTURE-DESIGN.md §10.1): `secureInputOpen` says whether question `questionId` still waits
    * for request `requestId` (a page fills a value only while it does); `secureInputSettled` answers it with what the
    * fill did, given by `starter`, which its conversation hears as its next input. */

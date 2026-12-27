@@ -12,7 +12,7 @@ import { credentialMaterial } from '@gitspace/protocol-environment';
 import { RUNTIME_DISPATCH_SHELLS_MAX } from '@gitspace/protocol-runtime';
 import type { AccountSecretMetadata, AskedSecretState, BotSecret, EffectiveSecretMetadata, ListedAccountSecret, ListedProjectSecret, PersonalSecret, SecretAsk, SecretUses } from '@gitspace/protocol/rpc-contract';
 import {
-  askRule, botSecretRule, botSecretSubject, entryReaches, legacyRule, namesNoRole, narrowRule, ruleLine, ruleRefusal, ruleAdmits, secretRefusal, secretRuleSubject, SecretRuleSchema, turnedOn,
+  askRule, botSecretRule, botSecretSubject, entryReaches, legacyRule, namesNoRole, narrowRule, ruleLine, ruleRefusal, ruleAdmits, secretRefusal, secretRuleSubject, SecretRuleSchema, shellMinutes, turnedOn,
   type SecretActor, type SecretNames, type SecretRule, type SecretRuleTarget, type SecretSubject,
 } from '@gitspace/protocol/secret-rules';
 import { accountObject } from './account-objects.js';
@@ -1071,7 +1071,7 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     const place = workspaceId === projectId ? null : workspaceId;
     return this.effectiveRows(projectId, place, [], user.actor.principalId, null).flatMap((entry) => {
       if (this.refusal(entry, projectId, place, user, { channel: 'shell', minutes: 1 }) !== null) return [];
-      const minutes = Math.min(...this.rulesOf(entry, projectId, user).map((rule) => rule.delivery.kind === 'shell' ? rule.delivery.minutes : 0));
+      const minutes = Math.min(...this.rulesOf(entry, projectId, user).map((rule) => rule.delivery.kind === 'shell' ? shellMinutes(rule.delivery) : 0));
       return [{ name: entry.row.name, scope: entry.scope, minutes }];
     });
   }

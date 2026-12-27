@@ -65,7 +65,7 @@ export function BotSecretsPage({ api, bot, sponsor }: { api: BotSecretsApi; bot:
   return <>
     {error ? <FlowError>{error}</FlowError> : null}
     <Section title="Its own secrets"
-      description={`${bot}’s own, from its own accounts: used only by turns it starts, never by ${sponsor}’s. Values are write-only: nobody sees them again, not even whoever added them. Each one’s rule picks whether only while ${bot} holds the workspace, and how it’s delivered: only to approved scripts its turns run, or once ${sponsor} approves each use with a passkey (each use asks ${sponsor} in Needs you and waits; an approval covers that one use). Never a cleared shell: a bot has no passkey. Its sponsor, Owners and Admins manage them.`}
+      description={`${bot}’s own, from its own accounts: used only by turns it starts, never by ${sponsor}’s. Values are write-only: nobody sees them again, not even whoever added them. Each one’s rule picks whether only while ${bot} holds the workspace, and how it’s delivered: only to approved scripts its turns run, or once ${sponsor} approves each use with a passkey (each use asks ${sponsor} in Needs you and waits; an approval covers that one use). Never unlocked for commands: a bot has no passkey. Its sponsor, Owners and Admins manage them.`}
       actions={<Button variant="primary" leadingIcon={Plus} onClick={() => setOpen({ kind: 'add' })}>Add secret</Button>}>
       {entries === null ? <Hint>Loading…</Hint> : entries.length ? <Rows label={`${bot}’s secrets`}>{entries.map((entry, index) => <Row key={entry.name} index={index}
         title={<code className="font-mono">{entry.name}</code>}

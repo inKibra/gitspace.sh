@@ -493,7 +493,7 @@ export const SecretRuleCodec = wire.object({
   whileHolding: wire.boolean,
   delivery: wire.union([
     wire.object({ kind: wire.literal('scripts') }),
-    wire.object({ kind: wire.literal('shell'), minutes: wire.number }),
+    wire.object({ kind: wire.literal('shell'), minutes: wire.number, longer: wire.optional(wire.number) }),
     wire.object({ kind: wire.literal('autofill'), origins: wire.array(wire.string) }),
     wire.object({ kind: wire.literal('sponsor') }),
   ]),

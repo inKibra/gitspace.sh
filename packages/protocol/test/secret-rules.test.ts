@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { z } from 'zod';
 import {
   DELIVERY_KINDS,
   SecretRuleSchema,
@@ -12,6 +13,8 @@ import {
   secretRefusal,
   secretRuleSubject,
   ruleAdmits,
+  shellDelivery,
+  shellMinutes,
   turnedOn,
   withShellForbidden,
   type Delivery,
@@ -82,9 +85,9 @@ describe('delivery by channel', () => {
       .toBe('STAGING_LOGIN’s rule lets it be unlocked for 20 min at most');
   });
   it('a forbidden shell, a client device and a value never open a shell', () => {
-    expect(secretRefusal({ secret: project, rule: rule(DELIVERIES.shell, { shellForbidden: true }), actor: engineer, use: USES.shell, names })).toBe('An Admin forbade shell delivery for STAGING_LOGIN');
-    expect(secretRefusal({ secret: project, rule: rule(DELIVERIES.shell), actor: { ...engineer, device: 'client' }, use: USES.shell, names })).toBe('A cleared shell for STAGING_LOGIN opens only from the browser, with a passkey');
-    expect(secretRefusal({ secret: value, rule: rule(DELIVERIES.shell), actor: engineer, use: USES.shell, names })).toBe('AWS_REGION is plain env, not a secret: it isn’t opened in a shell');
+    expect(secretRefusal({ secret: project, rule: rule(DELIVERIES.shell, { shellForbidden: true }), actor: engineer, use: USES.shell, names })).toBe('An Admin forbade unlocking STAGING_LOGIN');
+    expect(secretRefusal({ secret: project, rule: rule(DELIVERIES.shell), actor: { ...engineer, device: 'client' }, use: USES.shell, names })).toBe('STAGING_LOGIN is unlocked only in the browser, with a passkey');
+    expect(secretRefusal({ secret: value, rule: rule(DELIVERIES.shell), actor: engineer, use: USES.shell, names })).toBe('AWS_REGION is plain env, not a secret: it isn’t unlocked');
   });
   it('while holding: refused to a non-holder, over a personal server too (its owner’s holding)', () => {
     const notHolding = { ...engineer, holding: false };
@@ -107,7 +110,7 @@ describe('a bot is never offered a shell', () => {
   const bot: SecretActor = { principalId: 'deploy-bot', kind: 'bot', accountRole: 'member', projectRole: 'engineer', holding: true, device: 'machine' };
   it('its own secret offers scripts and its sponsor, never a shell', () => {
     expect(offeredDeliveries(botOwn)).toEqual(['scripts', 'sponsor']);
-    expect(ruleRefusal(botOwn, rule(DELIVERIES.shell))).toBe('A bot has no passkey, so PUBLISH_TOKEN never opens in a cleared shell');
+    expect(ruleRefusal(botOwn, rule(DELIVERIES.shell))).toBe('A bot has no passkey, so it never unlocks PUBLISH_TOKEN');
     expect(botSecretRule().delivery).toEqual({ kind: 'scripts' });
   });
   for (const kind of DELIVERY_KINDS) {
@@ -117,7 +120,7 @@ describe('a bot is never offered a shell', () => {
     });
   }
   it('says why', () => {
-    expect(secretRefusal({ secret: project, rule: rule(DELIVERIES.shell), actor: bot, use: USES.shell, names })).toBe('A bot has no passkey, so STAGING_LOGIN never opens in its shell');
+    expect(secretRefusal({ secret: project, rule: rule(DELIVERIES.shell), actor: bot, use: USES.shell, names })).toBe('A bot has no passkey, so it never unlocks STAGING_LOGIN');
   });
 });
 
@@ -131,15 +134,36 @@ describe('offered deliveries and rule checks', () => {
   it('refuses what is not offered, a forbidden shell and no roles', () => {
     expect(ruleRefusal(own, rule(DELIVERIES.autofill))).toBe('NPM_TOKEN isn’t a login or a secret: the browser fills only a sign-in form');
     expect(ruleRefusal(project, rule(DELIVERIES.sponsor))).toBe('Only a bot’s own secret waits for its sponsor’s approval');
-    expect(ruleRefusal(project, rule(DELIVERIES.shell, { shellForbidden: true }))).toBe('Shell delivery is forbidden for STAGING_LOGIN: pick approved scripts, or allow shells again');
+    expect(ruleRefusal(project, rule(DELIVERIES.shell, { shellForbidden: true }))).toBe('Unlocking is forbidden for STAGING_LOGIN: pick approved scripts, or allow unlocking again');
     expect(ruleRefusal(project, rule(DELIVERIES.scripts, { projectRoles: [{ projectId: 'crumb', roles: [] }] }))).toBe('Pick at least one role: with none, nobody could use STAGING_LOGIN');
     expect(ruleRefusal(project, rule(DELIVERIES.autofill))).toBeNull();
   });
   it('the stored shape holds shells to 1 minute to 12 hours and sites to bare hosts', () => {
-    expect(SecretRuleSchema.safeParse(rule({ kind: 'shell', minutes: 720 })).success).toBe(true);
-    expect(SecretRuleSchema.safeParse(rule({ kind: 'shell', minutes: 721 })).success).toBe(false);
-    expect(SecretRuleSchema.safeParse(rule({ kind: 'shell', minutes: 0 })).success).toBe(false);
+    for (const minutes of [1, 60, 61, 720]) {
+      const delivery = shellDelivery(minutes);
+      expect([minutes, SecretRuleSchema.parse(rule(delivery)).delivery, shellMinutes(delivery)]).toEqual([minutes, delivery, minutes]);
+    }
+    for (const minutes of [0, 721]) expect(SecretRuleSchema.safeParse(rule(shellDelivery(minutes))).success).toBe(false);
+    expect(SecretRuleSchema.safeParse(rule({ kind: 'shell', minutes: 61 })).success).toBe(false);
     expect(SecretRuleSchema.safeParse(rule({ kind: 'autofill', origins: ['https://x.example/login'] })).success).toBe(false);
+  });
+  // The schema of releases before unlocks of up to 12 hours, which read a stored rule after a rollback.
+  it('a former release reads a rule of 12 hours as one of 60 minutes', () => {
+    const former = z.object({
+      accountRoles: z.array(z.enum(['owner', 'admin', 'member'])),
+      projectRoles: z.array(z.object({ projectId: z.string().min(1), roles: z.array(z.string().min(1)), applies: z.object({ base: z.boolean(), workspaces: z.boolean() }).optional() })),
+      whileHolding: z.boolean(),
+      delivery: z.discriminatedUnion('kind', [
+        z.object({ kind: z.literal('scripts') }),
+        z.object({ kind: z.literal('shell'), minutes: z.number().int().min(1).max(60) }),
+        z.object({ kind: z.literal('autofill'), origins: z.array(z.string()).min(1) }),
+        z.object({ kind: z.literal('sponsor') }),
+      ]),
+      shellForbidden: z.boolean(),
+    });
+    const stored = JSON.parse(JSON.stringify(rule(shellDelivery(720))));
+    expect(stored.delivery).toEqual({ kind: 'shell', minutes: 60, longer: 720 });
+    expect(former.parse(stored)).toEqual(rule({ kind: 'shell', minutes: 60 }));
   });
 });
 
@@ -183,6 +207,7 @@ describe('a holder narrows but cannot widen', () => {
     ['a shorter shell', rule({ kind: 'shell', minutes: 5 }), null],
     ['fewer roles', rule(bound.delivery, { projectRoles: [{ projectId: 'crumb', roles: ['lead'] }] }), null],
     ['a longer shell', rule({ kind: 'shell', minutes: 30 }), 'Crumb’s rule allows 20 min at most: you can narrow it, not widen it'],
+    ['one of hours', rule(shellDelivery(120)), 'Crumb’s rule allows 20 min at most: you can narrow it, not widen it'],
     ['autofill', rule(DELIVERIES.autofill), 'Crumb’s rule doesn’t have the browser fill it: you can narrow it, not widen it'],
     ['a sponsor', rule(DELIVERIES.sponsor), 'Crumb’s rule doesn’t wait for a sponsor: you can narrow it, not widen it'],
     ['another role', rule(bound.delivery, { projectRoles: [{ projectId: 'crumb', roles: ['lead', 'designer'] }] }), 'Crumb’s rule doesn’t let Designers in Crumb use it: you can narrow it, not widen it'],
@@ -198,7 +223,7 @@ describe('a holder narrows but cannot widen', () => {
     expect(narrowRule(fills, rule({ kind: 'autofill', origins: ['a.crumb.example'] }), 'crumb', names)).toBeNull();
     expect(narrowRule(fills, rule({ kind: 'autofill', origins: ['c.crumb.example'] }), 'crumb', names))
       .toBe('c.crumb.example: Crumb’s rule fills it only on a.crumb.example, b.crumb.example. You can narrow it, not widen it');
-    expect(narrowRule({ ...bound, shellForbidden: true }, rule(DELIVERIES.scripts), 'crumb', names)).toBe('An Admin forbade shell delivery for it');
+    expect(narrowRule({ ...bound, shellForbidden: true }, rule(DELIVERIES.scripts), 'crumb', names)).toBe('An Admin forbade unlocking it');
     expect(narrowRule(rule(DELIVERIES.sponsor), rule(DELIVERIES.scripts), 'crumb', names)).toBe('Crumb’s rule gives it to scripts only once its sponsor approves each use');
   });
   it('every delivery narrows to itself and to scripts, and widens to nothing else from scripts', () => {
@@ -238,7 +263,7 @@ describe('the rules a bot’s secret and an ask start with', () => {
     expect(ruleLine(botOwn, botSecretRule(), names)).toBe('Only Deploy bot · only while holding · only to approved scripts');
     expect(ruleRefusal(botOwn, botSecretRule())).toBeNull();
     const ask = askRule('crumb', ['lead', 'engineer', 'designer']);
-    expect(ruleLine(project, ask, names)).toBe('Leads, Engineers and Designers in Crumb · only while holding · in a cleared shell for 15 min with a passkey');
+    expect(ruleLine(project, ask, names)).toBe('Leads, Engineers and Designers in Crumb · only while holding · unlocked with a passkey for up to 15 min');
     expect(ruleLine(value, ask, names)).toBe('Leads, Engineers and Designers in Crumb · only while holding · plain env, not secret');
   });
 });
@@ -287,6 +312,6 @@ describe('rule procedures', () => {
     expect(withShellForbidden(rule(DELIVERIES.shell), true)).toEqual(rule(DELIVERIES.scripts, { shellForbidden: true }));
     expect(withShellForbidden(rule(DELIVERIES.autofill), true)).toEqual(rule(DELIVERIES.autofill, { shellForbidden: true }));
     expect(withShellForbidden(rule(DELIVERIES.scripts, { shellForbidden: true }), false)).toEqual(rule(DELIVERIES.scripts));
-    for (const kind of DELIVERY_KINDS) expect(ruleRefusal(team, withShellForbidden(rule(DELIVERIES[kind]), true)) ?? '').not.toContain('Shell delivery is forbidden');
+    for (const kind of DELIVERY_KINDS) expect(ruleRefusal(team, withShellForbidden(rule(DELIVERIES[kind]), true)) ?? '').not.toContain('Unlocking is forbidden');
   });
 });

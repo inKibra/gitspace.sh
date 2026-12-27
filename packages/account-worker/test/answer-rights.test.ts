@@ -6,8 +6,9 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { createAssistantMessageEventStream, createModels, type AssistantMessage, type Context } from '@earendil-works/pi-ai';
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context';
 import { credentialProtocolBase64 } from '@gitspace/protocol';
-import { questionState, RuntimeGitCheckpointSchema, RuntimeIdentitySchema, type RuntimeSecureInputQuestion } from '@gitspace/protocol-runtime';
+import { questionState, RuntimeGitCheckpointSchema, RuntimeIdentitySchema, type RuntimeBrowserCapture, type RuntimeSecureInputQuestion } from '@gitspace/protocol-runtime';
 import type { RuntimeSessionCommand } from '@gitspace/protocol-runtime/session-controls';
+import { shellDelivery } from '@gitspace/protocol/secret-rules';
 import { postQuestion, postScriptApproval, QuestionsDoc } from '@gitspace/runtime-core';
 import { createWorkspaceRuntime, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -20,6 +21,8 @@ import { SpaceAuthorityDO } from '../src/space-authority.js';
 import { connectionUser, recordPrompt, turnCommitCredits, type TurnActor } from '../src/turn-starters.js';
 import { commandShells, offTold, othersWords } from '../src/turn-words.js';
 import { workspaceAdmissions } from './admissions.js';
+import { writeWorkspaceComment } from '../src/browser-comments.js';
+import { workspaceDrive } from '../src/workspace-drive.js';
 import { actAs } from './principals.js';
 
 afterEach(() => { vi.restoreAllMocks(); });
@@ -166,7 +169,7 @@ test('what Maya unlocked is in her turns while every word there is hers: agents,
   const place = await bakery(), { identity, maya, theo, mina, index, secrets, hold, letGo } = place, { projectId } = identity;
   await secrets.put({ projectId, name: 'DEPLOY_TOKEN', value: 'fresh-rolls', updatedBy: env.ACCOUNT_ID });
   await secrets.setRule({ target: { scope: 'project', projectId, name: 'DEPLOY_TOKEN' }, roleIds: (await index.projectRoles()).map(role => role.roleId), updatedBy: env.ACCOUNT_ID,
-    rule: { accountRoles: [], projectRoles: [{ projectId, roles: ['engineer'] }], whileHolding: true, delivery: { kind: 'shell', minutes: 720 }, shellForbidden: false } });
+    rule: { accountRoles: [], projectRoles: [{ projectId, roles: ['engineer'] }], whileHolding: true, delivery: shellDelivery(720), shellForbidden: false } });
   const user = await secretUser(env, env.ACCOUNT_ID, { principalId: maya.principalId, ...identity });
   const [unlock] = await secrets.unlock({ ...identity, names: ['DEPLOY_TOKEN'], minutes: 720, confirmedWith: 'passkey', user: { ...user, actor: { ...user.actor, device: 'browser' } } });
   if (!unlock) throw new Error('Nothing was unlocked');
@@ -241,6 +244,48 @@ test('what Maya unlocked is in her turns while every word there is hers: agents,
     expect(await command()).toEqual(off(`${mina.principalId} answered`));
     offTold(ctx.storage, (await actingFor(ctx.storage, f.conversationId)).turnId ?? '');
     expect(await command()).toEqual({ ids: [], off: null });
+    await f.idle();
+    // A saved capture. Asked for from her own Chrome while her turn runs, a replay is her word; from Theo's, or from a
+    // team Chrome, it waits for a turn of its own.
+    const drive = workspaceDrive(env, identity), captured = async () => {
+      const captureId = crypto.randomUUID();
+      const capture: RuntimeBrowserCapture = { version: 2, captureId, name: 'Order a cake', by: 'you', source: 'relay', browser: 'Counter', page: { url: 'https://storefront.example/cakes', title: 'Cakes' }, target: null, startedAt: '2026-12-01T10:00:00.000Z', endedAt: '2026-12-01T10:00:14.000Z', state: 'saved', reason: null, tracks: { steps: { path: 'steps.json', count: 1 } } };
+      await drive.write(`browser/captures/${captureId}/capture.json`, 'application/json', new TextEncoder().encode(JSON.stringify(capture)));
+      return captureId;
+    };
+    const replay = (captureId: string, owner?: string | null) => instance.captureReplayAsked(identity, { captureId, pairingId: 'counter', browser: 'Counter', ...(owner === undefined ? {} : { owner }) });
+    const comment = (captureId: string, by: { principalId?: string; name: string; guest: boolean }) => writeWorkspaceComment(ctx.storage, { op: 'comment', source: { kind: 'capture', captureId, atMs: 0 }, page: { url: 'https://storefront.example/cakes', title: 'Cakes' }, anchor: { role: 'heading', name: 'Cakes', selector: 'h1', box: { x: 0, y: 0, w: 0.5, h: 0.1 } }, text: 'Make it bigger' }, { kind: 'person', ...by });
+    const plain = await captured();
+    end = await turn();
+    await replay(plain, maya.principalId);
+    expect(await rest(end, 1)).toEqual([[expect.stringContaining('Order a cake'), maya.principalId, here]]);
+    for (const [owner, name] of [[theo.principalId, theo.principalId], [null, 'Somebody at Chrome "Counter"'], [undefined, 'Somebody at Chrome "Counter"']] as const) {
+      end = await turn();
+      await replay(plain, owner);
+      expect(await command()).toEqual(here);
+      expect(await rest(end, 1)).toEqual([[expect.stringContaining('Order a cake'), maya.principalId, off(`${name} asked for a replay`)]]);
+    }
+    // What she commented on it is hers; what others did is theirs, though she asks, or names it in her message.
+    await comment(plain, { principalId: maya.principalId, name: 'Maya', guest: false });
+    end = await turn();
+    await replay(plain, maya.principalId);
+    expect(await rest(end, 1)).toEqual([[expect.stringContaining('Order a cake'), maya.principalId, here]]);
+    end = await turn(`Do capture://${plain} again.`);
+    expect(await command()).toEqual(here);
+    end();
+    await f.idle();
+    const discussed = await captured();
+    await comment(discussed, { name: 'Sam', guest: true });
+    end = await turn();
+    await replay(discussed, maya.principalId);
+    expect(await rest(end, 1)).toEqual([[expect.stringContaining('Order a cake'), maya.principalId, off('Sam (guest) commented')]]);
+    end = await turn(`Do capture://${discussed} again.`);
+    expect(await command()).toEqual(off('Sam (guest) commented'));
+    end();
+    await f.idle();
+    end = await turn();
+    expect(await command()).toEqual(here);
+    end();
     await f.idle();
     // She lets go while her turn runs, and takes it back.
     end = await turn();
