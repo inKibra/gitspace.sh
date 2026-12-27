@@ -57,12 +57,15 @@ export async function proposeProjectAnswers(input: { runtime: WorkspaceRuntime; 
   return { questionId: id, text: `Posted one approval card listing ${batch.length === 1 ? 'this answer' : `these ${batch.length} answers`} as question ${id}. Nothing is sent until the user approves it, and your turn ends here: do not wait or poll. Your next message is the outcome of each answer (delivered, question already closed, or failed), or that they rejected the card and nothing was sent.` };
 }
 
+/** One answer of a batch card, as its workspace takes it. */
+export interface DeliveredAnswer { questionId: string; answers: PendingAskAnswer[]; for: string; by: AskAnswerSource }
 /**
  * Settles a batch card the person decided (`card` is its question's `tool.args`): approved, each answer goes to its
- * workspace (`deliver`) as the card's answerer's answer for `person`; rejected, nothing is sent. Returns what the
- * answerer hears as its next input: the outcome of each answer, so it reports a failure instead of claiming success.
+ * workspace (`deliver`, which throws why this person may not answer there) as the card's answerer's answer for `person`;
+ * rejected, nothing is sent. Returns what the answerer hears as its next input: the outcome of each answer, so it reports
+ * a failure instead of claiming success.
  */
-export async function settleProjectAnswers(input: { questionId: string; card: unknown; decision: RuntimeApprovalAnswer; person: string; deliver(workspaceId: string, answer: { questionId: string; answers: PendingAskAnswer[]; for: string; by: AskAnswerSource }): Promise<ProjectAnswerOutcome> }): Promise<string> {
+export async function settleProjectAnswers(input: { questionId: string; card: unknown; decision: RuntimeApprovalAnswer; person: string; deliver(workspace: { id: string; name: string }, answer: DeliveredAnswer): Promise<ProjectAnswerOutcome> }): Promise<string> {
   const note = input.decision.note ? `\nTheir note: ${input.decision.note}` : '';
   if (!input.decision.approved) return `The user rejected your proposed answers (question ${input.questionId}); nothing was sent.${note}`;
   const { by, answers: batch } = ProjectAnswersCardSchema.parse(input.card);
@@ -70,7 +73,7 @@ export async function settleProjectAnswers(input: { questionId: string; card: un
   for (const item of batch) {
     const named = `${item.workspace} (${item.workspaceId}), question ${item.questionId}`;
     try {
-      const outcome = await input.deliver(item.workspaceId, { questionId: item.questionId, answers: item.answers, for: input.person, by });
+      const outcome = await input.deliver({ id: item.workspaceId, name: item.workspace }, { questionId: item.questionId, answers: item.answers, for: input.person, by });
       lines.push(outcome.delivered ? `- ${named}: delivered` : `- ${named}: not delivered, the question had already closed. ${outcome.reason}`);
     } catch (error) {
       lines.push(`- ${named}: failed: ${error instanceof Error ? error.message : String(error)}`);

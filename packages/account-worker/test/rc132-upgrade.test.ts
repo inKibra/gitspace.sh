@@ -14,6 +14,7 @@ import type { AdmissionActor } from '../src/acting-person.js';
 import { CredentialVaultDO } from '../src/application.js';
 import { prepareAssistantModel } from '../src/assistant-agent.js';
 import { createCloudRuntimeInference } from '../src/runtime-inference.js';
+import { noTurns } from './admissions.js';
 import stored from './fixtures/rc132-inference.json';
 
 type Settings = InferenceProfile['settings'];
@@ -120,7 +121,8 @@ async function workspace(state: DurableObjectState, vault: object, { project = P
   };
   // A request id starts with whoever started its turn; an automation's with nobody.
   const actor = (requestId: string): AdmissionActor | null => { const [who] = requestId.split(':'); return who !== undefined && who !== 'automation' ? { principalId: who, via: null, deviceId: null, turnId: requestId } : null; };
-  const runtime = await open(state, around(vault), RuntimeIdentitySchema.parse({ projectId: project, workspaceId }), project === PROJECT && await state.storage.get('runtime-inference:["active","long"]') !== undefined ? ['long'] : [], run, actor, { hold: async () => {}, flush: async () => {} });
+  const turns = { ...noTurns, admitted: async ({ requestId }: { requestId: string }) => { const found = actor(requestId); return found && { actor: found }; } };
+  const runtime = await open(state, around(vault), RuntimeIdentitySchema.parse({ projectId: project, workspaceId }), project === PROJECT && await state.storage.get('runtime-inference:["active","long"]') !== undefined ? ['long'] : [], run, turns, { hold: async () => {}, flush: async () => {} });
   const failure = (error: unknown): Turn => ({ asked: asked.map(({ by }) => by), failed: (error instanceof Error ? error.message : String(error)).split('\n')[0] });
   async function send(conversationId: string, requestIds: string[], name: { provider: string; modelId: string }): Promise<Turn> {
     const { signal } = new AbortController();

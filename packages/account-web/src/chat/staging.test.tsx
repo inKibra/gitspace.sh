@@ -175,3 +175,31 @@ it('shows the workspace\'s staged answer as a chip with its question; a send wit
   await act(async () => { container.querySelector<HTMLButtonElement>('button[aria-label="Remove answer uploads"]')!.click(); });
   expect(requested).toEqual([{ type: 'unstageAnswer', questionId: 'block-ask:m1:bucket' }]);
 });
+
+it('says why an answer left the message when the agent replaced or withdrew its question, sends the rest without it, and hides the note on request', async () => {
+  const onSend = vi.fn<NonNullable<GitSpaceShellProps['onSend']>>(async () => undefined);
+  const requested: RuntimeSessionCommand[] = [];
+  const cards: QuestionCards = {
+    questions: [], async answer() { throw new Error('no answer expected'); }, watch: () => null,
+    async request(command) { requested.push(command); return { control: SessionControlSchema.parse({ sessionId: 'main', role: null, roleLabel: null, roles: [], provider: null, models: [], model: null, thinking: null, fastMode: false, planMode: false, context: null, cost: 0, todos: [], queue: { steering: [], followUp: [] }, historyAnchorId: null, history: [], goal: null, pendingAsk: null }) }; },
+  };
+  const given = (option: string) => [{ id: 'merge', selectedOptions: [option], customInput: null }];
+  await act(() => root.render(<QuestionCardsContext.Provider value={cards}><ComposerStagingProvider taken={[
+    { questionId: 'old', answer: given('Merge'), prompt: 'Merge #214?', why: 'replaced' }, { questionId: 'gone', answer: given('Left'), prompt: 'Which oven?', why: 'withdrawn' },
+  ]}>
+    <Probe />
+    <Composer workspace={verticalSliceFixture.workspace} running={false} pending={false} onSend={onSend} />
+  </ComposerStagingProvider></QuestionCardsContext.Provider>));
+  expect(chips()).toEqual([]);
+  expect([...container.querySelectorAll('[aria-label="Taken out of your message"] > li')].map((note) => note.textContent)).toEqual([
+    'The agent replaced this question with a newer one. Your answer “Merge” to “Merge #214?” is no longer in your message.',
+    'The agent withdrew this question. Your answer “Left” to “Which oven?” is no longer in your message.',
+  ]);
+  await type('Also check the receipts.');
+  await send();
+  const [text, , , , , answers] = onSend.mock.calls[0]!;
+  expect(text).toBe('Also check the receipts.');
+  expect(answers ?? []).toEqual([]);
+  await act(async () => { container.querySelector<HTMLButtonElement>('button[aria-label="Hide the note about Merge"]')!.click(); });
+  expect(requested).toEqual([{ type: 'unstageAnswer', questionId: 'old' }]);
+});

@@ -15,6 +15,11 @@ export const RuntimeMachineIdSchema = z.string().min(1).brand<'MachineId'>();
 export const RuntimeJsonSchema = z.json();
 const identity = { projectId: RuntimeProjectIdSchema, workspaceId: RuntimeWorkspaceIdSchema };
 export const RuntimeIdentitySchema = z.object(identity);
+/** Who gave a message or an answer that starts a turn: a person or a bot by their principal, `via` the MCP client they
+ * used, and the device they sent it from. `askedAt`: when the question they answered was asked. The turn has their rights
+ * while they hold the workspace; else it goes on as whoever's turn asked. */
+export const RuntimeTurnStarterSchema = z.object({ principalId: z.string().min(1), via: z.string().nullable(), deviceId: z.string().nullable(), bot: z.boolean().optional(), askedAt: z.string().optional() });
+export type RuntimeTurnStarter = z.infer<typeof RuntimeTurnStarterSchema>;
 export const RuntimeContentSchema = z.discriminatedUnion('type', [z.object({ type: z.literal('text'), text: z.string() }), z.object({ type: z.literal('image'), data: z.string(), mimeType: z.string() })]);
 /** A personal Git identity (`settings.git`) a commit names; `<`, `>` and line breaks would break its ident line or trailer. */
 export const RuntimeGitIdentitySchema = z.strictObject({ name: z.string().regex(/^[^<>\r\n\0]{1,160}$/u), email: z.string().regex(/^[^<>\s\0]{1,254}$/u) });
@@ -104,9 +109,16 @@ export const RuntimeQuestionToolSchema = z.object({ name: z.string(), args: Runt
 export type RuntimeQuestionTool = z.infer<typeof RuntimeQuestionToolSchema>;
 /** Why a question closed without an answer: the person dismissed it, a person stopped or reset its conversation, it
  * was left open by a call that no longer waits (`expired`), or the person wrote to its conversation instead of
- * answering it (`replied`). A closed question cannot be answered. */
-export const RuntimeQuestionClosedSchema = z.object({ reason: z.enum(['dismissed', 'stopped', 'expired', 'replied']), at: z.iso.datetime() });
+ * answering it (`replied`). A closed question cannot be answered. One its own agent closed is `expired` too, the reason
+ * releases and open tabs from before agents could also read: `replacedBy` names the newer question asked in its place,
+ * `withdrawn` says that none was (`questionClosedAs`). */
+export const RuntimeQuestionClosedSchema = z.object({ reason: z.enum(['dismissed', 'stopped', 'expired', 'replied']), at: z.iso.datetime(), replacedBy: z.string().min(1).optional(), withdrawn: z.literal(true).optional() });
 export type RuntimeQuestionClosed = z.infer<typeof RuntimeQuestionClosedSchema>;
+/** How a question closed, those its agent replaced or withdrew told apart. */
+export type QuestionClosedAs = RuntimeQuestionClosed['reason'] | 'replaced' | 'withdrawn';
+export function questionClosedAs(closed: RuntimeQuestionClosed): QuestionClosedAs {
+  return closed.replacedBy !== undefined ? 'replaced' : closed.withdrawn ? 'withdrawn' : closed.reason;
+}
 /** The approved-script version a `script-approval` question waits on. It is decided on the version's approval card by
  * someone its scope lets approve, never by an answer in the chat. */
 export const RuntimeScriptApprovalQuestionSchema = z.object({ scriptId: z.string().min(1), n: z.number().int().positive(), name: z.string() });

@@ -181,9 +181,13 @@ describe('workspace notes', () => {
       ['note.delete', maya.principalId, jules.principalId, 'Rename the table', 'holder'],
       ['note.dismiss', eli.principalId, jules.principalId, 'Try the cache first', null],
     ].toSorted());
-    const Notices = z.object({ status: z.literal('ok'), value: z.array(z.object({ kind: z.string(), actor: z.string(), workspace: z.object({ name: z.string() }).optional(), excerpt: z.string().optional() })) });
+    const Notices = z.object({ status: z.literal('ok'), value: z.array(z.object({ kind: z.string(), actor: z.string(), workspace: z.object({ name: z.string() }).optional(), excerpt: z.string().optional(), noteId: z.string().optional() })) });
     expect(Notices.parse(parse((await call(jules, 'people.notices', {})).text)).value.filter((notice) => notice.kind === 'note.dismissed'))
       .toEqual([{ kind: 'note.dismissed', actor: 'Eli', workspace: { name: 'Slot holds' }, excerpt: 'Try the cache first' }]);
+    // The notice that an agent answered a note is read before anything leaves one.
+    await env.CREDENTIALS.getByName(env.ACCOUNT_ID).leaveHandleNotices({ to: [jules.principalId], actor: maya.principalId, notice: { kind: 'note.answered', workspace: { workspaceId: spaceId, name: 'Slot holds', projectId }, excerpt: 'Rename the table', noteId: second.noteId } });
+    expect(Notices.parse(parse((await call(jules, 'people.notices', {})).text)).value.find((notice) => notice.kind === 'note.answered'))
+      .toEqual({ kind: 'note.answered', actor: 'Maya', workspace: { name: 'Slot holds' }, excerpt: 'Rename the table', noteId: second.noteId });
   });
 
   it('a Lead or Owner deletes anyone\'s note, recorded with its writer and an excerpt; no row, no deletion', async () => {

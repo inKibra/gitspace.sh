@@ -75,10 +75,10 @@ function paint(): void {
 /** A margin entry's colour: amber while staged, violet for a workspace note, grey once sent. */
 const STATE_COLOR: Record<CommentNote['state'], 'amber' | 'violet' | 'gray'> = { staged: 'amber', note: 'violet', sent: 'gray' };
 
-/** Who wrote a margin entry: the viewer for a comment, the writer for a workspace note. */
+/** Who wrote a margin entry: the viewer for a comment, unless it names another writer; the writer of a workspace note. */
 function useAuthor(note: CommentNote, author: string): string {
   const notes = useContext(WorkspaceNotes);
-  if (note.state !== 'note' || !notes) return author;
+  if (note.state !== 'note' || !notes) return note.by ?? author;
   const writer = notes.notes.find((each) => each.noteId === note.id)?.author;
   return writer === undefined ? author : writer === notes.me ? 'You' : notes.nameOf(writer);
 }
@@ -126,6 +126,7 @@ function Card({ note, author, onHover, onClose }: { note: CommentNote; author: s
 function CommentCard({ note, author, onHover, onClose }: { note: CommentNote; author: string; onHover(on: boolean): void; onClose(): void }) {
   const shape = useShape();
   const layer = useContext(CommentLayer);
+  const who = useAuthor(note, author);
   const [draft, setDraft] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const sent = note.state === 'sent';
@@ -138,7 +139,7 @@ function CommentCard({ note, author, onHover, onClose }: { note: CommentNote; au
     className={`${shape.container} flex min-w-0 flex-col gap-1.5 border border-border border-l-2 bg-background p-2 shadow-surface-2`}
     style={{ borderLeftColor: sent ? 'var(--border)' : 'var(--color-amber-500, #f59e0b)' }}>
     <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-      <Initial name={author} />
+      <Initial name={who} />
       <span className="min-w-0 flex-1 truncate">{anchorLabel(note.anchor)}</span>
       {sent ? <Badge size="compact" variant="dot" color="gray"><Lock01 width={10} height={10} />sent</Badge> : <Badge size="compact" variant="dot" color="amber">staged</Badge>}
       {!sent && draft === null ? <>
