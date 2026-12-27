@@ -97,6 +97,25 @@ it('puts a comment on the area dragged over in any direction, on the whole of it
   expect(container.querySelector('aside')).toBeNull();
 });
 
+it('keeps the words being written when the file gets a new version, and puts them on the version they are about', async () => {
+  await show([], 'picture', { file: { path: PATH, hash: EARLIER } });
+  await press('Comment');
+  await drag([60, 20]);
+  const box = () => container.querySelector<HTMLTextAreaElement>('[data-comment-editor] textarea');
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(box(), 'Make this');
+    box()?.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  // The file is read again: for that moment nothing of it is drawn.
+  await show([], 'picture', { file: null });
+  expect(box()).toBeNull();
+  await show([], 'picture', { file: { path: PATH, hash: HASH } });
+  expect(box()?.value).toBe('Make this');
+  expect(container.querySelector('[data-comment-editor]')?.textContent).toContain('an earlier version of this picture');
+  await write('Make this shorter');
+  expect(stage).toHaveBeenCalledWith({ row: 'drive', document: { kind: 'drive', path: PATH, hash: EARLIER } }, expect.anything(), 'poster.jpg', 'Make this shorter');
+});
+
 it('shows what is said at its place, answered with the answer, and what was said on another version beside it', async () => {
   await show([
     said('cm-000000000001', HASH, 'The date is hard to read', { by: 'Ines', replies: [{ row: 'r1', text: 'The date is larger now.' }] }),

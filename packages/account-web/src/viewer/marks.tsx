@@ -18,6 +18,8 @@ export type Area = Extract<CommentTarget, { kind: 'area' }>['area'];
 export interface MarkedPlace { area: Area; quote: string; layout?: number; cutout?(): Promise<Blob | null> }
 
 export interface Marks {
+  /** The version shown. */
+  hash: string;
   /** The comments on this version. */
   here: readonly CommentNote[];
   /** Those on other versions of the file. */
@@ -29,9 +31,11 @@ export interface Marks {
   /** The next click or drag marks a place. */
   placing: boolean;
   onPlacing(placing: boolean): void;
-  /** The place marked, while its comment is written. */
-  draft: MarkedPlace | null;
+  /** The place marked, on the version it was marked on, while its comment is written, and the words so far. */
+  draft: (MarkedPlace & { on: MarkedFile }) | null;
   onDraft(draft: MarkedPlace | null): void;
+  words: string;
+  onWords(words: string): void;
   save(note: string): Promise<void>;
   /** The comment looked at. */
   active: string | null;
@@ -66,7 +70,9 @@ export function useMarks({ file, focus, commenting = null, saveCutout, onShowVer
   useEffect(() => path === null ? undefined : showDrive?.(path), [path, showDrive]);
   const [shown, setShown] = useState(true);
   const [placing, setPlacing] = useState(false);
-  const [draft, setDraft] = useState<MarkedPlace | null>(null);
+  // The place and the words stay while the file is read again: they are on the version they were made on.
+  const [draft, setDraft] = useState<Marks['draft']>(null);
+  const [words, setWords] = useState('');
   const [chosen, setChosen] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   // A comment a link named can be read after the file is: it is looked at once it is there, until another is chosen.
@@ -81,8 +87,6 @@ export function useMarks({ file, focus, commenting = null, saveCutout, onShowVer
   const here = useMemo(() => placed.filter(({ anchor: { document } }) => document.kind === 'drive' && document.hash === hash), [placed, hash]);
   // An earlier version shows its own comments only.
   const elsewhere = useMemo(() => onShowVersion ? placed.filter((note) => !here.includes(note)) : [], [placed, here, onShowVersion !== null]);
-  // A mark belongs to the version it was made on.
-  useEffect(() => { setDraft(null); setPlacing(false); }, [path, hash]);
   // Once what was opened to be commented on is drawn, its place can be marked.
   useEffect(() => { if (commenting !== null && ready) { setPlacing(true); setShown(true); } }, [commenting, ready]);
   const busy = placing || draft !== null;
@@ -99,21 +103,23 @@ export function useMarks({ file, focus, commenting = null, saveCutout, onShowVer
     return () => window.removeEventListener('keydown', onKey, true);
   }, [busy, onScreen]);
   if (!layer || path === null || hash === null) return null;
+  const begin = (next: MarkedPlace | null): void => { setDraft(next && { ...next, on: { path, hash } }); setWords(''); };
   return {
-    here, elsewhere, shown, placing, draft, ready, onShowVersion,
+    hash, here, elsewhere, shown, placing, draft, words, ready, onShowVersion,
     open: placing || draft !== null || (shown && here.length + elsewhere.length > 0),
     onShown: setShown,
-    onPlacing: (next) => { setPlacing(next); setDraft(null); if (next) setShown(true); },
-    onDraft: (next) => { setDraft(next); if (next) setPlacing(false); },
+    onPlacing: (next) => { setPlacing(next); begin(null); if (next) setShown(true); },
+    onDraft: (next) => { begin(next); if (next) setPlacing(false); },
+    onWords: setWords,
     save: async (note) => {
       if (!draft) return;
-      const { area, quote, layout } = draft;
+      const { area, quote, layout, on } = draft;
       // The comment goes without its cut-out when there is none or it can't be kept.
       const picture = await draft.cutout?.().catch(() => null);
       const cutout = picture && saveCutout ? await saveCutout(picture).catch(() => null) : null;
-      await layer.stage({ row: 'drive', document: { kind: 'drive', path, hash } },
+      await layer.stage({ row: 'drive', document: { kind: 'drive', ...on } },
         { kind: 'area', block: 'drive', area, ...(layout === undefined ? {} : { layout }), ...(cutout ? { cutout } : {}) }, quote, note);
-      setDraft(null);
+      begin(null);
     },
     active: chosen ?? placed.find(({ anchor }) => JSON.stringify(anchor) === wanted)?.id ?? null,
     onActive: (id) => { setWanted(null); setChosen(id); },
@@ -154,7 +160,8 @@ export function Marked({ marks, what, children }: { marks: Marks; what: 'picture
         <Button variant="secondary" size="compact" type="button" onClick={() => marks.onDraft({ area: { x: 0, y: 0, w: 1, h: 1 }, quote: `The whole ${what}` })}>The whole {what}</Button>
       </div> : null}
       <div ref={setHost} className={draft ? '' : 'hidden'} />
-      {draft && host ? <CommentEditorHost.Provider value={host}><NoteEditor key={JSON.stringify(draft.area)} label={`this ${what}`} quote={draft.quote} at={null} onSave={marks.save} onCancel={() => marks.onDraft(null)} /></CommentEditorHost.Provider> : null}
+      {draft && host ? <CommentEditorHost.Provider value={host}><NoteEditor key={JSON.stringify(draft.area)} label={`${draft.on.hash === marks.hash ? 'this' : 'an earlier version of this'} ${what}`} quote={draft.quote} at={null}
+        words={marks.words} onWords={marks.onWords} onSave={marks.save} onCancel={() => marks.onDraft(null)} /></CommentEditorHost.Provider> : null}
       {marks.shown && here.length ? <CommentCards notes={here} active={active} onActive={marks.onActive} /> : null}
       {marks.shown && elsewhere.length ? <section aria-label="On another version" className="flex flex-col gap-2">
         <h3 className="text-caption font-medium text-muted-foreground">On another version</h3>
@@ -220,7 +227,7 @@ export function MarkOverlay({ layout, describe, onWheel }: { layout?: number; de
     return { x, y, w: part((Math.max(from.x, event.clientX) - rect.left) / rect.width - x), h: part((Math.max(from.y, event.clientY) - rect.top) / rect.height - y) };
   };
   const isLaidOut = (made: number | undefined): boolean => made === undefined || layout === undefined || made === layout;
-  const drafted = draft && isLaidOut(draft.layout) ? draft.area : null;
+  const drafted = draft && draft.on.hash === marks.hash && isLaidOut(draft.layout) ? draft.area : null;
   return <div ref={box} data-mark-overlay={placing ? 'placing' : ''} className={`absolute inset-0 ${placing ? 'pointer-events-auto cursor-crosshair touch-none' : 'pointer-events-none'}`}
     onWheel={onWheel ? (event) => onWheel(event.deltaX, event.deltaY) : undefined}
     onPointerDown={placing ? (event) => {

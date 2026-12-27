@@ -425,13 +425,14 @@ export const CommentEditorHost = createContext<HTMLElement | null>(null);
 
 /** A note being written: a small card beside the place it is about, with the quoted text above the box; in a
  * `CommentEditorHost` it fills the host, and `at` may be null. Saving stages it (a workspace note in `note` mode); a
- * refusal shows in the card. */
-export function NoteEditor({ quote, label, at, onSave, onCancel }: { quote: string | null; label: string; at: EditorAt | null; onSave(note: string): Promise<void>; onCancel(): void }) {
+ * refusal shows in the card. `words`: those it starts with; `onWords` hears them as they are written, for whoever keeps
+ * them past the editor. */
+export function NoteEditor({ quote, label, at, words = '', onWords, onSave, onCancel }: { quote: string | null; label: string; at: EditorAt | null; words?: string; onWords?(words: string): void; onSave(note: string): Promise<void>; onCancel(): void }) {
   const shape = useShape();
   const host = useContext(CommentEditorHost);
   const noting = useContext(CommentLayer)?.mode === 'note';
   const active = usePaneActive();
-  const [draft, setDraft] = useState('');
+  const [draft, setDraft] = useState(words);
   const [state, setState] = useState<{ saving: boolean; error: string | null }>({ saving: false, error: null });
   const box = useRef<HTMLTextAreaElement>(null);
   useEffect(() => { box.current?.focus(); }, []);
@@ -448,7 +449,7 @@ export function NoteEditor({ quote, label, at, onSave, onCancel }: { quote: stri
     <span className="flex items-center gap-1.5 text-caption font-medium text-muted-foreground"><Annotation width={13} height={13} />{label}</span>
     {quote ? <blockquote className="border-l-2 border-border pl-2 text-caption italic text-muted-foreground [overflow-wrap:anywhere]">{commentExcerpt(quote, 160)}</blockquote> : null}
     {/* FLUID-GAP: multi-line textarea — the registry has no textarea field. */}
-    <textarea ref={box} aria-label={noting ? 'Your note' : 'Your comment'} placeholder={noting ? 'Your note for the holders' : 'Your comment'} rows={3} value={draft} onChange={(event) => setDraft(event.currentTarget.value)}
+    <textarea ref={box} aria-label={noting ? 'Your note' : 'Your comment'} placeholder={noting ? 'Your note for the holders' : 'Your comment'} rows={3} value={draft} onChange={(event) => { setDraft(event.currentTarget.value); onWords?.(event.currentTarget.value); }}
       className={`${shape.input} w-full resize-y border border-border bg-surface-2 px-2.5 py-1.5 text-body text-foreground`} />
     {state.error ? <p role="alert" className="text-caption text-destructive">{state.error}</p> : null}
     <div className="flex items-center gap-2">
