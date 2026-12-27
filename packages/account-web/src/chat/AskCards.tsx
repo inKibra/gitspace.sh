@@ -3,7 +3,7 @@ import type { PendingAskAnswer } from '@gitspace/protocol';
 import { askAnswerParts, questionState, RuntimeApprovalAnswerSchema, type RuntimeApprovalAnswer, type RuntimeQuestion } from '@gitspace/protocol-runtime';
 import { AskUserQuestions, Badge, Button, ChatMessage, badgeColors, useShape, type AskUserAnswer } from '@gitspace/ui';
 import { Check, Lock01, MessageQuestionCircle } from '@untitledui/icons';
-import { useContext, useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { answerShown } from '@gitspace/protocol-runtime/comments';
 import { AgentMessageActions, approveWithDraft, useComposerStaging } from './staging.js';
 import { ItemTime } from './time.js';
@@ -11,7 +11,9 @@ import { MessageBlockDocument } from '../blocks/BlockDocument.js';
 import { CommentMessage } from '../comments/CommentLayer.js';
 import { GitSpaceMarkdown } from '../GitSpaceMarkdown.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
+import { BoardBesideContext } from '../board/beside.js';
 import { LifecycleApprovalCard } from '../LifecycleApprovalCard.js';
+import { WorkspaceNotes } from '../notes-context.js';
 import { CLOSED_REASON, QuestionCardsContext } from '../QuestionCards.js';
 import { TakeoverCard } from '../TakeoverCard.js';
 import { SecureInputCard } from '../SecureInputCard.js';
@@ -28,15 +30,36 @@ function ChosenMark() {
   </span>;
 }
 
-/** What the card asks and of whom, above it: an open one waits for the person; one the project agent or a stack's head
- * answered says which (and for whom); any other says how it ended. A plan has this line only while it waits, in its
- * approval bar, and the line says so itself. */
-function AskOrigin({ item, waiting, answeredBy, ended }: { item: AskBlock; waiting: boolean; answeredBy: AskAnswerer | undefined; ended: string }) {
+/** Who answers in place of the viewer, by first name: the workspace's holders when others hold it, as the note bar in
+ * place of the composer has it. Null where the viewer may answer. */
+function useAnswerers(): string | null {
+  const notes = useContext(WorkspaceNotes);
+  return notes?.writing ? new Intl.ListFormat('en', { type: 'conjunction' }).format(notes.holders.map((principalId) => notes.nameOf(principalId).split(/\s+/u)[0] ?? '')) : null;
+}
+
+/** Under a card the viewer reads and may not answer: why, and what they can do. */
+function OthersAnswer({ answerers }: { answerers: string }) {
+  return <p data-others-answer="" className="px-1 text-caption text-muted-foreground">Only {answerers} can answer. Ask for the handle, or leave a note below.</p>;
+}
+
+/** Any other card of a question: as it is for the holders and once it ended; while it is open, read only for others. */
+function HoldersCard({ question, children }: { question: RuntimeQuestion; children: ReactNode }) {
+  const answerers = useAnswerers(), shut = answerers !== null && questionState(question) === 'open';
+  return <div className="flex min-w-0 flex-col gap-1.5">
+    <div inert={shut} className={shut ? 'opacity-60' : undefined}>{children}</div>
+    {shut ? <OthersAnswer answerers={answerers} /> : null}
+  </div>;
+}
+
+/** What the card asks and of whom, above it: an open one waits for the person, or for the holders (`answerers`); one the
+ * project agent or a stack's head answered says which (and for whom); any other says how it ended. A plan has this line
+ * only while it waits, in its approval bar, and the line says so itself. */
+function AskOrigin({ item, waiting, answerers = null, answeredBy, ended }: { item: AskBlock; waiting: boolean; answerers?: string | null; answeredBy: AskAnswerer | undefined; ended: string }) {
   return <p className="flex min-w-0 flex-wrap items-center gap-2 text-caption text-muted-foreground" data-ask-origin>
     <span className="flex size-5 items-center justify-center rounded-full" style={{ color: badgeColors.orange, background: `color-mix(in oklab, ${badgeColors.orange} 14%, transparent)` }}><MessageQuestionCircle width={12} height={12} strokeWidth={1.75} aria-hidden /></span>
-    <span className="text-foreground">{item.kind === 'plan' ? 'Plan waiting for your approval' : item.questions.length > 1 ? 'Questions' : 'Question'}</span>
+    <span className="text-foreground">{item.kind === 'plan' ? answerers ? `Plan waiting for ${answerers}` : 'Plan waiting for your approval' : item.questions.length > 1 ? 'Questions' : 'Question'}</span>
     <span>asked by the workspace agent</span>
-    {item.kind === 'plan' ? null : waiting ? <Badge size="compact" variant="dot" color="orange">Waiting for you</Badge> : answeredBy ? <span title={answeredBy.at}>· Answered by {askAnswererName(answeredBy)}{answeredBy.for ? ` for ${answeredBy.for}` : ''}</span> : <span>· {ended}</span>}
+    {item.kind === 'plan' ? null : waiting ? <Badge size="compact" variant="dot" color="orange">Waiting for {answerers ?? 'you'}</Badge> : answeredBy ? <span title={answeredBy.at}>· Answered by {askAnswererName(answeredBy)}{answeredBy.for ? ` for ${answeredBy.for}` : ''}</span> : <span>· {ended}</span>}
   </p>;
 }
 
@@ -157,6 +180,7 @@ function stagedPicks(item: AskBlock, answer: unknown): Record<string, AskUserAns
  */
 function AskCard({ item, onAnswer, plainPrompt = false, state, onStateChange }: { item: AskBlock; onAnswer?: TurnTranscriptProps['onAnswer']; plainPrompt?: boolean } & ItemInteractionProps) {
   const cards = useContext(QuestionCardsContext);
+  const answerers = useAnswerers();
   const staging = useComposerStaging();
   const [local, setLocal] = useState<TranscriptItemState>({});
   const interaction = state ?? local;
@@ -165,6 +189,7 @@ function AskCard({ item, onAnswer, plainPrompt = false, state, onStateChange }: 
     if (onStateChange) onStateChange(patch);
     else setLocal((previous) => ({ ...previous, ...patch }));
   };
+  const besideBoard = useContext(BoardBesideContext) !== null;
   const { questionId } = item;
   const question = questionId === undefined ? undefined : cards?.questions.find((entry) => entry.id === questionId);
   // The picks being made give way to the staged answer whenever it changes: staged, replaced (here or in another tab),
@@ -178,7 +203,7 @@ function AskCard({ item, onAnswer, plainPrompt = false, state, onStateChange }: 
     else setLocal((previous) => ({ ...previous, answers: undefined }));
   }, [stagedAt, onStateChange]);
   if (cards && question?.kind === 'approval' && (question.tool?.name === 'space_api' || question.tool?.name === 'space_automations')) {
-    return <CodemodeApprovalCard question={question} cards={cards} />;
+    return <HoldersCard question={question}><CodemodeApprovalCard question={question} cards={cards} /></HoldersCard>;
   }
   const stored = question ? questionState(question) : 'open';
   if (question && stored !== 'open') {
@@ -221,8 +246,11 @@ function AskCard({ item, onAnswer, plainPrompt = false, state, onStateChange }: 
   // The picks shown: the ones being made, else the staged answer's, else what the card was asked with.
   const picks = interaction.answers ?? (staged ? stagedPicks(item, staged.answer) : Object.fromEntries(item.questions.flatMap((question) => question.answer === undefined ? [] : [[question.id, { questionId: question.id, selectedIds: Array.isArray(question.answer) ? question.answer : [question.answer] }]])));
   return <div className={`flex min-w-0 flex-col gap-3 ${submitting ? 'pointer-events-none opacity-60' : ''}`} aria-busy={submitting || undefined} data-ask-staged={staged ? '' : undefined}>
-    <AskOrigin item={item} waiting answeredBy={undefined} ended="pending" />
+    <AskOrigin item={item} waiting answerers={answerers} answeredBy={undefined} ended="pending" />
+    <div inert={answerers !== null} className={answerers === null ? 'contents' : 'opacity-60'}>
+    {/* Beside the board J and K go from one workspace to the next, so a question leaves them the keyboard. */}
     <AskUserQuestions
+      focusFreeText={!besideBoard}
       questions={item.questions.map((question) => ({
         id: question.id,
         title: question.prompt,
@@ -240,9 +268,12 @@ function AskCard({ item, onAnswer, plainPrompt = false, state, onStateChange }: 
       onComplete={answer ? complete : undefined}
       renderTitle={(prompt) => <div className="max-h-80 overflow-y-auto">{plainPrompt ? <p className="whitespace-pre-wrap text-[14px] leading-relaxed text-foreground [overflow-wrap:anywhere]">{prompt}</p> : <GitSpaceMarkdown>{prompt}</GitSpaceMarkdown>}</div>}
     />
+    </div>
     {staged ? <span className="flex flex-wrap items-center gap-2 px-1 text-caption"><span className="text-foreground [overflow-wrap:anywhere]">{answerShown(staged.answer)}</span><Badge size="compact" variant="dot" color="amber">staged · in your message</Badge></span> : null}
-    {questionId !== undefined && cards && !permission ? <span className="px-1 text-caption text-muted-foreground">Your answer goes with your next message.</span> : null}
-    {questionId !== undefined && cards ? <div className="flex justify-end"><Button variant="ghost" size="sm" disabled={submitting} onClick={dismiss}>Dismiss</Button></div> : null}
+    {answerers !== null ? <OthersAnswer answerers={answerers} /> : questionId !== undefined && cards ? <>
+      {permission ? null : <span className="px-1 text-caption text-muted-foreground">Your answer goes with your next message.</span>}
+      <div className="flex justify-end"><Button variant="ghost" size="sm" disabled={submitting} onClick={dismiss}>Dismiss</Button></div>
+    </> : null}
     {error ? <p role="alert" className="mt-2 text-caption text-destructive [overflow-wrap:anywhere]">{error}</p> : null}
   </div>;
 }
@@ -289,6 +320,7 @@ function planOutcome(item: AskBlock, question: RuntimeQuestion | undefined): Pla
  */
 function PlanView({ item, onAnswer, state, onStateChange }: { item: AskBlock; onAnswer?: TurnTranscriptProps['onAnswer'] } & ItemInteractionProps) {
   const cards = useContext(QuestionCardsContext);
+  const answerers = useAnswerers();
   const staging = useComposerStaging();
   const shape = useShape();
   const [local, setLocal] = useState<TranscriptItemState>({});
@@ -334,12 +366,13 @@ function PlanView({ item, onAnswer, state, onStateChange }: { item: AskBlock; on
   return <div className="flex min-w-0 flex-col gap-2" data-plan="waiting">
     {message}
     <div role="group" aria-label="Plan approval" aria-busy={submitting || undefined} className={`flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 border border-border bg-card px-3 py-2 ${shape.container} ${submitting ? 'pointer-events-none opacity-60' : ''}`}>
-      <AskOrigin item={item} waiting answeredBy={undefined} ended="pending" />
-      <span className="ml-auto flex shrink-0 items-center gap-1.5">
+      <AskOrigin item={item} waiting answerers={answerers} answeredBy={undefined} ended="pending" />
+      {answerers === null ? <span className="ml-auto flex shrink-0 items-center gap-1.5">
         {questionId !== undefined && cards ? <Button variant="ghost" size="sm" disabled={submitting} onClick={dismiss}>Dismiss</Button> : null}
         {send ? <Button variant="primary" size="sm" disabled={submitting} onClick={approve}>Approve plan</Button> : null}
-      </span>
+      </span> : null}
     </div>
+    {answerers !== null ? <OthersAnswer answerers={answerers} /> : null}
     {error ? <p role="alert" className="text-caption text-destructive [overflow-wrap:anywhere]">{error}</p> : null}
   </div>;
 }
@@ -357,7 +390,7 @@ export function AskBlockView({ item, onAnswer, plainPrompt, state, onStateChange
 export function AskTakeoverCall({ block, state, onStateChange }: { block: ToolCallBlock } & ItemInteractionProps) {
   const cards = useContext(QuestionCardsContext);
   const question = cards?.questions.find(item => item.kind === 'takeover' && item.takeover?.callId === block.toolCallId);
-  return cards && question?.takeover ? <TakeoverCard question={question} card={question.takeover} cards={cards} /> : <ToolGroup calls={[{ block, complete: true }]} state={state} onStateChange={onStateChange} />;
+  return cards && question?.takeover ? <HoldersCard question={question}><TakeoverCard question={question} card={question.takeover} cards={cards} /></HoldersCard> : <ToolGroup calls={[{ block, complete: true }]} state={state} onStateChange={onStateChange} />;
 }
 
 /** An ask_secure_input call shows as its card while the workspace has the card's question; otherwise (a refusal, another
@@ -365,7 +398,7 @@ export function AskTakeoverCall({ block, state, onStateChange }: { block: ToolCa
 export function AskSecureInputCall({ block, state, onStateChange }: { block: ToolCallBlock } & ItemInteractionProps) {
   const cards = useContext(QuestionCardsContext);
   const question = cards?.questions.find(item => item.kind === 'secure-input' && item.secureInput?.callId === block.toolCallId);
-  return cards && question?.secureInput ? <SecureInputCard question={question} card={question.secureInput} cards={cards} /> : <ToolGroup calls={[{ block, complete: true }]} state={state} onStateChange={onStateChange} />;
+  return cards && question?.secureInput ? <HoldersCard question={question}><SecureInputCard question={question} card={question.secureInput} cards={cards} /></HoldersCard> : <ToolGroup calls={[{ block, complete: true }]} state={state} onStateChange={onStateChange} />;
 }
 
 /** A tool call a person's MCP server paused for input (the script's codemode call, or a direct MCP call) shows as the
@@ -374,7 +407,7 @@ export function McpElicitationCall({ block, state, onStateChange }: { block: Too
   const cards = useContext(QuestionCardsContext);
   const asked = cards?.questions.filter(item => item.kind === 'mcp-elicitation' && item.mcpElicitation?.callId === block.toolCallId).toSorted((left, right) => (left.mcpElicitation?.askedAt ?? '').localeCompare(right.mcpElicitation?.askedAt ?? '')) ?? [];
   const call = <ToolGroup calls={[{ block, complete: true }]} state={state} onStateChange={onStateChange} />;
-  return cards && asked.length ? <div className="flex min-w-0 flex-col gap-2">{call}{asked.map(question => question.mcpElicitation ? <McpElicitationCard key={question.id} question={question} card={question.mcpElicitation} cards={cards} /> : null)}</div> : call;
+  return cards && asked.length ? <div className="flex min-w-0 flex-col gap-2">{call}{asked.map(question => question.mcpElicitation ? <HoldersCard key={question.id} question={question}><McpElicitationCard question={question} card={question.mcpElicitation} cards={cards} /></HoldersCard> : null)}</div> : call;
 }
 
 /** An `environment` call that waits, or waited, on a lifecycle approval card shows the card above the call. */
@@ -382,5 +415,5 @@ export function EnvironmentCall({ block, state, onStateChange }: { block: ToolCa
   const cards = useContext(QuestionCardsContext);
   const question = cards?.questions.find(item => item.kind === 'lifecycle-approval' && item.lifecycle?.callId === block.toolCallId);
   const call = <ToolGroup calls={[{ block, complete: true }]} state={state} onStateChange={onStateChange} />;
-  return cards && question?.lifecycle ? <div className="flex min-w-0 flex-col gap-2"><LifecycleApprovalCard question={question} card={question.lifecycle} cards={cards} />{call}</div> : call;
+  return cards && question?.lifecycle ? <div className="flex min-w-0 flex-col gap-2"><HoldersCard question={question}><LifecycleApprovalCard question={question} card={question.lifecycle} cards={cards} /></HoldersCard>{call}</div> : call;
 }
