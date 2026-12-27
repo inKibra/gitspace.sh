@@ -307,8 +307,9 @@ export class SpaceApiController {
         updatedAt: 0,
       };
     }
-    const active = row.active_whole_json === null ? null : WholeActiveSchema.parse(JSON.parse(row.active_whole_json));
-    const waiting = row.proposal_whole_json === null ? null : WholeProposalSchema.parse(JSON.parse(row.proposal_whole_json));
+    // One a later release wrote may hold what this one doesn't know: then the lesser one beside it counts.
+    const active = row.active_whole_json === null ? null : WholeActiveSchema.safeParse(JSON.parse(row.active_whole_json)).data ?? null;
+    const waiting = row.proposal_whole_json === null ? null : WholeProposalSchema.safeParse(JSON.parse(row.proposal_whole_json)).data ?? null;
     const proposal = row.proposal_json === null ? null : SpaceApiProposalSchema.parse(JSON.parse(row.proposal_json));
     return {
       workspaceId: row.workspace_id,

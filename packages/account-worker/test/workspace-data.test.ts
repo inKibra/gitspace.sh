@@ -241,6 +241,10 @@ describe('an automation and a route', () => {
     // Approved here, the whole one is.
     const again = await api.propose({ draft: shows, proposedBy: 'workspace:ovens', reason: 'Asked' });
     expect(await api.approve({ versionHash: again.proposal?.versionHash ?? '', approvedBy: 'maya' })).toMatchObject({ proposal: null, active: { routes: [], allow: { data: { show: { '/ovens': ['ovens'] } } } } });
+    // A later release may keep a grant this one doesn't know: the page still reads, and shows the lesser one.
+    await api.propose({ draft: { ...shows, description: 'The ovens, later' }, proposedBy: 'workspace:ovens', reason: 'Asked' });
+    storage.sql.exec("UPDATE space_api_config SET active_whole_json=json_set(active_whole_json, '$.draft.allow.later', 1), proposal_whole_json=json_set(proposal_whole_json, '$.draft.allow.later', 1)");
+    expect(api.view()).toMatchObject({ active: { routes: ['/ovens'] }, proposal: { draft: { description: 'The ovens, later', routes: ['/ovens'] } } });
   }));
 
   it('lets a route write its own workspace’s values in the name of who called, and a trial run none', async () => {
