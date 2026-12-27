@@ -171,10 +171,12 @@ test('a workspace read never releases another workspace\'s checkout', async () =
 
 test('a call the cloud sends along with its answer that a checkout is ready waits for that answer, once, and is refused where the announcement fails', async () => {
   const { runtime, clock, alongReady, slowReports, refusingReady, checkout, local } = await fleet();
+  // One time for every call: the same call sent twice is the same to the byte.
+  const deadlineAt = new Date(Date.now() + 30_000).toISOString();
   const send = async (workspace: number, attemptId: string) => {
     const body = JSON.stringify({
       version: 1, projectId, workspaceId: `workspace-${workspace}`, machineId: 'machine', attachmentId: `attachment-${workspace}`, generation: 0, conversationId: 'conversation', conversationKind: 'main', taskId: 'task',
-      requestId: attemptId, attemptId, tool: 'read', args: { path: 'tracked.txt' }, replay: 'safe', deadlineAt: new Date(Date.now() + 30_000).toISOString(),
+      requestId: attemptId, attemptId, tool: 'read', args: { path: 'tracked.txt' }, replay: 'safe', deadlineAt,
     });
     const response = await runtime.executor.fetch(new Request('http://machine/runtime/execute', { method: 'POST', body, headers: { 'x-gitspace-execution-signature': createHmac('sha256', Buffer.from('secret', 'base64url')).update(body).digest('base64url') } }));
     return { status: response.status, text: await response.text() };
