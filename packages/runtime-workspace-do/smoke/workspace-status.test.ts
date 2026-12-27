@@ -6,9 +6,11 @@ const noMachines: Pick<RuntimeWorkspaceStatus, 'cloud' | 'machines'> = { cloud: 
 const main = { id: 'main', parentId: null, failure: null };
 const child = { id: 'child', parentId: 'main', failure: null };
 
-function summarize(live: LiveAgents, status = noMachines, commands: readonly string[] = []) {
+const at = (minute: number) => `2026-12-27T10:${String(minute).padStart(2, '0')}:00.000Z`;
+
+function summarize(live: LiveAgents, status = noMachines, commands: Parameters<typeof workspaceRuns>[0]['commands'] = []) {
   const activity = agentActivity(live);
-  const runs = workspaceRuns({ rootId: 'main', activity, agents: new Map([['child', 'researcher']]), commands });
+  const runs = workspaceRuns({ rootId: 'main', activity, agents: new Map([['child', { name: 'researcher', since: at(5) }]]), commands });
   return { summary: workspaceStatusSummary(agentCounts(live.conversations, activity), runs, status), statuses: Object.fromEntries([...activity].map(([id, state]) => [id, conversationStatus(state)])) };
 }
 
@@ -33,17 +35,18 @@ test('a live foreground task is green; background work that is no command, such 
 
 test('a command or subagent left running keeps a finished turn from being a person\'s, and the status names it', () => {
   const tasks = [{ conversationId: 'main', background: true }];
-  const left = summarize({ conversations: [main], tasks, questions: [] }, noMachines, ['bun run import\nbun run count']);
+  const left = summarize({ conversations: [main], tasks, questions: [] }, noMachines, [{ command: 'bun run import\nbun run count', since: at(9) }]);
   // The agent itself is idle: the chat takes a message as before, and no working agent is counted.
-  expect(left.summary).toMatchObject({ primaryColor: 'green', runs: { kind: 'command', name: 'bun run import', more: 0 }, agents: { green: 0, blue: 1 } });
+  expect(left.summary).toMatchObject({ primaryColor: 'green', runs: { kind: 'command', name: 'bun run import', since: at(9), more: 0 }, agents: { green: 0, blue: 1 } });
   expect(left.statuses).toEqual({ main: 'idle' });
-  const both = summarize({ conversations: [main, child], tasks: [...tasks, { conversationId: 'child', background: false }], questions: [] }, noMachines, ['x'.repeat(200)]);
-  expect(both.summary.runs).toEqual({ kind: 'agent', name: 'researcher', more: 1 });
-  expect(summarize({ conversations: [main], tasks, questions: [] }, noMachines, ['x'.repeat(200)]).summary.runs?.name).toBe(`${'x'.repeat(79)}…`);
+  // Of several, the oldest is named, with since when it runs.
+  const live = { conversations: [main, child], tasks: [...tasks, { conversationId: 'child', background: false }], questions: [] };
+  expect(summarize(live, noMachines, [{ command: 'bun test', since: at(9) }]).summary.runs).toEqual({ kind: 'agent', name: 'researcher', since: at(5), more: 1 });
+  expect(summarize(live, noMachines, [{ command: 'bun test', since: at(9) }, { command: 'x'.repeat(200), since: at(1) }]).summary.runs).toEqual({ kind: 'command', name: `${'x'.repeat(79)}…`, since: at(1), more: 2 });
   // What needs a person still comes first.
-  const asks = summarize({ conversations: [main], tasks, questions: [{ conversationId: 'main', kind: 'ask', answer: null }] }, noMachines, ['bun run import']);
+  const asks = summarize({ conversations: [main], tasks, questions: [{ conversationId: 'main', kind: 'ask', answer: null }] }, noMachines, [{ command: 'bun run import', since: at(9) }]);
   expect(asks.summary.primaryColor).toBe('orange');
-  const failed = summarize({ conversations: [{ ...main, failure: 'The model request failed' }], tasks, questions: [] }, noMachines, ['bun run import']);
+  const failed = summarize({ conversations: [{ ...main, failure: 'The model request failed' }], tasks, questions: [] }, noMachines, [{ command: 'bun run import', since: at(9) }]);
   expect(failed.summary.primaryColor).toBe('red');
   for (const { summary } of [asks, failed]) expect(summary.runs).toBeUndefined();
 });

@@ -173,8 +173,8 @@ describe('AppSidebar selected status', () => {
       {...base}
       selected={null}
       projects={[{ id: 'active', name: 'Active project', workspaces: [
-        { ...row, id: 'import', name: 'Import', summary: { ...summary, status: { ...status, primaryColor: 'green', runs: { kind: 'command', name: 'bun run import', more: 1 } } } },
-        { ...row, id: 'review', name: 'Review', summary: { ...summary, status: { ...status, primaryColor: 'green', runs: { kind: 'agent', name: 'reviewer', more: 0 } } } },
+        { ...row, id: 'import', name: 'Import', summary: { ...summary, status: { ...status, primaryColor: 'green', runs: { kind: 'command', name: 'bun run import', since: null, more: 1 } } } },
+        { ...row, id: 'review', name: 'Review', summary: { ...summary, status: { ...status, primaryColor: 'green', runs: { kind: 'agent', name: 'reviewer', since: null, more: 0 } } } },
         { ...row, id: 'menu', name: 'Menu', summary: { ...summary, status: { ...status, primaryColor: 'green' } } },
       ] }]}
       deployment={null}

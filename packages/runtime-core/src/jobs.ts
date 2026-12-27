@@ -59,15 +59,15 @@ function pruneFinishedJobs(doc: { records: Record<string, JobRecord> }): void {
   for (const { key } of finished.slice(MAX_FINISHED_JOBS)) delete doc.records[key];
 }
 const JOB_TASK = 'gitspace.Job';
-/** The commands that the live `tasks` run for their conversations, oldest first, each whole. A command left running
- * starts its agent's next turn when it ends, within JOB_LIFETIME_MS. A process (`proc`) is none of them: a server may
- * run for good. */
-export async function commandsLeftRunning(harness: Harness, tasks: readonly { id: TaskId; kind: string; conversationId: ConversationId }[], context: Context): Promise<string[]> {
-  const commands: string[] = [];
-  for (const task of tasks.filter(({ kind }) => kind === JOB_TASK).sort((left, right) => Number(left.id) - Number(right.id))) {
+/** The commands that the live `tasks` run for their conversations, each whole, with when it was started. A command left
+ * running starts its agent's next turn when it ends, within JOB_LIFETIME_MS. A process (`proc`) is none of them: a server
+ * may run for good. */
+export async function commandsLeftRunning(harness: Harness, tasks: readonly { id: TaskId; kind: string; conversationId: ConversationId }[], context: Context): Promise<{ command: string; since: string }[]> {
+  const commands: { command: string; since: string }[] = [];
+  for (const task of tasks.filter(({ kind }) => kind === JOB_TASK)) {
     const jobs = await harness.snapshot(DurableJobsDoc, task.conversationId, context);
     const record = Object.values(jobs?.records ?? {}).find(item => item.acceptance.job.taskId === String(task.id));
-    if (record) commands.push(RuntimeBashCommandArgumentsSchema.parse(record.args).command);
+    if (record) commands.push({ command: RuntimeBashCommandArgumentsSchema.parse(record.args).command, since: record.acceptance.acceptedAt });
   }
   return commands;
 }

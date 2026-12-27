@@ -35,7 +35,7 @@ interface Spec { id: string; phase: WorkspacePhase; color: WorkspaceStatusColor;
 
 function project(id: string, name: string, specs: readonly Spec[]): SidebarProject {
   const workspaces: SidebarWorkspace[] = specs.map((spec) => ({ id: spec.id, projectId: id, name: spec.id, branch: `feature/${spec.id}`, closedAt: null, phase: spec.phase,
-    summary: { holder: { kind: 'cloud' }, closedAt: null, freshness: 'fresh', status: { ...status(spec.color), ...(spec.runs ? { runs: { kind: 'command', name: spec.runs, more: 0 } } : {}) }, preview: `${spec.id} is at work`,
+    summary: { holder: { kind: 'cloud' }, closedAt: null, freshness: 'fresh', status: { ...status(spec.color), ...(spec.runs ? { runs: { kind: 'command', name: spec.runs, since: null, more: 0 } } : {}) }, preview: `${spec.id} is at work`,
       stateSince: spec.stateSince ? new Date(spec.stateSince) : null, waitingSince: spec.waitingSince ? new Date(spec.waitingSince) : null } }));
   const relations = Object.fromEntries(specs.map((spec): [string, GraphRelations] => [spec.id, { dependsOn: spec.dependsOn ?? [], relatedTo: [], stackedOn: spec.stackedOn ?? null, position: null, aheadOfParent: null }]));
   return { id, name, lifecycle: 'active', workspaces, graph: { baseBranch: 'main', relations, pullRequests: {} } };

@@ -51,15 +51,19 @@ export function agentCounts(conversations: LiveAgents['conversations'], activity
   return agents;
 }
 
-/** What still runs once the main agent's turn is over, and starts its next one: the subagents that work (`agents`: their
- * names by conversation), then the commands left running (`commands`). Null when nothing does, or the main agent works,
- * asks or failed. */
-export function workspaceRuns({ rootId, activity, agents, commands }: { rootId: string; activity: ReadonlyMap<string, AgentActivity>; agents: ReadonlyMap<string, string>; commands: readonly string[] }): WorkspaceRuns | null {
+/** What still runs once the main agent's turn is over, and starts its next one: the subagents that work (`agents`, by
+ * conversation) and the commands left running (`commands`). It names the oldest. Null when nothing runs, or the main
+ * agent works, asks or failed. */
+export function workspaceRuns({ rootId, activity, agents, commands }: { rootId: string; activity: ReadonlyMap<string, AgentActivity>; agents: ReadonlyMap<string, { name: string; since: string | null }>; commands: readonly { command: string; since: string }[] }): WorkspaceRuns | null {
   if (activity.get(rootId) !== 'idle') return null;
-  const names = [...agents].flatMap(([id, name]) => activity.get(id) === 'working' ? [name] : []);
-  const name = names[0] ?? commands[0]?.trim().split('\n')[0];
-  if (name === undefined) return null;
-  return { kind: names.length ? 'agent' : 'command', name: name.length > RUNS_NAME_MAX ? `${name.slice(0, RUNS_NAME_MAX - 1)}…` : name, more: names.length + commands.length - 1 };
+  const running: Omit<WorkspaceRuns, 'more'>[] = [];
+  for (const [id, { name, since }] of agents) if (activity.get(id) === 'working') running.push({ kind: 'agent', name, since });
+  for (const { command, since } of commands) running.push({ kind: 'command', name: command.trim().split('\n')[0] ?? '', since });
+  const at = ({ since }: { since: string | null }) => since === null ? Infinity : Date.parse(since);
+  const oldest = running.reduce<Omit<WorkspaceRuns, 'more'> | null>((first, next) => first !== null && at(first) <= at(next) ? first : next, null);
+  if (!oldest) return null;
+  const { kind, name, since } = oldest;
+  return { kind, name: name.length > RUNS_NAME_MAX ? `${name.slice(0, RUNS_NAME_MAX - 1)}…` : name, since, more: running.length - 1 };
 }
 
 /** `runs` makes a workspace green, and is no working agent in `agents`: a command that runs on a machine keeps no

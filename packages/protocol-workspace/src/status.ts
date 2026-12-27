@@ -9,11 +9,12 @@ const count = z.number().int().nonnegative();
 /** Characters of what a workspace's status says still runs. */
 export const RUNS_NAME_MAX = 80;
 /** What an agent left running when its turn ended, and goes on from by itself: a command (the first line of it) or a
- * subagent (its name). `more`: how many others run beside it. */
-export const WorkspaceRunsSchema = z.object({ kind: z.enum(['command', 'agent']), name: z.string().max(RUNS_NAME_MAX), more: count });
+ * subagent (its name), the oldest of them. `since`: when it was started, a subagent when it was last given work; null
+ * where that isn't known. `more`: how many others run beside it. */
+export const WorkspaceRunsSchema = z.object({ kind: z.enum(['command', 'agent']), name: z.string().max(RUNS_NAME_MAX), since: z.iso.datetime().nullable(), more: count });
 export type WorkspaceRuns = z.infer<typeof WorkspaceRunsSchema>;
 /** What still runs, in words. */
-export function runsText({ kind, name, more }: WorkspaceRuns): string {
+export function runsText({ kind, name, more }: Pick<WorkspaceRuns, 'kind' | 'name' | 'more'>): string {
   return `Runs: ${name}${kind === 'agent' ? ' (subagent)' : ''}${more ? ` and ${more} more` : ''}`;
 }
 

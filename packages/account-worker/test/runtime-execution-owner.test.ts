@@ -1360,7 +1360,7 @@ test('a workspace whose agent left a command running is not a person\'s turn unt
       calls.push({ type: 'toolCall', id: 'import', name: 'bash', arguments: { command: 'bun run import --staging', background: true } });
       await root.submit({ type: 'input', requestId: 'import', content: 'Import the orders.' }, BACKGROUND_CONTEXT);
       const summary = async () => { await runtime.snapshot(); return (await runtime.status()).summary; };
-      await vi.waitFor(async () => expect(await summary()).toMatchObject({ primaryColor: 'green', agents: { green: 0, blue: 1 }, runs: { kind: 'command', name: 'bun run import --staging', more: 0 } }), 5000);
+      await vi.waitFor(async () => expect(await summary()).toMatchObject({ primaryColor: 'green', agents: { green: 0, blue: 1 }, runs: { kind: 'command', name: 'bun run import --staging', since: expect.any(String), more: 0 } }), 5000);
       ended.resolve();
       await vi.waitFor(async () => {
         await runtime.wake();

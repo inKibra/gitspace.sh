@@ -617,7 +617,7 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
     agents = agentCounts(views, activity);
     const rootId = String(runtime.root.id);
     runs = activity.get(rootId) !== 'idle' ? null : workspaceRuns({
-      rootId, activity, agents: new Map(views.flatMap((view): [string, string][] => view.id === rootId ? [] : [[view.id, view.title]])),
+      rootId, activity, agents: new Map(views.flatMap(view => view.id === rootId ? [] : [[view.id, { name: view.title, since: view.messages.findLast(message => message.role === 'user')?.createdAt ?? null }]])),
       commands: await commandsLeftRunning(harness, inspection.tasks.flatMap(task => task.state.kind === 'blocked' ? [] : [task.record]), BACKGROUND_CONTEXT),
     });
     const conversations: RuntimeSnapshot['conversations'] = [];
