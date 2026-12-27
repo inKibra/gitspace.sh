@@ -242,20 +242,22 @@ export class ContainerEngines {
   /** Ends the engines of projects with no workspace open here, containers included. Their images and volumes stay, until
    * the project's last checkout here has been gone for KEPT_MS. `trash`: moves a folder where it is deleted. */
   async settle(trash: (folder: string, projectId: string) => Promise<unknown>): Promise<void> {
-    const root = join(this.options.environmentRoot, 'engines'), checkouts = this.options.checkouts();
-    if (checkouts === null) return;
+    const root = join(this.options.environmentRoot, 'engines');
+    if (this.options.checkouts() === null) return;
     const used = new Set<string>();
     for (const name of await readdir(root).catch(() => [])) {
       const folder = join(root, name), engine = await readEngine(folder);
       if (!engine || engine.projectId === TRIED) continue;
-      const failed = (error: unknown): boolean => { console.error('[gitspace-containers]', engine.projectId, message(error)); return false; };
-      const over = await this.turn(engine.projectId, async () => {
-        const over = await this.forget(engine.projectId, folder).catch(failed);
-        if (this.report === null || !checkouts.some(({ projectId, open }) => open && projectId === engine.projectId)) { await ask(folder, 'stop'); this.told.delete(engine.projectId); }
+      const { projectId } = engine;
+      await this.turn(projectId, async () => {
+        const over = await this.forget(projectId, folder).catch((error: unknown) => { console.error('[gitspace-containers]', projectId, message(error)); return false; });
+        const checkouts = this.options.checkouts();
+        if (checkouts === null) return;
+        if (this.report === null || !checkouts.some(checkout => checkout.open && checkout.projectId === projectId)) { await ask(folder, 'stop'); this.told.delete(projectId); }
         else if (await ask(folder, 'status') !== null) used.add(engine.programs);
-        return over;
-      }).catch(failed);
-      if (over) await this.remove(engine.projectId, path => trash(path, engine.projectId));
+        // A checkout can arrive until the folder goes: then it stays. A command of it that needs the engine waits for this turn.
+        if (over) await this.erase(projectId, folder, async path => { if (this.options.checkouts()?.every(checkout => checkout.projectId !== projectId)) await trash(path, projectId); });
+      }).catch((error: unknown) => console.error('[gitspace-containers]', projectId, message(error)));
     }
     await removeOldContainerPrograms(this.options.environmentRoot, used);
   }
@@ -285,13 +287,17 @@ export class ContainerEngines {
   private async forget(projectId: string, folder: string): Promise<boolean> {
     const now = (this.options.now ?? Date.now)(), left = Object.entries(await readLeft(folder)), over = left.filter(([, at]) => now - at >= KEPT_MS);
     if (!over.length) return false;
-    const here = new Set(this.options.checkouts()?.flatMap(checkout => checkout.projectId === projectId ? [checkout.rootPath] : []));
-    if (!here.size && over.length === left.length) return true;
-    const gone = over.filter(([root]) => !here.has(root));
-    if (gone.length) {
+    const checkouts = this.options.checkouts();
+    if (checkouts === null) return false;
+    if (over.length === left.length && !checkouts.some(checkout => checkout.projectId === projectId)) return true;
+    for (const [root, at] of over) {
+      if (checkouts.some(({ rootPath }) => rootPath === root)) continue;
       await this.prepare(projectId);
       if (await ask(folder, 'status') === null) return false;
-      for (const [root, at] of gone) await removeComposed(join(folder, 'socket/docker.sock'), root, at);
+      // It can have come back while the engine started.
+      const latest = this.options.checkouts();
+      if (latest === null) return false;
+      if (!latest.some(({ rootPath }) => rootPath === root)) await removeComposed(join(folder, 'socket/docker.sock'), root, at);
     }
     await replace(join(folder, LEFT), JSON.stringify(Object.fromEntries(left.filter(entry => !over.includes(entry)))));
     return false;
@@ -301,12 +307,14 @@ export class ContainerEngines {
   async remove(projectId: string, trash: (folder: string) => Promise<unknown>): Promise<void> {
     const folder = this.folder(projectId);
     if (!await readEngine(folder)) return;
-    await this.turn(projectId, async () => {
-      await ask(folder, 'stop');
-      this.told.delete(projectId);
-      await this.claim(join(folder, 'storage'));
-      await trash(folder);
-    }).catch((error: unknown) => console.error('[gitspace-containers]', projectId, message(error)));
+    await this.turn(projectId, () => this.erase(projectId, folder, trash)).catch((error: unknown) => console.error('[gitspace-containers]', projectId, message(error)));
+  }
+
+  private async erase(projectId: string, folder: string, trash: (folder: string) => Promise<unknown>): Promise<void> {
+    await ask(folder, 'stop');
+    this.told.delete(projectId);
+    await this.claim(join(folder, 'storage'));
+    await trash(folder);
   }
 
   /** Makes every file under `path` this machine's user's. */

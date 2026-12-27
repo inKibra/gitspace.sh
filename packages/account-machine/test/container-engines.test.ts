@@ -2,7 +2,7 @@
 // project's workspaces share, and when an engine ends. Needs a computer set up by `gitspace machine allow-docker` and
 // the network; elsewhere it is skipped, and with GITSPACE_REQUIRE_CONTAINERS=1 it fails instead. The tests that fill the
 // disk also need GITSPACE_MAY_FILL_DISK=1.
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -12,7 +12,7 @@ import { brokersWith, closeDaemonClients, ContainedFiles, daemonClientForProject
 import { reportedDocker } from '@gitspace/protocol/deployment';
 import { BoundaryRenewal } from '../src/boundary-renewal.js';
 import { allInside, reportedMachineFeatures } from '../src/command-sandbox.js';
-import { ContainerEngines } from '../src/container-engines.js';
+import { ContainerEngines, type ContainerEnginesOptions } from '../src/container-engines.js';
 import { containerSystem, installContainerPrograms, type ContainerPrograms } from '../src/container-programs.js';
 import { applicable, attachment, boundaryFixture, HOLD_NAMESPACES, measured, removeBoundaryFixtures, TAKE_LEASE } from './boundary-fixture.js';
 
@@ -64,9 +64,9 @@ describe.skipIf(!possible || !required)('a project’s container engine', () => 
   const kitchen = attachment('riverbend-bakery', 'kitchen', join(fixture.root, 'spaces/riverbend-bakery/kitchen'));
   const clock = { ahead: 0 };
   const trash = (folder: string) => new ContainedFiles(dirname(folder)).remove(folder);
-  const make = () => new ContainerEngines({
+  const make = (other: Partial<ContainerEnginesOptions> = {}) => new ContainerEngines({
     environmentRoot: state, sandbox: () => sandbox, idleSeconds: idle.seconds, programs: async () => ({ programs: await programs, older: false }), now: () => Date.now() + clock.ahead,
-    checkouts: () => checkouts.map(({ attachment: { projectId, state: at }, rootPath }) => ({ projectId, rootPath, open: at !== 'detached' })),
+    checkouts: () => checkouts.map(({ attachment: { projectId, state: at }, rootPath }) => ({ projectId, rootPath, open: at !== 'detached' })), ...other,
   });
 
   /** Runs a program inside a workspace's sandbox, as long as it takes. */
@@ -426,6 +426,8 @@ describe.skipIf(!possible || !required)('a project’s container engine', () => 
       await engines.look();
       await engines.settle(trash);
       back();
+      // A boundary made in the last five seconds is used again as it is, without asking for the engine.
+      await engines.start('crumb-co');
       expect(await inLedger('up', '-d', '--pull', 'never')).toMatchObject({ code: 0 });
       expect((await inLedger('exec', '-T', 'books', 'redis-cli', 'get', 'page')).output).toContain('9');
       await goes();
@@ -435,6 +437,23 @@ describe.skipIf(!possible || !required)('a project’s container engine', () => 
       await engines.settle(trash);
       expect(existsSync(folder)).toBe(true);
       clock.ahead += WEEK / 2;
+      // GitSpace stops meanwhile, and which checkouts there are is no longer known: nothing goes.
+      const kitchens = () => [{ projectId: 'riverbend-bakery', rootPath: storefront.rootPath, open: true }, { projectId: 'riverbend-bakery', rootPath: kitchen.rootPath, open: true }];
+      let asked = 0;
+      const closing = make({ checkouts: () => asked++ ? null : kitchens() });
+      await closing.look();
+      await closing.settle(trash);
+      expect(asked).toBeGreaterThan(1);
+      expect(existsSync(folder)).toBe(true);
+      // The checkout arrives when its week was found to be over and its files are being made ready to go: they stay.
+      let arrived = false;
+      const crowded = make({ checkouts: () => [...kitchens(), ...arrived ? [{ projectId: 'crumb-co', rootPath: ledger.rootPath, open: true }] : []] });
+      await crowded.look();
+      const launcherPath = sandbox.launcherPath.bind(sandbox);
+      const deleting = spyOn(sandbox, 'launcherPath').mockImplementation(() => { arrived = true; return launcherPath(); });
+      await crowded.settle(trash).finally(() => deleting.mockRestore());
+      expect(arrived).toBe(true);
+      expect(existsSync(folder)).toBe(true);
       await engines.settle(trash);
       expect(existsSync(folder)).toBe(false);
       expect((await docker('images', '-q')).output).not.toBe('');
