@@ -437,7 +437,7 @@ export function Composer({ workspace, controls, providers, skills = [], running,
     } : null,
   ]);
 
-  return <div className="pointer-events-none mx-auto flex w-full max-w-xl flex-col gap-2 [&>*]:pointer-events-auto">
+  return <div className="@container pointer-events-none mx-auto flex w-full max-w-xl flex-col gap-2 [&>*]:pointer-events-auto">
     {invalidModel ? <p role="status" className="text-caption text-muted-foreground">{selectedModelName} is no longer available. The next run will use an authorized fallback and record the model change in the conversation.</p> : null}
     {controls && !controls.selectionReadOnly && !controls.value.model && controls.value.models.length > 0 ? <p role="status" className="text-caption text-destructive">No model: the {controls.value.roleLabel ?? 'Main'} role has none in this inference profile. Pick a model before sending.</p> : null}
     {controls ? <PlanSteps controls={controls} /> : null}
@@ -497,14 +497,19 @@ export function Composer({ workspace, controls, providers, skills = [], running,
       onQueueSteer={steerQueued}
       onStop={controls ? () => runControl(controls.onStop()) : undefined}
       leftSlot={({ openFilePicker, insertText }) => <>
-        <Button variant="ghost" size="icon-compact" type="button" aria-label="Attach files" onClick={() => openFilePicker()}><Attachment01 width={16} height={16} strokeWidth={1.5} /></Button>
-        {onSend && microphone ? <DictationControl identity={{ projectId: workspace.projectId, workspaceId: workspace.id }} insertText={insertText} disabled={recovering} /> : null}
+        <span className="flex shrink-0 items-center gap-1.5">
+          <Button variant="ghost" size="icon-compact" type="button" aria-label="Attach files" onClick={() => openFilePicker()}><Attachment01 width={16} height={16} strokeWidth={1.5} /></Button>
+          {onSend && microphone ? <DictationControl identity={{ projectId: workspace.projectId, workspaceId: workspace.id }} insertText={insertText} disabled={recovering} /> : null}
+        </span>
         {controls?.selectionReadOnly ? <span className="text-caption text-muted-foreground" title="This child’s admitted selection is read-only">{controls.value.roleLabel ?? controls.value.role ?? 'No role'} · {selectedModelName} · {controls.value.thinking ?? 'auto'}</span> : controls ? <>
-          <ModelCombobox size="compact" variant="borderless" side="top" icon={glyph(CpuChip01)} ariaLabel="Model" value={selectedModelKey}
-            options={[...(invalidModel ? [{ value: selectedModelKey, label: `${selectedModelName} · unavailable` }] : []), ...modelOptions(controls.value.models, (id) => providerName(providers, id), true)]}
-            onValueChange={(value) => { const selected = controls.value.models.find((model) => `${model.provider}/${model.id}` === value); if (selected) runControl(controls.onSetModel(selected.provider, selected.id)); }} />
+          {/* Beside the Inspector the box can be narrow in a wide window: the thinking level goes to the menu, then the model gives way, so that nothing covers Send. */}
+          <span className="flex min-w-0 @max-[259px]:hidden [&>*]:min-w-0!">
+            <ModelCombobox size="compact" variant="borderless" side="top" icon={glyph(CpuChip01)} ariaLabel="Model" value={selectedModelKey}
+              options={[...(invalidModel ? [{ value: selectedModelKey, label: `${selectedModelName} · unavailable` }] : []), ...modelOptions(controls.value.models, (id) => providerName(providers, id), true)]}
+              onValueChange={(value) => { const selected = controls.value.models.find((model) => `${model.provider}/${model.id}` === value); if (selected) runControl(controls.onSetModel(selected.provider, selected.id)); }} />
+          </span>
           <Select size="compact" value={controls.value.thinking ?? 'auto'} onValueChange={(value) => void controls.onSetThinking(value === 'auto' ? null : value)}>
-            <SelectTrigger variant="borderless" aria-label="Thinking level" className="max-md:hidden" />
+            <SelectTrigger variant="borderless" aria-label="Thinking level" className="w-fit min-w-0 shrink-0 @max-[399px]:hidden max-md:hidden" />
             {options(thinkingLevels.map((level) => ({ value: level, label: level })))}
           </Select>
         </> : null}
@@ -518,7 +523,7 @@ export function Composer({ workspace, controls, providers, skills = [], running,
             {workspace.kind === 'workspace' && workspace.phase === 'code' ? <MenuItem index={3} icon={icons.rocket} label="Goal mode" checked={!!controls.value.goal} onSelect={() => void controls.onSetGoal(!controls.value.goal)} /> : null}
             <MenuItem index={4} icon={icons['rotate-ccw']} label="Compact context" onSelect={() => void controls.onCompact()} />
             <MenuItem index={5} icon={icons.clock} label="Session history" disabled={!controls.onReadHistory} onSelect={() => setShowHistory((value) => !value)} />
-            <MenuItem index={6} icon={icons.brain} label={`Thinking: ${controls.value.thinking ?? 'auto'}`} disabled={controls.selectionReadOnly} onSelect={() => { const next = thinkingLevels[(thinkingLevels.indexOf(controls.value.thinking ?? 'auto') + 1) % thinkingLevels.length]; void controls.onSetThinking(next === 'auto' ? null : next); }} closeOnClick={false} className="md:hidden" />
+            <MenuItem index={6} icon={icons.brain} label={`Thinking: ${controls.value.thinking ?? 'auto'}`} disabled={controls.selectionReadOnly} onSelect={() => { const next = thinkingLevels[(thinkingLevels.indexOf(controls.value.thinking ?? 'auto') + 1) % thinkingLevels.length]; void controls.onSetThinking(next === 'auto' ? null : next); }} closeOnClick={false} />
           </DropdownContent>
         </DropdownMenu>
       </> : null}
