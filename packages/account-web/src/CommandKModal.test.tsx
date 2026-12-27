@@ -3,7 +3,9 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SidebarProject } from './AppSidebar.js';
-import { CommandKModal, matchScore, type AssistantAskFn } from './CommandKModal.js';
+import type { ChatEntry, ChatEvent, ChatPlace, ChatSuggestion } from '@gitspace/protocol/assistant-chat';
+import { workspaceFrom, type ChatClient } from './command-chat.js';
+import { CommandKModal, matchScore, type CommandKModalProps } from './CommandKModal.js';
 
 let root: Root;
 let container: HTMLDivElement;
@@ -91,59 +93,195 @@ describe('CommandKModal', () => {
     expect(onSelectWorkspace).toHaveBeenCalledExactlyOnceWith('proj-rb', 'ws-859');
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+});
 
-  it('asks GitSpace inline, keeps thread across follow-ups, and turns embedded GitSpace URLs into in-app jump buttons', async () => {
-    const askMock = vi.fn<AssistantAskFn>()
-      .mockResolvedValueOnce({
-        answer: 'PR #859 is in Review: [PR #859 review](https://studio.crumbco.example/?project=proj-rb&workspace=ws-859).',
-        thread: 'thread-1',
-        subject: { kind: 'workspace', id: 'ws-859' },
-        suggestions: [{ tool: 'gitspace_workspace_create', arguments: {}, why: 'Create review workspace', task: null }],
-      })
-      .mockResolvedValueOnce({
-        answer: 'CI is green.',
-        thread: 'thread-1',
-        subject: { kind: 'workspace', id: 'ws-859' },
-        suggestions: [],
-      });
-    const onSelectWorkspace = vi.fn();
-    const onClose = vi.fn();
-    await act(() => root.render(
-      <CommandKModal
-        open
-        onClose={onClose}
-        projects={PROJECTS}
-        currentProjectId="proj-rb"
-        onSelectProject={() => undefined}
-        onSelectWorkspace={onSelectWorkspace}
-        askAssistant={askMock}
-      />,
-    ));
+describe('the chat with GitSpace in Cmd+K', () => {
+  const said = (n: number, more: Partial<ChatEntry> = {}): ChatEntry => ({
+    id: `e${n}`, askedAt: new Date(Date.UTC(2026, 11, 20, 10, n)).toISOString(), question: `Question ${n}`, state: 'answered', answer: `Answer ${n}`, failure: null,
+    about: null, projectId: 'proj-rb', workspace: null, suggestions: [], ...more,
+  });
+  /** GitSpace's side of the chat: it outlives a page, and answers when the test says so. */
+  function gitspace(entries: ChatEntry[]) {
+    const asked: { question: string; place: ChatPlace | null }[] = [];
+    let send: ((event: ChatEvent) => void) | undefined;
+    const client: ChatClient = {
+      async read({ before, after, around }) {
+        const at = entries.findIndex((entry) => entry.id === (before ?? after ?? around));
+        const [from, to] = before !== undefined ? [Math.max(0, at - 3), at] : after !== undefined ? [at + 1, at + 4] : around !== undefined ? [Math.max(0, at - 1), at + 2] : [Math.max(0, entries.length - 3), entries.length];
+        return { entries: entries.slice(from, to), older: from > 0, newer: to < entries.length };
+      },
+      search: vi.fn(async (query: string) => entries.filter((entry) => `${entry.question} ${entry.answer ?? ''}`.toLowerCase().includes(query.toLowerCase())).map(({ id, askedAt, question, answer }) => ({ id, askedAt, question, excerpt: answer ?? '' }))),
+      async ask({ id, question, place }) {
+        asked.push({ question, place });
+        const entry = said(entries.length + 1, { id, question, state: 'answering', answer: null });
+        entries.push(entry);
+        return entry;
+      },
+      async *follow(id) {
+        const events: ChatEvent[] = [];
+        let wake = Promise.withResolvers<void>();
+        send = (event) => { events.push(event); wake.resolve(); };
+        for (;;) {
+          for (let event = events.shift(); event !== undefined; event = events.shift()) {
+            if (event.type === 'entry') entries.splice(entries.findIndex((entry) => entry.id === id), 1, event.entry);
+            yield event;
+            if (event.type === 'entry') return;
+          }
+          await wake.promise;
+          wake = Promise.withResolvers<void>();
+        }
+      },
+      press: vi.fn(async (id: string) => said(1, { id, suggestions: [{ ...RENAME, state: 'done', workspace: { projectId: 'proj-rb', workspaceId: 'ws-859', name: 'Orders' } }] })),
+      delete: vi.fn(async (id: string) => { entries.splice(entries.findIndex((entry) => entry.id === id), 1); }),
+      clear: vi.fn(async () => { entries.length = 0; }),
+    };
+    const tell = (event: ChatEvent) => act(async () => { send?.(event); });
+    return { client, asked, send: tell, finish: (answer: string) => tell({ type: 'entry', entry: said(entries.length, { ...entries.at(-1), state: 'answered', answer }) }) };
+  }
+  const RENAME: ChatSuggestion = { nonce: 'n1', title: 'Rename the workspace', why: 'It says what it is.', detail: null, expiresAt: new Date(Date.now() + 900_000).toISOString(), state: 'open', reason: null, confirmUrl: null, workspace: null };
 
-    const input = container.querySelector<HTMLInputElement>('input[aria-label="Search or ask GitSpace"]')!;
+  async function show(client: ChatClient, props: Partial<CommandKModalProps> = {}) {
+    await act(async () => root.render(<CommandKModal open onClose={() => undefined} projects={PROJECTS} currentProjectId="proj-rb" currentWorkspaceId="ws-859" onSelectProject={() => undefined} onSelectWorkspace={() => undefined} client={client} {...props} />));
+    const input = container.querySelector<HTMLInputElement>('input[aria-label="Search or ask GitSpace"]');
+    if (!input) throw new Error('The field is missing');
+    return input;
+  }
+  const press = (on: Element | null | undefined, key: string, more: KeyboardEventInit = {}) => act(async () => { on?.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...more })); });
+  const button = (name: string) => [...container.querySelectorAll('button')].find((candidate) => (candidate.getAttribute('aria-label') ?? candidate.textContent) === name);
+  const click = (name: string) => act(async () => { const found = button(name); if (!found) throw new Error(`No button ${name}`); found.click(); });
+  const questions = () => [...container.querySelectorAll('[data-chat-entry]')].map((row) => row.querySelector('p')?.textContent);
+
+  it('turns from search to the chat and back with Tab, keeps what was typed, and asks nothing of GitSpace until then', async () => {
+    const { client } = gitspace([said(1)]);
+    const read = vi.spyOn(client, 'read');
+    const input = await show(client);
+    expect(read).not.toHaveBeenCalled();
+    await act(async () => { setInput(input, '85'); });
+    expect(container.querySelector('[role="option"]')?.textContent).toContain('PR #859 review');
+    await press(input, 'Tab');
+    expect(questions()).toEqual(['Question 1']);
+    expect(input.value).toBe('85');
+    await press(input, 'Tab');
+    expect(container.querySelector('[role="option"]')?.textContent).toContain('PR #859 review');
+  });
+
+  it('asks with what is open behind it, writes the answer as it comes, and has it again after a reload', async () => {
+    const { client, asked, send, finish } = gitspace([]);
+    const input = await show(client);
     await act(async () => { setInput(input, 'what is the status of #859?'); });
-    // Question phrasing puts "Ask GitSpace" first; pressing Enter submits it.
-    await act(async () => {
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await press(input, 'Enter');
+    expect(asked).toEqual([{ question: 'what is the status of #859?', place: { projectId: 'proj-rb', workspaceId: 'ws-859' } }]);
+    expect(input.value).toBe('');
+    await send({ type: 'text', round: 0, delta: 'Let me look.' });
+    expect(container.textContent).toContain('Let me look.');
+    await send({ type: 'text', round: 1, delta: 'It is in ' });
+    await send({ type: 'text', round: 1, delta: 'Review.' });
+    expect(container.textContent).toContain('It is in Review.');
+    expect(container.textContent).not.toContain('Let me look.');
+    await finish('It is in Review.');
+
+    await act(() => root.unmount());
+    root = createRoot(container);
+    await press(await show(client), 'Tab');
+    expect(questions()).toEqual(['what is the status of #859?']);
+    expect(container.textContent).toContain('It is in Review.');
+  });
+
+  it('puts a question back into the field when it was not taken', async () => {
+    const { client } = gitspace([]);
+    client.ask = async () => { throw new Error('You are offline'); };
+    const input = await show(client);
+    await press(input, 'Tab');
+    await act(async () => { setInput(input, 'Is it done?'); });
+    await press(input, 'Enter');
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe('You are offline');
+    expect(input.value).toBe('Is it done?');
+  });
+
+  it('lists what was said below the workspaces, and opens it with what is around it', async () => {
+    vi.useFakeTimers();
+    try {
+      const { client } = gitspace([said(1), said(2, { question: 'Where is the review checklist?' }), said(3), said(4), said(5), said(6)]);
+      const input = await show(client);
+      // The end of the chat was read already.
+      await press(input, 'Tab');
+      await press(input, 'Tab');
+      await act(async () => { setInput(input, 'review'); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+      const options = [...container.querySelectorAll<HTMLElement>('[role="option"]')];
+      expect(options[0]?.textContent).toContain('PR #859 review');
+      expect(options.at(-1)?.textContent).toContain('Where is the review checklist?');
+      await act(async () => { options.at(-1)?.click(); });
+      expect(questions()).toEqual(['Question 1', 'Where is the review checklist?', 'Question 3']);
+      expect(document.activeElement?.getAttribute('data-chat-entry')).toBe('e2');
+      await click('Go to the end');
+      expect(questions()).toEqual(['Question 4', 'Question 5', 'Question 6']);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('goes back through the chat with the arrow keys, reads further back, and deletes one with the keyboard after asking', async () => {
+    const { client } = gitspace([said(1), said(2), said(3), said(4), said(5)]);
+    const input = await show(client);
+    await press(input, 'Tab');
+    expect(questions()).toEqual(['Question 3', 'Question 4', 'Question 5']);
+    await press(input, 'ArrowUp');
+    for (let up = 0; up < 3; up++) await press(document.activeElement, 'ArrowUp');
+    expect(questions()).toEqual(['Question 1', 'Question 2', 'Question 3', 'Question 4', 'Question 5']);
+    expect(document.activeElement?.getAttribute('data-chat-entry')).toBe('e3');
+    await press(document.activeElement, 'Delete');
+    // What has the focus keeps it.
+    expect(document.activeElement?.textContent).toBe('Keep');
+    expect(client.delete).not.toHaveBeenCalled();
+    await click('Delete');
+    expect(client.delete).toHaveBeenCalledExactlyOnceWith('e3');
+    expect(questions()).toEqual(['Question 1', 'Question 2', 'Question 4', 'Question 5']);
+    await click('Delete all…');
+    await click('Delete');
+    expect(questions()).toEqual([]);
+    expect(client.clear).toHaveBeenCalledOnce();
+  });
+
+  it('opens what an answer is about and what it links, and closes', async () => {
+    const link = `${window.location.origin}/?project=proj-rb&workspace=ws-orders`;
+    const { client } = gitspace([said(1, { answer: `See [the orders](${link}).`, about: { kind: 'workspace', id: 'ws-sync', projectId: 'proj-gs', name: 'Quint sync fixes' } })]);
+    const [onSelectWorkspace, onClose] = [vi.fn(), vi.fn()];
+    const input = await show(client, { onSelectWorkspace, onClose });
+    await press(input, 'Tab');
+    await vi.waitFor(() => expect(container.querySelector('a')).not.toBeNull());
+    await act(async () => { container.querySelector('a')?.click(); });
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(new URL(window.location.href).searchParams.get('workspace')).toBe('ws-orders');
+    await click('Open Quint sync fixes');
+    expect(onSelectWorkspace).toHaveBeenCalledExactlyOnceWith('proj-gs', 'ws-sync');
+  });
+
+  it('makes a suggested change only when it is pressed, and offers none that expired', async () => {
+    const { client } = gitspace([said(1, { suggestions: [RENAME] }), said(2, { suggestions: [{ ...RENAME, nonce: 'n2', state: 'expired' }] })]);
+    await press(await show(client), 'Tab');
+    expect([...container.querySelectorAll('button')].filter((candidate) => candidate.textContent === 'Do it')).toHaveLength(1);
+    expect(container.textContent).toContain('Expired. Ask again for a new one');
+    expect(client.press).not.toHaveBeenCalled();
+    await click('Do it');
+    expect(client.press).toHaveBeenCalledExactlyOnceWith('e1', 'n1');
+    expect(button('Done · open Orders')).toBeDefined();
+  });
+
+  it('starts a workspace from an answer in its project, or asks which when it is about none', async () => {
+    const { client } = gitspace([said(1), said(2, { projectId: null, question: 'Can we take cards?' })]);
+    const onStartWorkspace = vi.fn();
+    await press(await show(client, { onStartWorkspace }), 'Tab');
+    const starts = [...container.querySelectorAll('button')].filter((candidate) => (candidate.getAttribute('aria-label') ?? candidate.textContent) === 'Start a workspace for this');
+    await act(async () => { starts[0]?.click(); });
+    expect(onStartWorkspace).toHaveBeenLastCalledWith('proj-rb', expect.objectContaining({ id: 'e1' }));
+    await act(async () => { starts[1]?.click(); });
+    await click('GitSpace');
+    expect(onStartWorkspace).toHaveBeenLastCalledWith('proj-gs', expect.objectContaining({ id: 'e2' }));
+  });
+
+  it('names a workspace after the question and tells its agent both sides', () => {
+    expect(workspaceFrom({ question: 'Can the café take card payments?', answer: 'Not yet.' })).toEqual({
+      name: 'Can the café take card payments', branch: 'can-the-cafe-take-card-payments', prompt: 'Can the café take card payments?\n\nWhen I asked GitSpace this, it answered:\n\nNot yet.',
     });
-
-    expect(askMock).toHaveBeenCalledWith({ question: 'what is the status of #859?', thread: null, projectId: 'proj-rb' });
-    expect(container.textContent).toContain('PR #859 is in Review');
-    expect(container.textContent).toContain('Suggested: gitspace_workspace_create');
-
-    // Follow-up reuses thread-1.
-    await act(async () => { setInput(input, 'is CI green?'); });
-    await act(async () => {
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-    });
-    expect(askMock).toHaveBeenLastCalledWith({ question: 'is CI green?', thread: 'thread-1', projectId: 'proj-rb' });
-    expect(container.textContent).toContain('CI is green.');
-
-    // Clicking the in-app link button navigates directly and closes the modal.
-    const jumpBtn = [...container.querySelectorAll('button')].find((b) => b.textContent === 'PR #859 review');
-    if (!jumpBtn) throw new Error('Embedded workspace jump button missing');
-    await act(async () => { jumpBtn.click(); });
-    expect(onSelectWorkspace).toHaveBeenCalledExactlyOnceWith('proj-rb', 'ws-859');
-    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(workspaceFrom({ question: `${'word '.repeat(30)}`, answer: null }).name.length).toBeLessThanOrEqual(60);
   });
 });

@@ -40,6 +40,7 @@ import { MailSurface } from './inspector/MailSurface.js';
 import { DataSurface } from './inspector/DataSurface.js';
 import { appLabel, appName, WorkspaceApps } from './inspector/WorkspaceApps.js';
 import { AccountSidebarContext, AppSidebar, PhasePermissionContext, sidebarWorkspaceSummary, type AppSidebarProps, type PhasePermissionRefusal, type SidebarProject } from './AppSidebar.js';
+import { workspaceFrom } from './command-chat.js';
 import { CommandKModal } from './CommandKModal.js';
 import { HandleProvider, useHandle, useHandleHolders } from './handle.js';
 import { ChatterVolumesProvider } from './chatter/ChatterVolume.js';
@@ -701,10 +702,14 @@ function AccountFrame({ children }: { children: ReactNode }) {
         <KeptWorkspaces />
         {fullPage ? null : <>{children}{lfsTransition.dialog}</>}
       </SidebarInset>
-      <CreateWorkspaceDialog key={newWorkspaceRequest ? `${newWorkspaceRequest.projectId}:${newWorkspaceRequest.phase ?? 'plan'}:${newWorkspaceRequest.sourceKind ?? 'base'}:${newWorkspaceRequest.sourceRef ?? ''}:${newWorkspaceRequest.contextChoice ?? 'none'}` : 'closed'} projectId={newWorkspaceRequest?.projectId ?? null} initialPhase={newWorkspaceRequest?.phase} initialSourceKind={newWorkspaceRequest?.sourceKind} initialSourceRef={newWorkspaceRequest?.sourceRef} initialContextChoice={newWorkspaceRequest?.contextChoice} repositories={projectValues.find((project) => project.id === newWorkspaceRequest?.projectId)?.repositories} workspaces={sidebarProjects.flatMap((project) => project.workspaces.map((workspace) => ({ ...workspace, ...(sidebarWorkspaceSummary(workspace) ?? { holder: { kind: 'unknown' as const } }), phase: workspace.definition?.phase ?? null })))} pending={createPending} error={createError} onOpenChange={(open) => { if (!open && !createPendingRef.current) { setNewWorkspaceRequest(null); setCreateError(null); } }} onSubmit={async (input) => {
+      <CreateWorkspaceDialog key={newWorkspaceRequest ? `${newWorkspaceRequest.projectId}:${newWorkspaceRequest.phase ?? 'plan'}:${newWorkspaceRequest.sourceKind ?? 'base'}:${newWorkspaceRequest.sourceRef ?? ''}:${newWorkspaceRequest.contextChoice ?? 'none'}` : 'closed'} projectId={newWorkspaceRequest?.projectId ?? null} initialPhase={newWorkspaceRequest?.phase} initialSourceKind={newWorkspaceRequest?.sourceKind} initialSourceRef={newWorkspaceRequest?.sourceRef} initialContextChoice={newWorkspaceRequest?.contextChoice} words={newWorkspaceRequest?.words} note={newWorkspaceRequest?.words ? 'From your chat with GitSpace. Nothing starts until you create it.' : undefined} repositories={projectValues.find((project) => project.id === newWorkspaceRequest?.projectId)?.repositories} workspaces={sidebarProjects.flatMap((project) => project.workspaces.map((workspace) => ({ ...workspace, ...(sidebarWorkspaceSummary(workspace) ?? { holder: { kind: 'unknown' as const } }), phase: workspace.definition?.phase ?? null })))} pending={createPending} error={createError} onOpenChange={(open) => { if (!open && !createPendingRef.current) { setNewWorkspaceRequest(null); setCreateError(null); } }} onSubmit={async (input) => {
         if (createPendingRef.current) return;
         createPendingRef.current = true; setCreatePending(true); setCreateError(null);
-        try { await actions.onCreateWorkspace(input); setNewWorkspaceRequest(null); }
+        try {
+          const created = await actions.onCreateWorkspace(input);
+          if (typeof created === 'string') newWorkspaceRequest?.onCreated?.(created);
+          setNewWorkspaceRequest(null);
+        }
         catch (cause) { setCreateError(rpcErrorMessage(cause, 'Create workspace')); }
         finally { createPendingRef.current = false; setCreatePending(false); }
       }} />
@@ -721,6 +726,7 @@ function AccountFrame({ children }: { children: ReactNode }) {
       onSelectWorkspace={(targetProjectId, targetWorkspaceId) => selectInspection(targetProjectId, targetWorkspaceId)}
       onNavigateView={navigate}
       onOpenSettings={(page) => navigateProductUrl(settingsUrl(page ?? null))}
+      onStartWorkspace={(startProjectId, entry) => openCreateWorkspace({ projectId: startProjectId, words: workspaceFrom(entry), onCreated: (created) => { void rpcClient.assistant.chat.started({ id: entry.id, projectId: startProjectId, workspaceId: created }); } })}
     />
   </StackToasts></InboxProvider></HandleProvider></LineWorkspaceContext.Provider></ProjectGraphsContext.Provider></AccountDirectoryContext.Provider></AccountSidebarContext.Provider></OpenCreateWorkspaceContext.Provider></AccountWorkActionsContext.Provider></ProjectPermissionContext.Provider></PhasePermissionContext.Provider></RecentSessionsProvider></PersonalStarsProvider>;
 }
