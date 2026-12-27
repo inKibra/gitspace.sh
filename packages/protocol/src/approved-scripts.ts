@@ -78,8 +78,17 @@ export type ScriptPrompt = z.infer<typeof ScriptPromptSchema>;
 /** A host the script says it reaches, optionally with a port; `*.` allows its subdomains. Declared, not enforced (Q-V4). */
 export const NetworkDestinationSchema = z.string().regex(/^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+(:\d{1,5})?$/u);
 
-/** Variables a script never unlocks: they change what any command runs, or hold what GitSpace itself gives one. */
-const COMMAND_VARIABLE = /^(?:PATH|HOME|SHELL|SHELLOPTS|BASHOPTS|BASH_ENV|ENV|IFS|PS4|PROMPT_COMMAND|NODE_OPTIONS|NODE_PATH|PYTHON[A-Z]*|PERL5?[A-Z]*|RUBY[A-Z]*|JAVA_TOOL_OPTIONS|LD_[A-Z_]+|DYLD_[A-Z_]+|GIT_[A-Z0-9_]+|GITSPACE_[A-Z0-9_]+|GH_TOKEN|GITHUB_TOKEN)$/u;
+/** Variables a script never unlocks: they change what any command runs (a program it calls, code it loads), where its
+ * traffic goes and whom it trusts there, or hold what GitSpace itself gives one. No list of these is whole: whoever
+ * approves the script reads every name. */
+const COMMAND_VARIABLE = new RegExp(`^(?:${[
+  'PATH|HOME|SHELL|SHELLOPTS|BASHOPTS|BASH_ENV|ENV|IFS|PS4|PROMPT_COMMAND|TMPDIR|TMP|TEMP|XDG_[A-Z_]+',
+  '[A-Z_]*EDITOR|VISUAL|[A-Z_]*PAGER|BROWSER|[A-Z_]*ASKPASS',
+  'NODE_OPTIONS|NODE_PATH|PYTHON[A-Z]*|PERL5?[A-Z]*|RUBY[A-Z]*|JAVA_TOOL_OPTIONS|LD_[A-Z_]+|DYLD_[A-Z_]+',
+  '[A-Z0-9_]*_PROXY|SSL_CERT_(?:FILE|DIR)|[A-Z0-9_]*CA_BUNDLE|NODE_EXTRA_CA_CERTS|NODE_TLS_REJECT_UNAUTHORIZED',
+  'AWS_ENDPOINT_URL[A-Z0-9_]*|AWS_CONFIG_FILE|AWS_SHARED_CREDENTIALS_FILE',
+  'GIT_[A-Z0-9_]+|GITSPACE_[A-Z0-9_]+|GH_TOKEN|GITHUB_TOKEN',
+].join('|')})$`, 'u');
 /** The most logins one script unlocks, and the most variables of one. */
 const SCRIPT_UNLOCKS_MAX = 4;
 const SCRIPT_UNLOCK_VARIABLES_MAX = 16;

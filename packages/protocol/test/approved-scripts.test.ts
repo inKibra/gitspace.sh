@@ -86,7 +86,8 @@ describe('declaration', () => {
     const aws = { name: 'AWS', variables: ['AWS_ACCESS_KEY_ID', 'AWS_SESSION_TOKEN'], until: 'AWS_CREDENTIAL_EXPIRATION' };
     const parse = (unlock: object) => ScriptManifestSchema.safeParse({ ...declaration.manifest, unlocks: [unlock] });
     expect(parse(aws).data?.unlocks).toEqual([aws]);
-    for (const name of ['PATH', 'BASH_ENV', 'LD_PRELOAD', 'NODE_OPTIONS', 'GIT_SSH_COMMAND', 'GITSPACE_GIT_PERSON', 'GH_TOKEN']) expect([name, parse({ ...aws, variables: [name] }).success]).toEqual([name, false]);
+    for (const name of ['PATH', 'BASH_ENV', 'TMPDIR', 'EDITOR', 'VISUAL', 'PAGER', 'AWS_PAGER', 'BROWSER', 'LD_PRELOAD', 'NODE_OPTIONS', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CURL_CA_BUNDLE', 'REQUESTS_CA_BUNDLE', 'AWS_CA_BUNDLE', 'NODE_EXTRA_CA_CERTS', 'AWS_ENDPOINT_URL', 'AWS_ENDPOINT_URL_S3', 'AWS_CONFIG_FILE', 'GIT_SSH_COMMAND', 'GITSPACE_GIT_PERSON', 'GH_TOKEN', 'https_proxy']) expect([name, parse({ ...aws, variables: [name] }).success]).toEqual([name, false]);
+    for (const name of ['AWS_REGION', 'AWS_DEFAULT_REGION', 'CLOUDFLARE_API_TOKEN', 'NPM_TOKEN', 'GOOGLE_OAUTH_ACCESS_TOKEN']) expect([name, parse({ ...aws, variables: [name] }).success]).toEqual([name, true]);
     for (const twice of [{ ...aws, until: 'AWS_SESSION_TOKEN' }, { ...aws, name: 'OTP' }, { ...aws, variables: [] }]) expect(parse(twice).success).toBe(false);
     const manifest = { ...declaration.manifest, unlocks: [aws] };
     expect(unlockRefusal('aws-login', manifest)).toBeNull();
