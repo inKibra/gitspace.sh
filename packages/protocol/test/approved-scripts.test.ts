@@ -13,6 +13,8 @@ import {
   scriptDeclarationRefusal,
   scriptVersionHash,
   undeclaredVariables,
+  ScriptManifestSchema,
+  unlockRefusal,
   widerScope,
   type ApprovedScript,
   type ScriptDecider,
@@ -59,6 +61,7 @@ describe('hashes', () => {
     ['prompts', { ...declaration, manifest: { ...declaration.manifest, prompts: [] } }],
     ['network', { ...declaration, manifest: { ...declaration.manifest, network: ['api.figma.com'] } }],
     ['profile', { ...declaration, manifest: { ...declaration.manifest, profile: null } }],
+    ['unlocks', { ...declaration, manifest: { ...declaration.manifest, unlocks: [{ name: 'AWS', variables: ['AWS_SESSION_TOKEN'], until: 'AWS_CREDENTIAL_EXPIRATION' }] } }],
   ];
   for (const [field, changed] of changes) {
     it(`the version hash changes with ${field}`, async () => {
@@ -79,6 +82,17 @@ describe('declaration', () => {
     expect(undeclaredVariables(declaration)).toEqual([]);
   });
 
+  it('unlocks a login only with the variables it names, none that changes every command, and only once it asks somebody', () => {
+    const aws = { name: 'AWS', variables: ['AWS_ACCESS_KEY_ID', 'AWS_SESSION_TOKEN'], until: 'AWS_CREDENTIAL_EXPIRATION' };
+    const parse = (unlock: object) => ScriptManifestSchema.safeParse({ ...declaration.manifest, unlocks: [unlock] });
+    expect(parse(aws).data?.unlocks).toEqual([aws]);
+    for (const name of ['PATH', 'BASH_ENV', 'TMPDIR', 'EDITOR', 'VISUAL', 'PAGER', 'AWS_PAGER', 'BROWSER', 'LD_PRELOAD', 'NODE_OPTIONS', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CURL_CA_BUNDLE', 'REQUESTS_CA_BUNDLE', 'AWS_CA_BUNDLE', 'NODE_EXTRA_CA_CERTS', 'AWS_ENDPOINT_URL', 'AWS_ENDPOINT_URL_S3', 'AWS_CONFIG_FILE', 'GIT_SSH_COMMAND', 'GITSPACE_GIT_PERSON', 'GH_TOKEN', 'https_proxy']) expect([name, parse({ ...aws, variables: [name] }).success]).toEqual([name, false]);
+    for (const name of ['AWS_REGION', 'AWS_DEFAULT_REGION', 'CLOUDFLARE_API_TOKEN', 'NPM_TOKEN', 'GOOGLE_OAUTH_ACCESS_TOKEN']) expect([name, parse({ ...aws, variables: [name] }).success]).toEqual([name, true]);
+    for (const twice of [{ ...aws, until: 'AWS_SESSION_TOKEN' }, { ...aws, name: 'OTP' }, { ...aws, variables: [] }]) expect(parse(twice).success).toBe(false);
+    const manifest = { ...declaration.manifest, unlocks: [aws] };
+    expect(unlockRefusal('aws-login', manifest)).toBeNull();
+    expect(unlockRefusal('aws-login', { ...manifest, prompts: [] })).toBe('aws-login unlocks AWS but asks nobody. Add a prompt the person answers.');
+  });
   it('names an undeclared $X', () => {
     expect(undeclaredVariables({ ...declaration, body: `${declaration.body}\necho "$X" \${HOME}` })).toEqual(['X']);
   });

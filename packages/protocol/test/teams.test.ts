@@ -289,7 +289,7 @@ describe('procedure policy', () => {
       ['project.resetBase', { projectId: 'crumb', to: 'origin', expected: 'a'.repeat(40) }, { purpose: 'project.base.reset', targets: ['crumb', 'origin', 'a'.repeat(40)] }, 'crumb', 'Reset Crumb\'s base branch from aaaaaaa to origin\'s rewritten history'],
       ['project.resetBase', { projectId: 'crumb', to: 'previous', expected: 'b'.repeat(40) }, { purpose: 'project.base.reset', targets: ['crumb', 'previous', 'b'.repeat(40)] }, 'crumb', 'Restore Crumb\'s base branch to the head its last reset replaced'],
       ['secrets.rule.set', { scope: 'project', projectId: 'crumb', name: 'DEPLOY_KEY', change: { kind: 'rule', rule: {} } }, { purpose: 'secret.rule.set', targets: ['project', 'crumb', 'DEPLOY_KEY'] }, 'crumb', 'Change the rule for Crumb\'s secret DEPLOY_KEY'],
-      ['secrets.rule.set', { scope: 'team', projectId: 'crumb', name: 'SHARED', change: { kind: 'shellForbidden', forbidden: true } }, { purpose: 'secret.rule.set', targets: ['team', 'SHARED'] }, null, 'Forbid the cleared shell for team secret SHARED'],
+      ['secrets.rule.set', { scope: 'team', projectId: 'crumb', name: 'SHARED', change: { kind: 'shellForbidden', forbidden: true } }, { purpose: 'secret.rule.set', targets: ['team', 'SHARED'] }, null, 'Forbid unlocking team secret SHARED'],
       // An ask's rule names `ask`, so a proof for a project secret of the same name confirms nothing.
       ['secrets.asks.rule.set', { projectId: 'crumb', name: 'GITHUB_TOKEN', rule: {} }, { purpose: 'secret.rule.set', targets: ['ask', 'crumb', 'GITHUB_TOKEN'] }, 'crumb', 'Change the rule for Crumb\'s ask GITHUB_TOKEN'],
       // A new bot's proof names its handle and its sponsor.
@@ -320,8 +320,11 @@ describe('procedure policy', () => {
       expect([stepUp?.action, stepUp?.projectId, stepUp?.change('Crumb')]).toEqual([action, projectId, change]);
     }
     expect(Object.keys(PROCEDURE_STEP_UP).sort()).toEqual([
-      'bots.create', 'bots.secretRequests.decide', 'invites.create', 'invites.resend', 'machine.profiles.approve', 'machine.profiles.approveForTeam', 'machine.profiles.machineDecision', 'machine.profiles.save', 'people.cutOff', 'people.remove', 'people.revoke', 'people.setAccountRole', 'people.signInLink', 'project.archive', 'project.delete', 'project.resetBase', 'project.setBaseBranch', 'scripts.approve', 'scripts.revoke', 'secrets.asks.rule.set', 'secrets.rule.set',
+      'bots.create', 'bots.secretRequests.decide', 'invites.create', 'invites.resend', 'machine.profiles.approve', 'machine.profiles.approveForTeam', 'machine.profiles.machineDecision', 'machine.profiles.save', 'people.cutOff', 'people.remove', 'people.revoke', 'people.setAccountRole', 'people.signInLink', 'project.archive', 'project.delete', 'project.resetBase', 'project.setBaseBranch', 'scripts.approve', 'scripts.revoke', 'secrets.asks.rule.set', 'secrets.rule.set', 'team.join.set',
     ]);
+    // Letting an organization's members join takes a passkey naming it and who; stopping it takes none.
+    expect(procedureStepUp('team.join.set', { organizationId: 501, on: true, writers: true })?.action).toMatchObject({ purpose: 'team.github-join.set', targets: expect.arrayContaining(['501']) });
+    expect(procedureStepUp('team.join.set', { organizationId: 501, on: false, writers: true })).toBeNull();
     // What is cut off of a lost device is part of what the passkey signs.
     const cut = { principalId: 'p-1', devices: ['d-1'], passkeys: [], mcpClients: [], machines: [], chromes: [] };
     expect(procedureStepUp('people.cutOff', cut)?.action).not.toEqual(procedureStepUp('people.cutOff', { ...cut, passkeys: ['key-1'] })?.action);

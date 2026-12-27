@@ -8,7 +8,7 @@ import { FlowSuccess, Pill } from '../settings/team-kit.js';
 import { STANDALONE_PAGE } from '../standalonePage.js';
 import { liveScriptActions, type ScriptActions } from './script-actions.js';
 import { approvedFor, ScriptDecision } from './ScriptDecision.js';
-import { ScriptReach, ScriptRuns, useScriptVersion, type ScriptVersionRead } from './ScriptVersion.js';
+import { ScriptReach, ScriptRuns, ScriptUnlockWarning, useScriptVersion, type ScriptVersionRead } from './ScriptVersion.js';
 
 export const VERSION_STATE: Readonly<Record<ScriptVersionState, string>> = { pending: 'Waiting for approval', approved: 'Approved', declined: 'Declined', changes: 'Changes asked', revoked: 'Stopped' };
 
@@ -35,6 +35,7 @@ export function ScriptApprovalCard({ read, review, actions, decide = true }: { r
       {who}
       {footer === null ? null : <div className="flex flex-wrap items-center gap-1.5">{footer}</div>}
     </>}</ScriptDecision> : <>
+      <ScriptUnlockWarning review={review} version={version} />
       <ScriptRuns read={read} review={review} version={version} decides={pending} />
       <ScriptReach review={review} version={version} />
     </>}

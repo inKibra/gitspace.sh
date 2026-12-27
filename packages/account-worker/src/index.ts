@@ -71,12 +71,13 @@ import { BROWSER_SHARE_PATH, bearerMatchesSecret, browserShareAccount, serveBrow
 import { BROWSER_WATCH_INTERNAL_PATH, browserViewerActive, serveBrowserWatch } from './browser-watch.js';
 import { serveBrowserCaptureShare, type CaptureShareViewer } from './browser-capture-share.js';
 import { serveSecureInput } from './secure-input.js';
+import { serveSignIn } from './sign-ins.js';
 import { serveConfirmation } from './confirm-action.js';
 import { CONFIRM_API_PATH } from '@gitspace/protocol/confirmations';
 import { serveSecretShell } from './secret-shell.js';
 import { SECRET_SHELL_API_PATH } from '@gitspace/protocol/secret-shell';
 import { BROWSER_CAPTURE_SHARE_PATH, type RuntimeBrowserCaptureShareComment } from '@gitspace/protocol-runtime';
-import { BROWSER_WATCH_PATH, DICTATION_PATH, GHOST_PATH, SECURE_INPUT_API_PATH } from '@gitspace/protocol-runtime';
+import { BROWSER_WATCH_PATH, DICTATION_PATH, GHOST_PATH, SECURE_INPUT_API_PATH, SIGN_IN_API_PATH } from '@gitspace/protocol-runtime';
 import { serveDictation, workersAiDictation } from './dictation.js';
 import { serveGhost } from './ghost.js';
 import { mintUploadLink, serveUploadLink } from './upload-link.js';
@@ -1627,6 +1628,8 @@ export default {
     if (url.pathname === BROWSER_WATCH_PATH) return serveBrowserWatch(request, env);
     // The secure-input page's requests, signed by a signed-in GitSpace browser of this account (`secure-input.ts`).
     if (url.pathname === SECURE_INPUT_API_PATH) return serveSecureInput(request, env);
+    // The sign-in card's requests, signed by a signed-in GitSpace browser of this account (`sign-ins.ts`).
+    if (url.pathname === SIGN_IN_API_PATH) return serveSignIn(request, env);
     // The confirmation page's requests, signed by a signed-in GitSpace browser of this account (`confirm-action.ts`).
     if (url.pathname === CONFIRM_API_PATH) return serveConfirmation(request, env);
     // The Environment panel's cleared shells, from a signed-in GitSpace browser of this account (`secret-shell.ts`).

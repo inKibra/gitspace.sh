@@ -1,4 +1,4 @@
-import { defineDoc, defineTask, type Harness, type TaskId, type TaskRuntime, type ToolExecutionApi } from '@earendil-works/pi-durable';
+import { defineDoc, defineTask, type ConversationId, type Harness, type TaskId, type TaskRuntime, type ToolExecutionApi } from '@earendil-works/pi-durable';
 import { boundOutput, type OutputLimits } from '@earendil-works/chord/output';
 import type { JsonValue } from '@earendil-works/chord/json';
 import { boundedReplay } from './documents.js';
@@ -57,6 +57,19 @@ function pruneFinishedJobs(doc: { records: Record<string, JobRecord> }): void {
   if (finished.length <= MAX_FINISHED_JOBS) return;
   finished.sort((a, b) => b.completedAt.localeCompare(a.completedAt));
   for (const { key } of finished.slice(MAX_FINISHED_JOBS)) delete doc.records[key];
+}
+const JOB_TASK = 'gitspace.Job';
+/** The commands that the live `tasks` run for their conversations, each whole, with when it was started. A command left
+ * running starts its agent's next turn when it ends, within JOB_LIFETIME_MS. A process (`proc`) is none of them: a server
+ * may run for good. */
+export async function commandsLeftRunning(harness: Harness, tasks: readonly { id: TaskId; kind: string; conversationId: ConversationId }[], context: Context): Promise<{ command: string; since: string }[]> {
+  const commands: { command: string; since: string }[] = [];
+  for (const task of tasks.filter(({ kind }) => kind === JOB_TASK)) {
+    const jobs = await harness.snapshot(DurableJobsDoc, task.conversationId, context);
+    const record = Object.values(jobs?.records ?? {}).find(item => item.acceptance.job.taskId === String(task.id));
+    if (record) commands.push({ command: RuntimeBashCommandArgumentsSchema.parse(record.args).command, since: record.acceptance.acceptedAt });
+  }
+  return commands;
 }
 /** A finished bash job of this conversation, by its jobId, as `blocks` commandRun and testReport read it: its command
  * from the record's arguments, its exit code and output from its result, its duration from acceptance to completion. */
@@ -178,7 +191,7 @@ export function createJobTask(services: JobServices) {
     }
   }
   return defineTask<JobInput, JobState, RuntimeJobObservation>({
-    name: 'gitspace.Job', version: 1, initial: () => ({ phase: 'execute', poll: 0 }),
+    name: JOB_TASK, version: 1, initial: () => ({ phase: 'execute', poll: 0 }),
     phases: { async execute(task, runtime, context) { await drive(task.input.key, runtime, context, false, task.state.checkpoint.failures ?? 0); } },
     async abort(task, runtime, context) { await drive(task.input.key, runtime, context, true, task.state.checkpoint.failures ?? 0); },
   });

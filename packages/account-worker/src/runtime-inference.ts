@@ -294,6 +294,7 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
     scopes.set(signal, { admission, models });
     router.register(harnessModels(models, admission.model), id);
     await ctx.storage.put(key('active', conversationId), keptAdmission(admission));
+    turns.entered(admission.actor, requestIds);
   }
   return {
     models: router.models,

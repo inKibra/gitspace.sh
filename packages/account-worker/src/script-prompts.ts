@@ -45,7 +45,8 @@ async function promptRecipients(env: Env, prompt: ScriptPrompt, place: { project
  * Step `step` of run `runId` asks prompt `name` (`runtime.script.prompt`, `ask`), from the machine the run's `script`
  * dispatch was sent to as `attemptId`. `ProjectSecretsDO` refuses a prompt the version doesn't declare and pauses the
  * run; the account then keeps the prompt's request (its page, until `SECURE_INPUT_TTL_MS` from now, and who may answer
- * it) and raises its Needs-you row. A retried ask finds the step already asked and does nothing more.
+ * it) and raises its Needs-you row. A script that unlocks a login asks the person it runs as alone, whose login it
+ * becomes. A retried ask finds the step already asked and does nothing more.
  */
 export async function askScriptPrompt(env: Env, input: { runId: string; attemptId: string; machineId: string; projectId: string; workspaceId: string; step: number; name: string; link: RuntimeScriptPromptLink | null; token: string }): Promise<void> {
   const requestId = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '');
@@ -55,7 +56,7 @@ export async function askScriptPrompt(env: Env, input: { runId: string; attemptI
   const [workspace, machine, recipients] = await Promise.all([
     accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${input.projectId}`).getWorkspace(input.workspaceId),
     accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).getMachine(input.machineId),
-    promptRecipients(env, record.prompt, input),
+    record.unlocks.length > 0 ? [record.run.principalId] : promptRecipients(env, record.prompt, input),
   ]);
   const now = Date.now();
   const { prompt } = record;
@@ -114,14 +115,20 @@ export async function serveScriptPrompt(env: Env, request: Request, signedIn: { 
   const { page } = signedIn;
   const asked = record.prompt;
   if (page.op !== 'promptView' && page.op !== 'answer' && page.op !== 'decline') return failure(400, 'SECURE_INPUT_KIND', 'This request is a script’s prompt: open it on its prompt page');
-  if (!asked.recipients.includes(signedIn.principalId)) return failure(403, 'SCRIPT_PROMPT_NOT_YOURS', `This prompt went to the people ${asked.script} asks, and you aren’t one of them`);
   const secrets = accountObject(env.PROJECT_SECRETS, env.ACCOUNT_ID);
   const step = await secrets.scriptPrompt(asked.runId, asked.step);
+  if (!asked.recipients.includes(signedIn.principalId)) {
+    if (step === null || step.unlocks.length === 0) return failure(403, 'SCRIPT_PROMPT_NOT_YOURS', `This prompt went to the people ${asked.script} asks, and you aren’t one of them`);
+    const person = (await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).teamPeople()).find((entry) => entry.principalId === step.run.principalId);
+    const name = person?.displayName ?? person?.email ?? 'somebody else';
+    return failure(403, 'SCRIPT_PROMPT_NOT_YOURS', `This waits for ${name}. It unlocks ${step.unlocks.join(' and ')} for the person who answers, so only ${name} can`);
+  }
   if (step === null) return failure(REFUSED.unknown.status, REFUSED.unknown.code, REFUSED.unknown.message);
   const state = record.state === 'used' ? 'used' : Date.parse(asked.expiresAt) <= Date.now() ? 'expired' : step.state === 'open' ? 'open' : 'closed';
   const passkey = step.prompt.kind === 'code' || step.prompt.kind === 'password';
   if (page.op === 'promptView') {
-    return success({ id: record.id, state, workspace: asked.workspace, script: asked.script, n: asked.n, machine: asked.machine, prompt: asked.prompt, link: asked.link, passkey, expiresAt: asked.expiresAt });
+    if (state === 'open' && step.unlocks.length > 0) await secrets.scriptPromptOpened(asked.runId, asked.step, signedIn.principalId);
+    return success({ id: record.id, state, workspace: asked.workspace, script: asked.script, n: asked.n, machine: asked.machine, prompt: asked.prompt, link: asked.link, passkey, expiresAt: asked.expiresAt, ...(step.unlocks.length === 0 ? {} : { unlocks: [...step.unlocks] }) });
   }
   if (state !== 'open') return failure(REFUSED[state].status, REFUSED[state].code, REFUSED[state].message);
   const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);

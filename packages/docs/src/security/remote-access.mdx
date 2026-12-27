@@ -25,6 +25,8 @@ A passkey is a WebAuthn credential bound to the account host, requiring user ver
 
 Passkey sign-in on a new browser: GitSpace issues an invitation naming the new browser's device key, valid two minutes, and the passkey signs its hash. The registration and the assertion travel in the device grant, so every verifier, including machines, checks the passkey's signature itself. GitSpace's servers hold no key that can mint a device.
 
+[**Joining with GitHub**](/teams#join-with-github) needs no such key either. Someone who joins makes their passkey first, and the next open browser of an Owner or Admin signs its registration, for this team's address only, as a new Member's. It signs only for an organization an Owner or Admin let in: whoever does so signs that with their browser, and every other browser checks the signature up to the account root before it signs for anybody. Within such an organization the browsers sign without asking, for whoever your account's Worker says GitHub answered for. So while joining is on, you trust the Worker's code with who gets in as a Member. Leave joining off if every new person should take a click.
+
 Sensitive actions take a step-up: a passkey assertion over a one-time challenge naming the exact action and its targets, for one browser, expiring after two minutes. Enrolling or revoking a passkey, creating a browser invitation link, and opening or answering a secure-input request need one. The recovery key can sign the same challenge instead. Revoking a passkey stops its sign-ins and step-ups; browsers it already connected stay until revoked. See `docs/PASSKEYS-DESIGN.md` in the repository.
 
 ## Machine identity

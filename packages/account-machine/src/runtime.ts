@@ -37,7 +37,8 @@ import { machineToolEnvironment, prepareMachineNativeRuntime } from '../../deplo
 import { pinnedGitLfs, pinnedRipgrep } from '../../deployment/src/native-build.js';
 import { CloudRuntimeClient } from './cloud-runtime-client.js';
 import { z } from 'zod';
-import { RuntimeDispatchSecretsInputSchema, RuntimeDispatchSecretsSchema, RuntimeHistoryMissingInputSchema, RuntimeHistoryMissingSchema, RuntimeMcpHostCallInputSchema, RuntimeMcpHostCallSchema, RuntimeMcpTestCallSchema, RuntimeMcpTestInputSchema } from '@gitspace/protocol-runtime/machine-controls';
+import { MACHINE_SIGN_IN_PATH } from '@gitspace/protocol-runtime/sign-in';
+import { RuntimeDispatchSecretsInputSchema, RuntimeDispatchSecretsSchema, RuntimeHistoryMissingInputSchema, RuntimeHistoryMissingSchema, RuntimeMcpHostCallInputSchema, RuntimeMcpHostCallSchema, RuntimeMcpTestCallSchema, RuntimeMcpTestInputSchema, RuntimeScriptUnlockedSchema, RuntimeScriptUnlockInputSchema } from '@gitspace/protocol-runtime/machine-controls';
 import { hostMcpCall, testMcpCall } from './local-mcp.js';
 import { ScriptInputInbox, scriptPromptInput, serveScriptInput } from './approved-scripts.js';
 import { createMachineExecutor, type MachineExecutorRuntime, type WorkspaceIdentity } from './runtime-executor.js';
@@ -45,9 +46,10 @@ import { machineOperationalTools } from './runtime-operations.js';
 import { driveTransferOperation } from './drive-transfer.js';
 import { machineImageStore } from './machine-images.js';
 import { createGitHubCredentialHelper } from './github-credential-helper.js';
+import { SignIns } from './sign-in.js';
 import { RuntimeSnapshotCommitInputSchema, RuntimeSnapshotCommitResultSchema } from '@gitspace/protocol-runtime';
-import { checkpointRepository, type CheckoutRepository, type LocalAttachment } from '@gitspace/runtime-machine';
-import { reconcileBrokers } from '@gitspace/supervisor';
+import { checkpointRepository, configureLinkHelpers, type CheckoutRepository, type LocalAttachment } from '@gitspace/runtime-machine';
+import { daemonClientForProject, reconcileBrokers, SIGN_IN_SOCKET_ENV } from '@gitspace/supervisor';
 import { ProjectCopies, readProjectOriginBranches, type ProjectCopyOptions } from './project-lifecycle.js';
 
 function requiredEnvironment(name: string): string {
@@ -142,6 +144,11 @@ export async function startMachineRuntime() {
   await untilAnswered('the Git identity', () => gitIdentity.refresh());
   const commitHooks = await CommitHooks.install(join(environmentRoot, 'commit-hooks'));
   startup('git-identity');
+  const signIns = await SignIns.open({ folder: join(environmentRoot, 'browser'), keyFile: join(environmentRoot, 'sign-in.key'), cloud: cloudRuntime, checkouts: machineCheckouts, brokerOf: daemonClientForProject });
+  configureLinkHelpers(join(environmentRoot, 'browser'));
+  // Process brokers this machine starts inherit it.
+  process.env[SIGN_IN_SOCKET_ENV] = signIns.socket;
+  startup('sign-in');
   await installDefaultGitSpaceSkills(join(environmentRoot, 'agent'));
   startup('skills');
   const mcp = new MachineMcpCoordinator(authority, machineId);
@@ -229,7 +236,7 @@ export async function startMachineRuntime() {
     pendingLiveNotices.set(notice.resource, notice);
     void deliverLiveNotices().catch((error: unknown) => console.error('[gitspace-live]', error));
   };
-  const terminals = new WorkspaceHubTerminalCoordinator(machineId, checkouts, undefined, announceLive);
+  const terminals = new WorkspaceHubTerminalCoordinator(machineId, checkouts, undefined, announceLive, signIns);
   const serviceManager = new WorkspaceServiceManager(
     checkouts,
     terminals,
@@ -389,6 +396,7 @@ export async function startMachineRuntime() {
         return testMcpCall(request, { machineId: mcp.machineId, claim: input => cloudRuntime.call('runtime.mcp.test', RuntimeMcpTestInputSchema.parse(input), RuntimeMcpTestCallSchema) });
       }
       if (new URL(request.url).pathname === '/runtime/script-input') return serveScriptInput(request, scriptInbox);
+      if (new URL(request.url).pathname === MACHINE_SIGN_IN_PATH) return signIns.serve(request);
       if (service) return service;
       const url = new URL(request.url);
       if (!url.pathname.startsWith('/__control/') || request.method !== 'POST') return null;
@@ -455,7 +463,8 @@ export async function startMachineRuntime() {
       ...machineOperationalTools({ environments, services: serviceManager, reportProcessExit: async input => { await cloudRuntime.call('runtime.process.exited', input, z.null()); }, authority, environmentRevision: projectId => authority.environmentRevision(projectId), mcp, gitRemote, originEnvironment: (checkout, target) => gitIdentity.originEnvironment(checkout, target), commitHooks, github,
         shells: (attachment, attemptId) => cloudRuntime.call('runtime.dispatch.secrets', RuntimeDispatchSecretsInputSchema.parse({ ...attachment, attemptId }), RuntimeDispatchSecretsSchema),
         scriptSecrets: (attachment, attemptId) => cloudRuntime.call('runtime.script.secrets', RuntimeDispatchSecretsInputSchema.parse({ ...attachment, attemptId }), RuntimeDispatchSecretsSchema),
-        scriptPrompts: { inbox: scriptInbox, report: async (attachment, attemptId, event) => { await cloudRuntime.call('runtime.script.prompt', scriptPromptInput(attachment, attemptId, event), z.null()); } } }),
+        scriptUnlock: (attachment, attemptId, login) => cloudRuntime.call('runtime.script.unlock', RuntimeScriptUnlockInputSchema.parse({ ...RuntimeDispatchSecretsInputSchema.parse({ ...attachment, attemptId }), ...login }), RuntimeScriptUnlockedSchema),
+        scriptPrompts: { inbox: scriptInbox, report: async (attachment, attemptId, event) => { await cloudRuntime.call('runtime.script.prompt', scriptPromptInput(attachment, attemptId, event), z.null()); } }, signIns }),
       drive_transfer: driveTransferOperation({ blobs: checkpointBlobs, accountId: controlOptions.userId }),
     },
     storeImage: machineImageStore({ blobs: checkpointBlobs, accountId: controlOptions.userId }),
@@ -500,6 +509,7 @@ export async function startMachineRuntime() {
     await executorRuntime?.close();
     await oidcBroker.close();
     await github.close();
+    await signIns.close();
     await http.stop();
   };
   const shutdown = (): void => {

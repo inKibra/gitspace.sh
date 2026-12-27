@@ -312,7 +312,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       const current = await secrets.resolveRule(target, ids);
       const rule = change.kind === 'rule' ? change.rule : withShellForbidden(current.rule, change.forbidden);
       if (rule.shellForbidden !== current.rule.shellForbidden && whyAccount(viewer.accountRole, SECRET_RULE_POLICY.shellForbidden.account) !== null) {
-        throw new Error('Only Owners and Admins forbid or allow shell delivery');
+        throw new Error('Only Owners and Admins forbid or allow unlocking a secret');
       }
       if (!confirmation) throw new Error('A rule change needs a passkey confirmation');
       if (rule.whileHolding && !current.rule.whileHolding) {
@@ -327,7 +327,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       });
       await appendAuditBestEffort(env, {
         actor: principalId, action: 'secret.rule.set', subject: null, projectId: target.scope === 'project' ? target.projectId : null,
-        detail: { scope: target.scope, name: target.name, rule: saved.rule.shellForbidden ? `${line} · shell delivery forbidden` : line },
+        detail: { scope: target.scope, name: target.name, rule: saved.rule.shellForbidden ? `${line} · unlocking forbidden` : line },
         ...confirmation,
       });
       return ok(saved);
@@ -449,7 +449,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       const current = (await acrossRelease(() => secrets.listAsks(input.projectId))).find((ask) => ask.name === input.name);
       if (!current) throw new Error(`The project doesn’t ask holders for ${input.name}`);
       if (input.rule.shellForbidden !== current.rule.shellForbidden && whyAccount(viewer.accountRole, SECRET_RULE_POLICY.shellForbidden.account) !== null) {
-        throw new Error('Only Owners and Admins forbid or allow shell delivery');
+        throw new Error('Only Owners and Admins forbid or allow unlocking a secret');
       }
       if (!confirmation) throw new Error('A rule change needs a passkey confirmation');
       const saved = await acrossRelease(() => secrets.setAskRule({ ...input, roleIds: roles.map((role) => role.roleId), updatedBy: principalId }));
@@ -460,7 +460,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       });
       await appendAuditBestEffort(env, {
         actor: principalId, action: 'secret.rule.set', subject: null, projectId: input.projectId,
-        detail: { scope: 'ask', name: saved.ask.name, rule: saved.ask.rule.shellForbidden ? `${line} · shell delivery forbidden` : line, cleared: String(saved.cleared) },
+        detail: { scope: 'ask', name: saved.ask.name, rule: saved.ask.rule.shellForbidden ? `${line} · unlocking forbidden` : line, cleared: String(saved.cleared) },
         ...confirmation,
       });
       return ok(saved);

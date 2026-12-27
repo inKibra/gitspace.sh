@@ -77,7 +77,16 @@ Installed packages the script uses are not listed or tied to the approval. Outpu
 
 ### Prompts while a script runs
 
-When a script asks something, the run pauses. The holder answers a holder prompt (a bot's sponsor answers for the bot). Any project member or Owner can answer a project-wide prompt. Answers to codes and passwords take a passkey. The answer goes only to the script, never to the agent or the transcript. A decline, or 15 minutes with no answer, stops the run.
+When a script asks something, the run pauses. Whoever can answer finds the question in **Needs you**, and over the message box of the workspace it runs in; **Answer** opens its page. The holder answers a holder prompt (a bot's sponsor answers for the bot). Any project member or Owner can answer a project-wide prompt. Answers to codes and passwords take a passkey. The answer goes only to the script, never to the agent or the transcript. A decline, or 15 minutes with no answer, stops the run.
+
+### A script that unlocks a login
+
+A script can sign you in to a provider such as AWS, with a code from your phone or a page in your browser, and unlock that login for your turns. The approval says so in a warning of its own, because the login goes further than the script: every command in your turns then has it, until the provider ends it and for 12 hours at most.
+
+- **Only you unlock your login.** The script asks the person whose agent runs it, and nobody else gets the field. Someone else who holds the workspace reads whom it waits for. If you answered nothing in that run, nothing is unlocked.
+- The approval lists the names it unlocks. The values go to your account without the agent or the transcript seeing them.
+- You find it under **Inspector › Environment › Unlocked secrets**, with its end, **Renew** and **End now**. Renew asks your agent to run the script again, which asks you again. The rules of [an unlocked secret](/environment#unlocking-a-secret) apply. Stopping the script ends it too.
+- It never goes to somebody else's own computer, and bots and automations can't unlock one.
 
 ## Machine profiles
 

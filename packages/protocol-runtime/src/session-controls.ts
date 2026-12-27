@@ -8,7 +8,7 @@ import { RuntimeBrowserStatusSchema, RuntimeBrowserArtifactPageSchema, RuntimeBr
 import { RuntimeBrowserConnectedTabSchema, RuntimeBrowserShareExpirySchema, RuntimeBrowserShareSchema } from './browser-share.js';
 import { RuntimeBrowserCommentAnchorSchema, RuntimeBrowserCommentPageSchema, RuntimeBrowserCommentSourceSchema, RuntimeBrowserCommentStatusSchema, RuntimeBrowserCommentTextSchema, RuntimeBrowserCommentThreadSchema, RuntimeBrowserCommentThreadViewSchema } from './browser-comments.js';
 import { RuntimeBrowserCaptureShareExpirySchema, RuntimeBrowserCaptureShareSchema } from './browser-capture-share.js';
-import { COMMENT_LOOKUP_FILES, CommentAnchorSchema, CommentIdSchema, CommentLookupSchema, CommentNoteSchema, IncludedNoteSchema, MESSAGE_NOTES_MAX, OPEN_DOCUMENT_KINDS, STAGED_ANSWERS_MAX, STAGED_COMMENTS_MAX, SentAnswerSchema } from './comments.js';
+import { COMMENT_LOOKUP_FILES, CommentAnchorSchema, CommentIdSchema, CommentLookupSchema, CommentNoteSchema, CarriedCommentSchema, IncludedNoteSchema, MESSAGE_NOTES_MAX, OPEN_DOCUMENT_KINDS, STAGED_ANSWERS_MAX, STAGED_COMMENTS_MAX, SentAnswerSchema } from './comments.js';
 import { PROMPT_ATTACHMENTS_MAX, PromptAttachmentSchema } from './chat-attachments.js';
 export { SessionUsageReportSchema, ServiceUsageSchema, UsageTotalsSchema, type SessionUsageReport, type ServiceUsage, type UsageTotals } from './usage.js';
 import { StoredModelSchema } from './model-providers.js';
@@ -133,7 +133,8 @@ export const RuntimeSessionCommandSchema = z.union([
   z.object({ type: z.literal('browserTabGroup'), pairingId: z.string().uuid() }),
   z.object({ type: z.literal('browserArtifact'), machineId: z.string().optional(), artifactId: z.string(), offset: z.number().int().nonnegative(), limit: z.number().int().min(1).max(65536) }),
   z.object({ type: z.enum(simple) }),
-  /** `comments`: the staged comments (`stageComment`) the message carries; they leave the staged comments once it is in
+  /** `comments`: the staged comments (`stageComment`) the message carries, each with the text they had when it was
+   * sent (a page from before that names the id alone: the text it has then); they leave the staged comments once it is in
    * the conversation's inbox. `answers`: the person's staged answers (`stageAnswer`) it carries; the commit that takes it
    * answers each question, and they leave the staged answers. A message with answers may have no text. `requestId`: the
    * caller's key for the input, scoped to the conversation: a prompt sent again with a key the conversation already has
@@ -142,7 +143,7 @@ export const RuntimeSessionCommandSchema = z.union([
    * prompt, so the workspace never receives them. `notes`: the workspace notes the holder included (TEAMS-DESIGN §6),
    * each with the text they send for it; the account checks each is included by them, adds the "Note from <writer>"
    * lines after the text (`notesMessage`) and credits the writers, so the workspace never receives them either. */
-  z.object({ type: z.literal('prompt'), text: z.string(), requestId: z.string().min(1).max(512).optional(), draftRevision: z.number().int().nonnegative().optional(), draftText: z.string().optional(), streamingBehavior: z.enum(['steer', 'followUp']).optional(), decisions: z.array(RuntimeMessageDecisionSchema).max(32).optional(), comments: z.array(CommentIdSchema).max(STAGED_COMMENTS_MAX).optional(), answers: z.array(SentAnswerSchema).max(STAGED_ANSWERS_MAX).optional(), notes: z.array(IncludedNoteSchema).min(1).max(MESSAGE_NOTES_MAX).optional(), attachments: z.array(PromptAttachmentSchema).min(1).max(PROMPT_ATTACHMENTS_MAX).optional().describe('Files for the agent, as if pasted: each a public https url (fetched into drive://workspace/uploads/<date>/) or a driveUrl, with its mediaType and an optional name. They reach the agent as <attachment …/> tags after the text.') }),
+  z.object({ type: z.literal('prompt'), text: z.string(), requestId: z.string().min(1).max(512).optional(), draftRevision: z.number().int().nonnegative().optional(), draftText: z.string().optional(), streamingBehavior: z.enum(['steer', 'followUp']).optional(), decisions: z.array(RuntimeMessageDecisionSchema).max(32).optional(), comments: z.array(z.union([CommentIdSchema, CarriedCommentSchema])).max(STAGED_COMMENTS_MAX).optional(), answers: z.array(SentAnswerSchema).max(STAGED_ANSWERS_MAX).optional(), notes: z.array(IncludedNoteSchema).min(1).max(MESSAGE_NOTES_MAX).optional(), attachments: z.array(PromptAttachmentSchema).min(1).max(PROMPT_ATTACHMENTS_MAX).optional().describe('Files for the agent, as if pasted: each a public https url (fetched into drive://workspace/uploads/<date>/) or a driveUrl, with its mediaType and an optional name. They reach the agent as <attachment …/> tags after the text.') }),
   /** What became of the input the conversation took with `requestId` (a `prompt`'s, or `runtime.submit`'s), followed
    * through the turns its questions' answers start (`RuntimeRun`). */
   z.object({ type: z.literal('run'), requestId: z.string().min(1).max(512) }),

@@ -138,8 +138,8 @@ beforeEach(() => {
   runtime = { staged: [], sent: [], replies: [], rows: [], revision: 0 };
   requested = [];
   onSend.mockReset();
-  onSend.mockImplementation(async (text, _behavior, _draft, _decisions, ids = []) => {
-    const carried = runtime.staged.filter((each) => ids.includes(each.id));
+  onSend.mockImplementation(async (text, _behavior, _draft, _decisions, comments = []) => {
+    const carried = runtime.staged.filter((each) => comments.some(({ id }) => id === each.id));
     const turn = `t${runtime.rows.length / 2 + 1}`;
     const said = commentsMessage(text, carried.map(({ id, anchor, note }) => ({ id, anchor, note })));
     const replied = carried.map((each) => `${fence}gitspace-ui\n${JSON.stringify({ root: 'r', elements: { r: { type: 'Reply', props: { comment: each.id, text: `Answering: ${each.note}` }, children: [] } } })}\n${fence}`).join('\n\n');
@@ -148,7 +148,7 @@ beforeEach(() => {
       const id = `${turn}:${role}`;
       return { id, ordinal: runtime.rows.length + index + 1, turnId: turn, turnStatus: 'done', item: { id, type: 'message', role, text: body }, truncated: false, contentBytes: 0 };
     })];
-    runtime.staged = runtime.staged.filter((each) => !ids.includes(each.id));
+    runtime.staged = runtime.staged.filter((each) => !comments.some(({ id }) => id === each.id));
     runtime.sent = [...runtime.sent, ...carried.map(({ id, anchor }) => ({ id, anchor, message: `${turn}:user` }))];
     runtime.replies = [...runtime.replies, ...carried.map((each) => ({ row: `${turn}:assistant`, comment: each.id }))];
     runtime.revision += 1;

@@ -10,6 +10,7 @@ import { redactKnown } from '@gitspace/protocol/redact';
 import { DEFAULT_LIFECYCLE_TIMEOUT_MS, LifecycleLogReader, type LifecycleRun, type LifecycleRunPhase, type ServiceIngressGroup } from '@gitspace/protocol-environment';
 import { workspaceCommandEnvironment } from '@gitspace/runtime-machine';
 import { gitPersonEnvironment } from './github-credential-helper.js';
+import type { SignIns } from './sign-in.js';
 import type { EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
 import {
   daemonClientForProject,
@@ -140,11 +141,13 @@ export class WorkspaceHubTerminalCoordinator {
   private readonly protectedObservers = new Map<string, ProtectedObserver>();
   private protectedRevision = 0;
   private readonly protectedSockets = new Map<string, string>();
+  /** `signIns`: how a program in a person's terminal asks them to sign in; without it, none does. */
   constructor(
     private readonly machineId: string,
     private readonly checkouts: WorkspaceCheckouts,
     private readonly clientForProject: HubClientFactory = daemonClientForProject,
     private readonly notify?: TerminalLiveNotify,
+    private readonly signIns?: Pick<SignIns, 'pass'>,
   ) {}
 
   async list(spaceId: string): Promise<WorkspaceTerminalView[]> {
@@ -279,13 +282,14 @@ export class WorkspaceHubTerminalCoordinator {
     if (!rootFiles) throw new WorkspaceHubSpaceUnavailable(spaceId);
     const shell = process.env.SHELL || (process.platform === 'win32' ? process.env.COMSPEC : undefined) || '/bin/bash';
     const revision = projectId === null ? null : await this.checkouts.environmentRevision(projectId);
+    const name = `gitspace-${spaceId.slice(0, 8)}-${crypto.randomUUID().slice(0, 8)}`;
     const spec: DaemonStartSpec = {
-      name: `gitspace-${spaceId.slice(0, 8)}-${crypto.randomUUID().slice(0, 8)}`,
+      name,
       application: shell,
       args: [],
       env: {
         ...await workspaceCommandEnvironment({ roots: { workspace: scope.space.rootPath, firstRepository: rootFiles }, revision, projectId, workspaceId: spaceId }),
-        ...deviceId === null ? {} : gitPersonEnvironment({ deviceId }),
+        ...deviceId === null ? {} : { ...gitPersonEnvironment({ deviceId }), ...this.signIns?.pass(spaceId, { kind: 'terminal', name, deviceId }) },
       },
       cwd: scope.space.rootPath,
       pty: true,
