@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { NeedsYouItem } from '@gitspace/protocol/rpc-contract';
+import { RuntimeScriptPromptViewSchema } from '@gitspace/protocol-runtime/secure-input';
 import { SIGN_IN_API_PATH, SignInPageRequestSchema, type SignInPageRequest } from '@gitspace/protocol-runtime/sign-in';
 import { InboxSourcesContext } from './inbox/data.js';
 import type { AccountItem, InboxSources } from './inbox/model.js';
@@ -260,23 +261,27 @@ it('shows what an approved script asks the viewer in this workspace over the com
 
 it('in a line of the Inbox a sign-in is its card, answered there, and a script’s question its field', async () => {
   const signIn: SignIn = { person: { principalId: 'maya', name: 'Maya' }, workspaceId: 'menu', workspace: 'Menu', machine: 'Studio', conversationId: 'main', terminal: null, expiresAt: new Date(Date.now() + 600_000).toISOString(), signsIn: true, ask };
-  const at = new Date().toISOString(), row = { projectId: 'storefront', since: at, updatedAt: at, count: 1 };
-  const sources: InboxSources = { rows: [], directory: null, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: 'maya', managesStorage: false, waits: null, reviews: [], needsYou: { items: [], notices: [], settings: [], unread: [] }, sponsors: new Map() };
-  const line = (item: AccountItem) => act(async () => root.render(<InboxSourcesContext.Provider value={sources}><AccountRow key={item.key} item={item} onOpen={() => {}} /></InboxSourcesContext.Provider>));
-  await line({ key: 'a', kind: 'sign-in', projectId: 'storefront', stale: false, item: { ...row, id: 'a', kind: 'sign-in', signIn } });
+  const at = new Date().toISOString(), row = { projectId: 'storefront', since: at, updatedAt: at, count: 1 }, wanted = { ...row, id: 'a', kind: 'sign-in' as const, signIn };
+  let waiting: NeedsYouItem[] = [];
+  const line = (item: AccountItem) => act(async () => root.render(<InboxSourcesContext.Provider value={{ rows: [], directory: null, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: 'maya', managesStorage: false, waits: null, reviews: [], needsYou: { items: waiting, notices: [], settings: [], unread: [] }, sponsors: new Map() }}><AccountRow key={item.key} item={item} onOpen={() => {}} /></InboxSourcesContext.Provider>));
+  // Answered by a browser on the tool's own computer, it waits no longer.
+  await line({ key: 'a', kind: 'sign-in', projectId: 'storefront', stale: false, item: wanted });
+  expect(text()).toBe('Nothing waits for you at dash.cloudflare.example any more.');
+  waiting = [wanted];
+  await line({ key: 'a', kind: 'sign-in', projectId: 'storefront', stale: false, item: wanted });
   expect(container.querySelector('[data-sign-in-site]')?.textContent).toBe('dash.cloudflare.example');
   reply = { status: 200, body: { status: 'ok', value: { outcome: 'declined' } } };
   await click('Not now');
   await heard(() => text() === 'Not signed in.');
   expect(requests).toEqual([{ op: 'decline', id }]);
-  const asked: unknown[] = [];
+  const asked: unknown[] = [], promptId = 'p'.repeat(43);
   api.handle = async (_input, init) => {
     asked.push(JSON.parse(String(init?.body)));
-    return Response.json({ status: 'ok', value: { state: 'open', script: 'aws-login', n: 1, workspace: 'Menu', machine: 'Studio', expiresAt: signIn.expiresAt, passkey: false, prompt: { name: 'AWS_CODE', label: 'The code from your phone', kind: 'code', answeredBy: 'holder' }, link: null, unlocks: ['AWS'] } });
+    return Response.json({ status: 'ok', value: RuntimeScriptPromptViewSchema.parse({ id: promptId, state: 'open', script: 'aws-login', n: 1, workspace: 'Menu', machine: 'Studio', expiresAt: signIn.expiresAt, passkey: false, prompt: { name: 'AWS_CODE', label: 'The code from your phone', kind: 'code', choices: [] }, link: null, unlocks: ['AWS'] }) });
   };
-  const scriptPrompt = { runId: 'run', step: 0, script: 'aws-login', n: 1, prompt: 'AWS_CODE', label: 'The code from your phone', kind: 'code' as const, workspaceId: 'menu', workspace: 'Menu', url: 'https://riverbend.example/secure-input/made-up/prompt', expiresAt: signIn.expiresAt };
+  const scriptPrompt = { runId: 'run', step: 0, script: 'aws-login', n: 1, prompt: 'AWS_CODE', label: 'The code from your phone', kind: 'code' as const, workspaceId: 'menu', workspace: 'Menu', url: `https://riverbend.example/secure-input/${promptId}/prompt`, expiresAt: signIn.expiresAt };
   await line({ key: 'b', kind: 'script-prompt', projectId: 'storefront', stale: false, item: { ...row, id: 'b', kind: 'script-prompt', scriptPrompt } });
   await heard(() => container.querySelector('input[type=password]') !== null);
-  expect(asked[0]).toEqual({ op: 'promptView', id: 'made-up' });
+  expect(asked[0]).toEqual({ op: 'promptView', id: promptId });
   expect(text()).toContain('Then AWS is unlocked for commands in your turns');
 });
