@@ -93,8 +93,9 @@ export function ImageView({ src, alt, caption }: ImageProps) {
   const { media, error } = useMedia(src, true);
   const pin = useMediaPin(src);
   // An SVG without width and height has no size of its own and would shrink to nothing in the thumbnail's fit-content
-  // frame; a minimum width lets its aspect ratio set the height.
-  return <figure className="flex flex-col gap-1.5 [&_img]:min-w-64">
+  // frame; a minimum width lets its aspect ratio set the height. Any other picture has its own shape, which the marks
+  // on it need.
+  return <figure className={`flex flex-col gap-1.5 ${/\.svg$/iu.test(src) ? '[&_img]:min-w-64' : ''}`}>
     {media?.kind === 'frames' || !media ? <MediaPending label={alt} error={error} /> : <FileImage uri={src} version={pin ?? (media.kind === 'image' ? media.version : undefined)} alt={alt} src={media.url} />}
     <UpdatedSince uri={src} pin={pin} />
     {caption ? <figcaption className="text-caption text-muted-foreground">{caption}</figcaption> : null}
