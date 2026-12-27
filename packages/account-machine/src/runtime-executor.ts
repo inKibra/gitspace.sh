@@ -10,7 +10,7 @@ import { RuntimeGitCheckpointSchema, RuntimeAssignmentSchema, RuntimeAssignments
 import { z } from 'zod';
 import type { CloudRuntimeClient } from './cloud-runtime-client.js';
 import { Database } from 'bun:sqlite';
-import { IncrementalGitSnapshots, UnchangedSnapshots, createGitIntermediateCheckpoint, gitCheckoutUnsyncedWork, gitRefsBeyond, gitTreeChanges, gitTreePatch, readGitCheckpointInputStamp, readGitWorktreeSnapshot, resetGitWorktree, mergeGitBackupIntoWorktree, deleteGitRef, restoreGitIntermediateCheckpoint, applyGitCacheCheckpoint, gitCheckpointIncludes, readGitCacheBase, saveGitCacheBase } from './git-checkpoint.js';
+import { IncrementalGitSnapshots, UnchangedSnapshots, createGitIntermediateCheckpoint, gitCheckoutUnsyncedWork, gitRefsBeyond, gitTreeChanges, gitTreePatch, readGitCheckpointInputStamp, readGitWorktreeSnapshot, resetGitWorktree, mergeGitBackupIntoWorktree, deleteGitRef, restoreGitIntermediateCheckpoint, applyGitCacheCheckpoint, buildAcceptedVersion, gitCheckpointIncludes, readGitCacheBase, sameGitState, saveGitCacheBase } from './git-checkpoint.js';
 import { GitCheckpointError } from './git-command.js';
 import { waitingFiles, waitingName } from './git-waiting-files.js';
 import type { GitIntermediateCheckpoint, GitTreeChange, KeptGitFile } from './git-checkpoint.js';
@@ -321,9 +321,16 @@ export async function createMachineExecutor(options: {
     watchers.get(local.rootPath)?.close();
     watchers.delete(local.rootPath);
   };
+  /** Installs `checkpoint` over `previous`: a version offered by the cloud when `incoming`, else what the cloud made of
+   * `previous`, a snapshot sent from here. That one is not fetched when it only holds what was sent. */
   const install = async (local: LocalAttachment, previous: GitIntermediateCheckpoint, checkpoint: GitIntermediateCheckpoint, incoming = false, signal?: AbortSignal, target: CheckoutRepository = checkpointRepository(local)) => {
     const { root } = target;
-    await options.gitRemote.fetchCheckpoint({ binding: repositoryBindingOf(local, target.repo), repositoryPath: root, checkpointRef: checkpoint.checkpointRef, commit: checkpoint.worktreeCommit, watch: { signal } });
+    const own = !incoming && sameGitState(previous, checkpoint);
+    // Until this install is recorded, the version the snapshot was taken against is the committed one.
+    if (!own || !await buildAcceptedVersion({ repositoryPath: root, previous: committedOf(keyOf(local.attachment, extraRepoId(local, target))), sent: previous, accepted: checkpoint, signal })) {
+      if (own) console.info(JSON.stringify({ event: 'own_version_fetched', attachmentId: local.attachment.attachmentId, repository: target.repo.repoId, commit: checkpoint.worktreeCommit }));
+      await options.gitRemote.fetchCheckpoint({ binding: repositoryBindingOf(local, target.repo), repositoryPath: root, checkpointRef: checkpoint.checkpointRef, commit: checkpoint.worktreeCommit, watch: { signal } });
+    }
     if (incoming && await gitCheckpointIncludes(root, previous, checkpoint)) return false;
     await applyGitCacheCheckpoint({ repositoryPath: root, previous, checkpoint, lfs: await lfs?.read(local, target), keep: files => recordKept(local, target, files), signal });
     return true;
