@@ -19,7 +19,7 @@ import { spaceGitCheckpointRef } from '@gitspace/protocol-workspace';
 import type { LocalAttachment, ExecutorOperationHandler, ExecutorContent, MachineToolOptions } from '@gitspace/runtime-machine';
 import { createArtifactsCredentialHelper } from './artifacts-credential-helper.js';
 import { daemonClientForProject } from '@gitspace/supervisor';
-import { checkoutGitLfs, gitLfsHeldHere, gitLfsPointerFiles, gitLfsRestoreReceipt, hydrateGitLfs, requireGitLfs, type MachineGitLfsAccess } from './git-lfs.js';
+import { checkoutGitLfs, gitLfsHeldHere, gitLfsHeldOf, gitLfsPointerFiles, gitLfsRestoreReceipt, hydrateGitLfs, requireGitLfs, type MachineGitLfsAccess } from './git-lfs.js';
 import { gitWorktreeClock, gitWorktreeEvents, watchGitWorktree, type GitWorktreeClock, type GitWorktreeEvents } from './git-worktree-watch.js';
 import { coalesced } from './coalesced.js';
 import { originCachePath } from './project-lifecycle.js';
@@ -86,7 +86,10 @@ export type WorkspaceIdentity = { projectId: string; workspaceId: string };
 /** Nothing here polls the cloud: `sync` reads the machine's assignments (startup, every relay connection, retries of
  * failed attaches) or, given a workspace, that workspace's (each `assignments` notice naming it, each use of it), and
  * `refreshWorkspace` reads one workspace's cloud version (every `workspace.snapshot` notice). */
-export type MachineExecutorRuntime = { executor: MachineExecutor; journal: ExecutorJournal; sync(workspace?: WorkspaceIdentity): Promise<void>; refreshWorkspace(workspaceId: string): Promise<void>; drainWorkspace(workspaceId: string): Promise<void>; useWorkspace(workspaceId: string): Promise<void>; working(): string[]; idle(): Promise<void>; close(): Promise<void> };
+export type MachineExecutorRuntime = { executor: MachineExecutor; journal: ExecutorJournal; sync(workspace?: WorkspaceIdentity): Promise<void>; refreshWorkspace(workspaceId: string): Promise<void>; drainWorkspace(workspaceId: string): Promise<void>; useWorkspace(workspaceId: string): Promise<void>;
+  /** What would be lost with this machine's disk: changes that could not be sent, large files no commit holds. Null when nothing. */
+  lostWithDisk(): Promise<string | null>;
+  working(): string[]; idle(): Promise<void>; close(): Promise<void> };
 export async function createMachineExecutor(options: {
   environmentRoot: string; machineId: string; cloud: CloudRuntimeClient;
   managedSpaceRoot?: string;
@@ -820,21 +823,23 @@ export async function createMachineExecutor(options: {
       const { changes } = await gitTreeChanges(root, base.worktreeTree, snapshot.worktreeTree, 10_000);
       if (!changes.length && snapshot.headCommit === base.headCommit) {
         await deleteGitRef(root, checkpointRef);
-        return reply(RuntimeSyncMachineDiscardSchema.parse({ discarded: [], backup: null, machineId: options.machineId }));
+        const leftHere = (await gitLfsHeldOf(root, snapshot.worktreeCommit, (snapshot.lfs?.heldBack ?? []).map(file => file.path))).map(path => listedPathOf(repo, path));
+        return reply(RuntimeSyncMachineDiscardSchema.parse({ discarded: [], leftHere, backup: null, machineId: options.machineId }));
       }
       // No upload, no discard.
       await options.gitRemote.publishCheckpoint({ binding, repositoryPath: root, checkpointRef, headCommit: snapshot.headCommit, remoteHead: base.headCommit });
       published = true;
       const backup = { checkpointRef, commit: snapshot.worktreeCommit, base: base.worktreeCommit };
+      let leftHere: string[];
       try {
-        await resetGitWorktree({ repositoryPath: root, current: snapshot, base, lfs: await lfs?.read(local, target), keep: files => recordKept(local, target, files) });
+        leftHere = (await resetGitWorktree({ repositoryPath: root, current: snapshot, base, lfs: await lfs?.read(local, target), keep: files => recordKept(local, target, files) })).map(path => listedPathOf(repo, path));
       } catch (error) {
         // The backup exists in the cloud either way; report it so it is recorded.
         return reply(RuntimeSyncMachineDiscardSchema.parse({ discarded: [], backup, machineId: options.machineId, error: message(error) }));
       }
       // A capture that started while the checkout was being reset may hold part of the discarded changes.
       abandonCapture(key);
-      return reply(RuntimeSyncMachineDiscardSchema.parse({ discarded: inWorkspace(changes), backup, machineId: options.machineId }));
+      return reply(RuntimeSyncMachineDiscardSchema.parse({ discarded: inWorkspace(changes), leftHere, backup, machineId: options.machineId }));
     } finally {
       if (!published) await publication?.releasePublication?.();
       resumeFollowing(local);
@@ -1070,6 +1075,16 @@ export async function createMachineExecutor(options: {
     // Clear any cached "not retired" timestamp so archiving right after detach removes the checkout immediately.
     retireAsked.delete(local.rootPath);
   };
+  /** What of a repository's files, index and HEAD is only on this disk, or null when its last synced version `base` has
+   * it all. A large file nobody committed is in no version, which names it. */
+  const onlyIn = async (local: LocalAttachment, target: CheckoutRepository, base: GitIntermediateCheckpoint): Promise<string | null> => {
+    if (snapshotRow(keyOf(local.attachment, extraRepoId(local, target)))?.pending) return 'a capture of it was never confirmed';
+    const current = await readGitWorktreeSnapshot(target.root, local.attachment.workspaceId, base);
+    if (current.headCommit !== base.headCommit || current.branch !== base.branch) return 'its HEAD differs from its last synced version';
+    if (current.indexTree !== base.indexTree || current.worktreeTree !== base.worktreeTree) return 'it has changes that never synced';
+    const held = await gitLfsHeldOf(target.root, current.worktreeCommit, (current.lfs?.heldBack ?? []).map(file => file.path));
+    return held.length ? `large files in it are in no commit: ${held.slice(0, 5).join(', ')}${held.length > 5 ? ` and ${held.length - 5} more` : ''}` : null;
+  };
   /** Why a released checkout stays on disk, or null when everything in each of its repositories reached the cloud: its
    * HEAD, branch, index and files equal its last synced version, no capture of it is unconfirmed, no stash exists, and
    * every local branch is contained in HEAD or in its pushed remote branch (`gitRefsBeyond`). `workspace/dematerialize`
@@ -1087,13 +1102,10 @@ export async function createMachineExecutor(options: {
     if (await stat(join(checkpointRepository(local).root, '.gitspace', 'lifecycle', 'workspace', 'dematerialize')).then(() => true, () => false)
       && !await options.lifecycleRetired(local)) return 'it declares workspace/dematerialize scripts';
     for (const target of targets) {
-      const key = keyOf(local.attachment, extraRepoId(local, target));
-      if (snapshotRow(key)?.pending) return `${named(target)}a capture of it was never confirmed`;
-      const base = committedOf(key);
+      const base = committedOf(keyOf(local.attachment, extraRepoId(local, target)));
       if (!base) return `${named(target)}nothing in it ever synced`;
-      const current = await readGitWorktreeSnapshot(target.root, local.attachment.workspaceId, base);
-      if (current.headCommit !== base.headCommit || current.branch !== base.branch) return `${named(target)}its HEAD differs from its last synced version`;
-      if (current.indexTree !== base.indexTree || current.worktreeTree !== base.worktreeTree) return `${named(target)}it has changes that never synced`;
+      const only = await onlyIn(local, target, base);
+      if (only) return `${named(target)}${only}`;
       const refs = await gitRefsBeyond(target.root, base.headCommit);
       if (refs.length) return `${named(target)}${refs.join(', ')} hold commits that never synced`;
       if ((await waitingFiles(target.root)).length) return `${named(target)}files in it wait for a person to send them`;
@@ -1525,6 +1537,19 @@ export async function createMachineExecutor(options: {
   // The startup catch-up: assignments, and through them every ready checkout's cloud version.
   void sync().catch(error => console.error('[runtime-attachments]', message(error)));
   return { executor, journal, sync, refreshWorkspace,
+    lostWithDisk: async () => {
+      const checkouts = new Map(journal.attachments().map(local => [local.rootPath, local])), named: string[] = [];
+      for (const [root, local] of checkouts) {
+        if (!await stat(root).then(() => true, () => false)) continue;
+        for (const target of checkpointRepositories(local)) {
+          // A checkout that never got as far as a version holds nothing of anybody's.
+          const base = committedOf(keyOf(local.attachment, extraRepoId(local, target)));
+          const only = base && await onlyIn(local, target, base);
+          if (only) named.push(`${target.root === root ? '' : `${target.repo.path} in `}workspace ${local.attachment.workspaceId}: ${only}`);
+        }
+      }
+      return named.length ? `This machine has work that is nowhere else. ${named.join('; ')}` : null;
+    },
     /** The workspaces whose checkout is being worked on now: attached, or synced or released. */
     working: () => [...lanes.values()].map(lane => lane.workspaceId),
     /** Settles once no checkout is being worked on, work started meanwhile included. */

@@ -335,7 +335,8 @@ export async function startMachineRuntime() {
   let preparingReplacement = !startupCommitted;
   let activeRpcRequests = 0;
   let replacementControl: Promise<unknown> = Promise.resolve();
-  /** Stops local work and pushes the machine's changes; the cloud store then holds everything a successor needs. */
+  /** Stops local work and pushes the machine's changes; the cloud store then holds everything a successor needs. Refused
+   * while something is only on this disk. */
   const prepareReplacement = async () => {
     preparingReplacement = true;
     await executorRuntime?.executor.settle(CALLS_SETTLE_MS);
@@ -344,6 +345,8 @@ export async function startMachineRuntime() {
     await projectCopies.stop();
     await serviceManager.dispose();
     await executorRuntime?.sync();
+    const lost = await executorRuntime?.lostWithDisk();
+    if (lost) throw new Error(lost);
     return { prepared: true, machineId };
   };
   const cancelReplacement = async () => {

@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
+import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { machine, run, workspace, type Machine } from './sync-machines.js';
@@ -153,4 +154,105 @@ test('a large file nobody committed is named by the command, the sync state and 
   await commit(mina, 'Signs and films');
   expect(await mina.bash()).toBe('done');
   expect(await known(mina)).toEqual([[], [], undefined]);
+}, 60_000);
+
+/** What Git says of the large files here: ` M` changed, `M ` staged, `??` new. */
+const inGit = (item: Machine) => run(item.checkout, 'status', '--porcelain', '--untracked-files=all', '--no-renames', '--', 'art');
+
+for (const what of ['new', 'changed', 'staged', 'new and staged', 'changed back to an earlier version'] as const) test(`discarding leaves a large file nobody committed (${what}) as it is and names it, and so does restoring the backup`, async () => {
+  const fresh = what.startsWith('new'), { mina, everywhere, holds } = await shop(fresh ? undefined : 'at first');
+  if (!fresh) { await mina.write(SIGN, 'by day'); await commit(mina, 'By day'); await mina.bash(); }
+  const hers = what === 'changed back to an earlier version' ? 'at first' : 'by night, lit';
+  await mina.write(SIGN, hers); await mina.write('menu.txt', 'cake\n');
+  if (what.endsWith('staged')) await run(mina.checkout, 'add', SIGN);
+  const before = await inGit(mina), { backup, leftHere } = await mina.discard();
+  expect([await mina.read('menu.txt'), await holds(mina), await inGit(mina), leftHere]).toEqual(['bread\n', hers, before, [SIGN]]);
+  if (!backup) throw new Error('Nothing was backed up');
+  expect(await mina.restore(backup)).toEqual([]);
+  expect([await mina.read('menu.txt'), await holds(mina), await inGit(mina)]).toEqual(['cake\n', hers, before]);
+  await mina.bash(); await commit(mina, 'Lit'); await mina.bash();
+  expect(await everywhere()).toEqual(all(hers));
+}, 60_000);
+
+test('a large file renamed and changed, and committed by nobody, stays under its new name; what the backup has of it comes back with it', async () => {
+  const { mina, holds } = await shop('by day'), both = async () => [await holds(mina), await holds(mina, 'art/front.psd')];
+  await run(mina.checkout, 'mv', SIGN, 'art/front.psd'); await mina.write('art/front.psd', 'by night, lit');
+  const { backup, leftHere } = await mina.discard();
+  expect([...await both(), leftHere]).toEqual(['by day', 'by night, lit', ['art/front.psd']]);
+  if (!backup) throw new Error('Nothing was backed up');
+  await mina.restore(backup);
+  expect(await both()).toEqual([null, 'by night, lit']);
+}, 60_000);
+
+test('a commit nobody received goes into the backup with its large file, and a later change of that file stays', async () => {
+  const { mina, holds } = await shop('by day');
+  await mina.write(SIGN, 'by night'); await commit(mina, 'Night'); await mina.write(SIGN, 'by night, lit');
+  const { backup, leftHere } = await mina.discard();
+  expect([await holds(mina), leftHere, await run(mina.checkout, 'log', '-1', '--format=%s')]).toEqual(['by night, lit', [SIGN], 'A sign']);
+  if (!backup) throw new Error('Nothing was backed up');
+  // The backup has another version of the file: hers stays, and is said to be in conflict.
+  expect(await mina.restore(backup)).toEqual([SIGN]);
+  expect(await holds(mina)).toBe('by night, lit');
+  await mina.write(SIGN, 'by day');
+  expect(await mina.restore(backup)).toEqual([]);
+  expect(await holds(mina)).toBe('by night');
+}, 60_000);
+
+test('a large file that was deleted comes back with a discard, and is deleted again when the backup is restored', async () => {
+  const { mina, holds } = await shop('by day');
+  await rm(join(mina.checkout, SIGN));
+  const { backup, leftHere } = await mina.discard();
+  expect([await holds(mina), leftHere]).toEqual(['by day', []]);
+  if (!backup) throw new Error('Nothing was backed up');
+  await mina.restore(backup);
+  expect(await holds(mina)).toBeNull();
+}, 60_000);
+
+test('discarding in the first of two repositories leaves the large files of both', async () => {
+  const space = await workspace({ '.gitattributes': '*.psd filter=lfs diff=lfs merge=lfs -text\n', 'menu.txt': 'bread\n' }, { clouds: 2 });
+  const mina = await machine(space.root, 'mina', space.clouds);
+  cleanups.push(async () => { await mina.stop().catch(() => undefined); await space.close(); });
+  for (const folder of ['app', 'lib']) { await mina.write(`${folder}/${SIGN}`, folder); await mina.write(`${folder}/menu.txt`, 'cake\n'); }
+  const holds = () => Promise.all(['app', 'lib'].flatMap(folder => [mina.read(`${folder}/${SIGN}`), mina.read(`${folder}/menu.txt`)]));
+  const { backup, leftHere } = await mina.discard();
+  expect([await holds(), leftHere]).toEqual([['app', 'bread\n', 'lib', 'cake\n'], [`app/${SIGN}`]]);
+  if (!backup) throw new Error('Nothing was backed up');
+  await mina.restore(backup);
+  expect(await holds()).toEqual(['app', 'cake\n', 'lib', 'cake\n']);
+}, 60_000);
+
+for (const what of ['new', 'changed', 'staged'] as const) test(`a ${what} large file nobody committed keeps its machine from being stopped, and a machine without a record of the folder from taking it over`, async () => {
+  const { mina, theo, holds } = await shop(what === 'new' ? undefined : 'by day');
+  expect(await mina.lost()).toBeNull();
+  await mina.write(SIGN, 'by night, lit');
+  if (what === 'staged') await run(mina.checkout, 'add', SIGN);
+  await mina.bash();
+  expect(await mina.lost()).toBe(`This machine has work that is nowhere else. workspace workspace: large files in it are in no commit: ${SIGN}`);
+  await mina.forget();
+  // The cloud has a newer version by then: taking it over the folder's files would replace hers.
+  await theo.refresh(); await theo.write('menu.txt', 'buns\n'); await commit(theo, 'Buns'); await theo.bash();
+  await mina.start();
+  expect([mina.failure(), await holds(mina)]).toEqual([`The checkout at ${mina.checkout} has large files that are in no commit: ${SIGN}; move it aside to attach`, 'by night, lit']);
+}, 60_000);
+
+test('a change the cloud did not take keeps its machine from being stopped until it is sent', async () => {
+  const { mina } = await shop();
+  await mina.write('menu.txt', 'cake\n'); mina.faults.refused = new Error('The account is busy');
+  await mina.refresh();
+  expect(await mina.lost()).toBe('This machine has work that is nowhere else. workspace workspace: a capture of it was never confirmed');
+  mina.faults.refused = null; await mina.bash();
+  expect(await mina.lost()).toBeNull();
+}, 60_000);
+
+for (const what of ['new', 'changed', 'staged'] as const) test(`archiving a workspace keeps the folder with a ${what} large file nobody committed, and removes one that has none`, async () => {
+  const { mina, theo, holds } = await shop(what === 'new' ? undefined : 'by day');
+  await mina.write(SIGN, 'by night, lit');
+  if (what === 'staged') await run(mina.checkout, 'add', SIGN);
+  await mina.bash();
+  expect(await mina.archive()).toBe(`kept ${mina.checkout}: large files in it are in no commit: ${SIGN}`);
+  expect(await holds(mina)).toBe('by night, lit');
+  // Theo's has nothing of its own, though the version names hers.
+  await theo.refresh();
+  expect(await theo.archive()).toBe(`retired ${theo.checkout}`);
+  expect(existsSync(theo.checkout)).toBe(false);
 }, 60_000);

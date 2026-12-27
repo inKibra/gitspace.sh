@@ -150,9 +150,9 @@ export const RuntimeSyncArgumentsSchema = z.discriminatedUnion('method', [
   RuntimeDispatchSelectionSchema.pick({ on: true }).extend({ method: z.literal('status').describe('Unsent machine changes, cloud changes not yet on the machine, conflicts and the last sync.') }),
   RuntimeDispatchSelectionSchema.pick({ on: true }).extend({ method: z.literal('now').describe('Send the machine\'s changes now, and apply the cloud changes it lacks.') }),
   RuntimeDispatchSelectionSchema.pick({ on: true }).extend({ method: z.literal('diff').describe('Changed paths, or one file\'s patch.'), path: path.optional().describe('File whose patch to show.') }),
-  RuntimeDispatchSelectionSchema.pick({ on: true }).extend({ method: z.literal('discard').describe('Back up the machine\'s unsent changes, then reset it to the cloud version.'), reason: z.string().trim().min(1).max(500).optional().describe('Why, recorded with the backup.') }),
+  RuntimeDispatchSelectionSchema.pick({ on: true }).extend({ method: z.literal('discard').describe('Back up the machine\'s unsent changes, then reset it to the cloud version. Large files (Git LFS) nobody committed are in no backup: they stay as they are, listed in leftHere.'), reason: z.string().trim().min(1).max(500).optional().describe('Why, recorded with the backup.') }),
   z.object({ method: z.literal('backups').describe('List the backups of discarded and conflicted changes.') }),
-  RuntimeDispatchSelectionSchema.pick({ on: true }).extend({ method: z.literal('restore').describe('Put a backup\'s files back on the machine as unsent changes.'), ref: path.describe('The backup to restore, from backups.') }),
+  RuntimeDispatchSelectionSchema.pick({ on: true }).extend({ method: z.literal('restore').describe('Put a backup\'s files back on the machine as unsent changes. A large file (Git LFS) changed there and not committed stays as it is.'), ref: path.describe('The backup to restore, from backups.') }),
   z.object({ method: z.literal('resolve').describe('Settle one conflicted path.'), path: path.describe('The conflicted path.'), keep: z.enum(['cloud', 'machine']).describe('Version to keep; the other is backed up first.') }),
 ]);
 const commitId = z.string().regex(/^[0-9a-f]{40}$/u);
@@ -176,7 +176,11 @@ export const RuntimeSyncMachineStatusSchema = z.object({
 export const RuntimeSyncMachineDiffSchema = z.object({ base: commitId.nullable(), unsent: z.array(RuntimeSyncChangeSchema), unsentTruncated: z.boolean(), patch: z.string().nullable() });
 /** A backup holds `commit`; restoring re-applies its changes since `base` onto the current files. */
 export const RuntimeSyncBackupSchema = z.object({ checkpointRef: path, commit: commitId, base: commitId });
-export const RuntimeSyncMachineDiscardSchema = z.object({ discarded: z.array(RuntimeSyncChangeSchema), backup: RuntimeSyncBackupSchema.nullable(), machineId: path, error: z.string().optional() });
+export const RuntimeSyncMachineDiscardSchema = z.object({
+  discarded: z.array(RuntimeSyncChangeSchema), backup: RuntimeSyncBackupSchema.nullable(), machineId: path, error: z.string().optional(),
+  /** Large files made or changed there that no commit holds: no backup has them, and they stay as they are. */
+  leftHere: z.array(path).optional(),
+});
 export const RuntimeSyncMachineCaptureSchema = z.object({ version: commitId.nullable(), conflicts: z.array(path) });
 export const RuntimeSyncMachineRestoreSchema = RuntimeSyncMachineCaptureSchema.extend({ restored: z.array(RuntimeSyncChangeSchema), mergeConflicts: z.array(path) });
 /** What a person runs from the Environment tab's sync line, through the same `sync` operations an agent calls. */
