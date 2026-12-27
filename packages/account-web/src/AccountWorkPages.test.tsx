@@ -14,7 +14,7 @@ import { Toasts } from './toasts.js';
 import { MachineRefusalsContext } from './machine-refusals.js';
 import { ProjectPermissionContext } from './project-permission.js';
 import { workspaceStatuses } from './workspace-statuses.js';
-import { emptyWorkspaceStatus } from '@gitspace/protocol-workspace';
+import { emptyWorkspaceStatus, type StackRestack } from '@gitspace/protocol-workspace';
 const rpc = vi.hoisted(() => ({
   updateBase: vi.fn(), refresh: vi.fn(), checkInterval: vi.fn(async () => ({ status: 'ok', value: { interval: 'daily' } })), setAutoUpdateBase: vi.fn(async ({ enabled }: { enabled: boolean }) => ({ status: 'ok', value: { enabled } })),
   projectAccess: vi.fn<() => Promise<unknown>>(async () => ({ status: 'ok', value: { state: 'ready' } })), seed: vi.fn(), seedOperation: vi.fn(), branches: vi.fn(), retry: vi.fn(), dismiss: vi.fn(),
@@ -125,6 +125,24 @@ it('keeps the cloud workspace navigable after a cache-release failure and fences
   expect(container.querySelector<HTMLButtonElement>('[aria-label="Archive beta-release"]')?.disabled).toBe(false);
   await click('Open beta-release');
   expect(onOpenWorkspace).toHaveBeenCalledExactlyOnceWith('beta', 'beta-release');
+});
+
+it('says what an archive leaves on which computer, with an Undo, and only why when it fails', async () => {
+  const stays = 'art/sign.psd is in no commit and stays on Darktop.', ended = Promise.withResolvers<StackRestack>(), undo = vi.fn(async (): Promise<StackRestack> => ({ moved: [], kept: [] }));
+  const pills = () => [...document.body.querySelectorAll('[data-stack-toast]')].map((pill) => pill.textContent);
+  await render({ onArchiveWorkspace: async () => ({ stays, done: ended.promise, undo }) });
+  await click('Archive beta-release');
+  expect(pills()).toEqual(['Archiving beta-release…UndoDismiss']);
+  await act(async () => ended.resolve({ moved: [], kept: [] }));
+  expect(pills()).toEqual([`beta-release archived. ${stays}UndoDismiss`]);
+  await act(async () => { document.body.querySelector<HTMLButtonElement>('[data-stack-toast] button')?.click(); });
+  expect(undo).toHaveBeenCalledOnce();
+  expect(pills().at(-1)).toBe('beta-release restoredDismiss');
+
+  await render({ onArchiveWorkspace: async () => ({ stays, done: Promise.reject(new Error('Its runtime did not stop')), undo }) });
+  await click('Archive beta-release');
+  expect(pills().filter((pill) => pill?.startsWith('Archiving'))).toEqual([]);
+  expect(pills().at(-1)).toContain('Its runtime did not stop');
 });
 
 it('releases a workspace’s machines only for who holds it', async () => {
@@ -317,7 +335,7 @@ it('deletes a project from its dialog, which names the workspaces deleted with i
 it('checks the origin, updates the base and retries a failed update in project Settings through the machine that alone reads the repository', async () => {
   const head = 'c'.repeat(40);
   const bridged: ProjectLifecycleView = { ...projects[0]!, repositoryReference: 'https://github.com/acme/vault.git', remote: { head, checkedAt: '2026-10-17T12:00:00.000Z', behind: true } };
-  const failed: CloudProjectOperation = { id: crypto.randomUUID(), projectId: 'alpha', workspaceId: null, kind: 'project.updateBase', state: 'failed', steps: [], error: 'Git discovery failed (401)', summary: 'main from origin', dismissedAt: null, restack: null, revision: 1, createdBy: 'account', createdAt: stamp, updatedAt: stamp };
+  const failed: CloudProjectOperation = { id: crypto.randomUUID(), projectId: 'alpha', workspaceId: null, kind: 'project.updateBase', state: 'failed', steps: [], error: 'Git discovery failed (401)', summary: 'main from origin', dismissedAt: null, restack: null, stays: null, revision: 1, createdBy: 'account', createdAt: stamp, updatedAt: stamp };
   const access = { state: 'needs-app', repository: 'acme/vault', organization: 'acme', appName: null, bridge: { machineId: 'laptop', label: 'Laptop', online: true }, branches: ['main', 'feature/alpha-work'], awaitsCopy: false };
   rpc.repositoryAccess.mockResolvedValue(reach(bridged.repositoryReference, access));
   const copied = { baseBranch: 'main', previous: 'b'.repeat(40), commit: head };

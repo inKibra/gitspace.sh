@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { RuntimeSnapshotSchema, type RuntimeKeptFiles, type RuntimeOnlyHereFiles, type RuntimeOutOfStep, type RuntimeSnapshot, type RuntimeWaitingFiles } from '@gitspace/protocol-runtime';
+import { RuntimeMachineIdSchema, RuntimeSnapshotSchema, type RuntimeKeptFiles, type RuntimeOnlyHereFiles, type RuntimeOutOfStep, type RuntimeSnapshot, type RuntimeWaitingFiles } from '@gitspace/protocol-runtime';
 import { RuntimeGitCheckpointSchema } from '@gitspace/protocol-runtime/workspace-controls';
 import { browserOriginHash, emptyLifecycleState, executionHash, projectEnvironmentState, type LifecycleState } from '@gitspace/protocol-environment';
 import { emptyWorkspaceStatus } from '@gitspace/protocol-workspace';
@@ -176,6 +176,17 @@ it('names the large files that are only on a machine, on its card, also while it
   expect(said('Lab')?.textContent).toBe('1 large file is only on Lab until it is committed. Everybody else has there what was last committed, or nothing.art/sign.psd');
   expect(said('MacBook Pro')?.textContent).toBe('3 large files are only on MacBook Pro until they are committed. Everybody else has there what was last committed, or nothing.film/a.psdfilm/b.psdand 1 more');
   expect(said('Sandbox')).toBeNull();
+});
+
+it('says where the large files are that stayed on a computer the workspace has left, until it is used there again', async () => {
+  const now = snapshot([{ id: 'lab' }]), [lab] = now.attachments;
+  if (!lab) throw new Error('Lab is not attached');
+  const left = (machineId: string, generation: number, state: 'detached' | 'ready', files: string[]) => ({ ...lab, attachmentId: `${machineId}-${generation}`, machineId: RuntimeMachineIdSchema.parse(machineId), generation, state, cache: { state: 'live' as const, platform: 'darwin', lastSyncAt: stamp, setup: [], unsent: 0, syncProblem: null, onlyHere: { files, more: 0, folder: '~/gitspace/spaces/bakery/work' } } });
+  const said = () => document.querySelector('[aria-label="Files on other computers"]')?.textContent ?? null;
+  await render({ ...now, attachments: [left('mbp', 0, 'detached', ['old.psd']), left('mbp', 1, 'detached', ['art/sign.psd']), lab] });
+  expect(said()).toBe('art/sign.psd is in no commit and stays on MacBook Pro, in ~/gitspace/spaces/bakery/work.');
+  await render({ ...now, attachments: [left('mbp', 1, 'detached', ['art/sign.psd']), left('mbp', 3, 'ready', ['art/sign.psd']), lab] });
+  expect(said()).toBeNull();
 });
 
 it('lists the named setup steps with approvals and interactive scripts', async () => {

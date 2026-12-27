@@ -242,6 +242,7 @@ interface OperationRow extends Record<string, SqlStorageValue> {
   dismissed_at: string | null;
   /** What it changed in the stacks (`StackRestack` JSON); null for none recorded. */
   restack_json: string | null;
+  stays: string | null;
   revision: number;
   created_by: string;
   created_at: string;
@@ -431,6 +432,7 @@ function projectOperation(row: OperationRow): CloudProjectOperation {
     summary: row.summary,
     dismissedAt: row.dismissed_at,
     restack: row.restack_json === null ? null : StackRestackSchema.parse(JSON.parse(row.restack_json)),
+    stays: row.stays,
     revision: row.revision,
     createdBy: row.created_by,
     createdAt: row.created_at,
@@ -1324,6 +1326,12 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
 
   private handleOf(workspaceId: string, projectId: string): WorkspaceHandle {
     return { workspaceId, projectId, holders: this.handleHolders(workspaceId), requests: this.handleRequests(workspaceId) };
+  }
+
+  /** Those of `ids` the team still has: each one's name, project, state and who holds it, oldest holder first. */
+  async namedWorkspaces(ids: readonly string[]): Promise<Array<{ id: string; projectId: string; name: string; archived: boolean; holders: string[] }>> {
+    return (await this.directorySnapshot()).workspaces.filter(workspace => ids.includes(workspace.id))
+      .map(({ id, projectId, name, lifecycle }) => ({ id, projectId, name, archived: lifecycle === 'archived', holders: this.handleHolders(id).map(({ principalId }) => principalId) }));
   }
 
   /** Who holds a workspace's handle and its open requests; null for a workspace the directory does not place or one in
@@ -2290,7 +2298,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
       // One-time: operations no longer record target machines, a claim token or a lease.
       const operationColumns = this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(operations)').toArray().map(column => column.name);
       for (const column of ['target_machines_json', 'claim_token', 'lease_expires_at']) if (operationColumns.includes(column)) this.ctx.storage.sql.exec(`ALTER TABLE operations DROP COLUMN ${column}`);
-      for (const column of ['input_json', 'summary', 'dismissed_at', 'restack_json']) if (!operationColumns.includes(column)) this.ctx.storage.sql.exec(`ALTER TABLE operations ADD COLUMN ${column} TEXT`);
+      for (const column of ['input_json', 'summary', 'dismissed_at', 'restack_json', 'stays']) if (!operationColumns.includes(column)) this.ctx.storage.sql.exec(`ALTER TABLE operations ADD COLUMN ${column} TEXT`);
       // Conversation numbers belong to a space. Older authorities enforced a
       // project-wide UNIQUE column, whose SQLite autoindex cannot be dropped.
       const sessionIndexes = this.ctx.storage.sql.exec<{ name: string; unique: number }>('PRAGMA index_list(canonical_sessions)').toArray();
@@ -3334,14 +3342,14 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
 
   /** Records an operation that runs in the background with `request`, and wakes the alarm that runs it: the caller's
    * request returns with it queued. */
-  async queueOperation(input: { projectId: string; workspaceId: string | null; kind: string; steps: Array<{ id: string; label: string }>; summary: string | null; request: unknown; createdBy: string }): Promise<CloudProjectOperation> {
+  async queueOperation(input: { projectId: string; workspaceId: string | null; kind: string; steps: Array<{ id: string; label: string }>; summary: string | null; stays?: string | null; request: unknown; createdBy: string }): Promise<CloudProjectOperation> {
     const operation = this.commit('operation', input.workspaceId, () => {
       const now = new Date().toISOString();
       const id = crypto.randomUUID();
       const steps: CloudProjectOperation['steps'] = input.steps.map(step => ({ ...step, state: 'queued', message: null, updatedAt: now }));
       this.ctx.storage.sql.exec(
-        'INSERT INTO operations(operation_id,project_id,workspace_id,kind,state,steps_json,error,input_json,summary,revision,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
-        id, input.projectId, input.workspaceId, input.kind, 'queued', JSON.stringify(steps), null, JSON.stringify(input.request ?? null), input.summary, 1, input.createdBy, now, now,
+        'INSERT INTO operations(operation_id,project_id,workspace_id,kind,state,steps_json,error,input_json,summary,stays,revision,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        id, input.projectId, input.workspaceId, input.kind, 'queued', JSON.stringify(steps), null, JSON.stringify(input.request ?? null), input.summary, input.stays ?? null, 1, input.createdBy, now, now,
       );
       return this.getOperation(id);
     });

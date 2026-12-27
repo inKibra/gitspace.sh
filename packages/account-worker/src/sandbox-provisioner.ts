@@ -1,6 +1,6 @@
 import type { FleetMachineDefinition } from './fleet-catalog.js';
 import { hostCompute } from './host.js';
-import { MachineDiscardRequired, machineDiscardRequiredSchema, machineReplacementPreparedSchema, type MachineDiscardConfirmation, type MachineDiscardScope } from '@gitspace/protocol/machine-discard';
+import { MachineDiscardRequired, machineDiscardRequiredSchema, MachineHoldsWork, machineHoldsWorkSchema, machineReplacementPreparedSchema, type MachineDiscardConfirmation, type MachineDiscardScope } from '@gitspace/protocol/machine-discard';
 import { z } from 'zod';
 
 export interface SandboxProvisionerService { fetch(request: Request): Promise<Response> }
@@ -42,6 +42,8 @@ export async function callProvider(service: SandboxProvisionerService, action: S
 function providerFailure(error: unknown, fallback: string): Error {
   const discard = machineDiscardRequiredSchema.safeParse(error);
   if (discard.success) return new MachineDiscardRequired(discard.data);
+  const holds = machineHoldsWorkSchema.safeParse(error);
+  if (holds.success) return new MachineHoldsWork(holds.data);
   if (typeof error === 'string') return new Error(error);
   if (error && typeof error === 'object' && 'message' in error && typeof error.message === 'string') return new Error(error.message);
   return new Error(fallback);

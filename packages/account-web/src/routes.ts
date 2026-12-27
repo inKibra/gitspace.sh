@@ -470,7 +470,7 @@ export function withoutWorkspaceLink(url: URL): URL {
 
 /** The address of a project's agent view: one of its workspaces, or the project agent's when `workspaceId` is null; with
  * `route` `board`, beside the board. */
-function inspectionUrl(projectId: string, workspaceId: string | null, route: 'agent' | 'board' = 'agent'): URL {
+export function inspectionUrl(projectId: string, workspaceId: string | null, route: 'agent' | 'board' = 'agent'): URL {
   const url = withoutWorkspaceLink(new URL(window.location.href));
   url.searchParams.set('project', projectId);
   if (workspaceId) url.searchParams.set('workspace', workspaceId);

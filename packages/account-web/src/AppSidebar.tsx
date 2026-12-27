@@ -47,7 +47,7 @@ import { ACCENT, DOWNSTREAM_TONE, GroupHeading, HeadTag, LabelText, PhaseTag, Pr
 import type { ProjectGraph } from './sidebar/project-graph.js';
 import { baseResetPosition, stackPosition } from './sidebar/StackChain.js';
 import { headRefusal, phaseRefusal, pickRefusal, type PickKind } from './sidebar/stack-rules.js';
-import { StackToasts, useStackToast } from './sidebar/stack-toast.js';
+import { StackToasts, useStackToast, type StackToastApi } from './sidebar/stack-toast.js';
 import { usePaneActive } from './pane.js';
 import { FilterBar, ProjectFilter } from './sidebar/FilterBar.js';
 import { listEntries, matches, readCollapsedGroups, readCollapsedStacks, relationsOf, restackItems, rowItem, runsOf, STATE_COLOR, storeCollapsedGroups, storeCollapsedStacks, type RowItem, type SidebarFilter, type SidebarGroupBy } from './sidebar/rows.js';
@@ -197,7 +197,8 @@ export const AccountSidebarContext = createContext<Dispatch<SetStateAction<AppSi
 /** An archive the sidebar reports. `done` settles when its operation ends, to what it moved in the stacks (rejected
  * when it failed); `undo` restores the workspace and puts back the moves nobody changed since, waiting for the archive
  * first, and settles when that restore ends, to what it put back and what it left. */
-export interface SidebarArchive { done: Promise<StackRestack>; undo(): Promise<StackRestack> }
+/** `stays`: the files that stay on computers because no commit holds them, and where, as the pill says it; null for none. */
+export interface SidebarArchive { stays: string | null; done: Promise<StackRestack>; undo(): Promise<StackRestack> }
 
 export interface AppSidebarProps {
   view: ProductRoute;
@@ -414,6 +415,19 @@ function archivedText(name: string, moved: readonly StackMove[], open: readonly 
 function restoredText(name: string, restack: StackRestack): string {
   if (restack.kept.length) return `${name} restored. Not put back: ${restack.kept.map((kept) => kept.reason).join('; ')}.`;
   return restack.moved.length ? `${name} restored, its stack put back` : `${name} restored`;
+}
+
+/** Reports an archive on the pill: that it started, with its Undo, then what it did (`said`, of the moves it made in the
+ * stacks) and which files stay on computers. A line that names files stands until it is closed. */
+export function reportArchive(toast: StackToastApi, name: string, archive: SidebarArchive, said: (moved: readonly StackMove[]) => string): void {
+  const revise = toast.applied(`Archiving ${name}…`, async () => restoredText(name, await archive.undo()), archive.stays !== null);
+  void archive.done.then(({ moved }) => {
+    const text = said(moved);
+    revise(archive.stays === null ? text : `${text}${text.endsWith('.') ? '' : '.'} ${archive.stays}`);
+  }, (failure: unknown) => {
+    revise(null);
+    toast.refused(failure, 'Archive workspace');
+  });
 }
 
 /** What the pill says once a head left its stack ("Billing export left its stack. Invoices is the head now; Ledger is
@@ -991,8 +1005,7 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
     const name = project?.workspaces.find((workspace) => workspace.id === spaceId)?.name ?? spaceId;
     const open = (project?.workspaces ?? []).filter((workspace) => !workspace.closedAt && workspace.id !== spaceId)
       .map((workspace) => ({ id: workspace.id, name: workspace.name, stackedOn: project?.graph?.relations[workspace.id]?.stackedOn ?? null }));
-    const revise = toast.applied(`Archiving ${name}…`, async () => restoredText(name, await started.undo()));
-    void started.done.then((restack) => revise(archivedText(name, restack.moved, open)), (failure: unknown) => toast.refused(failure, 'Archive workspace'));
+    reportArchive(toast, name, started, (moved) => archivedText(name, moved, open));
   } : undefined;
   const done = (): void => {
     if (!mode || !source || mode.kind === 'stack' || mode.kind === 'head') return;
@@ -1093,11 +1106,12 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
     const archived = started.filter((_, index) => ended[index]?.status === 'fulfilled');
     const missed = failed.length ? `Not archived: ${failed.join(', ')}` : '';
     if (!archived.length) { toast.refused(new Error(missed), 'Archive workspaces'); return; }
-    toast.applied(`${archived.length} archived${missed ? `. ${missed}` : ''}`, async () => {
+    const leaving = archived.filter(({ archive }) => archive.stays !== null).map(({ name }) => name);
+    toast.applied([`${archived.length} archived`, ...missed ? [missed] : [], ...leaving.length ? [`Files in no commit stay on computers: ${leaving.join(', ')}`] : []].join('. '), async () => {
       const kept: string[] = [];
       for (const { name, archive } of archived) await archive.undo().catch(() => { kept.push(name); });
       return kept.length ? `${archived.length - kept.length} restored. Still archived: ${kept.join(', ')}.` : `${archived.length} restored`;
-    });
+    }, leaving.length > 0);
   } : null;
   const filters = <FilterBar projects={active} items={items} everyItem={everyItem} filter={filter} onFilter={setFilter} groupBy={groupBy} onGroupBy={chooseGroupBy} picked={pickedIds} onPick={pick} inline={columns} resting={mode !== null} />;
   const boardMove = move ? (item: RowItem, phase: WorkspaceView['phase']): void => {

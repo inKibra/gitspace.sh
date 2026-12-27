@@ -104,6 +104,15 @@ it('says that a computer whose setup waited for an answer was removed', async ()
   expect(window.location.search).not.toContain('do=');
 });
 
+it('asks about destroying the machine a row of Needs you names, and changes nothing by itself', async () => {
+  const destroy = vi.fn(noop);
+  window.history.replaceState(null, '', '/settings?page=machines&item=cloud-a&do=destroy');
+  await render({ machines: [cloud('cloud-a', 'Crumb cloud')], onDestroyMachine: destroy });
+  expect(dialog()?.textContent).toContain('Destroy Crumb cloud?');
+  expect(destroy).not.toHaveBeenCalled();
+  expect(window.location.search).not.toContain('do=');
+});
+
 it('lists every machine for Owners and Admins under Team, with whose it is, and only their own under You', async () => {
   for (const accountRole of ['owner', 'admin'] satisfies AccountRole[]) {
     await render({ machineViewer: { principalId: 'maya', accountRole } });
