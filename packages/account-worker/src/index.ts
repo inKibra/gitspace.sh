@@ -55,7 +55,7 @@ import { handleMcpRequest } from './mcp-server.js';
 import { buildOpenIdConfiguration, type SpaceApiAsker, type VerifiedOidcCaller } from './space-api.js';
 import type { CodemodeJson } from '@gitspace/protocol/codemode-unit';
 import { z } from 'zod';
-import { fetchInternalService, isHostedServiceHostname, isWorkspaceServiceHostname, machineService, NO_SUCH_SERVICE, visibleService } from './service-access.js';
+import { fetchInternalService, isHostedServiceHostname, isWorkspaceServiceHostname, machineService, NO_SUCH_SERVICE, serviceClosedTo, visibleService } from './service-access.js';
 import { serveIngress } from './service-ingress.js';
 import { serveServiceTokenRefresh } from './service-tokens.js';
 import { forwardSharedServiceRequest, handleServiceShareRedeem } from './service-shares.js';
@@ -372,10 +372,12 @@ async function handleArtifactRequest(request: Request, env: Env, hash: string): 
 
 export class UserRelayDO extends BudgetedDurableObject {
   private readonly pendingTunnels = new Map<string, PendingTunnel>();
-  private readonly serviceSessions = new ServiceSessions(this.ctx.storage, this.env.ACCOUNT_ID, async (deviceId) => {
+  private readonly serviceSessions = new ServiceSessions(this.ctx.storage, this.env.ACCOUNT_ID, async (deviceId, hostname) => {
     const view = await deviceAuthority(this.env).current();
-    if (!view) throw new Error(DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE);
-    return view.serviceDeviceAuthority(deviceId, Date.now());
+    const viewer = view?.devicePrincipal(deviceId);
+    if (!view || !viewer) throw new Error(DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE);
+    const authority = view.serviceDeviceAuthority(deviceId, Date.now());
+    return authority !== null && await acrossRelease(() => serviceClosedTo(this.env, viewer, hostname)) ? null : authority;
   });
   private readonly browserRelay = new AccountBrowserRelay(this.ctx, this.env, identity => workspaceDrive(this.env, identity), browserShareAccount(this.env), () => this.scheduleAlarm(), deviceId => browserWatchDeviceActive(this.env, deviceId), browserTeam(this.env));
   async serviceApprove(input: { hostname: string; deviceId: string; state: string; returnTo: string }) {
@@ -624,6 +626,10 @@ export class UserRelayDO extends BudgetedDurableObject {
     if (machines.length === 0 && await this.serviceSessions.nextExpiry() === null) return;
     await deviceAuthority(this.env).refreshed();
     await Promise.all(machines.map(socket => this.authorizeSocket(socket)));
+    await this.serviceAccessChanged();
+  }
+  /** Ends the service sessions whose person may no longer open that service, with what is open on them. */
+  async serviceAccessChanged(): Promise<void> {
     await this.closeServiceSessions(await this.serviceSessions.sweep());
     await this.scheduleAlarm();
   }

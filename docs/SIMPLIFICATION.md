@@ -1682,6 +1682,8 @@ Every item is verified the way the user works, in the browser, before it is repo
     Tests: `account-worker` `space-api-rpc.test.ts`.
 720. A person's calls to a machine go through `/rpc` alone (built 2026-12-28; not deployed; one account release: account-worker; no contract change). It decides on their project, their role and who holds the workspace before a machine sees the call. The relay's `/tunnel/` address carries what an account or a machine signs, not what a person's device signs, and the separate address of cloud machines is gone: nothing used either for a person's calls.
     Tests: `account-worker` `machine-calls.test.ts`, `service-request-security.test.ts`, `relay.test.ts`.
+721. A visit to a service ends when its person leaves the project (built 2026-12-28; not deployed; one account release: account-worker; no contract change). It lasts up to eight hours, as long as their browser is signed in and they are in the service's project: leaving it ends the visit and the requests and WebSockets open on it at once. Share links and a workspace's cloud browser are unchanged.
+    Tests: `account-worker` `relay.test.ts`.
 
 **Batch 10 — releases from canonical.** Releases since the cutover were built by a workaround script from a workspace checkout (`fc88e4a "Initialize project"` plus copied files), so release ids name no `develop` commit; that workspace's project has since been deleted.
 1. **Launch from canonical:** Done. The GitSpace project's menu → Launch canonical develop checks the branch head and builds that commit on any online account machine, in a clean detached checkout of `github.com/inKibra/gitspace.sh` (cached bare repository, depth 1); the release key is the commit and its source records repository, branch and commit.

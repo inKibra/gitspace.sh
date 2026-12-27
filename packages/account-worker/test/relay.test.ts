@@ -27,6 +27,7 @@ import { SERVICE_ASSERTION_HEADER, verifyServiceAssertion } from '@gitspace/prot
 import { fetchInternalService } from '../src/service-access.js';
 import { dispatchRuntimeMcp } from '../src/account-runtime-host.js';
 import { computer, giveWork } from './machines.js';
+import { actAs } from './principals.js';
 
 const privateKey = Uint8Array.from({ length: 32 }, (_, index) => index + 1);
 const machinePrivateKey = Uint8Array.from({ length: 32 }, (_, index) => 100 + index);
@@ -627,7 +628,7 @@ describe('portable RelayDO', () => {
     machine.close();
   });
 
-  it.each(['expiry', 'revocation', 'logout'] as const)('closes cookie-authenticated service WebSocket on %s after a successful roundtrip', async reason => {
+  it.each(['expiry', 'revocation', 'logout', 'leaving the project'] as const)('closes cookie-authenticated service WebSocket on %s after a successful roundtrip', async reason => {
     const hostname = `socket--space-a--${env.TENANT_ID}-srv.gssh.dev`;
     await env.HOSTED_ROUTES.getByName(hostname).lease(env.ACCOUNT_ID, 'project-a', { hostname, workspaceId: 'space-a', serviceName: 'socket', source: 'declared', machineId: 'desktop', ingress: 'http://127.0.0.1:3001', portName: 'http', port: 3001, generation: 1, leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(), health: 'healthy', updatedAt: new Date().toISOString() }, 'desktop');
     const machine = await openSocket('machine', 'desktop');
@@ -641,6 +642,15 @@ describe('portable RelayDO', () => {
     const relay = env.RELAY.getByName(env.RELAY_NAME);
     const state = crypto.randomUUID();
     const { deviceId: browserId } = await enrollServiceBrowser();
+    const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+    if (reason === 'leaving the project') {
+      const project = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:project-a`);
+      const created = await project.bootstrap({ id: 'project-a', name: 'Oven Ops', repositoryReference: null, baseBranch: 'main', createdBy: 'human' });
+      await index.put(await project.setProjectLifecycle(created.revision, 'active'));
+      await index.putWorkspaceLocation('space-a', 'project-a');
+      await actAs(browserId, 'mina', 'member');
+      await index.putProjectMember({ projectId: 'project-a', principalId: 'mina', roleId: 'lead', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+    }
     const ticket = await relay.serviceApprove({ hostname, deviceId: browserId, state, returnTo: '/' });
     const session = await relay.serviceRedeem(ticket, hostname, state);
     if (!session) throw new Error('Ticket failed');
@@ -655,6 +665,7 @@ describe('portable RelayDO', () => {
     const closed = new Promise<CloseEvent>(resolve => client.addEventListener('close', resolve, { once: true }));
     if (reason === 'revocation') await env.CREDENTIALS.getByName(env.ACCOUNT_ID).revokeDeviceGrant(browserId);
     else if (reason === 'logout') await exports.default.fetch(new Request(`https://${hostname}/__gitspace/logout`, { method: 'POST', headers: { origin: `https://${hostname}`, cookie: `__Host-gitspace-service=${session.token}` } }));
+    else if (reason === 'leaving the project') await index.leaveHandles({ principalId: 'mina', projectId: 'project-a', leftAt: Date.now(), people: [] });
     else {
       vi.spyOn(Date, 'now').mockReturnValue(Date.now() + SERVICE_SESSION_MS + 1);
       await runDurableObjectAlarm(relay);
