@@ -70,6 +70,7 @@ const TARGETED: Readonly<Record<string, (input: unknown) => ScopedTargets | null
   'project.operation': projectTarget,
   'project.operations.retry': projectTarget,
   'project.operations.dismiss': projectTarget,
+  'project.uncommittedFiles': projectTarget,
   'project.remote.checkInterval': projectTarget,
   'project.remote.branches': projectTarget,
   'projects.members.list': projectTarget,

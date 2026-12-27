@@ -4,7 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { streamBytes, GitLfsHeldBackSchema, GitLfsRestoredSchema, parseGitLfsPointer, type GitLfsHeldBack, type GitLfsObject, type GitLfsRestored, type GitLfsSnapshot, type GitLfsStore } from '@gitspace/protocol-workspace';
+import { streamBytes, GitLfsHeldBackSchema, GitLfsObjectSchema, GitLfsRestoredSchema, gitLfsPointer, parseGitLfsPointer, type GitLfsHeldBack, type GitLfsKept, type GitLfsObject, type GitLfsRestored, type GitLfsSnapshot, type GitLfsStore } from '@gitspace/protocol-workspace';
 import type { CheckoutRepository, LocalAttachment } from '@gitspace/runtime-machine';
 import { anonymousLfsEndpoint, downloadAnonymousObject, downloadQueryObject, hydrationEndpoint, originConfirmation, type GitLfsOriginConfirm } from './git-lfs-origin.js';
 import { committedLfsInventory } from './git-lfs-inventory.js';
@@ -23,12 +23,23 @@ export type MachineGitLfsPublication = Omit<MachineGitLfs, 'store'> & {
   store: GitLfsStore;
   releasePublication?(): Promise<void>;
 };
+/** Holds a checkout's large files that no commit holds in the cloud until its version has them (`LargeFileUploads`). */
+export type MachineGitLfsKeeper = {
+  /** Asks for room for these objects, in place of those asked for before. */
+  keep(objects: readonly GitLfsObject[]): Promise<GitLfsKept>;
+  put(object: GitLfsObject, source: AsyncIterable<Uint8Array>): Promise<void>;
+};
 /** Reads need only the checkout's repository; protecting or uploading requires an explicit publication identity. Each
- * repository of a checkout reaches its own origin (`target`). */
+ * repository of a checkout reaches its own origin (`target`). `keeper`: absent where uncommitted large files stay on
+ * the machine. */
 export type MachineGitLfsAccess = {
   read(checkout: LocalAttachment, target: CheckoutRepository): Promise<MachineGitLfs>;
   publish(checkout: LocalAttachment, publicationId: string, target: CheckoutRepository): Promise<MachineGitLfsPublication>;
+  keeper?(checkout: LocalAttachment, target: CheckoutRepository): MachineGitLfsKeeper;
 };
+/** A large file's object that no commit holds and the cloud lacks. `blob`: the Git object with its contents; null when
+ * they are in the repository's LFS cache, as `git add` leaves them. */
+export type UncommittedLfsObject = GitLfsObject & { blob: string | null };
 /** The LFS lists for a snapshot of `captured` whose files, index, HEAD and branch are those of the version `committed`.
  * The cloud takes a snapshot's lists as they are, and two machines on one version can list different things: a shallow
  * checkout lacks the objects of history it does not hold, and only the machine with a held-back file knows of it. Each
@@ -61,6 +72,29 @@ export async function gitLfsHeldHere(root: string, held?: readonly GitLfsHeldBac
     if (error instanceof SyntaxError || (error instanceof Error && 'code' in error && error.code === 'ENOENT')) return [];
     throw error;
   }
+}
+/** The files held back here that somebody else changed meanwhile: a version was installed around them. In the next
+ * version they would replace the other's, so they stay here until a commit holds them or they are the version's again.
+ * `paths` replaces them. */
+export async function gitLfsDiverged(root: string, paths?: readonly string[]): Promise<readonly string[]> {
+  const list = resolve(root, text(await git(root, ['rev-parse', '--git-path', 'gitspace-lfs-diverged.json'])).trim());
+  if (paths) {
+    if (paths.length) await writeFile(list, JSON.stringify(paths));
+    else await rm(list, { force: true });
+    return paths;
+  }
+  try { return z.string().array().parse(JSON.parse(await readFile(list, 'utf8'))); }
+  catch (error) {
+    if (error instanceof SyntaxError || (error instanceof Error && 'code' in error && error.code === 'ENOENT')) return [];
+    throw error;
+  }
+}
+/** Notes which of `paths`, held back here, the version `ref` has differently than `previous`, this checkout's last. */
+export async function noteDivergedGitLfs(root: string, previous: string, ref: string, paths: readonly string[], signal?: AbortSignal): Promise<void> {
+  if (!paths.length) return;
+  const [before, after] = [await tree(root, previous, signal), await tree(root, ref, signal)];
+  const known = await gitLfsDiverged(root), fresh = paths.filter(path => !known.includes(path) && before.get(path)?.oid !== after.get(path)?.oid);
+  if (fresh.length) await gitLfsDiverged(root, [...known, ...fresh]);
 }
 /** Runs git in `root`; `signal` aborting kills it and rejects with the signal's reason. */
 async function git(root: string, args: string[], env: Record<string, string> = {}, input?: string | Uint8Array, signal?: AbortSignal): Promise<Uint8Array> {
@@ -158,15 +192,28 @@ export function requireGitLfs(): Promise<void> {
   })().catch(error => { gitLfsReady = undefined; throw error; });
   return gitLfsReady;
 }
-async function blobMatches(root: string, oid: string, object: GitLfsObject, signal?: AbortSignal): Promise<boolean> {
+/** The LFS object of the contents of each Git blob read, by repository and blob: a large one is read once. */
+const contentsRead = new Map<string, GitLfsObject>();
+const CONTENTS_KNOWN = 10_000;
+async function contentsObject(root: string, blob: string, signal?: AbortSignal): Promise<GitLfsObject> {
+  const key = `${root}\n${blob}`, known = contentsRead.get(key);
+  if (known) return known;
   const hash = createHash('sha256');
   let size = 0;
-  for await (const chunk of gitPayload(root, ['cat-file', 'blob', oid], {}, undefined, signal)) {
-    if (chunk.byteLength > object.size - size) return false;
-    size += chunk.byteLength;
-    hash.update(chunk);
+  for await (const chunk of gitPayload(root, ['cat-file', 'blob', blob], {}, undefined, signal)) { size += chunk.byteLength; hash.update(chunk); }
+  const object = GitLfsObjectSchema.parse({ oid: hash.digest('hex'), size });
+  if (contentsRead.size >= CONTENTS_KNOWN) contentsRead.clear();
+  contentsRead.set(key, object);
+  return object;
+}
+/** The contents of a large file no commit holds, from the repository's LFS cache, where they are put first. */
+export async function uncommittedLfsSource(root: string, object: UncommittedLfsObject, signal?: AbortSignal): Promise<AsyncIterable<Uint8Array>> {
+  const path = await cachePath(root, object, signal);
+  if (!await cachedLfsObject(path, object)) {
+    if (object.blob === null) throw new Error(`Missing Git LFS object ${object.oid}`);
+    await installLfsObject(path, object, gitPayload(root, ['cat-file', 'blob', object.blob], {}, undefined, signal), signal);
   }
-  return size === object.size && hash.digest('hex') === object.oid;
+  return verifiedLfsSource(object, createReadStream(path), signal);
 }
 async function cachePath(root: string, object: GitLfsObject, signal?: AbortSignal): Promise<string> {
   const configured = text(await git(root, ['rev-parse', '--git-path', 'lfs/objects'], {}, undefined, signal)).trim();
@@ -265,7 +312,8 @@ export async function captureGitLfs(root: string, head: string | null, authority
   for (const object of history.values()) {
     const prior = placed.get(object.oid);
     const confirmed = origin.get(object.oid);
-    if (prior && prior.size === object.size) snapshot.objects.push(prior);
+    // A commit holds what none did when it was placed.
+    if (prior && prior.size === object.size) snapshot.objects.push(prior.source === 'r2' ? { oid: prior.oid, size: prior.size, source: 'r2' } : prior);
     else if (confirmed) snapshot.objects.push({ ...confirmed, source: 'origin' });
     else if (protectedObjects ? protectedObjects.get(object.oid) === object.size : await access?.store.has(object)) snapshot.objects.push({ ...object, source: 'r2' });
     else {
@@ -287,8 +335,23 @@ export async function captureGitLfs(root: string, head: string | null, authority
   const authorityEnv = { GIT_INDEX_FILE: authorityIndex, GIT_DIR: authorityGit, GIT_OBJECT_DIRECTORY: objectDirectory, GIT_WORK_TREE: root, GIT_ATTR_NOSYSTEM: '1' };
   await run(root, head ? ['read-tree', head] : ['read-tree', '--empty'], authorityEnv);
   let versionEntries: ReadonlyMap<string, Entry> | undefined;
+  const uncommitted = new Map<string, UncommittedLfsObject>();
+  const stored = new Set<string>(), asked = new Set<string>();
+  const diverged = new Set(await gitLfsDiverged(root)), still = new Set<string>();
+  /** Lists the object of a file no commit holds, when the version has it or the store does (`stored`). */
+  const inCloud = (object: GitLfsObject): boolean => {
+    if (available.has(object.oid)) return true;
+    const prior = placed.get(object.oid);
+    if (prior?.size !== object.size && !stored.has(object.oid)) return false;
+    const listed: GitLfsSnapshot['objects'][number] = prior?.source === 'origin' ? prior : { oid: object.oid, size: object.size, source: 'r2', uncommitted: true };
+    available.set(object.oid, listed);
+    snapshot.objects.push(listed);
+    return true;
+  };
   return {
     snapshot,
+    /** The objects of the files held back (`heldBack`), once every index was sanitized. */
+    uncommitted: () => [...uncommitted.values()],
     async sanitize(index: string, kind: 'staged' | 'modified' | 'added'): Promise<void> {
       const env = { GIT_INDEX_FILE: index };
       const current = await tree(root, text(await run(root, ['write-tree'], env)).trim(), signal);
@@ -301,52 +364,64 @@ export async function captureGitLfs(root: string, head: string | null, authority
         return entry && entry.oid !== inHead?.oid ? [{ path, entry, inHead }] : [];
       });
       if (changed.length) versionEntries ??= version ? await tree(root, version.worktreeTree, signal) : new Map<string, Entry>();
-      const candidates = changed.flatMap(({ path, entry, inHead }) => {
+      const files = changed.map(({ path, entry, inHead }) => {
         const inVersion = kind === 'staged' ? undefined : versionEntries?.get(path);
         // What stood here before: the version's file, unless HEAD has moved on since.
         const before = (version?.headCommit === head ? [inVersion, inHead] : [inHead, inVersion]).filter(item => item !== undefined);
-        return entry.oid === inVersion?.oid ? [] : [{ path, entry, before }];
+        return { path, entry, before, asInVersion: entry.oid === inVersion?.oid };
       });
-      const pointerIn = await pointersIn(root, [...new Set(candidates.flatMap(({ entry, before }) => [entry.oid, ...before.map(item => item.oid)]))], signal);
-      for (const { path, entry, before } of candidates) {
-        const pointers = before.map(item => pointerIn.get(item.oid) ?? null);
-        if (!tracked.has(path) && !pointers.some(item => item !== null)) {
+      const pointerIn = await pointersIn(root, [...new Set(files.flatMap(({ entry, before, asInVersion }) => [entry.oid, ...asInVersion ? [] : before.map(item => item.oid)]))], signal);
+      const large: Array<{ path: string; entry: Entry; before: Entry[]; asInVersion: boolean; pointer: GitLfsObject | null; object: GitLfsObject }> = [];
+      for (const { path, entry, before, asInVersion } of files) {
+        const pointer = pointerIn.get(entry.oid) ?? null;
+        if (asInVersion) {
+          if (pointer) large.push({ path, entry, before, asInVersion, pointer, object: pointer });
+          continue;
+        }
+        if (!tracked.has(path) && !before.some(item => pointerIn.has(item.oid))) {
           // A working attribute edit may already have run a clean filter in the real index.
           // Recover that ordinary staged content without granting the edited attributes authority.
-          if (kind === 'staged') {
-            const pointer = pointerIn.get(entry.oid);
-            if (pointer && text(await run(root, ['check-attr', '-z', 'filter', '--', path])).split('\0')[2] === 'lfs') {
-              const cachedPath = await cached(root, pointer, signal);
-              if (!cachedPath) throw new Error(`Cannot recover ordinary staged content for ${path}: missing local Git LFS object ${pointer.oid}`);
-              const oid = text(await run(root, ['hash-object', '-w', '--no-filters', cachedPath])).trim();
-              await run(root, ['update-index', '--add', '--cacheinfo', `${entry.mode},${oid},${path}`], env);
-            }
+          if (kind === 'staged' && pointer && text(await run(root, ['check-attr', '-z', 'filter', '--', path])).split('\0')[2] === 'lfs') {
+            const cachedPath = await cached(root, pointer, signal);
+            if (!cachedPath) throw new Error(`Cannot recover ordinary staged content for ${path}: missing local Git LFS object ${pointer.oid}`);
+            const oid = text(await run(root, ['hash-object', '-w', '--no-filters', cachedPath])).trim();
+            await run(root, ['update-index', '--add', '--cacheinfo', `${entry.mode},${oid},${path}`], env);
           }
           continue;
         }
-        const size = Number(text(await run(root, ['cat-file', '-s', entry.oid])));
-        const pointer = pointerIn.get(entry.oid) ?? null;
-        if (kind !== 'staged' && pointer && !available.has(pointer.oid)) {
+        large.push({ path, entry, before, asInVersion, pointer, object: pointer ?? await contentsObject(root, entry.oid, signal) });
+      }
+      const unknown = new Map(large.filter(({ object }) => !available.has(object.oid) && placed.get(object.oid)?.size !== object.size && !asked.has(object.oid)).map(({ object }) => [object.oid, object]));
+      for (const object of access ? unknown.values() : []) asked.add(object.oid);
+      if (access?.store.protect) { if (unknown.size) for (const object of await access.store.protect([...unknown.values()])) stored.add(object.oid); }
+      else if (access) for (const object of unknown.values()) if (await access.store.has(object)) stored.add(object.oid);
+      for (const { path, entry, before, asInVersion, pointer, object } of large) {
+        if (asInVersion) { inCloud(object); continue; }
+        const same = pointer ? undefined : before.find(item => { const known = pointerIn.get(item.oid); return known?.oid === object.oid && known.size === object.size; });
+        const apart = !same && diverged.has(path);
+        if (apart && kind !== 'staged') still.add(path);
+        let replacement = same;
+        if (same) inCloud(object);
+        else if (!apart && inCloud(object)) replacement = pointer ? entry : { mode: entry.mode, oid: text(await run(root, ['hash-object', '-w', '--stdin'], {}, gitLfsPointer(object))).trim() };
+        if (!replacement && !apart && pointer && kind !== 'staged') {
           const confirmed = (await confirm([pointer]))[0];
-          const source = confirmed ? 'origin' : await access?.store.has(pointer) ? 'r2' : null;
-          if (source) {
-            const object = { ...(confirmed ?? pointer), source } satisfies GitLfsSnapshot['objects'][number];
-            available.set(pointer.oid, object);
-            snapshot.objects.push(object);
+          if (confirmed) {
+            const listed = { ...confirmed, source: 'origin' } satisfies GitLfsSnapshot['objects'][number];
+            available.set(pointer.oid, listed);
+            snapshot.objects.push(listed);
+            replacement = entry;
           }
         }
-        let original = before[0], oldPointer = pointers[0] ?? null, unchangedPayload = false;
-        for (const [at, known] of pointers.entries()) {
-          if (!known || size !== known.size || !await blobMatches(root, entry.oid, known, signal)) continue;
-          original = before[at]; oldPointer = known; unchangedPayload = true;
-          break;
+        if (!replacement) {
+          if (!held.has(path)) held.set(path, { path, kind: kind === 'staged' ? 'staged' : before.length ? 'modified' : 'added' });
+          if (!apart) uncommitted.set(object.oid, { ...object, blob: pointer ? null : entry.oid });
+          const [original] = before;
+          if (original && pointerIn.has(original.oid)) replacement = original;
         }
-        let replacement = original;
-        if (kind !== 'staged' && pointer && available.has(pointer.oid)) replacement = entry;
-        if (!unchangedPayload && replacement?.oid !== entry.oid && !held.has(path)) held.set(path, { path, kind: kind === 'staged' ? 'staged' : original ? 'modified' : 'added' });
-        if (replacement && (oldPointer || replacement === entry)) await run(root, ['update-index', '--add', '--cacheinfo', `${replacement.mode},${replacement.oid},${path}`], env);
+        if (replacement) await run(root, ['update-index', '--add', '--cacheinfo', `${replacement.mode},${replacement.oid},${path}`], env);
         else await run(root, ['update-index', '--force-remove', '--', path], env);
       }
+      if (kind === 'added' && still.size !== diverged.size) await gitLfsDiverged(root, [...still]);
       snapshot.heldBack = [...held.values()].sort((a, b) => a.path.localeCompare(b.path));
       snapshot.objects.sort((a, b) => a.oid.localeCompare(b.oid));
     },
@@ -395,7 +470,7 @@ export async function hydrateGitLfs(root: string, refs: string[], snapshot: GitL
         : gitPayload(root, [...route, '-c', `lfs.storage=${join(routing, 'lfs')}`, '-c', 'remote.lfsdefault=origin', '-c', 'lfs.fetchinclude=', '-c', 'lfs.fetchexclude=', 'lfs', 'smudge'], {
           ...environment, GIT_DIR: gitDirectory, GIT_WORK_TREE: routing,
           GIT_LFS_SKIP_SMUDGE: '0', GIT_LFS_SKIP_DOWNLOAD_ERRORS: '0',
-        }, `version https://git-lfs.github.com/spec/v1\noid sha256:${object.oid}\nsize ${object.size}\n`, signal);
+        }, gitLfsPointer(object), signal);
       const path = await cachePath(root, object, signal);
       await installLfsObject(path, object, sourceBytes, signal);
     }

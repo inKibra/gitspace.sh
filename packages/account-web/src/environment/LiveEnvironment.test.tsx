@@ -178,6 +178,15 @@ it('names the large files that are only on a machine, on its card, also while it
   expect(said('Sandbox')).toBeNull();
 });
 
+it('says what a large file that is only on a machine waits for', async () => {
+  const files = ['art/sign.psd'];
+  await render(snapshot([{ id: 'lab', onlyHere: { files, more: 0, waits: 'sending' } }, { id: 'mbp', onlyHere: { files, more: 0, waits: 'full' } }, { id: 'sandbox', onlyHere: { files, more: 0, waits: 'diverged' } }]));
+  const said = (name: string) => machineCard(name).querySelector('[aria-label="Files only here"]')?.textContent;
+  expect(said('Lab')).toContain('only on Lab until it is sent, which happens by itself.');
+  expect(said('MacBook Pro')).toContain('until it is committed. The project has no more room for large files nobody committed.');
+  expect(said('Sandbox')).toContain('Somebody else changed the same file meanwhile, so one state has to be chosen and committed.');
+});
+
 it('says where the large files are that stayed on a computer the workspace has left, until it is used there again', async () => {
   const now = snapshot([{ id: 'lab' }]), [lab] = now.attachments;
   if (!lab) throw new Error('Lab is not attached');

@@ -18,12 +18,12 @@ import { emptyWorkspaceStatus, type StackRestack } from '@gitspace/protocol-work
 const rpc = vi.hoisted(() => ({
   updateBase: vi.fn(), refresh: vi.fn(), checkInterval: vi.fn(async () => ({ status: 'ok', value: { interval: 'daily' } })), setAutoUpdateBase: vi.fn(async ({ enabled }: { enabled: boolean }) => ({ status: 'ok', value: { enabled } })),
   projectAccess: vi.fn<() => Promise<unknown>>(async () => ({ status: 'ok', value: { state: 'ready' } })), seed: vi.fn(), seedOperation: vi.fn(), branches: vi.fn(), retry: vi.fn(), dismiss: vi.fn(),
-  repositoryAccess: vi.fn<() => Promise<unknown>>(), installStart: vi.fn(), attach: vi.fn(), resetBase: vi.fn(), proofs: new Array<string>(),
+  repositoryAccess: vi.fn<() => Promise<unknown>>(), installStart: vi.fn(), attach: vi.fn(), resetBase: vi.fn(), proofs: new Array<string>(), uncommittedFiles: vi.fn(async () => ({ status: 'ok', value: { bytes: 0, maxBytes: 10 * 1024 ** 3 } })),
   repositoryChange: vi.fn<() => Promise<unknown>>(async () => ({ status: 'ok', value: { change: null, deciders: [], decides: false } })), setRepository: vi.fn<(input: unknown) => Promise<unknown>>(), withdraw: vi.fn<(input: unknown) => Promise<unknown>>(), couldJoin: vi.fn<(input: unknown) => Promise<unknown>>(),
 }));
 vi.mock('./rpc-client.js', () => ({ rpcClient: {
   github: { projectAccess: rpc.projectAccess, repositoryAccess: rpc.repositoryAccess, install: { start: rpc.installStart } },
-  project: { updateBase: rpc.updateBase, seed: rpc.seed, seedOperation: rpc.seedOperation, setRepository: rpc.setRepository, repositoryChange: rpc.repositoryChange, withdrawRepositoryChange: rpc.withdraw, remote: { refresh: rpc.refresh, branches: rpc.branches, checkInterval: rpc.checkInterval, setAutoUpdateBase: rpc.setAutoUpdateBase }, operations: { retry: rpc.retry, dismiss: rpc.dismiss } },
+  project: { updateBase: rpc.updateBase, seed: rpc.seed, seedOperation: rpc.seedOperation, setRepository: rpc.setRepository, repositoryChange: rpc.repositoryChange, withdrawRepositoryChange: rpc.withdraw, uncommittedFiles: rpc.uncommittedFiles, remote: { refresh: rpc.refresh, branches: rpc.branches, checkInterval: rpc.checkInterval, setAutoUpdateBase: rpc.setAutoUpdateBase }, operations: { retry: rpc.retry, dismiss: rpc.dismiss } },
   team: { repositories: { preview: rpc.couldJoin } },
   runtime: { attachment: { cache: { request: rpc.attach } } },
 },
@@ -465,6 +465,19 @@ it('shows an Owner or Admin who could join before they change the repository the
   await changeRepository(section, 'crumbco/shelves');
   await vi.waitFor(() => expect(rpc.setRepository).toHaveBeenCalledTimes(2));
   expect(dialog('change-repository')).toBeNull();
+});
+
+it('says what large files nobody committed take of the project’s room in Settings › Repositories, and nothing while there are none', async () => {
+  const project: ProjectLifecycleView = { ...projects[0]!, repositoryReference: 'https://github.com/meadowlark/api.git', baseBranch: 'main' };
+  rpc.repositoryAccess.mockResolvedValue({ status: 'ok', value: [{ id: 'origin', url: project.repositoryReference, access: { state: 'ready' } }] });
+  rpc.uncommittedFiles.mockClear();
+  await settings(project.id, 'repositories', [project]);
+  const section = () => document.body.querySelector('[aria-label="Repositories"]')?.textContent ?? '';
+  await vi.waitFor(() => expect(rpc.uncommittedFiles).toHaveBeenCalledWith({ projectId: project.id }));
+  expect(section()).not.toContain('Uncommitted large files');
+  rpc.uncommittedFiles.mockResolvedValueOnce({ status: 'ok', value: { bytes: 1.5 * 1024 ** 3, maxBytes: 10 * 1024 ** 3 } });
+  await settings('elsewhere', 'repositories', [{ ...project, id: 'elsewhere' }]);
+  await vi.waitFor(() => expect(section()).toContain('1.5 GiB of 10 GiB'));
 });
 
 it('lists a project of several repositories read-only in Settings › Repositories, each with its folder and base branch', async () => {

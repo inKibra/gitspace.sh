@@ -147,6 +147,7 @@ export const MACHINE_RULES: Readonly<Record<ControlOperation, RuleOf>> = {
   'storage.migration.purge': account('account.source'),
   'lfs.pin': change,
   'lfs.release': own,
+  'lfs.keep': change,
   'catalog.machine.put': own,
   'catalog.machine.list': filtered,
   'settings.get': filtered,

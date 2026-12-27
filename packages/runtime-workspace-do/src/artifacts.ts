@@ -245,7 +245,7 @@ export class ArtifactsCodeStore {
     finally { await waiting(() => disposeArtifactsRepository(repo)); input.mark?.('dispose'); }
   }
 
-  async mergeSnapshot(input: { repository: string; workspaceId: string; previous: RuntimeGitCheckpoint; base: RuntimeGitCheckpoint; machine: RuntimeGitCheckpoint; forcePublication?: boolean; leftOut?: LeftOutLargeFiles } & Pick<WriteSnapshotInput, 'planned'> & Partial<SaveSteps>) {
+  async mergeSnapshot(input: { repository: string; workspaceId: string; previous: RuntimeGitCheckpoint; base: RuntimeGitCheckpoint; machine: RuntimeGitCheckpoint; forcePublication?: boolean; leftOut?: LeftOutLargeFiles; uncommittedStays?: boolean } & Pick<WriteSnapshotInput, 'planned'> & Partial<SaveSteps>) {
     const waiting: SaveSteps['waiting'] = input.waiting ?? (call => call());
     const opened = await Result.tryPromise({ try: () => waiting(() => this.binding.get(repositorySchema.parse(input.repository))), catch: error => new ArtifactsSnapshotError({ operation: 'openRepository', certainty: 'not-published', message: String(error) }) });
     if (opened.isErr()) return opened;

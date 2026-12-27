@@ -21,7 +21,8 @@ import { spaceGitCheckpointRef } from '@gitspace/protocol-workspace';
 import type { LocalAttachment, ExecutorOperationHandler, ExecutorContent, MachineToolOptions } from '@gitspace/runtime-machine';
 import { createArtifactsCredentialHelper } from './artifacts-credential-helper.js';
 import { daemonClientForProject } from '@gitspace/supervisor';
-import { checkoutGitLfs, gitLfsHeldHere, gitLfsHeldOf, gitLfsPointerFiles, gitLfsRestoreReceipt, hydrateGitLfs, requireGitLfs, type MachineGitLfsAccess } from './git-lfs.js';
+import { checkoutGitLfs, gitLfsDiverged, gitLfsHeldHere, gitLfsHeldOf, gitLfsPointerFiles, gitLfsRestoreReceipt, hydrateGitLfs, requireGitLfs, uncommittedLfsSource, type MachineGitLfsAccess, type UncommittedLfsObject } from './git-lfs.js';
+import { LargeFileUploads } from './large-file-uploads.js';
 import { gitWorktreeClock, gitWorktreeEvents, watchGitWorktree, type GitWorktreeClock, type GitWorktreeEvents } from './git-worktree-watch.js';
 import { coalesced } from './coalesced.js';
 import { originCachePath } from './project-lifecycle.js';
@@ -209,6 +210,9 @@ export async function createMachineExecutor(options: {
   const captures = new Map<string, IncrementalGitSnapshots>();
   const unchangedSnapshots = new Map<string, UnchangedSnapshots>();
   const captureAborts = new Map<string, AbortController>();
+  /** Per repository of a checkout: what its last capture held back, and what sends it. */
+  const heldBack = new Map<string, readonly UncommittedLfsObject[]>();
+  const uploads = new Map<string, LargeFileUploads>();
   /** Stops a capture stream without waiting for it, since a stuck upload never settles: what it has in flight can no
    * longer save or commit. */
   const dropCapture = (key: string, reason: unknown) => {
@@ -335,12 +339,22 @@ export async function createMachineExecutor(options: {
     const files = (await Promise.all(checkpointRepositories(local).map(async target => (await waitingFiles(target.root)).map(file => ({ ...file, path: waitingName(listedPathOf(target.repo, file.path)) }))))).flat();
     return files.length ? { files: files.slice(0, KEPT_FILES_MAX), more: Math.max(0, files.length - KEPT_FILES_MAX) } : undefined;
   };
-  /** The large files (Git LFS) of a checkout that it holds back until they are committed, by their workspace paths. */
+  /** The large files (Git LFS) of a checkout that it holds back until they are sent or committed, by their workspace
+   * paths. */
   const onlyHereIn = async (local: LocalAttachment): Promise<RuntimeOnlyHereFiles | undefined> => {
-    const files = (await Promise.all(checkpointRepositories(local).map(async target => (await gitLfsHeldHere(target.root)).map(file => listedPathOf(target.repo, file.path))))).flat();
+    const waits = new Set<'sending' | 'full' | 'diverged' | null>();
+    const files = (await Promise.all(checkpointRepositories(local).map(async target => {
+      const held = await gitLfsHeldHere(target.root), diverged = held.length ? await gitLfsDiverged(target.root) : [];
+      if (held.some(file => diverged.includes(file.path))) waits.add('diverged');
+      if (held.some(file => !diverged.includes(file.path))) waits.add(uploads.get(keyOf(local.attachment, extraRepoId(local, target)))?.waits ?? null);
+      return held.map(file => listedPathOf(target.repo, file.path));
+    }))).flat();
     if (!files.length) return undefined;
     const inHome = relative(homedir(), local.rootPath);
-    return { files: files.slice(0, KEPT_FILES_MAX), more: Math.max(0, files.length - KEPT_FILES_MAX), folder: inHome.startsWith('..') || isAbsolute(inHome) ? local.rootPath : join('~', inHome) };
+    return {
+      files: files.slice(0, KEPT_FILES_MAX), more: Math.max(0, files.length - KEPT_FILES_MAX), folder: inHome.startsWith('..') || isAbsolute(inHome) ? local.rootPath : join('~', inHome),
+      ...waits.has(null) ? {} : { waits: waits.has('diverged') ? 'diverged' : waits.has('full') ? 'full' : 'sending' },
+    };
   };
   const stopFollowing = (local: LocalAttachment) => {
     watchers.get(local.rootPath)?.close();
@@ -380,6 +394,28 @@ export async function createMachineExecutor(options: {
     try { await sync(); } finally { forCommands--; }
   };
   const installsMayCome = async (signal?: AbortSignal) => { if (forCommands === 0) await versionsMayCome(signal, commanded.promise); };
+  /** Has the large files the last capture held back sent (`LargeFileUploads`). */
+  const upload = (local: LocalAttachment, target: CheckoutRepository, key: string) => {
+    const objects = heldBack.get(key) ?? [], keeper = lfs?.keeper;
+    let entry = uploads.get(key);
+    if (!entry) {
+      if (!keeper || !objects.length) return;
+      entry = new LargeFileUploads({
+        keeper: keeper(local, target),
+        source: (object, signal) => uncommittedLfsSource(target.root, object, signal),
+        schedule: (milliseconds, action) => clock.schedule(milliseconds, action),
+        answered: arrived => {
+          const current = journal.attachment(local.attachment.attachmentId);
+          if (current?.attachment.state !== 'ready') return;
+          if (!arrived) return observe(current);
+          captures.get(key)?.recapture();
+          void keepSyncing(current, undefined, [target]).catch((error: unknown) => console.error('[runtime-sync]', local.attachment.attachmentId, message(error)));
+        },
+      });
+      uploads.set(key, entry);
+    }
+    entry.want(objects);
+  };
   /** Sends what changed in one repository of the checkout, the first unless `target` names another. A capture still
    * running when `deadline` ends, `publishMs` without one, is dropped without waiting for it, which stops the git and
    * cloud calls it runs; the snapshot it journaled is sent by the next capture. */
@@ -404,6 +440,7 @@ export async function createMachineExecutor(options: {
         spaceId: local.attachment.workspaceId,
         captureId: `cache-${createHash('sha256').update(`${options.machineId}:${key}`).digest('hex')}`,
         lfs: lfs && (publicationId => lfs.publish(local, publicationId, target)),
+        uncommitted: objects => { heldBack.set(key, objects); },
         unchangedSnapshots: repeats,
         // One full second of stable dirty-path metadata coalesces editor bursts.
         settleWindowMs: 1000,
@@ -470,6 +507,7 @@ export async function createMachineExecutor(options: {
       try { checkpoint = await Promise.race([stream.capture({ immediate }), ended]); }
       finally { signal.removeEventListener('abort', end); }
       if (syncFailures.publish.delete(key)) showSyncFailure(local.attachment);
+      upload(local, target, key);
       return checkpoint;
     } catch (error) {
       if (stopping.signal.aborted) throw error;
@@ -907,12 +945,14 @@ export async function createMachineExecutor(options: {
    * after the command leaves them out and succeeds. */
   const keptHere = async (local: LocalAttachment): Promise<string | null> => {
     const { attachmentId } = local.attachment, before = toldHere.get(attachmentId);
-    const { files, more: unnamed } = await onlyHereIn(local).catch(() => undefined) ?? { files: [], more: 0 };
+    const { files, more: unnamed, waits } = await onlyHereIn(local).catch(() => undefined) ?? { files: [], more: 0 };
     toldHere.set(attachmentId, new Set(files));
     if (files.every(file => before?.has(file))) return null;
-    const count = files.length + unnamed, more = count - LEFT_OUT_NAMED;
+    const count = files.length + unnamed, more = count - LEFT_OUT_NAMED, one = count === 1;
     const name = await options.machineName?.().catch(() => undefined) ?? 'this machine';
-    return `[GitSpace: ${count === 1 ? '1 large file is' : `${count} large files are`} only on ${name} until ${count === 1 ? 'it is' : 'they are'} committed: ${files.slice(0, LEFT_OUT_NAMED).join(', ')}${more > 0 ? ` and ${more} more` : ''}. Everybody else has there what was last committed, or nothing.]`;
+    const until = waits === 'sending' ? `GitSpace has sent ${one ? 'it' : 'them'}, which happens by itself` : `${one ? 'it is' : 'they are'} committed`;
+    const why = waits === 'full' ? ' The project has no more room for large files nobody committed.' : waits === 'diverged' ? ' Somebody else changed the same file meanwhile, so one state has to be chosen and committed.' : '';
+    return `[GitSpace: ${one ? '1 large file is' : `${count} large files are`} only on ${name} until ${until}: ${files.slice(0, LEFT_OUT_NAMED).join(', ')}${more > 0 ? ` and ${more} more` : ''}.${why} Everybody else has there what ${waits === 'sending' ? 'was there before' : waits === 'diverged' ? 'the other made of it' : 'was last committed'}, or nothing.]`;
   };
   /** Attachments being announced ready, each until the outcome is recorded here. The cloud counts one as ready before it
    * answers, and may send a call along that arrives first, while the answer to an older report has this machine still
@@ -1085,6 +1125,8 @@ export async function createMachineExecutor(options: {
       captures.delete(key);
       unapplied.delete(key);
       unchangedSnapshots.delete(key);
+      uploads.get(key)?.stop();
+      uploads.delete(key);
       newest.delete(key);
       pointerFailures.delete(key);
       syncFailures.publish.delete(key);
@@ -1567,6 +1609,13 @@ export async function createMachineExecutor(options: {
   return { executor, journal, sync, refreshWorkspace,
     lostWithDisk: async () => {
       const checkouts = new Map(journal.attachments().map(local => [local.rootPath, local])), work: MachineOnlyWork[] = [];
+      // Large files that wait to come to rest go now, and the version takes them.
+      for (const local of checkouts.values()) for (const target of local.attachment.state === 'ready' ? checkpointRepositories(local) : []) {
+        const pending = uploads.get(keyOf(local.attachment, extraRepoId(local, target)));
+        if (!pending?.waiting) continue;
+        await pending.flush();
+        await reconcile(local, undefined, undefined, target).catch((error: unknown) => console.error('[runtime-large-files]', local.attachment.attachmentId, message(error)));
+      }
       for (const [root, local] of checkouts) {
         if (!await stat(root).then(() => true, () => false)) continue;
         const only: string[] = [];
@@ -1626,6 +1675,7 @@ export async function createMachineExecutor(options: {
       stopping.abort();
       cancelRetry();
       for (const entry of watchers.values()) entry.close();
+      for (const entry of uploads.values()) entry.stop();
       for (const entry of observations.values()) entry.settling?.();
       try {
         // Everything in flight resumes in the next process (an unfinished checkout keeps its acquiring marker, a pending

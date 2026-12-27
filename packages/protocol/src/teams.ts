@@ -878,6 +878,7 @@ export const PROCEDURE_POLICY = {
   'project.setRepository': settings,
   'project.repositoryChange': visible,
   'project.withdrawRepositoryChange': settings,
+  'project.uncommittedFiles': visible,
   'project.updateBase': settings,
   'project.resetBase': settings,
   'project.seed': settings,

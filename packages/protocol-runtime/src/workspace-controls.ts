@@ -5,8 +5,10 @@ export { RuntimeGitCheckpointSchema } from './git-checkpoint.js';
 const gitObjectId = z.string().regex(/^[0-9a-f]{40}$/u);
 /** `repoId` names the workspace repository the checkpoint belongs to; absent means the first. `takesLargeFiles`: this
  * machine installs each large file of a version but those it holds back itself. Absent from one of a release before
- * rc.145, which left out what any machine held back: a large file its snapshot lacks was perhaps never there. */
-export const RuntimeSnapshotCommitInputSchema = RuntimeIdentitySchema.extend({ attachmentId: z.string(), generation: z.number().int().nonnegative(), checkpoint: RuntimeGitCheckpointSchema, previousWorktreeCommit: gitObjectId.nullable(), repoId: z.string().min(1).optional(), takesLargeFiles: z.literal(true).optional() });
+ * rc.145, which left out what any machine held back: a large file its snapshot lacks was perhaps never there.
+ * `namesUncommitted`: this machine names the objects of the version's large files that no commit holds while it has them
+ * (`GitLfsSnapshotSchema`). Without it their absence says nothing. */
+export const RuntimeSnapshotCommitInputSchema = RuntimeIdentitySchema.extend({ attachmentId: z.string(), generation: z.number().int().nonnegative(), checkpoint: RuntimeGitCheckpointSchema, previousWorktreeCommit: gitObjectId.nullable(), repoId: z.string().min(1).optional(), takesLargeFiles: z.literal(true).optional(), namesUncommitted: z.literal(true).optional() });
 export const RuntimeSnapshotCommitResultSchema = RuntimeActionResultSchema.extend({ checkpoint: RuntimeGitCheckpointSchema });
 export const RuntimeCreationSchema = z.object({ state: z.enum(['pending', 'forking', 'checkout', 'materializing', 'ready', 'failed']), taskId: z.string().nullable(), message: z.string().nullable() });
 /** The reviewed copy of an issue sent with "File with GitSpace", at most this many characters. */

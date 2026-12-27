@@ -967,6 +967,13 @@ export const withdrawRepositoryChangeContract = gitspaceRpc
   .output(wire.object({}))
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
   .mutation();
+/** What the project's large files that no commit holds take in the cloud, and what they may take together. */
+export const projectUncommittedFilesContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ projectId: wire.string }))
+  .output(wire.object({ bytes: wire.number, maxBytes: wire.number }))
+  .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
+  .query();
 
 const OriginCheckIntervalWireCodec = wire.enum(['daily', 'every-6-hours', 'hourly', 'manual']);
 /** Check the origin: how often GitSpace reads the project's origin on its own (daily unless the project chooses). */
@@ -5661,6 +5668,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     setRepository: setProjectRepositoryContract,
     repositoryChange: projectRepositoryChangeContract,
     withdrawRepositoryChange: withdrawRepositoryChangeContract,
+    uncommittedFiles: projectUncommittedFilesContract,
     updateBase: updateProjectBaseContract,
     resetBase: resetProjectBaseContract,
     seed: projectSeedContract,

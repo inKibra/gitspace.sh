@@ -41,7 +41,7 @@ import { mcpAccessConnectionRequestSchema, mcpAccessCreateRequestSchema, mcpAcce
 import { MCP_OAUTH_ACCESS_TOKEN, MCP_STEP_UP_CAPABILITIES } from '@gitspace/protocol/mcp-authorization';
 import { mcpGrantRefusal, sliceProjectIds, sliceWidens, type SliceCeiling } from '@gitspace/protocol/mcp-slice';
 import type { McpAuthorizationVault } from './mcp-authorization.js';
-import { GitLfsObjectSchema, GitLfsProtectionSchema, GitLfsSnapshotSchema, projectStorageRoot, type SpaceAuthorityRecord } from '@gitspace/protocol-workspace';
+import { GitLfsKeepInputSchema, GitLfsKeptSchema, GitLfsObjectSchema, GitLfsProtectionSchema, GitLfsSnapshotSchema, projectStorageRoot, type SpaceAuthorityRecord } from '@gitspace/protocol-workspace';
 import {
   credentialAccessRequestSchema,
   gitIdentityUpdateSchema,
@@ -7269,6 +7269,14 @@ const worker = {
           if (input.operation === 'lfs.pin') return Response.json({ status: 'ok', value: GitLfsProtectionSchema.parse({ objects: await authority.lfsProtect({ publicationId, objects: input.objects }) }) }, { headers: { 'cache-control': 'private, no-store' } });
           await authority.lfsReleasePublication(publicationId);
           return Response.json({ status: 'ok', value: null }, { headers: { 'cache-control': 'private, no-store' } });
+        }
+        if (body.operation === 'lfs.keep') {
+          const { projectId, workspaceId, repoId, objects } = GitLfsKeepInputSchema.parse(body.payload);
+          projectStorageRoot(projectId);
+          const authority = accountObject(env.PROJECT_AUTHORITY, `${body.userId}:${projectId}`);
+          if ((await authority.getProject())?.id !== projectId) throw new Error('LFS project is unavailable');
+          const value = GitLfsKeptSchema.parse(await authority.lfsKeep({ workspaceId, owner: `${body.machineId}:${repoId}`, objects }));
+          return Response.json({ status: 'ok', value }, { headers: { 'cache-control': 'private, no-store' } });
         }
         if (body.operation.startsWith('storage.migration.')) {
           if (body.userId !== env.ACCOUNT_ID) throw new Error('Storage migration account identity mismatch');

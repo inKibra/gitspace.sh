@@ -104,6 +104,8 @@ export const controlOperationSchema = z.enum([
   'storage.migration.purge',
   'lfs.pin',
   'lfs.release',
+  /** Makes room in the cloud for a checkout's large files that no commit holds (`GitLfsKeepInputSchema`). */
+  'lfs.keep',
   'catalog.machine.put',
   'catalog.machine.list',
   'settings.get',

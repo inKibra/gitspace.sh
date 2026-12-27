@@ -162,7 +162,7 @@ export const ASSISTANT_ALLOW: Readonly<Record<string, true>> = Object.fromEntrie
   'inspector.guide.diff', 'inspector.guide.revisions', 'inspector.guide.get', 'inspector.guide.shares.list', 'inspector.review.list',
   'inspector.repository.treePage', 'inspector.repository.status', 'inspector.repository.diff',
   'inspector.artifacts.list', 'inspector.artifacts.versions', 'inspector.artifacts.shares.list',
-  'project.list', 'project.repositoryChange', 'project.remote.checkInterval', 'project.operation',
+  'project.list', 'project.repositoryChange', 'project.uncommittedFiles', 'project.remote.checkInterval', 'project.operation',
   'space.view', 'workspace.stackStatus', 'workspace.handle.read', 'workspace.saves.list', 'workspace.saves.read', 'workspace.notes.list', 'workspace.data.list',
   'mail.config', 'mail.contacts.list', 'mail.addresses.list', 'mail.messages.list', 'mail.blocked.list',
 ].map((path) => [path, true]));

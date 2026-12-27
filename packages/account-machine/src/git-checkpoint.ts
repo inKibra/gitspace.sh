@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { sameGitLfsSnapshot, spaceGitCheckpointRef, spaceGitSnapshotRef, type GitLfsHeldBack, type SpaceCheckpointManifest } from '@gitspace/protocol-workspace';
 import { z } from 'zod';
 import { RuntimeGitCheckpointSchema } from '@gitspace/protocol-runtime';
-import { captureGitLfs, checkoutGitLfs, gitLfsHeldHere, gitLfsHeldOf, gitLfsRestoreReceipt, gitLfsWorktreeTree, hydrateGitLfs, joinedGitLfs, noteInstalledGitLfs, restoredGitLfsPaths, restoreLeftOutGitLfs, type MachineGitLfs, type MachineGitLfsPublication } from './git-lfs.js';
+import { captureGitLfs, checkoutGitLfs, gitLfsHeldHere, gitLfsHeldOf, gitLfsRestoreReceipt, gitLfsWorktreeTree, hydrateGitLfs, joinedGitLfs, noteDivergedGitLfs, noteInstalledGitLfs, restoredGitLfsPaths, restoreLeftOutGitLfs, type MachineGitLfs, type MachineGitLfsPublication, type UncommittedLfsObject } from './git-lfs.js';
 import { gitWorktreeClock, gitWorktreeDelay, type GitWorktreeClock } from './git-worktree-watch.js';
 import { anchorCheckpoint, artifactsPublicationRejection } from './artifacts-git-remote.js';
 import { checkIgnore, GitCheckpointError, runGit } from './git-command.js';
@@ -116,6 +116,8 @@ export async function createGitIntermediateCheckpoint(input: {
   committedLfs?: GitIntermediateCheckpoint['lfs'];
   /** The version this capture follows. A file it has stays in the snapshot while it is on this disk (`hiddenHere`). */
   version?: Pick<GitIntermediateCheckpoint, 'worktreeTree' | 'headCommit'> | null;
+  /** Hears of the large files held back for want of their contents in the cloud. */
+  uncommitted?(objects: UncommittedLfsObject[]): void;
   /** Aborting kills the git processes the capture runs. */
   signal?: AbortSignal;
 }): Promise<GitIntermediateCheckpoint> {
@@ -221,6 +223,7 @@ export async function createGitIntermediateCheckpoint(input: {
       signal,
     );
     await runGit(input.repositoryPath, ['update-ref', checkpointRef, worktreeCommit], { signal });
+    input.uncommitted?.(lfs.uncommitted());
     return { checkpointRef, headCommit, branch, indexCommit, trackedWorktreeCommit, worktreeCommit, indexTree, worktreeTree, lfs: lfs.snapshot };
   } finally {
     await rm(temporary, { recursive: true, force: true });
@@ -638,6 +641,7 @@ export async function applyGitCacheCheckpoint(input: {
     await holding.done();
     return;
   }
+  await noteDivergedGitLfs(repositoryPath, previous.worktreeCommit, checkpoint.worktreeCommit, protectedPaths, signal);
   const [beforeTree, afterTree] = await Promise.all([
     gitLfsWorktreeTree(repositoryPath, previous.worktreeCommit, checkpoint.worktreeCommit, protectedPaths, true, signal),
     gitLfsWorktreeTree(repositoryPath, checkpoint.worktreeCommit, previous.worktreeCommit, protectedPaths, false, signal),
@@ -799,6 +803,8 @@ export class IncrementalGitSnapshots {
     spaceId: string;
     captureId?: string;
     lfs?: (publicationId: string) => Promise<MachineGitLfsPublication>;
+    /** The large files the last capture held back for want of their contents in the cloud. */
+    uncommitted?(objects: UncommittedLfsObject[]): void;
     // Human writers have no completion protocol. Require this much unchanged
     // size/mtime/ctime for the complete dirty set, then recheck on both sides of
     // capture. This conservatively coalesces bursts, not arbitrarily long pauses.
@@ -830,6 +836,9 @@ export class IncrementalGitSnapshots {
   async settle(): Promise<void> {
     await this.pending;
   }
+
+  /** Something other than the checkout changed what a capture finds: the next one looks again. */
+  recapture(): void { this.unchanged = undefined; }
 
   /** The files of `committed` that its index lacks. */
   private async onlyInVersion(committed: GitIntermediateCheckpoint): Promise<readonly string[]> {
@@ -895,6 +904,7 @@ export class IncrementalGitSnapshots {
           lfs,
           committedLfs: committed?.lfs,
           version: committed,
+          uncommitted: this.options.uncommitted,
           signal: this.options.signal,
         });
         if (stable !== await readGitCheckpointInputStamp(this.options.repositoryPath, versionOnly)) {

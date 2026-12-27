@@ -104,6 +104,7 @@ export const TEAM_MACHINE_RULES: Readonly<Record<ControlOperation, TeamRuleOf>> 
   'storage.migration.purge': sourceOnly,
   'lfs.pin': inProject(),
   'lfs.release': own,
+  'lfs.keep': inProject(),
   'catalog.machine.put': own,
   'catalog.machine.list': own,
   'settings.get': own,

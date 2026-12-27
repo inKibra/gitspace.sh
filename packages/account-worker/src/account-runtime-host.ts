@@ -312,11 +312,11 @@ export async function createAccountWorkspaceRuntime(
     },
     code,
     lfs,
-    async retainLfs(checkpoint, publicationId) {
+    async retainLfs(checkpoint, publicationId, uncommitted) {
       // Stubs are made per call here: this runtime outlives any one of them, and one that saw an error (the project
       // object resetting for a release) stays broken, failing every later snapshot commit until the workspace restarts.
       const project = accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`);
-      await project.lfsRetain({ snapshotId: `runtime:${identity.workspaceId}:${checkpoint.worktreeCommit}`, workspaceId: identity.workspaceId, kind: 'runtime', objects: checkpoint.lfs?.objects ?? [] });
+      await project.lfsRetain({ snapshotId: `runtime:${identity.workspaceId}:${checkpoint.worktreeCommit}`, workspaceId: identity.workspaceId, kind: 'runtime', objects: checkpoint.lfs?.objects ?? [] }, uncommitted);
       if (publicationId) await project.lfsReleasePublication(publicationId);
       else await lfs.releasePublication();
     },

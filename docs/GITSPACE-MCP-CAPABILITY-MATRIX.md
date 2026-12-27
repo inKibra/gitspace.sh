@@ -547,6 +547,7 @@ On an install without a mail domain every path but `mail.config` answers `MailUn
 | `project.setRepository` | `rpc.write` | F | T | T | T | Tool | Points an active project at another repository address. Made by somebody who is no Owner or Admin, it waits for one where the repository belongs to a GitHub organization whose members can join, or GitHub doesn't say whose it is: the call answers so, and nothing changes. Requires the current project revision. |
 | `project.repositoryChange` | `rpc.read` | T | - | - | F | Tool | The change of the project's repository that waits, or was declined, and who may decide it. |
 | `project.withdrawRepositoryChange` | `rpc.write` | F | F | T | F | Tool | Takes back the change that waits, or puts away one that was declined. |
+| `project.uncommittedFiles` | `rpc.read` | T | - | - | F | Tool | What the project's large files that no commit holds take in the cloud, and what they may take together. |
 | `project.archive`<br>`project.delete` | `rpc.write` | F | T | T | F | Tool | Can stop work, checkpoint, remove materialization, or delete records. Preserve revisions/generations and distinguish archive from permanent deletion. |
 
 ### space

@@ -1,10 +1,11 @@
 import type { CloudProjectSummary, CloudWorkspaceDefinition, GitSpaceRpcContext } from '@gitspace/protocol';
 import {
-  archiveProjectContract, restoreProjectContract, setProjectBaseBranchContract, setProjectRepositoryContract, projectRepositoryChangeContract, withdrawRepositoryChangeContract, updateProjectBaseContract, resetProjectBaseContract, deleteProjectContract,
+  archiveProjectContract, restoreProjectContract, setProjectBaseBranchContract, setProjectRepositoryContract, projectRepositoryChangeContract, withdrawRepositoryChangeContract, projectUncommittedFilesContract, updateProjectBaseContract, resetProjectBaseContract, deleteProjectContract,
   createWorkspaceContract, retryCreateWorkspaceContract, archiveWorkspaceContract, restoreWorkspaceContract, deleteWorkspaceContract,
   projectOperationContract, retryProjectOperationContract, dismissProjectOperationContract,
 } from '@gitspace/protocol/rpc-contract';
 import { whyAccount } from '@gitspace/protocol/teams';
+import { UNCOMMITTED_LFS_MAX_BYTES } from '@gitspace/protocol-workspace';
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import { projectOperationView as operationView, readCloudSpaceView } from './cloud-project.js';
@@ -121,6 +122,15 @@ export function workspaceLifecycleCloudProcedures(env: Env, userId: string, view
       return err(errors.OperationFailed({ operation: 'withdraw the project’s other repository', message: message(error) }));
     }
   });
+  const uncommittedFiles = server.implement(projectUncommittedFilesContract).handler(async ({ input, errors }) => {
+    try {
+      await inProject(input.projectId);
+      return ok({ bytes: await acrossRelease(() => accountObject(env.PROJECT_AUTHORITY, `${userId}:${input.projectId}`).uncommittedLfsBytes()), maxBytes: UNCOMMITTED_LFS_MAX_BYTES });
+    } catch (error) {
+      if (error instanceof CloudLifecycleTargetMissing) return err(errors.ProjectNotFound({ projectId: input.projectId }));
+      return err(errors.OperationFailed({ operation: 'read the project’s uncommitted large files', message: message(error) }));
+    }
+  });
   const updateBase = server.implement(updateProjectBaseContract).handler(async ({ input, errors }) => {
     try { await inProject(input.projectId); return ok(operationView(await updateCloudProjectBase(env, userId, input.projectId, input.copied))); }
     catch (error) {
@@ -171,7 +181,7 @@ export function workspaceLifecycleCloudProcedures(env: Env, userId: string, view
   });
   return {
     project: {
-      archive: archiveProject, restore: restoreProject, setBaseBranch, setRepository, repositoryChange, withdrawRepositoryChange, updateBase, resetBase, delete: deleteProject,
+      archive: archiveProject, restore: restoreProject, setBaseBranch, setRepository, repositoryChange, withdrawRepositoryChange, uncommittedFiles, updateBase, resetBase, delete: deleteProject,
       operation, operations: { retry: retryOperation, dismiss: dismissOperation },
     },
     workspace: { create, retryCreate, archive: archiveWorkspace, restore: restoreWorkspace, delete: deleteWorkspace },

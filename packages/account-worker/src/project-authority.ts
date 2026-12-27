@@ -38,7 +38,7 @@ import type { HandleRequest, PersonPresence, ProjectRoleView, WorkspaceHandle, W
 import { streamCursorSchema } from '@gitspace/protocol-sync';
 import { activeAccount, accountAccessResponse, accountStatus } from './account-access.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, deviceAuthority, withDeviceAuthority } from './device-authority.js';
-import { StackRestackSchema, WAITING_TITLE_MAX, WorkspaceDomainError, WorkspaceGoalHeadSchema, WorkspacePlanStepSchema, WorkspaceRelationsSchema, WorkspaceReportSchema, WorkspaceWaitingSchema, archiveRestack, disbandStack, emptyRelations, emptyWaiting, emptyWorkspaceStatus, leaveStack, leaveStackRefusal, normalizeRelations, openStackMembers, resolveWorkspaceRelations, stackBelow, type PhaseCarrier, type RestackItem, type StackMove, type StackRestack, type WorkspaceFailure, type GitLfsSnapshot, type GitLfsObject, type GitLfsConfirmedObject, type WorkspaceGoalHead, type WorkspacePhase, type WorkspacePlanStep, type WorkspaceRelations, type WorkspaceRelationsInput, type WorkspaceReport, type WorkspaceWaiting } from '@gitspace/protocol-workspace';
+import { StackRestackSchema, WAITING_TITLE_MAX, WorkspaceDomainError, WorkspaceGoalHeadSchema, WorkspacePlanStepSchema, WorkspaceRelationsSchema, WorkspaceReportSchema, WorkspaceWaitingSchema, archiveRestack, disbandStack, emptyRelations, emptyWaiting, emptyWorkspaceStatus, leaveStack, leaveStackRefusal, normalizeRelations, openStackMembers, resolveWorkspaceRelations, stackBelow, type PhaseCarrier, type RestackItem, type StackMove, type StackRestack, type WorkspaceFailure, type GitLfsKept, type GitLfsSnapshot, type GitLfsObject, type GitLfsConfirmedObject, type WorkspaceGoalHead, type WorkspacePhase, type WorkspacePlanStep, type WorkspaceRelations, type WorkspaceRelationsInput, type WorkspaceReport, type WorkspaceWaiting } from '@gitspace/protocol-workspace';
 import { GitLfsRetention, type RetainedLfsSnapshot } from './git-lfs-retention.js';
 import { closeShellsOnLeave } from './secret-shell.js';
 import { notifyMachines } from './machine-notices.js';
@@ -2553,42 +2553,83 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     });
   }
 
-  lfsPin(input: { publicationId: string; objects: GitLfsObject[] }): void {
-    const project = this.requireProject();
-    if (project.lifecycle === 'deleting') throw new Error('LFS project is unavailable');
+  async lfsPin(input: { publicationId: string; objects: GitLfsObject[] }): Promise<void> {
+    await this.lfsProject(input.objects);
     this.lfs.retain(`publication:${input.publicationId}`, input.objects);
   }
 
   async lfsProtect(input: { publicationId: string; objects: GitLfsObject[] }): Promise<GitLfsObject[]> {
-    this.lfsPin(input);
-    const project = this.requireProject();
-    const store = tenantStore(this.env);
+    await this.lfsPin(input);
+    return this.lfsStored(input.objects);
+  }
+
+  /** Makes room for a machine's large files that no commit holds, in place of those it named before. */
+  async lfsKeep(input: { workspaceId: string; owner: string; objects: GitLfsObject[] }): Promise<GitLfsKept> {
+    await this.lfsProject(input.objects);
+    const kept = this.lfs.room(input.workspaceId, input.owner, input.objects);
+    this.lfs.hold(input.workspaceId, input.owner, kept);
+    await this.ctx.storage.sync();
+    this.removeLooseLfs();
+    return { kept, stored: await this.lfsStored(kept) };
+  }
+
+  /** `uncommitted`: the objects of the workspace's current versions that no commit holds; absent from a caller that does
+   * not say. */
+  async lfsRetain(input: RetainedLfsSnapshot, uncommitted?: readonly GitLfsObject[]): Promise<void> {
+    await this.lfsProject([...input.objects, ...uncommitted ?? []]);
+    this.lfs.snapshot(input);
+    if (uncommitted) this.lfs.hold(input.workspaceId, null, uncommitted);
+    await this.ctx.storage.sync();
+    this.removeLooseLfs();
+  }
+
+  /** Refused for a project being deleted. An object being removed is gone before it is named again. */
+  private async lfsProject(objects: readonly GitLfsObject[]): Promise<void> {
+    if (this.requireProject().lifecycle === 'deleting') throw new Error('LFS project is unavailable');
+    if (this.lfs.removing(objects)) await this.looseLfsRemoval();
+  }
+
+  private async lfsStored(objects: readonly GitLfsObject[]): Promise<GitLfsObject[]> {
+    const project = this.requireProject(), store = tenantStore(this.env);
     const present: GitLfsObject[] = [];
-    for (const object of input.objects) {
+    for (const object of objects) {
       const stored = await store.head(gitLfsObjectKey(project.id, object.oid), `lfs:${project.id}`);
       if (stored?.sha256 === `sha256:${object.oid}` && stored.size === object.size) present.push(object);
     }
     return present;
   }
 
-  async lfsRetain(input: RetainedLfsSnapshot): Promise<void> {
-    const project = this.requireProject();
-    if (project.lifecycle === 'deleting') throw new Error('LFS project is unavailable');
-    this.lfs.snapshot(input);
-    await this.ctx.storage.sync();
+  private lfsRemoval: Promise<void> | null = null;
+  /** Removes the contents of large files nothing names any more; one removal at a time. */
+  looseLfsRemoval(): Promise<void> {
+    this.lfsRemoval ??= (async () => {
+      const { id } = this.requireProject();
+      for (let oids = this.lfs.takeLoose(); oids.length > 0; oids = this.lfs.takeLoose()) {
+        await this.ctx.storage.sync();
+        await tenantStore(this.env).delete(oids.map(oid => gitLfsObjectKey(id, oid)));
+        this.lfs.removed(oids);
+      }
+    })().finally(() => { this.lfsRemoval = null; });
+    return this.lfsRemoval;
   }
-
+  private removeLooseLfs(): void {
+    // One that failed is taken up again by the next.
+    this.ctx.waitUntil(this.looseLfsRemoval().catch((error: unknown) => console.error(JSON.stringify({ event: 'lfs_removal_failed', message: error instanceof Error ? error.message : String(error) }))));
+  }
 
   lfsObjectAccess(oid: string): boolean {
     return this.requireProject().lifecycle !== 'deleting'
-      && this.ctx.storage.sql.exec('SELECT 1 FROM lfs_references WHERE oid=? LIMIT 1', oid).toArray().length > 0;
+      && this.ctx.storage.sql.exec('SELECT 1 FROM lfs_references WHERE oid=? UNION SELECT 1 FROM lfs_uncommitted WHERE oid=? LIMIT 1', oid, oid).toArray().length > 0;
   }
 
   async lfsReleasePublication(publicationId: string): Promise<void> {
     this.lfs.release(`publication:${publicationId}`);
     await this.ctx.storage.sync();
+    this.removeLooseLfs();
   }
 
+  /** What the project's large files that no commit holds take in the cloud. */
+  uncommittedLfsBytes(): number { return this.lfs.uncommittedBytes(); }
 
   /** This project's directory entry under a new version, so the directory takes it over the entry it holds. */
   directoryPublication(): Extract<DirectoryPublication, { source: 'project' }> | null {
@@ -3336,6 +3377,8 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     this.ctx.storage.sql.exec('DELETE FROM stack_comparisons WHERE workspace_id=?', workspaceId);
     return true;
     });
+    this.lfs.dropWorkspace(workspaceId);
+    this.removeLooseLfs();
     await this.clearHostedPointers(workspaceId);
     return removed;
   }
