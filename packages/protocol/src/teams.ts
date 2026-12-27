@@ -770,6 +770,7 @@ export const PROCEDURE_POLICY = {
   'spaceApi.save': enable,
   'spaceApi.disable': enable,
   'spaceApi.test': propose,
+  'spaceApi.call': visible,
   'spaceApi.resetChannel': enable,
   'spaceApi.mintOidcToken': enable,
   'spaceApi.rotateOidcKeys': enable,

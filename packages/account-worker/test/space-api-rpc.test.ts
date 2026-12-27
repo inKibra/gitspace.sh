@@ -59,3 +59,34 @@ it('says what GitSpace reads of a project’s repositories only to those in it',
     expect(await mina(path, { projectId: storefront.projectId }), path).toMatchObject({ status: 'ok' });
   }
 });
+
+it('shows an app the workspace’s values with no script, and runs a route for the person who has it open without starting anything', async () => {
+  const place = await bakery(), { projectId, spaceId } = place, id = { projectId, workspaceId: spaceId };
+  const space = env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${spaceId}`);
+  const theo = await member(projectId, 'lead', 'theo'), mina = await member(projectId, 'viewer', 'mina'), sam = await member((await bakery()).projectId, 'lead', 'sam');
+  const save = (change: object) => theo('spaceApi.save', { ...place, draft: { ...draft, ...change } });
+  const call = (caller: typeof mina, route: string, method: 'GET' | 'POST', body?: unknown) => caller('spaceApi.call', { ...place, app: 'ovens', route, method, ...(body === undefined ? {} : { body }) });
+
+  // Routes that only show values need no script.
+  const show = { '/ovens': ['ovens', 'tonight'] };
+  expect(await save({ routes: [], code: '', allow: { models: 'none', data: { show } } })).toMatchObject({ status: 'ok' });
+  await space.workspaceDataWrite(id, JSON.stringify([{ name: 'ovens', value: { four: 164 }, revision: 0 }]), { kind: 'automation', automationId: 'a', name: 'Oven checks' });
+  expect(await call(mina, '/ovens', 'GET')).toEqual({ v: 1, status: 'ok', value: { status: 200, body: { ovens: { four: 164 }, tonight: null }, from: ['ovens', 'tonight'] } });
+  expect(await call(mina, '/ovens', 'POST')).toMatchObject({ value: { status: 405 } });
+  expect(await call(mina, '/other', 'GET')).toMatchObject({ value: { status: 404 } });
+  expect(await call(sam, '/ovens', 'GET')).toMatchObject({ status: 'error' });
+  expect(await space.spaceApiReceipts(id, 5)).toEqual([]);
+
+  for (const [change, why] of [
+    [{ routes: [], code: '' }, 'Name a route'], [{ code: '' }, '/who need code that answers them'], [{ routes: ['/ovens'], allow: { models: 'none', data: { show } } }, 'name it once'],
+  ] as const) expect(JSON.stringify(await save(change))).toContain(why);
+
+  // A script reads who calls and from which app; what it writes is in their name, and it can't message the agent.
+  await save({ routes: ['/score'], allow: { models: 'none', workspaces: 'manage-phase-and-wake', data: { write: ['scores'], show } }, code: `export async function onRequest({ body, caller }, state, ctx) {
+    await ctx.data.update('scores', (now) => ({ ...now, [body.loaf]: body.score }));
+    return { response: caller, action: { kind: 'messageWorkspace', instruction: 'Look at the scores' } };
+  }` });
+  expect(await call(mina, '/score', 'POST', { loaf: 'rye', score: 5 })).toMatchObject({ value: { status: 200, body: { kind: 'person', principalId: expect.stringContaining('p-mina'), app: 'ovens' }, from: ['scores'] } });
+  expect(await space.spaceApiReceipts(id, 1)).toMatchObject([{ outcome: 'skipped', summary: expect.stringContaining('A call from an app doesn\'t message the agent') }]);
+  expect(JSON.parse(await space.workspaceData(id))).toMatchObject({ values: [{ name: 'ovens' }, { name: 'scores', value: { rye: 5 }, writtenBy: { kind: 'route', route: '/score' } }] });
+});

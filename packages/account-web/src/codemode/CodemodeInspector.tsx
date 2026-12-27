@@ -200,6 +200,7 @@ export function CodemodeInspector({
     ...(allow.generateImage ? [{ label: 'generateImage', color: 'purple' as const }] : []),
     ...([['Writes', allow.data?.write], ['Reads', allow.data?.read]] as const).flatMap(([verb, names]) =>
       names?.length ? [{ label: `${verb} ${names.join(', ')}${workspace === undefined ? '' : ` in ${workspace}`}`, color: verb === 'Writes' ? 'green' as const : 'blue' as const }] : []),
+    ...Object.entries(allow.data?.show ?? {}).map(([route, names]) => ({ label: `${route} shows ${names.join(', ')}`, color: 'blue' as const })),
     { label: `max ${maxModelCalls} model calls`, color: 'gray' },
     { label: `timeout ${Math.round(timeoutMs / 1000)}s`, color: 'gray' },
   ];
@@ -293,7 +294,7 @@ export function CodemodeInspector({
         </ol>
       </section> : null}
 
-      <section className={`${shape.container} flex min-w-0 flex-col gap-2 border border-border bg-surface-1 p-3 ${explanation?.pseudocode.length ? '' : 'lg:col-span-2'}`}>
+      {code !== '' || diffRows ? <section className={`${shape.container} flex min-w-0 flex-col gap-2 border border-border bg-surface-1 p-3 ${explanation?.pseudocode.length ? '' : 'lg:col-span-2'}`}>
         <div className="flex items-center justify-between gap-2">
           <strong className="text-caption font-semibold uppercase tracking-wide text-muted-foreground">Isolate script</strong>
           {diffRows ? <div className="flex items-center gap-1">
@@ -311,7 +312,7 @@ export function CodemodeInspector({
             <span className="min-w-0 whitespace-pre">{line}</span>
           </div>)}
         </pre>}
-      </section>
+      </section> : null}
     </div>
 
     {channels.length > 0 ? <section className={`${shape.container} flex flex-col gap-2 border border-border bg-surface-1 p-3`}>

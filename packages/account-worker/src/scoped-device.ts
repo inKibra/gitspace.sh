@@ -91,6 +91,7 @@ const TARGETED: Readonly<Record<string, (input: unknown) => ScopedTargets | null
   'spaceApi.save': spaceTarget,
   'spaceApi.disable': spaceTarget,
   'spaceApi.test': spaceTarget,
+  'spaceApi.call': spaceTarget,
   'spaceApi.resetChannel': spaceTarget,
   'spaceApi.mintOidcToken': spaceTarget,
   'spaceApi.rotateOidcKeys': spaceTarget,

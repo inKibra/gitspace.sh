@@ -2667,15 +2667,18 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   async spaceApiInvoke(identity: { projectId: string; workspaceId: string } | undefined, requestJson: string): Promise<string> {
     const request = JSON.parse(requestJson) as SpaceApiInvokeRequest;
     const { api, id } = this.spaceApiController(identity);
-    const { asker } = request;
-    const { caller } = request;
+    const { asker, app } = request;
+    const name = asker === undefined ? null : (await this.peopleNames()).get(asker.principalId) ?? asker.principalId;
+    const caller = request.caller?.kind === 'person' && asker !== undefined ? { ...request.caller, principalId: asker.principalId, name, app: app ?? null } : request.caller;
     const res = await api.handleRequest({
-      request, services: this.spaceApiServices(id, async () => ({
+      request: { ...request, caller }, services: this.spaceApiServices(id, async () => ({
         kind: 'route', route: request.route,
         // A service's subject reads "workspace:<id>:service:till".
-        by: caller?.kind === 'oidc' ? caller.sub.replace(`workspace:${id.workspaceId}:`, '') : asker === undefined ? 'somebody' : (await this.peopleNames()).get(asker.principalId) ?? asker.principalId,
+        by: caller?.kind === 'oidc' ? caller.sub.replace(`workspace:${id.workspaceId}:`, '') : name ?? 'somebody',
       })),
-      ...(asker === undefined ? {} : { refuses: (action) => askerRefusal(this.env, asker, id, action) }),
+      // Nobody can prove that a person clicked in an app, so its calls start nothing, whoever has it open.
+      ...(app !== undefined ? { refuses: async () => 'A call from an app doesn\'t message the agent or move the workspace' }
+        : asker === undefined ? {} : { refuses: (action) => askerRefusal(this.env, asker, id, action) }),
     });
     await this.scheduleAlarm('space-api', api.nextTimerAt());
     if (res.action) {
@@ -2694,7 +2697,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
         const parsedId = RuntimeIdentitySchema.parse({ projectId: id.projectId, workspaceId: id.workspaceId });
         await this.submitPrompt({
           ...parsedId,
-          requestId: `space-api:${res.receipt.id}`,
+          requestId: `space-api:${res.receipt?.id ?? crypto.randomUUID()}`,
           text: framed,
           whenBusy: res.action.when === 'steer' ? 'steer' : 'followUp',
         }, SYSTEM_TURN_ACTOR);

@@ -2197,6 +2197,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       case 'codemode': {
         const { data } = action.allow;
         if (data === undefined) return 'codemode reducer';
+        if (data.show !== undefined) refuse('action.allow', 'allow.data.show is a Space API\'s: an automation has no routes');
         if (data.workspaceId === undefined) refuse('action.allow', 'Name the workspace whose values it uses in allow.data.workspaceId');
         const workspace = await accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).getWorkspace(data.workspaceId);
         if (!workspace) refuse('action.allow', `Workspace ${data.workspaceId} is not a workspace of this project`);

@@ -81,12 +81,15 @@ export interface SpaceApiInvokeRequest {
   readonly query?: Record<string, string>;
   readonly headers?: Record<string, string>;
   readonly body?: CodemodeJson;
+  /** A script reads who calls: a person by their account id and name, `subject` being their device's id, and the app they
+   * called from (null outside one); or a service by its token. */
   readonly caller?:
-    | { readonly kind: 'person'; readonly subject: string }
+    | { readonly kind: 'person'; readonly subject: string; readonly principalId?: string; readonly name?: string | null; readonly app?: string | null }
     | VerifiedOidcCaller;
-  /** The person behind a `person` caller, which the script never sees: what a route does with the agent, they must be
-   * allowed to do themselves. */
+  /** The person behind a `person` caller: what a route does with the agent, they must be allowed to do themselves. */
   readonly asker?: SpaceApiAsker;
+  /** The app of the workspace the call came from, by name. */
+  readonly app?: string;
 }
 
 /** A person who calls a route. `prompts`, `administers`: what the device they call with may do. */
@@ -102,7 +105,10 @@ export interface SpaceApiInvokeResult {
   readonly headers: Record<string, string>;
   readonly body: CodemodeJson;
   readonly summary: string;
-  readonly receipt: CodemodeStepReceipt;
+  /** The workspace's values the answer was made from, by name. */
+  readonly from: readonly string[];
+  /** Null for a route that only shows values: no script ran. */
+  readonly receipt: CodemodeStepReceipt | null;
   /** Populated only when the handler returned an allowed self-action that cleared the 4-layer host loop guard. */
   readonly action?: SpaceApiSelfAction;
   /** Populated when the handler requested a self-action that was blocked by capability grant, by what its caller may do, or by loop guard. */
@@ -172,7 +178,23 @@ function validateSpaceApiDraft(raw: SpaceApiDraftInput): SpaceApiDraft {
   }
   if (draft.allow.board === 'read') throw new Error('allow.board is an automation\'s: a Space API answers whoever may call it, and the board is not theirs');
   if (draft.allow.data?.workspaceId !== undefined) throw new Error('Leave allow.data.workspaceId out: a Space API uses its own workspace\'s values');
+  const shown = Object.keys(draft.allow.data?.show ?? {});
+  if (draft.routes.length === 0 && shown.length === 0) throw new Error('Name a route: in routes one the script answers, in allow.data.show one that shows values');
+  if (draft.routes.length > 0 && draft.code.trim() === '') throw new Error(`${draft.routes.join(', ')} need code that answers them; a route that only shows values goes in allow.data.show`);
+  const both = shown.filter((route) => draft.routes.includes(route));
+  if (both.length > 0) throw new Error(`${both.join(', ')} either shows values or runs the script: name it once`);
   return draft;
+}
+
+/** The values the draft shows at `route`, by name; null when it shows none there. */
+function shownRoute({ allow }: SpaceApiDraft, route: string): readonly string[] | null {
+  const show = allow.data?.show ?? {}, match = matchSpaceApiRoute(Object.keys(show), route);
+  return match === null ? null : show[match.matched] ?? null;
+}
+async function shownValues(names: readonly string[], { data }: CodemodeHostServices): Promise<CodemodeJson> {
+  if (!data) throw new Error('This Space API has no values to show');
+  const read = await data.read(names);
+  return Object.fromEntries(names.map((name) => [name, read[name]?.value ?? null]));
 }
 
 const PrivateJwkSchema = z.object({
@@ -521,11 +543,18 @@ export class SpaceApiController {
     services: CodemodeHostServices;
   }): Promise<SpaceApiDryRunResult> {
     const draft = validateSpaceApiDraft(input.draft);
+    const shown = shownRoute(draft, input.request.route);
+    if (shown) {
+      return {
+        ok: true, status: 200, response: await shownValues(shown, input.services), state: input.shadowState ?? {}, summary: `Shows ${shown.join(', ')}`,
+        timerKey: null, calls: [], modelCalls: 0, durationMs: 0,
+      };
+    }
     const routeMatch = matchSpaceApiRoute(draft.routes, input.request.route);
     if (!routeMatch) {
       return {
         ok: false,
-        error: `Route "${input.request.route}" is not declared in draft.routes (${draft.routes.join(', ')})`,
+        error: `Route "${input.request.route}" is not declared: the draft has ${[...draft.routes, ...Object.keys(draft.allow.data?.show ?? {})].join(', ')}`,
         status: 404,
         response: null,
         state: (input.shadowState ?? {}) as CodemodeJson,
@@ -630,10 +659,17 @@ export class SpaceApiController {
         calls: [],
         at: now,
       };
-      return { status, headers: {}, body: { error }, summary: error, receipt };
+      return { status, headers: {}, body: { error }, from: [], summary: error, receipt };
     };
 
     if (!current.enabled || !current.active) return makeError(404, 'Space API is not enabled for this workspace');
+    const shown = shownRoute(current.active, input.request.route);
+    if (shown) {
+      const { method } = input.request;
+      if (!['GET', 'HEAD'].includes(method.toUpperCase())) return makeError(405, `${input.request.route} only shows values: read it with GET`);
+      // No script runs and no receipt is kept: every open page asks at every change.
+      return { status: 200, headers: {}, body: await shownValues(shown, input.services), from: shown, summary: `Showed ${shown.join(', ')}`, receipt: null };
+    }
     const routeMatch = matchSpaceApiRoute(current.active.routes, input.request.route);
     if (!routeMatch) return makeError(404, `Route "${input.request.route}" is not declared on this Space API`);
 
@@ -681,7 +717,7 @@ export class SpaceApiController {
         at: finishedAt,
       };
       this.store.recordReceipt(receipt);
-      return { status: 500, headers: {}, body: { error: run.error }, summary: receipt.summary, receipt };
+      return { status: 500, headers: {}, body: { error: run.error }, from: run.data, summary: receipt.summary, receipt };
     }
 
     const parsed = CodemodeApiStepResultSchema.safeParse(run.value ?? {});
@@ -704,7 +740,7 @@ export class SpaceApiController {
         at: finishedAt,
       };
       this.store.recordReceipt(receipt);
-      return { status: 500, headers: {}, body: { error: msg }, summary: msg, receipt };
+      return { status: 500, headers: {}, body: { error: msg }, from: run.data, summary: msg, receipt };
     }
 
     const targetChannel = (parsed.data.channel ?? channel).slice(0, CODEMODE_CHANNEL_MAX);
@@ -775,6 +811,7 @@ export class SpaceApiController {
         ...(actionBlockedReason ? { 'x-gitspace-loop-guard': actionBlockedReason.slice(0, 200).replace(/[^\x20-\x7e]/gu, '?') } : {}),
       },
       body: (parsed.data.response ?? null) as CodemodeJson,
+      from: run.data,
       summary,
       receipt,
       ...(permittedAction ? { action: permittedAction } : {}),

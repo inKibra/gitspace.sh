@@ -508,9 +508,10 @@ export interface ExecuteCodemodeUnitInput {
   readonly cpuMs?: number;
 }
 
-export type ExecuteCodemodeUnitResult =
-  | { readonly ok: true; readonly value: unknown; readonly calls: readonly CodemodeCallTrace[]; readonly modelCalls: number; readonly durationMs: number }
-  | { readonly ok: false; readonly error: string; readonly calls: readonly CodemodeCallTrace[]; readonly modelCalls: number; readonly durationMs: number };
+/** `data`: the workspace's values it read or wrote, by name. */
+export type ExecuteCodemodeUnitResult = { readonly calls: readonly CodemodeCallTrace[]; readonly modelCalls: number; readonly durationMs: number; readonly data: readonly string[] } & (
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly error: string });
 
 const SandboxEnvelopeSchema = z.discriminatedUnion('ok', [
   z.object({ ok: z.literal(true), value: z.unknown() }),
@@ -537,6 +538,7 @@ export async function executeCodemodeUnit(params: ExecuteCodemodeUnitInput): Pro
       calls,
       modelCalls,
       durationMs: Date.now() - startedAt,
+      data: [],
     };
   }
 
@@ -710,12 +712,14 @@ export async function executeCodemodeUnit(params: ExecuteCodemodeUnitInput): Pro
 
   /** What a trial run would have written, which it reads back. */
   const tried = new Map<string, ReadValue>();
+  const dataUsed = new Set<string>();
   /** The workspace's values, once the grant names each of `names`. */
   const dataService = (names: readonly string[], write: boolean): NonNullable<CodemodeHostServices['data']> => {
     const granted = write ? allow.data?.write ?? [] : [...allow.data?.read ?? [], ...allow.data?.write ?? []];
     const missing = names.filter((name) => !granted.includes(name));
     if (missing.length > 0) throw new Error(`${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} not in allow.data.${write ? 'write' : 'read'}`);
     if (!params.services.data) throw new Error('This script has no workspace whose values it could use');
+    for (const name of names) dataUsed.add(name);
     return params.services.data;
   };
 
@@ -817,9 +821,9 @@ export default class Sandbox extends WorkerEntrypoint {
     revoked = true;
     const envelope = SandboxEnvelopeSchema.parse(JSON.parse(body));
     if (!envelope.ok) {
-      return { ok: false, error: envelope.error, calls, modelCalls, durationMs: Date.now() - startedAt };
+      return { ok: false, error: envelope.error, calls, modelCalls, durationMs: Date.now() - startedAt, data: [...dataUsed] };
     }
-    return { ok: true, value: envelope.value, calls, modelCalls, durationMs: Date.now() - startedAt };
+    return { ok: true, value: envelope.value, calls, modelCalls, durationMs: Date.now() - startedAt, data: [...dataUsed] };
   } catch (error) {
     return {
       ok: false,
@@ -827,6 +831,7 @@ export default class Sandbox extends WorkerEntrypoint {
       calls,
       modelCalls,
       durationMs: Date.now() - startedAt,
+      data: [...dataUsed],
     };
   } finally {
     revoked = true;

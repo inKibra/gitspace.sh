@@ -90,6 +90,7 @@ import {
   spaceApiSaveContract,
   spaceApiDisableContract,
   spaceApiTestContract,
+  spaceApiCallContract,
   spaceApiResetChannelContract,
   spaceApiMintOidcTokenContract,
   spaceApiRotateOidcKeysContract,
@@ -97,6 +98,7 @@ import {
 import type { AutomationView } from '@gitspace/protocol/automations-contract';
 import { ruleLine, secretRuleSubject, SecretRuleSchema, TEAM_SERVER_HOLDER, withShellForbidden, type SecretRuleTarget } from '@gitspace/protocol/secret-rules';
 import type { CodemodeChannelView, SpaceApiDryRunResponse, SpaceApiView } from '@gitspace/protocol/codemode-unit';
+import type { SpaceApiInvokeRequest, SpaceApiInvokeResult } from './space-api.js';
 import { SECRET_RULE_POLICY, whyAccount } from '@gitspace/protocol/teams';
 import { secretPeopleProcedures } from './account-secrets-rpc.js';
 import { boundSecrets } from './secret-uses.js';
@@ -1193,6 +1195,19 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       return err(errors.OperationFailed({ operation: 'spaceApiDisable', message: failure(error) }));
     }
   });
+  const spaceApiCall = server.implement(spaceApiCallContract).handler(async ({ input: { app, route, method, body, ...place }, errors }) => {
+    try {
+      const { space, id } = await spaceIn(place);
+      const request: SpaceApiInvokeRequest = {
+        route, method, app, ...(body === undefined ? {} : { body }), caller: { kind: 'person', subject: deviceId },
+        asker: { principalId: viewer.principalId, accountRole: viewer.accountRole, prompts: false, administers: false },
+      };
+      const answer: SpaceApiInvokeResult = JSON.parse(await space.spaceApiInvoke(id, JSON.stringify(request)));
+      return ok({ status: answer.status, body: answer.body, from: [...answer.from] });
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: `call ${route}`, message: failure(error) }));
+    }
+  });
   const spaceApiTest = server.implement(spaceApiTestContract).handler(async ({ input, errors }) => {
     try {
       const { space, id } = await spaceIn(input);
@@ -1250,7 +1265,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
     configuration: { values: { get: getValues, put: putValue, delete: deleteValue } },
     skills: { list: listSkills, update: updateSkill, library: skillLibrary, read: readSkill, create: createSkill, edit: editSkill, configure: configureSkill, assign: assignSkill, delete: deleteSkill },
     automations: { list: listAutomations, create: createAutomation, update: updateAutomation, delete: deleteAutomation, approve: approveAutomation, settlePaused: settlePausedAutomation, runNow: runAutomationNow, cancelRun: cancelAutomationRun, retryRun: retryAutomationRun, runs: automationRuns, test: testAutomation, events: automationEvents, authors: automationAuthors, runOnEvent: runAutomationOnEvent, link: linkAutomationSubject, unlink: unlinkAutomationSubject, updateSettings: updateAutomationSettings, overview: automationsOverview, exceptions: { list: listAutomationExceptions, set: setAutomationException }, codemodeChannels: automationCodemodeChannels, codemodeReceipts: automationCodemodeReceipts, resetCodemodeChannel: resetAutomationCodemodeChannel, fireCodemodeTimer: fireAutomationCodemodeTimer },
-    spaceApi: { get: spaceApiGet, approve: spaceApiApprove, decline: spaceApiDecline, save: spaceApiSave, disable: spaceApiDisable, test: spaceApiTest, resetChannel: spaceApiResetChannel, mintOidcToken: spaceApiMintOidcToken, rotateOidcKeys: spaceApiRotateOidcKeys },
+    spaceApi: { get: spaceApiGet, approve: spaceApiApprove, decline: spaceApiDecline, save: spaceApiSave, disable: spaceApiDisable, test: spaceApiTest, call: spaceApiCall, resetChannel: spaceApiResetChannel, mintOidcToken: spaceApiMintOidcToken, rotateOidcKeys: spaceApiRotateOidcKeys },
     mcp: { discover, connections: { list: listConnections, create: createConnection, update: updateConnection, setEnabled: setConnectionEnabled, delete: deleteConnection, status: connectionStatus, signIn, test: testConnection }, grants: { list: listGrants, own: listOwnGrants, put: putGrant, delete: deleteGrant }, composio: { catalog, authorize, reconnect, refresh, tools, updateTools, disconnect } },
   };
 }

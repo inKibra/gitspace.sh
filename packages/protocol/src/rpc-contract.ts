@@ -4018,6 +4018,15 @@ export const spaceApiTestContract = gitspaceRpc
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
   .query();
 
+/** A route called from an app of the workspace, as the person who has it open. It never messages the agent or moves the
+ * workspace. `from`: the workspace's values the answer was made from. */
+export const spaceApiCallContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ ...spaceApiTarget, app: wire.string, route: wire.string, method: wire.enum(['GET', 'POST']), body: wire.optional(CodemodeJsonCodec) }))
+  .output(wire.object({ status: wire.integer({ min: 100, max: 599 }), body: CodemodeJsonCodec, from: wire.array(wire.string) }))
+  .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
 /** Resets one Space API channel's state and cancels its armed timers. */
 export const spaceApiResetChannelContract = gitspaceRpc
   .procedure()
@@ -5258,6 +5267,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     save: spaceApiSaveContract,
     disable: spaceApiDisableContract,
     test: spaceApiTestContract,
+    call: spaceApiCallContract,
     resetChannel: spaceApiResetChannelContract,
     mintOidcToken: spaceApiMintOidcTokenContract,
     rotateOidcKeys: spaceApiRotateOidcKeysContract,

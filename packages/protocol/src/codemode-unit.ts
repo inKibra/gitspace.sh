@@ -35,12 +35,16 @@ export const CODEMODE_MODES = ['plan', 'code', 'review', 'ship'] as const;
 
 /** The name of a value a workspace keeps (`workspace-data.ts`). */
 export const WorkspaceDataNameSchema = z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/u, 'A value\'s name starts with a letter and has letters, digits, - and _, 64 at most');
+/** A route of a Space API: segments, and `:name` for one that may be anything. */
+export const SpaceApiRouteSchema = z.string().regex(/^\/[A-Za-z0-9/_:-]*$/u, 'Route must start with /');
 /** Which values of which workspace a script reads and writes. It may read what it writes. */
 export const CodemodeDataGrantSchema = z.object({
   workspaceId: z.string().min(1).max(160).optional().describe('An automation names the one workspace whose values it uses. A Space API leaves it out: it uses its own workspace\'s.'),
   read: z.array(WorkspaceDataNameSchema).max(32).default([]).describe('Values it only reads.'),
   write: z.array(WorkspaceDataNameSchema).max(32).default([]).describe('Values it changes, and may read.'),
-}).strict().refine(({ read, write }) => read.length + write.length > 0, 'Name the values it reads or writes');
+  show: z.record(SpaceApiRouteSchema, z.array(WorkspaceDataNameSchema).min(1).max(32)).refine((routes) => Object.keys(routes).length <= 32, 'Show values on 32 routes at most').optional()
+    .describe('A Space API\'s only: routes that answer GET with values and run no script, e.g. { "/ovens": ["ovens", "tonight"] } answers { ovens, tonight }, null for one there is none of.'),
+}).strict().refine(({ read, write, show }) => read.length + write.length + Object.keys(show ?? {}).length > 0, 'Name the values it reads, writes or shows');
 export type CodemodeDataGrant = z.infer<typeof CodemodeDataGrantSchema>;
 
 /** Explicit capability grants reviewed at proposal/approval time and enforced both statically and at runtime. */
@@ -261,8 +265,10 @@ export type SpaceApiVisibility = z.infer<typeof SpaceApiVisibilitySchema>;
 
 export const SpaceApiDraftSchema = CodemodeManifestSchema.extend({
   description: z.string().min(1).max(500).describe('Short description of what this workspace API serves.'),
-  routes: z.array(z.string().regex(/^\/[A-Za-z0-9/_:-]*$/u, 'Route must start with /')).min(1).max(32)
-    .describe('Declared route paths this mini-API handles (e.g. ["/score-source", "/status"]).'),
+  code: z.string().max(CODEMODE_CODE_MAX_BYTES).default('')
+    .describe('JavaScript module body exporting onRequest / onTimer. Left out when every route only shows values (allow.data.show). onRequest gets { route, matchedRoute, params, method, channel, query, body, caller }; caller is { kind: "person", principalId, name, app, subject }, app being the workspace\'s app they called from and subject their device, or { kind: "oidc", sub, scopes, … } for a service.'),
+  routes: z.array(SpaceApiRouteSchema).max(32).default([])
+    .describe('Route paths the script answers (e.g. ["/score-source", "/status"]). One that only shows values goes in allow.data.show.'),
   visibility: SpaceApiVisibilitySchema.default('workspace')
     .describe('Who may call this API with a valid GitSpace session or service token: workspace (default) or project.'),
   enabled: z.boolean().default(true).describe('Whether the Space API should serve traffic immediately upon approval.'),
