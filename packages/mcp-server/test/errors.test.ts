@@ -1,4 +1,5 @@
-import { describe, expect, test } from 'bun:test';
+import { once } from 'node:events';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { deviceProtocolBase64, encodeApiKey } from '@gitspace/protocol/device-grant';
 import { createGitSpaceMcpHandler } from '../src/index.js';
@@ -14,8 +15,8 @@ const key = encodeApiKey({
   enrollUrl: 'https://account.test/v1/devices/enroll',
 });
 
-async function toolError(backend: () => Response): Promise<unknown> {
-  const fetchMock: typeof fetch = Object.assign(async () => backend(), { preconnect: fetch.preconnect });
+async function toolError(backend: (signal: AbortSignal) => Response | Promise<Response>): Promise<unknown> {
+  const fetchMock: typeof fetch = Object.assign(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => backend(new Request(input, init).signal), { preconnect: fetch.preconnect });
   const handler = createGitSpaceMcpHandler({ key, capabilities: ['rpc.read'], scope: { kind: 'user' }, fetch: fetchMock });
   const client = new Client({ name: 'gitspace-mcp-errors', version: '1.0.0' });
   await client.connect(new StreamableHTTPClientTransport(new URL('https://account.test/mcp'), {
@@ -136,5 +137,18 @@ describe('MCP tool failure detail', () => {
     const error = await toolError(() => { throw new TypeError('fetch failed'); });
     expect(error).toMatchObject({ error: 'client/network-failure', retryable: true, automaticRetry: false });
     expect(error).not.toHaveProperty('status');
+  });
+
+  test('says that the account did not answer in time, and what that means for a change', async () => {
+    // The call's 30 s pass at once; the transports' own short timers run as they are.
+    const real = globalThis.setTimeout;
+    const clock = spyOn(globalThis, 'setTimeout').mockImplementation(Object.assign((run: () => void, wait?: number) => real(run, wait === 30_000 ? 10 : wait), real));
+    try {
+      const error = await toolError(async (signal) => {
+        if (!signal.aborted) await once(signal, 'abort');
+        throw signal.reason;
+      });
+      expect(error).toMatchObject({ error: { _tag: 'client/timeout', message: 'The account didn’t answer configuration.values.get within 30 s. A read can be asked again. A change may have been made: read first.' }, retryable: true });
+    } finally { clock.mockRestore(); }
   });
 });
