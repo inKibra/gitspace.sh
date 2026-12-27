@@ -181,6 +181,7 @@ import { machineProviderFor } from './machine-providers.js';
 import { releaseMachineAttachments } from './runtime-machine-loss.js';
 import { notifyMachines } from './machine-notices.js';
 import { projectHomeControl } from './project-home.js';
+import { settleMachineLogins } from './machine-logins.js';
 import { deliverSecrets, secretUser } from './secret-delivery.js';
 import {
   McpConnectionNotFoundError,
@@ -7511,6 +7512,10 @@ const worker = {
               value = owner === null ? machines : machines.filter(item => seesMachine(owner, item.owner));
               break;
             }
+            case 'catalog.machine.commands':
+              await settleMachineLogins(env, body.userId);
+              value = { ...await accountObject(env.FLEET_CATALOG, body.userId).machineCommands(machine.id), personal: machine.owner !== null };
+              break;
             default: throw new Error('Unsupported catalog operation');
           }
           return Response.json({ status: 'ok', value }, { headers: { 'cache-control': 'no-store' } });

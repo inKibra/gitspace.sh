@@ -110,6 +110,7 @@ export const TEAM_MACHINE_RULES: Readonly<Record<ControlOperation, TeamRuleOf>> 
   'lfs.release': own,
   'catalog.machine.put': own,
   'catalog.machine.list': own,
+  'catalog.machine.commands': own,
   'settings.get': own,
   'settings.git.get': own,
   'settings.git.update': handled,

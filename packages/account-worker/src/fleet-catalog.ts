@@ -16,6 +16,7 @@ import { assignedCapabilities } from '@gitspace/runtime-workspace-do';
 import { layoutNeeds, machineCapabilities, MachineWorkspaceAssignmentsSchema, type MachineWorkspaceAssignments } from './runtime-attachments.js';
 import { DirectoryPublisher, type DirectoryPublication } from './account-directory.js';
 import type { FleetMachineDefinition } from '@gitspace/protocol/account-directory';
+import { machineCommandSettingsSchema, type MachineCommandSettings, type MachineLoginUse } from '@gitspace/protocol/machine-logins';
 import { needsYouChanged } from './needs-you/reader.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 import { MachineProfileStore } from './machine-profiles.js';
@@ -184,6 +185,7 @@ export class FleetCatalogDO extends BudgetedDurableObject {
         CREATE TABLE IF NOT EXISTS machine_placements(machine_id TEXT NOT NULL,workspace_id TEXT NOT NULL,project_id TEXT NOT NULL,PRIMARY KEY(machine_id,workspace_id));
         CREATE TABLE IF NOT EXISTS machine_tasks(machine_id TEXT NOT NULL,kind TEXT NOT NULL,project_id TEXT NOT NULL,ref TEXT NOT NULL,asked_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,release_sha TEXT,PRIMARY KEY(machine_id,kind,project_id,ref));
         CREATE TABLE IF NOT EXISTS machine_placement_reads(workspace_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,failures INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS machine_commands(machine_id TEXT PRIMARY KEY,settings_json TEXT NOT NULL);
       `);
       this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS machine_operations(machine_id TEXT PRIMARY KEY,operation_id TEXT NOT NULL,deadline_at INTEGER NOT NULL)');
       // Transitions written before operation leases existed lease from their last write.
@@ -1217,6 +1219,35 @@ export class FleetCatalogDO extends BudgetedDurableObject {
     return this.putMachine(owner === null ? machine : { ...machine, owner });
   }
 
+  /** What people set for the commands on a machine. Not in its record: an earlier release refuses a record with a field it
+   * doesn't know, and then lists no machine at all. */
+  machineCommands(machineId: string): MachineCommandSettings {
+    validateId(machineId);
+    const row = this.ctx.storage.sql.exec<{ settings_json: string }>('SELECT settings_json FROM machine_commands WHERE machine_id=?', machineId).toArray()[0];
+    return machineCommandSettingsSchema.parse(row === undefined ? {} : JSON.parse(row.settings_json));
+  }
+  setMachineCommands(machineId: string, change: Partial<MachineCommandSettings>): MachineCommandSettings {
+    if (!this.storedMachine(machineId)) throw new Error('Machine does not exist');
+    const next = { ...this.machineCommands(machineId), ...change };
+    this.ctx.storage.sql.exec('INSERT INTO machine_commands(machine_id,settings_json) VALUES(?,?) ON CONFLICT(machine_id) DO UPDATE SET settings_json=excluded.settings_json', machineId, JSON.stringify(next));
+    return next;
+  }
+  /** Lets a project use a login of the machine's computer, or no longer. Returns whether that changed anything. */
+  setMachineLogin(machineId: string, use: MachineLoginUse, allowed: boolean): boolean {
+    const { logins } = this.machineCommands(machineId);
+    const others = logins.filter((other) => other.projectId !== use.projectId || other.login !== use.login);
+    if ((others.length < logins.length) === allowed) return false;
+    this.setMachineCommands(machineId, { logins: allowed ? [...others, use] : others });
+    return true;
+  }
+  /** The machines projects use a login of, with whose they are. */
+  machineLoginUses(): { machineId: string; label: string; owner: string | null; logins: MachineLoginUse[] }[] {
+    return this.storedMachines().flatMap((machine) => {
+      const { logins } = this.machineCommands(machine.id);
+      return logins.length === 0 ? [] : [{ machineId: machine.id, label: machine.label, owner: machine.owner ?? null, logins }];
+    });
+  }
+
   /** A cloud-issued destroy confirmation for a cloud machine whose runtime could not checkpoint. It is bound to the
    * machine and the exact owned-workspace scope, and expires; reissuing for an unchanged scope keeps the token. */
   issueForcedDiscard(machineId: string, workspaces: MachineDiscardScope[]): MachineDiscardConfirmation {
@@ -1247,7 +1278,7 @@ export class FleetCatalogDO extends BudgetedDurableObject {
     if (current && current.label === input.label && current.state === input.state && current.rpcEndpoint === input.rpcEndpoint
       && current.kind === input.kind && current.notes === input.notes && current.provider === input.provider
       && current.desiredState === input.desiredState && current.lifecycleRevision === input.lifecycleRevision
-      && current.operationId === input.operationId && current.error === input.error && (current.agentsMayAttach ?? true) === (input.agentsMayAttach ?? true) && (current.commandSandbox ?? 'on') === (input.commandSandbox ?? 'on') && current.endEarlierAt === input.endEarlierAt
+      && current.operationId === input.operationId && current.error === input.error && (current.agentsMayAttach ?? true) === (input.agentsMayAttach ?? true)
       && current.owner === input.owner) return current;
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec(`
@@ -1294,6 +1325,7 @@ export class FleetCatalogDO extends BudgetedDurableObject {
       this.ctx.storage.sql.exec('DELETE FROM machine_presence WHERE machine_id=?', machineId);
       this.ctx.storage.sql.exec('DELETE FROM machine_assignments WHERE machine_id=?', machineId);
       this.ctx.storage.sql.exec('DELETE FROM machine_tasks WHERE machine_id=?', machineId);
+      this.ctx.storage.sql.exec('DELETE FROM machine_commands WHERE machine_id=?', machineId);
       this.profiles.forgetMachine(machineId);
       const removed = this.ctx.storage.sql.exec('DELETE FROM fleet_machines WHERE machine_id = ?', machineId).rowsWritten > 0;
       if (removed) {
@@ -1482,10 +1514,13 @@ function idleStopStatus(index: PlacementIndexProgress): string | null {
     + ` An unread workspace may hold work on this machine, so it keeps running; GitSpace retries every ${CLOUD_MACHINE_IDLE_CHECK_MS / 60_000} minutes.`;
 }
 
+/** Only what this release knows of a stored machine: a field a later one added would have the whole list refused. */
 function normalizeMachine(value: Partial<FleetMachineDefinition> & Pick<FleetMachineDefinition, 'id' | 'label' | 'state' | 'rpcEndpoint'>): FleetMachineDefinition {
   const state = ['provisioning', 'online', 'sleeping', 'offline', 'resuming', 'deleting', 'error'].includes(value.state) ? value.state : 'offline';
   return {
-    ...value,
+    id: value.id,
+    label: value.label,
+    rpcEndpoint: value.rpcEndpoint,
     state,
     kind: value.kind ?? 'physical',
     provider: value.provider ?? (value.kind === 'sandbox' ? 'cloudflare-sandbox' : 'physical'),
@@ -1494,6 +1529,8 @@ function normalizeMachine(value: Partial<FleetMachineDefinition> & Pick<FleetMac
     lifecycleRevision: value.lifecycleRevision ?? 0,
     operationId: value.operationId ?? null,
     error: value.error ?? null,
+    ...(value.agentsMayAttach === undefined ? {} : { agentsMayAttach: value.agentsMayAttach }),
+    ...(value.owner === undefined ? {} : { owner: value.owner }),
   };
 }
 

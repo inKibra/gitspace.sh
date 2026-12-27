@@ -24,6 +24,7 @@ import { useAccountDirectorySnapshot } from '../SynchronizationProvider.js';
 import { SettingsCanvas, Term, useChangeLine, useSettingsProject, type SettingsHeading } from './frame.js';
 import { ItemList, ListBar, ListFilter, ListTabs, PanelSection, SidePanel, useOpenItem, type ListColumn, type ListItem } from './list.js';
 import { machineKind, SANDBOX_SETTING, shortImage, useMachineFlows, type MachineCalls, type MachineFlows, type NamedRun } from './machine-flows.js';
+import { MachineLogins, useCommandSettings } from './machine-logins.js';
 import { ProfilesOnMachine } from './machine-profile-decisions.js';
 import { useNeedAction } from './needs.js';
 import { ScopeBadge } from './scope.js';
@@ -229,6 +230,7 @@ function MachinePanel({ item, project, viewerId, manager, launches, teamImage, f
   const theirs = owner !== undefined && owner !== viewerId;
   const operation = cloudImageOperationActive(image) ? image?.operation ?? null : null;
   const busy = flows.busy(id);
+  const settings = useCommandSettings(id, busy), setting = settings.value?.commandSandbox;
   // One out of step comes first and never folds.
   const ordered = [...runs].sort((left, right) => Number(left.outOfStep === null) - Number(right.outOfStep === null));
   const folded = Math.max(WORKSPACES_SHOWN, runs.filter(({ outOfStep }) => outOfStep !== null).length);
@@ -285,11 +287,13 @@ function MachinePanel({ item, project, viewerId, manager, launches, teamImage, f
     </PanelSection>
     <PanelSection title="Command sandbox">
       <Summary rows={[['Now', commandSandboxLabel(sandbox, shared)],
-        ['Setting', <span key="setting" className="flex flex-wrap items-center justify-between gap-2">{SANDBOX_SETTING[machine.commandSandbox ?? 'on']}{manager ? <Button variant="tertiary" size="compact" aria-label="Change the command sandbox…" disabled={busy} onClick={() => flows.open({ kind: 'sandbox', machineId: id })}>Change…</Button> : null}</span>]]} />
+        ['Setting', <span key="setting" className="flex flex-wrap items-center justify-between gap-2">{setting === undefined ? settings.error ?? 'Reading…' : SANDBOX_SETTING[setting]}{manager && setting !== undefined ? <Button variant="tertiary" size="compact" aria-label="Change the command sandbox…" disabled={busy} onClick={() => flows.open({ kind: 'sandbox', machineId: id, now: setting })}>Change…</Button> : null}</span>]]} />
       {warns ? null : <Hint>{commandSandboxDetail(sandbox, shared)}</Hint>}
       {containers ? <Hint>{containersDetail(containers)}</Hint> : null}
       {copies ? <Hint>{homeCopiesDetail(copies)}</Hint> : null}
     </PanelSection>
+    {cloud || !manages || theirs ? null : shared ? <PanelSection title="Logins"><Hint>Commands have none of this computer’s logins. Once it is somebody’s own (Give to… above), that person can let a project use one.</Hint></PanelSection>
+      : <MachineLogins machine={machine} features={features} settings={settings} />}
     {machine.notes || manages ? <PanelSection title="Notes for agents">
       {machine.notes ? <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{machine.notes}</p> : <Hint>None. Say what this machine is for.</Hint>}
       {manages ? <div><Button variant="tertiary" size="compact" disabled={busy} onClick={() => flows.open({ kind: 'notes', machineId: id })}>Edit notes…</Button></div> : null}

@@ -75,6 +75,9 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "idempotentHint": true,
     "openWorldHint": false
   },
+  "machine.commandSettings": { "readOnlyHint": true, "openWorldHint": false },
+  "machine.setLogin": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
+  "machine.ownerChange": { "readOnlyHint": true, "openWorldHint": false },
   "machine.createSandbox": {
     "readOnlyHint": false,
     "destructiveHint": false,

@@ -153,6 +153,7 @@ export const MACHINE_RULES: Readonly<Record<ControlOperation, RuleOf>> = {
   'lfs.release': own,
   'catalog.machine.put': own,
   'catalog.machine.list': filtered,
+  'catalog.machine.commands': own,
   'settings.get': filtered,
   'settings.git.get': own,
   'settings.git.update': own,

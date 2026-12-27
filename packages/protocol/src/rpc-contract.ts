@@ -129,6 +129,7 @@ import {
   ProjectMcpGrantViewCodec,
 } from './mcp-contract.js';
 import { MachineDiscardConfirmationCodec, MachineDiscardRequiredCodec } from './machine-discard.js';
+import { MACHINE_LOGINS } from './machine-logins.js';
 import { FirstStepsChangeCodec, FirstStepsCodec } from './first-steps.js';
 import { GitHubAppManifestFormCodec, GitHubAppOwnerCodec, GitHubPersonCodec, GitHubProjectAccessCodec, GitHubRemoteReachCodec, GitHubRepositoryReachCodec, GitHubStateCodec } from './github.js';
 import { CutOffFields, LeftBehindCodec } from './people-contract.js';
@@ -413,10 +414,6 @@ export const FleetMachineViewCodec = wire.object({
   error: wire.nullable(wire.string),
   /** Agents may attach this machine to a workspace on their own; absent means allowed. */
   agentsMayAttach: wire.optional(wire.boolean),
-  /** Whether workspaces' commands run in a sandbox here (`CommandSandboxSetting`); absent means `on`. */
-  commandSandbox: wire.optional(wire.enum(['on', 'required', 'off'])),
-  /** When someone last asked it to end at once what it started before its sandbox applied (`machine.endEarlierPrograms`). */
-  endEarlierAt: wire.optional(wire.string),
   /** The principal whose machine this is (TEAMS-DESIGN §7, P5): it joins a workspace only while they hold it and uses
    * their SSH key. Absent means the team's. */
   owner: wire.optional(wire.string),
@@ -1302,10 +1299,34 @@ export const updateMachineAgentAttachContract = gitspaceRpc
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
+/** What people set for the commands on a machine: its sandbox (`CommandSandboxSetting`) and the logins of its computer
+ * that projects use there (`machine-logins.ts`). Kept apart from the machine's record, which an earlier release reads
+ * whole and refuses with a field it doesn't know. `projects`: those its owner may let a login into (`alone`: nobody else
+ * is in it), for its owner only. */
+export const MachineCommandSettingsCodec = wire.object({
+  commandSandbox: wire.enum(['on', 'required', 'off']),
+  logins: wire.array(wire.object({ projectId: wire.string, login: wire.enum(MACHINE_LOGINS) })),
+  projects: wire.array(wire.object({ projectId: wire.string, name: wire.string, alone: wire.boolean })),
+});
+export const readMachineCommandSettingsContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ machineId: wire.string }))
+  .output(MachineCommandSettingsCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+
 export const updateMachineCommandSandboxContract = gitspaceRpc
   .procedure()
   .input(wire.object({ machineId: wire.string, commandSandbox: wire.enum(['on', 'required', 'off']) }))
-  .output(FleetMachineViewCodec)
+  .output(MachineCommandSettingsCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** Lets one project use one login of a person's own computer, or takes it back (`allowed`). Its owner's alone. */
+export const setMachineLoginContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ machineId: wire.string, projectId: wire.string, login: wire.enum(MACHINE_LOGINS), allowed: wire.boolean }))
+  .output(MachineCommandSettingsCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
@@ -1314,9 +1335,17 @@ export const updateMachineCommandSandboxContract = gitspaceRpc
 export const endEarlierProgramsContract = gitspaceRpc
   .procedure()
   .input(wire.object({ machineId: wire.string }))
-  .output(FleetMachineViewCodec)
+  .output(MachineCommandSettingsCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
+
+/** The workspaces on a machine that would run nothing more there once it belongs to `owner`: they don't hold them. */
+export const machineOwnerChangeContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ machineId: wire.string, owner: wire.nullable(wire.string) }))
+  .output(wire.object({ stops: wire.array(wire.object({ projectId: wire.string, workspaceId: wire.string, name: wire.string })) }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
 
 export const sleepMachineContract = gitspaceRpc
   .procedure()
@@ -4861,8 +4890,11 @@ export const gitspaceContract = gitspaceRpc.contract({
   machine: {
     updateNotes: updateMachineNotesContract,
     updateAgentAttach: updateMachineAgentAttachContract,
+    commandSettings: readMachineCommandSettingsContract,
     updateCommandSandbox: updateMachineCommandSandboxContract,
+    setLogin: setMachineLoginContract,
     endEarlierPrograms: endEarlierProgramsContract,
+    ownerChange: machineOwnerChangeContract,
     createSandbox: createSandboxMachineContract,
     sleep: sleepMachineContract,
     resume: resumeMachineContract,

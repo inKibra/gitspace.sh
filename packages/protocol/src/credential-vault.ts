@@ -112,6 +112,8 @@ export const controlOperationSchema = z.enum([
   'lfs.release',
   'catalog.machine.put',
   'catalog.machine.list',
+  /** What people set for the commands on the signing machine (`MachineCommandSettings`). */
+  'catalog.machine.commands',
   'settings.get',
   'settings.git.get',
   'settings.git.update',

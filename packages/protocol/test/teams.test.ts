@@ -305,6 +305,8 @@ describe('procedure policy', () => {
       ['machine.profiles.approveForTeam', { id: 'web', hash: 'sha256:cd' }, { purpose: 'machine-profile.approve', targets: ['profile', 'web', 'sha256:cd'] }, null, 'Approve machine profile web for team machines'],
       // An approval on one machine names the machine, the profile and the version.
       ['machine.profiles.machineDecision', { machineId: 'ada-mac', profileId: 'web', hash: 'sha256:cd', decision: 'approved' }, { purpose: 'machine-profile.machine', targets: ['ada-mac', 'web', 'sha256:cd'] }, null, 'Approve machine profile web on machine ada-mac'],
+      // Letting a project use a login names the computer, the project and the login.
+      ['machine.setLogin', { machineId: 'mayas-laptop', projectId: 'crumb', login: 'aws', allowed: true }, { purpose: 'machine-login.allow', targets: ['mayas-laptop', 'crumb', 'aws'] }, 'crumb', 'Let Crumb use the AWS login of machine mayas-laptop. Everything agents and commands in this project run on this computer can use this login, with all its rights, and could send it elsewhere.'],
       // A sponsor's approval of one use names the request.
       ['bots.secretRequests.decide', { requestId: 'r-1', decision: 'approved' }, { purpose: 'secret.sponsor.approve', targets: ['r-1'] }, null, 'Approve one use of a bot’s secret (request r-1)'],
       // Team role changes, Owner removals, device/passkey revocations, and team invitations.
@@ -320,7 +322,7 @@ describe('procedure policy', () => {
       expect([stepUp?.action, stepUp?.projectId, stepUp?.change('Crumb')]).toEqual([action, projectId, change]);
     }
     expect(Object.keys(PROCEDURE_STEP_UP).sort()).toEqual([
-      'bots.create', 'bots.secretRequests.decide', 'invites.create', 'invites.resend', 'machine.profiles.approve', 'machine.profiles.approveForTeam', 'machine.profiles.machineDecision', 'machine.profiles.save', 'people.cutOff', 'people.remove', 'people.revoke', 'people.setAccountRole', 'people.signInLink', 'project.archive', 'project.delete', 'project.resetBase', 'project.setBaseBranch', 'scripts.approve', 'scripts.revoke', 'secrets.asks.rule.set', 'secrets.rule.set',
+      'bots.create', 'bots.secretRequests.decide', 'invites.create', 'invites.resend', 'machine.profiles.approve', 'machine.profiles.approveForTeam', 'machine.profiles.machineDecision', 'machine.profiles.save', 'machine.setLogin', 'people.cutOff', 'people.remove', 'people.revoke', 'people.setAccountRole', 'people.signInLink', 'project.archive', 'project.delete', 'project.resetBase', 'project.setBaseBranch', 'scripts.approve', 'scripts.revoke', 'secrets.asks.rule.set', 'secrets.rule.set',
     ]);
     // What is cut off of a lost device is part of what the passkey signs.
     const cut = { principalId: 'p-1', devices: ['d-1'], passkeys: [], mcpClients: [], machines: [], chromes: [] };
@@ -334,6 +336,8 @@ describe('procedure policy', () => {
     expect(procedureStepUp('scripts.approve', { scriptId: 's-1', n: 2, versionHash: 'sha256:ab', scope: 'project', revokeOld: true })).toBeNull();
     // A decline on a machine takes no passkey.
     expect(procedureStepUp('machine.profiles.machineDecision', { machineId: 'ada-mac', profileId: 'web', hash: 'sha256:cd', decision: 'declined', reason: 'not on my Mac' })).toBeNull();
+    // Neither does taking a login back.
+    expect(procedureStepUp('machine.setLogin', { machineId: 'mayas-laptop', projectId: 'crumb', login: 'aws', allowed: false })).toBeNull();
     // A sponsor's denial takes no passkey.
     expect(procedureStepUp('bots.secretRequests.decide', { requestId: 'r-1', decision: 'denied', reason: 'no' })).toBeNull();
     expect(procedureStepUp('machine.profiles.propose', { profileId: null, base: null, name: 'Web' })).toBeNull();

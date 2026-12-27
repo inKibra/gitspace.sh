@@ -2318,11 +2318,11 @@ describe('the account policy by account role', () => {
       // The command sandbox keeps projects apart on a machine, a person's own included: Owners and Admins set it.
       expect(await call(member, 'machine.updateCommandSandbox', { machineId: team, commandSandbox: 'off' })).toEqual(forbidden);
       expect(await call(member, 'machine.updateCommandSandbox', { machineId: own, commandSandbox: 'off' })).toEqual(forbidden);
-      expect(parse((await call(admin, 'machine.updateCommandSandbox', { machineId: team, commandSandbox: 'off' })).text)).toMatchObject({ status: 'ok', value: { id: team, commandSandbox: 'off' } });
-      // So do they end at once what a machine started before its sandbox applied: the machine reads when from its record.
+      expect(parse((await call(admin, 'machine.updateCommandSandbox', { machineId: team, commandSandbox: 'off' })).text)).toMatchObject({ status: 'ok', value: { commandSandbox: 'off' } });
+      // So do they end at once what a machine started before its sandbox applied: the machine reads when.
       expect(await call(member, 'machine.endEarlierPrograms', { machineId: own })).toEqual(forbidden);
-      expect(parse((await call(admin, 'machine.endEarlierPrograms', { machineId: team })).text)).toMatchObject({ status: 'ok', value: { id: team, commandSandbox: 'off', endEarlierAt: expect.any(String) } });
-      expect((await catalog.getMachine(team))?.endEarlierAt).toEqual(expect.any(String));
+      expect(parse((await call(admin, 'machine.endEarlierPrograms', { machineId: team })).text)).toMatchObject({ status: 'ok', value: { commandSandbox: 'off' } });
+      expect((await catalog.machineCommands(team)).endEarlierAt).toEqual(expect.any(String));
       // A shell acts for its person with the workspace's rights: opening, typing into or stopping a terminal on a team machine, or
       // someone else's, is Owners' and Admins'; on their own machine only the workspace's handle decides.
       const terminal = (machineId: string) => ({ spaceId: `space-${crypto.randomUUID()}`, machineId });

@@ -18,7 +18,7 @@ import { ActionDialog, Callout, ChoiceCards, Facts, Field, FlowError, Hint, refu
 export type MachineCalls = Pick<SettingsPageProps, 'machines' | 'onUpdateMachine' | 'onSetMachineAgentAttach' | 'onSetMachineCommandSandbox' | 'onCreateSandbox' | 'onControlMachine' | 'onDestroyMachine' | 'onRemoveMachine' | 'cloudImages' | 'cloudImageDefault' | 'onChangeCloudImage' | 'onRecoverCloudImage' | 'onSetCloudImageDefault' | 'machineViewer' | 'machinePeople' | 'onSetMachineOwner'>;
 /** A machine's dialogs, by its id, and those about none. `back`: to the image it had. `other`: finish its change with
  * another image. */
-export type MachineFlow = { kind: 'stop' | 'destroy' | 'image' | 'continue' | 'back' | 'other' | 'notes' | 'give' | 'sandbox'; machineId: string } | { kind: 'add' | 'create' | 'default-image' };
+export type MachineFlow = { kind: 'stop' | 'destroy' | 'image' | 'continue' | 'back' | 'other' | 'notes' | 'give'; machineId: string } | { kind: 'sandbox'; machineId: string; now: CommandSandboxSetting } | { kind: 'add' | 'create' | 'default-image' };
 /** A workspace on a machine with its project's name. */
 export interface NamedRun extends MachineRun { project: string }
 type Discard = Pick<MachineDiscardRequired, 'message' | 'confirmation' | 'workspaces'>;
@@ -153,19 +153,37 @@ function GiveDialog({ machine, people, viewerId, act, onClose }: { machine: Sett
   const now = machine.owner ?? TEAM;
   const [to, setTo] = useState(now);
   const name = to === viewerId ? 'you' : people.find((person) => person.principalId === to)?.name ?? 'the team';
+  const [stops, setStops] = useState<{ owner: string; names: readonly string[] } | { owner: string; refused: string } | null>(null);
+  useEffect(() => {
+    if (to === now) return;
+    let live = true;
+    setStops(null);
+    const refused = (error: unknown) => { if (live) setStops({ owner: to, refused: refusalOf(error, 'Read which workspaces that changes') }); };
+    rpcClient.machine.ownerChange({ machineId: machine.id, owner: to === TEAM ? null : to }).then((answer) => {
+      if (answer.status === 'error') refused(answer.error);
+      else if (live) setStops({ owner: to, names: answer.value.stops.map((stop) => stop.name) });
+    }, refused);
+    return () => { live = false; };
+  }, [machine.id, now, to]);
   return <ActionDialog id="give-machine" title={`Give ${machine.label} to…`} label="Give" ready={to !== now} act={() => act(to === TEAM ? null : to, name)} onClose={onClose}>
     <Select value={to} onValueChange={(value) => { if (value) setTo(value); }}><SelectTrigger aria-label="Who" className="w-full" />
       <SelectContent>{[{ principalId: TEAM, name: 'The team' }, ...people].map((person, index) => <SelectItem key={person.principalId} value={person.principalId} index={index}>{person.principalId === viewerId ? `${person.name} (you)` : person.name}</SelectItem>)}</SelectContent>
     </Select>
     <p className="text-body text-foreground">{to === TEAM ? 'It runs anyone’s workspaces, and uses the team’s SSH key.'
       : `It runs only workspaces ${to === viewerId ? 'you’re' : `${name} is`} driving, and uses ${to === viewerId ? 'your' : 'their'} SSH key. ${to === viewerId ? 'You' : 'They'} can also open a terminal on it there, which can read everything on the machine.`}</p>
+    {to === now ? null : <>
+      {stops === null ? <Hint>Reading which workspaces that changes…</Hint> : stops.owner !== to ? null : 'refused' in stops ? <FlowError>{stops.refused}</FlowError>
+        : stops.names.length ? <Callout warn title={`No new commands there for ${stops.names.length === 1 ? 'this workspace' : 'these workspaces'}:`}>
+          <span>{new Intl.ListFormat('en').format(stops.names)}. {to === viewerId ? 'You aren’t' : `${name} isn’t`} driving {stops.names.length === 1 ? 'it' : 'them'}. What was changed there stays.</span>
+        </Callout> : null}
+      <Hint>What runs there now keeps running.{machine.owner === undefined || machine.kind !== 'physical' ? '' : ' Any login a project uses there is taken back.'}</Hint>
+    </>}
   </ActionDialog>;
 }
 
 /** A machine's sandbox setting, in words. */
 export const SANDBOX_SETTING: Readonly<Record<CommandSandboxSetting, string>> = { on: 'On', required: 'Required', off: 'Off' };
-function SandboxDialog({ machine, act, onClose }: { machine: SettingsMachineView; act(setting: CommandSandboxSetting): Promise<string | null>; onClose(): void }) {
-  const now = machine.commandSandbox ?? 'on';
+function SandboxDialog({ machine, now, act, onClose }: { machine: SettingsMachineView; now: CommandSandboxSetting; act(setting: CommandSandboxSetting): Promise<string | null>; onClose(): void }) {
   const [setting, setSetting] = useState<CommandSandboxSetting>(now);
   return <ActionDialog id="machine-sandbox" title={`Command sandbox on ${machine.label}`} description="It keeps commands in one workspace away from other projects, logins and GitSpace’s keys on the machine." label="Save" ready={setting !== now} act={() => act(setting)} onClose={onClose}>
     <ChoiceCards label="Command sandbox" value={setting} onChange={(value) => setSetting(commandSandboxSettingSchema.parse(value))} choices={[
@@ -242,7 +260,7 @@ export function useMachineFlows(calls: MachineCalls, { runsOf, mine, said, faile
       case 'notes': return <NotesDialog machine={machine} onClose={close} act={(notes) => run(id, 'Save its notes', () => onUpdateMachine(id, notes), `Notes on ${label} are saved.`, () => onUpdateMachine(id, machine.notes))} />;
       case 'give': return <GiveDialog machine={machine} people={calls.machinePeople} viewerId={calls.machineViewer?.principalId ?? null} onClose={close}
         act={(owner, name) => run(id, `Give ${label}`, () => onSetMachineOwner(id, owner), `${label} belongs to ${name}.`, () => onSetMachineOwner(id, machine.owner ?? null))} />;
-      case 'sandbox': return <SandboxDialog machine={machine} onClose={close} act={(setting) => run(id, 'Change its sandbox', () => onSetMachineCommandSandbox(id, setting), `${label}’s command sandbox is ${SANDBOX_SETTING[setting].toLowerCase()}.`)} />;
+      case 'sandbox': return <SandboxDialog machine={machine} now={flow.now} onClose={close} act={(setting) => run(id, 'Change its sandbox', () => onSetMachineCommandSandbox(id, setting), `${label}’s command sandbox is ${SANDBOX_SETTING[setting].toLowerCase()}.`)} />;
       default: {
         if (operation === null) return null;
         if (flow.kind === 'other') return <OtherImageDialog {...shared} act={(selection, lose) => run(id, 'Change its image', () => onChangeCloudImage(id, selection, operation.id, lose), `${label} is changing to the image you chose.`)} />;

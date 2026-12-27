@@ -8,17 +8,22 @@ import type { MachineDiscardConfirmation } from '@gitspace/protocol/machine-disc
 import { rpcErrors } from '@gitspace/protocol/rpc-contract';
 import type { AccountRole } from '@gitspace/protocol/teams';
 import { failedUpdateFixture } from '../App.js';
+import type { StepUpAction } from '@gitspace/protocol/device-grant';
+import type { StepUp } from '../passkeys.js';
 import type { SettingsMachineView } from './props.js';
 import { MachinesSettings } from './machines.js';
 
-const rpc = vi.hoisted(() => ({ members: vi.fn(), connections: vi.fn(), endEarlier: vi.fn() }));
+const rpc = vi.hoisted(() => ({ members: vi.fn(), connections: vi.fn(), endEarlier: vi.fn(), commandSettings: vi.fn(), setLogin: vi.fn(), ownerChange: vi.fn(), proofs: new Array<string>() }));
 const ok = <T,>(value: T) => ({ status: 'ok', value });
 vi.mock('../rpc-client.js', () => ({
   rpcClient: {
     projects: { members: { list: rpc.members } }, mcp: { connections: { list: rpc.connections } }, people: { list: async () => ({ status: 'ok', value: [] }) },
-    machines: async () => ({ status: 'ok', value: [] }), machine: { endEarlierPrograms: rpc.endEarlier, profiles: { list: async () => ({ status: 'ok', value: { profiles: [], readiness: [], decisions: [], teamApprovals: [], proposals: [] } }) } },
+    machines: async () => ({ status: 'ok', value: [] }), machine: { endEarlierPrograms: rpc.endEarlier, commandSettings: rpc.commandSettings, setLogin: rpc.setLogin, ownerChange: rpc.ownerChange, profiles: { list: async () => ({ status: 'ok', value: { profiles: [], readiness: [], decisions: [], teamApprovals: [], proposals: [] } }) } },
   },
-  stepUpRpcClient: vi.fn(),
+  stepUpRpcClient: (proof: string) => { rpc.proofs.push(proof); return { machine: { setLogin: rpc.setLogin } }; },
+}));
+vi.mock('../passkeys.js', () => ({
+  requestStepUp: async (action: StepUpAction): Promise<StepUp> => ({ action, required: true, passkeyAvailable: true, expiresAt: Date.now() + 120_000, withPasskey: async () => action.purpose, withRecoveryKey: async () => action.purpose }),
 }));
 vi.mock('../SynchronizationProvider.js', () => ({
   useViewer: () => ({ principalId: 'maya', accountRole: 'owner', owner: { principalId: 'maya', name: 'Maya' } }),
@@ -42,9 +47,12 @@ const onSave = vi.fn<(settings: UserSettings) => Promise<void>>();
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   if (!('getAnimations' in Element.prototype)) Object.defineProperty(Element.prototype, 'getAnimations', { configurable: true, value: () => [] });
-  for (const mock of [rpc.members, rpc.connections, onSave]) mock.mockReset();
+  for (const mock of [rpc.members, rpc.connections, rpc.commandSettings, rpc.setLogin, rpc.ownerChange, onSave]) mock.mockReset();
+  rpc.proofs.length = 0;
   rpc.members.mockResolvedValue(ok([]));
   rpc.connections.mockResolvedValue(ok([]));
+  rpc.commandSettings.mockResolvedValue(ok({ commandSandbox: 'on', logins: [], projects: [] }));
+  rpc.ownerChange.mockImplementation(async ({ owner }: { owner: string | null }) => ok({ stops: owner === null ? [] : [{ projectId: 'riverbend', workspaceId: 'winter-menu', name: 'Winter menu' }] }));
   onSave.mockResolvedValue(undefined);
   window.history.replaceState(null, '', '/settings?page=machines');
   container = document.createElement('div');
@@ -137,6 +145,9 @@ it('gives a machine to someone, and takes it back on Undo', async () => {
   await click('Give to…');
   await press(document.body.querySelector<HTMLElement>('[aria-label="Who"]'));
   await press([...document.body.querySelectorAll<HTMLElement>('[role="option"]')].find((option) => option.textContent === 'Mina'));
+  expect(rpc.ownerChange).toHaveBeenLastCalledWith({ machineId: 'build-box', owner: 'mina' });
+  expect(dialog()?.textContent).toContain('No new commands there for this workspace:Winter menu. Mina isn’t driving it.');
+  expect(dialog()?.textContent).toContain('What runs there now keeps running');
   await click('Give');
   expect(give).toHaveBeenLastCalledWith('build-box', 'mina');
   expect(dialog()).toBeNull();
@@ -270,7 +281,8 @@ const reporting = (...features: string[]) => ({ ...failedUpdateFixture, machineE
 it('says before the sandbox is turned on that what runs there now is ended, and before it is turned off what that opens', async () => {
   const change = vi.fn<Props['onSetMachineCommandSandbox']>(noop);
   const choose = (setting: string) => press(dialog()?.querySelector<HTMLElement>(`[data-choice="${setting}"]`));
-  await render({ onSetMachineCommandSandbox: change, machines: [{ ...computer('studio', 'Studio desk'), commandSandbox: 'off' }], deployment: reporting('command-sandbox:off') });
+  rpc.commandSettings.mockResolvedValue(ok({ commandSandbox: 'off', logins: [], projects: [] }));
+  await render({ onSetMachineCommandSandbox: change, machines: [computer('studio', 'Studio desk')], deployment: reporting('command-sandbox:off') });
   expect(container.querySelector('[data-item="studio"]')?.textContent).toContain('Sandbox: Off');
   await open('studio');
   expect(panel()?.querySelector('[role="alert"]')?.textContent).toContain('commands in any workspace can read and change every project');
@@ -280,7 +292,10 @@ it('says before the sandbox is turned on that what runs there now is ended, and 
   expect(change).not.toHaveBeenCalled();
   await click('Save');
   expect(change).toHaveBeenCalledWith('studio', 'on');
+  rpc.commandSettings.mockResolvedValue(ok({ commandSandbox: 'on', logins: [], projects: [] }));
+  await click('Close');
   await render({ onSetMachineCommandSandbox: change, machines: [computer('studio', 'Studio desk')], deployment: reporting('command-sandbox:full') });
+  await open('studio');
   await click('Change the command sandbox…');
   await choose('off');
   expect(dialog()?.textContent).toContain('Projects would no longer be kept apart');
@@ -306,6 +321,42 @@ it('names what still runs outside the sandbox, and ends it at once when asked', 
   expect(panel()?.textContent).toContain('Still outside: 2 programs of Winter menu');
   await click('End them now on Build box');
   expect(rpc.endEarlier).toHaveBeenCalledWith({ machineId: 'build-box' });
+});
+
+it('lets a project the viewer is alone in use a login of their own computer, with a passkey, and takes it back', async () => {
+  const projects = [{ projectId: 'riverbend', name: 'Riverbend Bakery', alone: true }, { projectId: 'storefront', name: 'Storefront', alone: false }];
+  const use = { projectId: 'riverbend', login: 'aws' };
+  rpc.commandSettings.mockResolvedValue(ok({ commandSandbox: 'on', logins: [], projects }));
+  rpc.setLogin.mockImplementation(async ({ allowed }: { allowed: boolean }) => ok({ commandSandbox: 'on', logins: allowed ? [use] : [], projects }));
+  const logins = () => panel()?.querySelector('section[aria-label="Logins"]')?.textContent;
+  await render({ machines: [computer('studio', 'Studio desk', 'maya')], deployment: reporting('command-sandbox:full', 'login:aws', 'login:pulumi') });
+  await open('studio');
+  expect(logins()).toContain('Commands have no login of yours unless you let their project use it');
+  // The other project has members, so it isn't offered.
+  expect(logins()).toContain('add a project secret and use it in an approved script');
+  await click('Let a project use a login…');
+  expect(dialog()?.textContent).toContain('can use this login, with all its rights, and could send it elsewhere');
+  expect(button('Let it in with passkey')?.disabled).toBe(true);
+  await press(document.body.querySelector<HTMLElement>('[aria-label="Project"]'));
+  expect([...document.body.querySelectorAll('[role="option"]')].map((option) => option.textContent)).not.toContain('Storefront');
+  await press([...document.body.querySelectorAll<HTMLElement>('[role="option"]')].find((option) => option.textContent === 'Riverbend Bakery'));
+  await press(document.body.querySelector<HTMLElement>('[aria-label="Login"]'));
+  await press([...document.body.querySelectorAll<HTMLElement>('[role="option"]')].find((option) => option.textContent === 'AWS'));
+  await click('Let it in with passkey');
+  expect(rpc.setLogin).toHaveBeenLastCalledWith({ machineId: 'studio', ...use, allowed: true });
+  expect(rpc.proofs).toEqual(['machine-login.allow']);
+  expect(dialog()).toBeNull();
+  expect(logins()).toContain('Riverbend Bakery uses AWS');
+  await click('Take back AWS from Riverbend Bakery…');
+  expect(dialog()?.textContent).toContain('A copy made meanwhile stays valid');
+  await click('Take back');
+  expect(rpc.setLogin).toHaveBeenLastCalledWith({ machineId: 'studio', ...use, allowed: false });
+  expect(logins()).not.toContain('uses AWS');
+  // On the team's computer, and on somebody else's, there is nothing to let in.
+  await render({ machines: [computer('studio', 'Studio desk')], deployment: reporting('command-sandbox:full') });
+  expect(logins()).toContain('Once it is somebody’s own (Give to… above), that person can let a project use one');
+  await render({ machines: [computer('studio', 'Studio desk', 'mina')], deployment: reporting('command-sandbox:full') });
+  expect(logins()).toBeUndefined();
 });
 
 it('says that a busy machine updates when its work is done, and since when it waits, until the update starts', async () => {

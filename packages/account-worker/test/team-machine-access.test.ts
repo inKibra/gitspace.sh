@@ -147,7 +147,7 @@ describe('a team machine’s key in a project the machine has no work from', () 
   it('has a rule for every operation, and none is open that names a project the handler does not check', () => {
     const open = Object.entries(TEAM_MACHINE_RULES).filter(([, rule]) => rule({ projectId: STOREFRONT, workspaceId: TILL, spaceId: TILL, repository: `project-${STOREFRONT}`, input: configure }).needs === 'own').map(([operation]) => operation).sort();
     expect(open).toEqual([
-      'browser.pair', 'catalog.machine.list', 'catalog.machine.put', 'data.get', 'data.head', 'deploy.launcherStarted', 'deploy.machineApplied', 'deploy.machineChannelApplied', 'deploy.machineProtocol', 'deploy.status',
+      'browser.pair', 'catalog.machine.commands', 'catalog.machine.list', 'catalog.machine.put', 'data.get', 'data.head', 'deploy.launcherStarted', 'deploy.machineApplied', 'deploy.machineChannelApplied', 'deploy.machineProtocol', 'deploy.status',
       'devices.list', 'lfs.release', 'project.routes.release', 'runtime.assignments', 'runtime.checkouts.retired', 'runtime.mcp.call', 'runtime.mcp.test', 'settings.get', 'settings.git.get', 'settings.subscribe',
     ]);
   });

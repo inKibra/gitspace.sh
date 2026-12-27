@@ -499,6 +499,8 @@ export const passkeyCeremonyPurposeSchema = z.enum([
   'machine-profile.approve',
   /** Approve a profile version on one's own machine; targets: the machine id, the profile id, the version's hash. */
   'machine-profile.machine',
+  /** Let a project use a login of one's own computer; targets: the machine id, the project id, the login's tool. */
+  'machine-login.allow',
   /** Approve an approved-script version for a scope; targets: the script id, the version, its version hash, the scope. */
   'script.approve',
   /** Revoke an approved script, or one version; targets: the script id, the version or `all`. */
