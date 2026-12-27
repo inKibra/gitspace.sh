@@ -119,19 +119,30 @@ export async function prepareWorkspaceTempDir(workspaceId: string, root = worksp
   return folder;
 }
 
+let linkHelpers: string | null = null;
+/** The folder of the programs that stand in for a browser in every command (`sign-in.ts` in `account-machine`). */
+export function configureLinkHelpers(folder: string | null): void { linkHelpers = folder; }
+/** `environment` with GitSpace's stand-ins for a browser: first on `PATH`, before the project's own entries, and as
+ * `BROWSER` unless the project names one. Openers split `BROWSER` at spaces and colons, so a folder with one is found
+ * by `PATH` alone. */
+function linkEnvironment(environment: Record<string, string>): Record<string, string> {
+  if (linkHelpers === null) return environment;
+  return { BROWSER: /[\s:%]/u.test(linkHelpers) ? 'gitspace-browser' : join(linkHelpers, 'gitspace-browser'), ...environment, PATH: `${linkHelpers}:${environment.PATH ?? ''}` };
+}
+
 /** A workspace command's base environment: the inherited machine variables (`inheritedCommandEnvironment`), the
  * workspace's own `TMPDIR`/`TMP`/`TEMP` (`prepareWorkspaceTempDir`; the machine's without one), `GITSPACE_PROJECT_ID`
  * (with a project), `GITSPACE_WORKSPACE_ID`, Space API / OIDC URLs when `GITSPACE_CONTROL_URL` is set, and the machine's
  * platform (`machinePlatformEnvironment`), with the project's command environment applied
- * (`checkoutTerminalEnvironment`). */
+ * (`checkoutTerminalEnvironment`), and what opens links (`linkEnvironment`). */
 export async function workspaceCommandEnvironment(scope: WorkspaceCommandScope): Promise<Record<string, string>> {
   const temporary = await prepareWorkspaceTempDir(scope.workspaceId);
-  return checkoutTerminalEnvironment(scope.roots, scope.revision, {
+  return linkEnvironment(await checkoutTerminalEnvironment(scope.roots, scope.revision, {
     ...inheritedCommandEnvironment(),
     ...(temporary === null ? {} : { TMPDIR: temporary, TMP: temporary, TEMP: temporary }),
     ...(scope.projectId === null ? {} : { GITSPACE_PROJECT_ID: scope.projectId }),
     GITSPACE_WORKSPACE_ID: scope.workspaceId,
     ...spaceApiCommandEnvironment(scope.workspaceId),
     ...machinePlatformEnvironment(),
-  });
+  }));
 }

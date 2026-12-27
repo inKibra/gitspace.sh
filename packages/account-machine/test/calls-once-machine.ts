@@ -126,6 +126,7 @@ const runtime = await createMachineExecutor({
       environments, commitHooks: hooks, shells: async () => ({}),
       environmentRevision: async () => { reached('preparing'); return null; },
       scriptSecrets: async () => { if (end === 'account away') throw new Error('The account did not answer'); return {}; },
+      scriptUnlock: async () => { throw new Error('No script here unlocks a login'); },
       scriptPrompts: { inbox: new ScriptInputInbox(), report: async () => {} },
       get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, get mcp() { return unexpected(); },
       get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get github() { return unexpected(); },

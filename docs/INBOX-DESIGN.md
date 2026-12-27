@@ -219,17 +219,16 @@ Today:
   `workspaceStatusColor` (`GitSpaceShell.tsx`) also makes rows orange when the holder is unknown or the status is
   stale, so today Needs you includes "status not confirmed" rows.
 
-**The Board** (`account-web/src/board/`, SIMPLIFICATION 339 and 669). The Inbox is not a page of its own: it is the
-Board's first view, **Waits for you**, a list beside the open workspace. A workspace is one row (`waits.ts`), with one
-line that says why it is there, and is dealt with in the workspace; rows about no single workspace (`inbox/rows.tsx`)
-are acted on in the list, with Undo. **All work** is the sidebar's groups as columns. `/board` is the list;
-`/board?group=state|phase|project` the columns; `projects=<ids>` narrows both; `project` and `workspace` name the
-workspace open beside them. Dragging the sidebar's edge past 520 px reflows its groups into columns and releasing opens
-them; the rail's Board entry and `B` open the list. Phase columns take a dragged card under the phase rule, with Undo.
-A request for a workspace's handle is a row of that workspace, answered under its header (`HandleStrip`); one missing
-secret is one entry (`secret` in `accountItems`), however many setups it stops. A person puts a workspace off (`later`)
-until a time or until its status row's `since` changes; both come from `needsYou.workspaces`, read again on the live
-notice `waits`.
+**As built** (SIMPLIFICATION 760). The Inbox is a page of its own, `/inbox`, with its button and number after the
+Board's. `inbox/lines.ts` (`inboxOf`) is the whole rule: one line for each workspace that needs the viewer, named by the
+first thing that waits there, with all of it under it (`bodies`); a missing secret once for all workspaces; a review only
+when nothing else is missing. The number is the number of lines. `?line=<key>` names the open line. It mounts the
+workspace's own page (`LineWorkspace`), which shows only the part that waits (`LinePartContext`): the last message with its
+card and composer, the review, or the environment's setup. So opening a line opens the workspace. Rows about no single
+workspace (`inbox/rows.tsx`) are acted on in the list, with Undo. The Board (`board/`) is the sidebar's groups as columns on
+the whole page, and a card opens its workspace. A person puts a workspace off (`later`) until a time or until its status
+row's `since` changes; both come from `needsYou.workspaces`, read again on the live notice `waits`. The rest of this
+section is the plan from before.
 
 Changes:
 - **`/inbox`**: a new `AppView` `inbox` with its `PRODUCT_ROUTE_LABELS` label, `PATH_BY_ROUTE` path, `NAV` entry

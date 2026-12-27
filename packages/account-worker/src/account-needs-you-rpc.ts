@@ -11,7 +11,7 @@ import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import { BLOCKED_SIGNIN_TTL_MS, botSponsors } from '@gitspace/protocol/bots';
 import { DEFAULT_PROJECT_ROLES } from '@gitspace/protocol/teams';
 import { accountObject } from './account-objects.js';
-import type { ProjectViewer } from './project-authority.js';
+import type { ProjectAccess, ProjectViewer } from './project-authority.js';
 import type { ScriptDeciderContext } from './project-secrets.js';
 import { scriptDeciderIn } from './account-scripts-rpc.js';
 import { NeedsReader } from './needs-you/reader.js';
@@ -21,19 +21,26 @@ import { needsSources } from './needs-you/sources.js';
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
 /** The open rows for `viewer` (an Owner or Admin for `staff`, a Lead of `leadsOf`, or one of `principals`), their
- * notices not yet cleared, those about sign-in links only with `signInLinks`, and everybody on the team, its bots and
- * those who left. */
-export async function needsYouFor(env: Env, userId: string, viewer: ProjectViewer, signInLinks = false): Promise<{ items: NeedsYouItem[]; notices: PrincipalNotice[]; people: readonly PersonView[] }> {
+ * notices not yet cleared, and everybody on the team, its bots and those who left. `signInLinks`: also the notices about
+ * sign-in links; `signIns`: also whom their projects' workspaces wait for to sign in (a reader from before those rows
+ * can't read them). */
+export async function needsYouFor(env: Env, userId: string, viewer: ProjectViewer, { signInLinks, signIns }: { signInLinks: boolean; signIns: boolean } = { signInLinks: false, signIns: false }): Promise<{ items: NeedsYouItem[]; notices: PrincipalNotice[]; people: readonly PersonView[] }> {
   const vault = accountObject(env.CREDENTIALS, userId);
   const index = accountObject(env.USER_PROJECTS, userId);
-  /** Whether the viewer leads a project (Owners lead every project), read once per project. */
-  const leads = new Map<string, Promise<boolean>>();
-  const isLead = (projectId: string): Promise<boolean> => {
-    const known = leads.get(projectId);
+  /** The viewer's access to a project, read once per project. */
+  const reads = new Map<string, Promise<ProjectAccess>>();
+  const access = (projectId: string): Promise<ProjectAccess> => {
+    const known = reads.get(projectId);
     if (known) return known;
-    const read = index.projectAccess(viewer, projectId).then((access) => access.status === 'member' && access.role.id === DEFAULT_PROJECT_ROLES.lead.id);
-    leads.set(projectId, read);
+    const read = index.projectAccess(viewer, projectId);
+    reads.set(projectId, read);
     return read;
+  };
+  const isMember = async (projectId: string): Promise<boolean> => (await access(projectId)).status === 'member';
+  /** Whether the viewer leads a project (Owners lead every project). */
+  const isLead = async (projectId: string): Promise<boolean> => {
+    const read = await access(projectId);
+    return read.status === 'member' && read.role.id === DEFAULT_PROJECT_ROLES.lead.id;
   };
   const [rows, notices, people] = await Promise.all([vault.openAttention(), vault.principalNotices(viewer.principalId, 'uncleared', signInLinks), vault.teamPeople()]);
   const names = new Map(people.map((person) => [person.principalId, person.displayName ?? person.email ?? person.principalId]));
@@ -70,6 +77,7 @@ export async function needsYouFor(env: Env, userId: string, viewer: ProjectViewe
       await vault.resolveAttention({ subjectKey: row.subjectKey, by: SYSTEM_ACTOR, resolution: 'computer removed' });
       return [];
     }
+    if (row.kind === 'sign-in') return signIns && Date.parse(row.signIn.expiresAt) > Date.now() && (row.signIn.principalId === viewer.principalId || await isMember(row.projectId)) ? [row] : [];
     return (row.audience.staff && viewer.accountRole !== 'member') || row.audience.principals.includes(viewer.principalId)
       || (row.audience.leadsOf !== null && await isLead(row.audience.leadsOf)) ? [row] : [];
   }));
@@ -102,6 +110,14 @@ export async function needsYouFor(env: Env, userId: string, viewer: ProjectViewe
       const { bot, expiresAt, ...botSecret } = row.botSecret;
       return { id, kind: 'bot-secret', projectId: row.projectId, since, updatedAt, count, botSecret: { ...botSecret, bot: { principalId: bot, name: names.get(bot) ?? bot }, expiresAt: new Date(expiresAt).toISOString() } };
     }
+    if (row.kind === 'sign-in') {
+      const { principalId, id: signInId, link, program, command, why, opened, source, workspaceId, workspace, machine, conversationId, expiresAt } = row.signIn;
+      // Whoever else is in the project reads whom the workspace waits for, and nothing to open.
+      return { id, kind: 'sign-in', projectId: row.projectId, since, updatedAt, count, signIn: {
+        person: { principalId, name: names.get(principalId) ?? principalId }, workspaceId, workspace, machine, conversationId, terminal: source.kind === 'terminal' ? source.name : null, expiresAt, signsIn: link.way.kind !== 'none',
+        ask: principalId === viewer.principalId ? { id: signInId, site: link.site, way: link.way.kind, program, command, why, opened } : null,
+      } };
+    }
     const { enabledBy, ...automation } = row.automation;
     return { id, kind: 'automation', projectId: row.projectId, since, updatedAt, count, automation: { ...automation, enabledBy: enabledBy === null ? null : { principalId: enabledBy, name: names.get(enabledBy) ?? enabledBy } } };
   });
@@ -113,7 +129,7 @@ export function needsYouCloudProcedures(env: Env, userId: string, viewer: Projec
   const vault = accountObject(env.CREDENTIALS, userId);
   const list = server.implement(listNeedsYouContract).handler(async ({ input, errors }) => {
     try {
-      const { items, notices, people } = await needsYouFor(env, userId, viewer, input.signInLinks ?? false);
+      const { items, notices, people } = await needsYouFor(env, userId, viewer, { signInLinks: input.signInLinks ?? false, signIns: input.signIns ?? false });
       return ok({ items, notices, ...await settingsNeeds(new NeedsReader(env, userId, viewer, people), needsSources(items)) });
     }
     catch (error) { return err(errors.OperationFailed({ operation: 'read Needs you', message: message(error) })); }

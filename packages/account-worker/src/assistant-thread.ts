@@ -7,12 +7,18 @@
 // end (`assistant_tasks`, `assistant-tasks.ts`). A thread of Slack's Agents & AI Apps surface keeps the channel it is
 // about and the subject its title names (`assistant_slack_view`), no message text. Every row is dropped
 // ASSISTANT_THREAD_TTL_MS after the thread's last activity, by the one alarm set at that deadline.
+// The same class also holds each person's own chat with GitSpace, in an object of its own (`assistant-chat.ts`), with none
+// of the thread's rows and no deadline. It is no class of its own because Cloudflare refuses a Worker that lacks a class
+// an install has objects of, which is what going back a release would be.
 import { z } from 'zod';
 import { accountObject } from './account-objects.js';
 import type { AssistantAgentRequest, AssistantAgentResult } from './assistant-agent.js';
 import type { AssistantTask } from './assistant-tasks.js';
 import { ASSISTANT_REQUEST_PREFIX } from './automation-turns.js';
 import { base64url } from './github-api.js';
+import { AssistantChat, CHAT_HITS, type ChatCursor, type ChatOutcome, type ChatQuestion, type ChatRow, type ChatRows } from './assistant-chat.js';
+import { AssistantSubjectSchema, type AssistantSubject } from './assistant-subject.js';
+import type { SuggestionWorkspace } from './assistant-suggestions.js';
 import type { AutomationTurnReport } from './project-automations.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 import type { RuntimeRun } from '@gitspace/protocol-runtime/session-controls';
@@ -80,13 +86,6 @@ export function assistantTurnChanged(env: Env, report: AutomationTurnReport): Pr
   const threadId = report.requestId.slice(ASSISTANT_REQUEST_PREFIX.length).split(':')[0] ?? '';
   return accountObject(env.ASSISTANT_THREADS, assistantThreadName(env.ACCOUNT_ID, threadId)).runTurnChanged(report);
 }
-
-/** What a thread is about: one workspace or one project. */
-export const AssistantSubjectSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('workspace'), id: z.string().min(1) }),
-  z.object({ kind: z.literal('project'), id: z.string().min(1) }),
-]);
-export type AssistantSubject = z.infer<typeof AssistantSubjectSchema>;
 
 /** Where a thread is and whose it is: a Slack thread (`threadTs` is the thread's first message), or an MCP client's. */
 export type AssistantThreadKey =
@@ -294,6 +293,29 @@ export class AssistantThreadDO extends BudgetedDurableObject {
     await this.touch(now);
     return shared.text;
   }
+
+  // ── A person's own chat (`assistant-chat.ts`), in an object of its own beside the threads ──
+
+  #chat: AssistantChat | null = null;
+  /** The chat of `principalId`, which this object then is. */
+  private chat(principalId: string): AssistantChat {
+    this.#chat ??= new AssistantChat(this.ctx.storage, this.env);
+    this.#chat.own(principalId);
+    return this.#chat;
+  }
+  chatPage(principalId: string, at: ChatCursor): ChatRows { return this.chat(principalId).page(at); }
+  chatSearch(principalId: string, query: string): ChatRow[] { return this.chat(principalId).search(query, CHAT_HITS); }
+  chatEntry(principalId: string, id: string): ChatRow { return this.chat(principalId).entry(id); }
+  chatAsk(principalId: string, asked: ChatQuestion): ChatRow { return this.chat(principalId).ask(asked); }
+  /** The answer to `id` as it is written, a line of JSON for each `ChatWritten`; it ends when the answer is there. */
+  chatFollow(principalId: string, id: string): ReadableStream<Uint8Array> { return this.chat(principalId).follow(id); }
+  chatTake(principalId: string, id: string, nonce: string): { tool: string; argsJson: string } { return this.chat(principalId).take(id, nonce); }
+  chatSettle(principalId: string, id: string, nonce: string, outcome: ChatOutcome): ChatRow { return this.chat(principalId).settle(id, nonce, outcome); }
+  chatStarted(principalId: string, id: string, workspace: SuggestionWorkspace): ChatRow { return this.chat(principalId).started(id, workspace); }
+  chatDelete(principalId: string, id: string): void { this.chat(principalId).delete(id); }
+  chatClear(principalId: string): void { this.chat(principalId).clear(); }
+  /** Whether anything is in the chat; nothing of it is read. */
+  chatHeld(principalId: string): boolean { return this.chat(principalId).held(); }
 
   /** Answers `request` with the assistant's agent, as the thread's asker, after any run already in progress. Its tool
    * calls and suggestions are kept here; the question is not. */

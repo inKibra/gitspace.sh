@@ -420,7 +420,7 @@ async function emailsOf(env: Env, principalId: string): Promise<ReadonlySet<stri
 async function reviewWorkspaceOf(env: Env, project: { id: string; repositoryReference: string | null }, branch: string, creator: string): Promise<{ workspaceId: string; created: boolean } | null> {
   const repository = project.repositoryReference === null ? null : githubRepositoryOf(project.repositoryReference);
   if (repository === null) return null;
-  const pull = await accountObject(env.GITHUB_APP, env.ACCOUNT_ID).openPullRequestOf(repository, branch).catch((error: unknown) => {
+  const pull = await accountObject(env.GITHUB_APP, env.ACCOUNT_ID).openPullRequestOf(repository, branch, project.id).catch((error: unknown) => {
     console.warn(JSON.stringify({ event: 'trace_pull_request_read_failed', projectId: project.id, repository, branch, message: error instanceof Error ? error.message : String(error) }));
     return null;
   });
@@ -431,7 +431,8 @@ async function reviewWorkspaceOf(env: Env, project: { id: string; repositoryRefe
       accountObject(env.PROJECT_AUTOMATIONS, `${env.ACCOUNT_ID}:${project.id}`).list(project.id),
       accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${project.id}`).listWorkspaces(),
     ]);
-    const linked = links.find(({ subject }) => subject.kind === 'pullRequest' && subject.number === number)?.workspaceId;
+    // In a project with several repositories a link names its own.
+    const linked = links.find((link) => link.subject.kind === 'pullRequest' && link.subject.number === number && (link.repository ?? repository).toLowerCase() === repository.toLowerCase())?.workspaceId;
     const own = workspaces.find((workspace) => workspace.id === linked) ?? workspaces.find((workspace) => workspace.sourceKind === 'pull-request' && workspace.sourceRef === String(number));
     return own ? { workspaceId: own.id, created: false } : null;
   };

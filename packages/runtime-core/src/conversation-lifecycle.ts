@@ -19,8 +19,10 @@ import { DurableJobsDoc } from './jobs.js';
  * `mcp-result`: an MCP call GitSpace continued after the agent's turn (its server's questions answered, or its task
  * followed) finished (`mcp-elicitation.ts`).
  * `starter`: who gave the answer the event tells of, null when nobody did (it expired). Such an event starts a turn of
- * its own, which the host runs as them while they hold the workspace, and never joins another's. */
-export const ConversationEventSchema = z.object({ conversationId: z.string(), requestId: z.string(), kind: z.enum(['agent-message', 'command-completed', 'process-exited', 'machine-ready', 'workspace', 'browser-taken', 'browser-handback', 'capture-replay', 'page-comment', 'question', 'mcp-result']), sender: z.object({ id: z.string(), name: z.string() }).optional(), text: z.string(), payload: RuntimeJsonSchema.optional(), starter: RuntimeTurnStarterSchema.nullable().optional() });
+ * its own, which the host runs as them while they hold the workspace, and never joins another's.
+ * `words`: whose words a comment or a replay holds, each a person's principal, or the name shown for somebody without
+ * one, with what they did (“commented”); for `OthersWords`. */
+export const ConversationEventSchema = z.object({ conversationId: z.string(), requestId: z.string(), kind: z.enum(['agent-message', 'command-completed', 'process-exited', 'machine-ready', 'workspace', 'browser-taken', 'browser-handback', 'capture-replay', 'page-comment', 'question', 'mcp-result']), sender: z.object({ id: z.string(), name: z.string() }).optional(), text: z.string(), payload: RuntimeJsonSchema.optional(), starter: RuntimeTurnStarterSchema.nullable().optional(), words: z.array(z.object({ author: z.string(), how: z.string() })).optional() });
 export type ConversationEvent = z.infer<typeof ConversationEventSchema>;
 /** Who gave the answer that starts `event`'s turn; undefined for an event that is nobody's answer, which goes on as the
  * turn before it. An answer stored without its giver is nobody's. */
@@ -55,9 +57,27 @@ type StoredEvent = {
  * reports and machine-ready notices are sent once.
  */
 const HANDLED_REQUEST_IDS = 256;
+/** A line in the words of `author`, somebody other than the conversation's person: kept as an entry of kind `entry`, with
+ * `data`, that its model reads as `text`. */
+export type OthersLine = { requestId: string; author: string; entry: string; data: z.infer<typeof RuntimeJsonSchema>; text: string };
+/** What the host knows of whose words a turn holds; without it, everybody's are alike. */
+export interface OthersWords {
+  /** Whether somebody else's words wait for the turn `conversationId` is in to end, instead of joining it. */
+  waits(conversationId: string): Promise<boolean>;
+  /** Whether `event` holds the words of somebody other than the person whose turn its conversation is in. */
+  foreign(event: ConversationEvent): Promise<boolean>;
+  /** The words of `event`, which is `foreign`, join that turn now. */
+  enter(event: ConversationEvent): Promise<void>;
+  /** A line of `author`'s joins the turn `conversationId` is in now. */
+  enterLine(conversationId: string, author: string): Promise<void>;
+  /** Why the queued message sent as `requestId` may not join the turn `conversationId` is in; null when it may. */
+  promotionRefusal(conversationId: string, requestId: string): Promise<string | null>;
+}
 type ConversationLifecycleState = {
   stopped: boolean;
   events: StoredEvent[];
+  /** Lines sent and not added yet; absent until the first. */
+  lines?: OthersLine[];
   /** Oldest first; absent in documents written before handled events were dropped. */
   handled?: string[];
 };
@@ -81,6 +101,8 @@ export type ConversationLifecycle = {
    *  object hands over from its own request, so the turn starts in a request of this object's own (an alarm), not
    *  one level deeper than the caller's. */
   enqueue(event: ConversationEvent): Promise<void>;
+  /** Adds `line` to the conversation once, for its agent to read with the next request; it starts no turn. */
+  line(conversationId: string, line: OthersLine): Promise<void>;
   /** The conversation's next event, its timeout, its stop, or `idle` (when `returnWhenIdle` is set and no jobs,
    * process watches, or child subagents remain active); `untilMessage` also ends it, as `message`, once a message
    * waits in the conversation's inbox (a person's, the project agent's, an automation's). */
@@ -115,6 +137,7 @@ export type ConversationLifecycleOptions = {
   configureModel(id: ConversationId, model: ModelRef): Promise<void>;
   report(error: unknown): void;
   mcpCallTask?: McpCallTask;
+  words?: OthersWords;
   stopGraceMs?: number;
 };
 export function createConversationLifecycle(options: ConversationLifecycleOptions): ConversationLifecycle {
@@ -218,6 +241,27 @@ export function createConversationLifecycle(options: ConversationLifecycleOption
     await drain();
     return true;
   }
+  /** Which of `events` hold somebody else's words, and whether those stay apart from the turn conversation `id` is in. */
+  async function othersIn(id: string, events: readonly ConversationEvent[]): Promise<{ foreign: ReadonlySet<ConversationEvent>; apart: boolean }> {
+    const foreign = new Set<ConversationEvent>();
+    for (const event of events) if (starterOf(event) === undefined && await options.words?.foreign(event)) foreign.add(event);
+    return { foreign, apart: foreign.size > 0 && await options.words?.waits(id) === true };
+  }
+  /** Adds the lines a conversation was sent (`line`), unless they wait for its run to end (`OthersWords.waits`). */
+  async function placeLines(conversation: Conversation) {
+    const id = String(conversation.id);
+    const lines = (await harness.snapshot(ConversationLifecycleDoc, conversation.id, context))?.lines ?? [];
+    if (lines.length === 0) return;
+    if (await busy(conversation.id) && await options.words?.waits(id)) { watch(conversation.id); return; }
+    for (const line of lines) await options.words?.enterLine(id, line.author);
+    const placed = new Set(lines.map(line => line.requestId));
+    await conversation.commit(async tx => {
+      const state = await tx.doc(ConversationLifecycleDoc, conversation.id);
+      for (const line of lines) await tx.appendEntry(conversation.id, { kind: line.entry, data: line.data, model: [{ role: 'user', content: line.text, timestamp: Date.now() }] });
+      state.lines = (state.lines ?? []).filter(line => !placed.has(line.requestId));
+      state.handled = [...state.handled ?? [], ...placed].slice(-HANDLED_REQUEST_IDS);
+    }, context);
+  }
   // Events wait here, not in the harness follow-up queue: a run that ends without a final boundary (abort, model
   // error, deploy) leaves that queue unread. What a busy conversation holds back goes in when its run ends (`watch`);
   // input such a run left queued resumes the same way: a queued write places the items queued before it, which starts
@@ -226,6 +270,7 @@ export function createConversationLifecycle(options: ConversationLifecycleOption
     const conversation = await resolve(id);
     const state = await harness.snapshot(ConversationLifecycleDoc, conversation.id, context);
     if (state?.events.some(isHandled)) await conversation.commit(async tx => handleEvents(await tx.doc(ConversationLifecycleDoc, conversation.id), new Set()), context);
+    await placeLines(conversation);
     if (state?.stopped) return;
     const subagent = !slotted && (await harness.snapshot(AgentDefinitionContextDoc, conversation.id, context))?.child;
     const queued = (await harness.snapshot(InboxDoc, conversation.id, context))?.items.find(item => item.mode !== 'write');
@@ -239,18 +284,21 @@ export function createConversationLifecycle(options: ConversationLifecycleOption
     // An event reaches the conversation once: as input here, or through a wait that returned it, never both; either way
     // it leaves the document, and only its request id stays.
     // What piled up while the conversation was busy goes in as one message, so it costs one turn. An answer goes in
-    // alone, in its place: its turn is its giver's (`starter`), and what is left waits for that turn to end.
+    // alone, in its place: its turn is its giver's (`starter`), and what is left waits for that turn to end. So do
+    // somebody else's words while they are kept out of a turn (`OthersWords.waits`).
     const waiting = (state?.events ?? []).filter(item => !isHandled(item)).map(item => item.event);
     const [first] = waiting;
     if (!first) return;
     if (await busy(conversation.id)) { watch(conversation.id); return; }
     if (subagent && await held(conversation.id)) return;
     const starter = starterOf(first);
-    const next = waiting.findIndex(event => starterOf(event) !== undefined);
+    const { foreign, apart } = await othersIn(id, waiting);
+    const next = waiting.findIndex(event => starterOf(event) !== undefined || apart && foreign.has(event) !== foreign.has(first));
     const pending = starter !== undefined ? [first] : next < 0 ? waiting : waiting.slice(0, next);
     const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(pending.map(event => event.requestId).join('\n'))));
     const requestId = pending.length === 1 ? first.requestId : `events:${[...digest.slice(0, 16)].map(byte => byte.toString(16).padStart(2, '0')).join('')}`;
     const { spokenBy } = await admit(conversation, requestId, starter);
+    if (starter === undefined) for (const event of pending) if (foreign.has(event)) await options.words?.enter(event);
     const quoted = spokenBy === undefined ? '' : `\nAnswered by ${spokenBy}, who does not hold this workspace: the answer is theirs, and this turn does not have their rights.`;
     const content = formatConversationEvents(pending.map(event => ({ kind: event.kind, source: EVENT_SOURCE[event.kind](event), text: `${event.text}${quoted}` })));
     await conversation.submit({ type: 'input', requestId, content, whenBusy: 'followUp' }, context);
@@ -356,6 +404,16 @@ export function createConversationLifecycle(options: ConversationLifecycleOption
     async enqueue(event) {
       await serialized(() => record(event));
     },
+    async line(id, line) {
+      await serialized(async () => {
+        const conversation = await resolve(id);
+        await conversation.commit(async tx => {
+          const state = await tx.doc(ConversationLifecycleDoc, conversation.id);
+          if (!state.handled?.includes(line.requestId) && !state.lines?.some(item => item.requestId === line.requestId)) state.lines = [...state.lines ?? [], line];
+        }, context);
+        await placeLines(conversation);
+      });
+    },
     async wait(id, { timeoutMs, untilMessage, returnWhenIdle, signal }) {
       if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > WAIT_MAX_MS) throw new Error(`Wait timeout must be between 1 and ${WAIT_MAX_MS} milliseconds`);
       signal?.throwIfAborted();
@@ -396,17 +454,27 @@ export function createConversationLifecycle(options: ConversationLifecycleOption
       // set `dirty = true` so the loop re-checks immediately instead of dropping the notification.
       let checking = false;
       let dirty = false;
-      /** Takes the next event of this turn. An answer is not one: it starts a turn of its own once this one ends, and
-       * ends the wait as a message does. */
-      const take = () => conversation.commit(async tx => {
-        const state = await tx.doc(ConversationLifecycleDoc, conversation.id);
-        if (state.stopped) return { kind: 'stopped' as const };
-        const events = state.events.filter(item => !isHandled(item));
-        const pending = events.find(item => starterOf(item.event) === undefined);
-        if (!pending) return events.length > 0 ? { kind: 'message' as const } : null;
-        handleEvents(state, new Set([pending.event.requestId]));
-        return ConversationEventSchema.parse(pending.event);
-      }, context);
+      /** Takes the next event of this turn. An answer is not one, nor are somebody else's words that wait for it to end:
+       * they start a turn of their own then, and end the wait as a message does. */
+      const take = async () => {
+        const events = await conversation.commit(async tx => {
+          const state = await tx.doc(ConversationLifecycleDoc, conversation.id);
+          return state.stopped ? null : state.events.filter(item => !isHandled(item)).map(item => ConversationEventSchema.parse(item.event));
+        }, context);
+        if (events === null) return { kind: 'stopped' as const };
+        const { foreign, apart } = await othersIn(id, events);
+        const next = events.find(event => starterOf(event) === undefined && !(apart && foreign.has(event)));
+        if (!next) return events.length > 0 ? { kind: 'message' as const } : null;
+        if (foreign.has(next)) await options.words?.enter(next);
+        return conversation.commit(async tx => {
+          const current = await tx.doc(ConversationLifecycleDoc, conversation.id);
+          if (current.stopped) return { kind: 'stopped' as const };
+          if (!current.events.some(item => item.event.requestId === next.requestId && !isHandled(item))) return null;
+          handleEvents(current, new Set([next.requestId]));
+          const { words: _words, ...own } = next;
+          return own;
+        }, context);
+      };
       const check = async () => {
         if (settled) return;
         if (checking) { dirty = true; return; }

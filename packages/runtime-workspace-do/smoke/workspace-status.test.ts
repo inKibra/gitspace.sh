@@ -1,14 +1,18 @@
 import { expect, test } from 'bun:test';
+import { askedItem } from '@gitspace/protocol-workspace';
 import { RuntimeSnapshotSchema, RuntimeWorkspaceStatusSchema, type RuntimeWorkspaceStatus } from '@gitspace/protocol-runtime';
-import { agentActivity, agentCounts, conversationStatus, workspacePlanStep, workspaceStatusSummary, workspaceWaiting, type LiveAgents } from '../src/workspace-status.js';
+import { agentActivity, agentCounts, conversationStatus, workspacePlanStep, workspaceRuns, workspaceStatusSummary, workspaceWaiting, type LiveAgents } from '../src/workspace-status.js';
 
 const noMachines: Pick<RuntimeWorkspaceStatus, 'cloud' | 'machines'> = { cloud: { version: null, conflicts: [] }, machines: [] };
 const main = { id: 'main', parentId: null, failure: null };
 const child = { id: 'child', parentId: 'main', failure: null };
 
-function summarize(live: LiveAgents, status = noMachines) {
+const at = (minute: number) => `2026-12-27T10:${String(minute).padStart(2, '0')}:00.000Z`;
+
+function summarize(live: LiveAgents, status = noMachines, commands: Parameters<typeof workspaceRuns>[0]['commands'] = []) {
   const activity = agentActivity(live);
-  return { summary: workspaceStatusSummary(agentCounts(live.conversations, activity), status), statuses: Object.fromEntries([...activity].map(([id, state]) => [id, conversationStatus(state)])) };
+  const runs = workspaceRuns({ rootId: 'main', activity, agents: new Map([['child', { name: 'researcher', since: at(5) }]]), commands });
+  return { summary: workspaceStatusSummary(agentCounts(live.conversations, activity), runs, status), statuses: Object.fromEntries([...activity].map(([id, state]) => [id, conversationStatus(state)])) };
 }
 
 test('a conversation stored as running is not green without a live task', () => {
@@ -20,13 +24,32 @@ test('a conversation stored as running is not green without a live task', () => 
   expect(result.statuses).toEqual({ main: 'idle' });
 });
 
-test('a live foreground task is green; background work alone is not', () => {
-  const working = summarize({ conversations: [main, child], tasks: [{ conversationId: 'child', background: false }], questions: [] });
+test('a live foreground task is green; background work that is no command, such as a server\'s watch, is not', () => {
+  const working = summarize({ conversations: [main, child], tasks: [{ conversationId: 'main', background: false }], questions: [] });
   expect(working.summary.primaryColor).toBe('green');
-  expect(working.statuses).toEqual({ main: 'idle', child: 'running' });
+  expect(working.summary.runs).toBeUndefined();
+  expect(working.statuses).toEqual({ main: 'running', child: 'idle' });
   const background = summarize({ conversations: [main], tasks: [{ conversationId: 'main', background: true }], questions: [] });
   expect(background.summary.primaryColor).toBe('blue');
   expect(background.statuses).toEqual({ main: 'idle' });
+});
+
+test('a command or subagent left running keeps a finished turn from being a person\'s, and the status names it', () => {
+  const tasks = [{ conversationId: 'main', background: true }];
+  const left = summarize({ conversations: [main], tasks, questions: [] }, noMachines, [{ command: 'bun run import\nbun run count', since: at(9) }]);
+  // The agent itself is idle: the chat takes a message as before, and no working agent is counted.
+  expect(left.summary).toMatchObject({ primaryColor: 'green', runs: { kind: 'command', name: 'bun run import', since: at(9), more: 0 }, agents: { green: 0, blue: 1 } });
+  expect(left.statuses).toEqual({ main: 'idle' });
+  // Of several, the oldest is named, with since when it runs.
+  const live = { conversations: [main, child], tasks: [...tasks, { conversationId: 'child', background: false }], questions: [] };
+  expect(summarize(live, noMachines, [{ command: 'bun test', since: at(9) }]).summary.runs).toEqual({ kind: 'agent', name: 'researcher', since: at(5), more: 1 });
+  expect(summarize(live, noMachines, [{ command: 'bun test', since: at(9) }, { command: 'x'.repeat(200), since: at(1) }]).summary.runs).toEqual({ kind: 'command', name: `${'x'.repeat(79)}…`, since: at(1), more: 2 });
+  // What needs a person still comes first.
+  const asks = summarize({ conversations: [main], tasks, questions: [{ conversationId: 'main', kind: 'ask', answer: null }] }, noMachines, [{ command: 'bun run import', since: at(9) }]);
+  expect(asks.summary.primaryColor).toBe('orange');
+  const failed = summarize({ conversations: [{ ...main, failure: 'The model request failed' }], tasks, questions: [] }, noMachines, [{ command: 'bun run import', since: at(9) }]);
+  expect(failed.summary.primaryColor).toBe('red');
+  for (const { summary } of [asks, failed]) expect(summary.runs).toBeUndefined();
 });
 
 test('a question or approval waiting on a person is orange even while its task runs', () => {
@@ -105,6 +128,22 @@ test('a failed setup step reports its last log line, and past twenty items the r
   expect(waiting.items).toHaveLength(20);
   expect(waiting.more).toBe(3);
   expect(waiting.items[0]).toMatchObject({ kind: 'setup-failed', machineId: 'desk', runId: 'run-7', lastLine: 'error: certificate expired', since: '2026-11-23T09:00:00.000Z' });
+});
+
+test('a setup that waits for a script is an open item of its machine, asked by no agent; one that failed before the agent last wrote waits for nobody, unless it lacks a secret', () => {
+  const hash = `sha256:${'b'.repeat(64)}`;
+  const machine = (setup: { phase: 'checks' | 'workspace/materialize'; state: 'failed' | 'waiting-for-approval'; runId: string; error: string }[]) => RuntimeWorkspaceStatusSchema.shape.machines.parse([{ machineId: 'desk', attachmentId: 'a', generation: 1, online: true, ready: false, sync: { lastSyncAt: null, unsent: null, unapplied: false, problem: null, conflicts: [] }, setup }]);
+  const read = (setup: Parameters<typeof machine>[0], repliedAt: string | null) => workspaceWaiting({
+    rootId: 'main', agents: new Map(), questions: [], failure: null, machines: machine(setup), attachments: [{ attachmentId: 'a', updatedAt: '2026-11-25T09:00:00.000Z' }], conflicts: [], repliedAt, setupEnded: () => '2026-11-23T09:00:00.000Z',
+    setupApproval: runId => runId === 'run-1' ? { since: '2026-11-23T08:00:00.000Z', scripts: [{ hash, label: 'Printer', fileName: '10-printer.sh', phase: 'workspace/materialize' }] } : null,
+  });
+  const waiting = read([{ phase: 'workspace/materialize', state: 'waiting-for-approval', runId: 'run-1', error: 'Awaiting human approval' }, { phase: 'checks', state: 'waiting-for-approval', runId: 'run-2', error: 'not approved for this machine' }], null);
+  expect(waiting.items).toEqual([{ kind: 'lifecycle-approval', key: 'setup:desk:workspace/materialize', since: '2026-11-23T08:00:00.000Z', title: 'workspace/materialize waits for 10-printer.sh', characters: 'workspace/materialize waits for 10-printer.sh'.length, conversation: { id: 'main', agent: null }, phase: 'workspace/materialize', scripts: [{ hash, label: 'Printer', fileName: '10-printer.sh', phase: 'workspace/materialize' }], more: 0, machineId: 'desk' }]);
+  expect(askedItem(waiting)).toBeNull();
+  const failed = [{ phase: 'checks' as const, state: 'failed' as const, runId: 'run-3', error: 'docker is missing' }];
+  expect(read(failed, '2026-11-22T09:00:00.000Z').items).toMatchObject([{ kind: 'setup-failed', since: '2026-11-23T09:00:00.000Z' }]);
+  expect(read(failed, '2026-11-24T09:00:00.000Z').items).toEqual([]);
+  expect(read([{ ...failed[0]!, error: 'Required environment secret RECEIPT_KEY is missing' }], '2026-11-24T09:00:00.000Z').items).toHaveLength(1);
 });
 
 test('the plan step is the active step of the plan in effect; none without an approved plan', () => {

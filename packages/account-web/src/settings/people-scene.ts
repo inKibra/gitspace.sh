@@ -3,7 +3,7 @@
 import type { DeviceView } from '@gitspace/protocol';
 import type { AutomationView } from '@gitspace/protocol/automations-contract';
 import { accountLiveKey } from '@gitspace/protocol/live-notice';
-import type { LeftBehind } from '@gitspace/protocol/people-contract';
+import type { ChangedRepository, JoinState, LeftBehind, TeamNews, WaitingRepositoryChange } from '@gitspace/protocol/people-contract';
 import type { AllowedDomain, PersonPresence, PersonView, ProjectMember, ProjectRoleView, TeamInvite } from '@gitspace/protocol/rpc-contract';
 import { whyAccount, whyChangeMemberRole, whyMembers, whyProject, type AccountRole, type ProjectAction } from '@gitspace/protocol/teams';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -21,8 +21,8 @@ import { refusalOf } from './team-kit.js';
 export interface PeopleViewer { principalId: string; accountRole: AccountRole }
 
 /** The page as read. `people` holds everyone, those who left and those invited too. `members`: who is in each project the
- * viewer sees, by its id. What only Owners and Admins read is empty for anyone else. `paused`: automations of the viewer's
- * projects that wait for someone since the person who turned them on left. */
+ * viewer sees, by its id. What only Owners and Admins read is empty for anyone else, and `join` null. `paused`:
+ * automations of the viewer's projects that wait for someone since the person who turned them on left. */
 export interface PeopleData {
   people: readonly PersonView[];
   presence: ReadonlyMap<string, PersonPresence>;
@@ -31,9 +31,13 @@ export interface PeopleData {
   invites: readonly TeamInvite[];
   domains: readonly AllowedDomain[];
   left: readonly LeftBehind[];
+  news: readonly TeamNews[];
+  join: JoinState | null;
+  /** What waits about the projects' repositories. */
+  repositories: { changed: readonly ChangedRepository[]; waiting: readonly WaitingRepositoryChange[] };
   paused: readonly AutomationView[];
 }
-type Rosters = Pick<PeopleData, 'roles' | 'members' | 'invites' | 'domains' | 'left'>;
+type Rosters = Pick<PeopleData, 'roles' | 'members' | 'invites' | 'domains' | 'left' | 'news' | 'join' | 'repositories'>;
 
 /** Reads the page for `viewer`. `team`: the team's page, which only Owners and Admins open. `error`: why there is nothing to
  * show; `problems`: what else could not be read; `settled`: all of it was read once. */
@@ -47,6 +51,8 @@ export function usePeopleData({ viewer, projects, team }: { viewer: PeopleViewer
   const [problems, setProblems] = useState<readonly string[]>([]);
   // Someone opened or closed a tab, or the people changed.
   const changes = useLiveChanges(accountLiveKey('people'));
+  // Somebody asked to join with GitHub, or got in.
+  const joins = useLiveChanges(team ? accountLiveKey('joins') : null);
   const projectKey = projects.map(({ id }) => id).join('|');
   useEffect(() => {
     let live = true;
@@ -57,7 +63,7 @@ export function usePeopleData({ viewer, projects, team }: { viewer: PeopleViewer
       setPeople({ people: listed.value, presence: new Map(seen.status === 'ok' ? seen.value.map((entry) => [entry.principalId, entry]) : []) });
     });
     return () => { live = false; };
-  }, [round, changes]);
+  }, [round, changes, joins]);
   useEffect(() => {
     let live = true;
     const missing: string[] = [];
@@ -68,19 +74,22 @@ export function usePeopleData({ viewer, projects, team }: { viewer: PeopleViewer
       return none;
     };
     void (async () => {
-      const [roles, lists, invites, domains, left] = await Promise.all([
+      const [roles, lists, invites, domains, left, news, join, repositories] = await Promise.all([
         rpcClient.projectRoles.list({}),
         Promise.all(projects.map(async ({ id, name }): Promise<[string, readonly ProjectMember[]]> => [id, await optional(rpcClient.projects.members.list({ projectId: id }), `Read who is in ${name}`, [])])),
         team ? optional(rpcClient.invites.list({}), 'Read the invites', []) : [],
         team ? optional(rpcClient.team.domains.list({}), 'Read the allowed email domains', []) : [],
         team ? optional(rpcClient.people.left.list({}), 'Read what people left', []) : [],
+        team ? optional(rpcClient.people.news({}), 'Read what is new', []) : [],
+        team ? optional<JoinState | null>(rpcClient.team.join.get({}), 'Read who may join with GitHub', null) : null,
+        team ? optional(rpcClient.team.repositories.list({}), 'Read what waits about repositories', { changed: [], waiting: [] }) : { changed: [], waiting: [] },
       ]);
       if (!live) return;
       if (roles.status === 'error') { setError(refusalOf(roles.error, 'Read project roles')); return; }
       const members = new Map(lists);
       setError(null);
       setProblems(missing);
-      setRosters({ roles: roles.value, members, invites, domains, left });
+      setRosters({ roles: roles.value, members, invites, domains, left, news, join, repositories });
       const enables = projects.filter(({ id, name }) => {
         const mine = members.get(id)?.find(({ principalId }) => principalId === viewer.principalId);
         const role = roles.value.find(({ roleId }) => roleId === mine?.roleId);
@@ -90,7 +99,7 @@ export function usePeopleData({ viewer, projects, team }: { viewer: PeopleViewer
       if (live) setPaused(automations.flatMap((answer) => answer.status === 'ok' ? answer.value.automations.filter(({ pausedFor }) => pausedFor !== undefined) : []));
     })();
     return () => { live = false; };
-  }, [round, projectKey, team, viewer.principalId, viewer.accountRole]);
+  }, [round, projectKey, team, viewer.principalId, viewer.accountRole, joins]);
   return { data: people && rosters ? { ...people, ...rosters, paused: paused ?? [] } : null, error: peopleError ?? error, problems, round, settled: people !== null && rosters !== null && paused !== null, reload: () => setRound((now) => now + 1) };
 }
 

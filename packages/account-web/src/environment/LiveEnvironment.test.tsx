@@ -52,7 +52,7 @@ function environment(): WorkspaceEnvironmentView {
     selectedProfile: 'base', effective: { name: 'base', checks: ['node'], secrets: ['NPM_TOKEN'], values: ['ADMIN_EMAILS'], notes: [] },
     configuredSecrets: ['NPM_TOKEN'], secretMetadata: [{ projectId: 'project', name: 'NPM_TOKEN', revision: 1, updatedAt: stamp, updatedBy: 'device', source: 'project' }],
     askedSecrets: [{ name: 'FIGMA_TOKEN', description: 'Your Figma personal access token', filled: true }, { name: 'SENTRY_AUTH_TOKEN', description: 'Your Sentry auth token', filled: false }],
-    shells: [{ id: 'shell-rina', principalId: 'p-rina', person: 'Rina Vale', name: 'NPM_TOKEN', scope: 'project', openedAt: stamp, expiresAt: new Date(Date.now() + 12 * 60_000).toISOString() }],
+    shells: [{ id: 'shell-rina', principalId: 'p-rina', person: 'Rina Vale', name: 'NPM_TOKEN', scope: 'project', openedAt: stamp, expiresAt: new Date(Date.now() + 12 * 60_000).toISOString(), script: null, notHere: null, off: null }],
     shellOffers: [{ name: 'NPM_TOKEN', scope: 'project', minutes: 15 }],
     values: { global: {}, project: { ADMIN_EMAILS: 'ops@example.com' }, workspace: {}, effective: { ADMIN_EMAILS: 'ops@example.com' } },
     executions: [
@@ -92,7 +92,7 @@ let root: Root;
 let container: HTMLDivElement;
 let animationDescriptor: PropertyDescriptor | undefined;
 const openTerminal = vi.fn();
-const render = (runtime: RuntimeSnapshot) => act(() => root.render(<Toasts><LiveEnvironment projectId="project" projectName="Bakery" workspaceName="Work" spaceId="workspace" workspace onOpenAgent={() => {}} runtimeContext={{ snapshot: runtime, onOpenTerminal: openTerminal }} /></Toasts>));
+const render = (runtime: RuntimeSnapshot, onAskAgent?: (text: string) => Promise<void>) => act(() => root.render(<Toasts><LiveEnvironment projectId="project" projectName="Bakery" workspaceName="Work" spaceId="workspace" workspace onOpenAgent={() => {}} onAskAgent={onAskAgent} runtimeContext={{ snapshot: runtime, onOpenTerminal: openTerminal }} /></Toasts>));
 const buttons = (text: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].filter(button => button.textContent === text);
 const click = async (text: string, scope: ParentNode = document) => {
   const button = [...scope.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent === text);
@@ -347,19 +347,48 @@ it('shows what the project asks the viewer for, set by them or not, and their ow
   }
 });
 
-it('lists the cleared shells open here, with Drop only on the viewer\'s own, and opens one after choosing secrets and minutes', async () => {
-  const view = environment();
-  reads.set('environment', { ...view, shells: [...view.shells, { ...view.shells[0]!, id: 'shell-maya', principalId: 'p-maya', person: 'Maya' }] });
+it('lists what is unlocked here with its end, why it is not here or off now, End now only on the viewer\'s own, and offers times within the rule', async () => {
+  const view = environment(), [rina] = view.shells;
+  if (!rina) throw new Error('The fixture has nothing unlocked');
+  const mine = { ...rina, principalId: 'p-maya', person: 'Maya' }, evening = new Date(Date.now() + 240 * 60_000).toISOString();
+  reads.set('environment', { ...view, shells: [rina, { ...mine, id: 'shell-maya', off: 'Sam answered' }, { ...mine, id: 'shell-own', name: 'DEPLOY_TOKEN', scope: 'personal', expiresAt: evening, notHere: 'DEPLOY_TOKEN is Maya’s own, so it never goes to Theo’s computer' },
+    { ...mine, id: 'shell-aws', name: 'AWS', scope: 'script', script: 'aws-login', expiresAt: evening }, { ...mine, id: 'shell-over', name: 'SITE_TOKEN', expiresAt: new Date(Date.now() - 1_000).toISOString() }],
+    shellOffers: [{ name: 'NPM_TOKEN', scope: 'project', minutes: 15 }, { name: 'SITE_TOKEN', scope: 'project', minutes: 90 }] });
   await render(snapshot([{ id: 'lab' }]));
-  const shells = document.querySelector('[aria-label="Cleared shells"]')!;
-  const cards = [...shells.querySelectorAll('[aria-label="Cleared shell NPM_TOKEN"]')].map(card => card.textContent ?? '');
-  expect(cards).toEqual([expect.stringContaining('Rina Vale · project secret · only their turns'), expect.stringContaining('Yours · project secret · only your turns')]);
-  expect(cards[0]).not.toContain('Drop');
-  expect(cards[1]).toContain('Drop');
-  expect(cards[0]).toMatch(/1[12] min left/);
-  await act(async () => { [...shells.querySelectorAll('button')].find(button => button.textContent?.includes('Open a cleared shell'))!.click(); });
+  const shells = document.querySelector('[aria-label="Unlocked secrets"]')!;
+  const cards = [...shells.querySelectorAll('[aria-label^="Unlocked "]')].map(card => card.textContent ?? '');
+  const at = (expiresAt: string) => `until ${new Date(expiresAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`, until = `${at(rina.expiresAt)} · 12 min left`;
+  expect(cards).toEqual([
+    `NPM_TOKEN${until}Rina Vale · project secret · only their turns`,
+    `NPM_TOKENRenewEnd now${until}Yours · project secret · only your turnsOff in the turn running now: Sam answered. Your next message has it again.`,
+    `DEPLOY_TOKENEnd now${at(evening)}Yours · own value · only your turnsNot here: DEPLOY_TOKEN is Maya’s own, so it never goes to Theo’s computer.`,
+    `AWSEnd now${at(evening)}Yours · login from a script · only your turns`,
+  ].map(text => expect.stringMatching(new RegExp(`${text.replace(/[.]/gu, '\\.')}$`, 'u'))));
+  await act(async () => { [...shells.querySelectorAll('button')].find(button => button.textContent?.includes('Unlock…'))!.click(); });
+  // What the viewer has unlocked already is not offered again.
   const dialog = document.querySelector('[role="dialog"]')!;
-  expect(dialog.textContent).toContain('NPM_TOKEN · up to 15 min');
+  expect(dialog.textContent).toContain('SITE_TOKEN · up to 1 h 30 min');
+  expect(dialog.textContent).not.toContain('NPM_TOKEN');
+  expect([...dialog.querySelectorAll('[role="radio"]')].flatMap(radio => radio.textContent || [])).toEqual(['15 min', '1 h', '1 h 30 min'].map(text => expect.stringMatching(new RegExp(`${text}$`, 'u'))));
+});
+
+it('renews an unlock with the passkey in place of what is left, and a login by asking the agent to run its script', async () => {
+  const view = environment(), [rina] = view.shells;
+  if (!rina) throw new Error('The fixture has nothing unlocked');
+  const mine = { ...rina, principalId: 'p-maya', person: 'Maya' };
+  // The rule lets her unlock the first again, not the second.
+  reads.set('environment', { ...view, shells: [mine, { ...mine, id: 'shell-site', name: 'SITE_TOKEN' }, { ...mine, id: 'shell-aws', name: 'AWS', scope: 'script', script: 'aws-login' }, { ...rina, id: 'shell-hers', name: 'NPM_TOKEN' }] });
+  const asked = vi.fn(async (_text: string) => {});
+  await render(snapshot([{ id: 'lab' }]), asked);
+  // A card's title holds an unseen copy of itself, which keeps its width.
+  const renews = new Set([...document.querySelectorAll('[aria-label="Unlocked secrets"] button')].map(button => button.getAttribute('aria-label')).filter(label => label?.startsWith('Renew')));
+  expect([...renews]).toEqual(['Renew NPM_TOKEN', 'Renew AWS']);
+  await act(async () => { document.querySelector<HTMLButtonElement>('button[aria-label="Renew AWS"]')!.click(); });
+  expect(asked.mock.calls).toEqual([['Run the approved script aws-login to renew AWS.']]);
+  await act(async () => { document.querySelector<HTMLButtonElement>('button[aria-label="Renew NPM_TOKEN"]')!.click(); });
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain('Renew NPM_TOKEN');
+  expect(dialog.querySelector('[role="checkbox"]')?.getAttribute('aria-checked')).toBe('true');
 });
 
 it('runs the sync line through the sync operations on that machine', async () => {

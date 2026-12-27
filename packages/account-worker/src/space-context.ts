@@ -1,4 +1,6 @@
+import { WORKSPACE_WORDS_MAX } from '@gitspace/protocol/account-directory';
 import { accountObject } from './account-objects.js';
+import { ContextMove, type HandOver, type HandOverPage, type HandOverRequest } from './space-context-move.js';
 import { attributedPrincipals, authorPrincipals } from './device-authority.js';
 import {
   INSPECTOR_EVIDENCE_HISTORY_LIMIT,
@@ -221,10 +223,19 @@ export class InspectorStateError extends Error {
 }
 
 export class SpaceContextDO extends BudgetedDurableObject {
+  private readonly move: ContextMove;
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    this.move = new ContextMove(ctx, env);
     ctx.blockConcurrencyWhile(async () => this.migrate());
   }
+
+  /** Takes over the record this workspace's old-named object holds (`space-context-move.ts`). */
+  takeOver(input: InspectorIdentity): Promise<void> { return this.move.takeOver(inspectorIdentitySchema.parse(input)); }
+  /** The old-named object's half of `takeOver`: from here on it answers no reads or writes itself. */
+  handOver(input: HandOverRequest): HandOver { return this.move.handOver(input); }
+  handOverRows(table: string, after: number): HandOverPage { return this.move.handOverRows(table, after); }
 
   private bootstrap(input: InspectorIdentity): InspectorIdentity {
     const identity = inspectorIdentitySchema.parse(input);
@@ -706,6 +717,7 @@ export class SpaceContextDO extends BudgetedDurableObject {
         this.ctx.storage.sql.exec('INSERT INTO inspector_guide_sections (revision, section_id, ordinal, value_json) VALUES (?, ?, ?, ?)', revision, section.id, ordinal, JSON.stringify(section));
       }
       this.bump();
+      this.ctx.waitUntil(this.reportGuide(identity, parsed.guide.title));
       return this.readChangeGuide(identity, fold)!;
     });
   }
@@ -1017,8 +1029,10 @@ export class SpaceContextDO extends BudgetedDurableObject {
     return this.ctx.storage.sql.exec<MetaRow>('SELECT project_id, space_id, revision FROM inspector_meta WHERE id = 1').toArray()[0];
   }
 
-  /** The first call names the object's workspace; every later call must name the same one. */
+  /** The first call names the object's workspace; every later call must name the same one. Every read and write of the
+   * record asks this first, so an object whose record is under its other name answers none (`ContextMove`). */
   private requireIdentity(input: InspectorIdentity): InspectorIdentity {
+    this.move.assertHome(input);
     return this.bootstrap({ projectId: input.projectId, spaceId: input.spaceId });
   }
 
@@ -1177,6 +1191,13 @@ export class SpaceContextDO extends BudgetedDurableObject {
     const head = goal ? { title: goal.title.slice(lead?.[0].length ?? 0).slice(0, 120), emoji: lead?.[1] ?? null, met: counts.met ?? 0, total: counts.total } : null;
     try { await acrossRelease(() => accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).setWorkspaceGoal({ projectId: identity.projectId, workspaceId: identity.spaceId, goal: head })); }
     catch (error) { console.error(JSON.stringify({ event: 'workspace_goal_report_failed', workspaceId: identity.spaceId, error: error instanceof Error ? error.message : String(error) })); }
+  }
+
+  /** Sends the Review Guide's title to the account's index, where the Inbox names the review by it. A failed send is only
+   * logged: the next revision sends it again. */
+  private async reportGuide(identity: InspectorIdentity, title: string): Promise<void> {
+    try { await acrossRelease(() => accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).setWorkspaceGuide({ projectId: identity.projectId, workspaceId: identity.spaceId, title: title.slice(0, WORKSPACE_WORDS_MAX) })); }
+    catch (error) { console.error(JSON.stringify({ event: 'workspace_guide_report_failed', workspaceId: identity.spaceId, error: error instanceof Error ? error.message : String(error) })); }
   }
 
   private journalRecord(identity: InspectorIdentity, row: JournalRow): JournalEntryView {

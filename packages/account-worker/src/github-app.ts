@@ -7,12 +7,20 @@ import {
   type GitHubProjectAccess, type GitHubProjectBridge, type GitHubRepositoryAccess, type GitHubRepositoryReach, type GitHubRepositoryToken, type GitHubState,
 } from '@gitspace/protocol/github';
 import { projectRepositories, type CloudProjectSummary, type CloudWorkspaceDefinition, type ProjectRepository } from '@gitspace/protocol';
+import { JOIN_RETURN_PARAM, type ChangedRepository, type JoinAnswer, type JoinAsk, type JoinPreview, type JoinState, type RepositoryChangePreview, type WaitingRepositoryChange } from '@gitspace/protocol/people-contract';
 import { ArtifactsCodeStore, projectCode } from '@gitspace/runtime-workspace-do';
 import { workspaceLayoutOf } from '@gitspace/protocol/workspace-repositories';
 import { accountAccessResponse, activeAccount } from './account-access.js';
 import { AutomationEventSchema, automationEvent, type AutomationEvent, type WatchedItem } from './automation-events.js';
 import { isBotLogin, type AutomationWatchOn, type PullRequestState } from '@gitspace/protocol/automations-contract';
+import type { TeamActor } from './application.js';
 import { GitHubApiError, base64url, githubRequest } from './github-api.js';
+import type { GitHubRead } from './github-access.js';
+import { GITHUB_JOINING_TABLES, GitHubJoining, JOIN_COOKIE, type InstalledOrganization, type JoinStarted, type NumberedRepository, type RepositoryPlace } from './github-joining.js';
+import { CHANGED_REPOSITORIES_TABLE, RepositoryNumbers, type RepositoryIdentity } from './github-repositories.js';
+import { REPOSITORY_CHANGES_TABLES, RepositoryChanges, type WaitsForDeciders } from './github-repository-changes.js';
+import { serviceCookie } from './service-sessions.js';
+import { answerReviewThread, readReviewThreads, type PullRequestThreads, type ReviewThreadAnswer, type ReviewThreadRequest } from './github-review-threads.js';
 import { completeGuideReaderSignIn } from './guide-shares.js';
 import { completeServiceGitHubSignIn } from './service-shares.js';
 import { githubPrivateEmail, holderRepositoryToken, personRepositoryToken } from './github-person.js';
@@ -33,6 +41,14 @@ const UNCLAIMED_GRACE_MS = 10 * 60_000;
 /** How long an installation that may answer a request of unknown organization waits for the account to confirm it. */
 const CONFIRM_MS = 7 * 24 * 60 * 60_000;
 const UNINSTALL_RETRY_MS = 5 * 60_000;
+/** What GitHub says changed in an installation is read this much later, so several events at once are one read. */
+const INSTALLATION_SETTLE_MS = 5_000;
+/** The first repeat of a read GitHub did not answer; each later one waits twice as long, and the last failure ends it: the
+ * next event reads the installation again. */
+const INSTALLATION_RETRY_MS = 60_000;
+const INSTALLATION_READ_FAILURES = 8;
+/** What GitHub says of the App itself, or of a repository that moved, is asked again after this long. */
+const APP_READ_MS = 10 * 60_000;
 /** An installation token is reused while more than this remains of its hour. */
 const TOKEN_REUSE_MARGIN_MS = 5 * 60_000;
 const KEPT_DELIVERIES = 500;
@@ -40,6 +56,9 @@ const KEPT_DELIVERIES = 500;
 const PULL_REQUEST_FILE_PAGES = 30;
 /** Check run conclusions that fail a pull request's checks; neutral and skipped ones pass. */
 const FAILED_CONCLUSIONS: Record<string, true> = { failure: true, timed_out: true, cancelled: true, action_required: true, startup_failure: true, stale: true };
+/** A recorded delivery about a project's repository: by its number where both are known, whatever its name was then, else
+ * by its name. */
+const OWN_DELIVERY = '(CASE WHEN repository_number IS NULL OR ?2 IS NULL THEN lower(repository) = lower(?1) ELSE repository_number = ?2 END)';
 
 /** A check suite GitHub lists for a pull request's head commit: its app, `status` (`queued`, `in_progress`,
  * `completed`), `conclusion` once completed, and how many check runs it has. */
@@ -59,12 +78,15 @@ const REPOSITORY_PAGE_SIZE = 100;
 const REPOSITORY_PAGES = 100;
 /** GitHub caps webhook payloads at 25 MB. */
 const WEBHOOK_MAX_BYTES = 25 * 1024 * 1024;
+/** `members`, read only, says who is in an organization, for joining with GitHub. */
 const DEFAULT_PERMISSIONS: Record<string, 'read' | 'write'> = {
-  metadata: 'read', contents: 'write', workflows: 'write', pull_requests: 'write', issues: 'write', checks: 'write', statuses: 'write', deployments: 'read', actions: 'write',
+  metadata: 'read', contents: 'write', workflows: 'write', pull_requests: 'write', issues: 'write', checks: 'write', statuses: 'write', deployments: 'read', actions: 'write', members: 'read',
 };
+/** What tells GitSpace that who is in an organization, or what they can do in its repositories, may have changed. */
+const ACCESS_EVENTS = ['organization', 'membership', 'member', 'team', 'team_add', 'repository'];
 /** Installation events reach every App without subscribing, so they are not listed. `release` and `deployment_status`
  * reach watch automations (docs/AUTOMATIONS-DESIGN.md §4a). */
-const DEFAULT_EVENTS = ['pull_request', 'pull_request_review', 'issue_comment', 'pull_request_review_comment', 'issues', 'push', 'check_suite', 'release', 'deployment_status'];
+const DEFAULT_EVENTS = ['pull_request', 'pull_request_review', 'issue_comment', 'pull_request_review_comment', 'issues', 'push', 'check_suite', 'release', 'deployment_status', ...ACCESS_EVENTS];
 /** GitHub remotes as projects record them: https, scp-style SSH and ssh:// URLs, with or without `.git`. */
 
 const GitHubAccountPayloadSchema = z.object({ login: GitHubLoginSchema, type: z.string() });
@@ -81,20 +103,22 @@ const ManifestConversionSchema = z.object({
 });
 const InstallationSchema = z.object({
   id: z.number().int().positive(),
-  account: GitHubAccountPayloadSchema,
+  /** `id`: the account's number, which stays when it is renamed. */
+  account: GitHubAccountPayloadSchema.extend({ id: z.number().int().positive() }),
   repository_selection: z.enum(['all', 'selected']),
   permissions: z.record(z.string(), z.string()),
   created_at: z.string(),
 });
 const RepositoriesPageSchema = z.object({
   total_count: z.number().int().nonnegative(),
-  repositories: z.array(z.object({ full_name: GitHubRepositoryNameSchema })),
+  /** `id`: the repository's number, which stays when it is renamed or moved. */
+  repositories: z.array(z.object({ id: z.number().int().positive(), full_name: GitHubRepositoryNameSchema })),
 });
 /** Only what recording and routing a delivery reads; everything else in the payload is ignored. */
 const DeliveryPayloadSchema = z.object({
   action: z.string().max(100).optional(),
   installation: z.object({ id: z.number().int().positive() }).optional(),
-  repository: z.object({ full_name: z.string().max(200) }).optional(),
+  repository: z.object({ id: z.number().int().positive().optional(), full_name: z.string().max(200) }).optional(),
   /** `push`: the pushed ref, its new head, and whether the push deleted it. */
   ref: z.string().max(1_024).optional(),
   after: z.string().max(100).optional(),
@@ -174,12 +198,14 @@ interface RequestRow extends Record<string, SqlStorageValue> {
   last_requested_at: number;
   times: number;
 }
-/** One GitHub repository of a project; `repository` is lowercased `owner/name` for matching. A project with several
- * has one row each. `first`: the project's first repository, the one its GitHub link names. */
+/** One GitHub repository of a project; `repository` is lowercased `owner/name` for matching, and `number` GitHub's number
+ * for it, null until GitSpace asked. A project with several has one row each. `first`: the project's first repository,
+ * the one its GitHub link names. */
 interface RepositoryProject {
   id: string;
   name: string;
   repository: string;
+  number: number | null;
   first: boolean;
 }
 /** Why a project is linked: the installation account and the repository name as GitHub reports it. */
@@ -188,12 +214,12 @@ interface ProjectLink {
   repository: string;
 }
 
-async function installationRepositories(token: string): Promise<string[]> {
-  const names: string[] = [];
+async function installationRepositories(token: string): Promise<z.infer<typeof RepositoriesPageSchema>['repositories']> {
+  const listed: z.infer<typeof RepositoriesPageSchema>['repositories'] = [];
   for (let page = 1; page <= REPOSITORY_PAGES; page++) {
     const result = await githubRequest(`/installation/repositories?per_page=${REPOSITORY_PAGE_SIZE}&page=${page}`, { token, schema: RepositoriesPageSchema });
-    names.push(...result.repositories.map((repository) => repository.full_name));
-    if (result.repositories.length < REPOSITORY_PAGE_SIZE || names.length >= result.total_count) return names;
+    listed.push(...result.repositories);
+    if (result.repositories.length < REPOSITORY_PAGE_SIZE || listed.length >= result.total_count) return listed;
   }
   throw new Error(`This installation covers more than ${REPOSITORY_PAGE_SIZE * REPOSITORY_PAGES} repositories; select fewer on GitHub`);
 }
@@ -231,6 +257,11 @@ export async function githubRoute(request: Request, env: Env, url: URL): Promise
   if (route === 'GET /github/callback') {
     const state = url.searchParams.get('state') ?? '';
     const code = url.searchParams.get('code') ?? '';
+    if (await acrossRelease(() => github.receiveJoin(state, code, serviceCookie(request, JOIN_COOKIE)))) {
+      const page = new URL('/', env.ACCOUNT_URL);
+      page.searchParams.set(JOIN_RETURN_PARAM, 'done');
+      return new Response(null, { status: 303, headers: { location: page.href, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
+    }
     const answer = await acrossRelease(() => github.receivePersonAnswer(state, code));
     if (answer === null) {
       const serviceShare = await completeServiceGitHubSignIn(request, env, url);
@@ -288,10 +319,21 @@ export async function githubRoute(request: Request, env: Env, url: URL): Promise
 export class GitHubAppDO extends BudgetedDurableObject {
   /** Installation tokens issued, by installation, repository and access; memory only, never stored. */
   private readonly issued = new Map<string, GitHubRepositoryToken>();
-  /** Whether a person's token reaches a repository, by repository and token, until `until`; memory only. */
-  private readonly reached = new Map<string, { reaches: boolean; until: number }>();
+  /** The number of the repository a person's token reaches by a name, null when it reaches none, by name and token, until
+   * `until`; memory only. */
+  private readonly reached = new Map<string, { number: number | null; until: number }>();
   /** A manifest conversion is in flight: a second callback must not create another App meanwhile. */
   private creating = false;
+  /** Where a repository GitSpace has no installation for by its name turned out to be, until `until`; memory only. */
+  private readonly moved = new Map<string, { place: RepositoryPlace | null; until: number }>();
+  /** Whether the App itself asks for the Members permission, as last read; memory only. */
+  private asks: { members: boolean; until: number } | null = null;
+  /** Which repositories the projects mean (`github-repositories.ts`). */
+  private readonly numbers: RepositoryNumbers;
+  /** The changes of a project's repository that wait for an Owner or Admin (`github-repository-changes.ts`). */
+  private readonly changes: RepositoryChanges;
+  /** Joining with GitHub (`github-joining.ts`). */
+  private readonly joining: GitHubJoining;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -353,6 +395,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
         projects_json TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS automation_defaults (project_id TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS installation_reads (installation_id INTEGER PRIMARY KEY, due_at INTEGER NOT NULL, failures INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS person (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), login TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS person_sign_ins (state TEXT PRIMARY KEY, principal_id TEXT NOT NULL, code TEXT, expires_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS deliveries (
@@ -375,6 +418,10 @@ export class GitHubAppDO extends BudgetedDurableObject {
       ['unclaimed_installations', 'repositories_json', 'TEXT'],
       // Projects given defaults before revisions were recorded received the first revision.
       ['automation_defaults', 'revision', 'INTEGER NOT NULL DEFAULT 1'],
+      // The account's number on GitHub; null on installations recorded before it, until they are next read.
+      ['installations', 'account_number', 'INTEGER'],
+      // The repository's number on GitHub; null on what was recorded before it, until the installation is next read.
+      ['installation_repositories', 'repository_number', 'INTEGER'], ['deliveries', 'repository_number', 'INTEGER'],
     ];
     for (const [table, column, type] of added) {
       if (!ctx.storage.sql.exec<{ name: string }>(`PRAGMA table_info(${table})`).toArray().some(existing => existing.name === column)) ctx.storage.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
@@ -392,6 +439,53 @@ export class GitHubAppDO extends BudgetedDurableObject {
           base64url(crypto.getRandomValues(new Uint8Array(12))), pending.first, pending.last, pending.times);
       }
       ctx.storage.sql.exec('DROP TABLE pending_requests');
+    }
+    ctx.storage.sql.exec(CHANGED_REPOSITORIES_TABLE);
+    this.numbers = new RepositoryNumbers({
+      env, sql: ctx.storage.sql,
+      listed: (repository) => this.listedNumber(repository),
+      token: (repository) => {
+        const installationId = this.coverage(repository);
+        return installationId === null ? this.anyToken() : this.wideToken(installationId, { metadata: 'read' });
+      },
+      listAgain: async () => {
+        for (const { installation_id: id } of ctx.storage.sql.exec<{ installation_id: number }>('SELECT DISTINCT installation_id FROM installation_repositories WHERE repository_number IS NULL').toArray()) await this.syncInstallation(id, false);
+      },
+      changed: () => this.changed(),
+      armAlarm: () => this.armAlarm(),
+    });
+    ctx.storage.sql.exec(GITHUB_JOINING_TABLES);
+    ctx.storage.sql.exec(REPOSITORY_CHANGES_TABLES);
+    this.changes = new RepositoryChanges({
+      env, sql: ctx.storage.sql, changed: () => this.changed(),
+      letInBy: (project, repositoryUrl) => this.joining.letInBy(project, repositoryUrl),
+      couldJoin: (project, repositoryUrl) => this.joining.couldJoin(project, repositoryUrl),
+    });
+    this.joining = new GitHubJoining({
+      env, sql: ctx.storage.sql,
+      organizations: () => this.organizations(),
+      refresh: (installationId) => this.refreshOrganization(installationId),
+      read: (installationId, members) => this.reader(installationId, members),
+      locate: (projectId, repository, installationId) => this.locate(projectId, repository, installationId),
+      find: (name) => this.find(name),
+      accountNumber: (login) => this.accountNumber(login),
+      accepted: (projectId, number) => this.changes.accepted(projectId, number),
+      accept: (projectIds, by) => this.changes.accept(projectIds, by),
+      entered: (projectId, url, organization) => this.changes.entered(projectId, url, organization),
+      stopped: (organization) => this.changes.stopped(organization),
+      app: () => {
+        const app = this.app();
+        const settings = app?.owner_kind === 'organization' ? `organizations/${app.owner_login}/settings` : 'settings';
+        return app ? { clientId: app.client_id, name: app.name, settingsUrl: `https://github.com/${settings}/apps/${app.slug}/permissions`, owner: app.owner_kind === 'user' ? app.owner_login : null } : null;
+      },
+      asksForMembers: () => this.asksForMembers(),
+      savePersonLogin: (principalId, login) => { ctx.storage.sql.exec('INSERT OR REPLACE INTO person_logins(principal_id, login) VALUES (?, ?)', principalId, login); },
+      armAlarm: () => this.armAlarm(),
+    });
+    // One-time: the repositories of projects from before get their numbers on the alarm.
+    if (ctx.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'repository_number_reads'").toArray().length === 0) {
+      ctx.storage.sql.exec('CREATE TABLE repository_number_reads (id INTEGER PRIMARY KEY CHECK (id = 1), due_at INTEGER NOT NULL, failures INTEGER NOT NULL DEFAULT 0)');
+      if (this.app()) void ctx.blockConcurrencyWhile(() => this.numbers.read(Date.now()));
     }
   }
 
@@ -459,7 +553,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
   }
 
   /** Starts a person's sign-in with the App: GitHub's authorization page, whose answer `/github/callback` records
-   * (`receivePersonAnswer`) for the same person to finish (`connectPerson`). */
+   * (`receivePersonSignIn`) for the same person to finish (`connectPerson`). */
   startPersonSignIn(principalId: string): { url: string } {
     const app = this.app();
     if (!app) throw new Error('This team has no GitHub App to sign in with. An Admin creates it in Settings › GitHub App.');
@@ -509,46 +603,49 @@ export class GitHubAppDO extends BudgetedDurableObject {
     }));
   }
 
-  /** The token an agent command uses for `repository` (`personRepositoryToken`): its person's, else, and always for a
-   * command no person started (`principalId` null), the installation token. `holders`: on a team machine, the
-   * workspace's handle holders, so a push to an origin no installation covers goes as a holder
-   * (`holderRepositoryToken`); null on a person's or bot's own machine. */
-  async personRepositoryToken(principalId: string | null, repository: string, access: GitHubRepositoryAccess, holders: readonly string[] | null = null): Promise<GitHubAttemptToken> {
-    if (holders !== null && this.coverage(repository) === null) return this.holderRepositoryToken(principalId, holders, repository);
+  /** The token an agent command uses for `repository`, one of `projectId`'s (`personRepositoryToken`): its person's, else,
+   * and always for a command no person started (`principalId` null), the installation token. `holders`: on a team machine,
+   * the workspace's handle holders, so a push to an origin no installation covers goes as a holder
+   * (`holderRepositoryToken`); null on a person's or bot's own machine. Refused while that name is another repository's. */
+  async personRepositoryToken(principalId: string | null, repository: string, access: GitHubRepositoryAccess, holders: readonly string[] | null, projectId: string): Promise<GitHubAttemptToken> {
+    const number = await accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).repositoryNumber(projectId, repository);
+    if (holders !== null && this.coverage(repository, number) === null) return this.holderRepositoryToken(principalId, holders, repository, projectId);
     const clientId = this.app()?.client_id ?? null;
     return personRepositoryToken({
-      repository, access, covered: this.coverage(repository) !== null,
+      repository, access, covered: this.coverage(repository, number) !== null,
       tokens: async () => principalId === null ? [] : acrossRelease(() => accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).openGitHubPersonTokens(principalId, clientId)),
-      reaches: token => this.reaches(repository, token.token),
-      canWrite: login => this.canWrite(repository, login),
-      installation: () => this.repositoryToken(repository, access),
+      reaches: token => this.reaches(projectId, repository, token.token),
+      canWrite: login => this.canWrite(repository, login, projectId),
+      installation: () => this.repositoryToken(repository, access, projectId),
     });
   }
 
-  /** A team machine's token for pushing to `repository`, which no installation covers (`holderRepositoryToken`):
-   * `acting`, the person of the command that pushes (null: no person started it; undefined: no command sent it), when
-   * they hold the workspace, else its first holder. */
-  async holderRepositoryToken(acting: string | null | undefined, holders: readonly string[], repository: string): Promise<GitHubAttemptToken> {
+  /** A team machine's token for pushing to `repository`, one of `projectId`'s that no installation covers
+   * (`holderRepositoryToken`): `acting`, the person of the command that pushes (null: no person started it; undefined: no
+   * command sent it), when they hold the workspace, else its first holder. */
+  async holderRepositoryToken(acting: string | null | undefined, holders: readonly string[], repository: string, projectId: string): Promise<GitHubAttemptToken> {
     const clientId = this.app()?.client_id ?? null;
     return holderRepositoryToken({
       repository, acting, holders,
       tokens: principalId => acrossRelease(() => accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).openGitHubPersonTokens(principalId, clientId)),
-      reaches: token => this.reaches(repository, token.token),
+      reaches: token => this.reaches(projectId, repository, token.token),
     });
   }
 
-  /** Whether GitHub serves `repository` to a person's `token`, remembered in memory for `TOKEN_REUSE_MARGIN_MS`. */
-  private async reaches(repository: string, token: string): Promise<boolean> {
+  /** Whether GitHub serves a project's `repository` to a person's `token`; refused when it serves another one by that
+   * name. What GitHub answered is remembered in memory for `TOKEN_REUSE_MARGIN_MS`. */
+  private async reaches(projectId: string, repository: string, token: string): Promise<boolean> {
     const key = `${repository.toLowerCase()}\0${token}`;
     const known = this.reached.get(key);
-    if (known && known.until > Date.now()) return known.reaches;
-    const reaches = await githubRequest(`/repos/${repository}`, { token, schema: z.object({ id: z.number() }) }).then(() => true, (error: unknown) => {
+    const number = known && known.until > Date.now() ? known.number : await githubRequest(`/repos/${repository}`, { token, schema: z.object({ id: z.number().int().positive() }) }).then(({ id }) => id, (error: unknown) => {
       // A token that expired, was revoked, or does not name the repository.
-      if (error instanceof GitHubApiError && (error.status === 401 || error.status === 403 || error.status === 404)) return false;
+      if (error instanceof GitHubApiError && (error.status === 401 || error.status === 403 || error.status === 404)) return null;
       throw error;
     });
-    this.reached.set(key, { reaches, until: Date.now() + TOKEN_REUSE_MARGIN_MS });
-    return reaches;
+    if (!known || known.until <= Date.now()) this.reached.set(key, { number, until: Date.now() + TOKEN_REUSE_MARGIN_MS });
+    if (number === null) return false;
+    await this.numbers.check(projectId, repository, number);
+    return true;
   }
 
   /** Whether the cloud reads a project's repository itself: `repositoryAccess` of its first repository. */
@@ -583,20 +680,22 @@ export class GitHubAppDO extends BudgetedDurableObject {
   private async repositoryAccess(project: CloudProjectSummary, repository: ProjectRepository, workspaces: CloudWorkspaceDefinition[], bridge: GitHubProjectBridge | null): Promise<GitHubProjectAccess> {
     if (repository.url === null) return { state: 'ready' };
     const awaitsCopy = await new ArtifactsCodeStore(this.env.ARTIFACTS).awaitsMachineSeed(projectCode(project.id, { list: workspaceLayoutOf(projectRepositories(project)), repoId: repository.id }), repository.baseBranch);
-    return this.originAccess(repository.url, bridge, projectBranches(repository.baseBranch, workspaces), awaitsCopy);
+    const github = githubRepositoryOf(repository.url);
+    const number = github === null ? null : await accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).repositoryNumber(project.id, github);
+    return this.originAccess(repository.url, number, bridge, projectBranches(repository.baseBranch, workspaces), awaitsCopy);
   }
 
   /** Whether the cloud reads a repository no project holds yet (in `normalizeRemoteRepositoryUrl` form), in
    * `repositoryAccess`'s terms with no bridge, no branches, and no copy awaited. */
   async remoteAccess(origin: string): Promise<GitHubProjectAccess> {
-    return this.originAccess(origin, null, [], false);
+    return this.originAccess(origin, null, null, [], false);
   }
 
-  /** `repositoryAccess` of one origin, given its project's bridge, branches and `awaitsCopy`. */
-  private async originAccess(origin: string, bridge: GitHubProjectBridge | null, branches: string[], awaitsCopy: boolean): Promise<GitHubProjectAccess> {
+  /** `repositoryAccess` of one origin, given its number, its project's bridge and branches, and `awaitsCopy`. */
+  private async originAccess(origin: string, number: number | null, bridge: GitHubProjectBridge | null, branches: string[], awaitsCopy: boolean): Promise<GitHubProjectAccess> {
     const github = githubRepositoryOf(origin);
     if (github === null && !CLOUD_READ_REMOTE.test(origin.trim())) return { state: 'needs-machine', origin, bridge, branches, awaitsCopy };
-    if (github === null || this.coverage(github) !== null || await this.publicOnGitHub(github)) return awaitsCopy ? { state: 'awaits-copy', origin } : { state: 'ready' };
+    if (github === null || this.coverage(github, number) !== null || await this.publicOnGitHub(github)) return awaitsCopy ? { state: 'awaits-copy', origin } : { state: 'ready' };
     const organization = github.slice(0, github.indexOf('/'));
     const appName = this.app()?.name ?? null;
     if (appName === null) return { state: 'needs-app', repository: github, organization, appName, bridge, branches, awaitsCopy };
@@ -675,7 +774,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
     if (projectId === undefined) return { url: `${base}?state=${this.createState('install', null)}` };
     const target = await this.installTarget(projectId);
     const state = this.createState('install', target);
-    const account = await githubRequest(`/users/${encodeURIComponent(target.organization)}`, { token: await this.readToken(target.repository), schema: z.object({ id: z.number().int().positive() }) })
+    const account = await githubRequest(`/users/${encodeURIComponent(target.organization)}`, { token: await this.anyToken(), schema: z.object({ id: z.number().int().positive() }) })
       .catch((error: unknown) => { console.error(JSON.stringify({ event: 'github_install_target_unread', organization: target.organization, message: error instanceof Error ? error.message : String(error) })); return null; });
     return { url: account ? `${base}/permissions?target_id=${account.id}&state=${state}` : `${base}?state=${state}` };
   }
@@ -781,9 +880,9 @@ export class GitHubAppDO extends BudgetedDurableObject {
     }
     const installationId = payload?.installation?.id ?? null;
     const inserted = this.ctx.storage.sql.exec(
-      `INSERT INTO deliveries(id, event, action, installation_id, repository, received_at, outcome) VALUES (?, ?, ?, ?, ?, ?, 'received')
+      `INSERT INTO deliveries(id, event, action, installation_id, repository, repository_number, received_at, outcome) VALUES (?, ?, ?, ?, ?, ?, ?, 'received')
        ON CONFLICT(id) DO NOTHING RETURNING id`,
-      deliveryId, event, payload?.action ?? null, installationId, payload?.repository?.full_name ?? null, Date.now(),
+      deliveryId, event, payload?.action ?? null, installationId, payload?.repository?.full_name ?? null, payload?.repository?.id ?? null, Date.now(),
     ).toArray();
     if (inserted.length === 0) return;
     let outcome: string;
@@ -798,8 +897,13 @@ export class GitHubAppDO extends BudgetedDurableObject {
     this.changed();
   }
 
-  /** Uninstalls installations nobody claimed or confirmed before their deadline, and lists each one removed. */
+  /** Reads the installations GitHub said something changed in; numbers the repositories that have no number yet; looks at
+   * the people who joined with GitHub whose look is due; and uninstalls installations nobody claimed or confirmed before
+   * their deadline, and lists each one removed. */
   async alarm(): Promise<void> {
+    await this.readInstallations();
+    if (await this.numbers.runDue()) await this.joining.projectsChanged();
+    await this.joining.runDue();
     const due = this.ctx.storage.sql.exec<UnclaimedRow>('SELECT * FROM unclaimed_installations WHERE deadline <= ?', Date.now()).toArray();
     for (const row of due) {
       if (!this.installation(row.installation_id)) {
@@ -822,21 +926,46 @@ export class GitHubAppDO extends BudgetedDurableObject {
     await this.armAlarm();
   }
 
-  /** The installation covering a repository (`owner/name`, any case), or null. A covered repository is reached only
-   * with installation tokens; the account SSH key serves only repositories no installation covers. */
-  coverage(repository: string): number | null {
-    return this.ctx.storage.sql.exec<{ installation_id: number }>(
-      'SELECT installation_id FROM installation_repositories WHERE lower(full_name) = lower(?) ORDER BY installation_id LIMIT 1', repository,
-    ).toArray()[0]?.installation_id ?? null;
+  /** The installation covering a repository (`owner/name`, any case), or null: by its name, else by its `number`, when
+   * GitHub has it by another name now. A covered repository is reached only with installation tokens; the account SSH key
+   * serves only repositories no installation covers. */
+  coverage(repository: string, number: number | null = null): number | null {
+    return this.covering(repository, number)?.installation_id ?? null;
+  }
+  private covering(repository: string, number: number | null): { installation_id: number; full_name: string; repository_number: number | null } | undefined {
+    return this.ctx.storage.sql.exec<{ installation_id: number; full_name: string; repository_number: number | null }>(
+      'SELECT installation_id, full_name, repository_number FROM installation_repositories WHERE lower(full_name) = lower(?1) OR repository_number = ?2 ORDER BY lower(full_name) <> lower(?1), installation_id LIMIT 1', repository, number,
+    ).toArray()[0];
   }
 
-  /** A token for one covered repository, narrowed to it and to reading or writing its contents, workflows,
-   * plus any Actions / checks / PR / issue scopes the covering installation actually holds. */
-  async repositoryToken(repository: string, access: GitHubRepositoryAccess): Promise<GitHubRepositoryToken> {
+  /** The name GitHub has now for `projectId`'s repository (null: one no project has yet), when an installation covers it;
+   * null when none does. */
+  async coveredName(repository: string, projectId: string | null): Promise<string | null> {
+    const number = projectId === null ? null : await accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).repositoryNumber(projectId, repository);
+    const name = this.covering(repository, number)?.full_name ?? null;
+    return name?.toLowerCase() === repository.toLowerCase() ? repository : name;
+  }
+
+  /** The number of the repository an installation covers by this name, as GitHub last listed it. */
+  private listedNumber(repository: string): number | null {
+    return this.covering(repository, null)?.repository_number ?? null;
+  }
+
+  /** The number of `projectId`'s repository (`RepositoryNumbers.check`), refused while its name is another repository's;
+   * null while it is not known, and for a repository read for no project. */
+  private async ownNumber(repository: string, projectId: string | null): Promise<number | null> {
+    return projectId === null ? null : this.numbers.check(projectId, repository, this.listedNumber(repository));
+  }
+
+  /** A token for one covered repository of `projectId`, narrowed to it and to reading or writing its contents, workflows,
+   * plus any Actions / checks / PR / issue scopes the covering installation actually holds. `projectId` null: a repository
+   * no project has yet. Refused while the repository's name is another's. */
+  async repositoryToken(repository: string, access: GitHubRepositoryAccess, projectId: string | null): Promise<GitHubRepositoryToken> {
     const permissions: Record<string, 'read' | 'write'> = access === 'write'
       ? { contents: 'write', workflows: 'write', metadata: 'read' }
       : { contents: 'read', metadata: 'read' };
-    const installationId = this.coverage(repository);
+    const number = await this.ownNumber(repository, projectId);
+    const installationId = this.coverage(repository, number);
     const row = installationId === null ? undefined : this.installation(installationId);
     if (row) {
       const granted = z.record(z.string(), z.string()).safeParse(JSON.parse(row.permissions_json));
@@ -859,7 +988,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
         }
       }
     }
-    return this.installationToken(repository, permissions, `Reaching ${repository} from the cloud`);
+    return this.installationToken(repository, number, permissions, `Reaching ${repository} from the cloud`);
   }
 
   /** Whether anyone may read `repository`. A private repository must be covered by an installation: a reader's user
@@ -909,11 +1038,13 @@ export class GitHubAppDO extends BudgetedDurableObject {
     return app ? `@${app.slug}` : null;
   }
 
-  /** Whether `login` may write to `repository` (admin, maintain or write), read through the installation covering it. */
-  async canWrite(repository: string, login: string): Promise<boolean> {
-    const token = await this.installationToken(repository, { metadata: 'read' }, `Checking who may write to ${repository}`);
+  /** Whether `login` may write to `repository`, one of `projectId`'s (admin, maintain or write), read through the
+   * installation covering it. */
+  async canWrite(repository: string, login: string, projectId: string): Promise<boolean> {
+    const number = await this.ownNumber(repository, projectId);
+    const token = await this.installationToken(repository, number, { metadata: 'read' }, `Checking who may write to ${repository}`);
     try {
-      const access = await githubRequest(`/repos/${repository}/collaborators/${encodeURIComponent(login)}/permission`, { token: token.token, schema: z.object({ permission: z.string() }) });
+      const access = await githubRequest(`${addressOf(repository, number)}/collaborators/${encodeURIComponent(login)}/permission`, { token: token.token, schema: z.object({ permission: z.string() }) });
       return access.permission === 'admin' || access.permission === 'write';
     } catch (error) {
       // Not a collaborator, or not a user at all (an App's bot).
@@ -922,34 +1053,64 @@ export class GitHubAppDO extends BudgetedDurableObject {
     }
   }
 
-  /** The paths a pull request changes, read through the installation covering its repository. */
-  async pullRequestFiles(repository: string, number: number): Promise<string[]> {
-    const token = await this.installationToken(repository, { pull_requests: 'read', metadata: 'read' }, `Reading the files of ${repository} pull request #${number}`);
+  /** The paths a pull request changes, read through the installation covering its repository, `projectId`'s when it is one
+   * of a project's. */
+  async pullRequestFiles(repository: string, number: number, projectId: string | null): Promise<string[]> {
+    const own = await this.ownNumber(repository, projectId);
+    const token = await this.installationToken(repository, own, { pull_requests: 'read', metadata: 'read' }, `Reading the files of ${repository} pull request #${number}`);
     const paths: string[] = [];
     for (let page = 1; page <= PULL_REQUEST_FILE_PAGES; page++) {
-      const files = await githubRequest(`/repos/${repository}/pulls/${number}/files?per_page=${REPOSITORY_PAGE_SIZE}&page=${page}`, { token: token.token, schema: z.array(z.object({ filename: z.string(), previous_filename: z.string().optional() })) });
+      const files = await githubRequest(`${addressOf(repository, own)}/pulls/${number}/files?per_page=${REPOSITORY_PAGE_SIZE}&page=${page}`, { token: token.token, schema: z.array(z.object({ filename: z.string(), previous_filename: z.string().optional() })) });
       for (const file of files) paths.push(file.filename, ...(file.previous_filename ? [file.previous_filename] : []));
       if (files.length < REPOSITORY_PAGE_SIZE) break;
     }
     return paths;
   }
 
-  /** The open pull request of a branch of `repository`; null for none. Read through the installation covering it. */
-  async openPullRequestOf(repository: string, branch: string): Promise<{ number: number; title: string } | null> {
-    const { token } = await this.installationToken(repository, { pull_requests: 'read', metadata: 'read' }, `Finding the pull request of ${repository} ${branch}`);
+  /** The open pull request of a branch of `projectId`'s repository; null for none. Read through the installation covering
+   * it. */
+  async openPullRequestOf(repository: string, branch: string, projectId: string): Promise<{ number: number; title: string } | null> {
+    const own = await this.ownNumber(repository, projectId);
+    const { token } = await this.installationToken(repository, own, { pull_requests: 'read', metadata: 'read' }, `Finding the pull request of ${repository} ${branch}`);
     const head = encodeURIComponent(`${repository.slice(0, repository.indexOf('/'))}:${branch}`);
-    const [pull] = await githubRequest(`/repos/${repository}/pulls?state=open&per_page=1&head=${head}`, { token, schema: z.array(z.object({ number: z.number().int().positive(), title: z.string() })) });
+    const [pull] = await githubRequest(`${addressOf(repository, own)}/pulls?state=open&per_page=1&head=${head}`, { token, schema: z.array(z.object({ number: z.number().int().positive(), title: z.string() })) });
     return pull ?? null;
   }
 
-  /** A pull request's state, title and link, and its head commit's check runs and commit statuses together (see
-   * `PullRequestState`), read through the installation covering its repository. */
-  async pullRequestState(repository: string, number: number): Promise<PullRequestState & { title: string; url: string }> {
-    const token = (await this.installationToken(repository, { pull_requests: 'read', checks: 'read', statuses: 'read', metadata: 'read' }, `Reading ${repository} pull request #${number}`)).token;
-    const pull = await githubRequest(`/repos/${repository}/pulls/${number}`, { token, schema: z.object({ state: z.enum(['open', 'closed']), draft: z.boolean().optional(), merged: z.boolean(), title: z.string(), html_url: z.string(), head: z.object({ sha: z.string() }) }) });
+  /** An open pull request's review threads. The caller has checked whose pull request it is, here and below. */
+  async reviewThreads(repository: string, number: number, projectId: string): Promise<PullRequestThreads> {
+    return readReviewThreads(await this.reviewThreadToken(repository, number, projectId, { pull_requests: 'read', metadata: 'read' }), repository, number);
+  }
+
+  /** Replies in one of its threads, resolves it, or both. GitHub lets an App resolve a thread only with a token that also
+   * writes contents (undocumented: github.com/orgs/community/discussions/204269), so only resolving asks for that. */
+  async answerReviewThread(repository: string, number: number, projectId: string, request: ReviewThreadRequest): Promise<ReviewThreadAnswer> {
+    const token = await this.reviewThreadToken(repository, number, projectId, { pull_requests: 'write', metadata: 'read', ...(request.resolve ? { contents: 'write' as const } : {}) });
+    return answerReviewThread(token, repository, number, request);
+  }
+
+  private async reviewThreadToken(repository: string, number: number, projectId: string, permissions: Readonly<Record<string, 'read' | 'write'>>): Promise<string> {
+    const own = await this.ownNumber(repository, projectId);
+    try {
+      return (await this.installationToken(repository, own, permissions, `Reaching the review threads of ${repository} #${number}`)).token;
+    } catch (error) {
+      // GitHub mints no token with a permission the installation was not granted.
+      if (!(error instanceof GitHubApiError && error.status === 422)) throw error;
+      const needed = Object.entries(permissions).filter(([name]) => name !== 'metadata').map(([name, level]) => `${name === 'contents' ? 'Contents' : 'Pull requests'}: ${level}`).join(' and ');
+      throw new Error(`The GitSpace App is missing a permission on ${repository}. This needs ${needed}; whoever manages the App on GitHub can grant it. (${error.message})`);
+    }
+  }
+
+  /** The state, title and link of a pull request of `projectId`'s repository, and its head commit's check runs and commit
+   * statuses together (see `PullRequestState`), read through the installation covering its repository. */
+  async pullRequestState(repository: string, number: number, projectId: string): Promise<PullRequestState & { title: string; url: string }> {
+    const own = await this.ownNumber(repository, projectId);
+    const at = addressOf(repository, own);
+    const token = (await this.installationToken(repository, own, { pull_requests: 'read', checks: 'read', statuses: 'read', metadata: 'read' }, `Reading ${repository} pull request #${number}`)).token;
+    const pull = await githubRequest(`${at}/pulls/${number}`, { token, schema: z.object({ state: z.enum(['open', 'closed']), draft: z.boolean().optional(), merged: z.boolean(), title: z.string(), html_url: z.string(), head: z.object({ sha: z.string() }) }) });
     const [runs, statuses] = await Promise.all([
-      githubRequest(`/repos/${repository}/commits/${pull.head.sha}/check-runs?per_page=100`, { token, schema: z.object({ check_runs: z.array(z.object({ status: z.string(), conclusion: z.string().nullable() })) }) }),
-      githubRequest(`/repos/${repository}/commits/${pull.head.sha}/status`, { token, schema: z.object({ statuses: z.array(z.object({ state: z.string() })) }) }),
+      githubRequest(`${at}/commits/${pull.head.sha}/check-runs?per_page=100`, { token, schema: z.object({ check_runs: z.array(z.object({ status: z.string(), conclusion: z.string().nullable() })) }) }),
+      githubRequest(`${at}/commits/${pull.head.sha}/status`, { token, schema: z.object({ statuses: z.array(z.object({ state: z.string() })) }) }),
     ]);
     const outcomes = [
       ...runs.check_runs.map(run => run.status !== 'completed' ? 'pending' : Object.hasOwn(FAILED_CONCLUSIONS, run.conclusion ?? '') ? 'failing' : 'passing'),
@@ -967,17 +1128,20 @@ export class GitHubAppDO extends BudgetedDurableObject {
    * check suites GitHub lists for it, and the review bots still working on it. A bot is a `[bot]` login or a `Bot`
    * account, or the app that owns a check run; it is working while its check run or its latest commit status on the
    * head commit is not completed (`queued`, `in_progress`, `pending`), and it reviews the pull request when it reviewed
-   * it before, is requested to, or wrote one of `authors`. Read through the installation covering its repository.
+   * it before, is requested to, or wrote one of `authors`. Read through the installation covering its repository,
+   * `projectId`'s when it is one of a project's.
    */
-  async pullRequestSettling(repository: string, number: number, authors: readonly string[]): Promise<PullRequestSettling> {
-    const token = (await this.installationToken(repository, { pull_requests: 'read', checks: 'read', statuses: 'read', metadata: 'read' }, `Reading the checks of ${repository} pull request #${number}`)).token;
+  async pullRequestSettling(repository: string, number: number, authors: readonly string[], projectId: string | null): Promise<PullRequestSettling> {
+    const own = await this.ownNumber(repository, projectId);
+    const at = addressOf(repository, own);
+    const token = (await this.installationToken(repository, own, { pull_requests: 'read', checks: 'read', statuses: 'read', metadata: 'read' }, `Reading the checks of ${repository} pull request #${number}`)).token;
     const account = z.object({ login: z.string(), type: z.string().optional() });
-    const pull = await githubRequest(`/repos/${repository}/pulls/${number}`, { token, schema: z.object({ head: z.object({ sha: z.string() }), requested_reviewers: z.array(account).optional() }) });
+    const pull = await githubRequest(`${at}/pulls/${number}`, { token, schema: z.object({ head: z.object({ sha: z.string() }), requested_reviewers: z.array(account).optional() }) });
     const sha = pull.head.sha;
     const [suites, runs, statuses] = await Promise.all([
-      githubRequest(`/repos/${repository}/commits/${sha}/check-suites?per_page=100`, { token, schema: z.object({ check_suites: z.array(z.object({ status: z.string(), conclusion: z.string().nullable(), latest_check_runs_count: z.number().int(), app: z.object({ name: z.string() }).nullable() })) }) }),
-      githubRequest(`/repos/${repository}/commits/${sha}/check-runs?per_page=100`, { token, schema: z.object({ check_runs: z.array(z.object({ status: z.string(), app: z.object({ slug: z.string() }).nullable() })) }) }),
-      githubRequest(`/repos/${repository}/commits/${sha}/statuses?per_page=100`, { token, schema: z.array(z.object({ state: z.string(), context: z.string(), creator: account.nullable() })) }),
+      githubRequest(`${at}/commits/${sha}/check-suites?per_page=100`, { token, schema: z.object({ check_suites: z.array(z.object({ status: z.string(), conclusion: z.string().nullable(), latest_check_runs_count: z.number().int(), app: z.object({ name: z.string() }).nullable() })) }) }),
+      githubRequest(`${at}/commits/${sha}/check-runs?per_page=100`, { token, schema: z.object({ check_runs: z.array(z.object({ status: z.string(), app: z.object({ slug: z.string() }).nullable() })) }) }),
+      githubRequest(`${at}/commits/${sha}/statuses?per_page=100`, { token, schema: z.array(z.object({ state: z.string(), context: z.string(), creator: account.nullable() })) }),
     ]);
     const isBot = (user: z.infer<typeof account>) => isBotLogin(user.login) || user.type === 'Bot';
     // GitHub lists a commit's statuses newest first; each context's newest counts.
@@ -989,7 +1153,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
     ]);
     const reviewBots: string[] = [];
     if (working.size > 0) {
-      const reviews = await githubRequest(`/repos/${repository}/pulls/${number}/reviews?per_page=100`, { token, schema: z.array(z.object({ user: account.nullable() })) });
+      const reviews = await githubRequest(`${at}/pulls/${number}/reviews?per_page=100`, { token, schema: z.array(z.object({ user: account.nullable() })) });
       const reviewers = new Set([
         ...authors.filter(isBotLogin),
         ...(pull.requested_reviewers ?? []).filter(isBot).map(user => user.login),
@@ -1007,28 +1171,31 @@ export class GitHubAppDO extends BudgetedDurableObject {
   /**
    * What a watched repository published lately, newest first (docs/AUTOMATIONS-DESIGN.md §4a): its releases, its tags,
    * or its deployments with each one's latest status. Read with a token of the installation covering it, else of any of
-   * the account's installations (which reads any public repository), else anonymously.
+   * the account's installations (which reads any public repository), else anonymously. `projectId`: the project whose own
+   * repository it is, null for any other.
    */
-  async watchedItems(repository: string, on: AutomationWatchOn): Promise<WatchedItem[]> {
-    const token = await this.readToken(repository);
+  async watchedItems(repository: string, on: AutomationWatchOn, projectId: string | null): Promise<WatchedItem[]> {
+    const number = await this.ownNumber(repository, projectId);
+    const at = addressOf(repository, number);
+    const token = await this.readToken(repository, number);
     const user = z.object({ login: z.string() }).nullish();
     switch (on) {
       case 'release': {
-        const releases = await githubRequest(`/repos/${repository}/releases?per_page=30`, { token, schema: z.array(z.object({ tag_name: z.string(), name: z.string().nullish(), html_url: z.string(), body: z.string().nullish(), published_at: z.string().nullish(), prerelease: z.boolean(), draft: z.boolean(), author: user })) });
+        const releases = await githubRequest(`${at}/releases?per_page=30`, { token, schema: z.array(z.object({ tag_name: z.string(), name: z.string().nullish(), html_url: z.string(), body: z.string().nullish(), published_at: z.string().nullish(), prerelease: z.boolean(), draft: z.boolean(), author: user })) });
         return releases.filter(release => !release.draft).map(release => ({
           on: 'release', tag: release.tag_name, name: release.name ?? release.tag_name, url: release.html_url, notes: release.body ?? '',
           publishedAt: release.published_at ?? '', prerelease: release.prerelease, author: release.author?.login ?? null,
         }));
       }
       case 'tag': {
-        const tags = await githubRequest(`/repos/${repository}/tags?per_page=100`, { token, schema: z.array(z.object({ name: z.string(), commit: z.object({ sha: z.string() }) })) });
+        const tags = await githubRequest(`${at}/tags?per_page=100`, { token, schema: z.array(z.object({ name: z.string(), commit: z.object({ sha: z.string() }) })) });
         return tags.map(tag => ({ on: 'tag', name: tag.name, commit: tag.commit.sha, url: `https://github.com/${repository}/releases/tag/${encodeURIComponent(tag.name)}` }));
       }
       case 'deployment': {
-        const deployments = await githubRequest(`/repos/${repository}/deployments?per_page=20`, { token, schema: z.array(z.object({ id: z.number().int(), environment: z.string(), sha: z.string(), ref: z.string(), url: z.string(), creator: user })) });
+        const deployments = await githubRequest(`${at}/deployments?per_page=20`, { token, schema: z.array(z.object({ id: z.number().int(), environment: z.string(), sha: z.string(), ref: z.string(), url: z.string(), creator: user })) });
         const items: WatchedItem[] = [];
         for (const deployment of deployments) {
-          const [latest] = await githubRequest(`/repos/${repository}/deployments/${deployment.id}/statuses?per_page=1`, { token, schema: z.array(z.object({ state: z.string(), environment_url: z.string().nullish(), target_url: z.string().nullish() })) });
+          const [latest] = await githubRequest(`${at}/deployments/${deployment.id}/statuses?per_page=1`, { token, schema: z.array(z.object({ state: z.string(), environment_url: z.string().nullish(), target_url: z.string().nullish() })) });
           if (latest) items.push({ on: 'deployment', id: deployment.id, environment: deployment.environment, state: latest.state, sha: deployment.sha, ref: deployment.ref, url: latest.environment_url ?? latest.target_url ?? deployment.url, creator: deployment.creator?.login ?? null });
         }
         return items;
@@ -1036,47 +1203,62 @@ export class GitHubAppDO extends BudgetedDurableObject {
     }
   }
 
-  /** The repository a fork was made from, or null for one that is not a fork. */
-  async upstreamOf(repository: string): Promise<string | null> {
-    const found = await githubRequest(`/repos/${repository}`, { token: await this.readToken(repository), schema: z.object({ fork: z.boolean(), parent: z.object({ full_name: z.string() }).optional() }) });
+  /** The repository `projectId`'s was forked from, or null for one that is not a fork. */
+  async upstreamOf(repository: string, projectId: string): Promise<string | null> {
+    const number = await this.ownNumber(repository, projectId);
+    const found = await githubRequest(addressOf(repository, number), { token: await this.readToken(repository, number), schema: z.object({ fork: z.boolean(), parent: z.object({ full_name: z.string() }).optional() }) });
     return found.fork && found.parent ? found.parent.full_name : null;
   }
 
-  /** A token that reads `repository`: the covering installation's, else any installation's (any public repository),
-   * else none (anonymous, under GitHub's limit per address). */
-  private async readToken(repository: string): Promise<string | undefined> {
-    if (this.coverage(repository) !== null) return (await this.installationToken(repository, { metadata: 'read', contents: 'read' }, `Reading ${repository}`)).token;
+  /** A token that reads `repository`, numbered `number` where that is known: the covering installation's, else any
+   * installation's (any public repository), else none (anonymous, under GitHub's limit per address). */
+  private async readToken(repository: string, number: number | null): Promise<string | undefined> {
+    if (this.coverage(repository, number) !== null) return (await this.installationToken(repository, number, { metadata: 'read', contents: 'read' }, `Reading ${repository}`)).token;
+    return this.anyToken();
+  }
+
+  /** Any installation's token, for what GitHub answers anyone; undefined without one. */
+  private async anyToken(): Promise<string | undefined> {
     const installationId = this.ctx.storage.sql.exec<{ id: number }>('SELECT id FROM installations ORDER BY installed_at, id LIMIT 1').toArray()[0]?.id;
-    if (installationId === undefined || !this.app()) return undefined;
-    const key = `${installationId}:*`;
+    return installationId === undefined || !this.app() ? undefined : this.wideToken(installationId, { metadata: 'read' });
+  }
+
+  /** An installation's token over everything it covers, narrowed to `permissions`, reused until shortly before it expires;
+   * held in memory only. */
+  private async wideToken(installationId: number, permissions: Readonly<Record<string, 'read'>>): Promise<string> {
+    const key = `${installationId}:*:${JSON.stringify(permissions)}`;
     const held = this.issued.get(key);
     if (held && Date.parse(held.expiresAt) - Date.now() > TOKEN_REUSE_MARGIN_MS) return held.token;
     const jwt = await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).githubAppJwt();
-    const issued = await githubRequest(`/app/installations/${installationId}/access_tokens`, { method: 'POST', token: jwt, body: { permissions: { metadata: 'read' } }, schema: z.object({ token: z.string().min(1), expires_at: z.string().datetime() }) });
+    const issued = await githubRequest(`/app/installations/${installationId}/access_tokens`, { method: 'POST', token: jwt, body: { permissions }, schema: z.object({ token: z.string().min(1), expires_at: z.string().datetime() }) });
     this.issued.set(key, { token: issued.token, expiresAt: issued.expires_at });
     return issued.token;
   }
 
-  /** The repository's recorded deliveries as automations read them, newest first: Test with a past event replays them. */
-  recordedEvents(repository: string, limit: number): AutomationEvent[] {
-    return this.ctx.storage.sql.exec<DeliveryRow>('SELECT * FROM deliveries WHERE event_json IS NOT NULL AND lower(repository) = lower(?) ORDER BY received_at DESC, rowid DESC LIMIT ?', repository, limit).toArray()
-      .map(row => AutomationEventSchema.parse(JSON.parse(row.event_json ?? 'null')));
+  /** The recorded deliveries of `projectId`'s repository as automations read them, newest first: Test with a past event
+   * replays them. */
+  async recordedEvents(repository: string, limit: number, projectId: string): Promise<AutomationEvent[]> {
+    const number = await accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).repositoryNumber(projectId, repository);
+    return this.ctx.storage.sql.exec<DeliveryRow>(`SELECT * FROM deliveries WHERE event_json IS NOT NULL AND ${OWN_DELIVERY} ORDER BY received_at DESC, rowid DESC LIMIT ?`, repository, number, limit).toArray()
+      .map(row => eventFor(repository, AutomationEventSchema.parse(JSON.parse(row.event_json ?? 'null'))));
   }
 
-  /** Who wrote the repository's latest `limit` recorded deliveries of `events`, newest first; one without an author (a
-   * check suite) is left out. */
-  recordedAuthors(repository: string, events: readonly string[], limit: number): Array<{ login: string; receivedAt: number }> {
+  /** Who wrote the latest `limit` recorded deliveries of `events` in `projectId`'s repository, newest first; one without an
+   * author (a check suite) is left out. */
+  async recordedAuthors(repository: string, events: readonly string[], limit: number, projectId: string): Promise<Array<{ login: string; receivedAt: number }>> {
     if (events.length === 0) return [];
+    const number = await accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).repositoryNumber(projectId, repository);
     return this.ctx.storage.sql.exec<{ login: string | null; received_at: number }>(
-      `SELECT json_extract(event_json, '$.author') AS login, received_at FROM deliveries WHERE event_json IS NOT NULL AND lower(repository) = lower(?) AND event IN (${events.map(() => '?').join(', ')}) ORDER BY received_at DESC, rowid DESC LIMIT ?`,
-      repository, ...events, limit,
+      `SELECT json_extract(event_json, '$.author') AS login, received_at FROM deliveries WHERE event_json IS NOT NULL AND ${OWN_DELIVERY} AND event IN (${events.map(() => '?').join(', ')}) ORDER BY received_at DESC, rowid DESC LIMIT ?`,
+      repository, number, ...events, limit,
     ).toArray().flatMap(row => row.login === null ? [] : [{ login: row.login, receivedAt: row.received_at }]);
   }
 
-  /** One recorded delivery as automations read it, if it belongs to `repository`. */
-  recordedEvent(repository: string, deliveryId: string): AutomationEvent | null {
-    const row = this.ctx.storage.sql.exec<DeliveryRow>('SELECT * FROM deliveries WHERE id = ? AND event_json IS NOT NULL AND lower(repository) = lower(?)', deliveryId, repository).toArray()[0];
-    return row ? AutomationEventSchema.parse(JSON.parse(row.event_json ?? 'null')) : null;
+  /** One recorded delivery as automations read it, if it belongs to `projectId`'s `repository`. */
+  async recordedEvent(repository: string, deliveryId: string, projectId: string): Promise<AutomationEvent | null> {
+    const number = await accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).repositoryNumber(projectId, repository);
+    const row = this.ctx.storage.sql.exec<DeliveryRow>(`SELECT * FROM deliveries WHERE ${OWN_DELIVERY} AND id = ? AND event_json IS NOT NULL`, repository, number, deliveryId).toArray()[0];
+    return row ? eventFor(repository, AutomationEventSchema.parse(JSON.parse(row.event_json ?? 'null'))) : null;
   }
 
   /** The App's OAuth client id: a visitor of a share signs in with GitHub through the App's user authorization. Null for
@@ -1094,19 +1276,19 @@ export class GitHubAppDO extends BudgetedDurableObject {
     return this.state();
   }
 
-  /** An installation token narrowed to one covered repository and `permissions`. A token lasts an hour: machines
-   * authenticate git to GitHub on every fetch and push, and minted one each time (about 5,400 a day). Reused until
-   * shortly before it expires; held in memory only. `feature` names what needs it in the error an uncovered repository gets. */
-  private async installationToken(repository: string, permissions: Readonly<Record<string, 'read' | 'write'>>, feature: string): Promise<GitHubRepositoryToken> {
-    const installationId = this.coverage(repository);
+  /** An installation token narrowed to one covered repository, `number` once that is known, and `permissions`. A token
+   * lasts an hour: machines authenticate git to GitHub on every fetch and push, and minted one each time (about 5,400 a
+   * day). Reused until shortly before it expires; held in memory only. `feature` names what needs it in the error an
+   * uncovered repository gets. */
+  private async installationToken(repository: string, number: number | null, permissions: Readonly<Record<string, 'read' | 'write'>>, feature: string): Promise<GitHubRepositoryToken> {
+    const installationId = this.coverage(repository, number);
     if (installationId === null) throw new Error(`${feature} needs the GitSpace App on ${repository.slice(0, repository.indexOf('/'))}: install it from the project's page.`);
-    const key = `${installationId}:${repository.toLowerCase()}:${JSON.stringify(permissions)}`;
+    const key = `${installationId}:${number ?? repository.toLowerCase()}:${JSON.stringify(permissions)}`;
     const held = this.issued.get(key);
     if (held && Date.parse(held.expiresAt) - Date.now() > TOKEN_REUSE_MARGIN_MS) return held;
     const jwt = await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).githubAppJwt();
-    const name = repository.slice(repository.indexOf('/') + 1);
     const issued = await githubRequest(`/app/installations/${installationId}/access_tokens`, {
-      method: 'POST', token: jwt, body: { repositories: [name], permissions },
+      method: 'POST', token: jwt, body: { ...number === null ? { repositories: [repository.slice(repository.indexOf('/') + 1)] } : { repository_ids: [number] }, permissions },
       schema: z.object({ token: z.string().min(1), expires_at: z.string().datetime() }),
     });
     const token = { token: issued.token, expiresAt: issued.expires_at };
@@ -1132,7 +1314,19 @@ export class GitHubAppDO extends BudgetedDurableObject {
       return claimed ? `installation removed on GitHub by ${by}` : 'installation removed';
     }
     if (!claimed) return 'recorded: installation not kept';
-    const routed = await this.routeToAutomations(event, deliveryId, raw);
+    if (event === 'repository' || event === 'installation_target' || (event === 'organization' && action === 'renamed')) {
+      // A repository or the organization itself may have another name, or another owner. The first of several events sets
+      // when it is read.
+      this.ctx.storage.sql.exec('INSERT INTO installation_reads(installation_id, due_at) VALUES (?, ?) ON CONFLICT(installation_id) DO UPDATE SET due_at = MIN(due_at, excluded.due_at)', installationId, Date.now() + INSTALLATION_SETTLE_MS);
+      await this.armAlarm();
+      return `${event}: the installation is read again`;
+    }
+    if (ACCESS_EVENTS.includes(event)) {
+      // What the event says is not taken for granted: it only says when to look.
+      await this.joining.changed(installationId);
+      return 'who can use what is read again';
+    }
+    const routed = await this.routeToAutomations(event, deliveryId, raw, payload.repository?.id ?? null);
     if (event === 'push') return routed === null ? this.recordPush(payload) : `${await this.recordPush(payload)}; ${routed}`;
     if (routed !== null) return routed;
     if (event === 'installation_repositories') {
@@ -1178,18 +1372,20 @@ export class GitHubAppDO extends BudgetedDurableObject {
   }
 
   /** An event automations start on is kept trimmed (Test with a past event replays it) and sent to the automations of
-   * every project one of whose repositories it is (several may share one); the project keys its links by that
-   * repository. A release, tag or deployment goes to every project, whose watches may name any repository. Null for
-   * other events. */
-  private async routeToAutomations(event: string, deliveryId: string, raw: unknown): Promise<string | null> {
+   * every project one of whose repositories it is (`isOwn`; several may share one), by the name the project has for it, which
+   * keys its links. A release, tag or deployment goes to every project, whose watches may name any repository, but for one
+   * that has this name for another repository. Null for other events. */
+  private async routeToAutomations(event: string, deliveryId: string, raw: unknown, number: number | null): Promise<string | null> {
     const app = this.app();
     const normalized = automationEvent({ event, deliveryId, payload: raw, slug: app?.slug ?? null, receivedAt: Date.now() });
     if (!normalized) return null;
     this.ctx.storage.sql.exec('UPDATE deliveries SET event_json = ? WHERE id = ?', JSON.stringify(normalized), deliveryId);
     const repository = normalized.repository.toLowerCase();
-    const projects = normalized.watchKey !== null
-      ? (await accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).list()).filter((project) => project.lifecycle !== 'deleting').map((project) => ({ id: project.id }))
-      : (await this.repositoryProjects()).filter((project) => project.repository === repository);
+    const all = await this.repositoryProjects();
+    const own = all.filter((project) => isOwn(project, repository, number));
+    const projects = normalized.watchKey === null ? own
+      : (await accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).list()).filter((project) => project.lifecycle !== 'deleting' && !all.some((entry) => entry.id === project.id && entry.repository === repository && !isOwn(entry, repository, number)))
+        .map((project) => ({ id: project.id, repository: own.find((entry) => entry.id === project.id)?.repository ?? repository }));
     const merged = normalized.subjects[0];
     if (normalized.event === 'pull_request' && normalized.action === 'closed' && normalized.merged === true && merged?.kind === 'pullRequest' && merged.number !== null) {
       for (const project of projects) {
@@ -1199,7 +1395,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
     }
     const bot = app ? `@${app.slug}` : null;
     const results = await Promise.allSettled(projects.map((project) =>
-      accountObject(this.env.PROJECT_AUTOMATIONS, `${this.env.ACCOUNT_ID}:${project.id}`).receive({ projectId: project.id, event: normalized, bot })));
+      accountObject(this.env.PROJECT_AUTOMATIONS, `${this.env.ACCOUNT_ID}:${project.id}`).receive({ projectId: project.id, event: eventFor(project.repository, normalized), bot })));
     const failures = results.flatMap((result) => result.status === 'rejected' ? [result.reason instanceof Error ? result.reason.message : String(result.reason)] : []);
     const runs = results.reduce((sum, result) => sum + (result.status === 'fulfilled' ? result.value : 0), 0);
     const sent = `automations: ${runs} ${runs === 1 ? 'run' : 'runs'} in ${projects.length} ${projects.length === 1 ? 'project' : 'projects'}`;
@@ -1217,7 +1413,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
     const pushed = PushedHeadSchema.safeParse(payload.after);
     if (!payload.deleted && !pushed.success) return 'dropped: push without a head commit';
     const head = payload.deleted || !pushed.success ? null : pushed.data;
-    const projects = (await this.repositoryProjects()).filter((project) => project.first && project.repository === repository);
+    const projects = (await this.repositoryProjects()).filter((project) => project.first && isOwn(project, repository, payload.repository?.id ?? null));
     const results = await Promise.allSettled(projects.map((project) =>
       accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${project.id}`).recordRemoteHeads([{ branch, head }], 'cloud')));
     const failures = results.flatMap((result) => result.status === 'rejected' ? [result.reason instanceof Error ? result.reason.message : String(result.reason)] : []);
@@ -1233,6 +1429,20 @@ export class GitHubAppDO extends BudgetedDurableObject {
     return failures.length === 0 ? recorded : `${recorded}; ${failures.length} failed: ${failures[0]}`;
   }
 
+  /** The installations whose read is due, for the object's alarm. An event that comes while one is read has it read again. */
+  private async readInstallations(): Promise<void> {
+    for (const { installation_id: id, failures } of this.ctx.storage.sql.exec<{ installation_id: number; failures: number }>('SELECT installation_id, failures FROM installation_reads WHERE due_at <= ?', Date.now()).toArray()) {
+      this.ctx.storage.sql.exec('DELETE FROM installation_reads WHERE installation_id = ?', id);
+      if (!this.installation(id)) continue;
+      try { await this.syncInstallation(id, false); }
+      catch (error) {
+        console.error(JSON.stringify({ event: 'github_installation_unread', installationId: id, failures: failures + 1, message: error instanceof Error ? error.message : String(error) }));
+        if (failures + 1 >= INSTALLATION_READ_FAILURES) continue;
+        this.ctx.storage.sql.exec('INSERT INTO installation_reads(installation_id, due_at, failures) VALUES (?, ?, ?) ON CONFLICT(installation_id) DO UPDATE SET failures = excluded.failures', id, Date.now() + INSTALLATION_RETRY_MS * 2 ** failures, failures + 1);
+      }
+    }
+  }
+
   /** Reads the installation and its repositories from GitHub and stores them. `claim` records a new installation;
    * otherwise only one still recorded is refreshed. */
   private async syncInstallation(installationId: number, claim: boolean): Promise<void> {
@@ -1246,14 +1456,14 @@ export class GitHubAppDO extends BudgetedDurableObject {
     const stored = this.ctx.storage.transactionSync(() => {
       if (!claim && !this.installation(installationId)) return false;
       this.ctx.storage.sql.exec(`
-        INSERT INTO installations(id, account_login, account_kind, repository_selection, permissions_json, installed_at) VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO installations(id, account_login, account_kind, repository_selection, permissions_json, installed_at, account_number) VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET account_login=excluded.account_login, account_kind=excluded.account_kind,
-          repository_selection=excluded.repository_selection, permissions_json=excluded.permissions_json
+          repository_selection=excluded.repository_selection, permissions_json=excluded.permissions_json, account_number=excluded.account_number
       `, installationId, installation.account.login, installation.account.type === 'Organization' ? 'organization' : 'user',
-      installation.repository_selection, JSON.stringify(installation.permissions), Number.isFinite(installedAt) ? installedAt : Date.now());
+      installation.repository_selection, JSON.stringify(installation.permissions), Number.isFinite(installedAt) ? installedAt : Date.now(), installation.account.id);
       this.ctx.storage.sql.exec('DELETE FROM installation_repositories WHERE installation_id = ?', installationId);
       for (const repository of repositories) {
-        this.ctx.storage.sql.exec('INSERT OR IGNORE INTO installation_repositories(installation_id, full_name) VALUES (?, ?)', installationId, repository);
+        this.ctx.storage.sql.exec('INSERT OR IGNORE INTO installation_repositories(installation_id, full_name, repository_number) VALUES (?, ?, ?)', installationId, repository.full_name, repository.id);
       }
       if (claim) {
         this.ctx.storage.sql.exec('DELETE FROM unclaimed_installations WHERE installation_id = ?', installationId);
@@ -1263,8 +1473,14 @@ export class GitHubAppDO extends BudgetedDurableObject {
       return true;
     });
     if (!stored) return;
-    this.announce(before, this.links(projects));
+    this.moved.clear();
+    await this.numbers.settle(projects.map((project) => ({ projectId: project.id, repository: project.repository, number: project.number })));
+    this.announce(before, this.links(await this.repositoryProjects()));
     this.changed();
+    if (installation.account.type === 'Organization') {
+      await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).githubOrganizationRenamed(installation.account.id, installation.account.login);
+      await this.joining.installed(installation.account.id);
+    }
   }
 
   /** Stops using an installation. `uninstalledBy` names who removed a kept one on GitHub: it stays listed, with the
@@ -1321,14 +1537,13 @@ export class GitHubAppDO extends BudgetedDurableObject {
     }
     return this.ctx.storage.sql.exec<InstallationRow>('SELECT * FROM installations ORDER BY installed_at, id').toArray().map((row) => {
       const names = repositories.get(row.id) ?? [];
-      const covered = new Map(names.map((name) => [name.toLowerCase(), name]));
       return {
         id: row.id, account: { login: row.account_login, kind: row.account_kind === 'organization' ? 'organization' : 'user' },
         repositorySelection: row.repository_selection === 'all' ? 'all' : 'selected', repositories: names,
         permissions: z.record(z.string(), z.string()).parse(JSON.parse(row.permissions_json)), installedAt: new Date(row.installed_at).toISOString(),
         projects: projects.flatMap((project) => {
-          const repository = covered.get(project.repository);
-          return repository ? [{ id: project.id, name: project.name, repository }] : [];
+          const covering = this.covering(project.repository, project.number);
+          return covering?.installation_id === row.id && isOwn(project, covering.full_name.toLowerCase(), covering.repository_number) ? [{ id: project.id, name: project.name, repository: covering.full_name }] : [];
         }),
       };
     });
@@ -1348,27 +1563,22 @@ export class GitHubAppDO extends BudgetedDurableObject {
 
   /** One row per GitHub repository of each active project (`projectRepositories`), its first repository first. */
   private async repositoryProjects(): Promise<RepositoryProject[]> {
-    const projects = await accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).list('active');
+    const index = accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID);
+    const [projects, kept] = await Promise.all([index.list('active'), index.repositoryNumbers()]);
+    const numbers = new Map(kept.map((entry) => [`${entry.projectId}:${entry.repository}`, entry.number]));
     return projects.flatMap((project) => projectRepositories(project).flatMap((entry, index) => {
-      const repository = entry.url === null ? null : githubRepositoryOf(entry.url);
-      return repository ? [{ id: project.id, name: project.name, repository: repository.toLowerCase(), first: index === 0 }] : [];
+      const repository = (entry.url === null ? null : githubRepositoryOf(entry.url))?.toLowerCase();
+      return repository ? [{ id: project.id, name: project.name, repository, number: numbers.get(`${project.id}:${repository}`) ?? null, first: index === 0 }] : [];
     }));
   }
 
   /** Each linked project, by id, with the installation that covers its repository. */
   private links(projects: RepositoryProject[]): Map<string, ProjectLink> {
-    const covered = new Map<string, ProjectLink>();
-    const rows = this.ctx.storage.sql.exec<{ full_name: string; account_login: string }>(
-      'SELECT r.full_name, i.account_login FROM installation_repositories r JOIN installations i ON i.id = r.installation_id ORDER BY i.installed_at, i.id',
-    ).toArray();
-    for (const row of rows) {
-      const key = row.full_name.toLowerCase();
-      if (!covered.has(key)) covered.set(key, { account: row.account_login, repository: row.full_name });
-    }
     const links = new Map<string, ProjectLink>();
     for (const project of projects) {
-      const link = project.first ? covered.get(project.repository) : undefined;
-      if (link) links.set(project.id, link);
+      const covering = project.first ? this.covering(project.repository, project.number) : undefined;
+      const account = covering && this.installation(covering.installation_id)?.account_login;
+      if (covering && account && isOwn(project, covering.full_name.toLowerCase(), covering.repository_number)) links.set(project.id, { account, repository: covering.full_name });
     }
     return links;
   }
@@ -1391,6 +1601,161 @@ export class GitHubAppDO extends BudgetedDurableObject {
     this.ctx.waitUntil(this.provideAutomationDefaults());
     // Machines re-apply each checkout's origin route (installation tokens or the SSH key) as they do Git settings.
     if (notices.length > 0) this.ctx.waitUntil(notifyMachines(this.env, 'all', ['settings']));
+  }
+
+  // ── Joining with GitHub: what the joining page, Settings and the person's own requests ask ──
+
+  async joinOpen(cookie: string | null): Promise<{ open: boolean; going: boolean }> { return { open: await this.joining.open(), going: await this.joining.going(cookie) }; }
+  startJoin(client: string): Promise<JoinStarted> { return this.joining.start(client); }
+  receiveJoin(state: string, code: string, cookie: string | null): Promise<boolean> { return this.joining.receive(state, code, cookie); }
+  joinBecame(cookie: string | null): Promise<JoinAnswer> { return this.joining.became(cookie); }
+  askJoin(cookie: string | null, ask: JoinAsk): Promise<JoinAnswer> { return this.joining.ask(cookie, ask); }
+  resumeJoin(principalId: string): Promise<void> { return this.joining.resume(principalId); }
+  joinerSigningIn(principalId: string): Promise<boolean> { return this.joining.signingIn(principalId); }
+  /** A project's repositories were set here, `repositories` of them anew: each gets its number (`number`, where one was
+   * decided by it), what waited for the project is over, and who joined with GitHub is looked at again. `by`: the Owner or
+   * Admin who set them, and so lets people join by them; null for anybody else. */
+  async projectRepositoriesSet(projectId: string, repositories: readonly string[], number: number | null, by: string | null): Promise<void> {
+    this.changes.end(projectId);
+    await this.numbers.set(projectId, repositories, number);
+    if (by === null) await this.joining.projectsChanged();
+    else await this.acceptRepositories(projectId, by);
+  }
+  /** `by`, an Owner or Admin, lets people join the project by the repositories it has now. */
+  async acceptRepositories(projectId: string, by: string): Promise<void> {
+    await this.changes.accept([projectId], by);
+    await this.joining.projectsChanged();
+  }
+  askRepositoryChange(project: CloudProjectSummary, repositoryUrl: string, by: string): Promise<WaitsForDeciders | null> { return this.changes.ask(project, repositoryUrl, by); }
+  previewRepositoryChange(project: CloudProjectSummary, repositoryUrl: string): Promise<RepositoryChangePreview> { return this.changes.preview(project, repositoryUrl); }
+  waitingRepositoryChanges(): Promise<WaitingRepositoryChange[]> { return this.changes.waiting(); }
+  whatKeepsFromRestoring(project: CloudProjectSummary): Promise<WaitsForDeciders | null> { return this.changes.restoring(project); }
+  repositoryChangeOf(projectId: string): Promise<{ change: WaitingRepositoryChange | null; deciders: string[] }> { return this.changes.of(projectId); }
+  async decideRepositoryChange(project: CloudProjectSummary, input: { changeId: string; accept: boolean; number: number | null }, by: string): Promise<{ repositoryUrl: string; number: number | null } | null> {
+    const change = await this.changes.decide(project, input, by);
+    if (input.accept && change === null) await this.joining.projectsChanged();
+    return change;
+  }
+  endRepositoryChange(projectId: string, changeId: string): void { this.changes.end(projectId, changeId); }
+  /** The project repositories whose names another repository has on GitHub now. */
+  changedRepositories(): Promise<ChangedRepository[]> { return this.numbers.changed(); }
+  /** `by`, an Owner or Admin, says the repository numbered `number`, which they were shown, is the project's. */
+  async confirmRepository(input: { projectId: string; repository: string; number: number }, by: string): Promise<void> {
+    await this.numbers.confirmShown(input.projectId, input.repository, input.number);
+    this.issued.clear();
+    await this.acceptRepositories(input.projectId, by);
+  }
+  /** Refuses a share by `projectId`'s `repositories` when GitHub answers one of their names with another repository now.
+   * Answers the first whose number GitSpace can't read, by which nobody could be let in; null when there is none. */
+  async checkRepositories(projectId: string, repositories: readonly string[]): Promise<string | null> {
+    let unread: string | null = null;
+    for (const repository of repositories) if (await this.numbers.checkNow(projectId, repository) === null) unread ??= repository;
+    return unread;
+  }
+  /** Whether the repository numbered `number`, which a visitor of a share can read as `repository`, is the one that was
+   * shared: the one the project means, or the project of the workspace, by that name. */
+  async sharedRepository(of: { projectId: string } | { workspaceId: string }, repository: string, number: number): Promise<RepositoryIdentity> {
+    const projectId = 'projectId' in of ? of.projectId : await accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).locateWorkspace(of.workspaceId, { principalId: this.env.ACCOUNT_ID, accountRole: 'owner' });
+    return projectId === null ? 'unknown' : this.numbers.whose(projectId, repository, number);
+  }
+  joinState(): Promise<JoinState> { return this.joining.state(); }
+  unseenOrganizations(): Promise<{ organizationId: number; login: string; people: string[] }[]> { return this.joining.unseen(); }
+  previewJoin(input: { organizationId: number; writers: boolean }): Promise<JoinPreview> { return this.joining.preview(input); }
+  setJoin(input: { organizationId: number; on: boolean; writers: boolean; signed: string | null; shown: readonly string[] }, actor: TeamActor): Promise<JoinState> { return this.joining.set(input, actor); }
+  letIn(input: { requestId: string; signed: string }, actor: TeamActor): Promise<'in' | 'refused'> { return this.joining.letIn(input, actor); }
+  letBack(input: { principalId: string; login: string }, actor: TeamActor): Promise<JoinState> { return this.joining.letBack(input, actor); }
+  settleKeptOut(input: { principalId: string; login: string; correct: string | null }, actor: TeamActor): Promise<JoinState> { return this.joining.settle(input, actor); }
+  keepJoiners(organizationId: number, by: string): Promise<JoinState> { return this.joining.keep(organizationId, by); }
+  followGitHubAgain(input: { principalId: string; projectId: string; actor: string }): Promise<string | null> { return this.joining.again(input); }
+
+  /** The number of the account called `login` now; null when nobody on GitHub is. Throws when GitHub does not answer. */
+  async accountNumber(login: string): Promise<number | null> {
+    const token = await this.anyToken().catch(() => undefined);
+    return githubRequest(`/users/${encodeURIComponent(login)}`, { ...(token === undefined ? {} : { token }), schema: z.object({ id: z.number().int().positive() }) }).then((account) => account.id, (error: unknown) => {
+      if (error instanceof GitHubApiError && error.status === 404) return null;
+      throw error;
+    });
+  }
+
+  /** The organizations with a kept installation. One recorded before accounts had numbers is read first; where GitHub does
+   * not answer it is left out. */
+  private async organizations(): Promise<InstalledOrganization[]> {
+    const rows = () => this.ctx.storage.sql.exec<InstallationRow & { account_number: number | null }>("SELECT * FROM installations WHERE account_kind = 'organization' ORDER BY account_login").toArray();
+    for (const row of rows()) {
+      if (row.account_number === null) await this.syncInstallation(row.id, false).catch((error: unknown) => console.error(JSON.stringify({ event: 'github_installation_unread', installationId: row.id, message: error instanceof Error ? error.message : String(error) })));
+    }
+    return rows().flatMap((row) => row.account_number === null ? [] : [{ installationId: row.id, id: row.account_number, login: row.account_login, members: seesMembers(z.record(z.string(), z.string()).parse(JSON.parse(row.permissions_json))) }]);
+  }
+
+  private async refreshOrganization(installationId: number): Promise<InstalledOrganization | null> {
+    const jwt = await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).githubAppJwt();
+    const now = await githubRequest(`/app/installations/${installationId}`, { token: jwt, schema: InstallationSchema }).catch((error: unknown) => {
+      if (error instanceof GitHubApiError && error.status === 404) return null;
+      throw error;
+    });
+    if (now === null) return null;
+    if (this.installation(installationId)?.account_login !== now.account.login) await this.syncInstallation(installationId, false);
+    return { installationId, id: now.account.id, login: now.account.login, members: seesMembers(now.permissions) };
+  }
+
+  private async asksForMembers(): Promise<boolean> {
+    if (this.asks && this.asks.until > Date.now()) return this.asks.members;
+    try {
+      const jwt = await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).githubAppJwt();
+      const app = await githubRequest('/app', { token: jwt, schema: z.object({ permissions: z.record(z.string(), z.string()) }) });
+      this.asks = { members: seesMembers(app.permissions), until: Date.now() + APP_READ_MS };
+      return this.asks.members;
+    } catch (error) {
+      console.error(JSON.stringify({ event: 'github_app_unread', message: error instanceof Error ? error.message : String(error) }));
+      return true;
+    }
+  }
+
+  /** GitHub reads with an installation's token over everything it covers, narrowed to reading metadata, and with `members`
+   * who is in its organization. */
+  private async reader(installationId: number, members: boolean): Promise<GitHubRead> {
+    const token = await this.wideToken(installationId, members ? { metadata: 'read', members: 'read' } : { metadata: 'read' });
+    return {
+      get: (path, schema) => githubRequest(path, { token, schema }),
+      query: (query, variables, schema) => githubRequest('/graphql', { method: 'POST', token, body: { query, variables }, schema }),
+    };
+  }
+
+  /** The repository GitHub answers `name` with now (`GitHubJoiningHost.find`). */
+  private async find(name: string): Promise<{ number: number | null; place: RepositoryPlace | null; owner: string }> {
+    const covering = this.coverage(name);
+    const found = await githubRequest(`/repos/${name}`, { token: covering === null ? await this.anyToken() : await this.wideToken(covering, { metadata: 'read' }), schema: z.object({ id: z.number().int().positive(), full_name: GitHubRepositoryNameSchema }) }).catch((error: unknown) => {
+      if (error instanceof GitHubApiError && (error.status === 404 || error.status === 403)) return null;
+      throw error;
+    });
+    const row = found === null ? undefined : this.ctx.storage.sql.exec<{ installation_id: number; full_name: string }>('SELECT installation_id, full_name FROM installation_repositories WHERE repository_number = ? ORDER BY installation_id LIMIT 1', found.id).toArray()[0];
+    const now = found?.full_name ?? name;
+    return { number: found?.id ?? null, place: found && row ? { installationId: row.installation_id, repository: row.full_name, number: found.id } : null, owner: now.slice(0, now.indexOf('/')) };
+  }
+
+  /** Where GitSpace reads a project's repository (`GitHubJoiningHost.locate`). A name no installation covers may be a former
+   * one: GitHub answers it with the repository it was, asked with `installationId`'s token. */
+  private async locate(projectId: string, { name, number }: NumberedRepository, installationId: number): Promise<RepositoryPlace | null> {
+    if (number === null) return null;
+    const covering = this.coverage(name);
+    if (covering !== null) {
+      const listed = this.listedNumber(name);
+      if (listed !== null) this.numbers.compared(projectId, name, number, listed);
+      return listed === number ? { installationId: covering, repository: name, number } : null;
+    }
+    const key = `${installationId}:${projectId}:${number}:${name.toLowerCase()}`;
+    const known = this.moved.get(key);
+    if (known && known.until > Date.now()) return known.place;
+    const found = await githubRequest(`/repos/${name}`, { token: await this.wideToken(installationId, { metadata: 'read' }), schema: z.object({ id: z.number().int().positive() }) }).catch((error: unknown) => {
+      if (error instanceof GitHubApiError && (error.status === 404 || error.status === 403)) return null;
+      throw error;
+    });
+    if (found !== null) this.numbers.compared(projectId, name, number, found.id);
+    const now = found?.id !== number ? undefined
+      : this.ctx.storage.sql.exec<{ installation_id: number; full_name: string }>('SELECT installation_id, full_name FROM installation_repositories WHERE repository_number = ? ORDER BY installation_id LIMIT 1', number).toArray()[0];
+    const place = now === undefined ? null : { installationId: now.installation_id, repository: now.full_name, number };
+    this.moved.set(key, { place, until: Date.now() + APP_READ_MS });
+    return place;
   }
 
   private app(): AppRow | undefined {
@@ -1421,12 +1786,35 @@ export class GitHubAppDO extends BudgetedDurableObject {
   }
 
   private async armAlarm(): Promise<void> {
-    const next = this.ctx.storage.sql.exec<{ deadline: number | null }>('SELECT MIN(deadline) AS deadline FROM unclaimed_installations').one().deadline;
-    if (next === null) await this.ctx.storage.deleteAlarm();
+    const unclaimed = this.ctx.storage.sql.exec<{ deadline: number | null }>('SELECT MIN(deadline) AS deadline FROM unclaimed_installations').one().deadline;
+    const read = this.ctx.storage.sql.exec<{ due: number | null }>('SELECT MIN(due_at) AS due FROM installation_reads').one().due;
+    const next = Math.min(unclaimed ?? Infinity, read ?? Infinity, this.joining.nextCheck() ?? Infinity, this.numbers.nextRead() ?? Infinity);
+    if (next === Infinity) await this.ctx.storage.deleteAlarm();
     else await this.ctx.storage.setAlarm(next);
   }
 
   private changed(): void {
     this.ctx.waitUntil(notifyBrowsers(this.env, [accountLiveKey('github'), accountLiveKey('needs-you')].map((key) => ({ ...key, version: Date.now() }))));
   }
+}
+
+/** Where GitHub answers a repository: by its number once that is known, so it is that one whatever its name means now. */
+function addressOf(repository: string, number: number | null): string {
+  return number === null ? `/repos/${repository}` : `/repositories/${number}`;
+}
+
+/** Whether the repository GitHub calls `name` (in lowercase), numbered `number`, is the project's: by its number where both
+ * are known, else by its name. */
+function isOwn(project: Pick<RepositoryProject, 'repository' | 'number'>, name: string, number: number | null): boolean {
+  return project.number === null || number === null ? project.repository === name : project.number === number;
+}
+
+/** An event of a project's repository under the name the project has for it. */
+function eventFor(repository: string, event: AutomationEvent): AutomationEvent {
+  return event.repository.toLowerCase() === repository.toLowerCase() ? event : { ...event, repository };
+}
+
+/** Whether an installation, or the App itself, may read who is in an organization. */
+function seesMembers(permissions: Readonly<Record<string, string>>): boolean {
+  return permissions.members === 'read' || permissions.members === 'write';
 }

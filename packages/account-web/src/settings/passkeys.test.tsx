@@ -110,6 +110,14 @@ it('with no passkey, enrolls this device without a confirmation', async () => {
   expect(create).toHaveBeenCalledExactlyOnceWith('Passkey', null);
 });
 
+it('says what to do where a passkey could never sign in, and makes none', async () => {
+  passkeys.preparePasskeyEnrollment.mockRejectedValue(new Error('A passkey added in this browser could never sign in. Add it in a browser you signed in earlier.'));
+  await open();
+  await press(button('Add a passkey…'));
+  expect(dialog()?.querySelector('[role="alert"]')?.textContent).toBe('A passkey added in this browser could never sign in. Add it in a browser you signed in earlier.');
+  expect(button('Create passkey')?.hasAttribute('disabled')).toBe(true);
+});
+
 it('says why a browser without passkeys can’t add one', async () => {
   passkeys.passkeysSupported.mockReturnValue(false);
   await open();

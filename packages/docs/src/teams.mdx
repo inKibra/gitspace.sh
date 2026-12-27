@@ -59,17 +59,44 @@ The person opens the link on your team's address, chooses **Join**, and creates 
 
 Settings opens with **Get your agents ready** for them, a short list of their own: check the name on their commits, add the secrets their projects ask for, tell agents how they like to work, connect an app. What is on it depends on their projects. Each step ticks itself when it is done, and **Dismiss** removes the list. People who were on the team before the list existed don't get one.
 
+## Join with GitHub
+
+People in a GitHub organization can join without an invitation. It is off until an Owner or Admin turns it on, for each organization with the team's GitHub App, under **Settings › People & roles › Who can join**. Turning it on shows who would get which project, and takes your passkey.
+
+Someone who joins gets each project whose repositories they can all use on GitHub: **Contributor** if they can write to them, **Viewer** if they can only read one. Nobody becomes a Lead this way. Turn on **Only people who can write** to leave out projects a person can only read.
+
+They open your team's address, choose **Continue with GitHub**, and create a passkey. They are in as soon as an Owner or Admin of the team has GitSpace open: that browser signs for their passkey by itself, without asking. It does so only for an organization that somebody who is an Owner or Admin now let in with their passkey. If that person leaves or changes role, **Needs you** asks another one to confirm the organization once. Until somebody signs, the page of whoever joins waits, for up to seven days, and goes on by itself. After ten minutes the Owners and Admins find them in **Needs you**, with **Let them in**, and in a Slack message if they linked themselves to your team's Slack app.
+
+- **Changes on GitHub follow.** When someone's access changes, their projects and roles do too, at the latest within a day. Someone who leaves the organization is off the team; if they join again, they start as someone new. While GitHub doesn't answer, nobody joins and nobody loses anything.
+- **What you set by hand wins.** A project role you change, or a project you take someone out of, stays that way until you choose **Use GitHub's again**.
+- **Someone you remove** can't join again with GitHub; you can still invite them. GitSpace knows who they are there if they joined or signed in with GitHub. If it doesn't, it asks you for their GitHub login as you remove them: without it, they may be able to join again. When GitHub doesn't know that login, or hasn't answered yet, nobody new gets in: **Needs you** asks for the right one, or you say that nobody can tell. **Who can join** lists who can't, and an Owner can let them join again.
+- **People you invited** aren't affected. An Owner who leaves the organization stays, and the Owners are told. GitSpace knows who they are on GitHub once they connect GitHub under **Settings › Profile**. Until then, someone invited who continues with GitHub joins a second time, as a Member. Ask people you invite to sign in with their passkey, and remove the second one if it happens.
+- **Turning it off** lets nobody new in. Who joined stays, and GitHub still decides their projects.
+- **A repository keeps its project under a new name.** If its old name later belongs to a different repository, that one gives nobody the project. **Needs you** on **People & roles** asks an Owner or Admin which is right.
+- **Changing a project's repository** can change who may join it, now or later: whoever runs a repository on GitHub can give it to others. So when a Lead points a project at a repository of an organization whose people can join, the change waits for an Owner or Admin. They find it in **Needs you**, see who could join now, and accept or decline it. Until then the project keeps its repository. The Lead sees that it waits under **Project settings › Repositories**, and can **Withdraw** it. An Owner or Admin who changes the repository sees who could join before it is done.
+- **A repository that moves into the organization on GitHub** lets nobody join until an Owner or Admin says yes in **Needs you**.
+- **Restoring an archived project** needs an Owner or Admin when its repository lets people join and nobody said yes to it, or people who aren't on the team could join it right now.
+
+People choose their own name on GitHub. The list and **New** show their GitHub login beside it, which only they have.
+
+The App needs the **Members** permission, which only reads who is in the organization. An organization that hasn't approved it shows **Needs approval on GitHub**; **How to fix it** has the link for its owner.
+
+GitSpace asks GitHub for a repository by its number, and a project from before it kept numbers gets them at its first look. If a repository was renamed before that and another one took its name, GitSpace keeps the other one. So check who would get each project when you turn joining on: somebody you don't expect there means the project points at the wrong repository.
+
+**If your organization uses SAML single sign-on or an IP allow list:** GitSpace reads who may use what with the App's own access, so those rules don't check the people who join here. GitSpace doesn't let people join from an organization GitHub says has its own SAML sign-in. GitHub doesn't tell it about an enterprise's SAML sign-in or an IP allow list, so leave joining off for those and invite people instead. An allow list can also turn GitSpace's own requests away; then nobody new joins, and nobody loses anything.
+
 ## Remove someone
 
 Removing a person takes their first name to confirm. It ends their browsers, passkeys and invitations at once, stops agents in workspaces nobody else drives, ends links they shared, and pauses automations they turned on. Their row stays so history keeps their name. If they sponsor bots, you hand each bot to another Owner or Admin, or block it.
 
-What they left is listed on **People & roles** under **Left the team**: their computers, paused automations, workspaces nobody drives, projects without a Lead, and scripts, skills and secrets they stored for themselves. Hand each over or delete it. You see names, never the contents of what they stored.
+What they left is listed on **People & roles** under **Left the team**: their computers, paused automations, workspaces nobody drives, projects without a Lead, and scripts, skills, secrets and the [chat with GitSpace](/assistant#your-chat-with-gitspace) they kept for themselves. Hand each over or delete it. You see names, never the contents of what they stored; of the chat, only that there is one.
 
 ## Lost passkeys and devices
 
 - **No passkey left:** an Owner opens the person and makes a **sign-in link**. It works once, for a day. The person opens it and creates a new passkey. Every Owner is told when a link is made and when it is used, and so is the person once they are in. The audit log records the sign-in under the Owner who made the link.
-- **Somebody ended another person's last passkey:** for three days, a sign-in link for that person takes a second person. Another Owner than the one who ended the passkey can make it at once, or an Owner confirms it with the team's recovery key. The other Owner counts once they have had that role for three days. After three days any Owner can make the link. This doesn't apply when the person ended their own passkey.
+- **Somebody ended another person's last passkey:** for three days, a sign-in link for that person takes a second person. Another Owner than the one who ended the passkey can make it at once, or an Owner confirms it with the team's recovery key. The other Owner counts once they have had that role for three days. After three days any Owner can make the link. This doesn't apply when the person ended their own passkey, or never made one: any Owner makes the link at once then. When an Admin ended the passkey, one Owner is enough. With only one Owner, keep the recovery key at hand: without it, somebody whose passkey you ended waits the three days, and you can't get back in yourself after losing every passkey and browser.
 - **A lost laptop or phone:** for your own, open **Settings › Passkeys and devices** and choose **Lost a device?**. Owners and Admins can also open a person on **People & roles** and choose **Lost a device**. Pick the browsers, passkeys, computers and paired Chromes that were on it; one passkey confirmation ends them all.
+- **GitSpace won't add a passkey or make a link in this browser:** up to 16 browsers can be signed in one from another, and this one is at the end of such a line. Use a browser you signed in earlier, or sign in again with an older passkey or the recovery key, and do it there.
 
 ## People
 
@@ -137,7 +164,7 @@ Whoever is asked finds the workspace on their Board under **Review**. It opens w
 
 If your role may take over a workspace and you'd rather do it yourself, choose **Take over and make these changes…** once you sent what has to change. You hold the workspace then, whoever held it is told, and your note is in your message box, for you to send. Files you change are yours from then on: ask whoever made the rest to look at them.
 
-The holder's Board says who still has to look, who said LGTM and who wants changes; the **Handle** menu and the Review Guide say it too, and that is where you change whom you ask. A line under the workspace's header shows only when there is something to know or do: it waits for you, somebody answered you, or files changed since. **More** opens the rest, such as whole notes. In Work it goes once everybody has answered. When files change after that, it says how many, and the holder can ask the same people again with one click. Nothing asks again by itself.
+The holder's Inbox says who still has to look, who said LGTM and who wants changes; the **Handle** menu and the Review Guide say it too, and that is where you change whom you ask. A line under the workspace's header shows only when there is something to know or do: it waits for you, somebody answered you, or files changed since. **More** opens the rest, such as whole notes. In Work it goes once everybody has answered. When files change after that, it says how many, and the holder can ask the same people again with one click. Nothing asks again by itself.
 
 Being asked again, you look only at what changed: **What changed** shows your files as they differ from the version you last spoke of. Your LGTM stands for the files that read the same, and if all of them do, you aren't asked again. A rebase that changes nothing in them changes nothing here. If you wanted changes, you look again at the next version, whatever changed in it.
 
@@ -172,7 +199,7 @@ Owners and Admins open a bot's settings with **Settings for** at the top of Sett
 - **GitHub:** a bot uses the team's GitHub App, or a fine-grained token of its own machine user, on its **Profile**.
 - **Secrets:** a bot's own secret is delivered only to approved scripts, or only once its sponsor approves each use. See [Approvals](/approvals#a-bots-own-secrets).
 
-Bots can hold the handle, start workspaces, prompt, comment and move phases within their role. A bot never approves scripts, never gets a cleared shell, and can't do anything that takes a passkey. A bot's scripts are approved by its sponsor.
+Bots can hold the handle, start workspaces, prompt, comment and move phases within their role. A bot never approves scripts, never unlocks a secret, and can't do anything that takes a passkey. A bot's scripts are approved by its sponsor.
 
 Questions in a workspace only bots hold go to their sponsors, and to the project's Leads 30 minutes later.
 
@@ -193,11 +220,15 @@ Several settings pages come twice: yours, under **You**, and the team's, under *
 
 ## Needs you
 
-The **Board** opens on **Waits for you**, a list beside the workspace it is about. **Needs you** is your inbox: questions, plans, approvals, stopped agents and requests for the handle, plus team rows such as a failed automation, a blocked bot, an Environment proposal, a script or machine profile to approve, a script prompt, a bot's request to use a secret, someone who has none of a secret you asked for, or a Slack app that needs updating. Which rows you see depends on your current roles. Under it are the workspaces in **Review**, yours and those somebody asks you to look at, those where it is **Your turn** because the agent finished, and those that are **Merged**, which **Archive all** archives together. Work that has waited more than two weeks is folded at the end.
+The **Inbox** is the page of everything that needs you, in all your projects; the number on its button is how many lines it has. A line is a workspace, with what it asks and what you last wrote there: a question, a plan, a browser to take over, a [sign-in](/agent-workflow#sign-in-from-a-workspace), a code a script asks for, a script to approve, a review, an agent that stopped. Lines about no single workspace stand there too, such as a failed automation, a blocked bot, an Environment proposal, a bot's request to use a secret, or a Slack app that needs updating. Which lines you see depends on your current roles. Pick a kind at the top to see only that, and a project beside the title.
 
-Click a row to answer in the workspace. Once your message is sent and nothing in the workspace waits for you, the next one opens by itself; **Stay**, or going on working, keeps you there. **J** opens the next one and **K** the one before. The order changes only when you open the list again. In a workspace somebody else holds you can read the question, ask for the handle or leave a note.
+While a command or a subagent that an agent left running still goes, its workspace isn't your turn: the sidebar and the Board show it as working, with what runs, such as **Runs: bun run import**. The agent goes on by itself when that ends. A server it started doesn't count.
 
-To put a workspace off, choose the clock on its row: until this afternoon, tomorrow morning, Monday, or until something changes. It leaves your list and its count, and comes back at that time, or earlier when its agent asks or reports something new. Only you see this. What you put off is under **Put off** at the end of the list, with **Bring back**.
+Click a line to open it in place: the agent's last message with its card, and the box to answer in, as in the workspace. **Open the workspace** leads to all of it. A line you dealt with says **Done** and goes once you open another. In a workspace somebody else holds you can read the question, ask for the handle or leave a note.
+
+A **Review** line comes once only your look is missing: the agent finished, and its pull request is open, passes its checks and isn't stacked on another that is still open. Work in **Review** without a pull request is there for a week. The line shows the Review Guide. **LGTM…**, **Needs changes…** and **Merge…** send your agent a message, after a second click; for a teammate's work you review as in [Reviews](#reviews).
+
+To put a workspace off, open its line and choose **Put off…**: until this afternoon, tomorrow morning, Monday, or until something changes. It leaves your list and its count, and comes back at that time, or earlier when its agent asks or reports something new. Only you see this. What you put off is under **Put off** at the end of the list, with **Bring it back**. Merged work is under **Merged**, where **Archive all** archives it together.
 
 When agents can't start because a project's secret is missing, the list asks for it once, however many workspaces wait. Paste it and choose **Save**: they all go on. If your role can't save secrets, it says who can.
 
@@ -207,7 +238,7 @@ Notices, such as a revoked device or a dismissed note, are at the end of the lis
 
 ## Audit log
 
-**Settings › Audit log** (Owners and Admins) records who did what, kept for a year: team changes and invitations, role changes, prompts and steers (with an excerpt), phase moves, approvals, comment and note deletions, handle actions, bot actions, machines attached and detached, services started and stopped, resources, settings, secret uses and rule changes, and passkey and device actions.
+**Settings › Audit log** (Owners and Admins) records who did what, kept for a year: team changes and invitations, role changes, prompts and steers (with an excerpt), phase moves, approvals, sign-ins answered for a program in a workspace, comment and note deletions, handle actions, bot actions, machines attached and detached, services started and stopped, resources, settings, secret uses and rule changes, and passkey and device actions.
 
 Filter by person, project, date and kind, or search. Choose a row for everything about it, and from there to that person's or that project's rows alone. **Export…** gives CSV or JSON of what the filters show. Each row marks actions made through an MCP client, and whether a passkey or the recovery key confirmed them. A bot's row names its sponsor. An Admin sees the team-wide rows and rows of projects they are in; other projects' rows show when and what kind, with who and what hidden.
 

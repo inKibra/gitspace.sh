@@ -24,6 +24,8 @@ import { tenantRootPrivateKey } from './setup.js';
 const API = 'https://api.github.com';
 const WEBHOOK_SECRET = 'webhook-secret-from-github';
 const REPOSITORY = { full_name: 'inKibra/pantry', html_url: 'https://github.com/inKibra/pantry' };
+/** Where GitHub answers a project's own repository, by its number. */
+const NUMBERED = `${API}/repositories/7100`;
 const commit = (digit: string) => digit.repeat(40);
 /** The person who saves the automations these tests create. */
 const brad = { principalId: 'p-brad', name: 'Brad' };
@@ -73,18 +75,18 @@ async function installed(writers: readonly string[]) {
       id: 4242, slug: 'gitspace-test', name: 'GitSpace test', html_url: 'https://github.com/apps/gitspace-test',
       owner: { login: 'inKibra', type: 'Organization' }, client_id: 'Iv1.client', client_secret: 'client-secret', webhook_secret: WEBHOOK_SECRET, pem,
     }, { status: 201 })),
-    http.get(`${API}/app/installations/91`, () => HttpResponse.json({ id: 91, account: { login: 'inKibra', type: 'Organization' }, repository_selection: 'selected', permissions: { metadata: 'read' }, created_at: '2026-10-17T12:00:00Z' })),
+    http.get(`${API}/app/installations/91`, () => HttpResponse.json({ id: 91, account: { id: 501, login: 'inKibra', type: 'Organization' }, repository_selection: 'selected', permissions: { metadata: 'read' }, created_at: '2026-10-17T12:00:00Z' })),
     http.post(`${API}/app/installations/91/access_tokens`, () => HttpResponse.json({ token: 'installation-token-91', expires_at: new Date(Date.now() + 3_600_000).toISOString() }, { status: 201 })),
-    http.get(`${API}/installation/repositories`, () => HttpResponse.json({ total_count: 1, repositories: [{ full_name: 'inKibra/pantry' }] })),
-    http.get(`${API}/repos/inKibra/pantry/collaborators/:login/permission`, ({ params }) => writers.includes(String(params.login))
+    http.get(`${API}/installation/repositories`, () => HttpResponse.json({ total_count: 1, repositories: [{ id: 7100, full_name: 'inKibra/pantry' }] })),
+    http.get(`${NUMBERED}/collaborators/:login/permission`, ({ params }) => writers.includes(String(params.login))
       ? HttpResponse.json({ permission: 'write' }) : HttpResponse.json({ message: 'Not Found' }, { status: 404 })),
     // A pull request whose head commit has no checks, statuses or reviews: what a batch reads before delivery.
-    http.get(`${API}/repos/${REPOSITORY.full_name}/pulls/:number`, ({ params }) => HttpResponse.json({ state: 'open', draft: false, merged: false, title: `Change ${String(params.number)}`, html_url: `${REPOSITORY.html_url}/pull/${String(params.number)}`, head: { sha: commit('e') }, requested_reviewers: [] })),
-    http.get(`${API}/repos/${REPOSITORY.full_name}/pulls/:number/reviews`, () => HttpResponse.json([])),
-    http.get(`${API}/repos/${REPOSITORY.full_name}/commits/:sha/check-suites`, () => HttpResponse.json({ total_count: 0, check_suites: [] })),
-    http.get(`${API}/repos/${REPOSITORY.full_name}/commits/:sha/check-runs`, () => HttpResponse.json({ total_count: 0, check_runs: [] })),
-    http.get(`${API}/repos/${REPOSITORY.full_name}/commits/:sha/status`, () => HttpResponse.json({ state: 'pending', statuses: [] })),
-    http.get(`${API}/repos/${REPOSITORY.full_name}/commits/:sha/statuses`, () => HttpResponse.json([])),
+    http.get(`${NUMBERED}/pulls/:number`, ({ params }) => HttpResponse.json({ state: 'open', draft: false, merged: false, title: `Change ${String(params.number)}`, html_url: `${REPOSITORY.html_url}/pull/${String(params.number)}`, head: { sha: commit('e') }, requested_reviewers: [] })),
+    http.get(`${NUMBERED}/pulls/:number/reviews`, () => HttpResponse.json([])),
+    http.get(`${NUMBERED}/commits/:sha/check-suites`, () => HttpResponse.json({ total_count: 0, check_suites: [] })),
+    http.get(`${NUMBERED}/commits/:sha/check-runs`, () => HttpResponse.json({ total_count: 0, check_runs: [] })),
+    http.get(`${NUMBERED}/commits/:sha/status`, () => HttpResponse.json({ state: 'pending', statuses: [] })),
+    http.get(`${NUMBERED}/commits/:sha/statuses`, () => HttpResponse.json([])),
   );
   const projectId = crypto.randomUUID();
   const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`);
@@ -185,9 +187,9 @@ const startFromLabels: AutomationDraftInput = {
 describe('work done outside GitSpace', () => {
   it('makes one Review workspace for each pull request, held by who sends its transcripts, whose agent writes the Review Guide', async () => {
     const { projectId, searchId, authority } = await installed(['bradleat']);
-    const asked = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeSubmit').mockResolvedValue({ conversationId: 'root', accepted: true, deduplicated: false });
+    const asked = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeSubmit').mockResolvedValue({ conversationId: 'root', accepted: true, cursor: 0 });
     let open: string[] = [];
-    network.use(http.get(`${API}/repos/inKibra/pantry/pulls`, ({ request }) => HttpResponse.json(open.includes(new URL(request.url).searchParams.get('head') ?? '') ? [pull(12, { author: 'bradleat', head: 'fix-pantry' })] : [])));
+    network.use(http.get(`${NUMBERED}/pulls`, ({ request }) => HttpResponse.json(open.includes(new URL(request.url).searchParams.get('head') ?? '') ? [pull(12, { author: 'bradleat', head: 'fix-pantry' })] : [])));
     const { deviceId } = await enrolledBrowser();
     const { token } = await mintTraceSyncToken(env, { authorId: env.ACCOUNT_ID, authorLabel: 'Claude Code', device: deviceId, ttlDays: 1 });
     const send = async (sha: string, prompt: string, branch = 'fix-pantry') => {
@@ -527,9 +529,9 @@ describe('automations on GitHub events', () => {
       state: 'open', merged: false, runs: [{ status: 'completed', conclusion: 'failure' }, { status: 'in_progress', conclusion: null }], statuses: [{ state: 'success' }],
     };
     network.use(
-      http.get(`${API}/repos/inKibra/pantry/pulls/14`, () => HttpResponse.json({ state: onGitHub.state, draft: false, merged: onGitHub.merged, title: 'Search ranking', html_url: 'https://github.com/inKibra/pantry/pull/14', head: { sha: head } })),
-      http.get(`${API}/repos/inKibra/pantry/commits/${head}/check-runs`, () => HttpResponse.json({ check_runs: onGitHub.runs })),
-      http.get(`${API}/repos/inKibra/pantry/commits/${head}/status`, () => HttpResponse.json({ statuses: onGitHub.statuses })),
+      http.get(`${NUMBERED}/pulls/14`, () => HttpResponse.json({ state: onGitHub.state, draft: false, merged: onGitHub.merged, title: 'Search ranking', html_url: 'https://github.com/inKibra/pantry/pull/14', head: { sha: head } })),
+      http.get(`${NUMBERED}/commits/${head}/check-runs`, () => HttpResponse.json({ check_runs: onGitHub.runs })),
+      http.get(`${NUMBERED}/commits/${head}/status`, () => HttpResponse.json({ statuses: onGitHub.statuses })),
     );
     const linked = async () => (await automations.list(projectId)).links.find(link => link.subject.number === 14);
     automationValue(await automations.link({ projectId, subject: { kind: 'pullRequest', number: 14 }, workspaceId: searchId, source: 'person', detail: 'Brad' }));
@@ -616,13 +618,13 @@ describe('automations on GitHub events', () => {
     });
     // The App's installation on inKibra covers tools too.
     await runInDurableObject(env.GITHUB_APP.getByName(env.ACCOUNT_ID), (_instance, state) => {
-      state.storage.sql.exec("INSERT INTO installation_repositories(installation_id, full_name) VALUES(91, 'inKibra/tools')");
+      state.storage.sql.exec("INSERT INTO installation_repositories(installation_id, full_name, repository_number) VALUES(91, 'inKibra/tools', 7200)");
     });
     const head = commit('5');
     network.use(
-      http.get(`${API}/repos/inKibra/tools/pulls/5`, () => HttpResponse.json({ state: 'open', draft: false, merged: false, title: 'Tools cleanup', html_url: 'https://github.com/inKibra/tools/pull/5', head: { sha: head } })),
-      http.get(`${API}/repos/inKibra/tools/commits/${head}/check-runs`, () => HttpResponse.json({ check_runs: [] })),
-      http.get(`${API}/repos/inKibra/tools/commits/${head}/status`, () => HttpResponse.json({ statuses: [] })),
+      http.get(`${API}/repositories/7200/pulls/5`, () => HttpResponse.json({ state: 'open', draft: false, merged: false, title: 'Tools cleanup', html_url: 'https://github.com/inKibra/tools/pull/5', head: { sha: head } })),
+      http.get(`${API}/repositories/7200/commits/${head}/check-runs`, () => HttpResponse.json({ check_runs: [] })),
+      http.get(`${API}/repositories/7200/commits/${head}/status`, () => HttpResponse.json({ statuses: [] })),
     );
     const pinned = automationValue(await automations.link({ projectId, subject: { kind: 'pullRequest', number: 5, repository: 'inKibra/tools' }, workspaceId: searchId, source: 'person', detail: 'Brad' }));
     expect(pinned).toMatchObject({ workspaceId: searchId, repository: 'inKibra/tools', subject: { number: 5, title: 'Tools cleanup' }, pullRequest: { state: 'open' } });
@@ -781,11 +783,11 @@ describe('a pull request\'s batch settles before it is delivered', () => {
       head, suites: [], runs: [], statuses: [], reviews: [],
     };
     network.use(
-      http.get(`${API}/repos/${REPOSITORY.full_name}/pulls/14`, () => HttpResponse.json({ state: 'open', draft: false, merged: false, title: 'Change 14', html_url: `${REPOSITORY.html_url}/pull/14`, head: { sha: onGitHub.head }, requested_reviewers: [] })),
-      http.get(`${API}/repos/${REPOSITORY.full_name}/pulls/14/reviews`, () => HttpResponse.json(onGitHub.reviews)),
-      http.get(`${API}/repos/${REPOSITORY.full_name}/commits/:sha/check-suites`, ({ params }) => HttpResponse.json({ check_suites: params.sha === onGitHub.head ? onGitHub.suites : [] })),
-      http.get(`${API}/repos/${REPOSITORY.full_name}/commits/:sha/check-runs`, ({ params }) => HttpResponse.json({ check_runs: params.sha === onGitHub.head ? onGitHub.runs : [] })),
-      http.get(`${API}/repos/${REPOSITORY.full_name}/commits/:sha/statuses`, ({ params }) => HttpResponse.json(params.sha === onGitHub.head ? onGitHub.statuses : [])),
+      http.get(`${NUMBERED}/pulls/14`, () => HttpResponse.json({ state: 'open', draft: false, merged: false, title: 'Change 14', html_url: `${REPOSITORY.html_url}/pull/14`, head: { sha: onGitHub.head }, requested_reviewers: [] })),
+      http.get(`${NUMBERED}/pulls/14/reviews`, () => HttpResponse.json(onGitHub.reviews)),
+      http.get(`${NUMBERED}/commits/:sha/check-suites`, ({ params }) => HttpResponse.json({ check_suites: params.sha === onGitHub.head ? onGitHub.suites : [] })),
+      http.get(`${NUMBERED}/commits/:sha/check-runs`, ({ params }) => HttpResponse.json({ check_runs: params.sha === onGitHub.head ? onGitHub.runs : [] })),
+      http.get(`${NUMBERED}/commits/:sha/statuses`, ({ params }) => HttpResponse.json(params.sha === onGitHub.head ? onGitHub.statuses : [])),
     );
     return onGitHub;
   }
@@ -967,7 +969,7 @@ describe('watch automations', () => {
     const { projectId, searchId, automations, send, work, runs, submitted } = await watching(['bradleat']);
     let published = [release('inKibra/pantry', 'v1.0.0')];
     let checks = 0;
-    network.use(http.get(`${API}/repos/inKibra/pantry/releases`, () => { checks += 1; return HttpResponse.json(published); }));
+    network.use(http.get(`${NUMBERED}/releases`, () => { checks += 1; return HttpResponse.json(published); }));
     automationValue(await automations.create({ projectId, draft: {
       name: 'Releases', enabled: true, trigger: { kind: 'watch', repository: 'inKibra/pantry', on: 'release', every: 'hourly' },
       conditions: [{ kind: 'prerelease', prerelease: false }], action: { kind: 'messageWorkspace', workspaceId: searchId, instruction: 'Upgrade to {{release.tag}}.' },
@@ -1025,14 +1027,15 @@ describe('watch automations', () => {
     const { projectId, automations, work, runs } = await watching(['bradleat']);
     let upstreamChecks = 0;
     network.use(
-      http.get(`${API}/repos/inKibra/pantry`, () => HttpResponse.json({ fork: true, parent: { full_name: 'upstream-org/pantry' } })),
+      http.get(NUMBERED, () => HttpResponse.json({ fork: true, parent: { full_name: 'upstream-org/pantry' } })),
       http.get(`${API}/repos/upstream-org/pantry/releases`, () => { upstreamChecks += 1; return HttpResponse.json([]); }),
     );
     automationValue(await automations.create({ projectId, draft: {
       name: 'Upstream releases', enabled: true, trigger: { kind: 'watch', repository: null, on: 'release', every: 'daily' },
       conditions: [{ kind: 'tag', mode: 'oneOf', values: ['v*'] }], action: { kind: 'messageProjectAgent', instruction: 'Merge {{release.tag}} of {{repository.full_name}}.' },
     }, by: brad }));
-    await vi.waitFor(async () => { await work(); expect(upstreamChecks).toBe(1); });
+    // The object's own alarm may check beside this one.
+    await vi.waitFor(async () => { await work(); expect(upstreamChecks).toBeGreaterThan(0); });
     const body = JSON.stringify({ action: 'published', sender: { login: 'maintainer' }, release: release('upstream-org/pantry', 'v2.0.0'), repository: { full_name: 'upstream-org/pantry', html_url: 'https://github.com/upstream-org/pantry' }, installation: { id: 91 } });
     expect((await SELF.fetch(`${env.ACCOUNT_URL}/github/webhook`, { method: 'POST', body, headers: { 'content-type': 'application/json', 'x-github-event': 'release', 'x-github-delivery': crypto.randomUUID(), 'x-hub-signature-256': await signature(body) } })).status).toBe(202);
     expect((await runs()).map(run => [run.automationName, run.event])).toEqual([['Upstream releases', 'release.published']]);

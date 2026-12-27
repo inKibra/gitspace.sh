@@ -20,7 +20,7 @@ import { RuntimeBrowserCapturesArgumentsSchema, RuntimeBrowserCaptureArgumentsSc
 import type { ModelSelectionIntent } from '@gitspace/protocol-runtime/session-controls';
 import { z } from 'zod';
 import { AgentDefinitionContextDoc } from './subagent-state.js';
-import { ConversationLifecycleDoc, createConversationLifecycle, type ConversationLifecycle } from './conversation-lifecycle.js';
+import { ConversationLifecycleDoc, createConversationLifecycle, type ConversationLifecycle, type OthersWords } from './conversation-lifecycle.js';
 import type { WorkspacePhase } from '@gitspace/protocol-runtime/session-controls';
 import { MODEL_ROLE_LABELS, type ModelRoleSelector } from '@gitspace/protocol/inference';
 import { fitRequestImages, imageLimits, SUBAGENT_REQUEST_IMAGE_BYTES, SUBAGENT_REQUEST_IMAGES } from './inference/image-limits.js';
@@ -67,6 +67,7 @@ export type RuntimeHarnessOptions = {
    * starter by the request, else the request goes on as the conversation's turn. */
   admitInference(input: { conversationId: string; requestId: string; parentConversationId?: string; selection?: ModelSelectionIntent; starter?: RuntimeTurnStarter | null }): Promise<InferenceModelAdmission>;
   bindInferenceConversation(conversationId: string, signal: AbortSignal, submissionIds: readonly string[], requestIds: readonly string[], flags: { fastMode: boolean }): Promise<void>;
+  words?: OthersWords;
   /**
    * Fails the model request made under `signal` with `reason`. A hook cannot stop a request by throwing: pi reports the
    * error and sends the request anyway (a compaction hook's throw makes pi summarize the full prefix itself).
@@ -454,7 +455,7 @@ export async function createRuntimeHarness(options: RuntimeHarnessOptions) {
     const selected = child ? offered.filter(tool => child.tools.includes(tool.name === BROWSER_TOOL_NAME ? 'browser' : tool.name)) : offered;
     await conversation.configure({ model: { provider: model.provider, modelId: model.modelId }, tools: selected, modelTools: child ? null : codeOnly, extensions: child ? { add: [childExtension] } : { remove: [childExtension] } }, BACKGROUND_CONTEXT);
   };
-  const lifecycle = createConversationLifecycle({ harness, storage: options.storage, admitInference: options.admitInference, configureModel, report: error => options.onReport(error, 'conversation'), mcpCallTask });
+  const lifecycle = createConversationLifecycle({ harness, storage: options.storage, admitInference: options.admitInference, configureModel, report: error => options.onReport(error, 'conversation'), mcpCallTask, words: options.words });
   lifecycleReady.resolve(lifecycle);
   await harness.commit(async tx => {
     const workspace = await tx.doc(WorkspaceDoc);

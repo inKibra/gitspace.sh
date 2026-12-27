@@ -2,7 +2,7 @@ import { createServer } from 'node:net';
 import { existsSync } from 'node:fs';
 import { chmod, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { DaemonRequestSchema, ProcessIdentitySchema, SHUTDOWN_DEADLINE_MS, SupervisorRequestError } from './protocol.js';
+import { DaemonRequestSchema, ProcessIdentitySchema, SHUTDOWN_DEADLINE_MS, SIGN_IN_SOCKET_ENV, SupervisorRequestError } from './protocol.js';
 import { getDaemonRuntimeDir, processIdentity, sameProcess } from './process-identity.js';
 import { ProcessSupervisor } from './supervisor.js';
 import { BROKER_RECORD } from './reconcile.js';
@@ -37,7 +37,7 @@ export async function startDaemonBrokerFromEnvironment(): Promise<void> {
   await writeFile(join(root, BROKER_RECORD), JSON.stringify({ project: resolve(project) }), { mode: 0o600 });
   const socketPath = join(root, 'broker.sock');
   await rm(socketPath, { force: true });
-  const supervisor = new ProcessSupervisor(root);
+  const supervisor = new ProcessSupervisor(root, process.env[SIGN_IN_SOCKET_ENV]);
   await supervisor.recover();
   let lastRequestAt = Date.now();
   let stopping: Promise<Error | null> | undefined;

@@ -4,13 +4,14 @@
 // lifecycle tool, each once, and the attachment's setup steps show those runs.
 import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { signRpcRequest, STEP_UP_HEADER } from '@gitspace/protocol';
-import { applyMachineProfiles, machineProfileHash, type LifecycleActor } from '@gitspace/protocol-environment';
+import { applyMachineProfiles, executionHash, machineProfileHash, type LifecycleActor, type LifecycleExecution } from '@gitspace/protocol-environment';
 import { RuntimeAttachmentSchema, RuntimeLifecycleDispatchArgumentsSchema, type RuntimeCacheObservation, type RuntimeToolDispatch } from '@gitspace/protocol-runtime';
 import { RuntimeHeartbeatInputSchema } from '@gitspace/protocol-runtime/machine-controls';
 import { procedureStepUp } from '@gitspace/protocol/teams';
 import { parse, stringify } from 'devalue';
 import { expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { readWorkspaceReport } from '../src/workspace-metadata.js';
 import { actAs } from './principals.js';
 import { browser, recoveryProof, type TestBrowser } from './fixtures/passkeys.js';
 
@@ -42,7 +43,7 @@ async function machine(id: string, owner: string | null): Promise<void> {
 }
 const checkpoint = { checkpointRef: 'refs/gitspace/checkpoints', headCommit: '1'.repeat(40), branch: 'review', indexCommit: '2'.repeat(40), trackedWorktreeCommit: '3'.repeat(40), worktreeCommit: '4'.repeat(40), indexTree: '5'.repeat(40), worktreeTree: '6'.repeat(40) };
 
-type SetupPhase = 'machine/prepare' | 'checks';
+type SetupPhase = 'machine/prepare' | 'checks' | 'workspace/materialize';
 interface ParkedWorkspace {
   runIdOf(phase: SetupPhase): string;
   /** The lifecycle runs the machine was sent, as run id and phase. */
@@ -57,13 +58,20 @@ interface ParkedWorkspace {
   runs(): Promise<string[][]>;
   /** A pass of `SpaceAuthority.runParkedSetup` for the machine. */
   runParked(): Promise<void>;
+  /** The machine's report of its setup as it saw it, as `runtime.heartbeat` takes it. */
+  heartbeat(): Promise<void>;
+  /** The setup's open items, as the workspace's report has them: the scripts each waits for. */
+  waits(): Promise<(string | null)[][]>;
+  /** Approves the script as an engineer would on the Environment page. */
+  approve(executionHash: string, scope: 'project' | 'workspace'): Promise<void>;
+  projectId: string;
 }
 
 /** A workspace of a project whose revision names `profileId`, attached to `machineId`, whose setup parked
  * `machine/prepare` and `checks` waiting for approval. Its machine's lifecycle tool claims each run it is sent on the
  * attachment, as the machine's own setup did. `holder`: who holds the workspace, which a personal machine's owner does
  * for anything to start on it. */
-async function parkedWorkspace(machineId: string, profileId: string, holder: string | null = null): Promise<ParkedWorkspace> {
+async function parkedWorkspace(machineId: string, profileId: string, holder: string | null = null, script: LifecycleExecution | null = null): Promise<ParkedWorkspace> {
   const projectId = `project-${crypto.randomUUID()}`;
   const workspaceId = `space-${crypto.randomUUID()}`;
   const identity = { projectId, workspaceId };
@@ -84,13 +92,13 @@ async function parkedWorkspace(machineId: string, profileId: string, holder: str
   await authority.saveEnvironmentRevision({ expected: null, snapshot: { instructions: '# Bakery', profiles: [profileId], browser: { origins: [] } }, summary: 'Bakery', by: env.ACCOUNT_ID, via: null });
   const space = env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${workspaceId}`);
   await space.runtimeSnapshot(identity);
-  const executions = await applyMachineProfiles([], await catalog().projectMachineProfiles([profileId]));
+  const executions = [...await applyMachineProfiles([], await catalog().projectMachineProfiles([profileId])), ...script ? [script] : []];
   const attachmentId = crypto.randomUUID();
   const runIdOf = (phase: SetupPhase) => `attachment:${attachmentId}:1:${phase}`;
   const machineActor: LifecycleActor = { actorId: machineId, machineId, kind: 'machine', lifecycleControl: false, attachment: { attachmentId, generation: 1 } };
   await space.mutateLifecycleState(identity, { op: 'configure', bundleJson: JSON.stringify({ version: 1, profiles: { base: {} } }), executions }, machineActor);
   const waiting = (phase: SetupPhase): RuntimeCacheObservation['setup'][number] => ({ phase, state: 'waiting-for-approval', runId: runIdOf(phase), error: 'not approved for this machine' });
-  const cache: RuntimeCacheObservation = { state: 'live', platform: 'darwin', lastSyncAt: null, unsent: 0, syncProblem: null, setup: [waiting('machine/prepare'), waiting('checks')] };
+  const cache: RuntimeCacheObservation = { state: 'live', platform: 'darwin', lastSyncAt: null, unsent: 0, syncProblem: null, setup: script ? [waiting('workspace/materialize')] : [waiting('machine/prepare'), waiting('checks')] };
   const attachment = RuntimeAttachmentSchema.parse({ ...identity, attachmentId, machineId, generation: 1, state: 'ready', checkout: { kind: 'shared', branch: 'review' }, capabilities: [], updatedAt: new Date().toISOString(), online: true, cache });
   await catalog().attachMachineWorkspace(machineId, identity);
   const dispatched: RuntimeToolDispatch[] = [];
@@ -125,6 +133,10 @@ async function parkedWorkspace(machineId: string, profileId: string, holder: str
     }),
     runs: async () => (await space.getLifecycleState(identity)).runs.filter((run) => run.id.startsWith(`attachment:${attachmentId}:`)).map((run) => [run.id, run.status]),
     runParked: () => space.runParkedSetup({ ...identity, machineId }),
+    heartbeat: async () => { await space.runtimeHeartbeat({ ...identity, machineId, attachmentId, generation: 1, executionObservation: { activeExecutions: 0, observedAt: new Date().toISOString() }, cache }); },
+    waits: () => runInDurableObject(space, async (_instance, state) => (readWorkspaceReport(state.storage)?.waiting.items ?? []).flatMap((item) => item.kind === 'lifecycle-approval' && item.machineId === machineId ? [item.scripts.map(({ fileName }) => fileName)] : [])),
+    approve: async (executionHash, scope) => { await space.mutateLifecycleState(identity, { op: 'approval', scope, executionHash, approved: true }, { actorId: 'p-engineer', machineId: 'browser', kind: 'browser', lifecycleControl: true }); },
+    projectId,
   };
 }
 
@@ -176,4 +188,24 @@ it('an Admin\'s approval of a profile version for team machines runs the setup a
   const parked = await parkedWorkspace(machineId, saved.id);
   const approve = { id: saved.id, hash: await machineProfileHash(content(name)) };
   await runsParkedSetupOnce(parked, () => confirmed(admin, 'machine.profiles.approveForTeam', approve));
+});
+
+it('a setup that waits for a script says so, and the script\'s approval lets it go on, once', async () => {
+  const admin = await caller('admin'), name = `Printer ${crypto.randomUUID().slice(0, 6)}`;
+  const saved = await catalog().saveMachineProfile({ name, summary: '', image: null, note: '', ...content(name) }, admin.principalId, admin.principalId);
+  const machineId = `bakery-node-${saved.id}`, command = '#!/bin/bash\necho ready\n', hash = await executionHash({ kind: 'script', command });
+  await machine(machineId, null);
+  const parked = await parkedWorkspace(machineId, saved.id, null, { id: 'workspace/materialize/10-printer.sh', kind: 'script', label: '10-printer.sh', hash, command, content: command, phase: 'workspace/materialize', fileName: '10-printer.sh' });
+  await parked.heartbeat();
+  await vi.waitFor(async () => expect(await parked.waits()).toEqual([['10-printer.sh']]));
+  // Nothing runs before somebody approves it, however often the machine reports.
+  await parked.heartbeat();
+  expect(parked.sent()).toEqual([]);
+  await parked.approve(hash, 'project');
+  await vi.waitFor(() => expect(parked.sent()).toEqual([[parked.runIdOf('workspace/materialize'), 'workspace/materialize']]));
+  await vi.waitFor(async () => expect(await parked.waits()).toEqual([]));
+  await parked.heartbeat();
+  await parked.finish(parked.runIdOf('workspace/materialize'));
+  await vi.waitFor(async () => expect(await parked.steps()).toEqual([['workspace/materialize', 'succeeded']]));
+  expect(parked.sent()).toHaveLength(1);
 });

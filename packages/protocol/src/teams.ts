@@ -733,6 +733,15 @@ export const PROCEDURE_POLICY = {
   'slack.link.remove': personal,
   // The assistant answers as its asker: each tool it calls meets that call's own policy.
   'assistant.ask': personal,
+  // One's own chat with GitSpace: whoever calls gets their own, and a pressed suggestion meets its own call's policy.
+  'assistant.chat.read': personal,
+  'assistant.chat.search': personal,
+  'assistant.chat.ask': personal,
+  'assistant.chat.follow': personal,
+  'assistant.chat.do': personal,
+  'assistant.chat.started': personal,
+  'assistant.chat.delete': personal,
+  'assistant.chat.clear': personal,
   // A team connection's grant, or the caller's own connection's (`scope: 'personal'`), which takes only being in the
   // project (`procedurePolicyFor`).
   'mcp.grants.list': visible,
@@ -771,6 +780,8 @@ export const PROCEDURE_POLICY = {
   'spaceApi.disable': enable,
   'spaceApi.test': propose,
   'spaceApi.call': visible,
+  // The call it makes meets that call's own policy.
+  'spaceApi.act': visible,
   'spaceApi.resetChannel': enable,
   'spaceApi.mintOidcToken': enable,
   'spaceApi.rotateOidcKeys': enable,
@@ -861,6 +872,8 @@ export const PROCEDURE_POLICY = {
   'project.restore': settings,
   'project.setBaseBranch': settings,
   'project.setRepository': settings,
+  'project.repositoryChange': visible,
+  'project.withdrawRepositoryChange': settings,
   'project.updateBase': settings,
   'project.resetBase': settings,
   'project.seed': settings,
@@ -950,6 +963,8 @@ export const PROCEDURE_POLICY = {
   'people.signInLink': { account: 'account.team' },
   // Anyone cuts off their own; another person's takes the vault's `whyRevokeCredential`.
   'people.cutOff': personal,
+  'people.news': { account: 'account.team' },
+  'people.clearNews': { account: 'account.team' },
   // Owners and Admins create bots and manage every bot (`whyManageBot`, Q-B9).
   'bots.create': { account: 'account.bots' },
   'bots.update': { account: 'account.bots' },
@@ -973,6 +988,7 @@ export const PROCEDURE_POLICY = {
   'projects.members.setRole': visible,
   'projects.members.remove': visible,
   'projects.members.join': { account: 'account.team' },
+  'projects.members.followGitHub': visible,
   'projectRoles.list': view,
   'projectRoles.create': { account: 'account.roles' },
   'projectRoles.update': { account: 'account.roles' },
@@ -981,6 +997,18 @@ export const PROCEDURE_POLICY = {
   'team.domains.list': view,
   'team.domains.add': { account: 'account.team' },
   'team.domains.remove': { account: 'account.team' },
+  'team.join.get': { account: 'account.team' },
+  'team.join.preview': { account: 'account.team' },
+  'team.join.set': { account: 'account.team' },
+  'team.join.keepPeople': { account: 'account.team' },
+  'team.join.waiting': { account: 'account.team' },
+  'team.join.admit': { account: 'account.team' },
+  'team.join.letBack': { account: 'account.owners' },
+  'team.join.settle': { account: 'account.team' },
+  'team.repositories.list': { account: 'account.team' },
+  'team.repositories.confirm': { account: 'account.team' },
+  'team.repositories.preview': { account: 'account.team' },
+  'team.repositories.decide': { account: 'account.team' },
   // An Owner invitation, its resend and its revocation need an Owner: the vault applies `account.owners`.
   'invites.list': { account: 'account.team' },
   'invites.create': { account: 'account.team' },
@@ -1245,6 +1273,7 @@ export const PROCEDURE_STEP_UP = {
   'invites.resend': 'team.invite.create',
   'people.signInLink': 'team.sign-in-link.create',
   'people.cutOff': 'team.device.lost',
+  'team.join.set': 'team.github-join.set',
 } as const satisfies Partial<Record<GitSpaceProcedurePath, StepUpPurpose>>;
 
 /** One call's step-up: the action its proof names, the project it changes (none for a team secret), and the change in
@@ -1277,6 +1306,7 @@ const StepUpRevokeCredentialInput = z.object({ principalId: z.string().min(1), k
 const StepUpSignInLinkInput = z.object({ principalId: z.string().min(1), invite: z.string().min(1) });
 const CutOffIds = z.array(z.string().min(1));
 const StepUpCutOffInput = z.object({ principalId: z.string().min(1), devices: CutOffIds, passkeys: CutOffIds, mcpClients: CutOffIds, machines: CutOffIds, chromes: CutOffIds });
+const StepUpJoinInput = z.object({ organizationId: z.number().int().positive(), on: z.boolean(), writers: z.boolean() });
 const StepUpInviteCreateInput = z.object({ email: z.string().min(1), accountRole: z.enum(['owner', 'admin', 'member']), invite: z.string().min(1).optional() });
 const StepUpInviteResendInput = z.object({ inviteId: z.string().min(1), invite: z.string().min(1).optional() });
 const STEP_UP_PATHS: Readonly<Record<string, StepUpPurpose>> = PROCEDURE_STEP_UP;
@@ -1327,6 +1357,14 @@ export function procedureStepUp(path: string, input: unknown): ProcedureStepUp |
     const { principalId, ...cut } = parsed.data;
     const count = CUT_OFF_KINDS.reduce((sum, kind) => sum + cut[kind].length, 0);
     return { action: { purpose, targets: [principalId, cutOffDigest(cut)] }, projectId: null, change: () => `Cut off ${count} ${count === 1 ? 'thing' : 'things'} of ${principalId}’s` };
+  }
+  if (path === 'team.join.set') {
+    const parsed = StepUpJoinInput.safeParse(input);
+    if (!parsed.success) return refused;
+    const { organizationId, on, writers } = parsed.data;
+    // Stopping it takes no passkey: nobody gets in because of it.
+    if (!on) return null;
+    return { action: { purpose, targets: [String(organizationId), writers ? 'writers' : 'everyone'] }, projectId: null, change: () => `Let ${writers ? 'people who can write' : 'people'} in the GitHub organization ${organizationId} join` };
   }
   if (path === 'invites.create') {
     const parsed = StepUpInviteCreateInput.safeParse(input);
@@ -1413,7 +1451,7 @@ export function procedureStepUp(path: string, input: unknown): ProcedureStepUp |
     const subject = projectId === null ? () => `team secret ${name}` : (project: string) => `${project}'s secret ${name}`;
     return {
       action: { purpose, targets: projectId === null ? ['team', name] : ['project', projectId, name] }, projectId,
-      change: (project) => change.kind === 'rule' ? `Change the rule for ${subject(project)}` : `${change.forbidden ? 'Forbid' : 'Allow'} the cleared shell for ${subject(project)}`,
+      change: (project) => change.kind === 'rule' ? `Change the rule for ${subject(project)}` : `${change.forbidden ? 'Forbid' : 'Allow'} unlocking ${subject(project)}`,
     };
   }
   if (path === 'project.resetBase') {

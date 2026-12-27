@@ -7,7 +7,7 @@ import { InboxSourcesContext, useWaitingSummary } from '../inbox/index.js';
 import { blocks } from '../sidebar/graph.js';
 import { GroupHeading, HeadTag, LabelText, PhaseTag, PrChips, StackCaption, StackMarker } from '../sidebar/parts.js';
 import type { LinkedPullRequest } from '../sidebar/project-graph.js';
-import { matches, STATE_LABEL, type RowGroup, type RowItem, type Run, type SidebarFilter, type SidebarGroupBy } from '../sidebar/rows.js';
+import { agentLine, matches, STATE_LABEL, type RowGroup, type RowItem, type Run, type SidebarFilter, type SidebarGroupBy } from '../sidebar/rows.js';
 import { stackPosition } from '../sidebar/StackChain.js';
 import { boardColumns, type BoardProject } from './columns.js';
 import { HandleChips, useHandle } from '../handle.js';
@@ -45,8 +45,8 @@ function WaitingLine({ workspaceId }: { workspaceId: string }) {
 
 /** A workspace's card: its tile, its goal (its name until the workspace reports one) and under it the workspace, phase,
  * pull request, requirements met and plan step; its place in a stack and its planning labels; its status and its
- * agent's last message; and one line of what it waits on (`waiting`), not outside the account, where the Inbox has no
- * sources. A stacked card shown in its head's column says where its own state is. */
+ * agent's last message, or what it left running (`agentLine`); and one line of what it waits on (`waiting`), not outside
+ * the account, where the Inbox has no sources. A stacked card shown in its head's column says where its own state is. */
 function WorkspaceCard({ item, items, pulls, column, waiting, selected, dimmed, onOpen, onDragStart, dragging }: {
   item: RowItem; items: readonly RowItem[]; pulls: readonly LinkedPullRequest[]; column: RowGroup; waiting: boolean; selected: boolean; dimmed: boolean; onOpen(item: RowItem): void;
   onDragStart: ((item: RowItem, event: ReactPointerEvent<HTMLElement>) => void) | null; dragging: boolean;
@@ -59,7 +59,7 @@ function WorkspaceCard({ item, items, pulls, column, waiting, selected, dimmed, 
   const goal = item.summary?.goal ?? null;
   const elsewhere = !column.holds(item);
   const color = item.summary ? workspaceStatusColor(item.summary) : 'dim';
-  const preview = item.summary?.closedAt ? null : item.summary?.preview ?? null;
+  const preview = agentLine(item.summary);
   // Its holders show where the account gives the handle.
   const handled = useHandle() !== null;
   return <article data-card={item.id} aria-label={item.name} aria-current={selected || undefined} onPointerDown={onDragStart ? (event) => onDragStart(item, event) : undefined}
