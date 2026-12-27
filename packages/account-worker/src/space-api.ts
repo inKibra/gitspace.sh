@@ -28,12 +28,16 @@ import {
   type SpaceApiSelfAction,
   type SpaceApiView,
 } from '@gitspace/protocol/codemode-unit';
+import type { AccountRole } from '@gitspace/protocol/teams';
 import { CodemodeStateStore, executeCodemodeUnit, type CodemodeHostServices } from './codemode-host.js';
 import { createManagedKey, ManagedKeySchema, verifyingKeys, type ManagedJwks, type ManagedKey } from './service-tokens.js';
 
 const SPACE_API_UNIT_ID = 'space-api';
 export const SPACE_API_OIDC_DEFAULT_TTL_S = 15 * 60;
 export const SPACE_API_OIDC_MAX_TTL_S = 60 * 60;
+/** A timer whose run failed is tried again: after a minute at the soonest, an hour at the latest. */
+const TIMER_RETRY_MIN_MS = 60_000;
+const TIMER_RETRY_MAX_MS = 60 * 60_000;
 
 type SpaceApiMetaRow = {
   id: number;
@@ -80,6 +84,17 @@ export interface SpaceApiInvokeRequest {
   readonly caller?:
     | { readonly kind: 'person'; readonly subject: string }
     | VerifiedOidcCaller;
+  /** The person behind a `person` caller, which the script never sees: what a route does with the agent, they must be
+   * allowed to do themselves. */
+  readonly asker?: SpaceApiAsker;
+}
+
+/** A person who calls a route. `prompts`, `administers`: what the device they call with may do. */
+export interface SpaceApiAsker {
+  readonly principalId: string;
+  readonly accountRole: AccountRole;
+  readonly prompts: boolean;
+  readonly administers: boolean;
 }
 
 export interface SpaceApiInvokeResult {
@@ -90,7 +105,7 @@ export interface SpaceApiInvokeResult {
   readonly receipt: CodemodeStepReceipt;
   /** Populated only when the handler returned an allowed self-action that cleared the 4-layer host loop guard. */
   readonly action?: SpaceApiSelfAction;
-  /** Populated when the handler requested a self-action that was blocked by capability grant or loop guard. */
+  /** Populated when the handler requested a self-action that was blocked by capability grant, by what its caller may do, or by loop guard. */
   readonly actionBlockedReason?: string;
   readonly channel?: string;
 }
@@ -592,7 +607,8 @@ export class SpaceApiController {
 
   // ── Live authenticated HTTP invocation (`onRequest`) ──
 
-  async handleRequest(input: { request: SpaceApiInvokeRequest; services: CodemodeHostServices }): Promise<SpaceApiInvokeResult> {
+  /** `refuses`: why whoever calls may not have the workspace do what the route returned, or null. */
+  async handleRequest(input: { request: SpaceApiInvokeRequest; services: CodemodeHostServices; refuses?: (action: SpaceApiSelfAction) => Promise<string | null> }): Promise<SpaceApiInvokeResult> {
     const now = Date.now();
     const current = this.view();
     const channel = (input.request.channel ?? 'default').slice(0, CODEMODE_CHANNEL_MAX);
@@ -709,7 +725,7 @@ export class SpaceApiController {
     let permittedAction: SpaceApiSelfAction | undefined;
     let actionBlockedReason: string | undefined;
     if (parsed.data.action) {
-      const permError = codemodeActionPermitted(parsed.data.action, current.active.allow);
+      const permError = codemodeActionPermitted(parsed.data.action, current.active.allow) ?? await input.refuses?.(parsed.data.action) ?? null;
       if (permError !== null) {
         actionBlockedReason = permError;
         summary = `${summary} · self-wake denied: ${permError}`.slice(0, 400);
@@ -754,7 +770,8 @@ export class SpaceApiController {
       status: parsed.data.status,
       headers: {
         ...(parsed.data.headers ?? {}),
-        ...(actionBlockedReason ? { 'x-gitspace-loop-guard': actionBlockedReason.slice(0, 200) } : {}),
+        // A header holds plain letters only; a refusal names people and workspaces.
+        ...(actionBlockedReason ? { 'x-gitspace-loop-guard': actionBlockedReason.slice(0, 200).replace(/[^\x20-\x7e]/gu, '?') } : {}),
       },
       body: (parsed.data.response ?? null) as CodemodeJson,
       summary,
@@ -777,7 +794,9 @@ export class SpaceApiController {
     const due = this.store.dueTimers(now, SPACE_API_UNIT_ID);
     const receipts: CodemodeStepReceipt[] = [];
     for (const timer of due) {
-      this.store.deleteTimer(SPACE_API_UNIT_ID, timer.channel, timer.key);
+      // Kept for another try before it runs, twice as far off as this one was: a run that fails, or is cut off, is not its last.
+      const again = Math.min(Math.max(2 * (now - timer.createdAt), TIMER_RETRY_MIN_MS), TIMER_RETRY_MAX_MS);
+      this.store.applyTimers(SPACE_API_UNIT_ID, timer.channel, [{ key: timer.key, delayMs: again, payload: timer.payload ?? undefined }], now);
       const priorState = this.store.getState(SPACE_API_UNIT_ID, timer.channel);
       const run = await executeCodemodeUnit({
         loader: this.loader,
@@ -794,14 +813,15 @@ export class SpaceApiController {
         services,
       });
       const finishedAt = Date.now();
-      if (!run.ok) {
+      const parsed = run.ok ? CodemodeApiStepResultSchema.safeParse(run.value ?? {}) : null;
+      if (!parsed?.success) {
         const receipt: CodemodeStepReceipt = {
           id: crypto.randomUUID(),
           unitId: SPACE_API_UNIT_ID,
           channel: timer.channel,
           trigger: `timer:${timer.key}`,
           outcome: 'failed',
-          summary: `Timer failed: ${run.error}`.slice(0, 400),
+          summary: `Timer failed: ${run.ok ? `invalid onTimer return value: ${parsed?.error?.issues[0]?.message ?? 'schema mismatch'}` : run.error}`.slice(0, 400),
           durationMs: run.durationMs,
           modelCalls: run.modelCalls,
           stateChanged: false,
@@ -815,14 +835,15 @@ export class SpaceApiController {
         receipts.push(receipt);
         continue;
       }
-      const parsed = CodemodeApiStepResultSchema.safeParse(run.value ?? {});
-      const data = parsed.success ? parsed.data : { status: 200 };
+      const { data } = parsed;
       const targetChannel = (data.channel ?? timer.channel).slice(0, CODEMODE_CHANNEL_MAX);
       const directives = [...(data.timer ? [data.timer] : []), ...(data.timers ?? [])];
       const summary = data.summary ?? `Timer ${timer.key} completed`;
       let stateChanged = false;
       let nextTimerKey: string | null = null;
       this.storage.transactionSync(() => {
+        // Set again meanwhile, by a call: that one stays.
+        if (this.store.getTimer(SPACE_API_UNIT_ID, timer.channel, timer.key)?.createdAt === now) this.store.deleteTimer(SPACE_API_UNIT_ID, timer.channel, timer.key);
         if (data.state !== undefined) {
           stateChanged = this.store.setState(SPACE_API_UNIT_ID, targetChannel, data.state, summary, finishedAt);
         }

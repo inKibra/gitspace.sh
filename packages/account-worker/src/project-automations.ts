@@ -1957,7 +1957,8 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
         : firing.trigger === 'webhook' ? `Webhook received (${firing.eventName}, ${firing.authKind}, delivery ${firing.deliveryId.slice(0, 16)})`
         : firing.trigger === 'board' ? `On the board: ${firing.workspace.name} ${firing.came}`
           : firing.replayedBy === null ? 'Delivery received' : `Run it by ${firing.replayedBy} on ${events.length > 1 ? `${events.length} events received from` : 'a delivery received'} ${utcLabel(firing.event.receivedAt)}`;
-    const today = this.count("SELECT COUNT(*) AS count FROM automation_runs WHERE automation_id=? AND created_at >= ? AND state != 'skipped'", automation.id, utcDay(now));
+    // A check ("Checked: …") has no target: one every few minutes leaves the day's runs to those that reach an agent.
+    const today = this.count("SELECT COUNT(*) AS count FROM automation_runs WHERE automation_id=? AND created_at >= ? AND state != 'skipped' AND NOT (state = 'finished' AND target_name = '')", automation.id, utcDay(now));
     const skippedFor = plan.ended === null && firing.trigger !== 'event' && firing.trigger !== 'webhook' && firing.trigger !== 'board' && this.activeRun(automation.id) ? 'Skipped: its previous run is still working'
       : plan.ended === null && today >= this.settings().dailyRunCap ? 'Skipped: daily run cap' : null;
     const ended: RunPlan['ended'] = plan.ended ?? (skippedFor === null ? null : { state: 'skipped', outcome: skippedFor });
@@ -1994,7 +1995,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     scheduledFor, now, ended === null ? null : now, plan.phase, ended?.skipReason ?? null,
     ended === null ? batch : null, event === null ? null : JSON.stringify(events), ended === null && batch !== null ? now + BATCH_QUIET_MS : null, whenBusy,
     ended === null && batch !== null && event?.event === 'check_suite' ? event.headSha : null);
-    if (ended?.state === 'failed') this.reportToNeedsYou(automation.id, { state: 'failed', runId: id, name: automation.name, outcome: ended.outcome });
+    if (ended !== null && ended.state !== 'skipped') this.reportToNeedsYou(automation.id, ended.state === 'failed' ? { state: 'failed', runId: id, name: automation.name, outcome: ended.outcome } : { state: 'finished', runId: id });
     this.ctx.storage.sql.exec(`
       DELETE FROM automation_runs WHERE automation_id=? AND state IN ('finished', 'skipped', 'failed')
         AND id NOT IN (SELECT id FROM automation_runs WHERE automation_id=? ORDER BY created_at DESC, rowid DESC LIMIT ?)
@@ -2680,7 +2681,10 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
 
     const targetChannel = step.channel ?? defaultChannel;
     const directives = [...(step.timer ? [step.timer] : []), ...(step.timers ?? [])];
-    const summary = step.summary ?? step.reason ?? (step.action ? `Codemode returned ${step.action.kind}` : directives.some(d => 'delayMs' in d) ? 'Debounced by codemode timer' : 'Skipped by codemode');
+    // An event's or the board's script decides whether to act on it. One on a clock, or run by a person, that keeps data
+    // and gives no reason for doing nothing did what it is for: it checked.
+    const kept = trigger !== 'github' && trigger !== 'board' && step.state !== undefined && step.reason === undefined;
+    const summary = step.summary ?? step.reason ?? (step.action ? `Codemode returned ${step.action.kind}` : directives.some(d => 'delayMs' in d) ? 'Debounced by codemode timer' : kept ? 'Kept its data' : 'Skipped by codemode');
 
     let stateChanged = false;
     let timerKey: string | null = null;
@@ -2709,6 +2713,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     }
 
     if (!step.action) {
+      if (kept && timerKey === null) return { ...failedPlan(`Checked: ${summary}`, 'finished'), checks, timeline };
       const label = timerKey ? `Debounced (${timerKey}): ${summary}` : `Skipped: ${summary}`;
       return { ...failedPlan(label, 'skipped'), checks, timeline: [...timeline, label] };
     }
@@ -2917,7 +2922,8 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
           syncResponse = step.response;
           const targetChannel = step.channel ?? input.channel;
           const directives = [...(step.timer ? [step.timer] : []), ...(step.timers ?? [])];
-          let summary = step.summary ?? step.reason ?? (step.action ? `Webhook codemode returned ${step.action.kind}` : directives.length > 0 ? 'Debounced by codemode timer' : 'Handled webhook');
+          const kept = step.state !== undefined && step.reason === undefined;
+          let summary = step.summary ?? step.reason ?? (step.action ? `Webhook codemode returned ${step.action.kind}` : directives.length > 0 ? 'Debounced by codemode timer' : kept ? 'Kept its data' : 'Handled webhook');
           let stateChanged = false;
           let timerKey: string | null = null;
           this.ctx.storage.transactionSync(() => {
@@ -2935,7 +2941,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
               modelCalls: result.modelCalls, stateChanged, timerKey, actionKind: null,
               branchNodeId: step.branchNodeId ?? null, calls: [...result.calls], at: finishedAt,
             });
-            plan = failedPlan(summary, 'skipped');
+            plan = kept && timerKey === null ? failedPlan(`Checked: ${summary}`, 'finished') : failedPlan(summary, 'skipped');
           } else {
             const guard = this.codemodeState.checkAndRecordWake(automation.id, targetChannel, {
               hopDepth: input.hopDepth,
@@ -3026,7 +3032,7 @@ function exceptionView(row: ExceptionRow): AutomationException {
   return { automationId: row.automation_id, workspaceId: row.workspace_id, phase: row.phase, enabled: row.enabled === 1, at: new Date(row.at).toISOString(), by: row.by };
 }
 
-/** A plan that does not run: skipped or failed with `outcome`. */
+/** A plan that does not run: skipped, failed, or done already, with `outcome`. */
 function failedPlan(outcome: string, state: 'finished' | 'skipped' | 'failed' = 'failed'): RunPlan {
   return { checks: [], ended: { state, outcome }, kind: 'message', workspaceId: null, phase: null, targetName: '', message: '', start: null, timeline: [], would: '', sendsTo: null };
 }

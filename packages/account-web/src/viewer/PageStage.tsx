@@ -1,6 +1,6 @@
 // A page at the width of a computer or a phone, whatever room the viewer has: laid out at that width and made smaller to
 // fit, so a computer's page shows as one beside the conversation too. The page scrolls in its own frame.
-import { useRef, type CSSProperties, type ReactNode, type Ref } from 'react';
+import { useRef, type CSSProperties, type ReactNode } from 'react';
 import { useBoxSize } from '../use-box-size.js';
 import type { PageWidth } from './ViewerFrame.js';
 
@@ -19,10 +19,4 @@ export function PageStage({ width, exact = false, children }: { width: PageWidth
       {children({ width: page, height: room ? room.height / scale : '100%', transform: `scale(${scale})`, transformOrigin: '0 0' }, scale)}
     </div>
   </div>;
-}
-
-/** An HTML document in a sealed frame: its scripts run, in an origin of their own, with no way to this page, its sign-in
- * or its storage. The only place the app gives HTML from a file a frame. */
-export function SealedPage({ html, title, style, className = '', frame, onLoad }: { html: string; title: string; style?: CSSProperties; className?: string; frame?: Ref<HTMLIFrameElement>; onLoad?(): void }) {
-  return <iframe ref={frame} title={title} sandbox="allow-scripts" srcDoc={html} onLoad={onLoad} style={style} className={`block border-0 ${className}`} />;
 }

@@ -1,7 +1,7 @@
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AUTOMATION_MAX_QUEUE_MS, type AutomationDraftInput, type AutomationMode } from '@gitspace/protocol/automations-contract';
-import { AUTOMATION_SHIP_REFUSAL } from '@gitspace/protocol/codemode-unit';
+import { AUTOMATION_SHIP_REFUSAL, CodemodeAllowSchema } from '@gitspace/protocol/codemode-unit';
 import { automationEvent } from '../src/automation-events.js';
 import { automationValue } from '../src/project-automations.js';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
@@ -397,5 +397,35 @@ describe('ProjectAutomationsDO', () => {
     await vi.waitFor(async () => expect(await open()).toEqual(failed(second, 'the lockfile is out of date', 2)));
     await end('finished', 'Triaged.');
     await vi.waitFor(async () => expect(await open()).toEqual([]));
+  });
+
+  it('says a script on a clock that keeps data has checked: that settles its failure, and leaves the day\'s runs to those that reach an agent', async () => {
+    const { projectId, automations } = await project();
+    await automations.updateSettings({ projectId, settings: { concurrency: 2, dailyRunCap: 1, trusted: [] } });
+    const script = (name: string, manual: string): AutomationDraftInput => ({
+      name, trigger: { kind: 'schedule', cron: '*/5 * * * *' }, conditions: [], enabled: true,
+      action: { kind: 'codemode', allow: CodemodeAllowSchema.parse({ models: 'none', workspaces: 'wake' }), code: `export async function onEvent(event, state = {}) {
+        if (event.kind === 'manual') { ${manual} }
+        const checks = (state.checks ?? 0) + 1;
+        return { state: { checks }, summary: checks + ' ovens are fine' };
+      }` },
+    });
+    const ovens = automationValue(await automations.create({ projectId, draft: script('Oven checks', 'throw new Error("The gateway did not answer");'), by: brad }));
+    const lights = automationValue(await automations.create({ projectId, draft: script('Light checks', 'return { action: { kind: "messageProjectAgent", instruction: "Look at the lights." } };'), by: brad }));
+    const open = async () => (await env.CREDENTIALS.getByName(env.ACCOUNT_ID).openAttention()).filter(row => row.kind === 'automation' && row.projectId === projectId);
+    expect(automationValue(await automations.runNow({ projectId, automationId: ovens.id, requestedBy: 'Brad' }))).toMatchObject({ state: 'failed' });
+    await vi.waitFor(async () => expect(await open()).toHaveLength(1));
+    for (const minutes of [5, 10]) {
+      vi.setSystemTime(midnight + HOUR + minutes * MINUTE);
+      expect(await runDurableObjectAlarm(automations)).toBe(true);
+    }
+    expect(automationValue(await automations.runs({ projectId, automationId: ovens.id }))).toMatchObject([
+      { trigger: 'schedule', state: 'finished', outcome: 'Checked: 2 ovens are fine' }, { state: 'finished', outcome: 'Checked: 1 ovens are fine' }, { trigger: 'manual', state: 'failed' },
+    ]);
+    await vi.waitFor(async () => expect(await open()).toEqual([]));
+    await runInDurableObject(automations, async (instance) => {
+      expect(await instance.codemodeChannels({ projectId, automationId: ovens.id })).toMatchObject([{ channel: 'default', state: { checks: 2 }, updatedAt: midnight + HOUR + 10 * MINUTE }]);
+    });
+    expect(automationValue(await automations.runNow({ projectId, automationId: lights.id, requestedBy: 'Brad' }))).toMatchObject({ state: 'queued' });
   });
 });
