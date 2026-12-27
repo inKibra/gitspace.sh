@@ -6,7 +6,8 @@ import { useHeldActions } from '../inbox/held.js';
 import { HandleChips, useHandle } from '../handle.js';
 import { LabelText, PrChips, StackMarker } from '../sidebar/parts.js';
 import type { StackPosition } from '../sidebar/StackChain.js';
-import { sinceText, type Work, type WorkChip } from './work.js';
+import { pullSays, sinceText, type Work, type WorkChip } from './work.js';
+import { WorkPicture } from './WorkPicture.js';
 
 const TONE: Record<WorkChip['tone'], string | null> = { question: badgeColors.orange, approval: badgeColors.violet, review: badgeColors.blue, stuck: badgeColors.red, running: badgeColors.green, still: null };
 
@@ -47,7 +48,8 @@ function CardActs({ work, onAct }: { work: Work; onAct(): void }) {
  * small, its name, its project (`project` null: one is picked) and who holds it.
  */
 export function WorkCard({ work, now, project, stack, menu, volume, lifted, kin, onAct }: { work: Work; now: number; project: string | null; stack: StackLine | null; menu: ReactNode; volume: ReactNode; lifted: boolean; kin: boolean; onAct(): void }) {
-  const { item, state } = work, goal = item.summary?.goal ?? null, handled = useHandle() !== null, needs = state === 'needs', step = goal?.step ?? null;
+  const { item, state } = work, goal = item.summary?.goal ?? null, handled = useHandle() !== null, needs = state === 'needs', step = goal?.step ?? null, todo = item.summary?.work?.todo ?? null, picture = item.summary?.picture ?? null;
+  const says = work.pulls[0] ? pullSays(work.pulls[0], item.summary?.pulls ?? []) : [];
   return <div className={`flex min-w-0 flex-col rounded-[14px] border px-3.5 pb-2.5 pt-3 transition-[border-color,opacity] duration-150 ${needs ? 'border-foreground/20 bg-card shadow-[0_8px_20px_-14px_rgba(0,0,0,0.35)]' : state === 'running' ? 'border-border bg-card' : 'border-border'} ${kin ? 'border-dashed border-foreground/45' : 'hover:border-foreground/35'} ${lifted ? 'opacity-30' : ''}`}>
     <div className="mb-2 flex min-w-0 items-center gap-2">
       <StateChip chip={work.chip} />
@@ -59,10 +61,15 @@ export function WorkCard({ work, now, project, stack, menu, volume, lifted, kin,
     {needs ? <div className="mt-2.5"><CardActs work={work} onAct={onAct} /></div> : null}
     {work.note ? <p data-workspace-preview="" className={`mt-1.5 line-clamp-3 text-[13.5px] leading-[1.42] ${state === 'running' ? 'text-foreground/90' : 'text-muted-foreground'}`}>{work.note}</p> : null}
     {needs && work.title !== work.says ? <p className="mt-3 line-clamp-2 border-t border-border pt-2 text-[13.5px] font-medium leading-[1.36] text-foreground">{work.title}</p> : null}
+    {picture ? <WorkPicture spaceId={item.id} picture={picture} /> : null}
+    {todo && todo.done < todo.total ? <div className="mt-2.5 flex min-w-0 items-center gap-2 text-[12px] text-muted-foreground" title={todo.next ? `Next: ${todo.next}` : undefined}>
+      <span aria-hidden className="h-1 w-14 shrink-0 overflow-hidden rounded-full bg-muted"><span className={`block h-full rounded-full ${state === 'running' ? 'bg-emerald-500' : 'bg-foreground/45'}`} style={{ width: `${todo.done / todo.total * 100}%` }} /></span>
+      <span className="shrink-0 tabular-nums">{todo.done} of {todo.total} done</span>{todo.next && state !== 'running' ? <span className="min-w-0 truncate">next: {todo.next}</span> : null}
+    </div> : null}
     {step ? <p className="mt-2 text-[12.5px] leading-[1.4] text-muted-foreground"><span className="font-semibold text-foreground">Step {step.index} of {step.count}</span> {step.title}</p> : null}
     <div className="mt-2 flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] text-muted-foreground empty:hidden">
-      <PrChips pulls={work.pulls} />
-      {goal?.total ? <span className="inline-flex shrink-0 items-center gap-1 tabular-nums" title="Requirements accepted"><CheckDone01 width={11} height={11} strokeWidth={1.75} />{goal.met} of {goal.total}</span> : null}
+      <PrChips pulls={work.pulls} />{says.map(({ text, bad }) => <span key={text} className={bad ? 'font-medium text-destructive' : ''}>{text}</span>)}
+      {goal?.total ? <span className="inline-flex shrink-0 items-center gap-1 tabular-nums" title="Requirements accepted"><CheckDone01 width={11} height={11} strokeWidth={1.75} />{goal.met} of {goal.total}{goal.ready ? `, ${goal.ready} ready` : ''}</span> : null}
       {stack ? <><StackMarker position={stack.position} ahead={stack.ahead} /><LabelText waits={stack.waits} blocks={stack.blocks} /></> : null}
     </div>
     {stack?.text ? <p className="mt-1.5 flex min-w-0 items-center gap-1.5 text-[12px] text-muted-foreground"><LayersThree01 width={13} height={13} strokeWidth={1.75} className="shrink-0" /><span className="truncate">{stack.text}</span></p> : null}

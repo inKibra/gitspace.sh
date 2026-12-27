@@ -486,6 +486,19 @@ it('says of a browser and a sign-in what they want in a sentence, and of a failu
   expect(one({ ...base, kind: 'failed', title: '400: {"message":"The key has reached its limit.","code":400}' })).toMatchObject({ kind: 'stuck', title: 'The key has reached its limit.' });
 });
 
+it('has a line of its own for a sign-in and for what a running script asks, also in a workspace put off', () => {
+  const at = { projectId: 'crumb', since: minutesAgo(1), updatedAt: minutesAgo(1), count: 1 }, expiresAt = new Date(NOW + 600_000).toISOString();
+  const signIn = { person: { principalId: 'principal-me', name: 'Me' }, workspaceId: 'a', workspace: 'Menu', machine: 'Studio', conversationId: 'main', terminal: null, expiresAt, signsIn: true,
+    ask: { id: '00000000-0000-4000-8000-000000000001', site: 'dash.cloudflare.example', way: 'address' as const, program: 'wrangler', command: 'npx wrangler login', why: null, opened: false } };
+  const scriptPrompt = { runId: 'run', step: 0, script: 'aws-login', n: 1, prompt: 'AWS_CODE', label: 'The code from your phone', kind: 'code' as const, workspaceId: 'a', workspace: 'Menu', url: 'https://riverbend.example/secure-input/made-up/prompt', expiresAt };
+  const items = [{ ...at, id: 'one', kind: 'sign-in' as const, signIn }, { ...at, id: 'two', kind: 'script-prompt' as const, scriptPrompt }, { ...at, id: 'theirs', kind: 'sign-in' as const, signIn: { ...signIn, ask: null } }];
+  const { lines } = inbox(sources([], { viewer: 'principal-me', waits: { requests: [], later: [{ workspaceId: 'a', until: null, since: null, at: minutesAgo(5) }] }, needsYou: { items } }));
+  expect(lines).toMatchObject([
+    { kind: 'question', label: 'Sign-in', title: 'wrangler wants you to sign in at dash.cloudflare.example', about: 'Menu' },
+    { kind: 'question', label: 'Sign-in', title: 'aws-login asks: The code from your phone', about: 'Menu' },
+  ]);
+});
+
 it('asks for a review once only that is missing: an open pull request in any phase, or none in Review for a week', () => {
   expect(finished('plan', [pull('open')], { guide: 'People see the price' }).lines).toMatchObject([{ kind: 'review', title: 'People see the price', bodies: [{ kind: 'workspace', part: 'review' }] }]);
   expect(finished('code', [pull('open')]).lines).toMatchObject([{ title: 'Show the prices' }]);

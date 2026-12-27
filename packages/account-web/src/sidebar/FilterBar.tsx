@@ -41,9 +41,8 @@ export function ProjectFilter({ projects, count, picked, onPick, menu, marks, fo
   </Popover.Root>;
 }
 
-const COUNTED = WORK_FILTERS.slice(0, 6);
 /** The person's own cuts, behind the dots: the one picked stands with the others. */
-const MORE = WORK_FILTERS.slice(6);
+const own: Partial<Record<WorkFilter, true>> = { starred: true, mine: true, free: true };
 
 /**
  * Over the list and the Board: the projects shown and New workspace, and the filters by what the work is doing, each with
@@ -61,7 +60,7 @@ export function FilterBar({ page, projects, works, everyWork, filter, onFilter, 
       {label}<span className={`tabular-nums ${pressed ? 'opacity-70' : id === 'needs' && count ? 'font-semibold text-[#c2570c] dark:text-[#fb923c]' : 'opacity-70'}`}>{count}</span>
     </button>;
   };
-  const own = MORE.find(({ id }) => id === filter);
+  const cuts = WORK_FILTERS.filter(({ id }) => own[id]);
   return <div className={`flex min-w-0 transition-opacity duration-200 ${page ? 'flex-wrap items-center gap-x-5 gap-y-2.5 px-3.5 pb-3 pt-1' : 'flex-col gap-2 px-2 pb-1.5 pt-1'} ${resting ? 'pointer-events-none opacity-35' : ''}`}>
     <div className={`flex min-w-0 items-center gap-2 ${page ? 'text-[20px] max-md:w-full' : 'text-[15px]'}`}>
       {page ? <h1 className="shrink-0 font-semibold tracking-[-0.02em] text-foreground">Board<span aria-hidden className="ml-2 font-normal text-muted-foreground/60">›</span></h1> : null}
@@ -70,11 +69,10 @@ export function FilterBar({ page, projects, works, everyWork, filter, onFilter, 
       <span className={`ml-auto flex shrink-0 ${page ? 'md:hidden' : ''}`}>{add}</span>
     </div>
     <div role="group" aria-label="Filter workspaces" className={`flex min-w-0 flex-wrap items-center ${page ? 'gap-1' : '-mx-1 gap-y-0.5'}`}>
-      {COUNTED.map(({ id, label }) => pill(id, label))}
-      {own ? pill(own.id, own.label) : null}
+      {WORK_FILTERS.map(({ id, label }) => own[id] && id !== filter ? null : pill(id, label))}
       <DropdownMenu>
         <DropdownTrigger render={<button type="button" aria-label="More filters" title="Starred, Mine, Free" className={`inline-flex shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none hover:bg-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-[#6B97FF]/50 ${page ? 'size-8' : 'size-6'}`} />}><DotsHorizontal width={14} height={14} /></DropdownTrigger>
-        <DropdownContent align="start" className="w-[190px]">{MORE.map(({ id, label }, index) => <MenuItem key={id} index={index} checked={id === filter} label={`${label} · ${works.filter((work) => shows(work, id)).length}`} onSelect={() => onFilter(id === filter ? 'all' : id)} />)}</DropdownContent>
+        <DropdownContent align="start" className="w-[190px]">{cuts.map(({ id, label }, index) => <MenuItem key={id} index={index} checked={id === filter} label={`${label} · ${works.filter((work) => shows(work, id)).length}`} onSelect={() => onFilter(id === filter ? 'all' : id)} />)}</DropdownContent>
       </DropdownMenu>
     </div>
     {page ? <span className="ml-auto max-md:hidden">{add}</span> : null}

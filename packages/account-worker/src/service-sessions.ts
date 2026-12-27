@@ -19,8 +19,6 @@ export const ServiceVisitSchema = z.object({ shareId: z.string().min(1), endsAt:
 export type ServiceVisit = z.infer<typeof ServiceVisitSchema>;
 export type ServiceDeviceAuthority = { expiresAt: number | null };
 export type ServiceWorkspace = { projectId: string; workspaceId: string };
-export const SERVICE_COOKIE = '__Host-gitspace-service';
-export const SERVICE_STATE_COOKIE = '__Host-gitspace-service-state';
 /** How long a session lasts from its approval or, for a cloud browser, from each mint; never past its device's grant.
  * Only a browser enrolled in this account can approve one. */
 export const SERVICE_SESSION_MS = 8 * 60 * 60_000;

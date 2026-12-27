@@ -73,6 +73,7 @@ import { notifyBrowsers } from './live-notices.js';
 import { acrossRelease } from './release-worker.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 import { phaseRefusal } from './turn-starters.js';
+import { sharedWorkspaces } from './workspaces-as-data.js';
 import {
   CodemodeAllowSchema,
   CodemodeAutomationStepResultSchema,
@@ -939,6 +940,17 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     });
   }
 
+  /** The pull requests linked to one workspace, each with its repository as `owner/name`; one of a repository the project
+   * no longer has is left out. What an agent may do on GitHub in its own pull requests is decided by these. */
+  async workspacePullRequests(projectIdInput: string, workspaceId: string): Promise<Array<{ repository: string; number: number }>> {
+    const repositories = await this.repositories(this.ensureProject(projectIdInput));
+    return this.rows<LinkRow>("SELECT * FROM automation_links WHERE subject_key LIKE 'pr:%' AND workspace_id = ? ORDER BY linked_at DESC, subject_key", workspaceId).flatMap(row => {
+      const { number } = AutomationSubjectSchema.parse(JSON.parse(row.subject_json));
+      const repository = repositories[row.repository === null ? 0 : repositoryIndex(repositories, row.repository)];
+      return repository && number !== null ? [{ repository, number }] : [];
+    });
+  }
+
   /** A person's automation (`by`): it takes effect at once. */
   async create(input: { projectId: string; draft: AutomationDraftInput; by: EnabledBy }): Promise<AutomationOutcome<AutomationView>> {
     return settled(async () => {
@@ -1261,7 +1273,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
    * it is not read again while it waits for a slot. One GitHub cannot answer for is delivered without waiting. The
    * timeline says what it waited for.
    */
-  private async settle(run: RunRow, now: number): Promise<void> {
+  private async settle(projectId: string, run: RunRow, now: number): Promise<void> {
     const events = runEvents(run);
     const first = events[0];
     const subject = run.subject_json === null ? null : AutomationSubjectSchema.parse(JSON.parse(run.subject_json));
@@ -1269,7 +1281,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     if (!first || subject?.kind !== 'pullRequest' || subject.number === null || (!checks && !events.some(event => FEEDBACK_EVENTS[event.event]))) return;
     const named = automationSubjectName(subject);
     const authors = [...new Set(events.flatMap(event => FEEDBACK_EVENTS[event.event] && event.author !== null && isBotLogin(event.author) ? [event.author] : []))];
-    const read: PullRequestSettling | { error: string } = await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).pullRequestSettling(first.repository, subject.number, authors)
+    const read: PullRequestSettling | { error: string } = await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).pullRequestSettling(first.repository, subject.number, authors, projectId)
       .then(result => {
         // An RPC result holds its call's resources until disposed: keep a plain copy and free them now.
         const copy = structuredClone(result);
@@ -1441,7 +1453,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     const projectId = this.ensureProject(input.projectId);
     const repository = await this.repository(projectId);
     if (repository === null) return [];
-    const events = await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).recordedEvents(repository, input.limit);
+    const events = await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).recordedEvents(repository, input.limit, projectId);
     return events.map(event => ({ deliveryId: event.deliveryId, event: automationEventName(event), label: describeAutomationEvent(event), receivedAt: new Date(event.receivedAt) }));
   }
 
@@ -1451,7 +1463,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     const projectId = this.ensureProject(input.projectId);
     const repository = await this.repository(projectId);
     if (repository === null) return { people: [], bots: [] };
-    const recorded = await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).recordedAuthors(repository, [...new Set(input.events)], SUGGESTED_AUTHOR_EVENTS);
+    const recorded = await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).recordedAuthors(repository, [...new Set(input.events)], SUGGESTED_AUTHOR_EVENTS, projectId);
     const seen = new Map<string, { login: string; count: number; lastSeenAt: Date }>();
     for (const { login, receivedAt } of recorded) {
       const known = seen.get(login.toLowerCase());
@@ -1612,7 +1624,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       due.push({ row, cron: row.cron, automation, firing, plan });
     }
     // A pull request's batch due for delivery settles first: it may wait longer for check suites or a review bot.
-    await Promise.all(this.rows<RunRow>("SELECT * FROM automation_runs WHERE state='queued' AND batch_key IS NOT NULL AND deliver_at <= ?", now).map(run => this.settle(run, now)));
+    await Promise.all(this.rows<RunRow>("SELECT * FROM automation_runs WHERE state='queued' AND batch_key IS NOT NULL AND deliver_at <= ?", now).map(run => this.settle(projectId, run, now)));
     this.ctx.storage.transactionSync(() => {
       for (const { row, cron, automation, firing, plan } of due) {
         // Changed while its plan was read: the next alarm plans it again.
@@ -1745,7 +1757,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
         if (actor.endsWith('[bot]')) return { trusted: true, label: `@${actor} is an app on the repository` };
         if (this.rows('SELECT login FROM automation_trusted WHERE login=?', actor).length > 0) return { trusted: true, label: `@${actor} is on the trust list` };
         try {
-          return await github.canWrite(event.repository, actor)
+          return await github.canWrite(event.repository, actor, projectId)
             ? { trusted: true, label: `@${actor} has write access` }
             : { trusted: false, label: `@${actor} has no write access and is not on the trust list` };
         } catch (error) {
@@ -1757,7 +1769,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
         if (event.changedFiles !== null) return event.changedFiles;
         const pull = event.subjects.find(subject => subject.kind === 'pullRequest');
         if (!pull?.number) return [];
-        return github.pullRequestFiles(event.repository, pull.number);
+        return github.pullRequestFiles(event.repository, pull.number, projectId);
       }),
     };
   }
@@ -1834,7 +1846,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     const row = this.linkRow(key);
     if (!row || repository === '') return false;
     try {
-      const result = await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).pullRequestState(repository, number);
+      const result = await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).pullRequestState(repository, number, projectId);
       // An RPC result holds its call's resources until disposed: keep a plain copy and free them now.
       const read = structuredClone(result);
       result[Symbol.dispose]();
@@ -2031,7 +2043,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       if (repository === null) refuse('trigger', 'This project has no GitHub repository, so it receives no GitHub events');
       if (deliveryId !== null) events = [await this.recordedEvent(projectId, deliveryId)];
       else {
-        const recent = await github.recordedEvents(repository, TESTED_DELIVERIES);
+        const recent = await github.recordedEvents(repository, TESTED_DELIVERIES, projectId);
         events = recent.map(event => AutomationEventSchema.parse(event)).filter(event => triggerMatches(trigger, event)).slice(0, TESTED_EVENTS);
       }
       source = `GitSpace has recorded no event for ${repository} that this trigger starts on`;
@@ -2254,7 +2266,8 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
         return workspace.name;
       }
       case 'codemode': {
-        const { data } = action.allow;
+        const { data, gitspace } = action.allow;
+        if (gitspace?.show !== undefined) refuse('action.allow', 'allow.gitspace.show is a Space API\'s: an automation has no routes');
         if (data === undefined) return 'codemode reducer';
         if (data.show !== undefined) refuse('action.allow', 'allow.data.show is a Space API\'s: an automation has no routes');
         if (data.workspaceId === undefined) refuse('action.allow', 'Name the workspace whose values it uses in allow.data.workspaceId');
@@ -2292,7 +2305,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     if (trigger.repository !== null) return trigger.repository;
     const own = await this.repository(projectId);
     if (own === null) return null;
-    if (!this.upstreams.has(own.toLowerCase())) this.upstreams.set(own.toLowerCase(), await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).upstreamOf(own));
+    if (!this.upstreams.has(own.toLowerCase())) this.upstreams.set(own.toLowerCase(), await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).upstreamOf(own, projectId));
     return this.upstreams.get(own.toLowerCase()) ?? own;
   }
 
@@ -2300,7 +2313,8 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
   private async watchedEvents(projectId: string, trigger: Extract<AutomationTrigger, { kind: 'watch' }>, limit = Infinity): Promise<AutomationEvent[]> {
     const repository = await this.watchedRepository(projectId, trigger);
     if (repository === null) refuse('trigger.repository', 'This project has no GitHub repository: name the repository to watch');
-    const items = await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).watchedItems(repository, trigger.on);
+    const own = (await this.repositories(projectId)).some(name => name.toLowerCase() === repository.toLowerCase());
+    const items = await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).watchedItems(repository, trigger.on, own ? projectId : null);
     return items.slice(0, limit).map(item => {
       const event = watchedEvent({ repository, item, deliveryId: `watch:${repository}`, receivedAt: Date.now(), fromApp: false });
       return { ...event, deliveryId: `watch:${repository}:${event.watchKey ?? ''}` };
@@ -2364,7 +2378,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
 
   private async recordedEvent(projectId: string, deliveryId: string): Promise<AutomationEvent> {
     const repository = await this.repository(projectId);
-    const event = repository === null ? null : await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).recordedEvent(repository, deliveryId);
+    const event = repository === null ? null : await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).recordedEvent(repository, deliveryId, projectId);
     if (!event) refuse('deliveryId', `GitSpace has no recorded delivery ${deliveryId} for this project's repository`);
     return AutomationEventSchema.parse(event);
   }
@@ -2715,6 +2729,8 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     const base = createProjectCodemodeServices(this.env, projectId, linked?.workspaceId ?? null);
     const githubApp = accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID);
     const driveTarget = { projectId, workspaceId: linked?.workspaceId ?? projectId };
+    // A watch may name a repository no project has.
+    const reads = event === null || event.watchKey === null ? projectId : null;
     return {
       ...base,
       ...(from === undefined ? {} : { data: {
@@ -2740,7 +2756,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
           const repo = event?.repository ?? await this.repository(projectId);
           const prNumber = num ?? event?.subjects.find(s => s.kind === 'pullRequest')?.number ?? null;
           if (!repo || prNumber === null) return null;
-          const settling = await githubApp.pullRequestSettling(repo, prNumber, []);
+          const settling = await githubApp.pullRequestSettling(repo, prNumber, [], reads);
           const copy = structuredClone(settling);
           settling[Symbol.dispose]();
           const running = copy.suites.filter(s => s.status !== 'completed' && !neverStarted(s));
@@ -2758,13 +2774,13 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
           const repo = event?.repository ?? await this.repository(projectId);
           const prNumber = num ?? event?.subjects.find(s => s.kind === 'pullRequest')?.number ?? null;
           if (!repo || prNumber === null) return [];
-          return githubApp.pullRequestFiles(repo, prNumber);
+          return githubApp.pullRequestFiles(repo, prNumber, reads);
         },
         listCheckRuns: async () => {
           const repo = event?.repository ?? await this.repository(projectId);
           const prNumber = event?.subjects.find(s => s.kind === 'pullRequest')?.number ?? null;
           if (!repo || prNumber === null) return [];
-          const settling = await githubApp.pullRequestSettling(repo, prNumber, []);
+          const settling = await githubApp.pullRequestSettling(repo, prNumber, [], reads);
           const suites = structuredClone(settling.suites);
           settling[Symbol.dispose]();
           return suites;
@@ -2777,6 +2793,10 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
         const by = this.rows<{ enabled_by: string | null }>('SELECT enabled_by FROM automations WHERE id=?', automationId)[0]?.enabled_by ?? null;
         return (await accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID).listMachines()).filter(({ owner, desiredState }) => desiredState !== 'removed' && (owner === undefined || owner === by))
           .map(({ id, label, state, telemetry }) => ({ id, label, state, measuredAt: telemetry?.measuredAt ?? null, cpu: telemetry?.cpu ?? null, memory: telemetry?.memory ?? null, disk: telemetry?.disk ?? null }));
+      },
+      workspaces: async (grant) => {
+        const row = this.rows<{ enabled_by: string | null; enabled_by_name: string | null }>('SELECT enabled_by, enabled_by_name FROM automations WHERE id=?', automationId)[0];
+        return sharedWorkspaces(this.env, row?.enabled_by ? { principalId: row.enabled_by, name: row.enabled_by_name ?? 'Whoever' } : null, projectId, grant);
       },
     };
   }

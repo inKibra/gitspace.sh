@@ -96,8 +96,8 @@ export function yours(sources: InboxSources, row: WorkspaceStatusRow): boolean {
   return row.holders ? sources.viewer !== null && row.holders.includes(sources.viewer) : roleAllows(sources, row.projectId, 'workspace.assign');
 }
 
-/** An account row's title, where it belongs, and which kind of line it makes. */
-function account(item: AccountItem, workspaceName: (id: string) => string): Pick<InboxLine, 'kind' | 'title' | 'about' | 'since'> {
+/** An account row's title, where it belongs, and which kind of line it makes, with its label. */
+function account(item: AccountItem, workspaceName: (id: string) => string): Pick<InboxLine, 'kind' | 'title' | 'about' | 'since'> & { label?: string } {
   switch (item.kind) {
     case 'secret': return { kind: 'stuck', title: `${item.name} is missing`, about: `${item.workspaces.map(workspaceName).join(', ')} can’t set up without it`, since: item.since };
     case 'machine': return { kind: 'stuck', title: `${item.label} is ${item.state}`, about: item.workspaces.length ? `Holds ${item.workspaces.map(({ workspaceId }) => workspaceName(workspaceId)).join(', ')}` : null, since: null };
@@ -105,7 +105,11 @@ function account(item: AccountItem, workspaceName: (id: string) => string): Pick
     case 'automation': return { kind: 'stuck', title: `The automation ${item.item.automation.name} failed`, about: item.item.count > 1 ? `${item.item.count} times in a row` : null, since: item.item.since };
     case 'api-clients': return { kind: 'stuck', title: 'API clients are revoked soon', about: item.item.apiClients.clients.map(({ label }) => label).join(', '), since: item.item.since };
     case 'environment': return { kind: 'approval', title: `Environment revision ${item.item.environment.n}: ${item.item.environment.summary}`, about: `${item.item.environment.by.name} proposed it`, since: item.item.since };
-    case 'script-prompt': return { kind: 'question', title: `${item.item.scriptPrompt.script} asks: ${item.item.scriptPrompt.label}`, about: item.item.scriptPrompt.workspace, since: item.item.since };
+    case 'script-prompt': return { kind: 'question', label: item.item.scriptPrompt.kind === 'choice' ? 'Script' : 'Sign-in', title: `${item.item.scriptPrompt.script} asks: ${item.item.scriptPrompt.label}`, about: item.item.scriptPrompt.workspace, since: item.item.since };
+    case 'sign-in': {
+      const { ask, workspace, signsIn } = item.item.signIn;
+      return { kind: 'question', label: 'Sign-in', title: `${ask?.program ?? 'A program'} wants ${signsIn ? 'you to sign in' : 'to open a page'} at ${ask?.site}`, about: workspace, since: item.item.since };
+    }
     case 'bot-secret': return { kind: 'approval', title: `${item.item.botSecret.bot.name} asks to use ${item.item.botSecret.name}`, about: item.item.botSecret.workspace, since: item.item.since };
     case 'settings': return { kind: 'approval', title: item.need.title, about: item.need.text, since: null };
   }

@@ -5,6 +5,7 @@
 // A run asks a person through `gitspace prompt NAME` (ENVIRONMENT-DESIGN §5, approvals map §4h): a `gitspace` command
 // first on the run's `PATH` that talks only to this run's private socket, which asks the account only the prompts the
 // version declares and hands the account's answer (`/runtime/script-input`) back to that command alone.
+import { once } from 'node:events';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Socket } from 'node:net';
@@ -15,8 +16,10 @@ import { scriptContentHash } from '@gitspace/protocol/approved-scripts';
 import { scriptFileHash } from '@gitspace/protocol/script-files';
 import { redactKnown } from '@gitspace/protocol/redact';
 import { RuntimeScriptDispatchArgumentsSchema, RuntimeScriptInputSchema, RuntimeScriptPromptInputSchema, SECURE_INPUT_TTL_MS, type RuntimeScriptInput, type RuntimeScriptPromptInput, type RuntimeScriptPromptLink, type RuntimeToolDispatch } from '@gitspace/protocol-runtime';
+import type { RuntimeScriptUnlocked } from '@gitspace/protocol-runtime/machine-controls';
 import { machineFilePath, runCheckoutBash, type BashCommandOptions, type ExecutorContent, type LocalAttachment } from '@gitspace/runtime-machine';
 import { gitPersonEnvironment, type CheckoutLease } from './github-credential-helper.js';
+import type { SignIns } from './sign-in.js';
 
 /** An approved script run's secrets, by name, which the account answers by the dispatch's attempt
  * (`runtime.script.secrets`); it refuses a run whose version was revoked or whose person may not use one. */
@@ -68,6 +71,10 @@ export async function serveScriptInput(request: Request, inbox: ScriptInputInbox
   if (!parsed.success) return Response.json({ error: 'Invalid script input' }, { status: 400 });
   return inbox.deliver(parsed.data) ? Response.json({ delivered: true }) : Response.json({ error: 'No step of a run here waits for that answer' }, { status: 409 });
 }
+/** Gives the account a login the run unlocks for its person (`runtime.script.unlock`); it answers whose it is and until
+ * when, and refuses one it may not keep. */
+export type ScriptUnlocks = (attachment: CheckoutLease, attemptId: string, login: { readonly name: string; readonly values: Record<string, string>; readonly expiresAt: string }) => Promise<RuntimeScriptUnlocked>;
+
 
 /** How a run asks: the account's answers (`inbox`), what it tells the account (`report`), and how long a step waits for
  * an answer (`ttlMs`; `SECURE_INPUT_TTL_MS`, as long as the page takes one). */
@@ -77,25 +84,27 @@ export interface ScriptPrompts {
   readonly ttlMs?: number;
 }
 
-/** `delivered`: every secret value this machine delivered to a command, for `redactKnown`; this run's secrets and
- * prompt answers join it. `prompts`: how the run asks a person. `pickedUp`: the run's process was started before GitSpace
- * restarted, and is attached to. */
-export type ApprovedScriptOptions = Pick<BashCommandOptions, 'runCommand' | 'environmentRevision'> & { readonly secrets: ScriptSecrets; readonly delivered: Set<string>; readonly prompts: ScriptPrompts; readonly pickedUp?: boolean };
+/** `delivered`: every secret value this machine delivered to a command, for `redactKnown`; this run's secrets, prompt
+ * answers and unlocked logins join it. `unlock`: how a login reaches the account. `prompts`: how the run asks a person.
+ * `signIns`: how a sign-in's link gets its card. `pickedUp`:
+ * the run's process was started before GitSpace restarted, and is attached to. */
+export type ApprovedScriptOptions = Pick<BashCommandOptions, 'runCommand' | 'environmentRevision'> & { readonly secrets: ScriptSecrets; readonly unlock: ScriptUnlocks; readonly delivered: Set<string>; readonly prompts: ScriptPrompts; readonly signIns?: Pick<SignIns, 'promptLink' | 'linkPrompts'>; readonly pickedUp?: boolean };
 
 /** Stands for the output of a run whose prompts' answers can no longer be redacted. */
 const OUTPUT_LEFT_OUT = '[Output left out: GitSpace restarted during this run and no longer knows what a person typed into it]\n';
 
-/** What `gitspace` prints for any command but `prompt` and `prompt-link` inside an approved script (Q-V13). */
-export const SCRIPT_SHIM_REFUSAL = 'gitspace: inside an approved script only `gitspace prompt NAME` and `gitspace prompt-link NAME` work; outside approved scripts, use the gitspace CLI';
+/** What `gitspace` prints for any other command inside an approved script (Q-V13). */
+export const SCRIPT_SHIM_REFUSAL = 'gitspace: inside an approved script only `gitspace prompt NAME`, `gitspace prompt-link NAME` and `gitspace unlock NAME` work; outside approved scripts, use the gitspace CLI';
 
 /** The run's `gitspace` command: one request over the run's socket, the answer printed to its own stdout (the script's
  * `$(…)`, never the run's output unless the script prints it) and exit 0; a refusal printed to stderr with its exit
  * code. `prompt-link` reads the command piped into it until it prints a link, asks with that text, and finishes when the
- * person says they are done or the command ends. */
+ * person says they are done or the command ends. `unlock` sends all that is piped into it, and prints whose login it is
+ * and until when. */
 const SHIM = `import { connect } from 'node:net';
 const [command, name] = process.argv.slice(2);
 const fail = (text, code) => { process.stderr.write(text + '\\n'); process.exit(code); };
-if ((command !== 'prompt' && command !== 'prompt-link') || !name) fail(${JSON.stringify(SCRIPT_SHIM_REFUSAL)}, 2);
+if (!['prompt', 'prompt-link', 'unlock'].includes(command) || !name) fail(${JSON.stringify(SCRIPT_SHIM_REFUSAL)}, 2);
 const socket = connect(process.env.GITSPACE_SCRIPT_PROMPT_SOCKET);
 socket.setEncoding('utf8');
 let reply = '';
@@ -111,7 +120,12 @@ socket.on('data', chunk => {
 socket.on('error', () => fail('gitspace: this run can no longer ask anything', 1));
 const send = message => socket.write(JSON.stringify(message) + '\\n');
 if (command === 'prompt') send({ op: 'prompt', name });
-else {
+else if (command === 'unlock') {
+  let text = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', chunk => { text += chunk; if (text.length > 262144) fail('gitspace: more was piped into gitspace unlock than a login holds', 2); });
+  process.stdin.on('end', () => send({ op: 'unlock', name, text }));
+} else {
   let text = '';
   let asked = false;
   let timer;
@@ -133,8 +147,24 @@ else {
 const ShimRequestSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('prompt'), name: z.string() }),
   z.object({ op: z.literal('prompt-link'), name: z.string(), text: z.string() }),
+  z.object({ op: z.literal('unlock'), name: z.string(), text: z.string() }),
   z.object({ op: z.literal('done') }),
 ]);
+type Unlock = NonNullable<z.output<typeof RuntimeScriptDispatchArgumentsSchema>['unlocks']>[number];
+/** The declared variables among the `VARIABLE=value` lines (`export ` before one, and quotes around its value, are left
+ * out) piped into `gitspace unlock`, and when the login ends, or what is missing. `secret` is told every value there but
+ * that time, before anything else happens. An error names variables, never a value. */
+export function unlockValues(text: string, { name, variables, until }: Unlock, secret: (value: string) => void): { values: Record<string, string>; expiresAt: string } | { error: string } {
+  const given = new Map(Array.from(text.matchAll(/^[ \t]*(?:export[ \t]+)?([A-Z][A-Z0-9_]*)=(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^\r\n]*))[ \t]*\r?$/gmu), match => [match[1] ?? '', match[2] ?? match[3] ?? match[4] ?? '']));
+  for (const [variable, value] of given) if (variable !== until) secret(value);
+  const missing = [...variables, until].filter(variable => !given.get(variable));
+  if (missing.length > 0) return { error: `${name} isn’t unlocked: what was piped into gitspace unlock has no ${missing.join(', ')}` };
+  const ends = given.get(until) ?? '';
+  const at = new Date(/^\d{10}$/u.test(ends) ? Number(ends) * 1_000 : ends);
+  if (Number.isNaN(at.getTime())) return { error: `${name} isn’t unlocked: ${until} isn’t a time GitSpace can read` };
+  return { values: Object.fromEntries(variables.map(variable => [variable, given.get(variable) ?? ''])), expiresAt: at.toISOString() };
+}
+
 
 /** The page and code a device-flow command printed: its first http(s) link, and a code shown after "code" or as
  * `XXXX-XXXX`, if any. */
@@ -151,9 +181,11 @@ export function promptLink(text: string): RuntimeScriptPromptLink | null {
  * (`ask`), then the step waits up to `ttlMs` for the account's answer. An answer is joined to `delivered` (redacted
  * from anything printed later) and written only to the asking command; a decline, the deadline or an ask the account
  * refused ends the run with why (`stop`), and the deadline is reported (`expired`). A link prompt also finishes when its
- * command ends (`done`).
+ * command ends (`done`), and asks nobody when the link's own card stands (`SignIns.promptLink`). A login the version
+ * declares (`unlock`) goes to the account once its values are in `delivered`; the command is told whose it is and until
+ * when, or why not.
  */
-async function servePrompts(input: { socketPath: string; dispatch: RuntimeToolDispatch; local: LocalAttachment; runId: string; label: string; declared: ReadonlyArray<{ name: string; kind: string }>; options: ApprovedScriptOptions; stop: (reason: string) => void }): Promise<() => Promise<void>> {
+async function servePrompts(input: { socketPath: string; dispatch: RuntimeToolDispatch; local: LocalAttachment; runId: string; label: string; declared: ReadonlyArray<{ name: string; kind: string }>; unlocks: readonly Unlock[]; options: ApprovedScriptOptions; stop: (reason: string) => void }): Promise<() => Promise<void>> {
   const { prompts } = input.options;
   const ttlMs = prompts.ttlMs ?? SECURE_INPUT_TTL_MS;
   let steps = 0;
@@ -176,6 +208,16 @@ async function servePrompts(input: { socketPath: string; dispatch: RuntimeToolDi
         if (!parsed.success) { reply({ error: 'GitSpace could not read that request', exit: 2 }); return; }
         const request = parsed.data;
         if (request.op === 'done') { finished.resolve('done'); continue; }
+        if (request.op === 'unlock') {
+          const unlock = input.unlocks.find(entry => entry.name === request.name);
+          if (!unlock) { reply({ error: `${input.label} doesn’t say it unlocks ${request.name}, so GitSpace won’t`, exit: 2 }); return; }
+          const read = unlockValues(request.text, unlock, value => input.options.delivered.add(value));
+          if ('error' in read) { reply({ error: read.error, exit: 2 }); return; }
+          void input.options.unlock(input.local.attachment, input.dispatch.attemptId, { name: unlock.name, ...read }).then(
+            ({ person, expiresAt }) => reply({ value: `${unlock.name} is unlocked for ${person} until ${new Date(expiresAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZoneName: 'short' })}\n` }),
+            (error: unknown) => reply({ error: error instanceof Error ? error.message : String(error), exit: 1 }));
+          return;
+        }
         const prompt = input.declared.find(entry => entry.name === request.name);
         if (!prompt) { reply({ error: `${request.name} is not a prompt ${input.label} declares, so GitSpace won’t ask it`, exit: 2 }); return; }
         if ((prompt.kind === 'link') !== (request.op === 'prompt-link')) {
@@ -189,6 +231,11 @@ async function servePrompts(input: { socketPath: string; dispatch: RuntimeToolDi
         const waiting = prompts.inbox.wait(input.runId, step, token);
         void (async () => {
           try {
+            if (link !== null && await input.options.signIns?.promptLink(input.local, input.dispatch.attemptId, link.url)) {
+              if (!closing.signal.aborted) await Promise.race([finished.promise, once(closing.signal, 'abort')]);
+              reply({ value: '' });
+              return;
+            }
             await report({ event: 'ask', step, name: prompt.name, link, token });
             const ended = Promise.withResolvers<'expired' | 'closed'>();
             AbortSignal.timeout(ttlMs).addEventListener('abort', () => ended.resolve('expired'), { once: true });
@@ -282,9 +329,10 @@ export async function runApprovedScript(dispatch: RuntimeToolDispatch, local: Lo
     await writeFile(join(bin, 'gitspace'), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(shim)} "$@"\n`, { mode: 0o700 });
     const socketPath = join(directory, 'prompt.sock');
     closePrompts = await servePrompts({
-      socketPath, dispatch, local, runId: args.runId, label: `${args.name} v${args.n}`, declared: args.prompts ?? [], options,
+      socketPath, dispatch, local, runId: args.runId, label: `${args.name} v${args.n}`, declared: args.prompts ?? [], unlocks: args.unlocks ?? [], options,
       stop: reason => { stopReason ??= reason; stopped.abort(new Error(reason)); },
     });
+    if (args.prompts?.some(({ kind }) => kind === 'link')) options.signIns?.linkPrompts.add(dispatch.attemptId);
     let content: ExecutorContent;
     try {
       if (!options.pickedUp) await checkScriptFiles(args, local.rootPath);
@@ -301,6 +349,7 @@ export async function runApprovedScript(dispatch: RuntimeToolDispatch, local: Lo
     if (stopReason !== null) throw new Error(`${args.name} v${args.n} stopped: ${stopReason}`);
     return content.map(item => item.type === 'text' ? { ...item, text: `Ran ${args.name} v${args.n} #${short}\n${item.text}` } : item);
   } finally {
+    options.signIns?.linkPrompts.delete(dispatch.attemptId);
     await closePrompts?.();
     await rm(directory, { recursive: true, force: true });
   }

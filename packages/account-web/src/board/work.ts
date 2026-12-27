@@ -1,11 +1,12 @@
 // What each open workspace is doing, as the sidebar and the Board say it: needs you, running, waiting, finished or quiet,
 // and in which words. What needs the person looking is the Inbox's own lines (`inboxOf`), so the Board, the Inbox and
 // its number never disagree. Read from what the browser already holds.
+import type { WorkspacePull } from '@gitspace/protocol/account-directory';
 import { LINE_KINDS, type InboxLine } from '../inbox/lines.js';
 import type { CardAsk, Waits } from '../inbox/useWaits.js';
 import { PHASE_LABEL, PHASES, type WorkspaceView } from '../GitSpaceShell.js';
 import type { LinkedPullRequest } from '../sidebar/project-graph.js';
-import type { RowItem } from '../sidebar/rows.js';
+import { agentLine, type RowItem } from '../sidebar/rows.js';
 
 export const WORK_STATES = ['needs', 'running', 'waiting', 'standing', 'finished', 'quiet'] as const;
 /** `standing`: a project agent or a pinned workspace with nothing going on; it is never finished and never quiet. */
@@ -17,7 +18,7 @@ export const WORK_FILTERS = [
 ] as const;
 export type WorkFilter = (typeof WORK_FILTERS)[number]['id'];
 
-/** Work nobody touched for this long is quiet. */
+/** Work nobody touched for this long, since it was made at the latest, is quiet. */
 const QUIET_AFTER_MS = 7 * 24 * 60 * 60_000;
 
 /** The chip's words and tone. */
@@ -75,6 +76,22 @@ export function titleOf(item: RowItem, pulls: readonly LinkedPullRequest[]): str
 const live = ({ state }: LinkedPullRequest): boolean => state === 'open' || state === 'draft';
 const named = ({ number, repository }: LinkedPullRequest): string => `${repository === undefined ? '' : repository.slice(repository.indexOf('/') + 1)}#${number}`;
 
+/** An open pull request as its workspace's row has it: before the project's links are read. */
+const linkedPull = ({ number, repository, title, draft, checks }: WorkspacePull): LinkedPullRequest => ({ number, repository, title, url: null, state: draft ? 'draft' : 'open', checks: checks.total === 0 ? 'none' : checks.passed === checks.total ? 'passing' : null });
+
+/** What GitHub says of a pull request beside its state, where it isn't simply fine: what a card says after its chip. */
+export function pullSays(pull: LinkedPullRequest, known: readonly WorkspacePull[]): { text: string; bad: boolean }[] {
+  const facts = live(pull) ? known.find(({ number, repository }) => number === pull.number && (repository === undefined || pull.repository === undefined || repository === pull.repository)) : undefined;
+  if (!facts) return [];
+  const { checks, conflicts, review } = facts, open = checks.passed < checks.total;
+  return [
+    ...conflicts ? [{ text: `Conflicts with ${facts.base}`, bad: true }] : [],
+    ...open ? [{ text: `${checks.passed} of ${checks.total} checks`, bad: pull.checks === 'failing' }] : [],
+    ...review === 'none' ? [] : [{ text: review === 'approved' ? 'Approved' : 'Changes wanted', bad: review === 'changes' }],
+    { text: `${facts.files} ${facts.files === 1 ? 'file' : 'files'}`, bad: false },
+  ];
+}
+
 /** What an idle workspace waits for besides the person looking; null when nothing. */
 function waitsFor(item: RowItem, pulls: readonly LinkedPullRequest[], others: ReadonlyMap<string, RowItem>, pullsOf: (id: string) => readonly LinkedPullRequest[], nameOf: ((principalId: string) => string) | null): string | null {
   if (item.waitingOn) return `Waiting on ${item.waitingOn.length && nameOf ? new Intl.ListFormat('en', { type: 'conjunction' }).format(item.waitingOn.map(nameOf)) : 'a Lead'}`;
@@ -90,17 +107,19 @@ function waitsFor(item: RowItem, pulls: readonly LinkedPullRequest[], others: Re
 export function workOf(projects: readonly { name: string; items: readonly RowItem[]; pullRequests: Readonly<Record<string, readonly LinkedPullRequest[]>> }[], waits: Waits | null, nameOf: ((principalId: string) => string) | null, now: number): Work[] {
   const lines = waits && lineOf(waits.lines);
   return projects.flatMap(({ name, items, pullRequests }) => {
-    const others = new Map(items.map((item) => [item.id, item])), pullsOf = (id: string) => pullRequests[id] ?? [];
+    const others = new Map(items.map((item) => [item.id, item])), pullsOf = (id: string) => pullRequests[id] ?? (others.get(id)?.summary?.pulls ?? []).map(linkedPull);
     return items.map((item): Work => {
       const pulls = pullsOf(item.id), line = lines?.get(item.id) ?? null, title = titleOf(item, pulls), summary = item.summary, stateSince = summary?.stateSince ?? null;
       const work = { item, project: name, title, says: title, line, ask: null, pulls };
       if (line) return { ...work, ask: line.kind === 'question' ? waits?.asks.get(item.id) ?? null : null, state: 'needs', chip: line.label === null ? CHIP[line.kind] : { ...CHIP[line.kind], label: line.label }, says: line.kind === 'review' ? plainTitle(line.title) : line.title, note: null, since: line.since === null ? null : new Date(line.since) };
       if (!waits && (item.state === 'needs-you' || item.state === 'failed')) return { ...work, state: 'needs', chip: item.state === 'failed' ? CHIP.stuck : CHIP.question, note: summary?.preview ?? null, since: summary?.waitingSince ?? stateSince };
-      const preview = summary?.closedAt ? null : summary?.preview ?? null;
-      if (item.state === 'running') return { ...work, state: 'running', chip: STATE_CHIP.running, note: preview, since: stateSince };
-      const quiet = stateSince === null || now - stateSince.getTime() > QUIET_AFTER_MS, held = quiet ? null : waitsFor(item, pulls, others, pullsOf, nameOf);
+      const runs = summary?.status?.runs, last = agentLine(summary), todo = summary?.work?.todo ?? null;
+      // What it works on now, or what it left running; else its last words.
+      if (item.state === 'running') return { ...work, state: 'running', chip: STATE_CHIP.running, note: (runs ? null : todo?.running) ?? last, since: runs?.since ? new Date(runs.since) : stateSince };
+      const came = (summary?.closedAt ? null : summary?.work?.outcome) ?? last;
+      const at = stateSince ?? (item.workspace.definition ? new Date(item.workspace.definition.createdAt) : null), quiet = at === null || now - at.getTime() > QUIET_AFTER_MS, held = quiet ? null : waitsFor(item, pulls, others, pullsOf, nameOf);
       const state = item.waitingOn || held ? 'waiting' : item.pinned ? 'standing' : quiet ? 'quiet' : 'finished';
-      return { ...work, state, chip: STATE_CHIP[state], note: held ?? (item.waitingOn ? waitsFor(item, pulls, others, pullsOf, nameOf) : preview), since: stateSince };
+      return { ...work, state, chip: STATE_CHIP[state], note: held ?? (item.waitingOn ? waitsFor(item, pulls, others, pullsOf, nameOf) : came), since: stateSince };
     });
   });
 }
@@ -134,7 +153,7 @@ export function phasesOf(works: readonly Work[], filter: WorkFilter): WorkPhase[
 }
 
 /** What stands over the phases of a project: its agent (null where the filter leaves it out), then its pinned workspaces. */
-export interface Standing { id: string; name: string; agent: Work | null; pinned: readonly Work[] }
+export interface Standing { id: string; name: string; agent: Work | null; pinned: readonly Work[]; /** An operation runs on it, or it could not be read: its agent keeps a line of its own. */ marked: boolean }
 
 /** What stands beside a phase's name. */
 export function matters(phase: WorkPhase): { needs: string | null; rest: string } {

@@ -4,7 +4,7 @@
 import { useResultQuery } from 'result-rpc/react';
 import { Fragment, useEffect, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react';
 import { Badge, badgeColors, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, InputField, InputGroup, Tooltip } from '@gitspace/ui';
-import { AlertCircle, ArrowUpRight, Bell01, Check, ClipboardCheck, Clock, Code02, Fingerprint01, Flag01, Key01, PauseCircle, Server01, Settings02, Zap } from '@untitledui/icons';
+import { AlertCircle, ArrowUpRight, Bell01, Check, ClipboardCheck, Clock, Fingerprint01, Flag01, Key01, PauseCircle, Server01, Settings02, Zap } from '@untitledui/icons';
 import { SPONSOR_DENY_REASON_MAX, sponsorUseLine } from '@gitspace/protocol/bots';
 import { procedureStepUp } from '@gitspace/protocol/teams';
 import { glyph } from '../glyph.js';
@@ -19,6 +19,8 @@ import type { PrincipalNotice } from '@gitspace/protocol/rpc-contract';
 import type { ChatterTopicAction } from '@gitspace/protocol/chatter-contract';
 import { noticeTitle } from '../PeoplePage.js';
 import { automationsUrl, environmentRevisionUrl, navigateProductUrl, projectSettingsUrl, settingsUrl, workspaceNoteUrl } from '../routes.js';
+import { ScriptPrompt } from '../SecureInputPage.js';
+import { SignInCard } from '../SignInCards.js';
 import { StorageInspection } from '../StorageIncidents.js';
 import { actOnTopic, answerLifecycle, approveScript, clearNotice, pauseObject, resumeObject, retryAutomationRun, saveSecret, setMachineDismissed, startMachine, useInboxSources } from './data.js';
 import { UNDO_MS, useHeldActions, type HeldActions } from './held.js';
@@ -100,7 +102,7 @@ function ColumnCard({ children, tone, id }: { children: ReactNode; tone?: string
 /** The account's own rows: a missing secret (typed there, once for every workspace it stops), a machine offline (Start,
  * Move workspace, Dismiss), a failing automation (Open log, Automation settings, Run again), the legacy API clients
  * revoked soon (Open them), an Environment proposal (Review: its diff on the Environment page, where it is approved or
- * declined), a bot's request to use its own secret once (Deny, Approve with passkey), what waits for the viewer in
+ * declined), what a running script asks and a sign-in's card (both answered here), a bot's request to use its own secret once (Deny, Approve with passkey), what waits for the viewer in
  * Settings (`NeedRow`, as its page shows it), an object the storage watchdog paused or flagged (Inspect, Pause, Resume,
  * Dismiss). */
 export function AccountRow({ item, onOpen }: { item: AccountItem; onOpen: OpenWorkspace }) {
@@ -166,23 +168,8 @@ export function AccountRow({ item, onOpen }: { item: AccountItem; onOpen: OpenWo
     </Held></ColumnCard>;
   }
   if (item.kind === 'bot-secret') return <BotSecretRow item={item} now={now} onOpen={onOpen} />;
-  if (item.kind === 'script-prompt') {
-    const { scriptPrompt: prompt, since } = item.item;
-    const asks = prompt.kind === 'code' ? 'a code' : prompt.kind === 'password' ? 'a password' : prompt.kind === 'choice' ? 'a choice' : 'a finished sign-in';
-    return <ColumnCard tone={badgeColors.amber}><Held rowKey={item.key} held={held} now={now}>
-      <div className="flex min-w-0 items-start gap-2.5" data-needs-you={item.item.id}>
-        <KindMark icon={Code02} tone={badgeColors.amber} />
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="flex min-w-0 items-baseline justify-between gap-2"><span className="truncate text-[13.5px] font-medium text-foreground"><span className="font-mono">{prompt.script}</span> asks: {prompt.label}</span><Waited since={since} now={now} agent={false} /></span>
-          <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">{name.project(item.projectId)} · {prompt.workspace}</span> · approved script v{prompt.n} is paused until someone gives it {asks} · the answer goes only to the script</span>
-        </div>
-      </div>
-      <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
-        <Button variant="ghost" size="compact" onClick={() => onOpen(item.projectId, prompt.workspaceId)}>Open workspace</Button>
-        <Button variant="primary" size="compact" onClick={() => window.location.assign(prompt.url)}>Answer</Button>
-      </div>
-    </Held></ColumnCard>;
-  }
+  if (item.kind === 'script-prompt') return <ScriptPrompt id={new URL(item.item.scriptPrompt.url).pathname.split('/')[2] ?? ''} />;
+  if (item.kind === 'sign-in') return <SignInRow signIn={item.item.signIn} />;
   if (item.kind === 'machine') {
     const first = item.workspaces[0];
     const waiting = item.workspaces.map(workspace => name.workspace(workspace.workspaceId));
@@ -226,6 +213,13 @@ export function AccountRow({ item, onOpen }: { item: AccountItem; onOpen: OpenWo
       </> : null}
     </div>
   </Held></ColumnCard>;
+}
+
+/** A sign-in's card (`SignInCards.tsx`), and once it is over, how it went. */
+function SignInRow({ signIn }: { signIn: Extract<AccountItem, { kind: 'sign-in' }>['item']['signIn'] }) {
+  const [said, setSaid] = useState<string | null | undefined>(undefined);
+  if (said !== undefined || signIn.ask === null) return <p role="status" className="text-body text-foreground">{said ?? 'Closed.'}</p>;
+  return <SignInCard signIn={signIn} ask={signIn.ask} onEnd={setSaid} />;
 }
 
 /** A project's secret that setup stops for: typed here once, it starts every workspace that waits for it

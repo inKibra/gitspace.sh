@@ -1,7 +1,7 @@
 import { ScrollArea } from '@gitspace/ui';
 import { ChevronRight, Cube01 } from '@untitledui/icons';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react';
-import { PHASE_LABEL, PHASES, type WorkspaceView } from '../GitSpaceShell.js';
+import { PHASE_LABEL, type WorkspaceView } from '../GitSpaceShell.js';
 import { useNow } from '../pane.js';
 import { AgentChip, QuietLine, StandingCard, WorkCard, type StackLine } from './WorkCard.js';
 import { matters, phasesOf, stageOf, tracks, type Stage, type Standing, type Work, type WorkFilter, type WorkPhase } from './work.js';
@@ -67,7 +67,7 @@ interface Carried { work: Work; x: number; y: number; dx: number; dy: number; wi
 
 /** Where a card can go: a phase, or beside its project's agent. */
 export type Destination = WorkspaceView['phase'] | 'pinned';
-const DESTINATIONS: readonly Destination[] = [...PHASES, 'pinned'];
+const DESTINATIONS: readonly Destination[] = ['plan', 'code', 'review', 'ship', 'pinned'];
 const placeOf = ({ item }: Work): Destination | null => item.pinned ? 'pinned' : item.phase;
 
 /** The phase under a point: the nearest `[data-column]` of the elements there. */
@@ -175,8 +175,9 @@ export function WorkBoard({ works, filter, whole, projects, stage: fixed, firstW
 
   const quietOf = (phase: WorkPhase): ReactNode => {
     if (!phase.quiet.length) return null;
-    const only = whole || filter === 'quiet', shown = stage === 'rows' && !only ? 0 : QUIET_SHOWN, all = only || unfolded.has(phase.key) || (shown > 0 && phase.quiet.length <= shown + 1);
-    const lines = all ? phase.quiet : phase.quiet.slice(0, shown);
+    const only = whole || filter === 'quiet', shown = stage === 'rows' && phase.loud.length ? 0 : QUIET_SHOWN, all = only || unfolded.has(phase.key) || (shown > 0 && phase.quiet.length <= shown + 1);
+    // The open workspace stays in the list, folded or not.
+    const lines = all ? phase.quiet : phase.quiet.filter(({ item }, index) => index < shown || item.id === selectedId);
     const toggle = (): void => setUnfolded((current) => { const next = new Set(current); if (!next.delete(phase.key)) next.add(phase.key); return next; });
     return <div className="@container flex min-w-0 flex-col" data-quiet="">
       {only ? null : <button type="button" aria-expanded={lines.length === phase.quiet.length} onClick={toggle} className="flex items-baseline gap-1.5 rounded-md px-1.5 py-1 text-left text-[12.5px] font-semibold text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-[#6B97FF]/50">
@@ -207,7 +208,7 @@ export function WorkBoard({ works, filter, whole, projects, stage: fixed, firstW
   const over = DESTINATIONS.find((place) => place === carried?.over), from = carried && placeOf(carried.work);
   const standingCard = (work: Work, agent: boolean, name: string): ReactNode => placed(work, <StandingCard work={work} now={now} agent={agent} project={projects ? name : null} menu={menu(work)} volume={volume(work)} lifted={carried?.work.item.id === work.item.id} onAct={() => onAct(work)} />, !agent);
   // Under each other, the agents of several projects that have nothing going on and nothing pinned share one line.
-  const rests = ({ agent, pinned }: Standing): boolean => standing.length > 1 && pinned.length === 0 && agent?.state === 'standing' && agent.item.id !== selectedId;
+  const rests = ({ agent, pinned, marked }: Standing): boolean => standing.length > 1 && !marked && pinned.length === 0 && agent?.state === 'standing' && agent.item.id !== selectedId;
   const resting = standing.filter(rests), awake = restingOpen ? standing : standing.filter((project) => !rests(project));
   const restingLine = <button type="button" aria-expanded={restingOpen} onClick={() => setRestingOpen((open) => !open)} className="flex h-8 w-full items-center gap-2 rounded-[10px] px-2 text-left text-[13px] text-foreground/90 outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-[#6B97FF]/50">
     <Cube01 width={14} height={14} strokeWidth={1.75} aria-hidden className="shrink-0 text-muted-foreground" />Project agents<span className="tabular-nums text-muted-foreground">{resting.length}</span><ChevronRight width={12} height={12} strokeWidth={2} aria-hidden className={`ml-auto shrink-0 text-muted-foreground transition-[rotate] duration-80 ${restingOpen ? 'rotate-90' : ''}`} />

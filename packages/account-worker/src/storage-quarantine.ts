@@ -1,4 +1,4 @@
-import { accountObject, accountPrincipalIds, personalObjectName, spaceContextName } from './account-objects.js';
+import { accountObject, accountPrincipalIds, personalObjectName, spaceContextNames } from './account-objects.js';
 import { DurableObject } from 'cloudflare:workers';
 import { z } from 'zod';
 import { installDurableObjectBreaker, type StorageBreaker, type StorageBreakerStatus } from '@gitspace/protocol/storage-breaker';
@@ -206,8 +206,8 @@ function projectObjectNames(env: Env, locations: readonly { workspaceId: string;
   }
   for (const { workspaceId, projectId } of locations) {
     names.push([env.SPACE_AUTHORITY.idFromName(`${env.ACCOUNT_ID}:${workspaceId}`).toString(), `${env.ACCOUNT_ID}:${workspaceId}`]);
-    const context = spaceContextName(env, env.ACCOUNT_ID, projectId, workspaceId);
-    names.push([env.SPACE_CONTEXT.idFromName(context).toString(), context]);
+    // Both of its names, where they differ: a context that moved keeps its old-named object.
+    for (const context of new Set(Object.values(spaceContextNames(env.ACCOUNT_ID, projectId, workspaceId)))) names.push([env.SPACE_CONTEXT.idFromName(context).toString(), context]);
   }
   return names;
 }

@@ -3,7 +3,14 @@
 // subject, else the channel's project (K1). Names are compared by their words: case, spaces, hyphens, underscores and
 // other punctuation do not count.
 import type { AccountDirectorySnapshot, WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
-import type { AssistantSubject } from './assistant-thread.js';
+import { z } from 'zod';
+
+/** What a thread or an answer is about: one workspace or one project. */
+export const AssistantSubjectSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('workspace'), id: z.string().min(1) }),
+  z.object({ kind: z.literal('project'), id: z.string().min(1) }),
+]);
+export type AssistantSubject = z.infer<typeof AssistantSubjectSchema>;
 
 /** Workspaces and projects offered by name to the Decisions service. */
 const OFFERED_WORKSPACES = 40;

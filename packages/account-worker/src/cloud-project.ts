@@ -1,5 +1,5 @@
 import { accountObject } from './account-objects.js';
-import { cloudResourceId, normalizeRemoteRepositoryUrl, type CloudProjectOperation, type CloudProjectSummary, type CloudWorkspaceDefinition, type ProjectRepository } from '@gitspace/protocol';
+import { cloudResourceId, normalizeRemoteRepositoryUrl, projectRepositories, type CloudProjectOperation, type CloudProjectSummary, type CloudWorkspaceDefinition, type ProjectRepository } from '@gitspace/protocol';
 import { workspaceLayoutOf } from '@gitspace/protocol/workspace-repositories';
 import { githubRepositoryOf } from '@gitspace/protocol/github';
 import type { SpaceView } from '@gitspace/protocol/rpc-contract';
@@ -18,8 +18,8 @@ const REF_ADVERTISEMENT_LIMIT = 64 * 1024;
  * unreadable (private and uncovered, unreachable, or an SSH host other than GitHub). Coverage is resolved before any
  * request: a repository an installation covers is asked only with its installation token, never anonymously.
  */
-export async function remoteDefaultBranch(env: Env, repository: string): Promise<string | null> {
-  const access = await originAccess(env, repository);
+export async function remoteDefaultBranch(env: Env, repository: string, projectId: string | null): Promise<string | null> {
+  const access = await originAccess(env, repository, projectId);
   if (!/^https?:\/\//iu.test(access.remote)) return null;
   const auth = access.kind === 'github-app' ? await access.auth('read') : null;
   const response = await fetch(`${access.remote.replace(/\/+$/u, '')}/info/refs?service=git-upload-pack`, {
@@ -55,13 +55,13 @@ export async function remoteDefaultBranch(env: Env, repository: string): Promise
  * the project repository is created (or a public remote imported) when its first workspace runtime opens, and a
  * repository Artifacts cannot import is seeded by a machine the user attaches. `extraRepositoryUrls`: the other
  * repositories of a project of several (`connectedRepositories`); its base workspace then holds each repository in its
- * own folder from the start.
+ * own folder from the start. `by`: the Owner or Admin who makes it.
  */
-export async function createCloudProject(env: Env, userId: string, input: { name: string; baseBranch: string | null; repositoryUrl: string | null; extraRepositoryUrls?: readonly string[] }): Promise<{ project: CloudProjectSummary; operation: CloudProjectOperation }> {
+export async function createCloudProject(env: Env, userId: string, by: string, input: { name: string; baseBranch: string | null; repositoryUrl: string | null; extraRepositoryUrls?: readonly string[] }): Promise<{ project: CloudProjectSummary; operation: CloudProjectOperation }> {
   const name = input.name.trim();
   if (!name || name.length > 160) throw new Error('Enter a project name of at most 160 characters.');
   const repositoryReference = input.repositoryUrl?.trim() ? normalizeRemoteRepositoryUrl(input.repositoryUrl) : null;
-  const baseBranch = input.baseBranch?.trim() || (repositoryReference ? await remoteDefaultBranch(env, repositoryReference) : 'main');
+  const baseBranch = input.baseBranch?.trim() || (repositoryReference ? await remoteDefaultBranch(env, repositoryReference, null) : 'main');
   if (!baseBranch) throw new Error("GitSpace can't read this repository's default branch, so it may be private. Enter its base branch to import it.");
   if (baseBranch.startsWith('-') || /[\s\u0000-\u001f\u007f]/u.test(baseBranch)) throw new Error('Enter a valid base branch name.');
   const repositories = await connectedRepositories(env, userId, repositoryReference, baseBranch, input.extraRepositoryUrls ?? []);
@@ -86,9 +86,14 @@ export async function createCloudProject(env: Env, userId: string, input: { name
     // The base workspace object starts from its definition and the active project, never reading its project to seed itself.
     await accountObject(env.SPACE_AUTHORITY, `${userId}:${projectId}`).seedWorkspace(base, active);
     const project = await index.put(active);
-    // A repository the GitHub App already covers gives the project its default automations now.
-    if (repositoryReference && githubRepositoryOf(repositoryReference) !== null) {
-      await accountObject(env.GITHUB_APP, userId).provideAutomationDefaults()
+    const onGitHub = projectRepositories(project).flatMap((entry) => (entry.url === null ? null : githubRepositoryOf(entry.url)) ?? []);
+    if (onGitHub.length > 0) {
+      const github = accountObject(env.GITHUB_APP, userId);
+      // Whoever joined with GitHub gets the new project when its repositories say so: an Owner or Admin chose them.
+      await github.projectRepositoriesSet(projectId, onGitHub, null, by)
+        .catch((error: unknown) => console.error('A new project’s repositories were not read from GitHub', { projectId, error }));
+      // A repository the GitHub App already covers gives the project its default automations now.
+      await github.provideAutomationDefaults()
         .catch((error: unknown) => console.error('Default automations were not added', { projectId, error }));
     }
     return { project, operation };
@@ -128,7 +133,7 @@ async function connectedRepositories(env: Env, userId: string, first: string | n
   for (const url of urls) {
     const access = await app.remoteAccess(url);
     if (access.state !== 'ready') throw new Error(`GitSpace Cloud can't read ${url}. A repository after the first must be public or covered by your GitHub App: copying one in through a machine works for a project's first repository only.`);
-    const branch = await remoteDefaultBranch(env, url);
+    const branch = await remoteDefaultBranch(env, url, null);
     if (branch === null) throw new Error(`GitSpace can't read the default branch of ${url}.`);
     entries.push({ id: String(entries.length), url, path: '.', baseBranch: branch });
   }

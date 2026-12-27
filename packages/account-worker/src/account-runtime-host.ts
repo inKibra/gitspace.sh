@@ -1,4 +1,5 @@
-import { accountObject, principalObject, spaceContextName } from './account-objects.js';
+import { accountObject, principalObject } from './account-objects.js';
+import { spaceContext } from './space-context-move.js';
 import { attributedPrincipals } from './device-authority.js';
 import type { WorkspaceEnvironment } from './space-environment.js';
 import { createDocumentMarkdown } from './document-markdown.js';
@@ -32,6 +33,7 @@ import { lastWords } from './last-words.js';
 import { assistantTurnChanged } from './assistant-thread.js';
 import { notifyMachines } from './machine-notices.js';
 import { notifyBrowsers } from './live-notices.js';
+import { othersWords } from './turn-words.js';
 import { workspaceLiveKey } from '@gitspace/protocol/live-notice';
 import { WORKSPACE_PREVIEW_MAX, type WorkspaceWords, type WorkspaceWork } from '@gitspace/protocol/account-directory';
 import { WORK_WORDS_MAX } from '@gitspace/protocol-workspace';
@@ -58,9 +60,9 @@ export async function ensureProjectCodeRepository(env: Env, code: ArtifactsCodeS
   const { url, baseBranch } = first ? { url: project.repositoryReference, baseBranch: project.baseBranch } : entry;
   const target = projectCode(project.id, { list: workspaceLayoutOf(available), repoId: entry.id });
   if (url === null) return code.ensureEmptyProject(target, baseBranch);
-  const access = await originAccess(env, url);
+  const access = await originAccess(env, url, project.id);
   // A covered import is read by branch name: an unresolved base ('HEAD') is the origin's default branch.
-  const branch = access.kind === 'github-app' && baseBranch === 'HEAD' ? await remoteDefaultBranch(env, url) : baseBranch;
+  const branch = access.kind === 'github-app' && baseBranch === 'HEAD' ? await remoteDefaultBranch(env, url, project.id) : baseBranch;
   if (branch === null) throw new Error(`GitSpace can't read the default branch of ${access.remote}`);
   if (first) return code.importProject(target, { url: access.remote, branch }, originReadCredentials(access));
   return code.importProject(target, { url: access.remote, branch }, originReadCredentials(access)).catch((error: unknown) => {
@@ -233,7 +235,7 @@ export async function createAccountWorkspaceRuntime(
       const owned = { projectId: identity.projectId, spaceId: identity.workspaceId };
       try {
         const createdBy = (await attributedPrincipals(env))(decision.deviceId);
-        const entry = await accountObject(env.SPACE_CONTEXT, spaceContextName(env, env.ACCOUNT_ID, owned.projectId, owned.spaceId)).appendJournalEntry({
+        const entry = await spaceContext(env, env.ACCOUNT_ID, owned.projectId, owned.spaceId).appendJournalEntry({
           ...owned, id: `plan-decision:${crypto.randomUUID()}`, kind: 'decision', phase: 'plan', title: decision.title, body: decision.body,
           outcome: null, decisions: decision.decisions, evidence: [], createdBy,
         });
@@ -371,6 +373,7 @@ export async function createAccountWorkspaceRuntime(
     },
     browsers: () => workspaceBrowsersDocument(ctx.storage),
     onReport: (error, source) => { waitUntil('runtime failure', reportFailure(source, error)); },
+    words: othersWords(env, ctx.storage, identity),
     attachments: {
       seal: (secret, scope) => accountObject(env.CREDENTIALS, env.ACCOUNT_ID).sealRuntimeGrant(secret, scope),
       open: (ciphertext, scope) => accountObject(env.CREDENTIALS, env.ACCOUNT_ID).openRuntimeGrant(ciphertext, scope),
@@ -406,6 +409,11 @@ export function dispatchRuntimeMcpTest(env: Env, input: { machineId: string; bod
  * one process that asked. */
 export function dispatchRuntimeScriptInput(env: Env, input: { machineId: string; body: string; signal: AbortSignal }): Promise<Response> {
   return dispatchThroughRelay(env, input.machineId, '/runtime/script-input', {}, input.body, input.signal);
+}
+/** A sign-in's question or answer to the machine whose program waits for it (`sign-ins.ts`). The body may carry a code
+ * worth a login: like a script's answer, it is never logged. */
+export function dispatchMachineSignIn(env: Env, input: { machineId: string; path: string; body: string; signal: AbortSignal }): Promise<Response> {
+  return dispatchThroughRelay(env, input.machineId, input.path, {}, input.body, input.signal);
 }
 
 async function dispatchThroughRelay(env: Env, machineId: string, path: string, headers: Record<string, string>, body: string, signal: AbortSignal): Promise<Response> {

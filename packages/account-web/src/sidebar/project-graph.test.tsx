@@ -74,7 +74,7 @@ async function renderSidebar(relations: (id: string) => { dependsOn: string[]; r
   function Sidebar() {
     const { graphs, readers } = useProjectGraphs(bakery, workspaces);
     return <SidebarProvider persist={false}>{readers}<AppSidebar view="projects" onView={() => undefined} selected={null} machines={[]} onSelectWorkspace={() => undefined}
-      projects={[{ id: 'bakery', name: 'Bakery', workspaces: ids.map((id) => ({ id, projectId: 'bakery', name: id, branch: id, closedAt: null, phase: 'code' })), graph: graphs.bakery }]} /></SidebarProvider>;
+      projects={[{ id: 'bakery', name: 'Bakery', workspaces: ids.map((id) => ({ id, projectId: 'bakery', name: id, branch: id, closedAt: null, phase: 'code', summary: { holder: { kind: 'cloud' }, closedAt: null, freshness: 'unknown', stateSince: new Date() } })), graph: graphs.bakery }]} /></SidebarProvider>;
   }
   await act(() => root.render(<Sidebar />));
 }
@@ -83,7 +83,6 @@ it('draws the sidebar\'s stacks from the directory\'s relations before the proje
   const parent: Record<string, string> = { 'bakery-api': 'bakery-core', 'bakery-docs': 'bakery-core' };
   await renderSidebar((id) => ({ dependsOn: [], relatedTo: [], stackedOn: parent[id] ?? null }));
   for (const id of ['bakery-api', 'bakery-docs']) {
-    expect(row(id)?.querySelector('button')?.style.paddingLeft).toBe('30px');
     expect(row(id)?.textContent).toContain('on bakery-core');
   }
   expect(row('bakery-api')?.textContent).not.toContain('2 behind');
@@ -100,10 +99,9 @@ it('draws the sidebar\'s stacks from the directory\'s relations before the proje
 
 it('draws the project view\'s stacks where the directory does not know the relations yet', async () => {
   await renderSidebar(() => null);
-  expect(row('bakery-api')?.querySelector('button')?.style.paddingLeft).toBe('14px');
+  expect(row('bakery-api')?.textContent).not.toContain('on bakery-core');
   view.read = { state: 'success', value: { project: { baseBranch: 'main' }, workspaces: [read('bakery-core', null), read('bakery-api', 'bakery-core'), read('bakery-docs', null)] } };
   await renderSidebar(() => null);
-  expect(row('bakery-api')?.querySelector('button')?.style.paddingLeft).toBe('30px');
   expect(row('bakery-api')?.textContent).toContain('on bakery-core');
   expect(row('bakery-api')?.textContent).toContain('2 behind');
 });

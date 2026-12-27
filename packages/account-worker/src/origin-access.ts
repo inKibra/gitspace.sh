@@ -9,22 +9,24 @@ export const CLOUD_READ_REMOTE = /^https?:\/\//iu;
 /** How the cloud reaches a project's origin. A repository an installation of the account's GitHub App covers is
  * reached only with an installation token for that repository; any other origin is read without credentials (a
  * private one then needs a machine whose SSH key reads it). Never one path, then the other. `remote` is the
- * address the cloud reads: the HTTPS root for any GitHub form, otherwise the reference as stored (an SSH remote on
- * another host stays SSH, which only a machine can read, `cloudRemote`). */
+ * address the cloud reads: the HTTPS root for any GitHub form, by the name GitHub has now for a renamed one, otherwise the
+ * reference as stored (an SSH remote on another host stays SSH, which only a machine can read, `cloudRemote`).
+ * `projectId`: the project whose origin it is, null for one no project has yet; its token is refused while the
+ * repository's name is another's (`github-repositories.ts`). */
 export type OriginAccess =
   | { kind: 'github-app'; repository: string; remote: string; auth(access: GitHubRepositoryAccess): Promise<GitHttpAuth> }
   | { kind: 'public'; remote: string };
 
-export async function originAccess(env: Env, reference: string): Promise<OriginAccess> {
+export async function originAccess(env: Env, reference: string, projectId: string | null): Promise<OriginAccess> {
   const repository = githubRepositoryOf(reference);
   if (repository === null) return { kind: 'public', remote: reference.trim() };
-  const remote = `https://github.com/${repository}.git`;
   const github = accountObject(env.GITHUB_APP, env.ACCOUNT_ID);
-  if (await github.coverage(repository) === null) return { kind: 'public', remote };
+  const name = await github.coveredName(repository, projectId);
+  if (name === null) return { kind: 'public', remote: `https://github.com/${repository}.git` };
   return {
-    kind: 'github-app', repository, remote,
+    kind: 'github-app', repository, remote: `https://github.com/${name}.git`,
     async auth(access) {
-      const issued = await github.repositoryToken(repository, access);
+      const issued = await github.repositoryToken(repository, access, projectId);
       return { kind: 'basic', username: 'x-access-token', password: issued.token };
     },
   };

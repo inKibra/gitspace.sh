@@ -146,3 +146,24 @@ it('says one doesn’t have a value it asks for, to whoever submitted it unless 
   await press('Ask Sam');
   expect(calls).toEqual([{ ask: { scriptId: 's-seed', n: 2, kind: 'value', about: 'VENDOR_CODE', to: ['sam'] } }]);
 });
+
+it('says that a script unlocks a login, how far it goes and whose it is, and again in the passkey dialog; a new version says only what is new', async () => {
+  const aws = { name: 'AWS', variables: ['AWS_ACCESS_KEY_ID', 'AWS_SESSION_TOKEN'], until: 'AWS_CREDENTIAL_EXPIRATION' };
+  const manifest = { ...scriptVersion(1, 'pending', '').manifest, prompts: [{ name: 'AWS_CODE', label: 'The code from your phone', kind: 'code' as const, answeredBy: 'holder' as const }] };
+  const login = (n: number, state: 'pending' | 'approved', unlocks?: typeof aws[]) => scriptVersion(n, state, 'gitspace unlock AWS', { manifest: { ...manifest, ...(unlocks === undefined ? {} : { unlocks }) } });
+  const after = 'Whoever’s agent runs it gets asked first. Once they answer, every command in their turns has AWS, not only this script, for up to 12 hours. Those commands can use it for everything it allows, and can copy it.';
+  await show(reviewOf(scriptView('aws-login', 'project', 'crumb', [login(2, 'pending', [aws])]), 2, ['project']), standingOf());
+  expect(container.textContent).toContain(`It unlocks AWS.${after}`);
+  expect(container.textContent).toContain('UnlocksAWS: AWS_ACCESS_KEY_ID, AWS_SESSION_TOKENOnly these names. Until the time AWS gives it, 12 hours at most. Each person gets their own, sees it under Environment and can end it there.');
+  expect(container.textContent).toContain('The code from your phone, answered by the person whose agent runs it, nobody else');
+  await press('Approve for Crumb with passkey');
+  expect(document.body.textContent).toContain('Each time somebody answers it, it unlocks AWS for them for up to 12 hours.');
+  const versions: ReadonlyArray<readonly [typeof aws[] | undefined, string | null]> = [[undefined, 'New in v2: it unlocks AWS.'], [[{ ...aws, variables: ['AWS_ACCESS_KEY_ID'] }], 'New in v2: it also unlocks AWS_SESSION_TOKEN.'], [[aws], null]];
+  for (const [before, title] of versions) {
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await show(reviewOf(scriptView('aws-login', 'project', 'crumb', [login(2, 'pending', [aws]), login(1, 'approved', before)]), 2, ['project']), standingOf());
+    expect(container.textContent?.includes(after)).toBe(title !== null);
+    if (title !== null) expect(container.textContent).toContain(`${title}${after}`);
+  }
+});

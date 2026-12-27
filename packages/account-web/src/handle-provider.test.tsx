@@ -6,7 +6,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AppSidebar, type SidebarWorkspace } from './AppSidebar.js';
 import { HandleProvider, useHandle } from './handle.js';
-import { matches, rowItem } from './sidebar/rows.js';
+import { rowItem } from './sidebar/rows.js';
 import type * as Synchronization from './SynchronizationProvider.js';
 import type { Viewer } from './SynchronizationProvider.js';
 
@@ -53,7 +53,7 @@ function Probe() {
   const handle = useHandle();
   return <>{['solo', 'team'].map((projectId) => {
     const item = rowItem(free(projectId), undefined, handle);
-    return <p key={projectId} data-project={projectId}>{`${String(handle?.mayAssign(projectId))} ${matches(item, 'needs-you') ? 'needs-you' : 'waiting'}`}</p>;
+    return <p key={projectId} data-project={projectId}>{`${String(handle?.mayAssign(projectId))} ${item.state === 'needs-you' ? 'needs-you' : 'waiting'}`}</p>;
   })}</>;
 }
 

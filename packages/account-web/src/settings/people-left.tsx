@@ -26,20 +26,26 @@ const DONE: Readonly<Record<LeftStep, (names: string) => string>> = {
   'signed-out': () => 'Signed out of every browser, passkey and app', automations: (names) => `Paused: ${names || 'their automations'}`, agents: (names) => names ? `Agents stopped in ${names}` : 'Agents stopped',
   handles: (names) => names ? `No longer driving ${names}` : 'No longer driving any workspace', shares: (names) => names ? `Links stopped: ${names}` : 'Links they shared stopped', plugins: (names) => names ? `Signed out of ${names}` : 'Plugins signed out',
   chromes: (names) => names ? `Unpaired: ${names}` : 'Chromes unpaired', bots: (names) => names ? `No longer answers for ${names}` : 'No longer answers for a bot', github: () => 'GitHub sign-in deleted',
+  'kept-out': (names) => names ? `Can’t join with GitHub again as ${names}` : 'Nobody on GitHub has the login that was named',
 };
 const UNFINISHED: Readonly<Record<LeftStep, string>> = {
   'signed-out': 'Signing them out', automations: 'Pausing their automations', agents: 'Stopping their agents', handles: 'Freeing their workspaces', shares: 'Stopping links they shared', plugins: 'Signing their plugins out',
-  chromes: 'Unpairing their Chromes', bots: 'Handing on their bots', github: 'Deleting their GitHub sign-in',
+  chromes: 'Unpairing their Chromes', bots: 'Handing on their bots', github: 'Deleting their GitHub sign-in', 'kept-out': 'Asking GitHub whose their login is, so they can’t join with it',
 };
+
+/** What stays stored of theirs, by name. */
+function storedNames({ stored }: LeftBehind): string[] {
+  return [...stored.scripts, ...stored.skills, ...stored.secrets, ...(stored.chat ? ['their chat with GitSpace'] : [])];
+}
 
 export function LeftPanel({ scene, left, line, onFlow, onClose }: { scene: PeopleScene; left: LeftBehind; line: ReactNode; onFlow(flow: PeopleFlow): void; onClose(): void }) {
   const name = calledOf(left);
   const count = leftCount(left);
   const unfinished = left.unfinished.filter(isLeftStep);
-  const stored = [...left.stored.scripts, ...left.stored.skills, ...left.stored.secrets];
+  const stored = storedNames(left);
   const spaces = left.workspaces;
   const key = `left:${left.principalId}`;
-  const why = `Removed by ${left.by.principalId === scene.viewer.principalId ? 'you' : left.by.name}`;
+  const why = left.organization ? `Left @${left.organization} on GitHub` : left.by ? `Removed by ${left.by.principalId === scene.viewer.principalId ? 'you' : left.by.name}` : 'Removed';
   return <SidePanel id={`left-${left.principalId}`} title={`What ${name} left`} badge={<Pill>Removed</Pill>} detail={<><span>{[left.name, left.email].filter(Boolean).join(' · ')}</span><span>{why}</span></>} line={line} onClose={onClose}
     footer={left.email ? <Button variant="tertiary" size="compact" onClick={() => onFlow({ kind: 'invite', email: left.email ?? '' })}>Invite {name} again…</Button> : null}>
     {unfinished.length ? <Callout title="Still finishing."><span>{unfinished.map((step) => UNFINISHED[step]).join('. ')}. GitSpace keeps trying by itself.</span></Callout> : null}
@@ -61,7 +67,7 @@ export function LeftPanel({ scene, left, line, onFlow, onClose }: { scene: Peopl
     </Row>)}</Rows></PanelSection> : null}
     <PanelSection title="Done"><ul className="flex list-disc flex-col gap-1 pl-4">{left.done.flatMap(({ what, names }) => isLeftStep(what) ? [<li key={what} className="[overflow-wrap:anywhere]">{DONE[what](joined(names))}</li>] : [])}</ul></PanelSection>
     <PanelSection title="Stays stored">
-      <p>{name}’s own scripts, skills and secrets. Nobody can use them. Invite {name} again and they come back.</p>
+      <p>{name}’s own scripts, skills, secrets and chat with GitSpace. Nobody can use or read them. Invite {name} again and they come back.</p>
       {stored.length ? <><p className="text-caption [overflow-wrap:anywhere]">{joined(stored)}</p><div><Button variant="tertiary" size="compact" onClick={() => onFlow({ kind: 'delete-stored', left })}>Delete now…</Button></div></> : <Hint>There are none.</Hint>}
       <Hint>What {name} wrote and did stays, under their name.</Hint>
     </PanelSection>
@@ -172,7 +178,7 @@ export function DeleteStoredDialog({ scene, left, onClose }: { scene: PeopleScen
   const name = calledOf(left);
   return <ActionDialog id="delete-stored" title={`Delete what ${name} had stored?`} label="Delete now" ready={typed.trim() === name} onClose={onClose}
     act={() => scene.run(`left:${left.principalId}`, 'Delete what is stored', () => rpcClient.people.left.deleteStored({ principalId: left.principalId }), () => { onClose(); return { text: `${name}’s stored things are deleted.` }; })}>
-    <Facts title="Deleted for good" items={[...left.stored.scripts, ...left.stored.skills, ...left.stored.secrets]} />
+    <Facts title="Deleted for good" items={storedNames(left)} />
     <p className="text-body text-foreground">If you invite {name} again, these don’t come back.</p>
     <TypedName name={name} value={typed} onChange={setTyped} />
   </ActionDialog>;

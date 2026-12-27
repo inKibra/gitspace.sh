@@ -3,7 +3,7 @@ import { AssistantEntry, MemoryStorage, UserEntry } from '@earendil-works/pi-dur
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
 import { createAssistantMessageEventStream, createModels, type Api, type AssistantMessage, type Model } from '@earendil-works/pi-ai';
 import { RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
-import { messageComments, type CommentAnchor } from '@gitspace/protocol-runtime/comments';
+import { messageComments, type CarriedComment, type CommentAnchor } from '@gitspace/protocol-runtime/comments';
 import { PI_ENTRY_ORDINALS, piMessageRowId, piSessionId, turnRowId, userRowId } from '@gitspace/blocks';
 import { automationMessage } from '@gitspace/protocol/automations-contract';
 import { createRuntimeHarness } from './harness.js';
@@ -62,7 +62,7 @@ async function open(storage = new MemoryStorage()) {
     return turnRowId(piSessionId(conversationId), Number(input.id) * PI_ENTRY_ORDINALS);
   }
   /** Sends `text` as a person on device-a and waits for the turn to end; answers the turn its input opened. */
-  async function send(text: string, comments?: string[]): Promise<string> {
+  async function send(text: string, comments?: (string | CarriedComment)[]): Promise<string> {
     await controls.execute(conversationId, { type: 'prompt', text, ...(comments ? { comments } : {}) }, false, 'device-a');
     await runtime.root.waitForIdle(context);
     return newestTurn();
@@ -149,6 +149,22 @@ test('a send carries its staged comments as data, the agent\'s Reply links to it
     // The host hears which comments are answered.
     expect(f.answered.at(-1)).toEqual([comment.id]);
     expect(f.reports).toEqual([]);
+  } finally { await f.harness.close(context); }
+});
+
+test('a send carries the comments it names, with the text it names: one changed or added after it was pressed isn\'t in it', async () => {
+  const f = await open();
+  try {
+    const first = await f.send('Which cache?');
+    const anchor = anchorOn(f.conversationId, first, piMessageRowId(f.conversationId, Number(first.split(':turn:')[1]) / PI_ENTRY_ORDINALS, await f.newestReply(), 0, 0));
+    await f.controls.execute(f.conversationId, { type: 'stageComment', anchor, note: 'Why not D1?', by: 'Theo' });
+    const [stood] = await f.staged();
+    if (!stood) throw new Error('Nothing staged');
+    await f.controls.execute(f.conversationId, { type: 'editComment', id: stood.id, note: 'Use D1 and drop the old table' });
+    await f.controls.execute(f.conversationId, { type: 'stageComment', anchor, note: 'And deploy it' });
+    await f.send('Thanks.', [{ id: stood.id, note: stood.note }]);
+    expect(messageComments(lastText(f.requests.at(-1) ?? [])).map(({ note }) => note)).toEqual(['Why not D1?']);
+    expect((await f.staged()).map(({ note }) => note)).toEqual(['And deploy it']);
   } finally { await f.harness.close(context); }
 });
 

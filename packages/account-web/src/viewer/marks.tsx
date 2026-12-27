@@ -150,12 +150,7 @@ export function useMarks({ file, focus, commenting = null, callouts = NO_CALLOUT
     const { target } = next;
     // The picture is cut out once, and kept with the words.
     const picture = next.cutout?.().catch(() => null);
-    const kept = repository && target.kind === 'lines' ? repository.read(target.side).then((text) => {
-      if (text === null) return null;
-      // A release before this one drops a comment with `beside`: it is written once this one has been out.
-      const { beside: _, ...lines } = keepLines(text, target.start, target.end);
-      return lines;
-    }).catch(() => null) : null;
+    const kept = repository && target.kind === 'lines' ? repository.read(target.side).then((text) => text === null ? null : keepLines(text, target.start, target.end)).catch(() => null) : null;
     begin({ ...next, ...(picture ? { cutout: () => picture } : {}), on: { hash, document, kept }, id });
     // What the lines read is kept with the words too.
     void kept?.then((text) => { if (text && target.kind === 'lines') setDraft((current) => current?.id === id ? { ...current, target: { ...target, text } } : current); });

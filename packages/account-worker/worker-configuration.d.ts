@@ -45,8 +45,8 @@ interface Env {
   /** The install's domains (`@gitspace/protocol-environment/domains`); unset on an install at GitSpace's own. */
   ACCOUNT_DOMAIN?: string;
   SERVICE_DOMAIN?: string;
-  /** `true` on an inkibra Cell install: Durable Object names past Cell's 160-character key limit take a compact form
-   * (`compactObjectName`). Unset on Cloudflare, where every name stays as it was. */
+  /** `true` on an inkibra Cell install: contexts and browser sessions whose names are past Cell's 160-character key limit
+   * are called by their compact ones (`compactObjectName`). Unset on Cloudflare, which calls them by their old names. */
   CELL_OBJECT_KEYS?: string;
   /** GitSpace's platform (`host.ts` `platformHost`); with `PLATFORM_TOKEN`, bound on a hosted account only. */
   PLATFORM_URL?: string;

@@ -28,7 +28,7 @@ afterEach(async () => { await act(async () => root.unmount()); container.remove(
 /** The app `ovens`, whose page is played by the test: `says` sends what the page would, `heard` is what it was told. */
 async function opened(props: Partial<AppSurfaceProps> = {}) {
   const onCall = vi.fn(async (_app: string, route: string): Promise<AppAnswer> => ({ status: 200, body: { asked: route }, from: ['ovens'] }));
-  const all: AppSurfaceProps = { name: 'ovens', html: '<p>Ovens</p>', data: view(value('ovens')), automations: [automation], apiVersion: null, onCall, ...props };
+  const all: AppSurfaceProps = { name: 'ovens', html: '<p>Ovens</p>', data: view(value('ovens')), news: { subscribe: () => () => {}, read: () => '' }, automations: [automation], apiVersion: null, onCall, ...props };
   const show = (next: Partial<AppSurfaceProps> = {}) => act(async () => root.render(<AppSurface {...all} {...next} />));
   await show();
   const page = container.querySelector('iframe')?.contentWindow;
@@ -54,6 +54,31 @@ it('draws a route now and when a value behind it changes, and not for any other'
   expect(onCall).toHaveBeenCalledTimes(2);
   await show({ data: view(value('ovens', { revision: 2 }), value('vans')), apiVersion: 7 });
   expect(onCall).toHaveBeenCalledTimes(3);
+});
+
+it('draws workspaces again when a row it shows changed, once in a while, and by the minute where it shows pull requests', async () => {
+  vi.useFakeTimers();
+  try {
+    let board = 'timers works';
+    const listeners = new Set<() => void>(), news = { subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; }, read: () => board };
+    const happens = async (next: string, ms: number) => { await act(async () => { board = next; for (const listener of listeners) listener(); await vi.advanceTimersByTimeAsync(ms); }); };
+    const row = { name: 'timers' }, answer = (pullRequests: object[]): AppAnswer => ({ status: 200, body: { more: 0, workspaces: [{ ...row, pullRequests }] } as unknown as AppAnswer['body'], from: [], workspaces: { projects: ['p'], lastMessages: false } });
+    const onCall = vi.fn(async (): Promise<AppAnswer> => answer([]));
+    const { says, age } = await opened({ news, onCall });
+    await says({ kind: 'on', route: '/board' });
+    expect(onCall).toHaveBeenCalledTimes(1);
+    expect(age()?.textContent).toContain('Live from the board');
+    // Something the app doesn't show, then many changes at once.
+    await happens('timers works', 5_000);
+    expect(onCall).toHaveBeenCalledTimes(1);
+    for (const next of ['timers asks', 'timers works on', 'timers is done']) await happens(next, 500);
+    expect(onCall).toHaveBeenCalledTimes(1);
+    onCall.mockResolvedValue(answer([{ number: 7, checks: 'pending' }]));
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    expect(onCall).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(onCall).toHaveBeenCalledTimes(3);
+  } finally { vi.useRealTimers(); }
 });
 
 it('draws only the newest of two answers that cross', async () => {

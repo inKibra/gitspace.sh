@@ -1,6 +1,6 @@
 import { missingSecret } from '@gitspace/protocol-environment';
 import { questionState, type RuntimeAttachment, type RuntimePlanStep, type RuntimeQuestion, type RuntimeSnapshot, type RuntimeTodoItem, type RuntimeWorkspaceStatus } from '@gitspace/protocol-runtime';
-import { WAITING_ITEMS_MAX, WAITING_TITLE_MAX, type WaitingAutomation, type WaitingItem, type WaitingScript, type WorkspacePlanStep, type WorkspaceStatusColor, type WorkspaceStatusSummary, type WorkspaceTodo, type WorkspaceWaiting, WORK_WORDS_MAX } from '@gitspace/protocol-workspace';
+import { RUNS_NAME_MAX, WAITING_ITEMS_MAX, WAITING_TITLE_MAX, type WaitingAutomation, type WaitingItem, type WaitingScript, type WorkspacePlanStep, type WorkspaceRuns, type WorkspaceStatusColor, type WorkspaceStatusSummary, type WorkspaceTodo, type WorkspaceWaiting, WORK_WORDS_MAX } from '@gitspace/protocol-workspace';
 
 type Conversation = RuntimeSnapshot['conversations'][number];
 
@@ -52,11 +52,28 @@ export function agentCounts(conversations: LiveAgents['conversations'], activity
   return agents;
 }
 
-export function workspaceStatusSummary(agents: WorkspaceStatusSummary['agents'], status: Pick<RuntimeWorkspaceStatus, 'cloud' | 'machines'>): WorkspaceStatusSummary {
+/** What still runs once the main agent's turn is over, and starts its next one: the subagents that work (`agents`, by
+ * conversation) and the commands left running (`commands`). It names the oldest. Null when nothing runs, or the main
+ * agent works, asks or failed. */
+export function workspaceRuns({ rootId, activity, agents, commands }: { rootId: string; activity: ReadonlyMap<string, AgentActivity>; agents: ReadonlyMap<string, { name: string; since: string | null }>; commands: readonly { command: string; since: string }[] }): WorkspaceRuns | null {
+  if (activity.get(rootId) !== 'idle') return null;
+  const running: Omit<WorkspaceRuns, 'more'>[] = [];
+  for (const [id, { name, since }] of agents) if (activity.get(id) === 'working') running.push({ kind: 'agent', name, since });
+  for (const { command, since } of commands) running.push({ kind: 'command', name: command.trim().split('\n')[0] ?? '', since });
+  const at = ({ since }: { since: string | null }) => since === null ? Infinity : Date.parse(since);
+  const oldest = running.reduce<Omit<WorkspaceRuns, 'more'> | null>((first, next) => first !== null && at(first) <= at(next) ? first : next, null);
+  if (!oldest) return null;
+  const { kind, name, since } = oldest;
+  return { kind, name: name.length > RUNS_NAME_MAX ? `${name.slice(0, RUNS_NAME_MAX - 1)}…` : name, since, more: running.length - 1 };
+}
+
+/** `runs` makes a workspace green, and is no working agent in `agents`: a command that runs on a machine keeps no
+ * heartbeat going here. */
+export function workspaceStatusSummary(agents: WorkspaceStatusSummary['agents'], runs: WorkspaceRuns | null, status: Pick<RuntimeWorkspaceStatus, 'cloud' | 'machines'>): WorkspaceStatusSummary {
   const machines = { attached: status.machines.length, online: status.machines.filter(machine => machine.online).length, ready: status.machines.filter(machine => machine.ready).length };
   const sync = { conflicts: status.cloud.conflicts.length, problems: status.machines.filter(machine => machine.sync.problem !== null).length };
-  const primaryColor: WorkspaceStatusColor = agents.red ? 'red' : agents.orange || sync.conflicts ? 'orange' : agents.green ? 'green' : agents.blue ? 'blue' : 'dim';
-  return { primaryColor, agents, machines, sync };
+  const primaryColor: WorkspaceStatusColor = agents.red ? 'red' : agents.orange || sync.conflicts ? 'orange' : agents.green || runs ? 'green' : agents.blue ? 'blue' : 'dim';
+  return { primaryColor, ...(runs && primaryColor === 'green' ? { runs } : {}), agents, machines, sync };
 }
 
 /** What one rebuild reads to list the workspace's open items. `agents`: subagent names by conversation id;

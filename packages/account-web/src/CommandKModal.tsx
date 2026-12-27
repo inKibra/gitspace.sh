@@ -1,20 +1,15 @@
-// Global Cmd+K / Ctrl+K command palette: instant fuzzy search across projects, workspaces/sessions, branches and PRs,
-// plus inline "Ask GitSpace" Q&A backed by `rpcClient.assistant.ask` (same engine as @GitSpace in Slack).
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { CornerDownLeft, Folder, MessageChatSquare, SearchMd, Star01, Stars02, XClose } from '@untitledui/icons';
+// Cmd+K / Ctrl+K: finds workspaces, projects, branches and pull requests at once from what the browser holds, and is the
+// one place to talk to GitSpace: Tab turns the same field to the person's own chat (`CommandChat.tsx`) and back. Search
+// also lists what was said in that chat, below everything else.
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Clock, CornerDownLeft, Folder, MessageChatSquare, SearchMd, Star01, Stars02, XClose } from '@untitledui/icons';
+import { CHAT_QUESTION_MAX, type ChatEntry, type ChatHit, type ChatPlace } from '@gitspace/protocol/assistant-chat';
 import type { SidebarProject, SidebarWorkspace } from './AppSidebar.js';
+import { shortTime } from './chat/time.js';
+import { chatClient, useCommandChat, type ChatClient } from './command-chat.js';
+import { CommandChat, entryRow, SureDelete } from './CommandChat.js';
 import type { AppView, SettingsPageId } from './routes.js';
-import { rpcClient } from './rpc-client.js';
 import { usePersonalStars } from './personal-stars.js';
-
-export interface AssistantAskFn {
-  (input: { question: string; thread?: string | null; projectId?: string | null }): Promise<{
-    readonly answer: string;
-    readonly thread: string;
-    readonly subject: { readonly kind: 'workspace' | 'project'; readonly id: string } | null;
-    readonly suggestions: readonly { readonly tool: string; readonly arguments: Record<string, unknown>; readonly why: string; readonly task: { readonly projectId: string; readonly workspaceId: string; readonly requestId: string } | null }[];
-  }>;
-}
 
 export interface CommandKModalProps {
   open: boolean;
@@ -28,24 +23,18 @@ export interface CommandKModalProps {
   onOpenSettings?: (page?: SettingsPageId) => void;
   /** Optional custom placeholder when opened from the tab strip's + button. */
   placeholder?: string;
-  /** Injectable for tests; defaults to `rpcClient.assistant.ask`. */
-  askAssistant?: AssistantAskFn;
+  /** Starts a workspace in a project from an exchange of the chat; without it no answer offers one. */
+  onStartWorkspace?: (projectId: string, entry: ChatEntry) => void;
+  /** The person's chat; tests and the mock page bring their own. */
+  client?: ChatClient;
 }
 
 type SearchResult =
   | { kind: 'workspace'; id: string; projectId: string; projectName: string; workspace: SidebarWorkspace; prs: number[]; score: number }
   | { kind: 'project'; id: string; projectId: string; projectName: string; workspaceCount: number; score: number }
   | { kind: 'view'; id: string; label: string; view: AppView | 'settings'; score: number }
+  | { kind: 'said'; id: string; hit: ChatHit; score: number }
   | { kind: 'ask'; id: string; question: string; score: number };
-
-interface AskExchange {
-  id: string;
-  question: string;
-  answer: string | null;
-  error: string | null;
-  subject: { kind: 'workspace' | 'project'; id: string } | null;
-  suggestions: Array<{ tool: string; why: string }>;
-}
 
 const PHASE_BADGE: Record<string, string> = {
   plan: 'Plan',
@@ -80,38 +69,11 @@ export function matchScore(query: string, fields: readonly string[]): number {
   return score;
 }
 
-/** Extracts any in-app GitSpace workspace/project links embedded in a Markdown answer. */
-function extractAppLinks(text: string): Array<{ label: string; projectId: string; workspaceId: string | null }> {
-  const found = new Map<string, { label: string; projectId: string; workspaceId: string | null }>();
-  const linkPattern = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/gu;
-  for (const match of text.matchAll(linkPattern)) {
-    const label = match[1]?.trim() ?? '';
-    const href = match[2] ?? '';
-    try {
-      const url = new URL(href);
-      const projectId = url.searchParams.get('project');
-      const workspaceId = url.searchParams.get('workspace');
-      if (projectId) {
-        const key = `${projectId}:${workspaceId ?? ''}`;
-        if (!found.has(key)) found.set(key, { label: label || workspaceId || projectId, projectId, workspaceId });
-      }
-    } catch { /* ignore invalid URLs */ }
-  }
-  return [...found.values()];
-}
-
-const defaultAsk: AssistantAskFn = async (input) => {
-  const result = await rpcClient.assistant.ask({
-    question: input.question,
-    ...(input.thread ? { thread: input.thread } : {}),
-    ...(input.projectId ? { projectId: input.projectId } : {}),
-  });
-  if (result.status === 'error') {
-    const err = result.error as { message?: string; data?: { message?: string } };
-    throw new Error(err.data?.message ?? err.message ?? 'GitSpace assistant could not answer.');
-  }
-  return result.value;
-};
+const MODES = [{ which: 'search', label: 'Search' }, { which: 'chat', label: 'Chat' }] as const;
+/** Letters typed before the chat is searched too, how long after the last one, and how many exchanges are listed. */
+const CHAT_SEARCH_MIN = 3;
+const CHAT_SEARCH_DELAY_MS = 200;
+const CHAT_HITS_SHOWN = 5;
 
 export function CommandKModal({
   open,
@@ -124,29 +86,30 @@ export function CommandKModal({
   onNavigateView,
   onOpenSettings,
   placeholder,
-  askAssistant = defaultAsk,
+  onStartWorkspace,
+  client = chatClient,
 }: CommandKModalProps) {
   const { isStarred } = usePersonalStars();
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
-  const [mode, setMode] = useState<'search' | 'ask'>('search');
-  const [threadId, setThreadId] = useState<string | null>(null);
-  const [exchanges, setExchanges] = useState<AskExchange[]>([]);
-  const [asking, setAsking] = useState(false);
+  const [mode, setMode] = useState<'search' | 'chat'>('search');
+  const [hits, setHits] = useState<{ query: string; found: readonly ChatHit[] }>({ query: '', found: [] });
+  const [found, setFound] = useState<string | null>(null);
+  const [clearing, setClearing] = useState(false);
+  const chat = useCommandChat(client);
   const inputRef = useRef<HTMLInputElement>(null);
-  const askEndRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const selectedRef = useRef<HTMLButtonElement>(null);
+  const place = useMemo<ChatPlace | null>(() => currentProjectId === null ? null : { projectId: currentProjectId, workspaceId: currentWorkspaceId === currentProjectId ? null : currentWorkspaceId }, [currentProjectId, currentWorkspaceId]);
 
   useEffect(() => {
     if (!open) return;
     setQuery('');
     setSelectedIndex(0);
     setMode('search');
+    setClearing(false);
     requestAnimationFrame(() => inputRef.current?.focus());
   }, [open]);
-
-  useEffect(() => {
-    if (mode === 'ask') askEndRef.current?.scrollIntoView({ block: 'end' });
-  }, [mode, exchanges, asking]);
 
   const results = useMemo<SearchResult[]>(() => {
     const trimmed = query.trim();
@@ -190,40 +153,47 @@ export function CommandKModal({
       // Put "Ask GitSpace" first when it reads like a question or nothing matched; otherwise at the bottom of matches.
       const looksLikeQuestion = trimmed.endsWith('?') || /^(what|why|how|who|when|where|which|did|does|do|is|are|can|should|show|find|list|check|summarize)\b/iu.test(trimmed);
       const askItem: SearchResult = { kind: 'ask', id: 'ask:query', question: trimmed, score: 0 };
-      if (limited.length === 0 || looksLikeQuestion) return [askItem, ...limited];
-      return [...limited, askItem];
+      const said = hits.query === trimmed ? hits.found.map((hit): SearchResult => ({ kind: 'said', id: `said:${hit.id}`, hit, score: 0 })) : [];
+      if (limited.length === 0 || looksLikeQuestion) return [askItem, ...limited, ...said];
+      return [...limited, askItem, ...said];
     }
     return limited;
-  }, [projects, query, currentProjectId, currentWorkspaceId, isStarred]);
+  }, [projects, query, currentProjectId, currentWorkspaceId, isStarred, hits]);
 
   useEffect(() => {
     setSelectedIndex((idx) => (results.length === 0 ? 0 : Math.min(idx, results.length - 1)));
   }, [results.length]);
+  useEffect(() => { selectedRef.current?.scrollIntoView({ block: 'nearest' }); }, [selectedIndex]);
+
+  // What was said in the chat comes below what the browser found by itself, a moment later.
+  useEffect(() => {
+    const wanted = query.trim();
+    if (!open || mode !== 'search' || wanted.length < CHAT_SEARCH_MIN) return;
+    let current = true;
+    const timer = setTimeout(() => {
+      client.search(wanted).then((said) => { if (current) setHits({ query: wanted, found: said.slice(0, CHAT_HITS_SHOWN) }); }, () => { /* The workspaces are found without it. */ });
+    }, CHAT_SEARCH_DELAY_MS);
+    return () => { current = false; clearTimeout(timer); };
+  }, [open, mode, query, client]);
+
+  const toField = useCallback(() => { requestAnimationFrame(() => inputRef.current?.focus()); }, []);
+  /** Turns to the chat, at its end or at the exchange a search found. */
+  const toChat = (at?: string): void => {
+    setMode('chat');
+    setFound(at ?? null);
+    if (at !== undefined) setQuery('');
+    void chat.open(at);
+  };
 
   const submitQuestion = async (rawQuestion: string): Promise<void> => {
     const question = rawQuestion.trim();
-    if (!question || asking) return;
-    const exchangeId = `ex-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    setMode('ask');
+    if (!question) return;
+    setMode('chat');
+    setFound(null);
     setQuery('');
-    setAsking(true);
-    setExchanges((prev) => [...prev, { id: exchangeId, question, answer: null, error: null, subject: null, suggestions: [] }]);
-    try {
-      const reply = await askAssistant({ question, thread: threadId, projectId: currentProjectId ?? null });
-      setThreadId(reply.thread);
-      setExchanges((prev) => prev.map((ex) => ex.id === exchangeId ? {
-        ...ex,
-        answer: reply.answer,
-        subject: reply.subject,
-        suggestions: reply.suggestions.map((s) => ({ tool: s.tool, why: s.why })),
-      } : ex));
-    } catch (cause) {
-      const msg = cause instanceof Error ? cause.message : String(cause);
-      setExchanges((prev) => prev.map((ex) => ex.id === exchangeId ? { ...ex, error: msg } : ex));
-    } finally {
-      setAsking(false);
-      requestAnimationFrame(() => inputRef.current?.focus());
-    }
+    toField();
+    // One that was not taken goes back into the field, unless something else is there by now.
+    if (!await chat.ask(question, place)) setQuery((now) => now === '' ? question : now);
   };
 
   const activate = (item: SearchResult): void => {
@@ -237,20 +207,15 @@ export function CommandKModal({
       if (item.view === 'settings') onOpenSettings?.();
       else onNavigateView?.(item.view);
       onClose();
+    } else if (item.kind === 'said') {
+      toChat(item.hit.id);
     } else {
       void submitQuestion(item.question);
     }
   };
 
-  const workspaceLookup = useMemo(() => {
-    const map = new Map<string, { projectId: string; projectName: string; name: string }>();
-    for (const p of projects) {
-      for (const w of p.workspaces) map.set(w.id, { projectId: p.id, projectName: p.name, name: w.name });
-    }
-    return map;
-  }, [projects]);
-
   const projectLookup = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);
+  const startIn = useMemo(() => onStartWorkspace === undefined ? [] : projects.filter((project) => project.lifecycle === 'active').map(({ id, name }) => ({ id, name })), [projects, onStartWorkspace]);
 
   if (!open) return null;
 
@@ -260,12 +225,19 @@ export function CommandKModal({
       aria-modal="true"
       aria-label="Search or ask GitSpace"
       data-command-k=""
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/45 px-4 pt-[12vh] backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/45 px-4 pt-[12vh] backdrop-blur-[1px] max-sm:p-0"
       onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}
+      onKeyDown={(event) => {
+        // The focus stays in the dialog: past its last button it is the field's turn, and before the field the last one's.
+        if (event.key !== 'Tab' || event.defaultPrevented) return;
+        const stops = [...event.currentTarget.querySelectorAll<HTMLElement>('a[href], button:not(:disabled), input')];
+        const [first, last] = [stops[0], stops.at(-1)];
+        if (document.activeElement === (event.shiftKey ? first : last)) { event.preventDefault(); (event.shiftKey ? last : first)?.focus(); }
+      }}
     >
-      <div className="flex max-h-[72vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-border bg-surface-1 shadow-2xl">
+      <div className="flex max-h-[72vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-border bg-surface-1 shadow-2xl max-sm:h-dvh max-sm:max-h-dvh max-sm:rounded-none max-sm:border-0">
         <div className="flex items-center gap-2.5 border-b border-border px-3.5 py-2.5">
-          {mode === 'ask' ? <Stars02 className="shrink-0 text-muted-foreground" width={16} height={16} strokeWidth={1.6} /> : <SearchMd className="shrink-0 text-muted-foreground" width={16} height={16} strokeWidth={1.6} />}
+          {mode === 'chat' ? <Stars02 className="shrink-0 text-muted-foreground" width={16} height={16} strokeWidth={1.6} /> : <SearchMd className="shrink-0 text-muted-foreground" width={16} height={16} strokeWidth={1.6} />}
           <input
             ref={inputRef}
             type="text"
@@ -277,10 +249,19 @@ export function CommandKModal({
                 onClose();
                 return;
               }
-              if (mode === 'ask') {
+              if (event.key === 'Tab' && !event.shiftKey) {
+                event.preventDefault();
+                if (mode === 'chat') setMode('search');
+                else toChat();
+                return;
+              }
+              if (mode === 'chat') {
                 if (event.key === 'Enter' && query.trim() !== '') {
                   event.preventDefault();
                   void submitQuestion(query);
+                } else if (event.key === 'ArrowUp') {
+                  event.preventDefault();
+                  entryRow(listRef.current)?.focus();
                 }
                 return;
               }
@@ -300,36 +281,17 @@ export function CommandKModal({
                 }
               }
             }}
-            placeholder={mode === 'ask' ? 'Ask a follow-up question…' : (placeholder ?? 'Search workspaces, branches, PRs, or ask GitSpace…')}
+            placeholder={mode === 'chat' ? 'Ask GitSpace…' : (placeholder ?? 'Search workspaces, branches, PRs, or ask GitSpace…')}
             aria-label="Search or ask GitSpace"
-            className="min-w-0 flex-1 bg-transparent text-body text-foreground placeholder:text-muted-foreground focus:outline-none"
+            maxLength={CHAT_QUESTION_MAX}
+            enterKeyHint={mode === 'chat' ? 'send' : 'go'}
+            className="min-w-0 flex-1 bg-transparent text-body text-foreground placeholder:text-muted-foreground focus:outline-none max-sm:text-[16px]"
           />
-          {mode === 'ask' ? (
-            <div className="flex shrink-0 items-center gap-1">
-              <button
-                type="button"
-                onClick={() => { setMode('search'); requestAnimationFrame(() => inputRef.current?.focus()); }}
-                className="rounded-md px-2 py-1 text-caption text-muted-foreground hover:bg-hover hover:text-foreground"
-              >
-                Search
-              </button>
-              <button
-                type="button"
-                onClick={() => { setThreadId(null); setExchanges([]); requestAnimationFrame(() => inputRef.current?.focus()); }}
-                className="rounded-md px-2 py-1 text-caption text-muted-foreground hover:bg-hover hover:text-foreground"
-              >
-                New
-              </button>
-            </div>
-          ) : exchanges.length > 0 ? (
-            <button
-              type="button"
-              onClick={() => { setMode('ask'); requestAnimationFrame(() => inputRef.current?.focus()); }}
-              className="shrink-0 rounded-md px-2 py-1 text-caption text-muted-foreground hover:bg-hover hover:text-foreground"
-            >
-              Answer ({exchanges.length})
-            </button>
-          ) : null}
+          <div role="group" aria-label="Search or chat" className="flex shrink-0 rounded-md bg-surface-2 p-0.5">
+            {MODES.map(({ which, label }) => <button key={which} type="button" aria-pressed={mode === which} title={mode === which ? undefined : `${label} (Tab)`}
+              onClick={() => { if (which === 'chat') toChat(); else setMode('search'); toField(); }}
+              className={`rounded px-2 py-0.5 text-caption max-sm:py-1 ${mode === which ? 'bg-active text-foreground' : 'text-muted-foreground hover:text-foreground'}`}>{label}</button>)}
+          </div>
           <button
             type="button"
             aria-label="Close search"
@@ -352,6 +314,7 @@ export function CommandKModal({
                 return (
                   <button
                     key={item.id}
+                    ref={active ? selectedRef : undefined}
                     type="button"
                     role="option"
                     aria-selected={active}
@@ -402,6 +365,14 @@ export function CommandKModal({
                         </div>
                         {active ? <CornerDownLeft className="shrink-0 text-muted-foreground" width={13} height={13} /> : null}
                       </>
+                    ) : item.kind === 'said' ? (
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <Clock className="shrink-0 text-muted-foreground" width={15} height={15} strokeWidth={1.5} />
+                        <div className="min-w-0">
+                          <div className="truncate font-medium">{item.hit.question}</div>
+                          <div className="truncate text-caption text-muted-foreground">You asked {shortTime(new Date(item.hit.askedAt))}{item.hit.excerpt ? ` · ${item.hit.excerpt}` : ''}</div>
+                        </div>
+                      </div>
                     ) : (
                       <>
                         <div className="flex min-w-0 items-center gap-2.5">
@@ -422,73 +393,19 @@ export function CommandKModal({
             )}
           </div>
         ) : (
-          <div className="flex-1 space-y-3 overflow-y-auto p-3.5">
-            {exchanges.map((ex) => {
-              const links = ex.answer ? extractAppLinks(ex.answer) : [];
-              const subjectWs = ex.subject?.kind === 'workspace' ? workspaceLookup.get(ex.subject.id) : null;
-              const subjectProjName = ex.subject?.kind === 'project' ? projectLookup.get(ex.subject.id) : null;
-              return (
-                <div key={ex.id} className="space-y-2">
-                  <div className="text-caption font-medium text-muted-foreground">You: {ex.question}</div>
-                  {ex.error ? (
-                    <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-body text-red-400">{ex.error}</div>
-                  ) : ex.answer === null ? (
-                    <div className="rounded-lg bg-surface-2 px-3 py-2 text-body text-muted-foreground">Checking GitSpace…</div>
-                  ) : (
-                    <div className="space-y-2 rounded-lg bg-surface-2 px-3 py-2.5 text-body text-foreground">
-                      <div className="whitespace-pre-wrap break-words leading-relaxed">{ex.answer}</div>
-                      {(links.length > 0 || subjectWs || subjectProjName) ? (
-                        <div className="flex flex-wrap gap-1.5 pt-1">
-                          {subjectWs ? (
-                            <button
-                              type="button"
-                              onClick={() => { onSelectWorkspace(subjectWs.projectId, ex.subject!.id); onClose(); }}
-                              className="rounded-md border border-border bg-surface-1 px-2 py-1 text-caption font-medium text-foreground hover:bg-hover"
-                            >
-                              Open {subjectWs.name}
-                            </button>
-                          ) : subjectProjName && ex.subject ? (
-                            <button
-                              type="button"
-                              onClick={() => { onSelectProject(ex.subject!.id); onClose(); }}
-                              className="rounded-md border border-border bg-surface-1 px-2 py-1 text-caption font-medium text-foreground hover:bg-hover"
-                            >
-                              Open {subjectProjName}
-                            </button>
-                          ) : null}
-                          {links.map((link) => (
-                            <button
-                              key={`${link.projectId}:${link.workspaceId ?? ''}`}
-                              type="button"
-                              onClick={() => {
-                                if (link.workspaceId) onSelectWorkspace(link.projectId, link.workspaceId);
-                                else onSelectProject(link.projectId);
-                                onClose();
-                              }}
-                              className="rounded-md border border-border bg-surface-1 px-2 py-1 text-caption font-medium text-foreground hover:bg-hover"
-                            >
-                              {link.label}
-                            </button>
-                          ))}
-                        </div>
-                      ) : null}
-                      {ex.suggestions.length > 0 ? (
-                        <div className="border-t border-border/60 pt-2 text-caption text-muted-foreground">
-                          Suggested: {ex.suggestions.map((s) => `${s.tool} — ${s.why}`).join('; ')}
-                        </div>
-                      ) : null}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-            <div ref={askEndRef} />
-          </div>
+          <CommandChat chat={chat} place={place} projects={startIn} found={found} list={listRef}
+            onOpenWorkspace={(projectId, workspaceId) => { onSelectWorkspace(projectId, workspaceId); onClose(); }}
+            onOpenProject={(projectId) => { onSelectProject(projectId); onClose(); }}
+            onStartWorkspace={(projectId, entry) => { onStartWorkspace?.(projectId, entry); onClose(); }}
+            onAsk={(question) => { void submitQuestion(question); }} onLeave={onClose} onField={toField} />
         )}
 
-        <div className="flex items-center justify-between border-t border-border px-3.5 py-1.5 text-[11px] text-muted-foreground">
-          <span>{mode === 'ask' ? 'Enter to ask follow-up · Esc to close' : '↑↓ navigate · Enter open · ⇧Enter ask GitSpace'}</span>
-          <span className="font-mono">⌘K</span>
+        <div className={`flex min-h-8 items-center justify-between gap-3 border-t border-border px-3.5 py-1.5 text-[11px] text-muted-foreground max-sm:pb-[max(0.375rem,env(safe-area-inset-bottom))] ${mode === 'search' ? 'pointer-coarse:hidden' : ''}`}>
+          {clearing && mode === 'chat' ? <div className="min-w-0 flex-1"><SureDelete what="Delete the whole chat for good? What was changed or started from it stays." onKeep={() => { setClearing(false); toField(); }} onDelete={() => { setClearing(false); toField(); void chat.clear(); }} /></div> : <>
+            <span className="pointer-coarse:hidden">{mode === 'chat' ? 'Enter ask · ↑ go through it · Tab search · Esc close' : '↑↓ navigate · Enter open · Tab chat · ⇧Enter ask GitSpace'}</span>
+            {mode === 'chat' && chat.entries?.length ? <button type="button" onClick={() => setClearing(true)} className="ml-auto shrink-0 rounded-md px-1.5 py-0.5 hover:bg-hover hover:text-foreground">Delete all…</button>
+              : <span className="ml-auto font-mono pointer-coarse:hidden">⌘K</span>}
+          </>}
         </div>
       </div>
     </div>

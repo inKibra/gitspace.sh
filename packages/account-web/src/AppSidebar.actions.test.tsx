@@ -35,7 +35,7 @@ afterEach(async () => {
 
 const saved: SidebarWorkspace = {
   id: 'saved', projectId: 'project', name: 'Saved workspace', branch: 'feature', closedAt: null,
-  summary: { closedAt: null, holder: { kind: 'released' }, freshness: 'fresh' },
+  summary: { closedAt: null, holder: { kind: 'released' }, freshness: 'fresh', stateSince: new Date() },
 };
 
 async function showActions(workspace: SidebarWorkspace) {
@@ -130,52 +130,6 @@ async function renderProject(props: Partial<AppSidebarProps> = {}) {
   /></SidebarProvider>));
 }
 
-function workspaceRowHidden(): boolean {
-  const row = Array.from(container.querySelectorAll('button')).find((button) => button.textContent?.includes('Saved workspace'));
-  expect(row).toBeDefined();
-  return row!.closest('[aria-hidden="true"]') !== null;
-}
-
-/** The kit hides hover-only action clusters with `opacity-0` until the row is hovered. */
-function toggleHiddenAtRest(label: string): boolean {
-  const toggle = container.querySelector(`button[aria-label="${label}"]`);
-  expect(toggle).not.toBeNull();
-  return toggle!.closest('[data-sidebar="menu-actions"]')!.classList.contains('opacity-0');
-}
-
-it('folds a project and remembers the choice across a remount', async () => {
-  await renderProject();
-  expect(workspaceRowHidden()).toBe(false);
-  expect(toggleHiddenAtRest('Collapse Project')).toBe(true);
-  await act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Collapse Project"]')!.click());
-  expect(workspaceRowHidden()).toBe(true);
-  expect(container.querySelector('button[aria-label="Expand Project"]')?.getAttribute('aria-expanded')).toBe('false');
-  expect(toggleHiddenAtRest('Expand Project')).toBe(false);
-
-  await act(() => root.unmount());
-  root = createRoot(container);
-  await renderProject();
-  expect(workspaceRowHidden()).toBe(true);
-  await act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Expand Project"]')!.click());
-  expect(workspaceRowHidden()).toBe(false);
-});
-
-it('ignores a malformed stored fold preference', async () => {
-  window.localStorage.setItem('gitspace.sidebar.collapsedProjects', '{not json');
-  await renderProject();
-  expect(workspaceRowHidden()).toBe(false);
-});
-
-it('shows a folded project while one of its workspaces is selected, keeping the fold for later', async () => {
-  window.localStorage.setItem('gitspace.sidebar.collapsedProjects', JSON.stringify(['project']));
-  await renderProject({ selected: { projectId: 'project', workspaceId: 'saved' } });
-  expect(workspaceRowHidden()).toBe(false);
-  expect(container.querySelector('button[aria-label="Collapse Project"]')?.getAttribute('aria-expanded')).toBe('true');
-
-  await renderProject({ selected: { projectId: 'project', workspaceId: null } });
-  expect(workspaceRowHidden()).toBe(true);
-});
-
 it('opens project settings from the project row menu', async () => {
   const onOpenProjectSettings = vi.fn();
   await renderProject({ onOpenProjectSettings });
@@ -186,44 +140,8 @@ it('opens project settings from the project row menu', async () => {
   expect(onOpenProjectSettings).toHaveBeenCalledWith('project');
 });
 
-const summaryOf = (primaryColor: 'red' | 'green' | 'orange' | 'blue' | 'dim'): SidebarWorkspace['summary'] => ({ holder: { kind: 'cloud' }, closedAt: null, freshness: 'fresh', status: { ...verticalSliceFixture.baseSpace.status, primaryColor } });
+const summaryOf = (primaryColor: 'red' | 'green' | 'orange' | 'blue' | 'dim'): SidebarWorkspace['summary'] => ({ holder: { kind: 'cloud' }, closedAt: null, freshness: 'fresh', stateSince: new Date(), status: { ...verticalSliceFixture.baseSpace.status, primaryColor } });
 const rel = (stackedOn: string | null, extra: Partial<GraphRelations> = {}): GraphRelations => ({ dependsOn: [], relatedTo: [], stackedOn, position: null, aheadOfParent: null, ...extra });
-
-it('draws each stack whole under its head\'s group, counts every workspace in the heading\'s own state or phase as the filter tabs do, filters them, and remembers the grouping', async () => {
-  const workspace = (id: string, phase: 'code' | 'review', color: 'green' | 'orange' | 'blue'): SidebarWorkspace => ({ id, projectId: 'stacks', name: id, branch: id, closedAt: null, phase, summary: summaryOf(color) });
-  const project = {
-    id: 'stacks', name: 'Stacks', workspaces: [workspace('bakery-core', 'code', 'green'), workspace('bakery-api', 'code', 'orange'), workspace('bakery-payments', 'review', 'blue'), workspace('bakery-docs', 'review', 'orange')],
-    graph: { baseBranch: 'main', relations: { 'bakery-api': rel('bakery-core') }, pullRequests: {} },
-  };
-  const render = () => renderProject({ projects: [project] });
-  /** The project's list as headings (label and count) and rows, in order. */
-  const listed = () => Array.from(container.querySelectorAll('[data-sidebar="menu-sub"] > li:not([aria-hidden])'), (item) => item.getAttribute('data-workspace') ?? item.textContent ?? '');
-  const inset = (id: string) => container.querySelector<HTMLElement>(`[data-workspace="${id}"] button`)?.style.paddingLeft;
-  const press = async (group: string, label: string) => {
-    const button = Array.from(container.querySelectorAll<HTMLButtonElement>(`[aria-label="${group}"] button`)).find((candidate) => candidate.textContent?.startsWith(label));
-    expect(button).toBeDefined();
-    await act(() => button!.click());
-  };
-  await render();
-  expect(listed()).toEqual(['Project agent', 'bakery-core', 'bakery-api', 'bakery-payments', 'bakery-docs']);
-  await press('Group by', 'State');
-  // bakery-api needs you yet sits in its stack under its head's Running; Needs you still counts it, as its filter tab
-  // does, and Running counts only bakery-core.
-  expect(listed()).toEqual(['Project agent', 'Needs you2', 'bakery-docs', 'Running1', 'bakery-core', 'bakery-api', 'Waiting1', 'bakery-payments']);
-  expect(inset('bakery-api')).toBe('30px');
-  expect(container.querySelector('[data-workspace="bakery-api"]')?.textContent).toContain('on bakery-core');
-  await press('Group by', 'Phase');
-  expect(listed()).toEqual(['Project agent', 'Review2', 'bakery-payments', 'bakery-docs', 'Work2', 'bakery-core', 'bakery-api']);
-  await press('Filter workspaces', 'Needs you');
-  // The stack stays whole while bakery-api matches; its head is faded and not counted.
-  expect(listed()).toEqual(['Project agent', 'Review1', 'bakery-docs', 'Work1', 'bakery-core', 'bakery-api']);
-  expect(container.querySelector('[data-workspace="bakery-core"] button')?.className).toContain('opacity-40');
-
-  await act(() => root.unmount());
-  root = createRoot(container);
-  await render();
-  expect(listed()).toEqual(['Project agent', 'Review2', 'bakery-payments', 'bakery-docs', 'Work2', 'bakery-core', 'bakery-api']);
-});
 
 /** A bakery: Billing UI (Review) on Billing export (Ship), Billing emails (Work) on Billing UI; Gift cards (Plan) on
  * Loyalty points (Work), waiting on Billing UI; Menu redesign (Review) on its own. */
@@ -394,21 +312,12 @@ it('lists every phase in the row menu, a refused one disabled with why, and repo
   expect(onSetPhase).toHaveBeenLastCalledWith('bakery', 'billing-emails', 'code', 'plan');
 });
 
-it('working inside a stack fades nothing; hovering a related row fades only its own project\'s unrelated rows', async () => {
-  const other: SidebarProject = { id: 'other', name: 'Other', workspaces: [{ id: 'other-work', projectId: 'other', name: 'Other work', branch: 'other-work', closedAt: null, phase: 'code', summary: summaryOf('green') }] };
-  await renderProject({ projects: [bakery(), other], selected: { projectId: 'bakery', workspaceId: 'billing-ui' } });
-  const faded = (id: string) => pickRow(id).className.includes('opacity-40');
+it('tints what a workspace sits on and what sits on it, for the open one and for the one under the pointer', async () => {
+  await renderProject({ projects: [bakery()], selected: { projectId: 'bakery', workspaceId: 'billing-ui' } });
   const relationOf = (id: string) => container.querySelector<HTMLElement>(`[data-workspace="${id}"]`)?.dataset.relation;
-  // Selected Billing UI tints its stack and leaves everything else as it is.
-  expect(relationOf('billing-export')).toBe('upstream');
-  expect(relationOf('billing-emails')).toBe('downstream');
-  expect(['menu-redesign', 'loyalty-points', 'other-work'].map(faded)).toEqual([false, false, false]);
-  // Hovering Loyalty points (Gift cards is stacked on it) fades Bakery's unrelated rows, not Other's.
+  expect(['billing-export', 'billing-emails', 'menu-redesign'].map(relationOf)).toEqual(['upstream', 'downstream', 'none']);
   await act(() => pickRow('loyalty-points').focus());
-  expect(relationOf('gift-cards')).toBe('downstream');
-  expect(['menu-redesign', 'billing-export', 'other-work'].map(faded)).toEqual([true, true, false]);
-  await act(() => pickRow('loyalty-points').blur());
-  expect(['menu-redesign', 'billing-export', 'other-work'].map(faded)).toEqual([false, false, false]);
+  expect(['gift-cards', 'billing-export'].map(relationOf)).toEqual(['downstream', 'none']);
 });
 
 it('rails People, Machines, Browsers, Usage and Settings; Settings opens Settings, and Inference, Plugins, Skills and Secrets live only there', async () => {
@@ -439,16 +348,13 @@ const stackChanges = () => ({
   onUndoStackChange: vi.fn<NonNullable<AppSidebarProps['onUndoStackChange']>>(async (_project, _head, moved) => ({ moved: moved.toReversed().map((move) => ({ workspaceId: move.workspaceId, from: move.to, to: move.from })), kept: [] })),
 });
 
-it('offers Leave, Disband and Collapse on a stack\'s head only', async () => {
+it('offers Leave and Disband on a stack\'s head only', async () => {
   await renderProject({ projects: [bakery()], onSetRelations: vi.fn(), ...stackChanges() });
   const head = await menuLabels('Billing export');
-  expect(head).toEqual(expect.arrayContaining(['Leave the stack…', 'Disband the stack', 'Collapse the stack']));
+  expect(head).toEqual(expect.arrayContaining(['Leave the stack…', 'Disband the stack']));
   for (const name of ['Billing UI', 'Billing emails', 'Menu redesign']) {
-    expect((await menuLabels(name)).filter((label) => label === 'Leave the stack…' || label === 'Disband the stack' || label === 'Collapse the stack'), name).toEqual([]);
+    expect((await menuLabels(name)).filter((label) => label === 'Leave the stack…' || label === 'Disband the stack'), name).toEqual([]);
   }
-  // Without the stack writes a head still collapses.
-  await renderProject({ projects: [bakery()], onSetRelations: vi.fn() });
-  expect((await menuLabels('Billing export')).filter((label) => label?.endsWith('the stack') || label === 'Leave the stack…')).toEqual(['Collapse the stack']);
 });
 
 it('leaves a stack from the picker: the next in line is marked, refusals say why, hovering previews what moves, and the pill reports it with Undo', async () => {
@@ -506,67 +412,6 @@ it('disbands a stack at once, every member at any depth to the top level, and it
   expect(toast()?.textContent).toContain("Billing export's stack changed since; nothing was changed");
 });
 
-/** Ledger heads Invoices (dim), Refunds (green) and Tax (orange), and Receipts (blue) is on Invoices; Search index
- * (red) stands alone. */
-function ledger(): SidebarProject {
-  const workspace = (id: string, name: string, color: 'red' | 'green' | 'orange' | 'blue' | 'dim'): SidebarWorkspace => ({ id, projectId: 'books', name, branch: id, closedAt: null, phase: 'code', summary: summaryOf(color) });
-  return {
-    id: 'books', name: 'Books',
-    workspaces: [workspace('ledger', 'Ledger', 'green'), workspace('invoices', 'Invoices', 'dim'), workspace('refunds', 'Refunds', 'green'), workspace('tax', 'Tax', 'orange'), workspace('receipts', 'Receipts', 'blue'), workspace('search', 'Search index', 'red')],
-    graph: { baseBranch: 'main', pullRequests: {}, relations: { ledger: rel(null), invoices: rel('ledger'), refunds: rel('ledger'), tax: rel('ledger'), receipts: rel('invoices'), search: rel(null) } },
-  };
-}
-
-it('collapses a stack to its head and a pile of chips, needs-you first, and remembers it across a reload; the tray expands it', async () => {
-  await renderProject({ projects: [ledger()] });
-  const rows = () => Array.from(container.querySelectorAll('[data-workspace]'), (row) => row.getAttribute('data-workspace'));
-  const pile = () => container.querySelector<HTMLElement>('[data-stack-pile="Ledger"]');
-  const chips = () => Array.from(pile()?.querySelectorAll<HTMLElement>('[data-pile-chip]') ?? [], (chip) => chip.dataset.pileChip);
-  expect(rows()).toEqual(['ledger', 'invoices', 'receipts', 'refunds', 'tax', 'search']);
-  // A workspace with nothing stacked on it has no fold.
-  expect(container.querySelector('button[aria-label="Collapse Search index\'s stack"]')).toBeNull();
-  await act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Collapse Ledger\'s stack"]')!.click());
-  expect(rows()).toEqual(['ledger', 'search']);
-  expect(pile()?.textContent).toContain('+4');
-  // Orange, then blue, then green, then the rest; past three, the first two named and the rest dots.
-  expect(chips()).toEqual(['tax', 'receipts', 'refunds', 'invoices']);
-  expect(Array.from(pile()!.querySelectorAll('[data-pile-chip]'), (chip) => chip.textContent)).toEqual(['Tax', 'Receipts', '', '']);
-  expect(pile()!.querySelector('[data-pile-chip="refunds"]')?.getAttribute('aria-label')).toBe('Refunds');
-  expect(await menuLabels('Ledger')).toContain('Expand the stack');
-
-  // A filter keeps the pile whole, the chips that match it bright.
-  const needsYou = Array.from(container.querySelectorAll<HTMLButtonElement>('[aria-label="Filter workspaces"] button')).find((button) => button.textContent?.startsWith('Needs you'));
-  await act(() => needsYou!.click());
-  expect(chips()).toEqual(['tax', 'receipts', 'refunds', 'invoices']);
-  expect(['tax', 'receipts', 'refunds', 'invoices'].map((id) => pile()!.querySelector(`[data-pile-chip="${id}"]`)!.className.includes('opacity-40'))).toEqual([false, true, true, true]);
-
-  await act(() => root.unmount());
-  root = createRoot(container);
-  await renderProject({ projects: [ledger()] });
-  expect(rows()).toEqual(['ledger', 'search']);
-  await act(() => pile()!.querySelector<HTMLButtonElement>('button[aria-label="Expand Ledger\'s stack"]')!.click());
-  expect(pile()).toBeNull();
-  expect(rows()).toEqual(['ledger', 'invoices', 'receipts', 'refunds', 'tax', 'search']);
-  expect(window.localStorage.getItem('gitspace.sidebar.collapsedStacks')).toBe('[]');
-});
-
-it('opens a workspace from its chip keeping the stack collapsed; opening a hidden member any other way expands its stack', async () => {
-  window.localStorage.setItem('gitspace.sidebar.collapsedStacks', JSON.stringify(['books/ledger']));
-  const onSelectWorkspace = vi.fn<AppSidebarProps['onSelectWorkspace']>();
-  await renderProject({ projects: [ledger()], onSelectWorkspace });
-  const pile = () => container.querySelector<HTMLElement>('[data-stack-pile="Ledger"]');
-  await act(() => pile()!.querySelector<HTMLButtonElement>('[data-pile-chip="refunds"]')!.click());
-  expect(onSelectWorkspace).toHaveBeenCalledWith(expect.objectContaining({ id: 'refunds' }));
-  await renderProject({ projects: [ledger()], onSelectWorkspace, selected: { projectId: 'books', workspaceId: 'refunds' } });
-  expect(pile()).not.toBeNull();
-  expect(pile()!.querySelector<HTMLElement>('[data-pile-chip="refunds"]')?.style.boxShadow).toContain('#6B97FF');
-  // Opened by its URL, search or a pill, Receipts expands its stack.
-  await renderProject({ projects: [ledger()], onSelectWorkspace, selected: { projectId: 'books', workspaceId: 'receipts' } });
-  expect(pile()).toBeNull();
-  expect(container.querySelector('[data-workspace="receipts"] button')?.getAttribute('aria-current')).toBe('page');
-  expect(window.localStorage.getItem('gitspace.sidebar.collapsedStacks')).toBe('[]');
-});
-
 it('keeps every row’s menu on screen where nothing can hover, with room for a fingertip', async () => {
   const styles = document.createElement('style');
   styles.textContent = `.opacity-0 { opacity: 0; } ${readFileSync(`${import.meta.dirname}/styles.css`, 'utf8')}`;
@@ -577,7 +422,7 @@ it('keeps every row’s menu on screen where nothing can hover, with room for a 
     onSelectWorkspace={() => undefined} onArchive={() => undefined} onNewWorkspace={() => undefined}
   /></SidebarProvider>));
   const menus = [...container.querySelectorAll<HTMLElement>('button[aria-label^="Space actions for"]')];
-  expect(menus.map((menu) => menu.getAttribute('aria-label'))).toEqual(['Space actions for Project', 'Space actions for Saved workspace', 'Space actions for Other workspace']);
+  expect(menus.map((menu) => menu.getAttribute('aria-label'))).toEqual(['Space actions for Project', 'Space actions for Other workspace', 'Space actions for Saved workspace']);
   const shown = () => menus.map((menu) => menu.closest('[data-sidebar="menu-actions"]')).map((actions) => actions ? getComputedStyle(actions).opacity : null);
   // With a mouse they wait for the row to be hovered.
   expect(shown()).toEqual(['0', '0', '0']);

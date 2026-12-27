@@ -1,4 +1,5 @@
 import type { DeploymentStatusView } from '@gitspace/protocol';
+import type { WorkspacePicture, WorkspacePull, WorkspaceWork } from '@gitspace/protocol/account-directory';
 import type { CloudProjectOperation, CloudWorkspaceDefinition, RemoteBranchState } from '@gitspace/protocol/project-authority';
 import { disbandStack, leaveStack, stackBelow, stackSiblingOrder, type RestackItem, type StackMove, type StackRestack, type WorkspaceGoalSummary } from '@gitspace/protocol-workspace';
 import type { IconComponentProps } from '@gitspace/ui';
@@ -8,21 +9,13 @@ import {
   DropdownTrigger,
   MenuItem,
   Sidebar,
-  SidebarContent,
   SidebarFooter,
-  SidebarGroup,
-  SidebarGroupAction,
-  SidebarGroupActions,
-  SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
   SidebarMenuAction,
   SidebarMenuActions,
-  SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
-  SidebarMenuSub,
-  SidebarMenuSubButton,
   SidebarMenuSubItem,
   SidebarUserFooter,
   ThinkingIndicator,
@@ -32,18 +25,18 @@ import {
   DropdownSeparator,
   type IconComponent,
 } from '@gitspace/ui';
-import { Archive, ArrowDown, ArrowUp, BarChart07, Check, ChevronRight, DotsHorizontal, Edit03, FolderClosed, FolderPlus, GitBranch01, Globe02, Hourglass03, LayersThree01, Link03, Lock01, LogOut04, Pin01, Plus, RefreshCcw01, Rocket02, SearchMd, Server01, Settings01, Square, Star01, Trash01, Users01, Zap, Activity } from '@untitledui/icons';
+import { Archive, ArrowDown, ArrowUp, BarChart07, Check, ChevronRight, DotsHorizontal, Edit03, FolderClosed, GitBranch01, Globe02, Hourglass03, LayersThree01, Link03, Lock01, LogOut04, Pin01, Plus, RefreshCcw01, Rocket02, SearchMd, Server01, Settings01, Square, Star01, Trash01, Users01, Zap, Activity } from '@untitledui/icons';
 import { AnimatePresence, motion } from 'framer-motion';
 import { createContext, Fragment, useContext, useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import { glyph } from './glyph.js';
 import { converging, latestLaunchProgress, launchPhaseLabel, machineConvergence, RELEASE_TARGETS, runningLabel, workspaceRelease, type LaunchTrack } from './release.js';
 import { PRODUCT_ROUTE_LABELS, type AppView, type ProductRoute, type SettingsPageId } from './routes.js';
 import { operationActive } from './OperationProgress.js';
-import { PHASE_LABEL, PHASES, STATUS_COLOR, StatusDot, workspaceStatusColor, workspaceStatusLabel, WorkspaceStatusDot, type AgentScopeView, type ProjectAgentView, type ProjectLifecycleView, type WorkspaceCreationState, type WorkspaceView } from './GitSpaceShell.js';
+import { PHASE_LABEL, PHASES, STATUS_COLOR, StatusDot, workspaceStatusLabel, WorkspaceStatusDot, type AgentScopeView, type ProjectAgentView, type ProjectLifecycleView, type WorkspaceCreationState, type WorkspaceView } from './GitSpaceShell.js';
 import { StripVolume } from './chatter/ChatterVolume.js';
 import { CHATTER_PROJECT_STRIP } from '@gitspace/protocol/chatter-contract';
-import { blocks, lit, relation, stackRoot, type Lit, type Relation } from './sidebar/graph.js';
-import { ACCENT, DOWNSTREAM_TONE, GroupHeading, HeadTag, LabelText, PhaseTag, PrChips, StackCaption, StackFold, StackMarker, StackPile, UPSTREAM_TONE } from './sidebar/parts.js';
+import { blocks, lit, relation, type Relation } from './sidebar/graph.js';
+import { ACCENT, DOWNSTREAM_TONE, LabelText, PrChips, StackCaption, StackMarker, UPSTREAM_TONE } from './sidebar/parts.js';
 import type { ProjectGraph } from './sidebar/project-graph.js';
 import { baseResetPosition, stackPosition, type StackPosition } from './sidebar/StackChain.js';
 import { headRefusal, phaseRefusal, pickRefusal, type PickKind } from './sidebar/stack-rules.js';
@@ -67,7 +60,7 @@ import { WithWaits, type Waits } from './inbox/useWaits.js';
 import { usePersonalStars } from './personal-stars.js';
 export type PhasePermissionRefusal = (projectId: string, projectName: string, phase: WorkspaceView['phase']) => string | null;
 export const PhasePermissionContext = createContext<PhasePermissionRefusal>(() => null);
-import { RECENT_LIMIT_OPTIONS, useRecentSessions, visibleRecentSessions, type RecentLimit } from './recent-sessions.js';
+import { RECENT_LIMIT_OPTIONS, useRecentSessions, visibleRecentSessions } from './recent-sessions.js';
 
 /** The rail: the pages that exist of the nine (Board, Projects, People, Services, Machines, Browsers, Sessions, Usage,
  * Settings), with Automations and Monitoring until their replacements exist. Settings opens the full-page Settings. */
@@ -117,6 +110,10 @@ export interface SidebarSpaceSummary {
   /** The title of its Review Guide, and what a person last wrote there (its status row's `guide` and `asked`). */
   guide?: string | null;
   asked?: { by: string; text: string } | null;
+  /** What came out and how far it is, its newest picture, and what GitHub says of its open pull requests (the row's). */
+  work?: WorkspaceWork | null;
+  picture?: WorkspacePicture | null;
+  pulls?: readonly WorkspacePull[];
   /** Since when it is in its state (its status row's `since`: its colour or what it waits on last changed); null before. */
   stateSince?: Date | null;
   /** Since when its oldest open item waits; null with nothing open. */
@@ -132,7 +129,6 @@ function summaryLabel(summary: SidebarSpaceSummary): string {
   return summary.detail ?? status;
 }
 
-const SpaceSummaryContext = createContext<SidebarSpaceSummary | undefined>(undefined);
 const ArchiveGlyph = glyph(Archive);
 const DeleteGlyph = glyph(Trash01);
 const ReopenGlyph = glyph(RefreshCcw01);
@@ -150,15 +146,6 @@ const RelatedGlyph = glyph(Link03);
 const LeaveGlyph = glyph(LogOut04);
 const PinGlyph = glyph(Pin01);
 const DisbandGlyph = glyph(LayersThree01);
-
-/** Icon slots take component types, so keep this type stable while context updates the accepted status. */
-function SpaceStatusGlyph({ className, size, strokeWidth }: IconComponentProps) {
-  const summary = useContext(SpaceSummaryContext);
-  const freshness = summary?.freshness ?? (summary?.status ? 'fresh' : 'unknown');
-  return <span className={`inline-flex items-center justify-center ${className ?? ''}`} style={{ width: size, height: size }} data-freshness={freshness}>
-    {summary?.closedAt ? <ArchiveGlyph size={size} strokeWidth={strokeWidth} /> : summary ? <WorkspaceStatusDot space={summary} /> : <StatusDot color="dim" />}
-  </span>;
-}
 
 export interface SidebarWorkspace {
   id: string;
@@ -381,12 +368,6 @@ function SourcePill({ deployment, onOpenSettings }: { deployment: SidebarDeploym
   </SidebarMenu>;
 }
 
-/**
- * A folded project keeps its actions cluster on screen so the expand chevron
- * stays as the reopen cue (as the kit's group headers do); its other actions
- * still wait for hover. With the sub-tree folded, the row is the whole item.
- */
-const FOLDED_ACTION_REVEAL = 'opacity-0 group-hover/menu-item:opacity-100 group-focus-within/menu-item:opacity-100 data-[popup-open]:opacity-100';
 
 const ROW = 'relative flex w-full min-w-0 select-none flex-col gap-0.5 rounded-[10px] px-2 py-1.5 text-left outline-none transition-[opacity,background-color] duration-150 focus-visible:ring-2 focus-visible:ring-[#6B97FF]/50';
 
@@ -609,7 +590,7 @@ function ProjectAgentRow({ project, selected, archived, open, onOpen, onToggle, 
       {project.error ? <span className="shrink-0 text-[11.5px] text-destructive">Could not be read</span> : null}
     </button>
     {archived ? null : <span className="absolute right-9 top-1/2 -translate-y-1/2"><StripVolume projectId={project.id} strip={CHATTER_PROJECT_STRIP} name="the project agent" phase={null} /></span>}
-    <SidebarMenuActions className="top-1">{actions}</SidebarMenuActions>
+    <SidebarMenuActions showOnHover className="top-1">{actions}</SidebarMenuActions>
   </SidebarMenuSubItem>;
 }
 
@@ -690,7 +671,7 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
   const shown = projects.map((project) => selectedSummary && selected?.projectId === project.id
     ? selected.workspaceId === null
       ? { ...project, baseSummary: selectedSummary }
-      : { ...project, workspaces: project.workspaces.map((workspace) => workspace.id === selected.workspaceId ? { ...workspace, summary: { ...selectedSummary, preview: selectedSummary.preview ?? workspace.summary?.preview ?? null, goal: selectedSummary.goal ?? workspace.summary?.goal ?? null, guide: workspace.summary?.guide ?? null, asked: workspace.summary?.asked ?? null, stateSince: workspace.summary?.stateSince ?? null, waitingSince: workspace.summary?.waitingSince ?? null, handleHolders: workspace.summary?.handleHolders ?? [] } } : workspace) }
+      : { ...project, workspaces: project.workspaces.map((workspace) => workspace.id === selected.workspaceId ? { ...workspace, summary: { ...selectedSummary, preview: selectedSummary.preview ?? workspace.summary?.preview ?? null, goal: selectedSummary.goal ?? workspace.summary?.goal ?? null, guide: workspace.summary?.guide ?? null, asked: workspace.summary?.asked ?? null, work: workspace.summary?.work ?? null, picture: workspace.summary?.picture ?? null, pulls: workspace.summary?.pulls ?? [], stateSince: workspace.summary?.stateSince ?? null, waitingSince: workspace.summary?.waitingSince ?? null, handleHolders: workspace.summary?.handleHolders ?? [] } } : workspace) }
     : project);
   const active = shown.filter((project) => !ARCHIVED_PROJECT[project.lifecycle ?? '']);
   const archivedProjects = shown.filter((project) => ARCHIVED_PROJECT[project.lifecycle ?? '']);
@@ -975,7 +956,7 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
   const agentWork = new Map(active.flatMap((project) => workOf([{ name: project.name, items: [{ ...rowItem({ id: project.id, projectId: project.id, name: 'Project agent', branch: project.base?.branch ?? '', closedAt: null, ...((project.baseSummary ?? project.base) ? { summary: project.baseSummary ?? project.base } : {}) }, undefined, viewer, starredIds), pinned: true }], pullRequests: {} }], waits, viewer?.nameOf ?? null, now).map((work): [string, Work] => [project.id, work])));
   const standing = scoped.flatMap((project): Standing[] => {
     const agent = agentWork.get(project.id) ?? null, pinned = works.filter((work) => work.item.pinned && work.item.workspace.projectId === project.id && shows(work, filter)).sort(byWork), here = agent && shows(agent, filter) ? agent : null;
-    return here || pinned.length ? [{ id: project.id, name: project.name, agent: here, pinned }] : [];
+    return here || pinned.length ? [{ id: project.id, name: project.name, agent: here, pinned, marked: Boolean(project.operations?.length || project.error) }] : [];
   });
   const archivedOf = (project: SidebarProject): Work[] => workOf([{ name: project.name, items: project.workspaces.filter((workspace) => !!workspace.closedAt || !!ARCHIVED_PROJECT[project.lifecycle ?? '']).map((workspace) => rowItem(workspace, undefined, viewer, starredIds)), pullRequests: {} }], waits, null, now);
   const archivedWorks = scoped.flatMap(archivedOf), archivedOpenRows = archivedShown || archivedWorks.some(({ item }) => item.id === selected?.workspaceId);
