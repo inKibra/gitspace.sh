@@ -226,6 +226,10 @@ are acted on in the list, with Undo. **All work** is the sidebar's groups as col
 `/board?group=state|phase|project` the columns; `projects=<ids>` narrows both; `project` and `workspace` name the
 workspace open beside them. Dragging the sidebar's edge past 520 px reflows its groups into columns and releasing opens
 them; the rail's Board entry and `B` open the list. Phase columns take a dragged card under the phase rule, with Undo.
+A request for a workspace's handle is a row of that workspace, answered under its header (`HandleStrip`); one missing
+secret is one entry (`secret` in `accountItems`), however many setups it stops. A person puts a workspace off (`later`)
+until a time or until its status row's `since` changes; both come from `needsYou.workspaces`, read again on the live
+notice `waits`.
 
 Changes:
 - **`/inbox`**: a new `AppView` `inbox` with its `PRODUCT_ROUTE_LABELS` label, `PATH_BY_ROUTE` path, `NAV` entry
