@@ -558,6 +558,25 @@ it('sends the head alone where the lost history holds a file Artifacts cannot st
   expect(git(f.remote, 'log', '--format=%s', f.checkpointRef)).toBe('opening hours');
 });
 
+it('throws a rewritten head\'s failure in unknown words once, and sends the head alone when it fails again', async () => {
+  const f = fixture();
+  const commit = (name: string) => { writeFileSync(join(f.root, name), name); git(f.root, 'add', name); git(f.root, 'commit', '-m', name); return git(f.root, 'rev-parse', 'HEAD'); };
+  const publish = async (headCommit: string, remoteHead: string | null) => {
+    git(f.root, 'update-ref', f.checkpointRef, headCommit);
+    await f.publication.publishCheckpoint({ repositoryPath: f.root, binding: { projectId: 'test', repository: 'test' }, checkpointRef: f.checkpointRef, headCommit, remoteHead });
+  };
+  commit('menu'); const first = commit('hours');
+  await publish(first, null);
+  const hook = join(f.remote, 'hooks/pre-receive');
+  writeFileSync(hook, '#!/bin/sh\nwhile read old new ref; do [ "$(git rev-list --count "$new")" -le 1 ] || exit 1; done\n'); chmodSync(hook, 0o755);
+  git(f.root, 'commit', '--amend', '-m', 'opening hours');
+  const amended = git(f.root, 'rev-parse', 'HEAD');
+  await expect(publish(amended, first)).rejects.toThrow();
+  expect(git(f.remote, 'rev-parse', f.checkpointRef)).toBe(first);
+  await publish(amended, first);
+  expect(git(f.remote, 'log', '--format=%s', f.checkpointRef)).toBe('opening hours');
+});
+
 it('sends the head alone where linking it again would take more than a thousand commits', async () => {
   const f = fixture();
   const chain = Array.from({ length: 1_002 }, (_, index) => `commit refs/heads/main\ncommitter test <test@test.invalid> ${index + 1} +0000\ndata ${String(index).length}\n${index}\nM 100644 inline count\ndata ${String(index).length}\n${index}\n`).join('');

@@ -408,6 +408,8 @@ type RepositoryLease = { remote: string; expiresAt: number; environment: Record<
 /** No daemon, S3 authority, or persisted credential URL. Leases live in memory only. */
 export class ArtifactsGitRemote {
   private readonly leases = new Map<string, Partial<Record<'read' | 'write', RepositoryLease>>>();
+  /** Rewritten heads whose push failed in words that don't say why. */
+  private readonly failedRewrites = new Set<string>();
 
   constructor(private readonly options: ArtifactsGitRemoteOptions) {}
 
@@ -439,10 +441,16 @@ export class ArtifactsGitRemote {
     if (met === null || await oversized(`${head}\n^${input.remoteHead}\n`)) return push(head);
     // A boundary at a commit the remote holds would make it record that commit as having no parents.
     if (met === input.remoteHead) return push(null);
-    // A dropped connection or a lapsed lease is tried again later, whole: only missing history leads to the next try.
-    const lacksHistory = (error: unknown): boolean => error instanceof ArtifactsGitError && (artifactsPushRefusal(error.message) === 'pack' || /Could not read [0-9a-f]{40}/u.test(error.message));
+    /** Goes on to the next try: at once where the remote says that it lacks history, else where `head` failed before. A
+     * dropped connection or a lapsed lease is thrown the first time, and the next save sends the history whole; a refusal
+     * in words unknown here must not stop every save. */
+    const goOn = (error: unknown): void => {
+      if (error instanceof ArtifactsGitError && !watch.signal?.aborted && (this.failedRewrites.has(head) || artifactsPushRefusal(error.message) === 'pack' || /Could not read [0-9a-f]{40}/u.test(error.message))) return;
+      this.failedRewrites.add(head);
+      throw error;
+    };
     try { return await push(null, true); }
-    catch (error) { if (!lacksHistory(error)) throw error; }
+    catch (error) { goOn(error); }
     // The remote holds `remoteHead` alone: what no other ref of it brings either is sent once, unless that is a history or
     // carries a file Artifacts cannot store.
     const range = [head, `^${input.remoteHead}`, ...[...(await this.remoteRefs(input, undefined, watch)).values()].map(tip => `^${tip}`), ''].join('\n');
@@ -450,8 +458,9 @@ export class ArtifactsGitRemote {
       Number(await git(input.repositoryPath, ['rev-list', '--count', `--max-count=${RELINKED_COMMITS_MAX + 1}`, '--ignore-missing', '--stdin'], shallow, { signal: watch.signal, input: range })) <= RELINKED_COMMITS_MAX
         && !await oversized(range, shallow));
     try { if (relinks) return await push(input.remoteHead, true); }
-    catch (error) { if (!lacksHistory(error)) throw error; }
+    catch (error) { goOn(error); }
     await push(head, true);
+    this.failedRewrites.delete(head);
   }
 
   /** The checkout's own shallow boundaries that a push of `commit` from `boundary` keeps. A forced push whose remote ref
