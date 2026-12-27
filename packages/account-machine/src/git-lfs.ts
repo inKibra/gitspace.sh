@@ -186,7 +186,9 @@ async function tree(root: string, ref: string, signal?: AbortSignal): Promise<Ma
   return entries;
 }
 /** The blobs `pointersIn` has read, by id: the pointer each holds, or null for one that holds none. An id names its
- * contents, in every repository, so what was read stays true. At most BLOBS_KNOWN of them; then it starts over. */
+ * contents, in every repository, so what was read stays true. Git doesn't compare the two when it reads, and what is
+ * kept here answers for other projects' repositories: only contents that match their id are kept. At most BLOBS_KNOWN of
+ * them; then it starts over. */
 const blobsRead = new Map<string, GitLfsObject | null>();
 const BLOBS_KNOWN = 200_000;
 /** The LFS pointers among the repository's `objects`, by the blob that holds each. Every one of them must be there; of
@@ -218,9 +220,10 @@ async function pointersIn(root: string, objects: readonly string[], signal?: Abo
     if (end < 0) break;
     const [blob = '', , length] = decoder.decode(contents.subarray(at, end)).split(' '), size = Number(length);
     if (!Number.isInteger(size)) { at = end + 1; continue; }
-    const pointer = parseGitLfsPointer(contents.subarray(end + 1, end + 1 + size)) ?? null;
+    const content = contents.subarray(end + 1, end + 1 + size);
+    const pointer = parseGitLfsPointer(content) ?? null;
     if (pointer) result.set(blob, pointer);
-    if (keep) blobsRead.set(blob, pointer);
+    if (keep && createHash(blob.length === 64 ? 'sha256' : 'sha1').update(`blob ${size}\0`).update(content).digest('hex') === blob) blobsRead.set(blob, pointer);
     at = end + 1 + size + 1;
   }
   return result;

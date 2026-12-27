@@ -3,9 +3,10 @@ import { chmodSync, mkdtempSync, mkdirSync, renameSync, symlinkSync, writeFileSy
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
+import { deflateSync } from 'node:zlib';
 import { collectBytes, confirmGitLfsObjects, GitLfsObjectSchema, parseGitLfsPointer, type GitLfsStore } from '@gitspace/protocol-workspace';
 import { createGitIntermediateCheckpoint, restoreGitIntermediateCheckpoint, applyGitCacheCheckpoint, IncrementalGitSnapshots, type GitIntermediateCheckpoint } from '../src/git-checkpoint.js';
-import { checkoutGitLfs, gitLfsPointerFiles, hydrateGitLfs, restoredGitLfsPaths } from '../src/git-lfs.js';
+import { checkoutGitLfs, gitLfsPointerFiles, hydrateGitLfs, readGitLfsPointers, restoredGitLfsPaths } from '../src/git-lfs.js';
 import { ArtifactsGitRemote } from '../src/artifacts-git-remote.js';
 import { committedLfsInventory } from '../src/git-lfs-inventory.js';
 const fetchImplementation = (implementation: (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>) => Object.assign(implementation, { preconnect: fetch.preconnect });
@@ -116,6 +117,18 @@ it('reads the files of a version once, and a file that changed since, also one t
   await confirmed(version);
   expect(readFileSync(join(f.root, 'sign.bin'), 'utf8')).toBe('a painted sign');
 }, 30_000);
+
+it('what one repository keeps under an id says nothing about another where the contents don’t match the id', async () => {
+  const damaged = fixture(), whole = fixture();
+  const sign = damaged.pointer('the sign over the bakery’s door');
+  for (const { root } of [damaged, whole]) { writeFileSync(join(root, 'sign.bin'), sign.text); git(root, 'add', 'sign.bin'); git(root, 'commit', '-qm', 'Sign'); }
+  const blob = git(whole.root, 'rev-parse', 'HEAD:sign.bin');
+  const stored = join(damaged.root, '.git/objects', blob.slice(0, 2), blob.slice(2));
+  const text = 'no pointer', size = Buffer.byteLength(text);
+  rmSync(stored); writeFileSync(stored, deflateSync(`blob ${size}\0${text}`));
+  expect((await readGitLfsPointers(damaged.root, ['HEAD'])).has(sign.object.oid)).toBe(false);
+  expect((await readGitLfsPointers(whole.root, ['HEAD'])).has(sign.object.oid)).toBe(true);
+});
 
 /** The LFS files of `ref`, asking git for each file on its own. */
 function lfsFilesOneByOne(root: string, ref: string): string[] {
