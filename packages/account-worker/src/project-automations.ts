@@ -71,7 +71,7 @@ import type { PullRequestCheckSuite, PullRequestSettling } from './github-app.js
 import { notifyBrowsers } from './live-notices.js';
 import { acrossRelease } from './release-worker.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
-import { phaseRefusal, teamMember } from './turn-starters.js';
+import { phaseRefusal, principalRefusal, teamMember } from './turn-starters.js';
 import { automationCaller, performAct } from './workspace-acts.js';
 import { sharedWorkspaces } from './workspaces-as-data.js';
 import {
@@ -2765,11 +2765,22 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
         const by = this.rows<{ enabled_by: string | null }>('SELECT enabled_by FROM automations WHERE id=?', automationId)[0]?.enabled_by ?? null;
         const member = by === null ? null : await teamMember(this.env, by);
         if (by === null || member === null) throw new Error('Whoever switched it on is no longer on the team');
-        if (act.act === 'move' && act.phase === 'ship') throw new Error('An automation moves no workspace to Ship: that takes a person');
-        // A message wakes an agent, so it is held to the limits of a wake.
-        const held = act.act === 'message' && act.workspaceId !== undefined ? await this.boardWake(automationId, act.workspaceId, 0) : null;
-        if (held !== null) throw new Error(held);
-        return performAct(this.env, automationCaller(automation, { principalId: by, accountRole: member.accountRole, bot: member.kind === 'bot' }), projectId, act, automation.action.kind === 'codemode' ? automation.action.allow.gitspace?.act ?? [] : []);
+        const allowed = automation.action.kind === 'codemode' ? automation.action.allow.gitspace?.act ?? [] : [];
+        if ((act.act === 'message' || act.act === 'move') && act.workspaceId !== undefined && allowed.includes(act.act)) {
+          // As any automation's: it reaches the workspace whoever holds it, and nobody comes to hold it.
+          const { workspaceId } = act, refused = await principalRefusal(this.env, by, projectId, 'workspace.claim')
+            ?? (act.act === 'move' ? await phaseRefusal(this.env, { projectId, phase: act.phase, by: 'automation', workspaceId }) : null);
+          if (refused !== null) throw new Error(refused);
+          if ((await accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).getWorkspace(workspaceId))?.kind !== 'worktree') throw new Error('No workspace of this project has this id');
+          const space = accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${workspaceId}`);
+          if (act.act === 'move') { await space.setWorkspacePhase({ projectId, workspaceId }, act.phase); return {}; }
+          // A message wakes an agent, so it is held to the limits of a wake.
+          const held = await this.boardWake(automationId, workspaceId, 0);
+          if (held !== null) throw new Error(held);
+          await space.runtimeAutomationMessage({ projectId, workspaceId }, { text: `[Automation "${automation.name}"]\n${act.text}`, whenBusy: act.when === 'queue' ? 'followUp' : 'steer' });
+          return {};
+        }
+        return performAct(this.env, automationCaller(automation, { principalId: by, accountRole: member.accountRole, bot: member.kind === 'bot' }), projectId, act, allowed);
       },
     };
   }

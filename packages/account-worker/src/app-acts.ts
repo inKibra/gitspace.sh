@@ -1,19 +1,12 @@
 // What the page of an app asks for (`@gitspace/protocol/app-acts`), done as the person who has it open. What it may do is
 // what was approved for the Space API of its workspace.
-import type { AppAct } from '@gitspace/protocol/app-acts';
-import type { CodemodeAllow, CodemodeJson } from '@gitspace/protocol/codemode-unit';
+import type { AppAct, AppActDone } from '@gitspace/protocol/app-acts';
+import type { CodemodeAllow } from '@gitspace/protocol/codemode-unit';
 import type { Caller } from './account-cloud-rpc.js';
 import { accountObject } from './account-objects.js';
 import { principalRefusal } from './turn-starters.js';
 import { performAct } from './workspace-acts.js';
 import type { WriteOutcome } from './workspace-data.js';
-
-/** `workspaceId`: the one it started. `ran`: how a script ended. `moved`: what a value is by now, so nothing was saved. */
-export interface AppActDone {
-  workspaceId?: string;
-  ran?: { exitCode: number | null; output: string };
-  moved?: { value: CodemodeJson; revision: number };
-}
 
 export async function performAppAct(env: Env, caller: Caller, name: string, app: string, place: { projectId: string; workspaceId: string }, act: AppAct, allow: CodemodeAllow | undefined): Promise<AppActDone> {
   switch (act.act) {

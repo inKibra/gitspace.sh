@@ -2451,6 +2451,13 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     return { exitCode: exit === undefined ? null : Number(exit), output };
   }
 
+  /** What an automation's script sends this workspace's agent (`ctx.gitspace.act`), as nobody's prompt. */
+  async runtimeAutomationMessage(raw: unknown, input: { text: string; whenBusy: 'steer' | 'followUp' }): Promise<void> {
+    const identity = RuntimeIdentitySchema.parse(raw);
+    await this.runtimeAccess(identity, true);
+    await this.submitPrompt({ ...identity, requestId: `automation-act:${crypto.randomUUID()}`, ...input }, SYSTEM_TURN_ACTOR);
+  }
+
   /** Tells this workspace's agent that the page of its app `app` has an error for whoever has it open, so that it repairs
    * it: once for each version of the page, and no more than `APP_BROKE_PER_HOUR` versions, since each is a turn. */
   async runtimeAppBroke(raw: unknown, input: { app: string; page: string; why: string }): Promise<void> {

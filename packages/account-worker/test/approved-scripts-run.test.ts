@@ -17,7 +17,7 @@ import { parse, stringify } from 'devalue';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { createRuntimeServices } from '../src/runtime-services.js';
-import { inferenceKey } from '../src/acting-person.js';
+import { discoveryAskerKey, inferenceKey } from '../src/acting-person.js';
 import { deliverScriptRunSecrets } from '../src/secret-delivery.js';
 import { automationValue } from '../src/project-automations.js';
 import type { WorkspaceEnvironment } from '../src/space-environment.js';
@@ -166,7 +166,14 @@ async function fixture(environment: WorkspaceEnvironment, ctx: DurableObjectStat
     await runtime?.harness.close(BACKGROUND_CONTEXT);
     if (reports.length) throw new AggregateError(reports, 'Runtime fixture reported errors');
   };
-  return { machine, script, pulls, hooks, automationTurn, close };
+  /** What a button in an app that runs a script answers, pressed by `by` (`SpaceAuthorityDO.runtimeRunScript`). */
+  const pressed = async (by: string, args: { name: string; inputs: Record<string, string> }): Promise<string> => {
+    const requestId = `app-run:${crypto.randomUUID()}`;
+    await ctx.storage.put(discoveryAskerKey(requestId), by);
+    const result = await runtime?.manage({ tool: 'script', requestId, args: { method: 'run', ...args } }).catch((error: Error) => ({ status: 'failed' as const, content: [], error: { message: error.message } }));
+    return result?.status === 'failed' ? result.error.message : (result?.content ?? []).map(item => item.type === 'text' ? item.text : '').join('');
+  };
+  return { machine, script, pressed, pulls, hooks, automationTurn, close, conversationId };
 }
 
 const Submitted = z.object({ scriptId: z.string(), n: z.number() });
@@ -219,6 +226,26 @@ describe('script run', () => {
     expect(mine.filter(row => row.action === 'script.run').map(row => ({ actor: row.actor, detail: row.detail }))).toEqual([
       { actor: engineer.principalId, detail: expect.objectContaining({ script: 'seed-staging-db', n: '1', machine: 'machine', inputs: ['TARGET=staging'], exit: '0' }) },
     ]);
+  }, 60_000);
+
+  it('runs from a button in an app, outside any turn, as whoever pressed it', async () => {
+    const [engineer, owner, contributor] = await Promise.all([caller(), caller('owner'), caller()]);
+    const place = await project([[engineer, 'engineer'], [contributor, 'contributor']]);
+    const value = await secret(place.projectId, 'DATABASE_URL', ['engineer'], ['admin']);
+    await runInDurableObject(room(), async (instance, ctx) => {
+      const f = await fixture(instance, ctx, place);
+      try {
+        const { scriptId } = Submitted.parse(JSON.parse(await f.script(engineer.principalId, seed)));
+        await approve(owner, scriptId, 1, 'project', place.projectId);
+        await f.machine(['approved-scripts']);
+        // Somebody else's turn is the conversation's: the button is not theirs.
+        await ctx.storage.put(inferenceKey('active', f.conversationId), { actor: { principalId: contributor.principalId, via: null, deviceId: null, turnId: 'turn' } });
+        expect(await f.pressed(engineer.principalId, { name: 'seed-staging-db', inputs: { TARGET: 'staging' } })).toBe('Ran seed-staging-db v1\nExit code: 0\nreceived DATABASE_URL');
+        expect(f.pulls[0]?.values).toEqual({ DATABASE_URL: value });
+        expect(await secrets().scriptRuns(scriptId, 10, null)).toEqual([expect.objectContaining({ principalId: engineer.principalId, state: 'ended', exitCode: 0 })]);
+        expect(await f.pressed(engineer.principalId, { name: 'seed-staging-db', inputs: { TARGET: 'nowhere' } })).toContain('TARGET');
+      } finally { await f.close(); }
+    });
   }, 60_000);
 
   it('gives a Contributor’s run a new project secret, and a team one turned on in their project, with no rule changed', async () => {

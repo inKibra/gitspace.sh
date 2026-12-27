@@ -46,12 +46,8 @@ export function automationCaller(automation: { id: string; name: string }, who: 
   return { ...personCaller(`automation:${automation.id}`, `the automation ${automation.name}`, who), bot: who.bot };
 }
 
-/** Does `asked` as `caller`, where `allowed` names it. `own`: the workspace an app belongs to, whose agent it may always
- * message, and which a message that names none goes to. Answers the new workspace's id for a start, else nothing. */
-export async function performAct(env: Env, caller: Caller, projectId: string, asked: WorkspaceAct, allowed: readonly WorkspaceActName[], own: string | null = null): Promise<{ workspaceId?: string }> {
-  const act = asked.act === 'message' ? { ...asked, workspaceId: asked.workspaceId ?? own ?? undefined } : asked;
-  if (!allowed.includes(act.act) && !(act.act === 'message' && own !== null && act.workspaceId === own)) throw new Error(`"${act.act}" is not approved for this: name it in allow.gitspace.act`);
-  const { path, input } = await callOf(env, caller, projectId, act);
+/** What the call `path` answers `caller`; its refusal is thrown. */
+async function ask(env: Env, caller: Caller, path: string, input: unknown): Promise<unknown> {
   const envelope = readRpcEnvelope(stringify({ v: 1, path, input }), 1);
   if (envelope === null) throw new Error(`${path} could not be asked`);
   const outside = await deviceRefusal(env, env.ACCOUNT_ID, caller, envelope.items);
@@ -60,6 +56,22 @@ export async function performAct(env: Env, caller: Caller, projectId: string, as
   if (!response.headers.get('content-type')?.includes('devalue')) throw new Error(RefusedSchema.safeParse(JSON.parse(text)).data?.error.message ?? `${path} answered ${response.status}`);
   const answer = AnswerSchema.parse(parse(text));
   if (answer.status === 'error') throw new Error(answer.error.data?.message ?? answer.error._tag);
-  const created = act.act === 'start' ? z.object({ workspace: z.object({ id: z.string() }) }).parse(answer.value) : null;
-  return created ? { workspaceId: created.workspace.id } : {};
+  return answer.value;
+}
+
+/** Does `asked` as `caller`, where `allowed` names it. `own`: the workspace an app belongs to, whose agent it may always
+ * message, and which a message that names none goes to. As in the chat, a message to a workspace nobody holds makes it
+ * the caller's. Answers the new workspace's id for a start, else nothing. */
+export async function performAct(env: Env, caller: Caller, projectId: string, asked: WorkspaceAct, allowed: readonly WorkspaceActName[], own: string | null = null): Promise<{ workspaceId?: string }> {
+  const act = asked.act === 'message' ? { ...asked, workspaceId: asked.workspaceId ?? own ?? undefined } : asked;
+  if (!allowed.includes(act.act) && !(act.act === 'message' && own !== null && act.workspaceId === own)) throw new Error(`"${act.act}" is not approved for this: name it in allow.gitspace.act`);
+  const { path, input } = await callOf(env, caller, projectId, act);
+  const value = await ask(env, caller, path, input).catch(async (refused: unknown) => {
+    if (act.act !== 'message' && act.act !== 'move' || act.workspaceId === undefined) throw refused;
+    const handle = await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).drivingHandle(act.workspaceId, caller);
+    if (handle?.holders.length !== 0) throw refused;
+    await ask(env, caller, 'workspace.handle.claim', { workspaceId: act.workspaceId });
+    return ask(env, caller, path, input);
+  });
+  return act.act === 'start' ? { workspaceId: z.object({ workspace: z.object({ id: z.string() }) }).parse(value).workspace.id } : {};
 }

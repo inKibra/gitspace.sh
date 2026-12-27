@@ -273,7 +273,7 @@ The page, at \`drive://workspace/apps/machines.html\`; the file's name is the ta
 
 - Everything the page needs is in that one file: it loads nothing and sends nothing itself.
 - \`gitspace.on(route, draw)\` calls \`draw\` with what a GET route answers, now and whenever a value behind it changes. A value nobody has written yet is null.
-- \`await gitspace.call('/score', { loaf: 'rye' })\` calls a route (POST with a body, GET without) as the person who has the page open, and throws when it is refused. That takes a route with code, for what people enter; it never messages you or moves the workspace.
+- What people enter and what buttons do: see "Buttons, forms and what they do" below. For what needs working out on the way, \`await gitspace.call('/score', { loaf: 'rye' })\` calls a route with code (POST with a body, GET without) as the person who has the page open, and throws when it is refused.
 - Put what the person must know at the top in words, then the rest. Use \`textContent\`, not \`innerHTML\`, for what a value holds. It must work at 390 px, and in the dark: \`<html>\` then has the class \`dark\`.
 - Leave out how old the numbers are and any warning about the check: GitSpace says both above the page.
 
@@ -338,9 +338,53 @@ await tools.space_api({ method: 'propose', draft: { description: 'The workspaces
 </script>
 \`\`\`
 
-Each is \`{ projectId, project, workspaceId, name, phase, state, stateText, needsYou, waitingOn: { kind, title }, since, heldBy: ['Maya'], goal, requirements: { met, total }, step: { index, count, title }, stackedOn: { workspaceId, name }, pullRequests: [{ number, state, checks }], url }\`; what there is none of is left out, and \`phase\` may be null. \`needsYou\` is about whoever has the page open. Everybody sees only the workspaces they may see, so two people may see different ones; draw an empty list well. It is drawn again within seconds of a change. A page can't open a link or move a workspace; name the workspace, and people find it in the sidebar.
+Each is \`{ projectId, project, workspaceId, name, phase, state, stateText, needsYou, waitingOn: { kind, title }, since, heldBy: ['Maya'], goal, requirements: { met, total }, step: { index, count, title }, stackedOn: { workspaceId, name }, pullRequests: [{ number, state, checks }], url }\`; what there is none of is left out, and \`phase\` may be null. \`needsYou\` is about whoever has the page open. Everybody sees only the workspaces they may see, so two people may see different ones; draw an empty list well. It is drawn again within seconds of a change. Make each one a button that calls \`gitspace.open(workspaceId)\`; a link doesn't work.
+
+\`state\` is \`working\`, \`person_turn\` (its agent finished), \`question\`, \`approval\`, \`conflict\`, \`failed\` or \`not_started\`; \`stateText\` says it in words.
 
 An automation's script reads the same with \`await ctx.gitspace.workspaces()\`, for numbers over time: it sees what whoever switched it on may see, and of other projects only names, phases and states.
+
+## Buttons, forms and what they do
+
+A page does things as the person who has it open, with their rights. Name in the draft's \`allow\` what it does, and the one card for the Space API covers it all; a route isn't needed for any of it:
+
+\`\`\`js
+await tools.space_api({ method: 'propose', draft: { description: 'What is stuck, and what helps', allow: {
+  models: 'none', github: 'none',
+  data: { write: ['scores'], show: { '/scores': ['scores'] } },
+  gitspace: { workspaces: { projects: 'this' }, show: { '/board': 'workspaces' }, act: ['message', 'start'], scripts: ['repair-oven'] },
+} }, reason: 'The buttons of the page Stuck.' });
+\`\`\`
+
+On the page, each returns a promise that throws with the reason when it is refused. Catch it and show it beside the button; an error nobody catches counts as a broken page.
+
+- \`await gitspace.send('Look at oven four')\` messages this workspace's agent, you. It needs nothing in \`allow\`.
+- \`await gitspace.act('message', { workspaceId, text, when: 'queue' })\` messages another workspace's agent; without \`when\` it reaches a running turn at its next step. \`act('start', { name, message })\` starts a workspace with a first message and answers \`{ workspaceId }\`. Also \`act('move', { workspaceId, phase })\`, \`act('rename', { workspaceId, name })\`, \`act('putOff', { workspaceId, until })\` (an ISO time; left out, until something changes) and \`act('archive', { workspaceId })\`. Only workspaces of this project.
+  As in the chat, a message to a workspace nobody holds (\`heldBy\` is empty) makes it the person's; one that somebody else holds refuses it and names them, so show the reason.
+- \`const { exitCode, output } = await gitspace.run('repair-oven', { OVEN: 'four' })\` runs an approved script of this project by its name, with the inputs it declares, and answers when it has ended. It has to be approved first: submit it as the workspace-lifecycle skill says. Disable the button while it runs, and show how it ended.
+- \`await gitspace.save('scores', (now) => ({ ...now, rye: 5 }))\` changes a value everybody sees. The function gets the value as it is, null at first, and may run again when somebody was quicker. The route that shows it draws it again for everybody.
+- \`gitspace.open(workspaceId)\` goes to a workspace. Send people there for what a page can't do: approving scripts, keys and merges, and deleting.
+
+All but \`save\` work only from a click or a key, so call them in the button's own handler, before any other \`await\`. Several at once are fine: \`await Promise.all(stuck.map(({ workspaceId }) => gitspace.act('message', { workspaceId, text: 'What is missing?' })))\`.
+
+\`\`\`html
+<button id="repair">Repair oven four</button> <span id="said"></span>
+<script>
+  repair.onclick = async () => {
+    repair.disabled = true;
+    said.textContent = 'Repairing…';
+    try {
+      const { exitCode, output } = await gitspace.run('repair-oven', { OVEN: 'four' });
+      said.textContent = exitCode === 0 ? 'Repaired' : 'It failed: ' + output;
+    } catch (error) { said.textContent = error.message; }
+    repair.disabled = false;
+  };
+</script>
+\`\`\`
+
+An automation does the same without a click, with \`await ctx.gitspace.act('message', { workspaceId, text })\` and \`gitspace: { act: ['message'] }\` in its \`allow\`: as whoever switched it on, and never into Ship.
+
+When a page of yours has an error for somebody, you get a message with it. Repair the file; it opens again by itself.
 
 ## The values
 

@@ -139,6 +139,10 @@ run fails and says so, and writes nothing. Of any project but its own it gets na
 because everybody in the project sees what it makes of them. A Space API's script reads none of this. Its route in
 `allow.gitspace.show` answers each reader with what they may see themselves, and nobody but a person.
 
+`allow.gitspace: { act }` gives it `await ctx.gitspace.act(name, input)`: start, message, move, rename, put off or archive a
+workspace of the project, as whoever switched the automation on and with their rights then. It moves none into Ship, and a
+message is held to the limits of a wake (`BOARD_WAKE_LIMITS`), counted per workspace.
+
 A schedule whose script writes a workspace's values (`allow.data.write`) runs once as soon as it is switched on, then as
 planned: what shows the values would be empty until then.
 
