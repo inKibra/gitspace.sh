@@ -460,6 +460,7 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'workspace.rename': 'cloud',
   'workspace.openWith': 'cloud',
   'workspace.stackStatus': 'cloud',
+  'workspace.search': 'cloud',
   'workspace.handle.read': 'cloud',
   'workspace.handle.claim': 'cloud',
   'workspace.handle.release': 'cloud',

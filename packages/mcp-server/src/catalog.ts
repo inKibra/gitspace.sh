@@ -127,6 +127,7 @@ export const ASSISTANT_DENY: Readonly<Record<string, string>> = {
   'chatter.watch': 'an event stream',
   'audit.export': 'a bulk export',
   'waitFor': 'a wait longer than an answer may take',
+  'workspace.search': 'the same search as find_workspaces with a query',
   'inspector.transcriptContent': 'full conversation row content',
   'inspector.traces.get': 'a whole transcript synced from outside',
   'inspector.repository.file': 'file content',

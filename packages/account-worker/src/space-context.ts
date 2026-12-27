@@ -79,6 +79,7 @@ import { BOARD_JOURNAL_ENTRIES, type WorkspaceStatePin } from '@gitspace/protoco
 import { z } from 'zod';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 import { acrossRelease } from './release-worker.js';
+import type { SearchWords } from './workspace-search.js';
 
 /** How much of a trace's first prompt and last answer a listing carries. */
 const TRACE_EXCERPT = 240;
@@ -640,6 +641,13 @@ export class SpaceContextDO extends BudgetedDurableObject {
     const identity = this.requireIdentity(parsed);
     const existing = this.ctx.storage.sql.exec<JournalRow>(`SELECT ${JOURNAL_COLUMNS} FROM inspector_journal_entries WHERE entry_id = ?`, parsed.id).toArray()[0];
     return existing ? this.journalRecord(identity, existing) : this.appendJournalEntry(input);
+  }
+
+  /** What a search looks for this workspace by: its goal, its Review Guide's headline and the files the guide shows. */
+  searchWords(): Pick<SearchWords, 'goal' | 'guide' | 'files'> {
+    const goal = this.goalRow(), guide = this.latestGuideRow();
+    const files = guide === undefined ? [] : this.ctx.storage.sql.exec<{ path: string }>("SELECT DISTINCT json_extract(exhibit.value,'$.path') AS path FROM inspector_guide_sections, json_each(value_json,'$.exhibits') AS exhibit WHERE revision=?", guide.revision).toArray();
+    return { goal: goal === undefined ? null : `${goal.title}\n${goal.summary}`.trim(), guide: guide?.title ?? null, files: files.map(({ path }) => path) };
   }
 
   /** The guide at `revision`, the latest when absent; null when the workspace has no guide or no such revision. */

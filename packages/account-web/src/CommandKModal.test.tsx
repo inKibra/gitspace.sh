@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SidebarProject } from './AppSidebar.js';
 import type { ChatEntry, ChatEvent, ChatPlace, ChatSuggestion } from '@gitspace/protocol/assistant-chat';
+import type { WorkspaceFound } from '@gitspace/protocol/workspace-search';
 import { workspaceFrom, type ChatClient } from './command-chat.js';
 import { CommandKModal, matchScore, type CommandKModalProps } from './CommandKModal.js';
 
@@ -111,6 +112,7 @@ describe('the chat with GitSpace in Cmd+K', () => {
         return { entries: entries.slice(from, to), older: from > 0, newer: to < entries.length };
       },
       search: vi.fn(async (query: string) => entries.filter((entry) => `${entry.question} ${entry.answer ?? ''}`.toLowerCase().includes(query.toLowerCase())).map(({ id, askedAt, question, answer }) => ({ id, askedAt, question, excerpt: answer ?? '' }))),
+      find: async () => [],
       async ask({ id, question, place }) {
         asked.push({ question, place });
         const entry = said(entries.length + 1, { id, question, state: 'answering', answer: null });
@@ -216,6 +218,31 @@ describe('the chat with GitSpace in Cmd+K', () => {
       expect(document.activeElement?.getAttribute('data-chat-entry')).toBe('e2');
       await click('Go to the end');
       expect(questions()).toEqual(['Question 4', 'Question 5', 'Question 6']);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('lists workspaces by what their work was about below the others, an archived one too, and opens one', async () => {
+    vi.useFakeTimers();
+    try {
+      const { client } = gitspace([]);
+      const oven: WorkspaceFound = { projectId: 'proj-rb', projectName: 'riverbend-bakery', workspaceId: 'ws-closed', name: 'Old archived ws', branch: 'old', phase: 'ship', archived: true, pullRequests: [812], exact: false, found: [{ in: 'message', text: 'The review timer rings late' }] };
+      const find = vi.spyOn(client, 'find').mockResolvedValue([{ ...oven, workspaceId: 'ws-859' }, oven]);
+      const onSelectWorkspace = vi.fn();
+      const input = await show(client, { onSelectWorkspace });
+      await act(async () => { setInput(input, 'round3'); });
+      expect(container.textContent).not.toContain('Archived');
+      await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+      const options = () => [...container.querySelectorAll<HTMLElement>('[role="option"]')];
+      // The one the browser found by itself is there once.
+      expect(options().map((option) => option.textContent)).toEqual([expect.stringContaining('PR #859 review'), expect.stringContaining('Ask GitSpace'), expect.stringContaining('First message: The review timer rings late')]);
+      expect(options()[2]?.textContent).toContain('Archived#812');
+      // The workspace of the very pull request typed comes first, when the browser holds none.
+      find.mockResolvedValue([{ ...oven, exact: true, found: [] }]);
+      await act(async () => { setInput(input, '812'); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+      expect(options()[0]?.textContent).toContain('Old archived ws');
+      await press(input, 'Enter');
+      expect(onSelectWorkspace).toHaveBeenCalledExactlyOnceWith('proj-rb', 'ws-closed');
     } finally { vi.useRealTimers(); }
   });
 

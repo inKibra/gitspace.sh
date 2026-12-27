@@ -9,7 +9,8 @@ import type { DeviceScope, GitSpaceRpcContext } from '@gitspace/protocol';
 import { WORKSPACE_PREVIEW_MAX } from '@gitspace/protocol/account-directory';
 import { BOARD_WATCH_WORKSPACES_MAX, WAIT_CALL_SECONDS } from '@gitspace/protocol/board-watch';
 import { botSponsors } from '@gitspace/protocol/bots';
-import { boardContract, waitForContract, type Board, type BoardWorkspace, type PersonView } from '@gitspace/protocol/rpc-contract';
+import { boardContract, searchWorkspacesContract, waitForContract, type Board, type BoardWorkspace, type PersonView } from '@gitspace/protocol/rpc-contract';
+import { WORKSPACE_SEARCH_MAX } from '@gitspace/protocol/workspace-search';
 import { WORKSPACE_STATE_TEXT, type BoardPullRequest, type BoardState } from '@gitspace/protocol-runtime/workspace-board';
 import { accountObject } from './account-objects.js';
 import { boardEntries, boardProjects, line, NAME_CHARACTERS, TITLE_CHARACTERS, waitingOn, workspaceUrl, type BoardEntry, type ShownDirectory } from './board-rows.js';
@@ -17,7 +18,10 @@ import type { ProjectViewer } from './project-authority.js';
 import { acrossRelease } from './release-worker.js';
 import { projectPullRequests } from './workspace-board.js';
 import { waitCaller, waitCommand } from './wait-link.js';
+import { searchWorkspaces } from './workspace-search.js';
 
+/** Workspaces a search gives unless it asks for another number. */
+const FOUND_WORKSPACES = 10;
 /** Workspaces on one page, and the bytes of a page as JSON: under what the assistant reads of one tool result
  * (`ASSISTANT_RESULT_BYTES`). */
 const PAGE_WORKSPACES = 30;
@@ -143,4 +147,12 @@ export function boardCloudProcedures(env: Env, viewer: ProjectViewer, scope: Dev
     } catch (error) { return err(errors.OperationFailed({ operation: 'wait for the board', message: error instanceof Error ? error.message : String(error) })); }
   });
   return { board, waitFor };
+}
+
+/** `workspace.search`: which workspace has the context, for a device of `scope`. */
+export function searchProcedure(env: Env, viewer: ProjectViewer, scope: DeviceScope) {
+  return serverRpc.context<GitSpaceRpcContext>().implement(searchWorkspacesContract).handler(async ({ input, errors }) => {
+    try { return ok((await searchWorkspaces(env, viewer, scope, input.query.slice(0, WORKSPACE_SEARCH_MAX), input.projectId)).slice(0, input.limit ?? FOUND_WORKSPACES)); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'search the workspaces', message: error instanceof Error ? error.message : String(error) })); }
+  });
 }

@@ -55,6 +55,7 @@
     "./default-skills": "./src/default-skills.ts",
     "./assistant-skills": "./src/assistant-skills.ts",
     "./assistant-chat": "./src/assistant-chat.ts",
+    "./workspace-search": "./src/workspace-search.ts",
     "./snapshot-page": "./src/snapshot-page.ts",
     "./service-access": "./src/service-access.ts",
     "./transcript": "./src/transcript.ts",

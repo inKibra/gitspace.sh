@@ -23,6 +23,8 @@ import { ASSISTANT_ARGS_CHARACTERS, type AssistantCall, type AssistantSuggestion
 import type { GhostAgentRequest } from './ghost.js';
 import { acrossRelease } from './release-worker.js';
 import { readProjectWorkspaces } from './workspace-board.js';
+import { searchWorkspaces } from './workspace-search.js';
+import { WORKSPACE_SEARCH_MAX } from '@gitspace/protocol/workspace-search';
 /** Bytes of one tool result the model reads; past it the result is cut and says so. */
 export const ASSISTANT_RESULT_BYTES = 24_576;
 /** Tools one search returns. */
@@ -62,10 +64,10 @@ const SuggestChangeSchema = z.object({
 });
 const FindWorkspacesSchema = z.object({
   projectId: z.string().min(1).optional().describe('Limit search to one project id. Omit to search every visible project.'),
-  query: z.string().min(1).optional().describe('Case-insensitive substring matched against workspace name, branch, id, or PR number.'),
+  query: z.string().min(1).optional().describe('A few telling words of what the work was about, a name, branch or file, or a pull request or issue (#12, issue 12, its GitHub address), whose own workspace wins outright.'),
   prNumbers: z.array(z.number().int().positive()).max(50).optional().describe('Exact GitHub PR numbers to check (e.g. [854, 855, 856]). Returns a byPr map with every matching workspace or [] if none.'),
   phase: z.enum(['plan', 'code', 'review', 'ship']).optional().describe('Limit to workspaces in one phase.'),
-  includeArchived: z.boolean().optional().describe('Include archived workspaces (default false).'),
+  includeArchived: z.boolean().optional().describe('Include archived workspaces (default: with a query yes, else no).'),
   limit: z.number().int().positive().max(100).optional().describe('Maximum workspaces to return (default 30, max 100).'),
 });
 const AskGhostSchema = z.object({
@@ -179,7 +181,7 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
   const definitions: Tool[] = [
     { name: 'find_tools', description: 'Search the GitSpace tools you may call (all read-only) by words, or name one exactly. Returns each match\'s name, description and inputSchema; past the result limit, later matches come without their schema: search again for one by its exact name.', parameters: runtimeToolParameters(FindToolsSchema) },
     { name: 'call_tool', description: `Call one read-only GitSpace tool found with find_tools, as the asker, with their permissions. Returns its result as JSON, cut at ${ASSISTANT_RESULT_BYTES} bytes. A tool that changes anything is refused: suggest it with suggest_change.`, parameters: runtimeToolParameters(CallToolSchema) },
-    { name: 'find_workspaces', description: 'Search workspaces and linked GitHub PRs across projects the asker can see by PR numbers, query (name/branch/id), or phase. Returns compact rows (id, name, phase, branch, pullRequests, url) and an exact byPr map when prNumbers is given — use this instead of dumping an entire project\'s workspace list.', parameters: runtimeToolParameters(FindWorkspacesSchema) },
+    { name: 'find_workspaces', description: 'Find workspaces and linked GitHub PRs across the projects the asker can see. query finds the workspace that has the context: it looks in the goal, first message, Review Guide, changed files, pull request and issue titles, name and branch, archived workspaces too, and gives the best first with found (where, and the words around it). prNumbers gives an exact byPr map; phase limits. Returns compact rows (id, name, phase, branch, lifecycle, pullRequests, url) — use this instead of dumping an entire project\'s workspace list.', parameters: runtimeToolParameters(FindWorkspacesSchema) },
     { name: 'ask_ghost', description: 'Ask a read-only ghost of a workspace (or of the project agent when workspaceId is omitted) a technical question about its actual transcript, code, diff, tests, or Review Guide. Never disturbs the live agent. Use this when answering technical questions instead of stopping at surface status rows.', parameters: runtimeToolParameters(AskGhostSchema) },
     { name: 'read_skill', description: `Read a GitSpace assistant playbook: which tools answer a kind of question and how to answer it. Playbooks: ${skills}.`, parameters: runtimeToolParameters(ReadSkillSchema) },
     { name: 'find_changes', description: 'Search the GitSpace tools that change something, which you may suggest with suggest_change and never call, by words, or name one exactly. Returns each match\'s name, description and inputSchema; past the result limit, later matches come without their schema: search again for one by its exact name.', parameters: runtimeToolParameters(FindToolsSchema) },
@@ -280,7 +282,7 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
   async function findWorkspaces(raw: unknown): Promise<AssistantToolResult> {
     const parsed = FindWorkspacesSchema.safeParse(raw ?? {});
     if (!parsed.success) return record('find_workspaces', raw, 'refused', 'Invalid find_workspaces arguments.');
-    const { projectId, query, prNumbers, phase, includeArchived = false, limit = 30 } = parsed.data;
+    const { projectId, query, prNumbers, phase, includeArchived = query !== undefined, limit = 30 } = parsed.data;
     const admitted = await assistantCaller(env, actor, false);
     if (admitted.status === 'refused') return record('find_workspaces', parsed.data, 'refused', `${admitted.code}: ${admitted.message}`);
     const viewer = { principalId: admitted.caller.principalId, accountRole: admitted.caller.accountRole };
@@ -288,9 +290,11 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
     const allowedProjects = directory.projects.filter((project) =>
       project.archivedAt === null && project.lifecycle !== 'deleting' && scopeAllowsProject(grant.scope, project.id),
     );
+    const ranked = query === undefined ? null : await searchWorkspaces(env, viewer, grant.scope, query.slice(0, WORKSPACE_SEARCH_MAX), projectId);
+    const rank = new Map(ranked?.map((found, index) => [found.workspaceId, index]));
     const targetProjects = projectId !== undefined
       ? allowedProjects.filter((project) => project.id === projectId)
-      : allowedProjects.slice(0, 10);
+      : allowedProjects.filter((project) => ranked === null || ranked.some((found) => found.projectId === project.id)).slice(0, 10);
     if (projectId !== undefined && targetProjects.length === 0) {
       return record('find_workspaces', parsed.data, 'refused', `Project ${projectId} is not visible to the asker.`);
     }
@@ -298,7 +302,6 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
       project,
       entries: await readProjectWorkspaces(env, project.id),
     })));
-    const needle = query?.trim().toLowerCase() ?? '';
     const prSet = prNumbers && prNumbers.length > 0 ? new Set(prNumbers) : null;
     const matchesPrNumber = (num: number, name: string, branch: string, prs: ReadonlyArray<{ number: number }>): boolean => {
       if (prs.some((pr) => pr.number === num)) return true;
@@ -333,11 +336,7 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
         totalInScope++;
         if (phase !== undefined && entry.definition.phase !== phase) continue;
         const compact = toCompact(project, entry);
-        let matched = true;
-        if (needle !== '') {
-          const haystack = `${compact.name} ${compact.branch} ${compact.workspaceId} ${compact.pullRequests.map((pr) => `#${pr.number}`).join(' ')}`.toLowerCase();
-          if (!haystack.includes(needle)) matched = false;
-        }
+        let matched = ranked === null || rank.has(compact.workspaceId);
         if (prSet !== null) {
           let anyPr = false;
           for (const num of prSet) {
@@ -355,7 +354,8 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
       totalInScope,
       matched: allMatches.length,
       truncated: allMatches.length > limit,
-      workspaces: allMatches.slice(0, limit),
+      workspaces: (ranked === null ? allMatches : allMatches.toSorted((left, right) => (rank.get(left.workspaceId) ?? 0) - (rank.get(right.workspaceId) ?? 0))).slice(0, limit)
+        .map((workspace) => ranked === null ? workspace : { ...workspace, found: ranked[rank.get(workspace.workspaceId) ?? 0]?.found ?? [] }),
       ...(byPr !== undefined ? { byPr } : {}),
     }));
   }

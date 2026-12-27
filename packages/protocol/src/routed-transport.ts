@@ -122,7 +122,7 @@ export function createRoutedTransport(options: RoutedTransportOptions): ClientTr
   const resolve = (path: string, input: unknown): ClientTransport => {
     if (path === 'speech.clip') return speech;
     if (longRpcTimeoutMs(path) !== null) return provisioning;
-    if (path.startsWith('assistant.chat.')) return chat;
+    if (path.startsWith('assistant.chat.') || path === 'workspace.search') return chat;
     if (path === 'inspector.view' || path === 'inspector.transcript' || path === 'inspector.transcriptPage' || path === 'inspector.transcriptContent' || path === 'inspector.availability') return inspectorContext;
     if (path === 'settings.state' || path === 'inference.list' || path === 'machine.image.list' || path === 'providers.list' || path === 'personal.providers.list') return accountState;
     if (path === 'space.view' || path === 'automations.list') return projectViews;

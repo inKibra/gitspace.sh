@@ -3,6 +3,7 @@
 // or another browser reads the same one, and an answer goes on without this page.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChatEntry, ChatEvent, ChatHit, ChatPage, ChatPlace } from '@gitspace/protocol/assistant-chat';
+import type { WorkspaceFound } from '@gitspace/protocol/workspace-search';
 import { rpcClient } from './rpc-client.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
 
@@ -10,6 +11,8 @@ import { rpcErrorMessage } from './rpc-error-message.js';
 export interface ChatClient {
   read(at: { before?: string; after?: string; around?: string }): Promise<ChatPage>;
   search(query: string): Promise<readonly ChatHit[]>;
+  /** Workspaces by what their work was about, archived ones too. */
+  find(query: string): Promise<readonly WorkspaceFound[]>;
   ask(input: { id: string; question: string; place: ChatPlace | null }): Promise<ChatEntry>;
   follow(id: string, signal: AbortSignal): AsyncIterable<ChatEvent>;
   press(id: string, nonce: string): Promise<ChatEntry>;
@@ -26,6 +29,7 @@ async function answered<T>(what: string, call: Promise<{ status: 'ok'; value: T 
 export const chatClient: ChatClient = {
   read: (at) => answered('Read your chat', rpcClient.assistant.chat.read(at)),
   search: (query) => answered('Search your chat', rpcClient.assistant.chat.search({ query })),
+  find: (query) => answered('Search workspaces', rpcClient.workspace.search({ query })),
   ask: (input) => answered('Ask GitSpace', rpcClient.assistant.chat.ask(input)),
   async *follow(id, signal) {
     for await (const event of rpcClient.assistant.chat.follow({ id }, { signal })) {
