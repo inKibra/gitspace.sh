@@ -796,6 +796,8 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     // Objects written before people's leaving paused their automations lack whose leaving did.
     if (automations.length > 0 && !automations.includes('paused_for')) sql.exec('ALTER TABLE automations ADD COLUMN paused_for TEXT; ALTER TABLE automations ADD COLUMN paused_for_name TEXT');
     if (automations.length > 0 && !automations.includes('change_of')) sql.exec('ALTER TABLE automations ADD COLUMN change_of TEXT; ALTER TABLE automations ADD COLUMN change_base TEXT; ALTER TABLE automations ADD COLUMN change_name TEXT');
+    // The release before knows no changes: one it switched on, or whose automation it deleted, is an automation of its own.
+    if (automations.length > 0) sql.exec('UPDATE automations SET change_of=NULL, change_base=NULL, change_name=NULL WHERE change_of IS NOT NULL AND (proposal_json IS NULL OR change_of NOT IN (SELECT id FROM automations))');
     const recorded = columns('automation_runs');
     if (recorded.length > 0 && !recorded.includes('phase')) sql.exec('ALTER TABLE automation_runs ADD COLUMN phase TEXT');
     if (recorded.length > 0 && !recorded.includes('skip_reason')) sql.exec('ALTER TABLE automation_runs ADD COLUMN skip_reason TEXT');
@@ -1035,12 +1037,14 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     return changed;
   }
 
-  /** Dismisses a proposal from its card in the conversation. An automation somebody approved meanwhile stays. */
-  async decline(input: { projectId: string; automationId: string }): Promise<void> {
+  /** Dismisses a proposal from its card in the conversation; false when it was decided elsewhere meanwhile, and an
+   * automation somebody approved stays. */
+  async decline(input: { projectId: string; automationId: string }): Promise<boolean> {
     const projectId = this.ensureProject(input.projectId);
-    if (this.rows('SELECT id FROM automations WHERE id=? AND proposal_json IS NOT NULL', input.automationId).length === 0) return;
+    if (this.rows('SELECT id FROM automations WHERE id=? AND proposal_json IS NOT NULL', input.automationId).length === 0) return false;
     this.ctx.storage.transactionSync(() => this.remove(input.automationId, Date.now()));
     await this.changed(projectId);
+    return true;
   }
 
   /** Deletes an automation, or dismisses a proposal, with its workspace exceptions. Its queued runs are skipped; a run
@@ -2134,8 +2138,8 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     return this.ctx.storage.transactionSync(() => {
       if (this.rows('SELECT id FROM automations WHERE name=? AND id IS NOT ?', draft.name, input.change?.of ?? input.id).length > 0) refuse('name', `An automation named "${draft.name}" already exists`);
       const id = input.id ?? crypto.randomUUID();
-      // A name belongs to one automation, so a change that waits is stored under its id and keeps the name it proposes.
-      const name = input.change ? id : draft.name;
+      // A name belongs to one automation, so a change that waits is stored under a name of its own and keeps the one it proposes.
+      const name = input.change ? `${draft.name} (change ${id.slice(0, 8)})` : draft.name;
       const change = [input.change?.of ?? null, input.change?.base ?? null, input.change ? draft.name : null];
       if (input.id === null) {
         this.ctx.storage.sql.exec(`

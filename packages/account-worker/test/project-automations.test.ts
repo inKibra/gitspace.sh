@@ -133,19 +133,47 @@ describe('ProjectAutomationsDO', () => {
     expect(await listed()).toEqual([]);
   });
 
+  it('takes a change the release before switched on, or left without its automation, for an automation of its own', async () => {
+    const { projectId, automations } = await project();
+    const asked = { conversationId: 'conversation-1', asked: 'Change it', reason: 'Asked' };
+    const changes: string[] = [];
+    for (const name of ['Ovens', 'Shelves']) {
+      const { id } = automationValue(await automations.create({ projectId, draft: manual(name), by: brad }));
+      changes.push(automationValue(await automations.propose({ projectId, automationId: id, draft: manual(name, 'Look twice.'), ...asked })).id);
+    }
+    // What rc.157 and older do: approve one where it stands, and delete the other's automation alone.
+    await runInDurableObject(automations, (_instance, state) => {
+      state.storage.sql.exec('UPDATE automations SET proposal_json=NULL, enabled=1 WHERE id=?', changes[0]);
+      state.storage.sql.exec("DELETE FROM automations WHERE name='Shelves'");
+    });
+    await runInDurableObject(automations, (_instance, state) => { state.abort('restart'); }).catch(() => undefined);
+    const listed = (await env.PROJECT_AUTOMATIONS.get(automations.id).list(projectId)).automations;
+    expect(listed.map(({ name, enabled, changes: of }) => ({ name, enabled, of }))).toEqual([
+      { name: 'Ovens', enabled: true, of: undefined },
+      { name: `Ovens (change ${changes[0]?.slice(0, 8)})`, enabled: true, of: undefined },
+      { name: `Shelves (change ${changes[1]?.slice(0, 8)})`, enabled: false, of: undefined },
+    ]);
+  });
+
   it('is switched on from its card in the conversation only by someone who may enable automations', async () => {
     const { projectId, automations } = await project();
     const proposed = automationValue(await automations.propose({ projectId, draft: manual('Heartbeat'), conversationId: 'c-main', asked: 'Check in', reason: 'Asked' }));
-    const approve = (automationsRefusal: string | null) => runInDurableObject(env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`), async (instance: SpaceAuthorityDO) => {
+    const replies: string[] = [];
+    const decide = (approved: boolean, automationsRefusal: string | null) => runInDurableObject(env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`), async (instance: SpaceAuthorityDO) => {
       const card = { id: 'card', conversationId: 'c-main', kind: 'approval', prompt: 'Heartbeat', choices: ['Approve', 'Reject'], answer: null, tool: { name: 'space_automations', args: { projectId, automationId: proposed.id, revision: proposed.revision, name: proposed.name } } };
-      Object.defineProperty(instance, 'getRuntime', { configurable: true, value: async () => ({ snapshot: async () => ({ questions: [card] }), answer: async () => ({}) }) });
-      return instance.runtimeAnswer({ projectId, workspaceId: projectId, questionId: 'card', answer: { approved: true, note: null } }, { deviceId: 'device-eli', principalId: 'p-eli', via: null, kind: 'browser', canApprove: true, lifecycleControl: true, automationsRefusal }).then(() => 'approved', (error: Error) => error.message);
+      const answer = async (_input: unknown, _actor: unknown, reply: string) => { replies.push(reply); return {}; };
+      Object.defineProperty(instance, 'getRuntime', { configurable: true, value: async () => ({ snapshot: async () => ({ questions: [card] }), answer }) });
+      return instance.runtimeAnswer({ projectId, workspaceId: projectId, questionId: 'card', answer: { approved, note: null } }, { deviceId: 'device-eli', principalId: 'p-eli', via: null, kind: 'browser', canApprove: true, lifecycleControl: true, automationsRefusal }).then(() => 'decided', (error: Error) => error.message);
     });
     const refusal = 'Your project role in Crumb (Engineer) can\'t enable automations';
-    expect(await approve(refusal)).toBe(refusal);
+    expect(await decide(true, refusal)).toBe(refusal);
     expect((await automations.list(projectId)).automations).toMatchObject([{ id: proposed.id, enabled: false }]);
-    expect(await approve(null)).toBe('approved');
+    expect(await decide(true, null)).toBe('decided');
     expect((await automations.list(projectId)).automations).toMatchObject([{ id: proposed.id, enabled: true, proposal: null }]);
+    // The same card, still open somewhere else, no longer takes the automation away.
+    expect(await decide(false, null)).toBe('decided');
+    expect(replies.at(-1)).toContain('"Heartbeat" was already decided elsewhere');
+    expect((await automations.list(projectId)).automations).toMatchObject([{ id: proposed.id, enabled: true }]);
   });
 
   it('queues runs past the project concurrency, and skips a run that waited a day for a slot', async () => {
