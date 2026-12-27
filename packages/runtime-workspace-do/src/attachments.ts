@@ -175,22 +175,38 @@ export class AttachmentStore {
     this.save(next);
     return next;
   }
-  /** The run of a setup step its machine parked waiting for approval, which the cloud started again on the attachment
-   * (`scope`) once approved: the step of the same run id takes the run's state now, and keeps it over the machine's
-   * later reports of the step waiting, which repeat what the machine saw before the run until it sets up again. An
-   * attachment that is gone or detached records nothing. */
+  /** The run of a setup step that the cloud started again on the attachment (`scope`), because its machine parked it
+   * waiting for approval, or because it had failed: the step of the run's phase takes the run's state now, and keeps it
+   * over the machine's later reports of the step waiting or failed, which repeat what the machine saw before the run
+   * until it sets up again. An attachment that is gone or detached records nothing. */
   recordSetupRun(scope: Pick<RuntimeAttachment, 'attachmentId' | 'generation'>, step: RuntimeCacheObservation['setup'][number] & { runId: string }): void {
-    const attachment = this.list().find(item => item.attachmentId === scope.attachmentId && item.generation === scope.generation && item.state !== 'detached');
+    const attachment = this.standing(scope);
     if (!attachment) return;
-    this.storage.sql.exec('INSERT INTO runtime_setup_runs(run_id,attachment_id,step) VALUES(?,?,?) ON CONFLICT(run_id) DO UPDATE SET step=excluded.step', step.runId, attachment.attachmentId, JSON.stringify(step));
-    if (attachment.cache?.setup.some(item => item.runId === step.runId)) this.save({ ...attachment, cache: { ...attachment.cache, setup: attachment.cache.setup.map(item => item.runId === step.runId ? step : item) } });
+    const shown = attachment.cache?.setup.find(item => item.phase === step.phase);
+    this.storage.sql.exec('INSERT INTO runtime_setup_runs(run_id,attachment_id,step) VALUES(?,?,?) ON CONFLICT(run_id) DO UPDATE SET step=excluded.step', this.reportedRun(attachment.attachmentId, shown?.runId ?? step.runId), attachment.attachmentId, JSON.stringify(step));
+    if (attachment.cache && shown) this.save({ ...attachment, cache: { ...attachment.cache, setup: attachment.cache.setup.map(item => item === shown ? step : item) } });
   }
-  /** `setup` as the machine reported it, where a step it reports waiting for approval whose run the cloud started
-   * again (`recordSetupRun`) is that run's step. */
+  /** Whether `runId` runs a setup step again that failed: another run of a phase whose step shows a failure, or the run
+   * that step already shows in place of the one that failed. */
+  repeatsFailedSetup(scope: Pick<RuntimeAttachment, 'attachmentId' | 'generation'>, phase: RuntimeCacheObservation['setup'][number]['phase'], runId: string): boolean {
+    const attachment = this.standing(scope), shown = attachment?.cache?.setup.find(item => item.phase === phase);
+    if (!attachment || !shown || shown.runId === null) return false;
+    return shown.runId === runId ? this.reportedRun(attachment.attachmentId, runId) !== runId : shown.state === 'failed';
+  }
+  /** The attachment a run was claimed on, while it stands. */
+  private standing(scope: Pick<RuntimeAttachment, 'attachmentId' | 'generation'>): RuntimeAttachment | undefined {
+    return this.list().find(item => item.attachmentId === scope.attachmentId && item.generation === scope.generation && item.state !== 'detached');
+  }
+  /** The run id under which the machine reports the step that shows `runId`. */
+  private reportedRun(attachmentId: string, runId: string): string {
+    return this.storage.sql.exec<{ run_id: string }>("SELECT run_id FROM runtime_setup_runs WHERE attachment_id=? AND json_extract(step,'$.runId')=?", attachmentId, runId).toArray()[0]?.run_id ?? runId;
+  }
+  /** `setup` as the machine reported it, where a step it reports waiting for approval or failed, and the cloud ran again
+   * since (`recordSetupRun`), is that run's step. */
   private withSetupRuns(attachmentId: string, setup: RuntimeCacheObservation['setup']): RuntimeCacheObservation['setup'] {
     const rerun = new Map(this.storage.sql.exec<{ run_id: string; step: string }>('SELECT run_id,step FROM runtime_setup_runs WHERE attachment_id=?', attachmentId).toArray()
       .map((row): [string, RuntimeCacheObservation['setup'][number]] => [row.run_id, RuntimeCacheObservationSchema.shape.setup.element.parse(JSON.parse(row.step))]));
-    return setup.map(step => step.state === 'waiting-for-approval' && step.runId !== null ? rerun.get(step.runId) ?? step : step);
+    return setup.map(step => (step.state === 'waiting-for-approval' || step.state === 'failed') && step.runId !== null ? rerun.get(step.runId) ?? step : step);
   }
   detach(input: GrantScope & Pick<RuntimeAttachment, 'machineId'>): RuntimeAttachment {
     const attachment = this.find(input);

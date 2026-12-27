@@ -945,9 +945,11 @@ export const PROCEDURE_POLICY = {
   // The board, and a wait on it, hold the projects the caller sees and nothing of any other.
   'board': personal,
   'waitFor': personal,
-  // The handler reads who each Needs-you row is for; notices cleared are the caller's own.
+  // The handler reads who each Needs-you row is for; notices cleared and workspaces put off are the caller's own.
   'needsYou.list': personal,
   'needsYou.clear': personal,
+  'needsYou.workspaces': personal,
+  'needsYou.putOff': personal,
   'people.setAccountRole': { account: 'account.team' },
   'people.remove': { account: 'account.team' },
   // Leads manage members, and Owners and Admins in projects they are in: the handler applies `whyMembers`.

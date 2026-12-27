@@ -315,6 +315,8 @@ export const PROCEDURE_AUDIT = {
   'waitFor': null,
   'needsYou.list': null,
   'needsYou.clear': own,
+  'needsYou.workspaces': null,
+  'needsYou.putOff': own,
   'projects.members.list': null,
   'projects.members.add': team,
   'projects.members.setRole': team,

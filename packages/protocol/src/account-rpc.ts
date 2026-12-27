@@ -142,6 +142,8 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'waitFor': 'cloud',
   'needsYou.list': 'cloud',
   'needsYou.clear': 'cloud',
+  'needsYou.workspaces': 'cloud',
+  'needsYou.putOff': 'cloud',
   'projects.members.list': 'cloud',
   'projects.members.add': 'cloud',
   'projects.members.setRole': 'cloud',

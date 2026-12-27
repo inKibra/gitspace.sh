@@ -17,6 +17,9 @@ import { PhoneBoardBar } from './WaitsBar.js';
 import { WaitsProvider } from './WaitsProvider.js';
 import { TookMessageContext } from './waits-context.js';
 
+const { put } = vi.hoisted(() => ({ put: vi.fn() }));
+vi.mock('../rpc-client.js', async (original) => ({ ...await original<object>(), rpcClient: { secrets: { put } } }));
+
 const NOW = Date.parse('2026-11-23T12:00:00.000Z');
 const ago = (minutes: number): string => new Date(NOW - minutes * 60_000).toISOString();
 const DAY = 24 * 60;
@@ -175,6 +178,34 @@ it('lists what waits for the viewer in groups, each with why, and leaves out wha
   expect(rows()).not.toContain('forgotten');
   await act(() => button(/^Older than two weeks/u).click());
   expect(rows('Older than two weeks')).toEqual(['forgotten']);
+});
+
+const noKey = (minutes: number): WaitingItem => ({ kind: 'setup-failed', key: 'setup', since: ago(minutes), title: 'Required environment secret MAPS_KEY is missing', characters: 0, machineId: 'desk', phase: 'workspace/materialize', runId: null, lastLine: '' });
+
+it('asks for a missing secret once, however many workspaces wait for it, and saves it where it is asked', async () => {
+  const specs: Spec[] = [{ id: 'vans', waiting: [noKey(20)] }, { id: 'stops', waiting: [noKey(5), ask('q-stops', 'Which stop first?', 5)] }, { id: 'tills', waiting: [{ ...noKey(5), title: 'npm ci ended with 1' }] }];
+  await show('/board', account(specs));
+  // The workspace whose only wait is the secret has no row of its own; the count is what the list shows.
+  expect(rows('Needs you').sort()).toEqual(['stops', 'tills']);
+  expect(row('stops').textContent).not.toContain('more');
+  const entry = container.querySelectorAll<HTMLElement>('[data-secret]');
+  expect([entry.length, entry[0]?.textContent]).toEqual([1, expect.stringContaining('2 workspaces wait for it: vans, stops')]);
+  expect(container.querySelector('section[aria-label="Needs you"]')?.textContent).toMatch(/^Needs you3/u);
+
+  put.mockResolvedValue({ status: 'ok', value: {} });
+  const field = entry[0]?.querySelector('input');
+  if (!field) throw new Error('No field for the secret');
+  await act(() => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(field, 'abc'); field.dispatchEvent(new Event('input', { bubbles: true })); });
+  await act(async () => button('Save', entry[0]).click());
+  expect(put).toHaveBeenCalledExactlyOnceWith({ projectId: 'storefront', name: 'MAPS_KEY', value: 'abc' });
+  expect(entry[0]?.textContent).toContain('Saved. They go on now.');
+
+  // Somebody who may not save one reads who can.
+  await act(() => root.render(null));
+  const { allowed } = DEFAULT_PROJECT_ROLES.lead;
+  await show('/board', account([{ id: 'vans', holders: [ME], waiting: [noKey(20)] }], { ...DEFAULT_PROJECT_ROLES.lead, allowed: new Set([...allowed].filter((action) => action !== 'secrets.edit')) }));
+  expect(container.querySelector('[data-secret]')?.textContent).toContain('A Lead of Storefront can add it.');
+  expect(container.querySelector('[data-secret] input')).toBeNull();
 });
 
 it('opens a workspace at the card that waits, and a project’s own agent', async () => {

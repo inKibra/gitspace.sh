@@ -100,6 +100,11 @@ async function done<T>(call: Promise<{ status: 'ok'; value: T } | { status: 'err
   return result.value;
 }
 
+/** Saves a project's secret; the setup it stopped goes on by itself. */
+export async function saveSecret(projectId: string, name: string, value: string): Promise<void> {
+  await done(rpcClient.secrets.put({ projectId, name, value }));
+}
+
 /** Answers a lifecycle card as its own buttons do. */
 export async function answerLifecycle(projectId: string, workspaceId: string, questionId: string, answer: RuntimeLifecycleApprovalAnswer): Promise<void> {
   await done(rpcClient.runtime.answer({ ...RuntimeIdentitySchema.parse({ projectId, workspaceId }), questionId, answer }));

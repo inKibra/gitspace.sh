@@ -5,6 +5,7 @@ import {
   type LifecycleRunRecord, type LifecycleState, type LifecycleTransition,
   isInteractiveLifecycleScript, assertLifecycleRequestIdentity, parseLifecycleRunRequest, workspaceLifecycleRetired, lifecyclePhaseRetired, LIFECYCLE_PHASES,
   deriveProfileExecutions, machineProfileHash, profileApprovalsOn, teamApprovalOfSave, type ProjectMachineProfile,
+  assertEnvironmentExecutionReady, missingSecret, resolveEnvironmentProfile,
 } from '../src/index.js';
 
 const machine: LifecycleActor = { actorId: 'machine-a', machineId: 'machine-a', kind: 'machine', lifecycleControl: false };
@@ -101,6 +102,13 @@ describe('isomorphic environment decisions', () => {
     let failure: unknown;
     try { loadEnvironmentBundle({ version: '1.0', name: 'Old bundle', onboarding: [] }); } catch (error) { failure = error; }
     expect(environmentFailure(failure)?.code).toBe('InvalidBundle');
+  });
+  it('reads the missing secret from the words that refuse its run, and from no other error', () => {
+    const bundle = loadEnvironmentBundle({ version: 1, profiles: { base: { secrets: ['MAPS_KEY'] } } });
+    let refused = '';
+    try { assertEnvironmentExecutionReady({ phase: 'workspace/materialize', state: emptyLifecycleState('project', 'workspace'), bundle, effective: resolveEnvironmentProfile(bundle, 'base'), values: {}, configuredSecrets: [], executionCount: 1, holder: true, detached: false, runnerAvailable: true }); }
+    catch (error) { refused = error instanceof Error ? error.message : ''; }
+    expect([missingSecret(refused), missingSecret('Required environment value MAPS_URL is missing')]).toEqual(['MAPS_KEY', null]);
   });
 
   it('separates delivery retries from new operation identities and fences ownership', () => {

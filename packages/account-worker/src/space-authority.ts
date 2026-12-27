@@ -64,7 +64,7 @@ import { z } from 'zod';
 import { projectRepositories, type CloudProjectSummary, type CloudWorkspaceDefinition, type ProjectLifecycle, type WorkspaceLifecycle } from '@gitspace/protocol';
 import { assertPhaseMove, PHASE_LABEL, type GitLfsConfirmedObject, type WorkspacePhase, type WorkspaceReport, type WorkspaceStatusSummary } from '@gitspace/protocol-workspace';
 import { RetainedLfsSnapshotSchema } from './git-lfs-retention.js';
-import { LifecycleRunRequestSchema, LifecycleRunSchema, emptyLifecycleState, environmentFailure, isLifecycleRunActive, lifecyclePhaseRetired, lifecycleRunOutcome, recordedLifecycleBindings, retiredLifecyclePhaseError, type EnvironmentFailure, type LifecycleActor, type LifecycleMutation, type LifecycleRun, type LifecycleRunLog, type LifecycleState } from '@gitspace/protocol-environment';
+import { LifecycleRunRequestSchema, LifecycleRunSchema, emptyLifecycleState, environmentFailure, isLifecycleRunActive, lifecyclePhaseRetired, lifecycleRunOutcome, missingSecret, recordedLifecycleBindings, retiredLifecyclePhaseError, type EnvironmentFailure, type LifecycleActor, type LifecycleMutation, type LifecycleRun, type LifecycleRunLog, type LifecycleState } from '@gitspace/protocol-environment';
 import { forwardPosition } from './cloud-stack-status.js';
 import { cloudRemote, originAccess, originReadCredentials } from './origin-access.js';
 import { BudgetedDurableObject, WORKER_VERSION, type ReleaseRestart } from './storage-quarantine.js';
@@ -452,6 +452,13 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
         continue;
       }
       await runtime.machineReconnected();
+      // A secret saved while the machine was away starts nothing there: the setup it stopped is tried now.
+      const stopped = runtime.attachments.list().some(item => item.machineId === machineId && item.state !== 'detached' && item.cache?.setup.some(step => step.state === 'failed' && missingSecret(step.error ?? '') !== null));
+      if (stopped && identity !== undefined) {
+        this.ctx.waitUntil(this.runParkedSetup({ ...RuntimeIdentitySchema.parse(identity), machineId }).catch((error: unknown) => {
+          console.error(JSON.stringify({ event: 'parked_setup_failed', machineId, message: error instanceof Error ? error.message : String(error) }));
+        }));
+      }
       const entry = offline[machineId];
       delete offline[machineId];
       await this.ctx.storage.put('presence.offline', offline);
@@ -1176,11 +1183,13 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       ? { code: 'ExecutionFailed', message: result.error.message, context }
       : { code: 'Interrupted', message: text || 'The environment run was interrupted before its machine accepted it', context } };
   }
-  /** Runs again, as the system, the setup steps the attachment of `machineId` parked waiting for approval, once a
-   * decision or approval may let them run (`FleetCatalog.runParkedSetup`): each through the machine's lifecycle tool
-   * (`runtimeEnvironmentRun`) under its step's run id, which the lifecycle ledger runs at most once, and shown on its
-   * step (`AttachmentStore.recordSetupRun`). They run one at a time in setup order: a step whose run is under way leaves
-   * the next to its end (`mutateLifecycleState`), and a step still refused stays waiting while the next one runs. */
+  /** Runs again, as the system, the setup steps the attachment of `machineId` could not start: parked waiting for
+   * approval, once a decision or approval may let them run (`FleetCatalog.runParkedSetup`), or failed for want of a
+   * secret, once one of that name is saved (`UserProjectIndexDO.secretSaved`). Neither ever ran, so each goes through the
+   * machine's lifecycle tool (`runtimeEnvironmentRun`) under its step's run id, which the lifecycle ledger runs at most
+   * once, and shows on its step (`AttachmentStore.recordSetupRun`). They run one at a time in setup order: a step whose
+   * run is under way leaves the next to its end (`mutateLifecycleState`), and a step still refused stays as it is while
+   * the next one runs. */
   async runParkedSetup(raw: unknown): Promise<void> {
     const input = RuntimeIdentitySchema.extend({ machineId: z.string().min(1) }).parse(raw);
     if (await this.ctx.storage.get('runtime.identity') === undefined) return;
@@ -1190,13 +1199,13 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     for (const phase of SETUP_PHASE.options) {
       const step = attachment.cache?.setup.find(item => item.phase === phase);
       if (step?.state === 'running') return;
-      if (step?.state !== 'waiting-for-approval' || step.runId === null) continue;
+      if (step?.runId == null || step.state !== 'waiting-for-approval' && (step.state !== 'failed' || missingSecret(step.error ?? '') === null)) continue;
       await this.ctx.storage.put(parkedSetupKey(step.runId), true);
       const result = await this.runtimeEnvironmentRun({ projectId: input.projectId, workspaceId: input.workspaceId, machineId: input.machineId, principalId: null, request: { runId: step.runId, phase, rerun: true } });
       if (result.status === 'ok' && isLifecycleRunActive(result.run)) return;
       await this.ctx.storage.delete(parkedSetupKey(step.runId));
       // A run the ledger already ended (an earlier approval ran it) shows its outcome.
-      if (result.status === 'ok') runtime.attachments.recordSetupRun(attachment, setupStepOf(result.run, phase));
+      if (result.status === 'ok') { runtime.attachments.recordSetupRun(attachment, setupStepOf(result.run, phase)); runtime.publish(); }
     }
   }
   private environmentImport: Promise<void> | undefined;
@@ -1308,12 +1317,17 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       if (checked.length) this.ctx.waitUntil(recordRunReadiness(this.env, identity.projectId, checked).catch((error: unknown) => {
         console.error(JSON.stringify({ event: 'machine_profile_readiness_failed', workspaceId: identity.workspaceId, message: error instanceof Error ? error.message : String(error) }));
       }));
-      // A setup step the cloud runs again once approved (`runParkedSetup`) shows its run; its end runs the next one.
+      // A setup step the cloud runs again (`runParkedSetup`), or a person does after it failed, shows its run; the end of
+      // one the cloud started runs the next.
       for (const run of moved) {
         const phase = SETUP_PHASE.safeParse(run.phase);
-        if (!run.attachment || !phase.success || await this.ctx.storage.get(parkedSetupKey(run.id)) === undefined) continue;
-        (await this.getRuntime(identity)).attachments.recordSetupRun(run.attachment, setupStepOf(run, phase.data));
-        if (isLifecycleRunActive(run)) continue;
+        if (!run.attachment || !phase.success) continue;
+        const parked = await this.ctx.storage.get(parkedSetupKey(run.id)) !== undefined;
+        const runtime = await this.getRuntime(identity);
+        if (!parked && !runtime.attachments.repeatsFailedSetup(run.attachment, phase.data, run.id)) continue;
+        runtime.attachments.recordSetupRun(run.attachment, setupStepOf(run, phase.data));
+        runtime.publish();
+        if (!parked || isLifecycleRunActive(run)) continue;
         await this.ctx.storage.delete(parkedSetupKey(run.id));
         this.ctx.waitUntil(this.runParkedSetup({ ...identity, machineId: run.machineId }).catch((error: unknown) => {
           console.error(JSON.stringify({ event: 'parked_setup_failed', workspaceId: identity.workspaceId, machineId: run.machineId, message: error instanceof Error ? error.message : String(error) }));

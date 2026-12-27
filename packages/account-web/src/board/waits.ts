@@ -4,7 +4,7 @@
 // offline, an approval several workspaces share, a notice) is the Inbox's own rows, under the list.
 import type { WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
 import type { WaitingItem, WorkspacePhase } from '@gitspace/protocol-workspace';
-import { fresh, roleAllows, workspaceItems, type InboxSources, type Scope } from '../inbox/model.js';
+import { fresh, roleAllows, secretOf, workspaceItems, type InboxSources, type Scope } from '../inbox/model.js';
 import type { LinkedPullRequest } from '../sidebar/project-graph.js';
 
 /** The groups, in the order the list shows them. `older`: an agent's turn that ended more than two weeks ago. */
@@ -95,8 +95,8 @@ export function waitRows(sources: InboxSources, pullsOf: PullsOf, scope: Scope, 
   const consider = (place: { name: string; projectId: string; workspaceId: string | null; phase: WorkspacePhase | null }): void => {
     const key = place.workspaceId ?? place.projectId, row = status.get(key);
     if (!row) return;
-    // An approval several workspaces may wait on is one card under the list, by what it approves.
-    const open = (items.get(key) ?? []).map(({ item }) => item).filter((item) => item.kind !== 'lifecycle-approval');
+    // An approval several workspaces may wait on, and a missing secret, are cards under the list, each once.
+    const open = (items.get(key) ?? []).map(({ item }) => item).filter((item) => item.kind !== 'lifecycle-approval' && secretOf(item) === null);
     const submitted = scripts.get(key) ?? [];
     const base = { key, name: place.name, projectId: place.projectId, workspaceId: place.workspaceId, quoted: false, more: 0, stale: false, holdsUp: holdsUp.get(key) ?? [], since: row.since, question: null, environment: false, archivable: false };
     const first = open.find((item) => item.kind !== 'setup-failed' && 'conversation' in item && item.conversation.agent === null) ?? open[0];
