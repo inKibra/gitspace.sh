@@ -11,11 +11,10 @@ import { once } from 'node:events';
 import { basename, join } from 'node:path';
 import { z } from 'zod';
 import { MachineSignInInputSchema, MachineSignInReplySchema, MachineSignInSchema, signInLink, SignInSourceSchema, type MachineSignIn, type MachineSignInOutcome, type SignInSource } from '@gitspace/protocol-runtime';
-import { SupervisorRequestError, type DaemonBrokerClient } from '@gitspace/supervisor';
+import { SIGN_IN_ENV, SupervisorRequestError, type DaemonBrokerClient } from '@gitspace/supervisor';
 import type { LocalAttachment } from '@gitspace/runtime-machine';
 import type { CloudRuntimeClient } from './cloud-runtime-client.js';
 
-export const SIGN_IN_ENV = 'GITSPACE_SIGN_IN';
 const PassSchema = z.strictObject({ workspaceId: z.string().min(1), source: SignInSourceSchema });
 type Pass = z.infer<typeof PassSchema>;
 
@@ -25,7 +24,7 @@ const NAMES = ['gitspace-browser', 'xdg-open', 'open', 'wslview', 'sensible-brow
 // the system's program of its name, and `gitspace-browser` the one that opens links there, as if neither it nor `BROWSER`
 // were set: a tool that found `BROWSER` names it to a Mac's `open` as an app (`-a`), and `xdg-open` runs `BROWSER` in
 // turn. The pass goes in on stdin, so no process list shows it. `ps` names the program that asked, past openers' own
-// scripts, or the one that waits for a link it only printed (`printed-links.ts` in supervisor).
+// scripts. It all runs as the command's own, with the command's `PATH`: GitSpace itself never runs a helper.
 const HELPER = `#!/bin/sh
 here=\${0%/*}
 name=\${0##*/}
@@ -54,7 +53,7 @@ if [ -z "$url" ]; then
   echo 'GitSpace opens https pages only, and nothing on this computer opens the rest' >&2
   exit 1
 fi
-asking=\${GITSPACE_SIGN_IN_PID:-$PPID}
+asking=$PPID
 program=
 for step in 1 2 3; do
   program=$(ps -o args= -p "$asking" 2>/dev/null) || break
@@ -88,8 +87,8 @@ export interface SignInOptions {
   readonly brokerOf: (rootPath: string) => Promise<Pick<DaemonBrokerClient, 'request'>>;
 }
 
-/** Sign-ins whose helpers are answered until they are closed. */
-export type OpenSignIns = SignIns & { close(): Promise<void> };
+/** Sign-ins whose helpers are answered at `socket` until they are closed. */
+export type OpenSignIns = SignIns & { readonly socket: string; close(): Promise<void> };
 
 export class SignIns {
   /** Everything secret this machine handed to a command, the addresses below included: their text is taken out of what
@@ -129,7 +128,7 @@ export class SignIns {
     server.listen(socket);
     await once(server, 'listening');
     await chmod(socket, 0o600);
-    return Object.assign(signIns, { close: async () => { server.close(); await once(server, 'close'); } });
+    return Object.assign(signIns, { socket, close: async () => { server.close(); await once(server, 'close'); } });
   }
 
   /** The environment that lets `source` in `workspaceId` ask its person. */

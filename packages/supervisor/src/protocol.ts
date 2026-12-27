@@ -2,6 +2,10 @@ import { z } from 'zod';
 
 export const DAEMON_BROKER_WORKER_ARG = '--gitspace-supervisor';
 export const TERMINAL_OUTPUT_WORKER_ARG = '--gitspace-terminal-output';
+/** A process's pass to ask its person to sign in, in its environment, and in a broker's the socket where the machine
+ * that started it takes such asks (`printed-links.ts`). */
+export const SIGN_IN_ENV = 'GITSPACE_SIGN_IN';
+export const SIGN_IN_SOCKET_ENV = 'GITSPACE_SIGN_IN_SOCKET';
 /** A broker's shutdown still running after this (a process whose output never closes) ends the broker anyway: the
  * records stay on disk and the next broker recovers them. */
 export const SHUTDOWN_DEADLINE_MS = 30_000;

@@ -5,7 +5,7 @@ import type { FileHandle } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { createConnection } from 'node:net';
 import { z } from 'zod';
-import { DaemonSpecSchema, PROCESS_INSTANCE_REPLACED, StoredDaemonSchema, SupervisorRequestError, type DaemonRequest, type DaemonResponse } from './protocol.js';
+import { DaemonSpecSchema, PROCESS_INSTANCE_REPLACED, SIGN_IN_ENV, StoredDaemonSchema, SupervisorRequestError, type DaemonRequest, type DaemonResponse } from './protocol.js';
 import { bootIdentity, descendants, processIdentity, sameProcess, signalIdentity } from './process-identity.js';
 import { askLoopback, listenersUnder } from './loopback.js';
 import { PrintedLinks } from './printed-links.js';
@@ -15,7 +15,7 @@ type Stored = z.infer<typeof StoredDaemonSchema>;
 /** A launch's `keepOutput` file: `total` bytes of output arrived, the first `queued` of them were accepted (everything
  * after the first dropped byte is dropped too), and `written` reached the file. */
 type KeptOutput = { file: FileHandle; maxBytes: number; total: number; queued: number; written: number; writes: Promise<void>; failure?: string };
-type Running = { stored: Stored; bindings?: Record<string, string>; pipe?: ChildProcess; pty?: Bun.Subprocess; terminal?: Bun.Terminal; text: string; projection: TerminalProjection; kept?: KeptOutput; links?: PrintedLinks | null; listeners: Set<() => void>; writes: Promise<void>; launching?: Promise<void>; readinessTask?: Promise<void>; exitTask?: Promise<void>; stoppingTask?: Promise<void>; backgroundFailure?: Error; writing?: boolean; dirty?: boolean; stopping: boolean; recovered: boolean; restart?: NodeJS.Timeout; outputOffset?: number; outputTask?: Promise<void>; outputTimer?: NodeJS.Timeout; released?: boolean };
+type Running = { stored: Stored; bindings?: Record<string, string>; pipe?: ChildProcess; pty?: Bun.Subprocess; terminal?: Bun.Terminal; text: string; projection: TerminalProjection; kept?: KeptOutput; links?: PrintedLinks; listeners: Set<() => void>; writes: Promise<void>; launching?: Promise<void>; readinessTask?: Promise<void>; exitTask?: Promise<void>; stoppingTask?: Promise<void>; backgroundFailure?: Error; writing?: boolean; dirty?: boolean; stopping: boolean; recovered: boolean; restart?: NodeJS.Timeout; outputOffset?: number; outputTask?: Promise<void>; outputTimer?: NodeJS.Timeout; released?: boolean };
 const MAX_LOG = 1024 * 1024;
 const StoredOutputSchema = StoredDaemonSchema.extend({ output: z.string().max(MAX_LOG), outputOffset: z.number().int().nonnegative().optional() });
 // Read legacy values only to retain their required names, never as launch bindings.
@@ -67,7 +67,8 @@ export class ProcessSupervisor {
     }
     return true;
   }
-  constructor(readonly root: string) {}
+  /** `signInSocket`: where the machine takes sign-ins; without it no printed link is asked for. */
+  constructor(readonly root: string, private readonly signInSocket?: string) {}
   private async claimAbsent(stored: Stored): Promise<boolean> {
     if (stored.claimBoot) {
       const currentBoot = await bootIdentity();
@@ -234,7 +235,8 @@ export class ProcessSupervisor {
     const decoder = new TextDecoder();
     const inherited = spec.inheritEnv === false ? {} : Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GITSPACE_')));
     const env = { ...inherited, ...run.bindings };
-    run.links = PrintedLinks.of(env, spec.cwd, () => daemon.pid);
+    const pass = run.bindings?.[SIGN_IN_ENV];
+    run.links = pass && this.signInSocket ? new PrintedLinks(this.signInSocket, pass, () => daemon.pid) : undefined;
     try {
       if (spec.keepOutput) {
         await mkdir(dirname(spec.keepOutput.path), { recursive: true, mode: 0o700 });

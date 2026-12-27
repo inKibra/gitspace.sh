@@ -48,7 +48,7 @@ import { createGitHubCredentialHelper } from './github-credential-helper.js';
 import { SignIns } from './sign-in.js';
 import { RuntimeSnapshotCommitInputSchema, RuntimeSnapshotCommitResultSchema } from '@gitspace/protocol-runtime';
 import { checkpointRepository, configureLinkHelpers, type CheckoutRepository, type LocalAttachment } from '@gitspace/runtime-machine';
-import { daemonClientForProject, reconcileBrokers } from '@gitspace/supervisor';
+import { daemonClientForProject, reconcileBrokers, SIGN_IN_SOCKET_ENV } from '@gitspace/supervisor';
 import { ProjectCopies, readProjectOriginBranches, type ProjectCopyOptions } from './project-lifecycle.js';
 
 function requiredEnvironment(name: string): string {
@@ -145,6 +145,8 @@ export async function startMachineRuntime() {
   startup('git-identity');
   const signIns = await SignIns.open({ folder: join(environmentRoot, 'browser'), keyFile: join(environmentRoot, 'sign-in.key'), cloud: cloudRuntime, checkouts: machineCheckouts, brokerOf: daemonClientForProject });
   configureLinkHelpers(join(environmentRoot, 'browser'));
+  // Process brokers this machine starts inherit it.
+  process.env[SIGN_IN_SOCKET_ENV] = signIns.socket;
   startup('sign-in');
   await installDefaultGitSpaceSkills(join(environmentRoot, 'agent'));
   startup('skills');

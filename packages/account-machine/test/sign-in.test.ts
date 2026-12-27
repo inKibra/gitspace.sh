@@ -9,7 +9,7 @@ import type { z } from 'zod';
 import { MachineSignInInputSchema, RuntimeAttachmentSchema, RuntimeToolDispatchSchema, signInLink, type MachineSignIn, type MachineSignInInput, type MachineSignInReply } from '@gitspace/protocol-runtime';
 import type { ControlOperation } from '@gitspace/protocol/credential-vault';
 import { configureLinkHelpers } from '@gitspace/runtime-machine';
-import { daemonClientForProject, SupervisorRequestError } from '@gitspace/supervisor';
+import { daemonClientForProject, SIGN_IN_SOCKET_ENV, SupervisorRequestError } from '@gitspace/supervisor';
 import { machineOperationalTools } from '../src/runtime-operations.js';
 import { programName, SignIns, type OpenSignIns } from '../src/sign-in.js';
 import { CommitHooks } from '../src/commit-attribution.js';
@@ -40,6 +40,7 @@ const unexpected = (): never => { throw new Error('Unexpected dependency access'
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
   configureLinkHelpers(null);
+  delete process.env[SIGN_IN_SOCKET_ENV];
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
@@ -64,6 +65,7 @@ async function machine(account: (input: MachineSignInInput, signIns: SignIns) =>
   });
   let signIns: OpenSignIns = await open();
   configureLinkHelpers(folder);
+  process.env[SIGN_IN_SOCKET_ENV] = signIns.socket;
   const hooks = await CommitHooks.install(join(root, 'commit-hooks'));
   const operations = machineOperationalTools({
     get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision: async () => null, get mcp() { return unexpected(); },
