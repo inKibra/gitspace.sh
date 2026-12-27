@@ -9,7 +9,7 @@ import { CommentLayer } from './context.js';
 export function UnfinishedComments({ artifactUpload }: { artifactUpload?: ArtifactUploadClient | undefined }) {
   const words = useContext(Writing);
   const layer = useContext(CommentLayer);
-  useSyncExternalStore(words.subscribe, words.current);
+  useSyncExternalStore(words.subscribe, words.current, words.current);
   const unfinished = layer ? words.unfinished() : [];
   if (!unfinished.length) return null;
   return <section aria-label="Not finished" className="pointer-events-auto mb-2 flex max-h-[40vh] flex-col gap-2 overflow-y-auto">
