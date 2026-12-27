@@ -8,19 +8,19 @@ export interface MarkedFile { path: string; hash: string }
 
 /** The comments on the file at `path`, whatever its version. What waits in a holder's message is not said yet: only
  * holders see it. */
-export function placedNotes(layer: CommentLayerValue | null, path: string | null): readonly CommentNote[] {
+export function placedNotes(layer: CommentLayerValue | null, kind: 'drive' | 'repo', path: string | null): readonly CommentNote[] {
   return (layer?.notes ?? []).filter(({ state, anchor: { document } }) =>
-    document.kind === 'drive' && document.path === path && !(state === 'staged' && layer?.mode === 'note'));
+    document.kind === kind && document.path === path && !(state === 'staged' && layer?.mode === 'note'));
 }
 
 /** How many comments are on this version of the file; read for as long as it is shown. */
 export function usePlacedHere(file: MarkedFile | null): readonly CommentNote[] {
   const layer = useContext(CommentLayer);
-  const showDrive = layer?.showDrive;
+  const showFile = layer?.showFile;
   const path = file?.path ?? null;
   const hash = file?.hash ?? null;
-  useEffect(() => path === null ? undefined : showDrive?.(path), [path, showDrive]);
-  return useMemo(() => placedNotes(layer, path).filter(({ anchor: { document } }) => document.kind === 'drive' && document.hash === hash), [layer?.notes, layer?.mode, path, hash]);
+  useEffect(() => path === null ? undefined : showFile?.('drive', path), [path, showFile]);
+  return useMemo(() => placedNotes(layer, 'drive', path).filter(({ anchor: { document } }) => document.kind === 'drive' && document.hash === hash), [layer?.notes, layer?.mode, path, hash]);
 }
 
 /** The marks, laid over the whole picture: full while open, hollow once answered. */

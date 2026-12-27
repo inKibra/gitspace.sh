@@ -36,13 +36,14 @@ export interface CommentLayerValue {
   turnOf(row: string): string | undefined;
   /** Who writes comments here, for the margin's initials. */
   author: string;
-  /** Stages a comment in a scope: on a row of the comment window, or on the Goal, a Review Guide revision or a drive
-   * doc; in `note` mode, leaves a note on it. */
+  /** Stages a comment in a scope: on a row of the comment window, or on the Goal, a Review Guide revision or a file;
+   * in `note` mode, leaves a note on it. */
   stage(scope: Pick<CommentScopeValue, 'row' | 'document'>, target: CommentTarget, quote: string, note: string): Promise<void>;
   edit(id: string, note: string): Promise<void>;
   remove(id: string): Promise<void>;
-  /** Reads the comments on the drive doc at `path` (its drive URL) while it is shown; the returned function stops. */
-  showDrive(path: string): () => void;
+  /** Reads the comments on a file while it is shown, one of the drive (`path` its drive URL) or of a repository; the
+   * returned function stops. */
+  showFile(kind: 'drive' | 'repo', path: string): () => void;
 }
 
 export const CommentLayer = createContext<CommentLayerValue | null>(null);

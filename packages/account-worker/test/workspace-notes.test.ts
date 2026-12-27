@@ -222,7 +222,7 @@ describe('workspace notes', () => {
     runtime.window = [turn(3)];
     await note(jules, 'workspace.notes.add', { workspaceId: spaceId, text: 'After the message' });
     expect((await call(jules, 'workspace.notes.add', { workspaceId: spaceId, text: 'Late', anchor: anchorOn(turn(1), 'slot holds') })).text).toContain('Notes go on what the agent wrote since the last message');
-    expect((await call(jules, 'workspace.notes.add', { workspaceId: spaceId, text: 'Goal', anchor: { document: { kind: 'goal', revision: 1 }, target: { kind: 'entity', ref: 'requirement:r1' }, quote: 'R1' } })).text).toContain('A note goes on what the agent wrote in the chat or on a file in the drive');
+    expect((await call(jules, 'workspace.notes.add', { workspaceId: spaceId, text: 'Goal', anchor: { document: { kind: 'goal', revision: 1 }, target: { kind: 'entity', ref: 'requirement:r1' }, quote: 'R1' } })).text).toContain('A note goes on what the agent wrote in the chat or on a file, not on the Goal');
     expect(await notes(jules, spaceId, turn(1))).toEqual([[jules.principalId, 'On the first answer', 'open', null]]);
     expect(await notes(jules, spaceId, turn(2))).toEqual([[jules.principalId, 'Unanchored', 'open', null]]);
     expect(await notes(jules, spaceId, turn(3))).toEqual([[jules.principalId, 'After the message', 'open', null]]);

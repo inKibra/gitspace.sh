@@ -23,6 +23,7 @@ import { ResourceNavigation } from '../ResourceNavigation.js';
 import { canonicalDriveResourceUrl, parseResourceUri } from '@gitspace/protocol/resource-uri';
 import { PHONE_WIDTH } from '../board/beside.js';
 import { PartBoundary } from '../on-demand.js';
+import { repoUri } from '../resource-files.js';
 import type { NumberedCallout } from '../viewer/callouts.js';
 import type { LiveView, ViewRequest } from '../viewer/live-view.js';
 import type { ViewFrame } from '../viewer/room.js';
@@ -112,8 +113,8 @@ export interface InspectorProps {
   renderLive?(view: LiveView, frame: ViewFrame): ReactNode;
   /** Opens the Review Guide at the section of this guide entity (`section:<id>`, `exhibit:<section id>:<path>`), asked from outside the Inspector (a chat block, a comment); a new serial opens it again. */
   guideSection?: { entity: string; serial: number };
-  /** Opens the drive file a drive doc comment is on, scrolled to its anchor, asked from outside the Inspector (a comment
-   * linked from the chat); a new serial opens it again. */
+  /** Opens the file a comment is on, scrolled to its anchor, asked from outside the Inspector (a comment linked from the
+   * chat); a new serial opens it again. */
   driveFocus?: { anchor: CommentAnchor; serial: number };
   /** Reads a resource a link named; `hash` asks for a drive file's earlier version (the one a ghost read). */
   onRequestResource?(uri: string, signal?: AbortSignal, hash?: string): Promise<InspectorArtifactContent>;
@@ -392,7 +393,7 @@ export function Inspector(props: InspectorProps) {
     if (resource?.kind === 'repo' && runtimeAvailable) openFile(resource.path, 'base');
     else if (listed && (hash === undefined || hash === listed.hash)) { openExplained(driveDocument(listed), request); void loadArtifact(listed); }
     else if (hash !== undefined) openExplained({ id: `resource:${uri}@${hash}`, kind: 'resource', label: `${fileName(uri)} · ${hash.replace(/^sha256:/u, '').slice(0, 7)}`, target: uri, hash }, request);
-    else openDocument({ id: `resource:${uri}`, kind: 'resource', label: fileName(uri), target: uri });
+    else openDocument({ id: `resource:${uri}`, kind: 'resource', label: parsed?.kind === 'repo' && parsed.commit !== null ? `${fileName(parsed.path)} · ${parsed.commit.slice(0, 7)}` : fileName(uri), target: uri });
     if (request.comment) setCommenting((asked.current += 1));
   };
   // A drive file asked for as the Inspector opens waits for the drive's list, which says whether it is the current version.
@@ -438,15 +439,25 @@ export function Inspector(props: InspectorProps) {
     if (section) openGuideSection(section.id);
     else setView('guide');
   }, [props.guideSection?.serial]);
-  // The drive file a comment is on, as the drive lists it now (once listed); the Drive tab when it lists it no longer.
-  const driveFocused = useRef(0);
+  // The file a comment is on. One of the drive opens as the drive lists it now (once listed), the Drive tab when it lists
+  // it no longer; one of a repository as it is now, or its changes for a line before them, else as the comment saw it.
+  const fileFocused = useRef(0);
   useEffect(() => {
     const focus = props.driveFocus;
-    if (!focus || focus.anchor.document.kind !== 'drive' || driveFocused.current === focus.serial) return;
-    const path = focus.anchor.document.path;
-    const reference = artifacts.find((candidate) => candidate.url === path);
+    if (!focus || fileFocused.current === focus.serial) return;
+    const { document, target } = focus.anchor;
+    if (document.kind === 'repo') {
+      fileFocused.current = focus.serial;
+      const asSeen = { uri: repoUri(document.path, document.commit) };
+      if (!runtimeAvailable || !props.onRequestResource) { openResource(asSeen); return; }
+      if (target.kind === 'lines' && target.side === 'base') { openFile(document.path, 'base'); return; }
+      void props.onRequestResource(repoUri(document.path)).then((content) => { content.dispose?.(); openFile(document.path, 'current'); }, () => openResource(asSeen));
+      return;
+    }
+    if (document.kind !== 'drive') return;
+    const reference = artifacts.find((candidate) => candidate.url === document.path);
     if (!reference && artifacts.length === 0) return;
-    driveFocused.current = focus.serial;
+    fileFocused.current = focus.serial;
     if (!reference) { setView('artifacts'); return; }
     openDocument(driveDocument(reference));
     void loadArtifact(reference);
@@ -475,7 +486,12 @@ export function Inspector(props: InspectorProps) {
   const shownDocument = (document: InspectorOpenDocument): ReactNode => {
     switch (document.kind) {
       case 'live': return props.renderLive?.(document.view, frame) ?? null;
-      case 'file': return <RepositoryPane key={document.id} frame={frame} path={document.target} mode={activeMode} onMode={chooseMode} file={displayedFile} diff={displayedDiff} threads={props.threads} onSelectThread={setActiveThread} />;
+      case 'file': return <RepositoryPane key={document.id} frame={frame} path={document.target} mode={activeMode} onMode={chooseMode} file={displayedFile} diff={displayedDiff} threads={props.threads} onSelectThread={setActiveThread}
+        marking={{
+          commenting, focus: props.driveFocus?.anchor.document.kind === 'repo' && props.driveFocus.anchor.document.path === document.target ? props.driveFocus : null,
+          onShowVersion: props.onRequestResource ? (commit) => openResource({ uri: repoUri(document.target, commit) }) : null,
+        }}
+        onRequest={props.onRequestResource} />;
       case 'artifact': return <DrivePane
         key={document.id}
         frame={frame}

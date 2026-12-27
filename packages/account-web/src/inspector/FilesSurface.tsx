@@ -18,14 +18,17 @@ export function repositoryPatch(file: Pick<RepositoryFileView, 'path' | 'content
 }
 /** What stands under a line: an older review thread, or with `null` what `notes` has for the line. */
 interface LineAnnotation { thread: ReviewThreadView | null }
+/** Something under a line of one side. */
+export interface LineNote { side: 'base' | 'head'; line: number; node: ReactNode }
+const PIERRE_SIDE = { base: 'deletions', head: 'additions' } as const;
 const NO_THREADS: readonly ReviewThreadView[] = [];
 /** Pierre's gutter slot: pinned to the hovered row's gutter, as its React wrapper places it. */
 const gutterSlotStyle = { position: 'absolute', top: 0, bottom: 0, textAlign: 'center', whiteSpace: 'normal', touchAction: 'none' } satisfies CSSProperties;
 /** `patch`: as text, or already read. Without `onSelectRange` the diff is read-only: no line selection starts a thread.
  * Without `identities` no thread anchors to it. `lineNumbers: false` hides the gutter's numbers, for a patch whose hunks
- * do not know their file lines. `notes`: what stands under lines of the file as it is, by line; `selected`: the lines
- * shown as selected; `onDrawn`: its lines were drawn, first when its colours have loaded, and again whenever they change. */
-export function PierreViewer({ path, identities, patch, threads = NO_THREADS, onSelectThread, onSelectRange, lineNumbers = true, notes, selected = null, onDrawn }: { path: string; identities?: ThreadIdentities; patch: string | FileDiffMetadata; threads?: readonly ReviewThreadView[]; onSelectThread?: (thread: ReviewThreadView) => void; onSelectRange?: (selection: ThreadSelection) => void; lineNumbers?: boolean; notes?: ReadonlyMap<number, ReactNode>; selected?: { start: number; end: number } | null; onDrawn?(): void }) {
+ * do not know their file lines. `notes`: what stands under lines, one for each; `selected`: the lines shown as selected;
+ * `onDrawn`: its lines were drawn, first when its colours have loaded, and again whenever they change. */
+export function PierreViewer({ path, identities, patch, threads = NO_THREADS, onSelectThread, onSelectRange, lineNumbers = true, notes = [], selected = null, onDrawn }: { path: string; identities?: ThreadIdentities; patch: string | FileDiffMetadata; threads?: readonly ReviewThreadView[]; onSelectThread?: (thread: ReviewThreadView) => void; onSelectRange?: (selection: ThreadSelection) => void; lineNumbers?: boolean; notes?: readonly LineNote[]; selected?: { side: 'base' | 'head'; start: number; end: number } | null; onDrawn?(): void }) {
   const fileDiff = useMemo(() => typeof patch === 'string' ? parsePatchFiles(patch).flatMap((parsed) => parsed.files)[0] ?? null : patch, [patch]);
   const container = useRef<HTMLElement>(null);
   const instance = useRef<FileDiff<LineAnnotation> | null>(null);
@@ -38,7 +41,7 @@ export function PierreViewer({ path, identities, patch, threads = NO_THREADS, on
   const identityKey = JSON.stringify(identities);
   // Pierre holds both GitHub themes and shows the one for the page's scheme; a scheme change switches it in place.
   const themeType: ThemeTypes = useDarkScheme() ? 'dark' : 'light';
-  const noted = [...notes?.keys() ?? []].join();
+  const noted = notes.map(({ side, line }) => `${side}:${line}`).join();
   const { annotations, outdatedThreads } = useMemo(() => {
     const matches = (thread: ReviewThreadView): boolean => {
       if (!identities || thread.anchor.kind !== 'line' || thread.anchor.path !== path) return false;
@@ -47,8 +50,8 @@ export function PierreViewer({ path, identities, patch, threads = NO_THREADS, on
     };
     return {
       annotations: [
-        ...threads.flatMap((thread): DiffLineAnnotation<LineAnnotation>[] => thread.anchor.kind === 'line' && matches(thread) ? [{ side: thread.anchor.side === 'head' ? 'additions' : 'deletions', lineNumber: thread.anchor.startLine, metadata: { thread } }] : []),
-        ...[...notes?.keys() ?? []].map((lineNumber): DiffLineAnnotation<LineAnnotation> => ({ side: 'additions', lineNumber, metadata: { thread: null } })),
+        ...threads.flatMap((thread): DiffLineAnnotation<LineAnnotation>[] => thread.anchor.kind === 'line' && matches(thread) ? [{ side: PIERRE_SIDE[thread.anchor.side], lineNumber: thread.anchor.startLine, metadata: { thread } }] : []),
+        ...notes.map(({ side, line }): DiffLineAnnotation<LineAnnotation> => ({ side: PIERRE_SIDE[side], lineNumber: line, metadata: { thread: null } })),
       ],
       outdatedThreads: threads.filter((thread) => thread.anchor.kind === 'line' && thread.anchor.path === path && !matches(thread)),
     };
@@ -78,14 +81,14 @@ export function PierreViewer({ path, identities, patch, threads = NO_THREADS, on
   useLayoutEffect(() => { instance.current?.render({ fileDiff: fileDiff ?? undefined, lineAnnotations: annotations }); }, [annotations]);
   // Runs after each new instance too, which starts on the OS scheme.
   useLayoutEffect(() => { instance.current?.setThemeType(themeType); }, [themeType, fileDiff, options]);
-  useLayoutEffect(() => { instance.current?.setSelectedLines(selected ? { start: selected.start, end: selected.end, side: 'additions', endSide: 'additions' } : null, { notify: false }); }, [selected?.start, selected?.end, fileDiff, options, annotations]);
+  useLayoutEffect(() => { instance.current?.setSelectedLines(selected ? { start: selected.start, end: selected.end, side: PIERRE_SIDE[selected.side], endSide: PIERRE_SIDE[selected.side] } : null, { notify: false }); }, [selected?.side, selected?.start, selected?.end, fileDiff, options, annotations]);
   if (!fileDiff) return <Padded><EmptyState icon={ic(FileCode02, 22)} title="No parseable content" description={`The selected ${path} view did not contain a text patch Pierre can render.`} /></Padded>;
   // FLUID-GAP: diff viewer — @pierre/diffs renders the patch with its own theme.
   return <div className="min-h-0 flex-1 overflow-auto bg-surface-3">
     {outdatedThreads.length ? <div className="flex flex-wrap items-center gap-2 p-3"><span className="text-caption text-muted-foreground">Comments on other or unverified content:</span>{outdatedThreads.map((thread) => <Button key={thread.id} variant="tertiary" size="compact" type="button" onClick={() => onSelectThread?.(thread)}>{ic(MessageSquare01, 14)}{thread.anchor.kind === 'line' ? `Lines ${thread.anchor.startLine}–${thread.anchor.endLine}` : 'Thread'}</Button>)}</div> : null}
     {createElement(DIFFS_TAG_NAME, { ref: container },
-      annotations.map((annotation) => { const { thread } = annotation.metadata; return <div key={thread?.id ?? `line-${annotation.lineNumber}`} slot={getLineAnnotationName(annotation)}>
-        {thread ? <Button variant="tertiary" size="compact" type="button" onClick={() => onSelectThread?.(thread)}>{ic(MessageSquare01, 14)}<span className="tabular-nums">{thread.messages.length}</span></Button> : notes?.get(annotation.lineNumber)}</div>; }),
+      annotations.map((annotation) => { const { thread } = annotation.metadata; return <div key={thread?.id ?? `${annotation.side}-${annotation.lineNumber}`} slot={getLineAnnotationName(annotation)}>
+        {thread ? <Button variant="tertiary" size="compact" type="button" onClick={() => onSelectThread?.(thread)}>{ic(MessageSquare01, 14)}<span className="tabular-nums">{thread.messages.length}</span></Button> : notes.find(({ side, line }) => PIERRE_SIDE[side] === annotation.side && line === annotation.lineNumber)?.node}</div>; }),
       selectable ? <div slot="gutter-utility-slot" style={gutterSlotStyle}><Button variant="tertiary" size="icon-compact" type="button" aria-label="Add line comment" onMouseDown={(event) => { event.preventDefault(); const line = instance.current?.getHoveredLine(); if (line) selectLine(line.side === 'deletions' ? 'base' : 'head', line.lineNumber, line.lineNumber); }}>+</Button></div> : null)}
   </div>;
 }

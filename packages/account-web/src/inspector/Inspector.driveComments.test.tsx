@@ -194,7 +194,7 @@ it('draws a drive Markdown file as a block document, stages comments on a paragr
   await settle();
   expect(onSend).toHaveBeenCalledOnce();
   expect(runtime.rows[0]?.item.type === 'message' ? runtime.rows[0].item.text : '').toContain(`Comment on “The orders service ships on Friday after the migration.” in ${url}: Which Friday?`);
-  expect(requested.findLast((command) => command.type === 'commentLookup')).toMatchObject({ documents: ['goal', 'guide', 'drive'], drivePaths: [url] });
+  expect(requested.findLast((command) => command.type === 'commentLookup')).toMatchObject({ documents: ['goal', 'guide', 'drive', 'repo'], drivePaths: [url], repoPaths: [] });
   expect(threadsUnder('ships on Friday')).toContain('Answering: Which Friday?');
   expect(threadsUnder('old queue for one week')).toContain('Answering: Why a week?');
   expect(threadsUnder('Started')).toContain('Answering: Is twenty minutes normal?');

@@ -6,15 +6,10 @@ import { ChevronRight } from '@untitledui/icons';
 import { useContext, useEffect, useState } from 'react';
 import type { z } from 'zod';
 import { useDarkScheme } from '../appearance.js';
+import { repoUri } from '../resource-files.js';
 import { ResourceNavigation } from '../ResourceNavigation.js';
 
 type Props<K extends keyof typeof gitspaceUiCatalog.components> = z.output<(typeof gitspaceUiCatalog.components)[K]['props']>;
-
-/** A repository file's address: `repo://` with each path segment encoded, pinned to a full commit id when given. */
-function repoUri(path: string, commit: string | null | undefined): string {
-  const pinned = commit && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(commit) ? `@${commit}` : '';
-  return `repo://${path.split('/').map(encodeURIComponent).join('/')}${pinned}`;
-}
 
 /** A duration as a person reads it: 850 ms, 3.2 s, 2 min 5 s. */
 function duration(ms: number): string {

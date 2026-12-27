@@ -113,3 +113,12 @@ export function patchLines(patch: string, side: 'base' | 'head', start: number, 
     .filter((line) => side === 'base' ? line.kind !== '+' && line.oldNo >= start && line.oldNo <= end : line.kind !== '-' && line.newNo >= start && line.newNo <= end)
     .map((line) => line.text).join('\n');
 }
+
+/** The line numbers a file's patch shows on each side. */
+export function shownLines(patch: string): Record<'base' | 'head', ReadonlySet<number>> {
+  const lines = parsePatch(patch).hunks.flat();
+  return {
+    base: new Set(lines.flatMap((line) => line.kind === '+' ? [] : [line.oldNo])),
+    head: new Set(lines.flatMap((line) => line.kind === '-' ? [] : [line.newNo])),
+  };
+}

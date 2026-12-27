@@ -81,10 +81,7 @@ it('a link naming the Environment panel opens the Inspector on it', async () => 
 
 const picture: CommentAnchor = { document: { kind: 'drive', path: 'drive://workspace/poster.jpg', hash: 'sha256:1' }, target: { kind: 'area', block: 'drive', area: { x: 0.5, y: 0.5, w: 0, h: 0 } }, quote: 'poster.jpg' };
 const code: CommentAnchor = { document: { kind: 'repo', path: 'src/oven times.ts', commit: 'a'.repeat(40) }, target: { kind: 'lines', exhibit: 'repo', side: 'head', start: 8, end: 8, blobId: null }, quote: 'bake(rye);' };
-it.each([
-  ['picture opens the picture at the note', picture, 5, { anchor: picture, serial: 1 }],
-  ['repository file opens the version it is on', code, 2, { uri: `repo://src/oven%20times.ts@${'a'.repeat(40)}` }],
-])('a link naming a note on a %s, once the notes are read', async (_opens, anchor, argument, asked) => {
+it.each([['picture', picture], ['repository file', code]])('a link naming a note on a %s opens it at the note, once the notes are read', async (_what, anchor) => {
   const note: WorkspaceNote = { noteId: 'note-1', author: 'mina', via: null, text: 'Larger date', turn: null, anchor, createdAt: '2026-12-27T10:00:00.000Z', editedAt: null, state: 'sent', decidedBy: 'maya', decidedAt: null, includedText: null, replies: [] };
   const notes = (all: readonly WorkspaceNote[]): WorkspaceNotesValue => ({
     notes: all, me: 'mina', holders: ['maya'], holding: false, writing: true, posting: true, lead: false, archived: false, nameOf: (id) => id, myName: 'Mina', current: () => false, included: [],
@@ -96,7 +93,7 @@ it.each([
   await show([]);
   expect(renderInspector).not.toHaveBeenCalled();
   await show([note]);
-  expect(renderInspector.mock.calls.at(-1)?.[argument]).toMatchObject(asked);
+  expect(renderInspector.mock.calls.at(-1)?.[5]).toMatchObject({ anchor, serial: 1 });
 });
 
 it('a link naming a transcript entry (?entry=<ordinal>) jumps the transcript directly to that message', async () => {

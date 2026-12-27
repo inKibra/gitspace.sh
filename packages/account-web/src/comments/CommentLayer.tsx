@@ -52,9 +52,9 @@ export function openRows(rows: readonly TranscriptRow[], windowStart: string | n
 const NO_LOOKUP: CommentLookup = { comments: [], replies: [] };
 /** Turns one lookup asks about: the newest loaded ones. */
 const LOOKUP_TURNS = 256;
-/** The documents whose comments the layer always reads, whichever turns are loaded: drive docs' only for the files
- * shown (`showDrive`). */
-const OPEN_DOCUMENTS: OpenDocumentKind[] = ['goal', 'guide', 'drive'];
+/** The documents whose comments the layer always reads, whichever turns are loaded: files' only for those shown
+ * (`showFile`). */
+const OPEN_DOCUMENTS: OpenDocumentKind[] = ['goal', 'guide', 'drive', 'repo'];
 /** Pages of a row's text read for a comment on the Goal or the Guide whose message is not loaded. */
 const ROW_PAGES = 8;
 
@@ -72,10 +72,10 @@ async function rowText(request: (command: RuntimeSessionCommand) => Promise<Runt
 }
 
 /** The comment layer of one open workspace's main conversation: its staged comments (the snapshot's
- * `gitspace.comments`), the sent ones on the loaded turns, on the Goal and the Review Guide and on the drive docs shown
- * (the runtime's lookup, asked again when its revision moves or another drive doc shows), and the loaded rows that take
- * new ones (in the document's comment window). A Goal, Guide or drive doc comment's note and replies are read from the
- * transcript when their messages are not loaded. */
+ * `gitspace.comments`), the sent ones on the loaded turns, on the Goal and the Review Guide and on the files shown (the
+ * runtime's lookup, asked again when its revision moves or another file shows), and the loaded rows that take new ones
+ * (in the document's comment window). The note and replies of one that is not on a turn are read from the transcript
+ * when their messages are not loaded. */
 export function CommentLayerProvider({ conversationId, document, rows, generation = null, request, children }: {
   conversationId: string | undefined;
   document: unknown;
@@ -95,31 +95,33 @@ export function CommentLayerProvider({ conversationId, document, rows, generatio
   const windowStart = parsed.success ? parsed.data.window : null;
   const turnIds = useMemo(() => [...new Set(rows.map((row) => row.turnId))].slice(-LOOKUP_TURNS), [rows]);
   const turnKey = turnIds.join('\n');
-  // The drive docs shown, each with how many views show it.
-  const shownDrives = useRef(new Map<string, number>());
-  const [drivePaths, setDrivePaths] = useState<readonly string[]>([]);
-  const showDrive = useCallback((path: string) => {
-    const shown = shownDrives.current;
-    shown.set(path, (shown.get(path) ?? 0) + 1);
-    setDrivePaths([...shown.keys()].sort());
+  // The files shown, as `<kind>:<path>`, each with how many views show it.
+  const views = useRef(new Map<string, number>());
+  const [shownFiles, setShownFiles] = useState<readonly string[]>([]);
+  const showFile = useCallback((kind: 'drive' | 'repo', path: string) => {
+    const file = `${kind}:${path}`;
+    const shown = views.current;
+    shown.set(file, (shown.get(file) ?? 0) + 1);
+    setShownFiles([...shown.keys()].sort());
     return () => {
-      const views = (shown.get(path) ?? 1) - 1;
-      if (views > 0) shown.set(path, views);
-      else shown.delete(path);
-      setDrivePaths([...shown.keys()].sort());
+      const left = (shown.get(file) ?? 1) - 1;
+      if (left > 0) shown.set(file, left);
+      else shown.delete(file);
+      setShownFiles([...shown.keys()].sort());
     };
   }, []);
-  const driveKey = drivePaths.join('\n');
+  const filesKey = shownFiles.join('\n');
   const [lookup, setLookup] = useState(NO_LOOKUP);
-  const ask = useRef({ request, turnIds, drivePaths });
-  ask.current = { request, turnIds, drivePaths };
+  const ask = useRef({ request, turnIds, shownFiles });
+  ask.current = { request, turnIds, shownFiles };
   useEffect(() => {
     if (conversationId === undefined) return;
     let live = true;
+    const pathsOf = (kind: string): string[] => ask.current.shownFiles.flatMap((file) => file.startsWith(`${kind}:`) ? [file.slice(kind.length + 1)] : []);
     // A failed read keeps the comments already shown; the next revision or loaded turn asks again.
-    ask.current.request({ type: 'commentLookup', turnIds: ask.current.turnIds, documents: OPEN_DOCUMENTS, drivePaths: [...ask.current.drivePaths] }).then((result) => { if (live && result.commentLookup) setLookup(result.commentLookup); }, () => {});
+    ask.current.request({ type: 'commentLookup', turnIds: ask.current.turnIds, documents: OPEN_DOCUMENTS, drivePaths: pathsOf('drive'), repoPaths: pathsOf('repo') }).then((result) => { if (live && result.commentLookup) setLookup(result.commentLookup); }, () => {});
     return () => { live = false; };
-  }, [conversationId, turnKey, revision, driveKey]);
+  }, [conversationId, turnKey, revision, filesKey]);
   const byRow = useMemo(() => new Map(rows.map((row) => [row.id, row])), [rows]);
   // The rows a Goal, Guide or drive doc comment needs that are not loaded: the person's message carrying it and the
   // replies to it.
@@ -187,8 +189,8 @@ export function CommentLayerProvider({ conversationId, document, rows, generatio
   }, [byRow, conversationId, request, addNote]);
   const edit = useCallback(async (id: string, note: string) => { await request({ type: 'editComment', id, note }); }, [request]);
   const remove = useCallback(async (id: string) => { await request({ type: 'unstageComment', id }); }, [request]);
-  const value = useMemo((): CommentLayerValue | null => conversationId === undefined ? null : { conversationId, mode, notes, open, turnOf, author, stage, edit, remove, showDrive },
-    [conversationId, mode, notes, open, turnOf, author, stage, edit, remove, showDrive]);
+  const value = useMemo((): CommentLayerValue | null => conversationId === undefined ? null : { conversationId, mode, notes, open, turnOf, author, stage, edit, remove, showFile },
+    [conversationId, mode, notes, open, turnOf, author, stage, edit, remove, showFile]);
   return <CommentLayer.Provider value={value}>{children}</CommentLayer.Provider>;
 }
 

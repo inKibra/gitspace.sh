@@ -30,7 +30,7 @@ function Viewed({ file, marking }: { file: ViewedFile; marking: Partial<Marking>
 }
 const SOURCE: Partial<Record<ViewedFile['kind'], string>> = { page: '<!doctype html><h1>Winter loaves</h1>', table: 'Loaf,Price\nRye,10.50\nHoney wheat,9\nSpelt,100', text: 'const a = 1;\nconst b = 2;\nconst c = 3;', json: '{"a/b":1,"ovens":[{"door":{"state":"fine"}},{"door":{"state":"sticks"}}]}' };
 async function show(notes: readonly CommentNote[], kind: ViewedFile['kind'] = 'picture', marking: Partial<Marking> = {}, mode: CommentLayerValue['mode'] = 'comment'): Promise<void> {
-  const layer: CommentLayerValue = { conversationId: 'main', mode, notes, open: new Set(), turnOf: () => undefined, author: 'Maya', stage, edit: async () => undefined, remove: async () => undefined, showDrive: () => () => undefined };
+  const layer: CommentLayerValue = { conversationId: 'main', mode, notes, open: new Set(), turnOf: () => undefined, author: 'Maya', stage, edit: async () => undefined, remove: async () => undefined, showFile: () => () => undefined };
   const file: ViewedFile = { name: 'poster.jpg', uri: PATH, kind, comments: null, content: { url: PATH, source: SOURCE[kind] ?? null, mediaType: null, previewUrl: 'https://files.example/poster.jpg' } };
   await act(async () => root.render(<Writing.Provider value={written}><CommentLayer.Provider value={layer}><Viewed file={file} marking={marking} /></CommentLayer.Provider></Writing.Provider>));
 }
@@ -289,7 +289,7 @@ it('keeps the places of a PDF on their pages', async () => {
       <MarkOverlay page={page} describe={async (area) => ({ target: { kind: 'area', block: 'drive', area, page }, quote: `Page ${page}` })} />
     </div>)}</Marked></> : null;
   }
-  const layer: CommentLayerValue = { conversationId: 'main', mode: 'comment', notes: [onSecond], open: new Set(), turnOf: () => undefined, author: 'Maya', stage, edit: async () => undefined, remove: async () => undefined, showDrive: () => () => undefined };
+  const layer: CommentLayerValue = { conversationId: 'main', mode: 'comment', notes: [onSecond], open: new Set(), turnOf: () => undefined, author: 'Maya', stage, edit: async () => undefined, remove: async () => undefined, showFile: () => () => undefined };
   await act(async () => root.render(<CommentLayer.Provider value={layer}><Pages /></CommentLayer.Provider>));
   expect(container.querySelector('[data-page="1"] [data-mark]')).toBeNull();
   expect(container.querySelector('[data-page="2"] [data-mark]')).not.toBeNull();
