@@ -664,6 +664,8 @@ export const repositoryTreeEntrySchema = z.object({
   oldPath: repositoryPathSchema.nullable(),
   blobId: gitObjectIdSchema.nullable(),
   size: z.number().int().nonnegative().nullable(),
+  /** In base mode, the branch shares no commit with its base and is compared with where the workspace began. */
+  comparedWith: z.literal('start').optional(),
 }).strict();
 export type RepositoryTreeEntry = z.infer<typeof repositoryTreeEntrySchema>;
 

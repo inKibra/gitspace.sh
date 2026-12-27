@@ -7,6 +7,9 @@ import type { RepositoryDiffView } from '@gitspace/protocol/inspector-contract';
 import type { WorkspaceReview, WorkspaceReviewOwners, WorkspaceReviewWait } from '@gitspace/protocol/rpc-contract';
 import { afterEach, expect, it, vi } from 'vitest';
 import { client, project, rpc, type TestClient } from './assistant-fixtures.js';
+import { workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
+import { readInspectorContext } from '../src/account-inspector-data.js';
+import { cloudRepositoryTree, missingHistory, withCloudCheckout } from '../src/cloud-repository.js';
 import { index, workspaces } from './board-fixtures.js';
 import { commentWindow, storedNotes } from './fixtures/notes.js';
 
@@ -233,6 +236,31 @@ it('counts nothing as changed where only a newer base was taken in, merged or re
   expect(await get(maya)).toMatchObject({ changed: 0, problem: null, people: [{ said: { decision: 'lgtm' } }] });
   await commit({ ...files, ...mine, 'hours.md': 'nine to five\n' }, [moved]);
   expect(await get(maya)).toMatchObject({ changed: 0, problem: null, people: [{ said: { decision: 'lgtm' } }] });
+});
+
+it('says what is wrong where earlier commits never reached the cloud, and names them to the computer that asks', async () => {
+  const { projectId, id, maya, files, start, commit, get } = await reviewed(), lost = 'f'.repeat(40);
+  const cut = await commit({ ...files, 'menu.ts': 'rye 5\n' }, [lost]);
+  expect((await get(maya)).problem).toBe('What changed since main can’t be shown yet: earlier commits of this branch are still on the computer they were made on. Nothing is lost: it sends them by itself once it’s online. If this stays, push the branch and start a new workspace from it.');
+  const source = await readInspectorContext(env, env.ACCOUNT_ID, id, projectId), { repoId } = workspaceRepositories(source.workspace)[0]!;
+  expect(await missingHistory(env, source, repoId, cut)).toEqual([lost]);
+  // Nothing is missing from a branch that meets its base, and a head that isn't here yet comes with its own save.
+  expect(await missingHistory(env, source, repoId, await commit(files, [start]))).toEqual([]);
+  expect(await missingHistory(env, source, repoId, 'e'.repeat(40))).toEqual([]);
+});
+
+it('compares a branch with another root with where the workspace began, and says so in Files', async () => {
+  const { projectId, id, maya, files, code, commit, get } = await reviewed();
+  const root = code.commit(files), began = code.commit({ ...files, 'menu.ts': 'rye 4\n' }, [root]);
+  await commit({ ...files, 'menu.ts': 'rye 5\n' }, [began]);
+  expect((await get(maya)).problem).toBe('This branch shares no commit with main, so there is nothing to compare it with');
+  const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`);
+  const held = (await authority.listWorkspaces()).find(workspace => workspace.id === id)!;
+  await authority.putWorkspace({ ...held, sourceCommit: began, expectedRevision: held.revision });
+  expect((await get(maya)).problem).toBeNull();
+  const source = await readInspectorContext(env, env.ACCOUNT_ID, id, projectId);
+  const tree = await withCloudCheckout(env, env.ACCOUNT_ID, source, 'base', null, checkout => cloudRepositoryTree(checkout, 'base', null, true));
+  expect(tree.map(({ path, status, comparedWith }) => [path, status, comparedWith])).toEqual([['menu.ts', 'modified', 'start'], ['oven.ts', 'clean', 'start']]);
 });
 
 it('asks nobody who made all of the changes: their LGTM would count for none', async () => {

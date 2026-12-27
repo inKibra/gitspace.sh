@@ -2053,7 +2053,7 @@ describe('workspace environment edits and stack status with no machines', () => 
     await seedCheckpoint(env.SPACE_AUTHORITY.getByName(`${fixture.userId}:${parentId}`), checkpointAt(parentId, 'review', parentHead));
     const child = env.SPACE_AUTHORITY.getByName(`${fixture.userId}:${childId}`);
     await seedCheckpoint(child, checkpointAt(childId, 'child', history.commit(['b'.repeat(40)], childRepository)));
-    const unavailable = { status: 'error', error: { data: { message: 'Stack comparison is unavailable because cloud history is shallow or incomplete' } } };
+    const unavailable = { status: 'error', error: { data: { message: 'How this workspace differs from the one it builds on can’t be shown yet: earlier commits of this branch are still on the computer they were made on. Nothing is lost: it sends them by itself once it’s online. If this stays, push the branch and start a new workspace from it.' } } };
     expect(await client.workspace.stackStatus({ workspaceId: childId })).toMatchObject(unavailable);
     walked.mockClear();
     expect(await client.workspace.stackStatus({ workspaceId: childId })).toMatchObject(unavailable);
@@ -2116,7 +2116,7 @@ describe('workspace environment edits and stack status with no machines', () => 
     await seed(childId, 'child', main, 'child-lib', history.commit(['f'.repeat(40)], lib(childId)));
     expect(await client.workspace.stackStatus({ workspaceId: childId })).toMatchObject({ status: 'ok', value: {
       ...position, instruction: "You merge after Parent. Its branch has 1 commit yours doesn't. If you want to build on them: `git rebase parent`. Optional.",
-      repositories: { lib: { mergeBase: null, parentAhead: 0, parentMerged: 'unknown', unavailable: 'Stack comparison is unavailable because cloud history is shallow or incomplete' } },
+      repositories: { lib: { mergeBase: null, parentAhead: 0, parentMerged: 'unknown', unavailable: 'How this workspace differs from the one it builds on can’t be shown yet: earlier commits of this branch are still on the computer they were made on. Nothing is lost: it sends them by itself once it’s online. If this stays, push the branch and start a new workspace from it.' } },
     } });
   });
 
