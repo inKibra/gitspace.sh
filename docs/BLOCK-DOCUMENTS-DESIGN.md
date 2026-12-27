@@ -141,6 +141,13 @@ over a video's picture within a second of their moment.
 - `Sequence`, `Image`, `Video`, `CallDiff`, `StateFlow`, `SchemaDiff`, `MetricDelta`, `Timeline`, … join the
   `gitspace-ui` catalog (today they exist only in the private mock).
 
+### Pointing at a picture
+
+An `Image`'s `callouts` are the agent's, not a comment: one to five places in parts of the picture, each with a few
+words, held by the block alone. They are numbered as read, from top to bottom, and the viewer shows them at the version
+of the file the block shows (`viewer/callouts.tsx`). The agent finds a place by looking at the file; the `gitspace-ui`
+reference says how, and to leave out what it can't find.
+
 ### Media in messages
 
 A message shows each drive file it embeds as the file was when the message was stored, however often the file is

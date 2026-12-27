@@ -23,6 +23,7 @@ import { ResourceNavigation } from '../ResourceNavigation.js';
 import { canonicalDriveResourceUrl, parseResourceUri } from '@gitspace/protocol/resource-uri';
 import { PHONE_WIDTH } from '../board/beside.js';
 import { PartBoundary } from '../on-demand.js';
+import type { NumberedCallout } from '../viewer/callouts.js';
 import type { LiveView, ViewRequest } from '../viewer/live-view.js';
 import type { ViewFrame } from '../viewer/room.js';
 import type { PageWidth } from '../viewer/ViewerFrame.js';
@@ -354,6 +355,8 @@ export function Inspector(props: InspectorProps) {
   /** The document shown was asked for to be commented on: a new number each time. */
   const [commenting, setCommenting] = useState<number | null>(null);
   const asked = useRef(0);
+  /** What the agent points at in open pictures, by document, on the version it was said of. */
+  const [explained, setExplained] = useState<Readonly<Record<string, { hash: string; callouts: readonly NumberedCallout[] } | undefined>>>({});
   /** Opens a document into its tab; Files and Drive show each other's. `run`: what it was opened among. */
   const openDocument = (document: InspectorOpenDocument, run?: readonly InspectorOpenDocument[]): void => {
     setOpenFiles((current) => openInStrip(current, document, run));
@@ -373,6 +376,10 @@ export function Inspector(props: InspectorProps) {
   const closeDocument = (id: string): void => moveTo(closeInStrip(openFiles, id));
   const openProduct = (kind: ProductKind): void => { if (kind === 'workflow' ? props.overview.workflow : props.overview.rubric) setProduct(kind); };
   const parentOpenResource = useContext(ResourceNavigation);
+  const openExplained = (document: InspectorOpenDocument, { hash, callouts }: { hash?: string; callouts?: readonly NumberedCallout[] }): void => {
+    setExplained((current) => ({ ...current, [document.id]: hash !== undefined && callouts ? { hash, callouts } : undefined }));
+    openDocument(document);
+  };
   const openResource = (request: ViewRequest): void => {
     if ('view' in request) { openDocument(liveDocument(request.view), request.run?.map(liveDocument)); return; }
     const { uri, diff, hash } = request;
@@ -387,8 +394,8 @@ export function Inspector(props: InspectorProps) {
     const listed = parsed?.kind === 'drive' && !parsed.suffix ? artifacts.find((candidate) => candidate.url === canonicalDriveResourceUrl(parsed, props.drive?.own ?? 'workspace')) : undefined;
     // A ChangeSet file opens its diff against the base in Files, where the workspace's runtime serves it.
     if (resource?.kind === 'repo' && runtimeAvailable) openFile(resource.path, 'base');
-    else if (listed && (hash === undefined || hash === listed.hash)) { openDocument(driveDocument(listed)); void loadArtifact(listed); }
-    else if (hash !== undefined) openDocument({ id: `resource:${uri}@${hash}`, kind: 'resource', label: `${fileName(uri)} · ${hash.replace(/^sha256:/u, '').slice(0, 7)}`, target: uri, hash });
+    else if (listed && (hash === undefined || hash === listed.hash)) { openExplained(driveDocument(listed), request); void loadArtifact(listed); }
+    else if (hash !== undefined) openExplained({ id: `resource:${uri}@${hash}`, kind: 'resource', label: `${fileName(uri)} · ${hash.replace(/^sha256:/u, '').slice(0, 7)}`, target: uri, hash }, request);
     else openDocument({ id: `resource:${uri}`, kind: 'resource', label: fileName(uri), target: uri });
     if (request.comment) setCommenting((asked.current += 1));
   };
@@ -483,7 +490,10 @@ export function Inspector(props: InspectorProps) {
         error={activeArtifact ? artifactErrors[artifactId(activeArtifact)] : undefined}
         onRequest={(reference) => void loadArtifact(reference)}
         comments={{ readVersion, focus: props.driveFocus?.anchor.document.kind === 'drive' && props.driveFocus.anchor.document.path === activeArtifact?.url ? props.driveFocus : null }}
-        marking={{ saveCutout, commenting, onShowVersion: activeArtifact && props.onRequestResource ? (hash) => openResource({ uri: activeArtifact.url, hash }) : null }}
+        marking={{
+          saveCutout, commenting, callouts: explained[document.id]?.hash === activeArtifact?.hash ? explained[document.id]?.callouts : undefined,
+          onShowVersion: activeArtifact && props.onRequestResource ? (hash) => openResource({ uri: activeArtifact.url, hash }) : null,
+        }}
         actions={props.artifactActions ?? null}
       />;
       case 'resource': {
@@ -491,7 +501,7 @@ export function Inspector(props: InspectorProps) {
         // The drive's current version of the file, so the document reads it again once the path gets new bytes; or the
         // earlier version asked for, which never changes.
         const version = document.hash ?? (resource?.kind === 'drive' ? driveFiles.find((file) => file.scope === (resource.mount ?? props.drive?.own) && file.path === resource.path)?.hash ?? null : null);
-        return <ResourcePane key={`${props.overview.spaceId}:${document.id}`} frame={frame} uri={document.target} version={version} {...document.hash === undefined ? {} : { hash: document.hash }} marking={{ saveCutout, commenting }} onRequest={props.onRequestResource} />;
+        return <ResourcePane key={`${props.overview.spaceId}:${document.id}`} frame={frame} uri={document.target} version={version} {...document.hash === undefined ? {} : { hash: document.hash }} marking={{ saveCutout, commenting, callouts: explained[document.id]?.callouts }} onRequest={props.onRequestResource} />;
       }
     }
   };

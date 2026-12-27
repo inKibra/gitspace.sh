@@ -247,6 +247,16 @@ it('puts a comment on a place of a video\'s picture at a moment, and shows it th
   expect(overPicture()).not.toBeNull();
 });
 
+it('shows what the agent points at in a picture beside the comments, until it is switched off', async () => {
+  await show([said('cm-000000000001', HASH, 'The date is hard to read')], 'picture', { callouts: [{ n: 1, at: { x: 0.1, y: 0.1, w: 0.2, h: 0.1 }, text: 'The date is new' }] });
+  expect(container.querySelector('aside')?.textContent).toContain('The date is new');
+  expect(container.querySelector('[data-mark-overlay] [data-callout="1"]')).not.toBeNull();
+  await press('Explained');
+  expect(container.querySelector('aside')?.textContent).not.toContain('The date is new');
+  expect(container.querySelector('aside')?.textContent).toContain('The date is hard to read');
+  expect(container.querySelector('[data-callout]')).toBeNull();
+});
+
 it('keeps the places of a PDF on their pages', async () => {
   const onSecond: CommentNote = { ...said('cm-000000000001', HASH, 'Add this up again'), anchor: { ...anchorAt(HASH, { x: 0, y: 0, w: 0, h: 0 }), target: { kind: 'area', block: 'drive', area: { x: 0.5, y: 0.5, w: 0, h: 0 }, page: 2 } } };
   function Pages() {

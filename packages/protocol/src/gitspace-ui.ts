@@ -118,6 +118,15 @@ const mediaCompareSide = z.strictObject({
   caption: z.string().max(300).nullish(),
   segments: z.array(mediaSegment).max(60).nullish().describe('Optional timestamped transcript segments for audio or video comparisons'),
 });
+const part = z.number().min(0).max(1);
+/** Something an agent points at in a picture: its place, in parts of the picture's width and height, and a few words. */
+const callout = z.strictObject({
+  at: z.strictObject({ x: part, y: part, w: part, h: part })
+    .refine(({ x, y, w, h }) => x + w <= 1.001 && y + h <= 1.001, 'a callout\'s place ends inside the picture: x + w and y + h are at most 1')
+    .describe('The box tight around it, as parts of the whole picture (0 to 1): x and y of its top left corner, its width and height'),
+  text: z.string().trim().min(1).max(140).describe('What it is or what changed, in a few words'),
+});
+export type UiCallout = z.infer<typeof callout>;
 const FRAME_CONTENT_SHAPE = 'content is one element { "type", "props", "children" } as in "elements", or { "ref": "<block id>" }';
 /** The languages a CallDiff highlights. */
 const CODE_LANGUAGES = ['typescript', 'tsx', 'javascript', 'jsx', 'python', 'go', 'rust', 'java', 'kotlin', 'swift', 'ruby', 'sql', 'shell', 'yaml', 'markdown', 'json', 'css', 'html'] as const;
@@ -712,8 +721,9 @@ const components = {
       src: mediaSource,
       alt: z.string().min(1).max(200).describe('What the image shows, for someone who cannot see it'),
       caption: z.string().max(300).nullish(),
+      callouts: z.array(callout).min(1).max(5).nullish().describe('What to look at, numbered on the picture with the words beside it. Only places you saw in this picture'),
     }),
-    description: 'A picture from the drive or a browser capture, inline; it opens full size.',
+    description: 'A picture from the drive or a browser capture, inline; it opens full size. `callouts` point at places in it.',
   },
   Video: {
     props: z.strictObject({

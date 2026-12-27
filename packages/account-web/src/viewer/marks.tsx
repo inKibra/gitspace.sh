@@ -11,6 +11,7 @@ import { CommentCards, useAuthor } from '../comments/CommentMargin.js';
 import { CommentLayer, type CommentNote } from '../comments/context.js';
 import { usePaneActive } from '../pane.js';
 import { DRIVE_ENTITY } from '../comments/document-notes.js';
+import { CalloutList, CalloutMarks, type NumberedCallout } from './callouts.js';
 import { MarkZoom } from './mark-zoom.js';
 import { placedNotes, type MarkedFile } from './small-marks.js';
 
@@ -49,11 +50,19 @@ export interface Marks {
   /** Of a recording: the moment it is at, as a place. */
   moment: (() => MarkedPlace) | null;
   onReady(takes: Takes | null, moment?: () => MarkedPlace): void;
+  /** What the agent points at in this picture, shown with `explaining`; `lit`: the one looked at. */
+  callouts: readonly NumberedCallout[];
+  explaining: boolean;
+  onExplaining(explaining: boolean): void;
+  lit: number | null;
+  onLit(n: number | null): void;
   /** Opens the version a comment is on; null where the version shown is itself an earlier one. */
   onShowVersion: ((hash: string) => void) | null;
 }
 
 export const MarksContext = createContext<Marks | null>(null);
+
+const NO_CALLOUTS: readonly NumberedCallout[] = [];
 
 /** What a file's comments need: its version shown, the comment a link opened it for, how a picture's cut-out is kept
  * (answers with its address), and how to open another version of it. */
@@ -62,12 +71,14 @@ export interface Marking {
   focus: { anchor: CommentAnchor; serial: number } | null;
   /** It was opened to be commented on; another number asks again. */
   commenting?: number | null;
+  /** What the agent points at in it, where a message showed it. */
+  callouts?: readonly NumberedCallout[] | undefined;
   saveCutout: ((picture: Blob) => Promise<string>) | null;
   onShowVersion: ((hash: string) => void) | null;
 }
 
 /** The comments on a file; null where it takes none. */
-export function useMarks({ file, focus, commenting = null, saveCutout, onShowVersion }: Marking): Marks | null {
+export function useMarks({ file, focus, commenting = null, callouts = NO_CALLOUTS, saveCutout, onShowVersion }: Marking): Marks | null {
   const layer = useContext(CommentLayer);
   const onScreen = usePaneActive();
   const path = file?.path ?? null;
@@ -83,6 +94,8 @@ export function useMarks({ file, focus, commenting = null, saveCutout, onShowVer
   const [ready, setReady] = useState<Takes | null>(null);
   const [moment, setMoment] = useState<Marks['moment']>(null);
   const onReady = useCallback<Marks['onReady']>((takes, now) => { setReady(takes); setMoment(() => now ?? null); }, []);
+  const [explaining, setExplaining] = useState(true);
+  const [lit, setLit] = useState<number | null>(null);
   // A comment a link named can be read after the file is: it is looked at once it is there, until another is chosen.
   const [wanted, setWanted] = useState<string | null>(null);
   useEffect(() => {
@@ -114,7 +127,8 @@ export function useMarks({ file, focus, commenting = null, saveCutout, onShowVer
   const begin = (next: MarkedPlace | null): void => { setDraft(next && { ...next, on: { path, hash } }); setWords(''); };
   return {
     hash, here, elsewhere, shown, placing, draft, words, ready, moment, onShowVersion,
-    open: placing || draft !== null || (shown && here.length + elsewhere.length > 0),
+    callouts, explaining, onExplaining: setExplaining, lit, onLit: setLit,
+    open: placing || draft !== null || (shown && here.length + elsewhere.length > 0) || (explaining && callouts.length > 0),
     onShown: setShown,
     onPlacing: (next) => { setPlacing(next); begin(null); if (next) setShown(true); },
     onDraft: (next) => { begin(next); if (next) setPlacing(false); },
@@ -142,6 +156,7 @@ export function MarkControls({ marks }: { marks: Marks }) {
     {marks.ready ? <Button variant="ghost" size="compact" type="button" aria-label="Comment" active={marks.placing} aria-pressed={marks.placing} onClick={() => marks.onPlacing(!marks.placing)}>
       <Annotation width={15} height={15} strokeWidth={1.5} /><span className="@max-[440px]:hidden">Comment</span>
     </Button> : null}
+    {marks.callouts.length ? <Button variant="ghost" size="compact" type="button" active={marks.explaining} aria-pressed={marks.explaining} onClick={() => marks.onExplaining(!marks.explaining)}>Explained</Button> : null}
     {count ? <Tooltip content={`${marks.shown ? 'Hide' : 'Show'} ${label}`} side="bottom">
       <Button variant="ghost" size="compact" type="button" aria-label={label} active={marks.shown} aria-pressed={marks.shown} onClick={() => marks.onShown(!marks.shown)}>{count}</Button>
     </Tooltip> : null}
@@ -179,6 +194,7 @@ export function Marked({ marks, what, children }: { marks: Marks; what: string; 
           : draft.target.kind === 'entity' || (draft.target.kind === 'area' && draft.target.page === undefined && draft.target.seconds === undefined) ? `this ${what}`
           : anchorLabel({ document: { kind: 'drive', ...draft.on }, target: draft.target, quote: draft.quote })}
         words={marks.words} onWords={marks.onWords} onSave={marks.save} onCancel={() => marks.onDraft(null)} /></CommentEditorHost.Provider> : null}
+      {marks.explaining && marks.callouts.length ? <CalloutList callouts={marks.callouts} onLit={marks.onLit} /> : null}
       {marks.shown && here.length ? <CommentCards notes={here} active={active} onActive={marks.onActive} /> : null}
       {marks.shown && elsewhere.length ? <section aria-label="On another version" className="flex flex-col gap-2">
         <h3 className="text-caption font-medium text-muted-foreground">On another version</h3>
@@ -261,6 +277,7 @@ export function MarkOverlay({ layout, page, seconds, moment, describe, onWheel }
       start.current = null;
       void describe(area).then((place) => { setDrawing(null); marks.onDraft(place); });
     }}>
+    {marks.explaining && page === undefined && seconds === undefined ? <CalloutMarks callouts={marks.callouts} zoom={zoom} lit={marks.lit} /> : null}
     {marks.shown ? marks.here.map((note) => {
       const { target } = note.anchor;
       if (target.kind !== 'area' || !isHere(target)) return null;

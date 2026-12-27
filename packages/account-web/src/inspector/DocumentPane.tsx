@@ -114,7 +114,7 @@ export function DrivePane({ frame, label, reference, content, status, error, onR
   error: string | undefined;
   onRequest(reference: ArtifactReference): void;
   comments: Omit<DriveFileComments, 'file'>;
-  marking: Pick<Marking, 'saveCutout' | 'commenting' | 'onShowVersion'>;
+  marking: Pick<Marking, 'saveCutout' | 'commenting' | 'callouts' | 'onShowVersion'>;
   actions: ArtifactActionsHandlers | null;
 }) {
   if (!reference) return <ViewerFrame name={label} run={frame.run} room={frame.room} windowUrl={null}>
@@ -140,7 +140,7 @@ export function ResourcePane({ frame, uri, version, hash, marking, onRequest }: 
   uri: string;
   version: string | null;
   hash?: string;
-  marking: Pick<Marking, 'saveCutout' | 'commenting'>;
+  marking: Pick<Marking, 'saveCutout' | 'commenting' | 'callouts'>;
   onRequest: ((uri: string, signal?: AbortSignal, hash?: string) => Promise<InspectorArtifactContent>) | undefined;
 }) {
   const [attempt, setAttempt] = useState(0);
