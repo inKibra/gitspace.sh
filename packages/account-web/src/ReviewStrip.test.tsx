@@ -120,8 +120,9 @@ it('sends what has to change with words only', async () => {
 
 it('gives the holder one button to ask the same people again once files changed, and nothing asks by itself', async () => {
   calls.ask.mockResolvedValue(ok(null));
-  await show('maya', review([person('theo', { said: said('changes') })], { yours: 9 }), { since: '2026-12-01T00:00:00.000Z' });
+  await show('maya', review([person('theo', { said: { ...said('changes')!, note: 'Round the prices' } })], { yours: 9 }), { since: '2026-12-01T00:00:00.000Z' });
   expect(strip()?.textContent).toContain('Theo wants changes.');
+  expect(strip()?.querySelector('[data-review-said]')?.textContent).toBe('Theo: “Round the prices”');
   expect(button('LGTM…')).toBeUndefined();
   // The agent ended a turn: what it committed is read, and nobody is asked.
   await show('maya', review([person('theo', { said: said('changes') })], { yours: 9, changed: 2 }), { since: '2026-12-01T01:00:00.000Z' });

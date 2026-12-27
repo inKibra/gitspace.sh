@@ -92,6 +92,7 @@ function Strip({ projectId, review, onRead }: { projectId: string; review: Works
         {holds && (version ? !asked.length : changed) ? <Button variant="primary" size="compact" onClick={() => setChoosing(true)}>Ask for review…</Button> : null}
       </span>
     </div>
+    {others.map(({ principalId, name, said }) => said?.note ? <p key={principalId} data-review-said="" className="line-clamp-3 text-muted-foreground [overflow-wrap:anywhere]">{firstNames([{ name }])}: “{said.note}”</p> : null)}
     {panel && version ? <form data-review-mark={panel} className="flex flex-col gap-2" onKeyDown={(event) => { if (event.key === 'Escape') setPanel(null); }} onSubmit={(event) => { event.preventDefault(); void send(panel); }}>
       <textarea autoFocus aria-label={panel === 'changes' ? 'What has to change' : 'Note'} rows={2} value={note} maxLength={REVIEW_NOTE_MAX} placeholder={panel === 'changes' ? 'What has to change?' : 'Add a note, if you like'}
         onChange={(event) => setNote(event.currentTarget.value)} onKeyDown={(event) => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); if (panel === 'lgtm' || note.trim()) void send(panel); } }}

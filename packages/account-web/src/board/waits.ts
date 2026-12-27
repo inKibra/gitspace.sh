@@ -5,7 +5,7 @@
 import type { WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
 import type { WaitingItem, WorkspacePhase } from '@gitspace/protocol-workspace';
 import { fresh, handleRequests, putOff, roleAllows, secretOf, workspaceItems, type InboxSources, type Scope } from '../inbox/model.js';
-import { reviewStands } from '../review-stands.js';
+import { firstNames, reviewStands } from '../review-stands.js';
 import type { LinkedPullRequest } from '../sidebar/project-graph.js';
 
 /** The groups, in the order the list shows them. `older`: an agent's turn that ended more than two weeks ago; `later`:
@@ -127,7 +127,7 @@ export function waitRows(sources: InboxSources, pullsOf: PullsOf, scope: Scope, 
     }
     const review = place.phase === 'ship' ? undefined : reviews.get(key);
     if (review?.people.some(({ principalId, said }) => principalId === viewer && said === null)) {
-      add({ ...base, group: 'review', why: `${review.askedBy.name} asks you to look at ${review.fileCount} ${review.fileCount === 1 ? 'file' : 'files'}`, since: review.askedAt, panel: 'review' });
+      add({ ...base, group: 'review', why: `${firstNames([review.askedBy])} asks you to look at ${review.fileCount} ${review.fileCount === 1 ? 'file' : 'files'}`, since: review.askedAt, panel: 'review' });
       return;
     }
     // Blue: the agent ended its turn.
