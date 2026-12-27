@@ -20,10 +20,11 @@ it('a tab dragged into the workspace group is usable on its site; a tab a group 
     queueMicrotask(() => tx.oncomplete()); return tx;
   } };
   const tabs = new Map<number, Tab>([[1, { id: 1, groupId: 7, url: 'https://approved.example/' }], [2, { id: 2, groupId: -1, url: 'https://news.example/story' }]]);
-  // Chrome calls every onUpdated listener the extension adds, not only the last.
+  // Chrome calls every listener the extension adds, not only the last.
   const updatedListeners: Updated[] = [];
   const updated: Updated = (...args) => { for (const listener of updatedListeners) listener(...args); };
-  let created: (tab: Tab) => void = () => {};
+  const createdListeners: Array<(tab: Tab) => void> = [];
+  const created = (tab: Tab) => { for (const listener of createdListeners) listener(tab); };
   const sent: unknown[] = [];
   const timers: Array<() => void> = [];
   const context = createContext({
@@ -42,10 +43,11 @@ it('a tab dragged into the workspace group is usable on its site; a tab a group 
         query: async ({ groupId }: { groupId: number }) => [...tabs.values()].filter(tab => tab.groupId === groupId).map(tab => ({ ...tab, title: 'Page' })),
         onActivated: { addListener() {} },
         onUpdated: { addListener: (listener: Updated) => { updatedListeners.push(listener); } },
-        onCreated: { addListener: (listener: (tab: Tab) => void) => { created = listener; } },
+        onCreated: { addListener: (listener: (tab: Tab) => void) => { createdListeners.push(listener); } },
         onRemoved: { addListener() {} },
       },
       tabGroups: { get: async (id: number) => ({ id }), onRemoved: { addListener() {} } },
+      webRequest: { onBeforeRequest: { addListener() {} } },
       downloads: { onCreated: { addListener() {} } },
       alarms: { create() {}, onAlarm: { addListener() {} } },
     },

@@ -44,6 +44,7 @@ it('resets the generated extension identity, detaches sessions, and preserves re
     debugger: { detach, onEvent: { addListener() {} }, onDetach: { addListener() {} } },
     tabs: { onActivated: { addListener() {} }, query: async () => [], onCreated: { addListener() {} }, onRemoved: { addListener() {} }, onUpdated: { addListener() {} } },
     tabGroups: { onRemoved: { addListener() {} } },
+    webRequest: { onBeforeRequest: { addListener() {} } },
     downloads: { onCreated: { addListener() {} } },
     alarms: { create() {}, onAlarm: { addListener() {} } },
   };
@@ -190,6 +191,7 @@ it('discovers dragged-in members and immediately denies dragged-out or disallowe
       debugger:{getTargets:async()=>[...tabs].map(([id,tab])=>({id:String(id),tabId:id,type:'page',title:'Page',url:tab.url})),onEvent:{addListener(){}},onDetach:{addListener(){}}},
       tabs:{onActivated: { addListener() {} },onCreated: { addListener() {} }, onRemoved: { addListener() {} }, get:async(id:number)=>tabs.get(id),onUpdated:{addListener(){}}},
       tabGroups:{onRemoved:{addListener(){}}},
+      webRequest:{onBeforeRequest:{addListener(){}}},
       downloads:{onCreated:{addListener(){}}},
       alarms:{create(){},onAlarm:{addListener(){}}},
     },grant,expiresAt,
@@ -239,6 +241,7 @@ it('after a browser restart adopts the one restored group of the workspace, else
       debugger:{onEvent:{addListener(){}},onDetach:{addListener(){}}},
       tabs:{onActivated: { addListener() {} },query:async({groupId}:{groupId:number})=>tabs.filter(tab=>tab.groupId===groupId),onCreated: { addListener() {} }, onRemoved: { addListener() {} }, onUpdated:{addListener(){}}},
       tabGroups:{get:async()=>{if(!exists) throw new Error('Deleted');return {id:7};},query:async()=>groups,onRemoved:{addListener(){}}},
+      webRequest:{onBeforeRequest:{addListener(){}}},
       downloads:{onCreated:{addListener(){}}},
       alarms:{create(){},onAlarm:{addListener(){}}},
     },

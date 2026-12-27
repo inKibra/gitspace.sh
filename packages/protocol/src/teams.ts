@@ -1424,7 +1424,7 @@ export function procedureStepUp(path: string, input: unknown): ProcedureStepUp |
     const subject = projectId === null ? () => `team secret ${name}` : (project: string) => `${project}'s secret ${name}`;
     return {
       action: { purpose, targets: projectId === null ? ['team', name] : ['project', projectId, name] }, projectId,
-      change: (project) => change.kind === 'rule' ? `Change the rule for ${subject(project)}` : `${change.forbidden ? 'Forbid' : 'Allow'} the cleared shell for ${subject(project)}`,
+      change: (project) => change.kind === 'rule' ? `Change the rule for ${subject(project)}` : `${change.forbidden ? 'Forbid' : 'Allow'} unlocking ${subject(project)}`,
     };
   }
   if (path === 'project.resetBase') {

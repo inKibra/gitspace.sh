@@ -39,7 +39,7 @@ import { activeAccount, accountAccessResponse, accountStatus } from './account-a
 import { DEVICE_AUTHORITY_UNAVAILABLE, deviceAuthority, withDeviceAuthority } from './device-authority.js';
 import { StackRestackSchema, WAITING_TITLE_MAX, WorkspaceDomainError, WorkspaceGoalHeadSchema, WorkspacePlanStepSchema, WorkspaceRelationsSchema, WorkspaceReportSchema, WorkspaceWaitingSchema, archiveRestack, disbandStack, emptyRelations, emptyWaiting, emptyWorkspaceStatus, leaveStack, leaveStackRefusal, normalizeRelations, openStackMembers, resolveWorkspaceRelations, stackBelow, type PhaseCarrier, type RestackItem, type StackMove, type StackRestack, type WorkspaceFailure, type GitLfsSnapshot, type GitLfsObject, type GitLfsConfirmedObject, type WorkspaceGoalHead, type WorkspacePhase, type WorkspacePlanStep, type WorkspaceRelations, type WorkspaceRelationsInput, type WorkspaceReport, type WorkspaceWaiting } from '@gitspace/protocol-workspace';
 import { GitLfsRetention, type RetainedLfsSnapshot } from './git-lfs-retention.js';
-import { closeShellsOnLetGo } from './secret-shell.js';
+import { closeShellsOnLeave } from './secret-shell.js';
 import { notifyMachines } from './machine-notices.js';
 import { repositoriesVisibility } from './service-shares.js';
 import { confirmCloudOrigin } from './git-lfs-origin.js';
@@ -840,7 +840,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     this.sendLeft(principalId, projectId);
     this.resendMemberships(principalId, before);
     this.broadcastDirectory();
-    await closeShellsOnLetGo(this.env, released.map((handle) => ({ principalId, workspaceId: handle.workspaceId })));
+    await closeShellsOnLeave(this.env, [principalId], projectId);
     await this.endLeftShares();
     return released;
   }
@@ -882,7 +882,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       await acrossRelease(() => this.env.RELAY.getByName(this.env.RELAY_NAME).serviceAccessChanged())
         .catch((error: unknown) => console.error(JSON.stringify({ event: 'service_sessions_end_failed', projectId, message: error instanceof Error ? error.message : String(error) })));
     }
-    await closeShellsOnLetGo(this.env, projectId === null ? [{ principalId, workspaceId: null }] : workspaces.map((handle) => ({ principalId, workspaceId: handle.workspaceId })));
+    await closeShellsOnLeave(this.env, [principalId], projectId);
     return workspaces;
   }
 
@@ -955,7 +955,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     const released = this.ctx.storage.transactionSync(() => principalIds.flatMap((principalId) => this.dropHandles(principalId, null).map((handle) => ({ principalId, ...handle }))));
     for (const [workspaceId, handles] of Map.groupBy(released, (handle) => handle.workspaceId)) void this.sendHolders(workspaceId, { left: handles.map((handle) => handle.principalId) });
     for (const principalId of principalIds) this.sendLeft(principalId, null);
-    await closeShellsOnLetGo(this.env, principalIds.map((principalId) => ({ principalId, workspaceId: null })));
+    await closeShellsOnLeave(this.env, principalIds, null);
     await this.endLeftShares();
     return released;
   }
@@ -1406,8 +1406,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
   }
 
   /** `principalId` lets go of a workspace's handle; `released` false when they did not hold it. When no one holds it
-   * any more, its open requests are cancelled (Q-H8). Sends its status row when it changed, then closes their cleared
-   * shells there. */
+   * any more, its open requests are cancelled (Q-H8). Sends its status row when it changed. */
   async releaseHandle(input: { workspaceId: string; principalId: string }): Promise<{ released: boolean; handle: WorkspaceHandle }> {
     const projectId = this.workspaceProject(input.workspaceId);
     const released = this.ctx.storage.transactionSync(() => {
@@ -1417,17 +1416,13 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       }
       return gone;
     });
-    if (released) {
-      await this.sendHolders(input.workspaceId, { left: [input.principalId] });
-      await closeShellsOnLetGo(this.env, [input]);
-    }
+    if (released) await this.sendHolders(input.workspaceId, { left: [input.principalId] });
     return { released, handle: this.handleOf(input.workspaceId, projectId) };
   }
 
   /** `principalId` takes over a held workspace: every holder lets go and they become its only holder (`via`
    * `takeover`), and their own open request for it closes. `free` and `holder` (they hold it already) change nothing;
-   * the caller has checked the role. Answers who let go, sends the status row when it changed, and closes the cleared
-   * shells of those who let go. */
+   * the caller has checked the role. Answers who let go, and sends the status row when it changed. */
   async takeOverHandle(input: { workspaceId: string; principalId: string }): Promise<{ status: 'taken' | 'free' | 'holder'; replaced: string[]; handle: WorkspaceHandle }> {
     const projectId = this.workspaceProject(input.workspaceId);
     const outcome = this.ctx.storage.transactionSync(() => {
@@ -1440,10 +1435,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       this.ctx.storage.sql.exec("UPDATE handle_requests SET state='cancelled',decided_at=? WHERE workspace_id=? AND requester=? AND state='open'", now, input.workspaceId, input.principalId);
       return { status: 'taken' as const, replaced: holders };
     });
-    if (outcome.status === 'taken') {
-      await this.sendHolders(input.workspaceId, { joined: [input.principalId], left: outcome.replaced });
-      await closeShellsOnLetGo(this.env, outcome.replaced.map((principalId) => ({ principalId, workspaceId: input.workspaceId })));
-    }
+    if (outcome.status === 'taken') await this.sendHolders(input.workspaceId, { joined: [input.principalId], left: outcome.replaced });
     return { ...outcome, handle: this.handleOf(input.workspaceId, projectId) };
   }
 

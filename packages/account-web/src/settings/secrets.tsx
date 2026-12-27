@@ -248,7 +248,7 @@ function ItemPanel({ item, items, access, projects, picked, roles, flows, line, 
   const hidden = [...item.on.keys()].filter((id) => !projects.some((project) => project.id === id)).length;
   const footer = [
     may('secrets.edit') ? button('Replace…', { kind: 'replace', item }) : null,
-    may('secrets.rules') ? button('Change who can use it…', { kind: 'who', item }) : access.team ? button(item.rule.shellForbidden ? 'Allow a shell…' : 'Never in a shell…', { kind: 'shell', item }) : null,
+    may('secrets.rules') ? button('Change who can use it…', { kind: 'who', item }) : access.team ? button(item.rule.shellForbidden ? 'Allow unlocking…' : 'Never unlock…', { kind: 'shell', item }) : null,
     team && access.team && item.on.size > hidden ? <Button key="off" variant="tertiary" size="compact" disabled={busy} onClick={() => flows.turnOff(item)}>{hidden ? 'Turn off in your projects' : 'Turn off everywhere'}</Button> : null,
     may('secrets.edit') ? button('Delete…', { kind: 'delete', item }, danger) : null,
   ].filter((entry) => entry !== null);

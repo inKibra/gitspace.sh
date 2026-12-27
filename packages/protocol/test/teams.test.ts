@@ -289,7 +289,7 @@ describe('procedure policy', () => {
       ['project.resetBase', { projectId: 'crumb', to: 'origin', expected: 'a'.repeat(40) }, { purpose: 'project.base.reset', targets: ['crumb', 'origin', 'a'.repeat(40)] }, 'crumb', 'Reset Crumb\'s base branch from aaaaaaa to origin\'s rewritten history'],
       ['project.resetBase', { projectId: 'crumb', to: 'previous', expected: 'b'.repeat(40) }, { purpose: 'project.base.reset', targets: ['crumb', 'previous', 'b'.repeat(40)] }, 'crumb', 'Restore Crumb\'s base branch to the head its last reset replaced'],
       ['secrets.rule.set', { scope: 'project', projectId: 'crumb', name: 'DEPLOY_KEY', change: { kind: 'rule', rule: {} } }, { purpose: 'secret.rule.set', targets: ['project', 'crumb', 'DEPLOY_KEY'] }, 'crumb', 'Change the rule for Crumb\'s secret DEPLOY_KEY'],
-      ['secrets.rule.set', { scope: 'team', projectId: 'crumb', name: 'SHARED', change: { kind: 'shellForbidden', forbidden: true } }, { purpose: 'secret.rule.set', targets: ['team', 'SHARED'] }, null, 'Forbid the cleared shell for team secret SHARED'],
+      ['secrets.rule.set', { scope: 'team', projectId: 'crumb', name: 'SHARED', change: { kind: 'shellForbidden', forbidden: true } }, { purpose: 'secret.rule.set', targets: ['team', 'SHARED'] }, null, 'Forbid unlocking team secret SHARED'],
       // An ask's rule names `ask`, so a proof for a project secret of the same name confirms nothing.
       ['secrets.asks.rule.set', { projectId: 'crumb', name: 'GITHUB_TOKEN', rule: {} }, { purpose: 'secret.rule.set', targets: ['ask', 'crumb', 'GITHUB_TOKEN'] }, 'crumb', 'Change the rule for Crumb\'s ask GITHUB_TOKEN'],
       // A new bot's proof names its handle and its sponsor.

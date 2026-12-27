@@ -292,6 +292,12 @@ describe('a script’s prompt page', () => {
     expect(container.querySelector('[data-script-prompt-outcome="sent"]')?.textContent).toBe('Sent to the script.');
   });
 
+  it('a script that unlocks a login says so under the field, before the person answers', async () => {
+    prompt = { ...shown('code', 'The code from your phone'), unlocks: ['AWS'] };
+    await open();
+    expect(container.querySelector('[data-script-prompt-unlocks]')?.textContent).toBe('Then AWS is unlocked for commands in your turns, for up to 12 hours.');
+  });
+
   it('a choice is one tap with no passkey; Decline stops the script', async () => {
     prompt = shown('choice', 'Which preview?', ['staging', 'preview']);
     await open();

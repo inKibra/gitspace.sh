@@ -172,7 +172,7 @@ Owners and Admins open a bot's settings with **Settings for** at the top of Sett
 - **GitHub:** a bot uses the team's GitHub App, or a fine-grained token of its own machine user, on its **Profile**.
 - **Secrets:** a bot's own secret is delivered only to approved scripts, or only once its sponsor approves each use. See [Approvals](/approvals#a-bots-own-secrets).
 
-Bots can hold the handle, start workspaces, prompt, comment and move phases within their role. A bot never approves scripts, never gets a cleared shell, and can't do anything that takes a passkey. A bot's scripts are approved by its sponsor.
+Bots can hold the handle, start workspaces, prompt, comment and move phases within their role. A bot never approves scripts, never unlocks a secret, and can't do anything that takes a passkey. A bot's scripts are approved by its sponsor.
 
 Questions in a workspace only bots hold go to their sponsors, and to the project's Leads 30 minutes later.
 
@@ -193,7 +193,7 @@ Several settings pages come twice: yours, under **You**, and the team's, under *
 
 ## Needs you
 
-The **Inbox** is the page of everything that needs you, in all your projects; the number on its button is how many lines it has. A line is a workspace, with what it asks and what you last wrote there: a question, a plan, a browser to take over, a sign-in, a script to approve, a review, an agent that stopped. Lines about no single workspace stand there too, such as a failed automation, a blocked bot, an Environment proposal, a bot's request to use a secret, or a Slack app that needs updating. Which lines you see depends on your current roles. Pick a kind at the top to see only that, and a project beside the title.
+The **Inbox** is the page of everything that needs you, in all your projects; the number on its button is how many lines it has. A line is a workspace, with what it asks and what you last wrote there: a question, a plan, a browser to take over, a [sign-in](/agent-workflow#sign-in-from-a-workspace), a code a script asks for, a script to approve, a review, an agent that stopped. Lines about no single workspace stand there too, such as a failed automation, a blocked bot, an Environment proposal, a bot's request to use a secret, or a Slack app that needs updating. Which lines you see depends on your current roles. Pick a kind at the top to see only that, and a project beside the title.
 
 Click a line to open it in place: the agent's last message with its card, and the box to answer in, as in the workspace. **Open the workspace** leads to all of it. A line you dealt with says **Done** and goes once you open another. In a workspace somebody else holds you can read the question, ask for the handle or leave a note.
 
@@ -209,7 +209,7 @@ Notices, such as a revoked device or a dismissed note, are at the end of the lis
 
 ## Audit log
 
-**Settings › Audit log** (Owners and Admins) records who did what, kept for a year: team changes and invitations, role changes, prompts and steers (with an excerpt), phase moves, approvals, comment and note deletions, handle actions, bot actions, machines attached and detached, services started and stopped, resources, settings, secret uses and rule changes, and passkey and device actions.
+**Settings › Audit log** (Owners and Admins) records who did what, kept for a year: team changes and invitations, role changes, prompts and steers (with an excerpt), phase moves, approvals, sign-ins answered for a program in a workspace, comment and note deletions, handle actions, bot actions, machines attached and detached, services started and stopped, resources, settings, secret uses and rule changes, and passkey and device actions.
 
 Filter by person, project, date and kind, or search. Choose a row for everything about it, and from there to that person's or that project's rows alone. **Export…** gives CSV or JSON of what the filters show. Each row marks actions made through an MCP client, and whether a passkey or the recovery key confirmed them. A bot's row names its sponsor. An Admin sees the team-wide rows and rows of projects they are in; other projects' rows show when and what kind, with who and what hidden.
 

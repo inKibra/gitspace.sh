@@ -33,6 +33,7 @@ import { lastWords } from './last-words.js';
 import { assistantTurnChanged } from './assistant-thread.js';
 import { notifyMachines } from './machine-notices.js';
 import { notifyBrowsers } from './live-notices.js';
+import { othersWords } from './turn-words.js';
 import { workspaceLiveKey } from '@gitspace/protocol/live-notice';
 import { WORKSPACE_PREVIEW_MAX, type WorkspaceWords } from '@gitspace/protocol/account-directory';
 import { messagePreview } from '@gitspace/protocol/block-markdown';
@@ -366,6 +367,7 @@ export async function createAccountWorkspaceRuntime(
     },
     browsers: () => workspaceBrowsersDocument(ctx.storage),
     onReport: (error, source) => { waitUntil('runtime failure', reportFailure(source, error)); },
+    words: othersWords(env, ctx.storage, identity),
     attachments: {
       seal: (secret, scope) => accountObject(env.CREDENTIALS, env.ACCOUNT_ID).sealRuntimeGrant(secret, scope),
       open: (ciphertext, scope) => accountObject(env.CREDENTIALS, env.ACCOUNT_ID).openRuntimeGrant(ciphertext, scope),
@@ -401,6 +403,11 @@ export function dispatchRuntimeMcpTest(env: Env, input: { machineId: string; bod
  * one process that asked. */
 export function dispatchRuntimeScriptInput(env: Env, input: { machineId: string; body: string; signal: AbortSignal }): Promise<Response> {
   return dispatchThroughRelay(env, input.machineId, '/runtime/script-input', {}, input.body, input.signal);
+}
+/** A sign-in's question or answer to the machine whose program waits for it (`sign-ins.ts`). The body may carry a code
+ * worth a login: like a script's answer, it is never logged. */
+export function dispatchMachineSignIn(env: Env, input: { machineId: string; path: string; body: string; signal: AbortSignal }): Promise<Response> {
+  return dispatchThroughRelay(env, input.machineId, input.path, {}, input.body, input.signal);
 }
 
 async function dispatchThroughRelay(env: Env, machineId: string, path: string, headers: Record<string, string>, body: string, signal: AbortSignal): Promise<Response> {

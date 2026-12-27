@@ -125,6 +125,9 @@ export type WorkspaceRuntime = {
    * start one. A `key` posts it at most once. */
   /** A line in the main conversation that does not start a turn; `source` labels it (default Machine). */
   notice(text: string, key?: string, source?: string): Promise<void>;
+  /** A line in the main conversation in the words of `author`, nobody of this workspace: once per `requestId`, it starts no
+   * turn, and waits for the running one to end while its person has secrets unlocked (`OthersWords`). */
+  othersNotice(notice: { requestId: string; text: string; source: string; author: string }): Promise<void>;
   /** The main-conversation turn of the input submitted with `requestId`; null when there is none. */
   turn(requestId: string): Promise<RuntimeTurn | null>;
   /** The newest `limit` messages of that turn, oldest first, each cut short. */
@@ -154,8 +157,9 @@ export type WorkspaceRuntime = {
   /** You took a tab the agent was using, or handed one back (docs/APERTURE-DESIGN.md §7.2), or asked for a capture's
    * steps to be replayed (§11); a person commented on a page or replied in a comment thread (§9): an event for the
    * main conversation, which starts a turn when it is idle (after the current one when it is busy). `starter`: who handed
-   * a tab back (null: its hold ended by itself), which answers the take-over card that asked for it. */
-  browserEvent(event: { kind: 'browser-taken' | 'browser-handback' | 'capture-replay' | 'page-comment'; requestId: string; sender: { id: string; name: string }; text: string; payload: JsonValue; starter?: RuntimeTurnStarter | null }): Promise<void>;
+   * a tab back (null: its hold ended by itself), which answers the take-over card that asked for it. `words`: whose words
+   * a comment or a replay holds (`ConversationEventSchema`). */
+  browserEvent(event: { kind: 'browser-taken' | 'browser-handback' | 'capture-replay' | 'page-comment'; requestId: string; sender: { id: string; name: string }; text: string; payload: JsonValue; starter?: RuntimeTurnStarter | null; words?: { author: string; how: string }[] }): Promise<void>;
   /** Secure input (docs/APERTURE-DESIGN.md §10.1): `secureInputOpen` says whether question `questionId` still waits
    * for request `requestId` (a page fills a value only while it does); `secureInputSettled` answers it with what the
    * fill did, given by `starter`, which its conversation hears as its next input. */
@@ -390,7 +394,7 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
   const messageDecisions = recordMessageDecisions ? createMessageDecisions(options.storage.sql, recordMessageDecisions) : undefined;
   /** A failed pass keeps its decisions for the next one; it is only logged. */
   const unrecordedDecisions = (error: unknown) => { console.error(JSON.stringify({ event: 'message_decisions_unrecorded', workspaceId: options.identity.workspaceId, error: error instanceof Error ? error.message : String(error) })); };
-  const controls = createSessionControls({ ...runtime, ...options.session, setWorkspacePhase: options.setWorkspacePhase, recordDecision: options.recordDecision, loadAgentDefinitions, browser: options.browser, history, admitInference: options.admitInference, ...(messageDecisions ? { holdDecisions: messageDecisions.hold } : {}) });
+  const controls = createSessionControls({ ...runtime, ...options.session, words: options.words, setWorkspacePhase: options.setWorkspacePhase, recordDecision: options.recordDecision, loadAgentDefinitions, browser: options.browser, history, admitInference: options.admitInference, ...(messageDecisions ? { holdDecisions: messageDecisions.hold } : {}) });
   const invokeConversationTool = createConversationTools({ ...options, ...runtime, storage, workspaceId: options.identity.workspaceId, ...(options.readDrive ? { readDrive: options.readDrive } : {}), catalog: options.session.catalog, refreshDefinitions: controls.loadDefinitions });
   const automations = createAutomationRequests({ ...options, harness, storage, configureModel: runtime.configureModel, stop: id => runtime.lifecycle.stop(id), async wake() { harness.resume(); options.waitUntil(harness.waitForIdle(BACKGROUND_CONTEXT)); } });
   const replica = createReplicaStore(options.storage);
@@ -869,6 +873,10 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
       return ((await harness.snapshot(QuestionsDoc, BACKGROUND_CONTEXT))?.items ?? []).some(question => question.conversationId === id && question.kind !== 'script-approval' && questionState(question) === 'open');
     },
     notice,
+    async othersNotice({ requestId, text, source, author }) {
+      await runtime.lifecycle.line(String(runtime.root.id), { requestId, author, entry: 'gitspace.machine-notice', data: { source }, text });
+      publish(); await line;
+    },
     async turn(requestId) {
       const record = await storage.submissionByRequest(runtime.root.id, requestId, BACKGROUND_CONTEXT);
       return record?.type === 'input' ? turnOf(record) : null;
@@ -897,7 +905,7 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
         await runtime.lifecycle.enqueue({ ...event, conversationId: String(runtime.root.id), kind: 'workspace' });
         await options.schedule(Date.now());
       }
-      else await harness.commit(tx => tx.appendEntry(runtime.root.id, { kind: WORKSPACE_REPORT_ENTRY, data: event, model: [{ role: 'user', content: text, timestamp: Date.now() }] }), BACKGROUND_CONTEXT);
+      else await runtime.lifecycle.line(String(runtime.root.id), { requestId: event.requestId, author: report.name, entry: WORKSPACE_REPORT_ENTRY, data: event, text });
       publish(); await line;
     },
     async projectQuestions() {

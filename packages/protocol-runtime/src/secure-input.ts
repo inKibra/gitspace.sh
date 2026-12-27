@@ -162,10 +162,12 @@ export const RuntimeScriptPromptRequestSchema = z.strictObject({
 });
 export type RuntimeScriptPromptRequest = z.infer<typeof RuntimeScriptPromptRequestSchema>;
 /** A prompt as its page shows it (`promptView`). `state` as a secure-input view's; `passkey`: answering takes a
- * `secure-input.answer` step-up (code and password prompts). */
+ * `secure-input.answer` step-up (code and password prompts). `unlocks`: the logins the script unlocks for whoever
+ * answers. */
 export const RuntimeScriptPromptViewSchema = z.strictObject({
   id: z.string().regex(SECURE_INPUT_ID), state: z.enum(['open', 'used', 'expired', 'closed']), workspace: z.string().max(256), script: z.string(), n: z.number().int().positive(),
   machine: z.string().max(256), prompt: RuntimeScriptPromptShownSchema, link: RuntimeScriptPromptLinkSchema.nullable(), passkey: z.boolean(), expiresAt: z.iso.datetime(),
+  unlocks: z.array(z.string().min(1).max(128)).max(4).optional(),
 });
 export type RuntimeScriptPromptView = z.infer<typeof RuntimeScriptPromptViewSchema>;
 /** What an answer or decline on a prompt's page did: the answer went to the script (`sent`), or the prompt was declined

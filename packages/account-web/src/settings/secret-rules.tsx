@@ -1,13 +1,13 @@
 // Who can use a secret, in words, and the dialogs that change it: who (team roles, and project roles, the same in every
-// project or chosen for each), when and how (only while driving; scripts and plugins, autofill or a shell), then a
-// review of before and after that takes a passkey. An Owner or Admin who isn't a project's Lead only forbids or allows
-// its shell. The cloud checks a rule each time it delivers the secret (`ProjectSecretsDO.materialize`).
+// project or chosen for each), when and how (only while driving; scripts and plugins, autofill, or unlocked with a
+// passkey), then a review of before and after that takes a passkey. An Owner or Admin who isn't a project's Lead only
+// forbids or allows unlocking it. The cloud checks a rule each time it delivers the secret (`ProjectSecretsDO.materialize`).
 import { Button, Switch } from '@gitspace/ui';
 import { Browser, FileCode01, Fingerprint01, Terminal } from '@untitledui/icons';
 import { useState, type ReactNode } from 'react';
 import type { StepUpAction } from '@gitspace/protocol/device-grant';
 import {
-  SHELL_MAX_MINUTES, entryReaches, namesNoRole, ruleRefusal, secretRuleSubject, withShellForbidden, type Delivery, type SecretRule, type SecretRuleTarget,
+  SHELL_MAX_MINUTES, entryReaches, lengthText, namesNoRole, ruleRefusal, secretRuleSubject, shellDelivery, shellMinutes, withShellForbidden, type Delivery, type SecretRule, type SecretRuleTarget,
 } from '@gitspace/protocol/secret-rules';
 import { glyph } from '../glyph.js';
 import { Term } from './frame.js';
@@ -63,7 +63,7 @@ function WhoLines({ rule, roles, team, nameOf }: { rule: SecretRule; roles: read
 }
 /** What gets it, in a few words. */
 export function givenText(delivery: Delivery): string {
-  if (delivery.kind === 'shell') return `Scripts and plugins, and a shell for ${delivery.minutes} min after a passkey`;
+  if (delivery.kind === 'shell') return `Scripts and plugins, and commands once unlocked with a passkey, for up to ${lengthText(shellMinutes(delivery))}`;
   if (delivery.kind === 'autofill') return `Scripts and plugins, and autofill on ${andList(delivery.origins)}`;
   return 'Scripts and plugins';
 }
@@ -78,7 +78,7 @@ export function RuleFacts({ rule, roles, team, nameOf }: { rule: SecretRule; rol
       ['Who', <WhoLines key="who" rule={rule} roles={roles} team={team} nameOf={nameOf} />],
       ['When', rule.whileHolding ? <span key="when">Only while that person is <Term of="driving">driving</Term></span> : 'Driving isn’t required'],
       ['Given to', <span key="given" className="flex flex-col">{givenText(rule.delivery)}<span className="text-caption text-muted-foreground">{GIVEN_HELP}</span></span>],
-      ...(rule.shellForbidden ? [['Shell', 'Never. Only Owners and Admins change that'] as const] : []),
+      ...(rule.shellForbidden ? [['Unlocking', 'Never. Only Owners and Admins change that'] as const] : []),
     ]} />
     <Hint>Runs on someone’s own computer get only what that person may use. Use a team machine for the rest.</Hint>
   </>;
@@ -119,7 +119,7 @@ function draftOf(rule: SecretRule, roles: readonly NamedRole[], team: boolean): 
     same: new Set(team && namesNoRole(rule) ? roles.map(({ roleId }) => roleId) : entries.flatMap((entry) => entry.roles)), split: first !== undefined && entries.some((entry) => !sameRoles(entry.roles, first.roles)),
     by: Object.fromEntries(rule.projectRoles.map((entry) => [entry.projectId, new Set(entry.roles)])),
     holding: rule.whileHolding, delivery: rule.delivery.kind === 'sponsor' ? 'scripts' : rule.delivery.kind,
-    minutes: rule.delivery.kind === 'shell' ? String(rule.delivery.minutes) : '15', sites: rule.delivery.kind === 'autofill' ? rule.delivery.origins.join(', ') : '', forbidden: rule.shellForbidden,
+    minutes: rule.delivery.kind === 'shell' ? String(shellMinutes(rule.delivery)) : '15', sites: rule.delivery.kind === 'autofill' ? rule.delivery.origins.join(', ') : '', forbidden: rule.shellForbidden,
   };
 }
 /** The rule a draft makes of `before`. The same roles go to every project it names; one that names none keeps them, off,
@@ -135,7 +135,7 @@ function ruleOf(draft: RuleDraft, before: SecretRule, projects: readonly string[
     return [...old.filter((role) => picked.has(role)), ...[...picked].filter((role) => !old.includes(role))];
   };
   const missing = projects.filter((id) => !before.projectRoles.some((entry) => entry.projectId === id) && rolesIn(id, []).length > 0 && (draft.split || before.projectRoles.length === 0));
-  const delivery: Delivery = draft.delivery === 'shell' ? { kind: 'shell', minutes: Number(draft.minutes) } : draft.delivery === 'autofill' ? { kind: 'autofill', origins: sitesIn(draft.sites) } : { kind: 'scripts' };
+  const delivery: Delivery = draft.delivery === 'shell' ? shellDelivery(Number(draft.minutes)) : draft.delivery === 'autofill' ? { kind: 'autofill', origins: sitesIn(draft.sites) } : { kind: 'scripts' };
   return {
     accountRoles, whileHolding: draft.holding, delivery, shellForbidden: draft.forbidden,
     projectRoles: [...before.projectRoles.map((entry) => ({ ...entry, roles: rolesIn(entry.projectId, entry.roles) })),
@@ -207,19 +207,19 @@ export function RuleDialog({ target, rule: before, projects, roles, forbids, ste
       <ChoiceCards label="Given to" value={draft.delivery} onChange={(id) => { if (id === 'scripts' || id === 'shell' || id === 'autofill') set({ delivery: id }); }} choices={[
         { id: 'scripts', title: 'Scripts and plugins', icon: FileCode01, detail: GIVEN_HELP },
         { id: 'autofill', title: 'Those, and browser autofill on sites you name', icon: Browser, detail: 'The browser fills it in. Agents never see it.' },
-        ...(draft.forbidden ? [] : [{ id: 'shell', title: 'Those, and a shell after a passkey', icon: Terminal, detail: 'For a set number of minutes, in work that person starts.' }]),
+        ...(draft.forbidden ? [] : [{ id: 'shell', title: 'Those, and commands once unlocked with a passkey', icon: Terminal, detail: 'Each person unlocks it for their own turns, for as long as you allow.' }]),
       ]} />
-      {draft.delivery === 'shell' ? <Field label={`Minutes after each passkey (1 to ${SHELL_MAX_MINUTES})`} inputMode="numeric" value={draft.minutes} onChange={(minutes) => set({ minutes })} /> : null}
+      {draft.delivery === 'shell' ? <Field label={`Minutes after each passkey (1 to ${SHELL_MAX_MINUTES}, 12 hours)`} inputMode="numeric" value={draft.minutes} onChange={(minutes) => set({ minutes })} /> : null}
       {draft.delivery === 'autofill' ? <Field label="Sites it fills on" placeholder="staging.example.com" value={draft.sites} onChange={(sites) => set({ sites })} hint="Separate them with commas. https only." /> : null}
-      <div className="flex flex-col gap-1"><Switch label="Never in a shell" checked={draft.forbidden} disabled={!forbids} onToggle={() => set({ forbidden: !draft.forbidden, ...(!draft.forbidden && draft.delivery === 'shell' ? { delivery: 'scripts' as const } : {}) })} />
-        <Hint>{forbids ? 'Nobody can choose a shell until this is off.' : 'Only Owners and Admins change this.'}</Hint></div>
+      <div className="flex flex-col gap-1"><Switch label="Never unlocked" checked={draft.forbidden} disabled={!forbids} onToggle={() => set({ forbidden: !draft.forbidden, ...(!draft.forbidden && draft.delivery === 'shell' ? { delivery: 'scripts' as const } : {}) })} />
+        <Hint>{forbids ? 'Nobody can choose that people unlock it until this is off.' : 'Only Owners and Admins change this.'}</Hint></div>
     </> : null}
     {step === 2 ? <>
       <Summary rows={[
         ['Who', <Change key="who" from={<WhoLines rule={before} roles={roles} team={team} nameOf={nameOf} />} to={<WhoLines rule={after} roles={roles} team={team} nameOf={nameOf} />} />],
         ['When', <Change key="when" from={whenText(before)} to={whenText(after)} />],
         ['Given to', <Change key="given" from={givenText(before.delivery)} to={givenText(after.delivery)} />],
-        ['Shell', <Change key="shell" from={shellText(before)} to={shellText(after)} />],
+        ['Unlocking', <Change key="shell" from={shellText(before)} to={shellText(after)} />],
       ]} />
       {change.prompt}
     </> : null}
@@ -240,15 +240,15 @@ export function ShellDialog({ target, rule: before, stepUp, send, onSaved, onClo
       onSaved(change.forbidden);
       onClose();
       return null;
-    } catch (error) { return refusalOf(error, 'Change its shell'); }
+    } catch (error) { return refusalOf(error, 'Change whether it is unlocked'); }
   });
-  return <FlowDialog id="secret-shell" title={change.forbidden ? `Never open ${target.name} in a shell?` : `Allow a shell for ${target.name}?`} onClose={onClose}
+  return <FlowDialog id="secret-shell" title={change.forbidden ? `Never let people unlock ${target.name}?` : `Let people unlock ${target.name} again?`} onClose={onClose}
     description="As an Owner or Admin you decide this for every secret. Its Leads decide the rest." footer={<>
       <Button variant="ghost" onClick={onClose}>Cancel</Button>
-      <Button variant="primary" leadingIcon={glyph(Fingerprint01)} loading={confirmed.busy} disabled={confirmed.busy || !confirmed.ready} onClick={confirmed.confirm}>{change.forbidden ? 'Never in a shell' : 'Allow a shell'}</Button>
+      <Button variant="primary" leadingIcon={glyph(Fingerprint01)} loading={confirmed.busy} disabled={confirmed.busy || !confirmed.ready} onClick={confirmed.confirm}>{change.forbidden ? 'Never unlock it' : 'Allow unlocking'}</Button>
     </>}>
-    <Summary rows={[['Given to', <Change key="given" from={givenText(before.delivery)} to={givenText(after.delivery)} />], ['Shell', <Change key="shell" from={shellText(before)} to={shellText(after)} />]]} />
-    {change.forbidden ? null : <Hint>Its Leads can then choose a shell. Nothing opens in one until they do.</Hint>}
+    <Summary rows={[['Given to', <Change key="given" from={givenText(before.delivery)} to={givenText(after.delivery)} />], ['Unlocking', <Change key="shell" from={shellText(before)} to={shellText(after)} />]]} />
+    {change.forbidden ? null : <Hint>Its Leads can then choose that people unlock it. Nobody can until they do.</Hint>}
     {confirmed.prompt}
     {confirmed.error ? <FlowError>{confirmed.error}</FlowError> : null}
   </FlowDialog>;

@@ -67,6 +67,16 @@ export async function approveWithDraft(staging: ComposerStaging | null, approve:
   if (draft && note !== null && draft.text.trim() === note) draft.clear();
 }
 
+/** What stands in the composer beside its text at one moment: the chips, and the comments, answers and notes the message
+ * carries. `waiting`: the answers among them the workspace doesn't have yet. */
+export interface ComposerCarried {
+  readonly staged: readonly Staged[];
+  readonly comments: readonly SentComment[];
+  readonly answers: readonly ShownAnswer[];
+  readonly notes: readonly ShownNote[];
+  readonly waiting: readonly StagedAnswer[];
+}
+
 export interface ComposerStaging {
   chips: readonly StagedChip[];
   stage(chip: StagedChip, block?: StagedBlock): void;
@@ -80,13 +90,15 @@ export interface ComposerStaging {
   taken: readonly TakenAnswer[];
   /** Stages an answer to the workspace's open question `questionId` for the next message, replacing one staged before. */
   stageAnswer(questionId: string, answer: SentAnswer['answer']): Promise<void>;
-  /** The message a send of `text` delivers: the text, the chips' lines, the included notes' lines, the staged answers'
-   * lines and data, then the staged comments' lines and data. */
-  message(text: string): string;
-  /** Sends `text` with the staged chips as one message through `send`, with the staged decisions, comments, answers and
-   * included notes; once it went, the chips leave the composer and their blocks show them sent. A failed send keeps the
-   * chips. */
-  deliver(text: string, send: (message: string, decisions: RuntimeMessageDecision[], comments: readonly SentComment[], answers: readonly ShownAnswer[], notes: readonly ShownNote[]) => Promise<void>): Promise<void>;
+  /** What stands in the composer now. A send takes it when it is pressed: what a co-holder adds or changes while the
+   * message is on its way isn't in it. */
+  carries(): ComposerCarried;
+  /** The message a send of `text` with `carried` (what stands there now when absent) delivers: the text, the chips'
+   * lines, the included notes' lines, the staged answers' lines and data, then the staged comments' lines and data. */
+  message(text: string, carried?: ComposerCarried): string;
+  /** Sends `text` with `carried` as one message through `send`, with its decisions, comments, answers and notes; once it
+   * went, the chips leave the composer and their blocks show them sent. A failed send keeps the chips. */
+  deliver(text: string, carried: ComposerCarried, send: (message: string, decisions: RuntimeMessageDecision[], comments: readonly SentComment[], answers: readonly ShownAnswer[], notes: readonly ShownNote[]) => Promise<void>): Promise<void>;
   /** The draft of the workspace's composer, which the composer keeps current while it is mounted (null with none). A
    * proposed plan's Approve plan reads it when pressed: its text is the approval's note. */
   draft: { current: ComposerDraft | null };
@@ -226,19 +238,21 @@ export function ComposerStagingProvider({ children, answers = NO_ANSWERS, taken 
     setStaged(current.current);
   }, [remove, request, takeBack, taken]);
 
-  const message = useCallback((text: string) => {
-    const lines = stagedMessage(text, current.current.map((item) => item.chip));
-    return commentsMessage(answersMessage(latestNotes.current.length ? notesMessage(lines, latestNotes.current) : lines, latestAnswers.current), latestComments.current);
-  }, []);
+  const carries = useCallback((): ComposerCarried => ({ staged: current.current, comments: latestComments.current, answers: latestAnswers.current, notes: latestNotes.current, waiting: latestWaiting.current }), []);
 
-  const deliver = useCallback(async (text: string, send: (message: string, decisions: RuntimeMessageDecision[], comments: readonly SentComment[], answers: readonly ShownAnswer[], notes: readonly ShownNote[]) => Promise<void>) => {
-    const going = current.current;
-    if (latestNotes.current.some((note) => !note.text.trim())) throw new Error('A note in your message has no text: write it, or remove the note');
+  const message = useCallback((text: string, carried: ComposerCarried = carries()) => {
+    const lines = stagedMessage(text, carried.staged.map((item) => item.chip));
+    return commentsMessage(answersMessage(carried.notes.length ? notesMessage(lines, carried.notes) : lines, carried.answers), carried.comments);
+  }, [carries]);
+
+  const deliver = useCallback(async (text: string, carried: ComposerCarried, send: (message: string, decisions: RuntimeMessageDecision[], comments: readonly SentComment[], answers: readonly ShownAnswer[], notes: readonly ShownNote[]) => Promise<void>) => {
+    const going = carried.staged;
+    if (carried.notes.some((note) => !note.text.trim())) throw new Error('A note in your message has no text: write it, or remove the note');
     // The workspace keeps the notes' edits before the message marks the notes sent.
     await flushEdits?.();
-    for (const { questionId, answer } of latestWaiting.current) await request?.({ type: 'stageAnswer', questionId, answer });
+    for (const { questionId, answer } of carried.waiting) await request?.({ type: 'stageAnswer', questionId, answer });
     const decisions = going.flatMap((item) => item.chip.kind === 'decision' ? [messageDecision(item.chip)] : []);
-    await send(stagedMessage(text, going.map((item) => item.chip)), decisions, latestComments.current, latestAnswers.current, latestNotes.current);
+    await send(stagedMessage(text, going.map((item) => item.chip)), decisions, carried.comments, carried.answers, carried.notes);
     for (const { chip, block } of going) {
       block?.state.setStaged(block.key, null);
       block?.state.setSent(block.key, chip.label);
@@ -246,7 +260,7 @@ export function ComposerStagingProvider({ children, answers = NO_ANSWERS, taken 
     }
     current.current = current.current.filter((item) => !going.includes(item));
     setStaged(current.current);
-    setHeld(NO_ANSWERS);
+    setHeld((held) => held.filter((answer) => !carried.waiting.includes(answer)));
   }, [flushEdits, request]);
 
   const chips = useMemo(() => [
@@ -258,7 +272,7 @@ export function ComposerStagingProvider({ children, answers = NO_ANSWERS, taken 
       ...(setIncludedText ? { edit: { text: note.text, set: (text: string) => setIncludedText(note.noteId, text) } } : {}),
     })),
   ], [staged, shown, comments, notes, setIncludedText]);
-  const value = useMemo<ComposerStaging>(() => ({ chips, stage, unstage, answers: every, taken: out, stageAnswer, message, deliver, draft, take, free }), [chips, stage, unstage, every, out, stageAnswer, message, deliver, take, free]);
+  const value = useMemo<ComposerStaging>(() => ({ chips, stage, unstage, answers: every, taken: out, stageAnswer, carries, message, deliver, draft, take, free }), [chips, stage, unstage, every, out, stageAnswer, carries, message, deliver, take, free]);
   return <ComposerStagingContext.Provider value={value}>{children}</ComposerStagingContext.Provider>;
 }
 

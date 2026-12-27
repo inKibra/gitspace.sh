@@ -16,6 +16,7 @@ export * from './dictation.js';
 export * from './ghost.js';
 export * from './browser-takeover.js';
 export * from './secure-input.js';
+export * from './sign-in.js';
 export * from './mcp-elicitation.js';
 export * from './lifecycle-approval.js';
 export * from './browser-capture-tracks.js';

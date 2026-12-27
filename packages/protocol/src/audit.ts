@@ -7,6 +7,7 @@ import { PHASE_LABEL, WorkspacePhaseSchema } from '@gitspace/protocol-workspace'
 import type { GitSpaceProcedurePath } from './account-rpc.js';
 import { accountRoleName, allowedEntryLabel, isAccountRole } from './teams.js';
 import { botActorLabel } from './bots.js';
+import { lengthText } from './secret-rules.js';
 
 /** The log's kinds. `agent` (per-person MCP grants) has no actions yet (TEAMS-DESIGN step 9); `bot` holds bots' own
  * changes and their sponsors' approvals (step 10). */
@@ -128,6 +129,10 @@ const DIRECT_ACTIONS = {
    * (ENVIRONMENT-DESIGN §5): `script`, `n`, `runId`, `prompt` its name and `kind`; never the answer. */
   'script.prompt.answer': 'approval',
   'script.prompt.decline': 'approval',
+  /** A person sent a program in a workspace the answer of a page it opened (`sign-in.send`), or declined
+   * (`sign-in.decline`): `site` and `program`; never the address, which holds a code. */
+  'sign-in.send': 'approval',
+  'sign-in.decline': 'approval',
   /** A bot created, its profile edited, its sponsor changed (reassigned or taken over), or its sign-ins blocked when its
    * sponsor left or lost Admin. */
   'bot.create': 'bot',
@@ -785,6 +790,7 @@ function accountRoleLabel(value: string): string {
 function secretLabel(detail: AuditDetail): string {
   const scope = text(detail, 'scope');
   if (scope === 'ask') return `the ask ${text(detail, 'name')}`;
+  if (scope === 'script') return `their login ${text(detail, 'name')}`;
   return `${scope === 'personal' ? 'their own' : scope} secret ${text(detail, 'name')}`;
 }
 
@@ -1068,10 +1074,10 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'secret.delete': said = `Deleted ${secretLabel(detail)}`; break;
     case 'secret.rule.set': said = `Changed the rule for ${secretLabel(detail)}: ${text(detail, 'rule')}`; break;
     case 'secret.use': said = text(detail, 'channel') === 'autofill' ? `Filled ${secretLabel(detail)} on ${text(detail, 'autofill')} · value not shown`
-      : text(detail, 'channel') === 'shell' ? `Delivered ${secretLabel(detail)} to a command in a cleared shell`
+      : text(detail, 'channel') === 'shell' ? `Delivered ${secretLabel(detail)}, unlocked with ${text(detail, 'scope') === 'script' ? 'a script' : 'a passkey'}, to a command`
       : `Delivered ${secretLabel(detail)} to ${text(detail, 'channel') === 'connection' ? `the MCP connection ${text(detail, 'connection')}` : `the script ${text(detail, 'script')}`}`; break;
-    case 'secret.shell.open': said = `Opened a cleared shell with ${secretLabel(detail)} for ${text(detail, 'minutes')} min`; break;
-    case 'secret.shell.drop': said = `Closed the cleared shell with ${secretLabel(detail)}`; break;
+    case 'secret.shell.open': said = `Unlocked ${secretLabel(detail)} for ${lengthText(Number(text(detail, 'minutes')))}${text(detail, 'scope') === 'script' ? ` with the script ${text(detail, 'script')}` : ''}`; break;
+    case 'secret.shell.drop': said = `Ended the unlock of ${secretLabel(detail)}`; break;
     case 'secret.autofill': said = `Filled ${secretLabel(detail)} on ${text(detail, 'origin')} · value not shown`; break;
     case 'environment.revision.save': said = `Saved Environment revision ${text(detail, 'n')}: “${text(detail, 'summary')}”`; break;
     case 'environment.revision.rollback': said = `Rolled the Environment back to revision ${text(detail, 'from')} as revision ${text(detail, 'n')}`; break;
@@ -1111,6 +1117,8 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'script.revoke': said = `Revoked script ${text(detail, 'script')}${text(detail, 'n') ? ` v${text(detail, 'n')}` : ''}${text(detail, 'reason') ? `: ${text(detail, 'reason')}` : ''}`; break;
     case 'script.prompt.answer': said = `Answered ${text(detail, 'prompt')} for script ${text(detail, 'script')} v${text(detail, 'n')} · answer not shown`; break;
     case 'script.prompt.decline': said = `Declined ${text(detail, 'prompt')} for script ${text(detail, 'script')} v${text(detail, 'n')}`; break;
+    case 'sign-in.send': said = `Signed in at ${text(detail, 'site')} for ${text(detail, 'program')}`; break;
+    case 'sign-in.decline': said = `Declined to sign in at ${text(detail, 'site')} for ${text(detail, 'program')}`; break;
     case 'script.run': {
       const inputs = Array.isArray(detail.inputs) ? detail.inputs : [];
       said = `Ran script ${text(detail, 'script')} v${text(detail, 'n')} on ${text(detail, 'machine')}${inputs.length > 0 ? ` with ${inputs.join(', ')}` : ''}`

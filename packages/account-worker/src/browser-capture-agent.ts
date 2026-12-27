@@ -3,7 +3,8 @@ import {
   type RuntimeBrowserArguments, type RuntimeBrowserCapture, type RuntimeBrowserCaptureStep, type RuntimeBrowserToolArguments,
 } from '@gitspace/protocol-runtime';
 import { captureFolder, captureViews, readCapture, writeCapture, type CaptureDrive } from './browser-capture.js';
-import { workspaceCommentThreads } from './browser-comments.js';
+import { commentAuthor, workspaceCommentThreads } from './browser-comments.js';
+import type { OtherAuthor } from './turn-words.js';
 
 /**
  * Captures for the agent (docs/APERTURE-DESIGN.md §11, B3): the summary a mention expands to, the captures list,
@@ -105,6 +106,13 @@ export async function saveCaptureSkill(drive: CaptureDrive, captureId: string, p
   const commit = await skillCommit(`${folder}/SKILL.md`);
   if (!commit) throw new Error(`${folder}/SKILL.md is not in this workspace's files: write it (and ${folder}/replay.ts) first, then call captureSaved again.`);
   return writeCapture(drive, { ...capture, skill: { path: folder, commit } });
+}
+
+/** Who wrote in the comment threads of the workspace's captures `captureIds`: people by principal, guests and comments
+ * from before principals were kept by name. An agent's own comments are left out. */
+export async function captureCommenters(rows: ThreadRows, captureIds: readonly string[]): Promise<OtherAuthor[]> {
+  const threads = (await Promise.all(captureIds.map(captureId => workspaceCommentThreads(rows, { status: 'all', captureId, limit: 500 })))).flat();
+  return threads.flatMap(({ root, replies }) => [root, ...replies]).flatMap(({ by }) => by.kind === 'person' ? [commentAuthor(by)] : []);
 }
 
 /** What the main conversation hears when you ask from your Chrome's saved-capture card to replay a capture. */

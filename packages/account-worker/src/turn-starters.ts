@@ -14,6 +14,7 @@ import { actingFor, discoveryAskerKey, promptActor, workspaceHolders, type Actin
 import { accountObject, principalObject } from './account-objects.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority } from './device-authority.js';
 import { handleRefusal, projectRefusal } from './runtime-access.js';
+import { personName, recordRequestWords, requestsEnter, type OtherAuthor } from './turn-words.js';
 import type { SpaceApiAsker } from './space-api.js';
 
 /** Who a prompt or phase move is from. `via`: the MCP client's device label when a person acted through one (Q-A8);
@@ -50,7 +51,7 @@ export async function startedRunningTurn(storage: DurableObjectStorage, runtime:
 
 /** Whether `principalId` holds the workspace as driving its agent takes it (`handleRefusal`): on the team, in the project
  * with a role that holds workspaces, and holding this one. A team with one active person has no handles, so they do. */
-async function holdsWorkspace(env: Env, place: Place, principalId: string): Promise<boolean> {
+export async function holdsWorkspace(env: Env, place: Place, principalId: string): Promise<boolean> {
   if (await principalRefusal(env, principalId, place.projectId, 'workspace.claim') !== null) return false;
   const member = await teamMember(env, principalId);
   return member !== null && await handleRefusal(env, env.ACCOUNT_ID, { principalId, accountRole: member.accountRole }, place.workspaceId) === null;
@@ -89,6 +90,9 @@ export interface TurnActors {
   /** The turn of request `requestId`, admitted as `actor`, starts now: records whom it runs as and answers them. One that
    * its own prompt or answer starts runs as nobody when that person stopped holding the workspace since. */
   started(conversationId: string, requestId: string, actor: AdmissionActor | undefined): Promise<AdmissionActor | undefined>;
+  /** The model of the turn that runs as `actor` reads the requests `requestIds` next: whose words they hold is kept with
+   * the turn (`requestsEnter`). */
+  entered(actor: AdmissionActor | undefined, requestIds: readonly string[]): void;
 }
 
 /** The turns of workspace `identity`; `waitUntil` keeps an answer's audit row going. */
@@ -99,6 +103,7 @@ export function turnActors(env: Env, storage: DurableObjectStorage, identity: Pl
         const { principalId, via, deviceId } = await answerActor(env, storage, identity, conversationId, starter), at = Date.now();
         storage.sql.exec('INSERT INTO turn_starters(request_id, principal_id, via, device_id, at) VALUES (?, ?, ?, ?, ?)', requestId, principalId, via, deviceId, at);
         storage.sql.exec('INSERT INTO turn_prompts(request_id, turn_id, principal_id, via, device_id, at) VALUES (?, ?, ?, ?, ?, ?)', requestId, requestId, principalId, via, deviceId, at);
+        if (starter !== null && principalId !== starter.principalId) recordRequestWords(storage, requestId, { author: starter.principalId, how: 'answered' });
         if (starter !== null) waitUntil((async () => {
           const workspace = await accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`).getWorkspace(identity.workspaceId).then(found => found?.name ?? null, () => null);
           await appendAuditBestEffort(env, { actor: starter.principalId, action: 'prompt.answer', subject: null, via: starter.via, viaDevice: starter.deviceId, projectId: identity.projectId, workspaceId: identity.workspaceId, detail: { turn: requestId, workspace } });
@@ -106,8 +111,7 @@ export function turnActors(env: Env, storage: DurableObjectStorage, identity: Pl
       }
       const actor = promptActor(storage, requestId);
       if (actor === null || !starter || actor.principalId === starter.principalId) return actor && { actor };
-      const person = (await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).teamPeople()).find(found => found.principalId === starter.principalId);
-      return { actor, spokenBy: person?.displayName ?? person?.email ?? starter.principalId };
+      return { actor, spokenBy: await personName(env, starter.principalId) };
     },
     async started(conversationId, requestId, actor) {
       let runs = actor;
@@ -119,6 +123,7 @@ export function turnActors(env: Env, storage: DurableObjectStorage, identity: Pl
       storage.sql.exec('INSERT INTO conversation_turns(conversation_id, at, principal_id, via, device_id) VALUES (?, ?, ?, ?, ?)', conversationId, Date.now(), principalId, via, deviceId);
       return runs;
     },
+    entered(actor, requestIds) { requestsEnter(storage, actor, requestIds); },
   };
 }
 
@@ -128,10 +133,11 @@ export function turnActors(env: Env, storage: DurableObjectStorage, identity: Pl
  * (`acting-person.ts`), and removed when `submit` throws: a refused submission records nothing (Q-A7). A retried one
  * (its request id already recorded) records nothing again. Returns the audit row it makes, null for a retry or a
  * system prompt, which the log does not keep. `notes`: the workspace notes the holder included in this prompt, and
- * their writers.
+ * their writers. `words`: whose words it holds beside `actor`'s, such as the agent's that wrote it, though it runs as
+ * `actor`, or those of who commented on a capture it names.
  */
 export async function recordPrompt<T>(
-  storage: DurableObjectStorage, runtime: Pick<WorkspaceRuntime, 'turn'>, prompt: { requestId: string; text: string; steer: boolean; actor: TurnActor; workspaceId: string; projectId: string; notes?: readonly { noteId: string; author: string }[] },
+  storage: DurableObjectStorage, runtime: Pick<WorkspaceRuntime, 'turn'>, prompt: { requestId: string; text: string; steer: boolean; actor: TurnActor; workspaceId: string; projectId: string; notes?: readonly { noteId: string; author: string }[]; words?: readonly OtherAuthor[] },
   submit: () => Promise<T>,
 ): Promise<{ result: T; audit: AuditChange | null }> {
   if (storage.sql.exec('SELECT 1 FROM turn_prompts WHERE request_id=?', prompt.requestId).toArray().length > 0) return { result: await submit(), audit: null };
@@ -140,9 +146,12 @@ export async function recordPrompt<T>(
   if (running === null) storage.sql.exec('INSERT OR IGNORE INTO turn_starters(request_id, principal_id, via, device_id, at) VALUES (?, ?, ?, ?, ?)', prompt.requestId, actor.principalId, actor.via, actor.deviceId, at);
   storage.sql.exec('INSERT OR IGNORE INTO turn_prompts(request_id, turn_id, principal_id, via, device_id, at) VALUES (?, ?, ?, ?, ?, ?)', prompt.requestId, turnId, actor.principalId, actor.via, actor.deviceId, at);
   for (const note of notes) storage.sql.exec('INSERT OR IGNORE INTO turn_prompt_notes(request_id, note_id, author) VALUES (?, ?, ?)', prompt.requestId, note.noteId, note.author);
+  const other = actor.principalId === SYSTEM_ACTOR ? undefined : prompt.words?.find(by => by.author !== actor.principalId);
+  if (other !== undefined) recordRequestWords(storage, prompt.requestId, other);
   let result: T;
   try { result = await submit(); } catch (error) {
     storage.sql.exec('DELETE FROM turn_prompt_notes WHERE request_id=?', prompt.requestId);
+    storage.sql.exec('DELETE FROM request_words WHERE request_id=?', prompt.requestId);
     storage.sql.exec('DELETE FROM turn_prompts WHERE request_id=?', prompt.requestId);
     storage.sql.exec('DELETE FROM turn_starters WHERE request_id=?', prompt.requestId);
     throw error;
