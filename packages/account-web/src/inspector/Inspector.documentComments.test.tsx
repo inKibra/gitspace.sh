@@ -95,8 +95,14 @@ async function comment(note: string) {
   await act(async () => [...editor!.querySelectorAll('button')].find((node) => node.textContent === 'Comment')!.click());
 }
 
-/** Lets what was asked for arrive. */
-async function settled() { for (let turn = 0; turn < 5; turn += 1) await act(async () => {}); }
+/** Lets what was asked for arrive: a question for the comments waits up to 250 ms after the last one. */
+async function settled() {
+  await act(async () => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    setTimeout(resolve, 300);
+    await promise;
+  });
+}
 const onExhibit = () => container.querySelector('[data-block-type="Exhibit"] aside [data-comment-card]');
 
 function chips(): string[] {

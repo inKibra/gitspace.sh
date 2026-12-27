@@ -16,8 +16,8 @@
 import type { TranscriptRow } from '@gitspace/blocks';
 import { blockReplies } from '@gitspace/protocol/gitspace-ui';
 import {
-  COMMENT_EXACT_MAX, COMMENT_LOOKUP_FILES, COMMENT_QUOTE_MAX, CommentsDocumentSchema, commentExcerpt, findTextQuote, messageComments, momentLabel, textQuoteAt,
-  noteCommentId, type CommentAnchor, type CommentDocument, type CommentLookup, type CommentTarget, type OpenDocumentKind, type SentComment,
+  COMMENT_EXACT_MAX, COMMENT_QUOTE_MAX, CommentsDocumentSchema, commentExcerpt, findTextQuote, messageComments, momentLabel, textQuoteAt,
+  noteCommentId, type CommentAnchor, type CommentDocument, type CommentTarget, type SentComment,
 } from '@gitspace/protocol-runtime/comments';
 import type { RuntimeSessionCommand, RuntimeSessionResult } from '@gitspace/protocol-runtime/session-controls';
 import { Badge, Button, useShape } from '@gitspace/ui';
@@ -30,6 +30,7 @@ import { CommentLayer, DocumentComments, DocumentNavigation, type CommentLayerVa
 import { WorkspaceNotes } from '../notes-context.js';
 import { usePaneActive, usePaneRoot } from '../pane.js';
 import { unfinishedComment, Writing, type UnfinishedComment } from '../written-words.js';
+import { useCommentLookup } from './useCommentLookup.js';
 
 /** Whether turn `turnId` is in the comment window, which starts at turn `windowStart` (the snapshot's
  * `gitspace.comments`, null before the first message) and runs through every later turn. A turn id ends in the
@@ -49,12 +50,8 @@ export function openRows(rows: readonly TranscriptRow[], windowStart: string | n
   return open;
 }
 
-const NO_LOOKUP: CommentLookup = { comments: [], replies: [] };
 /** Turns one lookup asks about: the newest loaded ones. */
 const LOOKUP_TURNS = 256;
-/** The documents whose comments the layer always reads, whichever turns are loaded: files' only for those shown
- * (`showFile`). */
-const OPEN_DOCUMENTS: OpenDocumentKind[] = ['goal', 'guide', 'drive', 'repo'];
 /** Pages of a row's text read for a comment on the Goal or the Guide whose message is not loaded. */
 const ROW_PAGES = 8;
 
@@ -72,10 +69,9 @@ async function rowText(request: (command: RuntimeSessionCommand) => Promise<Runt
 }
 
 /** The comment layer of one open workspace's main conversation: its staged comments (the snapshot's
- * `gitspace.comments`), the sent ones on the loaded turns, on the Goal and the Review Guide and on the files shown (the
- * runtime's lookup, asked again when its revision moves or another file shows), and the loaded rows that take new ones
- * (in the document's comment window). The note and replies of one that is not on a turn are read from the transcript
- * when their messages are not loaded. */
+ * `gitspace.comments`), the sent ones on the loaded turns, on the Goal and the Review Guide and on the files shown
+ * (`useCommentLookup`), and the loaded rows that take new ones (in the document's comment window). The note and replies
+ * of one that is not on a turn are read from the transcript when their messages are not loaded. */
 export function CommentLayerProvider({ conversationId, document, rows, generation = null, request, children }: {
   conversationId: string | undefined;
   document: unknown;
@@ -94,7 +90,6 @@ export function CommentLayerProvider({ conversationId, document, rows, generatio
   const revision = parsed.success ? parsed.data.lookupRevision : 0;
   const windowStart = parsed.success ? parsed.data.window : null;
   const turnIds = useMemo(() => [...new Set(rows.map((row) => row.turnId))].slice(-LOOKUP_TURNS), [rows]);
-  const turnKey = turnIds.join('\n');
   // The files shown, as `<kind>:<path>`, each with how many views show it.
   const views = useRef(new Map<string, number>());
   const [shownFiles, setShownFiles] = useState<readonly string[]>([]);
@@ -110,33 +105,9 @@ export function CommentLayerProvider({ conversationId, document, rows, generatio
       setShownFiles([...shown.keys()].sort());
     };
   }, []);
-  const filesKey = shownFiles.join('\n');
-  const [lookup, setLookup] = useState(NO_LOOKUP);
-  const ask = useRef({ request, turnIds, shownFiles });
-  ask.current = { request, turnIds, shownFiles };
-  useEffect(() => {
-    if (conversationId === undefined) return;
-    let live = true;
-    const pathsOf = (kind: string): string[] => ask.current.shownFiles.flatMap((file) => file.startsWith(`${kind}:`) ? [file.slice(kind.length + 1)] : []);
-    const drives = pathsOf('drive'), repos = pathsOf('repo');
-    // More files than one lookup takes are asked for in parts: the first has everything else.
-    const parts: RuntimeSessionCommand[] = [];
-    for (let at = 0; at === 0 || at < Math.max(drives.length, repos.length); at += COMMENT_LOOKUP_FILES) parts.push({
-      type: 'commentLookup', ...(at === 0 ? { turnIds: ask.current.turnIds, documents: OPEN_DOCUMENTS } : { turnIds: [], documents: ['drive', 'repo'] }),
-      drivePaths: drives.slice(at, at + COMMENT_LOOKUP_FILES), repoPaths: repos.slice(at, at + COMMENT_LOOKUP_FILES),
-    });
-    // A failed read keeps the comments already shown; the next revision or loaded turn asks again.
-    void Promise.all(parts.map((part) => ask.current.request(part))).then((results) => {
-      const found = results.flatMap(({ commentLookup }) => commentLookup ?? []);
-      if (!live || found.length < parts.length) return;
-      // One answered in a loaded turn is in the first part, whatever file it is on, and in its file's.
-      setLookup({
-        comments: [...new Map(found.flatMap(({ comments }) => comments).map((comment) => [comment.id, comment])).values()],
-        replies: [...new Map(found.flatMap(({ replies }) => replies).map((reply) => [`${reply.row}\n${reply.comment}`, reply])).values()],
-      });
-    }, () => {});
-    return () => { live = false; };
-  }, [conversationId, turnKey, revision, filesKey]);
+  const lookup = useCommentLookup({ conversationId, revision, turnIds, files: shownFiles, request });
+  const ask = useRef({ request });
+  ask.current = { request };
   const byRow = useMemo(() => new Map(rows.map((row) => [row.id, row])), [rows]);
   // The rows a Goal, Guide or drive doc comment needs that are not loaded: the person's message carrying it and the
   // replies to it.
