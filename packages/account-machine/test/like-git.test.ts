@@ -335,6 +335,22 @@ describe('a rewritten branch and the base it left', () => {
     expect(tried(there.path, ['fsck', '--connectivity-only', '--no-dangling'])).toMatchObject({ code: 0 });
   }, 120_000);
 
+  it('arrive whole when the rewritten branch got two new commits between two saves', async () => {
+    const { checkout, there, base, before, moved } = await branched();
+    await publish(checkout, base, null);
+    await publish(checkout, before, base);
+    git(checkout, 'rebase', '--quiet', 'main');
+    await commit(checkout, 'costs.txt', 'flour 1');
+    const head = await commit(checkout, 'oven.txt', '230 degrees');
+    pushes = [];
+    await publish(checkout, head, before);
+    expect(pushes.map(({ shallow }) => shallow)).toEqual([[]]);
+    expect(names(there.path, base)).toEqual(['oven.txt', 'costs.txt', 'hours.txt', 'prices.txt', 'menu.txt']);
+    expect(git(there.path, 'merge-base', CHECKPOINT, moved)).toBe(moved);
+    expect(git(there.path, 'show', `${CHECKPOINT}~1:costs.txt`)).toBe('flour 1');
+    expect(tried(there.path, ['fsck', '--connectivity-only', '--no-dangling'])).toMatchObject({ code: 0 });
+  }, 120_000);
+
   it('are not given up when the cloud can’t answer for a moment', async () => {
     const { checkout, there, base, before, moved } = await branched();
     await publish(checkout, base, null);
