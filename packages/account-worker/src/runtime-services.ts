@@ -1548,9 +1548,10 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
             } : undefined;
             const proposed = automationValue(await automations.propose({ projectId, automationId: args.automationId, draft: { ...args.draft, enabled: false }, conversationId: input.conversationId, by, asked: args.asked, reason: args.reason }));
             if (args.draft.action.kind === 'codemode' && typeof proposed === 'object' && proposed !== null && 'id' in proposed && 'revision' in proposed) {
-              const auto = proposed as { id: string; revision: number; name: string; action: unknown; changes?: { name: string } };
+              const auto = proposed as { id: string; revision: number; name: string; action: unknown; changes?: { automationId: string; name: string } };
               const questionId = `space-automation:${auto.id}:${auto.revision}:${crypto.randomUUID()}`;
               const granted = args.draft.action.allow.data?.workspaceId, writesIn = granted === undefined ? null : await authority().getWorkspace(granted);
+              const approved = auto.changes ? (await automations.list(projectId)).automations.find(({ id }) => id === auto.changes?.automationId) : undefined;
               await options.runtime().harness.commit(async tx => {
                 await postQuestion(tx, {
                   id: questionId,
@@ -1558,9 +1559,13 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
                   kind: 'approval',
                   prompt: auto.changes ? `Approve a new version of codemode automation "${auto.changes.name}"?` : `Approve codemode automation "${auto.name}"?`,
                   choices: [APPROVE, REJECT],
-                  // `writesIn`: the workspace whose values it may use, by name, and `automated`: that what its agent read
-                  // may come from outside, for who approves it.
-                  tool: { name: 'space_automations', args: { projectId, automationId: auto.id, revision: auto.revision, name: auto.name, reason: args.reason, asked: args.asked, action: auto.action as never, ...(writesIn ? { writesIn: writesIn.name } : {}), ...(by?.automated ? { automated: true } : {}) } },
+                  // For who approves it: `writesIn`, the workspace whose values it may use, by name; `automated`, that
+                  // what its agent read may come from outside; `changes`, the approved one it changes, and that one's script.
+                  tool: { name: 'space_automations', args: {
+                    projectId, automationId: auto.id, revision: auto.revision, name: auto.name, reason: args.reason, asked: args.asked, action: auto.action as never,
+                    ...(writesIn ? { writesIn: writesIn.name } : {}), ...(by?.automated ? { automated: true } : {}),
+                    ...(auto.changes ? { changes: auto.changes.name, previousCode: approved?.action.kind === 'codemode' ? approved.action.code : null } : {}),
+                  } },
                 });
               }, BACKGROUND_CONTEXT);
               return completed(input, { ...auto, approvalQuestionId: questionId, awaitingApproval: true });

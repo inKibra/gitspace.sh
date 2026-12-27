@@ -390,7 +390,7 @@ test('a workspace agent proposes a check that writes its own values, and a chang
       // Once an automation messaged this agent, what it read may come from outside, and whoever approves is told.
       ctx.storage.sql.exec("INSERT INTO turn_prompts(request_id, turn_id, principal_id, at) VALUES ('automation:run-1', 'automation:run-1', 'system', 1)");
       expect(await propose('0 * * * *', first.id)).toMatchObject({ enabled: false, changes: { automationId: first.id }, proposal: { by: { automated: true } } });
-      expect((await runtime.snapshot()).questions.at(-1)?.tool?.args).toMatchObject({ automated: true, writesIn: 'Ovens' });
+      expect((await runtime.snapshot()).questions.at(-1)?.tool?.args).toMatchObject({ automated: true, writesIn: 'Ovens', changes: 'Oven checks', previousCode: draft('').action.code });
       const listed = await invoke('space_automations', { method: 'list' });
       expect(JSON.parse(text(listed))).toMatchObject({ automations: [{ name: 'Oven checks' }, { name: 'Oven checks' }] });
       expect((await runtime.snapshot()).questions.map(({ prompt }) => prompt)).toEqual(['Approve codemode automation "Oven checks"?', 'Approve a new version of codemode automation "Oven checks"?']);

@@ -37,7 +37,7 @@ export function appAge(names: ReadonlySet<string>, data: WorkspaceDataView, auto
   if (!automation.enabled) return { ...age, trouble: { kind: 'off' } };
   const { lastRun, nextRunAt } = automation;
   if (lastRun?.state === 'failed') return { ...age, trouble: { kind: 'failed', at: lastRun.at.getTime() } };
-  // Skipped, as past the project's runs a day, it checked nothing.
+  // A skipped run wrote nothing: its script had nothing to do, or the workspace was archived.
   if (lastRun?.state === 'skipped' && lastRun.at.getTime() > oldest.writtenAt + DUE_GRACE_MS) return { ...age, trouble: { kind: 'late', due: lastRun.at.getTime() } };
   const due = nextRunAt?.getTime() ?? Infinity;
   return { ...age, trouble: now > due + DUE_GRACE_MS ? { kind: 'late', due } : null };

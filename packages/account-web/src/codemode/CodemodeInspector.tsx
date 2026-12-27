@@ -196,10 +196,11 @@ export function CodemodeInspector({
     { label: `workspaces: ${allow.workspaces}`, color: allow.workspaces === 'none' ? 'gray' : 'green' },
     { label: `artifacts: ${allow.artifacts}`, color: allow.artifacts === 'none' ? 'gray' : 'blue' },
     ...(allow.webSearch ? [{ label: 'webSearch', color: 'blue' as const }] : []),
-    ...(allow.webFetch ? [{ label: allow.webFetchHosts ? `Reaches ${allow.webFetchHosts.join(', ')}` : 'Reaches any public address', color: allow.webFetchHosts ? 'blue' as const : 'amber' as const }] : []),
+    ...(allow.webFetch ? allow.webFetchHosts?.map((host) => ({ label: `Reaches ${host}`, color: 'blue' as const })) ?? [{ label: 'Reaches any public address', color: 'amber' as const }] : []),
     ...(allow.generateImage ? [{ label: 'generateImage', color: 'purple' as const }] : []),
+    // A badge doesn't wrap, so each host and each value has its own: none is cut off where the card is narrow.
     ...([['Writes', allow.data?.write], ['Reads', allow.data?.read]] as const).flatMap(([verb, names]) =>
-      names?.length ? [{ label: `${verb} ${names.join(', ')}${workspace === undefined ? '' : ` in ${workspace}`}`, color: verb === 'Writes' ? 'green' as const : 'blue' as const }] : []),
+      (names ?? []).map((name) => ({ label: `${verb} ${name}${workspace === undefined ? '' : ` in ${workspace}`}`, color: verb === 'Writes' ? 'green' as const : 'blue' as const }))),
     ...Object.entries(allow.data?.show ?? {}).map(([route, names]) => ({ label: `${route} shows ${names.join(', ')}`, color: 'blue' as const })),
     { label: `max ${maxModelCalls} model calls`, color: 'gray' },
     { label: `timeout ${Math.round(timeoutMs / 1000)}s`, color: 'gray' },

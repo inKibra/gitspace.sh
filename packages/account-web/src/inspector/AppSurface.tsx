@@ -90,7 +90,7 @@ export interface AppSurfaceProps {
 function ageText(age: AppAge, now: number): ReactNode {
   const seen = <> What you see is from {shortTime(new Date(age.at), new Date(now))}.</>;
   switch (age.trouble?.kind) {
-    case 'late': return <><b className="font-semibold">No check since then.</b> The next was due at {shortTime(new Date(age.trouble.due), new Date(now))}.{seen}</>;
+    case 'late': return <><b className="font-semibold">No check since {shortTime(new Date(age.at), new Date(now))}.</b> The next was due at {shortTime(new Date(age.trouble.due), new Date(now))}.</>;
     case 'failed': return <><b className="font-semibold">The last check failed</b> at {shortTime(new Date(age.trouble.at), new Date(now))}.{seen}</>;
     case 'off': return <><b className="font-semibold">The checks are off.</b>{seen}</>;
     case 'gone': return <><b className="font-semibold">Nothing checks this any more.</b>{seen}</>;
