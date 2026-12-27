@@ -38,6 +38,7 @@ import { ProjectSettingsPage } from './settings/project.js';
 import { ProjectContactsPage } from './settings/mail-contacts.js';
 import { MailSurface } from './inspector/MailSurface.js';
 import { DataSurface } from './inspector/DataSurface.js';
+import { appLabel, appName, WorkspaceApps } from './inspector/WorkspaceApps.js';
 import { AccountSidebarContext, AppSidebar, PhasePermissionContext, sidebarWorkspaceSummary, type AppSidebarProps, type PhasePermissionRefusal, type SidebarProject } from './AppSidebar.js';
 import { CommandKModal } from './CommandKModal.js';
 import { HandleProvider, useHandle, useHandleHolders } from './handle.js';
@@ -197,6 +198,7 @@ export function LiveInspector({
   const dataValue = useRetainedQueryValue(data, readKey);
   const handle = useHandle(), holders = useHandleHolders(spaceId);
   const drives = handle !== null && !scope?.closedAt && (holders.length === 0 || holders.includes(handle.principalId));
+  const apiVersion = useLiveChanges(workspaceLiveKey(spaceId, 'space-api', projectId));
   const mailViewer = useViewer();
   const mailDirectory = useAccountDirectorySnapshot().value;
   const mailProjectRole = mailDirectory?.projects.find((candidate) => candidate.id === projectId)?.viewerRole;
@@ -293,6 +295,20 @@ export function LiveInspector({
     generation: artifactValue.scopes.find((scope) => scope.workspaceId === (artifact.workspaceId ?? projectId))?.generation ?? 0,
   })) : [];
   const artifactUpload = artifactUploadRpcClient(request, (artifact) => artifactValue?.scopes.find((scope) => scope.workspaceId === (artifact.workspaceId ?? projectId))?.generation ?? generation);
+  const requestArtifact: InspectorProps['onRequestArtifact'] = (reference, signal) => loadDriveArtifact({
+    readArtifact: (input, options) => rpcClient.inspector.artifacts.read(input, options),
+    artifactFile: async (input, options) => {
+      const result = await rpcClient.inspector.artifacts.file(input, options);
+      if (result.status === 'error') throw result.error;
+      return result.value;
+    },
+  },
+  // Catalog URLs carry raw names ("report (1).zip", "100% done.txt"); resource URIs reject raw whitespace, `?`, `#`, and bare `%`.
+  { spaceId, expectedGeneration: generation, url: reference.url.replace(/[\u0000-\u0020\u007f?#]|%(?![0-9A-Fa-f]{2})/gu, encodeURIComponent), hash: reference.hash }, reference.url, signal);
+  const appFiles = (artifactValue?.artifacts ?? []).flatMap(({ path, scope: mount, url, hash }) => {
+    const name = mount === driveOwn ? appName(path) : null;
+    return name === null ? [] : [{ name, url, hash }];
+  });
 
   return <>{overviewRead.refreshing ? <p role="status" className="sr-only">Refreshing Inspector…</p> : null}<Inspector
     overview={overviewValue}
@@ -429,6 +445,19 @@ export function LiveInspector({
     runtimeServices={<ScrollArea className="min-h-0 flex-1" viewportClassName="h-full"><RuntimeServices snapshot={runtimeContext.snapshot} machines={(serviceMachineValues ?? []).map(machine => ({ id: machine.id, label: machine.label }))} /><SpaceApiPanel projectId={projectId} spaceId={spaceId} /></ScrollArea>}
     mail={<MailSurface projectId={projectId} workspaceId={spaceId} canEditContacts={canEditMailContacts} onOpenProjectContacts={() => navigateProductUrl(projectSettingsUrl(projectId, 'contacts'))} onCountChange={setMailCount} />}
     mailCount={mailCount}
+    app={appFiles.length ? { label: appFiles.length === 1 ? appLabel(appFiles[0]?.name ?? '') : 'Apps', view: <WorkspaceApps
+      files={appFiles} data={dataValue} automations={goalAutomations.read ? goalAutomations.automations : null} apiVersion={apiVersion}
+      onRead={({ url, hash, name }, signal) => requestArtifact({ kind: 'artifact', url, hash, label: name, mediaType: 'text/html', generation }, signal)}
+      onCall={async (app, route, body) => {
+        const result = await rpcClient.spaceApi.call({ projectId, spaceId, app, route, method: body === undefined ? 'GET' : 'POST', ...(body === undefined ? {} : { body }) });
+        if (result.status === 'error') throw result.error;
+        return result.value;
+      }}
+      onCheck={mailProjectRole?.allowed.includes('automations.enable') ?? true ? async (automationId) => {
+        const result = await rpcClient.automations.runNow({ projectId, automationId });
+        if (result.status === 'error') throw result.error;
+      } : undefined}
+    /> } : undefined}
     data={dataValue?.values.length ? <DataSurface data={dataValue} onPutBack={drives ? async (name, revision) => {
       const result = await rpcClient.workspace.data.putBack({ workspaceId: spaceId, name, revision });
       if (result.status === 'error') throw result.error;
@@ -443,16 +472,7 @@ export function LiveInspector({
     renderSubagentTranscript={conversationId => <RuntimeSubagentHistory snapshot={runtimeContext.snapshot} conversationId={conversationId} />}
     usage={runtimeInspector.usage}
     agentSetup={runtimeInspector.agentSetup}
-    onRequestArtifact={(reference, signal) => loadDriveArtifact({
-      readArtifact: (input, options) => rpcClient.inspector.artifacts.read(input, options),
-      artifactFile: async (input, options) => {
-        const result = await rpcClient.inspector.artifacts.file(input, options);
-        if (result.status === 'error') throw result.error;
-        return result.value;
-      },
-    },
-    // Catalog URLs carry raw names ("report (1).zip", "100% done.txt"); resource URIs reject raw whitespace, `?`, `#`, and bare `%`.
-    { spaceId, expectedGeneration: generation, url: reference.url.replace(/[\u0000-\u0020\u007f?#]|%(?![0-9A-Fa-f]{2})/gu, encodeURIComponent), hash: reference.hash }, reference.url, signal)}
+    onRequestArtifact={requestArtifact}
     reviewerId={reviewerId}
     sectionErrors={{
       files: repository.state === 'failure' ? { message: rpcErrorMessage(repository.error, 'inspector.repository.tree'), retained: repositoryValue !== undefined, retry: () => void repository.refetch() } : undefined,

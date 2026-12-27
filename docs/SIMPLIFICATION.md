@@ -1712,6 +1712,11 @@ Every item is verified the way the user works, in the browser, before it is repo
     - An app of the workspace calls routes as the person who has it open (`spaceApi.call`), whatever they may do there. Such a call never messages the agent or moves the workspace, since nobody can prove a click.
     - The answer names the values it was made from, for the line that says how old they are.
     Tests: `account-worker` `space-api-rpc.test.ts`.
+717. A workspace's app is the first tab of its Inspector (built 2026-12-28; not deployed; one account release: account-web, protocol). **Before:** an HTML page an agent wrote was a file in the drive, and what it showed was from the moment it was written. **After:** the pages of the drive's folder `apps` are apps (`AppSurface.tsx`). `gitspace.on('/ovens', draw)` draws what a route of the workspace's Space API answers, now and whenever a value behind it changes; `await gitspace.call('/score', body)` calls one. The Inspector opens on the app, and a new version of the page takes its place by itself.
+    - Above the page GitSpace says how old its values are, and when the automation behind them is late, failed, off or gone. Then the page is shown pale. Who may switch automations on has Check now there.
+    - An app loads and sends nothing itself, and shows no other site, whoever asks. What goes wrong in it is said above it.
+    Not done: opening the workspace itself with its app.
+    Tests: `account-web` `AppSurface.test.tsx`.
 
 **Batch 10 — releases from canonical.** Releases since the cutover were built by a workaround script from a workspace checkout (`fc88e4a "Initialize project"` plus copied files), so release ids name no `develop` commit; that workspace's project has since been deleted.
 1. **Launch from canonical:** Done. The GitSpace project's menu → Launch canonical develop checks the branch head and builds that commit on any online account machine, in a clean detached checkout of `github.com/inKibra/gitspace.sh` (cached bare repository, depth 1); the release key is the commit and its source records repository, branch and commit.

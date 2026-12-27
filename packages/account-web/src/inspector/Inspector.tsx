@@ -49,7 +49,7 @@ const RepositoryPane = lazy(async () => ({ default: (await import('./DocumentPan
 const DrivePane = lazy(async () => ({ default: (await import('./DocumentPane.js')).DrivePane }));
 const ResourcePane = lazy(async () => ({ default: (await import('./DocumentPane.js')).ResourcePane }));
 
-export type InspectorPermanentView = 'overview' | 'environment' | 'browser' | 'goal' | 'agents' | 'subagents' | 'files' | 'artifacts' | 'data' | 'services' | 'mail' | 'issues' | 'usage' | 'guide' | 'journal';
+export type InspectorPermanentView = 'app' | 'overview' | 'environment' | 'browser' | 'goal' | 'agents' | 'subagents' | 'files' | 'artifacts' | 'data' | 'services' | 'mail' | 'issues' | 'usage' | 'guide' | 'journal';
 export interface InspectorUsageState {
   sessionId: string | null;
   report: SessionUsageReport | null;
@@ -96,6 +96,8 @@ export interface InspectorProps {
   runtimeServices?: ReactNode;
   /** Optional Workspace Mail surface and badge count. */
   mail?: ReactNode;
+  /** The workspace's apps, in the first tab; absent while its drive has none. */
+  app?: { readonly label: string; readonly view: ReactNode } | undefined;
   mailCount?: number;
   /** The values this workspace keeps; absent while it has none, and so is the tab. */
   data?: ReactNode;
@@ -185,7 +187,7 @@ const permanentTabs: ReadonlyArray<{ id: InspectorPermanentView; label: string }
 ];
 /** Files and Drive stay mounted once opened, hidden while another tab shows or a file replaces their browser: the
  * tree's open folders, the drive's folder, filter and sort, and both scroll positions survive opening a file. */
-const keptMounted: Partial<Record<InspectorPermanentView, true>> = { files: true, artifacts: true };
+const keptMounted: Partial<Record<InspectorPermanentView, true>> = { app: true, files: true, artifacts: true };
 /** The tabs whose documents open in them. */
 const DOCUMENT_TABS: Partial<Record<InspectorPermanentView, DocumentHome>> = { files: 'files', artifacts: 'artifacts', services: 'services', browser: 'browser' };
 type ProductKind = 'workflow' | 'rubric';
@@ -239,6 +241,10 @@ export function Inspector(props: InspectorProps) {
   const [agentSetupDirty, setAgentSetupDirty] = useState(false);
   useEffect(() => { if (props.initialView) setView(props.initialView); }, [props.initialView]);
   useEffect(() => { if (props.journalFocusSerial) setView('journal'); }, [props.journalFocusSerial]);
+  // A workspace with an app opens on it, once its drive is read, unless somebody asked for another tab.
+  const chose = useRef(false), hasApp = props.app !== undefined;
+  useEffect(() => { chose.current = false; }, [props.overview.spaceId]);
+  useEffect(() => setView((shown) => hasApp ? shown === 'goal' && !props.initialView && !chose.current ? 'app' : shown : shown === 'app' ? 'goal' : shown), [hasApp, props.overview.spaceId]);
   const [opened, setOpened] = useState<ReadonlySet<InspectorPermanentView>>(() => new Set());
   useEffect(() => { if (keptMounted[view]) setOpened((current) => current.has(view) ? current : new Set([...current, view])); }, [view]);
   const [openFiles, setOpenFiles] = useState<OpenFiles>({ items: [], active: null, viewing: false, run: [] });
@@ -352,7 +358,7 @@ export function Inspector(props: InspectorProps) {
     }
   };
   useEffect(() => { if (activeArtifact) void loadArtifact(activeArtifact); }, [props.overview.spaceId, activeArtifact ? artifactId(activeArtifact) : null]);
-  const selectSurface = (next: InspectorPermanentView): void => { setView(next); setGuideFocus(null); };
+  const selectSurface = (next: InspectorPermanentView): void => { chose.current = true; setView(next); setGuideFocus(null); };
   /** Reads the repository file a document shows, as it is now or what changed. */
   const requestFile = (path: string, mode: RepositoryMode): void => { if (mode === 'current') props.onRequestRepositoryFile(path, mode); else props.onRequestRepositoryDiff(path, mode); };
   /** The document shown was asked for to be commented on: a new number each time. */
@@ -473,7 +479,11 @@ export function Inspector(props: InspectorProps) {
     void loadArtifact(reference);
   }, [props.driveFocus?.serial, artifacts]);
   const chooseMode = (mode: RepositoryMode): void => { if (activeDocument?.kind !== 'file') return; setFileModes((current) => ({ ...current, [activeDocument.id]: mode })); requestFile(activeDocument.target, mode); };
-  const visibleTabs = useMemo(() => permanentTabs.filter((tab) => (tab.id !== 'mail' || props.mail !== undefined) && (tab.id !== 'data' || props.data !== undefined)), [props.mail, props.data]);
+  const appTab = props.app?.label;
+  const visibleTabs = useMemo(() => [
+    ...(appTab === undefined ? [] : [{ id: 'app' as const, label: appTab }]),
+    ...permanentTabs.filter((tab) => (tab.id !== 'mail' || props.mail !== undefined) && (tab.id !== 'data' || props.data !== undefined)),
+  ], [appTab, props.mail, props.data]);
   const counts: Partial<Record<InspectorPermanentView, number>> = { browser: props.browserCount || undefined, subagents: props.subagents.length, files: props.repositoryEntries.filter((entry) => entry.kind === 'file' && entry.status !== 'clean').length, artifacts: artifacts.length, services: props.runtimeServices === undefined ? props.services.length : undefined, mail: props.mailCount || undefined, issues: props.issues ? openIssueCount(props.issues.issues) : undefined };
   for (const tab of permanentTabs) if (props.sectionErrors?.[tab.id] && !props.sectionErrors[tab.id]!.retained) delete counts[tab.id];
   useToasts(props.loading || props.error ? [] : permanentTabs.map((tab): Toast | null => {
@@ -614,6 +624,7 @@ export function Inspector(props: InspectorProps) {
       /> : <Padded><EmptyState icon={ic(Archive, 22)} title="Drive unavailable" description="This view has no drive to show." /></Padded>);
       case 'services': return fileWorkbench('services', props.runtimeServices ?? <ServicesSurface services={props.services} onOpenTerminal={(name) => props.onOpenServiceTerminal?.(name)} onStart={props.onStartService} onStop={props.onStopService} />);
       case 'mail': return props.mail ?? null;
+      case 'app': return props.app?.view ?? null;
       case 'data': return props.data ?? <Placeholder>No values are left.</Placeholder>;
       case 'issues': return props.issues ? <IssuesView {...props.issues} /> : <Padded><EmptyState icon={ic(AlertCircle, 22)} title="Issues unavailable" description="This view has no workspace issues to show." /></Padded>;
       case 'usage': return <UsageView sessionId={props.usage.sessionId} report={props.usage.report} status={props.usage.status} error={props.usage.error} onLoad={props.usage.load} onRefresh={props.usage.refresh} providerUsage={props.usage.providerUsage} />;

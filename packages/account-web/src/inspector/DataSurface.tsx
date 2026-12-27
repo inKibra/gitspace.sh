@@ -51,7 +51,8 @@ export function DataSurface({ data, onPutBack }: { data: WorkspaceDataView; onPu
     catch (cause) { setFailed({ name, why: rpcErrorMessage(cause, `Put ${name} back`) }); }
     finally { setBusy(false); }
   };
-  const ago = (at: number): string => formatRelativeTime(new Date(at), now);
+  // The account's clock may be ahead of this one.
+  const ago = (at: number): string => formatRelativeTime(new Date(Math.min(at, now - 1)), now);
   return <ScrollArea className="min-h-0 flex-1" viewportClassName="h-full">
     <ul aria-label="Values" className="flex min-w-0 flex-col divide-y divide-border">
       {data.values.map((value) => {
