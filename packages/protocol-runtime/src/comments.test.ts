@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { STAGED_CHOICE_DATA } from './session-controls.js';
-import { commentsMessage, findTextQuote, messageComments, textQuoteAt, withoutComments, type SentComment } from './comments.js';
+import { CommentsDocumentSchema, commentsMessage, findTextQuote, messageComments, textQuoteAt, withoutComments, type SentComment } from './comments.js';
 
 describe('a text-quote anchor', () => {
   const reply = 'Use KV for the session cache. KV keeps reads at the edge; D1 would add a hop. Use KV for flags too.';
@@ -44,4 +44,26 @@ describe('comments in a message', () => {
     // Where a message is quoted (a journal citation), the line stays and its data goes.
     expect(message.replace(STAGED_CHOICE_DATA, '$1')).toBe('Thanks.\n\nComment on “Cache choice”: Why not D1? It is already bound.');
   });
+
+  test('on a place of a picture name its file and say where it is, a point and an area', () => {
+    const place: SentComment = {
+      id: 'cm-1123456789ab', note: 'Make this shorter',
+      anchor: { document: { kind: 'drive', path: 'drive://workspace/pages/menu.html', hash: 'sha256:1' }, target: { kind: 'area', block: 'drive', area: { x: 0.29, y: 0.16, w: 0, h: 0 }, layout: 1280 }, quote: 'Winter loaves are here' },
+    };
+    const message = commentsMessage('', [place]);
+    expect(message).toStartWith('Comment on “Winter loaves are here” in drive://workspace/pages/menu.html, at 29% across and 16% down: Make this shorter\n');
+    expect(messageComments(message)).toEqual([place]);
+    const area: SentComment = { ...place, anchor: { ...place.anchor, target: { kind: 'area', block: 'drive', area: { x: 0.1, y: 0.2, w: 0.3, h: 0.3 }, page: 2 } } };
+    expect(commentsMessage('', [area])).toContain(', on page 2, from 10% across and 20% down to 40% across and 50% down: ');
+    // Somebody's note that a holder sent on says from whom.
+    const sentOn: SentComment = { ...place, by: 'Ines Duarte' };
+    expect(commentsMessage('', [sentOn])).toContain('at 29% across and 16% down, from Ines Duarte: Make this shorter\n');
+    expect(messageComments(commentsMessage('', [sentOn]))).toEqual([sentOn]);
+  });
+});
+
+test('a staged comment on a place this release does not know is left out, and the others stay', () => {
+  const known = { id: 'cm-0123456789ab', note: 'Why?', anchor: { document: { kind: 'goal', revision: 1 }, target: { kind: 'entity', ref: 'requirement:speed' }, quote: 'Fast' }, stagedAt: '2026-12-27T10:00:00.000Z', deviceId: null };
+  const later = { ...known, id: 'cm-1123456789ab', anchor: { ...known.anchor, target: { kind: 'hologram', depth: 3 } } };
+  expect(CommentsDocumentSchema.parse({ staged: [later, known], lookupRevision: 1 }).staged.map(({ id }) => id)).toEqual([known.id]);
 });

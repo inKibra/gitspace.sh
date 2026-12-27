@@ -108,3 +108,8 @@ it('says who made a sign-in link and for whom, to the Owners and to the person i
     'Ines made a link that signs one browser in as you, for when you have no passkey', 'New laptop signed in as you with the link Ines made; if that wasn’t you, revoke it in Settings › Passkeys and devices',
   ]);
 });
+
+it('says that a workspace\'s agent answered your note', () => {
+  expect(noticeTitle({ id: 1, at: '2026-12-27T11:00:00Z', actor: 'Maya', kind: 'note.answered', workspace: { workspaceId: 'menu', name: 'Winter menu', projectId: 'bakery' }, excerpt: 'Make this shorter', noteId: 'note-1' }))
+    .toBe('The agent in Winter menu answered your note: “Make this shorter”');
+});
