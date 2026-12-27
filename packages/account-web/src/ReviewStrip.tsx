@@ -95,7 +95,7 @@ function Strip({ projectId, review, inWork, onRead }: { projectId: string; revie
       <p className="min-w-0 flex-1 basis-60 text-foreground [overflow-wrap:anywhere]"><span className="font-medium">{[mine, stands].filter(Boolean).join('. ')}.</span>
         {version && changed ? <span className="text-muted-foreground"> {filesOf(changed)} changed since.</span> : null}
         {waitsForMe && review.uncommitted ? <span className="text-muted-foreground"> {filesOf(review.uncommitted)} {review.uncommitted === 1 ? 'isn’t' : 'aren’t'} committed, and no part of it.</span> : null}
-        {holds && review.problem ? <span className="text-muted-foreground"> {review.problem}{/[.!?]$/u.test(review.problem) ? '' : '.'}</span> : null}</p>
+        {(holds || waitsForMe) && review.problem ? <span className="text-muted-foreground"> {review.problem}{/[.!?]$/u.test(review.problem) ? '' : '.'}</span> : null}</p>
       <span className="flex shrink-0 flex-wrap items-center gap-1">
         {you.since !== null && you.toLook > 0 ? <Button variant="ghost" size="compact" onClick={() => setComparing(true)}>What changed</Button> : null}
         {look ? <Button variant="ghost" size="compact" onClick={look}>Look at it</Button> : null}

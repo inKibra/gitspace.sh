@@ -285,7 +285,7 @@ export function committedTips(projectId: string, workspace: Pick<CloudWorkspaceD
 /** Why commits can't be compared whose history the cloud lacks, and what brings it back: the computer that holds them
  * sends them (`runtime.history.missing`). Where it can't, a workspace made from the pushed branch has them, and so has
  * the project's copy then, which the older workspace is read from too. */
-export const EARLIER_COMMITS_ELSEWHERE = 'earlier commits of this branch are still on the computer they were made on. Nothing is lost: it sends them by itself once it’s online. If this stays, push the branch and start a new workspace from it.';
+export const EARLIER_COMMITS_ELSEWHERE = 'earlier commits of this branch haven’t reached GitSpace. The computer they were made on sends them by itself once it’s online. If this stays, push the branch and start a new workspace from it.';
 
 /** Compares a stacked workspace (`child`) with its parent and the parent with the base, from the stored comparison
  * `previous` (whose `builtOn` the rewrite check starts from). */

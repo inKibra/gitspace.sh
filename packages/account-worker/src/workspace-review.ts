@@ -8,8 +8,9 @@ import { z } from 'zod';
 import type { OwnersRule } from './codeowners.js';
 
 type Version = NonNullable<WorkspaceReview['version']>;
-/** Each repository's head and the base it is compared with, by repository id. */
-export type ReviewCommits = Record<string, { path: string; head: string; base: string }>;
+/** Each repository's head and the base it is compared with, by repository id. `began`: that base is where the workspace
+ * began, since the branch can't be compared with its base branch. */
+export type ReviewCommits = Record<string, { path: string; head: string; base: string; began?: true }>;
 /** A file's change against its base. `before`, `after`: its blob and mode on each side, null where it isn't there.
  * `fingerprint`: the same for as long as the change reads the same, wherever in the file it stands
  * (`cloudReviewChanges`). */
@@ -120,7 +121,7 @@ export function reviewSummary(review: Pick<StoredReview, 'version' | 'asked' | '
   };
 }
 
-const CommitsSchema = z.record(z.string(), z.object({ path: z.string(), head: z.string(), base: z.string() }));
+const CommitsSchema = z.record(z.string(), z.object({ path: z.string(), head: z.string(), base: z.string(), began: z.literal(true).optional() }));
 const HeadsSchema = z.record(z.string(), z.string());
 const PeopleSchema = z.array(z.string());
 const RuleSchema = z.object({ line: z.number().int(), pattern: z.string(), owners: z.array(z.string()) }).nullable();

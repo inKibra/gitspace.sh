@@ -18,7 +18,7 @@ import type { ProjectViewer } from './project-authority.js';
 import { projectRefusal } from './runtime-access.js';
 import { setCloudWorkspacePhase } from './cloud-workspace-lifecycle.js';
 import { phaseRefusal } from './turn-starters.js';
-import { fileOwners, heldFiles, reviewNeeds, reviewStanding, reviewSummary, type ReviewAsk, type ReviewChange, type ReviewFile, type ReviewNow, type ReviewOwnersFile, type ReviewPoint, type ReviewTeam } from './workspace-review.js';
+import { fileOwners, heldFiles, reviewNeeds, reviewStanding, reviewSummary, type ReviewAsk, type ReviewChange, type ReviewCommits, type ReviewFile, type ReviewNow, type ReviewOwnersFile, type ReviewPoint, type ReviewTeam } from './workspace-review.js';
 import type { SpaceAuthorityDO } from './space-authority.js';
 
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
@@ -51,9 +51,12 @@ export function reviewCloudProcedures(env: Env, userId: string, deviceId: string
   const compared = async (source: InspectorCloudContext, { version, heads }: ReviewNow): Promise<Pick<WorkspaceReview, 'changed' | 'problem'>> => {
     const repositories = Object.keys(heads);
     if (!repositories.length) return { changed: null, problem: 'Nothing is committed here yet' };
-    if (version && repositories.every((repoId) => version.repositories[repoId]?.head === heads[repoId])) return { changed: 0, problem: null };
-    try { return { changed: changedSince(version?.files ?? [], await cloudReviewChanges(env, userId, source, await reviewCommits(env, source, heads), version?.files ?? [])), problem: null }; }
-    catch (error) { return { changed: null, problem: message(error) }; }
+    const problem = (commits: ReviewCommits) => Object.values(commits).some(({ began }) => began) ? 'This branch can’t be compared with its base, so only what changed since this workspace began is shown' : null;
+    if (version && repositories.every((repoId) => version.repositories[repoId]?.head === heads[repoId])) return { changed: 0, problem: problem(version.repositories) };
+    try {
+      const commits = await reviewCommits(env, source, heads);
+      return { changed: changedSince(version?.files ?? [], await cloudReviewChanges(env, userId, source, commits, version?.files ?? [])), problem: problem(commits) };
+    } catch (error) { return { changed: null, problem: message(error) }; }
   };
 
   /** The team as CODEOWNERS and a review need it: only people who can open the project's workspaces are anybody here. */
@@ -110,7 +113,7 @@ export function reviewCloudProcedures(env: Env, userId: string, deviceId: string
       workspaceId: place.identity.workspaceId,
       version: version && {
         n: version.n, at: version.at, askedBy: named(version.by), fileCount: version.files.length,
-        repositories: Object.entries(version.repositories).map(([repoId, commits]) => ({ repoId, ...commits })),
+        repositories: Object.entries(version.repositories).map(([repoId, { path, head, base }]) => ({ repoId, path, head, base })),
         files: version.files.slice(0, REVIEW_FILES_SHOWN).map(({ path, status, additions, deletions }) => ({ path, status, additions, deletions })),
       },
       people: (summary?.people ?? []).map(({ principalId }) => {

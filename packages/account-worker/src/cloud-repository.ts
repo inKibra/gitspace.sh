@@ -147,24 +147,29 @@ function projectBaseOf(project: CloudProjectSummary, repo: WorkspaceRepository):
 }
 
 /** What `head` is compared with in `repo`, read from its workspace copy (`objects`) and its project copy: its merge base
- * with `branch`, or, for a branch that shares no commit with it, the commit the workspace began at (`began`). A branch
- * neither copy holds is an error naming the repository and the branch. */
+ * with `branch`, or the commit the workspace began at (`began`) where nothing leads to one: the branch has another root,
+ * or is older than what the cloud keeps of a branch's history (`ARTIFACTS_COPY_DEPTH`), so no computer has the rest
+ * either. A branch neither copy holds is an error naming the repository and the branch. */
 async function repositoryBase(env: Env, source: Pick<InspectorCloudContext, 'project' | 'workspace'>, repo: WorkspaceRepository, objects: GitObjects, head: string, branch: string): Promise<{ commit: string; began: boolean }> {
   const found = await comparedWith(env, objects, projectBaseOf(source.project, repo).repository, head, branch);
   if (found === null) {
     const named = branch === 'HEAD' ? 'The default branch' : `Base branch ${branch}`;
     throw new Error(`${named} of repository ${repo.repoId} at ${repo.path} is in neither this workspace's nor the project's cloud repository`);
   }
+  // Kept for these two commits, as nothing that arrives later changes it, unless commits are missing: those can arrive.
+  const unkept: { began?: string } = {};
   const compared = await objects.mergeBase(head, found.tip, async () => {
-    const comparison = await found.compare();
-    // Its whole history is here and meets the base nowhere: it has another root, and is compared with where it began.
-    if (!comparison.bases.length && !comparison.missing.length) {
-      const began = source.workspace.sourceCommit;
-      if (began && comparison.holds(began)) return `began ${began}`;
-      throw new Error(`This branch shares no commit with ${branch}, so there is nothing to compare it with`);
+    const comparison = await found.compare(), began = source.workspace.sourceCommit;
+    if (comparison.complete && comparison.bases[0]) return comparison.bases[0];
+    if (began && comparison.holds(began)) {
+      if (!comparison.missing.length) return `began ${began}`;
+      const repositories = [objects.repository];
+      if ((await compareCloudHistory(objects.history(), { head, repositories }, { head: began, repositories })).complete) unkept.began = began;
     }
-    if (!comparison.complete) throw new Error(`What changed since ${branch} can’t be shown yet: ${EARLIER_COMMITS_ELSEWHERE}`);
-    return comparison.bases[0]!;
+    throw new Error(comparison.missing.length ? `What changed since ${branch} can’t be shown yet: ${EARLIER_COMMITS_ELSEWHERE}` : `This branch shares no commit with ${branch}, so there is nothing to compare it with`);
+  }).catch((error: unknown) => {
+    if (unkept.began === undefined) throw error;
+    return `began ${unkept.began}`;
   });
   return { commit: compared.replace('began ', ''), began: compared.startsWith('began ') };
 }
@@ -291,7 +296,8 @@ export async function reviewCommits(env: Env, source: InspectorCloudContext, hea
   const list = workspaceRepositories(source.workspace), held = list.filter(repo => Object.hasOwn(heads, repo.repoId));
   return withObjects(env, held.map(repo => copiesOf(source, list, repo)), async objects => Object.fromEntries(await Promise.all(held.map(async (repo, index) => {
     const head = heads[repo.repoId]!;
-    return [repo.repoId, { path: repo.path, head, base: (await repositoryBase(env, source, repo, objects[index]!, head, projectBaseOf(source.project, repo).branch)).commit }] as const;
+    const { commit: base, began } = await repositoryBase(env, source, repo, objects[index]!, head, projectBaseOf(source.project, repo).branch);
+    return [repo.repoId, { path: repo.path, head, base, ...(began ? { began } : {}) }] as const;
   }))));
 }
 
