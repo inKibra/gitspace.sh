@@ -115,7 +115,8 @@ describe.skipIf(!possible || !required)('a project’s container engine', () => 
       'mount -t ext4 /dev/vda1 /mnt', 'mknod /run/disk b 253 0', 'mount -t devtmpfs none /run && ls /run/kmsg', 'echo x > /proc/sys/kernel/core_pattern', 'echo h > /proc/sysrq-trigger',
     ].join('; '));
     expect(output).not.toContain('prices of ledger');
-    expect(output).not.toMatch(/control\.sock|mayas-login|attempts\.sqlite|team-ssh-key|bun test/u);
+    // What is in the files, and the places `find` found; `cat` names the login too, to say that it isn't there.
+    expect(output).not.toMatch(/maya-login|^\/.*(?:control\.sock|mayas-login|attempts\.sqlite)|team-ssh-key|bun test/mu);
     expect(output).toMatch(/^dockerd$/mu);
     expect(output.match(/can't open|cannot access|No such file/gu)?.length).toBeGreaterThanOrEqual(2);
     expect(output).toMatch(/core_pattern: Permission denied/u);
