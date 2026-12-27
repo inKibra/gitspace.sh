@@ -36,7 +36,11 @@ async function fixture() {
     await Promise.race([release.promise, cancelled.promise]);
     return { exitCode: 0, output: `run ${runs}` };
   } };
-  const executor = new MachineExecutor({ ...tools, machineId: 'machine-a', journal, operations: { bash: (dispatch, local, signal) => runBashCommand(dispatch, local, signal, tools) } });
+  const order = { started: Promise.withResolvers<void>(), placed: Promise.withResolvers<void>() };
+  const executor = new MachineExecutor({ ...tools, machineId: 'machine-a', journal, operations: {
+    bash: (dispatch, local, signal) => runBashCommand(dispatch, local, signal, tools),
+    mcp_invoke: async () => { order.started.resolve(); await order.placed.promise; return [{ type: 'text', text: 'Order placed' }]; },
+  } });
   const dispatch = (attemptId: string, command: string, workspace = 'a') => JSON.stringify({
     version: 1, projectId: 'project-a', workspaceId: `workspace-${workspace}`, machineId: 'machine-a', attachmentId: `attachment-${workspace}`, generation: 1,
     conversationId: 'conversation-a', conversationKind: 'main', taskId: 'task-a', requestId: 'request-a', attemptId,
@@ -45,7 +49,7 @@ async function fixture() {
   const send = (body: string, signal?: AbortSignal) => executor.fetch(new Request('http://machine/runtime/execute', {
     method: 'POST', body, signal, headers: { 'x-gitspace-execution-signature': createHmac('sha256', Buffer.from(secret, 'base64url')).update(body).digest('base64url') },
   }));
-  return { send, dispatch, release, started: started.promise, runs: () => runs, journal };
+  return { send, dispatch, release, order, started: started.promise, runs: () => runs, journal, settle: (ms: number) => executor.settle(ms) };
 }
 
 test('a command sent again after its reply was lost runs once and answers with its result', async () => {
@@ -94,5 +98,30 @@ test("two workspaces' commands with the same attempt id both run and each replay
   expect(RuntimeToolResultSchema.parse(await second.json()).content).toEqual([{ type: 'text', text: 'Exit code: 0\nrun 2' }]);
   expect(RuntimeToolResultSchema.parse(await (await send(a)).json())).toEqual(first);
   expect(runs()).toBe(2);
+  journal.close();
+});
+
+test('before a stop, a call the next process could not pick up is waited for and a command is not', async () => {
+  const { send, dispatch, release, order, started, journal, settle } = await fixture();
+  const command = send(dispatch('attempt-command', 'make build'));
+  await started;
+  // Only the command runs: nothing to wait for.
+  await settle(60_000);
+  const call = send(JSON.stringify({ ...JSON.parse(dispatch('attempt-call', '')), tool: 'mcp_invoke', args: {} }));
+  await order.started.promise;
+  expect(journal.startedExecution('attachment-a', 'attempt-call')).toBeString();
+  const happened: string[] = [];
+  const waited = settle(60_000).then(() => { happened.push('stopped waiting'); });
+  // Given up on, a call that never ends holds no stop.
+  await settle(1);
+  happened.push('still running');
+  order.placed.resolve();
+  await waited;
+  expect(happened).toEqual(['still running', 'stopped waiting']);
+  // Its result is saved by then, in place of the record that it had started.
+  expect(journal.executionResult('attachment-a', 'attempt-call')?.result.status).toBe('completed');
+  expect(journal.startedExecution('attachment-a', 'attempt-call')).toBeNull();
+  release.resolve();
+  await Promise.all([command, call]);
   journal.close();
 });

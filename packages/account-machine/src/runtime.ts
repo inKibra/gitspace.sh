@@ -61,6 +61,9 @@ function signingKey(): Uint8Array {
   return key;
 }
 
+/** How long a stop waits for calls a next process can't pick up again, well inside the 120 s a replacement allows it. */
+const CALLS_SETTLE_MS = 20_000;
+
 export async function startMachineRuntime() {
   const processStartedAt = new Date().toISOString();
   const started = Date.now();
@@ -332,6 +335,7 @@ export async function startMachineRuntime() {
   /** Stops local work and pushes the machine's changes; the cloud store then holds everything a successor needs. */
   const prepareReplacement = async () => {
     preparingReplacement = true;
+    await executorRuntime?.executor.settle(CALLS_SETTLE_MS);
     while (activeRpcRequests > 0) await Bun.sleep(25);
     for (const spaceId of checkouts.list()) await terminals.stopOwned(spaceId);
     await projectCopies.stop();
@@ -469,6 +473,7 @@ export async function startMachineRuntime() {
     if (stopping) return;
     stopping = true;
     preparingReplacement = true;
+    await executorRuntime?.executor.settle(CALLS_SETTLE_MS);
     if (bootstrapProjectId) {
       await authority.appendProjectEvent({ eventId: crypto.randomUUID(), projectId: bootstrapProjectId,
         scope: 'code',

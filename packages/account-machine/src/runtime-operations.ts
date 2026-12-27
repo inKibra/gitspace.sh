@@ -113,13 +113,13 @@ export function machineOperationalTools(options: { environments: Pick<WorkspaceE
       const result = await cacheServiceOperation(options.services, local, args);
       return [{ type: 'text', text: JSON.stringify(result) }];
     },
-    bash: async (dispatch, local, signal) => {
+    bash: async (dispatch, local, signal, call) => {
       const args = z.union([
         RuntimeBashCommandArgumentsSchema,
         z.object({ op: z.enum(['logs', 'cancel']), attemptId: z.string().min(1), lines: z.number().int().positive().max(10_000).optional(), head: z.boolean().optional(), cursor: z.number().int().nonnegative().optional() }).strict(),
       ]).parse(dispatch.args);
       if ('command' in args) return runBashCommand(dispatch, local, signal, {
-        runCommand: runSupervisorCommand, environmentRevision: options.environmentRevision,
+        runCommand: command => runSupervisorCommand({ ...command, call }), environmentRevision: options.environmentRevision,
         environment: async checkout => {
           // Sent with `github`, git asks only the attempt's helper, even when the account answered no token now.
           const github = dispatch.github ? await options.github.attempt(local.attachment, dispatch.attemptId) : null;
@@ -140,7 +140,7 @@ export function machineOperationalTools(options: { environments: Pick<WorkspaceE
         : await client.request({ op: 'logs', name, lines: args.lines, head: args.head, cursor: args.cursor }, signal);
       return [{ type: 'text', text: JSON.stringify(result, (_key, child: unknown) => typeof child === 'string' ? redactKnown(child, delivered) : child) }];
     },
-    script: (dispatch, local, signal) => runApprovedScript(dispatch, local, signal, { runCommand: runSupervisorCommand, environmentRevision: options.environmentRevision, secrets: options.scriptSecrets, prompts: options.scriptPrompts, delivered }),
+    script: (dispatch, local, signal, call) => runApprovedScript(dispatch, local, signal, { runCommand: command => runSupervisorCommand({ ...command, call }), environmentRevision: options.environmentRevision, secrets: options.scriptSecrets, prompts: options.scriptPrompts, delivered, pickedUp: call?.resume }),
     proc: machineProcessOperation(options),
   };
 }

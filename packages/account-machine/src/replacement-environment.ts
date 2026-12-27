@@ -311,7 +311,10 @@ class MachineHost implements MachineReplacementHost {
             error: { name: error instanceof Error ? error.name : 'UnknownError', message: error instanceof Error ? error.message : String(error) },
             durationMs: Math.round(performance.now() - started),
           }));
-          throw error;
+          // In the relay's words, so whoever sent it reads a lost connection, not a refusal. Only a connection that was
+          // never made carried nothing.
+          if (error instanceof Error && 'code' in error && error.code === 'ConnectionRefused') return new Response('GitSpace environment is not running', { status: 503 });
+          return Response.json({ error: { code: 'TUNNEL_TRANSPORT_FAILED', message: 'GitSpace on this machine stopped before it answered' } }, { status: 502 });
         }
       },
     });

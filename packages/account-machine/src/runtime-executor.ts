@@ -808,9 +808,10 @@ export async function createMachineExecutor(options: {
     operations: {
       ...options.operations,
       ...(options.operations?.bash ? {
-        bash: async (dispatch, local, signal) => {
+        bash: async (dispatch, local, signal, call) => {
           const isCommand = typeof dispatch.args === 'object' && dispatch.args !== null && !Array.isArray(dispatch.args) && 'command' in dispatch.args;
-          if (isCommand) {
+          // A command picked up again is running: its checkout is not changed under it.
+          if (isCommand && !call?.resume) {
             // Pre-bash fence (cloud-machine-sync.qnt Fix 1): materialize dispatch.snapshot (or drain pending_install)
             // before mutating disk so bash never runs on a stale checkout behind a cloud write/edit. A version the
             // checkout refused is not tried again before each command.
@@ -820,7 +821,8 @@ export async function createMachineExecutor(options: {
               await reconcile(local, dispatch.snapshot, AbortSignal.any([signal, timeoutSignal(15_000, 'Pre-bash sync timed out')]), target, true).catch(fenceFailed(key, '[runtime-bash-presync]'));
             }
           }
-          const content = await options.operations!.bash!(dispatch, local, signal);
+          const content = await options.operations!.bash!(dispatch, local, signal, call);
+          if (isCommand) call?.finished(content);
           if (isCommand && !signal.aborted && !stopping.signal.aborted) {
             // Post-bash capture fence (cloud-machine-sync.qnt Fix 2): flush local bash mutations immediately before
             // returning the tool result so the agent's next cloud write/edit builds on top of them cleanly.

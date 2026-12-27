@@ -30,8 +30,10 @@ export function extraRepoId(local: LocalAttachment, target: Pick<CheckoutReposit
 }
 const RowSchema = z.object({ payload: z.string() });
 
-/** The machine's local checkouts (one row per attachment), staged AST proposals, and the results of commands finished
- * in the last day, so a reply lost with the relay connection can be answered again. */
+/** How long the record of a call that started and left no result is kept: far longer than the cloud asks for one. */
+const STARTED_KEPT_MS = 7 * 24 * 60 * 60 * 1000;
+/** The machine's local checkouts (one row per attachment), staged AST proposals, the calls that have started, and the
+ * results of those finished in the last day, so a call sent again is answered and never made twice. */
 export class ExecutorJournal {
   private readonly database: Database;
   constructor(path: string, options: { readonly?: boolean } = {}) {
@@ -42,6 +44,8 @@ export class ExecutorJournal {
     // the attempt alone, one workspace's command refused another's with the same id. Old rows are 24-hour replay records.
     if (!this.database.query('PRAGMA table_info(executor_results)').all().some(column => z.object({ name: z.string() }).parse(column).name === 'attachment_id')) this.database.exec('DROP TABLE IF EXISTS executor_results');
     this.database.exec('CREATE TABLE IF NOT EXISTS executor_results(attachment_id TEXT NOT NULL, attempt_id TEXT NOT NULL, fingerprint TEXT NOT NULL, result TEXT NOT NULL, completed_at INTEGER NOT NULL, PRIMARY KEY(attachment_id, attempt_id))');
+    // Older releases don't know this table and leave it alone.
+    this.database.exec('CREATE TABLE IF NOT EXISTS executor_started(attachment_id TEXT NOT NULL, attempt_id TEXT NOT NULL, fingerprint TEXT NOT NULL, started_at INTEGER NOT NULL, PRIMARY KEY(attachment_id, attempt_id))');
     // Rows from the old attachment lifecycle: lost/draining become detached and an old-shape cache observation is
     // dropped (the next heartbeat sends a new one). A row that still does not parse is removed; the cloud reassigns it.
     const OldRowSchema = z.object({ id: z.string(), payload: z.string() });
@@ -78,6 +82,7 @@ export class ExecutorJournal {
   removeAttachment(id: string): void {
     this.database.query('DELETE FROM executor_attachments WHERE id=?').run(id);
     this.database.query('DELETE FROM executor_results WHERE attachment_id=?').run(id);
+    this.database.query('DELETE FROM executor_started WHERE attachment_id=?').run(id);
   }
   proposal(id: string): unknown | null {
     const row = this.database.query('SELECT payload FROM executor_proposals WHERE id=?').get(id);
@@ -91,10 +96,24 @@ export class ExecutorJournal {
     const { fingerprint, result } = z.object({ fingerprint: z.string(), result: z.string() }).parse(row);
     return { fingerprint, result: RuntimeToolResultSchema.parse(JSON.parse(result)) };
   }
+  /** Records that a call's effect begins now. A process that ends before the result is saved leaves the record. */
+  startExecution(attachmentId: string, attemptId: string, fingerprint: string): void {
+    const now = Date.now();
+    this.database.query('DELETE FROM executor_started WHERE started_at < ?').run(now - STARTED_KEPT_MS);
+    this.database.query('INSERT OR REPLACE INTO executor_started(attachment_id, attempt_id, fingerprint, started_at) VALUES (?, ?, ?, ?)').run(attachmentId, attemptId, fingerprint, now);
+  }
+  /** The fingerprint of the dispatch that started a call without a saved result, null when none did. */
+  startedExecution(attachmentId: string, attemptId: string): string | null {
+    const row = this.database.query('SELECT fingerprint FROM executor_started WHERE attachment_id = ? AND attempt_id = ?').get(attachmentId, attemptId);
+    return row === null ? null : z.object({ fingerprint: z.string() }).parse(row).fingerprint;
+  }
   saveExecutionResult(attachmentId: string, attemptId: string, fingerprint: string, result: RuntimeToolResult): void {
     const now = Date.now();
-    this.database.query('DELETE FROM executor_results WHERE completed_at < ?').run(now - 24 * 60 * 60 * 1000);
-    this.database.query('INSERT OR REPLACE INTO executor_results(attachment_id, attempt_id, fingerprint, result, completed_at) VALUES (?, ?, ?, ?, ?)').run(attachmentId, attemptId, fingerprint, JSON.stringify(result), now);
+    this.database.transaction(() => {
+      this.database.query('DELETE FROM executor_results WHERE completed_at < ?').run(now - 24 * 60 * 60 * 1000);
+      this.database.query('INSERT OR REPLACE INTO executor_results(attachment_id, attempt_id, fingerprint, result, completed_at) VALUES (?, ?, ?, ?, ?)').run(attachmentId, attemptId, fingerprint, JSON.stringify(result), now);
+      this.database.query('DELETE FROM executor_started WHERE attachment_id = ? AND attempt_id = ?').run(attachmentId, attemptId);
+    })();
   }
   close(): void { this.database.close(); }
 }
