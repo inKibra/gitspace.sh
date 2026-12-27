@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterEach, describe, expect, it, spyOn } from 'bun:test';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -976,6 +976,20 @@ describe('Git intermediate checkpoint', () => {
     const { source } = fixture();
     await expect(createGitIntermediateCheckpoint({ repositoryPath: source, spaceId: 'space-a', revision: 1, portableUntrackedPaths: ['secret.env'] })).rejects.toThrow('ignored');
     await expect(createGitIntermediateCheckpoint({ repositoryPath: source, spaceId: 'space-a', revision: 2, portableUntrackedPaths: ['../outside'] })).rejects.toThrow('outside');
+  });
+
+  it('sends many files nobody has committed with as few git processes as one', async () => {
+    const capturing = async (files: number) => {
+      const { source } = fixture();
+      for (let file = 0; file < files; file++) writeFileSync(join(source, `:recipe ${file}.txt`), `recipe ${file}\n`);
+      const processes = spyOn(Bun, 'spawn');
+      try {
+        const checkpoint = await createGitIntermediateCheckpoint({ repositoryPath: source, spaceId: 'many', revision: 1 });
+        expect(git(source, 'ls-tree', '-r', '--name-only', checkpoint.worktreeCommit).split('\n').filter(path => path.includes('recipe'))).toHaveLength(files);
+        return processes.mock.calls.length;
+      } finally { processes.mockRestore(); }
+    };
+    expect(await capturing(60)).toBe(await capturing(1));
   });
 
   it('skips vanished untracked portable paths instead of failing git add', async () => {

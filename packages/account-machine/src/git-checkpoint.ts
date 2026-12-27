@@ -7,7 +7,6 @@ import { RuntimeGitCheckpointSchema } from '@gitspace/protocol-runtime';
 import { captureGitLfs, checkoutGitLfs, gitLfsHeldHere, gitLfsRestoreReceipt, gitLfsWorktreeTree, hydrateGitLfs, joinedGitLfs, restoredGitLfsPaths, type MachineGitLfs, type MachineGitLfsPublication } from './git-lfs.js';
 import { gitWorktreeClock, gitWorktreeDelay, type GitWorktreeClock } from './git-worktree-watch.js';
 import { anchorCheckpoint, artifactsPublicationRejection } from './artifacts-git-remote.js';
-import { hardenedGitEnvironment } from './git-hardening.js';
 import { checkIgnore, GitCheckpointError, runGit } from './git-command.js';
 import { hiddenHere, holdExposedFiles, settleWaitingFiles, staysOnDisk, waitingFiles, waitingListing } from './git-waiting-files.js';
 
@@ -158,11 +157,9 @@ export async function createGitIntermediateCheckpoint(input: {
     const waiting = input.portableUntrackedPaths ? null : await waitingListing(input.repositoryPath);
     const discovered = input.portableUntrackedPaths ?? (await runGit(input.repositoryPath, ['ls-files', '--others', '--exclude-standard', withoutKept, ...waiting?.exclude ?? [], '-z'], { raw: true, signal })).stdout.split('\0').filter(path => path && !waiting?.holds(path));
     const portablePaths = [...new Set(discovered.map((path) => portablePath(input.repositoryPath, path)))].sort();
-    for (const path of portablePaths) {
-      signal?.throwIfAborted();
-      const ignored = Bun.spawn(['git', 'check-ignore', '-q', '--', path], { cwd: input.repositoryPath, env: hardenedGitEnvironment(Bun.env), stdout: 'ignore', stderr: 'ignore' });
-      if (await ignored.exited === 0) throw new GitCheckpointError('portable path', `${path} is ignored and may contain machine-local or secret state`);
-    }
+    // One question for all of them: a workspace can hold thousands of files nobody has committed.
+    const [ignored] = await checkIgnore(input.repositoryPath, portablePaths, { signal });
+    if (ignored) throw new GitCheckpointError('portable path', `${ignored} is ignored and may contain machine-local or secret state`);
     const existingPaths = async (paths: string[]): Promise<string[]> => {
       const kept: string[] = [];
       for (const path of paths) {
