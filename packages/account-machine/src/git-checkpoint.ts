@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { sameGitLfsSnapshot, spaceGitCheckpointRef, spaceGitSnapshotRef, type GitLfsHeldBack, type SpaceCheckpointManifest } from '@gitspace/protocol-workspace';
 import { z } from 'zod';
 import { RuntimeGitCheckpointSchema } from '@gitspace/protocol-runtime';
-import { captureGitLfs, checkoutGitLfs, gitLfsHeldHere, gitLfsRestoreReceipt, gitLfsWorktreeTree, hydrateGitLfs, joinedGitLfs, restoredGitLfsPaths, type MachineGitLfs, type MachineGitLfsPublication } from './git-lfs.js';
+import { captureGitLfs, checkoutGitLfs, gitLfsHeldHere, gitLfsHeldOf, gitLfsRestoreReceipt, gitLfsWorktreeTree, hydrateGitLfs, joinedGitLfs, noteInstalledGitLfs, restoredGitLfsPaths, restoreLeftOutGitLfs, type MachineGitLfs, type MachineGitLfsPublication } from './git-lfs.js';
 import { gitWorktreeClock, gitWorktreeDelay, type GitWorktreeClock } from './git-worktree-watch.js';
 import { anchorCheckpoint, artifactsPublicationRejection } from './artifacts-git-remote.js';
 import { checkIgnore, GitCheckpointError, runGit } from './git-command.js';
@@ -587,7 +587,7 @@ export async function applyGitCacheCheckpoint(input: {
   const unchanged = sameGitState(previous, checkpoint);
   if (!unchanged) await hydrateGitLfs(repositoryPath, [previous.worktreeCommit], previous.lfs, input.lfs, signal);
   await hydrateGitLfs(repositoryPath, [checkpoint.worktreeCommit], checkpoint.lfs, input.lfs, signal);
-  const protectedPaths = [...new Set([...(previous.lfs?.heldBack ?? []), ...(checkpoint.lfs?.heldBack ?? [])].map(item => item.path))];
+  const protectedPaths = await gitLfsHeldOf(repositoryPath, previous.worktreeCommit, [...new Set([...(previous.lfs?.heldBack ?? []), ...(checkpoint.lfs?.heldBack ?? [])].map(item => item.path))], signal);
   if (unchanged) {
     const holding = await holdExposedFiles(repositoryPath, [checkpoint.worktreeCommit], signal);
     await checkoutGitLfs(repositoryPath, checkpoint.worktreeCommit, protectedPaths, signal);
@@ -662,6 +662,7 @@ export async function applyGitCacheCheckpoint(input: {
     }
   }
   await checkoutGitLfs(repositoryPath, checkpoint.worktreeCommit, protectedPaths, signal);
+  await noteInstalledGitLfs(repositoryPath, previous.worktreeCommit, checkpoint.worktreeCommit, protectedPaths, signal);
   await holding.done();
 }
 
@@ -821,6 +822,8 @@ export class IncrementalGitSnapshots {
         const versionOnly = committed ? await this.onlyInVersion(committed) : [];
         let stable = await readGitCheckpointInputStamp(this.options.repositoryPath, versionOnly);
         if (committed && this.unchanged?.worktreeCommit === committed.worktreeCommit && this.unchanged.stamp === stable) return committed;
+        // A large file an earlier release left out here is nobody's deletion.
+        if (committed?.lfs?.objects.length && (await restoreLeftOutGitLfs(this.options.repositoryPath, committed.worktreeCommit, this.options.signal)).length) continue;
         if (this.options.settleWindowMs !== undefined && !immediate) {
           for (let rounds = 1; ; rounds++) {
             await gitWorktreeDelay(this.options.clock ?? gitWorktreeClock, this.options.settleWindowMs, this.options.signal);

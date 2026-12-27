@@ -840,7 +840,7 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
         return attachment;
       };
       const attachment = authorize();
-      const checkpoint = await cloudFiles.commitMachine(input.checkpoint, input.previousWorktreeCommit, attachment.machineId, authorize, input.repoId, save);
+      const checkpoint = await cloudFiles.commitMachine(input.checkpoint, input.previousWorktreeCommit, attachment.machineId, authorize, input.repoId, save, input.takesLargeFiles);
       await cloudFiles.flushRetention();
       await options.storage.sync();
       publish(); await line; save?.mark('publish');
