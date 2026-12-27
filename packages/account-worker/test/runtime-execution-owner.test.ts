@@ -8,7 +8,7 @@ import { PROCESS_CONTROL_UNADMITTED, RuntimeAttachmentSchema, RuntimeGitCheckpoi
 import { credentialProtocolBase64 } from '@gitspace/protocol';
 import { ArtifactsCodeStore, createToolResultStore, createWorkspaceRuntime, type WorkspaceRuntime, type WorkspaceRuntimeOptions } from '@gitspace/runtime-workspace-do';
 import { z } from 'zod';
-import { createRuntimeServices, savedToolDispatch, toolDispatchOver } from '../src/runtime-services.js';
+import { ASKING_A_PERSON, createRuntimeServices, savedToolDispatch, toolDispatchOver } from '../src/runtime-services.js';
 import { spaceContextName } from '../src/account-objects.js';
 import type { WorkspaceEnvironment } from '../src/space-environment.js';
 import { InspectorCloudArtifacts, readInspectorContext } from '../src/account-inspector-data.js';
@@ -214,6 +214,8 @@ test('every agent carries the gitspace-ui brief and lists the skill, never the w
           expect(carried).toContain('read skill://gitspace-ui');
           expect(carried).toContain(`- gitspace-ui: ${UI_SKILL_DESCRIPTION} (read skill://gitspace-ui)`);
           expect(carried).not.toContain(prompt);
+          // Main agents are told when to ask a person with a card; a subagent's answer goes to its parent.
+          expect(carried.includes(ASKING_A_PERSON)).toBe(conversation === String(root.id));
         }
         const before = (await skills.list()).find(skill => skill.id === 'gitspace-ui');
         if (!before) throw new Error('gitspace-ui is not an account skill');
