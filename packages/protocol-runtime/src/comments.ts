@@ -137,12 +137,21 @@ function areaPlace({ area, page, seconds }: Extract<CommentTarget, { kind: 'area
   ].join(', ');
 }
 
+/** Where in a drive file a comment is, as its line says it after the file; '' where the quote says enough. */
+function filePlace(target: CommentTarget): string {
+  switch (target.kind) {
+    case 'area': return `, ${areaPlace(target)}`;
+    case 'item': return `, ${target.label}`;
+    default: return '';
+  }
+}
+
 /** The message a send delivers with staged comments: the person's text, then each comment's line and data. A drive
- * file's comment line names the file, an area's says where it is, and one from somebody else says from whom. */
+ * file's comment line names the file and the place in it, and one from somebody else says from whom. */
 export function commentsMessage(text: string, comments: readonly SentComment[]): string {
   const lines = comments.map(({ id, note, by, anchor }) => {
     const { document, target, quote } = anchor;
-    const where = `${document.kind === 'drive' ? ` in ${document.path}` : ''}${target.kind === 'area' ? `, ${areaPlace(target)}` : ''}${by === undefined ? '' : `, from ${commentExcerpt(by, 80)}`}`;
+    const where = `${document.kind === 'drive' ? ` in ${document.path}${filePlace(target)}` : ''}${by === undefined ? '' : `, from ${commentExcerpt(by, 80)}`}`;
     return `Comment on “${commentExcerpt(quote, 80)}”${where}: ${commentExcerpt(note, 160)}\n~~~json\n${JSON.stringify({ comment: { id, note, ...(by === undefined ? {} : { by }), anchor } }, null, 2)}\n~~~`;
   });
   return [text.trim(), lines.join('\n')].filter(Boolean).join('\n\n');

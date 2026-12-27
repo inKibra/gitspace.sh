@@ -1,21 +1,24 @@
-// Comments on a picture or a page: where they are on it, and their words beside it (under it where it is narrow). A
-// click marks a point and a drag an area, in parts of the whole picture, so a mark stays put however it is zoomed,
-// scrolled or sized. The comments are those of the workspace (comments/CommentLayer.tsx), on one version of one file.
+// Comments on places of a file: where they are on it, and their words beside it (under it where it is narrow). On a
+// picture or a page a click marks a point and a drag an area, in parts of the whole, so a mark stays put however it is
+// zoomed, scrolled or sized; a table's cells are marked in item-marks.tsx. The comments are those of the workspace
+// (comments/CommentLayer.tsx), on one version of one file.
 import { Button, Tooltip, useTouchPrimary } from '@gitspace/ui';
-import type { CommentAnchor, CommentTarget } from '@gitspace/protocol-runtime/comments';
+import { COMMENT_QUOTE_MAX, commentExcerpt, type CommentAnchor, type CommentTarget } from '@gitspace/protocol-runtime/comments';
 import { Annotation, X } from '@untitledui/icons';
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react';
-import { CommentEditorHost, NoteEditor } from '../comments/CommentLayer.js';
+import { anchorLabel, CommentEditorHost, NoteEditor } from '../comments/CommentLayer.js';
 import { CommentCards, useAuthor } from '../comments/CommentMargin.js';
 import { CommentLayer, type CommentNote } from '../comments/context.js';
 import { usePaneActive } from '../pane.js';
+import { DRIVE_ENTITY } from '../comments/document-notes.js';
 import { MarkZoom } from './mark-zoom.js';
 import { placedNotes, type MarkedFile } from './small-marks.js';
 
 export type Area = Extract<CommentTarget, { kind: 'area' }>['area'];
-/** What a picture or page knows of a place marked on it: the words under it, the width a page was laid out at, and a
- * JPEG of what is around it. */
-export interface MarkedPlace { area: Area; quote: string; layout?: number; cutout?(): Promise<Blob | null> }
+/** What a comment can be put on in what is drawn: a place of a picture or page, a table's cells. */
+export type Takes = 'places' | 'cells';
+/** A place marked, the words there, and of a picture a JPEG of what is around it. */
+export interface MarkedPlace { target: CommentTarget; quote: string; cutout?(): Promise<Blob | null> }
 
 export interface Marks {
   /** The version shown. */
@@ -40,14 +43,14 @@ export interface Marks {
   /** The comment looked at. */
   active: string | null;
   onActive(id: string | null): void;
-  /** Whether something that takes marks is drawn. */
-  ready: boolean;
-  onReady(ready: boolean): void;
+  /** What is drawn takes these; null while nothing drawn takes marks. */
+  ready: Takes | null;
+  onReady(takes: Takes | null): void;
   /** Opens the version a comment is on; null where the version shown is itself an earlier one. */
   onShowVersion: ((hash: string) => void) | null;
 }
 
-const MarksContext = createContext<Marks | null>(null);
+export const MarksContext = createContext<Marks | null>(null);
 
 /** What a file's comments need: its version shown, the comment a link opened it for, how a picture's cut-out is kept
  * (answers with its address), and how to open another version of it. */
@@ -74,7 +77,7 @@ export function useMarks({ file, focus, commenting = null, saveCutout, onShowVer
   const [draft, setDraft] = useState<Marks['draft']>(null);
   const [words, setWords] = useState('');
   const [chosen, setChosen] = useState<string | null>(null);
-  const [ready, setReady] = useState(false);
+  const [ready, setReady] = useState<Takes | null>(null);
   // A comment a link named can be read after the file is: it is looked at once it is there, until another is chosen.
   const [wanted, setWanted] = useState<string | null>(null);
   useEffect(() => {
@@ -88,7 +91,7 @@ export function useMarks({ file, focus, commenting = null, saveCutout, onShowVer
   // An earlier version shows its own comments only.
   const elsewhere = useMemo(() => onShowVersion ? placed.filter((note) => !here.includes(note)) : [], [placed, here, onShowVersion !== null]);
   // Once what was opened to be commented on is drawn, its place can be marked.
-  useEffect(() => { if (commenting !== null && ready) { setPlacing(true); setShown(true); } }, [commenting, ready]);
+  useEffect(() => { if (commenting !== null && ready !== null) { setPlacing(true); setShown(true); } }, [commenting, ready !== null]);
   const busy = placing || draft !== null;
   useEffect(() => {
     if (!busy || !onScreen) return;
@@ -113,12 +116,11 @@ export function useMarks({ file, focus, commenting = null, saveCutout, onShowVer
     onWords: setWords,
     save: async (note) => {
       if (!draft) return;
-      const { area, quote, layout, on } = draft;
+      const { target, quote, on } = draft;
       // The comment goes without its cut-out when there is none or it can't be kept.
       const picture = await draft.cutout?.().catch(() => null);
       const cutout = picture && saveCutout ? await saveCutout(picture).catch(() => null) : null;
-      await layer.stage({ row: 'drive', document: { kind: 'drive', ...on } },
-        { kind: 'area', block: 'drive', area, ...(layout === undefined ? {} : { layout }), ...(cutout ? { cutout } : {}) }, quote, note);
+      await layer.stage({ row: DRIVE_ENTITY, document: { kind: 'drive', ...on } }, target.kind === 'area' && cutout ? { ...target, cutout } : target, commentExcerpt(quote, COMMENT_QUOTE_MAX), note);
       begin(null);
     },
     active: chosen ?? placed.find(({ anchor }) => JSON.stringify(anchor) === wanted)?.id ?? null,
@@ -141,12 +143,16 @@ export function MarkControls({ marks }: { marks: Marks }) {
   </>;
 }
 
-/** The thing itself with the words of its comments beside it, or under it where the viewer is narrow. */
-export function Marked({ marks, what, children }: { marks: Marks; what: 'picture' | 'page'; children: ReactNode }) {
+/** How a place is marked, after "Click" or "Tap". */
+const HOW: Record<Takes, string> = { places: 'a place, or drag over an area.', cells: 'a cell, a row’s number or a column’s name.' };
+
+/** The thing itself with the words of its comments beside it, or under it where the viewer is narrow. `what`: what people
+ * call it. */
+export function Marked({ marks, what, children }: { marks: Marks; what: string; children: ReactNode }) {
   const touch = useTouchPrimary();
   const [host, setHost] = useState<HTMLElement | null>(null);
   const list = useRef<HTMLElement>(null);
-  const { here, elsewhere, active, draft, placing, onShowVersion, open } = marks;
+  const { here, elsewhere, active, draft, placing, ready, onShowVersion, open } = marks;
   const count = here.length + elsewhere.length;
   useEffect(() => {
     if (open && active !== null) list.current?.querySelector(`[data-comment-id="${CSS.escape(active)}"]`)?.scrollIntoView({ block: 'nearest' });
@@ -154,13 +160,17 @@ export function Marked({ marks, what, children }: { marks: Marks; what: 'picture
   return <MarksContext.Provider value={marks}><div className="flex min-h-0 min-w-0 flex-1 flex-col @min-[640px]:flex-row">
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">{children}</div>
     {open ? <aside ref={list} aria-label="Comments" className="flex max-h-[45%] shrink-0 flex-col gap-3 overflow-y-auto overscroll-contain border-t border-border bg-background p-3 @min-[640px]:max-h-none @min-[640px]:w-72 @min-[640px]:border-l @min-[640px]:border-t-0">
-      {placing ? <div className="flex flex-col items-start gap-2">
-        <span className="flex w-full items-start gap-2"><p className="min-w-0 flex-1 text-caption text-foreground">{touch ? 'Tap' : 'Click'} a place, or drag over an area.</p>
+      {placing && ready ? <div className="flex flex-col items-start gap-2">
+        <span className="flex w-full items-start gap-2"><p className="min-w-0 flex-1 text-caption text-foreground">{touch ? 'Tap' : 'Click'} {HOW[ready]}</p>
           <Button variant="ghost" size="icon-compact" type="button" aria-label="Stop commenting" onClick={() => marks.onPlacing(false)}><X width={14} height={14} strokeWidth={1.5} /></Button></span>
-        <Button variant="secondary" size="compact" type="button" onClick={() => marks.onDraft({ area: { x: 0, y: 0, w: 1, h: 1 }, quote: `The whole ${what}` })}>The whole {what}</Button>
+        <Button variant="secondary" size="compact" type="button" onClick={() => marks.onDraft({
+          target: ready === 'places' ? { kind: 'area', block: DRIVE_ENTITY, area: { x: 0, y: 0, w: 1, h: 1 } } : { kind: 'entity', ref: DRIVE_ENTITY },
+          quote: `The whole ${what}`,
+        })}>The whole {what}</Button>
       </div> : null}
       <div ref={setHost} className={draft ? '' : 'hidden'} />
-      {draft && host ? <CommentEditorHost.Provider value={host}><NoteEditor key={JSON.stringify(draft.area)} label={`${draft.on.hash === marks.hash ? 'this' : 'an earlier version of this'} ${what}`} quote={draft.quote} at={null}
+      {draft && host ? <CommentEditorHost.Provider value={host}><NoteEditor key={JSON.stringify(draft.target)} quote={draft.quote} at={null}
+        label={draft.on.hash !== marks.hash ? `an earlier version of this ${what}` : draft.target.kind === 'area' || draft.target.kind === 'entity' ? `this ${what}` : anchorLabel({ document: { kind: 'drive', ...draft.on }, target: draft.target, quote: draft.quote })}
         words={marks.words} onWords={marks.onWords} onSave={marks.save} onCancel={() => marks.onDraft(null)} /></CommentEditorHost.Provider> : null}
       {marks.shown && here.length ? <CommentCards notes={here} active={active} onActive={marks.onActive} /> : null}
       {marks.shown && elsewhere.length ? <section aria-label="On another version" className="flex flex-col gap-2">
@@ -178,17 +188,13 @@ export function Marked({ marks, what, children }: { marks: Marks; what: 'picture
 const POINT_SLOP = 6;
 const part = (value: number): number => Math.round(Math.min(1, Math.max(0, value)) * 10_000) / 10_000;
 
-/** One comment's mark: the initial of who wrote it, on its point or at the corner of its area. */
-function Mark({ note, author, active, zoom, onActive }: { note: CommentNote; author: string; active: boolean; zoom: number; onActive(): void }) {
+/** The button of one comment: the initial of who wrote it, full while open, hollow once answered. */
+export function MarkButton({ note, author, active, onActive }: { note: CommentNote; author: string; active: boolean; onActive(id: string): void }) {
   const who = useAuthor(note, author);
-  const { target } = note.anchor;
-  if (target.kind !== 'area') return null;
   const answered = note.replies.length > 0;
-  return <Place area={target.area} zoom={zoom} active={active}>
-    <button type="button" data-mark={note.id} aria-label={`${who}: ${note.note ?? note.anchor.quote}${answered ? ' · answered' : ''}`} aria-current={active}
-      onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); onActive(); }}
-      className={`pointer-events-auto flex size-6 cursor-pointer items-center justify-center rounded-full border-2 text-[11px] font-semibold shadow-surface-2 outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--focus-ring,#6B97FF)] ${answered ? 'border-orange-600 bg-white text-orange-700' : 'border-white bg-orange-600 text-white'} ${active ? 'ring-2 ring-orange-600' : ''}`}>{who.trim().slice(0, 1).toUpperCase() || '?'}</button>
-  </Place>;
+  return <button type="button" data-mark={note.id} aria-label={`${who}: ${note.note ?? note.anchor.quote}${answered ? ' · answered' : ''}`} aria-current={active}
+    onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); onActive(note.id); }}
+    className={`pointer-events-auto inline-flex size-6 cursor-pointer items-center justify-center rounded-full border-2 text-[11px] font-semibold shadow-surface-2 outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--focus-ring,#6B97FF)] ${answered ? 'border-orange-600 bg-white text-orange-700' : 'border-white bg-orange-600 text-white'} ${active ? 'ring-2 ring-orange-600' : ''}`}>{who.trim().slice(0, 1).toUpperCase() || '?'}</button>;
 }
 
 /** Something at a place: on its point, or inside the corner of its outlined area. */
@@ -214,7 +220,7 @@ export function MarkOverlay({ layout, describe, onWheel }: { layout?: number; de
   const start = useRef<{ x: number; y: number; id: number } | null>(null);
   const [drawing, setDrawing] = useState<Area | null>(null);
   const onReady = marks?.onReady;
-  useEffect(() => { onReady?.(true); return () => onReady?.(false); }, [onReady]);
+  useEffect(() => { onReady?.('places'); return () => onReady?.(null); }, [onReady]);
   if (!marks) return null;
   const { placing, draft, active } = marks;
   const areaTo = (event: PointerEvent): Area => {
@@ -227,7 +233,7 @@ export function MarkOverlay({ layout, describe, onWheel }: { layout?: number; de
     return { x, y, w: part((Math.max(from.x, event.clientX) - rect.left) / rect.width - x), h: part((Math.max(from.y, event.clientY) - rect.top) / rect.height - y) };
   };
   const isLaidOut = (made: number | undefined): boolean => made === undefined || layout === undefined || made === layout;
-  const drafted = draft && draft.on.hash === marks.hash && isLaidOut(draft.layout) ? draft.area : null;
+  const drafted = draft?.target.kind === 'area' && draft.on.hash === marks.hash && isLaidOut(draft.target.layout) ? draft.target.area : null;
   return <div ref={box} data-mark-overlay={placing ? 'placing' : ''} className={`absolute inset-0 ${placing ? 'pointer-events-auto cursor-crosshair touch-none' : 'pointer-events-none'}`}
     onWheel={onWheel ? (event) => onWheel(event.deltaX, event.deltaY) : undefined}
     onPointerDown={placing ? (event) => {
@@ -245,8 +251,11 @@ export function MarkOverlay({ layout, describe, onWheel }: { layout?: number; de
       start.current = null;
       void describe(area).then((place) => { setDrawing(null); marks.onDraft(place); });
     }}>
-    {marks.shown ? marks.here.filter(({ anchor: { target } }) => target.kind === 'area' && isLaidOut(target.layout))
-      .map((note) => <Mark key={note.id} note={note} author={author} active={note.id === active} zoom={zoom} onActive={() => marks.onActive(note.id)} />) : null}
+    {marks.shown ? marks.here.map((note) => {
+      const { target } = note.anchor;
+      if (target.kind !== 'area' || !isLaidOut(target.layout)) return null;
+      return <Place key={note.id} area={target.area} zoom={zoom} active={note.id === active}><MarkButton note={note} author={author} active={note.id === active} onActive={marks.onActive} /></Place>;
+    }) : null}
     {drawing ?? drafted ? <Place area={drawing ?? drafted ?? { x: 0, y: 0, w: 0, h: 0 }} zoom={zoom} active><span aria-hidden className="block size-4 rounded-full border-2 border-white bg-orange-600 shadow-surface-2" /></Place> : null}
   </div>;
 }

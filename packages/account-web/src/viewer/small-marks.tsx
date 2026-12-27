@@ -6,11 +6,11 @@ import { CommentLayer, type CommentLayerValue, type CommentNote } from '../comme
 /** The version of a file that is shown: its address in the drive and its content hash. */
 export interface MarkedFile { path: string; hash: string }
 
-/** The comments on places of the file at `path`, whatever its version. What waits in a holder's message is not said yet:
- * only holders see it. */
+/** The comments on the file at `path`, whatever its version. What waits in a holder's message is not said yet: only
+ * holders see it. */
 export function placedNotes(layer: CommentLayerValue | null, path: string | null): readonly CommentNote[] {
-  return (layer?.notes ?? []).filter(({ state, anchor: { document, target } }) =>
-    document.kind === 'drive' && document.path === path && target.kind === 'area' && !(state === 'staged' && layer?.mode === 'note'));
+  return (layer?.notes ?? []).filter(({ state, anchor: { document } }) =>
+    document.kind === 'drive' && document.path === path && !(state === 'staged' && layer?.mode === 'note'));
 }
 
 /** How many comments are on this version of the file; read for as long as it is shown. */
@@ -25,7 +25,7 @@ export function usePlacedHere(file: MarkedFile | null): readonly CommentNote[] {
 
 /** The marks, laid over the whole picture: full while open, hollow once answered. */
 export function SmallMarks({ file }: { file: MarkedFile }) {
-  const notes = usePlacedHere(file);
+  const notes = usePlacedHere(file).filter(({ anchor: { target } }) => target.kind === 'area');
   if (!notes.length) return null;
   return <span role="img" aria-label={`${notes.length} ${notes.length === 1 ? 'comment' : 'comments'}`} data-small-marks={notes.length} className="pointer-events-none absolute inset-0">
     {notes.map(({ id, anchor: { target }, replies }) => target.kind === 'area' ? <span key={id}

@@ -209,12 +209,12 @@ export function blockKey(messageRow: string, root: unknown, id: string | null): 
 }
 
 /** What people call a Goal or Guide entity by the prefix of its ref. */
-const ENTITY_LABEL: Record<string, string> = { 'tool-call': 'Tool call', requirement: 'Requirement', decision: 'Decision', step: 'Plan step', section: 'Guide section', exhibit: 'Exhibit' };
+const ENTITY_LABEL: Record<string, string> = { 'tool-call': 'Tool call', requirement: 'Requirement', decision: 'Decision', step: 'Plan step', section: 'Guide section', exhibit: 'Exhibit', drive: 'The whole file' };
 
 /** What people call a comment's place. */
 export function anchorLabel(anchor: CommentAnchor): string {
   const { target } = anchor;
-  if (target.kind === 'item') return target.label;
+  if (target.kind === 'item') return target.label.charAt(0).toUpperCase() + target.label.slice(1);
   if (target.kind === 'entity') return ENTITY_LABEL[target.ref.split(':')[0] ?? ''] ?? 'Entity';
   if (target.kind === 'block') return 'Block';
   if (target.kind === 'lines') return target.start === target.end ? `Line ${target.start}` : `Lines ${target.start}–${target.end}`;

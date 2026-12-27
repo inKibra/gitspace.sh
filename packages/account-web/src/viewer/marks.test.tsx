@@ -26,9 +26,10 @@ function Viewed({ file, marking }: { file: ViewedFile; marking: Partial<Marking>
   const marks = useMarks({ file: { path: PATH, hash: HASH }, focus: null, saveCutout: null, onShowVersion, ...marking });
   return <>{marks ? <MarkControls marks={marks} /> : null}<FileView file={file} source={false} width={width} marks={marks} onWidth={setWidth} /></>;
 }
-async function show(notes: readonly CommentNote[], kind: 'picture' | 'page' = 'picture', marking: Partial<Marking> = {}, mode: CommentLayerValue['mode'] = 'comment'): Promise<void> {
+const SOURCE: Partial<Record<ViewedFile['kind'], string>> = { page: '<!doctype html><h1>Winter loaves</h1>', table: 'Loaf,Price\nRye,10.50\nHoney wheat,9\nSpelt,100' };
+async function show(notes: readonly CommentNote[], kind: ViewedFile['kind'] = 'picture', marking: Partial<Marking> = {}, mode: CommentLayerValue['mode'] = 'comment'): Promise<void> {
   const layer: CommentLayerValue = { conversationId: 'main', mode, notes, open: new Set(), turnOf: () => undefined, author: 'Maya', stage, edit: async () => undefined, remove: async () => undefined, showDrive: () => () => undefined };
-  const file: ViewedFile = { name: 'poster.jpg', uri: PATH, kind, comments: null, content: { url: PATH, source: kind === 'page' ? '<!doctype html><h1>Winter loaves</h1>' : null, mediaType: null, previewUrl: 'https://files.example/poster.jpg' } };
+  const file: ViewedFile = { name: 'poster.jpg', uri: PATH, kind, comments: null, content: { url: PATH, source: SOURCE[kind] ?? null, mediaType: null, previewUrl: 'https://files.example/poster.jpg' } };
   await act(async () => root.render(<CommentLayer.Provider value={layer}><Viewed file={file} marking={marking} /></CommentLayer.Provider>));
 }
 const button = (name: string): HTMLButtonElement | undefined => [...document.querySelectorAll('button')].find((each) => (each.getAttribute('aria-label') ?? each.textContent) === name);
@@ -172,6 +173,37 @@ it('shows a page as on the device the comment looked at was made on, and leaves 
   await act(async () => container.querySelector<HTMLElement>('[data-comment-card]')?.click());
   expect(container.querySelector('[data-page-width]')?.getAttribute('data-page-width')).toBe('phone');
   expect(container.querySelector('[data-mark]')).not.toBeNull();
+});
+
+it('puts a comment on a table\'s cell, row or column, which stays on its row when the table is sorted', async () => {
+  const cell: CommentNote = { ...said('cm-000000000001', HASH, 'Too low'), anchor: { document: { kind: 'drive', path: PATH, hash: HASH }, target: { kind: 'item', block: 'drive', path: 'rows/1/1', label: 'row 2, Price' }, quote: '9' } };
+  await show([cell], 'table');
+  await act(async () => vi.dynamicImportSettled());
+  const item = (path: string) => container.querySelector<HTMLElement>(`[data-item="${path}"]`);
+  const click = async (path: string) => act(async () => (item(path)?.querySelector('button') ?? item(path))?.click());
+  await press('Comment');
+  await click('rows/2/0');
+  await write('Is this the round one?');
+  await press('Comment');
+  await click('rows/0');
+  await write('Sold out');
+  // While a place is being marked, a column's name is one too, and doesn't sort.
+  await press('Comment');
+  await click('columns/1');
+  await write('With tax?');
+  await press('Comment');
+  await press('The whole table');
+  await write('Add the seeded loaf');
+  expect(stage.mock.calls.map(([, target, quote]) => [target, quote])).toEqual([
+    [{ kind: 'item', block: 'drive', path: 'rows/2/0', label: 'row 3, Loaf' }, 'Spelt'],
+    [{ kind: 'item', block: 'drive', path: 'rows/0', label: 'row 1' }, 'Rye · 10.50'],
+    [{ kind: 'item', block: 'drive', path: 'columns/1', label: 'column Price' }, 'Price'],
+    [{ kind: 'entity', ref: 'drive' }, 'The whole table'],
+  ]);
+  expect(container.querySelector('tbody tr')?.textContent).toContain('Rye');
+  await press('Price');
+  expect(container.querySelector('tbody tr')?.textContent).toContain('Honey wheat');
+  expect(container.querySelector('tbody tr [data-mark]')?.closest('[data-item]')?.getAttribute('data-item')).toBe('rows/1/1');
 });
 
 it('leaves a page\'s document type first, which decides how it is laid out', () => {

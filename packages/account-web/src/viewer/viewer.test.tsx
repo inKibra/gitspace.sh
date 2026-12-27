@@ -120,9 +120,11 @@ describe('other files', () => {
     files = { 'loaves.csv': { source: 'Loaf,Price\nRye,10.50\n"Honey, wheat",9\nSpelt,100' } };
     await openFile('loaves.csv');
     const column = (at: number) => [...viewer()?.querySelectorAll('tbody tr') ?? []].map((row) => row.children[at]?.textContent);
-    expect(column(0)).toEqual(['Rye', 'Honey, wheat', 'Spelt']);
+    expect(column(1)).toEqual(['Rye', 'Honey, wheat', 'Spelt']);
     await press([...viewer()?.querySelectorAll('th button') ?? []].find((node) => node.textContent === 'Price'));
-    expect(column(1)).toEqual(['9', '10.50', '100']);
+    expect(column(2)).toEqual(['9', '10.50', '100']);
+    // Each row keeps its number in the file.
+    expect(column(0)).toEqual(['2', '1', '3']);
   });
 
   it('shows JSON as a tree that folds, and text that isn’t JSON as text, saying so', async () => {

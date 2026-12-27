@@ -115,6 +115,10 @@ file are listed without a mark, with **Show that version**. While its comments s
 which changes the width. A sealed page is asked by message for its size, its scroll and
 the words under a place, by a script put before its own (`page-marks.ts`); a page whose policy blocks scripts takes none.
 
+**Comments on a table** (`viewer/item-marks.tsx`) are made the same way: a click marks a cell, a row by its number, or a
+column by its name, as an `item` of the entity `drive`: `rows/<n>/<column>`, `rows/<n>`, `columns/<n>`, counted from 0
+with the first row under the names. The mark stands in the cell.
+
 ## 5. Typed blocks
 
 - `Requirement`: title, description (Markdown), status, evidence; drawn from the requirement row. The agent marks it

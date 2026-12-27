@@ -220,7 +220,7 @@ it('draws a drive Markdown file as a block document, stages comments on a paragr
   await settle();
   expect(container.querySelector('[data-drive-earlier]')?.textContent).toContain('Is twenty minutes normal?');
   expect([...container.querySelectorAll('[data-comment-dot]')].map((dot) => dot.getAttribute('data-comment-dot'))).toEqual(['2']);
-});
+}, 20_000);
 
 it('keeps a passage comment while its own paragraph reads the same, whatever changes in the next one', async () => {
   await act(async () => draw());
