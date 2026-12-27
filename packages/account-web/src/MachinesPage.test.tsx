@@ -125,7 +125,7 @@ it('says what still runs outside a machine’s sandbox, by workspace, and lets O
   await show(undefined);
   expect(container.querySelector('[data-machine="desk"] [role="alert"]')?.textContent).toContain('Command sandbox: Not everything is inside yet.');
   // A workspace the viewer doesn't see is counted, not named.
-  expect(container.querySelector('[data-earlier-programs]')?.textContent).toBe('Still outside: 2 programs of New menu, 1 program of another workspace, the Docker of Riverbend Bakery');
+  expect(container.querySelector('[data-earlier-programs]')?.textContent).toBe('Still outside: 2 programs of New menu, 1 program of another workspace, Docker of Riverbend Bakery');
   expect(button()).toBeNull();
   await show(onEndEarlier);
   await act(async () => button()?.click());
@@ -144,8 +144,9 @@ it('names what goes on by an earlier release’s sandbox rules, how to renew it,
   await show([], renew);
   expect(older()).toBeNull();
   await show(['older:menu=2.1.0', 'older:?=0.0.1', 'older-docker:bakery', 'older-docker:unseen'], undefined);
-  expect(older()?.textContent).toContain('rules: 2 services, 1 terminal of New menu; 1 other program of another workspace; the Docker of Riverbend Bakery; the Docker of another project.');
-  expect(older()?.textContent).toContain('What a database in it stores is kept.');
+  expect([...older()?.querySelectorAll('li') ?? []].map((entry) => entry.textContent)).toEqual(['New menu: 2 services, 1 terminal', 'Another workspace: 1 other program', 'Docker of Riverbend Bakery', 'Docker of another project']);
+  expect(older()?.textContent).toContain('a database in it keeps its data');
+  expect(older()?.textContent).toContain('An Owner or Admin can renew all of it at once.');
   expect(older()?.querySelector('button')).toBeNull();
   await show(['older:menu=2.1.0'], renew);
   await act(async () => older()?.querySelector('button')?.click());

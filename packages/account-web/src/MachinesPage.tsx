@@ -99,7 +99,7 @@ function MachineWorkspaces({ machine, runs, onOpen }: { machine: string; runs: r
 
 interface ProgramNames { features: readonly string[]; runs: readonly MachineRun[]; projects: readonly { id: string; name: string }[] }
 const workspaceName = (runs: ProgramNames['runs'], id: string) => runs.find((run) => (run.workspaceId ?? run.projectId) === id)?.name ?? 'another workspace';
-const dockerOf = ({ features, projects }: ProgramNames, kind: 'outside' | 'older') => reportedDocker(features, kind).map((id) => `the Docker of ${projects.find((project) => project.id === id)?.name ?? 'another project'}`);
+const dockerOf = ({ features, projects }: ProgramNames, kind: 'outside' | 'older') => reportedDocker(features, kind).map((id) => `Docker of ${projects.find((project) => project.id === id)?.name ?? 'another project'}`);
 const counted = (count: number, one: string) => count === 0 ? [] : [`${count} ${one}${count === 1 ? '' : 's'}`];
 
 /** Asks a machine once, and says that it was asked or why not. */
@@ -126,17 +126,19 @@ export function EarlierPrograms({ onEnd, label, ...names }: ProgramNames & { onE
   </div>;
 }
 
-/** What goes on by the sandbox rules of an earlier release, which keep in as much, and how to renew it. */
+/** What goes on by the sandbox rules of an earlier release, which keep in as much, and how to renew it. `onRenew`: null
+ * for someone who may not have all of it renewed at once. */
 export function OlderPrograms({ onRenew, label, ...names }: ProgramNames & { onRenew: (() => Promise<void>) | null; label: string }) {
-  const older = [...reportedOlder(names.features).map(({ workspaceId, services, terminals, others }) => `${[...counted(services, 'service'), ...counted(terminals, 'terminal'), ...counted(others, 'other program')].join(', ')} of ${workspaceName(names.runs, workspaceId)}`), ...dockerOf(names, 'older')];
+  const older = [...reportedOlder(names.features).map(({ workspaceId, services, terminals, others }) => `${workspaceName(names.runs, workspaceId)}: ${[...counted(services, 'service'), ...counted(terminals, 'terminal'), ...counted(others, 'other program')].join(', ')}`), ...dockerOf(names, 'older')];
   if (!older.length) return null;
   return <div data-older-programs="" className="flex flex-col items-start gap-1">
-    <span className="text-foreground">Started by an earlier release’s sandbox rules: {older.join('; ')}.</span>
-    <span className="text-muted-foreground">They are in a sandbox too, and go on until someone starts them again: restart the services, and open new terminals. A project’s Docker starts anew 15 minutes after its last container stopped. What a database in it stores is kept.</span>
+    <span className="text-foreground">Started by an earlier release’s sandbox rules</span>
+    <ul className="flex list-disc flex-col gap-0.5 pl-4 text-muted-foreground">{older.map((entry, index) => <li key={index} className="[overflow-wrap:anywhere]">{entry.charAt(0).toUpperCase()}{entry.slice(1)}</li>)}</ul>
+    <span className="text-muted-foreground">Nothing has to be done: they are in a sandbox too. To renew them, restart the services and open new terminals. Docker renews itself 15 minutes after its last container stopped, and a database in it keeps its data.</span>
     {onRenew ? <>
-      <span className="text-muted-foreground">Or renew all of it now: this ends the terminals and other programs, and starts the services and Docker’s containers again.</span>
+      <span className="text-muted-foreground">Renewing all of it now ends the terminals and other programs, and starts the services and Docker’s containers again.</span>
       <AskMachine ask={onRenew} label={label} idle="Renew them now" asked="Renewing them" />
-    </> : null}
+    </> : <span className="text-muted-foreground">An Owner or Admin can renew all of it at once.</span>}
   </div>;
 }
 
