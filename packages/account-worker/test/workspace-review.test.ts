@@ -120,15 +120,17 @@ it('knows from the base’s CODEOWNERS who has to look at which files, and what 
   expect(owners.people.find(({ principalId }) => principalId === sam.principalId)).toMatchObject({ fileCount: 1 });
   expect(owners.people.some(({ principalId }) => principalId === maya.principalId)).toBe(false);
 
-  await ask(maya, theo, sam);
-  expect((await get(theo)).you).toMatchObject({ toLook: 2, files: ['.github/CODEOWNERS', 'oven.ts'] });
-  expect((await get(sam)).you).toMatchObject({ toLook: 1, files: ['notes.md'] });
+  await ask(maya, theo);
+  // Theo looks at his own, as a Lead at the oven, and at the till's, since nobody of its team is here.
+  expect((await get(theo)).you).toMatchObject({ toLook: 3, files: ['.github/CODEOWNERS', 'oven.ts', 'till/sum.ts'] });
   const states = async () => Object.fromEntries((await get(maya)).needs.map(({ pattern, state }) => [pattern, state]));
   expect(await states()).toEqual({ '*': 'waiting', '*.md': 'waiting', '/oven.ts': 'waiting', '/till/': 'waiting' });
-  // One of a line's owners is enough; the author's own word isn't. Nobody of the till's team is here: anybody's counts.
+  // One of a line's owners is enough, asked or not; the author's own word isn't. For the till only who is asked speaks.
   await mark(maya, 1, 'lgtm');
   await mark(sam, 1, 'lgtm');
-  expect(await states()).toEqual({ '*': 'waiting', '*.md': 'lgtm', '/oven.ts': 'waiting', '/till/': 'lgtm' });
+  expect(await states()).toEqual({ '*': 'waiting', '*.md': 'lgtm', '/oven.ts': 'waiting', '/till/': 'waiting' });
+  await ask(maya, theo, sam);
+  expect(await states()).toMatchObject({ '/till/': 'lgtm' });
   await mark(theo, 1, 'lgtm');
   expect(Object.values(await states())).toEqual(['lgtm', 'lgtm', 'lgtm', 'lgtm']);
 

@@ -59,30 +59,38 @@ export function fileOwners({ rule, heldBy }: Pick<ReviewFile, 'rule' | 'heldBy'>
   return own.length ? { people: own, outside, byLead: false } : { people: leads, outside, byLead: true };
 }
 /** Where one person is with the newest version. `own`: files that became what they are while they held the handle, and
- * for which their word doesn't count; they aren't asked about them. `left`: those they still have to look at, an owner
- * only what they own. `said`: their word, if it stands; else `before` is the last thing they said. */
+ * for which their word doesn't count; they aren't asked about them. `left`: those they still have to look at. `said`:
+ * their word, if it stands; else `before` is the last thing they said. */
 export interface ReviewStanding { own: readonly string[]; left: readonly string[]; said: ReviewMark | null; before: ReviewMark | null }
-/** An LGTM stands while none of the person's files changed since: a change taken back leaves nothing to look at. That
- * something has to change is said of one version, and the person looks at the next one again, whatever changed. */
-export function reviewStanding({ version, marks }: Pick<StoredReview, 'version' | 'marks'>, principalId: string, team: ReviewTeam): ReviewStanding {
+/** An owner looks at what they own, and when the holder asks them, at files whose owners are nobody here, for which their
+ * word counts then too; anybody else at every file. An LGTM stands while none of the person's files changed since: a
+ * change taken back leaves nothing to look at. That something has to change is said of one version, and the person looks
+ * at the next one again, whatever changed. */
+export function reviewStanding({ version, asked, marks }: Pick<StoredReview, 'version' | 'asked' | 'marks'>, principalId: string, team: ReviewTeam): ReviewStanding {
   if (version === null) return { own: [], left: [], said: null, before: null };
-  const owned = version.files.filter((file) => fileOwners(file, team)?.people.includes(principalId)).map(({ path }) => path);
-  const own = version.files.filter(({ path, heldBy }) => heldBy.includes(principalId) && !owned.includes(path)).map(({ path }) => path);
-  const mine = owned.length ? owned : version.files.map(({ path }) => path).filter((path) => !own.includes(path));
-  const mark = marks.find((one) => one.principalId === principalId) ?? null, left = mark ? mine.filter((path) => mark.changed.includes(path)) : mine;
+  const owned: string[] = [], own: string[] = [], unspoken: string[] = [], others: string[] = [];
+  for (const file of version.files) {
+    const owners = fileOwners(file, team);
+    if (owners?.people.includes(principalId)) owned.push(file.path);
+    else if (file.heldBy.includes(principalId)) own.push(file.path);
+    else if (owners && !owners.people.length && asked.includes(principalId)) unspoken.push(file.path);
+    else others.push(file.path);
+  }
+  const mine = new Set([...owned, ...unspoken, ...owned.length ? [] : others]), mark = marks.find((one) => one.principalId === principalId) ?? null;
+  const left = (mark ? mark.changed : version.files.map(({ path }) => path)).filter((path) => mine.has(path));
   const stands = mark !== null && (mark.n === version.n || mark.decision === 'lgtm' && left.length === 0);
   return { own, left, said: stands ? mark : null, before: stands ? null : mark };
 }
 /** What one line of a CODEOWNERS file asks for: its files, and whether somebody it takes said LGTM of each, or that
  * something has to change. */
 export interface ReviewNeed extends FileOwners { repoId: string; rule: OwnersRule; files: readonly string[]; state: 'waiting' | 'lgtm' | 'changes' }
-/** When nobody the line names is here, anybody's word counts who didn't make the change: the holder picks somebody. */
-export function reviewNeeds({ version, marks }: Pick<StoredReview, 'version' | 'marks'>, team: ReviewTeam): ReviewNeed[] {
+/** When nobody the line names is here, the word of whoever the holder asked counts, unless they made the change. */
+export function reviewNeeds({ version, asked, marks }: Pick<StoredReview, 'version' | 'asked' | 'marks'>, team: ReviewTeam): ReviewNeed[] {
   const needs = new Map<string, ReviewNeed>();
   for (const file of version?.files ?? []) {
     const owners = fileOwners(file, team);
     if (!owners || !file.rule || !version) continue;
-    const counts = (mark: ReviewMark): boolean => owners.people.length ? owners.people.includes(mark.principalId) : !file.heldBy.includes(mark.principalId);
+    const counts = ({ principalId }: ReviewMark): boolean => owners.people.length ? owners.people.includes(principalId) : asked.includes(principalId) && !file.heldBy.includes(principalId);
     const state = marks.some((mark) => mark.decision === 'changes' && mark.n === version.n && counts(mark)) ? 'changes'
       : marks.some((mark) => mark.decision === 'lgtm' && !mark.changed.includes(file.path) && counts(mark)) ? 'lgtm' : 'waiting';
     // Files of one line can want different people, when one of them made some of the changes.

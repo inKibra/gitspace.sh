@@ -146,7 +146,7 @@ Anyone who can open the workspace may say either, asked or not. Bots and agents 
 If a repository has a `CODEOWNERS` file, **Ask for review…** picks the people it names, each with how many files they own. An owner looks only at those files. It is read as GitHub reads it: from the base branch, in `.github/`, the root or `docs/`, the first one found, and the last line that matches a file decides. Lines with a mistake are skipped, and the dialog says which. It needs no GitHub.
 
 - One owner's LGTM is enough for a file. The strip under the header says what is still missing, for whom.
-- `@login` is whoever connected that GitHub account under **Settings › Profile**; an email is whoever has it here. A GitHub team such as `@org/team`, and anybody who isn't here, is shown as written: pick somebody for those files, and their LGTM counts.
+- `@login` is whoever connected that GitHub account under **Settings › Profile**; an email is whoever has it here. A GitHub team such as `@org/team`, and anybody who isn't here, is shown as written: pick somebody. Everybody you ask looks at those files too, and one LGTM of theirs is enough.
 - If only you own a file that you changed yourself, your own LGTM counts for it when your role may move work into Ship. Otherwise a Lead looks at it. GitHub never lets you approve your own pull request.
 - Files nobody owns wait for nobody.
 
