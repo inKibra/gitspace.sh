@@ -146,7 +146,7 @@ describe('an automation and a route', () => {
     expect(await pass(10)).toMatchObject({ state: 'finished', outcome: 'Checked: 2 checks' });
     expect(await view()).toMatchObject({ values: [{ name: 'ovens', value: { checks: 2 }, writtenAt: midnight + 10 * MINUTE, writtenBy: { kind: 'automation', automationId: created.id, name: 'Oven checks' }, before: { value: { checks: 1 } } }] });
     // Nobody of another project reaches it, whatever they say it belongs to.
-    await expect(space.workspaceDataRead({ projectId: other.projectId, workspaceId }, ['ovens'])).rejects.toThrow('does not belong');
+    expect(await space.workspaceDataRead({ projectId: other.projectId, workspaceId }, ['ovens']).then(() => 'read', (error: Error) => error.message)).toContain('does not belong');
     await space.workspaceDataWrite(id, JSON.stringify([{ name: 'ovens', value: { checks: 9 }, revision: null }]), byMaya);
     await authority.commitWorkspaceLifecycle(workspaceId, 'archived');
     expect(await pass(15)).toMatchObject({ state: 'skipped', outcome: 'Skipped: Ovens is archived' });
@@ -158,7 +158,7 @@ describe('an automation and a route', () => {
     const api = { description: 'Scores', routes: ['/score'], allow: { models: 'none' as const, data: { write: ['scores'] } }, code: `export async function onRequest({ body }, state, ctx) {
       return { response: await ctx.data.update('scores', (now) => ({ ...now, [body.loaf]: body.score })) };
     }` };
-    await expect(space.spaceApiSaveDirect(id, { approvedBy: 'maya', draft: { ...api, allow: { ...api.allow, data: { ...api.allow.data, workspaceId: 'other' } } } })).rejects.toThrow('Leave allow.data.workspaceId out');
+    expect(await space.spaceApiSaveDirect(id, { approvedBy: 'maya', draft: { ...api, allow: { ...api.allow, data: { ...api.allow.data, workspaceId: 'other' } } } }).then(() => 'saved', (error: Error) => error.message)).toContain('Leave allow.data.workspaceId out');
     const request = { route: '/score', method: 'POST', body: { loaf: 'rye', score: 5 } };
     expect(JSON.parse(await space.spaceApiTest(id, JSON.stringify({ draft: api, request })))).toMatchObject({ ok: true, response: { rye: 5 } });
     expect((await view()).values).toEqual([]);
