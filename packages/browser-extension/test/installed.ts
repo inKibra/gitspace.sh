@@ -150,7 +150,7 @@ export async function installed(options: { local?: Record<string, unknown>; live
     sent: string[] = [];
     onmessage?: (event: { data: string }) => void;
     onclose?: () => void;
-    constructor() { sockets.push(this); }
+    constructor() { sockets.push(this); notify(); }
     send(value: string) { this.sent.push(value); sent.push(JSON.parse(value)); notify(); }
     close() { if (this.readyState === 3) return; this.readyState = 3; this.onclose?.(); }
   }
@@ -539,14 +539,17 @@ export async function installed(options: { local?: Record<string, unknown>; live
   };
   /** Chrome fires an alarm. */
   const alarm = async (name: string) => { alarmListener({ name }); await settle(); };
-  /** The account answers the extension's latest connection: the pairing handshake, then ready at `protocol`, with
-   * `ready`'s other fields. */
+  /** The account answers the connection the extension opens: the pairing handshake, then ready at `protocol`, with
+   * `ready`'s other fields. Each step waits for what the extension says before it, which it signs on the host's crypto
+   * threads: it closes a connection that goes on too early. */
   const relay = async (protocol = BROWSER_EXTENSION_PROTOCOL, ready: Record<string, unknown> = {}) => {
+    await waitFor(() => sockets.at(-1)?.readyState === 0);
     const socket = sockets.at(-1);
     if (!socket) throw new Error('The extension opened no relay connection');
+    const said = (field: string) => waitFor(() => socket.sent.some(message => field in JSON.parse(message)));
     socket.readyState = 1;
-    socket.onmessage?.({ data: JSON.stringify({ pairing: 'challenge', serverNonce: 'a'.repeat(64) }) }); await settle();
-    socket.onmessage?.({ data: JSON.stringify({ pairing: 'server' }) }); await settle();
+    socket.onmessage?.({ data: JSON.stringify({ pairing: 'challenge', serverNonce: 'a'.repeat(64) }) }); await said('proof');
+    socket.onmessage?.({ data: JSON.stringify({ pairing: 'server' }) }); await said('hello');
     socket.onmessage?.({ data: JSON.stringify({ ...ready, ready: true, protocol }) }); await settle();
   };
   /** The relay sends a message on the extension's latest connection; what follows from it has happened once this
