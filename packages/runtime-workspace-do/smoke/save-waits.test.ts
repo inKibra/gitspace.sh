@@ -26,6 +26,8 @@ class Artifacts {
   /** The token Artifacts takes: the last one it gave, until a test ends it. */
   valid = 'none';
   endsWhileSending = false;
+  /** The commits asked for. */
+  readonly read: string[] = [];
 
   constructor(private readonly folders = 3) {
     this.cloud = this.version('cloud', 'one', CHECKPOINT);
@@ -36,6 +38,7 @@ class Artifacts {
     const repo: ArtifactsRepo = {
       ...info,
       readCommit: hash => this.ask('commit', () => {
+        this.read.push(hash);
         const found = this.commits.get(hash), person = { name: 'Maya', email: 'maya@example.invalid' };
         return found ? { hash, treeHash: found.treeHash, parents: [], message: '', author: person, committer: person, authoredAt: found.committedAt, committedAt: found.committedAt } : null;
       }),
@@ -120,6 +123,8 @@ test('a save of one changed file waits for Artifacts this often, however many fo
     const next = await artifacts.save(saved.value, artifacts.version('later', 'three', 'refs/gitspace/spaces/machine/snapshot'));
     if (next.isErr()) throw next.error;
     expect(artifacts.waits).toEqual([['open'], ['commit', 'folder'], ['folder'], ['folder'], ['file'], ['write: state'], ['write: send']]);
+    // The version it is written after was kept when it was written.
+    expect(artifacts.read).not.toContain(saved.value.worktreeCommit);
 
     // One with little time left is not used for another.
     setSystemTime(new Date(Date.now() + 14 * 60_000));
@@ -153,7 +158,7 @@ test('a write token that ended is replaced before anything is sent, and nothing 
   artifacts.endsWhileSending = true;
   const third = await artifacts.save(second.value, artifacts.version('last', 'four', 'refs/gitspace/spaces/machine/snapshot'));
   expect(third.isErr() && third.error.certainty).toBe('unknown');
-  expect(artifacts.waits.slice(-2)).toEqual([['write: state'], ['write: send']]);
+  expect(artifacts.waits.flat().filter(call => call.startsWith('write') || call === 'token')).toEqual(['write: state', 'write: send']);
 });
 
 test('nothing is written of a snapshot any of whose commits did not arrive', async () => {
