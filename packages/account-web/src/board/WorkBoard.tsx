@@ -62,6 +62,10 @@ function useGlide(root: RefObject<HTMLElement | null>, key: string): void {
   }, [key, root]);
 }
 
+/** Whether a click or a press is the card's own: not one of its buttons', nor of a menu it opened (which React also hands
+ * to the card, though it stands elsewhere). */
+const onCard = ({ currentTarget, target }: { currentTarget: HTMLElement; target: EventTarget }): boolean => target instanceof Element && currentTarget.contains(target) && target.closest('button, a, input, textarea') === null;
+
 /** A card on its way: where it is, the phase under it, and why it may not go there. */
 interface Carried { work: Work; x: number; y: number; dx: number; dy: number; width: number; over: string | null; why: string | null }
 
@@ -130,7 +134,7 @@ export function WorkBoard({ works, filter, whole, projects, stage: fixed, firstW
   const kin = useMemo(() => { const work = hovered === null ? undefined : works.find(({ item }) => item.id === hovered); return work ? kinOf(work) : new Set<string>(); }, [hovered, works, kinOf]);
 
   const carry = (work: Work, event: ReactPointerEvent<HTMLElement>): void => {
-    if (!onMove || stage === 'rows' || event.button !== 0 || event.pointerType === 'touch' || (event.target instanceof Element && event.target.closest('button, a, input, textarea, [role="menu"]'))) return;
+    if (!onMove || stage === 'rows' || event.button !== 0 || event.pointerType === 'touch' || !onCard(event)) return;
     const card = event.currentTarget.getBoundingClientRect(), start = { x: event.clientX, y: event.clientY };
     let last: Carried | null = null;
     const move = (pointer: PointerEvent): void => {
@@ -139,7 +143,10 @@ export function WorkBoard({ works, filter, whole, projects, stage: fixed, firstW
       last = { work, x: pointer.clientX, y: pointer.clientY, dx: start.x - card.left, dy: start.y - card.top, width: card.width, over, why: to && to !== placeOf(work) ? refusal(work, to) : null };
       setCarried(last);
     };
+    // The page's text is not selected on the way: the next press on it would drag that.
+    const still = (event: Event): void => event.preventDefault();
     const end = (drop: boolean): void => {
+      window.removeEventListener('selectstart', still);
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
       window.removeEventListener('pointercancel', cancel);
@@ -155,6 +162,7 @@ export function WorkBoard({ works, filter, whole, projects, stage: fixed, firstW
     };
     const up = (): void => end(true), cancel = (): void => end(false);
     const escape = (key: KeyboardEvent): void => { if (key.key === 'Escape') { key.stopPropagation(); end(false); } };
+    window.addEventListener('selectstart', still);
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
     window.addEventListener('pointercancel', cancel);
@@ -169,7 +177,7 @@ export function WorkBoard({ works, filter, whole, projects, stage: fixed, firstW
     all[all.indexOf(event.currentTarget) + (event.key === 'ArrowDown' ? 1 : -1)]?.focus();
   };
   const placed = (work: Work, children: ReactNode, carries = true, shape = 'rounded-[14px]'): ReactNode => <article key={work.item.id} data-card={work.item.id} data-state={work.state} aria-label={work.item.name} aria-current={selectedId === work.item.id || undefined} tabIndex={0}
-    onClick={() => onOpen(work)} onKeyDown={(event) => keys(work, event)} onPointerDown={carries ? (event) => carry(work, event) : undefined} onPointerEnter={() => setHovered(work.item.id)} onPointerLeave={() => setHovered(null)}
+    onClick={(event) => { if (onCard(event)) onOpen(work); }} onKeyDown={(event) => keys(work, event)} onPointerDown={carries ? (event) => carry(work, event) : undefined} onPointerEnter={() => setHovered(work.item.id)} onPointerLeave={() => setHovered(null)}
     className={`group/work relative min-w-0 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-[#6B97FF]/60 ${shape}`}>{children}</article>;
   const card = (work: Work): ReactNode => placed(work, <WorkCard work={work} now={now} project={projects ? work.project : null} stack={stackOf(work)} menu={menu(work)} volume={volume(work)} lifted={carried?.work.item.id === work.item.id} kin={kin.has(work.item.id) && hovered !== work.item.id} onAct={() => onAct(work)} />);
 
@@ -236,7 +244,7 @@ export function WorkBoard({ works, filter, whole, projects, stage: fixed, firstW
         return <section key={phase.key} data-column={phase.key} data-folded={open ? undefined : ''} aria-label={phase.label} style={{ flex: px === null ? `${share} 1 0` : `0 0 ${px}px` }}
           className={`flex min-h-0 min-w-0 flex-col rounded-2xl px-2.5 transition-colors duration-150 first:min-w-[var(--square-width,0px)] ${target(phase.key)}`}>
           {headOf(phase)}
-          {open ? <ScrollArea className="min-h-0 flex-1" viewportClassName="h-full" data-return-scroll={`board:${phase.key}`}><div className={`pb-16 ${index === 0 ? 'pb-[max(4rem,var(--square-room,0px))]' : ''}`}>{inside(phase, index)}</div></ScrollArea> : null}
+          {open ? <ScrollArea className="min-h-0 flex-1" viewportClassName="h-full" data-return-scroll={`board:${phase.key}`}><div className={index === 0 ? 'pb-[max(4rem,var(--square-room,0px))]' : 'pb-16'}>{inside(phase, index)}</div></ScrollArea> : null}
         </section>;
       })}
     </div> : <ScrollArea className="min-h-0 flex-1" viewportClassName="h-full" data-return-scroll="sidebar">

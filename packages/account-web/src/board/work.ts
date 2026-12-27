@@ -112,6 +112,8 @@ export function workOf(projects: readonly { name: string; items: readonly RowIte
       const pulls = pullsOf(item.id), line = lines?.get(item.id) ?? null, title = titleOf(item, pulls), summary = item.summary, stateSince = summary?.stateSince ?? null;
       const work = { item, project: name, title, says: title, line, ask: null, pulls };
       if (line) return { ...work, ask: line.kind === 'question' ? waits?.asks.get(item.id) ?? null : null, state: 'needs', chip: line.label === null ? CHIP[line.kind] : { ...CHIP[line.kind], label: line.label }, says: line.kind === 'review' ? plainTitle(line.title) : line.title, note: null, since: line.since === null ? null : new Date(line.since) };
+      // The browser can't confirm that it still runs.
+      if (summary?.freshness === 'stale' && summary.status?.primaryColor === 'green') return { ...work, state: 'running', chip: { label: 'Status unavailable', tone: 'still' }, note: agentLine(summary), since: null };
       if (!waits && (item.state === 'needs-you' || item.state === 'failed')) return { ...work, state: 'needs', chip: item.state === 'failed' ? CHIP.stuck : CHIP.question, note: summary?.preview ?? null, since: summary?.waitingSince ?? stateSince };
       const runs = summary?.status?.runs, last = agentLine(summary), todo = summary?.work?.todo ?? null;
       // What it works on now, or what it left running; else its last words.
