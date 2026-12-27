@@ -28,6 +28,7 @@ import {
   type SpaceApiSelfAction,
   type SpaceApiView,
 } from '@gitspace/protocol/codemode-unit';
+import type { AccountRole } from '@gitspace/protocol/teams';
 import { CodemodeStateStore, executeCodemodeUnit, type CodemodeHostServices } from './codemode-host.js';
 import { createManagedKey, ManagedKeySchema, verifyingKeys, type ManagedJwks, type ManagedKey } from './service-tokens.js';
 
@@ -80,6 +81,17 @@ export interface SpaceApiInvokeRequest {
   readonly caller?:
     | { readonly kind: 'person'; readonly subject: string }
     | VerifiedOidcCaller;
+  /** The person behind a `person` caller, which the script never sees: what a route does with the agent, they must be
+   * allowed to do themselves. */
+  readonly asker?: SpaceApiAsker;
+}
+
+/** A person who calls a route. `prompts`, `administers`: what the device they call with may do. */
+export interface SpaceApiAsker {
+  readonly principalId: string;
+  readonly accountRole: AccountRole;
+  readonly prompts: boolean;
+  readonly administers: boolean;
 }
 
 export interface SpaceApiInvokeResult {
@@ -90,7 +102,7 @@ export interface SpaceApiInvokeResult {
   readonly receipt: CodemodeStepReceipt;
   /** Populated only when the handler returned an allowed self-action that cleared the 4-layer host loop guard. */
   readonly action?: SpaceApiSelfAction;
-  /** Populated when the handler requested a self-action that was blocked by capability grant or loop guard. */
+  /** Populated when the handler requested a self-action that was blocked by capability grant, by what its caller may do, or by loop guard. */
   readonly actionBlockedReason?: string;
   readonly channel?: string;
 }
@@ -592,7 +604,8 @@ export class SpaceApiController {
 
   // ── Live authenticated HTTP invocation (`onRequest`) ──
 
-  async handleRequest(input: { request: SpaceApiInvokeRequest; services: CodemodeHostServices }): Promise<SpaceApiInvokeResult> {
+  /** `refuses`: why whoever calls may not have the workspace do what the route returned, or null. */
+  async handleRequest(input: { request: SpaceApiInvokeRequest; services: CodemodeHostServices; refuses?: (action: SpaceApiSelfAction) => Promise<string | null> }): Promise<SpaceApiInvokeResult> {
     const now = Date.now();
     const current = this.view();
     const channel = (input.request.channel ?? 'default').slice(0, CODEMODE_CHANNEL_MAX);
@@ -709,7 +722,7 @@ export class SpaceApiController {
     let permittedAction: SpaceApiSelfAction | undefined;
     let actionBlockedReason: string | undefined;
     if (parsed.data.action) {
-      const permError = codemodeActionPermitted(parsed.data.action, current.active.allow);
+      const permError = codemodeActionPermitted(parsed.data.action, current.active.allow) ?? await input.refuses?.(parsed.data.action) ?? null;
       if (permError !== null) {
         actionBlockedReason = permError;
         summary = `${summary} · self-wake denied: ${permError}`.slice(0, 400);
@@ -754,7 +767,8 @@ export class SpaceApiController {
       status: parsed.data.status,
       headers: {
         ...(parsed.data.headers ?? {}),
-        ...(actionBlockedReason ? { 'x-gitspace-loop-guard': actionBlockedReason.slice(0, 200) } : {}),
+        // A header holds plain letters only; a refusal names people and workspaces.
+        ...(actionBlockedReason ? { 'x-gitspace-loop-guard': actionBlockedReason.slice(0, 200).replace(/[^\x20-\x7e]/gu, '?') } : {}),
       },
       body: (parsed.data.response ?? null) as CodemodeJson,
       summary,

@@ -49,7 +49,7 @@ import { committedBrowserOrigins } from './committed-browser-origins.js';
 import { adoptWorkspaceMetadata, authorizeWorkspaceRuntime, createWorkspaceMetadataTables, projectAcceptsWrites, readWorkspaceMetadata, readWorkspaceReport, readWorkspaceStatus, writeSourceCheckpoint, writeWorkspaceMetadata, type WorkspaceMetadata } from './workspace-metadata.js';
 import { projectProgress, startFromProject, type ProjectProgress } from './project-watch.js';
 import { ASSISTANT_REQUEST_PREFIX, cancelAutomationTurn, recordAutomation, submitAutomationTurn, submitWatchedTurn } from './automation-turns.js';
-import { appendAuditBestEffort, formatHandleChangeNotice, formatPrompterHeader, lastHumanPrompter, principalRefusal, recordPrompt, startedRunningTurn, SYSTEM_TURN_ACTOR, teamMember, turnStartersSince, type TurnActor } from './turn-starters.js';
+import { appendAuditBestEffort, askerRefusal, formatHandleChangeNotice, formatPrompterHeader, lastHumanPrompter, principalRefusal, recordPrompt, startedRunningTurn, SYSTEM_TURN_ACTOR, teamMember, turnStartersSince, type TurnActor } from './turn-starters.js';
 import { handleRefusal } from './runtime-access.js';
 import { claimFreeWorkspaceHandle } from './cloud-workspace-lifecycle.js';
 import { machineWorkRefusal } from './machine-access.js';
@@ -2621,7 +2621,11 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   async spaceApiInvoke(identity: { projectId: string; workspaceId: string } | undefined, requestJson: string): Promise<string> {
     const request = JSON.parse(requestJson) as SpaceApiInvokeRequest;
     const { api, id } = this.spaceApiController(identity);
-    const res = await api.handleRequest({ request, services: this.spaceApiServices(id) });
+    const { asker } = request;
+    const res = await api.handleRequest({
+      request, services: this.spaceApiServices(id),
+      ...(asker === undefined ? {} : { refuses: (action) => askerRefusal(this.env, asker, id, action) }),
+    });
     await this.scheduleAlarm('space-api', api.nextTimerAt());
     if (res.action) {
       const callerLabel = request.caller

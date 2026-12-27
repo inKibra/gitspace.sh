@@ -37,6 +37,8 @@ import {
   type SocketAttachment,
   type TunnelRequestMessage,
   type TunnelResponseMessage,
+  deviceCanAdminister,
+  deviceHasCapability,
 } from '@gitspace/protocol';
 import {
   credentialProtocolBase64,
@@ -50,7 +52,7 @@ import application, { REQUEST_MAX_BYTES } from './application.js';
 import { CHANNEL_PREFIX, releaseFile } from './channel.js';
 import { forwardTunnelRequest, relayRequest, tunnelTarget, verifiedTunnelBody, TUNNEL_MAX_BODY_BYTES, TunnelBodyProofSchema, INTERNAL_TUNNEL_BODY_PROOF, INTERNAL_TUNNEL_MACHINE, INTERNAL_TUNNEL_PATH, INTERNAL_SIGNED_TARGET, INTERNAL_SERVICE_SESSION, INTERNAL_SERVICE_VISIT } from './relay-request.js';
 import { handleMcpRequest } from './mcp-server.js';
-import { buildOpenIdConfiguration } from './space-api.js';
+import { buildOpenIdConfiguration, type SpaceApiAsker, type VerifiedOidcCaller } from './space-api.js';
 import type { CodemodeJson } from '@gitspace/protocol/codemode-unit';
 import { z } from 'zod';
 import { rpcBodySha256 } from '@gitspace/protocol/device-grant';
@@ -1350,7 +1352,8 @@ export default {
       if (rawBytes.byteLength > REQUEST_MAX_BYTES) return jsonError(413, 'REQUEST_TOO_LARGE', 'Space API request exceeds size limit');
       const space = accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${workspaceId}`);
       const authHeader = request.headers.get('authorization');
-      let caller: { kind: 'person'; subject: string } | Awaited<ReturnType<typeof space.spaceApiVerifyOidc>> = null;
+      let caller: { kind: 'person'; subject: string } | VerifiedOidcCaller | null = null;
+      let asker: SpaceApiAsker | undefined;
       if (authHeader?.toLowerCase().startsWith('bearer ')) {
         caller = await space.spaceApiVerifyOidc(undefined, authHeader, url.origin);
       } else if (request.headers.has('x-gitspace-device')) {
@@ -1362,6 +1365,7 @@ export default {
             return jsonError(404, 'SPACE_NOT_FOUND', 'No workspace is at this address, or it belongs to a project you’re not in. A Lead of the project can add you.');
           }
           caller = { kind: 'person', subject: device.deviceId };
+          asker = { principalId, accountRole, prompts: deviceHasCapability(device, 'session.prompt'), administers: deviceCanAdminister(device, 'account.admin') };
         }
       }
       if (!caller) return jsonError(401, 'SPACE_API_UNAUTHORIZED', 'Valid ES256 OIDC Bearer token or signed GitSpace device header is required');
@@ -1378,7 +1382,7 @@ export default {
         const v = request.headers.get(h);
         if (v !== null) safeApiHeaders[h] = v.slice(0, 200);
       }
-      const result = JSON.parse(await space.spaceApiInvoke(undefined, JSON.stringify({ route, method: request.method, channel, query, headers: safeApiHeaders, body, caller }))) as { status: number; headers: Record<string, string>; body: unknown };
+      const result = JSON.parse(await space.spaceApiInvoke(undefined, JSON.stringify({ route, method: request.method, channel, query, headers: safeApiHeaders, body, caller, asker }))) as { status: number; headers: Record<string, string>; body: unknown };
       return Response.json(result.body, { status: result.status, headers: { 'cache-control': 'no-store', ...result.headers } });
     }
     const projectWebhookMatch = /^\/api\/projects\/([^/]+)\/webhooks\/([^/]+)$/u.exec(url.pathname);
