@@ -469,7 +469,7 @@ it('shows an Owner or Admin who could join before they change the repository the
 
 it('says what large files nobody committed take of the project’s room in Settings › Repositories, and nothing while there are none', async () => {
   const project: ProjectLifecycleView = { ...projects[0]!, repositoryReference: 'https://github.com/meadowlark/api.git', baseBranch: 'main' };
-  rpc.repositoryAccess.mockResolvedValue({ status: 'ok', value: [] });
+  rpc.repositoryAccess.mockResolvedValue({ status: 'ok', value: [{ id: 'origin', url: project.repositoryReference, access: { state: 'ready' } }] });
   rpc.uncommittedFiles.mockClear();
   await settings(project.id, 'repositories', [project]);
   const section = () => document.body.querySelector('[aria-label="Repositories"]')?.textContent ?? '';
