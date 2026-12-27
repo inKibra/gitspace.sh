@@ -182,7 +182,7 @@ async function servePrompts(input: { socketPath: string; dispatch: RuntimeToolDi
         const link = request.op === 'prompt-link' ? promptLink(request.text) : null;
         if (request.op === 'prompt-link' && link === null) { reply({ error: `${prompt.name}: the command printed no link GitSpace can open`, exit: 2 }); return; }
         const step = steps++;
-        const token = randomBytes(32).toString('base64url');
+        const token = Buffer.from(randomBytes(32)).toString('base64url');
         const waiting = prompts.inbox.wait(input.runId, step, token);
         void (async () => {
           try {

@@ -1,9 +1,9 @@
 import { utimes } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { sameGitLfsSnapshot, spaceGitCheckpointRef, spaceGitSnapshotRef, type SpaceCheckpointManifest } from '@gitspace/protocol-workspace';
+import { sameGitLfsSnapshot, spaceGitCheckpointRef, spaceGitSnapshotRef, type GitLfsHeldBack, type SpaceCheckpointManifest } from '@gitspace/protocol-workspace';
 import { z } from 'zod';
 import { RuntimeGitCheckpointSchema } from '@gitspace/protocol-runtime';
-import { captureGitLfs, checkoutGitLfs, gitLfsRestoreReceipt, gitLfsWorktreeTree, hydrateGitLfs, restoredGitLfsPaths, type MachineGitLfs, type MachineGitLfsPublication } from './git-lfs.js';
+import { captureGitLfs, checkoutGitLfs, gitLfsHeldHere, gitLfsRestoreReceipt, gitLfsWorktreeTree, hydrateGitLfs, joinedGitLfs, restoredGitLfsPaths, type MachineGitLfs, type MachineGitLfsPublication } from './git-lfs.js';
 import { gitWorktreeClock, gitWorktreeDelay, type GitWorktreeClock } from './git-worktree-watch.js';
 import { artifactsPublicationRejection } from './artifacts-git-remote.js';
 import { checkoutGit, ContainedFiles, GitScratch } from '@gitspace/supervisor';
@@ -585,6 +585,32 @@ export async function gitCheckpointIncludes(repositoryPath: string, checkpoint: 
 /** A captured snapshot and the committed worktree it was taken against. */
 export interface PendingGitSnapshot { checkpoint: GitIntermediateCheckpoint; base: string | null }
 
+const UNCHANGED_FREE = 3;
+const UNCHANGED_WAIT_MS = 60_000;
+const UNCHANGED_WAIT_MAX_MS = 60 * 60_000;
+/** Snapshots of a checkout whose files, index, HEAD and branch are those of the version it has, so all they bring is
+ * another LFS list. A few in a row are news; one after another is two machines replacing each other's, each waking the
+ * workspace and every other machine. After `UNCHANGED_FREE` of them the next waits a minute, then twice as long each
+ * time, up to an hour. Nothing schedules it: it goes with the first capture after the wait. A change is never held. */
+export class UnchangedSnapshots {
+  private sent = 0;
+  private last = 0;
+  private said = false;
+  constructor(private readonly now: () => number = Date.now) {}
+  /** A capture that holds a change. */
+  changed(): void { this.sent = 0; this.said = false; }
+  /** Whether the next one may go now; it then counts. The first that may not is logged. */
+  admit(repository: string): boolean {
+    const now = this.now();
+    if (now - this.last > 2 * UNCHANGED_WAIT_MAX_MS) this.changed();
+    const wait = this.sent < UNCHANGED_FREE ? 0 : this.last + Math.min(UNCHANGED_WAIT_MS * 2 ** (this.sent - UNCHANGED_FREE), UNCHANGED_WAIT_MAX_MS) - now;
+    if (wait <= 0) { this.sent++; this.last = now; return true; }
+    if (!this.said) console.warn(JSON.stringify({ event: 'unchanged_snapshots_slowed', repository, sent: this.sent, waitMs: wait }));
+    this.said = true;
+    return false;
+  }
+}
+
 /** Serializes capture/publication; only uncertain writes retain their immutable pending ref. */
 export class IncrementalGitSnapshots {
   private pending: Promise<GitIntermediateCheckpoint> | undefined;
@@ -593,6 +619,9 @@ export class IncrementalGitSnapshots {
    *  snapshot. While both still hold, a trigger has nothing to capture: one stamp read answers it, where a capture reads
    *  the stamp at least four times. */
   private unchanged: { stamp: string; worktreeCommit: string } | undefined;
+  /** The held-back files this checkout last reported (`gitLfsHeldHere`), once read. */
+  private heldHere: readonly GitLfsHeldBack[] | undefined;
+  private readonly unchangedSnapshots: UnchangedSnapshots;
 
   constructor(private readonly options: {
     repositoryPath: string;
@@ -611,11 +640,13 @@ export class IncrementalGitSnapshots {
     loadCommitted(): Promise<GitIntermediateCheckpoint | null>;
     savePending(pending: PendingGitSnapshot): Promise<void>;
     clearPending(): Promise<void>;
+    /** Outlives this stream: a capture cut off at its deadline drops the stream. */
+    unchangedSnapshots?: UnchangedSnapshots;
     /** `committed` is the last accepted checkpoint, whose HEAD the remote holds. */
     publish(checkpoint: GitIntermediateCheckpoint, committed: GitIntermediateCheckpoint | null): Promise<void>;
     /** `base` is the committed worktree the snapshot was taken against, never the current one. */
     commit(checkpoint: GitIntermediateCheckpoint, base: string | null): Promise<GitIntermediateCheckpoint>;
-  }) {}
+  }) { this.unchangedSnapshots = options.unchangedSnapshots ?? new UnchangedSnapshots(); }
 
   capture(options?: { immediate?: boolean }): Promise<GitIntermediateCheckpoint> {
     if (this.pending) return this.pending;
@@ -694,22 +725,32 @@ export class IncrementalGitSnapshots {
         break;
       }
     }
-    // The committed snapshot came back through the cloud, which keeps each LFS object's keys in its schema's order and
-    // its objects in the order its merges added them, while a capture sorts them by oid; compared as listed, an
-    // unchanged checkout always looked changed and was published again, forever. A base branch's checkpoint, which the
-    // cloud writes from the branch head, carries no LFS listing at all: a capture of the same files lists the objects
-    // they point to and changes nothing unless it holds a change back. Compared as listed, every checkout admitted or
-    // updated at such a checkpoint published a snapshot of nothing before it could attach.
-    if (committed && committed.headCommit === checkpoint.headCommit && committed.branch === checkpoint.branch && committed.indexTree === checkpoint.indexTree && committed.worktreeTree === checkpoint.worktreeTree
-      && (committed.lfs === undefined ? !checkpoint.lfs?.heldBack.length : sameGitLfsSnapshot(committed.lfs, checkpoint.lfs))) {
-      // A stored snapshot can match what was committed after it (a restore, an applied cloud version) and its ref may
-      // be gone already: it is dropped, not replayed, or every later capture would fail on it.
-      if (committed.checkpointRef !== checkpoint.checkpointRef) await runGit(this.options.repositoryPath, ['update-ref', '-d', checkpoint.checkpointRef, checkpoint.worktreeCommit], { allowMissingRef: true });
-      if (!fresh) { this.unpublished = undefined; await this.options.clearPending(); }
-      if (captured !== undefined) this.unchanged = { stamp: captured, worktreeCommit: committed.worktreeCommit };
-      await (await this.options.lfs?.(checkpoint.checkpointRef))?.releasePublication?.();
-      return committed;
-    }
+    const held = fresh ? checkpoint.lfs?.heldBack ?? [] : undefined;
+    const heldBefore = this.heldHere ??= await gitLfsHeldHere(this.options.repositoryPath);
+    const reported = async () => {
+      if (held && JSON.stringify(held) !== JSON.stringify(this.heldHere)) this.heldHere = await gitLfsHeldHere(this.options.repositoryPath, held);
+    };
+    // Files, index, HEAD and branch as in the version this checkout has: only the LFS lists can still say something. A
+    // base branch's checkpoint, which the cloud writes from the branch head, carries no LFS listing at all: a capture of
+    // the same files lists the objects they point to and changes nothing unless it holds a change back. Compared as
+    // listed, every checkout admitted or updated at such a checkpoint published a snapshot of nothing before it could
+    // attach.
+    if (committed && committed.headCommit === checkpoint.headCommit && committed.branch === checkpoint.branch && committed.indexTree === checkpoint.indexTree && committed.worktreeTree === checkpoint.worktreeTree) {
+      if (committed.lfs && checkpoint.lfs) checkpoint = { ...checkpoint, lfs: joinedGitLfs(committed.lfs, checkpoint.lfs, heldBefore) };
+      const nothingNew = committed.lfs === undefined ? !checkpoint.lfs?.heldBack.length : sameGitLfsSnapshot(committed.lfs, checkpoint.lfs);
+      if (nothingNew || !this.unchangedSnapshots.admit(this.options.repositoryPath)) {
+        // A stored snapshot can match what was committed after it (a restore, an applied cloud version) and its ref may
+        // be gone already: it is dropped, not replayed, or every later capture would fail on it.
+        if (committed.checkpointRef !== checkpoint.checkpointRef) await runGit(this.options.repositoryPath, ['update-ref', '-d', checkpoint.checkpointRef, checkpoint.worktreeCommit], { allowMissingRef: true });
+        if (!fresh) { this.unpublished = undefined; await this.options.clearPending(); }
+        if (nothingNew) {
+          if (captured !== undefined) this.unchanged = { stamp: captured, worktreeCommit: committed.worktreeCommit };
+          await reported();
+        }
+        await (await this.options.lfs?.(checkpoint.checkpointRef))?.releasePublication?.();
+        return committed;
+      }
+    } else this.unchangedSnapshots.changed();
     this.options.signal?.throwIfAborted();
     this.unpublished = { checkpoint, base };
     await this.options.savePending({ checkpoint, base });
@@ -730,6 +771,7 @@ export class IncrementalGitSnapshots {
     try { accepted = await this.options.commit(checkpoint, base); }
     catch (error) { this.unpublished = undefined; throw error; }
     this.unpublished = undefined;
+    await reported();
     await (await this.options.lfs?.(checkpoint.checkpointRef))?.releasePublication?.();
     return accepted;
   }

@@ -28,12 +28,6 @@ export class ExecutorNotConnected extends TaggedError('ExecutorNotConnected')<{ 
 const RESULT_RECOVERY_MS = 120_000;
 const RESULT_RETRY_MS = 2_000;
 const TransportFailureSchema = z.object({ error: z.object({ code: z.literal('TUNNEL_TRANSPORT_FAILED') }) });
-/** No result came: the relay lost the machine's connection after it sent the command, or GitSpace there is changing
- * releases (503). The release that takes over runs the command, or answers with the result it already has. */
-async function lostReply(response: Response): Promise<boolean> {
-  if (response.status === 503) return true;
-  return response.status === 502 && TransportFailureSchema.safeParse(await response.clone().json().catch(() => null)).success;
-}
 function delay(ms: number, signal: AbortSignal): Promise<void> {
   const { promise, resolve, reject } = Promise.withResolvers<void>();
   const timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve(); }, ms);
@@ -233,19 +227,32 @@ export class AttachmentStore {
     try {
       // A dropped relay connection loses the reply, not the command: the machine keeps it running and answers the same
       // signed dispatch again with its result, so it is sent again while the machine reconnects.
-      let lostAt: number | null = null;
+      let lostAt: number | null = null, mayHaveRun = false;
       for (;;) {
-        let answer: Response | null = null;
+        let answer: Response | null = null, unknown: string | null = null;
         try { answer = await this.services.dispatch({ machineId: dispatch.machineId, body, signature, signal }); }
         catch (error) {
           signal.throwIfAborted();
-          if (lostAt === null && error instanceof ExecutorNotConnected) return failed(dispatch, `Machine ${dispatch.machineId} is not connected; start GitSpace on it or attach another machine`);
+          if (!(error instanceof ExecutorNotConnected)) mayHaveRun = true;
+          else if (lostAt === null) return failed(dispatch, `Machine ${dispatch.machineId} is not connected; start GitSpace on it or attach another machine`);
         }
-        if (answer && !await lostReply(answer)) { response = answer; break; }
+        // GitSpace on the machine is changing releases. Its host answers so before it passes a request on, and a process
+        // that stops or starts before its executor sees one: this request started nothing. An earlier one of this call
+        // may have, and the release that takes over knows of a command whose process still runs, not of other calls.
+        if (answer?.status === 503) {
+          if (mayHaveRun && dispatch.tool !== 'bash' && dispatch.replay !== 'safe') unknown = `GitSpace on machine ${dispatch.machineId} changed releases during this call`;
+        } else if (answer) {
+          // The relay lost the machine's connection after it sent the call.
+          if (answer.status !== 502 || !TransportFailureSchema.safeParse(await answer.clone().json().catch(() => null)).success) { response = answer; break; }
+          mayHaveRun = true;
+        }
         lostAt ??= Date.now();
         if (Date.now() - lostAt > RESULT_RECOVERY_MS || Date.now() + RESULT_RETRY_MS >= Date.parse(dispatch.deadlineAt)) {
-          return { requestId: dispatch.requestId, attemptId: dispatch.attemptId, status: 'interrupted', content: [{ type: 'text', text: `Machine ${dispatch.machineId} stopped responding while running this command; its outcome is unknown` }] };
+          if (!mayHaveRun) return failed(dispatch, `GitSpace on machine ${dispatch.machineId} is changing releases and took no calls for too long. This call did not run; make it again later or use another machine`);
+          unknown ??= `Machine ${dispatch.machineId} stopped answering during this call`;
         }
+        // An agent reads this, so it says what to do about it.
+        if (unknown !== null) return { requestId: dispatch.requestId, attemptId: dispatch.attemptId, status: 'interrupted', content: [{ type: 'text', text: `${unknown}, so its result is lost. The call may have happened. Check whether it did before you make it again.` }] };
         await delay(RESULT_RETRY_MS, signal);
       }
     } finally { this.running.delete(dispatch.attemptId); }

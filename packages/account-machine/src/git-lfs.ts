@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { streamBytes, GitLfsRestoredSchema, parseGitLfsPointer, type GitLfsObject, type GitLfsRestored, type GitLfsSnapshot, type GitLfsStore } from '@gitspace/protocol-workspace';
+import { streamBytes, GitLfsHeldBackSchema, GitLfsRestoredSchema, parseGitLfsPointer, type GitLfsHeldBack, type GitLfsObject, type GitLfsRestored, type GitLfsSnapshot, type GitLfsStore } from '@gitspace/protocol-workspace';
 import type { CheckoutRepository, LocalAttachment } from '@gitspace/runtime-machine';
 import { anonymousLfsEndpoint, downloadAnonymousObject, downloadQueryObject, hydrationEndpoint, originConfirmation, type GitLfsOriginConfirm } from './git-lfs-origin.js';
 import { committedLfsInventory } from './git-lfs-inventory.js';
@@ -26,6 +26,41 @@ export type MachineGitLfsAccess = {
   read(checkout: LocalAttachment, target: CheckoutRepository): Promise<MachineGitLfs>;
   publish(checkout: LocalAttachment, publicationId: string, target: CheckoutRepository): Promise<MachineGitLfsPublication>;
 };
+/** The LFS lists for a snapshot of `captured` whose files, index, HEAD and branch are those of the version `committed`.
+ * The cloud takes a snapshot's lists as they are, and two machines on one version can list different things: a shallow
+ * checkout lacks the objects of history it does not hold, and only the machine with a held-back file knows of it. Each
+ * sending only its own replaced the other's forever. So everything the version lists stays, and this checkout adds what
+ * the version lacks; it takes back only a held-back file it reported itself before (`heldBefore`). An object named here
+ * and not in this checkout is the version's own entry, which the cloud retains already. */
+export function joinedGitLfs(committed: GitLfsSnapshot, captured: GitLfsSnapshot, heldBefore: readonly GitLfsHeldBack[]): GitLfsSnapshot {
+  const objects = new Map(committed.objects.map(object => [object.oid, object]));
+  for (const object of captured.objects) if (!objects.has(object.oid)) objects.set(object.oid, object);
+  const heldBack = new Map(committed.heldBack.map(item => [item.path, item]));
+  for (const { path } of heldBefore) if (!captured.heldBack.some(item => item.path === path)) heldBack.delete(path);
+  for (const item of captured.heldBack) {
+    // Two machines may hold the same path back for different reasons; only a reason that changed here is news.
+    const before = heldBefore.find(({ path }) => path === item.path);
+    if (!heldBack.has(item.path) || (before && before.kind !== item.kind)) heldBack.set(item.path, item);
+  }
+  return { objects: [...objects.values()], heldBack: [...heldBack.values()] };
+}
+/** The held-back files this checkout last reported (`joinedGitLfs`); `held` replaces them. */
+export async function gitLfsHeldHere(root: string, held?: readonly GitLfsHeldBack[]): Promise<readonly GitLfsHeldBack[]> {
+  const { files, path } = await gitFolderFile(root, 'gitspace-lfs-held-back.json');
+  if (held) {
+    if (held.length) await files.write(path, JSON.stringify(held));
+    else await files.remove(path);
+    return held;
+  }
+  const stored = await files.readText(path, GIT_RECORD_LIMIT).catch(whenNoFile);
+  if (stored === null) return [];
+  try { return GitLfsHeldBackSchema.array().parse(JSON.parse(stored)); }
+  catch (error) {
+    // One a stopped process left half written says nothing.
+    if (error instanceof SyntaxError) return [];
+    throw error;
+  }
+}
 /** Runs git in `root`, which can use the folder `scratch` too; `signal` aborting kills it and rejects with the signal's
  * reason. */
 async function git(root: string, args: string[], env: Record<string, string> = {}, input?: string | Uint8Array, signal?: AbortSignal, scratch?: GitScratch): Promise<Uint8Array> {

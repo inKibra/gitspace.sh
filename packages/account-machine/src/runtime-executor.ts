@@ -10,7 +10,7 @@ import { RuntimeGitCheckpointSchema, RuntimeAssignmentSchema, RuntimeAssignments
 import { z } from 'zod';
 import type { CloudRuntimeClient } from './cloud-runtime-client.js';
 import { Database } from 'bun:sqlite';
-import { IncrementalGitSnapshots, createGitIntermediateCheckpoint, gitCheckoutUnsyncedWork, gitRefsBeyond, gitTreeChanges, gitTreePatch, readGitCheckpointInputStamp, readGitWorktreeSnapshot, resetGitWorktree, mergeGitBackupIntoWorktree, deleteGitRef, restoreGitIntermediateCheckpoint, applyGitCacheCheckpoint, gitCheckpointIncludes, readGitCacheBase, saveGitCacheBase } from './git-checkpoint.js';
+import { IncrementalGitSnapshots, UnchangedSnapshots, createGitIntermediateCheckpoint, gitCheckoutUnsyncedWork, gitRefsBeyond, gitTreeChanges, gitTreePatch, readGitCheckpointInputStamp, readGitWorktreeSnapshot, resetGitWorktree, mergeGitBackupIntoWorktree, deleteGitRef, restoreGitIntermediateCheckpoint, applyGitCacheCheckpoint, gitCheckpointIncludes, readGitCacheBase, saveGitCacheBase } from './git-checkpoint.js';
 import { GitCheckpointError } from './git-command.js';
 import { waitingFiles, waitingName } from './git-waiting-files.js';
 import type { GitIntermediateCheckpoint, GitTreeChange, KeptGitFile } from './git-checkpoint.js';
@@ -199,6 +199,7 @@ export async function createMachineExecutor(options: {
     await saveGitCacheBase(target.root, sent);
   };
   const captures = new Map<string, IncrementalGitSnapshots>();
+  const unchangedSnapshots = new Map<string, UnchangedSnapshots>();
   const captureAborts = new Map<string, AbortController>();
   /** Stops a capture stream without waiting for it, since a stuck upload never settles: what it has in flight can no
    * longer save or commit. */
@@ -356,11 +357,14 @@ export async function createMachineExecutor(options: {
       const abort = new AbortController();
       captureAborts.set(key, abort);
       const streamSignal = AbortSignal.any([stopping.signal, abort.signal]);
+      const repeats = unchangedSnapshots.get(key) ?? new UnchangedSnapshots();
+      unchangedSnapshots.set(key, repeats);
       stream = new IncrementalGitSnapshots({
         repositoryPath: target.root,
         spaceId: local.attachment.workspaceId,
         captureId: `cache-${createHash('sha256').update(`${options.machineId}:${key}`).digest('hex')}`,
         lfs: lfs && (publicationId => lfs.publish(local, publicationId, target)),
+        unchangedSnapshots: repeats,
         // One full second of stable dirty-path metadata coalesces editor bursts.
         settleWindowMs: 1000,
         clock: options.checkpointClock,
@@ -964,6 +968,7 @@ export async function createMachineExecutor(options: {
       await captures.get(key)?.settle().catch(() => {});
       captures.delete(key);
       unapplied.delete(key);
+      unchangedSnapshots.delete(key);
       newest.delete(key);
       pointerFailures.delete(key);
       syncFailures.publish.delete(key);

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'bun:test';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { createGitIntermediateCheckpoint, restoreGitIntermediateCheckpoint, applyGitCacheCheckpoint, readGitCacheBase, readGitCheckpointInputStamp, IncrementalGitSnapshots } from '../src/git-checkpoint.js';
+import { createGitIntermediateCheckpoint, restoreGitIntermediateCheckpoint, applyGitCacheCheckpoint, readGitCacheBase, readGitCheckpointInputStamp, IncrementalGitSnapshots, UnchangedSnapshots } from '../src/git-checkpoint.js';
 import type { GitIntermediateCheckpoint, KeptGitFile, PendingGitSnapshot } from '../src/git-checkpoint.js';
 import { ArtifactsGitRemote, ArtifactsRepositoryIncompatibleError } from '../src/artifacts-git-remote.js';
 import { GitLfsObjectSchema } from '@gitspace/protocol-workspace';
@@ -194,6 +194,19 @@ describe('Git intermediate checkpoint', () => {
     expect(await snapshots.capture()).toEqual(committed);
     expect(publications).toEqual([]);
     expect(pending).toBeNull();
+  });
+
+  it('snapshots of unchanged files go three times in a row, then ever more rarely up to once an hour; a change or two quiet hours end that', () => {
+    let now = 1_000_000_000_000;
+    const repeats = new UnchangedSnapshots(() => now);
+    const minutes = 60_000;
+    /** After how many minutes the next one goes. */
+    const wait = () => { let waited = 0; while (!repeats.admit('/shop')) { now += minutes; waited++; } return waited; };
+    expect(Array.from({ length: 11 }, wait)).toEqual([0, 0, 0, 1, 2, 4, 8, 16, 32, 60, 60]);
+    repeats.changed();
+    expect(Array.from({ length: 4 }, wait)).toEqual([0, 0, 0, 1]);
+    now += 121 * minutes;
+    expect(Array.from({ length: 4 }, wait)).toEqual([0, 0, 0, 1]);
   });
 
   it('drops a stored snapshot taken against an older base, its journal row included', async () => {

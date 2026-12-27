@@ -23,14 +23,40 @@ export class AttachmentsProof extends DurableObject {
     // The machine's heartbeat repeats the step waiting; the run's step stays.
     store.observe({ ...heartbeat, executionObservation: { activeExecutions: 0, observedAt: new Date().toISOString() } });
     assert.deepEqual(store.list().map(item => item.cache?.setup.map(step => step.state)), [['running']]);
-    // GitSpace on the machine changes releases while a command runs: the result comes from the release that takes over.
-    const answers = [Response.json({ error: 'Executor unavailable' }, { status: 503 }), Response.json({ requestId: 'r', attemptId: 'a', status: 'completed', content: [{ type: 'text', text: 'baked' }] })];
-    const changing = new AttachmentStore(this.ctx.storage, { ...services, dispatch: async () => answers.shift() ?? Response.error() });
-    changing.presence(attachment.machineId, true);
-    const ran = await changing.execute(RuntimeToolDispatchSchema.parse({
-      version: 1, projectId: 'p', workspaceId: 'w', machineId: 'm', attachmentId: attachment.attachmentId, generation: 1, conversationId: '1', conversationKind: 'main', taskId: 't', attemptId: 'a', requestId: 'r', tool: 'bash', args: { command: 'bake' }, deadlineAt: new Date(Date.now() + 60_000).toISOString(), replay: 'unsafe',
-    }), new AbortController().signal);
-    assert.deepEqual([ran.status, answers.length], ['completed', 0]);
+    // GitSpace on the machine changes releases (503), or its connection drops after the call was sent (502): what each
+    // tool's call is answered with, and how often it is sent.
+    const changing503 = () => Response.json({ error: 'Executor unavailable' }, { status: 503 }), dropped = () => Response.json({ error: { code: 'TUNNEL_TRANSPORT_FAILED', message: 'Machine disconnected' } }, { status: 502 });
+    const done = () => Response.json({ requestId: 'r', attemptId: 'a', status: 'completed', content: [{ type: 'text', text: 'baked' }] });
+    const lost = 'GitSpace on machine m changed releases during this call, so its result is lost. The call may have happened. Check whether it did before you make it again.';
+    const call = async (tool: string, replay: 'safe' | 'unsafe', answers: Array<() => Response>, deadlineMs = 60_000) => {
+      let sent = 0;
+      const store = new AttachmentStore(this.ctx.storage, { ...services, dispatch: async () => { const answer = answers[sent++]; if (!answer) throw new Error('Sent once too often'); return answer(); } });
+      store.presence(attachment.machineId, true);
+      const result = await store.execute(RuntimeToolDispatchSchema.parse({
+        version: 1, projectId: 'p', workspaceId: 'w', machineId: 'm', attachmentId: attachment.attachmentId, generation: 1, conversationId: '1', conversationKind: 'main', taskId: 't', attemptId: 'a', requestId: 'r', tool, args: { command: 'bake' }, deadlineAt: new Date(Date.now() + deadlineMs).toISOString(), replay,
+      }), new AbortController().signal);
+      return [result.status, result.content.map(item => item.type === 'text' ? item.text : '').join(''), sent];
+    };
+    const cases = await Promise.all([
+      // Nothing had started: the release that takes over runs it, whatever the tool, however often it is still busy.
+      call('bash', 'unsafe', [changing503, done]),
+      call('mcp_invoke', 'unsafe', [changing503, changing503, done]),
+      // It may have started: only a command's process is found again, and a read does no harm twice.
+      call('bash', 'unsafe', [dropped, changing503, done]),
+      call('mcp_invoke', 'unsafe', [dropped, changing503, done]),
+      call('browser', 'unsafe', [changing503, dropped, changing503, done]),
+      call('grep', 'safe', [dropped, changing503, done]),
+      // The same process still runs: it answers with the result of the one run.
+      call('mcp_invoke', 'unsafe', [dropped, done]),
+      // The time is up.
+      call('mcp_invoke', 'unsafe', [changing503], 1_000),
+      call('bash', 'unsafe', [dropped], 1_000),
+    ]);
+    assert.deepEqual(cases, [
+      ['completed', 'baked', 2], ['completed', 'baked', 3], ['completed', 'baked', 3], ['interrupted', lost, 2], ['interrupted', lost, 3], ['completed', 'baked', 3], ['completed', 'baked', 2],
+      ['failed', 'GitSpace on machine m is changing releases and took no calls for too long. This call did not run; make it again later or use another machine', 1],
+      ['interrupted', 'Machine m stopped answering during this call, so its result is lost. The call may have happened. Check whether it did before you make it again.', 1],
+    ]);
     store.detach({ ...attachment });
     assert.equal(this.ctx.storage.sql.exec('SELECT run_id FROM runtime_setup_runs').toArray().length, 0);
 
