@@ -222,6 +222,7 @@ Every exposed operation has a reviewed entry in the [annotation table](../packag
 | `settings.agent.set` | `rpc.write` | F | T | F | F | Tool | Replaces the caller's own agent preferences at `expectedRevision` (`SettingsConflict` when stale); at most 4,096 bytes; text with a secret-looking value (`credentialLooking`) is refused. Audited `settings.agent.set` with the revision and byte length, never the text. A bot's sponsor, or an Owner or Admin, sets a bot's through `as`. |
 | `settings.steps.get`<br>`settings.steps.set` | `rpc.read`<br>`rpc.write` | T/F | -/F | -/T | F | Excluded | A person's first steps in Settings: each leads to a page and is read from what it is about, so there is nothing for a client to do with the list. `set` begins it, leaves a step as it is, or dismisses it. |
 | `settings.square.get`<br>`settings.square.set` | `rpc.read`<br>`rpc.write` | T/F | -/F | -/T | F | Excluded | The caller's square of setup steps, news and tips in the browser: each step is read from what it is about, and `set` only remembers what they closed or saw. |
+| `settings.joining.get`<br>`settings.joining.set` | `rpc.read`<br>`rpc.write` | T/F | -/F | -/T | F | Excluded | The caller's pages after joining a team, in the browser; `ask` leaves the Owners and Admins a notice. |
 | `settings.events` | `rpc.read` | T | - | - | F | Tool | Cursor query: returns only the changes after `after`, bounded; read again from the newest cursor. Browsers learn when to read from a live notice. |
 
 ### inference
@@ -347,6 +348,7 @@ Every change here appends a row to the vault's account audit table. Account-scop
 | `projectRoles.list` | `rpc.read` | T | - | - | F | Tool | Lead, the defaults with their edits, and custom roles, each with its holders. |
 | `projectRoles.create`<br>`projectRoles.update`<br>`projectRoles.delete` | `rpc.write` + `account.admin` for clients | F | F/T/T | F/T/F | F | Tool | Owner or Admin. Lead is fixed; defaults may be edited, not deleted; a custom role is deleted only while no membership holds it. |
 | `team.name.set` | `rpc.write` + `account.admin` for clients | F | F | T | F | Tool | Owner or Admin. Names the team, or takes its name away (null); no address and no handle changes. Audited `team.name`. |
+| `team.onboarding.get`<br>`team.onboarding.set`<br>`team.onboarding.people`<br>`team.onboarding.remind` | `rpc.read`<br>`rpc.write` | T/F | -/F | -/T | F | Excluded | What somebody new is asked, on its page in Settings. Owners and Admins change all of it, a Lead the entries for a project they lead. Changes are audited `team.onboarding`; `remind` leaves a notice. |
 | `team.domains.list` | `rpc.read` | T | - | - | F | Tool | The email domains invitations may go to. |
 | `team.domains.add`<br>`team.domains.remove` | `rpc.write` + `account.admin` for clients | F | F/T | F | F | Tool | Owner or Admin. Public email providers and duplicates are refused. Removing a domain revokes its pending invitations; the last domain stays while any invitation is pending. |
 | `invites.list` | `rpc.read` | T | - | - | F | Tool | Owner or Admin. Invitations with email, account role, projects, status and expiry; never their links. |

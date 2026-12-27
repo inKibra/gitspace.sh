@@ -26,6 +26,7 @@ const DIRECT_ACTIONS = {
   'domain.remove': 'team',
   /** The team named, or its name taken away: `name` and `before`, each null for none. */
   'team.name': 'team',
+  'team.onboarding': 'team',
   'invite.create': 'team',
   'invite.resend': 'team',
   'invite.revoke': 'team',
@@ -248,6 +249,8 @@ export const PROCEDURE_AUDIT = {
   'settings.steps.set': own,
   'settings.square.get': null,
   'settings.square.set': own,
+  'settings.joining.get': null,
+  'settings.joining.set': own,
   'inference.list': null,
   'inference.create': resource,
   'inference.update': resource,
@@ -328,6 +331,10 @@ export const PROCEDURE_AUDIT = {
   'projectRoles.create': team,
   'projectRoles.update': team,
   'projectRoles.delete': team,
+  'team.onboarding.get': null,
+  'team.onboarding.set': team,
+  'team.onboarding.people': null,
+  'team.onboarding.remind': unrecorded('It leaves a notice and changes nothing'),
   'team.name.set': team,
   'team.domains.list': null,
   'team.domains.add': team,
@@ -1021,6 +1028,7 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
       : `Revoked ${possessive(subject)} ${text(detail, 'kind').replace('-', ' ')} ${text(detail, 'label')}`; break;
     case 'domain.add': said = `Allowed invitations to ${allowedEntryLabel(text(detail, 'domain'))}`; break;
     case 'domain.remove': said = `Stopped allowing invitations to ${allowedEntryLabel(text(detail, 'domain'))}`; break;
+    case 'team.onboarding': said = `Changed what new people do${text(detail, 'title') ? `: ${text(detail, 'title')}` : ''}`; break;
     case 'team.name': {
       const name = text(detail, 'name'), before = text(detail, 'before');
       said = name ? `Named the team ${name}${before ? `, before that ${before}` : ''}` : `Took the team’s name ${before} away`;

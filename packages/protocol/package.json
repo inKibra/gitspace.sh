@@ -77,6 +77,7 @@
     "./board-watch": "./src/board-watch.ts",
     "./first-steps": "./src/first-steps.ts",
     "./square": "./src/square.ts",
+    "./onboarding": "./src/onboarding.ts",
     "./needs-you": "./src/needs-you.ts",
     "./trace-sync": "./src/trace-sync.ts"
   },
