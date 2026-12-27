@@ -913,6 +913,7 @@ export const PROCEDURE_POLICY = {
   // come from their role. A bot may not, which the handler checks. The list holds what the caller has a part in.
   'workspace.review.list': personal,
   'workspace.review.get': visible,
+  'workspace.review.since': visible,
   'workspace.review.ask': drive,
   'workspace.review.mark': visible,
   // Terminals run on a ready machine already attached to the workspace (`runtimeTerminalMachine`): reading is any

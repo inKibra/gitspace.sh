@@ -1,5 +1,6 @@
 // A workspace's review, in the workspace's own object beside its notes: its versions (sets of commits), who is asked, and
-// what each person said of which version. A mark is never changed; the same person's next one of a version replaces it.
+// what each person said of which version. A mark is never changed; the same person's next one replaces it. An LGTM stands
+// over the next versions while the files it was for read the same (`reviewStanding`).
 // Whether a file's change is somebody's own is kept with the version: who held the handle while it became what it is.
 // For that, `review_hands` records the commits each time the handle changes hands, until the next version has read them.
 import type { ReviewDecision, WorkspaceReview } from '@gitspace/protocol/rpc-contract';
@@ -19,7 +20,12 @@ export interface ReviewChange {
 export interface ReviewFile extends ReviewChange { heldBy: readonly string[] }
 /** The handle changed hands at `heads`; `before`: who held it until then. */
 export interface ReviewHand { seq: number; before: readonly string[]; heads: Readonly<Record<string, string>> }
-export interface ReviewMark { principalId: string; decision: ReviewDecision; note: string | null; noteId: string | null; via: string | null; at: string }
+/** `n`: the version it was said of; `repositories`: that version's commits. `changed`: the newest version's files whose
+ * change isn't what it was then. */
+export interface ReviewMark {
+  principalId: string; decision: ReviewDecision; note: string | null; noteId: string | null; via: string | null; at: string;
+  n: number; repositories: ReviewCommits; changed: readonly string[];
+}
 export interface StoredReview {
   version: { n: number; at: string; by: string; repositories: ReviewCommits; files: readonly ReviewFile[] } | null;
   asked: readonly string[]; marks: readonly ReviewMark[]; hands: readonly ReviewHand[];
@@ -32,17 +38,38 @@ export interface ReviewNow extends StoredReview { heads: Readonly<Record<string,
 export interface ReviewAsk { seen: number; people: readonly string[]; by: string; version: { repositories: ReviewCommits; files: readonly ReviewFile[]; lastHand: number } | null }
 /** The fingerprints the files had when the handle left `before`; null when those commits can't be read any more. */
 export interface ReviewPoint { before: readonly string[]; fingerprints: ReadonlyMap<string, string> | null }
+/** Where one person is with the newest version. `own`: files that became what they are while they held the handle, which
+ * they aren't asked about. `left`: those they still have to look at. `said`: their word, if it stands; else `before` is
+ * the last thing they said. */
+export interface ReviewStanding { own: readonly string[]; left: readonly string[]; said: ReviewMark | null; before: ReviewMark | null }
+/** An LGTM stands while none of the person's files changed since: a change taken back leaves nothing to look at. That
+ * something has to change is said of one version, and the person looks at the next one again, whatever changed. */
+export function reviewStanding({ version, marks }: Pick<StoredReview, 'version' | 'marks'>, principalId: string): ReviewStanding {
+  if (version === null) return { own: [], left: [], said: null, before: null };
+  const own = version.files.filter((file) => file.heldBy.includes(principalId)).map(({ path }) => path), mine = new Set(own);
+  const mark = marks.find((one) => one.principalId === principalId) ?? null;
+  const left = (mark ? mark.changed : version.files.map(({ path }) => path)).filter((path) => !mine.has(path));
+  const stands = mark !== null && (mark.n === version.n || mark.decision === 'lgtm' && left.length === 0);
+  return { own, left, said: stands ? mark : null, before: stands ? null : mark };
+}
 /** A review as the lists of those asked and of the workspace's holders show it, kept in the project index. `people`: who
- * is asked, and whoever else said something of this version. */
+ * is asked, and whoever else has a word that stands; `toLook`: how many files they still have to look at, `again` when
+ * they said something of an earlier version. */
 export const ReviewSummarySchema = z.object({
-  version: z.number().int().positive(), askedBy: z.string(), askedAt: z.string(), fileCount: z.number().int().positive(),
-  people: z.array(z.object({ principalId: z.string(), said: z.enum(['lgtm', 'changes']).nullable() })),
+  version: z.number().int().positive(), askedBy: z.string(), askedAt: z.string(),
+  people: z.array(z.object({ principalId: z.string(), said: z.enum(['lgtm', 'changes']).nullable(), toLook: z.number().int().nonnegative(), again: z.boolean() })),
 });
 export type ReviewSummary = z.infer<typeof ReviewSummarySchema>;
-export function reviewSummary({ version, asked, marks }: Pick<StoredReview, 'version' | 'asked' | 'marks'>): ReviewSummary | null {
+export function reviewSummary(review: Pick<StoredReview, 'version' | 'asked' | 'marks'>): ReviewSummary | null {
+  const { version, asked, marks } = review;
   if (version === null) return null;
-  const said = new Map(marks.map((mark) => [mark.principalId, mark.decision]));
-  return { version: version.n, askedBy: version.by, askedAt: version.at, fileCount: version.files.length, people: [...new Set([...asked, ...said.keys()])].map((principalId) => ({ principalId, said: said.get(principalId) ?? null })) };
+  return {
+    version: version.n, askedBy: version.by, askedAt: version.at,
+    people: [...new Set([...asked, ...marks.map(({ principalId }) => principalId)])].flatMap((principalId) => {
+      const { said, before, left } = reviewStanding(review, principalId);
+      return said || asked.includes(principalId) ? [{ principalId, said: said?.decision ?? null, toLook: left.length, again: before !== null }] : [];
+    }),
+  };
 }
 
 const CommitsSchema = z.record(z.string(), z.object({ path: z.string(), head: z.string(), base: z.string() }));
@@ -61,8 +88,7 @@ export function createReviewTables(storage: DurableObjectStorage): void {
   storage.sql.exec('CREATE TABLE IF NOT EXISTS review_hands(seq INTEGER PRIMARY KEY AUTOINCREMENT, before_json TEXT NOT NULL, heads_json TEXT NOT NULL)');
 }
 
-/** The newest version with its files, who is asked, what was said of it (each person's last word), and the changes of
- * hands since. */
+/** The newest version with its files, who is asked, each person's last word, and the changes of hands since. */
 export function readReview(storage: DurableObjectStorage): StoredReview {
   const { sql } = storage;
   const version = sql.exec<{ n: number; at: string; by: string; repositories_json: string }>('SELECT n, at, by, repositories_json FROM review_versions ORDER BY n DESC LIMIT 1').toArray()[0];
@@ -70,7 +96,7 @@ export function readReview(storage: DurableObjectStorage): StoredReview {
     .map((row) => ({ seq: row.seq, before: PeopleSchema.parse(JSON.parse(row.before_json)), heads: HeadsSchema.parse(JSON.parse(row.heads_json)) }));
   if (!version) return { version: null, asked: [], marks: [], hands };
   type FileRow = { path: string; repo_id: string; status: ReviewChange['status']; before: string | null; after: string | null; additions: number | null; deletions: number | null; fingerprint: string; held_by_json: string };
-  type MarkRow = { principal_id: string; decision: ReviewDecision; note: string | null; note_id: string | null; via: string | null; at: string };
+  type MarkRow = { n: number; principal_id: string; decision: ReviewDecision; note: string | null; note_id: string | null; via: string | null; at: string; repositories_json: string };
   return {
     version: {
       n: version.n, at: version.at, by: version.by, repositories: CommitsSchema.parse(JSON.parse(version.repositories_json)),
@@ -78,8 +104,11 @@ export function readReview(storage: DurableObjectStorage): StoredReview {
         .map(({ repo_id: repoId, held_by_json: heldBy, ...file }) => ({ ...file, repoId, heldBy: PeopleSchema.parse(JSON.parse(heldBy)) })),
     },
     asked: sql.exec<{ principal_id: string }>('SELECT principal_id FROM review_asked ORDER BY position').toArray().map((row) => row.principal_id),
-    marks: sql.exec<MarkRow>('SELECT principal_id, decision, note, note_id, via, at FROM review_marks WHERE mark IN (SELECT MAX(mark) FROM review_marks WHERE n=? GROUP BY principal_id) ORDER BY mark', version.n).toArray()
-      .map(({ principal_id: principalId, note_id: noteId, ...mark }) => ({ ...mark, principalId, noteId })),
+    marks: sql.exec<MarkRow>('SELECT m.n, m.principal_id, m.decision, m.note, m.note_id, m.via, m.at, v.repositories_json FROM review_marks m JOIN review_versions v ON v.n=m.n WHERE m.mark IN (SELECT MAX(mark) FROM review_marks GROUP BY principal_id) ORDER BY m.mark').toArray()
+      .map(({ principal_id: principalId, note_id: noteId, repositories_json: repositories, ...mark }) => ({
+        ...mark, principalId, noteId, repositories: CommitsSchema.parse(JSON.parse(repositories)),
+        changed: sql.exec<{ path: string }>('SELECT f.path FROM review_files f LEFT JOIN review_files e ON e.n=? AND e.path=f.path WHERE f.n=? AND e.fingerprint IS NOT f.fingerprint ORDER BY f.path', mark.n, version.n).toArray().map(({ path }) => path),
+      })),
     hands,
   };
 }
@@ -109,6 +138,8 @@ export function askReview(storage: DurableObjectStorage, input: ReviewAsk): void
           n, file.path, file.repoId, file.status, file.before, file.after, file.additions, file.deletions, file.fingerprint, JSON.stringify(file.heldBy));
       }
       sql.exec('DELETE FROM review_hands WHERE seq <= ?', input.version.lastHand);
+      // An earlier version's files are read only for who last spoke of it.
+      sql.exec('DELETE FROM review_files WHERE n<>? AND n NOT IN (SELECT n FROM review_marks WHERE mark IN (SELECT MAX(mark) FROM review_marks GROUP BY principal_id))', n);
     } else if (newest === 0) throw new Error('Nobody asked for a review here yet');
     sql.exec('DELETE FROM review_asked');
     input.people.forEach((principalId, position) => { sql.exec('INSERT INTO review_asked(principal_id, position) VALUES (?, ?)', principalId, position); });
@@ -116,7 +147,7 @@ export function askReview(storage: DurableObjectStorage, input: ReviewAsk): void
 }
 
 /** What `principalId` says of version `n`, which has to be the newest. */
-export function markReview(storage: DurableObjectStorage, n: number, mark: Omit<ReviewMark, 'at'>): void {
+export function markReview(storage: DurableObjectStorage, n: number, mark: Omit<ReviewMark, 'at' | 'n' | 'repositories' | 'changed'>): void {
   const newest = storage.sql.exec<{ n: number }>('SELECT COALESCE(MAX(n), 0) AS n FROM review_versions').one().n;
   if (newest === 0) throw new Error('Nobody asked for a review here yet');
   if (n !== newest) throw new Error(`Version ${newest} is out: look at what changed since version ${n} first`);

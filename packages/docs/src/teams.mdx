@@ -135,9 +135,11 @@ Whoever is asked finds the workspace on their Board under **Review**. It opens w
 - **LGTM…**, with a note if they like.
 - **Needs changes…**, with what has to change. It is also a [note](#workspace-notes) in the workspace, so a holder can include it in the next message. No agent starts by itself.
 
-The holder's Board says who still has to look, who said LGTM and who wants changes. Once files changed after that, the strip says how many, and the holder can ask the same people again with one click. Nothing asks again by itself, and asking again starts over: earlier answers were about earlier files. A rebase that changes nothing in the files keeps them.
+The holder's Board says who still has to look, who said LGTM and who wants changes. Once files changed after that, the strip says how many, and the holder can ask the same people again with one click. Nothing asks again by itself.
 
-Anyone who can open the workspace may say either, asked or not. Bots and agents can't. An LGTM never counts for a file that you changed while you held the handle; you are offered it for the others. Changes that weren't committed when the handle changed hands belong to whoever held it when they were committed.
+Being asked again, you look only at what changed: **What changed** shows your files as they differ from the version you last spoke of. Your LGTM stands for the files that read the same, and if all of them do, you aren't asked again. A rebase that changes nothing in them changes nothing here. If you wanted changes, you look again at the next version, whatever changed in it.
+
+Anyone who can open the workspace may say either, asked or not. Bots and agents can't. An LGTM never counts for a file that you changed while you held the handle; you are offered it for the others, and can't be asked when all of them are yours. Changes that weren't committed when the handle changed hands belong to whoever held it when they were committed.
 
 A review holds nothing up: you can merge without one. GitHub's own rules stay as they are, and an LGTM here isn't an approval on GitHub.
 

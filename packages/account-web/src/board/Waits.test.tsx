@@ -304,9 +304,11 @@ it('lists who asks for a handle where the workspace waits, counted, until the re
 });
 
 it('lists a workspace under Review for whoever is asked to look, opening what there is to look at, and says the holder where it stands', async () => {
-  const review = (askedBy: string, people: readonly { principalId: string; name: string; said: 'lgtm' | 'changes' | null }[]) => ({ workspaceId: 'prices', projectId: 'storefront', version: 1, askedBy: { principalId: askedBy, name: askedBy === ME ? 'Maya' : 'Theo' }, askedAt: ago(10), fileCount: 9, people });
-  const asked = account([{ id: 'prices', holders: ['theo'], color: 'green' }]);
-  await show('/board', { ...asked, sources: { ...asked.sources, reviews: [review('theo', [{ principalId: ME, name: 'Maya', said: null }])] } });
+  const review = (askedBy: string, people: readonly { principalId: string; name: string; said: 'lgtm' | 'changes' | null }[], left = { toLook: 9, again: false }) => ({ workspaceId: 'prices', projectId: 'storefront', version: 1, askedBy: { principalId: askedBy, name: askedBy === ME ? 'Maya' : 'Theo' }, askedAt: ago(10), people: people.map((person) => ({ ...person, ...left })) });
+  const asked = account([{ id: 'prices', holders: ['theo'], color: 'green' }]), me = { principalId: ME, name: 'Maya', said: null };
+  await show('/board', { ...asked, sources: { ...asked.sources, reviews: [review('theo', [me], { toLook: 2, again: true })] } });
+  expect(row('prices').textContent).toContain('Theo asks you again: 2 files changed');
+  await show('/board', { ...asked, sources: { ...asked.sources, reviews: [review('theo', [me])] } });
   expect(rows('Review')).toEqual(['prices']);
   expect(row('prices').textContent).toContain('Theo asks you to look at 9 files');
   await act(() => row('prices').querySelector<HTMLElement>('button')!.click());

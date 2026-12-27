@@ -3,6 +3,7 @@
 // no Review Guide and no GitHub here.
 import { env, runInDurableObject } from 'cloudflare:test';
 import { ArtifactsCodeStore } from '@gitspace/runtime-workspace-do';
+import type { RepositoryDiffView } from '@gitspace/protocol/inspector-contract';
 import type { WorkspaceReview, WorkspaceReviewWait } from '@gitspace/protocol/rpc-contract';
 import { afterEach, expect, it, vi } from 'vitest';
 import { client, project, rpc, type TestClient } from './assistant-fixtures.js';
@@ -87,7 +88,7 @@ async function reviewed() {
   return { projectId, id, maya, theo, sam, code, files, start, commit, get, ask, mark, listed };
 }
 
-it('asks somebody to look at what is committed, who says LGTM without the handle; the next version starts without marks', async () => {
+it('asks somebody to look at what is committed, who says LGTM without the handle; the next version waits for what changed', async () => {
   const { id, maya, theo, sam, files, commit, get, ask, mark, listed } = await reviewed();
   await expect(ask(maya, theo)).rejects.toThrow('Nothing is committed here yet');
   await commit({ ...files, 'menu.ts': 'rye 4\nspelt 6\nwheat 3\n', 'prices.csv': 'rye,4\n' });
@@ -100,7 +101,7 @@ it('asks somebody to look at what is committed, who says LGTM without the handle
   expect(asked).toMatchObject({ version: { n: 1, askedBy: { principalId: maya.principalId }, fileCount: 2, files: [{ path: 'menu.ts', status: 'modified', additions: 1, deletions: 1 }, { path: 'prices.csv', status: 'added' }] }, changed: 0 });
   expect(asked.people).toMatchObject([{ principalId: theo.principalId, asked: true, here: true, ownFiles: 0, said: null }]);
   // On the lists of whoever is asked and of the holder, and on nobody else's.
-  expect(await listed(theo)).toMatchObject([{ workspaceId: id, version: 1, fileCount: 2, people: [{ principalId: theo.principalId, said: null }] }]);
+  expect(await listed(theo)).toMatchObject([{ workspaceId: id, version: 1, people: [{ principalId: theo.principalId, said: null, toLook: 2, again: false }] }]);
   expect(await listed(maya)).toHaveLength(1);
   expect(await listed(sam)).toEqual([]);
 
@@ -113,12 +114,49 @@ it('asks somebody to look at what is committed, who says LGTM without the handle
 
   await commit({ ...files, 'menu.ts': 'rye 4\nspelt 7\nwheat 3\n', 'prices.csv': 'rye,4\n' });
   expect(await get(theo)).toMatchObject({ version: { n: 1 }, changed: 1 });
-  expect(await ask(maya, theo)).toMatchObject({ version: { n: 2 }, changed: 0, people: [{ principalId: theo.principalId, said: null }] });
+  expect(await ask(maya, theo)).toMatchObject({ version: { n: 2 }, changed: 0, people: [{ principalId: theo.principalId, said: null, before: { decision: 'lgtm', version: 1 }, toLook: 1 }] });
   await expect(mark(theo, 1, 'lgtm')).rejects.toThrow('Version 2 is out');
 
   // Asking nobody takes the request back.
   expect((await ask(maya)).people).toEqual([]);
   expect(await listed(theo)).toEqual([]);
+});
+
+it('lets an LGTM stand while its files read the same, and shows what changed in the others since', async () => {
+  const { id, maya, theo, sam, files, commit, get, ask, mark, listed } = await reviewed();
+  const since = (from: TestClient) => call<RepositoryDiffView>(from, 'workspace.review.since', { workspaceId: id });
+  await commit({ ...files, 'menu.ts': 'rye 4\nspelt 6\nwheat 3\n', 'prices.csv': 'rye,4\n' });
+  await ask(maya, theo, sam);
+  await expect(since(theo)).rejects.toThrow('no earlier version');
+  await mark(theo, 1, 'lgtm');
+  await mark(sam, 1, 'changes', 'Spelt costs 7');
+
+  await commit({ ...files, 'menu.ts': 'rye 4\nspelt 7\nwheat 3\n', 'prices.csv': 'rye,4\n' });
+  await ask(maya, theo, sam);
+  // The prices stand; the menu is shown as it changed since version 1, not since the base.
+  expect(await get(theo)).toMatchObject({ version: { n: 2, fileCount: 2 }, you: { toLook: 1, files: ['menu.ts'], since: 1 } });
+  const changed = await since(theo);
+  expect(changed.files.map(({ path }) => path)).toEqual(['menu.ts']);
+  expect(changed.patch).toContain('-spelt 6\n+spelt 7\n');
+  expect(await listed(maya)).toMatchObject([{ version: 2, people: [{ principalId: theo.principalId, said: null, toLook: 1, again: true }, { principalId: sam.principalId, said: null, toLook: 1, again: true }] }]);
+  await mark(theo, 2, 'lgtm');
+
+  // One of the changes is taken back: Theo has nothing left to look at, and Sam, who wanted changes, looks again.
+  await commit({ ...files, 'menu.ts': 'rye 4\nspelt 7\nwheat 3\n' });
+  const third = await ask(maya, theo, sam);
+  expect(third.people).toMatchObject([{ principalId: theo.principalId, said: { decision: 'lgtm', version: 2 }, before: null, toLook: 0 }, { principalId: sam.principalId, said: null, before: { decision: 'changes', version: 1 }, toLook: 1 }]);
+  expect(await listed(theo)).toMatchObject([{ people: [{ said: 'lgtm' }, { said: null }] }]);
+  // Whoever isn't asked any more, and whose word doesn't stand, has no part in it.
+  expect((await ask(maya, theo)).people.map(({ principalId }) => principalId)).toEqual([theo.principalId]);
+});
+
+it('asks nobody who made all of the changes: their LGTM would count for none', async () => {
+  const { projectId, id, maya, theo, sam, files, commit, ask } = await reviewed();
+  await commit({ ...files, 'oven.ts': 'degrees 240\n' });
+  await index().takeOverHandle({ workspaceId: id, principalId: theo.principalId });
+  await expect.poll(async () => (await placement(id).review({ projectId, workspaceId: id })).hands.length).toBe(1);
+  await expect(ask(theo, maya)).rejects.toThrow('made all of these changes');
+  expect((await ask(theo, sam)).people).toMatchObject([{ principalId: sam.principalId, toLook: 1 }]);
 });
 
 it('knows whose a file’s change is by who held the workspace when it was made, not by who holds it now', async () => {
@@ -130,9 +168,9 @@ it('knows whose a file’s change is by who held the workspace when it was made,
   await commit({ 'menu.ts': 'rye 4\nspelt 6\nwheat 3\n', 'oven.ts': 'degrees 235\n' });
   expect((await ask(theo, maya)).people).toMatchObject([{ principalId: maya.principalId, ownFiles: 1 }]);
   expect((await mark(theo, 1, 'lgtm')).people.find(({ principalId }) => principalId === theo.principalId)).toMatchObject({ asked: false, ownFiles: 1 });
-  // A later version keeps it for what reads the same.
+  // A later version keeps it for what reads the same, and Theo's word stands: only a file of his own came.
   await commit({ 'menu.ts': 'rye 4\nspelt 6\nwheat 3\n', 'oven.ts': 'degrees 235\n', 'hours.md': 'From seven.\n' });
-  expect((await ask(theo, maya)).people).toMatchObject([{ principalId: maya.principalId, ownFiles: 1 }]);
+  expect((await ask(theo, maya)).people).toMatchObject([{ principalId: maya.principalId, ownFiles: 1, toLook: 2 }, { principalId: theo.principalId, ownFiles: 2, said: { decision: 'lgtm', version: 1 } }]);
 });
 
 it('keeps the version, and what was said of it, when the base is merged in and the changes read the same', async () => {

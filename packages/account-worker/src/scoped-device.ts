@@ -200,6 +200,7 @@ const TARGETED: Readonly<Record<string, (input: unknown) => ScopedTargets | null
   // A workspace's review: reading it, asking for one as a holder, and saying what one thinks, which a bot may not
   // (`account-review-rpc.ts`).
   'workspace.review.get': workspaceTarget,
+  'workspace.review.since': workspaceTarget,
   'workspace.review.ask': workspaceTarget,
   'workspace.review.mark': workspaceTarget,
 };

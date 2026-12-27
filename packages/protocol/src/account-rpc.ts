@@ -450,6 +450,7 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'workspace.notes.takeBack': 'cloud',
   'workspace.review.list': 'cloud',
   'workspace.review.get': 'cloud',
+  'workspace.review.since': 'cloud',
   'workspace.review.ask': 'cloud',
   'workspace.review.mark': 'cloud',
   'terminals.events': 'machine',

@@ -3639,13 +3639,17 @@ export const REVIEW_NOTE_MAX = WORKSPACE_NOTE_MAX;
 export const REVIEW_FILES_SHOWN = 500;
 /**
  * A workspace's review. A version is a set of commits, each repository's head against its base, taken when a holder asks;
- * null before the first. `people`: whom the holder asks now (`asked`), and whoever else said something of this version;
- * `said` is null for those still to look, also when they said something of an earlier version. `ownFiles`: how many of the
- * version's files became what they are while that person held the handle (`yours`: while the caller did); what they say
- * doesn't count for those. `here`: they can still open the workspace; what somebody who can't said holds nothing up. A
- * `changes` is also the workspace note `noteId`. `changed`: files whose change is another than in the version, or that it
- * doesn't have (without a version: every changed file); null when the commits could not be compared, `problem` saying
- * why. `uncommitted`: files with changes no commit has, which no version has either.
+ * null before the first. An LGTM of an earlier version stands while every file that person has to look at reads as it did
+ * then; that something has to change ends with the next version, which that person looks at again. `people`: whom the
+ * holder asks now (`asked`), and whoever else has a word that stands. `said`: that word, and the version it was given on;
+ * null for those still to look, of whom `before` says what they last said and on which version. `toLook`: how many files
+ * they still have to look at, those that changed since they last spoke. `ownFiles`: how many of the version's files became
+ * what they are while that person held the handle; what they say doesn't count for those, and they aren't asked about
+ * them. `here`: they can still open the workspace; what somebody who can't said holds nothing up. A `changes` is also the
+ * workspace note `noteId`. `you`: the same of the caller, asked or not, with the first files to look at by name; `since`:
+ * the version they last spoke of, when what they said of it no longer stands. `changed`: files whose change is another
+ * than in the version, or that it doesn't have (without a version: every changed file); null when the commits could not be
+ * compared, `problem` saying why. `uncommitted`: files with changes no commit has, which no version has either.
  */
 export const WorkspaceReviewCodec = wire.object({
   workspaceId: wire.string,
@@ -3656,10 +3660,11 @@ export const WorkspaceReviewCodec = wire.object({
     fileCount: wire.integer({ min: 1 }),
   })),
   people: wire.array(wire.object({
-    principalId: wire.string, name: wire.string, asked: wire.boolean, here: wire.boolean, ownFiles: wire.integer({ min: 0 }),
-    said: wire.nullable(wire.object({ decision: ReviewDecisionCodec, at: wire.string, note: wire.nullable(wire.string), noteId: wire.nullable(wire.string), via: wire.nullable(wire.string) })),
+    principalId: wire.string, name: wire.string, asked: wire.boolean, here: wire.boolean, ownFiles: wire.integer({ min: 0 }), toLook: wire.integer({ min: 0 }),
+    said: wire.nullable(wire.object({ decision: ReviewDecisionCodec, version: wire.integer({ min: 1 }), at: wire.string, note: wire.nullable(wire.string), noteId: wire.nullable(wire.string), via: wire.nullable(wire.string) })),
+    before: wire.nullable(wire.object({ decision: ReviewDecisionCodec, version: wire.integer({ min: 1 }) })),
   })),
-  yours: wire.integer({ min: 0 }),
+  you: wire.object({ ownFiles: wire.integer({ min: 0 }), toLook: wire.integer({ min: 0 }), files: wire.array(wire.string), since: wire.nullable(wire.integer({ min: 1 })) }),
   changed: wire.nullable(wire.integer({ min: 0 })),
   uncommitted: wire.integer({ min: 0 }),
   problem: wire.nullable(wire.string),
@@ -3672,8 +3677,17 @@ export const getWorkspaceReviewContract = gitspaceRpc
   .output(WorkspaceReviewCodec)
   .errors(reviewErrors)
   .query();
+/** What changed in the files the caller still has to look at, from the version they last spoke of to the newest; refused
+ * when there is no such version (`you.since` is null). */
+export const sinceWorkspaceReviewContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string }))
+  .output(RepositoryDiffViewCodec)
+  .errors(reviewErrors)
+  .query();
 /** A holder asks `people` to look at the workspace as it is committed now, in place of whoever was asked before; nobody
- * (`[]`) takes the request back. New commits make a new version, which everybody asked has to look at. */
+ * (`[]`) takes the request back. New commits make a new version, which everybody asked looks at as far as their files
+ * changed; whoever made all of its changes can't be asked. */
 export const askWorkspaceReviewContract = gitspaceRpc
   .procedure()
   .input(wire.object({ workspaceId: wire.string, people: wire.array(wire.string) }))
@@ -3689,10 +3703,11 @@ export const markWorkspaceReviewContract = gitspaceRpc
   .errors(reviewErrors)
   .mutation();
 /** The reviews the caller has a part in, as their list of waiting workspaces shows them: those they are asked for, and
- * those of workspaces they hold. Read again on the live notice `waits`; it reads the project index alone. */
+ * those of workspaces they hold. `toLook`: how many files that person still has to look at; `again`: they said something
+ * of an earlier version. Read again on the live notice `waits`; it reads the project index alone. */
 export const WorkspaceReviewWaitCodec = wire.object({
-  workspaceId: wire.string, projectId: wire.string, version: wire.integer({ min: 1 }), askedBy: NamedPrincipalCodec, askedAt: wire.string, fileCount: wire.integer({ min: 1 }),
-  people: wire.array(wire.object({ principalId: wire.string, name: wire.string, said: wire.nullable(ReviewDecisionCodec) })),
+  workspaceId: wire.string, projectId: wire.string, version: wire.integer({ min: 1 }), askedBy: NamedPrincipalCodec, askedAt: wire.string,
+  people: wire.array(wire.object({ principalId: wire.string, name: wire.string, said: wire.nullable(ReviewDecisionCodec), toLook: wire.integer({ min: 0 }), again: wire.boolean })),
 });
 export type WorkspaceReviewWait = InputOf<typeof WorkspaceReviewWaitCodec>;
 export const listWorkspaceReviewsContract = gitspaceRpc
@@ -5298,7 +5313,7 @@ export const gitspaceContract = gitspaceRpc.contract({
       list: listWorkspaceNotesContract, add: addWorkspaceNoteContract, edit: editWorkspaceNoteContract, delete: deleteWorkspaceNoteContract,
       reply: replyWorkspaceNoteContract, dismiss: dismissWorkspaceNoteContract, include: includeWorkspaceNoteContract, takeBack: takeBackWorkspaceNoteContract,
     },
-    review: { list: listWorkspaceReviewsContract, get: getWorkspaceReviewContract, ask: askWorkspaceReviewContract, mark: markWorkspaceReviewContract },
+    review: { list: listWorkspaceReviewsContract, get: getWorkspaceReviewContract, since: sinceWorkspaceReviewContract, ask: askWorkspaceReviewContract, mark: markWorkspaceReviewContract },
   },
   terminals: {
     events: terminalEventsContract,

@@ -5,7 +5,7 @@
 import type { WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
 import type { WaitingItem, WorkspacePhase } from '@gitspace/protocol-workspace';
 import { fresh, handleRequests, putOff, roleAllows, secretOf, workspaceItems, type InboxSources, type Scope } from '../inbox/model.js';
-import { firstNames, reviewStands } from '../review-stands.js';
+import { reviewAsks, reviewStands } from '../review-stands.js';
 import type { LinkedPullRequest } from '../sidebar/project-graph.js';
 
 /** The groups, in the order the list shows them. `older`: an agent's turn that ended more than two weeks ago; `later`:
@@ -125,9 +125,9 @@ export function waitRows(sources: InboxSources, pullsOf: PullsOf, scope: Scope, 
       add({ ...base, group: 'needs', why: `${request.requester.name} asks for the handle${request.note ? `: “${line(request.note)}”` : ''}`, more, since: request.createdAt });
       return;
     }
-    const review = place.phase === 'ship' ? undefined : reviews.get(key);
-    if (review?.people.some(({ principalId, said }) => principalId === viewer && said === null)) {
-      add({ ...base, group: 'review', why: `${firstNames([review.askedBy])} asks you to look at ${review.fileCount} ${review.fileCount === 1 ? 'file' : 'files'}`, since: review.askedAt, panel: 'review' });
+    const review = place.phase === 'ship' ? undefined : reviews.get(key), me = review?.people.find(({ principalId }) => principalId === viewer);
+    if (review && me?.said === null) {
+      add({ ...base, group: 'review', why: reviewAsks(review.askedBy, me), since: review.askedAt, panel: 'review' });
       return;
     }
     // Blue: the agent ended its turn.

@@ -721,16 +721,16 @@ export async function cloudReviewChanges(env: Env, userId: string, source: Inspe
  * holds more than a single cloud file read allows. Files that exceed the 8 MiB budget are omitted with a stub
  * patch instead of failing the entire workspace diff. Each file's patch is cached, so a workspace diff reuses
  * the patches single-file diffs already built and the reverse. Each file carries its own repository's commits; the
- * view's are the selected repository's, null when it selects several.
+ * view's are the selected repository's, null when it selects several. `only`: no other path than these.
  */
-export async function cloudRepositoryDiff(env: Env, userId: string, checkout: CloudCheckout, mode: RepositoryMode, path: string | null): Promise<RepositoryDiffView> {
+export async function cloudRepositoryDiff(env: Env, userId: string, checkout: CloudCheckout, mode: RepositoryMode, path: string | null, only: ReadonlySet<string> | null = null): Promise<RepositoryDiffView> {
   const selected = selections(checkout, path);
   // Held-back LFS edits exist only on the machine that holds them; the cloud worktree still has committed content.
   const { at: lead, selected: located } = selected[0]!;
   if (path !== null && mode !== 'staged' && located !== null && lead.checkpoint.lfs?.heldBack.some(held => held.path === located)) {
     throw new Error(`LFS file ${path} has changes held back on a machine; use that machine to diff it.`);
   }
-  const listed = await selectedChanges(selected, mode);
+  const listed = (await selectedChanges(selected, mode)).filter(change => only === null || only.has(change.path));
   const budget: Budget = { remaining: CLOUD_FILE_READ_LIMIT };
   const patches: CachedPatch[] = new Array(listed.length);
   await forEachLimited(listed, DIFF_CONCURRENCY, async (change, index) => {

@@ -5,6 +5,16 @@ export function firstNames(people: readonly { name: string }[]): string {
   const names = people.map(({ name }) => name.split(/\s+/u)[0] ?? name);
   return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names.join('');
 }
+export function filesOf(count: number): string {
+  return `${count} ${count === 1 ? 'file' : 'files'}`;
+}
+
+/** What `by` asks of somebody. `toLook`: files they still have to look at; `again`: they said something of an earlier
+ * version, so those are the files that changed since. */
+export function reviewAsks(by: { name: string }, { toLook, again }: { toLook: number; again: boolean }): string {
+  const who = firstNames([by]);
+  return !again ? `${who} asks you to look at ${filesOf(toLook)}` : toLook ? `${who} asks you again: ${filesOf(toLook)} changed` : `${who} asks you to look again`;
+}
 
 /** Where a review stands, for whoever isn't asked themself: who wants changes, else who still has to look, else who said
  * LGTM. Null when nobody is asked and nobody said anything. */

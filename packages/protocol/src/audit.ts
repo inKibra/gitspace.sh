@@ -627,6 +627,7 @@ export const PROCEDURE_AUDIT = {
   'workspace.notes.takeBack': unrecorded('The note is open again, as before it was included'),
   'workspace.review.list': null,
   'workspace.review.get': null,
+  'workspace.review.since': null,
   'workspace.review.ask': rpc('phase'),
   'workspace.review.mark': approval,
   'terminals.events': null,

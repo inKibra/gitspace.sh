@@ -6,15 +6,15 @@ import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import type { GitSpaceRpcContext } from '@gitspace/protocol';
 import {
-  askWorkspaceReviewContract, getWorkspaceReviewContract, listWorkspaceReviewsContract, markWorkspaceReviewContract, REVIEW_FILES_SHOWN, REVIEW_NOTE_MAX, type WorkspaceReview,
+  askWorkspaceReviewContract, getWorkspaceReviewContract, listWorkspaceReviewsContract, markWorkspaceReviewContract, REVIEW_FILES_SHOWN, REVIEW_NOTE_MAX, sinceWorkspaceReviewContract, type WorkspaceReview,
 } from '@gitspace/protocol/rpc-contract';
 import { readInspectorContext, type InspectorCloudContext } from './account-inspector-data.js';
 import { accountObject } from './account-objects.js';
-import { cloudRepositoryStatus, cloudReviewChanges, reviewCommits, withCloudCheckout } from './cloud-repository.js';
+import { cloudRepositoryDiff, cloudRepositoryStatus, cloudReviewChanges, reviewCommits, withCloudCheckout, withPinnedCloudCheckout } from './cloud-repository.js';
 import { clientLabel, DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority } from './device-authority.js';
 import type { ProjectViewer } from './project-authority.js';
 import { projectRefusal } from './runtime-access.js';
-import { heldFiles, reviewSummary, type ReviewChange, type ReviewNow, type ReviewPoint } from './workspace-review.js';
+import { heldFiles, reviewStanding, reviewSummary, type ReviewAsk, type ReviewChange, type ReviewFile, type ReviewNow, type ReviewPoint } from './workspace-review.js';
 import type { SpaceAuthorityDO } from './space-authority.js';
 
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
@@ -53,7 +53,7 @@ export function reviewCloudProcedures(env: Env, userId: string, deviceId: string
   };
 
   const view = async (place: ReviewPlace): Promise<WorkspaceReview> => {
-    const stored = await place.authority.review(place.identity), summary = reviewSummary(stored), { version, asked, marks } = stored;
+    const stored = await place.authority.review(place.identity), summary = reviewSummary(stored), { version, asked } = stored;
     const [people, members, now, uncommitted] = await Promise.all([
       vault.teamPeople(), index.projectMembers(place.projectId), compared(place.source, stored),
       // A checkout that can't be read says so in `problem`.
@@ -62,7 +62,7 @@ export function reviewCloudProcedures(env: Env, userId: string, deviceId: string
     ]);
     const team = new Map(people.map((person) => [person.principalId, person])), inProject = new Set(members.map((member) => member.principalId));
     const nameOf = (principalId: string): string => team.get(principalId)?.displayName ?? team.get(principalId)?.email ?? principalId;
-    const ownFiles = (principalId: string): number => version?.files.filter((file) => file.heldBy.includes(principalId)).length ?? 0;
+    const you = reviewStanding(stored, viewer.principalId);
     return {
       workspaceId: place.identity.workspaceId,
       version: version && {
@@ -71,14 +71,16 @@ export function reviewCloudProcedures(env: Env, userId: string, deviceId: string
         files: version.files.slice(0, REVIEW_FILES_SHOWN).map(({ path, status, additions, deletions }) => ({ path, status, additions, deletions })),
       },
       people: (summary?.people ?? []).map(({ principalId }) => {
-        const person = team.get(principalId), mark = marks.find((one) => one.principalId === principalId);
+        const person = team.get(principalId), { said, before, own, left } = reviewStanding(stored, principalId);
         return {
-          principalId, name: nameOf(principalId), asked: asked.includes(principalId), ownFiles: ownFiles(principalId),
+          principalId, name: nameOf(principalId), asked: asked.includes(principalId), ownFiles: own.length, toLook: left.length,
           here: person?.status === 'active' && (person.accountRole === 'owner' || inProject.has(principalId)),
-          said: mark ? { decision: mark.decision, at: mark.at, note: mark.note, noteId: mark.noteId, via: mark.via } : null,
+          said: said && { decision: said.decision, version: said.n, at: said.at, note: said.note, noteId: said.noteId, via: said.via },
+          before: before && { decision: before.decision, version: before.n },
         };
       }),
-      yours: ownFiles(viewer.principalId), ...now, uncommitted,
+      you: { ownFiles: you.own.length, toLook: you.left.length, files: you.left.slice(0, REVIEW_FILES_SHOWN), since: you.before?.n ?? null },
+      ...now, uncommitted,
     };
   };
   const via = async (): Promise<string | null> => {
@@ -103,7 +105,7 @@ export function reviewCloudProcedures(env: Env, userId: string, deviceId: string
       const names = new Map(people.map((person) => [person.principalId, { principalId: person.principalId, name: person.displayName ?? person.email ?? person.principalId }]));
       return ok(reviews.map((review) => ({
         ...review, askedBy: names.get(review.askedBy) ?? { principalId: review.askedBy, name: review.askedBy },
-        people: review.people.map(({ principalId, said }) => ({ principalId, name: names.get(principalId)?.name ?? principalId, said })),
+        people: review.people.map((person) => ({ ...person, name: names.get(person.principalId)?.name ?? person.principalId })),
       })));
     } catch (error) { return err(errors.OperationFailed({ operation: 'read your reviews', message: message(error) })); }
   });
@@ -121,7 +123,8 @@ export function reviewCloudProcedures(env: Env, userId: string, deviceId: string
         if (!Object.keys(heads).length) throw new Error('Nothing is committed here yet');
         const repositories = await reviewCommits(env, source, heads), changes = await cloudReviewChanges(env, userId, source, repositories, version?.files ?? []);
         if (!changes.length) throw new Error('There is nothing to look at: what is committed here is what the base has');
-        if (version && changedSince(version.files, changes) === 0) await place.authority.reviewAsk(place.identity, { ...asks, version: null });
+        let files: readonly ReviewFile[], next: ReviewAsk['version'] = null;
+        if (version && changedSince(version.files, changes) === 0) files = version.files;
         else {
           const points: ReviewPoint[] = [];
           for (const hand of hands) {
@@ -131,8 +134,16 @@ export function reviewCloudProcedures(env: Env, userId: string, deviceId: string
             points.push({ before: hand.before, fingerprints });
           }
           const holders = (await index.workspaceHandle(input.workspaceId, viewer))?.holders.map((holder) => holder.principalId) ?? [];
-          await place.authority.reviewAsk(place.identity, { ...asks, version: { repositories, files: heldFiles(changes, version?.files ?? [], points, holders), lastHand: hands.at(-1)?.seq ?? 0 } });
+          files = heldFiles(changes, version?.files ?? [], points, holders);
+          next = { repositories, files, lastHand: hands.at(-1)?.seq ?? 0 };
         }
+        // Their LGTM would count for nothing, and the review would wait for it.
+        const author = people.find((principalId) => files.every((file) => file.heldBy.includes(principalId)));
+        if (author !== undefined) {
+          const person = (await vault.teamPeople()).find((one) => one.principalId === author);
+          throw new Error(`${person?.displayName ?? person?.email ?? author} made all of these changes: ask somebody else`);
+        }
+        await place.authority.reviewAsk(place.identity, { ...asks, version: next });
       }
       return ok(await view(place));
     } catch (error) { return err(error instanceof ReviewWorkspaceMissing ? errors.WorkspaceNotFound({ workspaceId: input.workspaceId }) : errors.OperationFailed({ operation: 'ask for a review', message: message(error) })); }
@@ -152,5 +163,14 @@ export function reviewCloudProcedures(env: Env, userId: string, deviceId: string
       return ok(await view(place));
     } catch (error) { return err(error instanceof ReviewWorkspaceMissing ? errors.WorkspaceNotFound({ workspaceId: input.workspaceId }) : errors.OperationFailed({ operation: 'say what you think of it', message: message(error) })); }
   });
-  return { list, get, ask, mark };
+  const since = server.implement(sinceWorkspaceReviewContract).handler(async ({ input, errors }) => {
+    try {
+      const place = await located(input.workspaceId), stored = await place.authority.review(place.identity), { left, before } = reviewStanding(stored, viewer.principalId);
+      if (!stored.version || !before) throw new Error('There is no earlier version you said something of');
+      // From the head they looked at to the newest version's; a repository that came since, from its base.
+      const commits = Object.fromEntries(Object.entries(stored.version.repositories).map(([repoId, { head, base }]) => [repoId, { head, base: before.repositories[repoId]?.head ?? base }]));
+      return ok(await withPinnedCloudCheckout(env, place.source, commits, (checkout) => cloudRepositoryDiff(env, userId, checkout, 'base', null, new Set(left.slice(0, REVIEW_FILES_SHOWN)))));
+    } catch (error) { return err(error instanceof ReviewWorkspaceMissing ? errors.WorkspaceNotFound({ workspaceId: input.workspaceId }) : errors.OperationFailed({ operation: 'read what changed since', message: message(error) })); }
+  });
+  return { list, get, since, ask, mark };
 }

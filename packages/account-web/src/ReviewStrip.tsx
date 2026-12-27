@@ -1,14 +1,15 @@
 // A workspace's review, under its header: whom its holder asks to look, what they said, and what changed since. A holder
 // asks people by name; whoever sees the workspace says LGTM, or that it needs changes, without the handle. Nothing goes
 // before a second click. It blocks nothing.
-import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@gitspace/ui';
+import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, ThinkingIndicator } from '@gitspace/ui';
+import type { RepositoryDiffView } from '@gitspace/protocol/inspector-contract';
 import { workspaceLiveKey } from '@gitspace/protocol/live-notice';
 import { REVIEW_NOTE_MAX, type ReviewDecision, type WorkspaceReview } from '@gitspace/protocol/rpc-contract';
 import type { WorkspacePhase } from '@gitspace/protocol-workspace';
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, lazy, Suspense, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { TookMessageContext } from './board/waits-context.js';
 import { useHandle, useHandleHolders } from './handle.js';
-import { firstNames, reviewStands } from './review-stands.js';
+import { filesOf, firstNames, reviewAsks, reviewStands } from './review-stands.js';
 import { InboxSourcesContext } from './inbox/data.js';
 import { liveState } from './live-notices.js';
 import { rpcClient } from './rpc-client.js';
@@ -18,7 +19,8 @@ import { useSynchronizationOwner, useSynchronizedResource } from './Synchronizat
 /** Opens what there is to look at: the Review Guide, or the changed files where there is none. */
 export const ReviewNavigation = createContext<(() => void) | null>(null);
 
-const filesOf = (count: number): string => `${count} ${count === 1 ? 'file' : 'files'}`;
+// Loaded when a diff is shown, as the Inspector's panes are: it brings the highlighter.
+const PierreViewer = lazy(async () => ({ default: (await import('./inspector/FilesSurface.js')).PierreViewer }));
 
 /** Shown in Review, and wherever the viewer has a part in a review. */
 export function ReviewStrip({ projectId, workspaceId, phase }: { projectId: string; workspaceId: string; phase: WorkspacePhase | null }) {
@@ -43,13 +45,13 @@ function LiveReview({ projectId, workspaceId, since }: { projectId: string; work
 }
 
 function Strip({ projectId, review, onRead }: { projectId: string; review: WorkspaceReview; onRead(): Promise<void> }) {
-  const { workspaceId, version, people, changed } = review;
+  const { workspaceId, version, people, changed, you } = review;
   const handle = useHandle(), holders = useHandleHolders(workspaceId), toast = useStackToast(), look = useContext(ReviewNavigation), tookMessage = useContext(TookMessageContext);
-  const [panel, setPanel] = useState<ReviewDecision | null>(null), [note, setNote] = useState(''), [sending, setSending] = useState(false), [choosing, setChoosing] = useState(false);
+  const [panel, setPanel] = useState<ReviewDecision | null>(null), [note, setNote] = useState(''), [sending, setSending] = useState(false), [choosing, setChoosing] = useState(false), [comparing, setComparing] = useState(false);
   if (!handle) return null;
   const holds = holders.includes(handle.principalId), me = people.find(({ principalId }) => principalId === handle.principalId);
   const others = people.filter((person) => person.principalId !== handle.principalId && person.here);
-  const asked = people.filter((person) => person.asked && person.here);
+  const asked = people.filter(concerned);
   const waitsForMe = version !== null && me?.asked === true && me.said === null;
   // Without a version there is nothing to say yet, and only a holder has something to do about it.
   if (version === null && (!holds || changed === 0)) return null;
@@ -73,17 +75,18 @@ function Strip({ projectId, review, onRead }: { projectId: string; review: Works
     setNote('');
     tookMessage(workspaceId);
   };
-  const stands = version === null ? 'Nobody has looked at this yet' : waitsForMe ? `${firstNames([version.askedBy])} asks you to look at ${filesOf(version.fileCount)}`
+  const stands = version === null ? 'Nobody has looked at this yet' : waitsForMe ? reviewAsks(version.askedBy, { toLook: me.toLook, again: me.before !== null })
     : reviewStands(others.map(({ name, said }) => ({ name, said: said?.decision ?? null }))) ?? (me?.said ? null : 'Nobody is asked to look');
   const mine = me?.said ? `You said ${me.said.decision === 'lgtm' ? 'LGTM' : 'it needs changes'}` : null;
   // Somebody who drove part of it says something of the rest only.
-  const mayMark = version !== null && review.yours < version.fileCount;
+  const mayMark = version !== null && you.ownFiles < version.fileCount;
   return <section data-review-strip="" aria-label="Review" className="flex shrink-0 flex-col gap-2 border-b border-border bg-surface-2 px-4 py-2 text-[12.5px]">
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
       <p className="min-w-0 flex-1 basis-60 text-foreground [overflow-wrap:anywhere]"><span className="font-medium">{[mine, stands].filter(Boolean).join('. ')}.</span>
         {version && changed ? <span className="text-muted-foreground"> {filesOf(changed)} changed since.</span> : null}
         {holds && review.problem ? <span className="text-muted-foreground"> {review.problem}{/[.!?]$/u.test(review.problem) ? '' : '.'}</span> : null}</p>
       <span className="flex shrink-0 flex-wrap items-center gap-1">
+        {you.since !== null && you.toLook > 0 ? <Button variant="ghost" size="compact" onClick={() => setComparing(true)}>What changed</Button> : null}
         {look ? <Button variant="ghost" size="compact" onClick={look}>Look at it</Button> : null}
         {mayMark && !holds && me?.said?.decision !== 'changes' ? <Button variant="secondary" size="compact" active={panel === 'changes'} aria-pressed={panel === 'changes'} onClick={() => setPanel(panel === 'changes' ? null : 'changes')}>Needs changes…</Button> : null}
         {mayMark && me?.said?.decision !== 'lgtm' ? <Button variant={waitsForMe ? 'primary' : 'secondary'} size="compact" active={panel === 'lgtm'} aria-pressed={panel === 'lgtm'} onClick={() => setPanel(panel === 'lgtm' ? null : 'lgtm')}>LGTM…</Button> : null}
@@ -98,20 +101,54 @@ function Strip({ projectId, review, onRead }: { projectId: string; review: Works
         onChange={(event) => setNote(event.currentTarget.value)} onKeyDown={(event) => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); if (panel === 'lgtm' || note.trim()) void send(panel); } }}
         className="w-full resize-y rounded-md border border-border bg-background p-2 text-body text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-[color:var(--focus-ring,#6B97FF)]" />
       <span className="flex flex-wrap items-center justify-end gap-2">
-        <span className="min-w-0 flex-1 basis-52 text-muted-foreground">{panel === 'changes' ? 'Goes to whoever holds it, as a note. No agent starts.' : review.yours ? `Not for the ${filesOf(review.yours)} you changed yourself.` : `For ${filesOf(version.fileCount)}, as they were when ${firstNames([version.askedBy])} asked.`}</span>
+        <span className="min-w-0 flex-1 basis-52 text-muted-foreground">{panel === 'changes' ? 'Goes to whoever holds it, as a note. No agent starts.' : you.ownFiles ? `Not for the ${filesOf(you.ownFiles)} you changed yourself.` : `For ${filesOf(version.fileCount)}, as they were when ${firstNames([version.askedBy])} asked.`}</span>
         <Button variant="ghost" size="compact" onClick={() => setPanel(null)}>Cancel</Button>
         <Button variant="primary" size="compact" type="submit" loading={sending} disabled={sending || panel === 'changes' && !note.trim()}>{panel === 'lgtm' ? 'Send LGTM' : 'Send'}</Button>
       </span>
     </form> : null}
     {choosing ? <AskDialog projectId={projectId} review={review} me={handle.principalId} onClose={() => setChoosing(false)} onAsk={ask} /> : null}
+    {comparing ? <SinceDialog workspaceId={workspaceId} onClose={() => setComparing(false)} /> : null}
   </section>;
+}
+
+/** Whom asking again asks: whoever is asked, and whoever wants changes without having been. */
+function concerned({ asked, here, said }: WorkspaceReview['people'][number]): boolean {
+  return here && (asked || said?.decision === 'changes');
+}
+
+/** What changed in the files the viewer has to look at again, since the version they last spoke of. */
+function SinceDialog({ workspaceId, onClose }: { workspaceId: string; onClose(): void }) {
+  const toast = useStackToast();
+  const [diff, setDiff] = useState<RepositoryDiffView | null>(null);
+  useEffect(() => {
+    let current = true;
+    void rpcClient.workspace.review.since({ workspaceId }).then((answer) => {
+      if (!current) return;
+      if (answer.status === 'error') throw answer.error;
+      setDiff(answer.value);
+    }).catch((failure: unknown) => { if (current) { toast.refused(failure, 'Read what changed'); onClose(); } });
+    return () => { current = false; };
+  }, [workspaceId]);
+  const patches = diff?.patch.split(/^(?=diff --git )/mu).filter(Boolean) ?? [];
+  return <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}><DialogContent className="flex max-h-[85dvh] max-w-3xl flex-col">
+    <DialogHeader>
+      <DialogTitle>What changed</DialogTitle>
+      <DialogDescription>{diff === null ? 'Since you last looked.' : diff.files.length ? `${filesOf(diff.files.length)}, since you last looked.` : 'Your files read the same as when you last looked.'}</DialogDescription>
+    </DialogHeader>
+    <div className="flex min-h-0 flex-col gap-4 overflow-y-auto">
+      {diff === null ? <ThinkingIndicator aria-label="Loading what changed…" /> : diff.files.map(({ path, binary }, index) => <section key={path} aria-label={path} className="flex flex-col gap-1">
+        <h3 className="font-mono text-caption text-foreground [overflow-wrap:anywhere]">{path}</h3>
+        {binary || !patches[index]?.includes('\n@@ ') ? <p className="text-caption text-muted-foreground">No text to compare.</p> : <Suspense fallback={<ThinkingIndicator aria-label={`Loading ${path}…`} />}><PierreViewer path={path} patch={patches[index]} /></Suspense>}
+      </section>)}
+    </div>
+  </DialogContent></Dialog>;
 }
 
 /** Whom to ask: the people of the project, those asked now already picked. */
 function AskDialog({ projectId, review, me, onClose, onAsk }: { projectId: string; review: WorkspaceReview; me: string; onClose(): void; onAsk(people: readonly { principalId: string; name: string }[]): Promise<boolean> }) {
   const handle = useHandle(), toast = useStackToast();
   const [people, setPeople] = useState<readonly { principalId: string; name: string }[] | null>(null);
-  const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set(review.people.filter(({ asked, here }) => asked && here).map(({ principalId }) => principalId)));
+  const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set(review.people.filter(concerned).map(({ principalId }) => principalId)));
   const [sending, setSending] = useState(false), asked = review.people.some((person) => person.asked);
   useEffect(() => {
     let current = true;

@@ -14,8 +14,9 @@ import { SynchronizationOwner } from './synchronization.js';
 import { SynchronizationContext } from './SynchronizationProvider.js';
 import { workspaceStatuses } from './workspace-statuses.js';
 
-const calls = vi.hoisted(() => ({ get: vi.fn(), ask: vi.fn(), mark: vi.fn(), members: vi.fn() })), took = vi.fn(), look = vi.fn();
-vi.mock('./rpc-client.js', async (original) => ({ ...await original<object>(), rpcClient: { workspace: { review: { get: calls.get, ask: calls.ask, mark: calls.mark } }, projects: { members: { list: calls.members } } } }));
+const calls = vi.hoisted(() => ({ get: vi.fn(), ask: vi.fn(), mark: vi.fn(), since: vi.fn(), members: vi.fn() })), took = vi.fn(), look = vi.fn();
+vi.mock('./rpc-client.js', async (original) => ({ ...await original<object>(), rpcClient: { workspace: { review: { get: calls.get, ask: calls.ask, mark: calls.mark, since: calls.since } }, projects: { members: { list: calls.members } } } }));
+vi.mock('./inspector/FilesSurface.js', () => ({ PierreViewer: ({ patch }: { patch: string }) => <pre>{patch}</pre> }));
 
 let root: Root;
 let container: HTMLDivElement;
@@ -45,11 +46,12 @@ const handleApi = (principalId: string): HandleApi => ({
 });
 const idle = { primaryColor: 'blue' as const, agents: { green: 0, blue: 1, orange: 0, red: 0 }, machines: { attached: 0, online: 0, ready: 0 }, sync: { conflicts: 0, problems: 0 } };
 type Person = WorkspaceReview['people'][number];
-const person = (principalId: string, extra: Partial<Person> = {}): Person => ({ principalId, name: NAMES[principalId] ?? principalId, asked: true, here: true, ownFiles: 0, said: null, ...extra });
-const said = (decision: 'lgtm' | 'changes'): Person['said'] => ({ decision, at: '2026-12-01T00:00:00.000Z', note: null, noteId: null, via: null });
+const person = (principalId: string, extra: Partial<Person> = {}): Person => ({ principalId, name: NAMES[principalId] ?? principalId, asked: true, here: true, ownFiles: 0, toLook: 9, said: null, before: null, ...extra });
+const said = (decision: 'lgtm' | 'changes'): NonNullable<Person['said']> => ({ decision, version: 1, at: '2026-12-01T00:00:00.000Z', note: null, noteId: null, via: null });
+const NEW: WorkspaceReview['you'] = { ownFiles: 0, toLook: 9, files: [], since: null };
 /** A workspace of Maya's with nine files, as somebody reads it. */
 const review = (people: readonly Person[], extra: Partial<WorkspaceReview> = {}): WorkspaceReview => ({
-  workspaceId: 'prices', people, yours: 0, changed: 0, uncommitted: 0, problem: null,
+  workspaceId: 'prices', people, you: NEW, changed: 0, uncommitted: 0, problem: null,
   version: { n: 1, at: '2026-12-01T00:00:00.000Z', askedBy: { principalId: 'maya', name: 'Maya Ito' }, repositories: [], files: [], fileCount: 9 }, ...extra,
 });
 const ok = <T,>(value: T) => ({ status: 'ok' as const, value });
@@ -89,7 +91,7 @@ it('lets a holder ask people by name, and says what is not part of it', async ()
 
 it('says LGTM only on Send, then goes on to what waits next', async () => {
   calls.mark.mockResolvedValue(ok(null));
-  await show('theo', review([person('theo')]), { phase: 'code', waits: [{ workspaceId: 'prices', projectId: 'storefront', version: 1, askedBy: { principalId: 'maya', name: 'Maya Ito' }, askedAt: '2026-12-01T00:00:00.000Z', fileCount: 9, people: [{ principalId: 'theo', name: 'Theo Lind', said: null }] }] });
+  await show('theo', review([person('theo')]), { phase: 'code', waits: [{ workspaceId: 'prices', projectId: 'storefront', version: 1, askedBy: { principalId: 'maya', name: 'Maya Ito' }, askedAt: '2026-12-01T00:00:00.000Z', people: [{ principalId: 'theo', name: 'Theo Lind', said: null, toLook: 9, again: false }] }] });
   expect(strip()?.textContent).toContain('Maya asks you to look at 9 files.');
   await click('Look at it');
   expect(look).toHaveBeenCalledOnce();
@@ -120,23 +122,41 @@ it('sends what has to change with words only', async () => {
 
 it('gives the holder one button to ask the same people again once files changed, and nothing asks by itself', async () => {
   calls.ask.mockResolvedValue(ok(null));
-  await show('maya', review([person('theo', { said: { ...said('changes')!, note: 'Round the prices' } })], { yours: 9 }), { since: '2026-12-01T00:00:00.000Z' });
+  await show('maya', review([person('theo', { said: { ...said('changes'), note: 'Round the prices' } })], { you: { ...NEW, ownFiles: 9 } }), { since: '2026-12-01T00:00:00.000Z' });
   expect(strip()?.textContent).toContain('Theo wants changes.');
   expect(strip()?.querySelector('[data-review-said]')?.textContent).toBe('Theo: “Round the prices”');
   expect(button('LGTM…')).toBeUndefined();
-  // The agent ended a turn: what it committed is read, and nobody is asked.
-  await show('maya', review([person('theo', { said: said('changes') })], { yours: 9, changed: 2 }), { since: '2026-12-01T01:00:00.000Z' });
+  // The agent ended a turn: what it committed is read, and nobody is asked. Mina wasn't asked before, and is again, since
+  // she wants changes; Sam, who said LGTM unasked, isn't.
+  await show('maya', review([person('theo', { said: said('lgtm') }), person('mina', { asked: false, said: said('changes') }), person('sam', { asked: false, said: said('lgtm') })], { you: { ...NEW, ownFiles: 9 }, changed: 2 }), { since: '2026-12-01T01:00:00.000Z' });
   expect(strip()?.textContent).toContain('2 files changed since.');
   expect(calls.ask).not.toHaveBeenCalled();
-  await click('Ask Theo again (2 files)');
-  expect(calls.ask).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'prices', people: ['theo'] });
+  await click('Ask Theo and Mina again (2 files)');
+  expect(calls.ask).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'prices', people: ['theo', 'mina'] });
+});
+
+it('asks somebody again only for what changed since they looked, and shows them that', async () => {
+  const two = ['menu.ts', 'hours.md'].map((path) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-old ${path}\n+new ${path}\n`);
+  calls.since.mockResolvedValue(ok({ patch: two.join(''), files: [{ path: 'menu.ts', binary: false }, { path: 'hours.md', binary: false }] }));
+  await show('theo', review([person('theo', { toLook: 2, before: { decision: 'lgtm', version: 1 } })], { you: { ownFiles: 0, toLook: 2, files: ['menu.ts', 'hours.md'], since: 1 } }));
+  expect(strip()?.textContent).toContain('Maya asks you again: 2 files changed.');
+  await click('What changed');
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('2 files, since you last looked.');
+  await vi.waitFor(() => expect([...document.querySelectorAll('[role="dialog"] section')].map((one) => one.querySelector('pre')?.textContent)).toEqual(two));
+});
+
+it('has nothing to compare for somebody whose changes were taken back, and asks them to look again', async () => {
+  await show('theo', review([person('theo', { toLook: 0, before: { decision: 'changes', version: 1 } })], { you: { ownFiles: 0, toLook: 0, files: [], since: 1 } }));
+  expect(strip()?.textContent).toContain('Maya asks you to look again.');
+  expect(button('What changed')).toBeUndefined();
+  expect(button('LGTM…')).toBeDefined();
 });
 
 it('offers LGTM to somebody who changed part of it for the rest, and nothing where all is theirs', async () => {
-  await show('theo', review([person('mina')], { yours: 2 }));
+  await show('theo', review([person('mina')], { you: { ...NEW, ownFiles: 2 } }));
   await click('LGTM…');
   expect(strip()?.textContent).toContain('Not for the 2 files you changed yourself.');
-  await show('theo', review([person('mina')], { yours: 9 }), { since: '2026-12-01T01:00:00.000Z' });
+  await show('theo', review([person('mina')], { you: { ...NEW, ownFiles: 9 } }), { since: '2026-12-01T01:00:00.000Z' });
   expect(strip()?.textContent).toContain('Waits for Mina.');
   expect(button('LGTM…')).toBeUndefined();
 });
