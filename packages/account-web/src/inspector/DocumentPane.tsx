@@ -100,7 +100,7 @@ function FilePane({ frame, name, uri, mediaType, reading, comments = null, marki
   const shownAt = earlierShown && earlier.version?.hash === hash ? parseAt(earlier.version?.writtenAt ?? undefined) : null;
   const lines = children ?? (file && code && (source || kind === 'text') && (file.content.source?.length ?? 0) <= COLOURED_CHARACTERS ? code() : undefined);
   const inside = lines ?? differences ?? (reading.state === 'loading' ? <span className="m-auto p-6"><ThinkingIndicator aria-label={`Loading ${name}…`} /></span>
-    : reading.state === 'failed' ? <div className="m-auto p-6"><EmptyState icon={ic(AlertCircle, 22)} title="This file could not load" description={reading.why} action={reading.again ? <Button variant="secondary" size="compact" type="button" onClick={reading.again}>Retry</Button> : undefined} /></div>
+    : reading.state === 'failed' ? <div className="m-auto p-6"><EmptyState icon={ic(AlertCircle, 22)} title="This file could not load" description={reading.why} action={reading.again ? <Button variant="secondary" size="compact" type="button" onClick={reading.again}>Try again</Button> : undefined} /></div>
     : file ? <FileView key={uri} file={file} source={source} width={frame.width} marks={inRepository ? null : marks} onWidth={frame.onWidth} /> : null);
   // A repository file's comments are on lines: beside it drawn, their words show, and what is drawn takes none.
   const body = inRepository && marks ? <Marked marks={marks} what="file">{lines ?? <MarksContext.Provider value={null}>{inside}</MarksContext.Provider>}</Marked> : inside;
@@ -212,7 +212,7 @@ const AS_CODE: Partial<Record<FileKind, true>> = { page: true, json: true };
 
 /** A repository file: as it is now, or what changed in it. `onRequest` reads the text of a side of its changes, which
  * says where comments on another version stand. */
-export function RepositoryPane({ frame, path, mode, onMode, file, diff, marking, threads, onRequest }: {
+export function RepositoryPane({ frame, path, mode, onMode, file, diff, failed, marking, threads, onRequest }: {
   frame: PaneFrame;
   path: string;
   mode: RepositoryMode;
@@ -220,6 +220,8 @@ export function RepositoryPane({ frame, path, mode, onMode, file, diff, marking,
   /** The file or the change asked for, once read. */
   file: RepositoryFileView | null;
   diff: RepositoryDiffView | null;
+  /** It could not be read. */
+  failed: { why: string; again(): void } | null;
   marking: Pick<Marking, 'commenting' | 'focus' | 'onShowVersion'>;
   /** Comments from before comments went with messages; those on this file show beside its own. */
   threads: readonly ReviewThreadView[];
@@ -255,7 +257,7 @@ export function RepositoryPane({ frame, path, mode, onMode, file, diff, marking,
     name={path}
     uri={uri}
     mediaType={mediaType}
-    reading={content ? { state: 'ready', content } : { state: 'loading' }}
+    reading={content ? { state: 'ready', content } : failed ? { state: 'failed', ...failed } : { state: 'loading' }}
     marking={{ ...marking, file: shown, saveCutout: null, older }}
     sourceFirst={AS_CODE}
     controls={<div className="w-44 min-w-0 shrink"><Select value={mode} onValueChange={(value) => { const next = repositoryModes.find((entry) => entry.id === value); if (next) onMode(next.id); }} size="compact"><SelectTrigger aria-label="Repository view mode" />{selectOptions(repositoryModes.map(({ id, label }) => ({ value: id, label })))}</Select></div>}

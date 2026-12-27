@@ -35,7 +35,7 @@ function Pane({ start, view, threads }: { start: RepositoryMode; view: Repositor
   const [source, setSource] = useState<boolean>();
   return <RepositoryPane frame={{ projectId: 'riverbend', spaceId: 'winter-menu', run: null, room: null, width: 'computer', onWidth: () => undefined, source, onSource: setSource }}
     path={view.path} mode={mode} onMode={(next) => { modes.push(next); setMode(next); }} file={mode === 'current' ? view : null} diff={mode === 'current' ? null : diff}
-    marking={{ focus: null, onShowVersion }} threads={threads}
+    failed={null} marking={{ focus: null, onShowVersion }} threads={threads}
     onRequest={async (uri) => ({ url: uri, source: uri.endsWith(`@${BASE}`) ? WAS : NOW, mediaType: null, previewUrl: '' })} />;
 }
 async function show(notes: readonly CommentNote[], mode: RepositoryMode = 'current', view = file(), threads: readonly ReviewThreadView[] = []): Promise<void> {

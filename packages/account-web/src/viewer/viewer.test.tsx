@@ -152,7 +152,7 @@ describe('other files', () => {
     await press(inBar('Next'));
     expect(viewer()?.textContent).toContain('This file could not load');
     files['d.txt'] = { source: '' };
-    await press([...viewer()?.querySelectorAll('button') ?? []].find((node) => node.textContent === 'Retry'));
+    await press([...viewer()?.querySelectorAll('button') ?? []].find((node) => node.textContent === 'Try again'));
     expect(viewer()?.textContent).toContain('This file is empty.');
   });
 });
@@ -289,6 +289,22 @@ describe('a repository file', () => {
     expect(inBar('Source')?.getAttribute('aria-pressed')).toBe('true');
     await press(inBar('Source'));
     expect(viewer()?.querySelector('iframe')?.getAttribute('srcdoc')).toBe('<h1>Site</h1>');
+  });
+
+  it('says why it could not be read, in its place, and tries again', async () => {
+    const read = vi.fn();
+    props = {
+      initialView: 'files', onRequestRepositoryFile: read,
+      repositoryEntries: [{ spaceId: 'winter-menu', generation: 1, mode: 'current', path: 'index.html', name: 'index.html', kind: 'file', status: 'clean', oldPath: null, blobId: null, size: null }],
+      repositoryFailure: { path: 'index.html', mode: 'current', why: 'The machine is away.' },
+    };
+    await act(async () => root.render(<Pane />));
+    await press([...container.querySelectorAll('button')].find((node) => node.textContent === 'Open the first file'));
+    expect(viewer()?.textContent).toContain('This file could not load');
+    expect(viewer()?.textContent).toContain('The machine is away.');
+    read.mockClear();
+    await press([...viewer()?.querySelectorAll('button') ?? []].find((node) => node.textContent === 'Try again'));
+    expect(read).toHaveBeenCalledWith('index.html', 'current');
   });
 });
 

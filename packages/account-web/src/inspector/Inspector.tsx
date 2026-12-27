@@ -84,6 +84,8 @@ export interface InspectorProps {
   onRepositoryModeChange(mode: RepositoryMode): void;
   repositoryFile: RepositoryFileView | null;
   repositoryDiff: RepositoryDiffView | null;
+  /** The file or change asked for last that could not be read, and why. */
+  repositoryFailure?: { path: string | null; mode: RepositoryMode; why: string } | null;
   journalEntries: readonly JournalEntryView[];
   /** Comments from before comments went with messages, on whatever they were written. */
   threads: readonly ReviewThreadView[];
@@ -488,6 +490,7 @@ export function Inspector(props: InspectorProps) {
     switch (document.kind) {
       case 'live': return props.renderLive?.(document.view, frame) ?? null;
       case 'file': return <RepositoryPane key={document.id} frame={frame} path={document.target} mode={activeMode} onMode={chooseMode} file={displayedFile} diff={displayedDiff} threads={props.threads}
+        failed={props.repositoryFailure?.path === document.target && props.repositoryFailure.mode === activeMode ? { why: props.repositoryFailure.why, again: () => requestFile(document.target, activeMode) } : null}
         marking={{
           commenting, focus: props.driveFocus?.anchor.document.kind === 'repo' && props.driveFocus.anchor.document.path === document.target ? props.driveFocus : null,
           onShowVersion: props.onRequestResource ? (commit) => openResource({ uri: repoUri(document.target, commit) }) : null,
