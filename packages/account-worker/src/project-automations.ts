@@ -72,10 +72,12 @@ import { acrossRelease } from './release-worker.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 import { phaseRefusal } from './turn-starters.js';
 import {
+  CodemodeAllowSchema,
   CodemodeAutomationStepResultSchema,
   analyzeCodemodeScript,
   AUTOMATION_SHIP_REFUSAL,
   codemodeActionPermitted,
+  type CodemodeAllow,
   type CodemodeChannelView,
   type CodemodeReturnedAction,
   type CodemodeStepReceipt,
@@ -198,9 +200,24 @@ const ProposalSchema = z.object({
 });
 type StoredProposal = z.infer<typeof ProposalSchema>;
 
+/** How an action is stored. The release before refuses a grant it doesn't know, and with it every automation of the
+ * project. So a script that uses values or names its hosts keeps its whole grant beside the action (`grant`), and the
+ * action says less, which that release reads: no values, and no fetching where the hosts were named. */
+function storedAction(action: AutomationAction): { json: string; grant: string | null } {
+  if (action.kind !== 'codemode' || (action.allow.data === undefined && action.allow.webFetchHosts === undefined)) return { json: JSON.stringify(action), grant: null };
+  const { data: _data, webFetchHosts, ...allow } = action.allow;
+  return { json: JSON.stringify({ ...action, allow: { ...allow, webFetch: allow.webFetch && webFetchHosts === undefined } }), grant: JSON.stringify(action.allow) };
+}
+/** The whole grant kept beside a script's action; null for every other, and once the release before saved it again. */
+function wholeGrant(row: AutomationRow): CodemodeAllow | null {
+  const kept = row.allow_json === null ? null : z.object({ revision: z.number(), allow: CodemodeAllowSchema }).parse(JSON.parse(row.allow_json));
+  return kept?.revision === row.revision ? kept.allow : null;
+}
+
 /** What an automation does, for telling whether someone changed it since. */
 function definitionOf(row: AutomationRow): string {
-  return JSON.stringify([row.name, row.trigger_json, row.conditions_json, row.action_json, row.phases_json]);
+  const grant = wholeGrant(row);
+  return JSON.stringify([row.name, row.trigger_json, row.conditions_json, row.action_json, row.phases_json, ...(grant === null ? [] : [grant])]);
 }
 
 const SettingsSchema = z.object({
@@ -478,6 +495,8 @@ interface AutomationRow extends Record<string, SqlStorageValue> {
   change_of: string | null;
   change_base: string | null;
   change_name: string | null;
+  /** The whole grant of a script whose `action_json` says less of it (`storedAction`), with the revision it was saved at. */
+  allow_json: string | null;
   /** 1 while its latest ended run failed: Needs you has its row open. */
   failing: number;
 }
@@ -668,7 +687,8 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
           paused_for_name TEXT,
           change_of TEXT,
           change_base TEXT,
-          change_name TEXT
+          change_name TEXT,
+          allow_json TEXT
         );
         CREATE TABLE IF NOT EXISTS automation_runs(
           id TEXT PRIMARY KEY,
@@ -800,6 +820,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     // Objects written before people's leaving paused their automations lack whose leaving did.
     if (automations.length > 0 && !automations.includes('paused_for')) sql.exec('ALTER TABLE automations ADD COLUMN paused_for TEXT; ALTER TABLE automations ADD COLUMN paused_for_name TEXT');
     if (automations.length > 0 && !automations.includes('change_of')) sql.exec('ALTER TABLE automations ADD COLUMN change_of TEXT; ALTER TABLE automations ADD COLUMN change_base TEXT; ALTER TABLE automations ADD COLUMN change_name TEXT');
+    if (automations.length > 0 && !automations.includes('allow_json')) sql.exec('ALTER TABLE automations ADD COLUMN allow_json TEXT');
     // The release before knows no changes: one it switched on, or whose automation it deleted, is an automation of its own.
     if (automations.length > 0) sql.exec('UPDATE automations SET change_of=NULL, change_base=NULL, change_name=NULL WHERE change_of IS NOT NULL AND (proposal_json IS NULL OR change_of NOT IN (SELECT id FROM automations))');
     const recorded = columns('automation_runs');
@@ -2137,7 +2158,8 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     const enabled = input.proposal === null && draft.enabled;
     const nextRunAt = cron !== null && enabled ? nextAutomationRunAt(cron, now) : null;
     const proposal = input.proposal === null ? null : JSON.stringify(input.proposal);
-    const definition = [JSON.stringify(draft.trigger), JSON.stringify(draft.conditions), JSON.stringify(draft.action), draft.phases === undefined ? null : JSON.stringify(draft.phases)];
+    const action = storedAction(draft.action);
+    const definition = [JSON.stringify(draft.trigger), JSON.stringify(draft.conditions), action.json, draft.phases === undefined ? null : JSON.stringify(draft.phases)];
     const by = enabled ? input.enabledBy : null;
     return this.ctx.storage.transactionSync(() => {
       if (this.rows('SELECT id FROM automations WHERE name=? AND id IS NOT ?', draft.name, input.change?.of ?? input.id).length > 0) refuse('name', `An automation named "${draft.name}" already exists`);
@@ -2145,18 +2167,16 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       // A name belongs to one automation, so a change that waits is stored under a name of its own and keeps the one it proposes.
       const name = input.change ? `${draft.name} (change ${id.slice(0, 8)})` : draft.name;
       const change = [input.change?.of ?? null, input.change?.base ?? null, input.change ? draft.name : null];
-      if (input.id === null) {
-        this.ctx.storage.sql.exec(`
-          INSERT INTO automations(id, revision, name, trigger_json, conditions_json, action_json, phases_json, cron, target_name, enabled, created_by, default_key, proposal_json, next_run_at, created_at, updated_at, enabled_by, enabled_by_name, change_of, change_base, change_name)
-          VALUES(?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `, id, name, ...definition, cron, input.targetName, enabled ? 1 : 0, input.createdBy, input.defaultKey, proposal, nextRunAt, now, now, by?.principalId ?? null, by?.name ?? null, ...change);
-        return id;
-      }
-      this.ctx.storage.sql.exec(`
+      if (input.id === null) this.ctx.storage.sql.exec(`
+        INSERT INTO automations(id, revision, name, trigger_json, conditions_json, action_json, phases_json, cron, target_name, enabled, created_by, default_key, proposal_json, next_run_at, created_at, updated_at, enabled_by, enabled_by_name, change_of, change_base, change_name)
+        VALUES(?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `, id, name, ...definition, cron, input.targetName, enabled ? 1 : 0, input.createdBy, input.defaultKey, proposal, nextRunAt, now, now, by?.principalId ?? null, by?.name ?? null, ...change);
+      else this.ctx.storage.sql.exec(`
         UPDATE automations SET revision=revision+1, name=?, trigger_json=?, conditions_json=?, action_json=?, phases_json=?, cron=?, target_name=?, enabled=?, proposal_json=?, next_run_at=?, updated_at=?,
           enabled_by=COALESCE(?, enabled_by), enabled_by_name=COALESCE(?, enabled_by_name), paused_for=NULL, paused_for_name=NULL, change_of=?, change_base=?, change_name=?
         WHERE id=?
       `, name, ...definition, cron, input.targetName, enabled ? 1 : 0, proposal, nextRunAt, now, by?.principalId ?? null, by?.name ?? null, ...change, id);
+      this.ctx.storage.sql.exec("UPDATE automations SET allow_json=CASE WHEN ?1 IS NULL THEN NULL ELSE json_object('revision', revision, 'allow', json(?1)) END WHERE id=?2", action.grant, id);
       return id;
     });
   }
@@ -2466,11 +2486,12 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
   }
 
   private automation(row: AutomationRow): Automation {
+    const action = AutomationActionSchema.parse(JSON.parse(row.action_json)), grant = wholeGrant(row);
     return {
       id: row.id, name: row.change_name ?? row.name, targetName: row.target_name,
       trigger: AutomationTriggerSchema.parse(JSON.parse(row.trigger_json)),
       conditions: z.array(AutomationConditionSchema).parse(JSON.parse(row.conditions_json)),
-      action: AutomationActionSchema.parse(JSON.parse(row.action_json)),
+      action: action.kind === 'codemode' && grant !== null ? { ...action, allow: grant } : action,
       ...(row.phases_json === null ? {} : { phases: AutomationPhasesSchema.parse(JSON.parse(row.phases_json)) }),
     };
   }

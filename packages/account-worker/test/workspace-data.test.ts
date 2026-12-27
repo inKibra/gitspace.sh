@@ -4,6 +4,7 @@ import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AutomationDraftInput } from '@gitspace/protocol/automations-contract';
 import { CodemodeAllowSchema } from '@gitspace/protocol/codemode-unit';
+import { z } from 'zod';
 import { WorkspaceDataViewSchema, WORKSPACE_DATA_VALUES_MAX, WORKSPACE_DATA_WRITES_KEPT, type WorkspaceDataWriter } from '@gitspace/protocol/workspace-data';
 import { executeCodemodeUnit } from '../src/codemode-host.js';
 import { automationValue } from '../src/project-automations.js';
@@ -151,6 +152,24 @@ describe('an automation and a route', () => {
     await authority.commitWorkspaceLifecycle(workspaceId, 'archived');
     expect(await pass(15)).toMatchObject({ state: 'skipped', outcome: 'Skipped: Ovens is archived' });
     expect((await view()).values).toMatchObject([{ value: { checks: 9 } }]);
+  });
+
+  it('keeps a grant the release before doesn’t know beside the action, which that release reads and may change', async () => {
+    const { projectId, workspaceId, automations } = await bakery();
+    const { action, ...rest } = draft(workspaceId);
+    if (action.kind !== 'codemode') throw new Error('The oven checks are a script');
+    const allow = CodemodeAllowSchema.parse({ ...action.allow, webFetch: true, webFetchHosts: ['ovens.example.com'] });
+    const created = automationValue(await automations.create({ projectId, draft: { ...rest, action: { ...action, allow } }, by: maya }));
+    expect(created.action).toMatchObject({ allow });
+    // What rc.160 and older read: a grant without what they refuse, which fetches nothing, since they would reach any host.
+    const older = await runInDurableObject(automations, (_instance, { storage }) => z.object({ allow: z.record(z.string(), z.unknown()) }).parse(JSON.parse(storage.sql.exec<{ action_json: string }>('SELECT action_json FROM automations').one().action_json)).allow);
+    expect(older).toMatchObject({ models: 'none', webFetch: false });
+    expect(older).not.toHaveProperty('data');
+    expect(older).not.toHaveProperty('webFetchHosts');
+    // Edited there, that edit counts once this release is back.
+    await runInDurableObject(automations, (_instance, { storage }) => { storage.sql.exec('UPDATE automations SET revision=revision+1'); });
+    const [listed] = (await automations.list(projectId)).automations;
+    expect(listed?.action).toMatchObject({ allow: older });
   });
 
   it('lets a route write its own workspace’s values in the name of who called, and a trial run none', async () => {
