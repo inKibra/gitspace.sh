@@ -13,9 +13,24 @@ const IN_PAGE = `(() => {
     const height = page.scrollHeight > innerHeight ? page.scrollHeight : Math.min(innerHeight, Math.max(document.documentElement.offsetHeight, document.body?.scrollHeight ?? 0));
     tell({ kind: 'view', x: scrollX, y: scrollY, width: Math.max(page.scrollWidth, innerWidth), height: height || innerHeight });
   };
-  const words = (element) => {
-    for (let at = element; at; at = at.parentElement) {
-      const text = (at.alt || at.getAttribute('aria-label') || at.innerText || '').trim();
+  // The words nearest the place, in the smallest thing under it that has any: between two cards, those of the nearer.
+  const words = (x, y) => {
+    for (let at = document.elementFromPoint(x, y); at; at = at.parentElement) {
+      const name = (at.alt || at.getAttribute('aria-label') || '').trim();
+      if (name) return name.slice(0, 280);
+      const texts = document.createTreeWalker(at, NodeFilter.SHOW_TEXT);
+      const range = document.createRange();
+      let nearest = null;
+      let least = Infinity;
+      for (let seen = 0; seen < 5000 && texts.nextNode(); seen += 1) {
+        if (!texts.currentNode.data.trim()) continue;
+        range.selectNodeContents(texts.currentNode);
+        for (const { left, right, top, bottom } of range.getClientRects()) {
+          const away = Math.hypot(Math.max(left - x, 0, x - right), Math.max(top - y, 0, y - bottom));
+          if (away < least) { least = away; nearest = texts.currentNode.parentElement; }
+        }
+      }
+      const text = nearest?.innerText?.trim();
       if (text) return text.split('\\n')[0].slice(0, 280);
     }
     return '';
@@ -28,7 +43,7 @@ const IN_PAGE = `(() => {
     if (source !== parent || data?.gitspaceMarks !== 1) return;
     if (data.kind === 'scroll') scrollBy(data.x, data.y);
     if (data.kind === 'show') scrollTo({ left: data.x - innerWidth / 2, top: data.y - innerHeight / 3, behavior: 'smooth' });
-    if (data.kind === 'words') tell({ kind: 'words', id: data.id, words: words(document.elementFromPoint(data.x - scrollX, data.y - scrollY)) });
+    if (data.kind === 'words') tell({ kind: 'words', id: data.id, words: words(data.x - scrollX, data.y - scrollY) });
   });
 })()`;
 
