@@ -516,6 +516,108 @@ done
   expect(received).toEqual([20, 5, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 0]);
 });
 
+it('keeps a rebased and an amended branch linked to the base it left', async () => {
+  const f = fixture();
+  const commit = (name: string, content: string, message = name) => { writeFileSync(join(f.root, name), content); git(f.root, 'add', name); git(f.root, 'commit', '-m', message); return git(f.root, 'rev-parse', 'HEAD'); };
+  const publish = async (headCommit: string, remoteHead: string | null) => {
+    git(f.root, 'update-ref', f.checkpointRef, headCommit);
+    await f.publication.publishCheckpoint({ repositoryPath: f.root, binding: { projectId: 'test', repository: 'test' }, checkpointRef: f.checkpointRef, headCommit, remoteHead });
+  };
+  const base = commit('menu', 'rye');
+  await publish(base, null);
+  git(f.root, 'checkout', '-b', 'prices');
+  commit('prices', '480');
+  const before = commit('hours', '9 to 5');
+  await publish(before, base);
+  git(f.root, 'checkout', 'main');
+  const moved = commit('menu', 'rye and spelt');
+  git(f.root, 'checkout', 'prices'); git(f.root, 'rebase', 'main');
+  const rebased = git(f.root, 'rev-parse', 'HEAD');
+  await publish(rebased, before);
+  expect(git(f.remote, 'merge-base', f.checkpointRef, moved)).toBe(moved);
+  expect(git(f.remote, 'rev-list', '--count', f.checkpointRef, '--not', base)).toBe('3');
+  git(f.root, 'commit', '--amend', '-m', 'opening hours');
+  const amended = git(f.root, 'rev-parse', 'HEAD');
+  await publish(amended, rebased);
+  expect(git(f.remote, 'log', '--format=%s', f.checkpointRef, '--not', base).split('\n')).toEqual(['opening hours', 'prices', 'menu']);
+  // A dropped connection never costs the history: the push fails, and the next one sends it whole.
+  git(f.root, 'commit', '--amend', '-m', 'hours');
+  rejectPushes(f.remote);
+  await expect(publish(git(f.root, 'rev-parse', 'HEAD'), amended)).rejects.toThrow();
+  expect(git(f.remote, 'rev-parse', f.checkpointRef)).toBe(amended);
+});
+
+it('links a branch again that an earlier release cut off, once it is amended or rebased', async () => {
+  const f = fixture();
+  const commit = (name: string) => { writeFileSync(join(f.root, name), name); git(f.root, 'add', name); git(f.root, 'commit', '-m', name); return git(f.root, 'rev-parse', 'HEAD'); };
+  const publish = async (headCommit: string, remoteHead: string | null) => {
+    git(f.root, 'update-ref', f.checkpointRef, headCommit);
+    await f.publication.publishCheckpoint({ repositoryPath: f.root, binding: { projectId: 'test', repository: 'test' }, checkpointRef: f.checkpointRef, headCommit, remoteHead });
+  };
+  const base = commit('menu');
+  await f.publishBranch(base);
+  commit('prices');
+  const cut = commit('hours');
+  await publish(cut, null);
+  expect(git(f.remote, 'log', '--format=%s', f.checkpointRef)).toBe('hours');
+  git(f.root, 'commit', '--amend', '-m', 'opening hours');
+  await publish(git(f.root, 'rev-parse', 'HEAD'), cut);
+  expect(git(f.remote, 'log', '--format=%s', f.checkpointRef).split('\n')).toEqual(['opening hours', 'prices', 'menu']);
+});
+
+it('sends the head alone where the lost history holds a file Artifacts cannot store', async () => {
+  const f = fixture();
+  const commit = (name: string, content: string | Buffer) => { writeFileSync(join(f.root, name), content); git(f.root, 'add', name); git(f.root, 'commit', '-m', name); return git(f.root, 'rev-parse', 'HEAD'); };
+  const publish = async (headCommit: string, remoteHead: string | null) => {
+    git(f.root, 'update-ref', f.checkpointRef, headCommit);
+    await f.publication.publishCheckpoint({ repositoryPath: f.root, binding: { projectId: 'test', repository: 'test' }, checkpointRef: f.checkpointRef, headCommit, remoteHead });
+  };
+  await f.publishBranch(commit('menu', 'rye'));
+  commit('film', Buffer.alloc(32_000_001));
+  git(f.root, 'rm', 'film'); git(f.root, 'commit', '-m', 'no film');
+  const cut = commit('hours', '9 to 5');
+  await publish(cut, null);
+  git(f.root, 'commit', '--amend', '-m', 'opening hours');
+  await publish(git(f.root, 'rev-parse', 'HEAD'), cut);
+  expect(git(f.remote, 'log', '--format=%s', f.checkpointRef)).toBe('opening hours');
+});
+
+it('throws a rewritten head\'s failure in unknown words once, and sends the head alone when it fails again', async () => {
+  const f = fixture();
+  const commit = (name: string) => { writeFileSync(join(f.root, name), name); git(f.root, 'add', name); git(f.root, 'commit', '-m', name); return git(f.root, 'rev-parse', 'HEAD'); };
+  const publish = async (headCommit: string, remoteHead: string | null) => {
+    git(f.root, 'update-ref', f.checkpointRef, headCommit);
+    await f.publication.publishCheckpoint({ repositoryPath: f.root, binding: { projectId: 'test', repository: 'test' }, checkpointRef: f.checkpointRef, headCommit, remoteHead });
+  };
+  commit('menu'); const first = commit('hours');
+  await publish(first, null);
+  const hook = join(f.remote, 'hooks/pre-receive');
+  writeFileSync(hook, '#!/bin/sh\nwhile read old new ref; do [ "$(git rev-list --count "$new")" -le 1 ] || exit 1; done\n'); chmodSync(hook, 0o755);
+  git(f.root, 'commit', '--amend', '-m', 'opening hours');
+  const amended = git(f.root, 'rev-parse', 'HEAD');
+  await expect(publish(amended, first)).rejects.toThrow();
+  expect(git(f.remote, 'rev-parse', f.checkpointRef)).toBe(first);
+  await publish(amended, first);
+  expect(git(f.remote, 'log', '--format=%s', f.checkpointRef)).toBe('opening hours');
+});
+
+it('sends the head alone where linking it again would take more than a thousand commits', async () => {
+  const f = fixture();
+  const chain = Array.from({ length: 1_002 }, (_, index) => `commit refs/heads/main\ncommitter test <test@test.invalid> ${index + 1} +0000\ndata ${String(index).length}\n${index}\nM 100644 inline count\ndata ${String(index).length}\n${index}\n`).join('');
+  const imported = Bun.spawnSync(['git', 'fast-import', '--quiet'], { cwd: f.root, stdin: Buffer.from(chain) });
+  if (imported.exitCode !== 0) throw new Error(imported.stderr.toString());
+  git(f.root, 'reset', '--hard', 'main');
+  const publish = async (headCommit: string, remoteHead: string | null) => {
+    git(f.root, 'update-ref', f.checkpointRef, headCommit);
+    await f.publication.publishCheckpoint({ repositoryPath: f.root, binding: { projectId: 'test', repository: 'test' }, checkpointRef: f.checkpointRef, headCommit, remoteHead });
+  };
+  const cut = git(f.root, 'rev-parse', 'HEAD');
+  await publish(cut, null);
+  git(f.root, 'commit', '--amend', '-m', 'amended');
+  await publish(git(f.root, 'rev-parse', 'HEAD'), cut);
+  expect(git(f.remote, 'log', '--format=%s', f.checkpointRef)).toBe('amended');
+});
+
 it('sends a merge Artifacts refuses as too large in steps that split the merged branch\'s history too', async () => {
   const f = fixture();
   writeFileSync(join(f.root, 'file'), 'base'); git(f.root, 'add', 'file'); git(f.root, 'commit', '-m', 'base');

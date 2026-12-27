@@ -9,7 +9,7 @@ import { setImmediate } from 'node:timers/promises';
 import { GitLfsObjectSchema, type GitLfsObject, type GitLfsStore } from '@gitspace/protocol-workspace';
 import { gitScratchRoot } from '@gitspace/supervisor';
 import { trickleRemoveTree } from '../src/checkout-gc.js';
-import { applyGitCacheCheckpoint, createGitIntermediateCheckpoint, readGitCacheBase, readGitCheckpointInputStamp, restoreGitIntermediateCheckpoint, saveGitCacheBase, type GitIntermediateCheckpoint } from '../src/git-checkpoint.js';
+import { applyGitCacheCheckpoint, createGitIntermediateCheckpoint, mergeGitBackupIntoWorktree, readGitCacheBase, readGitCheckpointInputStamp, resetGitWorktree, restoreGitIntermediateCheckpoint, saveGitCacheBase, type GitIntermediateCheckpoint } from '../src/git-checkpoint.js';
 import { checkoutGitLfs, gitLfsHeldOf, gitLfsPointerFiles, gitLfsRestoreReceipt, hydrateGitLfs, restoreLeftOutGitLfs } from '../src/git-lfs.js';
 import { holdExposedFiles, staysOnDisk, waitingFiles } from '../src/git-waiting-files.js';
 import { linuxWorktreeEvents, watchGitWorktree } from '../src/git-worktree-watch.js';
@@ -262,6 +262,39 @@ describe.skipIf(!applicable).each(boundaries)('%s boundary: GitSpace’s Git fil
     expect(await restoreLeftOutGitLfs(checkout, 'HEAD')).toEqual(['menu/oven.bin']);
     expect(readFileSync(join(checkout, 'menu/oven.bin'), 'utf8')).toBe('our own video');
     expect(await bash('git status --porcelain')).toBe('Exit code: 0\n');
+  });
+
+  test('large files nobody committed stay as they are through a discard and a restore, and arrive once committed', async () => {
+    const stored = new Map<string, string>();
+    const store: GitLfsStore = {
+      has: async of => stored.has(of.oid),
+      get: async of => { const text = stored.get(of.oid); return text === undefined ? null : bytes(text); },
+      put: emptyStore((of, text) => { stored.set(of.oid, text); }).put,
+    };
+    const lfs = { store, originEnvironment: async () => ({}), canonicalOrigin: null };
+    const files = () => ['oven.bin', 'sign.bin', 'prices.txt'].map(path => readFileSync(join(checkout, path), 'utf8'));
+    const commit = 'git add -A && git -c user.name=Maya -c user.email=maya@crumbco.example commit -qm Oven';
+    expect(await bash(`printf '*.bin filter=lfs -text\\n' > .gitattributes; printf 'by day' > oven.bin; ${commit}`)).toStartWith('Exit code: 0');
+    const base = await capture(lfs);
+    expect(await bash(`echo rye 4 > prices.txt; printf 'by night' > oven.bin; printf sketch > sign.bin; git add sign.bin`)).toStartWith('Exit code: 0');
+    const current = await capture(lfs);
+    expect((await resetGitWorktree({ repositoryPath: checkout, current, base, lfs })).toSorted()).toEqual(['oven.bin', 'sign.bin']);
+    expect(files()).toEqual(['by night', 'sketch', 'prices of storefront\n']);
+    expect((await bash('git diff --cached --name-only')).trim()).toBe('Exit code: 0\nsign.bin');
+    expect(await mergeGitBackupIntoWorktree({ repositoryPath: checkout, current: await capture(lfs), base: base.worktreeCommit, backup: current.worktreeCommit })).toEqual({ changes: [{ status: 'M', path: 'prices.txt' }], conflicts: [] });
+    expect(files()).toEqual(['by night', 'sketch', 'rye 4\n']);
+    // The commit arrives in a checkout that has only the version before it.
+    const previous = await capture(lfs);
+    expect(await bash(commit)).toStartWith('Exit code: 0');
+    const checkpoint = await capture(lfs);
+    expect(await bash('git reset -q --hard HEAD~1; echo rye 4 > prices.txt; cat oven.bin; ls sign.bin; true')).toContain('by day');
+    await applyGitCacheCheckpoint({ repositoryPath: checkout, previous, checkpoint, lfs });
+    expect(files()).toEqual(['by night', 'sketch', 'rye 4\n']);
+    expect(await bash('git status --porcelain')).toBe('Exit code: 0\n');
+    // One deleted after it arrived is a deletion made here.
+    await bash('rm sign.bin');
+    expect(await restoreLeftOutGitLfs(checkout, checkpoint.worktreeCommit)).toEqual([]);
+    await unharmed();
   });
 
   test('an inventory of LFS objects that is a link is made again from the history', async () => {

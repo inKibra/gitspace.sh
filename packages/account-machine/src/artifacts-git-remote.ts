@@ -477,6 +477,8 @@ type Publication = GitRepository & { binding: ArtifactsRepositoryBinding; watch?
 /** No daemon, S3 authority, or persisted credential URL. Leases live in memory only. */
 export class ArtifactsGitRemote {
   private readonly leases = new Map<string, Partial<Record<'read' | 'write', RepositoryLease>>>();
+  /** Rewritten HEADs whose push failed in words that don't say why, until one goes through. */
+  private readonly failedRewrites = new Set<string>();
 
   constructor(private readonly options: ArtifactsGitRemoteOptions) {}
 
@@ -509,18 +511,29 @@ export class ArtifactsGitRemote {
     if (met === null || await oversized([remoteHead])) return push(headCommit);
     // A boundary at a commit the remote holds would make it record that commit as having no parents.
     if (met === remoteHead) return push(null);
-    // Only missing history leads on: after a dropped connection or a lapsed lease the whole push is tried again later.
-    const lacksHistory = (error: unknown): boolean => error instanceof ArtifactsGitError && (artifactsPushRefusal(error.message) === 'pack' || /Could not read [0-9a-f]{40}/u.test(error.message));
-    try { return await push(null, true); }
-    catch (error) { if (!lacksHistory(error)) throw error; }
-    // The remote holds `remoteHead` alone. What no other ref of it brings either is sent once, unless that is a whole
-    // history, or holds a file Artifacts cannot store.
-    const held = [...new Set([remoteHead, ...(await this.remoteRefs(binding, undefined, watch)).values()])];
-    const small = await withShallowCommits([remoteHead, ...await repositoryBoundaries(input)], async ({ told }) =>
-      Number(await lacking(['--count', `--max-count=${RELINKED_COMMITS_MAX + 1}`], held, told)) <= RELINKED_COMMITS_MAX && !await oversized(held, told));
-    try { if (small) return await push(remoteHead, true); }
-    catch (error) { if (!lacksHistory(error)) throw error; }
-    await push(headCommit, true);
+    /** Goes on to the next try: at once where the remote says that it lacks history, else where this HEAD failed before. A
+     * dropped connection or a lapsed lease is thrown the first time, and the next save sends the history whole; a refusal
+     * in words unknown here must not stop every save. */
+    const goOn = (error: unknown): void => {
+      if (!(error instanceof ArtifactsGitError) || watch.signal?.aborted) throw error;
+      if (this.failedRewrites.has(headCommit) || artifactsPushRefusal(error.message) === 'pack' || /Could not read [0-9a-f]{40}/u.test(error.message)) return;
+      this.failedRewrites.add(headCommit);
+      throw error;
+    };
+    const relink = async (): Promise<void> => {
+      try { return await push(null, true); }
+      catch (error) { goOn(error); }
+      // The remote holds `remoteHead` alone. What no other ref of it brings either is sent once, unless that is a whole
+      // history, or holds a file Artifacts cannot store.
+      const held = [...new Set([remoteHead, ...(await this.remoteRefs(binding, undefined, watch)).values()])];
+      const small = await withShallowCommits([remoteHead, ...await repositoryBoundaries(input)], async ({ told }) =>
+        Number(await lacking(['--count', `--max-count=${RELINKED_COMMITS_MAX + 1}`], held, told)) <= RELINKED_COMMITS_MAX && !await oversized(held, told));
+      try { if (small) return await push(remoteHead, true); }
+      catch (error) { goOn(error); }
+      await push(headCommit, true);
+    };
+    await relink();
+    this.failedRewrites.delete(headCommit);
   }
 
   /** The checkout's own shallow boundaries that a push of `commit` from `boundary` keeps: the parents of those are not
