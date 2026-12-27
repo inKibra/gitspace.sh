@@ -189,6 +189,8 @@ export interface Machine {
   archive(): Promise<string>;
   /** The machine stops and loses its record of the checkout, whose folder stays, as after an installation anew. */
   forget(): Promise<void>;
+  /** The archived workspace is active again and in use on this machine, by an attachment of its own. */
+  restored(): Promise<void>;
   /** What the machine says would be lost with its disk. */
   lost(): Promise<string | null>;
   failure(): string | null;
@@ -280,11 +282,11 @@ export async function machine(root: string, name: string, clouds: readonly Cloud
   });
   let runtime = await start();
   await clock.until(runtime.sync(), 60_000);
-  if (attachment.state !== 'ready') throw new Error(`${name} did not attach: ${runtime.journal.attachment('attachment')?.attachment.failure?.message}`);
+  if (attachment.state !== 'ready') throw new Error(`${name} did not attach: ${runtime.journal.attachment(attachment.attachmentId)?.attachment.failure?.message}`);
   const execute = async (tool: string, args: Record<string, string>) => {
     const id = crypto.randomUUID();
     const dispatch = RuntimeToolDispatchSchema.parse({
-      version: 1, projectId: 'project', workspaceId: 'workspace', machineId: name, attachmentId: 'attachment', generation: 0, conversationId: 'main', conversationKind: 'main',
+      version: 1, projectId: 'project', workspaceId: 'workspace', machineId: name, attachmentId: attachment.attachmentId, generation: attachment.generation, conversationId: 'main', conversationKind: 'main',
       taskId: id, requestId: id, attemptId: id, tool, args, snapshot: first.cloud.current, replay: 'unsafe', deadlineAt: new Date(Date.now() + 60_000).toISOString(),
     });
     return clock.until(runtime.executor.execute(dispatch, new AbortController().signal), 60_000);
@@ -329,7 +331,12 @@ export async function machine(root: string, name: string, clouds: readonly Cloud
       for (const { path } of folders) await rm(join(path, '.git', 'gitspace-replica-base.json'));
       attachment = { ...attachment, state: 'attaching' };
     },
-    failure: () => runtime.journal.attachment('attachment')?.attachment.failure?.message ?? null,
+    restored: async () => {
+      archived = false;
+      attachment = { ...attachment, attachmentId: crypto.randomUUID(), generation: attachment.generation + 1, state: 'attaching' };
+      await clock.until(runtime.sync(), 60_000);
+    },
+    failure: () => runtime.journal.attachment(attachment.attachmentId)?.attachment.failure?.message ?? null,
     status: async () => RuntimeSyncMachineStatusSchema.parse(await syncMachine({ op: 'status' })),
     reported: () => reported,
     read: path => readFile(join(checkout, path), 'utf8'),

@@ -428,7 +428,7 @@ it('✕ gives the room to all work on a computer and leads back to the list on a
 it('archives all merged work in one go and brings it back with one Undo; an epic with parts left stays', async () => {
   const restored: StackRestack = { moved: [], kept: [] };
   const undone: string[] = [];
-  onArchive.mockImplementation(async (id) => ({ done: Promise.resolve(restored), undo: async () => { undone.push(id); return restored; } }));
+  onArchive.mockImplementation(async (id) => ({ stays: null, done: Promise.resolve(restored), undo: async () => { undone.push(id); return restored; } }));
   await show('/board?project=storefront&workspace=prices', account([...QUESTIONS,
     { id: 'club', phase: 'ship', pulls: [pull(7, 'merged')], goal: { met: 2, total: 5 } }, { id: 'one', phase: 'ship', pulls: [pull(8, 'merged')], goal: { met: 3, total: 3 } }, { id: 'two', phase: 'review', pulls: [pull(9, 'merged')] },
     { id: 'goes-on', phase: 'code', pulls: [pull(10, 'merged')] }]));
@@ -445,7 +445,7 @@ it('archives all merged work in one go and brings it back with one Undo; an epic
 
 it('names what could not be archived, and offers no archiving to a role that may not', async () => {
   const merged: readonly Spec[] = [{ id: 'one', phase: 'ship', pulls: [pull(8, 'merged')] }, { id: 'two', phase: 'ship', pulls: [pull(9, 'merged')] }];
-  onArchive.mockImplementation(async (id) => id === 'one' ? { done: Promise.resolve({ moved: [], kept: [] }), undo: async () => ({ moved: [], kept: [] }) } : undefined);
+  onArchive.mockImplementation(async (id) => id === 'one' ? { stays: null, done: Promise.resolve({ moved: [], kept: [] }), undo: async () => ({ moved: [], kept: [] }) } : undefined);
   await show('/board', account(merged));
   await act(async () => button('Archive all').click());
   expect(document.querySelector('[data-stack-toast]')?.textContent).toContain('1 archived. Not archived: two');

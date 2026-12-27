@@ -333,7 +333,9 @@ export async function createMachineExecutor(options: {
   /** The large files (Git LFS) of a checkout that it holds back until they are committed, by their workspace paths. */
   const onlyHereIn = async (local: LocalAttachment): Promise<RuntimeOnlyHereFiles | undefined> => {
     const files = (await Promise.all(checkpointRepositories(local).map(async target => (await gitLfsHeldHere(target.root)).map(file => listedPathOf(target.repo, file.path))))).flat();
-    return files.length ? { files: files.slice(0, KEPT_FILES_MAX), more: Math.max(0, files.length - KEPT_FILES_MAX) } : undefined;
+    if (!files.length) return undefined;
+    const inHome = relative(homedir(), local.rootPath);
+    return { files: files.slice(0, KEPT_FILES_MAX), more: Math.max(0, files.length - KEPT_FILES_MAX), folder: inHome.startsWith('..') || isAbsolute(inHome) ? local.rootPath : join('~', inHome) };
   };
   const stopFollowing = (local: LocalAttachment) => {
     watchers.get(local.rootPath)?.close();

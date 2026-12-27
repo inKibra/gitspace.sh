@@ -423,6 +423,8 @@ Inspector's working comparison labels held-back paths **Only on this machine** a
 
 No version and no backup has a held-back file's contents, so nothing that resets or removes a checkout may take it: discarding changes and restoring a backup leave it as it is, an archived workspace's folder stays on the machine, a folder a machine has no record of is refused, and a cloud machine refuses to be stopped, naming the file. Destroying the cloud machine then asks a person to accept the loss.
 
+A machine's last report stays with its detached attachment, so the account knows which of these files are on a machine the workspace has left, and in which folder (`filesLeftOnMachines`). The answer of an archive or a deletion says it (`stays`), the Environment tab says it while the workspace is not used there, and the next machine that gets ready has it told to its agent once. Archiving asks nothing.
+
 The opt-in Artifacts check runs under Node 24, not Bun: Wrangler's remote-binding proxy hangs under Bun. Repository handles use explicit disposal compatible with both workerd and the proxy. The check uses supported binding ref forms and verifies the published checkpoint ref through Git with a short-lived read token. It does not test R2 LFS storage. Offline help is safe; a live run still needs separate owner authorization and retains its disposable fork for owner-directed cleanup. Failure reports include a scrubbed reason, never tokens or credential-bearing URLs.
 
 ### 9.5 jj (Jujutsu)
