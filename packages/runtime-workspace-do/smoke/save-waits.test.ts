@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from 'bun:test';
+import { expect, setSystemTime, spyOn, test } from 'bun:test';
 import { ArtifactsCodeStore } from '../src/artifacts.js';
 import type { RuntimeGitCheckpoint } from '../src/artifacts-snapshot.js';
 
@@ -22,6 +22,10 @@ class Artifacts {
   private readonly trees = new Map<string, ArtifactsTreeEntry[]>();
   private asked: { name: string; answer: () => void }[] = [];
   private turns = 0;
+  private tokens = 0;
+  /** The token Artifacts takes: the last one it gave, until a test ends it. */
+  valid = 'none';
+  endsWhileSending = false;
 
   constructor(private readonly folders = 3) {
     this.cloud = this.version('cloud', 'one', CHECKPOINT);
@@ -38,7 +42,7 @@ class Artifacts {
       readTree: hash => this.ask('folder', () => this.trees.get(hash) ?? null),
       readBlob: () => this.ask('file', () => new Blob(['two\n'])),
       info: () => this.ask('address', () => info),
-      createToken: () => this.ask('token', () => ({ id: 'lease', plaintext: 'secret', scope: 'write', expiresAt: '' })),
+      createToken: () => this.ask('token', () => { this.valid = `token ${++this.tokens}`; return { id: this.valid, plaintext: this.valid, scope: 'write', expiresAt: '' }; }),
       revokeToken: () => this.ask('revoke', () => true),
       log: unsupported, listTokens: unsupported, readFile: unsupported, fork: unsupported,
       // A handle closes in this process; Artifacts is not asked.
@@ -79,9 +83,16 @@ class Artifacts {
     for (const call of group) call.answer();
   }
   private async push(input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]): Promise<Response> {
-    if (String(input).includes('/info/refs')) return this.ask('write: state', () => new Response(`${packet('# service=git-receive-pack\n')}0000${packet(`${this.refs.get(CHECKPOINT)} ${CHECKPOINT}\0report-status delete-refs\n`)}0000`));
+    const refused = () => new Headers(init?.headers).get('authorization') === `Bearer ${this.valid}` ? null : new Response('', { status: 401 });
+    if (String(input).includes('/info/refs')) return this.ask('write: state', () => refused() ?? new Response(`${packet('# service=git-receive-pack\n')}0000${packet(`${this.refs.get(CHECKPOINT)} ${CHECKPOINT}\0report-status delete-refs\n`)}0000`));
     const [, to = '', ref = ''] = new TextDecoder().decode(await new Response(init?.body).arrayBuffer()).slice(4).split('\0')[0]?.split(' ') ?? [];
-    return this.ask('write: send', () => { this.refs.set(ref, to); return new Response(`${packet('unpack ok\n')}${packet(`ok ${CHECKPOINT}\n`)}0000`); });
+    return this.ask('write: send', () => {
+      if (this.endsWhileSending) this.valid = 'none';
+      const refusal = refused();
+      if (refusal) return refusal;
+      this.refs.set(ref, to);
+      return new Response(`${packet('unpack ok\n')}${packet(`ok ${CHECKPOINT}\n`)}0000`);
+    });
   }
 
   /** Saves the machine's snapshot `machine` after the version `previous` as the workspace does, noting the waits. */
@@ -100,10 +111,21 @@ test('a save of one changed file waits for Artifacts this often, however many fo
     expect(artifacts.refs.get(CHECKPOINT)).toBe(saved.value.worktreeCommit);
     expect(artifacts.waits).toEqual([
       ['open'],
-      // Whether the snapshot arrived, what the merge reads first, and the version before.
-      ['commit', 'folder'], ['folder'], ['file'],
-      ['address', 'token'], ['write: state'], ['write: send'], ['revoke'],
+      // Whether the snapshot arrived, what the merge reads first, the version before, and the token to write with.
+      ['address', 'commit', 'folder', 'token'], ['folder'], ['file'],
+      ['write: state'], ['write: send'],
     ]);
+    // The next save has the token already. The folders of the last commit are no longer those of the version before, so
+    // finding out what is uncommitted reads one level more.
+    const next = await artifacts.save(saved.value, artifacts.version('later', 'three', 'refs/gitspace/spaces/machine/snapshot'));
+    if (next.isErr()) throw next.error;
+    expect(artifacts.waits).toEqual([['open'], ['commit', 'folder'], ['folder'], ['folder'], ['file'], ['write: state'], ['write: send']]);
+
+    // One with little time left is not used for another.
+    setSystemTime(new Date(Date.now() + 14 * 60_000));
+    try { await artifacts.save(next.value, artifacts.version('last', 'four', 'refs/gitspace/spaces/machine/snapshot')); }
+    finally { setSystemTime(); }
+    expect(artifacts.waits[1]).toEqual(['address', 'commit', 'folder', 'token']);
   }
 });
 
@@ -118,13 +140,29 @@ test('a save after a version that Artifacts no longer has as its newest is refus
   expect(artifacts.refs.get(CHECKPOINT)).toBe(elsewhere);
 });
 
+test('a write token that ended is replaced before anything is sent, and nothing is sent twice', async () => {
+  const artifacts = new Artifacts(), first = await artifacts.save();
+  if (first.isErr()) throw first.error;
+  artifacts.valid = 'none';
+  const second = await artifacts.save(first.value, artifacts.version('later', 'three', 'refs/gitspace/spaces/machine/snapshot'));
+  if (second.isErr()) throw second.error;
+  expect(artifacts.waits.slice(-4)).toEqual([['write: state'], ['address', 'token'], ['write: state'], ['write: send']]);
+  expect(artifacts.refs.get(CHECKPOINT)).toBe(second.value.worktreeCommit);
+
+  // Refused once the version was on its way: whether it arrived is unknown, so it is not sent again.
+  artifacts.endsWhileSending = true;
+  const third = await artifacts.save(second.value, artifacts.version('last', 'four', 'refs/gitspace/spaces/machine/snapshot'));
+  expect(third.isErr() && third.error.certainty).toBe('unknown');
+  expect(artifacts.waits.slice(-2)).toEqual([['write: state'], ['write: send']]);
+});
+
 test('nothing is written of a snapshot any of whose commits did not arrive', async () => {
   for (const missing of ['headCommit', 'indexCommit', 'trackedWorktreeCommit', 'worktreeCommit'] as const) {
     const artifacts = new Artifacts(), commit = artifacts.machine[missing];
     artifacts.commits.delete(commit ?? '');
     const saved = await artifacts.save();
     expect(saved.isErr() && { certainty: saved.error.certainty, message: saved.error.message }).toEqual({ certainty: 'not-published', message: 'Error: Checkpoint commit was not published' });
-    expect(artifacts.waits.flat().filter(call => call.startsWith('write') || call === 'token')).toEqual([]);
+    expect(artifacts.waits.flat().filter(call => call.startsWith('write'))).toEqual([]);
     expect(artifacts.refs.get(CHECKPOINT)).toBe(artifacts.cloud.worktreeCommit);
   }
 });
