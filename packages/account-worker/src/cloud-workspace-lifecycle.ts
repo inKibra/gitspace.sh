@@ -968,14 +968,14 @@ async function runProjectUpdateBase({ env, userId, authority, operation, request
       } else {
         const divergence: BaseDivergence = { branch, copy: previous, origin: head, source: detect ?? 'update', seenAt: new Date().toISOString(), ...counts };
         await authority.updateBaseRewrite({ diverged: divergence });
-        await authority.recordRemoteHeads([{ branch, head }]);
+        await authority.recordRemoteHeads([{ branch, head }], 'cloud');
         const found = `${divergenceText(divergence)} GitSpace did not move it: Reset ${branch} to origin on the project page follows origin, keeping the replaced head; or push the replaced commits to origin, then update again.`;
         if (detect !== undefined) { await space.runtimeProjectNotice(identity, found); return; }
         throw new Error(found);
       }
     } else if (detect !== undefined) {
       // A check moves nothing that is not a rewrite: Update base fast-forwards it.
-      await authority.recordRemoteHeads([{ branch, head }]);
+      await authority.recordRemoteHeads([{ branch, head }], 'cloud');
       return;
     } else if (position.kind === 'forward') {
       await code.copyCommit(repository, repository, ref, head, previous);
@@ -993,8 +993,9 @@ async function runProjectUpdateBase({ env, userId, authority, operation, request
   let left: string | null = null;
   try { await space.runtimeSetBaseBranch(identity, project.revision, branch); }
   catch (error) { left = failureMessage(error); }
-  // The origin head was read just now: record it, which recomputes what is behind it against the moved copy.
-  if (origin !== null) await authority.recordRemoteHeads([{ branch, head: origin }]);
+  // Recorded again, which recomputes what is behind it against the moved copy. A restore and a machine's copy read no
+  // origin here.
+  if (origin !== null) await authority.recordRemoteHeads([{ branch, head: origin }], reset?.to === 'previous' ? project.remote?.held ? 'cloud' : 'computer' : copied === undefined ? 'cloud' : 'computer');
   const outcome = done !== null ? resetNoticeText(done) : moved ? `Base branch ${branch} updated to ${head.slice(0, 7)} from origin.` : `Base branch ${branch} already holds origin's ${head.slice(0, 7)}.`;
   const text = left === null ? outcome : `${outcome} The base workspace was left for later: ${left}`;
   await space.runtimeProjectNotice(identity, text);

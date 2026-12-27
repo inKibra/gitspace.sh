@@ -43,8 +43,9 @@ function projectBranchHeads(project: CloudProjectSummary, workspaces: CloudWorks
 /** Check origin: the origin's branches, read now and recorded on the project. `branches` are the project's branches on
  * the origin as a machine read them for an origin only it reads (`project.remote.branches`); the cloud then reads none.
  * Origin's head of the base branch is checked for a rewrite first (`checkBaseRewrite`), while the project still holds
- * the origin head it recorded before. */
-export async function refreshProjectRemote(env: Env, userId: string, projectId: string, branches?: ReadonlyArray<{ branch: string; commit: string }>): Promise<void> {
+ * the origin head it recorded before. Returns that head as the cloud itself read it; null where it read none, or the
+ * origin has no such branch. */
+export async function refreshProjectRemote(env: Env, userId: string, projectId: string, branches?: ReadonlyArray<{ branch: string; commit: string }>): Promise<string | null> {
   const authority = accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`);
   const [project, workspaces] = await Promise.all([authority.getProject(), authority.listWorkspaces()]);
   if (!project) throw new Error(`Project ${projectId} is unavailable`);
@@ -56,11 +57,12 @@ export async function refreshProjectRemote(env: Env, userId: string, projectId: 
   if (base !== null) await checkBaseRewrite(env, userId, project, base).catch((error: unknown) => {
     console.warn(JSON.stringify({ event: 'base_rewrite_check_failed', projectId, message: error instanceof Error ? error.message : String(error) }));
   });
-  if (heads.length > 0) await authority.recordRemoteHeads(heads);
+  if (heads.length > 0) await authority.recordRemoteHeads(heads, branches === undefined ? 'cloud' : 'computer');
   if (base !== null && (project.rewrite?.autoUpdate ?? false)) {
     const updated = await authority.getProject();
     if (updated?.remote?.behind && !updated.rewrite?.diverged) await queueAutoBaseUpdate(env, project.id, project.baseBranch, 'check');
   }
+  return base;
 }
 
 /** Whether origin's head of the base branch, `origin`, rewrote it: a head the project's copy neither holds nor reaches

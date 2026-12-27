@@ -127,19 +127,20 @@ type ComparedSource = Pick<InspectorCloudContext, 'project' | 'workspace' | 'aut
  * branch. A machine's remote-tracking name (`origin/<name>`) names the same branch. The project's copy counts, else the
  * workspace's: a workspace repository keeps the project's default branch as it was when it was forked, and against that
  * one, work taken in from a newer base would count as the workspace's own. The copy stands still until Update base moves
- * it, so the head the origin last had counts too once its commits are here (`holdOriginHead`): what `head` took in from
- * the origin lies below it. Until then they are asked for. Of both, `head` is compared with the newest commit it shares.
+ * it, so the head the cloud read at the origin counts too once its commits are here (`remote.held`): what `head` took in
+ * from the origin lies below it. Until then they are asked for. Of both, `head` is compared with the newest commit it
+ * shares.
  * `HEAD`, the origin's default branch, is read from the project's copy only: a workspace repository's HEAD is its own
  * branch.
  */
 async function comparedWith(env: Env, source: ComparedSource, repo: WorkspaceRepository, objects: GitObjects, head: string, branch: string) {
   const base = projectBaseOf(source.project, repo), name = branch.startsWith('origin/') ? branch.slice('origin/'.length) : branch, store = new ArtifactsCodeStore(env.ARTIFACTS);
-  const history = objects.history(), repositories = [objects.repository];
+  const repositories = [objects.repository];
   const tip = await store.resolveRef(base.repository, name) ?? (name === 'HEAD' ? null : await store.resolveRef(objects.repository, name));
-  const origin = name === base.branch ? base.origin?.head ?? null : null, held = origin !== null && await history.readCommit(objects.repository, origin) !== null;
-  if (origin !== null && !held) await source.authority.wantOriginHead().catch((error: unknown) => { console.warn(JSON.stringify({ event: 'origin_head_not_asked_for', projectId: source.project.id, message: error instanceof Error ? error.message : String(error) })); });
-  const tips = [...new Set([...(tip === null ? [] : [tip]), ...(held ? [origin] : [])])];
-  return tips.length ? { tips, compare: () => walkCloudHistory(history, [{ head, repositories }], tips.map(each => ({ head: each, repositories }))) } : null;
+  const origin = name === base.branch ? base.origin : null;
+  if (origin && !origin.held) await source.authority.wantOriginHead().catch((error: unknown) => { console.warn(JSON.stringify({ event: 'origin_head_not_asked_for', projectId: source.project.id, message: error instanceof Error ? error.message : String(error) })); });
+  const tips = [...new Set([tip, origin?.held ? origin.head : null])].filter(each => each !== null);
+  return tips.length ? { tips, compare: () => walkCloudHistory(objects.history(), [{ head, repositories }], tips.map(each => ({ head: each, repositories }))) } : null;
 }
 
 /** `repo`'s base branch in the project (`'HEAD'`: its origin's default branch), the project-level copy of it
@@ -320,7 +321,7 @@ export async function cloudCodeOwners(env: Env, source: InspectorCloudContext, r
       const base = projectBaseOf(source.project, repo), branch = base.branch.startsWith('origin/') ? base.branch.slice('origin/'.length) : base.branch;
       for (const repository of branch === 'HEAD' ? [base.repository] : [base.repository, artifactsRepositoryOf(list, source.workspace.id, repo.repoId)]) {
         // The newest one, as the comparison uses it: origin's, where its commits are here.
-        const tip = base.origin?.head && repository === base.repository && await store.readCommit(repository, base.origin.head) ? base.origin.head : await store.resolveRef(repository, branch);
+        const origin = repository === base.repository && base.origin?.held ? base.origin.head : null, tip = origin ?? await store.resolveRef(repository, branch);
         if (!tip) continue;
         const text = await withObjects(env, [{ own: repository, project: repository }], async ([held]) => {
           const objects = held!, root = await objects.tree(await objects.commitTree(tip));

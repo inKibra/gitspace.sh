@@ -35,7 +35,7 @@ describe('ProjectAuthorityDO', () => {
     vi.spyOn(ArtifactsCodeStore.prototype, 'readCommit').mockImplementation(async (_repository, hash) => here.has(hash) ? { hash, treeHash: hash, message: '', author: identity, committer: identity, parents: hash === copy ? [] : [copy], authoredAt: 1, committedAt: 1 } : null);
     vi.spyOn(ArtifactsCodeStore.prototype, 'log').mockResolvedValue([]);
     const copied = vi.spyOn(ArtifactsCodeStore.prototype, 'copyCommit'), fetched = vi.spyOn(ArtifactsCodeStore.prototype, 'fetchOriginBranch').mockImplementation(async () => { here.add(origin); return origin; });
-    await authority.recordRemoteHeads([{ branch: 'main', head: origin }]);
+    await authority.recordRemoteHeads([{ branch: 'main', head: origin }], 'cloud');
     expect((await authority.getProject())?.remote).toEqual({ head: origin, behind: true, checkedAt: expect.any(String), copyFrom: '1970-01-01T00:00:01.000Z' });
     expect(await runDurableObjectAlarm(authority)).toBe(true);
     expect((await authority.getProject())?.remote).toMatchObject({ head: origin, behind: true, held: true });
@@ -45,7 +45,7 @@ describe('ProjectAuthorityDO', () => {
     expect(fetched).toHaveBeenCalledOnce();
 
     fetched.mockRejectedValue(new Error('GitHub answered 500'));
-    await authority.recordRemoteHeads([{ branch: 'main', head: next }]);
+    await authority.recordRemoteHeads([{ branch: 'main', head: next }], 'cloud');
     expect((await authority.getProject())?.remote?.held).toBeUndefined();
     for (let time = 0; time < 5; time++) {
       await runDurableObjectAlarm(authority);

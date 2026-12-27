@@ -5519,11 +5519,11 @@ export async function discardTenantLaunch(env: Env, userId: string, launchId: st
 export async function checkCanonicalHead(env: Env, userId: string): Promise<DeploymentStatus> {
   const listed = (await accountObject(env.USER_PROJECTS, userId).list()).find(project => project.role === GITSPACE_SOURCE_PROJECT_ROLE);
   if (!listed) throw new Error('This team has no GitSpace project');
-  await refreshProjectRemote(env, userId, listed.id);
+  const commit = await refreshProjectRemote(env, userId, listed.id);
   const project = await accountObject(env.PROJECT_AUTHORITY, `${userId}:${listed.id}`).getProject();
   if (!project?.repositoryReference) throw new Error('The GitSpace project has no repository');
-  if (!project.remote?.head) throw new Error(`${project.repositoryReference} has no ${project.baseBranch} branch`);
-  await tenantReleases(env, userId).recordCanonicalHead({ repository: project.repositoryReference, branch: project.baseBranch, commit: project.remote.head, checkedAt: project.remote.checkedAt });
+  if (commit === null) throw new Error(`${project.repositoryReference} has no ${project.baseBranch} branch`);
+  await tenantReleases(env, userId).recordCanonicalHead({ repository: project.repositoryReference, branch: project.baseBranch, commit, checkedAt: new Date().toISOString() });
   return readTenantDeployment(env, userId);
 }
 

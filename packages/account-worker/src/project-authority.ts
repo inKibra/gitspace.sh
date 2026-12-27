@@ -2567,7 +2567,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
       this.ctx.storage.sql.exec("INSERT INTO origin_check(id,interval,attempted_at) VALUES(1,'daily',?) ON CONFLICT(id) DO UPDATE SET attempted_at=excluded.attempted_at", Date.now());
       try {
         const heads = await readOriginHeads(this.env, project, this.listWorkspaces());
-        if (heads.length > 0) await this.recordRemoteHeads(heads);
+        if (heads.length > 0) await this.recordRemoteHeads(heads, 'cloud');
       } catch (error) {
         // Tried again at the next interval; the project keeps its last known origin state. An origin only a machine reads
         // is not a failure: the cloud cannot call a machine, so only Check origin on the project page reads it.
@@ -2579,7 +2579,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     if (fetchAt !== null && fetchAt <= Date.now()) {
       const project = this.requireProject(), wanted = project.remote?.head ?? null;
       this.ctx.storage.sql.exec('INSERT INTO origin_fetch(id,head,attempts,attempted_at) VALUES(1,?,1,?) ON CONFLICT(id) DO UPDATE SET attempts=CASE WHEN head=excluded.head THEN attempts+1 ELSE 1 END,head=excluded.head,attempted_at=excluded.attempted_at', wanted, Date.now());
-      try { await this.recordRemoteHeads([{ branch: project.baseBranch, head: await holdOriginHead(this.env, project) }]); }
+      try { await this.recordRemoteHeads([{ branch: project.baseBranch, head: await holdOriginHead(this.env, project) }], 'cloud'); }
       catch (error) {
         // A comparison with the base goes on saying that its copy is old.
         console.warn(JSON.stringify({ event: 'origin_head_not_held', projectId: project.id, head: wanted, message: error instanceof Error ? error.message : String(error) }));
@@ -2727,9 +2727,10 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
    * The origin's heads of some branches, as a push webhook or a check of the origin read them (`head` null: the branch
    * is absent there). The project takes its base branch's head and every workspace on a listed branch takes its own,
    * each checked now and marked behind when GitSpace's copy lacks it. Committed with a project notice and mirrored into
-   * the account's project list.
+   * the account's project list. `readBy`: the cloud, at the origin itself or from GitHub's push, or a computer, whose
+   * word says that the copy is behind but never what a workspace is compared with (`remote.held`).
    */
-  recordRemoteHeads(heads: Array<{ branch: string; head: string | null }>): Promise<CloudProjectSummary> {
+  recordRemoteHeads(heads: Array<{ branch: string; head: string | null }>, readBy: 'cloud' | 'computer' = 'computer'): Promise<CloudProjectSummary> {
     const reported = new Map(RemoteHeadsSchema.parse(heads).map(({ branch, head }) => [branch, head]));
     const checkedAt = new Date().toISOString();
     const update = this.remoteUpdates.then(async () => {
@@ -2750,7 +2751,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
       // them too.
       const base = states.find(({ workspace, behind }) => workspace === null && behind);
       const copyFrom = base ? await projectCopyFrom(this.env, project.id, project.baseBranch).catch(() => null) : null;
-      const held = base?.head ? await new ArtifactsCodeStore(this.env.ARTIFACTS).readCommit(artifactsProjectRepository(project.id), base.head).then(commit => commit !== null, () => false) : false;
+      const held = readBy === 'cloud' && base?.head ? await new ArtifactsCodeStore(this.env.ARTIFACTS).readCommit(artifactsProjectRepository(project.id), base.head).then(commit => commit !== null, () => false) : false;
       const updated = this.commit('project', null, () => {
         // A branch renamed while histories were read keeps its state cleared.
         for (const { workspace, branch, head, behind } of states) {

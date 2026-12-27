@@ -245,16 +245,33 @@ it('counts only what the workspace changed when it took in a base newer than the
   await commit({ ...others, 'menu.ts': mine }, [origin]);
   expect(await get(maya)).toMatchObject({ changed: 3 });
   // The origin's head is noted, and its commits are here: Update base has moved nothing.
-  await authority.recordRemoteHeads([{ branch: 'main', head: origin }]);
+  await authority.recordRemoteHeads([{ branch: 'main', head: origin }], 'cloud');
   expect((await authority.getProject())?.remote).toMatchObject({ head: origin, behind: true, held: true });
   expect(await get(maya)).toMatchObject({ changed: 1, problem: null });
+});
+
+it('compares with a head only the cloud read: one a computer read says that the copy is behind, and nothing else', async () => {
+  const { projectId, maya, theo, code, files, start, commit, get, ask } = await reviewed();
+  const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`), changed = { ...files, 'menu.ts': 'rye 5\n' };
+  const mine = await commit(changed, [start]), read = async () => (await authority.getProject())?.remote;
+  for (const head of [mine, code.commit(changed, [start])]) {
+    await authority.recordRemoteHeads([{ branch: 'main', head }], 'computer');
+    expect(await read()).toMatchObject({ head, behind: true });
+    expect((await read())?.held).toBeUndefined();
+    expect(await get(maya)).toMatchObject({ changed: 1 });
+  }
+  // Nor does it take away what the cloud read once it reads again.
+  const origin = code.commit({ ...files, 'hours.md': 'nine to five\n' }, [start]);
+  await authority.recordRemoteHeads([{ branch: 'main', head: origin }], 'cloud');
+  expect(await read()).toMatchObject({ head: origin, held: true });
+  expect((await ask(maya, theo)).people).toMatchObject([{ principalId: theo.principalId, toLook: 1 }]);
 });
 
 it('compares with the copy where the origin rewrote its base and the workspace still builds on what it replaced', async () => {
   const { projectId, maya, code, files, start, commit, get } = await reviewed();
   const replaced = { ...files, 'hours.md': 'nine to five\n' }, copy = code.commit(replaced, [start]), rewritten = code.commit({ ...files, 'hours.md': 'ten to six\n' }, [start]);
   code.setMain(copy);
-  await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`).recordRemoteHeads([{ branch: 'main', head: rewritten }]);
+  await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`).recordRemoteHeads([{ branch: 'main', head: rewritten }], 'cloud');
   await commit({ ...replaced, 'menu.ts': 'rye 5\n' }, [copy]);
   expect(await get(maya)).toMatchObject({ changed: 1 });
   await commit({ ...files, 'hours.md': 'ten to six\n', 'menu.ts': 'rye 5\n' }, [rewritten]);
