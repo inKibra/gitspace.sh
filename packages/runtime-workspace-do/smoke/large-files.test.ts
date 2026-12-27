@@ -131,3 +131,26 @@ test('a large file deleted here holds up no version that comes before the deleti
   await mina.refresh();
   expect(await everywhere()).toEqual(none);
 }, 60_000);
+
+test('a large file nobody committed is named by the command, the sync state and the report, with the computer it is on, until it is committed', async () => {
+  const { mina, theo, holds } = await shop('by day');
+  const says = (what: string) => `done\n[GitSpace: ${what}. Everybody else has there what was last committed, or nothing.]`;
+  const known = async (item: Machine) => { await item.refresh(); return [(await item.status()).onlyHere, (await item.status()).unsent, item.reported()?.onlyHere]; };
+  expect(await known(mina)).toEqual([[], [], undefined]);
+  // Made by a command; changed is as much only here as new.
+  await mina.write(SIGN, 'by night, lit');
+  expect(await mina.bash()).toBe(says(`1 large file is only on Mina's laptop until it is committed: ${SIGN}`));
+  expect(await mina.bash()).toBe('done');
+  expect(await known(mina)).toEqual([[SIGN], [], { files: [SIGN], more: 0 }]);
+  // By something that runs meanwhile: the sync state has them at once, the next command's answer names them all.
+  for (const name of ['a', 'b', 'c']) await mina.write(`film/${name}.psd`, name);
+  await mina.syncNow();
+  expect(await known(mina)).toEqual([[SIGN, 'film/a.psd', 'film/b.psd', 'film/c.psd'].toSorted(), [], { files: [SIGN, 'film/a.psd', 'film/b.psd', 'film/c.psd'].toSorted(), more: 0 }]);
+  expect(await mina.bash()).toBe(says(`4 large files are only on Mina's laptop until they are committed: ${SIGN}, film/a.psd, film/b.psd and 1 more`));
+  // Theo's has none of its own, though the version names hers.
+  await theo.refresh();
+  expect([await theo.bash(), await holds(theo), ...await known(theo)]).toEqual(['done', 'by day', [], [], undefined]);
+  await commit(mina, 'Signs and films');
+  expect(await mina.bash()).toBe('done');
+  expect(await known(mina)).toEqual([[], [], undefined]);
+}, 60_000);

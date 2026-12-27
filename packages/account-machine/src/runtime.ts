@@ -431,6 +431,7 @@ export async function startMachineRuntime() {
   startup('rpc-server');
   executorRuntime = await createMachineExecutor({
     environmentRoot, managedSpaceRoot, machineId, cloud: cloudRuntime, gitRemote, lfs,
+    machineName: async () => (await authority.listMachineDefinitions()).find(machine => machine.id === machineId)?.label ?? 'this machine',
     environmentRevision: projectId => authority.environmentRevision(projectId),
     browser: { enabled: true, services: {
       serviceHostname: hostname => hostname.endsWith(`--${process.env.GITSPACE_SERVICE_NAMESPACE}-srv.${process.env.GITSPACE_SERVICE_DOMAIN}`),

@@ -6,7 +6,7 @@ import { Database } from 'bun:sqlite';
 import git from 'isomorphic-git';
 import { z } from 'zod';
 import type { ControlOperation } from '@gitspace/protocol';
-import { RuntimeAttachmentSchema, RuntimeGitCheckpointSchema, RuntimeSyncMachineDiscardSchema, RuntimeToolDispatchSchema } from '@gitspace/protocol-runtime';
+import { RuntimeAttachmentSchema, RuntimeGitCheckpointSchema, RuntimeHeartbeatInputSchema, RuntimeSyncMachineDiscardSchema, RuntimeSyncMachineStatusSchema, RuntimeToolDispatchSchema, type RuntimeCacheObservation } from '@gitspace/protocol-runtime';
 import type { GitLfsStore } from '@gitspace/protocol-workspace';
 import { ArtifactsGitRemote } from '../../account-machine/src/artifacts-git-remote.js';
 import { CloudRuntimeClient } from '../../account-machine/src/cloud-runtime-client.js';
@@ -185,6 +185,10 @@ export interface Machine {
   stop(): Promise<void>;
   start(): Promise<void>;
   failure(): string | null;
+  /** What `sync` says of this machine. */
+  status(): Promise<z.infer<typeof RuntimeSyncMachineStatusSchema>>;
+  /** What this machine last told the cloud of its checkout. */
+  reported(): RuntimeCacheObservation | null;
   read(path: string): Promise<string>;
   write(path: string, content: string): Promise<void>;
   /** What the executor's journal says of a repository. */
@@ -209,16 +213,17 @@ export async function machine(root: string, name: string, clouds: readonly Cloud
   const faults: Faults = { answered: null, loseAnswer: false, obtained: null, offline: false, stalled: false, updating: null, refused: null };
   const fetched: string[] = [], problems: string[] = [], own = new Set<string>();
   let attachment = RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', machineId: name, attachmentId: 'attachment', generation: 0, checkout: { kind: 'shared', branch: 'main' }, state: 'attaching', capabilities: [], updatedAt: new Date().toISOString() });
+  let reported: RuntimeCacheObservation | null = null;
   const source = () => {
     if (!several) return null;
     const checkouts = folders.map(({ cloud, repoId }) => ({ repoId, ref: VERSIONS, commit: cloud.current?.worktreeCommit, requiresFiltersOrSubmodules: false, remote: REMOTE, origin: null, checkpoint: cloud.current }));
     return { ref: VERSIONS, commit: first.cloud.current?.worktreeCommit, requiresFiltersOrSubmodules: false, remote: REMOTE, origin: null, checkpoint: first.cloud.current, repositories: REPOSITORIES, checkouts };
   };
   class Client extends CloudRuntimeClient {
-    override async call<S extends z.ZodType>(operation: ControlOperation, _payload: Record<string, unknown>, schema: S): Promise<z.output<S>> {
+    override async call<S extends z.ZodType>(operation: ControlOperation, payload: Record<string, unknown>, schema: S): Promise<z.output<S>> {
       if (operation === 'runtime.assignments') return schema.parse({ assignments: [{ grant: { attachment, executionSecret: 'secret' }, source: source(), checkpoint: first.cloud.current }] });
       if (operation === 'runtime.attachment.ready') { attachment = { ...attachment, state: 'ready' }; return schema.parse({ attachment }); }
-      if (operation === 'runtime.heartbeat') return schema.parse({ attachment });
+      if (operation === 'runtime.heartbeat') { reported = RuntimeHeartbeatInputSchema.parse(payload).cache ?? null; return schema.parse({ attachment }); }
       if (operation === 'runtime.checkouts.retired') return schema.parse({ retired: [] });
       throw new Error(`Unexpected operation: ${operation}`);
     }
@@ -248,6 +253,7 @@ export async function machine(root: string, name: string, clouds: readonly Cloud
     cloud: new Client({ baseUrl: 'https://sync-machines.invalid', userId: 'account', machineId: name, signingPrivateKey: new Uint8Array(32) }),
     gitRemote: new Remote({ credentials: async () => ({ remote: REMOTE, plaintext: 'offline', expiresAt: new Date(Date.now() + 3_600_000).toISOString() }) }),
     prepareAttachment: async () => {}, lifecycleRetired: async () => false, originEnvironment: async () => ({}), upToDate: () => faults.updating?.() ?? null,
+    machineName: async () => `${name[0]?.toUpperCase()}${name.slice(1)}'s laptop`,
     operations: { bash: async () => [{ type: 'text', text: 'done' }] },
     lfs: {
       read: async () => { const { obtained } = faults; faults.obtained = null; await obtained?.(); return access; },
@@ -300,6 +306,8 @@ export async function machine(root: string, name: string, clouds: readonly Cloud
     stop: () => clock.until(runtime.close(), 60_000),
     start: async () => { runtime = await start(); await clock.until(runtime.sync(), 60_000); },
     failure: () => runtime.journal.attachment('attachment')?.attachment.failure?.message ?? null,
+    status: async () => RuntimeSyncMachineStatusSchema.parse(await syncMachine({ op: 'status' })),
+    reported: () => reported,
     read: path => readFile(join(checkout, path), 'utf8'),
     write: async (path, content) => { await mkdir(join(checkout, path, '..'), { recursive: true }); await writeFile(join(checkout, path), content); },
     journal: (position = 0) => {

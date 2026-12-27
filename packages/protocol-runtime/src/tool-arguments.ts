@@ -169,6 +169,8 @@ export const RuntimeSyncMachineArgumentsSchema = z.discriminatedUnion('op', [
 export const RuntimeSyncChangeSchema = z.object({ status: z.string().min(1), path });
 export const RuntimeSyncMachineStatusSchema = z.object({
   base: commitId.nullable(), pending: z.boolean(), unsent: z.array(RuntimeSyncChangeSchema), unsentTruncated: z.boolean(),
+  /** Large files made or changed there that no commit holds: `unsent` does not count them. */
+  onlyHere: z.array(path).optional(),
   lastSyncAt: z.iso.datetime().nullable(), problem: z.string().nullable(),
 });
 export const RuntimeSyncMachineDiffSchema = z.object({ base: commitId.nullable(), unsent: z.array(RuntimeSyncChangeSchema), unsentTruncated: z.boolean(), patch: z.string().nullable() });
