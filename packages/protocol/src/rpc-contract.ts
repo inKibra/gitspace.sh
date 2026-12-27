@@ -132,6 +132,7 @@ import { MachineDiscardConfirmationCodec, MachineDiscardRequiredCodec } from './
 import { FirstStepsChangeCodec, FirstStepsCodec } from './first-steps.js';
 import { GitHubAppManifestFormCodec, GitHubAppOwnerCodec, GitHubPersonCodec, GitHubProjectAccessCodec, GitHubRemoteReachCodec, GitHubRepositoryReachCodec, GitHubStateCodec } from './github.js';
 import { CutOffFields, LeftBehindCodec } from './people-contract.js';
+import { ChatEntryCodec, ChatEventCodec, ChatHitCodec, ChatPageCodec, ChatPlaceCodec } from './assistant-chat.js';
 import { NEED_PARTS, SettingsNeedCodec } from './needs-you.js';
 import { SlackAssistantModelSetCodec, SlackAssistantViewSetCodec, SlackChannelSetCodec, SlackCredentialsCodec, SlackLinkOfferCodec, SlackLinksCodec, SlackStateCodec } from './slack.js';
 
@@ -2121,6 +2122,41 @@ export const assistantAskContract = gitspaceRpc
   .output(AssistantAnswerCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
+
+/** The caller's own chat with GitSpace (`assistant-chat.ts`), for a signed-in browser of theirs and nobody else: its
+ * newest exchanges, or those before (`before`), after (`after`) or around (`around`) one of them. */
+export const readChatContract = gitspaceRpc.procedure()
+  .input(wire.object({ before: wire.optional(wire.string), after: wire.optional(wire.string), around: wire.optional(wire.string) })).output(ChatPageCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed }).query();
+/** The exchanges whose question or answer has every word of `query`, newest first. */
+export const searchChatContract = gitspaceRpc.procedure()
+  .input(wire.object({ query: wire.string })).output(wire.array(ChatHitCodec))
+  .errors({ OperationFailed: rpcErrors.operationFailed }).query();
+/** Asks GitSpace `question` in the caller's chat, `place` being open behind the dialog, and answers at once with the
+ * exchange, whose answer `followChatContract` gives. `id` is the caller's: asked again with it, nothing is asked twice. */
+export const askChatContract = gitspaceRpc.procedure()
+  .input(wire.object({ id: wire.string, question: wire.string, place: wire.nullable(ChatPlaceCodec) })).output(ChatEntryCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+/** An exchange's answer as it is written, from its start, ending with the exchange. */
+export const followChatContract = gitspaceRpc.procedure()
+  .input(wire.object({ id: wire.string })).output(ChatEventCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed }).subscription();
+/** Makes the change an answer suggested, once, as the caller: its own policy, passkey and audit row apply. */
+export const doChatSuggestionContract = gitspaceRpc.procedure()
+  .input(wire.object({ id: wire.string, nonce: wire.string })).output(ChatEntryCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+/** Notes the workspace the caller started from an answer, which then points there. */
+export const startedFromChatContract = gitspaceRpc.procedure()
+  .input(wire.object({ id: wire.string, projectId: wire.string, workspaceId: wire.string })).output(ChatEntryCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+/** Deletes one exchange for good; an answer still being written is stopped. */
+export const deleteChatEntryContract = gitspaceRpc.procedure()
+  .input(wire.object({ id: wire.string })).output(wire.object({}))
+  .errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+/** Deletes the whole chat for good. */
+export const clearChatContract = gitspaceRpc.procedure()
+  .input(wire.object({})).output(wire.object({}))
+  .errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
 
 export const getComposioSetupContract = gitspaceRpc
   .procedure()
@@ -5207,7 +5243,13 @@ export const gitspaceContract = gitspaceRpc.contract({
     links: { get: slackLinksGetContract },
     link: { preview: slackLinkPreviewContract, confirm: slackLinkConfirmContract, remove: slackLinkRemoveContract },
   },
-  assistant: { ask: assistantAskContract },
+  assistant: {
+    ask: assistantAskContract,
+    chat: {
+      read: readChatContract, search: searchChatContract, ask: askChatContract, follow: followChatContract, do: doChatSuggestionContract,
+      started: startedFromChatContract, delete: deleteChatEntryContract, clear: clearChatContract,
+    },
+  },
   ghost: { ask: ghostAskContract },
   mcp: {
     connections: {

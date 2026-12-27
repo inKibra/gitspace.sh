@@ -7,6 +7,7 @@
 import type { McpConnection } from '@gitspace/protocol/mcp-contract';
 import { LEFT_STEPS, type LeftBehind, type LeftStep } from '@gitspace/protocol/people-contract';
 import { accountObject, principalObject } from './account-objects.js';
+import { chatObject } from './assistant-chat.js';
 import type { CredentialVaultResult, TeamActor } from './application.js';
 import { ComposioPluginGateway } from './composio-plugins.js';
 import type { Leaving, LeftItem } from './leaving-records.js';
@@ -234,12 +235,13 @@ export async function leftBehind(env: Env, viewer: ProjectViewer): Promise<LeftB
     const { principalId } = leaving;
     const ended = leaving.items.filter((item) => item.projectId === null || names.has(item.projectId));
     const paused = [...new Set(ended.flatMap((item) => item.what === 'automations' && item.projectId !== null ? [item.projectId] : []))];
-    const [automations, left, stored, skills] = await Promise.all([
+    const [automations, left, stored, skills, chat] = await Promise.all([
       Promise.all(paused.map(async (projectId) => (await acrossRelease(() => accountObject(env.PROJECT_AUTOMATIONS, `${env.ACCOUNT_ID}:${projectId}`).pausedAutomations({ projectId, principalId })))
         .map((automation) => ({ projectId, project: names.get(projectId) ?? projectId, ...automation })))),
       acrossRelease(() => index.leftBehind(principalId, active)),
       acrossRelease(() => accountObject(env.PROJECT_SECRETS, env.ACCOUNT_ID).personalStored(principalId)),
       storedSkills(env, env.ACCOUNT_ID, principalId).names(),
+      acrossRelease(() => chatObject(env, principalId).chatHeld(principalId)),
     ]);
     return {
       principalId, name: leaving.name, email: leaving.email, leftAt: new Date(leaving.leftAt).toISOString(), by: leaving.by,
@@ -250,27 +252,33 @@ export async function leftBehind(env: Env, viewer: ProjectViewer): Promise<LeftB
       automations: automations.flat(),
       workspaces: left.workspaces.filter((workspace) => names.has(workspace.projectId)),
       withoutLead: left.withoutLead.filter((project) => names.has(project.projectId)),
-      stored: { scripts: stored.scripts, skills, secrets: stored.secrets },
+      stored: { scripts: stored.scripts, skills, secrets: stored.secrets, ...(chat ? { chat } : {}) },
     };
   }));
   return rows.filter((row) => Date.parse(row.leftAt) > Date.now() - LISTED_MS || row.unfinished.length > 0
-    || [row.machines, row.automations, row.workspaces, row.withoutLead, row.stored.scripts, row.stored.skills, row.stored.secrets].some((left) => left.length > 0));
+    || [row.machines, row.automations, row.workspaces, row.withoutLead, row.stored.scripts, row.stored.skills, row.stored.secrets].some((left) => left.length > 0) || row.stored.chat === true);
 }
 
 /** Deletes what somebody who left had stored for themself, for good: their scripts, with the approvals those waited on,
- * their changes to skills and their secrets. Answers how many things there were. */
+ * their changes to skills, their secrets and their chat with GitSpace. Answers how many things there were. */
 export async function deleteStored(env: Env, input: { principalId: string; actor: string }): Promise<number> {
   const { principalId, actor } = input;
   const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
   const person = (await vault.teamPeople()).find((candidate) => candidate.principalId === principalId);
   if (!person) throw new Error('No such person was on this team');
   if (person.status === 'active') throw new Error(`${person.displayName ?? person.email ?? principalId} is on the team: only what somebody who left had stored is deleted`);
-  const [kept, skills] = await Promise.all([
+  const own = chatObject(env, principalId);
+  const [kept, skills, chat] = await Promise.all([
     acrossRelease(() => accountObject(env.PROJECT_SECRETS, env.ACCOUNT_ID).deletePersonalStored(principalId)),
     storedSkills(env, env.ACCOUNT_ID, principalId).delete(),
+    acrossRelease(async () => {
+      const held = await own.chatHeld(principalId);
+      if (held) await own.chatClear(principalId);
+      return held;
+    }),
   ]);
   for (const scriptId of kept.scriptIds) await vault.resolveScriptApprovals({ scriptId, pending: [], by: actor, resolution: 'deleted' });
-  const deleted = kept.deleted + skills;
+  const deleted = kept.deleted + skills + (chat ? 1 : 0);
   if (deleted > 0) await vault.appendAccountAudit({ actor, action: 'person.stored-delete', subject: principalId, detail: { count: String(deleted) } });
   return deleted;
 }

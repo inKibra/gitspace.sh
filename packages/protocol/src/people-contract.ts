@@ -18,7 +18,8 @@ const LeftStepDoneCodec = wire.object({ what: wire.string, names: wire.array(wir
  * steps GitSpace has not finished yet and keeps trying (`LEFT_STEPS`). `machines`: their computers. `automations`: those
  * they had turned on, paused when they left, with what each runs. `workspaces`: those they were driving that nobody
  * drives since. `withoutLead`: projects whose only Lead they were. `stored`: the names of their own scripts, skills and
- * secrets, which nobody can use. An Admin reads what is in the projects they are in. */
+ * secrets, and whether their own chat with GitSpace has anything in it; nobody can use or read them. An Admin reads what
+ * is in the projects they are in. */
 export const LeftBehindCodec = wire.object({
   principalId: wire.string,
   name: wire.string,
@@ -31,7 +32,7 @@ export const LeftBehindCodec = wire.object({
   automations: wire.array(wire.object({ projectId: wire.string, project: wire.string, automationId: wire.string, revision: wire.integer({ min: 1 }), name: wire.string, when: wire.string, does: wire.string })),
   workspaces: wire.array(wire.object({ projectId: wire.string, project: wire.string, workspaceId: wire.string, name: wire.string })),
   withoutLead: wire.array(wire.object({ projectId: wire.string, project: wire.string })),
-  stored: wire.object({ scripts: wire.array(wire.string), skills: wire.array(wire.string), secrets: wire.array(wire.string) }),
+  stored: wire.object({ scripts: wire.array(wire.string), skills: wire.array(wire.string), secrets: wire.array(wire.string), chat: wire.optional(wire.boolean) }),
 });
 export type LeftBehind = InputOf<typeof LeftBehindCodec>;
 const words = new Intl.ListFormat('en-GB', { type: 'conjunction' });
