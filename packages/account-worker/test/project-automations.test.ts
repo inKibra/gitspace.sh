@@ -55,8 +55,8 @@ describe('ProjectAutomationsDO', () => {
     const [run] = automationValue(await automations.runs({ projectId }));
     expect(run).toMatchObject({ automationId: created.id, trigger: 'schedule', state: 'running', workspaceId, scheduledFor: new Date(six) });
     expect(submit).toHaveBeenCalledTimes(1);
-    // An action without `when` steers into the agent's running turn.
-    expect(submit).toHaveBeenCalledWith({ projectId, workspaceId, requestId: `automation:${run?.id}`, text: expect.stringContaining(`Audit dependencies as of ${new Date(six).toISOString()}.`), whenBusy: 'steer' });
+    // An action without `when` steers into the agent's running turn. What its turn asks waits for whoever set it up.
+    expect(submit).toHaveBeenCalledWith({ projectId, workspaceId, requestId: `automation:${run?.id}`, text: expect.stringContaining(`Audit dependencies as of ${new Date(six).toISOString()}.`), whenBusy: 'steer', automation: { name: 'Nightly audit', setUpBy: brad.principalId } });
     // The run works in its workspace; the only deadline left is tomorrow's run.
     expect(await alarm()).toBe(six + DAY);
   });

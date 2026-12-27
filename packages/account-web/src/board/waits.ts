@@ -16,7 +16,8 @@ export type WaitGroup = (typeof WAIT_GROUPS)[number];
  * `quoted`: `why` is the agent's last words. `more`: open items besides the one `why` names. `stale`: it has waited
  * longer than the Board's number counts. `question`: the card to open the workspace at; `environment`: open its
  * Environment panel instead. `archivable`: everything it was for is merged. `until`: when it comes back from `later`,
- * should nothing about it change before; null for no time. */
+ * should nothing about it change before; null for no time. `automation`: whose message led to the question `why` names,
+ * in a turn no person started. */
 export type WaitRow = {
   key: string;
   name: string;
@@ -34,6 +35,7 @@ export type WaitRow = {
   environment: boolean;
   archivable: boolean;
   until: string | null;
+  automation: string | null;
 };
 
 /** Each project's linked pull requests by workspace; null until read. */
@@ -102,13 +104,13 @@ export function waitRows(sources: InboxSources, pullsOf: PullsOf, scope: Scope, 
     // An approval several workspaces may wait on, and a missing secret, are cards under the list, each once.
     const open = (items.get(key) ?? []).map(({ item }) => item).filter((item) => item.kind !== 'lifecycle-approval' && secretOf(item) === null);
     const submitted = scripts.get(key) ?? [], asked = requests.get(key) ?? [], aside = later.get(key);
-    const base = { key, name: place.name, projectId: place.projectId, workspaceId: place.workspaceId, quoted: false, more: 0, stale: false, holdsUp: holdsUp.get(key) ?? [], since: row.since, question: null, environment: false, archivable: false, until: null };
+    const base = { key, name: place.name, projectId: place.projectId, workspaceId: place.workspaceId, quoted: false, more: 0, stale: false, holdsUp: holdsUp.get(key) ?? [], since: row.since, question: null, environment: false, archivable: false, until: null, automation: null };
     const add = (waits: WaitRow): void => { rows.push(aside ? { ...waits, group: 'later', until: aside.until } : waits); };
     const more = open.length + submitted.length + asked.length - 1;
     const first = open.find((item) => item.kind !== 'setup-failed' && 'conversation' in item && item.conversation.agent === null) ?? open[0];
     if (first) {
       // One request keeps a workspace among what the Board counts, however long the rest has waited.
-      add({ ...base, group: 'needs', why: asks(first), more, since: first.since, stale: !asked.length && open.every((item) => !fresh(item.since, now)), question: hasCard(first) ? first.key : null, environment: first.kind === 'setup-failed' });
+      add({ ...base, group: 'needs', why: asks(first), more, since: first.since, stale: !asked.length && open.every((item) => !fresh(item.since, now)), question: hasCard(first) ? first.key : null, environment: first.kind === 'setup-failed', automation: first.kind === 'ask' ? first.automation?.name ?? null : null });
       return;
     }
     const script = submitted[0];

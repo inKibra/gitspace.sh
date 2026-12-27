@@ -36,6 +36,7 @@ function WaitingRow({ row, listed, parent, selected, project, now, onOpen, onArc
       {waited && !row.gone ? <span className="shrink-0 text-[11.5px] tabular-nums text-muted-foreground">{waited}</span> : null}
     </div>
     <p id={`why-${row.key}`} className={`pointer-events-none line-clamp-2 pl-4 text-[12.5px] leading-snug [overflow-wrap:anywhere] ${row.quoted || row.gone ? 'text-muted-foreground' : 'text-foreground/85'}`}>{row.gone ? 'Waits no longer' : row.why}</p>
+    {row.automation && !row.gone ? <p className="pointer-events-none pl-4 text-[11.5px] leading-snug text-muted-foreground">Started by “{row.automation}”, not by a person</p> : null}
     <div className="pointer-events-none relative flex min-w-0 items-center gap-2 overflow-hidden pl-4 text-[11.5px] text-muted-foreground [&_a]:pointer-events-auto [&_button]:pointer-events-auto">
       {row.more && !row.gone ? <span className="shrink-0">and {row.more} more</span> : null}
       {project ? <span className="min-w-0 truncate">{project}</span> : null}

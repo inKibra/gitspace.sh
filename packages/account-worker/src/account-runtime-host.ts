@@ -25,7 +25,7 @@ import { importedProjectRepository, setCloudWorkspacePhase } from './cloud-works
 import { readSourceCheckpoint, readWorkspaceMetadata, readWorkspaceReport, storeWorkspaceReport, storeWorkspaceStatus } from './workspace-metadata.js';
 import { slackNotifyThreadMilestoneBestEffort } from './slack-app.js';
 import { projectWatchHooks, reconcileProjectWatch } from './project-watch.js';
-import { ASSISTANT_REQUEST_PREFIX, automationTurnHooks, reconcileAutomationTurns } from './automation-turns.js';
+import { ASSISTANT_REQUEST_PREFIX, automationOf, automationTurnHooks, reconcileAutomationTurns } from './automation-turns.js';
 import { assistantTurnChanged } from './assistant-thread.js';
 import { notifyMachines } from './machine-notices.js';
 import { notifyBrowsers } from './live-notices.js';
@@ -262,6 +262,7 @@ export async function createAccountWorkspaceRuntime(
       waitUntil('machine assignments', environment.publishMachineAssignments());
     },
     turnChanged: (requestId, turn) => { watch.turnChanged(requestId, turn); automationTurns.turnChanged(requestId, turn); },
+    automationOf: requestId => automationOf(ctx.storage, requestId),
     personPrompted: watch.personPrompted,
     snapshotChanged: machineIds => {
       // The fleet catalog holds the new checkpoint before any machine hears of it: a machine-wide read offering the one

@@ -36,6 +36,8 @@ export function createWorkspaceMetadataTables(storage: DurableObjectStorage): vo
   // Automation runs and assistant tasks submitted here whose turn's end has not reached the object they report to
   // (automation-turns.ts).
   storage.sql.exec('CREATE TABLE IF NOT EXISTS workspace_automation_turns(request_id TEXT PRIMARY KEY, started INTEGER NOT NULL DEFAULT 0)');
+  // The automation each run's message here is of, for the questions its turn asks (automation-turns.ts).
+  storage.sql.exec('CREATE TABLE IF NOT EXISTS automation_messages(request_id TEXT PRIMARY KEY, automation TEXT NOT NULL, at INTEGER NOT NULL)');
   // Who started each turn of this workspace and every prompt each turn took, its steers included (turn-starters.ts).
   storage.sql.exec('CREATE TABLE IF NOT EXISTS turn_starters(request_id TEXT PRIMARY KEY, principal_id TEXT NOT NULL, via TEXT, device_id TEXT, at INTEGER NOT NULL)');
   storage.sql.exec('CREATE TABLE IF NOT EXISTS turn_prompts(request_id TEXT PRIMARY KEY, turn_id TEXT NOT NULL, principal_id TEXT NOT NULL, via TEXT, device_id TEXT, at INTEGER NOT NULL)');

@@ -5,7 +5,7 @@ import { accountLiveKey } from '@gitspace/protocol/live-notice';
 import { expect, it, vi } from 'vitest';
 import { UserProjectIndexDO } from '../src/project-authority.js';
 import { client, project, rpc, type TestClient } from './assistant-fixtures.js';
-import { index, workspaces } from './board-fixtures.js';
+import { base, index, main, report, workspaces } from './board-fixtures.js';
 
 /** An engineer of the project beside its Lead. */
 async function engineer(projectId: string): Promise<TestClient> {
@@ -60,4 +60,19 @@ it('keeps what each person put off, for nobody else, until they bring it back or
   expect(await rpc(maya, 'needsYou.putOff', { workspaceId: id('menu'), later: null })).toMatchObject({ body: { value: { later: [{ workspaceId: id('oven') }] } } });
   await index().removeWorkspaceLocation(id('oven'));
   expect(await rpc(maya, 'needsYou.workspaces', {})).toMatchObject(waits([], []));
+});
+
+it('gives an automation’s question in a free workspace to whoever set it up, and to the Leads once they leave', async () => {
+  const maya = await client(['rpc.read', 'rpc.write']);
+  const { projectId } = await project(maya.principalId);
+  const id = await workspaces(projectId, ['orders']);
+  const theo = await engineer(projectId);
+  await report(projectId, id('orders'), 'orange', [{ kind: 'ask', key: 'q-merge', ...base, title: 'Merge the order fix?', conversation: main, choices: [], automation: { name: 'Nightly orders', setUpBy: theo.principalId } }]);
+  const asked = () => Promise.all([maya, theo].map((person) => rpc(person, 'board', { projectId })));
+  expect(await asked()).toMatchObject([{ body: { value: { workspaces: [{ needsYou: false }] } } }, { body: { value: { workspaces: [{ needsYou: true }] } } }]);
+  await index().leaveHandles({ principalId: theo.principalId, projectId, leftAt: Date.now(), people: [maya.principalId] });
+  expect(await rpc(maya, 'board', { projectId })).toMatchObject({ body: { value: { workspaces: [{ needsYou: true }] } } });
+  // Back in the project, it is theirs again.
+  await index().putProjectMember({ projectId, principalId: theo.principalId, roleId: 'engineer', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+  expect(await asked()).toMatchObject([{ body: { value: { workspaces: [{ needsYou: false }] } } }, { body: { value: { workspaces: [{ needsYou: true }] } } }]);
 });

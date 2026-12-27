@@ -8,7 +8,7 @@ import { PendingAskAnswerSchema } from '@gitspace/protocol-runtime/session-contr
 import { askAnswererName, openerAt, piMessageRowId, type AskAnswerer } from '@gitspace/blocks';
 import { blockAskQuestionId, requiredBlockAsks } from '@gitspace/protocol/gitspace-ui';
 import { BlockAsksDoc, McpElicitationsDoc, QuestionsDoc, StagedCommentsDoc, WorkspaceDoc, type Question } from './documents.js';
-import { turnOpeners } from './transcript-rows.js';
+import { transcriptInputs } from './transcript-rows.js';
 import { answerPlan, withdrawPlan, type PlanDecision } from './plan.js';
 import type { ConversationEvent } from './conversation-lifecycle.js';
 
@@ -83,7 +83,7 @@ export type BlockAskPost = { entryId: number; question: Omit<Question, 'askedAt'
  */
 export async function blockAskPosts(storage: Storage, entries: readonly EntryRecord[]): Promise<BlockAskPost[]> {
   const posts: BlockAskPost[] = [];
-  const openers = new Map<ConversationId, readonly number[]>();
+  const inputs = new Map<ConversationId, { openers: readonly number[]; requests: Readonly<Record<string, string>> }>();
   for (const entry of entries) {
     if (!AssistantEntry.is(entry)) continue;
     const entryId = Number(entry.id);
@@ -94,12 +94,12 @@ export async function blockAskPosts(storage: Storage, entries: readonly EntryRec
         if (content.type !== 'text') continue;
         const asks = requiredBlockAsks(content.text);
         if (asks.length === 0) continue;
-        const inputs = openers.get(entry.conversationId) ?? await turnOpeners(storage, entry.conversationId, BACKGROUND_CONTEXT);
-        openers.set(entry.conversationId, inputs);
-        const opener = openerAt(inputs, entryId);
+        const { openers, requests } = inputs.get(entry.conversationId) ?? await transcriptInputs(storage, entry.conversationId, BACKGROUND_CONTEXT);
+        inputs.set(entry.conversationId, { openers, requests });
+        const opener = openerAt(openers, entryId);
         if (opener === undefined) continue;
-        const row = piMessageRowId(conversationId, opener, entryId, index, part);
-        for (const ask of asks) posts.push({ entryId, question: { id: blockAskQuestionId(row, ask.id), conversationId, kind: 'ask', prompt: ask.prompt, choices: ask.choices } });
+        const row = piMessageRowId(conversationId, opener, entryId, index, part), request = requests[String(opener)];
+        for (const ask of asks) posts.push({ entryId, question: { id: blockAskQuestionId(row, ask.id), conversationId, kind: 'ask', prompt: ask.prompt, choices: ask.choices, ...request === undefined ? {} : { request } } });
       }
     }
   }

@@ -48,7 +48,7 @@ import { SpaceEnvironmentStore, type LostLifecycleHolder } from './space-environ
 import { committedBrowserOrigins } from './committed-browser-origins.js';
 import { adoptWorkspaceMetadata, authorizeWorkspaceRuntime, createWorkspaceMetadataTables, projectAcceptsWrites, readWorkspaceMetadata, readWorkspaceReport, readWorkspaceStatus, writeSourceCheckpoint, writeWorkspaceMetadata, type WorkspaceMetadata } from './workspace-metadata.js';
 import { projectProgress, startFromProject, type ProjectProgress } from './project-watch.js';
-import { ASSISTANT_REQUEST_PREFIX, cancelAutomationTurn, submitAutomationTurn, submitWatchedTurn } from './automation-turns.js';
+import { ASSISTANT_REQUEST_PREFIX, cancelAutomationTurn, recordAutomation, submitAutomationTurn, submitWatchedTurn } from './automation-turns.js';
 import { appendAuditBestEffort, formatHandleChangeNotice, formatPrompterHeader, lastHumanPrompter, recordPrompt, SYSTEM_TURN_ACTOR, turnStartersSince, type TurnActor } from './turn-starters.js';
 import { machineWorkRefusal } from './machine-access.js';
 import {
@@ -62,7 +62,7 @@ import { AUTOMATION_REQUEST_PREFIX } from './project-automations.js';
 import { workspaceTurnReportSchema, type AskAnswerSource, type WorkspaceTurnReport } from '@gitspace/blocks';
 import { z } from 'zod';
 import { projectRepositories, type CloudProjectSummary, type CloudWorkspaceDefinition, type ProjectLifecycle, type WorkspaceLifecycle } from '@gitspace/protocol';
-import { assertPhaseMove, PHASE_LABEL, type GitLfsConfirmedObject, type WorkspacePhase, type WorkspaceReport, type WorkspaceStatusSummary } from '@gitspace/protocol-workspace';
+import { assertPhaseMove, PHASE_LABEL, WaitingAutomationSchema, type GitLfsConfirmedObject, type WorkspacePhase, type WorkspaceReport, type WorkspaceStatusSummary } from '@gitspace/protocol-workspace';
 import { RetainedLfsSnapshotSchema } from './git-lfs-retention.js';
 import { LifecycleRunRequestSchema, LifecycleRunSchema, emptyLifecycleState, environmentFailure, isLifecycleRunActive, lifecyclePhaseRetired, lifecycleRunOutcome, missingSecret, recordedLifecycleBindings, retiredLifecyclePhaseError, type EnvironmentFailure, type LifecycleActor, type LifecycleMutation, type LifecycleRun, type LifecycleRunLog, type LifecycleState } from '@gitspace/protocol-environment';
 import { forwardPosition } from './cloud-stack-status.js';
@@ -2090,11 +2090,13 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
 
   /** An automation run's instruction, submitted once per request id; the turn it starts or steers reports its start and
    * end to the project's automations. `role`, on the first run of a workspace an automation started, becomes its
-   * session's model role. `whenBusy` (steer when absent) is how it meets a running turn. */
+   * session's model role. `whenBusy` (steer when absent) is how it meets a running turn. `automation`: kept for the
+   * questions its turn asks (`automationOf`). */
   async runtimeAutomationSubmit(raw: unknown) {
-    const input = RuntimeIdentitySchema.extend({ requestId: z.string().startsWith(AUTOMATION_REQUEST_PREFIX), text: z.string().min(1), role: z.string().min(1).optional(), whenBusy: z.enum(['steer', 'followUp']).default('steer') }).parse(raw);
+    const input = RuntimeIdentitySchema.extend({ requestId: z.string().startsWith(AUTOMATION_REQUEST_PREFIX), text: z.string().min(1), role: z.string().min(1).optional(), whenBusy: z.enum(['steer', 'followUp']).default('steer'), automation: WaitingAutomationSchema.optional() }).parse(raw);
     await this.runtimeAccess(input, true);
     const runtime = await this.getRuntime(input);
+    if (input.automation) recordAutomation(this.ctx.storage, input.requestId, input.automation);
     const prompt = { requestId: input.requestId, text: input.text, steer: input.whenBusy === 'steer', actor: SYSTEM_TURN_ACTOR, projectId: input.projectId, workspaceId: input.workspaceId };
     return (await recordPrompt(this.ctx.storage, runtime, prompt, () => submitAutomationTurn(this.ctx.storage, runtime, { requestId: input.requestId, text: input.text, whenBusy: input.whenBusy, ...(input.role === undefined ? {} : { role: input.role }) }))).result;
   }

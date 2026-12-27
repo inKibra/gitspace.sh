@@ -48,17 +48,21 @@ const WaitingChoicesSchema = z.array(z.string().max(80)).max(9);
 /** One execution a lifecycle card waits on: its content hash, its label, and the file and phase that declare it. */
 export const WaitingScriptSchema = z.object({ hash: z.string().max(80), label: z.string().max(80), fileName: z.string().max(160).nullable(), phase: z.string().max(40).nullable() });
 export type WaitingScript = z.infer<typeof WaitingScriptSchema>;
+/** The automation whose message started the turn that asks: its name, and who set it up (null: nobody known, or
+ * somebody who is no longer there). */
+export const WaitingAutomationSchema = z.object({ name: z.string().max(80), setUpBy: z.string().max(128).nullable() });
+export type WaitingAutomation = z.infer<typeof WaitingAutomationSchema>;
 /**
  * One open item of a workspace, as its report carries it. `key`: the question's id, or the problem's stable key.
- * `ask`: an agent's question; `plan`: a proposed plan; `approval`: a permission prompt (a machine attach, the project
- * agent's batch); `lifecycle-approval`: an `environment` run waiting on scripts (up to 4 named, `more` the rest);
- * `script`: version `n` of an approved script a `script submit` call left waiting for approval; `takeover`,
- * `secure-input`, `mcp-elicitation`: cards answered in the workspace; `failed`: the main conversation's last model
- * request failed (`title` is the error); `setup-failed`: a machine's setup step failed, with its run and the error's
- * last line; `conflict`: conflicted paths in the cloud working copy.
+ * `ask`: an agent's question (`automation`: asked in a turn no person started); `plan`: a proposed plan; `approval`: a
+ * permission prompt (a machine attach, the project agent's batch); `lifecycle-approval`: an `environment` run waiting on
+ * scripts (up to 4 named, `more` the rest); `script`: version `n` of an approved script a `script submit` call left
+ * waiting for approval; `takeover`, `secure-input`, `mcp-elicitation`: cards answered in the workspace; `failed`: the
+ * main conversation's last model request failed (`title` is the error); `setup-failed`: a machine's setup step failed,
+ * with its run and the error's last line; `conflict`: conflicted paths in the cloud working copy.
  */
 export const WaitingItemSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('ask'), ...waitingBase, conversation: WaitingConversationSchema, choices: WaitingChoicesSchema }),
+  z.object({ kind: z.literal('ask'), ...waitingBase, conversation: WaitingConversationSchema, choices: WaitingChoicesSchema, automation: WaitingAutomationSchema.optional() }),
   z.object({ kind: z.literal('plan'), ...waitingBase, conversation: WaitingConversationSchema, choices: WaitingChoicesSchema }),
   z.object({ kind: z.literal('approval'), ...waitingBase, conversation: WaitingConversationSchema, choices: WaitingChoicesSchema }),
   z.object({ kind: z.literal('lifecycle-approval'), ...waitingBase, conversation: WaitingConversationSchema, phase: z.string().max(40), scripts: z.array(WaitingScriptSchema).max(4), more: count }),

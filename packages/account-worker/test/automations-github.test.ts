@@ -185,7 +185,7 @@ describe('automations on GitHub events', () => {
     const [started] = await runs();
     expect(started).toMatchObject({ automationName: 'Review pull requests', trigger: 'github', event: 'pull_request.opened', subject: { kind: 'pullRequest', number: 12 }, checks: [{ label: '@bradleat has write access', passed: true }, { label: 'base branch is main', passed: true }, { label: 'not a draft', passed: true }] });
     const reviewId = started?.workspaceId ?? '';
-    await vi.waitFor(() => expect(submitted).toHaveBeenCalledWith({ projectId, workspaceId: reviewId, requestId: `automation:${started?.id}`, text: expect.stringContaining('Review https://github.com/inKibra/pantry/pull/12 against main.') }));
+    await vi.waitFor(() => expect(submitted).toHaveBeenCalledWith(expect.objectContaining({ projectId, workspaceId: reviewId, requestId: `automation:${started?.id}`, text: expect.stringContaining('Review https://github.com/inKibra/pantry/pull/12 against main.') })));
     expect(await authority.getWorkspace(reviewId)).toMatchObject({ name: 'review-pr-12', branch: 'review-pr-12', phase: 'review', sourceKind: 'pull-request', sourceRef: '12', sourceCommit: commit('2'), lifecycle: 'active' });
 
     // An outsider's pull request matches nothing, and the run history says why.
@@ -202,7 +202,7 @@ describe('automations on GitHub events', () => {
     expect(feedback).toMatchObject({ automationName: 'Review feedback to its workspace', outcome: null, workspaceId: searchId });
     await work();
     // The default sends it into the workspace agent's running turn at its next tool boundary.
-    await vi.waitFor(() => expect(submitted).toHaveBeenCalledWith({ projectId, workspaceId: searchId, requestId: `automation:${feedback?.id}`, text: expect.stringContaining('Please handle empty queries.'), whenBusy: 'steer' }));
+    await vi.waitFor(() => expect(submitted).toHaveBeenCalledWith(expect.objectContaining({ projectId, workspaceId: searchId, requestId: `automation:${feedback?.id}`, text: expect.stringContaining('Please handle empty queries.'), whenBusy: 'steer' })));
 
     const { links } = await automations.list(projectId);
     expect(links.map(link => [link.subject.kind, link.subject.number, link.workspaceId, link.source])).toEqual(expect.arrayContaining([
@@ -263,7 +263,7 @@ describe('automations on GitHub events', () => {
     await send('pull_request', { action: 'opened', sender: { login: 'bradleat' }, pull_request: pull(12, { author: 'bradleat', head: 'fix-pantry' }) });
     await work();
     const [started] = await runs();
-    await vi.waitFor(() => expect(submitted).toHaveBeenCalledWith({ projectId, workspaceId: started?.workspaceId, requestId: `automation:${started?.id}`, text: expect.stringContaining('Review https://github.com/inKibra/pantry/pull/12.'), role: 'reviewer' }));
+    await vi.waitFor(() => expect(submitted).toHaveBeenCalledWith(expect.objectContaining({ projectId, workspaceId: started?.workspaceId, requestId: `automation:${started?.id}`, text: expect.stringContaining('Review https://github.com/inKibra/pantry/pull/12.'), role: 'reviewer' })));
     expect((await runs())[0]?.timeline.map(entry => entry.label)).toContain('Started workspace review-pr-12 in Review with model role Reviewer');
 
     const revision = withReviewer.value.profiles.find(profile => profile.id === profileId)?.revision ?? 0;

@@ -303,6 +303,16 @@ it('lists who asks for a handle where the workspace waits, counted, until the re
   expect(needsNumber()).toBe('2');
 });
 
+it('gives an automation’s question in a free workspace to whoever set it up, and to the Leads when they are gone', async () => {
+  const nightly = (setUpBy: string | null): readonly Spec[] => [{ id: 'orders', waiting: [{ ...ask('q', 'Merge the order fix?', 5), kind: 'ask', automation: { name: 'Nightly orders', setUpBy } }] }];
+  await show('/board', account(nightly(ME), DEFAULT_PROJECT_ROLES.contributor));
+  expect(row('orders').textContent).toContain('Started by “Nightly orders”, not by a person');
+  await show('/board', account(nightly('theo')));
+  expect(rows('Needs you')).toEqual([]);
+  await show('/board', account(nightly(null)));
+  expect(rows('Needs you')).toEqual(['orders']);
+});
+
 it('puts a workspace off, opens the next, and brings it back on its time, on a change, on Undo or by hand', async () => {
   putOff.mockResolvedValue({ status: 'ok', value: { requests: [], later: [] } });
   const until = new Date(NOW + 2 * 60 * 60_000).toISOString(), since = ago(30);

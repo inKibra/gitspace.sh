@@ -21,10 +21,10 @@ async function fixture(run: (harness: Harness, storage: MemoryStorage, root: Con
   const harness = await Harness.open(storage, { registry: createRegistry(), models: createModels() }, context);
   try { await run(harness, storage, await harness.root(context)); } finally { await harness.close(context); }
 }
-/** A person's input as pi places it: its user entry, and the placed submission that makes it open a turn. */
-async function input(tx: Tx, conversation: Conversation, model: EntryDraft['model']) {
+/** An input as pi places it: its user entry, and the placed submission that makes it open a turn. */
+async function input(tx: Tx, conversation: Conversation, model: EntryDraft['model'], requestId?: string) {
   const entry = await tx.appendEntry(conversation.id, { kind: 'pi.user', model });
-  await tx.createSubmission({ conversationId: conversation.id, type: 'input', status: 'placed', entry: entry.id });
+  await tx.createSubmission({ conversationId: conversation.id, type: 'input', status: 'placed', entry: entry.id, ...requestId === undefined ? {} : { requestId } });
   return entry;
 }
 /** One user turn that calls `calls` tools, each answered by its own result entry. */
@@ -421,14 +421,14 @@ test('the reply the model is writing shows as pending text and thinking while it
   }
 });
 
-test('a required block ask\'s question names the row the transcript reader shows its message as', async () => {
+test('a required block ask\'s question names the row the transcript reader shows its message as, and the input that led to it', async () => {
   await fixture(async (harness, storage, root) => {
     const block = { root: 'ship', elements: { ship: { type: 'Card', id: 'ship', ask: { required: true, prompt: 'Ship it?' }, props: { title: 'Ship it?' }, children: ['go'] }, go: { type: 'Button', props: { label: 'Ship it' }, on: { press: { action: 'stage', params: { kind: 'answer', label: 'Ship it' } } }, children: [] } }, state: {} };
     await turn(root, 0, 1);
     // A follow-up before the reply: the reply below is stored after the newest entry it followed up.
     await followStoredEntries(harness, storage);
     await root.commit(async tx => {
-      await input(tx, root, [{ role: 'user', content: 'Ready?', timestamp: 2 }]);
+      await input(tx, root, [{ role: 'user', content: 'Ready?', timestamp: 2 }], 'automation:run-1');
       await tx.appendEntry(root.id, { kind: 'pi.assistant', model: [assistant([{ type: 'thinking', thinking: 'Ask first.' }, { type: 'text', text: `One question:\n\`\`\`gitspace-ui\n${JSON.stringify(block)}\n\`\`\`` }], 3)] });
     }, context);
     await followStoredEntries(harness, storage);
@@ -437,7 +437,7 @@ test('a required block ask\'s question names the row the transcript reader shows
     const row = page.rows.find(candidate => candidate.item.type === 'message' && candidate.item.role === 'assistant' && candidate.item.text.includes('gitspace-ui'));
     expect(row).toBeDefined();
     // `blockAskQuestionId(<message row id>, <element id>)`: the row id is the one this reader gives the message.
-    expect(questions.map(question => question.id)).toEqual([`block-ask:${row?.item.id ?? ''}:ship`]);
+    expect(questions.map(question => [question.id, question.request])).toEqual([[`block-ask:${row?.item.id ?? ''}:ship`, 'automation:run-1']]);
   });
 });
 

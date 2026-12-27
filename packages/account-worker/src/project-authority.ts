@@ -636,6 +636,9 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       // drives it since, or it was left free for anyone. `left_projects`: projects whose only Lead they were.
       this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS left_handles(principal_id TEXT NOT NULL,scope TEXT NOT NULL,workspace_id TEXT NOT NULL,project_id TEXT NOT NULL,left_at INTEGER NOT NULL,settled INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(principal_id,scope,workspace_id))");
       this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS left_projects(principal_id TEXT NOT NULL,project_id TEXT NOT NULL,left_at INTEGER NOT NULL,PRIMARY KEY(principal_id,project_id))');
+      // Who left the team (`project_id` '') or a project and is not back: what an automation of theirs led an agent to ask
+      // is no longer theirs to answer (`statusRows`).
+      this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS gone_people(principal_id TEXT NOT NULL,project_id TEXT NOT NULL,PRIMARY KEY(principal_id,project_id))');
       if (!this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(automation_summaries)').toArray().some((column) => column.name === 'paused_json')) this.ctx.storage.sql.exec("ALTER TABLE automation_summaries ADD COLUMN paused_json TEXT NOT NULL DEFAULT '[]'");
       // One-time: rows stored before the waiting list hold what the main conversation waited on; they become one-item lists.
       for (const row of this.ctx.storage.sql.exec<{ workspace_id: string; waiting_json: string }>("SELECT workspace_id,waiting_json FROM workspace_statuses WHERE waiting_json IS NOT NULL AND waiting_json NOT LIKE '{\"items\"%'").toArray()) {
@@ -780,6 +783,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec(`INSERT INTO project_members(project_id,principal_id,role_id,joined_via,added_by,added_at) VALUES(?,?,?,?,?,?)
         ON CONFLICT(project_id,principal_id) DO UPDATE SET role_id=excluded.role_id`, input.projectId, input.principalId, input.roleId, input.joinedVia, input.addedBy, new Date().toISOString());
+      this.ctx.storage.sql.exec("DELETE FROM gone_people WHERE principal_id=? AND project_id IN ('',?)", input.principalId, input.projectId);
       this.doubtShares(input.principalId);
     });
     this.resendMemberships(input.principalId, before);
@@ -797,6 +801,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       && (DEFAULT_ROLES.has(project.roleId) || sql.exec('SELECT 1 FROM project_roles WHERE role_id=?', project.roleId).toArray().length)
       && sql.exec(`INSERT INTO project_members(project_id,principal_id,role_id,joined_via,added_by,added_at) VALUES(?,?,?,'direct',?,?)
         ON CONFLICT(project_id,principal_id) DO NOTHING`, project.projectId, input.principalId, project.roleId, input.addedBy, new Date().toISOString()).rowsWritten > 0));
+    for (const { projectId } of added) sql.exec("DELETE FROM gone_people WHERE principal_id=? AND project_id IN ('',?)", input.principalId, projectId);
     if (added.length > 0) {
       this.resendMemberships(input.principalId, before);
       this.broadcastDirectory();
@@ -813,6 +818,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     const released = this.ctx.storage.transactionSync(() => this.takeOut(projectId, principalId) ? this.dropHandles(principalId, projectId) : null);
     if (released === null) return null;
     for (const handle of released) this.sendHolders(handle.workspaceId);
+    this.sendLeft(principalId, projectId);
     this.resendMemberships(principalId, before);
     this.broadcastDirectory();
     await closeShellsOnLetGo(this.env, released.map((handle) => ({ principalId, workspaceId: handle.workspaceId })));
@@ -849,6 +855,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     });
     const workspaces = this.leftHandles(principalId, projectId);
     for (const handle of workspaces) this.sendHolders(handle.workspaceId);
+    this.sendLeft(principalId, projectId);
     if (projectId !== null) {
       this.resendMemberships(principalId, before);
       this.broadcastDirectory();
@@ -925,6 +932,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
   async releaseHandles(principalIds: readonly string[]): Promise<{ principalId: string; workspaceId: string; projectId: string }[]> {
     const released = this.ctx.storage.transactionSync(() => principalIds.flatMap((principalId) => this.dropHandles(principalId, null).map((handle) => ({ principalId, ...handle }))));
     for (const workspaceId of new Set(released.map((handle) => handle.workspaceId))) this.sendHolders(workspaceId);
+    for (const principalId of principalIds) this.sendLeft(principalId, null);
     await closeShellsOnLetGo(this.env, principalIds.map((principalId) => ({ principalId, workspaceId: null })));
     await this.endLeftShares();
     return released;
@@ -989,7 +997,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
 
   /** In the caller's transaction: `principalId` lets go of their handles (in `projectId`, else everywhere), and the
    * services they share there are marked to end (`endLeftShares`); a workspace left with no holders has its open requests
-   * cancelled, and so are their own open requests. Answers the workspaces they let go of. */
+   * cancelled, and so are their own open requests. Answers the workspaces they let go of; `sendLeft` tells the rest. */
   private dropHandles(principalId: string, projectId: string | null): { workspaceId: string; projectId: string }[] {
     const { sql } = this.ctx.storage;
     const now = Date.now();
@@ -1000,9 +1008,15 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     }
     sql.exec("UPDATE handle_requests SET state='cancelled',decided_at=? WHERE requester=? AND (? IS NULL OR project_id=?) AND state='open'", now, principalId, projectId, projectId);
     sql.exec('UPDATE service_sharers SET ending=1 WHERE principal_id=? AND (? IS NULL OR project_id=?)', principalId, projectId, projectId);
-    // Their own requests may be all that changed.
-    this.sendWaits();
+    sql.exec('INSERT OR IGNORE INTO gone_people(principal_id,project_id) VALUES(?,?)', principalId, projectId ?? '');
     return released;
+  }
+
+  /** What else changes for others when somebody leaves the team (`projectId` null) or a project: their requests for a
+   * handle are gone, and the questions their automations led to wait for somebody else. */
+  private sendLeft(principalId: string, projectId: string | null): void {
+    this.sendWaits();
+    for (const row of this.ctx.storage.sql.exec<{ workspace_id: string }>('SELECT workspace_id FROM workspace_statuses WHERE (? IS NULL OR project_id=?) AND instr(waiting_json,?)>0', projectId, projectId, principalId).toArray()) this.sendStatus(row.workspace_id);
   }
 
   /** A project's membership rows, oldest first, with each role's name. Owners have none. */
@@ -1254,6 +1268,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
    * workspace that has not reported a status yet has a row too, with the unreported status, so its holders reach the
    * tabs. */
   private statusRows(workspaceId?: string): WorkspaceStatusRow[] {
+    const gone = new Set(this.ctx.storage.sql.exec<{ who: string }>("SELECT principal_id || ' ' || project_id AS who FROM gone_people").toArray().map(({ who }) => who));
     const reported = workspaceId === undefined ? '' : ' WHERE s.workspace_id=?';
     const held = workspaceId === undefined ? '' : ' AND p.workspace_id=?';
     const holdersOf = (column: string) => `(SELECT json_group_array(principal_id) FROM (SELECT h.principal_id FROM workspace_handles h WHERE h.workspace_id=${column} ORDER BY h.since,h.principal_id)) AS holders_json`;
@@ -1267,11 +1282,15 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       ...(workspaceId === undefined ? [] : [workspaceId, workspaceId])).toArray()
       .map(row => {
         const holders = z.array(z.string()).parse(JSON.parse(row.holders_json));
-        return workspaceStatusRowSchema.parse({
+        const shown = workspaceStatusRowSchema.parse({
           projectId: row.project_id, workspaceId: row.workspace_id, status: row.summary === null ? emptyWorkspaceStatus : JSON.parse(row.summary), preview: row.preview, waiting: JSON.parse(row.waiting_json ?? 'null'), since: row.since,
           goal: row.goal_json === null ? null : { ...JSON.parse(row.goal_json), step: JSON.parse(row.plan_step_json ?? 'null') },
           ...(holders.length > 0 ? { holders } : {}),
         });
+        for (const item of shown.waiting?.items ?? []) {
+          if (item.kind === 'ask' && item.automation?.setUpBy && (gone.has(`${item.automation.setUpBy} `) || gone.has(`${item.automation.setUpBy} ${row.project_id}`))) item.automation.setUpBy = null;
+        }
+        return shown;
       });
   }
 
