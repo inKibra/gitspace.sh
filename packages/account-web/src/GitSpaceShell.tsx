@@ -59,6 +59,7 @@ import { WorkspaceTerminals, type WorkspaceTerminalsProps } from './WorkspaceTer
 import { WorkspacePicker, type WorkspacePickerItem } from './WorkspacePicker.js';
 import { glyph } from './glyph.js';
 import { MessageOrNote } from './message-or-note.js';
+import { UnfinishedComments } from './comments/UnfinishedComments.js';
 import { ResourceLink, ResourceNavigation } from './ResourceNavigation.js';
 import { requestFromShowParam, SHOW_PARAM, type ViewRequest } from './viewer/live-view.js';
 import { ResourceFiles, type ResourceFile } from './resource-files.js';
@@ -616,7 +617,7 @@ function AgentCanvas({ workspace, mainAgent, sessionControls, controlsError, onR
                   : ghostWorkspace ? <button type="button" onClick={() => summonGhost(ghostWorkspace)} className="ghost-ask inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-3 text-[12px] font-medium"><GhostGlyph size={14} />Ask a ghost</button> : null}
                 {openError ? <p role="alert" className="text-caption text-destructive">{openError}</p> : null}
               </div>
-            : <MessageOrNote noteBar={noteBar} heldBy={heldBy} draft={draft}><Composer workspace={workspace} draft={draft} artifactUpload={artifactUpload} sessionCommand={sessionCommand} controls={sessionControls} providers={providers} skills={skills} running={running} onSend={onSend} pending={pending} recovering={mainAgent?.recovering} error={error} outbox={outbox} /></MessageOrNote>}
+            : <><UnfinishedComments artifactUpload={artifactUpload} /><MessageOrNote noteBar={noteBar} heldBy={heldBy} draft={draft}><Composer workspace={workspace} draft={draft} artifactUpload={artifactUpload} sessionCommand={sessionCommand} controls={sessionControls} providers={providers} skills={skills} running={running} onSend={onSend} pending={pending} recovering={mainAgent?.recovering} error={error} outbox={outbox} /></MessageOrNote></>}
         <BranchLine branch={workspace.branch} />
       </div>
     </div>

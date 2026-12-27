@@ -19,6 +19,7 @@ import { NOTE_BOX, NoteCard } from './note-card.js';
 import { WorkspaceNotes, type IncludedNoteDraft, type WorkspaceNotesValue } from './notes-context.js';
 import { rpcClient } from './rpc-client.js';
 import { useStackToast } from './sidebar/stack-toast.js';
+import { useWritten } from './written-words.js';
 
 /** Where this browser keeps, per workspace, when the viewer last opened the notes strip: newer notes and replies by
  * others are new to them. */
@@ -193,20 +194,21 @@ export function NoteBar({ workspaceId, workspaceName }: { workspaceId: string; w
   const notes = useContext(WorkspaceNotes);
   const toast = useStackToast();
   const shape = useShape();
-  const [draft, setDraft] = useState('');
+  const [written, setDraft] = useWritten('note');
+  const draft = written ?? '';
   const [pending, setPending] = useState(false);
   if (!notes) return null;
   const first = listed(notes.holders.map((principalId) => notes.nameOf(principalId).split(/\s+/u)[0] ?? ''));
   const add = (): void => {
     if (!draft.trim() || pending) return;
     setPending(true);
-    void notes.add(draft).then(() => setDraft(''), (failure: unknown) => toast.refused(failure, 'Leave a note')).finally(() => setPending(false));
+    void notes.add(draft).then(() => setDraft(null), (failure: unknown) => toast.refused(failure, 'Leave a note')).finally(() => setPending(false));
   };
   return <div data-note-bar="" className={`${shape.container} pointer-events-auto flex flex-col gap-2 bg-surface-3 p-2.5 shadow-surface-3`}>
     <HeldBy workspaceId={workspaceId} workspaceName={workspaceName} />
     <form className="flex items-end gap-2" onSubmit={(event) => { event.preventDefault(); add(); }}>
       <textarea aria-label="New note" value={draft} rows={2} maxLength={WORKSPACE_NOTE_MAX} placeholder={`Leave a note for ${first}…`} disabled={!notes.posting}
-        onChange={(event) => setDraft(event.currentTarget.value)} onKeyDown={(event) => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); add(); } }}
+        onChange={(event) => setDraft(event.currentTarget.value || null)} onKeyDown={(event) => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); add(); } }}
         className={`${NOTE_BOX} min-h-12 bg-background text-body`} />
       <Button variant="primary" size="compact" type="submit" className="shrink-0" disabled={pending || !draft.trim() || !notes.posting}>Add note</Button>
     </form>

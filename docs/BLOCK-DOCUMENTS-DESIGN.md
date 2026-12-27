@@ -75,7 +75,9 @@ message; nothing else stores them, and they exist exactly as long as those messa
 the messages drops the comments with them).
 
 1. **Stage.** A comment is written against an anchor and kept with the composer draft (a durable runtime document, so
-   it survives reloads and shows in every tab). It shows as a chip above the composer and a pill in the margin. A
+   it survives reloads and shows in every tab). Until it is staged, its words and place are kept in the browser it is
+   written in; one whose place is not on the screen stands above the message box, to be finished there
+   (`written-words.ts`). Staged, it shows as a chip above the composer and a pill in the margin. A
    chat comment goes on what the agent wrote since the newest message from a person (including one that only sends
    staged answers or comments) or the project agent: the **comment window**. Automated inputs (background job, PR or
    CI batch, machine, wake-up and watch notices; the hidden block-fix step) open turns inside the window, not a new

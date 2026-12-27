@@ -18,7 +18,7 @@ import type { GuideShareHandlers } from './GuideShare.js';
 import type { GuideDiffTarget, GuideRevisionHandlers } from '../guide/GuideRevisions.js';
 import { useArtifactUploads } from './ArtifactUploads.js';
 import { DriveSurface, type DriveFileView, type InspectorDrive } from './DriveSurface.js';
-import { uploadArtifactFile, type ArtifactUploadClient } from './artifact-upload.js';
+import { keepCutout, type ArtifactUploadClient } from './artifact-upload.js';
 import { ResourceNavigation } from '../ResourceNavigation.js';
 import { canonicalDriveResourceUrl, parseResourceUri } from '@gitspace/protocol/resource-uri';
 import { PHONE_WIDTH } from '../board/beside.js';
@@ -46,9 +46,6 @@ import { usePaneActive, usePaneRoot } from '../pane.js';
 const RepositoryPane = lazy(async () => ({ default: (await import('./DocumentPane.js')).RepositoryPane }));
 const DrivePane = lazy(async () => ({ default: (await import('./DocumentPane.js')).DrivePane }));
 const ResourcePane = lazy(async () => ({ default: (await import('./DocumentPane.js')).ResourcePane }));
-
-/** How long a comment waits for its cut-out to be kept; past that it goes without one. */
-const CUTOUT_MS = 10_000;
 
 export type InspectorPermanentView = 'overview' | 'environment' | 'browser' | 'goal' | 'agents' | 'subagents' | 'files' | 'artifacts' | 'services' | 'mail' | 'issues' | 'usage' | 'guide' | 'journal';
 export interface InspectorUsageState {
@@ -253,11 +250,7 @@ export function Inspector(props: InspectorProps) {
   const tabStrip = useRef<HTMLDivElement>(null);
   const uploads = useArtifactUploads(props.artifactUpload);
   const { artifactUpload } = props;
-  /** Keeps the cut-out of a comment on a picture in the drive, where the agent opens it. */
-  const saveCutout = artifactUpload ? async (picture: Blob): Promise<string> => {
-    const file = new File([picture], `${crypto.randomUUID()}.jpg`, { type: picture.type });
-    return (await uploadArtifactFile(artifactUpload, file, { signal: AbortSignal.timeout(CUTOUT_MS), folder: 'comments', onSession() {} })).url;
-  } : null;
+  const saveCutout = artifactUpload ? (picture: Blob) => keepCutout(artifactUpload, picture) : null;
   // Leaving a space cancels its reads and forgets what they loaded. This runs as the old space's cleanup, before the
   // views of the next space start their reads in the same commit, so it never forgets a read they just started.
   useEffect(() => () => {

@@ -29,6 +29,7 @@ import { EntityBlocks } from '../blocks/BlockDocument.js';
 import { CommentLayer, DocumentComments, DocumentNavigation, type CommentLayerValue, type CommentNote, type CommentScopeValue, type DocumentNote } from './context.js';
 import { WorkspaceNotes } from '../notes-context.js';
 import { usePaneActive, usePaneRoot } from '../pane.js';
+import { unfinishedComment, Writing, type UnfinishedComment } from '../written-words.js';
 
 /** Whether turn `turnId` is in the comment window, which starts at turn `windowStart` (the snapshot's
  * `gitspace.comments`, null before the first message) and runs through every later turn. A turn id ends in the
@@ -223,6 +224,13 @@ export function anchorLabel(anchor: CommentAnchor): string {
   if (target.kind === 'area' && target.seconds !== undefined) return target.area.w === 1 && target.area.h === 1 ? `At ${momentLabel(target.seconds)}` : `Place at ${momentLabel(target.seconds)}`;
   if (target.kind === 'area') return target.page === undefined ? 'Place' : `Place on page ${target.page}`;
   return 'Passage';
+}
+
+/** What a comment is on, away from its place: with the file's name for one on a file. */
+export function anchorName(anchor: CommentAnchor): string {
+  const { document } = anchor;
+  const file = document.kind === 'drive' ? driveFileName(document.path) : document.kind === 'repo' ? document.path.split('/').at(-1) : null;
+  return `${file ? `${file} · ` : ''}${anchorLabel(anchor)}`;
 }
 
 /** The Goal or Guide entity a comment is in (`requirement:<id>`, `exhibit:<section>:<path>`, …): its entity, the exhibit
@@ -424,38 +432,57 @@ function editorStyle({ place, margin }: EditorAt): CSSProperties {
  * input outside itself). */
 export const CommentEditorHost = createContext<HTMLElement | null>(null);
 
+/** The document new comments in `scope` go on: its own, else the turn its row is in; null for a row not loaded. */
+export function documentOf(layer: CommentLayerValue, scope: CommentScopeValue): CommentDocument | null {
+  const turnId = scope.document ? undefined : layer.turnOf(scope.row);
+  return scope.document ?? (turnId === undefined ? null : { kind: 'turn', conversationId: layer.conversationId, turnId });
+}
+
 /** A note being written: a small card beside the place it is about, with the quoted text above the box; in a
- * `CommentEditorHost` it fills the host, and `at` may be null. Saving stages it (a workspace note in `note` mode); a
- * refusal shows in the card. `words`: those it starts with; `onWords` hears them as they are written, for whoever keeps
- * them past the editor. */
-export function NoteEditor({ quote, label, at, words = '', onWords, onSave, onCancel }: { quote: string | null; label: string; at: EditorAt | null; words?: string; onWords?(words: string): void; onSave(note: string): Promise<void>; onCancel(): void }) {
+ * `CommentEditorHost` it fills the host, and `at` may be null. Saving stages it (a workspace note in `note` mode) and
+ * closes it; a refusal shows in the card. Its words are kept over a reload (written-words.ts) with what it is `on`, under
+ * `id`, for whoever draws it again. `left`: it is drawn away from its place (UnfinishedComments.tsx), which `onShow`
+ * shows, and waits there until it is finished or discarded. */
+export function NoteEditor({ quote, label, at, on, id, left = false, onShow, onSave, onClose }: { quote: string | null; label: string; at: EditorAt | null; on: { document: CommentDocument | null; target: CommentTarget }; id?: string; left?: boolean; onShow?(): void; onSave(note: string): Promise<void>; onClose(): void }) {
   const shape = useShape();
   const host = useContext(CommentEditorHost);
   const noting = useContext(CommentLayer)?.mode === 'note';
   const active = usePaneActive();
-  const [draft, setDraft] = useState(words);
+  const written = useContext(Writing);
+  const [own] = useState(() => id ?? crypto.randomUUID());
+  const kept = `comment:${own}`;
+  const [draft, setDraft] = useState(() => unfinishedComment(written.read(kept))?.words ?? '');
   const [state, setState] = useState<{ saving: boolean; error: string | null }>({ saving: false, error: null });
   const box = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => { box.current?.focus(); }, []);
+  useEffect(() => { if (!left) box.current?.focus(); }, []);
+  useEffect(() => left ? undefined : written.onPage(kept), [written, kept, left]);
+  const write = (words: string): void => {
+    setDraft(words);
+    const { document, target } = on;
+    if (document) written.write(kept, words === '' && !left ? null : JSON.stringify({ document, target, quote: quote ?? label, words } satisfies UnfinishedComment));
+  };
+  const close = (): void => { written.write(kept, null); written.write(`cutout:${own}`, null); onClose(); };
   const save = (): void => {
     if (!draft.trim() || state.saving) return;
     setState({ saving: true, error: null });
-    onSave(draft.trim()).catch((failure: unknown) => setState({ saving: false, error: failure instanceof Error ? failure.message : String(failure) }));
+    onSave(draft.trim()).then(close, (failure: unknown) => setState({ saving: false, error: failure instanceof Error ? failure.message : String(failure) }));
   };
+  const place = <><Annotation width={13} height={13} />{label}</>;
   return createPortal(<div role="dialog" aria-label={`${noting ? 'Note' : 'Comment'} on ${label}`} data-comment-editor=""
     className={`${shape.container} z-50 flex flex-col gap-2 border border-border bg-background p-2.5 text-left shadow-lg ${host ? 'w-full' : 'w-80 max-w-[calc(100vw-2rem)]'}`}
     style={host ? undefined : active && at ? editorStyle(at) : { display: 'none' }}
-    onKeyDown={(event) => { event.stopPropagation(); if (event.key === 'Escape') onCancel(); if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) save(); }}
+    onKeyDown={(event) => { event.stopPropagation(); if (event.key === 'Escape' && !left) close(); if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) save(); }}
     onClick={(event) => event.stopPropagation()}>
-    <span className="flex items-center gap-1.5 text-caption font-medium text-muted-foreground"><Annotation width={13} height={13} />{label}</span>
+    {onShow ? <button type="button" onClick={onShow} className="flex items-center gap-1.5 text-left text-caption font-medium text-muted-foreground hover:text-foreground">{place}<ArrowUpRight width={11} height={11} /></button>
+      : <span className="flex items-center gap-1.5 text-caption font-medium text-muted-foreground">{place}</span>}
     {quote ? <blockquote className="border-l-2 border-border pl-2 text-caption italic text-muted-foreground [overflow-wrap:anywhere]">{commentExcerpt(quote, 160)}</blockquote> : null}
     {/* FLUID-GAP: multi-line textarea — the registry has no textarea field. */}
-    <textarea ref={box} aria-label={noting ? 'Your note' : 'Your comment'} placeholder={noting ? 'Your note for the holders' : 'Your comment'} rows={3} value={draft} onChange={(event) => { setDraft(event.currentTarget.value); onWords?.(event.currentTarget.value); }}
+    <textarea ref={box} aria-label={noting ? 'Your note' : 'Your comment'} placeholder={noting ? 'Your note for the holders' : 'Your comment'} rows={left ? 2 : 3} value={draft} onChange={(event) => write(event.currentTarget.value)}
       className={`${shape.input} w-full resize-y border border-border bg-surface-2 px-2.5 py-1.5 text-body text-foreground`} />
     {state.error ? <p role="alert" className="text-caption text-destructive">{state.error}</p> : null}
     <div className="flex items-center gap-2">
       <Button variant="primary" size="compact" type="button" disabled={!draft.trim() || state.saving} onClick={save}>{noting ? 'Add note' : 'Comment'}</Button>
-      <Button variant="ghost" size="compact" type="button" onClick={onCancel}>Cancel</Button>
+      <Button variant="ghost" size="compact" type="button" onClick={close}>{left ? 'Discard' : 'Cancel'}</Button>
     </div>
   </div>, host ?? document.body);
 }
@@ -477,8 +504,8 @@ function CommentTrigger({ label, quote, targetFor, around, className = '', child
       className={`inline-flex shrink-0 items-center gap-1 rounded p-0.5 text-muted-foreground transition-opacity hover:bg-surface-2 hover:text-foreground ${className}`}>
       <Annotation width={13} height={13} />{children}
     </button>
-    {open ? <NoteEditor quote={open.quote} label={open.label} at={open.at} onCancel={() => setOpen(null)}
-      onSave={async (note) => { await layer.stage(scope, open.target, open.quote ?? open.label, note); setOpen(null); }} /> : null}
+    {open ? <NoteEditor quote={open.quote} label={open.label} at={open.at} on={{ document: documentOf(layer, scope), target: open.target }} onClose={() => setOpen(null)}
+      onSave={(note) => layer.stage(scope, open.target, open.quote ?? open.label, note)} /> : null}
   </>;
 }
 
@@ -658,7 +685,7 @@ function ProseHandles({ container, scope }: { container: HTMLDivElement; scope: 
   const gutter = gutterOf(container);
   const [hovered, setHovered] = useState<ProseHandle | null>(null);
   const [all, setAll] = useState<readonly ProseHandle[]>([]);
-  const [editing, setEditing] = useState<{ handle: ProseHandle; at: EditorAt } | null>(null);
+  const [editing, setEditing] = useState<{ label: string; at: EditorAt; target: CommentTarget; quote: string } | null>(null);
   const linger = useRef(0);
   const current = useRef<Element | null>(null);
   const clearSoon = useCallback((): void => {
@@ -690,25 +717,23 @@ function ProseHandles({ container, scope }: { container: HTMLDivElement; scope: 
     return () => observer.disconnect();
   }, [container, gutter, touch]);
   if (!layer || !gutter) return null;
+  const edit = ({ element, label }: ProseHandle): void => {
+    const flat = flatText(container);
+    // A message's passage is within the message; an entity's within the entity.
+    const chosen = textTarget(flat, flatOffset(flat, element, 0), flatOffset(flat, element, element.childNodes.length), scope.document ? scope.row : `message:${scope.row}`);
+    if (chosen) setEditing({ ...chosen, label, at: editorAt(element) });
+  };
   const shown = touch ? all : hovered ? [hovered] : [];
   return <>
     {createPortal(shown.map((handle, index) => <button key={index} type="button" data-prose-handle="" data-comment-ui="" aria-label={`${layer.mode === 'note' ? 'Note' : 'Comment'} on this ${handle.label.toLowerCase()}`} title={layer.mode === 'note' ? '+ Note' : 'Comment'}
       className={`absolute z-10 flex size-4 items-center justify-center rounded text-muted-foreground hover:bg-surface-2 hover:text-foreground focus-visible:opacity-100 ${touch ? 'opacity-60' : ''}`}
       style={{ left: handle.left, top: handle.top }}
       onMouseEnter={() => window.clearTimeout(linger.current)} onMouseLeave={() => { if (!touch) clearSoon(); }}
-      onClick={(event) => { event.stopPropagation(); setEditing({ handle, at: editorAt(handle.element) }); }}>
+      onClick={(event) => { event.stopPropagation(); edit(handle); }}>
       <Annotation width={13} height={13} />
     </button>), gutter)}
-    {editing ? <NoteEditor quote={editing.handle.quote} label={editing.handle.label} at={editing.at} onCancel={() => setEditing(null)}
-      onSave={async (note) => {
-        const flat = flatText(container);
-        const { element } = editing.handle;
-        // A message's passage is within the message; an entity's within the entity.
-        const chosen = textTarget(flat, flatOffset(flat, element, 0), flatOffset(flat, element, element.childNodes.length), scope.document ? scope.row : `message:${scope.row}`);
-        if (!chosen) throw new Error('This has no text to comment on');
-        await layer.stage(scope, chosen.target, chosen.quote, note);
-        setEditing(null);
-      }} /> : null}
+    {editing ? <NoteEditor quote={editing.quote} label={editing.label} at={editing.at} on={{ document: documentOf(layer, scope), target: editing.target }} onClose={() => setEditing(null)}
+      onSave={(note) => layer.stage(scope, editing.target, editing.quote, note)} /> : null}
   </>;
 }
 
@@ -795,12 +820,9 @@ export function SelectionComments({ className = '', children }: { className?: st
       style={{ left: Math.max(0, Math.min(hint.left - box.left, box.width - 320)), top: hint.top > ROOM_ABOVE ? hint.top - box.top - 6 : hint.bottom - box.top + 6 }}>
       {layer.mode === 'note' ? 'Notes' : 'Comments'} go on what the agent wrote since the last message
     </span> : null}
-    {editing ? <NoteEditor quote={editing.selected.quote} label={editing.selected.label} at={editing.at} onCancel={() => setEditing(null)}
-      onSave={async (note) => {
-        await layer.stage(scope, editing.selected.target, editing.selected.quote, note);
-        setEditing(null);
-        window.getSelection()?.removeAllRanges();
-      }} /> : null}
+    {editing ? <NoteEditor quote={editing.selected.quote} label={editing.selected.label} at={editing.at} on={{ document: documentOf(layer, scope), target: editing.selected.target }}
+      onClose={() => { setEditing(null); window.getSelection()?.removeAllRanges(); }}
+      onSave={(note) => layer.stage(scope, editing.selected.target, editing.selected.quote, note)} /> : null}
   </div>;
 }
 
@@ -829,7 +851,7 @@ export function SentComments({ comments }: { comments: readonly SentComment[] })
     {comments.map(({ id, anchor, note, by }) => <li key={id} data-sent-comment={id} className={`${shape.container} flex min-w-0 flex-col gap-1 bg-background/60 px-2.5 py-1.5 text-left`}>
       <button type="button" className="flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground" onClick={() => show(anchor)}>
         <Annotation width={12} height={12} className="shrink-0" />
-        <span className="min-w-0 truncate">{by === undefined || by === myName ? '' : `From ${by} · `}{anchor.document.kind === 'drive' ? `${driveFileName(anchor.document.path)} · ` : anchor.document.kind === 'repo' ? `${anchor.document.path.split('/').at(-1)} · ` : ''}{anchorLabel(anchor)}</span>
+        <span className="min-w-0 truncate">{by === undefined || by === myName ? '' : `From ${by} · `}{anchorName(anchor)}</span>
         <ArrowUpRight width={11} height={11} className="shrink-0" />
       </button>
       {anchor.quote ? <blockquote className="border-l-2 border-border pl-2 text-caption italic text-muted-foreground [overflow-wrap:anywhere]">{commentExcerpt(anchor.quote, 140)}</blockquote> : null}
@@ -895,7 +917,7 @@ export function TargetCommentEditor({ target, quote, label, around, onClose }: {
   const scope = useContext(CommentScope);
   const at = useMemo(() => editorAt(around), [around]);
   if (!layer || !scope?.editable) return null;
-  return <NoteEditor quote={quote} label={label} at={at} onCancel={onClose} onSave={async (note) => { await layer.stage(scope, target, quote, note); onClose(); }} />;
+  return <NoteEditor quote={quote} label={label} at={at} on={{ document: documentOf(layer, scope), target }} onClose={onClose} onSave={(note) => layer.stage(scope, target, quote, note)} />;
 }
 
 /** A Goal, Guide or drive doc comment with its replies, under what it is on: its place, its quote (as written, for an

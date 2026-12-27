@@ -1,5 +1,6 @@
 import { clearDevice, loadDevice, type BrowserDevice } from './device.js';
 import { clearFirstPaintCache } from './first-paint-cache.js';
+import { eraseWords, keepWords } from './written-words.js';
 
 /**
  * Process-wide handle on the enrolled device so every RPC client shares one
@@ -8,10 +9,14 @@ import { clearFirstPaintCache } from './first-paint-cache.js';
  */
 let pending: Promise<BrowserDevice | null> | null = null;
 
-/** The enrolled device; a storage failure is not remembered, so the next call reads IndexedDB again. */
+/** The enrolled device; a storage failure is not remembered, so the next call reads IndexedDB again. A browser that is
+ * signed in nowhere keeps no words of whoever was. */
 export function currentDevice(): Promise<BrowserDevice | null> {
   if (pending) return pending;
-  const load: Promise<BrowserDevice | null> = loadDevice().catch((error: unknown) => {
+  const load: Promise<BrowserDevice | null> = loadDevice().then((device) => {
+    if (!device) eraseWords();
+    return device;
+  }, (error: unknown) => {
     if (pending === load) pending = null;
     throw error;
   });
@@ -21,6 +26,7 @@ export function currentDevice(): Promise<BrowserDevice | null> {
 
 export function setCurrentDevice(device: BrowserDevice | null): void {
   pending = Promise.resolve(device);
+  if (device) keepWords();
 }
 
 export const DEVICE_REJECTED_EVENT = 'gitspace:device-rejected';
@@ -31,5 +37,6 @@ export function deviceRejected(code: string): void {
   setCurrentDevice(null);
   void clearDevice().catch(() => undefined);
   void clearFirstPaintCache();
+  eraseWords();
   window.dispatchEvent(new CustomEvent(DEVICE_REJECTED_EVENT, { detail: { code } }));
 }
