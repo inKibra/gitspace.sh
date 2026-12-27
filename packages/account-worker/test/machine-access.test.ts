@@ -617,8 +617,8 @@ describe('services', () => {
     await space(TIMERS).spaceApiSaveDirect(id, { approvedBy: env.ACCOUNT_ID, draft: { code, description: 'Bakes', routes: ['/bake', '/move'], allow: { models: 'none', workspaces: 'manage-phase-and-wake' } } });
     const woken: string[] = [];
     await runInDurableObject(space(TIMERS), (instance) => {
-      vi.spyOn(instance, 'submitPrompt').mockImplementation(async ({ text }) => { woken.push(text); return { accepted: true, cursor: 1, conversationId: 'main' }; });
-      vi.spyOn(instance, 'setWorkspacePhase').mockImplementation(async (_identity, phase) => { woken.push(phase); });
+      Object.defineProperty(instance, 'submitPrompt', { value: async ({ text }: { text: string }) => { woken.push(text); return { accepted: true, cursor: 1, conversationId: 'main' }; } });
+      Object.defineProperty(instance, 'setWorkspacePhase', { value: async (_identity: unknown, phase: string) => { woken.push(phase); } });
     });
     /** What the call came to, as the API's own list of calls says it. */
     const call = async (route: string, as = minaBrowser): Promise<string> => {

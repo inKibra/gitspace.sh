@@ -423,7 +423,9 @@ describe('ProjectAutomationsDO', () => {
       { trigger: 'schedule', state: 'finished', outcome: 'Checked: 2 ovens are fine' }, { state: 'finished', outcome: 'Checked: 1 ovens are fine' }, { trigger: 'manual', state: 'failed' },
     ]);
     await vi.waitFor(async () => expect(await open()).toEqual([]));
-    expect(await automations.codemodeChannels({ projectId, automationId: ovens.id })).toMatchObject([{ channel: 'default', state: { checks: 2 }, updatedAt: midnight + HOUR + 10 * MINUTE }]);
+    await runInDurableObject(automations, async (instance) => {
+      expect(await instance.codemodeChannels({ projectId, automationId: ovens.id })).toMatchObject([{ channel: 'default', state: { checks: 2 }, updatedAt: midnight + HOUR + 10 * MINUTE }]);
+    });
     expect(automationValue(await automations.runNow({ projectId, automationId: lights.id, requestedBy: 'Brad' }))).toMatchObject({ state: 'queued' });
   });
 });
