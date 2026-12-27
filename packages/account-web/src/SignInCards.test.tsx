@@ -54,7 +54,7 @@ vi.spyOn(window, 'postMessage').mockImplementation((...sent: unknown[]) => {
 const heard = (done: () => boolean) => vi.waitFor(async () => { await act(async () => {}); if (!done()) throw new Error('Not yet'); });
 
 const shown = async (change: Partial<NonNullable<SignIn['ask']>> | null = {}, place: Partial<SignIn> = {}, terminal: string | null = null) => {
-  const signIn: SignIn = { person: { principalId: 'maya', name: 'Maya' }, workspaceId: 'menu', workspace: 'Menu', machine: 'Studio', conversationId: 'main', terminal: null, expiresAt: new Date(Date.now() + 600_000).toISOString(), ask: change === null ? null : { ...ask, ...change }, ...place };
+  const signIn: SignIn = { person: { principalId: 'maya', name: 'Maya' }, workspaceId: 'menu', workspace: 'Menu', machine: 'Studio', conversationId: 'main', terminal: null, expiresAt: new Date(Date.now() + 600_000).toISOString(), signsIn: true, ask: change === null ? null : { ...ask, ...change }, ...place };
   const item: NeedsYouItem = { id: 'row-1', kind: 'sign-in', projectId: 'storefront', since: new Date().toISOString(), updatedAt: new Date().toISOString(), count: 1, signIn };
   const sources: InboxSources = { rows: [], directory: null, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: 'maya', managesStorage: false, needsYou: { items: [item], notices: [], settings: [], unread: [] }, sponsors: new Map() };
   await act(async () => root.render(<InboxSourcesContext.Provider value={sources}><SignInCards workspaceId="menu" terminal={terminal} /></InboxSourcesContext.Provider>));
@@ -131,14 +131,23 @@ it('sends the pasted address once and keeps nothing of it; a wrong one is said a
   expect(text()).toBe('');
 });
 
-it('a page that posts its answer needs the extension or a code, and one without a way back goes on by itself', async () => {
+it('a page that posts its answer needs the extension or a code', async () => {
   await shown({ way: 'form' });
   expect(button('Open the page')).toBeUndefined();
   expect(text()).toContain('needs the GitSpace extension in Chrome');
   expect(text()).toContain('--use-device-code');
-  await shown({ way: 'none', opened: true });
-  expect(text()).toContain('Sign in on the page that opened. wrangler goes on by itself.');
-  expect(container.querySelector('input')).toBeNull();
+});
+
+it('a page that doesn’t answer the program is only opened, and its card says no more than is true there', async () => {
+  browserOpensTabs();
+  await shown({ way: 'none', site: 'github.example', program: 'gh', command: 'gh pr view --web', why: null }, { signsIn: false });
+  expect(text()).toContain('The agent’s command wants to open a page');
+  expect(text()).toContain('If it asks you to allow something or to enter a code, this command can then use your account there');
+  expect(text().toLowerCase()).not.toContain('sign in');
+  await click('Open the page');
+  expect(tab?.links).toHaveLength(1);
+  expect(requests).toEqual([{ op: 'open', id }, { op: 'decline', id }]);
+  expect(text()).toBe('');
 });
 
 it('declines; a terminal’s card is only closed once its page was opened', async () => {
@@ -217,6 +226,8 @@ it('with the extension a page that posts its answer opens too, and the form goes
 it('everybody else reads whom the workspace waits for; a terminal’s stands at that terminal; one that is over stands nowhere', async () => {
   await shown(null);
   expect(text()).toBe('Waits for Maya to sign in');
+  await shown(null, { signsIn: false });
+  expect(text()).toBe('Waits for Maya to open a page');
   expect(container.querySelector('button')).toBeNull();
   await shown({ command: null, why: null }, { terminal: 'shell-1', conversationId: null });
   expect(text()).toBe('');

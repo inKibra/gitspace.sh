@@ -166,7 +166,7 @@ describe('signing in from a workspace', () => {
     expect(await tell({ event: 'ask', source })).toEqual({ asked: true });
     const [row] = await theo.rows();
     expect(row?.signIn).toEqual({
-      person: { principalId: 'p-theo', name: 'Theo' }, workspaceId: WORKSPACE, workspace: 'Menu', machine: MACHINE, conversationId: 'conversation', terminal: null, expiresAt: expect.any(String),
+      person: { principalId: 'p-theo', name: 'Theo' }, workspaceId: WORKSPACE, workspace: 'Menu', machine: MACHINE, conversationId: 'conversation', terminal: null, expiresAt: expect.any(String), signsIn: true,
       ask: { id: expect.any(String), site: 'login.example', way: 'address', program: 'wrangler', command: 'npx wrangler login', why: null, opened: false },
     });
     // Maya reads whom the workspace waits for, Sam, who isn't in the project, nothing, and a page from before these rows none.
@@ -207,10 +207,10 @@ describe('signing in from a workspace', () => {
     expect(await theo.rows()).toEqual([]);
     expect((await auditOutbox()).filter(({ action }) => action.startsWith('sign-in.'))).toEqual([]);
     expect(await tell({ event: 'ask', source: { kind: 'terminal', name: 'shell-2', deviceId: sam.deviceId } })).toEqual({ refused: 'whoever opened this terminal doesn’t hold the workspace now; open a new one' });
-    expect(await tell({ event: 'ask', source: { kind: 'terminal', name: 'shell-3', deviceId: 'unknown' } })).toEqual({ refused: 'nobody started this, so there is nobody to sign in' });
+    expect(await tell({ event: 'ask', source: { kind: 'terminal', name: 'shell-3', deviceId: 'unknown' } })).toEqual({ refused: 'nobody started this, so there is nobody to ask' });
     // Someone's own computer names no other person's device.
     await env.FLEET_CATALOG.getByName(env.ACCOUNT_ID).setMachineOwner(MACHINE, env.ACCOUNT_ID);
-    expect(await tell({ event: 'ask', source: { kind: 'terminal', name: 'shell-4', deviceId: theo.deviceId } })).toEqual({ refused: 'nobody started this, so there is nobody to sign in' });
+    expect(await tell({ event: 'ask', source: { kind: 'terminal', name: 'shell-4', deviceId: theo.deviceId } })).toEqual({ refused: 'nobody started this, so there is nobody to ask' });
   }, 60_000);
 
   it('takes nobody’s account into a workspace somebody else holds, neither when it asks nor after the handle went on', async () => {
@@ -229,8 +229,8 @@ describe('signing in from a workspace', () => {
 
   it('asks nobody for a turn nobody or a bot started, for a command that is over, or for a page that isn’t https', async () => {
     await runInDurableObject(vault(), (_instance, state) => { state.storage.sql.exec("INSERT INTO principals(principal_id, kind, display_name, created_at, account_role, status, sponsor_principal) VALUES ('p-bot', 'bot', 'Crumb bot', ?, 'member', 'active', ?)", Date.now(), env.ACCOUNT_ID); });
-    expect(await tell({ event: 'ask', source: await sent('nightly', null) })).toEqual({ refused: 'nobody started this, so there is nobody to sign in' });
-    expect(await tell({ event: 'ask', source: await sent('bot', 'p-bot') })).toEqual({ refused: 'a bot started this, and a bot can’t sign in' });
+    expect(await tell({ event: 'ask', source: await sent('nightly', null) })).toEqual({ refused: 'nobody started this, so there is nobody to ask' });
+    expect(await tell({ event: 'ask', source: await sent('bot', 'p-bot') })).toEqual({ refused: 'a bot started this, and a bot opens no pages' });
     expect(await tell({ event: 'ask', source: await sent('late', 'p-theo', { deadlineAt: '2026-01-01T00:00:00.000Z' }) })).toEqual({ refused: 'the command that asks is over' });
     expect(await tell({ event: 'ask', source: await sent('plain', 'p-theo'), url: 'http://login.example/' })).toEqual({ refused: 'it opens https pages only' });
     // A process outlives the call that started it.
@@ -251,7 +251,7 @@ describe('signing in from a workspace', () => {
     expect(await theo.rows()).toHaveLength(1);
     expect(await theo.post({ op: 'answer', id: first, address: BACK })).toMatchObject({ status: 404 });
     expect(await theo.post({ op: 'decline', id: second })).toMatchObject({ status: 200, value: { outcome: 'declined' } });
-    expect(await tell({ event: 'ask', source })).toEqual({ refused: 'its person said they won’t sign in for this command' });
+    expect(await tell({ event: 'ask', source })).toEqual({ refused: 'its person said no to a page of this command' });
     expect(await tell({ event: 'ended', source })).toEqual({ ended: ['Not signed in at login.example: Theo declined'] });
     expect(await tell({ event: 'ask', source: await sent('attempt-2', 'p-theo') })).toEqual({ asked: true });
   }, 60_000);
@@ -309,14 +309,26 @@ describe('signing in from a workspace', () => {
     expect(logged.mock.calls.flat().join('\n')).toContain('audit_append_failed');
   }, 60_000);
 
-  it('only opens a page with no way back to the program', async () => {
-    const source = await sent('attempt-1', 'p-theo'), url = 'https://github.example/login/device';
+  it('a page that doesn’t answer the program is a page to open: its card outlives the command, and opening it signs nobody in', async () => {
+    const source = await sent('attempt-1', 'p-theo'), url = 'https://github.example/storefront/pull/7';
     await tell({ event: 'ask', source, url });
     const id = await idOf(theo);
-    expect((await theo.rows())[0]?.signIn.ask).toMatchObject({ way: 'none' });
+    expect((await theo.rows())[0]?.signIn).toMatchObject({ signsIn: false, ask: { way: 'none' } });
+    // `gh pr view --web` is over as soon as it asked.
+    expect(await tell({ event: 'ended', source })).toEqual({ ended: ['Page at github.example: Theo has not opened it yet; the card stays for ten minutes'] });
     expect(await theo.post({ op: 'open', id })).toMatchObject({ value: { outcome: 'open', url } });
     expect(await theo.post({ op: 'answer', id, address: BACK })).toMatchObject({ status: 400, error: { code: 'SIGN_IN_NO_ANSWER' } });
-    expect(await tell({ event: 'ended', source })).toEqual({ ended: ['Sign-in at github.example: Theo opened the page'] });
+    expect(await theo.post({ op: 'decline', id })).toMatchObject({ status: 200 });
+    expect(await theo.rows()).toEqual([]);
+    // One that still runs reads how it went, as after a no.
+    for (const [attempt, ops, line] of [['attempt-2', ['open', 'decline'], 'Theo opened it'], ['attempt-3', ['decline'], 'Theo did not want to open it']] as const) {
+      const running = await sent(attempt, 'p-theo');
+      await tell({ event: 'ask', source: running, url });
+      const asked = await idOf(theo);
+      for (const op of ops) await theo.post({ op, id: asked });
+      expect(await tell({ event: 'ended', source: running })).toEqual({ ended: [`Page at github.example: ${line}`] });
+    }
+    expect((await auditOutbox()).filter(({ action }) => action.startsWith('sign-in.'))).toEqual([]);
   }, 60_000);
 
   it('hands over an answer the page posts as a form, with the form’s own state', async () => {

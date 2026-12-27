@@ -134,9 +134,9 @@ test('a tool whose page posts its answer gets the form, and its code isn’t pri
 }, 30_000);
 
 test('a refused page leaves the tool to print its link, and a command that asked nobody says nothing more', async () => {
-  const m = await machine(async () => ({ refused: 'nobody started this, so there is nobody to sign in' }));
+  const m = await machine(async () => ({ refused: 'nobody started this, so there is nobody to ask' }));
   const output = await m.bash(run('BROWSER'));
-  expect(output).toContain('GitSpace: nobody started this, so there is nobody to sign in');
+  expect(output).toContain('GitSpace: nobody started this, so there is nobody to ask');
   expect(output).toContain('No browser: open https://login.example/authorize');
   expect(m.told.map(({ event }) => event)).toEqual(['ask']);
 }, 30_000);

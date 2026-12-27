@@ -113,7 +113,7 @@ export async function needsYouFor(env: Env, userId: string, viewer: ProjectViewe
       const { principalId, id: signInId, link, program, command, why, opened, source, workspaceId, workspace, machine, conversationId, expiresAt } = row.signIn;
       // Whoever else is in the project reads whom the workspace waits for, and nothing to open.
       return { id, kind: 'sign-in', projectId: row.projectId, since, updatedAt, count, signIn: {
-        person: { principalId, name: names.get(principalId) ?? principalId }, workspaceId, workspace, machine, conversationId, terminal: source.kind === 'terminal' ? source.name : null, expiresAt,
+        person: { principalId, name: names.get(principalId) ?? principalId }, workspaceId, workspace, machine, conversationId, terminal: source.kind === 'terminal' ? source.name : null, expiresAt, signsIn: link.way.kind !== 'none',
         ask: principalId === viewer.principalId ? { id: signInId, site: link.site, way: link.way.kind, program, command, why, opened } : null,
       } };
     }

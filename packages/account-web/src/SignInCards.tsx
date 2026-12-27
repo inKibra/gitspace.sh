@@ -65,7 +65,7 @@ function SignInCard({ signIn, ask, onEnd }: { signIn: SignIn; ask: Ask; onEnd(sa
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [blocked, setBlocked] = useState<string | null>(null);
-  const program = ask.program ?? (ask.command === null ? 'A program in this terminal' : 'This command');
+  const program = ask.program ?? (ask.command === null ? 'A program in this terminal' : 'This command'), { signsIn } = signIn;
   async function run(action: () => Promise<void>) {
     setBusy(true); setError(null);
     try { await action(); }
@@ -92,7 +92,13 @@ function SignInCard({ signIn, ask, onEnd }: { signIn: SignIn; ask: Ask; onEnd(sa
       if (reply.outcome !== 'open') throw new Error('GitSpace didn’t answer. Try again.');
       return reply.url;
     });
-    if (!extension) { setBlocked(await openTab(url) ? null : await url); return; }
+    if (!extension) {
+      if (!await openTab(url)) { setBlocked(await url); return; }
+      setBlocked(null);
+      // A page that doesn't answer the program is all there was to do.
+      if (!signsIn) { await post({ op: 'decline', id: ask.id }); onEnd(null); }
+      return;
+    }
     const way = signInLink(await url)?.way;
     const opened = way !== undefined && way.kind !== 'none' && await extension.open({ url: await url, form: way.kind === 'form', address: way.address, state: way.state, program, workspace: signIn.workspace });
     if (!opened && ask.way === 'form') throw new Error('Your browser opened no tab. Try again.');
@@ -105,17 +111,17 @@ function SignInCard({ signIn, ask, onEnd }: { signIn: SignIn; ask: Ask; onEnd(sa
     setAddress('');
     void run(async () => { onEnd(await hand(typed) ? `${taken} You can close the tab you signed in on.` : refused); });
   }
-  // A terminal says nothing when its program is done, so a card whose page was opened there is closed by hand.
-  const closes = ask.opened && ask.command === null;
-  const decline = () => run(async () => { await post({ op: 'decline', id: ask.id }); extension?.stop(); onEnd(closes ? null : 'Not signed in.'); });
+  // Nothing says when a terminal's program is done, or a page that doesn't answer one: such a card is closed by hand.
+  const closes = ask.opened && (ask.command === null || !signsIn);
+  const decline = () => run(async () => { await post({ op: 'decline', id: ask.id }); extension?.stop(); onEnd(closes ? null : signsIn ? 'Not signed in.' : 'Not opened.'); });
   const waitsForAddress = ask.way === 'address' && ask.opened && !extension?.watching;
   // A posted answer isn't in the address, so there is nothing to paste.
   const needsExtension = ask.way === 'form' && extension === null;
   // Beside its buttons where there is room, as over a terminal, which it leaves in view.
-  return <section aria-label={`Sign in at ${ask.site}`} data-sign-in={ask.id} className={`@container w-full shrink-0 border border-border bg-card shadow-surface-3 ${shape.container}`}><div className="@3xl:flex @3xl:items-end">
+  return <section aria-label={`${signsIn ? 'Sign in' : 'Open a page'} at ${ask.site}`} data-sign-in={ask.id} className={`@container w-full shrink-0 border border-border bg-card shadow-surface-3 ${shape.container}`}><div className="@3xl:flex @3xl:items-end">
     <div className="flex min-w-0 flex-1 flex-col gap-2 px-4 pb-1 pt-3 @md:px-5 @3xl:gap-1.5 @3xl:pb-3">
       <div className="flex items-center justify-between gap-2 text-[12px] text-muted-foreground">
-        <span className="inline-flex items-center gap-1.5"><Key01 className="shrink-0" width={12} height={12} strokeWidth={1.5} aria-hidden />{ask.command === null ? 'Your terminal wants you to sign in' : 'The agent’s command wants you to sign in'}</span>
+        <span className="inline-flex items-center gap-1.5"><Key01 className="shrink-0" width={12} height={12} strokeWidth={1.5} aria-hidden />{ask.command === null ? 'Your terminal' : 'The agent’s command'} wants {signsIn ? 'you to sign in' : 'to open a page'}</span>
         <Badge variant="dot" color="orange" className="hidden @md:inline-flex @3xl:hidden">Waiting for you</Badge>
       </div>
       <div className="flex flex-col gap-0.5 @3xl:flex-row @3xl:flex-wrap @3xl:items-baseline @3xl:gap-x-2">
@@ -125,8 +131,9 @@ function SignInCard({ signIn, ask, onEnd }: { signIn: SignIn; ask: Ask; onEnd(sa
       {ask.why === null ? null : <p className="text-[13px] leading-snug text-muted-foreground [overflow-wrap:anywhere]" data-sign-in-why>Why, in the agent’s words: “{ask.why}”</p>}
       {needsExtension ? <p className="text-[13px] leading-relaxed text-foreground">{program} takes its answer in a way that needs the GitSpace extension in Chrome, from Settings › Browsers. Or start it again with its sign-in by code, often <span className="font-mono text-[12px]">--use-device-code</span>.</p>
         : waitsForAddress ? <p className="text-[13px] leading-relaxed text-foreground">Sign in on the page that opened. If the last page doesn’t load, copy its whole address and paste it here.</p>
-          : ask.opened && (ask.way !== 'form' || extension?.watching) ? <p className="text-[13px] leading-relaxed text-foreground">Sign in on the page that opened. {program} goes on by itself.</p>
-            : <p className="text-[13px] leading-relaxed text-foreground">If you sign in there, this command can use your account there, and so can everything else that runs in {signIn.workspace}. If you’re signed in there already, opening the page can be enough.</p>}
+          : signsIn && ask.opened && (ask.way !== 'form' || extension?.watching) ? <p className="text-[13px] leading-relaxed text-foreground">Sign in on the page that opened. {program} goes on by itself.</p>
+            : signsIn ? <p className="text-[13px] leading-relaxed text-foreground">If you sign in there, this command can use your account there, and so can everything else that runs in {signIn.workspace}. If you’re signed in there already, opening the page can be enough.</p>
+              : <p className="text-[13px] leading-relaxed text-foreground">It opens in your own browser, and nothing goes back from it by itself. If it asks you to allow something or to enter a code, this command can then use your account there, and so can everything else that runs in {signIn.workspace}.</p>}
       {waitsForAddress ? <form ref={showField} id={`sign-in-${ask.id}`} className="scroll-mb-16" autoComplete="off" onSubmit={send}>
         <InputGroup className="w-full"><InputField index={0} label="Address of the last page" value={address} onChange={setAddress} placeholder="http://…" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} inputMode="url" disabled={busy} /></InputGroup>
       </form> : null}
@@ -162,7 +169,7 @@ export function SignInCards({ workspaceId, terminal }: { workspaceId: string; te
     {open.map(({ id, signIn }) => {
       const { ask } = signIn;
       return ask ? <SignInCard key={ask.id} signIn={signIn} ask={ask} onEnd={said => setEnded(current => [...current, { id: ask.id, said }])} />
-        : <p key={id} role="status" className={`border border-border bg-card px-4 py-2.5 text-[13px] text-muted-foreground shadow-surface-1 ${shape.container}`}>Waits for {signIn.person.name} to sign in</p>;
+        : <p key={id} role="status" className={`border border-border bg-card px-4 py-2.5 text-[13px] text-muted-foreground shadow-surface-1 ${shape.container}`}>Waits for {signIn.person.name} to {signIn.signsIn ? 'sign in' : 'open a page'}</p>;
     })}
   </div>;
 }

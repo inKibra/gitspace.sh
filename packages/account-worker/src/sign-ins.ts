@@ -69,7 +69,7 @@ export class SignInRows {
     this.sql.exec("DELETE FROM attention WHERE kind = 'sign-in' AND updated_at < ?", Date.now() - DAY_MS);
     const last = this.of(detail);
     // A terminal outlives its commands, so its person's no is to one page, not to what they start there next.
-    if (last?.end === 'declined' && detail.source.kind === 'command') return { refused: 'its person said they won’t sign in for this command' };
+    if (last?.end === 'declined' && detail.source.kind === 'command') return { refused: 'its person said no to a page of this command' };
     const same = last?.state === 'open' && last.detail.link.url === detail.link.url;
     return { subjectKey: subjectKey(detail), detail: same ? { ...detail, id: last.detail.id, opened: last.detail.opened } : detail };
   }
@@ -115,7 +115,7 @@ export function lastWords(messages: RuntimeSnapshot['conversations'][number]['me
 
 type AskingMachine = Pick<AdmittedMachine, 'label' | 'owner'>;
 async function askedOf(env: Env, machine: AskingMachine, input: Extract<MachineSignInInput, { event: 'ask' }>): Promise<Asked> {
-  const nobody = { refused: 'nobody started this, so there is nobody to sign in' }, { source } = input;
+  const nobody = { refused: 'nobody started this, so there is nobody to ask' }, { source } = input;
   if (source.kind === 'command') {
     const { projectId, workspaceId, machineId, attachmentId, generation } = input;
     const space = accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${workspaceId}`);
@@ -143,7 +143,7 @@ export async function machineSignIn(env: Env, machine: AskingMachine, input: Mac
   const asked = await askedOf(env, machine, input);
   if ('refused' in asked) return asked;
   const [people, place] = await Promise.all([vault.teamPeople(), accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${input.projectId}`).getWorkspace(input.workspaceId)]);
-  if (people.find(entry => entry.principalId === asked.principalId)?.kind === 'bot') return { refused: 'a bot started this, and a bot can’t sign in' };
+  if (people.find(entry => entry.principalId === asked.principalId)?.kind === 'bot') return { refused: 'a bot started this, and a bot opens no pages' };
   if (!await holdsWorkspace(env, input, asked.principalId)) return { refused: input.source.kind === 'terminal' ? 'whoever opened this terminal doesn’t hold the workspace now; open a new one' : 'whoever started this doesn’t hold the workspace now' };
   const refused = await vault.signInAsk({
     projectId: input.projectId,
@@ -160,8 +160,9 @@ async function personName(env: Env, principalId: string): Promise<string> {
   return person?.displayName ?? person?.email ?? 'the person it asked';
 }
 
-/** One line for the agent whose command ended: never more than that an answer went out. */
-function howItWent({ detail: { link: { site, way }, opened }, end }: SignInRecord, name: string): string {
+/** One line for the agent whose command ended: never more than that an answer went out, or that a page was opened. */
+function howItWent({ detail: { link: { site, way }, opened }, state, end }: SignInRecord, name: string): string {
+  if (way.kind === 'none') return `Page at ${site}: ${name} ${opened ? 'opened it' : end === 'declined' ? 'did not want to open it' : state === 'open' ? 'has not opened it yet; the card stays for ten minutes' : 'did not open it'}`;
   switch (end) {
     case 'sent': return `Sign-in at ${site}: ${name} sent the answer`;
     case 'denied': return `Not signed in at ${site}: the page said no`;
@@ -171,7 +172,7 @@ function howItWent({ detail: { link: { site, way }, opened }, end }: SignInRecor
     case 'elsewhere': return `Not signed in at ${site}: another program uses the port the answer goes to`;
     case 'restart': return `Not signed in at ${site}: run the command again`;
     case 'declined': return `Not signed in at ${site}: ${name} declined`;
-    case 'ended': case null: return opened ? way.kind === 'none' ? `Sign-in at ${site}: ${name} opened the page` : `Not signed in at ${site}: ${name} opened the page, and no answer came back before the command ended` : `Not signed in at ${site}: ${name} did not open the page before the command ended`;
+    case 'ended': case null: return opened ? `Not signed in at ${site}: ${name} opened the page, and no answer came back before the command ended` : `Not signed in at ${site}: ${name} did not open the page before the command ended`;
   }
 }
 
@@ -223,9 +224,10 @@ export async function serveSignIn(request: Request, env: Env): Promise<Response>
   if (record.state !== 'open') return failure(410, 'SIGN_IN_OVER', 'This sign-in is over');
   const audit = (action: 'sign-in.send' | 'sign-in.decline') => appendAuditBestEffort(env, { actor: principalId, via: null, viaDevice: deviceId, action, subject: null, projectId, workspaceId: detail.workspaceId, confirmedWith: null, detail: { site: link.site, program: named(detail) } });
   if (page.data.op === 'decline') {
-    // A terminal doesn't say when its program is done: its person closes a card whose page they opened, and that isn't a no.
-    const closed = detail.source.kind === 'terminal' && detail.opened;
-    if (await vault.signInEnd(detail.id, principalId, closed ? 'ended' : 'declined') && !closed) await audit('sign-in.decline');
+    // A card whose page was opened is only closed where nothing says that the program is done: over a terminal, and for a
+    // page that doesn't answer it. That isn't a no.
+    const closed = detail.opened && (detail.source.kind === 'terminal' || link.way.kind === 'none');
+    if (await vault.signInEnd(detail.id, principalId, closed ? 'ended' : 'declined') && !closed && link.way.kind !== 'none') await audit('sign-in.decline');
     return success({ outcome: 'declined' });
   }
   // Nobody's account enters a workspace they don't hold: the handle may have gone to somebody else since.

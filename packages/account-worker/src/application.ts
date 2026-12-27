@@ -2407,10 +2407,12 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return ended;
   }
   /** `command` ended: its open sign-in ends with it. That sign-in, as it went; null when it wanted none. An
-   * answer on its way when its command ends was the last thing the command waited for. */
+   * answer on its way when its command ends was the last thing the command waited for. A page that doesn't answer the
+   * command (`gh pr view --web`) is wanted after it too, so its card stays until it is opened or its ten minutes pass. */
   signInCommandEnded(command: SignInAsking): SignInRecord | null {
     const last = this.signIns.of(command);
     if (last?.state === 'taken') return { ...last, end: 'sent' };
+    if (last?.state === 'open' && last.detail.link.way.kind === 'none' && !last.detail.opened) return last;
     if (last && last.state !== 'ended') this.signInEnd(last.detail.id, SYSTEM_ACTOR, 'ended');
     return last;
   }

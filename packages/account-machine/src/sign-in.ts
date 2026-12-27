@@ -120,7 +120,7 @@ export class SignIns {
     const server = createServer((request, response) => {
       void signIns.asks(request).catch((error: unknown) => {
         console.error(JSON.stringify({ event: 'sign_in_failed', message: error instanceof Error ? error.message : String(error) }));
-        return 'GitSpace could not ask anybody to sign in';
+        return 'GitSpace could not ask anybody to open the page';
       }).then(refused => { response.writeHead(refused === null ? 200 : 403, { 'content-type': 'text/plain' }).end(refused ?? ''); });
     });
     server.listen(socket);

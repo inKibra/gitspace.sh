@@ -2911,17 +2911,18 @@ export const NeedsYouItemCodec = wire.union([
       workspaceId: wire.nullable(wire.string), workspace: wire.string, use: wire.object({ kind: wire.enum(['command', 'script', 'connection']), label: wire.string }), expiresAt: wire.string,
     }),
   }),
-  /** A program in workspace `workspace` waits until `expiresAt` for `person` to sign in on a page (`sign-ins.ts` in
-   * account-worker): one an agent ran in `conversationId`, or in `terminal`. `ask`, for that person alone: the sign-in,
-   * the page's site, how the page answers the program (`way`: by an address the browser comes back to, by a form, or
-   * not through the browser), the program's name as it gives it, the agent's command and its words just before (null in
-   * a terminal), and whether they opened the page. For everybody in the project; resolved when they answer or decline,
-   * or the command ends. */
+  /** A program in workspace `workspace` waits until `expiresAt` for `person` to open a page (`sign-ins.ts` in
+   * account-worker): one an agent ran in `conversationId`, or in `terminal`. `signsIn`: the page's link says that it
+   * answers the program, which a page to look at or to enter a code on doesn't. `ask`, for that person alone: the
+   * sign-in, the page's site, how the page answers the program (`way`: by an address the browser comes back to, by a
+   * form, or not through the browser), the program's name as it gives it, the agent's command and its words just before
+   * (null in a terminal), and whether they opened the page. For everybody in the project; resolved when they answer or
+   * decline, or the command ends. */
   wire.object({
     id: wire.string, kind: wire.literal('sign-in'), projectId: wire.string, since: wire.string, updatedAt: wire.string, count: wire.integer({ min: 1 }),
     signIn: wire.object({
       person: wire.object({ principalId: wire.string, name: wire.string }), workspaceId: wire.string, workspace: wire.string, machine: wire.string,
-      conversationId: wire.nullable(wire.string), terminal: wire.nullable(wire.string), expiresAt: wire.string,
+      conversationId: wire.nullable(wire.string), terminal: wire.nullable(wire.string), expiresAt: wire.string, signsIn: wire.boolean,
       ask: wire.nullable(wire.object({
         id: wire.string, site: wire.string, way: wire.enum(['address', 'form', 'none']), program: wire.nullable(wire.string), command: wire.nullable(wire.string), why: wire.nullable(wire.string), opened: wire.boolean,
       })),
