@@ -105,6 +105,34 @@ Process visibility spans the workspace, not just the current conversation. Priva
 
 Exit tracking and conversation Stop keep the original process identity. They use that machine's current ready attachment and remain pending while it is unreachable.
 
+### Sign in from a workspace
+
+Tools such as `wrangler login` and `aws sso login` open a page in a browser, then wait on the computer they run on for that browser to come back. In a workspace that computer may be another one than yours, so GitSpace opens the page in your own browser and hands the answer to the tool.
+
+When a command or a terminal opens a sign-in page, a card shows over the message box, or over that terminal, and in your **Needs you**. It names the command, the site and, for an agent's command, what the agent last said about it.
+
+1. Choose **Open the page** and sign in there. Nothing opens before you do.
+2. With the GitSpace extension in that Chrome (**Settings › Browsers**, 5.16 or later), the answer comes back by itself. Without it, the last page may not load: copy its whole address, which starts with `http://127.0.0.1` or `http://localhost`, and paste it into the card. If your browser runs on the computer the tool runs on, that page loads and there is nothing to paste.
+3. The tool goes on. The agent reads that you signed in or declined, never the address or the code in it.
+
+Only the person who sent the agent's turn, or who opened the terminal, can open the page and answer, and only while they hold the workspace: nobody's account goes into a workspace somebody else holds. Others in the project read whom the workspace waits for. A turn nobody sent, such as an automation's or a bot's, asks nobody: the tool is told that no page was opened. A card waits ten minutes, or until its command ends.
+
+A tool that only prints its link gets a card too, when the link names an address on that computer and the tool waits there. A link in a file or a log makes none, and one broken over several lines is missed.
+
+A tool may also only want to show a page, as `gh pr view --web` does. Its card says so, and it stays for ten minutes when the command is over before you open it. A dev server's own `http://localhost` page opens on the computer it runs on, as without GitSpace.
+
+The extension stops that one address in the tab it opened, for ten minutes at most, and gives it to the GitSpace page the card is on. It is not in Chrome's history. The extension doesn't need to be paired for this. It leaves the address to you when it may not read every site, and when the GitSpace page is in a tab your agents use.
+
+**What you give away.** The tool keeps what it gets, usually in a file on that computer. The command that asked can use your account at that site, and so can anything else that runs in the workspace. If you are signed in there already, opening the page can be enough, without another question. Open only what you expected, and sign out again (`wrangler logout`, `aws sso logout`) when the work is done. GitSpace keeps the page's link for the card and never the address you paste. The [audit log](/teams#audit-log) records the site and the program you answered or declined.
+
+Some tools need another way:
+
+- **`gcloud` on Linux** looks for a screen first and prints a link when it finds none. `DISPLAY=:0 gcloud auth login` makes it open its page.
+- **Azure's `az login`** and other tools whose page posts its answer as a form: the last page's address doesn't hold it, so there is nothing to paste. It works with the GitSpace extension. Without it, use the sign-in by code, `az login --use-device-code`.
+- **In a container** a tool reaches neither GitSpace's browser nor its own port from outside. Sign in outside the container, or use a code.
+- **On Windows with WSL**, a program that calls a Windows program itself (`cmd.exe /c start`, `powershell.exe`) opens its page on that computer, not in your browser, when commands there run without a sandbox.
+- **Setup scripts** ask nobody. Give them a [secret](/environment#secrets) instead.
+
 ## Configure team and project access
 
 **Settings** holds the team's pages (**People & roles**, **Inference**, **Plugins**, **Skills**, **Secrets & values**, **Approved scripts**, **Machines**, **Machine profiles**) and your own (**Inference**, **Plugins**, **Skills**, **Secrets & values**, **Agent preferences**, **MCP clients**). A project's people, plugins, skills and secrets are on those pages: pick the project at the top. **Project settings** holds each project's **Repositories**, **Inference**, **Environment** and **Automations**. You can manage them with no workspace open and no machine online. Who may change what follows your [roles](/teams#roles).
@@ -211,6 +239,8 @@ The **Review Guide** turns the current diff, goal, journal, and evidence into a 
 **Share** on the Review Guide creates a link to it, with an optional expiry. A link to a guide of public repositories is public; otherwise the reader signs in with GitHub and must be able to read every repository it shows. Shares carry the walkthrough, not comments.
 
 To have people look at the change and say LGTM or what has to change, see [Reviews](/teams#reviews).
+
+The agent can answer review comments on its own pull request, as GitSpace's GitHub App: it replies in the comment's thread with what it changed, and resolves the thread once that is dealt with. It reaches only open pull requests linked to its workspace, and can't approve, merge or close there.
 
 ## Get it merged
 

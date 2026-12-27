@@ -91,13 +91,16 @@ import {
   spaceApiDisableContract,
   spaceApiTestContract,
   spaceApiCallContract,
+  spaceApiActContract,
   spaceApiResetChannelContract,
   spaceApiMintOidcTokenContract,
   spaceApiRotateOidcKeysContract,
 } from '@gitspace/protocol/rpc-contract';
 import type { AutomationView } from '@gitspace/protocol/automations-contract';
 import { ruleLine, secretRuleSubject, SecretRuleSchema, TEAM_SERVER_HOLDER, withShellForbidden, type SecretRuleTarget } from '@gitspace/protocol/secret-rules';
-import type { CodemodeChannelView, SpaceApiDryRunResponse, SpaceApiView } from '@gitspace/protocol/codemode-unit';
+import { SpaceApiViewSchema, type CodemodeChannelView, type SpaceApiDryRunResponse, type SpaceApiView } from '@gitspace/protocol/codemode-unit';
+import { WorkspaceActSchema } from '@gitspace/protocol/workspace-acts';
+import { clientCaller } from './account-cloud-rpc.js';
 import type { SpaceApiInvokeRequest, SpaceApiInvokeResult } from './space-api.js';
 import { SECRET_RULE_POLICY, whyAccount } from '@gitspace/protocol/teams';
 import { secretPeopleProcedures } from './account-secrets-rpc.js';
@@ -111,6 +114,7 @@ import { connectionGrant, ProjectMcpGrantNotFoundError, ProjectMcpGrantRevisionC
 import { SkillRevisionConflict, personalSkills, teamSkills } from './user-skills.js';
 import { McpConnectionNotFoundError, McpConnectionRevisionConflictError, McpConnectionValidationError, validateComposioToolPolicy } from './local-mcp.js';
 import { acrossRelease } from './release-worker.js';
+import { performAct } from './workspace-acts.js';
 import { needsYouChanged } from './needs-you/reader.js';
 import { automationFailureMessage, type AutomationOutcome } from './project-automations.js';
 import { ComposioPluginGateway } from './composio-plugins.js';
@@ -308,7 +312,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       const current = await secrets.resolveRule(target, ids);
       const rule = change.kind === 'rule' ? change.rule : withShellForbidden(current.rule, change.forbidden);
       if (rule.shellForbidden !== current.rule.shellForbidden && whyAccount(viewer.accountRole, SECRET_RULE_POLICY.shellForbidden.account) !== null) {
-        throw new Error('Only Owners and Admins forbid or allow shell delivery');
+        throw new Error('Only Owners and Admins forbid or allow unlocking a secret');
       }
       if (!confirmation) throw new Error('A rule change needs a passkey confirmation');
       if (rule.whileHolding && !current.rule.whileHolding) {
@@ -323,7 +327,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       });
       await appendAuditBestEffort(env, {
         actor: principalId, action: 'secret.rule.set', subject: null, projectId: target.scope === 'project' ? target.projectId : null,
-        detail: { scope: target.scope, name: target.name, rule: saved.rule.shellForbidden ? `${line} · shell delivery forbidden` : line },
+        detail: { scope: target.scope, name: target.name, rule: saved.rule.shellForbidden ? `${line} · unlocking forbidden` : line },
         ...confirmation,
       });
       return ok(saved);
@@ -445,7 +449,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       const current = (await acrossRelease(() => secrets.listAsks(input.projectId))).find((ask) => ask.name === input.name);
       if (!current) throw new Error(`The project doesn’t ask holders for ${input.name}`);
       if (input.rule.shellForbidden !== current.rule.shellForbidden && whyAccount(viewer.accountRole, SECRET_RULE_POLICY.shellForbidden.account) !== null) {
-        throw new Error('Only Owners and Admins forbid or allow shell delivery');
+        throw new Error('Only Owners and Admins forbid or allow unlocking a secret');
       }
       if (!confirmation) throw new Error('A rule change needs a passkey confirmation');
       const saved = await acrossRelease(() => secrets.setAskRule({ ...input, roleIds: roles.map((role) => role.roleId), updatedBy: principalId }));
@@ -456,7 +460,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       });
       await appendAuditBestEffort(env, {
         actor: principalId, action: 'secret.rule.set', subject: null, projectId: input.projectId,
-        detail: { scope: 'ask', name: saved.ask.name, rule: saved.ask.rule.shellForbidden ? `${line} · shell delivery forbidden` : line, cleared: String(saved.cleared) },
+        detail: { scope: 'ask', name: saved.ask.name, rule: saved.ask.rule.shellForbidden ? `${line} · unlocking forbidden` : line, cleared: String(saved.cleared) },
         ...confirmation,
       });
       return ok(saved);
@@ -1231,12 +1235,24 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       const { space, id } = await spaceIn(place);
       const request: SpaceApiInvokeRequest = {
         route, method, app, ...(body === undefined ? {} : { body }), caller: { kind: 'person', subject: deviceId },
-        asker: { principalId: viewer.principalId, accountRole: viewer.accountRole, prompts: false, administers: false },
+        asker: { principalId: viewer.principalId, accountRole: viewer.accountRole, prompts: false, administers: false, scope },
       };
       const answer: SpaceApiInvokeResult = JSON.parse(await space.spaceApiInvoke(id, JSON.stringify(request)));
-      return ok({ status: answer.status, body: answer.body, from: [...answer.from] });
+      const { status, from, workspaces } = answer;
+      return ok({ status, body: answer.body, from: [...from], ...(workspaces ? { workspaces: { projects: [...workspaces.projects], lastMessages: workspaces.lastMessages } } : {}) });
     } catch (error) {
       return err(errors.OperationFailed({ operation: `call ${route}`, message: failure(error) }));
+    }
+  });
+  const spaceApiAct = server.implement(spaceApiActContract).handler(async ({ input: { app, act, ...place }, errors }) => {
+    try {
+      const { space, id } = await spaceIn(place);
+      const { enabled, active } = SpaceApiViewSchema.parse(JSON.parse(await space.spaceApiView(id)));
+      const caller = await clientCaller(env, deviceId);
+      if (caller.status === 'error') return err(errors.OperationFailed({ operation: `do ${act.act}`, message: caller.error.message }));
+      return ok(await performAct(env, { ...caller.value, via: `the app ${app}` }, id.projectId, WorkspaceActSchema.parse(act), enabled ? active?.allow.gitspace?.act ?? [] : []));
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: `do ${act.act}`, message: failure(error) }));
     }
   });
   const spaceApiTest = server.implement(spaceApiTestContract).handler(async ({ input, errors }) => {
@@ -1296,7 +1312,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
     configuration: { values: { get: getValues, put: putValue, delete: deleteValue } },
     skills: { list: listSkills, update: updateSkill, library: skillLibrary, read: readSkill, create: createSkill, edit: editSkill, configure: configureSkill, assign: assignSkill, delete: deleteSkill },
     automations: { list: listAutomations, create: createAutomation, update: updateAutomation, delete: deleteAutomation, approve: approveAutomation, settlePaused: settlePausedAutomation, runNow: runAutomationNow, cancelRun: cancelAutomationRun, retryRun: retryAutomationRun, runs: automationRuns, test: testAutomation, events: automationEvents, authors: automationAuthors, runOnEvent: runAutomationOnEvent, link: linkAutomationSubject, unlink: unlinkAutomationSubject, updateSettings: updateAutomationSettings, overview: automationsOverview, exceptions: { list: listAutomationExceptions, set: setAutomationException }, codemodeChannels: automationCodemodeChannels, codemodeReceipts: automationCodemodeReceipts, resetCodemodeChannel: resetAutomationCodemodeChannel, fireCodemodeTimer: fireAutomationCodemodeTimer },
-    spaceApi: { get: spaceApiGet, approve: spaceApiApprove, decline: spaceApiDecline, save: spaceApiSave, disable: spaceApiDisable, test: spaceApiTest, call: spaceApiCall, resetChannel: spaceApiResetChannel, mintOidcToken: spaceApiMintOidcToken, rotateOidcKeys: spaceApiRotateOidcKeys },
+    spaceApi: { get: spaceApiGet, approve: spaceApiApprove, decline: spaceApiDecline, save: spaceApiSave, disable: spaceApiDisable, test: spaceApiTest, call: spaceApiCall, act: spaceApiAct, resetChannel: spaceApiResetChannel, mintOidcToken: spaceApiMintOidcToken, rotateOidcKeys: spaceApiRotateOidcKeys },
     mcp: { discover, connections: { list: listConnections, create: createConnection, update: updateConnection, setEnabled: setConnectionEnabled, delete: deleteConnection, status: connectionStatus, signIn, test: testConnection }, grants: { list: listGrants, own: listOwnGrants, put: putGrant, delete: deleteGrant }, composio: { catalog, authorize, reconnect, refresh, tools, updateTools, disconnect } },
   };
 }

@@ -59,7 +59,11 @@ export function PasskeysPage({ heading, devices, machines, onRevokeDevice, onSig
   const active = list?.passkeys.filter((passkey) => passkey.revokedAt === null) ?? [];
   const revoked = list?.passkeys.filter((passkey) => passkey.revokedAt !== null) ?? [];
   const makesBots = viewer !== null && whyAccount(viewer.accountRole, 'account.bots') === null;
-  const addedBy = (passkey: PasskeyView) => own?.find((device) => device.deviceId === passkey.enrolledBy)?.label ?? 'a browser no longer listed';
+  /** The browser that signed for a passkey, when it is one of theirs: for whoever joined with GitHub, somebody else's did. */
+  const addedFrom = (passkey: PasskeyView): string => {
+    const from = own?.find((device) => device.deviceId === passkey.enrolledBy);
+    return from ? ` from ${from.label}` : '';
+  };
   const none = list !== null && active.length === 0;
   // The recovery key is the team's: only an Owner may have it.
   const owner = viewer?.accountRole === 'owner';
@@ -76,7 +80,7 @@ export function PasskeysPage({ heading, devices, machines, onRevokeDevice, onSig
         <Rows label="Passkeys">
           {list === null && error === null ? <Row title="Loading…" /> : null}
           {active.map((passkey) => <Row key={passkey.credentialId} title={<span className="flex flex-wrap items-center gap-2" data-passkey={passkey.credentialId}>{passkey.label || 'Passkey'}<Pill>{kindOf(passkey)}</Pill></span>}
-            description={`${KEY_KIND[kindOf(passkey)]} Added ${dateText(passkey.createdAt)} from ${addedBy(passkey)} · ${passkey.lastUsedAt === null ? 'never used' : `used ${formatRelativeTime(new Date(passkey.lastUsedAt))}`}`}>
+            description={`${KEY_KIND[kindOf(passkey)]} Added ${dateText(passkey.createdAt)}${addedFrom(passkey)} · ${passkey.lastUsedAt === null ? 'never used' : `used ${formatRelativeTime(new Date(passkey.lastUsedAt))}`}`}>
             <Button variant="tertiary" size="compact" aria-label={`Revoke the passkey ${passkey.label || 'Passkey'}…`} onClick={() => setFlow({ kind: 'passkey', passkey })}>Revoke…</Button>
           </Row>)}
           {owner ? <Row title="Recovery key" description="A key that starts with gsr_, shown once when the account was made. It confirms anything a passkey can. GitSpace never stores it, and can’t tell whether you kept it."><span className="text-caption text-muted-foreground">Not stored</span></Row> : null}

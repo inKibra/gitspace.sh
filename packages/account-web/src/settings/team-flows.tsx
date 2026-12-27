@@ -66,11 +66,12 @@ export function useConfirmedChange(action: StepUpAction | null, send: (proof: st
 
 /** The dialog of a change that may take the viewer's passkey. `ready`: it can be made as it is filled in. `check`:
  * whether what is filled in is right, said beside its field when it isn't; the change runs only then. `passkey`: the
- * button says it takes one before the change knows. */
-export function PasskeyDialog({ id, title, description, label, change, ready = true, check, passkey = change.passkey, close = 'Cancel', wide, onClose, children }: {
-  id: string; title: string; description?: ReactNode; label: string; change: ConfirmedChange; ready?: boolean; check?(): boolean; passkey?: boolean; close?: string; wide?: boolean; onClose(): void; children: ReactNode;
+ * button says it takes one before the change knows. `extra`: a button at the footer's start. */
+export function PasskeyDialog({ id, title, description, label, change, ready = true, check, passkey = change.passkey, close = 'Cancel', wide, extra, onClose, children }: {
+  id: string; title: string; description?: ReactNode; label: string; change: ConfirmedChange; ready?: boolean; check?(): boolean; passkey?: boolean; close?: string; wide?: boolean; extra?: ReactNode; onClose(): void; children: ReactNode;
 }) {
   return <FlowDialog id={id} title={title} description={description} wide={wide} onClose={onClose} footer={<>
+    {extra}
     <Button variant="ghost" onClick={onClose}>{change.busy ? 'Close' : close}</Button>
     <Button variant="primary" leadingIcon={passkey ? glyph(Fingerprint01) : undefined} loading={change.busy} disabled={change.busy || !ready || !change.ready}
       onClick={() => { if (check === undefined || check()) change.confirm(); }}>{passkey ? `${label} with passkey` : label}</Button>

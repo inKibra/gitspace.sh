@@ -25,7 +25,7 @@ const GET_EMPTY_DRAFT_STATE = () => EMPTY_DRAFT_STATE;
 const NOOP_DRAFT_SUBSCRIBE = () => () => {};
 import { uploadArtifactFile, uploadRejection, type ArtifactUploadClient } from './inspector/artifact-upload.js';
 import { previewShare } from './share/share-client.js';
-import { StagedChips, useComposerStaging, type ShownAnswer, type ShownNote } from './chat/staging.js';
+import { StagedChips, useComposerStaging, type ComposerCarried, type ShownAnswer, type ShownNote } from './chat/staging.js';
 import { QuestionCardsContext, waitingPlan } from './QuestionCards.js';
 import { OutgoingMessages, useOutbox, type Outbox, type OutgoingMessage, type SentMessage } from './chat/outbox.js';
 import { DictationControl } from './chat/dictation.js';
@@ -249,8 +249,8 @@ export function Composer({ workspace, controls, providers, skills = [], running,
     void sessionCommand({ type: 'browserCaptures' }).then((result) => named(result.browserCaptures ?? []), () => named([]));
   }, [captures]);
   // Sends a message of the outbox: each pasted tab joins this workspace, each file is stored in the drive, then the
-  // message goes. A failure stays on the message.
-  const send = async (outgoing: OutgoingMessage): Promise<void> => {
+  // message goes. A failure stays on the message. `carried`: what stood in the composer beside its text when it was sent.
+  const send = async (outgoing: OutgoingMessage, carried: ComposerCarried | null): Promise<void> => {
     if (!onSend) return;
     const progress = new Map(outgoing.files.map((file): [File, number] => [file, stored.current.has(file) ? file.size : 0]));
     outbox.update(outgoing.id, { status: 'sending', error: null, progress: outgoing.files.length ? new Map(progress) : null });
@@ -288,9 +288,9 @@ export function Composer({ workspace, controls, providers, skills = [], running,
       const deliver = async (message: string, decisions?: RuntimeMessageDecision[], comments: readonly SentComment[] = [], answers: readonly ShownAnswer[] = [], notes: readonly ShownNote[] = []) => {
         const sent = [[...lead, message].join('\n'), ...attached].join('\n\n');
         body = commentsMessage(answersMessage(notes.length ? notesMessage(sent, notes) : sent, answers), comments);
-        await onSend(sent, 'followUp', outgoing.draft, decisions, comments.map((comment) => comment.id), answers.map((answer) => answer.sent), notes.map(({ noteId, text }) => ({ noteId, text })));
+        await onSend(sent, 'followUp', outgoing.draft, decisions, comments.map(({ id, note }) => ({ id, note })), answers.map((answer) => answer.sent), notes.map(({ noteId, text }) => ({ noteId, text })));
       };
-      if (staging) await staging.deliver(outgoing.text, deliver);
+      if (staging && carried) await staging.deliver(outgoing.text, carried, deliver);
       else await deliver(outgoing.text);
       outbox.update(outgoing.id, { status: 'sent', body, progress: null });
       setJoined(connected);
@@ -307,11 +307,12 @@ export function Composer({ workspace, controls, providers, skills = [], running,
     if (rejection) { setSubmitError(rejection); return false; }
     setSubmitError(null);
     setJoined([]);
-    const captured = workspaceDraft?.capture();
+    // A co-holder may add to the message while its files upload; what they add waits for the next one.
+    const captured = workspaceDraft?.capture(), carried = staging?.carries() ?? null;
     const go = (): void => {
       const outgoing = outbox.add({
         text,
-        shown: staging ? staging.message(text) : text,
+        shown: staging && carried ? staging.message(text, carried) : text,
         files: draftAttachments,
         // A pasted share that ended is not connected.
         tabs: (sessionCommand ? tabs : []).flatMap((link) => {
@@ -329,7 +330,7 @@ export function Composer({ workspace, controls, providers, skills = [], running,
       setAttachments([]);
       setTabs([]);
       setCaptures([]);
-      void send(outgoing);
+      void send(outgoing, carried);
     };
     if (!staging?.take) { go(); return true; }
     setTaking(true);
@@ -347,7 +348,7 @@ export function Composer({ workspace, controls, providers, skills = [], running,
       outbox.remove(outgoing.id);
     },
     retry(outgoing) {
-      if (!sending && !pending && !recovering) void send(outgoing);
+      if (!sending && !pending && !recovering) void send(outgoing, staging?.carries() ?? null);
     },
   };
   const runControl = (operation: Promise<void>): void => {

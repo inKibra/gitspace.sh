@@ -1,7 +1,11 @@
-import { accountObject, spaceContextName } from './account-objects.js';
+import { accountObject } from './account-objects.js';
+import { spaceContext } from './space-context-move.js';
 import { z } from 'zod';
 import type { BaseDivergence, BaseReset, BaseRewriteCounts, CloudProjectOperation, CloudProjectSummary, CloudWorkspaceDefinition } from '@gitspace/protocol';
 import { cloudResourceId, GITSPACE_SOURCE_PROJECT_ROLE, NO_BASE_REWRITE, normalizeRemoteRepositoryUrl, projectRepositories } from '@gitspace/protocol';
+import { githubRepositoryOf } from '@gitspace/protocol/github';
+import { joinsByRepository } from '@gitspace/protocol/people-contract';
+import { whyAccount } from '@gitspace/protocol/teams';
 import type { RuntimeWorkspaceMutationArgumentsSchema } from '@gitspace/protocol/inspector-contract';
 import { artifactsRepositoryOf, workspaceLayoutOf, workspaceRepositories, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import { filesLeftText, WorkspaceContextHandoffSchema, type RuntimeGitCheckpoint, type RuntimeSnapshot, type WorkspaceContextHandoff, type WorkspaceState } from '@gitspace/protocol-runtime';
@@ -12,8 +16,9 @@ import { baseRewriteCounts, divergenceText, readBaseDivergence, resetNoticeText,
 import { forwardPosition, type ForwardPosition } from './cloud-stack-status.js';
 import { notifyMachines } from './machine-notices.js';
 import { CLOUD_READ_REMOTE, cloudRemote, originAccess, OriginNeedsMachineError, originReadCredentials } from './origin-access.js';
-import type { ProjectAuthorityDO } from './project-authority.js';
+import type { ProjectAuthorityDO, ProjectViewer } from './project-authority.js';
 import { readOriginHeads, refreshProjectRemote } from './project-remote.js';
+import { acrossRelease } from './release-worker.js';
 import type { SpaceAuthorityDO } from './space-authority.js';
 import { forgetTenantScope } from './tenant-store.js';
 import type { TurnActor } from './turn-starters.js';
@@ -200,7 +205,7 @@ async function importOriginRef(env: Env, userId: string, code: ArtifactsCodeStor
   const target = projectCode(project.id);
   if (!project.repositoryReference) return null;
   return singleFlightRefImport(`${target.repository}\0${ref}`, async () => {
-    const access = await originAccess(env, project.repositoryReference!);
+    const access = await originAccess(env, project.repositoryReference!, project.id);
     if (access.kind === 'github-app') return code.importSourceRef(target, access.remote, ref, originReadCredentials(access));
     if (CLOUD_READ_REMOTE.test(access.remote)) {
       try {
@@ -219,10 +224,10 @@ async function importOriginRef(env: Env, userId: string, code: ArtifactsCodeStor
 /** A ref the project-level copy of a repository other than the project's first lacks, read from its origin with an
  * installation token when an installation covers it, else anonymously. Never through a machine: copying through one
  * serves the project's first repository only. Null when the repository has no origin. */
-async function importExtraRef(env: Env, code: ArtifactsCodeStore, target: ProjectCode, url: string | null, ref: string): Promise<string | null> {
+async function importExtraRef(env: Env, code: ArtifactsCodeStore, projectId: string, target: ProjectCode, url: string | null, ref: string): Promise<string | null> {
   if (url === null) return null;
   return singleFlightRefImport(`${target.repository}\0${ref}`, async () => {
-    const access = await originAccess(env, url);
+    const access = await originAccess(env, url, projectId);
     if (!CLOUD_READ_REMOTE.test(access.remote)) throw new Error(`GitSpace can't read ${url} in the cloud; reading a repository through a machine is not supported for extra repositories yet.`);
     return code.importSourceRef(target, access.remote, ref, originReadCredentials(access));
   });
@@ -297,7 +302,7 @@ async function projectSource(env: Env, userId: string, code: ArtifactsCodeStore,
     case 'workspace': return base();
     case 'branch': {
       const branchRef = `refs/heads/${ref}`;
-      const commit = await code.resolveRef(repository, branchRef) ?? await (first ? importOriginRef(env, userId, code, project, branchRef) : importExtraRef(env, code, target, entry.url, branchRef)).catch((error: unknown) => {
+      const commit = await code.resolveRef(repository, branchRef) ?? await (first ? importOriginRef(env, userId, code, project, branchRef) : importExtraRef(env, code, project.id, target, entry.url, branchRef)).catch((error: unknown) => {
         if (several && error instanceof SourceRefMissingError) return null;
         throw error;
       });
@@ -680,11 +685,19 @@ async function runProjectArchive({ env, userId, authority, operation, advance }:
   await accountObject(env.USER_PROJECTS, userId).put(await authority.setProjectLifecycle(archiving.revision, 'archived'));
 }
 
-/** Queues restoring an archived project. */
-export async function restoreCloudProject(env: Env, userId: string, projectId: string, expectedRevision: number): Promise<CloudProjectOperation> {
+/** Queues restoring an archived project, asked by `by`. An Owner or Admin lets people join it by its repository again, where
+ * they can join with GitHub; anybody else restores it only while nobody could who is not on the team, and an Owner or Admin
+ * accepted the repository before: turning joining on showed them the active projects only. */
+export async function restoreCloudProject(env: Env, userId: string, by: ProjectViewer, projectId: string, expectedRevision: number): Promise<CloudProjectOperation> {
   const authority = await requireProject(env, userId, projectId);
   const project = await requireProjectAt(authority, projectId, expectedRevision);
   if (project.lifecycle !== 'archived' && project.lifecycle !== 'restoring') throw new Error(`Project ${projectId} is ${project.lifecycle}; only an archived project can be restored`);
+  const github = accountObject(env.GITHUB_APP, userId);
+  if (whyAccount(by.accountRole, 'account.team') === null) await acrossRelease(() => github.acceptRepositories(projectId, by.principalId));
+  else {
+    const kept = await acrossRelease(() => github.whatKeepsFromRestoring(project));
+    if (kept !== null) throw new Error(`Only an Owner or Admin can restore ${project.name} now${kept.deciders.length ? `: ask ${kept.deciders.join(', ')}` : ''}. ${joinsByRepository(project.name, kept)}`);
+  }
   return queueOperation(authority, { projectId, workspaceId: null, kind: 'project.restore', steps: labelled(['Restore workspaces', 'Restore project']), summary: project.name });
 }
 
@@ -737,15 +750,35 @@ async function runProjectSetBaseBranch({ env, userId, authority, operation, requ
   await accountObject(env.SPACE_AUTHORITY, `${userId}:${projectId}`).runtimeSetBaseBranch({ projectId, workspaceId: projectId }, project.revision, baseBranch);
 }
 
-/** The project's origin moves to `repositoryUrl` (a fork, a moved repository); its workspaces keep their branches and
- * the base space reads from the new origin from now on. A project repository the old origin's base branch never reached
- * holds nothing, so it is discarded first and the next import fills a new one from the new origin; one holding any ref
- * is kept. The new origin is read at once, as Check origin would. */
-export async function setCloudProjectRepository(env: Env, userId: string, projectId: string, expectedRevision: number, repositoryUrl: string): Promise<CloudProjectSummary> {
+/** `by` points a project at `repositoryUrl` (a fork, a moved repository). When `by` is no Owner or Admin and the repository
+ * belongs to an organization whose members can join with GitHub, or GitHub doesn't say whose it is, that waits for one of
+ * them (`github-repository-changes.ts`): the project stays as it is, and this throws what waits. */
+export async function setCloudProjectRepository(env: Env, userId: string, by: ProjectViewer, input: { projectId: string; expectedRevision: number; repositoryUrl: string }): Promise<CloudProjectSummary> {
+  const project = await requireProjectAt(await requireProject(env, userId, input.projectId), input.projectId, input.expectedRevision);
+  const repositoryUrl = normalizeRemoteRepositoryUrl(input.repositoryUrl);
+  if (whyAccount(by.accountRole, 'account.team') === null) return moveProjectRepository(env, userId, project, repositoryUrl, null, by.principalId);
+  const waits = project.lifecycle === 'active' ? await acrossRelease(() => accountObject(env.GITHUB_APP, userId).askRepositoryChange(project, repositoryUrl, by.principalId)) : null;
+  if (waits === null) return moveProjectRepository(env, userId, project, repositoryUrl, null, null);
+  const repository = githubRepositoryOf(repositoryUrl) ?? repositoryUrl;
+  throw new Error(`${project.name} keeps its repository for now: using ${repository} waits for an Owner or Admin${waits.deciders.length ? ` (${waits.deciders.join(', ')})` : ''}. ${joinsByRepository(project.name, waits)} They find it in Needs you.`);
+}
+
+/** The project's origin moves to `repositoryUrl`; its workspaces keep their branches and the base space reads from the new
+ * origin from now on. A project repository the old origin's base branch never reached holds nothing, so it is discarded
+ * first and the next import fills a new one from the new origin; one holding any ref is kept. The new origin is read at
+ * once, as Check origin would. `number`: GitHub's number of that repository, where somebody decided by it. `by`: the Owner or
+ * Admin who chose it, so people may join by it; null for anybody else. */
+export async function moveProjectRepository(env: Env, userId: string, project: CloudProjectSummary, repositoryUrl: string, number: number | null, by: string | null): Promise<CloudProjectSummary> {
+  const projectId = project.id;
   const authority = await requireProject(env, userId, projectId);
-  const project = await requireProjectAt(authority, projectId, expectedRevision);
-  if (project.lifecycle === 'active' && normalizeRemoteRepositoryUrl(repositoryUrl) !== project.repositoryReference) await new ArtifactsCodeStore(env.ARTIFACTS).discardEmptyProject(projectCode(projectId));
-  const updated = await accountObject(env.USER_PROJECTS, userId).put(await authority.setRepository(expectedRevision, repositoryUrl));
+  if (project.lifecycle === 'active' && repositoryUrl !== project.repositoryReference) await new ArtifactsCodeStore(env.ARTIFACTS).discardEmptyProject(projectCode(projectId));
+  const updated = await accountObject(env.USER_PROJECTS, userId).put(await authority.setRepository(project.revision, repositoryUrl));
+  const before = project.repositoryReference === null ? null : githubRepositoryOf(project.repositoryReference);
+  const now = updated.repositoryReference === null ? null : githubRepositoryOf(updated.repositoryReference);
+  // Another address of the same name (SSH for HTTPS) is the repository the project had, whatever has that name now.
+  await accountObject(env.GITHUB_APP, userId).projectRepositoriesSet(projectId, now === null || now.toLowerCase() === before?.toLowerCase() ? [] : [now], number, by).catch((error: unknown) => {
+    console.warn(JSON.stringify({ event: 'project_repository_joiners_unread', projectId, message: error instanceof Error ? error.message : String(error) }));
+  });
   await refreshProjectRemote(env, userId, projectId).catch((error: unknown) => {
     console.warn(JSON.stringify({ event: 'project_repository_check_failed', projectId, message: error instanceof Error ? error.message : String(error) }));
   });
@@ -827,7 +860,7 @@ export async function resetCloudProjectBase(env: Env, userId: string, projectId:
   } else {
     if (project.repositoryReference === null) throw new Error(`Project ${project.name} has no origin to reset its base to`);
     // An origin the account's GitHub App covers is the cloud's to read; any other is probed for credentials it lacks.
-    const access = await originAccess(env, project.repositoryReference);
+    const access = await originAccess(env, project.repositoryReference, projectId);
     const readable = access.kind === 'github-app' || await readOriginHeads(env, project, []).then(() => true, (error: unknown) => {
       if (error instanceof OriginNeedsMachineError) return false;
       throw error;
@@ -952,7 +985,7 @@ async function runProjectUpdateBase({ env, userId, authority, operation, request
     head = copied.commit;
     moved = copied.previous !== copied.commit;
   } else {
-    const access = await originAccess(env, reference);
+    const access = await originAccess(env, reference, projectId);
     head = await code.fetchOriginBranch(projectCode(projectId), cloudRemote(access, reference), branch, originReadCredentials(access)).catch((error: unknown) => {
       throw error instanceof GitDiscoveryError && error.needsCredentials && access.kind === 'public' ? new OriginNeedsMachineError(reference) : error;
     });
@@ -1108,14 +1141,15 @@ export async function settleCopiedProject(env: Env, projectId: string): Promise<
   await importedProjectRepository(env, project);
 }
 
-/** Queues a failed operation again with the request it was given; its own checks run again first. */
-export async function retryCloudOperation(env: Env, userId: string, projectId: string, operationId: string): Promise<CloudProjectOperation> {
+/** Queues a failed operation again with the request it was given, asked by `by`; its own checks run again first. */
+export async function retryCloudOperation(env: Env, userId: string, by: ProjectViewer, projectId: string, operationId: string): Promise<CloudProjectOperation> {
   const authority = await requireProject(env, userId, projectId);
   const failed = await projectOperationOf(authority, projectId, operationId);
   if (failed.state !== 'failed') throw new Error(`Operation ${operationId} is ${failed.state}; only a failed operation can be retried`);
   const kind = OperationKindSchema.safeParse(failed.kind);
   if (!kind.success) throw new Error(`Operation ${failed.kind} cannot be retried`);
   if (kind.data === 'workspace.create') return (await retryCloudWorkspaceCreation(env, userId, failed.workspaceId ?? '')).operation;
+  if (kind.data === 'project.restore') return restoreCloudProject(env, userId, by, projectId, (await authority.getProject())?.revision ?? 0);
   const steps = failed.steps.map(step => ({ id: step.id, label: step.label }));
   const request = await authority.operationRequest(operationId);
   // The views drop a failure a later operation of its kind on its target followed (`visibleOperations`).
@@ -1197,7 +1231,7 @@ export async function changeAgentWorkspace(env: Env, identity: RuntimeIdentity, 
       return { ...created, identity: owned, ready: false, initialized: [], error: { operation: 'workspace.create', message: operation.error ?? `Creation is still ${operation.state} after ${OPERATION_WAIT_MS / 1000} seconds; it goes on in the background`,
         recovery: operation.state === 'failed' ? 'Retry the creation (retryCreate) or delete the workspace; do not create it again.' : 'Read the workspace later; do not create it again.' } };
     }
-    const context = accountObject(env.SPACE_CONTEXT, spaceContextName(env, userId, owned.projectId, owned.spaceId));
+    const context = spaceContext(env, userId, owned.projectId, owned.spaceId);
     const initialized: string[] = [];
     let initializing = 'goal';
     const publish = async (entity: string, value: { id: string; revision: number }) => {

@@ -27,11 +27,11 @@ function status(color: WorkspaceStatusColor) {
   return { primaryColor: color, agents: { green: color === 'green' ? 1 : 0, blue: 0, orange: color === 'orange' ? 1 : 0, red: color === 'red' ? 1 : 0 }, machines: { attached: 1, online: 1, ready: 1 }, sync: { conflicts: 0, problems: 0 } };
 }
 
-interface Spec { id: string; phase: WorkspacePhase; color: WorkspaceStatusColor; stackedOn?: string; dependsOn?: readonly string[]; stateSince?: string; waitingSince?: string }
+interface Spec { id: string; phase: WorkspacePhase; color: WorkspaceStatusColor; stackedOn?: string; dependsOn?: readonly string[]; stateSince?: string; waitingSince?: string; runs?: string }
 
 function project(id: string, name: string, specs: readonly Spec[]): SidebarProject {
   const workspaces: SidebarWorkspace[] = specs.map((spec) => ({ id: spec.id, projectId: id, name: spec.id, branch: `feature/${spec.id}`, closedAt: null, phase: spec.phase,
-    summary: { holder: { kind: 'cloud' }, closedAt: null, freshness: 'fresh', status: status(spec.color), preview: `${spec.id} is at work`,
+    summary: { holder: { kind: 'cloud' }, closedAt: null, freshness: 'fresh', status: { ...status(spec.color), ...(spec.runs ? { runs: { kind: 'command', name: spec.runs, since: null, more: 0 } } : {}) }, preview: `${spec.id} is at work`,
       stateSince: spec.stateSince ? new Date(spec.stateSince) : null, waitingSince: spec.waitingSince ? new Date(spec.waitingSince) : null } }));
   const relations = Object.fromEntries(specs.map((spec): [string, GraphRelations] => [spec.id, { dependsOn: spec.dependsOn ?? [], relatedTo: [], stackedOn: spec.stackedOn ?? null, position: null, aheadOfParent: null }]));
   return { id, name, lifecycle: 'active', workspaces, graph: { baseBranch: 'main', relations, pullRequests: {} } };
@@ -47,7 +47,7 @@ const PROJECTS: readonly SidebarProject[] = [
     { id: 'checkout', phase: 'ship', color: 'red' },
   ]),
   project('ledger', 'Ledger', [
-    { id: 'invoice-pdf', phase: 'code', color: 'green' },
+    { id: 'invoice-pdf', phase: 'code', color: 'green', runs: 'bun run render' },
     { id: 'bank-feed', phase: 'code', color: 'orange' },
   ]),
 ];
@@ -185,6 +185,8 @@ it('puts each workspace in its grouping column with its stack whole under its he
   // The stacked workspace runs, but shows with its head, saying so; Running counts it.
   expect(column('needs-you').querySelector('[data-card="slot-picker-ui"]')?.textContent).toContain('Running · with its stack');
   expect(column('running').textContent).toMatch(/Running\s*2/u);
+  // A card says its agent's last words, or the command it left running.
+  expect([...container.querySelectorAll('[data-card="slot-holds"] [data-workspace-preview], [data-card="invoice-pdf"] [data-workspace-preview]')].map((line) => line.textContent)).toEqual(['slot-holds is at work', 'Runs: bun run render']);
 
   await show('/board?group=phase');
   expect(cards('plan')).toEqual(['loyalty-stamps']);

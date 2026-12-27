@@ -410,6 +410,7 @@ export const RuntimeScriptArgumentsSchema = z.discriminatedUnion('method', [
     secrets: z.array(z.string()).default([]).describe('Secret names it reads, as set for this project or the team. Every secret, input and prompt name is UPPER_SNAKE_CASE (a capital letter, then capital letters, digits and underscores, like DATABASE_URL), and no name is declared twice.'),
     inputs: z.array(z.record(z.string(), RuntimeJsonSchema)).default([]).describe('Typed inputs, each name UPPER_SNAKE_CASE like TARGET_ENV: {name, kind:"enum", values:[…]} or {name, kind:"pattern", pattern, example}; never free text.'),
     prompts: z.array(z.record(z.string(), RuntimeJsonSchema)).default([]).describe('What it asks a person while running, each name UPPER_SNAKE_CASE like CONFIRM_CODE: {name, label, kind: "code"|"password"|"choice"|"link", answeredBy: "holder"|"scope"}, with choices for a choice and an optional pattern for code or password.'),
+    unlocks: z.array(z.record(z.string(), RuntimeJsonSchema)).default([]).describe('Logins it unlocks for the person it runs as, for every command in their turns, not only this script: {name, variables, until}, like {name:"AWS", variables:["AWS_ACCESS_KEY_ID","AWS_SECRET_ACCESS_KEY","AWS_SESSION_TOKEN"], until:"AWS_CREDENTIAL_EXPIRATION"}. The body pipes VARIABLE=value lines into `gitspace unlock AWS`; until names the line that says when it ends. It needs a prompt: only that person gets it, and only their own answer in that run unlocks anything.'),
     network: z.array(z.string()).default([]).describe('Hosts it reaches, like api.example.com or *.example.com:443; declared, not enforced.'),
     profile: z.string().nullable().default(null).describe('The machine profile id it runs on; null for any.'),
     files: z.array(z.string().min(1).max(4096)).max(64).optional().describe('Files the script runs that GitSpace can\'t find by reading it, such as one whose path it builds. The files its commands name, and those they import or source, are found without this. Whoever approves it reads every one, and an approved version runs only while each still holds the same.'),
@@ -435,7 +436,8 @@ export type RuntimeScriptArguments = z.infer<typeof RuntimeScriptArgumentsSchema
  * (`runtime.script.secrets`). `prompts`: the names and kinds of the prompts the version declares, sent only to a
  * machine that relays them (`SCRIPT_PROMPTS_FEATURE`); its `gitspace prompt` asks only these. `files`: each file of the
  * working copy the version runs, by its path from `cwd`, with the hash it was approved with, sent only to a machine
- * that checks them (`SCRIPT_FILES_FEATURE`). */
+ * that checks them (`SCRIPT_FILES_FEATURE`). `unlocks`: the logins the version unlocks, sent only to a machine that
+ * takes them (`SCRIPT_UNLOCK_FEATURE`); its `gitspace unlock` takes only these. */
 export const RuntimeScriptDispatchArgumentsSchema = RuntimeDispatchSelectionSchema.extend({
   runId: z.string().min(1).max(64),
   scriptId: z.string().min(1).max(64),
@@ -447,6 +449,7 @@ export const RuntimeScriptDispatchArgumentsSchema = RuntimeDispatchSelectionSche
   cwd: path.optional(),
   prompts: z.array(z.strictObject({ name: z.string().regex(/^[A-Z][A-Z0-9_]*$/u), kind: z.enum(['code', 'password', 'choice', 'link']) })).min(1).max(16).optional(),
   files: z.array(z.strictObject({ path: z.string().min(1).max(4096), hash: z.string().regex(/^sha256:[0-9a-f]{64}$/u) })).min(1).max(64).optional(),
+  unlocks: z.array(z.strictObject({ name: z.string().regex(/^[A-Z][A-Z0-9_]*$/u), variables: z.array(z.string().regex(/^[A-Z][A-Z0-9_]*$/u)).min(1).max(16), until: z.string().regex(/^[A-Z][A-Z0-9_]*$/u) })).min(1).max(4).optional(),
 }).strict();
 export type RuntimeScriptDispatchArguments = z.infer<typeof RuntimeScriptDispatchArgumentsSchema>;
 /** `import_ref` runs on a machine holding the project's base checkout: it fetches one origin ref with the machine's own git

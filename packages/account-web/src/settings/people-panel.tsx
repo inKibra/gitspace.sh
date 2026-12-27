@@ -1,6 +1,6 @@
-// The panel of a person, a bot or an invite. A person's says their team role, their role in each project the viewer sees,
-// what they have, what they are driving and what they are signed in on; anyone who doesn't run the team reads only their
-// projects and what they drive there. A project role saves at once and can be undone.
+// The panel of a person, a bot or an invite. A person's says how they joined, their team role, their role in each project the
+// viewer sees, what they have, what they are driving and what they are signed in on; anyone who doesn't run the team reads
+// only their projects and what they drive there. A project role saves at once and can be undone.
 import { Button } from '@gitspace/ui';
 import { useEffect, useState, type ReactNode } from 'react';
 import type { PersonConnections, PersonView, TeamInvite } from '@gitspace/protocol/rpc-contract';
@@ -50,6 +50,7 @@ function useProjectRole(scene: PeopleScene, person: PersonView, onFlow: (flow: P
         const now = (await valueOf(rpcClient.projects.members.list({ projectId }))).find((member) => member.principalId === principalId);
         if (now?.roleId !== to) throw new Error(`Someone changed ${name}’s role in ${project} since. It stays as it is now.`);
         if (before === undefined) await valueOf(rpcClient.projects.members.remove({ projectId, principalId }));
+        else if (before.source?.follows) await valueOf(rpcClient.projects.members.followGitHub({ projectId, principalId }));
         else await valueOf(rpcClient.projects.members.setRole({ projectId, principalId, roleId: before.roleId }));
         scene.reload();
       },
@@ -66,6 +67,14 @@ function ProjectsGrid({ scene, person, onFlow }: { scene: PeopleScene; person: P
   const name = firstName(person);
   const setRole = useProjectRole(scene, person, onFlow);
   const [all, setAll] = useState(false);
+  const [keptOut, setKeptOut] = useState<readonly { projectId: string; by: string }[]>([]);
+  const readsWhole = person.github !== undefined && (own || isManager(viewer.accountRole));
+  useEffect(() => {
+    if (!readsWhole) return;
+    let live = true;
+    void rpcClient.people.get({ principalId }).then((answer) => { if (live && answer.status === 'ok') setKeptOut(answer.value.keptOut ?? []); });
+    return () => { live = false; };
+  }, [principalId, readsWhole, scene.round]);
   // The order they had when the panel opened: a row doesn't move while its role changes.
   const [order] = useState(() => {
     const first = projects.filter(({ id }) => memberIn(scene, principalId, id) !== undefined || id === scene.picked).map(({ id }) => id);
@@ -73,9 +82,19 @@ function ProjectsGrid({ scene, person, onFlow }: { scene: PeopleScene; person: P
   });
   if (person.accountRole === 'owner') return <p>Lead in every project, as Owner.</p>;
   const known = [...order.filter((id) => projects.some((project) => project.id === id)), ...projects.filter(({ id }) => !order.includes(id)).map(({ id }) => id)];
-  const matters = (id: string) => memberIn(scene, principalId, id) !== undefined || id === scene.picked;
+  const matters = (id: string) => memberIn(scene, principalId, id) !== undefined || id === scene.picked || keptOut.some(({ projectId }) => projectId === id);
   const room = known.length <= PROJECTS_SHOWN + 2 ? known.length : PROJECTS_SHOWN;
   const shown = all ? known : known.filter((id, index) => index < room || matters(id));
+  // GitHub still says who may use a project's repositories while the App is on their organization.
+  const seesGitHub = person.github !== undefined && !(data.join?.organizations.some((organization) => organization.login === person.github?.organization && organization.state === 'uninstalled') ?? false);
+  const followGitHub = (projectId: string) => void scene.run(`${projectId}|${principalId}`, 'Use GitHub’s role again', () => rpcClient.projects.members.followGitHub({ projectId, principalId }), ({ role }) => ({ text: role === null ? `${name} is out of ${projectName(scene, projectId)}, as on GitHub.` : `${name} is ${withArticle(role)} in ${projectName(scene, projectId)}, as on GitHub.` }));
+  const source = (projectId: string, can: boolean): ReactNode => {
+    if (person.github === undefined) return null;
+    const member = memberIn(scene, principalId, projectId);
+    const by = member ? member.source?.by ?? null : keptOut.find((entry) => entry.projectId === projectId)?.by ?? null;
+    if (by !== null) return <span className="block text-caption text-muted-foreground">Set by {callOf(scene, by)}{can && seesGitHub ? <> · <button type="button" className="underline underline-offset-2" aria-label={`Use GitHub’s again in ${projectName(scene, projectId)}`} onClick={() => followGitHub(projectId)}>Use GitHub’s again</button></> : null}</span>;
+    return member?.source?.follows ? <span className="block text-caption text-muted-foreground">From GitHub{seesGitHub ? '' : ', which no longer changes it'}</span> : null;
+  };
   /** A bot gets a role within the viewer's own. */
   const refused = (projectId: string, roleId: string): string | null => {
     if (person.kind !== 'bot') return null;
@@ -92,7 +111,7 @@ function ProjectsGrid({ scene, person, onFlow }: { scene: PeopleScene; person: P
       const member = memberIn(scene, principalId, id);
       const can = changesRole(scene, person, id);
       const key = `${id}|${principalId}`;
-      return <li key={id} data-project={id} className="flex items-center justify-between gap-3 py-1.5"><span className="min-w-0 [overflow-wrap:anywhere]">{projectName(scene, id)}</span>
+      return <li key={id} data-project={id} className="flex items-center justify-between gap-3 py-1.5"><span className="min-w-0 [overflow-wrap:anywhere]">{projectName(scene, id)}{source(id, can)}</span>
         {can ? <Choose label={`Role in ${projectName(scene, id)}`} value={member?.roleId ?? NONE} disabled={scene.busy(key)} onChange={(to) => setRole(id, to)}
           options={[{ id: NONE, label: 'Not in it' }, ...data.roles.map((role) => ({ id: role.roleId, label: role.name, disabled: refused(id, role.roleId) }))]} />
           : <span className="shrink-0">{member?.role ?? 'Not in it'}</span>}
@@ -178,7 +197,7 @@ function Connected({ scene, person, onFlow }: { scene: PeopleScene; person: Pers
 /** `team`: the team's page, which says everything about someone; the viewer's own page says only what their projects do. */
 export function PersonPanel({ scene, person, team, line, onFlow, onClose }: PanelProps & { person: PersonView; team: boolean }) {
   const { viewer } = scene;
-  const { principalId, accountRole } = person;
+  const { principalId, accountRole, github } = person;
   const own = principalId === viewer.principalId;
   const name = firstName(person);
   const activeOwners = activePeople(scene).filter((entry) => entry.accountRole === 'owner').length;
@@ -186,6 +205,7 @@ export function PersonPanel({ scene, person, team, line, onFlow, onClose }: Pane
   const removes = team && !own && whyChangeAccountRole({ actor: viewer.accountRole, current: accountRole, next: 'removed' }) === null;
   return <SidePanel id={principalId} title={personName(person)} badge={<Pill tone={accountRole === 'member' ? 'gray' : 'blue'}>{accountRoleName(accountRole)}</Pill>} detail={<span>{[lastSeen(scene, principalId), person.email].filter(Boolean).join(' · ')}</span>} line={line} onClose={onClose}
     footer={removes ? <Button variant="ghost" size="compact" className="ml-auto text-destructive" onClick={() => onFlow({ kind: 'remove', person })}>Remove {name} from the team…</Button> : null}>
+    {github ? <p className="text-body">Joined with GitHub, from <strong className="font-medium">@{github.organization}</strong>, as <span className="font-mono text-caption">{github.login}</span>.</p> : null}
     {team ? <PanelSection title="Team role">
       {changesTeamRole ? <div><Choose label="Team role" value={accountRole} onChange={(to) => { if (isAccountRole(to) && to !== accountRole) onFlow({ kind: 'team-role', person, to }); }}
         options={ACCOUNT_ROLES.map((role) => ({ id: role, label: accountRoleName(role), disabled: whyChangeAccountRole({ actor: viewer.accountRole, current: accountRole, next: role }) }))} /></div> : null}

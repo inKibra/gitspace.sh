@@ -4,16 +4,22 @@ import { credentialProtocolBase64 } from './credential-vault.js';
 import { API_KEY_PREFIX } from './device-grant.js';
 const GITSPACE_BEARER = new RegExp(`^Bearer\\s+${API_KEY_PREFIX}`, 'iu');
 
+/** GitSpace's cookies on a service's address: the login of a tab, the login of a frame inside GitSpace, the state each
+ * is approved with, and a share's visit. */
+export const SERVICE_COOKIE = '__Host-gitspace-service';
+export const SERVICE_STATE_COOKIE = '__Host-gitspace-service-state';
+export const SERVICE_FRAME_COOKIE = '__Host-gitspace-service-frame';
+export const SERVICE_FRAME_STATE_COOKIE = '__Host-gitspace-service-frame-state';
+export const SERVICE_SHARE_COOKIE = '__Host-gitspace-service-share';
+const SERVICE_COOKIES: ReadonlySet<string> = new Set([SERVICE_COOKIE, SERVICE_STATE_COOKIE, SERVICE_FRAME_COOKIE, SERVICE_FRAME_STATE_COOKIE, SERVICE_SHARE_COOKIE]);
+
 /** Remove platform credentials without destroying the service application's login. */
 export function stripGitSpaceCredentials(headers: Headers): void {
   const authorization = headers.get('authorization');
   if (authorization && (/^GitSpace(?:\s|$)/iu.test(authorization) || GITSPACE_BEARER.test(authorization))) headers.delete('authorization');
   const cookies = headers.get('cookie');
   if (cookies === null) return;
-  const retained = cookies.split(';').filter(cookie => {
-    const name = cookie.trim().split('=', 1)[0];
-    return name !== '__Host-gitspace-service' && name !== '__Host-gitspace-service-state' && name !== '__Host-gitspace-service-share';
-  }).map(cookie => cookie.trim()).filter(Boolean);
+  const retained = cookies.split(';').map(cookie => cookie.trim()).filter(cookie => cookie && !SERVICE_COOKIES.has(cookie.split('=', 1)[0] ?? ''));
   if (retained.length) headers.set('cookie', retained.join('; '));
   else headers.delete('cookie');
 }
@@ -55,7 +61,6 @@ export function verifyServiceAssertion(input: { header: string | null; publicKey
   } catch { return null; }
 }
 
-export const SERVICE_SHARE_COOKIE = '__Host-gitspace-service-share';
 export const SERVICE_SHARE_MODES = ['public', 'link', 'github'] as const;
 export const ServiceShareModeSchema = z.enum(SERVICE_SHARE_MODES);
 export type ServiceShareMode = z.infer<typeof ServiceShareModeSchema>;

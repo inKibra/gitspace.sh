@@ -37,11 +37,11 @@ export async function client(capabilities: DeviceCapability[] = PROMPTING, scope
   return { principalId, deviceId: binding.deviceId, key };
 }
 
-/** An active project named `name`, `leadId` its Lead. */
-export async function project(leadId: string, name = `Crumb ${crypto.randomUUID().slice(0, 8)}`): Promise<{ projectId: string; name: string; revision: number }> {
+/** An active project named `name`, `leadId` its Lead; `repository`: its origin. */
+export async function project(leadId: string, name = `Crumb ${crypto.randomUUID().slice(0, 8)}`, repository: string | null = null): Promise<{ projectId: string; name: string; revision: number }> {
   const projectId = `project-${crypto.randomUUID()}`;
   const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`);
-  const created = await authority.bootstrap({ id: projectId, name, repositoryReference: null, baseBranch: 'main', createdBy: 'human' });
+  const created = await authority.bootstrap({ id: projectId, name, repositoryReference: repository, baseBranch: 'main', createdBy: 'human' });
   const active = await authority.setProjectLifecycle(created.revision, 'active');
   await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).put(active);
   await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).putProjectMember({ projectId, principalId: leadId, roleId: 'lead', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });

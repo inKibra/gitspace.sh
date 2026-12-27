@@ -12,8 +12,9 @@ import type { InboxSources } from './model.js';
 import { StackToasts } from '../sidebar/stack-toast.js';
 
 const overview = vi.hoisted(() => ({ changeGuide: null as { sections: unknown[] } | null }));
+const github = vi.hoisted(() => vi.fn(async (_input: unknown) => ({ status: 'ok', value: { line: '#7 is approved on GitHub too.' } })));
 vi.mock('result-rpc/react', async (original) => ({ ...await original<object>(), useResultQuery: () => ({ state: 'success', value: overview }) }));
-vi.mock('../rpc-client.js', () => ({ rpcClient: { inspector: {} }, stepUpRpcClient: () => ({}) }));
+vi.mock('../rpc-client.js', () => ({ rpcClient: { inspector: {}, workspace: { review: { github } } }, stepUpRpcClient: () => ({}) }));
 // What opens under a line is its workspace's own page.
 vi.mock('./LineContent.js', () => ({ LineContent: ({ line }: { line: { key: string } }) => <p>The page of {line.key}</p> }));
 
@@ -104,6 +105,10 @@ it('sends what the holder says of a review to their agent with the second click,
   expect(onSay).not.toHaveBeenCalled();
   await click(button('Merge'));
   expect(onSay).toHaveBeenCalledExactlyOnceWith('LGTM. Merge #7.');
+  // Their approval is on GitHub before the agent merges.
+  expect(github).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'prices', version: null, decision: 'lgtm', note: null });
+  expect(github.mock.invocationCallOrder[0]).toBeLessThan(onSay.mock.invocationCallOrder[0] ?? 0);
+  expect(container.textContent).toContain('Your agent merges it, or says why not. #7 is approved on GitHub too.');
   await click(button('Needs changes…'));
   expect(button('Send')?.hasAttribute('disabled')).toBe(true);
   // Without a guide the agent's last message says what was done.

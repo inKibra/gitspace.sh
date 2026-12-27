@@ -6,7 +6,7 @@ import { AssistantEntry, LiveDoc, UserEntry, type Conversation, type Conversatio
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
 import { PI_ENTRY_ORDINALS, openerAt, parseConversationEvents, piMessageRowId, piSessionId, turnRowId, userRowId } from '@gitspace/blocks';
 import { blockReplies } from '@gitspace/protocol/gitspace-ui';
-import { STAGED_ANSWERS_MAX, STAGED_COMMENTS_MAX, messageComments, type CommentAnchor, type CommentLookup, type OpenDocumentKind, type StagedComment } from '@gitspace/protocol-runtime/comments';
+import { STAGED_ANSWERS_MAX, STAGED_COMMENTS_MAX, messageComments, type CarriedComment, type CommentAnchor, type CommentLookup, type OpenDocumentKind, type StagedComment } from '@gitspace/protocol-runtime/comments';
 import { questionState } from '@gitspace/protocol-runtime';
 import { AutomationRequestsDoc, CommentLookupDoc, QuestionsDoc, StagedCommentsDoc } from './documents.js';
 import { messageAnswer, questionRefusal } from './questions.js';
@@ -119,11 +119,13 @@ export async function unstageComments(harness: Harness, ids: readonly string[]):
   }, BACKGROUND_CONTEXT);
 }
 
-/** The staged comments `ids` names, in staging order; each must still be staged. */
-export async function stagedComments(harness: Harness, ids: readonly string[]): Promise<StagedComment[]> {
+/** The staged comments a message carries (`carried`), in staging order, each with the text the message names for it; each
+ * must still be staged. */
+export async function stagedComments(harness: Harness, carried: readonly (string | CarriedComment)[]): Promise<StagedComment[]> {
   const items = (await harness.snapshot(StagedCommentsDoc, BACKGROUND_CONTEXT))?.items ?? [];
-  const found = items.filter(item => ids.includes(item.id));
-  if (found.length !== new Set(ids).size) throw new Error('A comment in this message is no longer staged');
+  const named = new Map(carried.map(each => typeof each === 'string' ? [each, null] : [each.id, each.note]));
+  const found = items.filter(item => named.has(item.id)).map(item => ({ ...item, note: named.get(item.id) ?? item.note }));
+  if (found.length !== named.size) throw new Error('A comment in this message is no longer staged');
   return found;
 }
 

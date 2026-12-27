@@ -210,7 +210,7 @@ export function reviewCloudProcedures(env: Env, userId: string, deviceId: string
       const commits = new Map(projectRepositories(place.source.project).flatMap(({ id, url }): [string, string][] => { const name = url && githubRepositoryOf(url), commit = looked[id]; return name && commit ? [[name.toLowerCase(), commit]] : []; }));
       const linked = await acrossRelease(() => accountObject(env.PROJECT_AUTOMATIONS, `${userId}:${place.projectId}`).workspacePullRequests(place.projectId, input.workspaceId));
       const pulls = linked.flatMap(({ repository, number }) => { const commit = commits.get(repository.toLowerCase()); return commit ? [{ repository, number, commit }] : []; });
-      return ok({ line: pulls.length ? reviewLine(input.decision, await acrossRelease(() => accountObject(env.GITHUB_APP, userId).reviewAsPerson(viewer.principalId, pulls, input.decision, note))) : null });
+      return ok({ line: pulls.length ? reviewLine(input.decision, await acrossRelease(() => accountObject(env.GITHUB_APP, userId).reviewAsPerson(viewer.principalId, place.projectId, pulls, input.decision, note))) : null });
     } catch (error) { return err(error instanceof ReviewWorkspaceMissing ? errors.WorkspaceNotFound({ workspaceId: input.workspaceId }) : errors.OperationFailed({ operation: 'review it on GitHub', message: message(error) })); }
   });
   const since = server.implement(sinceWorkspaceReviewContract).handler(async ({ input, errors }) => {

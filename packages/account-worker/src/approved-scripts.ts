@@ -6,7 +6,7 @@ import {
   ApprovedScriptViewSchema, ScriptForwardSchema, ScriptManifestSchema, ScriptRunViewSchema, SCRIPT_RUN_STATES, SCRIPT_SCOPES, SCRIPT_VERSION_STATES, resolveByName,
   revokeRefusal, scopeChangeRefusal, scopeOfView, scopePhrase, scopeRoleRefusal, scriptOfView, widerScope,
   type ApprovedScriptView, type ScriptDecider, type ScriptManifest, type ScriptResolution, type ScriptRunContext, type ScriptRunView, type ScriptScope,
-  type ScriptPrompt, type ScriptScopeKind, type ScriptVersionView,
+  type ScriptPrompt, type ScriptScopeKind, type ScriptUnlock, type ScriptVersionView,
 } from '@gitspace/protocol/approved-scripts';
 import { filesNamed, type ScriptFileContent } from '@gitspace/protocol/script-files';
 import { z } from 'zod';
@@ -19,7 +19,7 @@ interface VersionRow extends Record<string, SqlStorageValue> {
   script_id: string; n: number; content_hash: string; version_hash: string; body: string; manifest_json: string; state: string;
   requested_scope: string; submitted_by: string; submitted_via: string | null; project_id: string; workspace_id: string | null;
   conversation_id: string | null; submitted_at: number; forwarded_to_json: string | null; decided_by: string | null;
-  decided_at: number | null; note: string | null; confirmed_with: string | null; files_saved_at: number | null;
+  decided_at: number | null; note: string | null; confirmed_with: string | null; files_saved_at: number | null; unlocks_json: string | null;
 }
 interface RunRow extends Record<string, SqlStorageValue> {
   id: string; script_id: string; n: number; content_hash: string; project_id: string; workspace_id: string; attempt_id: string;
@@ -40,6 +40,8 @@ export interface ScriptPromptRecord {
   readonly script: string;
   readonly step: number;
   readonly prompt: ScriptPrompt;
+  /** The logins the run's version unlocks, by name. */
+  readonly unlocks: readonly string[];
   readonly requestId: string;
   readonly token: string;
   readonly state: typeof SCRIPT_PROMPT_STATES[number];
@@ -65,7 +67,12 @@ export interface ScriptSecretUse {
 export type ScriptSecretRefusal = (version: ScriptSecretUse) => string | null;
 
 function secretUse(version: VersionRow): ScriptSecretUse {
-  return { secrets: ScriptManifestSchema.parse(JSON.parse(version.manifest_json)).secrets, projectId: version.project_id, workspaceId: version.workspace_id, submittedBy: version.submitted_by };
+  return { secrets: manifestOf(version).secrets, projectId: version.project_id, workspaceId: version.workspace_id, submittedBy: version.submitted_by };
+}
+/** A version's manifest. The logins it unlocks are kept beside `manifest_json`, whose schema in the release before this
+ * refuses a field it doesn't know. */
+function manifestOf(version: VersionRow): ScriptManifest {
+  return ScriptManifestSchema.parse({ ...JSON.parse(version.manifest_json), ...(version.unlocks_json === null ? {} : { unlocks: JSON.parse(version.unlocks_json) }) });
 }
 
 /** A file a version runs, as kept with it: what it holds is in `approved_script_file_texts`, by `hash`. */
@@ -154,6 +161,8 @@ export class ScriptLibrary {
       CREATE TABLE IF NOT EXISTS approved_script_file_opens(script_id TEXT NOT NULL, path TEXT NOT NULL, hash TEXT NOT NULL, principal_id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(script_id, path, hash, principal_id));
     `);
     if (!storage.sql.exec<{ name: string }>('PRAGMA table_info(approved_script_versions)').toArray().some((column) => column.name === 'files_saved_at')) storage.sql.exec('ALTER TABLE approved_script_versions ADD COLUMN files_saved_at INTEGER');
+    if (!storage.sql.exec<{ name: string }>('PRAGMA table_info(approved_script_versions)').toArray().some((column) => column.name === 'unlocks_json')) storage.sql.exec('ALTER TABLE approved_script_versions ADD COLUMN unlocks_json TEXT');
+    if (!storage.sql.exec<{ name: string }>('PRAGMA table_info(approved_script_prompts)').toArray().some((column) => column.name === 'opened_by')) storage.sql.exec('ALTER TABLE approved_script_prompts ADD COLUMN opened_by TEXT');
   }
 
   /** One script with its versions, newest first; null when there is none by that id. */
@@ -254,8 +263,8 @@ export class ScriptLibrary {
       if (run === undefined || run.attempt_id !== input.attemptId || run.project_id !== input.projectId || run.workspace_id !== input.workspaceId) throw new Error('This command was not sent as that approved script run');
       const script = this.requireScript(run.script_id);
       if (run.state !== 'running' && run.state !== 'paused') throw new Error(`${script.name}’s run ${run.id} is ${run.state}`);
-      const manifest = ScriptManifestSchema.parse(JSON.parse(this.requireVersion(script, run.n).manifest_json));
-      if (!manifest.prompts.some((prompt) => prompt.name === input.name)) throw new Error(`${input.name} is not a prompt ${script.name} v${run.n} declares`);
+      const { prompts } = manifestOf(this.requireVersion(script, run.n));
+      if (!prompts.some((prompt) => prompt.name === input.name)) throw new Error(`${input.name} is not a prompt ${script.name} v${run.n} declares`);
       this.storage.sql.exec(`
         INSERT INTO approved_script_prompts(run_id, step, name, state, token, request_id, asked_at) VALUES (?, ?, ?, 'open', ?, ?, ?)
         ON CONFLICT(run_id, step) DO NOTHING
@@ -273,10 +282,11 @@ export class ScriptLibrary {
     if (row === undefined) return null;
     const run = this.storage.sql.exec<RunRow>('SELECT * FROM approved_script_runs WHERE id = ?', runId).one();
     const script = this.requireScript(run.script_id);
-    const prompt = ScriptManifestSchema.parse(JSON.parse(this.requireVersion(script, run.n).manifest_json)).prompts.find((entry) => entry.name === row.name);
+    const { prompts, unlocks = [] } = manifestOf(this.requireVersion(script, run.n));
+    const prompt = prompts.find((entry) => entry.name === row.name);
     if (prompt === undefined) throw new Error(`${row.name} is not a prompt ${script.name} v${run.n} declares`);
     return {
-      run: this.runView(run), script: script.name, step: row.step, prompt, requestId: row.request_id, token: row.token,
+      run: this.runView(run), script: script.name, step: row.step, prompt, unlocks: unlocks.map(({ name }) => name), requestId: row.request_id, token: row.token,
       state: z.enum(SCRIPT_PROMPT_STATES).parse(row.state), askedAt: row.asked_at, answeredBy: row.answered_by, reason: row.reason,
     };
   }
@@ -315,7 +325,7 @@ export class ScriptLibrary {
    * sent as `attemptId` to this project's workspace and is running; its script isn't revoked and its version is still
    * approved with the content hash the run was sent; a personal script is `principalId`'s own while they hold the
    * workspace (Q-V2), a project script this project's (Q-V11). Throws naming the first that fails. */
-  runVersion(input: { readonly runId: string; readonly attemptId: string; readonly projectId: string; readonly workspaceId: string; readonly principalId: string | null; readonly holding: boolean }): { readonly name: string; readonly n: number; readonly secrets: readonly string[] } {
+  runVersion(input: { readonly runId: string; readonly attemptId: string; readonly projectId: string; readonly workspaceId: string; readonly principalId: string | null; readonly holding: boolean }): { readonly name: string; readonly n: number; readonly secrets: readonly string[]; readonly unlocks: readonly ScriptUnlock[] } {
     const run = this.storage.sql.exec<RunRow>('SELECT * FROM approved_script_runs WHERE id = ?', input.runId).toArray()[0];
     if (run === undefined || run.attempt_id !== input.attemptId || run.project_id !== input.projectId || run.workspace_id !== input.workspaceId) throw new Error('This command was not sent as that approved script run');
     const script = this.requireScript(run.script_id);
@@ -326,7 +336,19 @@ export class ScriptLibrary {
     if (version.content_hash !== run.content_hash) throw new Error(`${script.name} v${version.n} changed since the run was sent`);
     if (script.scope === 'personal' && (script.scope_id !== input.principalId || !input.holding)) throw new Error(`${script.name} is a personal script: it runs only for its owner, while they hold the workspace`);
     if (script.scope === 'project' && script.scope_id !== run.project_id) throw new Error(`${script.name} is another project’s script`);
-    return { name: script.name, n: version.n, secrets: ScriptManifestSchema.parse(JSON.parse(version.manifest_json)).secrets };
+    const { secrets, unlocks = [] } = manifestOf(version);
+    return { name: script.name, n: version.n, secrets, unlocks };
+  }
+
+  /** Whether `principalId` themselves did something in run `runId`: answered a prompt of it, or opened a link prompt's page
+   * whose command then finished. */
+  answeredIn(runId: string, principalId: string): boolean {
+    return this.storage.sql.exec("SELECT 1 FROM approved_script_prompts WHERE run_id = ? AND ((state = 'answered' AND answered_by = ?) OR (state = 'done' AND opened_by = ?))", runId, principalId, principalId).toArray().length > 0;
+  }
+
+  /** `principalId` opened the page of step `step` of run `runId` while it was open. */
+  promptOpened(runId: string, step: number, principalId: string): void {
+    this.storage.sql.exec("UPDATE approved_script_prompts SET opened_by = ? WHERE run_id = ? AND step = ? AND state = 'open'", principalId, runId, step);
   }
 
   /** Saves a submitted version as pending in its requested scope's script (a personal one is the submitter's own):
@@ -348,11 +370,12 @@ export class ScriptLibrary {
       const newest = this.versionRows(scriptId)[0];
       const n = newest?.state === 'pending' ? newest.n : (newest?.n ?? 0) + 1;
       this.storage.sql.exec('DELETE FROM approved_script_versions WHERE script_id = ? AND n = ?', scriptId, n);
+      const { unlocks, ...manifest } = input.manifest;
       this.storage.sql.exec(`
-        INSERT INTO approved_script_versions(script_id, n, content_hash, version_hash, body, manifest_json, state, requested_scope, submitted_by,
+        INSERT INTO approved_script_versions(script_id, n, content_hash, version_hash, body, manifest_json, unlocks_json, state, requested_scope, submitted_by,
           submitted_via, project_id, workspace_id, conversation_id, submitted_at, files_saved_at)
-        VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)
-      `, scriptId, n, input.contentHash, input.versionHash, input.body, JSON.stringify(input.manifest), input.scope, input.submittedBy,
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)
+      `, scriptId, n, input.contentHash, input.versionHash, input.body, JSON.stringify(manifest), unlocks === undefined ? null : JSON.stringify(unlocks), input.scope, input.submittedBy,
       input.submittedVia, input.projectId, input.workspaceId, input.conversationId, now, input.files === null ? null : now);
       this.keepFiles(scriptId, n, input.files ?? []);
       return { scriptId, n, state: 'pending' };
@@ -397,9 +420,9 @@ export class ScriptLibrary {
         target = other ?? this.insertScript({ name: script.name, description: script.description, scope: input.scope, scopeId, createdBy: input.decider.principalId, now });
         n = (this.versionRows(target.id)[0]?.n ?? 0) + 1;
         this.storage.sql.exec(`
-          INSERT INTO approved_script_versions(script_id, n, content_hash, version_hash, body, manifest_json, state, requested_scope, submitted_by,
+          INSERT INTO approved_script_versions(script_id, n, content_hash, version_hash, body, manifest_json, unlocks_json, state, requested_scope, submitted_by,
             submitted_via, project_id, workspace_id, conversation_id, submitted_at, forwarded_to_json, files_saved_at)
-          SELECT ?, ?, content_hash, version_hash, body, manifest_json, 'pending', ?, submitted_by, submitted_via, project_id, workspace_id,
+          SELECT ?, ?, content_hash, version_hash, body, manifest_json, unlocks_json, 'pending', ?, submitted_by, submitted_via, project_id, workspace_id,
             conversation_id, submitted_at, forwarded_to_json, files_saved_at FROM approved_script_versions WHERE script_id = ? AND n = ?
         `, target.id, n, input.scope, script.id, version.n);
         this.storage.sql.exec('INSERT OR REPLACE INTO approved_script_files(script_id, n, path, hash, bytes) SELECT ?, ?, path, hash, bytes FROM approved_script_files WHERE script_id = ? AND n = ?', target.id, n, script.id, version.n);
@@ -517,10 +540,10 @@ export class ScriptLibrary {
       if (same !== undefined) throw new Error(`${script.name} is already approved as v${same.n}`);
       const n = newest.state === 'pending' ? newest.n : newest.n + 1;
       this.storage.sql.exec(`
-        INSERT OR REPLACE INTO approved_script_versions(script_id, n, content_hash, version_hash, body, manifest_json, state, requested_scope, submitted_by,
+        INSERT OR REPLACE INTO approved_script_versions(script_id, n, content_hash, version_hash, body, manifest_json, unlocks_json, state, requested_scope, submitted_by,
           submitted_via, project_id, workspace_id, conversation_id, submitted_at, files_saved_at)
-        VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, NULL, ?, ?, ?, ?, ?)
-      `, script.id, n, input.contentHash, input.versionHash, input.body, newest.manifest_json, script.scope, input.decider.principalId,
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, NULL, ?, ?, ?, ?, ?)
+      `, script.id, n, input.contentHash, input.versionHash, input.body, newest.manifest_json, newest.unlocks_json, script.scope, input.decider.principalId,
       newest.project_id, newest.workspace_id, newest.conversation_id, now, newest.files_saved_at);
       // It runs the files its version did: an edit that names another is refused before this.
       if (n !== newest.n) this.storage.sql.exec('INSERT OR REPLACE INTO approved_script_files(script_id, n, path, hash, bytes) SELECT script_id, ?, path, hash, bytes FROM approved_script_files WHERE script_id = ? AND n = ?', n, script.id, newest.n);
@@ -576,7 +599,7 @@ export class ScriptLibrary {
   /** Why `principalId` may not approve `version` yet: a file it runs that they haven't opened, or files nobody can. */
   private unreadRefusal(script: ScriptRow, version: VersionRow, principalId: string): string | null {
     if (version.files_saved_at === null) {
-      const [file] = filesNamed(version.body, ScriptManifestSchema.parse(JSON.parse(version.manifest_json)).inputs);
+      const [file] = filesNamed(version.body, manifestOf(version).inputs);
       return file === undefined ? null : `${script.name} v${version.n} runs ${file}, and was submitted before GitSpace kept the files a script runs, so nobody can read it here: ask for changes, and the agent submits it again`;
     }
     const opened = new Set(this.opened(script.id, version.n, principalId));
@@ -669,7 +692,7 @@ export class ScriptLibrary {
       createdAt: new Date(row.created_at).toISOString(), revokedAt: iso(row.revoked_at), revokedBy: row.revoked_by, revokeReason: row.revoke_reason,
       versions: this.versionRows(row.id).map((version): ScriptVersionView => ({
         n: version.n, state: stateSchema.parse(version.state), contentHash: version.content_hash, versionHash: version.version_hash, body: version.body,
-        manifest: ScriptManifestSchema.parse(JSON.parse(version.manifest_json)), requestedScope: scopeSchema.parse(version.requested_scope),
+        manifest: manifestOf(version), requestedScope: scopeSchema.parse(version.requested_scope),
         submittedBy: version.submitted_by, submittedVia: version.submitted_via, projectId: version.project_id, workspaceId: version.workspace_id,
         conversationId: version.conversation_id, submittedAt: new Date(version.submitted_at).toISOString(),
         forwardedTo: forwardsSchema.parse(JSON.parse(version.forwarded_to_json ?? '[]')), decidedBy: version.decided_by, decidedAt: iso(version.decided_at), note: version.note,

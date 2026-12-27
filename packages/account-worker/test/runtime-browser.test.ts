@@ -735,12 +735,14 @@ test('a comment thread: you start one and reply from the Browser tab, the main a
   expect(all.map(({ thread }) => [thread.root.resolved?.by, thread.replies.map(reply => [reply.by, reply.parentId, reply.anchor])])).toEqual([['agent', [[{ kind: 'agent', conversation: 'main' }, threadId, null], [{ kind: 'person', name: 'Brad', guest: false, principalId: 'account' }, threadId, null]]]]);
   // You reopen it.
   expect((await write({ op: 'resolve', threadId, reopen: true })).root.resolved).toBeNull();
-  // The main conversation heard your comment and your reply, once each; not the agent's reply or the resolves.
+  // The main conversation heard your comment and your reply, once each and as your words; not the agent's reply or the
+  // resolves.
+  const words = [{ author: 'account', how: 'commented' }];
   expect(f.browserEvents).toEqual([
     { kind: 'page-comment', requestId: `page-comment:${threadId}`, sender: { id: threadId, name: 'Brad' }, payload: { threadId, commentId: threadId, reply: false, page, by: 'Brad', guest: false, source },
-      text: expect.stringContaining(`Brad commented on "Pricing" (https://example.com/pricing#plans), in the user’s Chrome, on button “Buy”: "This price is wrong"\nThread ${threadId}.`) },
+      text: expect.stringContaining(`Brad commented on "Pricing" (https://example.com/pricing#plans), in the user’s Chrome, on button “Buy”: "This price is wrong"\nThread ${threadId}.`), words },
     { kind: 'page-comment', requestId: `page-comment:${all[0]?.thread.replies[1]?.id}`, sender: { id: threadId, name: 'Brad' }, payload: expect.objectContaining({ threadId, reply: true }),
-      text: expect.stringContaining(`Brad replied in comment thread ${threadId} on "Pricing"`) },
+      text: expect.stringContaining(`Brad replied in comment thread ${threadId} on "Pricing"`), words },
   ]);
   // The relay heard every change, the repeated resolve excepted.
   expect(f.relayed.map(thread => [thread.replies.length, thread.root.resolved === null])).toEqual([[0, true], [1, true], [2, true], [2, false], [2, true]]);

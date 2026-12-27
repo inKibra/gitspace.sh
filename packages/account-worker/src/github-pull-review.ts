@@ -16,33 +16,33 @@ const ReviewsSchema = z.array(z.object({ user: z.object({ login: z.string() }).n
 const REVIEWS_PAGE = 100;
 
 /** The person's last word on the pull request, if it is of `commit`. */
-async function lastReview(token: GitHubPersonToken, { repository, number, commit }: ReviewedPull): Promise<z.infer<typeof ReviewsSchema>[number] | undefined> {
+async function lastReview(token: GitHubPersonToken, at: string, commit: string): Promise<z.infer<typeof ReviewsSchema>[number] | undefined> {
   let last: z.infer<typeof ReviewsSchema>[number] | undefined;
   for (let page = 1; ; page++) {
-    const reviews = await githubRequest(`/repos/${repository}/pulls/${number}/reviews?per_page=${REVIEWS_PAGE}&page=${page}`, { token: token.token, schema: ReviewsSchema });
+    const reviews = await githubRequest(`${at}/reviews?per_page=${REVIEWS_PAGE}&page=${page}`, { token: token.token, schema: ReviewsSchema });
     last = reviews.findLast(({ user, state }) => user?.login.toLowerCase() === token.login.toLowerCase() && (state === 'APPROVED' || state === 'CHANGES_REQUESTED' || state === 'DISMISSED')) ?? last;
     if (reviews.length < REVIEWS_PAGE) return last?.commit_id === commit ? last : undefined;
   }
 }
 
-async function reviewWith(token: GitHubPersonToken, pull: ReviewedPull, decision: ReviewDecision, note: string | null): Promise<PullReviewOutcome['outcome']> {
-  const { repository, number, commit } = pull, found = await githubRequest(`/repos/${repository}/pulls/${number}`, { token: token.token, schema: PullSchema });
+async function reviewWith(token: GitHubPersonToken, at: string, commit: string, decision: ReviewDecision, note: string | null): Promise<PullReviewOutcome['outcome']> {
+  const found = await githubRequest(at, { token: token.token, schema: PullSchema });
   if (found.state !== 'open') return 'closed';
   if (found.user?.login.toLowerCase() === token.login.toLowerCase()) return 'own';
   if (found.head.sha !== commit) return 'moved';
-  const last = await lastReview(token, pull), said = decision === 'lgtm' ? 'APPROVED' : 'CHANGES_REQUESTED', body = note ?? '';
+  const last = await lastReview(token, at, commit), said = decision === 'lgtm' ? 'APPROVED' : 'CHANGES_REQUESTED', body = note ?? '';
   // Sent again after an answer was lost, or said twice: once on GitHub is enough.
   if (last?.state === said && (last.body ?? '') === body) return 'reviewed';
-  await githubRequest(`/repos/${repository}/pulls/${number}/reviews`, { method: 'POST', token: token.token, body: { commit_id: commit, event: decision === 'lgtm' ? 'APPROVE' : 'REQUEST_CHANGES', body }, schema: z.object({ id: z.number() }) });
+  await githubRequest(`${at}/reviews`, { method: 'POST', token: token.token, body: { commit_id: commit, event: decision === 'lgtm' ? 'APPROVE' : 'REQUEST_CHANGES', body }, schema: z.object({ id: z.number() }) });
   return 'reviewed';
 }
 
-/** Reviews one pull request with the first of the person's `tokens` that may. One the App isn't installed for, or that
+/** Reviews one pull request of the repository `address` with the first of the person's `tokens` that may. One the App isn't installed for, or that
  * names other repositories, is refused by GitHub, and the next is tried. */
-export async function reviewPull(tokens: readonly GitHubPersonToken[], pull: ReviewedPull, decision: ReviewDecision, note: string | null): Promise<PullReviewOutcome> {
+export async function reviewPull(tokens: readonly GitHubPersonToken[], address: string, pull: ReviewedPull, decision: ReviewDecision, note: string | null): Promise<PullReviewOutcome> {
   let problem: string | null = null;
   for (const token of tokens) {
-    try { return { number: pull.number, outcome: await reviewWith(token, pull, decision, note), problem: null }; }
+    try { return { number: pull.number, outcome: await reviewWith(token, `${address}/pulls/${pull.number}`, pull.commit, decision, note), problem: null }; }
     catch (error) {
       problem = error instanceof Error ? error.message : String(error);
       if (!(error instanceof GitHubApiError) || ![401, 403, 404].includes(error.status)) break;

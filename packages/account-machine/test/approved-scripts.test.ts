@@ -11,7 +11,7 @@ import { scriptFileHash } from '@gitspace/protocol/script-files';
 import { RuntimeAttachmentSchema, RuntimeToolDispatchSchema, type RuntimeScriptInput } from '@gitspace/protocol-runtime';
 import { daemonClientForProject } from '@gitspace/supervisor';
 import { ScriptInputInbox, scriptPromptInput, serveScriptInput, SCRIPT_SHIM_REFUSAL, type ScriptPromptEvent } from '../src/approved-scripts.js';
-import { machineOperationalTools } from '../src/runtime-operations.js';
+import { machineOperationalTools, type CommandSignIns } from '../src/runtime-operations.js';
 import { CommitHooks } from '../src/commit-attribution.js';
 
 function git(cwd: string, ...args: string[]): void {
@@ -28,8 +28,8 @@ type Answering = (event: ScriptPromptEvent) => RuntimeScriptInput['answer'] | nu
  * whose prompts are told to the fake account (`runtime.script.prompt`'s input in `sent`; `reported`, tokens left out)
  * and answered by `answering` through `/runtime/script-input` as the relay carries it (each push's status in `pushes`),
  * and `send(tool, attemptId, args)` dispatching one operation to it. A step waits `ttlMs` for its answer. With
- * `refusal`, the account refuses every ask with it. */
-async function machine(secrets: Record<string, string>, answering: Answering = () => null, ttlMs = 30_000, refusal: string | null = null) {
+ * `refusal`, the account refuses every ask with it; `signIns`: how sign-ins get their own cards. */
+async function machine(secrets: Record<string, string>, answering: Answering = () => null, ttlMs = 30_000, refusal: string | null = null, signIns?: CommandSignIns) {
   const root = mkdtempSync(join(tmpdir(), 'approved-script-'));
   const repo = join(root, 'repo');
   git(root, 'init', '-q', '-b', 'main', repo);
@@ -37,6 +37,8 @@ async function machine(secrets: Record<string, string>, answering: Answering = (
   const pulled: string[] = [];
   const reported: object[] = [];
   const sent: object[] = [];
+  const unlocked: object[] = [];
+  let unlockRefused: string | null = null;
   const pushes: number[] = [];
   const inbox = new ScriptInputInbox();
   const push = async (body: object) => {
@@ -47,9 +49,17 @@ async function machine(secrets: Record<string, string>, answering: Answering = (
   const hooks = await CommitHooks.install(join(root, 'commit-hooks'));
   const operations = machineOperationalTools({
     get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision: async () => null, get mcp() { return unexpected(); },
-    get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get github() { return unexpected(); }, get shells() { return unexpected(); }, commitHooks: hooks,
+    get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get github() { return unexpected(); }, get shells() { return unexpected(); }, commitHooks: hooks, signIns,
     // The account's answer for the run's attempt.
     async scriptSecrets(attachment, attemptId) { pulled.push(`${attachment.attachmentId}:${attachment.generation}:${attemptId}`); return secrets; },
+    // The account keeps a login; `redacted`: its values are blacked out here by the time it does.
+    async scriptUnlock(_attachment, attemptId, login) {
+      if (unlockRefused !== null) throw new Error(unlockRefused);
+      const printed = await operations.bash?.(RuntimeToolDispatchSchema.parse({ version: 1, projectId: 'project', workspaceId: 'workspace', machineId: 'machine', attachmentId: 'cache', generation: 1, conversationId: 'conversation', conversationKind: 'main', taskId: 't', requestId: `${attemptId}-check`, attemptId: `${attemptId}-check`, tool: 'bash', args: { command: `echo ${Object.values(login.values).join(' ')}` }, deadlineAt: new Date(Date.now() + 30_000).toISOString(), replay: 'unsafe' }), local, new AbortController().signal);
+      const shown = printed?.map((part) => part.type === 'text' ? part.text : '').join('') ?? '';
+      unlocked.push({ attemptId, ...login, redacted: !Object.values(login.values).some((value) => shown.includes(value)) });
+      return { person: 'Maya', expiresAt: login.expiresAt };
+    },
     scriptPrompts: {
       inbox, ttlMs,
       async report(attachment, attemptId, event) {
@@ -83,12 +93,47 @@ async function machine(secrets: Record<string, string>, answering: Answering = (
     chmodSync(hooks.directory, 0o755);
     rmSync(root, { recursive: true, force: true });
   };
-  return { repo, pulled, reported, sent, pushes, send, close };
+  return { repo, pulled, reported, sent, pushes, unlocked, refuseUnlock: (why: string) => { unlockRefused = why; }, send, close };
 }
 
 const run = async (body: string, inputs: Record<string, string> = {}, contentHash?: string, prompts?: ReadonlyArray<{ name: string; kind: string }>) => ({
   runId: 'run-1', scriptId: 'script-1', name: 'seed-staging-db', n: 2, contentHash: contentHash ?? await scriptContentHash(body), body, inputs, cwd: 'sub', ...(prompts === undefined ? {} : { prompts }),
 });
+
+const AWS = { name: 'AWS', variables: ['AWS_ACCESS_KEY_ID', 'AWS_SESSION_TOKEN'], until: 'AWS_CREDENTIAL_EXPIRATION' };
+test('a long-term key and the code from a phone become a login, as the setup skill writes it; the key and the code reach nothing else', async () => {
+  const m = await machine({ AWS_KEY_ID: 'made-up-key-id', AWS_KEY_SECRET: 'made-up-key-secret' }, () => ({ value: '123456' }));
+  try {
+    // `aws` stands for the AWS CLI: it answers only that key with that code.
+    const body = `aws() { [ "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY:$6" = 'made-up-key-id:made-up-key-secret:123456' ] && printf 'made-up-session-id\\tmade/up+secret=\\tmade-up/token==\\t2099-01-01T00:00:00+00:00\\n'; }
+export AWS_ACCESS_KEY_ID="$AWS_KEY_ID" AWS_SECRET_ACCESS_KEY="$AWS_KEY_SECRET"
+aws sts get-session-token --serial-number made-up-device --token-code "$(gitspace prompt AWS_CODE)" --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken,Expiration]' --output text | awk -F'\\t' '{print "AWS_ACCESS_KEY_ID="$1"\\nAWS_SECRET_ACCESS_KEY="$2"\\nAWS_SESSION_TOKEN="$3"\\nAWS_CREDENTIAL_EXPIRATION="$4}' | gitspace unlock AWS`;
+    const output = await m.send('script', 'attempt-aws', { ...await run(body, {}, undefined, [{ name: 'AWS_CODE', kind: 'code' }]), unlocks: [{ ...AWS, variables: ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN'] }] });
+    expect(output).toMatch(/^Ran .*\nExit code: 0\nAWS is unlocked for Maya until \S+ \S+\s*$/u);
+    expect(m.unlocked).toMatchObject([{ values: { AWS_ACCESS_KEY_ID: 'made-up-session-id', AWS_SECRET_ACCESS_KEY: 'made/up+secret=', AWS_SESSION_TOKEN: 'made-up/token==' }, expiresAt: '2099-01-01T00:00:00.000Z', redacted: true }]);
+  } finally { await m.close(); }
+}, 30_000);
+
+test('a login piped into gitspace unlock goes to the account with its declared variables only, is redacted before that, and no value reaches the run’s output; what is not declared, missing or without an end is refused by name', async () => {
+  const token = `token-${randomUUID()}`, key = `key-${randomUUID()}`, ends = new Date(Date.now() + 3_600_000).toISOString();
+  const m = await machine({});
+  try {
+    const script = async (body: string) => ({ ...await run(body), unlocks: [AWS] });
+    const lines = `printf '%s\\n' "export AWS_ACCESS_KEY_ID=${key}" 'AWS_SESSION_TOKEN="${token}"' 'AWS_REGION=eu-west-1' 'AWS_CREDENTIAL_EXPIRATION=${ends}'`;
+    const output = await m.send('script', 'attempt-unlock', await script(`${lines} | gitspace unlock AWS\necho "again ${token} ${key}"`));
+    expect(m.unlocked).toEqual([{ attemptId: 'attempt-unlock', name: 'AWS', values: { AWS_ACCESS_KEY_ID: key, AWS_SESSION_TOKEN: token }, expiresAt: ends, redacted: true }]);
+    expect(output).toMatch(/AWS is unlocked for Maya until \d\d:\d\d \S+\nagain \[redacted\] \[redacted\]/u);
+    // Another command of this machine that prints it has it redacted too.
+    expect(await m.send('bash', 'attempt-print', { command: `echo ${token}` })).not.toContain(token);
+    const refused = async (attemptId: string, body: string) => (await m.send('script', attemptId, await script(`${body}; echo "exit $?"`)));
+    expect(await refused('attempt-other', 'echo CLOUDFLARE_API_TOKEN=made-up-token | gitspace unlock CLOUDFLARE')).toContain('seed-staging-db v2 doesn’t say it unlocks CLOUDFLARE, so GitSpace won’t\nexit 2');
+    expect(await refused('attempt-half', `echo 'AWS_ACCESS_KEY_ID=${key}' | gitspace unlock AWS`)).toContain('AWS isn’t unlocked: what was piped into gitspace unlock has no AWS_SESSION_TOKEN, AWS_CREDENTIAL_EXPIRATION\nexit 2');
+    expect(await refused('attempt-end', `printf '%s\\n' AWS_ACCESS_KEY_ID=${key} AWS_SESSION_TOKEN=${token} AWS_CREDENTIAL_EXPIRATION=tomorrow | gitspace unlock AWS`)).toContain('AWS isn’t unlocked: AWS_CREDENTIAL_EXPIRATION isn’t a time GitSpace can read\nexit 2');
+    m.refuseUnlock('AWS isn’t unlocked: Maya answered nothing in this run, and only their own answer unlocks it');
+    expect(await refused('attempt-refused', `${lines} | gitspace unlock AWS`)).toContain('gitspace: AWS isn’t unlocked: Maya answered nothing in this run, and only their own answer unlocks it\nexit 1');
+    expect(m.unlocked).toHaveLength(1);
+  } finally { await m.close(); }
+}, 30_000);
 
 test('a run gets its secrets and inputs in its own process only, in the session’s directory, from a run directory outside the working copy, its output redacted', async () => {
   const value = `value-${randomUUID()}`;
@@ -177,6 +222,25 @@ test('a link prompt asks with the page and code its command printed, and finishe
     expect(output).toContain('link-exit=0');
     expect(m.reported).toEqual([{ event: 'ask', step: 0, name: 'LOGIN', link: { url: 'https://example.test/device', code: 'ABCD-1234' } }, { event: 'done', step: 0 }]);
   } finally { await m.close(); }
+}, 30_000);
+
+test('a link prompt asks nobody for a sign-in whose own card stands, and still waits for the command; without one it asks', async () => {
+  const link = 'https://login.example/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A8976%2Fcallback&state=s';
+  for (const stands of [true, false]) {
+    const asked: string[] = [], scripts: string[][] = [], linkPrompts = new Set<string>();
+    const m = await machine({}, () => null, 30_000, null, {
+      delivered: new Set(), pass: () => ({}), ended: async () => [], linkPrompts,
+      async promptLink(_local, attemptId, url) { asked.push(`${attemptId} ${url}`); scripts.push([...linkPrompts]); return stands; },
+    });
+    try {
+      const output = await m.send('script', 'attempt-sign-in', await run(`{ echo "Open ${link}"; sleep 1; echo "over" >&2; } | gitspace prompt-link LOGIN; echo "link-exit=$?"`, {}, undefined, [{ name: 'LOGIN', kind: 'link' }]));
+      expect(output).toMatch(/over\nlink-exit=0/u);
+      expect(asked).toEqual([`attempt-sign-in ${link}`]);
+      expect(m.reported).toEqual(stands ? [] : [{ event: 'ask', step: 0, name: 'LOGIN', link: { url: link, code: null } }, { event: 'done', step: 0 }]);
+      // The run is known to ask for pages itself for as long as it runs.
+      expect([scripts, [...linkPrompts]]).toEqual([[['attempt-sign-in']], []]);
+    } finally { await m.close(); }
+  }
 }, 30_000);
 
 test('a declined prompt stops the run with why; an unanswered one reaches its deadline, is reported expired and stops the run', async () => {

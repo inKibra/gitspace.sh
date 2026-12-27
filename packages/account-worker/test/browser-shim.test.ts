@@ -158,27 +158,27 @@ describe('CdpBrowserShim', () => {
     await client.send('Target.setAutoAttach', { autoAttach: true, flatten: true });
     for (const method of ['Network.getCookies', 'Network.setCookie', 'Network.setCookies', 'Network.deleteCookies']) await expect(client.send(method, { urls: ['https://app--ws--test-srv.gssh.dev/'] }, 'session-1')).rejects.toThrow('cookies');
     browser.emit({ method: 'Network.requestWillBeSentExtraInfo', sessionId: 'session-1', params: {
-      requestId: 'request', headers: { Cookie: 'app=1; __Host-gitspace-service=secret-token; __Host-gitspace-service-state=state' },
-      associatedCookies: [{ blockedReasons: [], cookie: { name: '__Host-gitspace-service', value: 'secret-token', httpOnly: true } }, { blockedReasons: [], cookie: { name: 'app', value: '1' } }],
+      requestId: 'request', headers: { Cookie: 'app=1; __Host-gitspace-service=secret-token; __Host-gitspace-service-frame=secret-token; __Host-gitspace-service-state=state' },
+      associatedCookies: [{ blockedReasons: [], cookie: { name: '__Host-gitspace-service', value: 'secret-token', httpOnly: true } }, { blockedReasons: [], cookie: { name: '__Host-gitspace-service-frame', value: 'secret-token', httpOnly: true } }, { blockedReasons: [], cookie: { name: 'app', value: '1' } }],
     } });
     browser.emit({ method: 'Network.responseReceived', sessionId: 'session-1', params: { requestId: 'request', response: { requestHeadersText: 'GET / HTTP/1.1\r\nCookie: __Host-gitspace-service=secret-token\r\n\r\n' } } });
     expect(JSON.stringify(events)).not.toContain('secret-token');
     expect(events.at(-2)?.params).toMatchObject({
-      headers: { Cookie: 'app=1; __Host-gitspace-service=; __Host-gitspace-service-state=state' },
-      associatedCookies: [{ cookie: { name: '__Host-gitspace-service', value: '' } }, { cookie: { name: 'app', value: '1' } }],
+      headers: { Cookie: 'app=1; __Host-gitspace-service=; __Host-gitspace-service-frame=; __Host-gitspace-service-state=state' },
+      associatedCookies: [{ cookie: { name: '__Host-gitspace-service', value: '' } }, { cookie: { name: '__Host-gitspace-service-frame', value: '' } }, { cookie: { name: 'app', value: '1' } }],
     });
   });
 
   it('a client with site cookies (the agent’s storage steps) reads and sets a site’s cookies on its tab, never the service session cookie; every other client is refused them', async () => {
     const browser = fakeBrowser();
     const answer = browser.channel.send;
-    browser.channel.send = async (method, params = {}, sessionId) => method === 'Network.getCookies' ? { cookies: [{ name: '__Host-gitspace-service', value: 'secret-token' }, { name: 'app', value: '1' }] } : answer(method, params, sessionId);
+    browser.channel.send = async (method, params = {}, sessionId) => method === 'Network.getCookies' ? { cookies: [{ name: '__Host-gitspace-service', value: 'secret-token' }, { name: '__Host-gitspace-service-frame', value: 'secret-token' }, { name: 'app', value: '1' }] } : answer(method, params, sessionId);
     const shim = await CdpBrowserShim.open(browser.channel);
     const agent = shim.client(() => {}, { siteCookies: true }), script = shim.client(() => {});
     for (const client of [agent, script]) await client.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
     expect(await agent.send('Network.getCookies', { urls: ['https://app.example/'] }, 'session-1')).toEqual({ cookies: [{ name: 'app', value: '1' }] });
     await agent.send('Network.setCookie', { name: 'flag', value: 'on', url: 'https://app.example/' }, 'session-1');
-    await expect(agent.send('Network.deleteCookies', { name: '__Host-gitspace-service', url: 'https://app.example/' }, 'session-1')).rejects.toThrow('service session cookie');
+    for (const name of ['__Host-gitspace-service', '__Host-gitspace-service-frame']) await expect(agent.send('Network.deleteCookies', { name, url: 'https://app.example/' }, 'session-1')).rejects.toThrow('service session cookie');
     await expect(agent.send('Network.getAllCookies', {}, 'session-1')).rejects.toThrow('reaches the whole browser');
     await expect(script.send('Network.getCookies', { urls: ['https://app.example/'] }, 'session-2')).rejects.toThrow('reads or sets cookies');
   });

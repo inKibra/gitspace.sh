@@ -1,6 +1,6 @@
 // A workspace's review (`workspace.review.*`): a holder asks, people look and say what they think of that version, and
 // whose a file's change is stays with whoever held the handle when it was made. Read from the cloud copy alone: there is
-// no Review Guide and no GitHub here.
+// no Review Guide here, and GitHub only where somebody's word goes to their pull request.
 import { env, runInDurableObject } from 'cloudflare:test';
 import { ArtifactsCodeStore } from '@gitspace/runtime-workspace-do';
 import type { RepositoryDiffView } from '@gitspace/protocol/inspector-contract';
@@ -11,7 +11,11 @@ import { workspaceRepositories } from '@gitspace/protocol/workspace-repositories
 import { readInspectorContext } from '../src/account-inspector-data.js';
 import { cloudRepositoryTree, missingHistory, withCloudCheckout } from '../src/cloud-repository.js';
 import { index, workspaces } from './board-fixtures.js';
+import { http, HttpResponse } from 'msw';
 import { commentWindow, storedNotes } from './fixtures/notes.js';
+import { browser } from './fixtures/passkeys.js';
+import { network } from './network.js';
+import { actAs } from './principals.js';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -76,8 +80,8 @@ async function call<T>(from: TestClient, path: string, input: object): Promise<T
 }
 
 /** Riverbend's prices, changed by Maya, who holds the workspace: `commit` makes its newest commit. */
-async function reviewed() {
-  const theo = await client(['rpc.read', 'rpc.write', 'operator.decide']), { projectId } = await project(theo.principalId);
+async function reviewed(repositoryReference: string | null = null) {
+  const theo = await client(['rpc.read', 'rpc.write', 'operator.decide']), { projectId } = await project(theo.principalId, undefined, repositoryReference);
   const id = (await workspaces(projectId, ['prices']))('prices');
   const [maya, sam] = [await person(projectId, 'engineer'), await person(projectId, 'viewer')], code = repository();
   const files = { 'menu.ts': 'rye 4\nspelt 5\nwheat 3\n', 'oven.ts': 'degrees 230\n' }, start = code.commit(files);
@@ -383,4 +387,53 @@ it('asks nobody who left, and takes no word from a bot or from a client that may
   expect((await rpc(reader, 'workspace.review.mark', { workspaceId: id, version: 1, decision: 'lgtm', note: null })).status).toBe(403);
   await runInDurableObject(env.CREDENTIALS.getByName(env.ACCOUNT_ID), (_instance, state) => { state.storage.sql.exec("UPDATE principals SET kind='bot' WHERE principal_id=?", theo.principalId); });
   await expect(mark(theo, 1, 'lgtm')).rejects.toThrow('A bot can’t review');
+});
+
+it('says it on the pull request too, as the person and once, of the commits they looked at; what they said here stands', async () => {
+  const { projectId, id, maya, commit, files, ask, get, mark } = await reviewed('https://github.com/crumb-co/storefront.git');
+  const from = await browser(), sam: TestClient = { principalId: `p-sam-${crypto.randomUUID()}`, deviceId: from.deviceId, key: from.key };
+  await actAs(sam.deviceId, sam.principalId, 'member');
+  await index().putProjectMember({ projectId, principalId: sam.principalId, roleId: 'viewer', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+  const head = await commit({ ...files, 'menu.ts': 'rye 5\n' });
+  await ask(maya, sam);
+  const said = (caller: TestClient, decision: 'lgtm' | 'changes', note: string | null = null, version: number | null = 1) => call<{ line: string | null }>(caller, 'workspace.review.github', { workspaceId: id, version, decision, note }).then(({ line }) => line);
+  // Before a pull request there is nothing to tell.
+  expect(await said(sam, 'lgtm')).toBeNull();
+  await env.PROJECT_AUTOMATIONS.getByName(`${env.ACCOUNT_ID}:${projectId}`).link({ projectId, subject: { kind: 'pullRequest', number: 7 }, workspaceId: id, source: 'agent', detail: 'prices' });
+  expect(await said(sam, 'lgtm')).toBe('Connect GitHub under Settings › Profile, and your LGTM counts there too.');
+
+  const pull = { author: 'gitspace-crumb[bot]', sha: head, state: 'open' }, reviews: { by: string | null; commit_id: string; event: string; body: string }[] = [];
+  let refuses: number | null = null;
+  network.use(
+    http.get('https://api.github.com/user', () => HttpResponse.json({ id: 7, login: 'Sam-Reads' })),
+    http.get('https://api.github.com/repos/crumb-co/storefront/pulls/7', () => HttpResponse.json({ state: pull.state, user: { login: pull.author }, head: { sha: pull.sha } })),
+    http.get('https://api.github.com/repos/crumb-co/storefront/pulls/7/reviews', () => HttpResponse.json(reviews.map(({ commit_id, event, body }) => ({ user: { login: 'sam-reads' }, commit_id, body, state: event === 'APPROVE' ? 'APPROVED' : 'CHANGES_REQUESTED' })))),
+    http.post('https://api.github.com/repos/crumb-co/storefront/pulls/7/reviews', async ({ request }) => {
+      if (refuses !== null) return HttpResponse.json({ message: 'Resource not accessible by personal access token' }, { status: refuses });
+      reviews.push({ by: request.headers.get('authorization'), ...await request.json() as { commit_id: string; event: string; body: string } });
+      return HttpResponse.json({ id: reviews.length });
+    }),
+  );
+  const token = ['github', 'pat', crypto.randomUUID().replaceAll('-', '')].join('_');
+  await env.CREDENTIALS.getByName(env.ACCOUNT_ID).setGitHubPersonToken(sam.principalId, token);
+  await mark(sam, 1, 'lgtm');
+  expect(await said(sam, 'lgtm')).toBe('#7 is approved on GitHub too.');
+  expect(await said(sam, 'lgtm')).toBe('#7 is approved on GitHub too.');
+  expect(reviews).toEqual([{ by: `Bearer ${token}`, commit_id: head, event: 'APPROVE', body: '' }]);
+  // A holder looks at what is committed now, which has no version.
+  expect(await said(sam, 'changes', 'Spelt is missing.', null)).toBe('#7 needs changes on GitHub too.');
+  expect(reviews.at(-1)).toMatchObject({ commit_id: head, event: 'REQUEST_CHANGES', body: 'Spelt is missing.' });
+
+  refuses = 403;
+  expect(await said(sam, 'lgtm')).toBe('Your LGTM isn’t on #7 on GitHub: GitHub answered 403: Resource not accessible by personal access token');
+  pull.sha = 'f'.repeat(40);
+  expect(await said(sam, 'lgtm')).toBe('#7 has other commits on GitHub than you looked at, so your LGTM isn’t there.');
+  pull.author = 'sam-reads';
+  expect(await said(sam, 'lgtm')).toBe('#7 is your own on GitHub, where nobody reviews their own pull request.');
+  pull.state = 'closed';
+  expect(await said(sam, 'lgtm')).toBeNull();
+  // Only the person's own browser gives their word on GitHub, not a client that acts for them.
+  await expect(said(maya, 'lgtm')).rejects.toThrow('A review on GitHub is given in a signed-in GitSpace browser');
+  expect(reviews).toHaveLength(2);
+  expect((await get(sam)).people.find(({ principalId }) => principalId === sam.principalId)?.said).toMatchObject({ decision: 'lgtm', version: 1 });
 });

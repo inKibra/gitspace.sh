@@ -1,4 +1,4 @@
-import { stackTree, type RestackItem, type WorkspaceStatusColor } from '@gitspace/protocol-workspace';
+import { runsText, stackTree, type RestackItem, type WorkspaceStatusColor } from '@gitspace/protocol-workspace';
 import { sidebarWorkspaceSummary, type SidebarProject, type SidebarSpaceSummary, type SidebarWorkspace } from '../AppSidebar.js';
 import { PHASE_LABEL, PHASES, STATUS_COLOR, workspaceStatusColor, type WorkspaceView } from '../GitSpaceShell.js';
 import type { ProjectGraph } from './project-graph.js';
@@ -44,6 +44,12 @@ export function rowItem(workspace: SidebarWorkspace, graph: ProjectGraph | undef
     status: summary, workspace, summary, state: waitingOn ? 'waiting' : state, phase: workspace.definition?.phase ?? workspace.phase ?? null,
     handleHolders, mine, starred: starredIds?.has(workspace.id) ?? false, waitingOn,
   };
+}
+
+/** A row's and a card's line about the agent: what it left running, else its last words; null for an archived one. */
+export function agentLine(summary: SidebarSpaceSummary | undefined): string | null {
+  if (!summary || summary.closedAt) return null;
+  return summary.status?.runs ? runsText(summary.status.runs) : summary.preview ?? null;
 }
 
 export function relationsOf(item: RowItem): WorkspaceView['relations'] {

@@ -153,6 +153,15 @@ describe('auditSentence', () => {
     expect(recordedCall('machine.sleep', { machineId: 'studio' })).toEqual({ machineId: null, detail: {} });
   });
 
+  it('says which repository somebody confirmed for a project, and how they decided about one that waited', () => {
+    const said = (action: 'team.repositories.confirm' | 'team.repositories.decide' | 'project.withdrawRepositoryChange', input: object) =>
+      auditSentence(auditEntry('test:1', 0, { actor: 'theo', action, subject: null, projectId: 'crumb', detail: recordedCall(action, input)?.detail ?? {} }), names).text;
+    expect(said('team.repositories.confirm', { projectId: 'crumb', repository: 'crumbco/storefront', number: 7003 })).toBe('Confirmed crumbco/storefront as the repository in Crumb');
+    expect(said('team.repositories.decide', { projectId: 'crumb', changeId: 'c-1', accept: true, number: 7002 })).toBe('Accepted the repository that waited in Crumb');
+    expect(said('team.repositories.decide', { projectId: 'crumb', changeId: 'c-1', accept: false, number: null })).toBe('Declined the repository that waited in Crumb');
+    expect(said('project.withdrawRepositoryChange', { projectId: 'crumb', changeId: 'c-1' })).toBe('Put away a change of the repository in Crumb');
+  });
+
   it('files bots’ changes and sponsor approvals under the bot kind', () => {
     const actions: readonly AuditAction[] = ['bot.create', 'bot.update', 'bot.reassign', 'bot.block', 'bot.client-secret.create', 'bot.client-secret.rotate', 'bot.client-secret.slice', 'bot.signin.revoke', 'secret.sponsor.approve', 'secret.sponsor.deny'];
     for (const action of actions) {
