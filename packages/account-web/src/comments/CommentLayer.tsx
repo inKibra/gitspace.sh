@@ -16,7 +16,7 @@
 import type { TranscriptRow } from '@gitspace/blocks';
 import { blockReplies } from '@gitspace/protocol/gitspace-ui';
 import {
-  COMMENT_EXACT_MAX, COMMENT_QUOTE_MAX, CommentsDocumentSchema, commentExcerpt, findTextQuote, messageComments, momentLabel, textQuoteAt,
+  COMMENT_EXACT_MAX, COMMENT_LOOKUP_FILES, COMMENT_QUOTE_MAX, CommentsDocumentSchema, commentExcerpt, findTextQuote, messageComments, momentLabel, textQuoteAt,
   noteCommentId, type CommentAnchor, type CommentDocument, type CommentLookup, type CommentTarget, type OpenDocumentKind, type SentComment,
 } from '@gitspace/protocol-runtime/comments';
 import type { RuntimeSessionCommand, RuntimeSessionResult } from '@gitspace/protocol-runtime/session-controls';
@@ -119,8 +119,20 @@ export function CommentLayerProvider({ conversationId, document, rows, generatio
   useEffect(() => {
     if (conversationId === undefined) return;
     let live = true;
+    const { drivePaths: paths, turnIds: turns } = ask.current;
+    // More files than one lookup takes are asked for in parts: the first has everything else.
+    const parts: RuntimeSessionCommand[] = [{ type: 'commentLookup', turnIds: turns, documents: OPEN_DOCUMENTS, drivePaths: paths.slice(0, COMMENT_LOOKUP_FILES) }];
+    for (let at = COMMENT_LOOKUP_FILES; at < paths.length; at += COMMENT_LOOKUP_FILES) parts.push({ type: 'commentLookup', turnIds: [], documents: ['drive'], drivePaths: paths.slice(at, at + COMMENT_LOOKUP_FILES) });
     // A failed read keeps the comments already shown; the next revision or loaded turn asks again.
-    ask.current.request({ type: 'commentLookup', turnIds: ask.current.turnIds, documents: OPEN_DOCUMENTS, drivePaths: [...ask.current.drivePaths] }).then((result) => { if (live && result.commentLookup) setLookup(result.commentLookup); }, () => {});
+    void Promise.all(parts.map((part) => ask.current.request(part))).then((results) => {
+      const found = results.flatMap(({ commentLookup }) => commentLookup ?? []);
+      if (!live || found.length < parts.length) return;
+      // One answered in a loaded turn is in the first part, whatever file it is on, and in its file's.
+      setLookup({
+        comments: [...new Map(found.flatMap(({ comments }) => comments).map((comment) => [comment.id, comment])).values()],
+        replies: [...new Map(found.flatMap(({ replies }) => replies).map((reply) => [`${reply.row}\n${reply.comment}`, reply])).values()],
+      });
+    }, () => {});
     return () => { live = false; };
   }, [conversationId, turnKey, revision, driveKey]);
   const byRow = useMemo(() => new Map(rows.map((row) => [row.id, row])), [rows]);

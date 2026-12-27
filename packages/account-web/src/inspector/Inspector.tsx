@@ -83,6 +83,8 @@ export interface InspectorProps {
   onRepositoryModeChange(mode: RepositoryMode): void;
   repositoryFile: RepositoryFileView | null;
   repositoryDiff: RepositoryDiffView | null;
+  /** The file or change asked for last that could not be read, and why. */
+  repositoryFailure?: { path: string | null; mode: RepositoryMode; why: string } | null;
   journalEntries: readonly JournalEntryView[];
   /** Review threads written before comments replaced them: read-only on their old anchors. */
   threads: readonly ReviewThreadView[];
@@ -475,7 +477,8 @@ export function Inspector(props: InspectorProps) {
   const shownDocument = (document: InspectorOpenDocument): ReactNode => {
     switch (document.kind) {
       case 'live': return props.renderLive?.(document.view, frame) ?? null;
-      case 'file': return <RepositoryPane key={document.id} frame={frame} path={document.target} mode={activeMode} onMode={chooseMode} file={displayedFile} diff={displayedDiff} threads={props.threads} onSelectThread={setActiveThread} />;
+      case 'file': return <RepositoryPane key={document.id} frame={frame} path={document.target} mode={activeMode} onMode={chooseMode} file={displayedFile} diff={displayedDiff} threads={props.threads} onSelectThread={setActiveThread}
+        failed={props.repositoryFailure?.path === document.target && props.repositoryFailure.mode === activeMode ? { why: props.repositoryFailure.why, again: () => requestFile(document.target, activeMode) } : null} />;
       case 'artifact': return <DrivePane
         key={document.id}
         frame={frame}

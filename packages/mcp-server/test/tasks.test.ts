@@ -215,7 +215,8 @@ describe('GitSpace MCP server on SDK v2', () => {
       // Tasks are 2026-07-28's: a 2025-era connection has no tasks methods.
       expect(await client.request({ method: 'tasks/get', params: { taskId: 'any' } }, TaskSchema).catch((failure: unknown) => failure)).toMatchObject({ code: -32601 });
     } finally { await client.close(); }
-  });
+    // Listing the whole catalog, with the schema of each tool, takes the first connection about 5 s on a busy computer.
+  }, 20_000);
 
   test('a 2026-era client negotiates 2026-07-28, sees Tasks advertised, and without declaring Tasks gets the ordinary result', async () => {
     const backend = workspace();

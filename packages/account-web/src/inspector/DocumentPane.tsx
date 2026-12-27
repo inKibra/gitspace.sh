@@ -89,7 +89,7 @@ function FilePane({ frame, name, uri, mediaType, reading, comments = null, marki
   ];
   const shownAt = earlierShown && earlier.version?.hash === marking.file?.hash ? parseAt(earlier.version?.writtenAt ?? undefined) : null;
   const body = children ?? differences ?? (reading.state === 'loading' ? <span className="m-auto p-6"><ThinkingIndicator aria-label={`Loading ${name}…`} /></span>
-    : reading.state === 'failed' ? <div className="m-auto p-6"><EmptyState icon={ic(AlertCircle, 22)} title="This file could not load" description={reading.why} action={reading.again ? <Button variant="secondary" size="compact" type="button" onClick={reading.again}>Retry</Button> : undefined} /></div>
+    : reading.state === 'failed' ? <div className="m-auto p-6"><EmptyState icon={ic(AlertCircle, 22)} title="This file could not load" description={reading.why} action={reading.again ? <Button variant="secondary" size="compact" type="button" onClick={reading.again}>Try again</Button> : undefined} /></div>
     : file && code && (source || kind === 'text') && (file.content.source?.length ?? 0) <= COLOURED_CHARACTERS ? code()
     : file ? <FileView key={uri} file={file} source={source} width={frame.width} marks={marks} onWidth={frame.onWidth} /> : null);
   const inFrame = (more: readonly ViewerMenuItem[], dialogs: ReactNode): ReactNode => <ViewerFrame
@@ -194,7 +194,7 @@ export function ResourcePane({ frame, uri, version, hash, marking, onRequest, on
 const AS_CODE: Partial<Record<FileKind, true>> = { page: true, json: true };
 
 /** A repository file: as it is now, or what changed in it. */
-export function RepositoryPane({ frame, path, mode, onMode, file, diff, threads, onSelectThread }: {
+export function RepositoryPane({ frame, path, mode, onMode, file, diff, failed, threads, onSelectThread }: {
   frame: PaneFrame;
   path: string;
   mode: RepositoryMode;
@@ -202,6 +202,8 @@ export function RepositoryPane({ frame, path, mode, onMode, file, diff, threads,
   /** The file or the change asked for, once read. */
   file: RepositoryFileView | null;
   diff: RepositoryDiffView | null;
+  /** It could not be read. */
+  failed: { why: string; again(): void } | null;
   threads: readonly ReviewThreadView[];
   onSelectThread(thread: ReviewThreadView): void;
 }) {
@@ -221,7 +223,7 @@ export function RepositoryPane({ frame, path, mode, onMode, file, diff, threads,
     name={path}
     uri={uri}
     mediaType={mediaType}
-    reading={content ? { state: 'ready', content } : { state: 'loading' }}
+    reading={content ? { state: 'ready', content } : failed ? { state: 'failed', ...failed } : { state: 'loading' }}
     sourceFirst={AS_CODE}
     controls={<div className="w-44 min-w-0 shrink"><Select value={mode} onValueChange={(value) => { const next = repositoryModes.find((entry) => entry.id === value); if (next) onMode(next.id); }} size="compact"><SelectTrigger aria-label="Repository view mode" />{selectOptions(repositoryModes.map(({ id, label }) => ({ value: id, label })))}</Select></div>}
     {...(file && now ? { code: () => <PierreViewer path={path} identities={{ base: now, head: now }} patch={repositoryPatch(file)} threads={threads} onSelectThread={onSelectThread} /> } : {})}
