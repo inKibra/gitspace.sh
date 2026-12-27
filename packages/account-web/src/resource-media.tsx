@@ -3,7 +3,7 @@ import { parseResourceUri, resolveResourceReference, resourceMediaType, resource
 import { Dialog, DialogContent, DialogTitle, Tooltip, useShape } from '@gitspace/ui';
 import { Download01, File06, PlayCircle } from '@untitledui/icons';
 import { formatBytes } from './inspector/artifact-upload.js';
-import { useMediaPin, useResourceFile } from './resource-files.js';
+import { repoUri, useMediaPin, useResourceFile } from './resource-files.js';
 import { MarkdownResourceLink, ResourceLink, ResourceNavigation } from './ResourceNavigation.js';
 import { CalloutMarks, type NumberedCallout } from './viewer/callouts.js';
 import { SmallMarks } from './viewer/small-marks.js';
@@ -131,7 +131,7 @@ function ResourceFileView({ uri, label, named }: { uri: string; label: string; n
 /** A repository image pinned to a commit beside its current version, or once when the two are the same content. */
 function RepositoryImageComparison({ uri, path, commit, label }: { uri: string; path: string; commit: string; label: string }) {
   const pinned = useResourceFile(uri);
-  const current = useResourceFile(`repo://${path.split('/').map(encodeURIComponent).join('/')}`);
+  const current = useResourceFile(repoUri(path));
   const at = commit.slice(0, 8);
   if (pinned.error || pinned.unavailable) return <ResourceFileView uri={uri} label={label} named={null} />;
   if (!pinned.file || (!current.file && !current.error)) return <span aria-busy="true" aria-label={`Loading ${label}`} className="block h-24 w-40 animate-pulse rounded-md bg-surface-2" />;

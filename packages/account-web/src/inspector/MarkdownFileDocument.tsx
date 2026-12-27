@@ -37,8 +37,8 @@ export function MarkdownFileDocument({ markdown, documentUrl, file, readVersion,
   const layer = useContext(CommentLayer);
   const path = file?.path ?? null;
   const hash = file?.hash ?? null;
-  const showDrive = layer?.showDrive;
-  useEffect(() => path === null || !showDrive ? undefined : showDrive(path), [path, showDrive]);
+  const showFile = layer?.showFile;
+  useEffect(() => path === null || !showFile ? undefined : showFile('drive', path), [path, showFile]);
   // Each top-level part (a paragraph, a list, a block) is drawn on its own, so a comment's thread shows under it.
   const parts = useMemo(() => parseMarkdownIntoBlocks(markdown), [markdown]);
   // The earlier versions block comments were written on, each read once.

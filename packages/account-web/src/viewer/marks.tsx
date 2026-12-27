@@ -1,20 +1,21 @@
 // Comments on places of a file: where they are on it, and their words beside it (under it where it is narrow). On a
 // picture or a page a click marks a point and a drag an area, in parts of the whole, so a mark stays put however it is
 // zoomed, scrolled or sized; item-marks.tsx marks a table's cells, CodeText.tsx lines. The comments are the workspace's
-// (comments/CommentLayer.tsx), on one version of one file.
+// (comments/CommentLayer.tsx), on one version of one file; a repository file's stay with their lines (standing.ts).
 import { Button, Tooltip, useTouchPrimary } from '@gitspace/ui';
-import { COMMENT_QUOTE_MAX, commentExcerpt, type CommentAnchor, type CommentTarget } from '@gitspace/protocol-runtime/comments';
+import { COMMENT_QUOTE_MAX, commentExcerpt, keepLines, type CommentAnchor, type CommentDocument, type CommentTarget, type KeptLines } from '@gitspace/protocol-runtime/comments';
 import { Annotation, X } from '@untitledui/icons';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 import { anchorLabel, CommentEditorHost, NoteEditor } from '../comments/CommentLayer.js';
 import { CommentCards, useAuthor } from '../comments/CommentMargin.js';
 import { CommentLayer, type CommentNote } from '../comments/context.js';
 import { usePaneActive } from '../pane.js';
+import { DRIVE_ENTITY, REPO_ENTITY } from '../comments/document-notes.js';
 import { Writing } from '../written-words.js';
-import { DRIVE_ENTITY } from '../comments/document-notes.js';
 import { CalloutList, CalloutMarks, type NumberedCallout } from './callouts.js';
 import { MarkZoom } from './mark-zoom.js';
 import { placedNotes, type MarkedFile } from './small-marks.js';
+import { repositoryVersion, useStanding, type RepositoryFile } from './standing.js';
 
 export type Area = Extract<CommentTarget, { kind: 'area' }>['area'];
 /** What a comment can be put on in what is drawn: a place of a picture or web page, a place on the pages of a PDF, a
@@ -22,14 +23,19 @@ export type Area = Extract<CommentTarget, { kind: 'area' }>['area'];
 export type Takes = 'places' | 'pages' | 'cells' | 'values' | 'lines' | 'moments';
 /** A place marked, the words there, and of a picture a JPEG of what is around it. */
 export interface MarkedPlace { target: CommentTarget; quote: string; cutout?(): Promise<Blob | null> }
+/** Comments on lines or a version not shown, and how to show them. */
+interface NotHere { title: string; groups: readonly { key: string; notes: readonly CommentNote[]; show: { label: string; run(): void } | null }[] }
 
 export interface Marks {
+  /** What a place on the file names it by. */
+  entity: typeof DRIVE_ENTITY | typeof REPO_ENTITY;
   /** The version shown. */
   hash: string;
-  /** The comments on this version. */
+  /** The comments on what is shown. */
   here: readonly CommentNote[];
-  /** Those on other versions of the file. */
+  /** The file's others. */
   elsewhere: readonly CommentNote[];
+  notHere: readonly NotHere[];
   shown: boolean;
   /** The column with their words is open: some are shown, or one is being made. */
   open: boolean;
@@ -37,8 +43,9 @@ export interface Marks {
   /** The next click or drag marks a place. */
   placing: boolean;
   onPlacing(placing: boolean): void;
-  /** The place marked, on the version it was marked on, while its comment is written; its words are kept under `id`. */
-  draft: (MarkedPlace & { on: MarkedFile; id: string }) | null;
+  /** The place marked, on the version it was marked on (`kept`: what its lines read), while its comment is written; its
+   * words are kept under `id`. */
+  draft: (MarkedPlace & { on: { hash: string; document: CommentDocument; kept: Promise<KeptLines | null> | null }; id: string }) | null;
   onDraft(draft: MarkedPlace | null): void;
   save(note: string): Promise<void>;
   /** The comment looked at. */
@@ -55,18 +62,18 @@ export interface Marks {
   onExplaining(explaining: boolean): void;
   lit: number | null;
   onLit(n: number | null): void;
-  /** Opens the version a comment is on; null where the version shown is itself an earlier one. */
-  onShowVersion: ((hash: string) => void) | null;
 }
 
 export const MarksContext = createContext<Marks | null>(null);
 
 const NO_CALLOUTS: readonly NumberedCallout[] = [];
+const NO_NOTES: readonly CommentNote[] = [];
 
 /** What a file's comments need: its version shown, the comment a link opened it for, how a picture's cut-out is kept
- * (answers with its address), and how to open another version of it. */
+ * (answers with its address), and how to open another version of it, a drive file's by its hash and a repository file's
+ * by its commit; null where the version shown is itself an earlier one. */
 export interface Marking {
-  file: MarkedFile | null;
+  file: MarkedFile | RepositoryFile | null;
   focus: { anchor: CommentAnchor; serial: number } | null;
   /** It was opened to be commented on; another number asks again. */
   commenting?: number | null;
@@ -74,16 +81,21 @@ export interface Marking {
   callouts?: readonly NumberedCallout[] | undefined;
   saveCutout: ((picture: Blob) => Promise<string>) | null;
   onShowVersion: ((hash: string) => void) | null;
+  /** Those from before comments went with messages, shown with the file's. */
+  older?: readonly CommentNote[];
 }
 
 /** The comments on a file; null where it takes none. */
-export function useMarks({ file, focus, commenting = null, callouts = NO_CALLOUTS, saveCutout, onShowVersion }: Marking): Marks | null {
+export function useMarks({ file, focus, commenting = null, callouts = NO_CALLOUTS, saveCutout, onShowVersion, older = NO_NOTES }: Marking): Marks | null {
   const layer = useContext(CommentLayer);
   const onScreen = usePaneActive();
+  const repository = file && 'commit' in file ? file : null;
   const path = file?.path ?? null;
-  const hash = file?.hash ?? null;
-  const showDrive = layer?.showDrive;
-  useEffect(() => path === null ? undefined : showDrive?.(path), [path, showDrive]);
+  const hash = file === null ? null : 'commit' in file ? repositoryVersion(file) : file.hash;
+  const kind = repository ? 'repo' : 'drive';
+  const entity = repository ? REPO_ENTITY : DRIVE_ENTITY;
+  const showFile = layer?.showFile;
+  useEffect(() => path === null ? undefined : showFile?.(kind, path), [kind, path, showFile]);
   const [shown, setShown] = useState(true);
   const [placing, setPlacing] = useState(false);
   // The place and the words stay while the file is read again: they are on the version they were made on. Once the file
@@ -110,10 +122,12 @@ export function useMarks({ file, focus, commenting = null, callouts = NO_CALLOUT
     setChosen(null);
     setShown(true);
   }, [focus?.serial]);
-  const placed = useMemo(() => placedNotes(layer, path), [layer?.notes, layer?.mode, path]);
-  const here = useMemo(() => placed.filter(({ anchor: { document } }) => document.kind === 'drive' && document.hash === hash), [placed, hash]);
+  const placed = useMemo(() => [...placedNotes(layer, kind, path), ...older], [layer?.notes, layer?.mode, kind, path, older]);
+  const standing = useStanding(repository, placed);
+  const onVersion = useMemo(() => placed.filter(({ anchor: { document } }) => document.kind === 'drive' && document.hash === hash), [placed, hash]);
+  const here = repository ? standing.here : onVersion;
   // An earlier version shows its own comments only.
-  const elsewhere = useMemo(() => onShowVersion ? placed.filter((note) => !here.includes(note)) : [], [placed, here, onShowVersion !== null]);
+  const elsewhere = useMemo(() => !onShowVersion ? [] : repository ? [...standing.other, ...standing.gone] : placed.filter((note) => !onVersion.includes(note)), [placed, onVersion, standing, onShowVersion !== null]);
   // Once what was opened to be commented on is drawn, its place can be marked.
   useEffect(() => { if (commenting !== null && ready !== null) { setPlacing(true); setShown(true); } }, [commenting, ready !== null]);
   const busy = placing || draft !== null;
@@ -129,12 +143,17 @@ export function useMarks({ file, focus, commenting = null, callouts = NO_CALLOUT
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
   }, [busy, drafting, onScreen]);
-  if (!layer || path === null || hash === null) return null;
+  if (!layer || file === null || path === null || hash === null) return null;
+  const document: CommentDocument = 'commit' in file ? { kind: 'repo', path, commit: file.commit } : { kind: 'drive', path, hash };
   const mark = (next: MarkedPlace): void => {
     const id = crypto.randomUUID();
+    const { target } = next;
     // The picture is cut out once, and kept with the words.
     const picture = next.cutout?.().catch(() => null);
-    begin({ ...next, ...(picture ? { cutout: () => picture } : {}), on: { path, hash }, id });
+    const kept = repository && target.kind === 'lines' ? repository.read(target.side).then((text) => text === null ? null : keepLines(text, target.start, target.end)).catch(() => null) : null;
+    begin({ ...next, ...(picture ? { cutout: () => picture } : {}), on: { hash, document, kept }, id });
+    // What the lines read is kept with the words too.
+    void kept?.then((text) => { if (text && target.kind === 'lines') setDraft((current) => current?.id === id ? { ...current, target: { ...target, text } } : current); });
     void picture?.then(async (blob) => {
       if (!blob) return;
       const { promise, resolve } = Promise.withResolvers<void>();
@@ -145,8 +164,21 @@ export function useMarks({ file, focus, commenting = null, callouts = NO_CALLOUT
       if (typeof reader.result === 'string' && written.isOnPage(`comment:${id}`)) written.write(`cutout:${id}`, reader.result);
     });
   };
+  const byVersion = (title: string, notes: readonly CommentNote[]): NotHere => ({
+    title,
+    groups: Object.entries(Object.groupBy(notes, ({ anchor: { document: on } }) => on.kind === 'drive' ? on.hash : on.kind === 'repo' ? on.commit : '')).map(([version, those]) => ({
+      key: version, notes: those ?? [], show: onShowVersion && { label: 'Show that version', run: () => onShowVersion(version) },
+    })),
+  });
+  const notHere = !elsewhere.length ? [] : !repository ? [byVersion('On another version', elsewhere)] : [
+    ...standing.other.length ? [{
+      title: repository.lines ? 'On lines that didn’t change' : 'On lines before the change',
+      groups: [{ key: 'other', notes: standing.other, show: repository.onOther && { label: repository.lines ? 'Show the file' : 'Show the changes', run: repository.onOther } }],
+    }] : [],
+    ...standing.gone.length ? [byVersion('On an earlier version', standing.gone)] : [],
+  ];
   return {
-    hash, here, elsewhere, shown, placing, draft, ready, moment, onShowVersion,
+    entity, hash, here, elsewhere, notHere, shown, placing, draft, ready, moment,
     callouts, explaining, onExplaining: setExplaining, lit, onLit: setLit,
     open: placing || draft !== null || (shown && here.length + elsewhere.length > 0) || (explaining && callouts.length > 0),
     onShown: setShown,
@@ -158,7 +190,13 @@ export function useMarks({ file, focus, commenting = null, callouts = NO_CALLOUT
       // The comment goes without its cut-out when there is none or it can't be kept.
       const picture = await draft.cutout?.().catch(() => null);
       const cutout = picture && saveCutout ? await saveCutout(picture).catch(() => null) : null;
-      await layer.stage({ row: DRIVE_ENTITY, document: { kind: 'drive', ...on } }, target.kind === 'area' && cutout ? { ...target, cutout } : target, commentExcerpt(quote, COMMENT_QUOTE_MAX), note);
+      let place = target.kind === 'area' && cutout ? { ...target, cutout } : target;
+      if (place.kind === 'lines' && on.kept) {
+        const text = await on.kept;
+        if (!text) throw new Error('These lines could not be read just now. Choose them again.');
+        place = { ...place, text };
+      }
+      await layer.stage({ row: entity, document: on.document }, place, commentExcerpt(quote, COMMENT_QUOTE_MAX), note);
     },
     active: chosen ?? placed.find(({ anchor }) => JSON.stringify(anchor) === wanted)?.id ?? null,
     onActive: (id) => { setWanted(null); setChosen(id); },
@@ -190,7 +228,7 @@ export function Marked({ marks, what, children }: { marks: Marks; what: string; 
   const touch = useTouchPrimary();
   const [host, setHost] = useState<HTMLElement | null>(null);
   const list = useRef<HTMLElement>(null);
-  const { here, elsewhere, active, draft, placing, ready, onShowVersion, open } = marks;
+  const { here, elsewhere, active, draft, placing, ready, entity, open } = marks;
   const count = here.length + elsewhere.length;
   useEffect(() => {
     if (open && active !== null) list.current?.querySelector(`[data-comment-id="${CSS.escape(active)}"]`)?.scrollIntoView({ block: 'nearest' });
@@ -202,25 +240,25 @@ export function Marked({ marks, what, children }: { marks: Marks; what: string; 
         <span className="flex w-full items-start gap-2"><p className="min-w-0 flex-1 text-caption text-foreground">{touch ? 'Tap' : 'Click'} {touch && ready === 'lines' ? 'a line.' : HOW[ready]}</p>
           <Button variant="ghost" size="icon-compact" type="button" aria-label="Stop commenting" onClick={() => marks.onPlacing(false)}><X width={14} height={14} strokeWidth={1.5} /></Button></span>
         <Button variant="secondary" size="compact" type="button" onClick={() => marks.onDraft(marks.moment?.() ?? {
-          target: ready === 'places' ? { kind: 'area', block: DRIVE_ENTITY, area: { x: 0, y: 0, w: 1, h: 1 } } : { kind: 'entity', ref: DRIVE_ENTITY },
+          target: ready === 'places' ? { kind: 'area', block: entity, area: { x: 0, y: 0, w: 1, h: 1 } } : { kind: 'entity', ref: entity },
           quote: `The whole ${what}`,
         })}>{marks.moment ? 'This moment' : `The whole ${what}`}</Button>
       </div> : null}
       <div ref={setHost} className={draft ? '' : 'hidden'} />
-      {draft && host ? <CommentEditorHost.Provider value={host}><NoteEditor key={draft.id} id={draft.id} on={{ document: { kind: 'drive', ...draft.on }, target: draft.target }} quote={draft.quote} at={null}
+      {draft && host ? <CommentEditorHost.Provider value={host}><NoteEditor key={draft.id} id={draft.id} on={{ document: draft.on.document, target: draft.target }} quote={draft.quote} at={null}
         label={draft.on.hash !== marks.hash ? `an earlier version of this ${what}`
           : draft.target.kind === 'entity' || (draft.target.kind === 'area' && draft.target.page === undefined && draft.target.seconds === undefined) ? `this ${what}`
-          : anchorLabel({ document: { kind: 'drive', ...draft.on }, target: draft.target, quote: draft.quote })}
+          : anchorLabel({ document: draft.on.document, target: draft.target, quote: draft.quote })}
         onSave={marks.save} onClose={() => marks.onDraft(null)} /></CommentEditorHost.Provider> : null}
       {marks.explaining && marks.callouts.length ? <CalloutList callouts={marks.callouts} onLit={marks.onLit} /> : null}
       {marks.shown && here.length ? <CommentCards notes={here} active={active} onActive={marks.onActive} /> : null}
-      {marks.shown && elsewhere.length ? <section aria-label="On another version" className="flex flex-col gap-2">
-        <h3 className="text-caption font-medium text-muted-foreground">On another version</h3>
-        {Object.entries(Object.groupBy(elsewhere, ({ anchor: { document } }) => document.kind === 'drive' ? document.hash : '')).map(([hash, notes]) => <div key={hash} className="flex flex-col items-start gap-1.5">
-          <div className="w-full"><CommentCards notes={notes ?? []} active={active} onActive={marks.onActive} /></div>
-          {onShowVersion ? <Button variant="ghost" size="compact" type="button" onClick={() => onShowVersion(hash)}>Show that version</Button> : null}
+      {marks.shown ? marks.notHere.map(({ title, groups }) => <section key={title} aria-label={title} className="flex flex-col gap-2">
+        <h3 className="text-caption font-medium text-muted-foreground">{title}</h3>
+        {groups.map(({ key, notes, show }) => <div key={key} className="flex flex-col items-start gap-1.5">
+          <div className="w-full"><CommentCards notes={notes} active={active} onActive={marks.onActive} /></div>
+          {show ? <Button variant="ghost" size="compact" type="button" onClick={show.run}>{show.label}</Button> : null}
         </div>)}
-      </section> : null}
+      </section>) : null}
     </aside> : null}
   </div></MarksContext.Provider>;
 }

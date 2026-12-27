@@ -242,6 +242,8 @@
   --color-input: var(--input);
   --color-destructive: var(--destructive);
   --color-destructive-light: var(--destructive-light);
+  /* What `text-warning` reads in: `--warning` itself is 3:1 on a light page, too faint for small text. */
+  --color-warning: light-dark(#B45309, var(--warning));
   --color-hover: var(--hover);
   --color-active: var(--active);
 

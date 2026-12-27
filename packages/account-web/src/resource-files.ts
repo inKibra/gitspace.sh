@@ -1,6 +1,12 @@
 import { parseResourceUri } from '@gitspace/protocol/resource-uri';
 import { createContext, useContext, useEffect, useState } from 'react';
 
+/** A repository file's address: `repo://` with each path segment encoded, pinned to a full commit id when given. */
+export function repoUri(path: string, commit?: string | null): string {
+  const pinned = commit && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(commit) ? `@${commit}` : '';
+  return `repo://${path.split('/').map(encodeURIComponent).join('/')}${pinned}`;
+}
+
 /** A short-lived URL serving one file's bytes, with what it is. */
 /** `version` names the file's content (a repository file's blob id, a drive file's `sha256:…`), so two versions can be
  * compared. */

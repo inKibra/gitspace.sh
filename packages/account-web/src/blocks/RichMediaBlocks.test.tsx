@@ -217,7 +217,7 @@ describe('new visual document blocks (MediaCompare, MediaGallery, HtmlFrame, Ser
   it('opens a page of the drive in the viewer, ready to be commented on from Comment, and a repository\'s page over the chat', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('<h1>Sim</h1>', { status: 200 }));
     const unused = async (): Promise<never> => { throw new Error('Unexpected call'); };
-    const layer: CommentLayerValue = { conversationId: 'main', mode: 'comment', free: false, notes: [], open: new Set(), turnOf: () => undefined, author: 'You', stage: unused, edit: unused, remove: unused, showDrive: () => () => undefined };
+    const layer: CommentLayerValue = { conversationId: 'main', mode: 'comment', free: false, notes: [], open: new Set(), turnOf: () => undefined, author: 'You', stage: unused, edit: unused, remove: unused, showFile: () => () => undefined };
     const requests: ViewRequest[] = [];
     const show = (src: string) => act(async () => root.render(<CommentLayer.Provider value={layer}><ResourceFiles.Provider value={async (uri: string) => fakeFile(uri)}>
       <ResourceNavigation.Provider value={(request) => { requests.push(request); }}><HtmlFrameView src={src} title="Fault Simulator" /></ResourceNavigation.Provider>

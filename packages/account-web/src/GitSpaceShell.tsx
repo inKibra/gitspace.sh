@@ -1088,23 +1088,18 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
   const openGuideEntity = (entity: string): void => { setGuideSection((current) => ({ spaceId: workspace.id, entity, serial: (current?.serial ?? 0) + 1 })); setInspectorSection(undefined); setInspectorOpen(true); };
   const openOutsideTranscript = (traceId: string): void => { setOutsideTranscript((current) => ({ spaceId: workspace.id, traceId, serial: (current?.serial ?? 0) + 1 })); setInspectorSection(undefined); setInspectorOpen(true); };
   // A comment on the Goal opens the Goal tab: the Inspector follows its initial view when it changes, so it is cleared
-  // for a frame first and a second link to the Goal opens it again. A comment on a drive doc opens its file, one on a
-  // repository file the version it is on.
+  // for a frame first and a second link to the Goal opens it again. A comment on a file, of the drive or a repository,
+  // opens the file.
   const openDocument = (anchor: CommentAnchor): void => {
     if (anchor.document.kind === 'guide') {
       const entity = anchorEntity(anchor);
       if (entity?.startsWith('section:') || entity?.startsWith('exhibit:')) openGuideEntity(entity);
       return;
     }
-    if (anchor.document.kind === 'drive') {
+    if (anchor.document.kind === 'drive' || anchor.document.kind === 'repo') {
       setDriveFocus((current) => ({ spaceId: workspace.id, anchor, serial: (current?.serial ?? 0) + 1 }));
       setInspectorSection(undefined);
       setInspectorOpen(true);
-      return;
-    }
-    if (anchor.document.kind === 'repo') {
-      const { path, commit } = anchor.document;
-      openResource({ uri: `repo://${path.split('/').map(encodeURIComponent).join('/')}@${commit}` });
       return;
     }
     setInspectorSection(undefined);

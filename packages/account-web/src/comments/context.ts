@@ -16,6 +16,8 @@ export interface CommentNote {
   replies: readonly { row: string; text: string | null }[];
   /** The name of who wrote it; absent for a note, and for a comment made before comments kept it. */
   by?: string;
+  /** When it was written, for one from before comments went with messages (inspector/OlderComments.tsx): only read. */
+  written?: string;
 }
 
 /** The part of a document a comment trigger or a selection is in: a chat message or tool call (`row`, its row id, in a
@@ -38,13 +40,14 @@ export interface CommentLayerValue {
   turnOf(row: string): string | undefined;
   /** Who writes comments here, for the margin's initials. */
   author: string;
-  /** Stages a comment in a scope: on a row of the comment window, or on the Goal, a Review Guide revision or a drive
-   * doc; in `note` mode, leaves a note on it. */
+  /** Stages a comment in a scope: on a row of the comment window, or on the Goal, a Review Guide revision or a file;
+   * in `note` mode, leaves a note on it. */
   stage(scope: Pick<CommentScopeValue, 'row' | 'document'>, target: CommentTarget, quote: string, note: string): Promise<void>;
   edit(id: string, note: string): Promise<void>;
   remove(id: string): Promise<void>;
-  /** Reads the comments on the drive doc at `path` (its drive URL) while it is shown; the returned function stops. */
-  showDrive(path: string): () => void;
+  /** Reads the comments on a file while it is shown, one of the drive (`path` its drive URL) or of a repository; the
+   * returned function stops. */
+  showFile(kind: 'drive' | 'repo', path: string): () => void;
 }
 
 export const CommentLayer = createContext<CommentLayerValue | null>(null);

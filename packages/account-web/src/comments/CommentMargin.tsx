@@ -20,6 +20,7 @@ import { CommentLayer, type CommentNote } from './context.js';
 import { NoteCard } from '../note-card.js';
 import { WorkspaceNotes } from '../notes-context.js';
 import { usePaneActive } from '../pane.js';
+import { formatRelativeTime } from '../relative-time.js';
 import { useWritten } from '../written-words.js';
 
 /** Width of the margin column and its gap from the column; the gap holds the comment icons. */
@@ -143,7 +144,8 @@ function CommentCard({ note, author, onHover, onClose }: { note: CommentNote; au
     <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
       <Initial name={who} />
       <span className="min-w-0 flex-1 truncate">{anchorLabel(note.anchor)}</span>
-      {!sent ? <Badge size="compact" variant="dot" color="amber">staged</Badge>
+      {note.written !== undefined ? <time dateTime={note.written} className="shrink-0">Older · {formatRelativeTime(new Date(note.written))}</time>
+        : !sent ? <Badge size="compact" variant="dot" color="amber">staged</Badge>
         : note.replies.length ? <Badge size="compact" variant="dot" color="green">answered</Badge>
         : <Badge size="compact" variant="dot" color="gray"><Lock01 width={10} height={10} />sent</Badge>}
       {!sent && draft === null ? <>

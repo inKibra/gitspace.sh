@@ -164,6 +164,59 @@ describe('the chat after a notice', () => {
     // One before the pictures were there, and two parts.
     expect(lookups).toBeLessThanOrEqual(3);
   });
+
+  it('asks at most four times a second while somebody scrolls through pictures, about each one once, and about those shown again when something new is said', async () => {
+    vi.useFakeTimers();
+    const control = SessionControlSchema.parse({ sessionId: 'c', role: null, roleLabel: null, roles: [], provider: null, models: [], model: null, thinking: null, fastMode: false, planMode: false, context: null, cost: 0, todos: [], queue: { steering: [], followUp: [] }, historyAnchorId: null, history: [], goal: null, pendingAsk: null });
+    const asked: { at: number; paths: readonly string[]; turns: number }[] = [];
+    let refuse = false;
+    const request = async (command: RuntimeSessionCommand): Promise<RuntimeSessionResult> => {
+      if (command.type !== 'commentLookup') return { control };
+      const paths = command.drivePaths ?? [];
+      asked.push({ at: Date.now(), paths, turns: command.turnIds.length });
+      if (refuse) throw new Error('The network is away');
+      return { control, commentLookup: { comments: paths.map((path) => ({ id: `cm-${path}`, conversationId: 'c', message: 'a:user', anchor: { document: { kind: 'drive', path, hash: 'sha256:1' }, target: { kind: 'area', block: 'drive', area: { x: 0.5, y: 0.5, w: 0, h: 0 } }, quote: 'A loaf' } })), replies: [] } };
+    };
+    const picture = (at: number) => `drive://workspace/shop/${at}.jpg`;
+    const show = (from: number, revision = 0) => act(async () => root.render(<CommentLayerProvider conversationId="c" document={{ staged: [], lookupRevision: revision, window: last }} rows={[...older, ...since]} request={request}>
+      {Array.from({ length: 20 }, (_, at) => picture(from + at)).map((path) => <figure key={path}><SmallMarks file={{ path, hash: 'sha256:1' }} /></figure>)}
+    </CommentLayerProvider>));
+    const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    try {
+      // Down through 200 pictures in two seconds, five new ones every 50 ms.
+      const start = Date.now();
+      for (let step = 0; step <= 40; step += 1) { await show(step * 5); await wait(50); }
+      await wait(250);
+      expect(asked.filter(({ at }) => at - start < 1000).length).toBeLessThanOrEqual(5);
+      expect(asked.length).toBeLessThanOrEqual(11);
+      const paths = asked.flatMap((each) => each.paths);
+      expect(new Set(paths).size).toBe(paths.length);
+      expect(asked.at(-1)?.paths).toContain(picture(219));
+      expect(asked.filter(({ turns }) => turns > 0)).toHaveLength(1);
+      expect(container.querySelectorAll('[data-small-marks]')).toHaveLength(20);
+      // Back up over what was asked: nothing to ask.
+      const down = asked.length;
+      await show(195);
+      await wait(1000);
+      expect(asked).toHaveLength(down);
+      expect(container.querySelectorAll('[data-small-marks]')).toHaveLength(20);
+      // Something new was said: what is shown is asked about again, and only that.
+      await show(195, 1);
+      await wait(250);
+      expect(asked).toHaveLength(down + 1);
+      expect(asked.at(-1)?.paths).toHaveLength(20);
+      // A question that failed is asked with the next one, and what was known stays.
+      refuse = true;
+      await show(200, 1);
+      await wait(250);
+      refuse = false;
+      expect(container.querySelectorAll('[data-small-marks]')).toHaveLength(15);
+      await show(201, 1);
+      await wait(250);
+      expect(asked.at(-1)?.paths).toHaveLength(6);
+      expect(container.querySelectorAll('[data-small-marks]')).toHaveLength(20);
+    } finally { vi.useRealTimers(); }
+  });
 });
 
 describe('comment icons sit in the gutter right of the column', () => {

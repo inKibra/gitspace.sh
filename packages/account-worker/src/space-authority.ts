@@ -1481,8 +1481,8 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     let turn = newestNoteTurn(window);
     if (input.anchor !== null) {
       const { document } = input.anchor;
-      // One on a drive file stays open for as long as the file does, and belongs to the newest turn.
-      if (document.kind === 'goal' || document.kind === 'guide') throw new Error('A note goes on what the agent wrote in the chat or on a file in the drive, not on the Goal or the Review Guide');
+      // One on a file stays open for as long as the file does, and belongs to the newest turn.
+      if (document.kind === 'goal' || document.kind === 'guide') throw new Error('A note goes on what the agent wrote in the chat or on a file, not on the Goal or the Review Guide');
       if (document.kind === 'turn') {
         if (document.conversationId !== window.conversationId || !window.turns.includes(document.turnId)) throw new Error('Notes go on what the agent wrote since the last message');
         turn = { conversationId: document.conversationId, turnId: document.turnId };
