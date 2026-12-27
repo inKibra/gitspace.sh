@@ -214,6 +214,10 @@ At its top are the pictures of the change, small and in the guide's order: each 
 
 To have people look at the change and say LGTM or what has to change, see [Reviews](/teams#reviews).
 
+### Work done outside GitSpace
+
+An agent on your computer can send GitSpace what was said and done for each commit: connect it as an [MCP client](/assistant#connect-an-mcp-client) and ask it to set up trace sync. Secrets are removed before anything is sent. If the branch has a workspace, the transcripts go to its Journal. If it has none, GitSpace makes one in **Review** when you push and the pull request is open, or at the end of the agent's next turn after you opened it. You hold it, there is one for each pull request, and its agent writes the Review Guide. This needs the team's GitHub App on the repository.
+
 ## Get it merged
 
 A workspace gets its own pull requests merged. Tell it "merge it", "merge it when it's green", or ask "why can't this merge?". It merges, or arms auto-merge, only once someone who holds the workspace has said so. What happens then depends on the pull request and on what the holder may do on GitHub:

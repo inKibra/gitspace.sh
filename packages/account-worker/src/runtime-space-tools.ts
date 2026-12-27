@@ -60,6 +60,11 @@ export async function invokeRuntimeSpaceTool(env: Env, identity: z.infer<typeof 
     case 'space_rubric.get': return context.getRubric(owned);
     case 'space_rubric.put': return publish('rubric', await context.putRubric(putRubricInputSchema.parse({ ...args, rubric: { ...rubricAgentDraftSchema.parse(payload.rubric), updatedBy: actorId } })));
     case 'space_journal.list': return context.listJournal(owned);
+    case 'space_journal.transcript': {
+      const trace = await context.getSyncedTrace(owned, z.object({ trace: z.string().min(1) }).parse(payload).trace);
+      if (!trace) throw new Error('This workspace has no such transcript; space_journal list names the entries that have one');
+      return trace;
+    }
     case 'space_journal.startPhase': {
       const code = await phaseCode();
       return publish('journal', await context.startJournalPhase(startJournalPhaseInputSchema.parse({ ...args, phaseRunId: `phase:${input.attemptId}`, entryId: `start:${input.attemptId}`, createdBy: actorId, repository: code.repository }), code.pin), 'created');

@@ -934,6 +934,14 @@ export class GitHubAppDO extends BudgetedDurableObject {
     return paths;
   }
 
+  /** The open pull request of a branch of `repository`; null for none. Read through the installation covering it. */
+  async openPullRequestOf(repository: string, branch: string): Promise<{ number: number; title: string } | null> {
+    const { token } = await this.installationToken(repository, { pull_requests: 'read', metadata: 'read' }, `Finding the pull request of ${repository} ${branch}`);
+    const head = encodeURIComponent(`${repository.slice(0, repository.indexOf('/'))}:${branch}`);
+    const [pull] = await githubRequest(`/repos/${repository}/pulls?state=open&per_page=1&head=${head}`, { token, schema: z.array(z.object({ number: z.number().int().positive(), title: z.string() })) });
+    return pull ?? null;
+  }
+
   /** A pull request's state, title and link, and its head commit's check runs and commit statuses together (see
    * `PullRequestState`), read through the installation covering its repository. */
   async pullRequestState(repository: string, number: number): Promise<PullRequestState & { title: string; url: string }> {

@@ -228,7 +228,7 @@ test('a tool\'s declaration of one operation holds only it, an unknown operation
   const start = declareTool(journal, 'startPhase').split('type SpaceJournalArgs = ')[1] ?? '';
   expect(start).toContain('method: "startPhase"');
   expect(start).not.toContain('"endPhase"');
-  expect(() => declareTool(journal, 'close')).toThrow('space_journal has no operation close; its operations are list, startPhase, endPhase, append');
+  expect(() => declareTool(journal, 'close')).toThrow('space_journal has no operation close; its operations are list, transcript, startPhase, endPhase, append');
   const space = declareTools(scriptToolSources.filter(source => source.name.startsWith('space_')));
   expect(space).not.toMatch(/\b(createdBy|updatedBy|authorId|reviewerId|entryId)\??:/u);
 });

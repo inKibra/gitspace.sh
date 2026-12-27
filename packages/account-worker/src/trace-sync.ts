@@ -26,7 +26,9 @@ import { projectRefusal } from './runtime-access.js';
 import { openToken, sealToken, type SealedTokenKind } from './sealed-token.js';
 import { sha256Hex } from './service-tokens.js';
 import { acrossRelease } from './release-worker.js';
-import { personGitIdentity } from './turn-starters.js';
+import { personGitIdentity, phaseRefusal } from './turn-starters.js';
+import { createCloudWorkspace } from './cloud-workspace-lifecycle.js';
+import { githubRepositoryOf } from '@gitspace/protocol/github';
 import { linkCaller } from './wait-link.js';
 
 const TRACE_SYNC_TOKEN_KIND: SealedTokenKind = { scope: 'trace-sync:v1', context: 'gitspace-trace-sync-v1' };
@@ -216,6 +218,40 @@ function parseSlice(jsonl) {
   return { turns, scrubReceipt: { ...ctx, categories: [...ctx.categories].sort() } };
 }
 
+async function upload(entry, config) {
+  const lines = readFileSync(entry.transcriptPath, 'utf8').split('\\n').slice(entry.startLine, entry.endLine).join('\\n');
+  const { turns, scrubReceipt } = parseSlice(lines);
+  if (!turns.length) { entry.synced = true; return 200; }
+  const res = await fetch(config.ingestUrl, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: \`Bearer \${config.token}\` },
+    body: JSON.stringify({
+      schemaVersion: ${TRACE_SYNC_SCHEMA_VERSION},
+      clientVersion: VERSION,
+      sourceCli: entry.cli,
+      ...entry.pushed,
+      ...(config.projectId ? { projectId: config.projectId } : {}),
+      ...(config.workspaceId ? { workspaceId: config.workspaceId } : {}),
+      anchor: { kind: 'commit', sha: entry.sha, message: entry.message, authorName: entry.authorName, authorEmail: entry.authorEmail },
+      turns,
+      scrubReceipt,
+    }),
+  });
+  if (res.ok) entry.synced = true;
+  return res.status;
+}
+
+const waiting = (map) => Object.values(map).filter((entry) => !entry.synced && entry.transcriptPath && existsSync(entry.transcriptPath));
+
+// At the end of a turn, sends what a push could not: its branch had no workspace and no pull request yet.
+async function uploadPushed(paths, config) {
+  const map = readJson(paths.map, {});
+  const pushed = waiting(map).filter((entry) => entry.pushed);
+  if (!pushed.length) return;
+  for (const entry of pushed) if (await upload(entry, config) !== 200) break;
+  writeFileSync(paths.map, JSON.stringify(map, null, 2));
+}
+
 export async function runTraceSync(args, config) {
   const cmd = args[0] ?? '';
   if (cmd === '--verify') {
@@ -230,10 +266,11 @@ export async function runTraceSync(args, config) {
     let payload = {};
     try { payload = stdin ? JSON.parse(stdin) : {}; } catch {}
     const transcriptPath = payload.transcript_path ?? payload.transcriptPath ?? process.env.GITSPACE_TRANSCRIPT_PATH;
-    if (!transcriptPath || !existsSync(transcriptPath)) return { ok: true };
+    if (!transcriptPath || !existsSync(transcriptPath)) { await uploadPushed(paths, config); return { ok: true }; }
     const lineCount = readFileSync(transcriptPath, 'utf8').split('\\n').length;
     const prev = readJson(paths.state, {});
     writeFileSync(paths.state, JSON.stringify({ ...prev, cli: args[2] ?? config.client ?? 'claude-code', transcriptPath, lastLine: lineCount, updatedAt: new Date().toISOString() }, null, 2));
+    await uploadPushed(paths, config);
     return { ok: true };
   }
   if (cmd === 'post-commit') {
@@ -256,29 +293,9 @@ export async function runTraceSync(args, config) {
     const repository = git(['remote', 'get-url', 'origin']);
     const map = readJson(paths.map, {});
     let upgradeRequired = false;
-    for (const entry of Object.values(map)) {
-      if (entry.synced || !entry.transcriptPath || !existsSync(entry.transcriptPath)) continue;
-      const lines = readFileSync(entry.transcriptPath, 'utf8').split('\\n').slice(entry.startLine, entry.endLine).join('\\n');
-      const { turns, scrubReceipt } = parseSlice(lines);
-      if (!turns.length) { entry.synced = true; continue; }
-      const res = await fetch(config.ingestUrl, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: \`Bearer \${config.token}\` },
-        body: JSON.stringify({
-          schemaVersion: ${TRACE_SYNC_SCHEMA_VERSION},
-          clientVersion: VERSION,
-          sourceCli: entry.cli,
-          repository,
-          branch,
-          ...(config.projectId ? { projectId: config.projectId } : {}),
-          ...(config.workspaceId ? { workspaceId: config.workspaceId } : {}),
-          anchor: { kind: 'commit', sha: entry.sha, message: entry.message, authorName: entry.authorName, authorEmail: entry.authorEmail },
-          turns,
-          scrubReceipt,
-        }),
-      });
-      if (res.status === 426) { upgradeRequired = true; break; }
-      if (res.ok) entry.synced = true;
+    for (const entry of waiting(map)) {
+      entry.pushed = { repository, branch };
+      if (await upload(entry, config) === 426) { upgradeRequired = true; break; }
     }
     writeFileSync(paths.map, JSON.stringify(map, null, 2));
     return { ok: !upgradeRequired, upgradeRequired };
@@ -398,12 +415,50 @@ async function emailsOf(env: Env, principalId: string): Promise<ReadonlySet<stri
   return new Set([git?.email, people.find((person) => person.principalId === principalId)?.email].flatMap((email) => email ? [email.toLowerCase()] : []));
 }
 
+/** The workspace for a branch that has none: the one its open pull request has already, else a new one in Review, held by
+ * who sent the trace, whose agent writes the Review Guide. One for each pull request; null while the branch has none. */
+async function reviewWorkspaceOf(env: Env, project: { id: string; repositoryReference: string | null }, branch: string, creator: string): Promise<{ workspaceId: string; created: boolean } | null> {
+  const repository = project.repositoryReference === null ? null : githubRepositoryOf(project.repositoryReference);
+  if (repository === null) return null;
+  const pull = await accountObject(env.GITHUB_APP, env.ACCOUNT_ID).openPullRequestOf(repository, branch).catch((error: unknown) => {
+    console.warn(JSON.stringify({ event: 'trace_pull_request_read_failed', projectId: project.id, repository, branch, message: error instanceof Error ? error.message : String(error) }));
+    return null;
+  });
+  if (pull === null) return null;
+  const { number, title } = pull;
+  const existing = async (): Promise<{ workspaceId: string; created: boolean } | null> => {
+    const [{ links }, workspaces] = await Promise.all([
+      accountObject(env.PROJECT_AUTOMATIONS, `${env.ACCOUNT_ID}:${project.id}`).list(project.id),
+      accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${project.id}`).listWorkspaces(),
+    ]);
+    const linked = links.find(({ subject }) => subject.kind === 'pullRequest' && subject.number === number)?.workspaceId;
+    const own = workspaces.find((workspace) => workspace.id === linked) ?? workspaces.find((workspace) => workspace.sourceKind === 'pull-request' && workspace.sourceRef === String(number));
+    return own ? { workspaceId: own.id, created: false } : null;
+  };
+  const known = await existing();
+  if (known) return known;
+  try {
+    const { workspace } = await createCloudWorkspace(env, env.ACCOUNT_ID, {
+      // Named by its pull request, so two uploads at once make one.
+      id: `review-pr-${number}-${(await sha256Hex(`${project.id} ${number}`)).slice(0, 8)}`,
+      projectId: project.id, name: title.trim().slice(0, 160) || `Review PR ${number}`, branch, phase: 'review', sourceKind: 'pull-request', sourceRef: String(number),
+      prompt: `The work on pull request #${number} was done outside GitSpace. This workspace's Journal has a transcript of it for each commit: read them with space_journal (list, then transcript). Read the change, then write the Review Guide with the review-guide-narrator skill. Don't change the code.`,
+    }, creator);
+    return { workspaceId: workspace.id, created: true };
+  } catch (error) {
+    const made = await existing();
+    if (made) return made;
+    throw error;
+  }
+}
+
 /**
  * `POST /v1/trace-sync/ingest` — commit-anchored & note-anchored trace ingest.
  * No workspace handle lock required. The token's person needs the right to claim workspaces in the workspace's project
  * as they are now (`linkCaller`); a workspace they can't see reads as none. A trace is its sender's: the commit's author
  * is what their machine says, and people commit under addresses GitSpace does not know, so another address is noted on
  * the trace (`authProof`), never refused, and two people's traces of one commit are both kept (`putSyncedTrace`).
+ * A branch with an open pull request and no workspace gets one in Review (`reviewWorkspaceOf`).
  */
 export async function serveTraceSyncIngest(request: Request, env: Env): Promise<Response> {
   const jsonHeaders = { 'cache-control': 'no-store' };
@@ -459,6 +514,7 @@ export async function serveTraceSyncIngest(request: Request, env: Env): Promise<
   const index = accountObject(env.USER_PROJECTS, env.ACCOUNT_ID);
   let targetSpaceId = parsedReq.workspaceId ?? grant.workspaceId ?? null;
   let targetProjectId = parsedReq.projectId ?? grant.projectId;
+  let created = false;
   if (!targetSpaceId && parsedReq.branch) {
     const projects = (await index.visibleProjects(caller.viewer, 'active')).filter((project) => scopeAllowsProject(caller.scope, project.id));
     const wantedSlug = parsedReq.repository ? normalizeRepoSlug(parsedReq.repository) : null;
@@ -476,11 +532,25 @@ export async function serveTraceSyncIngest(request: Request, env: Env): Promise<
         break;
       }
     }
+    const [project] = candidates;
+    // Only where the project is certain: named, or the one with this repository.
+    if (targetSpaceId === null && project && candidates.length === 1 && (targetProjectId !== undefined || wantedSlug !== null)
+      && (wantedSlug === null || (project.repositoryReference !== null && normalizeRepoSlug(project.repositoryReference) === wantedSlug))) {
+      const refused = projectRefusal(await index.projectAccess(caller.viewer, project.id), 'workspace.claim')
+        ?? await phaseRefusal(env, { projectId: project.id, phase: 'review', by: { principalId: caller.viewer.principalId }, workspaceId: null });
+      if (refused !== null) return Response.json({ status: 'error', error: { code: 'PROJECT_ROLE_FORBIDDEN', message: refused } }, { status: 403, headers: jsonHeaders });
+      const review = await reviewWorkspaceOf(env, project, parsedReq.branch, caller.viewer.principalId);
+      if (review) {
+        targetProjectId = project.id;
+        targetSpaceId = review.workspaceId;
+        created = review.created;
+      }
+    }
   }
 
   const located = targetSpaceId === null ? null : await index.locateWorkspace(targetSpaceId, caller.viewer);
   if (targetSpaceId === null || located === null || (targetProjectId !== undefined && targetProjectId !== located) || !scopeAllowsProject(caller.scope, located)) {
-    return Response.json({ status: 'error', error: { code: 'WORKSPACE_NOT_FOUND', message: 'No active workspace matches workspaceId or (repository, branch)' } }, { status: 404, headers: jsonHeaders });
+    return Response.json({ status: 'error', error: { code: 'WORKSPACE_NOT_FOUND', message: 'No workspace has this branch, and no open pull request does; the trace is sent again once one is open' } }, { status: 404, headers: jsonHeaders });
   }
   const refused = projectRefusal(await index.projectAccess(caller.viewer, located), 'workspace.claim');
   if (refused !== null) return Response.json({ status: 'error', error: { code: 'PROJECT_ROLE_FORBIDDEN', message: refused } }, { status: 403, headers: jsonHeaders });
@@ -531,9 +601,12 @@ export async function serveTraceSyncIngest(request: Request, env: Env): Promise<
     operation: 'updated',
     payload: { spaceId: inspector.identity.spaceId, traceId: saved.id, anchorKind: saved.anchor.kind },
   });
-  await acrossRelease(() => accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${inspector.identity.spaceId}`)
-    .runtimeWorkspaceNotice({ projectId: inspector.identity.projectId, workspaceId: inspector.identity.spaceId }, formatSyncedTraceNotice(saved), 'External trace'))
-    .catch(() => {});
+  // A workspace just made has no conversation yet; its first message names the transcripts.
+  if (!created) {
+    await acrossRelease(() => accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${inspector.identity.spaceId}`)
+      .runtimeWorkspaceNotice({ projectId: inspector.identity.projectId, workspaceId: inspector.identity.spaceId }, formatSyncedTraceNotice(saved), 'External trace'))
+      .catch(() => {});
+  }
 
   return Response.json({
     status: 'ok',

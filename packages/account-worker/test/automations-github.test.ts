@@ -10,10 +10,14 @@ import { automationEventCount, parseAutomationMessage, type AutomationDraftInput
 import { AUTOMATION_SHIP_REFUSAL } from '@gitspace/protocol/codemode-unit';
 import { z } from 'zod';
 import { ArtifactsCodeStore } from '@gitspace/runtime-workspace-do';
+import { RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
+import { TRACE_SYNC_CLIENT_VERSION, TRACE_SYNC_INGEST_PATH, TRACE_SYNC_SCHEMA_VERSION } from '@gitspace/protocol/trace-sync';
 import { archiveCloudWorkspace, completedOperation } from '../src/cloud-workspace-lifecycle.js';
 import { ProjectAutomationsDO, automationValue } from '../src/project-automations.js';
 import { ProjectAuthorityDO, UserProjectIndexDO } from '../src/project-authority.js';
+import { invokeRuntimeSpaceTool } from '../src/runtime-space-tools.js';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
+import { mintTraceSyncToken } from '../src/trace-sync.js';
 import { network } from './network.js';
 import { tenantRootPrivateKey } from './setup.js';
 
@@ -119,18 +123,23 @@ async function installed(writers: readonly string[]) {
   return { projectId, searchId, authority, automations, send, work, runs, submitted, updated, noticed };
 }
 
-/** A browser enrolled on the account (whose vault `installed` bootstrapped), calling the account's RPC as a person. */
-async function signedClient() {
-  const vault = env.CREDENTIALS.getByName(env.ACCOUNT_ID);
-  await env.USER_SETTINGS.getByName(env.ACCOUNT_ID).setHandle('bootstrap', 0, env.TENANT_ID);
+/** A browser enrolled on the account, whose vault `installed` bootstrapped. */
+async function enrolledBrowser() {
   const browserKey = crypto.getRandomValues(new Uint8Array(32));
   const invite = signDeviceInvite({ version: 1, userId: env.ACCOUNT_ID, inviteId: crypto.randomUUID(), kind: 'browser', label: null, scope: { kind: 'user' }, capabilities: ['rpc.read', 'rpc.write'], canDelegate: false, issuedAt: Date.now(), expiresAt: Date.now() + 60_000, grantTtlMs: null, enrollUrl: 'https://api.gitspace.sh' }, tenantRootPrivateKey);
   const binding = createDeviceBinding({ inviteId: invite.invite.inviteId, deviceId: crypto.randomUUID(), signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(browserKey)), label: 'Browser', boundAt: Date.now(), signingPrivateKey: browserKey });
-  const enrolled = await vault.enrollDevice({ invite, binding });
+  const enrolled = await env.CREDENTIALS.getByName(env.ACCOUNT_ID).enrollDevice({ invite, binding });
   if (enrolled.status !== 'ok') throw new Error(enrolled.error.message);
+  return { deviceId: binding.deviceId, browserKey };
+}
+
+/** Such a browser, calling the account's RPC as a person. */
+async function signedClient() {
+  await env.USER_SETTINGS.getByName(env.ACCOUNT_ID).setHandle('bootstrap', 0, env.TENANT_ID);
+  const { deviceId, browserKey } = await enrolledBrowser();
   return createBrowserClient({ contract: gitspaceContract, transport: createRoutedTransport({
     homeUrl: `https://${env.TENANT_ID}.gitspace.sh/rpc`,
-    fetch: createSignedRpcFetch({ deviceId: binding.deviceId, userId: env.ACCOUNT_ID, signingPrivateKey: browserKey, fetch: async (input: RequestInfo | URL, init?: RequestInit) => SELF.fetch(new Request(input, init)) }),
+    fetch: createSignedRpcFetch({ deviceId, userId: env.ACCOUNT_ID, signingPrivateKey: browserKey, fetch: async (input: RequestInfo | URL, init?: RequestInit) => SELF.fetch(new Request(input, init)) }),
   }) });
 }
 
@@ -172,6 +181,48 @@ const startFromLabels: AutomationDraftInput = {
   name: 'Start work from labels', enabled: true, trigger: { kind: 'label' }, conditions: [],
   action: { kind: 'startWorkspace', mode: null, instruction: 'Work on {{subject.url}}, labeled {{label.name}}.' },
 };
+
+describe('work done outside GitSpace', () => {
+  it('makes one Review workspace for each pull request, held by who sends its transcripts, whose agent writes the Review Guide', async () => {
+    const { projectId, searchId, authority } = await installed(['bradleat']);
+    const asked = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeSubmit').mockResolvedValue({ conversationId: 'root', accepted: true, deduplicated: false });
+    let open: string[] = [];
+    network.use(http.get(`${API}/repos/inKibra/pantry/pulls`, ({ request }) => HttpResponse.json(open.includes(new URL(request.url).searchParams.get('head') ?? '') ? [pull(12, { author: 'bradleat', head: 'fix-pantry' })] : [])));
+    const { deviceId } = await enrolledBrowser();
+    const { token } = await mintTraceSyncToken(env, { authorId: env.ACCOUNT_ID, authorLabel: 'Claude Code', device: deviceId, ttlDays: 1 });
+    const send = async (sha: string, prompt: string, branch = 'fix-pantry') => {
+      const response = await SELF.fetch(new URL(TRACE_SYNC_INGEST_PATH, env.ACCOUNT_URL).href, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({
+        schemaVersion: TRACE_SYNC_SCHEMA_VERSION, clientVersion: TRACE_SYNC_CLIENT_VERSION, sourceCli: 'claude-code', repository: 'git@github.com:inKibra/pantry.git', branch,
+        anchor: { kind: 'commit', sha, message: prompt }, turns: [{ id: 't1', prompt, assistant: 'Done.', tools: [] }],
+        scrubReceipt: { scrubbedCount: 0, droppedFileReads: 0, droppedSensitivePaths: 0, droppedSensitiveCommands: 0, truncatedOutputs: 0, failedLinesDropped: 0, categories: [] },
+      }) });
+      return { status: response.status, workspaceId: z.object({ value: z.object({ workspaceId: z.string() }).optional() }).parse(await response.json()).value?.workspaceId };
+    };
+    const made = async () => (await authority.listWorkspaces()).filter(workspace => workspace.kind === 'worktree' && workspace.id !== searchId);
+
+    // Before the pull request is open there is nothing to review: the sender's machine sends it again.
+    expect(await send(commit('a'), 'Sort the shelves')).toEqual({ status: 404, workspaceId: undefined });
+    expect(await made()).toEqual([]);
+
+    open = ['inKibra:fix-pantry'];
+    const [first, second] = await Promise.all([send(commit('a'), 'Sort the shelves'), send(commit('b'), 'Label the jars')]);
+    expect([first.status, second.status, first.workspaceId === second.workspaceId]).toEqual([200, 200, true]);
+    const workspaceId = first.workspaceId ?? '';
+    await vi.waitFor(() => expect(asked).toHaveBeenCalledWith(expect.objectContaining({ projectId, workspaceId, text: expect.stringContaining('review-guide-narrator') }), expect.objectContaining({ principalId: env.ACCOUNT_ID })), { timeout: 5_000 });
+    expect(await made()).toMatchObject([{ id: workspaceId, name: 'Change 12', branch: 'fix-pantry', phase: 'review', sourceKind: 'pull-request', sourceRef: '12', sourceCommit: commit('2'), lifecycle: 'active' }]);
+    expect((await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).workspaceHandle(workspaceId, { principalId: env.ACCOUNT_ID, accountRole: 'owner' }))?.holders).toMatchObject([{ principalId: env.ACCOUNT_ID }]);
+
+    // The agent reads each transcript whole.
+    const identity = RuntimeIdentitySchema.parse({ projectId, workspaceId });
+    const read = (trace: string) => invokeRuntimeSpaceTool(env, identity, { tool: 'space_journal', args: { method: 'transcript', trace }, conversationId: 'root', attemptId: 'read' });
+    expect(await read(commit('b'))).toMatchObject({ turns: [{ prompt: 'Label the jars', assistant: 'Done.' }] });
+    await expect(read(commit('c'))).rejects.toThrow('no such transcript');
+
+    // A branch that has a workspace keeps it.
+    expect(await send(commit('c'), 'Search by jar', 'feature/search')).toEqual({ status: 200, workspaceId: searchId });
+    expect(await made()).toHaveLength(1);
+  });
+});
 
 describe('automations on GitHub events', () => {
   it('starts a Review workspace for a trusted pull request into main, skips an outsider\'s, and lets a review comment reach the workspace a pull request was opened from', async () => {
