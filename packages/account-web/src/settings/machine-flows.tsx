@@ -17,8 +17,9 @@ import { ActionDialog, Callout, ChoiceCards, Facts, Field, FlowError, Hint, refu
 /** The calls that change machines, and what their dialogs show. */
 export type MachineCalls = Pick<SettingsPageProps, 'machines' | 'onUpdateMachine' | 'onSetMachineAgentAttach' | 'onSetMachineCommandSandbox' | 'onCreateSandbox' | 'onControlMachine' | 'onDestroyMachine' | 'onRemoveMachine' | 'cloudImages' | 'cloudImageDefault' | 'onChangeCloudImage' | 'onRecoverCloudImage' | 'onSetCloudImageDefault' | 'machineViewer' | 'machinePeople' | 'onSetMachineOwner'>;
 /** A machine's dialogs, by its id, and those about none. `back`: to the image it had. `other`: finish its change with
- * another image. `now`: the setting that applies, null where that isn't known; `mac`: its computer is one. */
-export type MachineFlow = { kind: 'stop' | 'destroy' | 'image' | 'continue' | 'back' | 'other' | 'notes' | 'give'; machineId: string } | { kind: 'sandbox'; machineId: string; now: CommandSandboxSetting | null; mac: boolean } | { kind: 'add' | 'create' | 'default-image' };
+ * another image. `now`: the setting that applies, null where that isn't known; `untried`: its computer is a Mac for
+ * which nobody has chosen a setting. */
+export type MachineFlow = { kind: 'stop' | 'destroy' | 'image' | 'continue' | 'back' | 'other' | 'notes' | 'give'; machineId: string } | { kind: 'sandbox'; machineId: string; now: CommandSandboxSetting | null; untried: boolean } | { kind: 'add' | 'create' | 'default-image' };
 /** A workspace on a machine with its project's name. */
 export interface NamedRun extends MachineRun { project: string }
 type Discard = Pick<MachineDiscardRequired, 'message' | 'confirmation' | 'workspaces'>;
@@ -176,14 +177,14 @@ function GiveDialog({ machine, people, viewerId, act, onClose }: { machine: Sett
         : stops.names.length ? <Callout warn title={`No new commands there for ${stops.names.length === 1 ? 'this workspace' : 'these workspaces'}:`}>
           <span>{new Intl.ListFormat('en').format(stops.names)}. {to === viewerId ? 'You aren’t' : `${name} isn’t`} driving {stops.names.length === 1 ? 'it' : 'them'}. What was changed there stays.</span>
         </Callout> : null}
-      <Hint>What runs there now keeps running.{machine.owner === undefined || machine.kind !== 'physical' ? '' : ' Any login a project uses there is taken back.'}</Hint>
+      <Hint>What runs there now keeps running.</Hint>
     </>}
   </ActionDialog>;
 }
 
 /** A machine's sandbox setting, in words. */
 export const SANDBOX_SETTING: Readonly<Record<CommandSandboxSetting, string>> = { on: 'On', required: 'Required', off: 'Off' };
-function SandboxDialog({ machine, now, mac, act, onClose }: { machine: SettingsMachineView; now: CommandSandboxSetting | null; mac: boolean; act(setting: CommandSandboxSetting): Promise<string | null>; onClose(): void }) {
+function SandboxDialog({ machine, now, untried, act, onClose }: { machine: SettingsMachineView; now: CommandSandboxSetting | null; untried: boolean; act(setting: CommandSandboxSetting): Promise<string | null>; onClose(): void }) {
   const [setting, setSetting] = useState(now);
   return <ActionDialog id="machine-sandbox" title={`Command sandbox on ${machine.label}`} description="It keeps commands in one workspace away from other projects, logins and GitSpace’s keys on the machine." label="Save" ready={setting !== now} act={async () => setting && act(setting)} onClose={onClose}>
     <ChoiceCards label="Command sandbox" value={setting ?? ''} onChange={(value) => setSetting(commandSandboxSettingSchema.parse(value))} choices={[
@@ -194,7 +195,7 @@ function SandboxDialog({ machine, now, mac, act, onClose }: { machine: SettingsM
     {setting === 'off' && now !== 'off' ? <Callout warn title="Projects would no longer be kept apart."><span>Commands in any workspace there could then read and change every project, login and key on it.</span></Callout> : null}
     {now === 'off' && setting !== 'off' ? <Callout warn title="What GitSpace runs there now is ended.">
       <span>Commands and terminals get up to a minute, so save open work first. Declared services start again inside. Other processes people or agents started have to be started again.</span>
-      {mac ? <span>Nobody has tried it on a Mac yet. GitSpace tries it there first, and the panel then says what it keeps apart. No logins can be let in on a Mac, so tools such as aws start signed out.</span>
+      {untried ? <span>Nobody has tried it on a Mac yet. GitSpace tries it there first, and the panel then says what it keeps apart.</span>
         : <span>The machine says Full once its computer has restarted.</span>}
     </Callout> : null}
   </ActionDialog>;
@@ -261,7 +262,7 @@ export function useMachineFlows(calls: MachineCalls, { runsOf, mine, said, faile
       case 'notes': return <NotesDialog machine={machine} onClose={close} act={(notes) => run(id, 'Save its notes', () => onUpdateMachine(id, notes), `Notes on ${label} are saved.`, () => onUpdateMachine(id, machine.notes))} />;
       case 'give': return <GiveDialog machine={machine} people={calls.machinePeople} viewerId={calls.machineViewer?.principalId ?? null} onClose={close}
         act={(owner, name) => run(id, `Give ${label}`, () => onSetMachineOwner(id, owner), `${label} belongs to ${name}.`, () => onSetMachineOwner(id, machine.owner ?? null))} />;
-      case 'sandbox': return <SandboxDialog machine={machine} now={flow.now} mac={flow.mac} onClose={close} act={(setting) => run(id, 'Change its sandbox', () => onSetMachineCommandSandbox(id, setting), `${label}’s command sandbox is ${SANDBOX_SETTING[setting].toLowerCase()}.`)} />;
+      case 'sandbox': return <SandboxDialog machine={machine} now={flow.now} untried={flow.untried} onClose={close} act={(setting) => run(id, 'Change its sandbox', () => onSetMachineCommandSandbox(id, setting), `${label}’s command sandbox is ${SANDBOX_SETTING[setting].toLowerCase()}.`)} />;
       default: {
         if (operation === null) return null;
         if (flow.kind === 'other') return <OtherImageDialog {...shared} act={(selection, lose) => run(id, 'Change its image', () => onChangeCloudImage(id, selection, operation.id, lose), `${label} is changing to the image you chose.`)} />;

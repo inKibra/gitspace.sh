@@ -89,7 +89,7 @@ Every command a machine runs for a workspace runs in that workspace's sandbox: a
 | --- | --- |
 | Read, run and change files in their own checkout, temporary folder, home folder and tools | Reach another workspace's checkout, temporary files, home folder or tools |
 | Read and run the system and the machine's shared tools | Change the system, or use `sudo` |
-| Use the network, and ports on the computer | Read GitSpace's state and keys, the team SSH key, or the machine user's logins (`~/.ssh`, `~/.aws`, `gh`, `docker` and others), unless [that person let the project use one](#letting-a-project-use-one-of-your-logins) |
+| Use the network, and ports on the computer | Read GitSpace's state and keys, the team SSH key, or the machine user's logins (`~/.ssh`, `~/.aws`, `gh`, `docker` and others). [Sign in](#signing-in-to-tools) in the workspace instead |
 | Fetch and push their own repositories with the credentials GitSpace gives them | Use the computer's Docker, whose socket opens every file on it, or another program's daemon there, such as Nix's or watchman's |
 | Use [their project's own Docker](#docker-for-each-project), where the computer is set up for it | Reach another project's Docker |
 | Run programs the machine's user installed | Read that user's package caches, or keys the kernel keeps for them |
@@ -126,21 +126,21 @@ Owners and Admins choose **on**, **required** or **off** for a machine in **Sett
 
 On Linux the sandbox uses user, mount and PID namespaces with Landlock, and on macOS Seatbelt.
 
-**On a Mac the sandbox is off until somebody turns it on.** Nobody has tried it on one yet, so commands on a Mac can use every project and login on the computer, as before. On a team Mac the list warns about that, since other people's work runs there; on your own it doesn't. When an Owner or Admin turns it on, GitSpace tries the whole sandbox first and applies it only if it holds; the panel says which. No logins can be let in on a Mac, so tools such as `aws` then start signed out. `gitspace machine check-sandbox` tries it on that Mac without turning it on.
+**On a Mac the sandbox is off until somebody turns it on.** Nobody has tried it on one yet, so commands on a Mac can use every project and login on the computer, as before. On a team Mac the list warns about that, since other people's work runs there; on your own it doesn't. When an Owner or Admin turns it on, GitSpace tries the whole sandbox first and applies it only if it holds; the panel says which. Tools such as `aws` then start [signed out](#signing-in-to-tools). `gitspace machine check-sandbox` tries it on that Mac without turning it on.
 
-### Letting a project use one of your logins
+### Signing in to tools
 
-Commands have none of your logins, so `aws`, `wrangler`, `pscale` and `pulumi` say that you aren't signed in. On a computer that is **your own**, you can let a project use one of these four: open the computer in **Settings › Machines**, and under **Logins** choose **Let a project use a login…**. It takes your passkey, and the audit log keeps it.
+The logins of the computer's user stay out of reach, so `aws`, `wrangler`, `pscale`, `pulumi`, `npm` and `claude` start signed out. When you hold a workspace, open its terminal and sign in there. The workspace's agent, commands, services and terminals on that computer can use the login from then on.
 
-**What it means:** everything agents and commands in that project run on that computer can use the login, with all its rights, and could send it elsewhere.
+A sign-in belongs to the workspace, not to you: sign out before you hand it over if the next person shouldn't have it. It stays on that computer and goes when the workspace is archived.
 
-- Only you can do it, on your own computer, for a project you are alone in: no other person or bot is a member, and the team has no other Owner. What somebody else commits would run with your login as your own agent. What earlier members left in the project's code still does, so look through it first.
-- It ends for good when somebody joins the project, someone else becomes an Owner, or the computer changes hands. Nothing turns it on again by itself.
-- **Take back…** ends the commands, terminals and services of the project's workspaces there. A copy made meanwhile stays valid, so if you have any doubt, renew the login at its provider. A computer that can't reach GitSpace keeps the login until it does.
-- It works on Linux and Windows with WSL. On a Mac GitSpace can't let a login in yet.
-- Commands get the tool's own login files and nothing beside them. They can write only where the tool renews its login, which AWS and Cloudflare do; AWS's settings stay read-only, because they can name programs that would run outside. For AWS and Cloudflare, a program in this project can also change what the tool finds there, and your own terminal would then use it.
+An agent that needs a login asks you with a question card, and never for a token in the chat. `gh` and Git need none in a project connected to GitHub.
 
-For a project with other members, or on a team machine, add a [project secret](/environment#secrets) and use it in an [approved script](/approvals#approved-scripts). A project connected to GitHub needs no login for `gh`: its commands get a token of their own. For Claude Code, run `claude setup-token` and add the token as the project secret `CLAUDE_CODE_OAUTH_TOKEN`.
+Some commands wait for a browser on the computer they run on: `wrangler login`, and `aws sso login` in its newer versions. These work from anywhere: `aws sso login --use-device-code`, `aws configure`, `pscale auth login`, `claude setup-token`, and `pulumi login` with an access token.
+
+For what has to work in every workspace, add a [project secret](/environment#secrets) and use it in an [approved script](/approvals#approved-scripts).
+
+On a machine without a sandbox, a tool you sign in to is signed in for the whole computer.
 
 ### When the sandbox starts to apply
 

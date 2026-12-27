@@ -40,7 +40,7 @@
     "./mcp-authorization": "./src/mcp-authorization.ts",
     "./mcp-slice": "./src/mcp-slice.ts",
     "./approved-scripts": "./src/approved-scripts.ts",
-    "./machine-logins": "./src/machine-logins.ts",
+    "./machine-commands": "./src/machine-commands.ts",
     "./project-home": "./src/project-home.ts",
     "./script-files": "./src/script-files.ts",
     "./secret-rules": "./src/secret-rules.ts",

@@ -52,7 +52,7 @@ const FILE_WORK: Readonly<Record<string, readonly [count: number, reason: string
   'runtime-machine/src/object-store.ts': [20, 'the object stores and origin caches, which commands only read or never see'],
   'supervisor/src/broker.ts': [14, 'a broker’s own folder, inside its boundary'],
   'supervisor/src/client.ts': [13, 'brokers’ folders, of which a broker sees only `state`'],
-  'supervisor/src/command-sandbox.ts': [56, 'GitSpace’s state, tool folders, the machine user’s home and whole folders of a workspace'],
+  'supervisor/src/command-sandbox.ts': [53, 'GitSpace’s state, tool folders, the machine user’s home and whole folders of a workspace'],
   'supervisor/src/contained-files.ts': [36, 'the helper itself: each name lies in a folder it holds open, and its root is the workspace’s own'],
   'supervisor/src/inotify.ts': [1, 'closes a descriptor'],
   'supervisor/src/process-identity.ts': [3, '/proc'],
@@ -62,7 +62,6 @@ const FILE_WORK: Readonly<Record<string, readonly [count: number, reason: string
   'supervisor/src/earlier.ts': [7, 'brokers’ folders, of which one inside a boundary sees only `state`, and /proc'],
   'supervisor/src/sandbox-check.ts': [23, 'the check’s own folder, and what it answers on its own output'],
   'supervisor/src/supervisor.ts': [23, 'a broker’s own folder, inside its boundary'],
-  'supervisor/src/tool-logins.ts': [5, 'the login files of the computer’s user, looked at and never opened; where a workspace may renew one it can make no link'],
 };
 
 const WORKING = /(?<![\w.'`])(?:readFile|writeFile|appendFile|copyFile|cp|rename|mkdir|mkdtemp|rm|rmdir|unlink|link|symlink|open|opendir|createReadStream|createWriteStream|readdir|stat|lstat|exists|access|chmod|chown|utimes|truncate|watch|watchFile|readlink|realpath)(?:Sync)?\(|\bBun\.(?:file|write)\(/gu;

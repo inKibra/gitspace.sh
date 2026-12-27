@@ -7,7 +7,6 @@ import type { FleetMachineDefinition } from '@gitspace/protocol/account-director
 import { cloudImageOperationActive, cloudImageOperationCancellable, type CloudImageState } from '@gitspace/protocol/cloud-image';
 import { commandSandboxDetail, commandSandboxLabel, commandSandboxWarns, containersDetail, homeCopiesDetail, reportedCommandSandbox, reportedContainers, reportedHomeCopies, reportedOutside, UPDATE_HOLD_LIMIT_MS } from '@gitspace/protocol/deployment';
 import { whyAccount } from '@gitspace/protocol/teams';
-import { NO_LOGINS_FEATURE } from '@gitspace/protocol/machine-logins';
 import { Button, DropdownContent, DropdownMenu, DropdownTrigger, MenuItem, Select, SelectContent, SelectItem, SelectTrigger, Switch } from '@gitspace/ui';
 import { ChevronDown, Plus } from '@untitledui/icons';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
@@ -25,7 +24,7 @@ import { useAccountDirectorySnapshot } from '../SynchronizationProvider.js';
 import { SettingsCanvas, Term, useChangeLine, useSettingsProject, type SettingsHeading } from './frame.js';
 import { ItemList, ListBar, ListFilter, ListTabs, PanelSection, SidePanel, useOpenItem, type ListColumn, type ListItem } from './list.js';
 import { machineKind, SANDBOX_SETTING, shortImage, useMachineFlows, type MachineCalls, type MachineFlows, type NamedRun } from './machine-flows.js';
-import { BARE_LOGINS, MachineLogins, runsBare, useCommandSettings } from './machine-logins.js';
+import { useCommandSettings } from './machine-command-settings.js';
 import { ProfilesOnMachine } from './machine-profile-decisions.js';
 import { useNeedAction } from './needs.js';
 import { ScopeBadge } from './scope.js';
@@ -290,13 +289,11 @@ function MachinePanel({ item, project, viewerId, manager, launches, teamImage, f
     </PanelSection>
     <PanelSection title="Command sandbox">
       <Summary rows={[['Now', commandSandboxLabel(sandbox, shared)],
-        ['Setting', <span key="setting" className="flex flex-wrap items-center justify-between gap-2">{settings.value === null ? settings.error ?? 'Reading…' : setting === null ? 'Not chosen' : SANDBOX_SETTING[setting]}{manager && settings.value !== null ? <Button variant="tertiary" size="compact" aria-label="Change the command sandbox…" disabled={busy} onClick={() => flows.open({ kind: 'sandbox', machineId: id, now: setting, mac: features.includes(NO_LOGINS_FEATURE) })}>Change…</Button> : null}</span>]]} />
+        ['Setting', <span key="setting" className="flex flex-wrap items-center justify-between gap-2">{settings.value === null ? settings.error ?? 'Reading…' : setting === null ? 'Not chosen' : SANDBOX_SETTING[setting]}{manager && settings.value !== null ? <Button variant="tertiary" size="compact" aria-label="Change the command sandbox…" disabled={busy} onClick={() => flows.open({ kind: 'sandbox', machineId: id, now: setting, untried: sandbox === 'untried' })}>Change…</Button> : null}</span>]]} />
       {warns ? null : <Hint>{commandSandboxDetail(sandbox, shared, manager)}</Hint>}
       {containers ? <Hint>{containersDetail(containers)}</Hint> : null}
       {copies ? <Hint>{homeCopiesDetail(copies)}</Hint> : null}
     </PanelSection>
-    {cloud || !manages || theirs ? null : shared ? <PanelSection title="Logins"><Hint>{runsBare(sandbox) ? BARE_LOGINS : features.includes(NO_LOGINS_FEATURE) ? 'Commands have none of this computer’s logins, and GitSpace can’t let one in on a Mac yet.' : 'Commands have none of this computer’s logins. Once it is somebody’s own (Give to… above), that person can let a project use one.'}</Hint></PanelSection>
-      : <MachineLogins machine={machine} features={features} settings={settings} />}
     {machine.notes || manages ? <PanelSection title="Notes for agents">
       {machine.notes ? <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{machine.notes}</p> : <Hint>None. Say what this machine is for.</Hint>}
       {manages ? <div><Button variant="tertiary" size="compact" disabled={busy} onClick={() => flows.open({ kind: 'notes', machineId: id })}>Edit notes…</Button></div> : null}

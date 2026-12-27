@@ -16,7 +16,7 @@ import { assignedCapabilities } from '@gitspace/runtime-workspace-do';
 import { layoutNeeds, machineCapabilities, MachineWorkspaceAssignmentsSchema, type MachineWorkspaceAssignments } from './runtime-attachments.js';
 import { DirectoryPublisher, type DirectoryPublication } from './account-directory.js';
 import type { FleetMachineDefinition } from '@gitspace/protocol/account-directory';
-import { machineCommandSettingsSchema, type MachineCommandSettings, type MachineLoginUse } from '@gitspace/protocol/machine-logins';
+import { machineCommandSettingsSchema, type MachineCommandSettings } from '@gitspace/protocol/machine-commands';
 import { needsYouChanged } from './needs-you/reader.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 import { MachineProfileStore } from './machine-profiles.js';
@@ -1231,21 +1231,6 @@ export class FleetCatalogDO extends BudgetedDurableObject {
     const next = { ...this.machineCommands(machineId), ...change };
     this.ctx.storage.sql.exec('INSERT INTO machine_commands(machine_id,settings_json) VALUES(?,?) ON CONFLICT(machine_id) DO UPDATE SET settings_json=excluded.settings_json', machineId, JSON.stringify(next));
     return next;
-  }
-  /** Lets a project use a login of the machine's computer, or no longer. Returns whether that changed anything. */
-  setMachineLogin(machineId: string, use: MachineLoginUse, allowed: boolean): boolean {
-    const { logins } = this.machineCommands(machineId);
-    const others = logins.filter((other) => other.projectId !== use.projectId || other.login !== use.login);
-    if ((others.length < logins.length) === allowed) return false;
-    this.setMachineCommands(machineId, { logins: allowed ? [...others, use] : others });
-    return true;
-  }
-  /** The machines projects use a login of, with whose they are. */
-  machineLoginUses(): { machineId: string; label: string; owner: string | null; logins: MachineLoginUse[] }[] {
-    return this.storedMachines().flatMap((machine) => {
-      const { logins } = this.machineCommands(machine.id);
-      return logins.length === 0 ? [] : [{ machineId: machine.id, label: machine.label, owner: machine.owner ?? null, logins }];
-    });
   }
 
   /** A cloud-issued destroy confirmation for a cloud machine whose runtime could not checkpoint. It is bound to the

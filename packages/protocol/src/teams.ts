@@ -10,7 +10,6 @@ import { ChatterTopicActionSchema } from './chatter-contract.js';
 import { skillListScopeSchema, type SkillListScope } from './skills-contract.js';
 import type { RuntimeSessionCommand } from '@gitspace/protocol-runtime/session-controls';
 import { decodeDeviceInviteToken, type StepUpAction, type StepUpPurpose } from './device-grant.js';
-import { LOGIN_MEANS, MACHINE_LOGIN_NAMES, machineLoginSchema } from './machine-logins.js';
 import { CUT_OFF_KINDS, cutOffDigest } from './people-contract.js';
 export type { AuditGroup } from './audit.js';
 
@@ -502,8 +501,6 @@ export const PROCEDURE_POLICY = {
   'machine.updateCommandSandbox': resources,
   'machine.endEarlierPrograms': resources,
   'machine.commandSettings': view,
-  // The person's whose computer it is, and nobody else's: the handler checks it.
-  'machine.setLogin': personal,
   'machine.ownerChange': resources,
   'machine.createSandbox': resources,
   'machine.sleep': resources,
@@ -1213,7 +1210,6 @@ export const PROCEDURE_STEP_UP = {
   'machine.profiles.approve': 'machine-profile.approve',
   'machine.profiles.approveForTeam': 'machine-profile.approve',
   'machine.profiles.machineDecision': 'machine-profile.machine',
-  'machine.setLogin': 'machine-login.allow',
   'bots.secretRequests.decide': 'secret.sponsor.approve',
   'people.setAccountRole': 'team.account-role.set',
   'people.remove': 'team.person.remove',
@@ -1248,7 +1244,6 @@ const StepUpProfileSaveInput = z.object({ id: z.string().min(1).optional(), name
 const StepUpProfileProposalInput = z.object({ proposalId: z.string().min(1), hash: z.string().min(1) });
 const StepUpProfileTeamInput = z.object({ id: z.string().min(1), hash: z.string().min(1) });
 const StepUpProfileMachineInput = z.object({ machineId: z.string().min(1), profileId: z.string().min(1), hash: z.string().min(1), decision: z.enum(['approved', 'declined']) });
-const StepUpMachineLoginInput = z.object({ machineId: z.string().min(1), projectId: z.string().min(1), login: machineLoginSchema, allowed: z.boolean() });
 const StepUpAccountRoleInput = z.object({ principalId: z.string().min(1), accountRole: z.enum(['owner', 'admin', 'member']) });
 const StepUpRemovePersonInput = z.object({ principalId: z.string().min(1) });
 const StepUpRevokeCredentialInput = z.object({ principalId: z.string().min(1), kind: z.enum(['device', 'passkey', 'mcp-client', 'plugin']), id: z.string().min(1) });
@@ -1362,14 +1357,6 @@ export function procedureStepUp(path: string, input: unknown): ProcedureStepUp |
     // A decline takes no passkey: nothing runs because of it.
     if (decision === 'declined') return null;
     return { action: { purpose, targets: [machineId, profileId, hash] }, projectId: null, change: () => `Approve machine profile ${profileId} on machine ${machineId}` };
-  }
-  if (path === 'machine.setLogin') {
-    const parsed = StepUpMachineLoginInput.safeParse(input);
-    if (!parsed.success) return refused;
-    const { machineId, projectId, login, allowed } = parsed.data;
-    // Taking one back takes no passkey.
-    if (!allowed) return null;
-    return { action: { purpose, targets: [machineId, projectId, login] }, projectId, change: (projectName) => `Let ${projectName} use the ${MACHINE_LOGIN_NAMES[login]} login of machine ${machineId}. ${LOGIN_MEANS}` };
   }
   if (path === 'bots.secretRequests.decide') {
     const parsed = StepUpSponsorDecisionInput.safeParse(input);

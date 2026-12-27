@@ -28,7 +28,6 @@ import { invalidateDeviceAuthority } from './device-authority.js';
 import type { AuditConfirmation } from './audit-batch.js';
 import { sponsorRequestProcedures } from './account-sponsor-requests-rpc.js';
 import { deleteStored, finishOpenLeavings, leaveProject, leaveTeam, leftBehind, signOutPlugin } from './leaving.js';
-import { endSharedLogins } from './machine-logins.js';
 import { appendAuditBestEffort } from './turn-starters.js';
 
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
@@ -163,7 +162,6 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
       const changed = unwrap(await vault.setPrincipalAccountRole({ principalId: input.principalId, accountRole: input.accountRole, actor: vaultActor, handBotsTo: input.handBotsTo ?? {} }));
       await index.doubtShares(input.principalId);
       await endLostShares();
-      await endSharedLogins(env, userId);
       return ok(changed);
     } catch (error) { return err(errors.OperationFailed({ operation: 'change team role', message: message(error) })); }
   });
@@ -328,7 +326,6 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
       for (const project of input.projects) {
         await index.putProjectMember({ projectId: project.projectId, principalId, roleId: project.roleId, joinedVia: 'direct', addedBy: actor.principalId });
       }
-      await endSharedLogins(env, userId);
       return ok(bot);
     } catch (error) { return err(errors.OperationFailed({ operation: 'create bot', message: message(error) })); }
   });
@@ -365,7 +362,6 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
       if (target.kind === 'bot') await checkBotRole(input.projectId, input.roleId);
       if ((await index.projectMembers(input.projectId)).some((row) => row.principalId === input.principalId)) throw new Error(`${nameOf(target)} is already in ${project}: change their project role instead`);
       await index.putProjectMember({ projectId: input.projectId, principalId: input.principalId, roleId: input.roleId, joinedVia: 'direct', addedBy: actor.principalId });
-      await endSharedLogins(env, userId);
       await vault.appendAccountAudit({ actor: actor.principalId, action: 'project.member.add', subject: input.principalId, detail: { projectId: input.projectId, roleId: input.roleId } });
       return ok(await memberRow(input.projectId, input.principalId));
     } catch (error) { return err(errors.OperationFailed({ operation: 'add project member', message: message(error) })); }
@@ -398,7 +394,6 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
       const access = await index.projectAccess(viewer, input.projectId);
       if (access.status === 'member') throw new Error(`You’re already in ${access.project}`);
       await index.putProjectMember({ projectId: input.projectId, principalId: actor.principalId, roleId: DEFAULT_PROJECT_ROLES.lead.id, joinedVia: 'join', addedBy: actor.principalId });
-      await endSharedLogins(env, userId);
       await vault.appendAccountAudit({ actor: actor.principalId, action: 'project.member.join', subject: actor.principalId, detail: { projectId: input.projectId, roleId: DEFAULT_PROJECT_ROLES.lead.id } });
       return ok(await memberRow(input.projectId, actor.principalId));
     } catch (error) { return err(errors.OperationFailed({ operation: 'join project', message: message(error) })); }
@@ -503,7 +498,6 @@ export async function applyTeamJoins(env: Env, userId: string, select: { inviteI
     const joins = await vault.teamJoinsDue(select);
     for (const join of joins) {
       const applied = await accountObject(env.USER_PROJECTS, userId).joinInvitedProjects({ principalId: join.principalId, addedBy: join.createdBy, projects: join.projects });
-      await endSharedLogins(env, userId);
       const settings = principalObject(env.USER_SETTINGS, join.principalId);
       const current = await settings.get('team-invite');
       if (!current.onboardingComplete) {

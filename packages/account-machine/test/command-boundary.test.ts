@@ -89,6 +89,14 @@ describe.skipIf(!applicable).each(boundaries)('%s boundary', (name, applied) => 
     expect(existsSync(join(root, 't/ledger/planted')) || existsSync(join(other, 'tools/bin/planted'))).toBe(false);
   });
 
+  test('a tool somebody signed in to is signed in for its next command and not in another workspace, and one that isn’t says whom to ask', async () => {
+    await bash('mkdir -p ~/.oven && echo invented-login > ~/.oven/credentials');
+    expect(await bash('cat ~/.oven/credentials')).toBe('Exit code: 0\ninvented-login\n');
+    expect(await bash('cat ~/.oven/credentials', ledger)).not.toContain('invented-login');
+    for (const says of ['Unable to locate credentials', 'Please run `wrangler login`.']) expect(await bash(`echo '${says}'; exit 1`)).toContain('Whoever holds this workspace can sign in in its terminal. Ask them with a question card');
+    expect(await bash('echo "To get started, please run: gh auth login"; exit 4')).toContain('commands get a token of their own');
+  });
+
   test('GitSpace prepares its home without following what it put there', async () => {
     await bash(`mv ~/.local ~/.local-aside; ln -s ${ledger.rootPath} ~/.local; mv ~/.cache ~/.cache-aside; ln -s ${ledger.rootPath} ~/.cache`);
     const before = (await readdir(ledger.rootPath)).sort();

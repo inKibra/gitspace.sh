@@ -17,8 +17,8 @@ import { installDefaultGitSpaceSkills } from './default-skills.js';
 import { WorkspaceServiceManager } from './workspace-services.js';
 import { cacheServiceOperation, rehydrateServiceRoutes } from './cache-services.js';
 import { BoundaryRenewal } from './boundary-renewal.js';
-import { allowedCommandSandbox, applyCommandSandboxSetting, commandSandboxReport, lookForLogins, sourcePrograms, startCommandSandbox } from './command-sandbox.js';
-import type { MachineCommandsAnswer } from '@gitspace/protocol/machine-logins';
+import { allowedCommandSandbox, applyCommandSandboxSetting, commandSandboxReport, sourcePrograms, startCommandSandbox } from './command-sandbox.js';
+import type { MachineCommandSettings } from '@gitspace/protocol/machine-commands';
 import { ContainerEngines } from './container-engines.js';
 import { WorkspaceGateway } from './workspace-gateway.js';
 import { serveSsh } from './ssh-relay.js';
@@ -100,7 +100,7 @@ export async function startMachineRuntime() {
   // Every checkout this machine holds: a command's boundary, and a service's answer, is its own checkout's.
   const machineCheckouts = () => executorRuntime?.journal.attachments() ?? [];
   /** What people set for the commands here, as the account last answered; null until it does. */
-  let commands: MachineCommandsAnswer | null = null;
+  let commands: MachineCommandSettings | null = null;
   const engines = new ContainerEngines({
     environmentRoot, sandbox: commandSandbox,
     checkouts: () => executorRuntime?.journal.attachments().map(({ attachment, rootPath }) => ({ projectId: attachment.projectId, rootPath, open: attachment.state !== 'detached' })) ?? null,
@@ -108,15 +108,13 @@ export async function startMachineRuntime() {
   // Before anything can start a command.
   const bundleRoot = process.env.GITSPACE_BUNDLE_ROOT;
   await startCommandSandbox({
-    // A Mac's sandbox hasn't been shown to hold logins, so none is looked for there.
-    environmentRoot, ...process.platform === 'linux' ? { loginHome: homedir() } : {},
+    environmentRoot,
     workspaceOf: path => {
       const local = machineCheckouts().filter(entry => path === entry.rootPath || path.startsWith(`${entry.rootPath}/`)).toSorted((left, right) => right.attachment.generation - left.attachment.generation)[0];
       return local ? {
         workspaceId: local.attachment.workspaceId, rootPath: local.rootPath, repositories: checkpointRepositories(local).map(target => target.root),
         objects: checkpointRepositories(local).map(target => objectStorePath(managedSpaceRoot, local.attachment.projectId, target.repo.repoId)),
         containers: engines.of(local.attachment.projectId),
-        logins: (commands?.logins ?? []).filter(use => use.projectId === local.attachment.projectId).map(use => use.login),
       } : null;
     },
     checkoutRoots: () => [managedSpaceRoot, ...machineCheckouts().map(entry => entry.rootPath)],
@@ -265,7 +263,6 @@ export async function startMachineRuntime() {
   const existingMachine = (await untilAnswered('its own definition', () => authority.listMachineDefinitions())).find((machine) => machine.id === machineId);
   commands = await untilAnswered('what people set for its commands', () => authority.getMachineCommands());
   if (commands) await applyCommandSandboxSetting(commands.commandSandbox);
-  await lookForLogins(commands?.personal ?? false);
   startup('machine-definition');
   const browserEnabled = existingMachine?.kind === 'physical' && existingMachine.provider === 'physical';
   const browserRelay = new BrowserRelaySupervisor({
@@ -364,8 +361,6 @@ export async function startMachineRuntime() {
     if (!read) return;
     const earlier = commands?.endEarlierAt;
     commands = read;
-    if (startupCommitted) await renewal.endLogins();
-    if (await lookForLogins(read.personal)) await releases.nudge();
     if (await applyCommandSandboxSetting(read.commandSandbox)) await sandboxChanged();
     if (read.endEarlierAt !== earlier) renewal.endNow();
   };
@@ -611,9 +606,7 @@ export async function startMachineRuntime() {
   const allowed = setInterval(() => {
     void allowedCommandSandbox().then(changed => changed ? sandboxChanged() : undefined).catch((error: unknown) => console.error('[gitspace-sandbox]', error))
       // The same for `gitspace machine allow-docker`.
-      .then(() => engines.look()).then(changed => changed ? releases.nudge() : undefined).catch((error: unknown) => console.error('[gitspace-containers]', error))
-      // The computer's user signs in and out of their tools.
-      .then(() => lookForLogins(commands?.personal ?? false)).then(changed => changed ? releases.nudge() : undefined).catch((error: unknown) => console.error('[gitspace-logins]', error));
+      .then(() => engines.look()).then(changed => changed ? releases.nudge() : undefined).catch((error: unknown) => console.error('[gitspace-containers]', error));
   }, 60_000);
 
   let stopping = false;
@@ -678,7 +671,6 @@ export async function startMachineRuntime() {
   void homes.start().catch((error: unknown) => console.error('[gitspace-project-home]', error));
   // Only now: a release that isn't kept goes back to the one before, whose programs then still run.
   void renewal.run();
-  void renewal.endLogins();
   // Observers of an earlier generation are gone: tabs showing this machine's terminals read them again.
   announceLive({ workspace: null, resource: machineLiveResource(machineId), cursor: Date.now() });
   await releases.start();

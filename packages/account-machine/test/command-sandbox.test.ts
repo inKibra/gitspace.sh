@@ -3,7 +3,6 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { commandSandboxFeature, commandSandboxLabel, commandSandboxWarns, homeCopiesFeature, MACHINE_FEATURES, reportedCommandSandbox, reportedHomeCopies, reportedOutside } from '@gitspace/protocol/deployment';
-import { NO_LOGINS_FEATURE } from '@gitspace/protocol/machine-logins';
 import { checkoutGit, CommandSandbox, commandSandbox, configureCommandSandbox, measureCommandSandbox, sandboxLevel, type SandboxMeasurement } from '@gitspace/supervisor';
 import { allInside, allowedCommandSandbox, applyCommandSandboxSetting, commandSandboxReport, hostCommandSandboxReport, reportedMachineFeatures, showOutside, sourcePrograms, startCommandSandbox, type MachineSandboxOptions } from '../src/command-sandbox.js';
 import { clonesFiles } from '../src/project-home-files.js';
@@ -33,7 +32,7 @@ test('a machine reports what it applies, to the relay, its health answer and the
   expect(hostCommandSandboxReport(options.environmentRoot)).toBe(level);
   // One with a sandbox says how it copies project homes, as the folders themselves answer; the host says the same.
   const copies = level === 'none' ? [] : [homeCopiesFeature(clonesFiles(options.environmentRoot, options.environmentRoot) ? 'instant' : 'full')];
-  expect(reportedMachineFeatures()).toEqual([...MACHINE_FEATURES, commandSandboxFeature(level), ...process.platform === 'darwin' ? [NO_LOGINS_FEATURE] : [], ...copies]);
+  expect(reportedMachineFeatures()).toEqual([...MACHINE_FEATURES, commandSandboxFeature(level), ...copies]);
   expect(reportedMachineFeatures(level, options.environmentRoot)).toEqual(reportedMachineFeatures());
   expect(reportedHomeCopies(reportedMachineFeatures('off', options.environmentRoot))).toBeNull();
   const server = startGitSpaceRpcHttpServer({ handler: async () => new Response(null, { status: 404 }), port: 0, machineStatus: () => ({ machineRelease: null, commandSandbox: commandSandboxReport() }) });
@@ -68,7 +67,7 @@ test('a Mac’s sandbox stays off, untried, until somebody turns it on, and is t
   // What an account answers for a machine nobody chose for.
   expect(await applyCommandSandboxSetting(undefined)).toBe(false);
   expect([commandSandboxReport(), hostCommandSandboxReport(options.environmentRoot), commandSandbox()?.workspace(options.environmentRoot), commandSandbox()?.strength, tried]).toEqual(['untried', 'untried', null, null, []]);
-  expect(reportedMachineFeatures(undefined, undefined, 'darwin').slice(-2)).toEqual(['command-sandbox:untried', NO_LOGINS_FEATURE]);
+  expect(reportedMachineFeatures().at(-1)).toBe('command-sandbox:untried');
   // A chosen off is somebody's choice, and says so.
   expect(await applyCommandSandboxSetting('off')).toBe(true);
   expect(commandSandboxReport()).toBe('off');

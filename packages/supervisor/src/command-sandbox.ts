@@ -17,7 +17,6 @@ import { LAUNCHER_BINARIES } from './launcher-binaries.js';
 import { ContainedFiles } from './contained-files.js';
 import { restrictsNamespaces } from './launcher-profile.js';
 import { seatbeltProfile } from './seatbelt.js';
-import { loginParts, type LoginPart, type ToolLogin } from './tool-logins.js';
 
 /** What this computer can apply. */
 export const SandboxMeasurementSchema = z.object({
@@ -113,19 +112,16 @@ export interface SandboxWorkspace {
   /** The project's container engine (`ContainerEngines`): the folder of its socket, Docker's command and its plugins.
    * `setup`: an administrator of the computer can give projects one. Absent where the computer can't. */
   readonly containers?: 'setup' | { readonly socket: string; readonly client: string; readonly plugins: string };
-  /** The logins of the computer's user its commands may use. */
-  readonly logins?: readonly ToolLogin[];
 }
 
 /** One path a program inside may use. `lend`: as `read`, and programs may connect to the socket files in it. `pin`: it
  * stays where it is, where the boundary can express it. `own`: `source`, a folder of the workspace's, stands there.
- * `show`: `source`, a file it may read, stands there. `renew`: as `write`, and no link can be made there. */
-export type SandboxGrant = { readonly kind: 'read' | 'lend' | 'write' | 'temp' | 'pin' | 'renew'; readonly path: string; readonly optional?: boolean }
+ * `show`: `source`, a file it may read, stands there. */
+export type SandboxGrant = { readonly kind: 'read' | 'lend' | 'write' | 'temp' | 'pin'; readonly path: string; readonly optional?: boolean }
   | { readonly kind: 'own' | 'show'; readonly path: string; readonly source: string; readonly optional?: undefined };
-/** `extra`: what a program may use besides. `logins`: with the logins the workspace may use, which only what its process
- * broker starts gets: that is what is ended when one is taken back. `listen`: a socket path bound outside the boundary
- * and handed in as descriptor 3 (Linux). */
-interface BoundaryOptions { readonly extra?: readonly SandboxGrant[]; readonly logins?: boolean; readonly listen?: string }
+/** `extra`: what a program may use besides. `listen`: a socket path bound outside the boundary and handed in as descriptor
+ * 3 (Linux). */
+interface BoundaryOptions { readonly extra?: readonly SandboxGrant[]; readonly listen?: string }
 
 export interface CommandSandboxOptions {
   /** GitSpace's state on this machine. The boundary's own files and each workspace's private folders live under it. */
@@ -147,9 +143,6 @@ export interface CommandSandboxOptions {
   readonly beforeUse?: (workspace: SandboxWorkspace) => Promise<void>;
   /** This computer applied a boundary before. */
   readonly expected?: boolean;
-  /** The home of the computer's user, whose logins workspaces may be let use (`SandboxWorkspace.logins`). Without it none
-   * is read. */
-  readonly loginHome?: string;
 }
 
 /** Refused before anything started: the machine's setting requires a boundary this computer can't apply, or the
@@ -170,16 +163,15 @@ const TOOL_PARTS = ['lib', 'lib64', 'libexec', 'include', 'share', 'install'];
  * the machine's user installed, private ones included. */
 const PACKAGE_CACHES = ['cache', 'store', '.cache', '_cacache'];
 
-/** What tools say without a login, and what to do about it. `login`: the one of the computer's user a project can be let
- * use. */
-const MISSING_LOGINS: readonly { name: string; missing: RegExp; login?: ToolLogin; instead?: string }[] = [
-  { name: 'AWS', login: 'aws', missing: /Unable to locate credentials|NoCredentials|Error loading SSO Token|SSO session \S+ has expired|Token has expired and refresh failed/u },
-  { name: 'Cloudflare (wrangler)', login: 'wrangler', missing: /run `?wrangler login/u },
-  { name: 'PlanetScale (pscale)', login: 'pscale', missing: /pscale auth login/u },
-  { name: 'Pulumi', login: 'pulumi', missing: /PULUMI_ACCESS_TOKEN must be set|run `?pulumi login/u },
+/** What tools say when nobody is signed in. `instead`: what to do about it, where that isn't signing in. */
+const NOT_SIGNED_IN: readonly { name: string; missing: RegExp; instead?: string }[] = [
+  { name: 'AWS', missing: /Unable to locate credentials|NoCredentials|Error loading SSO Token|SSO session \S+ has expired|Token has expired and refresh failed/u },
+  { name: 'Cloudflare (wrangler)', missing: /run `?wrangler login/u },
+  { name: 'PlanetScale (pscale)', missing: /pscale auth login/u },
+  { name: 'Pulumi', missing: /PULUMI_ACCESS_TOKEN must be set|run `?pulumi login/u },
   { name: 'npm', missing: /ENEEDAUTH|npm adduser/u },
   { name: 'App Store Connect (asc)', missing: /asc auth login/u },
-  { name: 'Claude Code', missing: /Not logged in · Please run \/login/u, instead: 'A token from `claude setup-token` as a project secret, CLAUDE_CODE_OAUTH_TOKEN, works in an approved script.' },
+  { name: 'Claude Code', missing: /Not logged in · Please run \/login/u },
   { name: 'The GitHub command (gh)', missing: /gh auth login/u, instead: 'Once the project is connected to GitHub, commands get a token of their own for its repositories.' },
 ];
 
@@ -248,7 +240,7 @@ async function startGitHost(launcher: string, socket: string, policy: string): P
 
 export class CommandSandbox {
   readonly level: SandboxLevel;
-  private readonly prepared = new Map<string, { at: number; logins: string; folders: Promise<WorkspaceFolders> }>();
+  private readonly prepared = new Map<string, { at: number; folders: Promise<WorkspaceFolders> }>();
   private launcher?: Promise<string>;
   private readonly recent = new Map<string, { at: number; boundary: Promise<Boundary> }>();
   private readonly gitHosts = new Map<string, { key: string; socket: string; used: number; ready: Promise<{ ended: Promise<number> }> }>();
@@ -363,40 +355,15 @@ export class CommandSandbox {
   /** Makes the workspace's private folders, and links the shared tools into its home. */
   private prepare(workspace: SandboxWorkspace): Promise<WorkspaceFolders> {
     // GitSpace's git runs many short programs in a row on one checkout.
-    const known = this.prepared.get(workspace.workspaceId), logins = (workspace.logins ?? []).join();
-    if (known?.logins === logins && Date.now() - known.at < RECENT_MS) return known.folders;
+    const known = this.prepared.get(workspace.workspaceId);
+    if (known && Date.now() - known.at < RECENT_MS) return known.folders;
     const folders = this.makeFolders(workspace);
-    this.prepared.set(workspace.workspaceId, { at: Date.now(), logins, folders });
+    this.prepared.set(workspace.workspaceId, { at: Date.now(), folders });
     void folders.catch(() => this.prepared.delete(workspace.workspaceId));
     return folders;
   }
 
-  /** The files of the logins `workspace` may use. Where links in a folder can't be kept from it, none of it is written. */
-  private async loginsOf(workspace: SandboxWorkspace): Promise<LoginPart[]> {
-    const { loginHome, measured: { landlock } } = this.options;
-    if (loginHome === undefined) return [];
-    const parts = (await Promise.all((workspace.logins ?? []).map(login => loginParts(login, loginHome)))).flat();
-    return landlock >= USABLE_LANDLOCK ? parts : parts.map(part => ({ ...part, renews: false }));
-  }
-
-  /** Has the places in `home` where tools look lead to the logins the workspace may use, and takes away those it no
-   * longer may, with what a tool wrote in their place. */
-  private async linkLogins(home: ContainedFiles, handoff: string, parts: readonly LoginPart[]): Promise<void> {
-    const list = join(handoff, 'logins'), wanted = parts.map(({ place }) => place);
-    const before = (await readFile(list, 'utf8').catch(() => '')).split('\n').filter(Boolean);
-    if (!wanted.length && !before.length) return;
-    await writeFile(list, [...new Set([...before, ...wanted])].join('\n'), { mode: 0o600 });
-    for (const { place, source } of parts) {
-      if (await home.readLink(place).catch(() => null) === source) continue;
-      await home.remove(place).catch(() => undefined);
-      await home.makeLink(place, source).catch(() => undefined);
-    }
-    for (const place of before) if (!wanted.includes(place)) await home.remove(place).catch(() => undefined);
-    await writeFile(list, wanted.join('\n'), { mode: 0o600 });
-  }
-
-  private async makeFolders(workspace: SandboxWorkspace): Promise<WorkspaceFolders> {
-    const { workspaceId, containers } = workspace;
+  private async makeFolders({ workspaceId, containers }: SandboxWorkspace): Promise<WorkspaceFolders> {
     const folders = this.folders(workspaceId);
     await Promise.all(Object.values(folders).map(path => mkdir(path, { recursive: true, mode: 0o700 })));
     // Both are the workspace's to write. What it put in the way of these is its own to live with.
@@ -411,7 +378,6 @@ export class CommandSandbox {
     for (const collection of HOME_TOOL_COLLECTIONS) {
       for (const name of await readdir(join(real, collection)).catch(() => [])) if (!name.startsWith('.')) await link(join(collection, name));
     }
-    await this.linkLogins(home, folders.handoff, await this.loginsOf(workspace));
     // The workspace's own git configuration starts from what it may know of the machine user's.
     const shared = join(folders.handoff, 'gitconfig');
     const { text } = await this.userGit();
@@ -538,7 +504,7 @@ export class CommandSandbox {
   }
 
   /** Everything `workspace`'s programs may use, in the order it is applied. */
-  async grants(workspace: SandboxWorkspace, { extra = [], logins = false }: BoundaryOptions = {}): Promise<SandboxGrant[]> {
+  async grants(workspace: SandboxWorkspace, { extra = [] }: BoundaryOptions = {}): Promise<SandboxGrant[]> {
     await this.options.beforeUse?.(workspace);
     const { home, tools, handoff } = await this.prepare(workspace);
     const temporary = await realpath(await this.options.temporaryFolder(workspace.workspaceId));
@@ -570,7 +536,6 @@ export class CommandSandbox {
     }
     for (const path of [home, tools]) grants.push({ kind: 'write', path: await realpath(path) });
     grants.push({ kind: 'write', path: temporary }, { kind: 'write', path: root }, ...extra);
-    if (logins) for (const { source, renews } of await this.loginsOf(workspace)) grants.push({ kind: renews ? 'renew' : 'read', path: source, optional: true });
     for (const store of workspace.objects) {
       await mkdir(store, { recursive: true, mode: 0o700 });
       grants.push({ kind: 'read', path: await realpath(store) });
@@ -633,7 +598,7 @@ export class CommandSandbox {
 
   /** The workspace's policy file, as written in the last seconds where `reuse` allows it. */
   private boundary(workspace: SandboxWorkspace, options: BoundaryOptions, reuse: boolean): Promise<Boundary> {
-    const key = JSON.stringify([workspace.workspaceId, workspace.rootPath, workspace.repositories, options.extra ?? [], options.listen ?? null, options.logins ? workspace.logins ?? [] : []]);
+    const key = JSON.stringify([workspace.workspaceId, workspace.rootPath, workspace.repositories, options.extra ?? [], options.listen ?? null]);
     const known = options.listen === undefined && reuse ? this.recent.get(key) : undefined;
     if (known && Date.now() - known.at < RECENT_MS) return known.boundary;
     const boundary = this.policy(workspace, options);
@@ -673,7 +638,7 @@ export class CommandSandbox {
     const failure = /No such file or directory|ENOENT|Permission denied|EACCES|Operation not permitted|EPERM|Read-only file system|EROFS|Device or resource busy|EBUSY|cannot access|not found/u;
     // A shell's own name (`/bin/bash: line 1: `) is not what was refused.
     const lines = output.split('\n').filter(line => failure.test(line)).slice(-200).map(line => line.replace(/^\S+: line \d+: /u, ''));
-    const allowed = (await this.grants(workspace, { logins: true })).filter(grant => grant.kind !== 'pin');
+    const allowed = (await this.grants(workspace)).filter(grant => grant.kind !== 'pin');
     const real = await realpath(homedir());
     const named = new Set<string>();
     const readOnly = new Set<string>();
@@ -691,11 +656,7 @@ export class CommandSandbox {
     for (const target of [...readOnly].slice(0, 5)) notes.push(`${target} is read-only for this workspace’s commands.`);
     if (workspace.containers === undefined && /docker\.sock|docker (?:daemon|API)|docker: (?:command )?not found|docker.*Permission denied/iu.test(output)) notes.push('Docker is not available to this workspace’s commands: the computer’s own can open every file on it, other projects’ included, and this computer can’t give projects one of their own.');
     if (/no new privileges|sudo: (?:effective uid|unable|\/)|must be setuid/u.test(output)) notes.push('sudo does not work in this workspace’s commands: they never get more rights than they start with. Ask a person to install what needs it.');
-    for (const { name, login, missing, instead } of MISSING_LOGINS) {
-      if (!missing.test(output)) continue;
-      notes.push(login !== undefined && workspace.logins?.includes(login) ? `This project uses the ${name} login of this computer, which looks ended: its owner signs in again there.`
-        : `${name} has no login here: a workspace’s commands have a home folder of their own, without the logins of the computer’s user. ${instead ?? 'A person can add a project secret for it, used in an approved script.'}${login === undefined ? '' : ' On somebody’s own computer, its owner can also let this project use the login there: Settings › Machines, Logins.'}`);
-    }
+    for (const { name, missing, instead } of NOT_SIGNED_IN) if (missing.test(output)) notes.push(`${name} isn’t signed in here: a workspace’s commands have a home folder of their own, without the logins of the computer’s user. ${instead ?? 'Whoever holds this workspace can sign in in its terminal. Ask them with a question card, and never for a token or password in the chat.'}`);
     if (!notes.length) return '';
     return `\n[GitSpace sandbox]\n${notes.map(note => `- ${note}`).join('\n')}\n- Trying again won’t change this. Ask a person if the work needs it.\n`;
   }

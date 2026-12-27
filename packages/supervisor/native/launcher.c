@@ -14,8 +14,6 @@
 //   read PATH        readable and runnable; `read?` may be absent
 //   lend PATH        as `read`, and programs may connect to the socket files in it
 //   write PATH       readable, runnable and writable; `write?` may be absent
-//   renew PATH       as `write`, but no link, socket or pipe can be made there, and no file there gets a second name
-//                    elsewhere; `renew?` may be absent (with Landlock)
 //   temp PATH        PATH, a folder already writable, also appears as /tmp and /var/tmp (namespaces only)
 //   own PLACE FOLDER FOLDER, already writable, also appears at PLACE, a folder in a `read` path; a tab between them. Left
 //                    out where either is missing or no plain folder (namespaces only)
@@ -92,12 +90,7 @@ struct landlock_path_beneath { uint64_t allowed_access; int32_t parent_fd; } __a
 #define LL_READ (LL_EXECUTE | LL_READ_FILE | LL_READ_DIR)
 #define LL_ON_FILE (LL_EXECUTE | LL_WRITE_FILE | LL_READ_FILE | LL_TRUNCATE | LL_IOCTL_DEV)
 
-/** Sockets, pipes and symlinks. */
-#define LL_MAKE_OTHER ((1ULL << 9) | (1ULL << 10) | (1ULL << 12))
-/** Moving a file out of its folder or into it, or giving it a second name in another. */
-#define LL_REFER (1ULL << 13)
-
-enum kind { READ, LEND, WRITE, TEMP, PIN, OWN, SHOW, RENEW };
+enum kind { READ, LEND, WRITE, TEMP, PIN, OWN, SHOW };
 /** `source`: what an OWN or SHOW entry puts at `path`. */
 struct entry { enum kind kind; int optional; char *path, *source; };
 static struct entry *entries;
@@ -139,7 +132,6 @@ static void add_entry(char *line) {
   if (!strcmp(line, "read")) entry.kind = READ;
   else if (!strcmp(line, "lend")) entry.kind = LEND;
   else if (!strcmp(line, "write")) entry.kind = WRITE;
-  else if (!strcmp(line, "renew")) entry.kind = RENEW;
   else if (!strcmp(line, "temp")) entry.kind = TEMP;
   else if (!strcmp(line, "pin")) entry.kind = PIN;
   else if (!strcmp(line, "own") || !strcmp(line, "show")) {
@@ -470,7 +462,6 @@ static void apply_landlock(void) {
   for (size_t index = 0; index < entry_count; index++) {
     if (entries[index].kind == READ || entries[index].kind == LEND) allow_path(ruleset, entries[index].path, read, entries[index].optional, O_NOFOLLOW);
     if (entries[index].kind == WRITE) allow_path(ruleset, entries[index].path, write, entries[index].optional, O_NOFOLLOW);
-    if (entries[index].kind == RENEW) allow_path(ruleset, entries[index].path, write & ~(LL_MAKE_OTHER | LL_REFER), entries[index].optional, O_NOFOLLOW);
     if (entries[index].kind == OWN && use_namespaces) allow_path(ruleset, entries[index].path, write, 1, O_NOFOLLOW);
     if (entries[index].kind == SHOW && use_namespaces) allow_path(ruleset, entries[index].path, read, 1, O_NOFOLLOW);
   }
@@ -600,7 +591,7 @@ static int in_boundary(int place, int reading) {
   if (length <= 0) return 0;
   path[length] = 0;
   for (size_t index = 0; index < entry_count; index++) {
-    if (entries[index].kind != WRITE && entries[index].kind != RENEW && !(reading && (entries[index].kind == READ || entries[index].kind == LEND))) continue;
+    if (entries[index].kind != WRITE && !(reading && (entries[index].kind == READ || entries[index].kind == LEND))) continue;
     size_t size = strlen(entries[index].path);
     if (!strncmp(path, entries[index].path, size) && (path[size] == '/' || !path[size])) return 1;
   }

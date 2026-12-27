@@ -30,7 +30,6 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'machine.updateCommandSandbox': 'cloud',
   'machine.endEarlierPrograms': 'cloud',
   'machine.commandSettings': 'cloud',
-  'machine.setLogin': 'cloud',
   'machine.ownerChange': 'cloud',
   'machine.createSandbox': 'cloud',
   'machine.sleep': 'cloud',

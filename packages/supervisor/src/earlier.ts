@@ -14,23 +14,16 @@ import { ProcessIdentitySchema, SupervisorRequestError, type DaemonSnapshot, typ
 const FINISHED = ['exited', 'failed'];
 const exec = promisify(execFile);
 
-/** A process broker that runs with more than programs get now. `project`: the checkout it was started for. */
+/** A process broker in less of a boundary than programs get now. `project`: the checkout it was started for. */
 export interface BrokerBehind { readonly directory: string; readonly project: string; readonly record: BrokerRecord; readonly client: DaemonBrokerClient; readonly live: readonly DaemonSnapshot[] }
 
 /** The brokers started in less of a boundary than `wanted` that still run. GitSpace's own are outside on purpose. */
-export function brokersBehind(wanted: BoundaryStrength): Promise<BrokerBehind[]> { return runningBrokers(record => isBehind(record.strength ?? null, wanted)); }
-
-/** The brokers that still run with a login of the computer's user their checkout may not use (`allowed`) any more. */
-export function brokersWithLogins(allowed: (project: string) => readonly string[]): Promise<BrokerBehind[]> {
-  return runningBrokers(({ project, logins = [] }) => { const now = allowed(project); return logins.some(login => !now.includes(login)); });
-}
-
-async function runningBrokers(select: (record: BrokerRecord) => boolean): Promise<BrokerBehind[]> {
+export async function brokersBehind(wanted: BoundaryStrength): Promise<BrokerBehind[]> {
   const found: BrokerBehind[] = [];
   for (const name of await readdir(supervisorHome()).catch(() => [])) {
     const directory = join(supervisorHome(), name);
     const record = await readBrokerRecord(directory);
-    if (!record || record.gitspace || !select(record)) continue;
+    if (!record || record.gitspace || !isBehind(record.strength ?? null, wanted)) continue;
     const client = new DaemonBrokerClient(directory);
     const listed = await client.request({ op: 'list' }).catch(() => null);
     if (listed?.op !== 'list' && !(record.launcher && await sameProcess(record.launcher))) continue;

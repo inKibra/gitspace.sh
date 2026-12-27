@@ -129,7 +129,6 @@ import {
   ProjectMcpGrantViewCodec,
 } from './mcp-contract.js';
 import { MachineDiscardConfirmationCodec, MachineDiscardRequiredCodec } from './machine-discard.js';
-import { MACHINE_LOGINS } from './machine-logins.js';
 import { FirstStepsChangeCodec, FirstStepsCodec } from './first-steps.js';
 import { GitHubAppManifestFormCodec, GitHubAppOwnerCodec, GitHubPersonCodec, GitHubProjectAccessCodec, GitHubRemoteReachCodec, GitHubRepositoryReachCodec, GitHubStateCodec } from './github.js';
 import { CutOffFields, LeftBehindCodec } from './people-contract.js';
@@ -1299,14 +1298,10 @@ export const updateMachineAgentAttachContract = gitspaceRpc
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
-/** What people set for the commands on a machine: its sandbox (`CommandSandboxSetting`, absent until somebody chooses)
- * and the logins of its computer that projects use there (`machine-logins.ts`). Kept apart from the machine's record,
- * which an earlier release reads whole and refuses with a field it doesn't know. `projects`: those its owner may let a
- * login into (`alone`: nobody else is in it), for its owner only. */
+/** What people set for the commands on a machine: its sandbox (`CommandSandboxSetting`), absent until somebody chooses.
+ * Kept apart from the machine's record, which an earlier release reads whole and refuses with a field it doesn't know. */
 export const MachineCommandSettingsCodec = wire.object({
   commandSandbox: wire.optional(wire.enum(['on', 'required', 'off'])),
-  logins: wire.array(wire.object({ projectId: wire.string, login: wire.enum(MACHINE_LOGINS) })),
-  projects: wire.array(wire.object({ projectId: wire.string, name: wire.string, alone: wire.boolean })),
 });
 export const readMachineCommandSettingsContract = gitspaceRpc
   .procedure()
@@ -1318,14 +1313,6 @@ export const readMachineCommandSettingsContract = gitspaceRpc
 export const updateMachineCommandSandboxContract = gitspaceRpc
   .procedure()
   .input(wire.object({ machineId: wire.string, commandSandbox: wire.enum(['on', 'required', 'off']) }))
-  .output(MachineCommandSettingsCodec)
-  .errors({ OperationFailed: rpcErrors.operationFailed })
-  .mutation();
-
-/** Lets one project use one login of a person's own computer, or takes it back (`allowed`). Its owner's alone. */
-export const setMachineLoginContract = gitspaceRpc
-  .procedure()
-  .input(wire.object({ machineId: wire.string, projectId: wire.string, login: wire.enum(MACHINE_LOGINS), allowed: wire.boolean }))
   .output(MachineCommandSettingsCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
@@ -4892,7 +4879,6 @@ export const gitspaceContract = gitspaceRpc.contract({
     updateAgentAttach: updateMachineAgentAttachContract,
     commandSettings: readMachineCommandSettingsContract,
     updateCommandSandbox: updateMachineCommandSandboxContract,
-    setLogin: setMachineLoginContract,
     endEarlierPrograms: endEarlierProgramsContract,
     ownerChange: machineOwnerChangeContract,
     createSandbox: createSandboxMachineContract,
