@@ -22,7 +22,7 @@ export async function stepFacts(env: Env, userId: string, viewer: ProjectViewer)
   const [projects, settings, machines, people, asks, skills, plugins, browsers, installed, accounts, invites] = await Promise.all([
     fact('projects', accountObject(env.USER_PROJECTS, userId).viewerProjects(viewer)), fact('settings', principalObject(env.USER_SETTINGS, principalId).get('first-steps')), fact('machines', accountObject(env.FLEET_CATALOG, userId).listMachines()),
     fact('people', vault.teamPeople()), fact('secrets', secretAskReads(env, userId, viewer).read()), fact('skills', personalSkills(env, userId, principalId).list()),
-    fact('plugins', principalObject(env.USER_MCP_CONNECTIONS, principalId).list(principalId, 'personal')), fact('browsers', env.RELAY.getByName(env.RELAY_NAME).browserRelayStatus(viewer)),
+    fact('plugins', principalObject(env.USER_MCP_CONNECTIONS, principalId).list(principalId, 'personal')), fact('browsers', accountObject(env.RELAY, env.RELAY_NAME).browserRelayStatus(viewer)),
     fact('github', accountObject(env.GITHUB_APP, userId).isInstalled()), fact('inference', vault.inferenceAccounts(principalId)), staff ? fact('invites', vault.teamInvites()) : null,
   ]);
   const { askedOf } = secretAskReads(env, userId, viewer);

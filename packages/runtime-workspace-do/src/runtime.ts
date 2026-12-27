@@ -188,7 +188,9 @@ export type WorkspaceRuntime = {
   exportContext(input: { sourceWorkspaceName: string; handoff: Exclude<WorkspaceContextHandoff, { mode: 'none' }> }): Promise<ExportedWorkspaceContext>;
   /** Idempotently imports an exported `clone` or `select` context into a freshly created workspace's main conversation. */
   importContext(payload: ExportedWorkspaceContext): Promise<{ imported: boolean; entriesWritten: number }>;
-  publish(): void;
+  /** Rebuilds the snapshot and publishes what changed. `report`: the workspace's report (`published`) changed though its
+   * snapshot may not have, as when a setup step that waits gets to know which scripts it waits for. */
+  publish(report?: 'report'): void;
 };
 type StoredTask = TaskRecord<JsonValue, JsonValue, JsonValue>;
 type InputSubmission = Extract<SubmissionRecord, { type: 'input' }>;
@@ -406,7 +408,7 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
   options.storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_management(request_id TEXT PRIMARY KEY, input TEXT NOT NULL, result TEXT)');
   options.storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_attach_notices(attachment_id TEXT NOT NULL, generation INTEGER NOT NULL, conversation_id TEXT NOT NULL, label TEXT NOT NULL, PRIMARY KEY(attachment_id, generation, conversation_id))');
   let line = Promise.resolve();
-  let publicationPending = false;
+  let publicationPending = false, reportDue = false;
   /** Set when the harness begins to close: a rebuild reads the harness, so none starts after that. */
   let closing = false;
   harness.subscribeClose(() => { closing = true; });
@@ -649,8 +651,10 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
     const next = RuntimeSnapshotSchema.parse({ version: 1, ...options.identity, cursor: snapshot.cursor + 1, conversations, tasks, attachments: attachments.list(), questions: questions?.items ?? [], documents: { 'gitspace.workspace': workspace ?? null, 'gitspace.agents': subagents, 'gitspace.code': committedCode ?? null, 'gitspace.status': status, 'gitspace.draft': drafts.snapshot(), 'gitspace.comments': comments, 'gitspace.browsers': options.browsers ? await options.browsers() : null } });
     // The cursor always advances, so the projection's changes are its difference from `snapshot` at the next cursor.
     const changes = diffRevisions({ ...snapshot, cursor: next.cursor }, next);
-    const owed = Boolean(options.statusOwed?.());
-    // An unchanged projection publishes nothing unless the host still owes a status delivery to the account index.
+    const owed = Boolean(options.statusOwed?.()) || reportDue;
+    reportDue = false;
+    // An unchanged projection publishes nothing unless the host still owes a status delivery to the account index, or
+    // its report changed.
     if (changes.length === 0 && !owed) return;
     const publishedSnapshot = changes.length > 0 ? next : snapshot;
     if (changes.length > 0) {
@@ -684,7 +688,8 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
     }, reply);
     if (changes.length > 0) snapshot = next;
   }
-  function publish() {
+  function publish(report?: 'report') {
+    if (report) reportDue = true;
     // Keep at most one rebuild queued behind the active one. Commits during a rebuild
     // queue its successor; readers await a finite captured publication, not future work.
     // Once the harness is closing no rebuild is queued or started, and one it cuts short ends without a snapshot: its

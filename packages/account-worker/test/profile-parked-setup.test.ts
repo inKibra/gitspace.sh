@@ -89,7 +89,8 @@ async function parkedWorkspace(machineId: string, profileId: string, holder: str
     await index.claimHandle({ workspaceId, principalId: holder, via: 'claim' });
   }
   await authority.putArtifactScope({ id: `artifacts-${workspaceId}`, workspaceId, expectedGeneration: 0, generation: 0, manifestHash: null, committedAt: new Date().toISOString() });
-  await authority.saveEnvironmentRevision({ expected: null, snapshot: { instructions: '# Bakery', profiles: [profileId], browser: { origins: [] } }, summary: 'Bakery', by: env.ACCOUNT_ID, via: null });
+  // A repository's own setup scripts run only where no Environment replaced them.
+  if (!script) await authority.saveEnvironmentRevision({ expected: null, snapshot: { instructions: '# Bakery', profiles: [profileId], browser: { origins: [] } }, summary: 'Bakery', by: env.ACCOUNT_ID, via: null });
   const space = env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${workspaceId}`);
   await space.runtimeSnapshot(identity);
   const executions = [...await applyMachineProfiles([], await catalog().projectMachineProfiles([profileId])), ...script ? [script] : []];

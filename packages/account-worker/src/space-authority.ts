@@ -1324,7 +1324,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     if (!steps.length && !hasSetupApprovals(this.ctx.storage)) return;
     try {
       const { changed, ready } = recordSetupApprovals(this.ctx.storage, steps, await this.getLifecycleState(identity));
-      if (changed) runtime.publish();
+      if (changed) runtime.publish('report');
       for (const machineId of ready) await this.runParkedSetup({ ...identity, machineId });
     } catch (error) {
       console.error(JSON.stringify({ event: 'setup_approvals_not_read', workspaceId: identity.workspaceId, message: error instanceof Error ? error.message : String(error) }));

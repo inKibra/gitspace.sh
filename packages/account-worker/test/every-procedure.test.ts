@@ -17,6 +17,7 @@ const ANSWERED: Record<string, string> = {
   'people.setStar': 'keeps no star, and says so as for what doesn’t exist',
   'personal.models.set': 'keeps their own choice, which only they use',
   'secrets.bot.rule.set': 'is a bot’s, for its own secrets',
+  'team.onboarding.set': 'refuses in words of its own, which say what a Lead may change',
 };
 
 /** Input the schema alone doesn't lead to. `principalId`: who calls. */
