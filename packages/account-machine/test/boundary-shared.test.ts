@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { CommandSandbox, configureCommandSandbox } from '@gitspace/supervisor';
+import { CommandSandbox, configureCommandSandbox, stopProjectBrokers } from '@gitspace/supervisor';
 import { createGitIntermediateCheckpoint } from '../src/git-checkpoint.js';
 import { applicable, boundaries, boundaryFixture, removeBoundaryFixtures } from './boundary-fixture.js';
 
@@ -132,6 +132,45 @@ l=socket.socket(socket.AF_UNIX); l.bind(os.getcwd()+'/own.sock'); l.listen()
 s=socket.socket(socket.AF_UNIX); s.connect(os.getcwd()+'/own.sock'); l.accept()[0].send(b'own'); print(s.recv(9).decode())"; rm -f own.sock`)).toContain('own\n');
     }
   });
+
+  const session = ['dbus-daemon', 'dbus-send', 'ssh-agent', 'ssh-add', 'tmux'];
+  test.skipIf(session.some(program => Bun.which(program) === null))('reaches no session bus, key agent or terminal server of the person’s, and what it starts of its own ends with it', async () => {
+    const folder = await mkdtemp('/tmp/gst-person-'), mark = crypto.randomUUID().slice(0, 8);
+    const buses = [`unix:path=${folder}/bus`, `unix:abstract=person-${mark}`];
+    const names = (address: string) => `dbus-send --bus="${address}" --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames 2>&1`;
+    const outside = async (command: string) => new Response(Bun.spawn(['/bin/sh', '-c', command], { stdout: 'pipe' }).stdout).text();
+    // Each says its address once it listens.
+    const running = [...buses.map(address => ['dbus-daemon', '--session', '--nofork', '--nopidfile', '--print-address=1', `--address=${address}`]), ['ssh-agent', '-D', '-a', `${folder}/agent`]]
+      .map(command => Bun.spawn(command, { stdin: 'ignore', stdout: 'pipe', stderr: 'ignore' }));
+    const person: Record<string, string> = { DBUS_SESSION_BUS_ADDRESS: buses[0] ?? '', SSH_AUTH_SOCK: `${folder}/agent`, GNOME_KEYRING_CONTROL: folder, TMUX: `${folder}/tmux,1,0` };
+    const before = Object.keys(person).map(name => [name, process.env[name]] as const);
+    try {
+      await Promise.all(running.map(child => child.stdout.getReader().read()));
+      await outside(`tmux -S ${folder}/tmux new-session -d -s prices-of-maya cat`);
+      const answered = 'string "org.freedesktop.DBus"';
+      for (const { ask, answer } of [
+        ...buses.map(address => ({ ask: names(address), answer: answered })),
+        { ask: `SSH_AUTH_SOCK=${folder}/agent ssh-add -l 2>&1`, answer: 'has no identities' },
+        { ask: `tmux -S ${folder}/tmux list-sessions 2>&1`, answer: 'prices-of-maya' },
+      ]) {
+        expect(await outside(ask)).toContain(answer);
+        expect(await bash(ask)).not.toContain(answer);
+      }
+      Object.assign(process.env, person);
+      expect(await bash('env')).not.toContain(folder);
+      const own = `unix:path=$TMPDIR/own-${mark}`;
+      expect(await bash(`dbus-daemon --session --fork --address="${own}" && ${names(own)}`)).toContain(answered);
+      expect(await bash(names(own))).toContain(answered);
+      expect(await outside('ps -eo args')).toContain(`own-${mark}`);
+      await stopProjectBrokers(storefront.rootPath);
+      expect(await outside('ps -eo args')).not.toContain(`own-${mark}`);
+    } finally {
+      for (const [name, value] of before) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
+      await outside(`tmux -S ${folder}/tmux kill-server 2>&1`);
+      for (const child of running) child.kill();
+      await rm(folder, { recursive: true, force: true });
+    }
+  }, 60_000);
 
   test('has a session of its own, not the terminal the machine was started in', async () => {
     const out = join(storefront.rootPath, 'terminal');
