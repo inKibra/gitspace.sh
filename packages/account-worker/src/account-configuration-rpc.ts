@@ -1132,7 +1132,13 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       return err(errors.OperationFailed({ operation: 'fireAutomationCodemodeTimer', message: failure(error) }));
     }
   });
-  const spaceAuthority = (spaceId: string) => accountObject(env.SPACE_AUTHORITY, `${userId}:${spaceId}`);
+  /** The object of a workspace whose Space API the caller asks for, and its ids. Refused unless the project they name, and
+   * are in, is the workspace's own. */
+  const spaceIn = async ({ projectId, spaceId }: { projectId: string; spaceId: string }) => {
+    const authority = await project(projectId);
+    if (spaceId !== projectId && await authority.getWorkspace(spaceId) === null) throw new Error('No workspace of this project is at this address');
+    return { space: accountObject(env.SPACE_AUTHORITY, `${userId}:${spaceId}`), id: { projectId, workspaceId: spaceId } };
+  };
   const spaceApiBaseOrigin = origin.replace(/\/+$/u, '');
   const spaceApiUrls = (spaceId: string) => ({
     apiUrl: `${spaceApiBaseOrigin}/api/spaces/${encodeURIComponent(spaceId)}/api`,
@@ -1141,9 +1147,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   });
   const spaceApiGet = server.implement(spaceApiGetContract).handler(async ({ input, errors }) => {
     try {
-      await project(input.projectId);
-      const space = spaceAuthority(input.spaceId);
-      const id = { projectId: input.projectId, workspaceId: input.spaceId };
+      const { space, id } = await spaceIn(input);
       const [viewJson, receipts] = await Promise.all([space.spaceApiView(id), space.spaceApiReceipts(id, 20)]);
       const view = JSON.parse(viewJson) as SpaceApiView;
       return ok({ view, receipts, ...spaceApiUrls(input.spaceId) });
@@ -1153,9 +1157,9 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   });
   const spaceApiApprove = server.implement(spaceApiApproveContract).handler(async ({ input, errors }) => {
     try {
-      await project(input.projectId);
+      const { space, id } = await spaceIn(input);
       const approvedBy = await person();
-      const view = JSON.parse(await spaceAuthority(input.spaceId).spaceApiApprove({ projectId: input.projectId, workspaceId: input.spaceId }, { versionHash: input.versionHash, approvedBy })) as SpaceApiView;
+      const view = JSON.parse(await space.spaceApiApprove(id, { versionHash: input.versionHash, approvedBy })) as SpaceApiView;
       return ok(view);
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'spaceApiApprove', message: failure(error) }));
@@ -1163,8 +1167,8 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   });
   const spaceApiDecline = server.implement(spaceApiDeclineContract).handler(async ({ input, errors }) => {
     try {
-      await project(input.projectId);
-      const view = JSON.parse(await spaceAuthority(input.spaceId).spaceApiDecline({ projectId: input.projectId, workspaceId: input.spaceId })) as SpaceApiView;
+      const { space, id } = await spaceIn(input);
+      const view = JSON.parse(await space.spaceApiDecline(id)) as SpaceApiView;
       return ok(view);
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'spaceApiDecline', message: failure(error) }));
@@ -1172,9 +1176,9 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   });
   const spaceApiSave = server.implement(spaceApiSaveContract).handler(async ({ input, errors }) => {
     try {
-      await project(input.projectId);
+      const { space, id } = await spaceIn(input);
       const approvedBy = await person();
-      const view = JSON.parse(await spaceAuthority(input.spaceId).spaceApiSaveDirect({ projectId: input.projectId, workspaceId: input.spaceId }, { draft: input.draft, approvedBy })) as SpaceApiView;
+      const view = JSON.parse(await space.spaceApiSaveDirect(id, { draft: input.draft, approvedBy })) as SpaceApiView;
       return ok(view);
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'spaceApiSave', message: failure(error) }));
@@ -1182,8 +1186,8 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   });
   const spaceApiDisable = server.implement(spaceApiDisableContract).handler(async ({ input, errors }) => {
     try {
-      await project(input.projectId);
-      const view = JSON.parse(await spaceAuthority(input.spaceId).spaceApiDisable({ projectId: input.projectId, workspaceId: input.spaceId })) as SpaceApiView;
+      const { space, id } = await spaceIn(input);
+      const view = JSON.parse(await space.spaceApiDisable(id)) as SpaceApiView;
       return ok(view);
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'spaceApiDisable', message: failure(error) }));
@@ -1191,9 +1195,9 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   });
   const spaceApiTest = server.implement(spaceApiTestContract).handler(async ({ input, errors }) => {
     try {
-      await project(input.projectId);
-      const result = JSON.parse(await spaceAuthority(input.spaceId).spaceApiTest(
-        { projectId: input.projectId, workspaceId: input.spaceId },
+      const { space, id } = await spaceIn(input);
+      const result = JSON.parse(await space.spaceApiTest(
+        id,
         JSON.stringify({ draft: input.draft, request: input.request, ...(input.shadowState === undefined ? {} : { shadowState: input.shadowState }) }),
       )) as SpaceApiDryRunResponse;
       return ok(result);
@@ -1203,8 +1207,8 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   });
   const spaceApiResetChannel = server.implement(spaceApiResetChannelContract).handler(async ({ input, errors }) => {
     try {
-      await project(input.projectId);
-      const reset = await spaceAuthority(input.spaceId).spaceApiResetChannel({ projectId: input.projectId, workspaceId: input.spaceId }, input.channel);
+      const { space, id } = await spaceIn(input);
+      const reset = await space.spaceApiResetChannel(id, input.channel);
       return ok({ reset });
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'spaceApiResetChannel', message: failure(error) }));
@@ -1212,9 +1216,9 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   });
   const spaceApiMintOidcToken = server.implement(spaceApiMintOidcTokenContract).handler(async ({ input, errors }) => {
     try {
-      await project(input.projectId);
-      const grant = await spaceAuthority(input.spaceId).spaceApiMintOidcToken(
-        { projectId: input.projectId, workspaceId: input.spaceId },
+      const { space, id } = await spaceIn(input);
+      const grant = await space.spaceApiMintOidcToken(
+        id,
         { issuer: spaceApiBaseOrigin, subject: `workspace:${input.spaceId}:service:${input.subject}`, ...(input.ttlSeconds === undefined ? {} : { ttlSeconds: input.ttlSeconds }) },
       );
       const { apiUrl, oidcDiscoveryUrl } = spaceApiUrls(input.spaceId);
@@ -1225,8 +1229,8 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   });
   const spaceApiRotateOidcKeys = server.implement(spaceApiRotateOidcKeysContract).handler(async ({ input, errors }) => {
     try {
-      await project(input.projectId);
-      const jwks = await spaceAuthority(input.spaceId).spaceApiRotateOidcKeys({ projectId: input.projectId, workspaceId: input.spaceId });
+      const { space, id } = await spaceIn(input);
+      const jwks = await space.spaceApiRotateOidcKeys(id);
       return ok({ keyCount: jwks.keys.length });
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'spaceApiRotateOidcKeys', message: failure(error) }));
