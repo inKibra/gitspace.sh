@@ -132,9 +132,10 @@ Commands have none of your logins, so `aws`, `wrangler`, `pscale` and `pulumi` s
 
 **What it means:** everything agents and commands in that project run on that computer can use the login, with all its rights, and could send it elsewhere.
 
-- Only you can do it, on your own computer, for a project you are alone in: no other person or bot is a member, and the team has no other Owner. What somebody else commits would run with your login as your own agent.
+- Only you can do it, on your own computer, for a project you are alone in: no other person or bot is a member, and the team has no other Owner. What somebody else commits would run with your login as your own agent. What earlier members left in the project's code still does, so look through it first.
 - It ends for good when somebody joins the project, someone else becomes an Owner, or the computer changes hands. Nothing turns it on again by itself.
 - **Take back…** ends the commands, terminals and services of the project's workspaces there. A copy made meanwhile stays valid, so if you have any doubt, renew the login at its provider.
+- It works on Linux and Windows with WSL. On a Mac GitSpace offers no login yet.
 - Commands get the tool's own login files and nothing beside them. They can write only where the tool renews its login; AWS's and Pulumi's settings stay read-only, because they can name programs that would run outside.
 
 For a project with other members, or on a team machine, add a [project secret](/environment#secrets) and use it in an [approved script](/approvals#approved-scripts). A project connected to GitHub needs no login for `gh`: its commands get a token of their own. For Claude Code, run `claude setup-token` and add the token as the project secret `CLAUDE_CODE_OAUTH_TOKEN`.

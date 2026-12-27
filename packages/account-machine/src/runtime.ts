@@ -105,7 +105,8 @@ export async function startMachineRuntime() {
   // Before anything can start a command.
   const bundleRoot = process.env.GITSPACE_BUNDLE_ROOT;
   await startCommandSandbox({
-    environmentRoot, loginHome: homedir(),
+    // A Mac's sandbox hasn't been shown to hold logins, so none is looked for there.
+    environmentRoot, ...process.platform === 'linux' ? { loginHome: homedir() } : {},
     workspaceOf: path => {
       const local = machineCheckouts().filter(entry => path === entry.rootPath || path.startsWith(`${entry.rootPath}/`)).toSorted((left, right) => right.attachment.generation - left.attachment.generation)[0];
       return local ? {

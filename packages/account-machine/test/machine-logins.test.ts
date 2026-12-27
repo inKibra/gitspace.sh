@@ -2,7 +2,7 @@
 // commands inside each boundary this computer can apply. The logins are made up, in a home folder of the test's own.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, readlink, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, readlink, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { CommandSandbox, configureCommandSandbox, confinedCommand, daemonClientForProject, foundLogins, type ToolLogin } from '@gitspace/supervisor';
 import { BoundaryRenewal, LOGIN_ENDED } from '../src/boundary-renewal.js';
@@ -57,6 +57,9 @@ describe.each(boundaries)('%s boundary', (name, applied) => {
     expect(await readdir(join(maya, '.aws/sso/cache'))).toEqual(['session.json']);
     // Without Landlock a link there can't be kept from the workspace, so nothing is written.
     expect(await readFile(join(maya, '.aws/sso/cache/session.json'), 'utf8')).toBe(applied.landlock ? 'new-session\n' : 'old-session\n');
+    // A second name of a file would go on showing the login as it is renewed, after it was taken back.
+    await bash(`ln ${maya}/.aws/sso/cache/session.json ~/kept; ln ${maya}/.aws/credentials ~/kept-too; ln ${maya}/.pulumi/credentials.json ~/.pulumi/kept; ln ${maya}/.aws/sso/cache/session.json ./kept`);
+    expect(await Promise.all(['.aws/sso/cache/session.json', '.aws/credentials', '.pulumi/credentials.json'].map(async path => (await stat(join(maya, path))).nlink))).toEqual([1, 1, 1]);
     // Another project's workspace, and what GitSpace starts beside the agent's commands, have none.
     expect(await bash(`cat ~/.aws/credentials ${maya}/.aws/credentials`, ledger)).not.toContain('aws-login');
     const beside = Bun.spawn(await confinedCommand(storefront.rootPath, ['/bin/cat', join(maya, '.aws/credentials')]), { cwd: storefront.rootPath, stdout: 'pipe', stderr: 'ignore' });

@@ -373,10 +373,10 @@ export class CommandSandbox {
 
   /** The files of the logins `workspace` may use. Where links in a folder can't be kept from it, none of it is written. */
   private async loginsOf(workspace: SandboxWorkspace): Promise<LoginPart[]> {
-    const { loginHome, measured: { landlock, seatbelt } } = this.options;
+    const { loginHome, measured: { landlock } } = this.options;
     if (loginHome === undefined) return [];
     const parts = (await Promise.all((workspace.logins ?? []).map(login => loginParts(login, loginHome)))).flat();
-    return landlock >= USABLE_LANDLOCK || seatbelt ? parts : parts.map(part => ({ ...part, renews: false }));
+    return landlock >= USABLE_LANDLOCK ? parts : parts.map(part => ({ ...part, renews: false }));
   }
 
   /** Has the places in `home` where tools look lead to the logins the workspace may use, and takes away those it no
