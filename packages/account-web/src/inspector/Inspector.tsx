@@ -82,6 +82,8 @@ export interface InspectorProps {
   lfsHeldBack?: readonly GitLfsHeldBack[];
   repositoryMode: RepositoryMode;
   onRepositoryModeChange(mode: RepositoryMode): void;
+  /** Beside a comparison with the base: that the base is old, and what mends it. */
+  oldBase?: ReactNode;
   repositoryFile: RepositoryFileView | null;
   repositoryDiff: RepositoryDiffView | null;
   /** The file or change asked for last that could not be read, and why. */
@@ -582,6 +584,7 @@ export function Inspector(props: InspectorProps) {
       case 'agents': return null;
       case 'subagents': return <SubagentsSurface subagents={props.subagents} onStop={props.onStopSubagent} renderTranscript={props.renderSubagentTranscript} />;
       case 'files': return fileWorkbench('files', <FilesSurface entries={props.repositoryEntries.filter((entry) => entry.mode === props.repositoryMode)} heldBack={props.repositoryMode === 'working' ? props.lfsHeldBack ?? [] : []} mode={props.repositoryMode} onModeChange={props.onRepositoryModeChange} changedOnly={changedOnly} setChangedOnly={setChangedOnly} onOpen={(entry, among) => openFile(entry.path, props.repositoryMode, among)} onOpenHeldBack={path => openFile(path, 'working')} loading={props.repositoryLoading} onLoadDirectory={props.onLoadRepositoryDirectory}
+        oldBase={props.oldBase}
         older={<OlderComments threads={props.threads} {...older} onOpenList={(open) => setOlder((current) => ({ ...current, open }))} onOpen={openOlder} />} />);
       case 'artifacts': return fileWorkbench('artifacts', props.drive ? <DriveSurface
         drive={{ ...props.drive, files: driveFiles }}

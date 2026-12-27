@@ -262,7 +262,7 @@ export const ProjectLifecycleViewCodec = wire.object({
   source: wire.nullable(wire.object({ release: wire.nullable(wire.string), branch: wire.nullable(wire.string), commit: wire.nullable(wire.string) })),
   revision: wire.number,
   /** The base branch on the origin (`head` null: absent there); null until first checked. */
-  remote: wire.nullable(wire.object({ head: wire.nullable(wire.string), checkedAt: wire.string, behind: wire.boolean })),
+  remote: wire.nullable(wire.object({ head: wire.nullable(wire.string), checkedAt: wire.string, behind: wire.boolean, copyFrom: wire.optional(wire.string) })),
   /** The base branch against an origin that rewrites it; absent while nothing was recorded, and from older servers. */
   rewrite: wire.optional(BaseRewriteCodec),
   /** The project's repositories (`projectRepositories`); absent from older servers. */

@@ -115,6 +115,8 @@ export const remoteBranchStateSchema = z.object({
   head: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u).nullable(),
   checkedAt: z.string().datetime(),
   behind: z.boolean(),
+  /** While the project's copy is behind: when the newest commit in it was made. */
+  copyFrom: z.string().datetime().optional(),
 });
 export type RemoteBranchState = z.infer<typeof remoteBranchStateSchema>;
 
