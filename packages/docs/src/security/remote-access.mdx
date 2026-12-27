@@ -89,7 +89,7 @@ Every command a machine runs for a workspace runs in that workspace's sandbox: a
 | --- | --- |
 | Read, run and change files in their own checkout, temporary folder, home folder and tools | Reach another workspace's checkout, temporary files, home folder or tools |
 | Read and run the system and the machine's shared tools | Change the system, or use `sudo` |
-| Use the network, and ports on the computer | Read GitSpace's state and keys, the team SSH key, or the machine user's logins (`~/.ssh`, `~/.aws`, `gh`, `docker` and others) |
+| Use the network, and ports on the computer | Read GitSpace's state and keys, the team SSH key, or the machine user's logins (`~/.ssh`, `~/.aws`, `gh`, `docker` and others), unless [that person let the project use one](#letting-a-project-use-one-of-your-logins) |
 | Fetch and push their own repositories with the credentials GitSpace gives them | Use the computer's Docker, whose socket opens every file on it, or another program's daemon there, such as Nix's or watchman's |
 | Use [their project's own Docker](#docker-for-each-project), where the computer is set up for it | Reach another project's Docker |
 | Run programs the machine's user installed | Read that user's package caches, or keys the kernel keeps for them |
@@ -125,6 +125,19 @@ Owners and Admins choose **on**, **required** or **off** for a machine in **Sett
 - **off**: no sandbox.
 
 On Linux the sandbox uses user, mount and PID namespaces with Landlock, and on macOS Seatbelt.
+
+### Letting a project use one of your logins
+
+Commands have none of your logins, so `aws`, `wrangler`, `pscale` and `pulumi` say that you aren't signed in. On a computer that is **your own**, you can let a project use one of these four: open the computer in **Settings › Machines**, and under **Logins** choose **Let a project use a login…**. It takes your passkey, and the audit log keeps it.
+
+**What it means:** everything agents and commands in that project run on that computer can use the login, with all its rights, and could send it elsewhere.
+
+- Only you can do it, on your own computer, for a project you are alone in: no other person or bot is a member, and the team has no other Owner. What somebody else commits would run with your login as your own agent.
+- It ends for good when somebody joins the project, someone else becomes an Owner, or the computer changes hands. Nothing turns it on again by itself.
+- **Take back…** ends the commands, terminals and services of the project's workspaces there. A copy made meanwhile stays valid, so if you have any doubt, renew the login at its provider.
+- Commands get the tool's own login files and nothing beside them. They can write only where the tool renews its login; AWS's and Pulumi's settings stay read-only, because they can name programs that would run outside.
+
+For a project with other members, or on a team machine, add a [project secret](/environment#secrets) and use it in an [approved script](/approvals#approved-scripts). A project connected to GitHub needs no login for `gh`: its commands get a token of their own. For Claude Code, run `claude setup-token` and add the token as the project secret `CLAUDE_CODE_OAUTH_TOKEN`.
 
 ### When the sandbox starts to apply
 
