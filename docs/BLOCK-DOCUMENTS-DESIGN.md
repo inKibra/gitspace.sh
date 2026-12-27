@@ -119,6 +119,9 @@ the words under a place, by a script put before its own (`page-marks.ts`); a pag
 column by its name, as an `item` of the entity `drive`: `rows/<n>/<column>`, `rows/<n>`, `columns/<n>`, counted from 0
 with the first row under the names. The mark stands in the cell.
 
+**Comments on text** (`viewer/CodeText.tsx`), a file's own or the source of a drawn one, are on `lines` of the exhibit
+`drive`, side `head`, without a blob id: the drive document names the version. The mark stands under the last line.
+
 ## 5. Typed blocks
 
 - `Requirement`: title, description (Markdown), status, evidence; drawn from the requirement row. The agent marks it

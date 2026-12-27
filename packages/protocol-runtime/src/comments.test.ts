@@ -61,12 +61,14 @@ describe('comments in a message', () => {
     expect(messageComments(commentsMessage('', [sentOn]))).toEqual([sentOn]);
   });
 
-  test('on a cell of a table name its row and column', () => {
+  test('on a cell of a table name its row and column, on a text its lines', () => {
     const cell: SentComment = {
       id: 'cm-1123456789ab', note: 'Too low',
       anchor: { document: { kind: 'drive', path: 'drive://workspace/data/loaves.csv', hash: 'sha256:1' }, target: { kind: 'item', block: 'drive', path: 'rows/2/1', label: 'row 3, Price' }, quote: '5.40' },
     };
     expect(commentsMessage('', [cell])).toStartWith('Comment on “5.40” in drive://workspace/data/loaves.csv, row 3, Price: Too low\n');
+    const lines: SentComment = { ...cell, anchor: { document: { kind: 'drive', path: 'drive://workspace/oven.ts', hash: 'sha256:1' }, target: { kind: 'lines', exhibit: 'drive', side: 'head', start: 8, end: 10, blobId: null }, quote: 'const base = grams / 20;' } };
+    expect(commentsMessage('', [lines])).toStartWith('Comment on “const base = grams / 20;” in drive://workspace/oven.ts, lines 8 to 10: Too low\n');
   });
 
   test('from a note on a file go as a comment of its writer, after the notes on the chat', () => {

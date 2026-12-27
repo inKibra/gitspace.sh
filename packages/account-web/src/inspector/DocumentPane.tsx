@@ -11,7 +11,7 @@ import { rpcErrorMessage } from '../rpc-error-message.js';
 import { viewWindowUrl } from '../routes.js';
 import { useToasts } from '../toasts.js';
 import { fileKind, hasSource, type FileKind } from '../viewer/file-kind.js';
-import { COLOURED_CHARACTERS, FileView, TAKES_MARKS, type DriveFileComments, type ViewedFile } from '../viewer/FileView.js';
+import { COLOURED_CHARACTERS, FileView, type DriveFileComments, type ViewedFile } from '../viewer/FileView.js';
 import { MarkControls, useMarks, type Marking } from '../viewer/marks.js';
 import type { ViewFrame } from '../viewer/room.js';
 import { ViewerFrame, type ViewerMenuItem } from '../viewer/ViewerFrame.js';
@@ -32,7 +32,7 @@ type Reading = { state: 'loading' } | { state: 'failed'; why: string; again: (()
 const NO_MARKING: Marking = { file: null, focus: null, saveCutout: null, onShowVersion: null };
 
 /** The frame around a file being read. `sourceFirst`: kinds that open as their source, as the code they are. `code`: how a
- * repository file's text shows, with the threads on it. `marking`: the comments on places of a picture or page. */
+ * repository file's text shows, with the threads on it. `marking`: the comments on places of a drive file. */
 function FilePane({ frame, name, uri, mediaType, reading, comments = null, marking = NO_MARKING, controls, menu = [], actions, sourceFirst, code, note, children }: {
   frame: PaneFrame;
   name: string;
@@ -59,7 +59,14 @@ function FilePane({ frame, name, uri, mediaType, reading, comments = null, marki
   const both = kind !== null && !children && hasSource(kind, text);
   const source = both && (frame.source ?? sourceFirst?.[kind] === true);
   const file: ViewedFile | null = content && kind ? { name, uri, kind, content, comments } : null;
-  const marks = useMarks({ ...marking, file: kind !== null && TAKES_MARKS[kind] && !source && !children ? marking.file : null });
+  // A Markdown file has its comments on its paragraphs and blocks (MarkdownFileDocument).
+  const marks = useMarks({ ...marking, file: kind !== null && kind !== 'markdown' && !children ? marking.file : null });
+  // The comment looked at shows where it was made: on lines of the source, or on what is drawn.
+  const lookedAt = marks?.here.find(({ id }) => id === marks.active)?.anchor.target.kind;
+  useEffect(() => {
+    if (!both || lookedAt === undefined || lookedAt === 'entity') return;
+    if ((lookedAt === 'lines') !== source) frame.onSource(!source);
+  }, [marks?.active, lookedAt]);
   const url = content?.downloadUrl ?? (content?.previewUrl || null);
   const items: ViewerMenuItem[] = [
     ...(url ? [{ label: 'Download', icon: DownloadGlyph, onSelect: () => {

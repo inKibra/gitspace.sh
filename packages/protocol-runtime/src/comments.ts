@@ -142,6 +142,7 @@ function filePlace(target: CommentTarget): string {
   switch (target.kind) {
     case 'area': return `, ${areaPlace(target)}`;
     case 'item': return `, ${target.label}`;
+    case 'lines': return target.start === target.end ? `, line ${target.start}` : `, lines ${target.start} to ${target.end}`;
     default: return '';
   }
 }

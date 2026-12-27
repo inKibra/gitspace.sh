@@ -21,6 +21,7 @@ vi.mock('@pierre/diffs', async (importOriginal) => {
     }
     render() { return true; }
     setThemeType() {}
+    setSelectedLines() {}
     cleanUp() { this.button.remove(); }
   }
   return { ...actual, FileDiff };

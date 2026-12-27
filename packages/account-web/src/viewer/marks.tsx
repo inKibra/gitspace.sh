@@ -1,6 +1,6 @@
 // Comments on places of a file: where they are on it, and their words beside it (under it where it is narrow). On a
 // picture or a page a click marks a point and a drag an area, in parts of the whole, so a mark stays put however it is
-// zoomed, scrolled or sized; a table's cells are marked in item-marks.tsx. The comments are those of the workspace
+// zoomed, scrolled or sized; item-marks.tsx marks a table's cells, CodeText.tsx lines. The comments are the workspace's
 // (comments/CommentLayer.tsx), on one version of one file.
 import { Button, Tooltip, useTouchPrimary } from '@gitspace/ui';
 import { COMMENT_QUOTE_MAX, commentExcerpt, type CommentAnchor, type CommentTarget } from '@gitspace/protocol-runtime/comments';
@@ -15,8 +15,8 @@ import { MarkZoom } from './mark-zoom.js';
 import { placedNotes, type MarkedFile } from './small-marks.js';
 
 export type Area = Extract<CommentTarget, { kind: 'area' }>['area'];
-/** What a comment can be put on in what is drawn: a place of a picture or page, a table's cells. */
-export type Takes = 'places' | 'cells';
+/** What a comment can be put on in what is drawn: a place of a picture or page, a table's cells, a text's lines. */
+export type Takes = 'places' | 'cells' | 'lines';
 /** A place marked, the words there, and of a picture a JPEG of what is around it. */
 export interface MarkedPlace { target: CommentTarget; quote: string; cutout?(): Promise<Blob | null> }
 
@@ -144,7 +144,7 @@ export function MarkControls({ marks }: { marks: Marks }) {
 }
 
 /** How a place is marked, after "Click" or "Tap". */
-const HOW: Record<Takes, string> = { places: 'a place, or drag over an area.', cells: 'a cell, a row’s number or a column’s name.' };
+const HOW: Record<Takes, string> = { places: 'a place, or drag over an area.', cells: 'a cell, a row’s number or a column’s name.', lines: 'a line, or drag over several.' };
 
 /** The thing itself with the words of its comments beside it, or under it where the viewer is narrow. `what`: what people
  * call it. */
@@ -161,7 +161,7 @@ export function Marked({ marks, what, children }: { marks: Marks; what: string; 
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">{children}</div>
     {open ? <aside ref={list} aria-label="Comments" className="flex max-h-[45%] shrink-0 flex-col gap-3 overflow-y-auto overscroll-contain border-t border-border bg-background p-3 @min-[640px]:max-h-none @min-[640px]:w-72 @min-[640px]:border-l @min-[640px]:border-t-0">
       {placing && ready ? <div className="flex flex-col items-start gap-2">
-        <span className="flex w-full items-start gap-2"><p className="min-w-0 flex-1 text-caption text-foreground">{touch ? 'Tap' : 'Click'} {HOW[ready]}</p>
+        <span className="flex w-full items-start gap-2"><p className="min-w-0 flex-1 text-caption text-foreground">{touch ? 'Tap' : 'Click'} {touch && ready === 'lines' ? 'a line.' : HOW[ready]}</p>
           <Button variant="ghost" size="icon-compact" type="button" aria-label="Stop commenting" onClick={() => marks.onPlacing(false)}><X width={14} height={14} strokeWidth={1.5} /></Button></span>
         <Button variant="secondary" size="compact" type="button" onClick={() => marks.onDraft({
           target: ready === 'places' ? { kind: 'area', block: DRIVE_ENTITY, area: { x: 0, y: 0, w: 1, h: 1 } } : { kind: 'entity', ref: DRIVE_ENTITY },

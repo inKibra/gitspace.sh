@@ -7,7 +7,7 @@ import { File02 } from '@untitledui/icons';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { DRIVE_ENTITY } from '../comments/document-notes.js';
 import { EmptyState } from '../GitSpaceShell.js';
-import { PierreViewer, repositoryPatch } from '../inspector/FilesSurface.js';
+import { CodeText } from './CodeText.js';
 import { ic, type InspectorArtifactContent } from '../inspector/inspector-shared.js';
 import { PartBoundary } from '../on-demand.js';
 import type { FileKind } from './file-kind.js';
@@ -53,7 +53,7 @@ function CannotShow({ title, why, file }: { title: string; why: string; file: Vi
 function SourceText({ name, text }: { name: string; text: string }) {
   if (!text.trim()) return <p className="p-6 text-center text-caption text-muted-foreground">This file is empty.</p>;
   if (text.length > COLOURED_CHARACTERS) return <pre tabIndex={0} aria-label={`Source of ${name}`} className="min-h-0 flex-1 overflow-auto p-4 font-mono text-caption text-foreground">{text}</pre>;
-  return <PierreViewer path={name} patch={repositoryPatch({ path: name, content: text })} />;
+  return <CodeText name={name} text={text} />;
 }
 
 /** A picture, video or sound; `marked`: a picture whose places can be commented on. One the browser cannot show or play
@@ -73,8 +73,8 @@ function Media({ file, kind, marked }: { file: ViewedFile; kind: 'picture' | 'vi
   }
 }
 
-/** The kinds that take comments on places, and what people call them. */
-export const TAKES_MARKS: Partial<Record<FileKind, string>> = { picture: 'picture', page: 'page', table: 'table' };
+/** What people call a file of a kind when they comment on it; "file" for the others. */
+const CALLED: Partial<Record<FileKind, string>> = { picture: 'picture', page: 'page', table: 'table' };
 
 /** A page whose places can be commented on: the marks lie over it and move as it scrolls. With them it is laid out at
  * `exact`ly its width, so that a place is the same on every screen. */
@@ -120,12 +120,13 @@ function Drawn({ file, width, marks, onWidth }: { file: ViewedFile; width: PageW
   }
 }
 
-/** `source`: as its source rather than drawn. `marks`: the comments on places of it (`TAKES_MARKS`), beside it. `onWidth`
- * shows a page as on the other device, where the comment looked at was made. */
+/** `source`: as its source rather than drawn. `marks`: the comments on places of it, beside it. `onWidth` shows a page as
+ * on the other device, where the comment looked at was made. */
 export function FileView({ file, source, width, marks = null, onWidth }: { file: ViewedFile; source: boolean; width: PageWidth; marks?: Marks | null; onWidth?(width: PageWidth): void }) {
   const { content, kind, name } = file;
   if (content.oversized) return <CannotShow title="Too large to show" why={`Text over ${RESOURCE_TEXT_PREVIEW_BYTES / 1024 / 1024} MB opens as a download.`} file={file} />;
-  if (source && content.source !== null) return <SourceText name={name} text={content.source} />;
-  const drawn = <PartBoundary what="This file"><Suspense fallback={<span className="m-auto p-6"><ThinkingIndicator aria-label={`Loading ${name}…`} /></span>}><Drawn file={file} width={width} marks={marks} {...(onWidth ? { onWidth } : {})} /></Suspense></PartBoundary>;
-  return marks ? <Marked marks={marks} what={TAKES_MARKS[kind] ?? 'file'}>{drawn}</Marked> : drawn;
+  const asSource = source && content.source !== null;
+  const shown = asSource ? <SourceText name={name} text={content.source ?? ''} />
+    : <PartBoundary what="This file"><Suspense fallback={<span className="m-auto p-6"><ThinkingIndicator aria-label={`Loading ${name}…`} /></span>}><Drawn file={file} width={width} marks={marks} {...(onWidth ? { onWidth } : {})} /></Suspense></PartBoundary>;
+  return marks ? <Marked marks={marks} what={asSource ? 'file' : CALLED[kind] ?? 'file'}>{shown}</Marked> : shown;
 }

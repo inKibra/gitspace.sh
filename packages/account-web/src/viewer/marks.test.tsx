@@ -26,7 +26,7 @@ function Viewed({ file, marking }: { file: ViewedFile; marking: Partial<Marking>
   const marks = useMarks({ file: { path: PATH, hash: HASH }, focus: null, saveCutout: null, onShowVersion, ...marking });
   return <>{marks ? <MarkControls marks={marks} /> : null}<FileView file={file} source={false} width={width} marks={marks} onWidth={setWidth} /></>;
 }
-const SOURCE: Partial<Record<ViewedFile['kind'], string>> = { page: '<!doctype html><h1>Winter loaves</h1>', table: 'Loaf,Price\nRye,10.50\nHoney wheat,9\nSpelt,100' };
+const SOURCE: Partial<Record<ViewedFile['kind'], string>> = { page: '<!doctype html><h1>Winter loaves</h1>', table: 'Loaf,Price\nRye,10.50\nHoney wheat,9\nSpelt,100', text: 'const a = 1;\nconst b = 2;\nconst c = 3;' };
 async function show(notes: readonly CommentNote[], kind: ViewedFile['kind'] = 'picture', marking: Partial<Marking> = {}, mode: CommentLayerValue['mode'] = 'comment'): Promise<void> {
   const layer: CommentLayerValue = { conversationId: 'main', mode, notes, open: new Set(), turnOf: () => undefined, author: 'Maya', stage, edit: async () => undefined, remove: async () => undefined, showDrive: () => () => undefined };
   const file: ViewedFile = { name: 'poster.jpg', uri: PATH, kind, comments: null, content: { url: PATH, source: SOURCE[kind] ?? null, mediaType: null, previewUrl: 'https://files.example/poster.jpg' } };
@@ -205,6 +205,36 @@ it('puts a comment on a table\'s cell, row or column, which stays on its row whe
   expect(container.querySelector('tbody tr')?.textContent).toContain('Honey wheat');
   expect(container.querySelector('tbody tr [data-mark]')?.closest('[data-item]')?.getAttribute('data-item')).toBe('rows/1/1');
 });
+
+it('puts a comment on a text\'s line, or on the lines dragged over, and shows it under the last of them', async () => {
+  const lines: CommentNote = { ...said('cm-000000000001', HASH, 'Say why'), anchor: { document: { kind: 'drive', path: PATH, hash: HASH }, target: { kind: 'lines', exhibit: 'drive', side: 'head', start: 1, end: 2, blobId: null }, quote: 'const a = 1;' } };
+  await show([lines], 'text');
+  const line = (at: number) => container.querySelector('diffs-container')?.shadowRoot?.querySelector(`[data-line="${at}"]`) ?? null;
+  // Its colours load first.
+  await vi.waitFor(() => expect(line(3)).not.toBeNull(), { timeout: 15_000 });
+  // React hears an event from inside the shadow root at its host, with the way it came.
+  const over = async (type: string, at: number) => act(async () => {
+    const event = new PointerEvent(type, { bubbles: true, button: 0, buttons: type === 'pointerup' ? 0 : 1 });
+    const inside = line(at);
+    const outside = event.composedPath.bind(event);
+    event.composedPath = () => inside ? [inside, ...outside()] : outside();
+    container.querySelector('diffs-container')?.dispatchEvent(event);
+  });
+  expect(container.querySelector('[data-mark]')?.closest('[slot]')?.getAttribute('slot')).toBe('annotation-additions-2');
+  await press('Comment');
+  await over('pointerdown', 3);
+  await over('pointerup', 3);
+  await write('Rename');
+  await press('Comment');
+  await over('pointerdown', 3);
+  await over('pointermove', 1);
+  await over('pointerup', 1);
+  await write('One line');
+  expect(stage.mock.calls.map(([, target, quote]) => [target, quote])).toEqual([
+    [{ kind: 'lines', exhibit: 'drive', side: 'head', start: 3, end: 3, blobId: null }, 'const c = 3;'],
+    [{ kind: 'lines', exhibit: 'drive', side: 'head', start: 1, end: 3, blobId: null }, 'const a = 1; const b = 2; const c = 3;'],
+  ]);
+}, 20_000);
 
 it('leaves a page\'s document type first, which decides how it is laid out', () => {
   expect(markable('<!DOCTYPE html>\n<title>Menu</title>')).toMatch(/^<!DOCTYPE html><script>/u);
