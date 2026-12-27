@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { BrowserChannel } from './browser-cdp.js';
-import { SERVICE_COOKIE } from './service-sessions.js';
+import { SERVICE_COOKIE, SERVICE_FRAME_COOKIE } from '@gitspace/protocol/service-access';
 
 type Params = Record<string, unknown>;
 export interface CdpEvent { method: string; params?: Params; sessionId?: string }
@@ -33,14 +33,16 @@ const REFUSED_COMMANDS: Readonly<Record<string, string>> = {
 };
 /** The cookie commands a client with `siteCookies` sends on a tab's session. */
 const SITE_COOKIE_COMMANDS: Readonly<Record<string, true>> = { 'Network.getCookies': true, 'Network.setCookie': true, 'Network.deleteCookies': true };
-const SERVICE_COOKIE_VALUE = new RegExp(`${SERVICE_COOKIE}=[^;\\s]*`, 'gu');
-/** Blanks the service session cookie wherever a network event shows it: request headers (`Cookie`, raw header text)
+const SERVICE_COOKIE_VALUE = new RegExp(`(${SERVICE_COOKIE}|${SERVICE_FRAME_COOKIE})=[^;\\s]*`, 'gu');
+/** Whether a cookie holds a login to a private service: a tab's or a frame's. */
+function isServiceLogin(name: unknown): boolean { return name === SERVICE_COOKIE || name === SERVICE_FRAME_COOKIE; }
+/** Blanks the service session cookies wherever a network event shows them: request headers (`Cookie`, raw header text)
  * and cookie lists (`associatedCookies`). Changes `value` in place; every client gets the same event. */
 function hideServiceCookie(value: unknown): unknown {
-  if (typeof value === 'string') return value.includes(SERVICE_COOKIE) ? value.replace(SERVICE_COOKIE_VALUE, `${SERVICE_COOKIE}=`) : value;
+  if (typeof value === 'string') return value.includes(SERVICE_COOKIE) ? value.replace(SERVICE_COOKIE_VALUE, '$1=') : value;
   if (Array.isArray(value)) { for (let index = 0; index < value.length; index++) value[index] = hideServiceCookie(value[index]); return value; }
   if (typeof value === 'object' && value !== null) {
-    const named = 'name' in value && value.name === SERVICE_COOKIE;
+    const named = 'name' in value && isServiceLogin(value.name);
     for (const [key, entry] of Object.entries(value)) Reflect.set(value, key, named && key === 'value' ? '' : hideServiceCookie(entry));
   }
   return value;
@@ -192,7 +194,7 @@ export class CdpShimClient {
     if (page !== undefined && this.options.hold?.holds(page)) throw new Error(this.options.hold.refuse(page));
     if (sessionId && this.browserSessions.has(sessionId)) return this.onBrowserSession(method, params, sessionId);
     const siteCookie = this.options.siteCookies === true && session !== undefined && SITE_COOKIE_COMMANDS[method] === true;
-    if (siteCookie && params.name === SERVICE_COOKIE) throw new Error(`${method} would reach the workspace's service session cookie and is not allowed`);
+    if (siteCookie && isServiceLogin(params.name)) throw new Error(`${method} would reach the workspace's service session cookie and is not allowed`);
     const refused = siteCookie ? undefined : REFUSED_COMMANDS[method];
     const refusal = refused ? `${method} ${refused} and is not allowed` : this.options.policy?.(method, params, session) ?? null;
     if (refusal) throw new Error(refusal);
@@ -205,7 +207,7 @@ export class CdpShimClient {
       const result = navigation && this.options.navigation ? await this.options.navigation(navigation, forward) : await forward();
       if (this.options.cursor) this.drawCursor(method, params, session);
       // A site's cookies as a power step reads them: without the service session cookie.
-      if (siteCookie && method === 'Network.getCookies') { const read = z.object({ cookies: z.array(z.object({ name: z.string() }).loose()) }).parse(result); return { cookies: read.cookies.filter(cookie => cookie.name !== SERVICE_COOKIE) }; }
+      if (siteCookie && method === 'Network.getCookies') { const read = z.object({ cookies: z.array(z.object({ name: z.string() }).loose()) }).parse(result); return { cookies: read.cookies.filter(cookie => !isServiceLogin(cookie.name)) }; }
       return result;
     }
     switch (method) {

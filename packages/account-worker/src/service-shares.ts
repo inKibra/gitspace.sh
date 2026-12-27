@@ -9,6 +9,7 @@ import {
   SERVICE_SHARE_MAX_GITHUB_TTL_S,
   SERVICE_SHARE_MAX_LINK_TTL_S,
   SERVICE_SHARE_MAX_PUBLIC_TTL_S,
+  SERVICE_STATE_COOKIE,
   type CreateServiceShareResult,
   type ServiceShareMode,
   type ServiceShareView,
@@ -21,7 +22,7 @@ import type { ProjectViewer } from './project-authority.js';
 import { acrossRelease } from './release-worker.js';
 import { projectRefusal } from './runtime-access.js';
 import { fetchInternalService, isHostedServiceHostname } from './service-access.js';
-import { safeServiceReturn, serviceCookie, SERVICE_STATE_COOKIE } from './service-sessions.js';
+import { safeServiceReturn, serviceCookie } from './service-sessions.js';
 import { sha256Hex } from './service-tokens.js';
 
 const READER_COOKIE = '__Host-gitspace-guide-reader';
