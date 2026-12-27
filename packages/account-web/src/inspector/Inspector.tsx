@@ -351,17 +351,22 @@ export function Inspector(props: InspectorProps) {
   const selectSurface = (next: InspectorPermanentView): void => { setView(next); setGuideFocus(null); closeThread(); };
   /** Reads the repository file a document shows, as it is now or what changed. */
   const requestFile = (path: string, mode: RepositoryMode): void => { if (mode === 'current') props.onRequestRepositoryFile(path, mode); else props.onRequestRepositoryDiff(path, mode); };
+  /** The document shown was asked for to be commented on: a new number each time. */
+  const [commenting, setCommenting] = useState<number | null>(null);
+  const asked = useRef(0);
   /** Opens a document into its tab; Files and Drive show each other's. `run`: what it was opened among. */
   const openDocument = (document: InspectorOpenDocument, run?: readonly InspectorOpenDocument[]): void => {
     setOpenFiles((current) => openInStrip(current, document, run));
     setView((current) => { const tab = DOCUMENT_TABS[current]; return tab && sharesStrip(document, tab) ? current : homeOf(document); });
     closeThread();
+    setCommenting(null);
   };
   /** Shows another of the open documents. Only the last repository file read is held, so one shown again is read again. */
   const moveTo = (next: OpenFiles): void => {
     const shown = next.active === openFiles.active ? null : next.items.find((document) => document.id === next.active);
     setOpenFiles(next);
     closeThread();
+    setCommenting(null);
     if (shown?.kind === 'file') requestFile(shown.target, fileModes[shown.id] ?? 'current');
   };
   const showDocument = (id: string): void => moveTo({ ...openFiles, active: id, viewing: true, run: openFiles.run.some((document) => document.id === id) ? openFiles.run : [] });
@@ -385,6 +390,7 @@ export function Inspector(props: InspectorProps) {
     else if (listed && (hash === undefined || hash === listed.hash)) { openDocument(driveDocument(listed)); void loadArtifact(listed); }
     else if (hash !== undefined) openDocument({ id: `resource:${uri}@${hash}`, kind: 'resource', label: `${fileName(uri)} · ${hash.replace(/^sha256:/u, '').slice(0, 7)}`, target: uri, hash });
     else openDocument({ id: `resource:${uri}`, kind: 'resource', label: fileName(uri), target: uri });
+    if (request.comment) setCommenting((asked.current += 1));
   };
   // A drive file asked for as the Inspector opens waits for the drive's list, which says whether it is the current version.
   const { resourceRequest } = props;
@@ -477,7 +483,7 @@ export function Inspector(props: InspectorProps) {
         error={activeArtifact ? artifactErrors[artifactId(activeArtifact)] : undefined}
         onRequest={(reference) => void loadArtifact(reference)}
         comments={{ readVersion, focus: props.driveFocus?.anchor.document.kind === 'drive' && props.driveFocus.anchor.document.path === activeArtifact?.url ? props.driveFocus : null }}
-        marking={{ saveCutout, onShowVersion: activeArtifact && props.onRequestResource ? (hash) => openResource({ uri: activeArtifact.url, hash }) : null }}
+        marking={{ saveCutout, commenting, onShowVersion: activeArtifact && props.onRequestResource ? (hash) => openResource({ uri: activeArtifact.url, hash }) : null }}
         actions={props.artifactActions ?? null}
       />;
       case 'resource': {
@@ -485,7 +491,7 @@ export function Inspector(props: InspectorProps) {
         // The drive's current version of the file, so the document reads it again once the path gets new bytes; or the
         // earlier version asked for, which never changes.
         const version = document.hash ?? (resource?.kind === 'drive' ? driveFiles.find((file) => file.scope === (resource.mount ?? props.drive?.own) && file.path === resource.path)?.hash ?? null : null);
-        return <ResourcePane key={`${props.overview.spaceId}:${document.id}`} frame={frame} uri={document.target} version={version} {...document.hash === undefined ? {} : { hash: document.hash }} saveCutout={saveCutout} onRequest={props.onRequestResource} />;
+        return <ResourcePane key={`${props.overview.spaceId}:${document.id}`} frame={frame} uri={document.target} version={version} {...document.hash === undefined ? {} : { hash: document.hash }} marking={{ saveCutout, commenting }} onRequest={props.onRequestResource} />;
       }
     }
   };

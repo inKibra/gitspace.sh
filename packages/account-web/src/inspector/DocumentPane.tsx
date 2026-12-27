@@ -107,7 +107,7 @@ export function DrivePane({ frame, label, reference, content, status, error, onR
   error: string | undefined;
   onRequest(reference: ArtifactReference): void;
   comments: Omit<DriveFileComments, 'file'>;
-  marking: Pick<Marking, 'saveCutout' | 'onShowVersion'>;
+  marking: Pick<Marking, 'saveCutout' | 'commenting' | 'onShowVersion'>;
   actions: ArtifactActionsHandlers | null;
 }) {
   if (!reference) return <ViewerFrame name={label} run={frame.run} room={frame.room} windowUrl={null}>
@@ -128,12 +128,12 @@ export function DrivePane({ frame, label, reference, content, status, error, onR
 /** A file a link named, read by its address. `version` is the drive's current hash for it, when the drive lists it, so it
  * is read again once its path gets new bytes. `hash` shows that version of a drive file (the one a ghost read, or a
  * comment is on) and says so. */
-export function ResourcePane({ frame, uri, version, hash, saveCutout, onRequest }: {
+export function ResourcePane({ frame, uri, version, hash, marking, onRequest }: {
   frame: PaneFrame;
   uri: string;
   version: string | null;
   hash?: string;
-  saveCutout: Marking['saveCutout'];
+  marking: Pick<Marking, 'saveCutout' | 'commenting'>;
   onRequest: ((uri: string, signal?: AbortSignal, hash?: string) => Promise<InspectorArtifactContent>) | undefined;
 }) {
   const [attempt, setAttempt] = useState(0);
@@ -155,7 +155,7 @@ export function ResourcePane({ frame, uri, version, hash, saveCutout, onRequest 
     return () => { controller.abort(); loaded?.dispose?.(); };
   }, [uri, version, attempt]);
   return <FilePane frame={frame} name={uri.replace(/^[a-z-]+:\/\//u, '')} uri={uri} mediaType={null} reading={reading}
-    {...(hash === undefined ? {} : { marking: { file: { path: uri, hash }, focus: null, saveCutout, onShowVersion: null } })}
+    {...(hash === undefined ? {} : { marking: { ...marking, file: { path: uri, hash }, focus: null, onShowVersion: null } })}
     note={hash === undefined ? null : <p role="note" data-drive-version={hash} className="shrink-0 border-b border-border px-4 py-1.5 text-caption text-muted-foreground">Version {hash.replace(/^sha256:/u, '').slice(0, 7)} of this file. There may be a newer one in the drive.</p>} />;
 }
 

@@ -758,7 +758,7 @@ const components = {
       caption: z.string().max(300).nullish(),
       height: z.number().int().min(160).max(960).nullish(),
     }),
-    description: 'An interactive HTML document artifact from drive:// or repo:// rendered in a sandboxed iframe with full-screen lightbox and numbered review pin commenting.',
+    description: 'An interactive HTML document artifact from drive:// or repo:// rendered in a sandboxed iframe that opens large. People comment on places of a drive:// page.',
   },
   ServiceFrame: {
     props: z.strictObject({
@@ -2327,7 +2327,7 @@ Every block has Copy as Markdown beside its expand button: the person gets the b
 - A spend against a limit: Budget. Log lines: LogTable. Checks by platform or run: CheckGrid. Items the person puts in order: Rank.
 - Work in phases with its PRs and issues: Roadmap. Workspaces and what each waits on: WorkspaceGraph.
 - A picture or clip from the drive or a browser capture: Image, Video, MediaGallery (carousel lightbox). Before and after text: BeforeAfter (side-by-side). Before and after audio, screenshots, or video: MediaCompare.
-- Interactive HTML artifacts and live workspace web apps: HtmlFrame (drive://*.html or repo://*.html sandboxed iframe with numbered pins) and ServiceFrame (embedded live workspace service with inline Start service button).
+- Interactive HTML artifacts and live workspace web apps: HtmlFrame (drive://*.html or repo://*.html in a sandboxed iframe; people comment on places of a drive:// page) and ServiceFrame (embedded live workspace service with inline Start service button).
 - Layout, geometry, a UI mockup, or a drawing the components cannot express: ${fence}svg. ${fence}mermaid only for the most basic flow, or when the work is already about Mermaid; anything more is a FlowMap or SVG.
 - Real code, a change, a command or a test run: Diff, CodeExcerpt, ChangeSet, CommandRun, TestReport, made by the builders below.
 ## Builders

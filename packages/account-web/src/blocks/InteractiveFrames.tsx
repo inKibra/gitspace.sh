@@ -1,17 +1,20 @@
-// HtmlFrame (sandboxed drive:// or repo:// HTML artifact + numbered review pins + Lightbox)
-// and ServiceFrame (embedded live workspace service web-app iframe with inline Start/Stop + OIDC URL + Lightbox).
+// HtmlFrame (a drive:// or repo:// HTML document in a sealed frame; one of the drive opens in the viewer, where it takes
+// comments) and ServiceFrame (embedded live workspace service web-app iframe with inline Start/Stop + OIDC URL + Lightbox).
 import type { gitspaceUiCatalog } from '@gitspace/protocol/gitspace-ui';
+import { parseResourceUri } from '@gitspace/protocol/resource-uri';
 import type { RuntimeService, RuntimeServiceResult } from '@gitspace/protocol-runtime/services';
 import { Badge, Button, Dialog, DialogContent, DialogTitle, Tooltip, useShape } from '@gitspace/ui';
-import { ArrowUpRight, File02, Maximize01, Play, RefreshCcw01, Server01 } from '@untitledui/icons';
-import { createContext, useCallback, useContext, useEffect, useState, type MouseEvent, type ReactElement } from 'react';
+import { Annotation, ArrowUpRight, File02, Maximize01, Play, RefreshCcw01, Server01 } from '@untitledui/icons';
+import { createContext, useCallback, useContext, useEffect, useState, type ReactElement } from 'react';
 import type { z } from 'zod';
-import { useComposerStaging } from '../chat/staging.js';
+import { CommentLayer } from '../comments/context.js';
 import { LightboxComments } from '../comments/LightboxComments.js';
 import { useMachineRefusals } from '../machine-refusals.js';
 import { useMediaPin, useResourceFile } from '../resource-files.js';
+import { ResourceNavigation } from '../ResourceNavigation.js';
 import { ServiceShareControls } from '../ServiceShareControls.js';
 import { SealedPage } from '../viewer/PageStage.js';
+import { usePlacedHere } from '../viewer/small-marks.js';
 
 type HtmlFrameProps = z.output<typeof gitspaceUiCatalog.components.HtmlFrame.props>;
 type ServiceFrameProps = z.output<typeof gitspaceUiCatalog.components.ServiceFrame.props>;
@@ -36,19 +39,23 @@ export interface WorkspaceServicesBridge {
 }
 export const WorkspaceServicesContext = createContext<WorkspaceServicesBridge | null>(null);
 
-interface FramePin { id: number; xPct: number; yPct: number; note: string }
-
 // ── HtmlFrame ──
 
 export function HtmlFrameView({ src, title, caption, height }: HtmlFrameProps): ReactElement {
   const shape = useShape();
-  const staging = useComposerStaging();
-  const resource = useResourceFile(src, true, useMediaPin(src));
+  const pin = useMediaPin(src);
+  const resource = useResourceFile(src, true, pin);
   const [html, setHtml] = useState<string | null>(null);
   const [fetchError, setFetchError] = useState<string | null>(null);
-  const [pinMode, setPinMode] = useState(false);
-  const [pins, setPins] = useState<FramePin[]>([]);
   const [open, setOpen] = useState(false);
+  const openInViewer = useContext(ResourceNavigation);
+  const takesComments = useContext(CommentLayer) !== null;
+  // A page of the drive opens in the viewer, at the version shown here, and takes its comments there. The viewer shows a
+  // repository's page as the code it is, so that one opens over the page.
+  const address = parseResourceUri(src);
+  const version = pin ?? resource.file?.version;
+  const file = openInViewer && version !== undefined && address?.kind === 'drive' && (address.mount === 'workspace' || address.mount === 'base') ? { path: address.url, hash: version } : null;
+  const comments = usePlacedHere(file).length;
 
   useEffect(() => {
     const url = resource.file?.url;
@@ -65,48 +72,10 @@ export function HtmlFrameView({ src, title, caption, height }: HtmlFrameProps): 
     return () => { active = false; };
   }, [resource.file?.url]);
 
-  const handleDropPin = (ev: MouseEvent<HTMLDivElement>): void => {
-    if (!pinMode) return;
-    const rect = ev.currentTarget.getBoundingClientRect();
-    const xPct = Math.round(((ev.clientX - rect.left) / rect.width) * 100);
-    const yPct = Math.round(((ev.clientY - rect.top) / rect.height) * 100);
-    const id = pins.length + 1;
-    const note = `Pin #${id} on ${title} (${xPct}%, ${yPct}%)`;
-    setPins((prev) => [...prev, { id, xPct, yPct, note }]);
-    staging?.stage({
-      key: `html-pin:${src}:${id}`,
-      kind: 'comment',
-      label: `Pin #${id} · ${title}`,
-      detail: `${src} @ (${xPct}%, ${yPct}%)`,
-      payload: null,
-    });
-  };
-
   const error = resource.unavailable ? 'HTML artifacts are not available here.' : resource.error ?? fetchError;
-  const frameHeight = height ?? 420;
-
-  const renderViewport = (fullScreen: boolean) => (
-    <div className="relative w-full overflow-hidden bg-background" style={{ height: fullScreen ? '100%' : frameHeight }}>
-      {html !== null ? (
-        <SealedPage title={title} html={html} className="size-full bg-background" />
-      ) : error ? (
-        <div role="alert" className="flex size-full items-center justify-center p-4 text-caption text-destructive">{title}: {error}</div>
-      ) : (
-        <div aria-busy="true" className="flex size-full items-center justify-center text-caption text-muted-foreground">Loading HTML artifact…</div>
-      )}
-      {pinMode ? <div onClick={handleDropPin} className="absolute inset-0 cursor-crosshair bg-blue-500/5" title="Click anywhere on the frame to drop a numbered review pin" /> : null}
-      {pins.map((pin) => (
-        <Tooltip key={pin.id} content={pin.note} side="top">
-          <span
-            style={{ left: `${pin.xPct}%`, top: `${pin.yPct}%` }}
-            className="pointer-events-auto absolute flex size-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-amber-500 text-[11px] font-bold text-black shadow-md ring-2 ring-background"
-          >
-            {pin.id}
-          </span>
-        </Tooltip>
-      ))}
-    </div>
-  );
+  const page = html !== null ? <SealedPage title={title} html={html} className="size-full bg-background" />
+    : error ? <div role="alert" className="flex size-full items-center justify-center p-4 text-caption text-destructive">{title}: {error}</div>
+    : <div aria-busy="true" className="flex size-full items-center justify-center text-caption text-muted-foreground">Loading HTML artifact…</div>;
 
   return (
     <>
@@ -116,26 +85,20 @@ export function HtmlFrameView({ src, title, caption, height }: HtmlFrameProps): 
           <span className="truncate font-medium text-foreground">{title}</span>
           <span className="hidden truncate font-mono text-[11px] text-muted-foreground sm:inline">{src}</span>
           <span className="flex-1" />
-          <Button size="compact" variant={pinMode ? 'primary' : 'secondary'} type="button" onClick={() => setPinMode((p) => !p)}>
-            {pinMode ? 'Pin mode ON' : 'Drop pins'}
-          </Button>
-          <Button variant="ghost" size="icon-compact" type="button" aria-label={`Open ${title} full-screen`} onClick={() => setOpen(true)}>
+          {file && openInViewer && comments ? <Button size="compact" variant="ghost" type="button" onClick={() => openInViewer({ uri: file.path, hash: file.hash })}>{comments} {comments === 1 ? 'comment' : 'comments'}</Button> : null}
+          {file && openInViewer && takesComments ? <Button size="compact" variant="secondary" type="button" onClick={() => openInViewer({ uri: file.path, hash: file.hash, comment: true })}><Annotation width={14} height={14} strokeWidth={1.5} />Comment</Button> : null}
+          <Button variant="ghost" size="icon-compact" type="button" aria-label={`Open ${title}`} onClick={() => { if (file && openInViewer) openInViewer({ uri: file.path, hash: file.hash }); else setOpen(true); }}>
             <Maximize01 width={14} height={14} />
           </Button>
         </figcaption>
-        {renderViewport(false)}
-        {caption || pins.length > 0 ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-surface-2/50 px-3.5 py-1.5 text-caption text-muted-foreground">
-            <span>{caption ?? 'Sandboxed HTML artifact'}</span>
-            {pins.length > 0 ? <span>{pins.length} review pin{pins.length === 1 ? '' : 's'} staged on input bar</span> : null}
-          </div>
-        ) : null}
+        <div className="w-full overflow-hidden bg-background" style={{ height: height ?? 420 }}>{page}</div>
+        {caption ? <div className="border-t border-border bg-surface-2/50 px-3.5 py-1.5 text-caption text-muted-foreground">{caption}</div> : null}
       </figure>
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent size="lg" className="flex h-[calc(100dvh-2rem)] !max-w-[calc(100vw-2rem)] flex-col gap-3 overflow-hidden p-4">
           <DialogTitle className="pr-10">{title}</DialogTitle>
-          <LightboxComments><div className="min-h-0 flex-1">{open ? renderViewport(true) : null}</div></LightboxComments>
+          <LightboxComments><div className="min-h-0 flex-1 overflow-hidden bg-background">{open ? page : null}</div></LightboxComments>
         </DialogContent>
       </Dialog>
     </>

@@ -50,12 +50,14 @@ const MarksContext = createContext<Marks | null>(null);
 export interface Marking {
   file: MarkedFile | null;
   focus: { anchor: CommentAnchor; serial: number } | null;
+  /** It was opened to be commented on; another number asks again. */
+  commenting?: number | null;
   saveCutout: ((picture: Blob) => Promise<string>) | null;
   onShowVersion: ((hash: string) => void) | null;
 }
 
 /** The comments on a file; null where it takes none. */
-export function useMarks({ file, focus, saveCutout, onShowVersion }: Marking): Marks | null {
+export function useMarks({ file, focus, commenting = null, saveCutout, onShowVersion }: Marking): Marks | null {
   const layer = useContext(CommentLayer);
   const onScreen = usePaneActive();
   const path = file?.path ?? null;
@@ -81,6 +83,8 @@ export function useMarks({ file, focus, saveCutout, onShowVersion }: Marking): M
   const elsewhere = useMemo(() => onShowVersion ? placed.filter((note) => !here.includes(note)) : [], [placed, here, onShowVersion !== null]);
   // A mark belongs to the version it was made on.
   useEffect(() => { setDraft(null); setPlacing(false); }, [path, hash]);
+  // Once what was opened to be commented on is drawn, its place can be marked.
+  useEffect(() => { if (commenting !== null && ready) { setPlacing(true); setShown(true); } }, [commenting, ready]);
   const busy = placing || draft !== null;
   useEffect(() => {
     if (!busy || !onScreen) return;

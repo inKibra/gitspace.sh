@@ -80,7 +80,7 @@ Every section's \`diagram\` holds one block, in the short form of the drawing br
 - highlighted takeaways, risks, or chosen tradeoffs: Callout (info, warning, decision, success, insight);
 - before/after voice calls, screenshots, or recordings: MediaCompare (kind "audio" for A/B call clips, "image" for wipe/side-by-side/onion-skin screenshots, "video" for synced dual playback);
 - multiple screenshots or clips: MediaGallery (grid with click-to-open carousel lightbox);
-- interactive HTML prototypes or simulators: HtmlFrame (drive://*.html or repo://*.html sandboxed iframe with numbered review pins);
+- interactive HTML prototypes or simulators: HtmlFrame (drive://*.html or repo://*.html in a sandboxed iframe; people comment on places of a drive:// page);
 - live workspace web apps to demo: ServiceFrame (embedded service frame with inline Start service button);
 - counts or before/after numbers: MetricDelta (before → after) or Chart;
 - many files by kind: a ChangeSet; take \`props\` from \`tools.blocks({ op: 'changeSet' })\`, keep the section's files, and group them by kind (tests deleted, tests rewritten, production code);
