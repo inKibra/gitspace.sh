@@ -118,8 +118,8 @@ beforeEach(() => {
   runtime = { staged: [], sent: [], replies: [], rows: [], revision: 0 };
   requested = [];
   onSend.mockReset();
-  onSend.mockImplementation(async (text, _behavior, _draft, _decisions, ids = []) => {
-    const carried = runtime.staged.filter((each) => ids.includes(each.id));
+  onSend.mockImplementation(async (text, _behavior, _draft, _decisions, comments = []) => {
+    const carried = runtime.staged.filter((each) => comments.some(({ id }) => id === each.id));
     const turn = `t${runtime.rows.length / 2 + 1}`;
     const said = commentsMessage(text, carried.map(({ id, anchor, note }) => ({ id, anchor, note })));
     const replied = carried.map((each) => `\`\`\`gitspace-ui\n${JSON.stringify({ root: 'r', elements: { r: { type: 'Reply', props: { comment: each.id, quote: each.anchor.quote, text: `Answering: ${each.note}` }, children: [] } } })}\n\`\`\``).join('\n\n');
@@ -128,7 +128,7 @@ beforeEach(() => {
       const id = `${turn}:${role}`;
       return { id, ordinal: runtime.rows.length + index + 1, turnId: turn, turnStatus: 'done', item: { id, type: 'message', role, text: body }, truncated: false, contentBytes: 0 };
     })];
-    runtime.staged = runtime.staged.filter((each) => !ids.includes(each.id));
+    runtime.staged = runtime.staged.filter((each) => !comments.some(({ id }) => id === each.id));
     runtime.sent = [...runtime.sent, ...carried.map(({ id, anchor }) => ({ id, anchor, message: `${turn}:user` }))];
     runtime.replies = [...runtime.replies, ...carried.map((each) => ({ row: `${turn}:assistant`, comment: each.id }))];
     runtime.revision += 1;
@@ -175,7 +175,7 @@ it('stages comments on a Goal requirement and a Guide exhibit\'s lines as chips,
   for (let turn = 0; turn < 5; turn += 1) await act(async () => {});
   expect(onSend).toHaveBeenCalledOnce();
   expect(runtime.sent).toHaveLength(2);
-  expect(onSend.mock.calls[0]?.[4]).toEqual(runtime.sent.map((each) => each.id));
+  expect(onSend.mock.calls[0]?.[4]?.map(({ id }) => id)).toEqual(runtime.sent.map((each) => each.id));
   expect(chips()).toEqual([]);
   await settled();
   expect(onExhibit()?.textContent).toContain('Why was this line removed?');

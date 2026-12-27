@@ -3,7 +3,7 @@ import type { AskBlock, TransportBlock, TurnBlock } from '@gitspace/blocks';
 import type { SessionControlView, StackStatus } from '@gitspace/protocol';
 import type { AgentSessionRenderState, SessionHistoryPage, SessionHistoryPageRequest } from '@gitspace/protocol-agent';
 import type { RuntimeMessageDecision, SessionControlView as RuntimeSessionControlView } from '@gitspace/protocol-runtime/session-controls';
-import type { CommentAnchor, IncludedNote, SentAnswer } from '@gitspace/protocol-runtime/comments';
+import type { CommentAnchor, CarriedComment, IncludedNote, SentAnswer } from '@gitspace/protocol-runtime/comments';
 import type { WorkspaceStatusColor, WorkspaceStatusSummary } from '@gitspace/protocol-workspace';
 import type { BaseRewrite, RemoteBranchState, WorkspaceLifecycle } from '@gitspace/protocol/project-authority';
 import { workspaceLayoutOf } from '@gitspace/protocol/workspace-repositories';
@@ -209,7 +209,7 @@ export interface GitSpaceShellProps {
    * staged comments that go with it, whose lines and data the workspace adds after `text`; `answers`: the staged
    * answers that go with it, which the workspace records as their questions' answers and adds after `text`; `notes`: the
    * workspace notes the person included, each with the text they send for it, which the account adds after `text`. */
-  onSend?: (text: string, behavior?: SendBehavior, draft?: Pick<WorkspaceDraftCapture, 'draftRevision' | 'text'>, decisions?: RuntimeMessageDecision[], comments?: readonly string[], answers?: readonly SentAnswer[], notes?: readonly IncludedNote[]) => void | Promise<void>;
+  onSend?: (text: string, behavior?: SendBehavior, draft?: Pick<WorkspaceDraftCapture, 'draftRevision' | 'text'>, decisions?: RuntimeMessageDecision[], comments?: readonly CarriedComment[], answers?: readonly SentAnswer[], notes?: readonly IncludedNote[]) => void | Promise<void>;
   draft?: WorkspaceDraftBinding;
   /** Present when composer attachments may be uploaded into the session's drive under `uploads/<date>/`. */
   artifactUpload?: ArtifactUploadClient;

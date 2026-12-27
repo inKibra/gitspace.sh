@@ -7,9 +7,10 @@ import { createAssistantMessageEventStream, createModels, type AssistantMessage,
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context';
 import { credentialProtocolBase64 } from '@gitspace/protocol';
 import { questionState, RuntimeGitCheckpointSchema, RuntimeIdentitySchema, type RuntimeBrowserCapture, type RuntimeSecureInputQuestion } from '@gitspace/protocol-runtime';
+import type { CommentAnchor } from '@gitspace/protocol-runtime/comments';
 import type { RuntimeSessionCommand } from '@gitspace/protocol-runtime/session-controls';
 import { shellDelivery } from '@gitspace/protocol/secret-rules';
-import { postQuestion, postScriptApproval, QuestionsDoc } from '@gitspace/runtime-core';
+import { postQuestion, postScriptApproval, QuestionsDoc, StagedCommentsDoc } from '@gitspace/runtime-core';
 import { createWorkspaceRuntime, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
 import { afterEach, expect, test, vi } from 'vitest';
 import type { z } from 'zod';
@@ -286,6 +287,23 @@ test('what Maya unlocked is in her turns while every word there is hers: agents,
     end = await turn();
     expect(await command()).toEqual(here);
     end();
+    await f.idle();
+    // What stood in her message box when she sent it is hers: a note of Mina's on a line of the repository, and a comment
+    // Theo put there.
+    const line = (start: number): CommentAnchor => ({ document: { kind: 'repo', path: 'src/oven.ts', commit: 'c'.repeat(40) }, target: { kind: 'lines', exhibit: 'repo', side: 'head', start, end: start, blobId: 'd'.repeat(40), text: { above: null, lines: 'bake(rye);', below: null } }, quote: 'bake(rye);' });
+    const note = await instance.workspaceNoteAdd(identity, { author: mina.principalId, via: null, text: 'Rye needs longer', anchor: line(8) });
+    await instance.workspaceNoteInclude(identity, { noteId: note.noteId, by: maya.principalId, holders: [], include: true });
+    await f.session(theo, { type: 'stageComment', anchor: line(9), note: 'And cooler' });
+    const [theirs] = (await f.runtime.harness.snapshot(StagedCommentsDoc, BACKGROUND_CONTEXT))?.items ?? [];
+    if (!theirs) throw new Error('Nothing is staged');
+    const sending = f.nextRequest(), held = Promise.withResolvers<void>();
+    f.script.push({ text: 'Looking.', gate: held.promise });
+    await f.session(maya, { type: 'prompt', text: 'Do these.', notes: [{ noteId: note.noteId, text: 'Rye needs longer' }], comments: [{ id: theirs.id, note: theirs.note }] });
+    await sending;
+    expect(f.ran.at(-1)?.heard).toContain('Rye needs longer');
+    expect(f.ran.at(-1)?.heard).toContain('And cooler');
+    expect(await command()).toEqual(here);
+    held.resolve();
     await f.idle();
     // She lets go while her turn runs, and takes it back.
     end = await turn();

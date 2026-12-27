@@ -193,6 +193,11 @@ export const MESSAGE_NOTES_MAX = 50;
 export const IncludedNoteSchema = z.object({ noteId: z.string().min(1).max(128), text: CommentNoteSchema }).strict();
 export type IncludedNote = z.infer<typeof IncludedNoteSchema>;
 
+/** A staged comment as a message names it, with the text that stood in the message box when it was sent: a co-holder may
+ * change a staged comment until then. */
+export const CarriedCommentSchema = z.object({ id: CommentIdSchema, note: CommentNoteSchema }).strict();
+export type CarriedComment = z.infer<typeof CarriedCommentSchema>;
+
 /** The comment a note on a file becomes when a holder sends it on: the agent answers it as any other, and the answer is
  * found from the note. */
 export function noteCommentId(noteId: string): string {

@@ -384,7 +384,7 @@ export function createSessionControls(services: SessionControlServices) {
             return true;
           }, ctx);
           if (!submitted) return;
-          if (command.comments?.length) await unstageComments(harness, command.comments);
+          if (command.comments?.length) await unstageComments(harness, comments.map(({ id }) => id));
           if (approved) await services.setWorkspacePhase?.('code');
           if (deviceId !== undefined) for (const decision of decisions) await services.recordDecision?.({ ...decision, deviceId });
         });
