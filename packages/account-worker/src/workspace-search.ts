@@ -7,10 +7,11 @@ import { scopeAllowsProject, type DeviceScope } from '@gitspace/protocol';
 import type { AccountDirectorySnapshot } from '@gitspace/protocol/account-directory';
 import type { WorkspaceFound, WorkspaceFoundIn } from '@gitspace/protocol/workspace-search';
 import { withoutChatAttachments } from '@gitspace/protocol-runtime/chat-attachments';
-import { accountObject, spaceContextName } from './account-objects.js';
+import { accountObject } from './account-objects.js';
 import type { ProjectViewer } from './project-authority.js';
 import type { SubjectLink } from './project-automations.js';
 import { acrossRelease } from './release-worker.js';
+import { spaceContext } from './space-context-move.js';
 
 /** Characters kept of a goal and of a first message, and changed files kept of a workspace. */
 const TEXT_KEPT = 2_000;
@@ -98,7 +99,7 @@ export class WorkspaceWordsKept {
       const { wanted } = this.#sql.exec<{ wanted: number }>('SELECT wanted FROM workspace_words WHERE workspace_id=?', id).one();
       const [own, record] = await Promise.all([
         acrossRelease(() => accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${id}`).searchWords()),
-        acrossRelease(() => accountObject(env.SPACE_CONTEXT, spaceContextName(env, env.ACCOUNT_ID, projectId, id)).searchWords()),
+        acrossRelease(() => spaceContext(env, env.ACCOUNT_ID, projectId, id).searchWords()),
       ]);
       const words: SearchWords = { goal: record.goal?.slice(0, TEXT_KEPT) ?? null, message: own.message, guide: record.guide, files: [...new Set([...record.files, ...own.files])].slice(0, FILES_KEPT) };
       this.#sql.exec('UPDATE workspace_words SET words_json=?,read=? WHERE workspace_id=?', JSON.stringify(words), wanted, id);
