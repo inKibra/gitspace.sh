@@ -31,7 +31,7 @@ export const excluded = (path: string) => path.startsWith('providers.login.') ||
   'mcp.composio.authorize', 'mcp.composio.reconnect', 'mcp.connections.signIn', 'terminals.live', 'runtime.browserTrust',
   'github.app.start', 'github.app.rotateKey', 'github.install.start', 'github.request.record', 'github.person.signIn', 'github.person.connect',
   'slack.credentials.set', 'slack.install', 'slack.link.preview', 'slack.link.confirm', 'settings.steps.get', 'settings.steps.set', 'skills.list', 'skills.update',
-  'people.signInLink', 'spaceApi.call',
+  'people.signInLink', 'spaceApi.call', 'spaceApi.act',
 ].includes(path);
 /** Without `operator.decide`, a session command that decides as the person is left out of the schema. */
 function agentInputSchema(path: string, schema: Record<string, unknown>, decides: boolean): Record<string, unknown> {

@@ -66,6 +66,7 @@ import {
   SpaceApiViewCodec,
 } from './codemode-unit.js';
 import { WorkspaceDataViewCodec } from './workspace-data.js';
+import { WorkspaceActCodec } from './workspace-acts.js';
 import { CHATTER_KINDS, CHATTER_LEVELS, ChatterDigestCodec, ChatterFileActionCodec, ChatterHearingsCodec, ChatterPageCodec, ChatterPostCodec, ChatterProjectMuteLineCodec, ChatterTopicActionCodec, ChatterTopicCodec, ChatterTopicLineCodec, ChatterVolumeLineCodec, ChatterVolumesCodec, chatterErrors } from './chatter-contract.js';
 import {
   AppendJournalEntryInputCodec,
@@ -2983,6 +2984,7 @@ export const BoardWorkspaceCodec = wire.object({
   since: wire.nullable(wire.string),
   heldBy: wire.array(wire.string),
   goal: wire.optional(wire.string),
+  requirements: wire.optional(wire.object({ met: wire.integer({ min: 0 }), total: wire.integer({ min: 0 }) })),
   step: wire.optional(wire.object({ index: wire.integer({ min: 1 }), count: wire.integer({ min: 1 }), title: wire.string })),
   lastMessage: wire.optional(wire.object({ text: wire.string, cutTo: wire.optional(wire.integer({ min: 1 })) })),
   stackedOn: wire.optional(wire.object({ workspaceId: wire.string, name: wire.string })),
@@ -4026,11 +4028,24 @@ export const spaceApiTestContract = gitspaceRpc
   .query();
 
 /** A route called from an app of the workspace, as the person who has it open. It never messages the agent or moves the
- * workspace. `from`: the workspace's values the answer was made from. */
+ * workspace. `from`: the workspace's values the answer was made from. `workspaces`: of an answer that shows workspaces, of
+ * which projects, and whether with the start of their last messages. */
 export const spaceApiCallContract = gitspaceRpc
   .procedure()
   .input(wire.object({ ...spaceApiTarget, app: wire.string, route: wire.string, method: wire.enum(['GET', 'POST']), body: wire.optional(CodemodeJsonCodec) }))
-  .output(wire.object({ status: wire.integer({ min: 100, max: 599 }), body: CodemodeJsonCodec, from: wire.array(wire.string) }))
+  .output(wire.object({
+    status: wire.integer({ min: 100, max: 599 }), body: CodemodeJsonCodec, from: wire.array(wire.string),
+    workspaces: wire.optional(wire.object({ projects: wire.array(wire.string), lastMessages: wire.boolean })),
+  }))
+  .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** What a button of an app of the workspace does to a workspace of the project: one of the acts approved for its Space API
+ * (`allow.gitspace.act`), as the person who clicked. `workspaceId`: the one it started. */
+export const spaceApiActContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ ...spaceApiTarget, app: wire.string, act: WorkspaceActCodec }))
+  .output(wire.object({ workspaceId: wire.optional(wire.string) }))
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
@@ -5275,6 +5290,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     disable: spaceApiDisableContract,
     test: spaceApiTestContract,
     call: spaceApiCallContract,
+    act: spaceApiActContract,
     resetChannel: spaceApiResetChannelContract,
     mintOidcToken: spaceApiMintOidcTokenContract,
     rotateOidcKeys: spaceApiRotateOidcKeysContract,

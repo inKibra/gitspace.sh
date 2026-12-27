@@ -39,6 +39,7 @@ import { ProjectContactsPage } from './settings/mail-contacts.js';
 import { MailSurface } from './inspector/MailSurface.js';
 import { DataSurface } from './inspector/DataSurface.js';
 import { appLabel, appName, WorkspaceApps } from './inspector/WorkspaceApps.js';
+import { useWorkspaceNews } from './inspector/workspace-news.js';
 import { AccountSidebarContext, AppSidebar, PhasePermissionContext, sidebarWorkspaceSummary, type AppSidebarProps, type PhasePermissionRefusal, type SidebarProject } from './AppSidebar.js';
 import { CommandKModal } from './CommandKModal.js';
 import { HandleProvider, useHandle, useHandleHolders } from './handle.js';
@@ -200,7 +201,7 @@ export function LiveInspector({
   const drives = handle !== null && !scope?.closedAt && (holders.length === 0 || holders.includes(handle.principalId));
   const apiVersion = useLiveChanges(workspaceLiveKey(spaceId, 'space-api', projectId));
   const mailViewer = useViewer();
-  const mailDirectory = useAccountDirectorySnapshot().value;
+  const mailDirectory = useAccountDirectorySnapshot().value, news = useWorkspaceNews(mailDirectory);
   const mailProjectRole = mailDirectory?.projects.find((candidate) => candidate.id === projectId)?.viewerRole;
   const canEditMailContacts = mailViewer?.accountRole === 'owner' || mailViewer?.accountRole === 'admin' || mailProjectRole?.allowed.includes('project.settings') === true;
   const mountedRefreshToken = useRef(refreshToken);
@@ -446,7 +447,7 @@ export function LiveInspector({
     mail={<MailSurface projectId={projectId} workspaceId={spaceId} canEditContacts={canEditMailContacts} onOpenProjectContacts={() => navigateProductUrl(projectSettingsUrl(projectId, 'contacts'))} onCountChange={setMailCount} />}
     mailCount={mailCount}
     app={appFiles.length ? { label: appFiles.length === 1 ? appLabel(appFiles[0]?.name ?? '') : 'Apps', view: <WorkspaceApps
-      files={appFiles} data={dataValue} automations={goalAutomations.read ? goalAutomations.automations : null} apiVersion={apiVersion}
+      files={appFiles} data={dataValue} news={news} automations={goalAutomations.read ? goalAutomations.automations : null} apiVersion={apiVersion}
       opensWith={mailDirectory?.workspaces.find(({ id }) => id === spaceId)?.opensWith ?? null} asked={typeof initialView === 'object' ? initialView.app : null}
       onOpenWith={drives && spaceId !== projectId ? async (app) => {
         const result = await rpcClient.workspace.openWith({ workspaceId: spaceId, app });
@@ -458,6 +459,12 @@ export function LiveInspector({
         if (result.status === 'error') throw result.error;
         return result.value;
       }}
+      onAct={async (app, act) => {
+        const result = await rpcClient.spaceApi.act({ projectId, spaceId, app, act });
+        if (result.status === 'error') throw result.error;
+        return result.value;
+      }}
+      onOpen={(id) => selectInspection(mailDirectory?.workspaces.find((workspace) => workspace.id === id)?.projectId ?? projectId, id)}
       onCheck={mailProjectRole?.allowed.includes('automations.enable') ?? true ? async (automationId) => {
         const result = await rpcClient.automations.runNow({ projectId, automationId });
         if (result.status === 'error') throw result.error;

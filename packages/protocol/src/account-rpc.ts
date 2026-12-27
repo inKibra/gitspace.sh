@@ -320,6 +320,7 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'spaceApi.disable': 'cloud',
   'spaceApi.test': 'cloud',
   'spaceApi.call': 'cloud',
+  'spaceApi.act': 'cloud',
   'spaceApi.resetChannel': 'cloud',
   'spaceApi.mintOidcToken': 'cloud',
   'spaceApi.rotateOidcKeys': 'cloud',

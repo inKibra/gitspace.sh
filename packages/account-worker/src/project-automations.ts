@@ -72,6 +72,7 @@ import { notifyBrowsers } from './live-notices.js';
 import { acrossRelease } from './release-worker.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 import { phaseRefusal } from './turn-starters.js';
+import { sharedWorkspaces } from './workspaces-as-data.js';
 import {
   CodemodeAllowSchema,
   CodemodeAutomationStepResultSchema,
@@ -2236,7 +2237,8 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
         return workspace.name;
       }
       case 'codemode': {
-        const { data } = action.allow;
+        const { data, gitspace } = action.allow;
+        if (gitspace?.show !== undefined) refuse('action.allow', 'allow.gitspace.show is a Space API\'s: an automation has no routes');
         if (data === undefined) return 'codemode reducer';
         if (data.show !== undefined) refuse('action.allow', 'allow.data.show is a Space API\'s: an automation has no routes');
         if (data.workspaceId === undefined) refuse('action.allow', 'Name the workspace whose values it uses in allow.data.workspaceId');
@@ -2739,6 +2741,10 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
         const by = this.rows<{ enabled_by: string | null }>('SELECT enabled_by FROM automations WHERE id=?', automationId)[0]?.enabled_by ?? null;
         return (await accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID).listMachines()).filter(({ owner, desiredState }) => desiredState !== 'removed' && (owner === undefined || owner === by))
           .map(({ id, label, state, telemetry }) => ({ id, label, state, measuredAt: telemetry?.measuredAt ?? null, cpu: telemetry?.cpu ?? null, memory: telemetry?.memory ?? null, disk: telemetry?.disk ?? null }));
+      },
+      workspaces: async (grant) => {
+        const row = this.rows<{ enabled_by: string | null; enabled_by_name: string | null }>('SELECT enabled_by, enabled_by_name FROM automations WHERE id=?', automationId)[0];
+        return sharedWorkspaces(this.env, row?.enabled_by ? { principalId: row.enabled_by, name: row.enabled_by_name ?? 'Whoever' } : null, projectId, grant);
       },
     };
   }

@@ -188,7 +188,7 @@ Stack heads:
 
 Mutating workspace tools act on the conversation's current workspace and cache attachment. An agent cannot close or archive its own workspace from a running tool; use the browser. Cloud goal, workflow, and rubric tools can target other workspaces without opening them.`);
 const LIVE_PAGES = gitSpaceSkill('live-pages', LIVE_PAGES_DESCRIPTION, `
-A live page is a dashboard, a status page or a form that stays up to date without you. It has three parts, and you make all three:
+A live page is a dashboard, a status page, a board or a form that stays up to date without you. A page of GitSpace's own workspaces needs only the route and the page: see "The workspaces themselves" below. Any other has three parts, and you make all three:
 
 1. **A check** writes what it finds into the workspace's named values. It is an automation's script on a schedule, so no agent runs and no turn is paid for.
 2. **A route** of this workspace's Space API shows those values.
@@ -318,6 +318,29 @@ On the page, work out from \`at\` which server has been silent too long, and loo
 body='{"name":"oven-1","disk":71}'
 curl -fsS "$ADDRESS" -H 'content-type: application/json' -H "x-gitspace-signature-256: sha256=$(printf %s "$body" | openssl dgst -sha256 -hmac "$STATUS_KEY" -r | cut -d' ' -f1)" -d "$body"
 \`\`\`
+
+## The workspaces themselves
+
+A board, a kanban, who waits for whom: GitSpace knows this already, so there is no check and no value. Two parts are enough, the route and the page:
+
+\`\`\`js
+await tools.space_api({ method: 'propose', draft: { description: 'The workspaces, for the page', allow: { models: 'none', github: 'none', gitspace: { workspaces: { projects: 'this' }, show: { '/board': 'workspaces' } } } }, reason: 'The page Board reads this.' });
+\`\`\`
+
+\`projects\` is \`'this'\`, the ids of several, or \`'all'\`; take more than this project only when the person asked for it, since each is named on the card. \`lastMessages: true\` beside it adds the first lines of each last message. On the page:
+
+\`\`\`html
+<script>
+  gitspace.on('/board', ({ workspaces }) => {
+    const phases = { plan: 'Plan', code: 'Work', review: 'Review', ship: 'Ship' };
+    // one column for each of phases, the workspaces with that \`phase\` in it
+  });
+</script>
+\`\`\`
+
+Each is \`{ projectId, project, workspaceId, name, phase, state, stateText, needsYou, waitingOn: { kind, title }, since, heldBy: ['Maya'], goal, requirements: { met, total }, step: { index, count, title }, stackedOn: { workspaceId, name }, pullRequests: [{ number, state, checks }], url }\`; what there is none of is left out, and \`phase\` may be null. \`needsYou\` is about whoever has the page open. Everybody sees only the workspaces they may see, so two people may see different ones; draw an empty list well. It is drawn again within seconds of a change. A page can't open a link or move a workspace; name the workspace, and people find it in the sidebar.
+
+An automation's script reads the same with \`await ctx.gitspace.workspaces()\`, for numbers over time: it sees what whoever switched it on may see, and of other projects only names, phases and states.
 
 ## The values
 

@@ -74,7 +74,8 @@ import { BudgetedDurableObject, WORKER_VERSION, type ReleaseRestart } from './st
 import { createRuntimeStarts, RuntimeStartWaiting, START_SETTLE_MS, type RuntimeStarts } from './runtime-starts.js';
 import { SpaceApiController, type SpaceApiInvokeRequest, type SpaceApiInvokeResult, type SpaceApiDryRunResult, type VerifiedOidcCaller } from './space-api.js';
 import { createProjectCodemodeServices, type CodemodeHostServices } from './codemode-host.js';
-import type { CodemodeChannelView, CodemodeStepReceipt, SpaceApiDraftInput, SpaceApiView } from '@gitspace/protocol/codemode-unit';
+import type { CodemodeChannelView, CodemodeStepReceipt, CodemodeWorkspacesGrant, SpaceApiDraftInput, SpaceApiView } from '@gitspace/protocol/codemode-unit';
+import { readersWorkspaces } from './workspaces-as-data.js';
 import type { CodemodeJson } from '@gitspace/protocol/codemode-unit';
 import type { ManagedJwks } from './service-tokens.js';
 import type { WorkspaceDataWriter } from '@gitspace/protocol/workspace-data';
@@ -2681,11 +2682,14 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const name = asker === undefined ? null : (await this.peopleNames()).get(asker.principalId) ?? asker.principalId;
     const caller = request.caller?.kind === 'person' && asker !== undefined ? { ...request.caller, principalId: asker.principalId, name, app: app ?? null } : request.caller;
     const res = await api.handleRequest({
-      request: { ...request, caller }, services: this.spaceApiServices(id, async () => ({
-        kind: 'route', route: request.route,
-        // A service's subject reads "workspace:<id>:service:till".
-        by: caller?.kind === 'oidc' ? caller.sub.replace(`workspace:${id.workspaceId}:`, '') : name ?? 'somebody',
-      })),
+      request: { ...request, caller }, services: {
+        ...this.spaceApiServices(id, async () => ({
+          kind: 'route', route: request.route,
+          // A service's subject reads "workspace:<id>:service:till".
+          by: caller?.kind === 'oidc' ? caller.sub.replace(`workspace:${id.workspaceId}:`, '') : name ?? 'somebody',
+        })),
+        ...(asker === undefined ? {} : { workspaces: (grant: CodemodeWorkspacesGrant) => readersWorkspaces(this.env, { principalId: asker.principalId, accountRole: asker.accountRole }, asker.scope, id.projectId, grant) }),
+      },
       // A script may write values, so a person whose role only looks (a Viewer) runs none, in an app or at its address.
       ...(asker === undefined ? {} : { runs: async () => await principalRefusal(this.env, asker.principalId, id.projectId, 'workspace.claim') === null ? null : 'Your role in this project only looks, so you can\'t use this' }),
       // Nobody can prove that a person clicked in an app, so its calls start nothing, whoever has it open.

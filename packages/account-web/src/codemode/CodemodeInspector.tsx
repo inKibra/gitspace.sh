@@ -1,6 +1,6 @@
 import { Badge, Button, useShape } from '@gitspace/ui';
 import { ChevronDown, ChevronRight, RefreshCw01 } from '@untitledui/icons';
-import { useMemo, useState, type ReactElement } from 'react';
+import { useContext, useMemo, useState, type ReactElement } from 'react';
 import {
   analyzeCodemodeScript,
   type CodemodeAllow,
@@ -11,7 +11,9 @@ import {
   type CodemodeFlowNodeKind,
   type CodemodeStepReceipt,
 } from '@gitspace/protocol/codemode-unit';
+import { WORKSPACE_ACT_TEXT } from '@gitspace/protocol/workspace-acts';
 import { formatRelativeTime } from '../relative-time.js';
+import { AccountDirectoryContext } from '../useAccountDirectory.js';
 
 const NODE_COLORS: Record<CodemodeFlowNodeKind, { stroke: string; fill: string; badge: 'gray' | 'blue' | 'amber' | 'green' | 'purple' }> = {
   trigger: { stroke: 'var(--color-border)', fill: 'var(--color-surface-2)', badge: 'gray' },
@@ -189,11 +191,18 @@ export function CodemodeInspector({
     return ids;
   }, [activeNodeIds, receipts]);
 
+  // Named as whoever looks at the card knows them.
+  const known = useContext(AccountDirectoryContext)?.projects ?? [], read = allow.gitspace?.workspaces?.projects;
+  const workspacesOf = read === undefined ? [] : read === 'this' ? ['this project'] : read === 'all' ? ['every project'] : read.map((id) => known.find((project) => project.id === id)?.name ?? 'a project you aren’t in');
   const capabilityPills: Array<{ label: string; color: 'gray' | 'blue' | 'amber' | 'green' | 'purple' }> = [
     { label: `models: ${allow.models}`, color: allow.models === 'none' ? 'gray' : 'purple' },
     { label: `github: ${allow.github}`, color: allow.github === 'none' ? 'gray' : 'blue' },
     ...(allow.board === 'read' ? [{ label: 'board: read', color: 'blue' as const }] : []),
     ...(allow.gitspace?.machines === 'read' ? [{ label: 'Reads machines, the team’s and yours', color: 'blue' as const }] : []),
+    ...workspacesOf.map((whose) => ({ label: `Reads the workspaces of ${whose}`, color: allow.gitspace?.workspaces?.projects === 'this' ? 'blue' as const : 'amber' as const })),
+    ...(allow.gitspace?.workspaces?.lastMessages ? [{ label: 'Reads the start of their last messages', color: 'blue' as const }] : []),
+    ...Object.keys(allow.gitspace?.show ?? {}).map((route) => ({ label: `${route} shows each person the workspaces they may see`, color: 'blue' as const })),
+    ...(allow.gitspace?.act ?? []).map((act) => ({ label: `Can ${WORKSPACE_ACT_TEXT[act]}`, color: 'green' as const })),
     { label: `workspaces: ${allow.workspaces}`, color: allow.workspaces === 'none' ? 'gray' : 'green' },
     { label: `artifacts: ${allow.artifacts}`, color: allow.artifacts === 'none' ? 'gray' : 'blue' },
     ...(allow.webSearch ? [{ label: 'webSearch', color: 'blue' as const }] : []),
