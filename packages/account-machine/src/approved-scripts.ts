@@ -89,6 +89,10 @@ const OUTPUT_LEFT_OUT = '[Output left out: GitSpace restarted during this run an
 /** What `gitspace` prints for any command but `prompt` and `prompt-link` inside an approved script (Q-V13). */
 export const SCRIPT_SHIM_REFUSAL = 'gitspace: inside an approved script only `gitspace prompt NAME` and `gitspace prompt-link NAME` work; outside approved scripts, use the gitspace CLI';
 
+/** The run's socket, in the run's folder. Its command starts in that folder and names it without the path: a socket's
+ * address has room for 107 characters, and a home folder can be long. */
+const SHIM_SOCKET = 'p.sock';
+
 /** The run's `gitspace` command: one request over the run's socket, the answer printed to its own stdout (the script's
  * `$(…)`, never the run's output unless the script prints it) and exit 0; a refusal printed to stderr with its exit
  * code. `prompt-link` reads the command piped into it until it prints a link, asks with that text, and finishes when the
@@ -97,7 +101,7 @@ const SHIM = `import { connect } from 'node:net';
 const [command, name] = process.argv.slice(2);
 const fail = (text, code) => { process.stderr.write(text + '\\n'); process.exit(code); };
 if ((command !== 'prompt' && command !== 'prompt-link') || !name) fail(${JSON.stringify(SCRIPT_SHIM_REFUSAL)}, 2);
-const socket = connect(process.env.GITSPACE_SCRIPT_PROMPT_SOCKET);
+const socket = connect({ path: ${JSON.stringify(SHIM_SOCKET)} });
 socket.setEncoding('utf8');
 let reply = '';
 socket.on('data', chunk => {
@@ -260,9 +264,8 @@ async function checkScriptFiles(args: z.output<typeof RuntimeScriptDispatchArgum
 /** Runs a `script` dispatch: refuses a body whose hash isn't the approved version's, and a file it runs that changed
  * since (`checkScriptFiles`, before the secrets are pulled and again as it starts), then runs it with
  * `bash --noprofile --norc` from a private directory removed afterwards, in the dispatch's `cwd`, its environment the
- * checkout's plus the typed inputs, the run's secrets, the run's `gitspace` command first on `PATH` and its socket
- * (`GITSPACE_SCRIPT_PROMPT_SOCKET`). A prompt declined, not answered in time or refused by the account stops the run,
- * which fails with why.
+ * checkout's plus the typed inputs, the run's secrets and the run's `gitspace` command first on `PATH`. A prompt
+ * declined, not answered in time or refused by the account stops the run, which fails with why.
  * Answers "Ran <name> v<n> #<hash>", the exit code and the output with every delivered value redacted. A run picked up
  * after a restart answers the same once its process ends, without the output if a person was asked: their answers are
  * known only to the process that asked. */
@@ -291,7 +294,7 @@ export async function runApprovedScript(dispatch: RuntimeToolDispatch, local: Lo
     // Bun runs what `bunfig.toml` in the folder it starts in names, and this one is asked from the working copy: it
     // starts in the run's own folder, so no code of the workspace's runs with the script's secrets and answers.
     await writeFile(join(bin, 'gitspace'), `#!/bin/sh\ncd ${JSON.stringify(directory)} && exec ${JSON.stringify(process.execPath)} ${JSON.stringify(shim)} "$@"\n`, { mode: 0o700 });
-    const socketPath = join(directory, 'p.sock');
+    const socketPath = join(directory, SHIM_SOCKET);
     closePrompts = await servePrompts({
       socketPath, dispatch, local, runId: args.runId, label: `${args.name} v${args.n}`, declared: args.prompts ?? [], options,
       stop: reason => { stopReason ??= reason; stopped.abort(new Error(reason)); },
@@ -302,7 +305,7 @@ export async function runApprovedScript(dispatch: RuntimeToolDispatch, local: Lo
       content = await runCheckoutBash(dispatch, local, AbortSignal.any([signal, stopped.signal]), { args: ['--noprofile', '--norc', file], cwd: args.cwd, timeoutMs: undefined }, {
         runCommand: options.runCommand, environmentRevision: options.environmentRevision,
         // Git in the script pushes as the person it runs as, on a team machine, while they hold the workspace.
-        environment: async checkout => ({ ...checkout, ...args.inputs, ...secrets, PATH: `${bin}:${checkout.PATH ?? ''}`, GITSPACE_SCRIPT_PROMPT_SOCKET: socketPath, ...dispatch.principal ? gitPersonEnvironment({ principalId: dispatch.principal.principalId }) : {} }),
+        environment: async checkout => ({ ...checkout, ...args.inputs, ...secrets, PATH: `${bin}:${checkout.PATH ?? ''}`, ...dispatch.principal ? gitPersonEnvironment({ principalId: dispatch.principal.principalId }) : {} }),
         redact: output => options.pickedUp && args.prompts?.length ? OUTPUT_LEFT_OUT : redactKnown(output, options.delivered),
       });
     } catch (error) {

@@ -1,11 +1,14 @@
 // A home folder so long that the sockets GitSpace makes in it don't fit a socket's address (107 characters on Linux):
-// what runs in a workspace, GitSpace's own git, the helpers git asks for a login, and a project's Docker.
+// what runs in a workspace, GitSpace's own git, the helpers git asks for a login, an approved script that asks a person,
+// and a project's Docker.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import type { ControlOperation } from '@gitspace/protocol';
 import { ContainedFiles, sandboxLevel, socketRoomRefusal } from '@gitspace/supervisor';
+import { scriptContentHash } from '@gitspace/protocol/approved-scripts';
+import { runApprovedScript, ScriptInputInbox } from '../src/approved-scripts.js';
 import { createArtifactsCredentialHelper } from '../src/artifacts-credential-helper.js';
 import { CloudRuntimeClient } from '../src/cloud-runtime-client.js';
 import { ContainerEngines } from '../src/container-engines.js';
@@ -17,7 +20,7 @@ import { boundaries, boundaryFixture, measured, removeBoundaryFixtures } from '.
 const LONG = 'maria-magdalena.von-hohenstaufen-weiler1/.config/gitspace/machine-of-the-riverbend-bakery';
 
 describe.skipIf(!boundaries.length).each(boundaries)('%s boundary in a long home folder', (name, applied) => {
-  const { state, storefront, secret, sandbox, bash, open, close } = boundaryFixture(`${name} long`, applied, undefined, LONG);
+  const { state, storefront, secret, options, dispatch, sandbox, bash, open, close } = boundaryFixture(`${name} long`, applied, undefined, LONG);
   let gateway: WorkspaceGateway;
   beforeAll(async () => {
     await open();
@@ -42,6 +45,16 @@ describe.skipIf(!boundaries.length).each(boundaries)('%s boundary in a long home
     const helper = createArtifactsCredentialHelper(gateway, new Cloud({ baseUrl: 'https://proof.invalid', userId: 'account', machineId: 'machine', signingPrivateKey: new Uint8Array(32) }));
     const answered = await bash(`printf 'url=${remote}\\n\\n' | git credential fill`, storefront, await helper.environment(storefront, remote));
     expect(answered).toContain('password=given');
+  }, 60_000);
+
+  test('an approved script asks a person for a code and gets it', async () => {
+    const inbox = new ScriptInputInbox();
+    const body = 'code=$(gitspace prompt OTP)\n[ "$code" = 4711 ] && echo asked in "${PWD##*/}"';
+    const [result] = await runApprovedScript(dispatch(storefront, 'script', { runId: 'run', scriptId: 'script', name: 'seed', n: 1, contentHash: await scriptContentHash(body), body, inputs: {}, cwd: '.', prompts: [{ name: 'OTP', kind: 'code' }] }), storefront, new AbortController().signal, {
+      ...options, delivered: new Set(), secrets: async () => ({}),
+      prompts: { inbox, async report(_attachment, _attemptId, event) { if (event.event === 'ask') queueMicrotask(() => inbox.deliver({ runId: 'run', step: event.step, token: event.token, answer: { value: '4711' } })); } },
+    });
+    expect(result?.type === 'text' ? result.text : '').toContain('asked in storefront');
   }, 60_000);
 });
 
