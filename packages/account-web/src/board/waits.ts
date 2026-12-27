@@ -49,7 +49,7 @@ function line(text: string): string {
 }
 
 /** What an open item asks, in one line. */
-function asks(item: WaitingItem): string {
+export function asks(item: WaitingItem): string {
   const title = line(item.title);
   switch (item.kind) {
     case 'ask': return title;
@@ -155,7 +155,7 @@ export function waitRows(sources: InboxSources, pullsOf: PullsOf, scope: Scope, 
 
 /** Whether a workspace that asks nothing is the viewer's to go on with: they hold it, or nobody does and their role may
  * give it to somebody. */
-function yours(sources: InboxSources, row: WorkspaceStatusRow): boolean {
+export function yours(sources: InboxSources, row: WorkspaceStatusRow): boolean {
   return row.holders ? sources.viewer !== null && row.holders.includes(sources.viewer) : roleAllows(sources, row.projectId, 'workspace.assign');
 }
 

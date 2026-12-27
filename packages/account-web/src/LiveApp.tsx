@@ -146,7 +146,7 @@ export function LiveInspector({
   onGenerateChangeGuide?: () => Promise<void>;
   runtimeAvailable: boolean;
   onAskAgent?: (text: string) => Promise<void>;
-  initialView?: 'environment' | 'browser' | 'goal' | 'review';
+  initialView?: RuntimeInspectorContext['initialView'];
   resourceRequest?: ViewRequest;
   runtimeContext: RuntimeInspectorContext;
 }) {
@@ -314,7 +314,7 @@ export function LiveInspector({
     overview={overviewValue}
     runtimeAvailable={runtimeAvailable}
     waitingScripts={waitingScripts(runtimeContext.snapshot.questions)}
-    initialView={initialView === 'review' ? overviewValue.changeGuide ? 'guide' : 'files' : initialView}
+    initialView={initialView === 'review' ? overviewValue.changeGuide ? 'guide' : 'files' : typeof initialView === 'object' ? 'app' : initialView}
     resourceRequest={resourceRequest}
     guideSection={runtimeContext.guideSection}
     driveFocus={runtimeContext.driveFocus}
@@ -447,7 +447,7 @@ export function LiveInspector({
     mailCount={mailCount}
     app={appFiles.length ? { label: appFiles.length === 1 ? appLabel(appFiles[0]?.name ?? '') : 'Apps', view: <WorkspaceApps
       files={appFiles} data={dataValue} automations={goalAutomations.read ? goalAutomations.automations : null} apiVersion={apiVersion}
-      opensWith={mailDirectory?.workspaces.find(({ id }) => id === spaceId)?.opensWith ?? null}
+      opensWith={mailDirectory?.workspaces.find(({ id }) => id === spaceId)?.opensWith ?? null} asked={typeof initialView === 'object' ? initialView.app : null}
       onOpenWith={drives && spaceId !== projectId ? async (app) => {
         const result = await rpcClient.workspace.openWith({ workspaceId: spaceId, app });
         if (result.status === 'error') setActionError(rpcErrorMessage(result.error, 'Choose what the workspace opens with'));

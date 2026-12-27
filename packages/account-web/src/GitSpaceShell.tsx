@@ -35,7 +35,7 @@ import {
   Tooltip,
   useShape,
 } from '@gitspace/ui';
-import { Archive, ArrowDown, Check, ChevronDown, GitBranch01, LayoutRight, RefreshCcw01, Star01, Terminal, XClose } from '@untitledui/icons';
+import { Archive, ArrowDown, Check, ChevronDown, GitBranch01, RefreshCcw01, Star01, Terminal, XClose } from '@untitledui/icons';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { AccountSidebarContext, AppSidebar, PhaseMenuItems, PhasePermissionContext, type AppSidebarProps, type SidebarDeploymentProps, type SidebarProject, type SidebarSpaceSummary } from './AppSidebar.js';
 import { BoardBesideContext, PHONE_WIDTH } from './board/beside.js';
@@ -44,6 +44,8 @@ import { StackToasts, useStackToast } from './sidebar/stack-toast.js';
 import { Composer, type ComposerProps, type SendBehavior } from './Composer.js';
 import type { ArtifactUploadClient } from './inspector/artifact-upload.js';
 import { InspectorLayout } from './inspector/inspector-shared.js';
+import { InspectorButton } from './inspector/InspectorButton.js';
+import { useCardRoom, type InspectorSection } from './inspector/mini-map.js';
 import { useInference } from './InferenceContext.js';
 import { AccountDirectoryContext } from './useAccountDirectory.js';
 import type { AppView } from './routes.js';
@@ -254,7 +256,9 @@ export interface GitSpaceShellProps {
   /** Opens the Inspector docked beside the conversation on first render. */
   defaultInspectorOpen?: boolean;
   /** `initialView` `review`: the Review Guide, or the changed files where there is none. `guideSection`: open the Review Guide at the section of this guide entity (`section:<id>`, `exhibit:<section id>:<path>`; a new `serial` opens it again). `driveFocus`: open the drive file a comment is on, scrolled to its anchor (a new `serial` opens it again). */
-  renderInspector?: (onClose: () => void, initialView: 'environment' | 'browser' | 'goal' | 'review' | undefined, resource: ViewRequest | undefined, openTerminal: (name: string) => void, guideSection?: { entity: string; serial: number }, driveFocus?: { anchor: CommentAnchor; serial: number }, outsideTranscript?: { traceId: string; serial: number }) => ReactNode;
+  renderInspector?: (onClose: () => void, initialView: InspectorSection | undefined, resource: ViewRequest | undefined, openTerminal: (name: string) => void, guideSection?: { entity: string; serial: number }, driveFocus?: { anchor: CommentAnchor; serial: number }, outsideTranscript?: { traceId: string; serial: number }) => ReactNode;
+  /** What stands beside the conversation for the closed Inspector; `shown` false while it is open or the page is narrow. */
+  renderClosedInspector?: (shown: boolean, onOpen: (target: InspectorSection | ViewRequest) => void) => ReactNode;
   renderEnvironmentStatus?: (onInspect: () => void, onRevealTerminal: (name: string) => void) => ReactNode;
   /** The project's Chatter button, in the header next to Ask a ghost; its pane drops down under it. */
   chatter?: ReactNode;
@@ -957,7 +961,7 @@ export function GitSpaceShell(props: GitSpaceShellProps) {
   return <Toasts><StackToasts><Shell {...props} /></StackToasts></Toasts>;
 }
 
-function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent, turns, transcript, history, transport, runtimeSummary, machines = [], onSend, draft, artifactUpload, sessionCommand, resolveResourceFile, sessionControls, controlsError, onRetryControls, onRetryAgent, onContinueAgent, onSetWorkspacePhase, onUpdateBase, projectOperation, sendPending = false, sendError, onSelectWorkspace, onSelectProject, onArchiveWorkspace, onCreateProject, onCreateWorkspace, onOpenSettings, onNavigateView, terminals, skills, defaultInspectorOpen = false, renderInspector, renderEnvironmentStatus, chatter, handle: handleMenu, strip, notes, noteBar, heldBy, providers, deployment, access }: GitSpaceShellProps) {
+function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent, turns, transcript, history, transport, runtimeSummary, machines = [], onSend, draft, artifactUpload, sessionCommand, resolveResourceFile, sessionControls, controlsError, onRetryControls, onRetryAgent, onContinueAgent, onSetWorkspacePhase, onUpdateBase, projectOperation, sendPending = false, sendError, onSelectWorkspace, onSelectProject, onArchiveWorkspace, onCreateProject, onCreateWorkspace, onOpenSettings, onNavigateView, terminals, skills, defaultInspectorOpen = false, renderInspector, renderClosedInspector, renderEnvironmentStatus, chatter, handle: handleMenu, strip, notes, noteBar, heldBy, providers, deployment, access }: GitSpaceShellProps) {
   const accountSidebar = useContext(AccountSidebarContext);
   const accountDirectory = useContext(AccountDirectoryContext);
   const openCreateWorkspace = useContext(OpenCreateWorkspaceContext);
@@ -977,10 +981,10 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
   /** What the Inspector's viewer shows, over the whole window; Escape or Back returns. */
   const [viewerWhole, setViewerWhole] = useState(shownAlone !== null);
   const viewerRoom = useMemo(() => ({ whole: viewerWhole, alone: shownAlone !== null, onWhole: setViewerWhole }), [viewerWhole, shownAlone]);
-  const [inspectorSection, setInspectorSection] = useState<'environment' | 'browser' | 'goal' | 'review' | undefined>(linkedSection);
+  const [inspectorSection, setInspectorSection] = useState<InspectorSection | undefined>(linkedSection);
   const openEnvironment = (): void => { setInspectorSection('environment'); setInspectorOpen(true); };
   /** Opens the Inspector at `section`, also when it showed that before. */
-  const openSection = (section: 'environment' | 'browser' | 'review'): void => {
+  const openSection = (section: InspectorSection): void => {
     // Cleared for a frame first: the Inspector follows its initial view when it changes.
     setInspectorSection(undefined);
     setInspectorOpen(true);
@@ -1142,6 +1146,8 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
   const ghostHere = useMemo((): GhostSubject => ({ projectId: workspace.projectId, workspaceId: workspace.id, workspaceName, archived: workspace.closedAt !== null, conversationId: null, title: null, until: null }), [workspace.projectId, workspace.id, workspaceName, workspace.closedAt]);
   const ghostPlacement = useGhosts().placement;
   useEffect(() => { if (ghostPlacement === 'dock' && onScreen) { setInspectorOpen(false); setInspectorFull(false); } }, [ghostPlacement]);
+  const workbench = useRef<HTMLDivElement>(null), inspectorPane = useRef<HTMLElement>(null);
+  const cardRoom = useCardRoom(workbench, ghostPlacement === 'dock' && onScreen);
   // The entry a ghost's citation jumped to lights up, then settles.
   const flashRow = transcript?.navigation?.flash ? transcript.navigation.rowId : null;
   useEffect(() => {
@@ -1222,6 +1228,12 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
     }
     if (renderInspector) { setResourceRequest({ spaceId: workspace.id, request }); setInspectorSection(undefined); setInspectorOpen(true); }
   };
+  /** Opens the closed Inspector there, without what it showed before; the keyboard goes along. */
+  const openClosedInspector = (target: InspectorSection | ViewRequest): void => {
+    setResourceRequest(null); setGuideSection(null); setDriveFocus(null); setOutsideTranscript(null);
+    if (typeof target === 'string' || 'app' in target) { setInspectorSection(target); setInspectorOpen(true); } else openResource(target);
+    requestAnimationFrame(() => inspectorPane.current?.focus());
+  };
   const content = <GhostWorkspace.Provider value={ghostHere}><BlockReferences.Provider value={referenceTargets}><ResourceFiles.Provider value={resolveResourceFile ?? null}><ResourceNavigation.Provider value={renderInspector || onSelectWorkspace || onSelectProject ? openResource : null}><GuideSectionNavigation.Provider value={renderInspector ? (id: string) => openGuideEntity(`section:${id}`) : null}><DocumentNavigation.Provider value={renderInspector ? openDocument : null}><OutsideJournalOpenContext.Provider value={renderInspector ? openOutsideTranscript : null}>
     {/* Beside the board, the header's sidebar toggle folds the board back to the list instead of hiding the sidebar; on a
         phone, where no board shows beside it, it opens the list as everywhere. */}
@@ -1268,7 +1280,7 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
             </Tooltip>
             {chatter}
             {terminals ? <Tooltip content="Terminals" side="bottom"><Button variant="ghost" size="icon-compact" aria-label="Open terminals" aria-pressed={terminalOpen} onClick={() => setTerminalOpen((value) => !value)}><Terminal width={16} height={16} strokeWidth={1.5} /></Button></Tooltip> : null}
-            {renderInspector ? <Tooltip content="Inspector" side="bottom"><Button variant="ghost" size="icon-compact" aria-label="Open Inspector" aria-pressed={inspectorOpen} onClick={() => { if (inspectorOpen && inspectorFull) setInspectorFull(false); else setInspectorOpen((value) => !value); }}><LayoutRight width={16} height={16} strokeWidth={1.5} /></Button></Tooltip> : null}
+            {renderInspector ? <InspectorButton open={inspectorOpen} alone={!inspectorOpen && !cardRoom} onOpenAt={openClosedInspector} onToggle={() => { if (inspectorOpen && inspectorFull) setInspectorFull(false); else setInspectorOpen((value) => !value); }} /> : null}
             {/* A phone goes back by the bar above (`PhoneBoardBar`). */}
             {beside ? <span className="flex items-center gap-1 max-md:hidden"><span aria-hidden className="mx-0.5 h-4 w-px bg-border" /><Tooltip content="Close · back to the whole board" side="bottom"><Button variant="ghost" size="icon-compact" aria-label="Close workspace" onClick={beside.onClose}><XClose width={16} height={16} strokeWidth={1.5} /></Button></Tooltip></span> : null}
         </div>
@@ -1276,13 +1288,14 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
       <ReviewNavigation.Provider value={renderInspector ? () => openSection('review') : null}>{strip}</ReviewNavigation.Provider>
 
       <div className="workspace-workbench" data-terminal-open={terminalOpen && !!terminals || undefined} style={{ '--inspector-width': `${inspectorWidth}px`, '--terminal-height': `${terminalHeight}px` } as CSSProperties}>
-            <div className="workspace-content" data-inspector-full={inspectorOpen && inspectorFull && !!renderInspector || undefined} data-viewer-whole={inspectorOpen && viewerWhole && !!renderInspector || undefined}>
+            <div ref={workbench} className="workspace-content" data-inspector-full={inspectorOpen && inspectorFull && !!renderInspector || undefined} data-viewer-whole={inspectorOpen && viewerWhole && !!renderInspector || undefined}>
               <div className="conversation-stage">
                 <GhostMainTranscript.Provider value={true}><AgentCanvas key={workspace.id} workspace={workspace} mainAgent={mainAgent} sessionControls={sessionControls} controlsError={controlsError} onRetryControls={onRetryControls} onRetryAgent={onRetryAgent} onContinueAgent={onContinueAgent} turns={turns} transcript={transcript} history={history} transport={transport} onSend={onSend} draft={draft} artifactUpload={artifactUpload} sessionCommand={sessionCommand} pending={sendPending} error={sendError} providers={providers} skills={skills} access={access ? { card: access.card(openEnvironment), notice: access.notice } : undefined} notes={notes} noteBar={noteBar} heldBy={heldBy} /></GhostMainTranscript.Provider>
               </div>
+              {renderClosedInspector?.(cardRoom && !inspectorOpen, openClosedInspector)}
               {inspectorOpen && renderInspector ? <InspectorResizeHandle width={inspectorWidth} onWidth={updateInspectorWidth} /> : null}
               {/* Opaque in every state: on narrow viewports the pane overlays the conversation, so a transparent loading or error state would still swallow its clicks. */}
-              {inspectorOpen && renderInspector ? <aside className="inspector-pane flex min-w-0 flex-col bg-surface-2" aria-label="Inspector"><InspectorLayout.Provider value={{ full: inspectorFull, onFull: setInspectorFull, room: viewerRoom }}>{renderInspector(() => { setInspectorOpen(false); setInspectorFull(false); setViewerWhole(false); setInspectorSection(undefined); setResourceRequest(null); setGuideSection(null); setDriveFocus(null); setOutsideTranscript(null); }, inspectorSection, resourceRequest?.spaceId === workspace.id ? resourceRequest.request : undefined, (name) => { setRequestedTerminal({ spaceId: workspace.id, name }); setTerminalOpen(true); }, guideSection?.spaceId === workspace.id ? { entity: guideSection.entity, serial: guideSection.serial } : undefined, driveFocus?.spaceId === workspace.id ? { anchor: driveFocus.anchor, serial: driveFocus.serial } : undefined, outsideTranscript?.spaceId === workspace.id ? { traceId: outsideTranscript.traceId, serial: outsideTranscript.serial } : undefined)}</InspectorLayout.Provider></aside> : null}
+              {inspectorOpen && renderInspector ? <aside ref={inspectorPane} tabIndex={-1} className="inspector-pane flex min-w-0 flex-col bg-surface-2 outline-none" aria-label="Inspector"><InspectorLayout.Provider value={{ full: inspectorFull, onFull: setInspectorFull, room: viewerRoom }}>{renderInspector(() => { setInspectorOpen(false); setInspectorFull(false); setViewerWhole(false); setInspectorSection(undefined); setResourceRequest(null); setGuideSection(null); setDriveFocus(null); setOutsideTranscript(null); }, inspectorSection, resourceRequest?.spaceId === workspace.id ? resourceRequest.request : undefined, (name) => { setRequestedTerminal({ spaceId: workspace.id, name }); setTerminalOpen(true); }, guideSection?.spaceId === workspace.id ? { entity: guideSection.entity, serial: guideSection.serial } : undefined, driveFocus?.spaceId === workspace.id ? { anchor: driveFocus.anchor, serial: driveFocus.serial } : undefined, outsideTranscript?.spaceId === workspace.id ? { traceId: outsideTranscript.traceId, serial: outsideTranscript.serial } : undefined)}</InspectorLayout.Provider></aside> : null}
               {ghostPlacement === 'dock' && onScreen ? <GhostDock here={ghostHere} /> : null}
             </div>
             {terminalOpen && terminals ? <><TerminalResizeHandle height={terminalHeight} onHeight={setTerminalHeight} /><section className="min-h-0 min-w-0 overflow-hidden"><WorkspaceTerminals key={terminals.spaceId} {...terminals} requestedName={requestedTerminal?.spaceId === workspace.id ? requestedTerminal.name : terminals.requestedName} onAttachMachine={renderInspector ? openEnvironment : undefined} onClose={() => setTerminalOpen(false)} /></section></> : null}

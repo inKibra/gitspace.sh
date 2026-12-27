@@ -42,6 +42,7 @@ import { ChangeGuideSurface } from './ChangeGuideSurface.js';
 import { AskForReviewLine } from '../AskForReview.js';
 import { JournalSurface } from './JournalSurface.js';
 import { HOME_LABEL, OpenFilesLayout, OpenFilesStrip, closeInStrip, homeOf, liveDocument, openInStrip, sharesStrip, stepInStrip, type DocumentHome, type InspectorOpenDocument, type OpenFiles } from './OpenFiles.js';
+import { keepLastPage } from './mini-map.js';
 import { entitySection } from '../comments/document-notes.js';
 import { usePaneActive, usePaneRoot } from '../pane.js';
 
@@ -168,7 +169,7 @@ export interface InspectorProps {
 
 const runtimeViews: Partial<Record<InspectorPermanentView, true>> = { overview: true, browser: true, agents: true, subagents: true, files: true, services: true, usage: true };
 
-const permanentTabs: ReadonlyArray<{ id: InspectorPermanentView; label: string }> = [
+export const permanentTabs: ReadonlyArray<{ id: InspectorPermanentView; label: string }> = [
   { id: 'goal', label: 'Goal' },
   { id: 'guide', label: 'Review Guide' },
   { id: 'overview', label: 'Relations' },
@@ -245,6 +246,7 @@ export function Inspector(props: InspectorProps) {
   const chose = useRef(false), hasApp = props.app !== undefined;
   useEffect(() => { chose.current = false; }, [props.overview.spaceId]);
   useEffect(() => setView((shown) => hasApp ? shown === 'goal' && !props.initialView && !chose.current ? 'app' : shown : shown === 'app' ? 'goal' : shown), [hasApp, props.overview.spaceId]);
+  useEffect(() => keepLastPage(props.overview.spaceId, view), [props.overview.spaceId, view]);
   const [opened, setOpened] = useState<ReadonlySet<InspectorPermanentView>>(() => new Set());
   useEffect(() => { if (keptMounted[view]) setOpened((current) => current.has(view) ? current : new Set([...current, view])); }, [view]);
   const [openFiles, setOpenFiles] = useState<OpenFiles>({ items: [], active: null, viewing: false, run: [] });

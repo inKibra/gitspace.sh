@@ -23,13 +23,16 @@ export interface WorkspaceAppsProps extends Omit<AppSurfaceProps, 'name' | 'html
   readonly files: readonly AppFile[];
   /** The app the workspace opens with, by name. */
   readonly opensWith: string | null;
+  /** The app somebody asked for from outside the Inspector, by name. */
+  readonly asked?: string | null;
   /** Chooses it, null for none; absent for who doesn't drive. */
   onOpenWith?: ((name: string | null) => Promise<void>) | undefined;
   onRead(file: AppFile, signal: AbortSignal): Promise<InspectorArtifactContent>;
 }
 
-export function WorkspaceApps({ files, opensWith, onOpenWith, onRead, ...app }: WorkspaceAppsProps): ReactElement | null {
-  const [chosen, setChosen] = useState<string | null>(null);
+export function WorkspaceApps({ files, opensWith, asked = null, onOpenWith, onRead, ...app }: WorkspaceAppsProps): ReactElement | null {
+  const [chosen, setChosen] = useState<string | null>(asked);
+  useEffect(() => { if (asked !== null) setChosen(asked); }, [asked]);
   const file = files.find(({ name }) => name === (chosen ?? opensWith)) ?? files[0];
   const [page, setPage] = useState<{ name: string; html: string } | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
