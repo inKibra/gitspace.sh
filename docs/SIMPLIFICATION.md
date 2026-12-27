@@ -1678,6 +1678,8 @@ Every item is verified the way the user works, in the browser, before it is repo
     Tests: `account-worker` `codemode-host.test.ts`.
 714. A workspace's Space API is read and changed only through the project the workspace is in (built 2026-12-28; not deployed; one account release: account-worker; no contract change). Its procedures take the project and the workspace, and now check that the two belong together, as the other pages' procedures do.
     Tests: `account-worker` `space-api-rpc.test.ts`.
+715. What GitSpace can read of a project's repositories is said only to those in the project (built 2026-12-28; not deployed; one account release: account-worker; no contract change). The two procedures behind it now check it themselves, as the project's other procedures do.
+    Tests: `account-worker` `space-api-rpc.test.ts`.
 
 **Batch 10 — releases from canonical.** Releases since the cutover were built by a workaround script from a workspace checkout (`fc88e4a "Initialize project"` plus copied files), so release ids name no `develop` commit; that workspace's project has since been deleted.
 1. **Launch from canonical:** Done. The GitSpace project's menu → Launch canonical develop checks the branch head and builds that commit on any online account machine, in a clean detached checkout of `github.com/inKibra/gitspace.sh` (cached bare repository, depth 1); the release key is the commit and its source records repository, branch and commit.

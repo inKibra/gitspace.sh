@@ -9,6 +9,7 @@ import {
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import { remoteDefaultBranch } from './cloud-project.js';
+import type { ProjectViewer } from './project-authority.js';
 import { acrossRelease } from './release-worker.js';
 import { settleCopiedProject } from './cloud-workspace-lifecycle.js';
 
@@ -16,8 +17,9 @@ const message = (error: unknown) => error instanceof Error ? error.message : Str
 
 /** The tenant's GitHub App; creating, installing, keeping, uninstalling and rotating its key change what GitHub lets
  * GitSpace do, so they require account administration, which the account RPC checks before dispatch. `person.*` is the
- * caller's own GitHub (`principalId`), never anyone else's. */
-export function githubCloudProcedures(env: Env, principalId: string) {
+ * caller's own GitHub (`viewer.principalId`), never anyone else's; a project's is for those in it. */
+export function githubCloudProcedures(env: Env, viewer: ProjectViewer) {
+  const { principalId } = viewer;
   const server = serverRpc.context<GitSpaceRpcContext>();
   const github = accountObject(env.GITHUB_APP, env.ACCOUNT_ID);
   const state = server.implement(githubStateContract).handler(async ({ errors }) => {
@@ -92,8 +94,14 @@ export function githubCloudProcedures(env: Env, principalId: string) {
       return ok(await github.person(principalId));
     } catch (error) { return err(errors.OperationFailed({ operation: 'disconnect your GitHub', message: message(error) })); }
   });
+  /** Refuses a project the caller isn't in. */
+  const inProject = async (projectId: string): Promise<void> => {
+    const access = await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).projectAccess(viewer, projectId);
+    if (access.status === 'refused') throw new Error(access.reason);
+  };
   const projectAccess = server.implement(githubProjectAccessContract).handler(async ({ input, errors }) => {
     try {
+      await inProject(input.projectId);
       const access = await github.projectAccess(input.projectId);
       // A project only a machine reads is the one a machine copies in; once copied, its refused import stops showing.
       if (access.state !== 'ready' && access.state !== 'awaits-copy' && !access.awaitsCopy) {
@@ -103,8 +111,10 @@ export function githubCloudProcedures(env: Env, principalId: string) {
     } catch (error) { return err(errors.OperationFailed({ operation: 'read project repository access', message: message(error) })); }
   });
   const repositoryAccess = server.implement(githubRepositoryAccessContract).handler(async ({ input, errors }) => {
-    try { return ok(await github.projectRepositoryAccess(input.projectId)); }
-    catch (error) { return err(errors.OperationFailed({ operation: 'read project repositories access', message: message(error) })); }
+    try {
+      await inProject(input.projectId);
+      return ok(await github.projectRepositoryAccess(input.projectId));
+    } catch (error) { return err(errors.OperationFailed({ operation: 'read project repositories access', message: message(error) })); }
   });
   const remoteAccess = server.implement(githubRemoteAccessContract).handler(async ({ input, errors }) => {
     try {

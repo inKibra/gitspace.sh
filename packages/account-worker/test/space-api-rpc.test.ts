@@ -49,3 +49,12 @@ it('reaches no workspace of a project somebody is not in, whichever project they
   }
   expect(await mina('spaceApi.save', { ...storefront, draft })).toMatchObject({ status: 'ok' });
 });
+
+it('says what GitSpace reads of a project’s repositories only to those in it', async () => {
+  const { projectId } = await bakery(), storefront = await bakery();
+  const mina = await member(storefront.projectId, 'lead', 'mina');
+  for (const path of ['github.projectAccess', 'github.repositoryAccess']) {
+    expect(await mina(path, { projectId }), path).toMatchObject({ status: 'error' });
+    expect(await mina(path, { projectId: storefront.projectId }), path).toMatchObject({ status: 'ok' });
+  }
+});
