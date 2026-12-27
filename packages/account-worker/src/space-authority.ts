@@ -128,6 +128,8 @@ const RELEASE_RESTART_CHECK_MS = 5_000;
 const ASSIGNMENTS_RETRY_MS = 30_000;
 /** How soon ending an archived workspace's mailbox is tried again. */
 const MAILBOX_RETRY_MS = 60_000;
+/** How long an archive waits to hear which services run on the workspace's machines. */
+const RUNNING_SERVICES_MS = 10_000;
 
 export class SpaceAuthorityDO extends BudgetedDurableObject {
   private readonly changes: LiveChanges;
@@ -183,6 +185,9 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     )`);
     this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS image_recovery_receipts(operation_id TEXT PRIMARY KEY,receipt_json TEXT NOT NULL)');
     this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS portable_lfs_outbox(snapshot_id TEXT PRIMARY KEY,inventory TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0)');
+    // What an archive's Undo brings back (`attachArchivedMachines`). `undone`: it ran, and the service starts when its machine is ready.
+    this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_archived_machines(machine_id TEXT PRIMARY KEY) WITHOUT ROWID');
+    this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_archived_services(machine_id TEXT NOT NULL, name TEXT NOT NULL, undone INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(machine_id,name)) WITHOUT ROWID');
     if (!this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(portable_lfs_outbox)').toArray().some(column => column.name === 'attempts')) this.ctx.storage.sql.exec('ALTER TABLE portable_lfs_outbox ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0');
     this.ctx.storage.sql.exec('DROP TABLE IF EXISTS base_branch_steps');
     // Issues are Chatter topics (docs/CHATTER-DESIGN.md §5.1): the workspace's own QA items are gone.
@@ -751,7 +756,12 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
         if (!previous) throw new Error('Base branch change has no prepared checkout');
         const refork = async () => {
           step('refork-base');
-          await code.reforkBaseRepository({ workspaceId: identity.workspaceId, source, destination: repository, branch, checkpointRef: target.checkpointRef, commit: head });
+          try { await code.reforkBaseRepository({ workspaceId: identity.workspaceId, source, destination: repository, branch, checkpointRef: target.checkpointRef, commit: head }); }
+          finally {
+            // The repository made anew may be elsewhere: where the base workspace's checkouts come from is asked again.
+            const { repositories: list, sourceFacts } = this.sourceServices(), [first] = list();
+            if (first) await sourceFacts.write(first, null);
+          }
           step('copied');
         };
         if (!await code.readCommit(repository, head) && await code.isDisjoint(source, repository, previousBranchTip)) {
@@ -1027,31 +1037,69 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     return recorded;
   }
 
-  /** This workspace's own record of its archive, with the machines attached to it then, for the archive's Undo
-   * (`attachArchivedMachines`). An archive run again after one cut off adds the machines it still finds. */
-  private writeArchived(current: WorkspaceMetadata, name: string): WorkspaceMetadata {
+  /** This workspace's own record of its archive, with the machines attached to it then and the `services` that ran on
+   * them, for the archive's Undo (`attachArchivedMachines`). An archive run again after one cut off adds what it still
+   * finds. */
+  private writeArchived(current: WorkspaceMetadata, name: string, services: readonly { machineId: string; name: string }[] = []): WorkspaceMetadata {
     if (current.lifecycle !== 'active' && current.lifecycle !== 'failed' && current.lifecycle !== 'archived') throw new Error(`Workspace ${name} is ${current.lifecycle}; retry or delete its creation instead`);
     const { sql } = this.ctx.storage;
-    sql.exec('CREATE TABLE IF NOT EXISTS runtime_archived_machines(machine_id TEXT PRIMARY KEY) WITHOUT ROWID');
-    if (current.lifecycle !== 'archived') sql.exec('DELETE FROM runtime_archived_machines');
+    if (current.lifecycle !== 'archived') { sql.exec('DELETE FROM runtime_archived_machines'); sql.exec('DELETE FROM runtime_archived_services'); }
     for (const { machineId, state } of this.attachmentRows()) if (state !== 'detached') sql.exec('INSERT OR IGNORE INTO runtime_archived_machines(machine_id) VALUES(?)', machineId);
+    for (const service of services) sql.exec('INSERT OR IGNORE INTO runtime_archived_services(machine_id,name) VALUES(?,?)', service.machineId, service.name);
     const archived = writeWorkspaceMetadata(this.ctx.storage, { ...current, lifecycle: 'archived' });
     closeOpenNotes(this.ctx.storage);
     return archived;
   }
 
+  /** The declared services running on this workspace's machines, for its archive's Undo. A machine that does not answer
+   * in `RUNNING_SERVICES_MS` holds the archive no longer, and its services are not started again. */
+  private async runningServices(identity: RuntimeIdentity): Promise<{ machineId: string; name: string }[]> {
+    if (!(await this.storedAttachments()).some(item => item.state !== 'detached')) return [];
+    const listed = runtimeServiceControl(await this.getRuntime(identity), { ...identity, command: { op: 'list' } }).catch((error: unknown) => {
+      console.warn(JSON.stringify({ event: 'archive_services_unread', workspaceId: identity.workspaceId, message: error instanceof Error ? error.message : String(error) }));
+      return null;
+    });
+    const result = await Promise.race([listed, scheduler.wait(RUNNING_SERVICES_MS).then(() => null)]);
+    if (result?.op !== 'list') return [];
+    return result.machines.flatMap(({ machineId, services }) => services.filter(({ source, state }) => source === 'declared' && (state === 'running' || state === 'ready' || state === 'starting' || state === 'restarting')).map(({ name }) => ({ machineId, name })));
+  }
+
   /** An archive's Undo, once this workspace is active: attaches the machines it had when it was archived, by the rules of
-   * any attach (`runtimeCacheAttachmentRequest`). One that is off joins when it is back. One those rules refuse now, or
-   * that was removed, stays out, and holds up neither the others nor the Undo. */
+   * any attach (`runtimeCacheAttachmentRequest`), and has the services that ran on each started once it is ready
+   * (`startArchivedServices`). One that is off joins when it is back. One those rules refuse now, or that was removed,
+   * stays out, and holds up neither the others nor the Undo. */
   async attachArchivedMachines({ projectId, id: workspaceId }: CloudWorkspaceDefinition): Promise<void> {
     const { sql } = this.ctx.storage;
-    // A workspace archived before its archive recorded them has no such table.
-    if (!sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='runtime_archived_machines'").toArray().length) return;
     for (const { machine_id: machineId } of sql.exec<{ machine_id: string }>('SELECT machine_id FROM runtime_archived_machines').toArray()) {
-      try { await this.runtimeCacheAttachmentRequest({ projectId, workspaceId, machineId }, SYSTEM_TURN_ACTOR); }
-      catch (error) { console.warn(JSON.stringify({ event: 'undo_attach_refused', workspaceId, machineId, message: error instanceof Error ? error.message : String(error) })); }
+      // Marked first: a machine can be ready before its attach has answered here. One somebody attached meanwhile is.
+      sql.exec('UPDATE runtime_archived_services SET undone=1 WHERE machine_id=?', machineId);
+      try { this.startArchivedServices((await this.runtimeCacheAttachmentRequest({ projectId, workspaceId, machineId }, SYSTEM_TURN_ACTOR)).attachment); }
+      catch (error) {
+        sql.exec('DELETE FROM runtime_archived_services WHERE machine_id=?', machineId);
+        console.warn(JSON.stringify({ event: 'undo_attach_refused', workspaceId, machineId, message: error instanceof Error ? error.message : String(error) }));
+      }
       sql.exec('DELETE FROM runtime_archived_machines WHERE machine_id=?', machineId);
     }
+  }
+
+  /** Starts, once, the services an archive's Undo is to bring back on the machine of `attachment`, if it is ready. The
+   * main conversation hears of one that does not start. */
+  private startArchivedServices(attachment: RuntimeAttachment): void {
+    if (!isAttachmentReady(attachment)) return;
+    const { projectId, workspaceId, machineId, attachmentId, generation } = attachment;
+    const names = this.ctx.storage.sql.exec<{ name: string }>('DELETE FROM runtime_archived_services WHERE machine_id=? AND undone=1 RETURNING name', machineId).toArray();
+    this.ctx.waitUntil((async () => {
+      // One after another: a service starts those it depends on first, and one already running is left as it is.
+      for (const { name } of names) {
+        try { await this.runtimeServices({ projectId, workspaceId, command: { op: 'start', machineId, attachmentId, generation, name, source: 'declared' } }, SYSTEM_TURN_ACTOR); }
+        catch (error) {
+          const why = error instanceof Error ? error.message : String(error);
+          await (await this.getRuntime({ projectId, workspaceId })).notice(`The service ${name} ran on ${await this.machineLabel(machineId)} before this workspace was archived, and did not start again after the Undo: ${why}`);
+        }
+      }
+    })().catch((error: unknown) => {
+      console.error(JSON.stringify({ event: 'undo_services_failed', workspaceId, machineId, message: error instanceof Error ? error.message : String(error) }));
+    }));
   }
 
   /** Ends an archived workspace's mailbox. A failure keeps no archive waiting: it is tried again from the alarm until it
@@ -1069,7 +1117,9 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   /** Archives this workspace: it turns read-only and stops its runtime before the project records it archived. */
   async archiveWorkspace(definition: CloudWorkspaceDefinition): Promise<CloudWorkspaceDefinition> {
     if (this.storageBreakerStatus().quarantined) return this.archivePaused(definition);
-    const archived = this.writeArchived(await this.worktree(definition), definition.name);
+    const current = await this.worktree(definition);
+    const services = await this.runningServices({ projectId: current.projectId, workspaceId: current.workspaceId });
+    const archived = this.writeArchived(current, definition.name, services);
     await this.stopRuntime({ projectId: archived.projectId, workspaceId: archived.workspaceId });
     await this.endMailbox(archived);
     return this.recordLifecycle(archived, 'archived');
@@ -1902,18 +1952,6 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       const runtime = await this.getRuntime(input);
       const clock = save = runtime.saves.begin('machine', startedAt);
       clock.mark('openRuntime');
-      step = 'verify published commits';
-      const code = new ArtifactsCodeStore(this.env.ARTIFACTS);
-      // The commits are verified in the repository the commit names (the first when it names none); a name outside the
-      // workspace's list is refused.
-      const list = workspaceRepositories(readWorkspaceMetadata(this.ctx.storage) ?? {});
-      const repository = artifactsRepositoryOf(list, input.workspaceId, input.repoId ?? list[0]!.repoId);
-      const commits = new Set([input.checkpoint.indexCommit, input.checkpoint.trackedWorktreeCommit, input.checkpoint.worktreeCommit]);
-      if (input.checkpoint.headCommit !== null) commits.add(input.checkpoint.headCommit);
-      await Promise.all([...commits].map(async commit => {
-        if (!await clock.waiting(() => code.readCommit(repository, commit))) throw new Error('Checkpoint commit was not published');
-      }));
-      clock.mark('verify');
       step = 'commit snapshot';
       const result = await runtime.snapshotCommit(input, clock);
       // Before the machine hears back: its next machine-wide read must not offer it the checkpoint this one replaced.
@@ -2130,6 +2168,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     await runtime.cacheReady(input.attachmentId, input.generation, async machineId => (await accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID).getMachine(machineId))?.label ?? machineId);
     runtime.publish();
     await this.publishMachineAssignments();
+    this.startArchivedServices(result.attachment);
     return result;
   }
 

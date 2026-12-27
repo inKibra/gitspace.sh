@@ -341,12 +341,12 @@ test('a tool\'s write and a machine\'s snapshot ask Artifacts for nothing outsid
   try {
     const written = await code.writeSnapshot({ repository: 'fixture', workspaceId: 'new-workspace', previous: f.previous, mutations: [{ path: 'cloud.txt', content: text.encode('bread') }], ...save });
     if (written.isErr()) throw written.error;
-    expect(steps).toEqual(['open', 'readParent', 'worktreeTree', 'trackedTree', 'pack', 'token', 'receivePack', 'revoke', 'dispose']);
+    expect(steps).toEqual(['open', 'readParent', 'worktreeTree', 'trackedTree', 'pack', 'token', 'receivePack', 'dispose']);
     steps.length = 0;
     const merged = await code.mergeSnapshot({ repository: 'fixture', workspaceId: 'new-workspace', previous: written.value, base: written.value, machine: f.previous, ...save });
     if (merged.isErr()) throw merged.error;
-    expect(steps).toEqual(['open', 'plan', 'readParent', 'worktreeTree', 'trackedTree', 'pack', 'token', 'receivePack', 'revoke', 'dispose']);
-    expect(new Set(asked)).toEqual(new Set(['open', 'readCommit', 'readTree', 'info', 'createToken', 'push', 'revokeToken', 'dispose']));
+    expect(steps).toEqual(['open', 'plan', 'readParent', 'worktreeTree', 'trackedTree', 'pack', 'token', 'receivePack', 'dispose']);
+    expect(new Set(asked)).toEqual(new Set(['open', 'readCommit', 'readTree', 'info', 'createToken', 'push', 'dispose']));
     expect(untimed).toEqual([]);
   } finally { request.mockRestore(); await f.close(); }
 });
@@ -478,7 +478,8 @@ test('committed fork initialization publishes a fetchable canonical ref without 
     await expect(code.initialCheckpoint('fixture', 'new-workspace', 'main')).rejects.toThrow();
     expect(await git.resolveRef({ fs, dir: f.dir, ref: checkpoint.checkpointRef })).toBe(changed.value.worktreeCommit);
     expect(await git.resolveRef({ fs, dir: f.dir, ref: 'refs/heads/main' })).toBe(checkpoint.worktreeCommit);
-    expect(f.credentials().revoked).toBe(f.credentials().minted);
+    // Every token is revoked but the one the workspace's saves share, which ends by itself.
+    expect(f.credentials().revoked).toBe(f.credentials().minted - 1);
   } finally { request.mockRestore(); await rm(cache, { recursive: true, force: true }); await f.close(); }
 });
 

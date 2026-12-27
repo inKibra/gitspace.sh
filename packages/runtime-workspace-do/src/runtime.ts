@@ -334,10 +334,11 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
     schedule: options.schedule, report: reporting('code search'), mark: marks.stage,
   });
   const tellConflicts = createConflictNotices({ harness: () => harness, conversationId: () => runtime.root.id, conflicts: () => cloudFiles.conflicts(), code, told: () => publish() });
-  /** Every canonical snapshot change republishes the projection, queues indexing for the next alarm and tells every
-   * attached machine except the one whose publication made it. */
+  /** Every canonical snapshot change republishes the projection, queues indexing for the next alarm, drains the LFS
+   * outbox and tells every attached machine except the one whose publication made it. */
   function codeChanged(source?: string) {
     publish(); options.waitUntil(codeSearch.changed());
+    options.waitUntil(flushCloudRetention());
     options.waitUntil(tellConflicts().catch(reporting('sync conflict notice')));
     options.snapshotChanged?.(attachments.list().filter(item => item.state !== 'detached' && item.machineId !== source).map(item => item.machineId));
   }
@@ -844,7 +845,6 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
       };
       const attachment = authorize();
       const checkpoint = await cloudFiles.commitMachine(input.checkpoint, input.previousWorktreeCommit, attachment.machineId, authorize, input.repoId, save, input.takesLargeFiles);
-      await cloudFiles.flushRetention();
       await options.storage.sync();
       publish(); await line; save?.mark('publish');
       return { accepted: true, cursor: snapshot.cursor, checkpoint };

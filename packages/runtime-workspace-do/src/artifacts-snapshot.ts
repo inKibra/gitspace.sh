@@ -61,11 +61,18 @@ export class SnapshotObjects {
   }
 }
 export interface ArtifactsFetch { (input: string, init?: RequestInit): Promise<Response> }
-export class ArtifactsSnapshotError extends TaggedError('ArtifactsSnapshotError')<{ operation: string; message: string; certainty: 'not-published' | 'unknown' }> {}
+/** `unarrived`: Artifacts answered that it does not hold the commits of the machine's snapshot. */
+export class ArtifactsSnapshotError extends TaggedError('ArtifactsSnapshotError')<{ operation: string; message: string; certainty: 'not-published' | 'unknown'; unarrived?: true }> {}
 /** An origin refused ref discovery; 401/403/404 from a credential-free request mean it needs credentials GitSpace does not hold. */
 export class GitDiscoveryError extends Error {
   constructor(readonly status: number) { super(`Git discovery failed (${status})`); }
   get needsCredentials(): boolean { return this.status === 401 || this.status === 403 || this.status === 404; }
+}
+
+/** The repository a push goes to refused ref discovery, before anything was sent. Apart from GitDiscoveryError, which is about an origin's credentials. */
+export class GitPushDiscoveryError extends Error {
+  constructor(readonly status: number) { super(`Git discovery failed (${status})`); }
+  get refused(): boolean { return this.status === 401 || this.status === 403 || this.status === 404; }
 }
 
 /** A failed Git HTTP response as a message: its status and the start of its body, the server's own reason (Artifacts
@@ -127,7 +134,7 @@ export async function publishSnapshotPack(input: { remote: string; auth: GitHttp
   const base = remote.href.replace(/\/$/u, '');
   input.onProgress?.();
   const advertised = await raceSignal(request(`${base}/info/refs?service=git-receive-pack`, { headers, signal: input.signal, redirect: 'manual' }), input.signal);
-  if (!advertised.ok) throw new Error(`Git discovery failed (${advertised.status})`);
+  if (!advertised.ok) throw new GitPushDiscoveryError(advertised.status);
   input.onProgress?.();
   let old = zero;
   let capabilities: string[] = [];
@@ -601,7 +608,11 @@ export async function initializeArtifactsRepository(repo: Pick<ArtifactsRepo, 'i
   return { indexCommit, trackedWorktreeCommit, worktreeCommit, tree };
 }
 
-export async function writeArtifactsSnapshot(repo: Pick<ArtifactsRepo, 'readCommit' | 'readTree' | 'readBlob' | 'info' | 'createToken' | 'revokeToken'>, input: WriteSnapshotInput, request: ArtifactsFetch = fetch): Promise<Result<RuntimeGitCheckpoint, ArtifactsSnapshotError>> {
+/** Where a repository is pushed to, and a token that may. */
+export type WriteLease = { remote: string; token: string };
+
+/** With `lease`, the write borrows a token that serves several; `renew` asks for another than the one it gave. Without, it takes a token of its own and revokes it. */
+export async function writeArtifactsSnapshot(repo: Pick<ArtifactsRepo, 'readCommit' | 'readTree' | 'readBlob' | 'info' | 'createToken' | 'revokeToken'>, input: WriteSnapshotInput & { lease?: (renew?: 'renew') => Promise<WriteLease> }, request: ArtifactsFetch = fetch): Promise<Result<RuntimeGitCheckpoint, ArtifactsSnapshotError>> {
   let certainty: ArtifactsSnapshotError['certainty'] = 'not-published';
   return Result.tryPromise({ try: async () => {
     input.signal?.throwIfAborted();
@@ -659,7 +670,8 @@ export async function writeArtifactsSnapshot(repo: Pick<ArtifactsRepo, 'readComm
       hydratedEntries += entries.length;
       if (hydratedEntries > 200_000) throw new Error('Snapshot tree entry budget exceeded');
       trees.set(oid, entries);
-      input.objects?.keepTree(oid, entries);
+      // A merge can read thousands; only a tool's write, which edits a few folders again and again, keeps them.
+      if (!input.machine) input.objects?.keepTree(oid, entries);
       return entries;
     };
     /** Whether a file of this snapshot, one written here or one the repository holds, has conflict markers. */
@@ -766,9 +778,9 @@ export async function writeArtifactsSnapshot(repo: Pick<ArtifactsRepo, 'readComm
     oids.add(trackedWorktreeCommit);
     const worktreeCommit = await git.writeCommit({ fs, dir, commit: { tree: worktreeTree, parent: [...new Set([previous.worktreeCommit, trackedWorktreeCommit, indexCommit, ...(input.machine ? [input.machine.worktreeCommit] : [])])], author, committer: identity, message: input.message ?? 'GitSpace cloud worktree snapshot\n' } });
     oids.add(worktreeCommit);
-    const packed = await git.packObjects({ fs, dir, oids: [...oids] });
+    const { packfile: pack } = await git.packObjects({ fs, dir, oids: [...oids] });
     input.mark?.('pack');
-    if (!packed.packfile) throw new Error('Git pack writer returned no pack');
+    if (!pack) throw new Error('Git pack writer returned no pack');
     // A migrated workspace keeps its separate runtime ref: the immutable legacy
     // checkpoints/<generation> refs prohibit creating their parent as a Git ref.
     // First-machine imports still promote a machine ref to the cloud-owned ref.
@@ -776,12 +788,25 @@ export async function writeArtifactsSnapshot(repo: Pick<ArtifactsRepo, 'readComm
     const checkpointRef = workspaceRefs.includes(previous.checkpointRef) ? previous.checkpointRef : workspaceRefs[0]!;
     const result = RuntimeGitCheckpointSchema.parse({ ...(input.machine ?? previous), checkpointRef, indexCommit, indexTree, trackedWorktreeCommit, worktreeCommit, worktreeTree, conflicts });
     input.planned?.(result);
-    const [info, token] = await Promise.all([repo.info(), repo.createToken('write', 60)]);
-    input.mark?.('token');
-    try { await publishSnapshotPack({ remote: info.remote, auth: { kind: 'bearer', token: token.plaintext }, ref: checkpointRef, previous: previous.worktreeCommit, commit: worktreeCommit, pack: packed.packfile, signal: input.signal, onPublicationState: state => { certainty = state; } }, request); input.mark?.('receivePack'); }
-    finally { await repo.revokeToken(token.id); input.mark?.('revoke'); }
+    const send = ({ remote, token }: WriteLease) => publishSnapshotPack({ remote, auth: { kind: 'bearer', token }, ref: checkpointRef, previous: previous.worktreeCommit, commit: worktreeCommit, pack, signal: input.signal, onPublicationState: state => { certainty = state; } }, request);
+    if (input.lease) {
+      const lease = await input.lease();
+      input.mark?.('token');
+      try { await send(lease); }
+      catch (error) {
+        // The token ended early or the repository was made anew. Nothing was sent yet, so a second try cannot write twice.
+        if (!(error instanceof GitPushDiscoveryError) || !error.refused) throw error;
+        await send(await input.lease('renew'));
+      }
+      input.mark?.('receivePack');
+    } else {
+      const [info, token] = await Promise.all([repo.info(), repo.createToken('write', 60)]);
+      input.mark?.('token');
+      try { await send({ remote: info.remote, token: token.plaintext }); input.mark?.('receivePack'); }
+      finally { await repo.revokeToken(token.id); input.mark?.('revoke'); }
+    }
     if (input.objects) {
-      for (const [oid, entries] of written) input.objects.keepTree(oid, entries);
+      if (!input.machine) for (const [oid, entries] of written) input.objects.keepTree(oid, entries);
       input.objects.keepCommit(trackedWorktreeCommit, { treeHash: trackedTree, committedAt: identity.timestamp });
       input.objects.keepCommit(worktreeCommit, { treeHash: worktreeTree, committedAt: identity.timestamp });
     }

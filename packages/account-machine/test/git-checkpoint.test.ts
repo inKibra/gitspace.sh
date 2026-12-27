@@ -983,7 +983,7 @@ describe('Git intermediate checkpoint', () => {
   for (const state of ['new', 'changed', 'staged'] as const) it(`sends many ${state} files nobody has committed with as few git processes as one`, async () => {
     const capturing = async (files: number) => {
       const { source } = fixture();
-      const write = (text: string) => { for (let file = 0; file < files; file++) writeFileSync(join(source, `:recipe ${file}.txt`), `${text} ${file}\n`); };
+      const write = (text: string) => { for (let file = 0; file < files; file++) writeFileSync(join(source, `:recipe ${file}.txt`), `${text} ${file} of ${files}\n`); };
       if (state !== 'new') { write('last year'); git(source, 'add', '.'); git(source, 'commit', '-qm', 'Recipes'); }
       write('recipe');
       if (state === 'staged') git(source, 'add', '.');
@@ -994,6 +994,8 @@ describe('Git intermediate checkpoint', () => {
         return processes.mock.calls.length;
       } finally { processes.mockRestore(); }
     };
+    // What a file holds is read once for good (`pointersIn`): the fixture's own by this first capture, and each capture's are its own.
+    await capturing(2);
     expect(await capturing(60)).toBe(await capturing(1));
   });
 

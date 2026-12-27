@@ -439,6 +439,40 @@ it('does not let a source shallow marker conceal required snapshot layers', asyn
   expect(readFileSync(join(f.root, '.git/shallow'), 'utf8')).toBe(`${checkpoint.worktreeCommit}\n`);
 });
 
+it('sends only the changed file of many nobody has committed, and leaves the history in the remote whole', async () => {
+  const f = fixture();
+  // Each push stays a pack of its own, so an object sent twice counts twice; without deltas, no pack is given a base it was not sent.
+  git(f.remote, 'config', 'receive.unpackLimit', '1');
+  git(f.root, 'config', 'pack.window', '0');
+  git(f.root, 'config', 'core.excludesFile', join(f.root, '.git/ignored')); writeFileSync(join(f.root, '.git/ignored'), 'remote.git\n');
+  for (const text of ['bread', 'buns', 'cake']) { writeFileSync(join(f.root, 'menu.txt'), text); git(f.root, 'add', 'menu.txt'); git(f.root, 'commit', '-m', text); }
+  const headCommit = git(f.root, 'rev-parse', 'HEAD');
+  git(f.root, 'push', f.remote, 'HEAD:refs/heads/main');
+  mkdirSync(join(f.root, 'recipes'));
+  for (let file = 0; file < 200; file++) writeFileSync(join(f.root, 'recipes', `${file}.txt`), `Recipe ${file}\n`);
+  let packed = 0;
+  const save = async (revision: number) => {
+    const before = packed;
+    const { worktreeCommit } = await createGitIntermediateCheckpoint({ repositoryPath: f.root, spaceId: 'recipes', revision, checkpointRef: f.checkpointRef });
+    await f.publication.publishCheckpoint({ repositoryPath: f.root, binding: { projectId: 'test', repository: 'test' }, checkpointRef: f.checkpointRef, headCommit: git(f.root, 'rev-parse', 'HEAD'), remoteHead: headCommit });
+    expect(git(f.remote, 'rev-parse', f.checkpointRef)).toBe(worktreeCommit);
+    packed = Number(/^in-pack: (\d+)$/mu.exec(git(f.remote, 'count-objects', '-v'))?.[1]);
+    return packed - before;
+  };
+  expect(await save(1)).toBeGreaterThan(200);
+  writeFileSync(join(f.root, 'recipes', '7.txt'), 'Recipe 7, with more butter\n');
+  // The file, its folder, the root folder and the snapshot's three commits.
+  expect(await save(2)).toBe(6);
+  expect(git(f.remote, 'show', `${f.checkpointRef}:recipes/7.txt`)).toBe('Recipe 7, with more butter');
+  // A rewritten branch: the commit itself and the snapshot's three, whose trees the snapshot before has.
+  git(f.root, 'commit', '--amend', '-m', 'cake with cherries');
+  expect(await save(3)).toBe(4);
+  expect(git(f.remote, 'log', '--format=%s', `${f.checkpointRef}~3`)).toBe('cake with cherries\nbuns\nbread');
+  expect(git(f.remote, 'rev-list', '--count', 'refs/heads/main')).toBe('3');
+  expect(git(f.remote, 'rev-parse', '--is-shallow-repository')).toBe('false');
+  git(f.remote, 'fsck', '--connectivity-only');
+});
+
 it('sends a push Artifacts refuses for its deltas again as whole objects, and retries no other refusal', async () => {
   const f = fixture();
   const bin = join(f.root, 'shim'); mkdirSync(bin);

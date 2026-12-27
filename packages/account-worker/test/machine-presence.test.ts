@@ -352,7 +352,7 @@ describe('machine-wide assignments', () => {
     const [refused, saved] = await space(workspaceId).runtimeSaveTimes();
     expect(refused).toMatchObject({ by: 'machine', ok: false });
     expect(saved).toMatchObject({ by: 'machine', ok: true });
-    expect(saved?.steps.map(step => step.step)).toEqual(['openRuntime', 'verify', 'queue', 'pendingSync', 'commitSync', 'retention', 'publish', 'assignments']);
+    expect(saved?.steps.map(step => step.step)).toEqual(['openRuntime', 'queue', 'pendingSync', 'commitSync', 'retention', 'publish', 'assignments']);
     expect(saved?.steps.reduce((sum, step) => sum + step.ms, 0)).toBeLessThanOrEqual(saved?.totalMs ?? 0);
     // The report is background work of the save.
     await eventually(async () => (await env.ACCOUNT_STATE.getByName('account').listSaveSpeeds()).some(speed => speed.workspaceId === workspaceId && speed.projectId === projectId && !speed.slow));
