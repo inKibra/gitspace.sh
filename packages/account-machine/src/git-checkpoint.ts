@@ -388,8 +388,8 @@ export async function gitCheckoutUnsyncedWork(input: {
 /** The working copy exactly as a snapshot following `committed` would send it, without publishing anything. The LFS
  * objects of `committed`, the last synced snapshot, are taken as placed; any other LFS object in the history needs the
  * store, which this has not. */
-export async function readGitWorktreeSnapshot(repositoryPath: string, spaceId: string, committed?: GitIntermediateCheckpoint | null): Promise<GitIntermediateCheckpoint> {
-  const scratch = await createGitIntermediateCheckpoint({ repositoryPath, spaceId, captureId: `status-${crypto.randomUUID()}`, revision: Date.now(), committedLfs: committed?.lfs, version: committed });
+export async function readGitWorktreeSnapshot(repositoryPath: string, spaceId: string, committed?: GitIntermediateCheckpoint | null, signal?: AbortSignal): Promise<GitIntermediateCheckpoint> {
+  const scratch = await createGitIntermediateCheckpoint({ repositoryPath, spaceId, captureId: `status-${crypto.randomUUID()}`, revision: Date.now(), committedLfs: committed?.lfs, version: committed, signal });
   await runGit(repositoryPath, ['update-ref', '-d', scratch.checkpointRef]);
   return scratch;
 }

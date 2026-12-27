@@ -59,6 +59,11 @@ const SYNC_RETRY_MAX_MS = 300_000;
 const SYNC_RETRY_ATTEMPTS = 8;
 /** Checkout states no retry can change; sync waits for the edit (or explicit sync) that repairs them. */
 const PERMANENT_SYNC_FAILURES = [/\bunmerged\b/u, /ref HEAD is not a symbolic ref/u, /HEAD must name a branch/u];
+const lastingSyncFailure = (error: unknown): boolean => artifactsPublicationRejection(error) !== null || PERMANENT_SYNC_FAILURES.some(pattern => pattern.test(message(error)));
+/** How long a command's answer waits to learn which files its failed sync left out, and how many it names. */
+const LEFT_OUT_LOOK_MS = 5_000;
+const LEFT_OUT_NAMED = 3;
+const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 /** How long a released checkout that stayed goes before the machine asks about it again: one kept for work in it unsent,
  * or one whose workspace was still active when no machine-wide read comes first. */
 const RETIRE_RECHECK_MS = 60 * 60_000;
@@ -581,7 +586,7 @@ export async function createMachineExecutor(options: {
         });
       };
       const failed = (error: unknown): unknown => {
-        if (artifactsPublicationRejection(error) || PERMANENT_SYNC_FAILURES.some(pattern => pattern.test(message(error)))) return error;
+        if (lastingSyncFailure(error)) return error;
         const failures = snapshots.query<{ failures: number }, [string]>('INSERT INTO sync_failures (attachment, failures) VALUES (?, 1) ON CONFLICT (attachment) DO UPDATE SET failures=failures+1 RETURNING failures').get(key)?.failures ?? 1;
         retry.cancel?.();
         retry.cancel = null;
@@ -765,7 +770,6 @@ export async function createMachineExecutor(options: {
         conflicts: chosen.flatMap(item => (committedOf(keyOf(local.attachment, extraRepoId(local, item)))?.conflicts ?? []).map(path => listedPathOf(item.repo, path))),
       }));
     }
-    const emptyTree = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
     const binding = repositoryBindingOf(local, repo);
     /** Git reports paths in the repository; the tool's paths are the workspace's. */
     const inWorkspace = (changes: GitTreeChange[]) => changes.map(change => ({ ...change, path: listedPathOf(repo, change.path) }));
@@ -773,10 +777,10 @@ export async function createMachineExecutor(options: {
       const base = committedOf(key);
       const pending = Boolean(snapshotRow(key)?.pending);
       const current = await readGitWorktreeSnapshot(root, local.attachment.workspaceId, base);
-      const { changes, truncated } = await gitTreeChanges(root, base?.worktreeTree ?? emptyTree, current.worktreeTree, 500);
+      const { changes, truncated } = await gitTreeChanges(root, base?.worktreeTree ?? EMPTY_TREE, current.worktreeTree, 500);
       if (args.op === 'diff') {
         if (args.path !== undefined && located?.repo.repoId !== repo.repoId) throw new Error(`${args.path} is not in repository ${repo.repoId}`);
-        const patch = located ? await gitTreePatch(root, base?.worktreeTree ?? emptyTree, current.worktreeTree, located.repoPath) : null;
+        const patch = located ? await gitTreePatch(root, base?.worktreeTree ?? EMPTY_TREE, current.worktreeTree, located.repoPath) : null;
         return reply(RuntimeSyncMachineDiffSchema.parse({ base: base?.worktreeCommit ?? null, unsent: inWorkspace(changes), unsentTruncated: truncated, patch }));
       }
       saveCache(local, { ...cacheFor(journal.attachment(local.attachment.attachmentId) ?? local), unsent: changes.length });
@@ -838,6 +842,35 @@ export async function createMachineExecutor(options: {
     const retry = retries.get(key);
     if (!stopping.signal.aborted && retry && !retry.waiting()) retry.failed(error);
   };
+  /** The state of each repository, as a tree, whose missing files a command's answer named last. */
+  const told = new Map<string, string>();
+  /** The end of a command's answer when the sync after it failed or took too long: which files the cloud lacks, since a
+   * tool that reads there shows their old contents. Null when it lacks none, or the last answer said so of the same
+   * state. */
+  const leftOut = async (local: LocalAttachment, failures: readonly { target: CheckoutRepository; error: unknown }[]): Promise<string | null> => {
+    const files: string[] = [];
+    let news = false, unknown = false;
+    for (const { target } of failures) {
+      const key = keyOf(local.attachment, extraRepoId(local, target));
+      // What the cloud took is there, also while the version it made of that waits to be installed.
+      const sent = pendingInstallOf(key)?.from ?? committedOf(key);
+      let state: string | null = 'unknown';
+      try {
+        const now = await readGitWorktreeSnapshot(target.root, local.attachment.workspaceId, sent, timeoutSignal(LEFT_OUT_LOOK_MS, 'Looking for unsent files timed out'));
+        const { changes } = await gitTreeChanges(target.root, sent?.worktreeTree ?? EMPTY_TREE, now.worktreeTree, 10_000);
+        files.push(...changes.map(change => listedPathOf(target.repo, change.path)));
+        state = changes.length ? now.worktreeTree : null;
+      } catch { unknown = true; }
+      if (state === null) continue;
+      news ||= told.get(key) !== state;
+      told.set(key, state);
+    }
+    if (!news) return null;
+    const named = files.slice(0, LEFT_OUT_NAMED).join(', '), more = files.length - LEFT_OUT_NAMED;
+    const what = unknown ? 'files it changed may not be in the cloud yet' : `${named}${more > 0 ? ` and ${more} more` : ''} ${files.length === 1 ? 'is' : 'are'} not in the cloud yet`;
+    const lasting = failures.find(({ error }) => lastingSyncFailure(error));
+    return `[GitSpace: the command ran as shown, but ${what}, so read, edit, grep, find and code_search may show an old version until GitSpace has sent it, ${lasting ? `which needs a change first: ${message(lasting.error).replace(/\.$/u, '')}` : 'which happens by itself'}.]`;
+  };
   const executor = new MachineExecutor({
     machineId: options.machineId, journal, runCommand: runSupervisorCommand, environmentRevision: options.environmentRevision,
     ...(options.storeImage ? { storeImage: options.storeImage } : {}),
@@ -867,10 +900,16 @@ export async function createMachineExecutor(options: {
             // Post-bash capture fence (cloud-machine-sync.qnt Fix 2): flush local bash mutations immediately before
             // returning the tool result so the agent's next cloud write/edit builds on top of them cleanly.
             const deadline = AbortSignal.any([stopping.signal, timeoutSignal(15_000, 'Post-bash sync timed out')]);
+            const failures: { target: CheckoutRepository; error: unknown }[] = [];
             await forCommand(() => Promise.all(checkpointRepositories(local).map(async target => {
               const key = keyOf(local.attachment, extraRepoId(local, target));
-              await reconcile(local, undefined, deadline, target, true).catch(fenceFailed(key, '[runtime-bash-postsync]'));
+              await reconcile(local, undefined, deadline, target, true).then(() => { told.delete(key); }, error => {
+                fenceFailed(key, '[runtime-bash-postsync]')(error);
+                failures.push({ target, error });
+              });
             })));
+            const note = stopping.signal.aborted ? null : await leftOut(local, failures);
+            if (note) return content.map((item, at) => item.type === 'text' && at === content.length - 1 ? { ...item, text: `${item.text}${item.text.endsWith('\n') ? '' : '\n'}${note}` } : item);
           }
           return content;
         },

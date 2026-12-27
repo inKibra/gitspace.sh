@@ -145,6 +145,8 @@ export interface Faults {
   offline: boolean;
   /** While set, this machine may have to update: called each time something waits for that. */
   updating: (() => Promise<void>) | null;
+  /** While set, the cloud takes no snapshot, for this reason. */
+  refused: Error | null;
 }
 
 export interface JournalRow {
@@ -166,8 +168,9 @@ export interface Machine {
   own: Set<string>;
   /** What each failed `syncNow` said. */
   problems: string[];
-  /** A command that changes nothing: what is on disk is sent, and the cloud's version taken, before and after it. */
-  bash(): Promise<void>;
+  /** A command that changes nothing: what is on disk is sent, and the cloud's version taken, before and after it. What the
+   * agent reads: `done`, and what the machine adds. */
+  bash(): Promise<string>;
   /** Sync now. A failure is this machine's to show, and is kept in `problems`. */
   syncNow(): Promise<void>;
   /** Discard changes: this machine's unsent ones go into a backup, and its files back to the last synced version. Null when
@@ -201,7 +204,7 @@ export async function machine(root: string, name: string, clouds: readonly Cloud
     await restoreGitIntermediateCheckpoint({ repositoryPath: path, checkpoint: cloud.current, branch: cloud.current.branch });
   }
   const first = folders[0]!;
-  const faults: Faults = { answered: null, loseAnswer: false, obtained: null, offline: false, updating: null };
+  const faults: Faults = { answered: null, loseAnswer: false, obtained: null, offline: false, updating: null, refused: null };
   const fetched: string[] = [], problems: string[] = [], own = new Set<string>();
   let attachment = RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', machineId: name, attachmentId: 'attachment', generation: 0, checkout: { kind: 'shared', branch: 'main' }, state: 'attaching', capabilities: [], updatedAt: new Date().toISOString() });
   const source = () => {
@@ -244,6 +247,7 @@ export async function machine(root: string, name: string, clouds: readonly Cloud
       publish: async () => access,
     },
     commitSnapshot: async (_local, candidate, previous, _signal, repoId) => {
+      if (faults.refused) throw faults.refused;
       const target = folders.find(folder => folder.repoId === repoId) ?? first;
       const accepted = await target.cloud.commit(candidate, previous);
       if (target.cloud.adopted.get(accepted.worktreeCommit) === candidate.worktreeCommit) own.add(accepted.worktreeCommit);
@@ -275,7 +279,7 @@ export async function machine(root: string, name: string, clouds: readonly Cloud
   return {
     name, checkout, faults, fetched, problems, own,
     folders: folders.map(folder => folder.path),
-    bash: async () => { await execute('bash', { command: 'true' }); },
+    bash: async () => { const [content] = (await execute('bash', { command: 'true' })).content; return content?.type === 'text' ? content.text : ''; },
     syncNow: async () => { try { await syncMachine({ op: 'capture' }); } catch (error) { problems.push(String(error)); } },
     // A sync follows a discard by itself; the notice's waits for it.
     discard: async () => {
