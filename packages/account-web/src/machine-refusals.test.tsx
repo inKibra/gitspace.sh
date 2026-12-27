@@ -64,6 +64,9 @@ it('says who may run checks and open a terminal: a holder, and on a machine not 
   expect(refusals('owner', ['p-maya'])).toEqual({ drive: null, terminal: [null, null, null] });
   expect(refusals('owner', []).drive).toBe('Rye menu is free: claim it to prompt');
   expect(refusals('member', ['p-maya'], 'viewer').drive).toContain('Your project role in Riverbend Bakery');
+  // Only a free workspace, and only for a role that may claim it, is there to take.
+  const free = (role: keyof typeof DEFAULT_PROJECT_ROLES, holders: string[]) => machineRefusals(directory(role), viewer, 'rye', holders).free;
+  expect([free('engineer', []), free('viewer', []), free('engineer', ['p-theo']), free('engineer', ['p-maya'])]).toEqual([true, false, false, false]);
 });
 
 let container: HTMLDivElement;

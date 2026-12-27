@@ -6,12 +6,15 @@
 // is in the conversation. Comments and answers to the workspace's questions are staged in the workspace (its staged
 // comments and answers, comments/CommentLayer.tsx and `stageAnswer`), not here: their chips show what the workspace
 // staged, and the send carries them for the workspace to add to the message; it answers the questions as it takes it.
+// In a workspace nobody holds an answer waits here instead, and is staged there once the send made the workspace the
+// sender's (`take`), so what somebody only tried on goes with nobody else's message.
 // So are the workspace notes a holder included (notes.tsx): each chip holds the holder's edit of its note, which the
 // workspace keeps as they type, and the send carries the notes and those texts for the account to add as "Note from
 // <writer>" lines. A proposed plan is not staged: its Approve plan answers at once, with the composer's draft as the
 // approval's note (`draft`).
 import { Button } from '@gitspace/ui';
 import { answerShown, answersMessage, commentExcerpt, commentsMessage, notesMessage, type IncludedNote, type SentAnswer, type SentComment, type StagedAnswer } from '@gitspace/protocol-runtime/comments';
+import { questionState } from '@gitspace/protocol-runtime';
 import { RuntimeMessageDecisionSchema, type RuntimeMessageDecision } from '@gitspace/protocol-runtime/session-controls';
 import { Annotation, CheckCircle, GitPullRequest, MessageChatCircle, MessageQuestionCircle, StickerSquare, XClose } from '@untitledui/icons';
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ComponentType, type ReactNode, type SVGProps } from 'react';
@@ -70,7 +73,7 @@ export interface ComposerStaging {
   /** Removes the chip; its block shows it as no longer staged. A comment's chip takes the comment back, an answer's
    * chip the answer, and its question's card opens again; a note's chip takes the note back. */
   unstage(key: string): void;
-  /** The workspace's staged answers to its open questions. */
+  /** The staged answers to the workspace's open questions. */
   answers: readonly StagedAnswer[];
   /** Stages an answer to the workspace's open question `questionId` for the next message, replacing one staged before. */
   stageAnswer(questionId: string, answer: SentAnswer['answer']): Promise<void>;
@@ -84,6 +87,9 @@ export interface ComposerStaging {
   /** The draft of the workspace's composer, which the composer keeps current while it is mounted (null with none). A
    * proposed plan's Approve plan reads it when pressed: its text is the approval's note. */
   draft: { current: ComposerDraft | null };
+  /** In a workspace nobody holds: makes it the sender's before their message goes, and rejects naming who holds it when
+   * somebody else was first; null anywhere else. */
+  take: (() => Promise<void>) | null;
 }
 
 const SENT: Record<StagedChip['kind'], string> = { decision: 'Decided', answer: 'Answered', review: 'Review batch', message: 'Message', comment: 'Comment', question: 'Answer', note: 'Note' };
@@ -137,8 +143,8 @@ interface Staged { chip: StagedChip; block?: StagedBlock }
 
 const ComposerStagingContext = createContext<ComposerStaging | null>(null);
 
-/** `answers`: the workspace's staged answers (the snapshot's `gitspace.comments`). */
-export function ComposerStagingProvider({ children, answers = NO_ANSWERS }: { children: ReactNode; answers?: readonly StagedAnswer[] }) {
+/** `answers`: the workspace's staged answers (the snapshot's `gitspace.comments`). `take` as in `ComposerStaging`. */
+export function ComposerStagingProvider({ children, answers = NO_ANSWERS, take = null }: { children: ReactNode; answers?: readonly StagedAnswer[]; take?: ComposerStaging['take'] }) {
   const [staged, setStaged] = useState<readonly Staged[]>([]);
   const current = useRef(staged);
   current.current = staged;
@@ -149,13 +155,19 @@ export function ComposerStagingProvider({ children, answers = NO_ANSWERS }: { ch
   const latestComments = useRef(comments);
   latestComments.current = comments;
   const remove = layer?.remove;
-  // The workspace's staged answers to the questions it has, as the send carries them.
+  // The staged answers to the questions the workspace has, as the send carries them: the workspace's, and those that wait
+  // here because nobody holds it.
   const cards = useContext(QuestionCardsContext);
   const request = cards?.request;
-  const shown = useMemo(() => answers.flatMap((answer): ShownAnswer[] => {
+  const [held, setHeld] = useState(NO_ANSWERS);
+  const waiting = useMemo(() => held.filter(({ questionId }) => cards?.questions.some((question) => question.id === questionId && questionState(question) === 'open')), [held, cards?.questions]);
+  const latestWaiting = useRef(waiting);
+  latestWaiting.current = waiting;
+  const every = useMemo(() => waiting.length ? [...answers.filter((answer) => !waiting.some(({ questionId }) => questionId === answer.questionId)), ...waiting] : answers, [answers, waiting]);
+  const shown = useMemo(() => every.flatMap((answer): ShownAnswer[] => {
     const question = cards?.questions.find((item) => item.id === answer.questionId);
     return question ? [{ prompt: question.prompt, sent: { questionId: answer.questionId, answer: answer.answer } }] : [];
-  }), [answers, cards?.questions]);
+  }), [every, cards?.questions]);
   const latestAnswers = useRef(shown);
   latestAnswers.current = shown;
   // The workspace notes the person included, with the text they send for each, as the send carries them.
@@ -180,12 +192,14 @@ export function ComposerStagingProvider({ children, answers = NO_ANSWERS }: { ch
 
   const stageAnswer = useCallback(async (questionId: string, answer: SentAnswer['answer']) => {
     if (!request) throw new Error('Answering is not available here.');
-    await request({ type: 'stageAnswer', questionId, answer });
-  }, [request]);
+    if (!take) await request({ type: 'stageAnswer', questionId, answer });
+    setHeld((current) => [...current.filter((item) => item.questionId !== questionId), ...take ? [{ questionId, answer, stagedAt: new Date().toISOString(), deviceId: null }] : []]);
+  }, [request, take]);
 
   const unstage = useCallback((key: string) => {
     if (remove && latestComments.current.some((comment) => comment.id === key)) { void remove(key); return; }
     if (takeBack && latestNotes.current.some((note) => note.noteId === key)) { void takeBack(key); return; }
+    if (latestWaiting.current.some(({ questionId }) => questionId === key)) { setHeld((held) => held.filter(({ questionId }) => questionId !== key)); return; }
     if (request && latestAnswers.current.some((answer) => answer.sent.questionId === key)) { void request({ type: 'unstageAnswer', questionId: key }); return; }
     const item = current.current.find((candidate) => candidate.chip.key === key);
     if (!item) return;
@@ -204,6 +218,7 @@ export function ComposerStagingProvider({ children, answers = NO_ANSWERS }: { ch
     if (latestNotes.current.some((note) => !note.text.trim())) throw new Error('A note in your message has no text: write it, or remove the note');
     // The workspace keeps the notes' edits before the message marks the notes sent.
     await flushEdits?.();
+    for (const { questionId, answer } of latestWaiting.current) await request?.({ type: 'stageAnswer', questionId, answer });
     const decisions = going.flatMap((item) => item.chip.kind === 'decision' ? [messageDecision(item.chip)] : []);
     await send(stagedMessage(text, going.map((item) => item.chip)), decisions, latestComments.current, latestAnswers.current, latestNotes.current);
     for (const { chip, block } of going) {
@@ -213,7 +228,8 @@ export function ComposerStagingProvider({ children, answers = NO_ANSWERS }: { ch
     }
     current.current = current.current.filter((item) => !going.includes(item));
     setStaged(current.current);
-  }, [flushEdits]);
+    setHeld(NO_ANSWERS);
+  }, [flushEdits, request]);
 
   const chips = useMemo(() => [
     ...staged.map((item) => item.chip),
@@ -224,7 +240,7 @@ export function ComposerStagingProvider({ children, answers = NO_ANSWERS }: { ch
       ...(setIncludedText ? { edit: { text: note.text, set: (text: string) => setIncludedText(note.noteId, text) } } : {}),
     })),
   ], [staged, shown, comments, notes, setIncludedText]);
-  const value = useMemo<ComposerStaging>(() => ({ chips, stage, unstage, answers, stageAnswer, message, deliver, draft }), [chips, stage, unstage, answers, stageAnswer, message, deliver]);
+  const value = useMemo<ComposerStaging>(() => ({ chips, stage, unstage, answers: every, stageAnswer, message, deliver, draft, take }), [chips, stage, unstage, every, stageAnswer, message, deliver, take]);
   return <ComposerStagingContext.Provider value={value}>{children}</ComposerStagingContext.Provider>;
 }
 

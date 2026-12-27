@@ -31,6 +31,7 @@ import { CanonicalLaunchDialog, LaunchMachineDialog, LaunchSheet } from './Launc
 import { useRuntimeLaunch } from './useRuntimeLaunch.js';
 import { LiveChatter } from './chatter/LiveChatter.js';
 import { useHandle, useHandleHolders } from './handle.js';
+import { useTakeFree } from './take-free.js';
 import { HandleRequestsMenu, HandleStrip } from './handle-requests.js';
 import { LiveNotesProvider, NoteBar, NotesStrip } from './notes.js';
 import type { ResourceRequest } from './ResourceNavigation.js';
@@ -180,11 +181,13 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
   const session = useCloudSessionControls(snapshot, conversationId);
   const value = session.result?.control;
   const tookMessage = useContext(TookMessageContext);
+  const { take, missed } = useTakeFree(snapshot.workspaceId);
   const run: typeof session.run = async (...sent) => {
+    const [{ type }] = sent, starts = type === 'prompt' || type === 'resume' || type === 'continue';
+    if (starts) await take?.();
     const result = await session.run(...sent);
     // What sets the agent going again: the Board opens the next workspace that waits.
-    const [{ type }] = sent;
-    if (type === 'prompt' || type === 'resume' || type === 'continue') tookMessage(snapshot.workspaceId);
+    if (starts) tookMessage(snapshot.workspaceId);
     return result;
   };
   const inference = useInference();
@@ -319,13 +322,18 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
     if (response.status === 'error') throw response.error;
     return response.value;
   }, [identity, conversationId]);
-  const questionCards = useMemo<QuestionCards>(() => ({ questions: snapshot.questions, request: sessionCommand,
+  const questionCards = useMemo<QuestionCards>(() => ({ questions: snapshot.questions,
+    request: async command => {
+      if (command.type === 'answerAsk' || command.type === 'dismissQuestion') await take?.();
+      return sessionCommand(command);
+    },
     answer: async (questionId, answer) => {
+      await take?.();
       const response = await rpcClient.runtime.answer({ ...identity, questionId, answer });
       if (response.status === 'error') throw response.error;
       tookMessage(identity.workspaceId);
     },
-    watch: (card, onClose) => <BrowserWatchDialog identity={identity} request={sessionCommand} target={{ source: card.source, groupId: card.groupId, targetId: card.targetId, title: card.title, url: card.url, label: card.browser }} focusInChrome={card.source === 'chrome'} takeover onClose={onClose} /> }), [snapshot.questions, sessionCommand, identity, tookMessage]);
+    watch: (card, onClose) => <BrowserWatchDialog identity={identity} request={sessionCommand} target={{ source: card.source, groupId: card.groupId, targetId: card.targetId, title: card.title, url: card.url, label: card.browser }} focusInChrome={card.source === 'chrome'} takeover onClose={onClose} /> }), [snapshot.questions, sessionCommand, identity, tookMessage, take]);
   const servicesBridge = useMemo<WorkspaceServicesBridge>(() => {
     type ListedMachine = Extract<RuntimeServiceResult, { op: 'list' }>['machines'][number];
     const flatten = (machines: readonly ListedMachine[]): WorkspaceServiceRecord[] =>
@@ -371,10 +379,11 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
   // window starts, which decides the current turn's notes.
   const commentsDocument = useMemo(() => CommentsDocumentSchema.safeParse(snapshot.documents['gitspace.comments']).data, [snapshot.documents]);
   const stagedAnswers = useMemo(() => commentsDocument?.answers ?? [], [commentsDocument]);
-  // Someone who does not hold a held workspace leaves notes in place of messages.
+  // Someone who does not hold a held workspace leaves notes in place of messages; whoever was writing a message as
+  // somebody else took it keeps what they wrote.
   const viewer = useHandle();
   const holders = useHandleHolders(identity.workspaceId);
-  const writing = viewer !== null && holders.length > 0 && !holders.includes(viewer.principalId) && scope.workspace.closedAt === null;
+  const writing = viewer !== null && !missed && holders.length > 0 && !holders.includes(viewer.principalId) && scope.workspace.closedAt === null;
   const deploymentError = deployment.state === 'failure' ? rpcErrorMessage(deployment.error, 'Read deployment status') : null;
   const relationsError = reads.relations.error !== null ? rpcErrorMessage(reads.relations.error, "Load this project's workspaces") : null;
   useToasts([
@@ -399,7 +408,7 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
     <InlineGuideContext.Provider value={inlineGuide}>
     <LiveNotesProvider projectId={inspection.project.id} workspaceId={identity.workspaceId} archived={scope.workspace.closedAt !== null} windowStart={commentsDocument?.window ?? null}>
     <CommentLayerProvider conversationId={conversationId} document={snapshot.documents['gitspace.comments']} rows={transcript.rows} generation={transcript.generation} request={sessionCommand}>
-    <ComposerStagingProvider answers={stagedAnswers}>
+    <ComposerStagingProvider answers={stagedAnswers} take={take}>
     <RequirementAcceptance.Provider value={acceptRequirement}>
     <SpeechProvider projectId={identity.projectId} workspaceId={identity.workspaceId}>
     {/* No onSend, so a closed composer, until the draft binding exists: text typed before it would be replaced by the workspace draft. A session command in flight only holds the send (sendPending); the box stays editable. */}

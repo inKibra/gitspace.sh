@@ -191,6 +191,8 @@ export function Composer({ workspace, controls, providers, skills = [], running,
   const [attachments, setAttachments] = useState<File[]>([]);
   const [showHistory, setShowHistory] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  // A message leaves the box only once the workspace nobody held is the sender's.
+  const [taking, setTaking] = useState(false);
   // Files already stored by an earlier attempt to send them, so sending again does not store them twice.
   const stored = useRef(new WeakMap<File, { url: string; hash: string }>());
   // One message sends at a time, so they reach the runtime in the order they were sent.
@@ -299,33 +301,38 @@ export function Composer({ workspace, controls, providers, skills = [], running,
   // The composer empties at once for the next message; the sent one shows in the outbox until the transcript has it.
   const submit = (draft: string, draftAttachments: File[]): boolean => {
     const text = draft.trim();
-    if ((!text && !staging?.chips.length) || !onSend || pending || recovering || inferenceUnavailable || sending) return false;
+    if ((!text && !staging?.chips.length) || !onSend || pending || recovering || inferenceUnavailable || sending || taking) return false;
     const rejection = draftAttachments.length && !artifactUpload ? 'Files can only be attached in an open workspace.'
       : draftAttachments.flatMap((file) => { const reason = uploadRejection(file); return reason ? [`${file.name}: ${reason}`] : []; })[0];
     if (rejection) { setSubmitError(rejection); return false; }
     setSubmitError(null);
     setJoined([]);
-    const outgoing = outbox.add({
-      text,
-      shown: staging ? staging.message(text) : text,
-      files: draftAttachments,
-      // A pasted share that ended is not connected.
-      tabs: (sessionCommand ? tabs : []).flatMap((link) => {
-        const chip = shareChips.get(link.text);
-        if (shareEnded(chip) !== null) return [];
-        const preview = chip?.state === 'ready' ? chip.preview : null;
-        return [{ link, host: preview?.page.site ?? 'Shared tab', browser: preview?.browser ?? null }];
-      }),
-      captures: captures.map((id) => ({ id, name: captureViews.get(id)?.capture.name ?? 'Capture' })),
-      draft: workspaceDraft?.capture(),
-    });
-    // The workspace draft empties without a save of its own: the runtime clears the sent draft once it accepts the send.
-    if (workspaceDraft && outgoing.draft) workspaceDraft.accepted(outgoing.draft);
-    else setLocalMessage('');
-    setAttachments([]);
-    setTabs([]);
-    setCaptures([]);
-    void send(outgoing);
+    const go = (): void => {
+      const outgoing = outbox.add({
+        text,
+        shown: staging ? staging.message(text) : text,
+        files: draftAttachments,
+        // A pasted share that ended is not connected.
+        tabs: (sessionCommand ? tabs : []).flatMap((link) => {
+          const chip = shareChips.get(link.text);
+          if (shareEnded(chip) !== null) return [];
+          const preview = chip?.state === 'ready' ? chip.preview : null;
+          return [{ link, host: preview?.page.site ?? 'Shared tab', browser: preview?.browser ?? null }];
+        }),
+        captures: captures.map((id) => ({ id, name: captureViews.get(id)?.capture.name ?? 'Capture' })),
+        draft: workspaceDraft?.capture(),
+      });
+      // The workspace draft empties without a save of its own: the runtime clears the sent draft once it accepts the send.
+      if (workspaceDraft && outgoing.draft) workspaceDraft.accepted(outgoing.draft);
+      else setLocalMessage('');
+      setAttachments([]);
+      setTabs([]);
+      setCaptures([]);
+      void send(outgoing);
+    };
+    if (!staging?.take) { go(); return true; }
+    setTaking(true);
+    void staging.take().then(go, (failure: unknown) => setSubmitError(rpcErrorMessage(failure, 'Send message'))).finally(() => setTaking(false));
     return true;
   };
   outbox.actions.current = {
@@ -459,7 +466,8 @@ export function Composer({ workspace, controls, providers, skills = [], running,
         <Button variant="ghost" size="icon-compact" aria-label="Remove capture" onClick={() => setCaptures((current) => current.filter((item) => item !== id))}><XClose width={14} height={14} /></Button>
       </li>;
     })}</ul> : null}
-    {staging ? <StagedChips staging={staging} disabled={pending || sending} /> : null}
+    {staging ? <StagedChips staging={staging} disabled={pending || sending || taking} /> : null}
+    {staging?.take ? <p data-take-free="" className="text-caption text-muted-foreground">Nobody holds this. Sending makes it yours.</p> : null}
     {controls && automationRuns.length ? <ul aria-label="Automation runs waiting" className="flex flex-col gap-1.5">{automationRuns.map(({ index, message: run }) => <AutomationQueueRow key={run.run ?? `followUp:${index}`} message={run} dismissing={run.run !== null && dismissing === run.run}
       onDeliver={() => runControl(controls.onPromoteQueuedMessage(index))}
       onDismiss={() => { if (run.run === null) runControl(controls.onRemoveQueuedMessage('followUp', index)); else dismissRun(run.run); }}
@@ -473,7 +481,7 @@ export function Composer({ workspace, controls, providers, skills = [], running,
       placeholder={recovering ? 'Recovering agent…' : planWaits ? 'Comments or changes…' : staging?.chips.length ? 'Say why, or add context; your choices go with it…' : `Ask the ${workspace.kind === 'project' ? 'project' : 'workspace'} agent…`}
       sendable={!!staging?.chips.length}
       disabled={!onSend || recovering || inferenceUnavailable}
-      busy={pending || sending}
+      busy={pending || sending || taking}
       files={attachments}
       onFilesChange={setAttachments}
       accept={CHAT_ATTACHMENT_ACCEPT}

@@ -402,14 +402,14 @@ it('offers attaching, detaching and settling a conflict only to whoever may, say
   const held = 'Theo holds Work: ask for the handle', minas = 'MacBook Pro is Mina’s own computer: it joins only workspaces Mina holds';
   const shown = (refusals: MachineRefusals) => act(() => root.render(<MachineRefusalsContext.Provider value={() => refusals}><Toasts><LiveEnvironment projectId="project" projectName="Bakery" workspaceName="Work" spaceId="workspace" workspace onOpenAgent={() => {}} runtimeContext={{ snapshot: snapshot([{ id: 'lab' }], ['src/a.ts']), onOpenTerminal: openTerminal }} /></Toasts></MachineRefusalsContext.Provider>));
   const disabled = (text: string) => buttons(text).map(button => button.disabled);
-  await shown({ change: held, start: () => held, letGo: () => held, drive: null, terminal: () => null });
+  await shown({ change: held, start: () => held, letGo: () => held, drive: null, free: false, terminal: () => null });
   expect([disabled('Attach machine'), disabled('Keep cloud'), disabled('Keep machine'), disabled('Sync now')]).toEqual([[true], [true], [true], [false]]);
   expect(document.querySelector('[aria-label="Machines"]')?.textContent).toContain(held);
   await chooseMenuItem('Lab actions', 'Detach');
   expect(document.body.textContent?.split(held)).toHaveLength(3);
   expect(rpc.detach).not.toHaveBeenCalled();
 
-  await shown({ change: null, start: id => id === 'mbp' ? minas : null, letGo: () => null, drive: null, terminal: () => null });
+  await shown({ change: null, start: id => id === 'mbp' ? minas : null, letGo: () => null, drive: null, free: false, terminal: () => null });
   expect([disabled('Attach machine'), disabled('Keep cloud')]).toEqual([[false], [false]]);
   await click('Attach machine');
   const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
@@ -425,7 +425,7 @@ it('turns off running checks and setup, prompting the agent and a terminal for w
   const held = 'Theo holds Work: ask for the handle', role = 'Your team role (Member) can’t manage team machines and browsers';
   const ask = vi.fn(async () => undefined);
   const shown = (refusals: MachineRefusals) => act(() => root.render(<MachineRefusalsContext.Provider value={() => refusals}><Toasts><LiveEnvironment projectId="project" projectName="Bakery" workspaceName="Work" spaceId="workspace" workspace onOpenAgent={() => {}} onAskAgent={ask} runtimeContext={{ snapshot: snapshot([{ id: 'lab' }]), onOpenTerminal: openTerminal }} /></Toasts></MachineRefusalsContext.Provider>));
-  const allowed: MachineRefusals = { change: null, start: () => null, letGo: () => null, drive: null, terminal: () => null };
+  const allowed: MachineRefusals = { change: null, start: () => null, letGo: () => null, drive: null, free: false, terminal: () => null };
   await shown({ ...allowed, drive: held, terminal: () => role });
   expect([...buttons('Run checks'), ...buttons('Run in terminal'), ...buttons('Run')].map(button => button.disabled)).toEqual([true, true, true, true]);
   expect(document.querySelector('[aria-label="Setup"]')?.textContent).toContain(held);

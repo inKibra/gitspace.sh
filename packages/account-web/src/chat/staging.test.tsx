@@ -175,3 +175,28 @@ it('shows the workspace\'s staged answer as a chip with its question; a send wit
   await act(async () => { container.querySelector<HTMLButtonElement>('button[aria-label="Remove answer uploads"]')!.click(); });
   expect(requested).toEqual([{ type: 'unstageAnswer', questionId: 'block-ask:m1:bucket' }]);
 });
+
+it('in a workspace nobody holds, keeps an answer here until Send made it the sender\'s; when somebody else was first, all of it stays and says who', async () => {
+  const steps: string[] = [];
+  const onSend = vi.fn<NonNullable<GitSpaceShellProps['onSend']>>(async (text, _behavior, _draft, _decisions, _comments, answers) => { steps.push(`prompt ${text} ${answers?.map(({ questionId }) => questionId).join()}`); });
+  const control = SessionControlSchema.parse({ sessionId: 'main', role: null, roleLabel: null, roles: [], provider: null, models: [], model: null, thinking: null, fastMode: false, planMode: false, context: null, cost: 0, todos: [], queue: { steering: [], followUp: [] }, historyAnchorId: null, history: [], goal: null, pendingAsk: null });
+  const cards: QuestionCards = {
+    questions: [{ id: 'q-merge', conversationId: 'main', kind: 'ask', prompt: 'Merge it?', choices: ['Merge', 'Not yet'], answer: null }],
+    async request(command) { steps.push(command.type); return { control }; }, async answer() { throw new Error('no answer expected'); }, watch: () => null,
+  };
+  const take = vi.fn<() => Promise<void>>().mockRejectedValueOnce(new Error('Theo holds Saturday prices: ask for the handle')).mockImplementation(async () => { steps.push('take'); });
+  await act(() => root.render(<QuestionCardsContext.Provider value={cards}><ComposerStagingProvider take={take}>
+    <Probe /><Composer workspace={verticalSliceFixture.workspace} running={false} pending={false} onSend={onSend} />
+  </ComposerStagingProvider></QuestionCardsContext.Provider>));
+  expect(container.querySelector('[data-take-free]')?.textContent).toBe('Nobody holds this. Sending makes it yours.');
+  await act(async () => { await staging?.stageAnswer('q-merge', [{ id: 'q-merge', selectedOptions: ['Merge'], customInput: null }]); });
+  await type('Before noon, please');
+  await send();
+  expect(steps).toEqual([]);
+  expect(chips()).toEqual(['Answer Merge']);
+  expect(container.querySelector('textarea')?.value).toBe('Before noon, please');
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe('Theo holds Saturday prices: ask for the handle');
+  await send();
+  expect(steps).toEqual(['take', 'stageAnswer', 'prompt Before noon, please q-merge']);
+  expect([chips(), container.querySelector('textarea')?.value]).toEqual([[], '']);
+});

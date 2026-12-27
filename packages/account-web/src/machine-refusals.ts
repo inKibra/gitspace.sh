@@ -3,7 +3,7 @@
 // they are used. The server decides; what the browser does not know (no directory yet, a machine its person does not
 // see) refuses nothing here.
 import type { AccountDirectorySnapshot } from '@gitspace/protocol/account-directory';
-import { DEFAULT_PROJECT_ROLES, driveRefusal, machinesRefusal, ownComputerText, whyAccount, type AccountRole, type ProjectRole } from '@gitspace/protocol/teams';
+import { DEFAULT_PROJECT_ROLES, driveRefusal, machinesRefusal, ownComputerText, whyAccount, whyHandle, type AccountRole, type ProjectRole } from '@gitspace/protocol/teams';
 import { createContext, useContext, useSyncExternalStore } from 'react';
 import { workspaceStatuses } from './workspace-statuses.js';
 
@@ -16,10 +16,12 @@ export interface MachineRefusals {
   letGo(machineId: string): string | null;
   /** Prompting the agent, and running checks and setup. */
   drive: string | null;
+  /** Nobody holds the workspace, and the viewer's role may claim it. */
+  free: boolean;
   /** Opening a terminal on this machine: on any but the viewer's own, for Owners and Admins. */
   terminal(machineId: string): string | null;
 }
-const ALLOWED: MachineRefusals = { change: null, start: () => null, letGo: () => null, drive: null, terminal: () => null };
+const ALLOWED: MachineRefusals = { change: null, start: () => null, letGo: () => null, drive: null, free: false, terminal: () => null };
 
 /** The viewer's role in a project as the directory sends it; undefined from a worker before roles on the directory, and
  * the server alone decides. */
@@ -41,7 +43,7 @@ export function machineRefusals(directory: Pick<AccountDirectorySnapshot, 'proje
   const change = machinesRefusal({ ...attempt, base }), drive = driveRefusal(attempt);
   const machineOf = (machineId: string) => directory.machines.find((machine) => machine.id === machineId);
   return {
-    change, drive,
+    change, drive, free: holders.length === 0 && whyHandle({ ...attempt, change: 'claim' }) === null,
     start: (machineId) => {
       const machine = machineOf(machineId);
       if (change !== null || !machine?.owner || machine.owner === viewer.principalId || holders.includes(machine.owner)) return change;
