@@ -55,7 +55,7 @@ import { claimFreeWorkspaceHandle } from './cloud-workspace-lifecycle.js';
 import { machineWorkRefusal } from './machine-access.js';
 import {
   addNote, closeOpenNotes, deleteNote, dismissNote, editNote, hasLegacyNotes, includeNote, listNotes, markNotesSent, messageNotes, migrateLegacyNotes, newestNoteTurn, readNote,
-  replyToNote, takeBackNote,
+  replyToNote, takeBackNote, type Decision,
 } from './workspace-notes.js';
 import { askReview, markReview, readReview, recordHand, type ReviewAsk, type ReviewNow } from './workspace-review.js';
 import type { ReviewDecision, WorkspaceNote } from '@gitspace/protocol/rpc-contract';
@@ -1551,7 +1551,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     return note;
   }
   /** A holder dismisses a note; the caller has checked they hold the handle, and tells its writer. */
-  async workspaceNoteDismiss(raw: unknown, input: { noteId: string; by: string }): Promise<WorkspaceNote> {
+  async workspaceNoteDismiss(raw: unknown, input: Decision): Promise<WorkspaceNote> {
     const identity = await this.notesAccess(raw, true);
     const note = dismissNote(this.ctx.storage, input);
     this.notesChanged(identity);
@@ -1559,7 +1559,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   }
   /** A holder includes a note in their next message, keeping `text` as their edit of it when given, or takes it back
    * (`include` false); the caller has checked they hold the handle. */
-  async workspaceNoteInclude(raw: unknown, input: { noteId: string; by: string; include: boolean; text?: string }): Promise<WorkspaceNote> {
+  async workspaceNoteInclude(raw: unknown, input: Decision & { include: boolean; text?: string }): Promise<WorkspaceNote> {
     const identity = await this.notesAccess(raw, true);
     const note = input.include ? includeNote(this.ctx.storage, input) : takeBackNote(this.ctx.storage, input);
     this.notesChanged(identity);

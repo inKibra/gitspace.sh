@@ -192,6 +192,19 @@ describe('workspace notes', () => {
       .toEqual({ kind: 'note.answered', actor: 'Maya', workspace: { name: 'Slot holds' }, excerpt: 'Rename the table', noteId: second.noteId });
   });
 
+  it('a note left in the message of somebody who let go is the next holder\'s to include', async () => {
+    const { projectId, spaceId } = await workspace();
+    const [maya, lead] = await Promise.all([member(projectId, 'designer', 'Maya'), member(projectId, 'lead', 'Lena')]);
+    await claim(maya, spaceId);
+    const written = await note(lead, 'workspace.notes.add', { workspaceId: spaceId, text: 'Keep the sage button' });
+    expect((await call(maya, 'workspace.notes.include', { workspaceId: spaceId, noteId: written.noteId, text: 'Keep the button' })).status).toBe(200);
+    expect((await call(lead, 'workspace.handle.takeOver', { workspaceId: spaceId })).status).toBe(200);
+    // As they wrote it, not as the holder before them changed it.
+    expect((await ok(lead, 'workspace.notes.include', { workspaceId: spaceId, noteId: written.noteId }, z.object({ note: Note, writer: z.string() }))).note)
+      .toMatchObject({ state: 'included', decidedBy: lead.principalId, includedText: null });
+    expect((await call(maya, 'workspace.notes.takeBack', { workspaceId: spaceId, noteId: written.noteId })).text).toContain('That note is not in your message');
+  });
+
   it('a Lead or Owner deletes anyone\'s note, recorded with its writer and an excerpt; no row, no deletion', async () => {
     const { projectId, spaceId } = await workspace();
     const [jules, lead, owner] = await Promise.all([member(projectId, 'viewer', 'Jules'), member(projectId, 'lead', 'Lena'), ownerBrowser()]);
