@@ -638,6 +638,7 @@ export const PROCEDURE_AUDIT = {
   'workspace.review.owners': null,
   'workspace.review.ask': rpc('phase'),
   'workspace.review.mark': approval,
+  'workspace.review.github': unrecorded('GitHub keeps the review, under the person’s own login'),
   'terminals.events': null,
   'terminals.live': null,
   'terminals.list': null,

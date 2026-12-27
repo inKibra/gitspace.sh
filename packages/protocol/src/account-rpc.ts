@@ -459,6 +459,7 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'workspace.review.owners': 'cloud',
   'workspace.review.ask': 'cloud',
   'workspace.review.mark': 'cloud',
+  'workspace.review.github': 'cloud',
   'terminals.events': 'machine',
   'terminals.live': 'machine',
   'terminals.list': 'machine',

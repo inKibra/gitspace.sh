@@ -1,6 +1,6 @@
 import { env, SELF } from 'cloudflare:test';
 import { http, HttpResponse } from 'msw';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { credentialProtocolBase64 } from '@gitspace/protocol';
 import { RuntimePullRequestThreadsArgumentsSchema } from '@gitspace/protocol-runtime/tool-arguments';
@@ -192,9 +192,12 @@ describe('pull_request_threads', () => {
     // The token stays on the server.
     expect(JSON.stringify(both)).not.toContain('token');
 
-    const { rows } = await env.AUDIT_LOG.getByName(env.ACCOUNT_ID).list({ filter: { from }, scope: { kind: 'all' }, cursor: null, limit: 100 });
-    expect(rows.filter(row => row.action === 'review-thread.answer').map(row => [row.actor, row.projectId, row.detail]).reverse()).toEqual(['replied', 'resolved', 'replied-resolved']
-      .map(did => ['p-maya', storefront, { workspace: 'receipts', pullRequest: `${STOREFRONT} #7`, did }]));
+    // The account's log gets its entries a moment later.
+    await vi.waitFor(async () => {
+      const { rows } = await env.AUDIT_LOG.getByName(env.ACCOUNT_ID).list({ filter: { from }, scope: { kind: 'all' }, cursor: null, limit: 100 });
+      expect(rows.filter(row => row.action === 'review-thread.answer').map(row => [row.actor, row.projectId, row.detail]).reverse()).toEqual(['replied', 'resolved', 'replied-resolved']
+        .map(did => ['p-maya', storefront, { workspace: 'receipts', pullRequest: `${STOREFRONT} #7`, did }]));
+    });
   });
 
   it('says the reply is there when only resolving failed', async () => {

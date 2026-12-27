@@ -23,15 +23,15 @@ export const pagedStreams: Record<string, true> = {
 // Only what a browser alone can carry out: sign-in redirects and device codes, the GitHub App's manifest and install
 // forms (their state is consumed by the browser callback) and private key upload, recording an install request the
 // browser made on GitHub, a person's GitHub sign-in, the Slack app's pasted credentials and its install redirect,
-// confirming a Slack link from an @GitSpace reply, pairing a Chrome, protected terminal bytes, and a person's sign-in
-// link, which a browser signs with its own key. Decisions the person makes are tools for a connection granted
+// confirming a Slack link from an @GitSpace reply, pairing a Chrome, protected terminal bytes, a person's review
+// on GitHub in their own name, and their sign-in link, which a browser signs with its own key. Decisions the person makes are tools for a connection granted
 // `operator.decide` (`requiresOperatorDecision`). Also a person's first steps in Settings, which lead to its pages, and
 // the two calls tabs from before `skills.library` make, which say less than it does.
 export const excluded = (path: string) => path.startsWith('providers.login.') || path.startsWith('personal.providers.login.') || [
   'mcp.composio.authorize', 'mcp.composio.reconnect', 'mcp.connections.signIn', 'terminals.live', 'runtime.browserTrust',
   'github.app.start', 'github.app.rotateKey', 'github.install.start', 'github.request.record', 'github.person.signIn', 'github.person.connect',
   'slack.credentials.set', 'slack.install', 'slack.link.preview', 'slack.link.confirm', 'settings.steps.get', 'settings.steps.set', 'skills.list', 'skills.update',
-  'people.signInLink', 'spaceApi.call',
+  'people.signInLink', 'spaceApi.call', 'workspace.review.github',
 ].includes(path);
 /** Without `operator.decide`, a session command that decides as the person is left out of the schema. */
 function agentInputSchema(path: string, schema: Record<string, unknown>, decides: boolean): Record<string, unknown> {

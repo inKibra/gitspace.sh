@@ -665,7 +665,7 @@ export function requiredAdministrativeCapability(path: string, input?: unknown):
 
 /** Procedures and session commands that decide as the person (`operator.decide`). */
 const OPERATOR_PROCEDURES: Readonly<Record<string, true>> = {
-  'runtime.answer': true, 'workspace.review.mark': true, 'inspector.requirement.setAcceptance': true,
+  'runtime.answer': true, 'workspace.review.mark': true, 'workspace.review.github': true, 'inspector.requirement.setAcceptance': true,
   'github.request.cancel': true, 'github.installation.confirm': true, 'github.installation.uninstall': true,
   'github.uninstalled.dismiss': true, 'github.removed.clear': true, 'github.person.set': true,
   'storageIncidents.resume': true, 'storageIncidents.pause': true, 'storageIncidents.inspect': true,

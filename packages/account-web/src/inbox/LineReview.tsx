@@ -1,14 +1,16 @@
 import { Button } from '@gitspace/ui';
 import { useResultQuery } from 'result-rpc/react';
 import { useState, type ReactNode } from 'react';
+import { reviewOnGitHub } from '../review-on-github.js';
 import { rpcClient } from '../rpc-client.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
 import type { LinkedPullRequest } from '../sidebar/project-graph.js';
 
 type Says = 'lgtm' | 'changes' | 'merge';
 
-/** What a holder says of their own agent's work: a message to it, sent with the second click. */
-function SayToAgent({ pull, onSay }: { pull: LinkedPullRequest | undefined; onSay(text: string): Promise<void> }) {
+/** What a holder says of their own agent's work: a message to it, sent with the second click, and their review on GitHub.
+ * That comes first, so the agent finds it there when it merges. */
+function SayToAgent({ workspaceId, pull, onSay }: { workspaceId: string; pull: LinkedPullRequest | undefined; onSay(text: string): Promise<void> }) {
   const [says, setSays] = useState<Says | null>(null), [note, setNote] = useState(''), [sending, setSending] = useState(false), [error, setError] = useState<string | null>(null), [sent, setSent] = useState<string | null>(null);
   const label = { lgtm: 'LGTM…', changes: 'Needs changes…', merge: 'Merge…' };
   const send = async (): Promise<void> => {
@@ -17,8 +19,9 @@ function SayToAgent({ pull, onSay }: { pull: LinkedPullRequest | undefined; onSa
     setError(null);
     try {
       const words = { lgtm: 'LGTM.', changes: 'This needs changes.', merge: pull ? `LGTM. Merge #${pull.number}.` : 'LGTM. Merge it.' }[says];
+      const line = pull ? await reviewOnGitHub(workspaceId, null, says === 'changes' ? 'changes' : 'lgtm', note.trim() || null) : null;
       await onSay(note.trim() ? `${words}\n\n${note.trim()}` : words);
-      setSent({ lgtm: 'Your agent has your LGTM.', changes: 'Your agent works on it.', merge: 'Your agent merges it, or says why not.' }[says]);
+      setSent([{ lgtm: 'Your agent has your LGTM.', changes: 'Your agent works on it.', merge: 'Your agent merges it, or says why not.' }[says], line].filter(Boolean).join(' '));
       setSays(null);
       setNote('');
     } catch (failure) { setError(rpcErrorMessage(failure, 'Tell the agent')); }
@@ -57,7 +60,7 @@ export function LineReview({ spaceId, generation, pull, onSay, guide, message, c
   const guided = overview.state === 'success' && Boolean(overview.value.changeGuide?.sections.length);
   const fold = (name: 'message' | 'changes', label: string) => <Button variant="ghost" size="sm" aria-expanded={open === name} onClick={() => setOpen(open === name ? null : name)}>{label}</Button>;
   return <div className="flex min-w-0 flex-col gap-5">
-    {onSay ? <SayToAgent pull={pull} onSay={onSay} /> : null}
+    {onSay ? <SayToAgent workspaceId={spaceId} pull={pull} onSay={onSay} /> : null}
     {overview.state === 'pending' ? null : guided ? guide() : message}
     <div className="flex flex-wrap items-center gap-1 border-t border-border pt-3">
       {guided ? fold('message', 'Last message') : null}

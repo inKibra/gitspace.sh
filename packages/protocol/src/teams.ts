@@ -922,6 +922,7 @@ export const PROCEDURE_POLICY = {
   'workspace.review.owners': visible,
   'workspace.review.ask': drive,
   'workspace.review.mark': visible,
+  'workspace.review.github': visible,
   // Terminals run on a ready machine already attached to the workspace (`runtimeTerminalMachine`): reading is any
   // project member's (`visible`); opening, typing into or stopping one is `terminalDrive`.
   'terminals.events': visible,

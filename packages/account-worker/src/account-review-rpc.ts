@@ -6,8 +6,10 @@ import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import type { GitSpaceRpcContext } from '@gitspace/protocol';
 import {
-  askWorkspaceReviewContract, getWorkspaceReviewContract, listWorkspaceReviewsContract, markWorkspaceReviewContract, ownersWorkspaceReviewContract, REVIEW_FILES_SHOWN, REVIEW_NOTE_MAX, sinceWorkspaceReviewContract, type WorkspaceReview,
+  askWorkspaceReviewContract, getWorkspaceReviewContract, listWorkspaceReviewsContract, markWorkspaceReviewContract, ownersWorkspaceReviewContract, REVIEW_FILES_SHOWN, REVIEW_NOTE_MAX, reviewOnGitHubContract, sinceWorkspaceReviewContract, type WorkspaceReview,
 } from '@gitspace/protocol/rpc-contract';
+import { githubRepositoryOf } from '@gitspace/protocol/github';
+import { projectRepositories } from '@gitspace/protocol/project-authority';
 import { locate, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import { readInspectorContext, type InspectorCloudContext } from './account-inspector-data.js';
 import { RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
@@ -15,6 +17,8 @@ import { accountObject } from './account-objects.js';
 import { cloudCodeOwners, cloudRepositoryDiff, cloudRepositoryStatus, cloudReviewChanges, reviewCommits, withCloudCheckout, withPinnedCloudCheckout } from './cloud-repository.js';
 import { clientLabel, DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority } from './device-authority.js';
 import type { ProjectViewer } from './project-authority.js';
+import { reviewLine } from './github-pull-review.js';
+import { acrossRelease } from './release-worker.js';
 import { projectRefusal } from './runtime-access.js';
 import { setCloudWorkspacePhase } from './cloud-workspace-lifecycle.js';
 import { phaseRefusal } from './turn-starters.js';
@@ -130,11 +134,12 @@ export function reviewCloudProcedures(env: Env, userId: string, deviceId: string
       ...now, uncommitted,
     };
   };
-  const via = async (): Promise<string | null> => {
+  const callerDevice = async () => {
     const authority = await deviceAuthority(env).current();
     if (!authority) throw new Error(DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE);
-    return clientLabel(authority.device(deviceId, Date.now()));
+    return authority.device(deviceId, Date.now());
   };
+  const via = async (): Promise<string | null> => clientLabel(await callerDevice());
   /** Refuses anybody in `people` who can't look: a bot, someone who left, someone outside the project, the asker. */
   const mayLook = async (people: readonly string[], projectId: string): Promise<void> => {
     const team = new Map((await vault.teamPeople()).map((person) => [person.principalId, person]));
@@ -195,6 +200,19 @@ export function reviewCloudProcedures(env: Env, userId: string, deviceId: string
       return ok(await view(place));
     } catch (error) { return err(error instanceof ReviewWorkspaceMissing ? errors.WorkspaceNotFound({ workspaceId: input.workspaceId }) : errors.OperationFailed({ operation: 'say what you think of it', message: message(error) })); }
   });
+  const github = server.implement(reviewOnGitHubContract).handler(async ({ input, errors }) => {
+    try {
+      // GitHub takes it as the person's own word, so nothing that acts for them may give it.
+      if ((await callerDevice())?.kind !== 'browser') throw new Error('A review on GitHub is given in a signed-in GitSpace browser');
+      const place = await located(input.workspaceId), note = input.note?.trim() || null, { version, heads } = await place.authority.review(place.identity);
+      if (input.version !== null && version?.n !== input.version) throw new Error('A newer version is out: look at what changed first');
+      const looked = input.version === null ? heads : Object.fromEntries(Object.entries(version?.repositories ?? {}).map(([repoId, { head }]) => [repoId, head]));
+      const commits = new Map(projectRepositories(place.source.project).flatMap(({ id, url }): [string, string][] => { const name = url && githubRepositoryOf(url), commit = looked[id]; return name && commit ? [[name.toLowerCase(), commit]] : []; }));
+      const linked = await acrossRelease(() => accountObject(env.PROJECT_AUTOMATIONS, `${userId}:${place.projectId}`).workspacePullRequests(place.projectId, input.workspaceId));
+      const pulls = linked.flatMap(({ repository, number }) => { const commit = commits.get(repository.toLowerCase()); return commit ? [{ repository, number, commit }] : []; });
+      return ok({ line: pulls.length ? reviewLine(input.decision, await acrossRelease(() => accountObject(env.GITHUB_APP, userId).reviewAsPerson(viewer.principalId, pulls, input.decision, note))) : null });
+    } catch (error) { return err(error instanceof ReviewWorkspaceMissing ? errors.WorkspaceNotFound({ workspaceId: input.workspaceId }) : errors.OperationFailed({ operation: 'review it on GitHub', message: message(error) })); }
+  });
   const since = server.implement(sinceWorkspaceReviewContract).handler(async ({ input, errors }) => {
     try {
       const place = await located(input.workspaceId), [stored, { team }] = await Promise.all([place.authority.review(place.identity), peopleOf(place.projectId)]), { left, before } = reviewStanding(stored, viewer.principalId, team);
@@ -224,5 +242,5 @@ export function reviewCloudProcedures(env: Env, userId: string, deviceId: string
       });
     } catch (error) { return err(error instanceof ReviewWorkspaceMissing ? errors.WorkspaceNotFound({ workspaceId: input.workspaceId }) : errors.OperationFailed({ operation: 'read who has to look', message: message(error) })); }
   });
-  return { list, get, since, owners, ask, mark };
+  return { list, get, since, owners, ask, mark, github };
 }

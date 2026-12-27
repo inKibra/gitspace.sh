@@ -13,6 +13,8 @@ import { accountAccessResponse, activeAccount } from './account-access.js';
 import { AutomationEventSchema, automationEvent, type AutomationEvent, type WatchedItem } from './automation-events.js';
 import { isBotLogin, type AutomationWatchOn, type PullRequestState } from '@gitspace/protocol/automations-contract';
 import { GitHubApiError, base64url, githubRequest } from './github-api.js';
+import type { ReviewDecision } from '@gitspace/protocol/rpc-contract';
+import { reviewPull, type PullReviewOutcome, type ReviewedPull } from './github-pull-review.js';
 import { answerReviewThread, readReviewThreads, type PullRequestThreads, type ReviewThreadAnswer, type ReviewThreadRequest } from './github-review-threads.js';
 import { completeGuideReaderSignIn } from './guide-shares.js';
 import { completeServiceGitHubSignIn } from './service-shares.js';
@@ -933,6 +935,14 @@ export class GitHubAppDO extends BudgetedDurableObject {
       if (files.length < REPOSITORY_PAGE_SIZE) break;
     }
     return paths;
+  }
+
+  /** Reviews pull requests on GitHub as `principalId`, with a token they connected; null when they connected none. The
+   * caller has checked whose pull requests they are. */
+  async reviewAsPerson(principalId: string, pulls: readonly ReviewedPull[], decision: ReviewDecision, note: string | null): Promise<PullReviewOutcome[] | null> {
+    const clientId = this.app()?.client_id ?? null;
+    const tokens = await acrossRelease(() => accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).openGitHubPersonTokens(principalId, clientId));
+    return tokens.length ? Promise.all(pulls.map(pull => reviewPull(tokens, pull, decision, note))) : null;
   }
 
   /** An open pull request's review threads. The caller has checked whose pull request it is, here and below. */
