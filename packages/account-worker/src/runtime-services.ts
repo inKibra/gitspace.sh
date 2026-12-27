@@ -1,4 +1,5 @@
-import { accountObject, principalObject, spaceContextName } from './account-objects.js';
+import { accountObject, principalObject } from './account-objects.js';
+import { spaceContext } from './space-context-move.js';
 import { attributedPrincipals } from './device-authority.js';
 import { imageReference } from '@gitspace/protocol-runtime/image-reference';
 import { z } from 'zod';
@@ -1859,7 +1860,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       // A main conversation's Goal, Workflow and Rubric, said again whenever one of them changes.
       if (!(await options.runtime().browserConversation(input.conversationId)).root) return [];
       const owned = { projectId: identity.projectId, spaceId: identity.workspaceId };
-      const context = accountObject(env.SPACE_CONTEXT, spaceContextName(env, env.ACCOUNT_ID, identity.projectId, identity.workspaceId));
+      const context = spaceContext(env, env.ACCOUNT_ID, identity.projectId, identity.workspaceId);
       const [goal, workflow, rubric] = await Promise.all([context.getGoal(owned), context.getWorkflow(owned), context.getRubric(owned)]);
       const text = `Current canonical workspace instructions. These replace prior Goal, Workflow, and Rubric instructions. Follow the latest requirements and gates unless the user tells you otherwise.\n${JSON.stringify({ goal, workflow, rubric })}`;
       return [{ key: 'canonical', version: await sha256Hex(text), text }];
