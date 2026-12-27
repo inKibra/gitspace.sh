@@ -56,12 +56,14 @@ const GitPersonSchema = z.string().regex(/^(device|principal):.{1,256}$/u);
 
 // Git runs `<helper> <grant> get|store|erase`. Only `get` answers; nothing is stored, so `store` and `erase` do nothing.
 // The checkout's `useHttpPath` makes git name the repository path, which a command's grant asks for. A refusal's
-// reason goes to git's stderr and `quit` stops git there, before it tries a prompt.
+// reason goes to git's stderr and `quit` stops git there, before it tries a prompt. It asks from its own folder: `curl`
+// takes no socket path over 107 characters, and a home folder can be long.
 const SCRIPT = `#!/bin/sh
 [ "$2" = get ] || exit 0
 path=
 while IFS= read -r line; do [ -n "$line" ] || break; case $line in path=*) path=\${line#path=};; esac; done
-answer=$(curl --silent --show-error --get --data-urlencode "path=$path" --data-urlencode "person=\${${GIT_PERSON_ENV}:-}" --header "@\${0%/*}/authorization" --unix-socket "\${0%/*}/gateway.sock" --write-out ' %{http_code}' "http://localhost/github/$1") || exit 1
+cd "\${0%/*}" || exit 1
+answer=$(curl --silent --show-error --get --data-urlencode "path=$path" --data-urlencode "person=\${${GIT_PERSON_ENV}:-}" --header @authorization --unix-socket gateway.sock --write-out ' %{http_code}' "http://localhost/github/$1") || exit 1
 status=\${answer##* }
 answer=\${answer% *}
 if [ "$status" != 200 ]; then

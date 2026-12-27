@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { checkCommandSandbox, describeSandboxCheck } from '@gitspace/supervisor';
+import { checkCommandSandbox, describeSandboxCheck, socketRoomRefusal } from '@gitspace/supervisor';
 import { DEFAULT_SERVICE_DOMAIN, serviceDomainOfRelayUrl } from '@gitspace/protocol-environment/domains';
 import { chmod, mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { closeSync, existsSync, openSync, statSync } from 'node:fs';
@@ -180,6 +180,8 @@ function requireSystemTools(): void {
   if (missing.length) throw new Error(`Install Git and the OpenSSH client before linking this machine. Missing: ${missing.join(', ')}. Bun is included by GitSpace.`);
   const lfs = gitLfsStatus();
   if (lfs) throw new Error(lfs);
+  const sockets = socketRoomRefusal(ENVIRONMENT_ROOT);
+  if (sockets) throw new Error(sockets);
 }
 async function startMachine(): Promise<void> {
   const config = await requireConfig();

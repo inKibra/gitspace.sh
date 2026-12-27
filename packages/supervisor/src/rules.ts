@@ -15,4 +15,4 @@ export const TIGHTENED: readonly string[] = [
 ];
 
 /** Names the rules as they are now: the digest of what they are made of, which that test computes. */
-export const RULES_BUILD = '64e6a2297a31a693';
+export const RULES_BUILD = 'adda7f973b63a1fb';

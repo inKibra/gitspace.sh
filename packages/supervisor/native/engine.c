@@ -238,7 +238,7 @@ static void serve_ports(void) {
       unsigned long wants = strtoul(port + 13, NULL, 10);
       snprintf(number, sizeof number, "%lu%s", wants, datagrams ? "d" : "");
       for (id = 1; id < 4096 && held[id]; id++) { }
-      int outside = unix_socket("/run/gitspace-ports.sock", &place);
+      int beside, outside = unix_socket("/run/gitspace-ports.sock", &place, &beside);
       ssize_t size = -1;
       if (id == 4096) strcpy(said, "too many ports");
       else if (!connect(outside, (struct sockaddr *)&place, sizeof place) && send(outside, number, strlen(number), MSG_NOSIGNAL) > 0) size = recv(outside, said, sizeof said - 1, 0);

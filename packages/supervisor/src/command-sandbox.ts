@@ -360,8 +360,20 @@ export class CommandSandbox {
       // Pulumi takes the home from the account's record, which only a private file view can change (`passwd`).
       ...this.options.measured.namespaces ? {} : { PULUMI_HOME: join(home, '.pulumi') },
       ...containers === undefined ? {} : { PATH: [containers === 'setup' ? join(handoff, 'no-docker') : containers.client, process.env.PATH ?? '/usr/bin:/bin'].join(':') },
-      ...typeof containers === 'object' ? { DOCKER_HOST: `unix://${join(containers.socket, 'docker.sock')}` } : {},
+      ...typeof containers === 'object' ? { DOCKER_HOST: await this.dockerHost(containers.socket, temporary) } : {},
     };
+  }
+
+  /** Where Docker's programs find the socket in `folder`. They take no path over 107 characters, and a home folder can be
+   * long: a longer one gets a link in the workspace's temporary folder, which is its `/tmp`. */
+  private async dockerHost(folder: string, temporary: string): Promise<string> {
+    const socket = join(folder, 'docker.sock'), name = '.gitspace-docker.sock', files = new ContainedFiles(temporary);
+    if (Buffer.byteLength(socket) <= 107) return `unix://${socket}`;
+    if (await files.readLink(name).catch(() => null) !== socket) {
+      await files.remove(name).catch(() => undefined);
+      await files.makeLink(name, socket);
+    }
+    return `unix:///tmp/${name}`;
   }
 
   /** Makes the workspace's private folders, and links the shared tools into its home. */

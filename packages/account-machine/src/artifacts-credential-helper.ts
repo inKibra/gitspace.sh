@@ -11,7 +11,8 @@ const LEASE_RENEWAL_MS = 60_000;
 /** Checkouts only ever read from Artifacts. */
 const SCOPE = 'read';
 
-const SCRIPT = '#!/bin/sh\ncase "$1" in get) method=GET ;; erase) method=DELETE ;; *) exit 0 ;; esac\nwhile IFS= read -r line; do [ -n "$line" ] || break; done\ntoken=$(curl --fail --silent --show-error --request "$method" --header "@${0%/*}/authorization" --unix-socket "${0%/*}/gateway.sock" "http://localhost/artifacts/$GITSPACE_ARTIFACTS_GRANT") || exit 1\n[ "$method" = GET ] || exit 0\nprintf "username=x\\npassword=%s\\n\\n" "$token"\n';
+// From its own folder: `curl` takes no socket path over 107 characters, and a home folder can be long.
+const SCRIPT = '#!/bin/sh\ncase "$1" in get) method=GET ;; erase) method=DELETE ;; *) exit 0 ;; esac\nwhile IFS= read -r line; do [ -n "$line" ] || break; done\ncd "${0%/*}" || exit 1\ntoken=$(curl --fail --silent --show-error --request "$method" --header @authorization --unix-socket gateway.sock "http://localhost/artifacts/$GITSPACE_ARTIFACTS_GRANT") || exit 1\n[ "$method" = GET ] || exit 0\nprintf "username=x\\npassword=%s\\n\\n" "$token"\n';
 
 /** Artifacts credentials on each workspace's gateway, for its own repositories alone. A cloud lease is reused, in
  * memory, until a minute before it expires (each lease wakes the workspace in the cloud); git's `erase`, sent when the

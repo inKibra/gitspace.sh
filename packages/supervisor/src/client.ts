@@ -5,6 +5,7 @@ import { resolve, join } from 'node:path';
 import { BrokerReplySchema, DAEMON_BROKER_WORKER_ARG, ProcessIdentitySchema, SHUTDOWN_DEADLINE_MS, SupervisorRequestError, type DaemonRequest, type DaemonResponse } from './protocol.js';
 import { getDaemonRuntimeDir, processIdentity, sameProcess, signalIdentity, supervisorHome } from './process-identity.js';
 import { createHash, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { link, mkdir, open, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { z } from 'zod';
 import { BoundaryStrengthSchema, CommandSandboxRefusal, commandSandbox } from './command-sandbox.js';
@@ -115,7 +116,8 @@ export class DaemonBrokerClient {
       this.token ??= await readFile(join(this.runtimeDir, BROKER_TOKEN), 'utf8').catch(() => undefined);
       if (!socket.destroyed) socket.write(JSON.stringify({ ...request, token: this.token }) + '\n');
     });
-    socket.on('error', error => result.reject(error));
+    // Bun names a folder that isn't there yet `EINVAL` where the path is too long for a socket's address.
+    socket.on('error', error => result.reject('code' in error && error.code === 'EINVAL' && !existsSync(this.runtimeDir) ? Object.assign(new Error(`No supervisor runs in ${this.runtimeDir}`, { cause: error }), { code: 'ENOENT' }) : error));
     socket.on('close', () => { signal?.removeEventListener('abort', abort); result.reject(Object.assign(new Error('Supervisor connection closed before a response'), { code: 'ECONNRESET' })); });
     socket.on('data', (data: string) => {
       const newline = data.indexOf('\n');

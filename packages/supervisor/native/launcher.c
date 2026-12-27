@@ -1262,10 +1262,22 @@ static int run_program(const struct program *program, void (*enter)(void)) {
 // rules of its own, ended with everything it started, and with the folders that request names besides. Whoever can open
 // the socket is trusted, so it lies outside every boundary.
 
-static int unix_socket(const char *path, struct sockaddr_un *address) {
+/** Makes a socket for the file `path` and its address. An address holds 107 characters, and a person's home folder can
+ * be longer than what is left of them: a longer path is named by its folder, which `folder` then holds open. */
+static int unix_socket(const char *path, struct sockaddr_un *address, int *folder) {
   *address = (struct sockaddr_un){ .sun_family = AF_UNIX };
-  if (strlen(path) >= sizeof address->sun_path) { errno = 0; die("socket path %s is too long", path); }
-  strcpy(address->sun_path, path);
+  *folder = -1;
+  if (strlen(path) < sizeof address->sun_path) strcpy(address->sun_path, path);
+  else {
+    const char *name = strrchr(path, '/');
+    char parent[4096];
+    if (!name || name == path || (size_t)(name - path) >= sizeof parent || strlen(name) > 64) { errno = ENAMETOOLONG; die("%s", path); }
+    memcpy(parent, path, (size_t)(name - path));
+    parent[name - path] = 0;
+    *folder = open(parent, O_PATH | O_DIRECTORY | O_CLOEXEC);
+    if (*folder < 0) die("%s", parent);
+    snprintf(address->sun_path, sizeof address->sun_path, "/proc/self/fd/%d%s", *folder, name);
+  }
   int made = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
   if (made < 0) die("socket");
   return made;
@@ -1273,9 +1285,10 @@ static int unix_socket(const char *path, struct sockaddr_un *address) {
 
 static int listen_at(const char *path) {
   struct sockaddr_un address;
-  int server = unix_socket(path, &address);
+  int folder, server = unix_socket(path, &address, &folder);
   unlink(path);
   if (bind(server, (struct sockaddr *)&address, sizeof address) || chmod(path, 0600) || listen(server, 511)) die("%s", path);
+  if (folder >= 0) close(folder);
   return server;
 }
 
@@ -1318,8 +1331,10 @@ static int join_boundary(int argc, char **argv) {
   head.size = (uint32_t)size;
 
   struct sockaddr_un address;
-  joined = unix_socket(argv[2], &address);
+  int folder;
+  joined = unix_socket(argv[2], &address, &folder);
   if (connect(joined, (struct sockaddr *)&address, sizeof address)) die("reaching the boundary at %s", argv[2]);
+  if (folder >= 0) close(folder);
   int streams[3] = { 0, 1, 2 };
   char control[CMSG_SPACE(sizeof streams)] = { 0 };
   struct iovec data = { &head, sizeof head };

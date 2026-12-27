@@ -83,9 +83,9 @@ export function attachment(projectId: string, workspaceId: string, rootPath: str
 }
 
 /** `storefront` is the workspace commands try to leave; `secret` is a file of `ledger`, a workspace of another project.
- * `engines`: the projects' container engines, for a test of those. */
-export function boundaryFixture(name: string, applied: Applied, engines?: Pick<ContainerEngines, 'of' | 'open'>) {
-  const root = join(base, name.replace(/\B\w|\s/gu, ''));
+ * `engines`: the projects' container engines, for a test of those. `home`: a folder all of it lies in besides. */
+export function boundaryFixture(name: string, applied: Applied, engines?: Pick<ContainerEngines, 'of' | 'open'>, home = '') {
+  const root = join(base, name.replace(/\B\w|\s/gu, ''), home);
   const state = join(root, 'state');
   const storefront = attachment('riverbend-bakery', 'storefront', join(root, 'spaces/riverbend-bakery/storefront'));
   const ledger = attachment('crumb-co', 'ledger', join(root, 'spaces/crumb-co/ledger'));
