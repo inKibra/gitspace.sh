@@ -22,7 +22,7 @@ const possible = process.platform === 'linux' && process.getuid?.() !== 0 && san
 test.skipIf(!required)('this computer can give projects a Docker of their own', () => { expect({ possible, system }).toMatchObject({ possible: true }); });
 
 const ALPINE = 'alpine:3.22', REDIS = 'redis:7-alpine';
-const MINUTES = 60_000;
+const MINUTES = 60_000, WEEK = 7 * 24 * 60 * MINUTES;
 
 afterAll(removeBoundaryFixtures);
 
@@ -62,8 +62,10 @@ describe.skipIf(!possible || !required)('a project’s container engine', () => 
   const fixture = boundaryFixture('containers', measured, { of: projectId => engines.of(projectId), open: projectId => engines.open(projectId) });
   const { storefront, ledger, state, sandbox, secret, checkouts, bash } = fixture;
   const kitchen = attachment('riverbend-bakery', 'kitchen', join(fixture.root, 'spaces/riverbend-bakery/kitchen'));
+  const clock = { ahead: 0 };
+  const trash = (folder: string) => new ContainedFiles(dirname(folder)).remove(folder);
   const make = () => new ContainerEngines({
-    environmentRoot: state, sandbox: () => sandbox, idleSeconds: idle.seconds, programs: async () => ({ programs: await programs, older: false }),
+    environmentRoot: state, sandbox: () => sandbox, idleSeconds: idle.seconds, programs: async () => ({ programs: await programs, older: false }), now: () => Date.now() + clock.ahead,
     checkouts: () => checkouts.map(({ attachment: { projectId, state: at }, rootPath }) => ({ projectId, rootPath, open: at !== 'detached' })),
   });
 
@@ -98,8 +100,8 @@ describe.skipIf(!possible || !required)('a project’s container engine', () => 
   }, 10 * MINUTES);
   afterAll(async () => {
     for (const local of checkouts) local.attachment.state = 'detached';
-    await engines.settle();
-    for (const project of ['riverbend-bakery', 'crumb-co']) await engines.remove(project, folder => new ContainedFiles(dirname(folder)).remove(folder));
+    await engines.settle(trash);
+    for (const project of ['riverbend-bakery', 'crumb-co']) await engines.remove(project, trash);
     await fixture.close();
   }, 5 * MINUTES);
 
@@ -206,7 +208,7 @@ describe.skipIf(!possible || !required)('a project’s container engine', () => 
     expect((await run(['docker', 'run', '--rm', '-p', `${port}:6379`, REDIS, 'true'], ledger)).output).toContain(`port ${port} of this computer: address already in use`);
     // Closed here: the containers end. Open again: the volume is as it was.
     for (const local of checkouts) if (local !== ledger) local.attachment.state = 'detached';
-    await engines.settle();
+    await engines.settle(trash);
     expect(await ask('GET bread')).toBe('');
     for (const local of checkouts) local.attachment.state = 'ready';
     engines = make();
@@ -276,15 +278,45 @@ describe.skipIf(!possible || !required)('a project’s container engine', () => 
     await rm(join(storefront.rootPath, 'finish'));
   }, 8 * MINUTES);
 
-  test('a checkout that goes takes its Compose containers and volumes along, and files of a container’s users can be deleted', async () => {
+  test('a checkout that goes stops its Compose containers, and one that comes back finds its volumes; a week later they go', async () => {
+    const compose = join(storefront.rootPath, 'docker-compose.yml');
+    await writeFile(compose, (await readFile(compose, 'utf8')).replace('    image:', '    restart: always\n    image:'));
+    expect(await docker('compose', 'up', '-d')).toMatchObject({ code: 0 });
+    expect((await docker('compose', 'exec', '-T', 'basket', 'redis-cli', 'set', 'rolls', '12')).output).toContain('OK');
     await docker('run', '--rm', '-v', `${storefront.rootPath}:/app`, ALPINE, 'sh', '-c', 'mkdir -m 700 /app/data; touch /app/data/rows; chown -R 999 /app/data');
     expect(await rm(join(storefront.rootPath, 'data'), { recursive: true }).then(() => 'gone', () => 'refused')).toBe('refused');
-    expect((await docker('volume', 'ls', '-q')).output).toContain('basketdata');
-    await engines.leave('riverbend-bakery', storefront.rootPath);
-    expect((await docker('ps', '-aq')).output).toBe('');
-    expect((await docker('volume', 'ls', '-q')).output).not.toContain('basketdata');
-    await rm(join(storefront.rootPath, 'data'), { recursive: true });
-  }, 5 * MINUTES);
+    if (!checkouts.includes(kitchen)) checkouts.push(kitchen);
+    const inKitchen = async (...argv: string[]) => (await run(['docker', ...argv], kitchen)).output;
+    const goes = async () => {
+      storefront.attachment.state = 'detached';
+      await engines.settle(trash);
+      await engines.leave('riverbend-bakery', storefront.rootPath);
+      checkouts.splice(checkouts.indexOf(storefront), 1);
+    };
+    const back = () => { storefront.attachment.state = 'ready'; checkouts.unshift(storefront); };
+    try {
+      await goes();
+      await rm(join(storefront.rootPath, 'data'), { recursive: true });
+      // Another workspace of the project starts the engine again: what restarts by itself stays stopped.
+      await engines.renew('riverbend-bakery');
+      expect(await inKitchen('ps', '-q')).toBe('');
+      expect(await inKitchen('volume', 'ls', '-q')).toContain('basketdata');
+      back();
+      expect(await docker('compose', 'up', '-d')).toMatchObject({ code: 0 });
+      expect((await docker('compose', 'exec', '-T', 'basket', 'redis-cli', 'get', 'rolls')).output).toContain('12');
+      // Here again after the week, it keeps them.
+      clock.ahead += WEEK;
+      await engines.settle(trash);
+      expect(await inKitchen('volume', 'ls', '-q')).toContain('basketdata');
+      await goes();
+      await engines.settle(trash);
+      expect(await inKitchen('volume', 'ls', '-q')).toContain('basketdata');
+      clock.ahead += WEEK;
+      await engines.settle(trash);
+      expect(await inKitchen('ps', '-aq')).toBe('');
+      expect(await inKitchen('volume', 'ls', '-q')).not.toContain('basketdata');
+    } finally { if (!checkouts.includes(storefront)) back(); }
+  }, 8 * MINUTES);
 
   test('one project’s containers leave the others what every command starts with, and Docker’s programs to open', async () => {
     const { engine, client } = await programs, marker = join(storefront.rootPath, 'holding');
@@ -306,7 +338,7 @@ describe.skipIf(!possible || !required)('a project’s container engine', () => 
   test.skipIf(process.env.GITSPACE_MAY_FILL_DISK !== '1').each(['its checkout', 'a volume, as another user'])('a project that fills the disk in %s loses its engine and is told; another’s go on', async place => {
     // A new engine for the project, which has not been told yet.
     for (const local of checkouts) if (local !== ledger) local.attachment.state = 'detached';
-    await engines.settle();
+    await engines.settle(trash);
     for (const local of checkouts) local.attachment.state = 'ready';
     await engines.start('riverbend-bakery');
     expect(await run(['docker', 'run', '-d', '--name', 'register', REDIS], ledger)).toMatchObject({ code: 0 });
@@ -333,7 +365,7 @@ describe.skipIf(!possible || !required)('a project’s container engine', () => 
   test('an engine nothing uses ends by itself, one with a container doesn’t, and a request starts it again', async () => {
     const folder = await engineFolder('crumb-co');
     for (const local of checkouts) if (local === ledger) local.attachment.state = 'detached';
-    await engines.settle();
+    await engines.settle(trash);
     ledger.attachment.state = 'ready';
     idle.seconds = 5;
     engines = make();
@@ -351,11 +383,61 @@ describe.skipIf(!possible || !required)('a project’s container engine', () => 
     expect(await running()).toBe(true);
   }, 6 * MINUTES);
 
-  test('a project’s last checkout takes all its engine kept along, and nothing of another’s', async () => {
-    const folder = await engineFolder('crumb-co');
-    // Its volumes hold files of Redis's own user.
-    await engines.remove('crumb-co', path => new ContainedFiles(dirname(path)).remove(path));
-    expect(existsSync(folder)).toBe(false);
-    expect((await docker('images', '-q')).output).not.toBe('');
-  }, 3 * MINUTES);
+  test('two workspaces whose Compose files have one name share its volumes, also what an archived one left, which stay while the other has them', async () => {
+    // Docker keeps the real time of a container's start.
+    clock.ahead = 0;
+    const shop = `name: till\nservices:\n  till:\n    image: ${REDIS}\n    volumes: ["coins:/data"]\nvolumes:\n  coins:\n`;
+    for (const { rootPath } of [storefront, kitchen]) { await mkdir(join(rootPath, 'till'), { recursive: true }); await writeFile(join(rootPath, 'till/compose.yml'), shop); }
+    const till = (local: typeof kitchen, ...argv: string[]) => run(['docker', 'compose', '-f', join(local.rootPath, 'till/compose.yml'), ...argv], local);
+    expect(await till(storefront, 'up', '-d')).toMatchObject({ code: 0 });
+    expect((await till(storefront, 'exec', '-T', 'till', 'redis-cli', 'set', 'cents', '50')).output).toContain('OK');
+    await engines.leave('riverbend-bakery', storefront.rootPath);
+    checkouts.splice(checkouts.indexOf(storefront), 1);
+    try {
+      expect(await till(kitchen, 'up', '-d')).toMatchObject({ code: 0 });
+      expect((await till(kitchen, 'exec', '-T', 'till', 'redis-cli', 'get', 'cents')).output).toContain('50');
+      // Not running just then, it is the other workspace's all the same.
+      await till(kitchen, 'stop');
+      clock.ahead += WEEK;
+      await engines.settle(trash);
+      expect(await till(kitchen, 'up', '-d')).toMatchObject({ code: 0 });
+      expect((await till(kitchen, 'exec', '-T', 'till', 'redis-cli', 'get', 'cents')).output).toContain('50');
+    } finally { checkouts.unshift(storefront); await till(kitchen, 'down', '-v'); }
+  }, 5 * MINUTES);
+
+  test('a project’s last checkout finds all its containers kept when it comes back, and a week without one takes it along, and nothing of another’s', async () => {
+    const folder = await engineFolder('crumb-co'), inLedger = (...argv: string[]) => run(['docker', 'compose', ...argv], ledger);
+    await writeFile(join(ledger.rootPath, 'compose.yml'), `services:\n  books:\n    image: ${REDIS}\n    volumes: ["pages:/data"]\nvolumes:\n  pages:\n`);
+    expect(await inLedger('up', '-d')).toMatchObject({ code: 0 });
+    expect((await inLedger('exec', '-T', 'books', 'redis-cli', 'set', 'page', '9')).output).toContain('OK');
+    const goes = async () => {
+      ledger.attachment.state = 'detached';
+      await engines.settle(trash);
+      await engines.leave('crumb-co', ledger.rootPath);
+      checkouts.splice(checkouts.indexOf(ledger), 1);
+      await engines.settle(trash);
+    };
+    const back = () => { ledger.attachment.state = 'ready'; checkouts.push(ledger); };
+    try {
+      await goes();
+      // GitSpace is started anew meanwhile; the week began when the checkout left.
+      clock.ahead += WEEK / 2;
+      engines = make();
+      await engines.look();
+      await engines.settle(trash);
+      back();
+      expect(await inLedger('up', '-d', '--pull', 'never')).toMatchObject({ code: 0 });
+      expect((await inLedger('exec', '-T', 'books', 'redis-cli', 'get', 'page')).output).toContain('9');
+      await goes();
+      clock.ahead += WEEK / 2;
+      engines = make();
+      await engines.look();
+      await engines.settle(trash);
+      expect(existsSync(folder)).toBe(true);
+      clock.ahead += WEEK / 2;
+      await engines.settle(trash);
+      expect(existsSync(folder)).toBe(false);
+      expect((await docker('images', '-q')).output).not.toBe('');
+    } finally { if (!checkouts.includes(ledger)) back(); }
+  }, 5 * MINUTES);
 });

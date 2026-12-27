@@ -223,7 +223,11 @@ After that `docker`, `docker compose` and `docker build` work in every workspace
 - **Limits on memory and CPU** (`--memory`, `--cpus`) have no effect.
 - **Privileged containers** (`--privileged`) work, and reach no more than the project's other containers. A tool that needs a sandbox of its own runs in one without [the setting for it](#programs-that-need-a-sandbox-of-their-own).
 
-An engine starts with the first request, in about a second, and uses about 120 MB of memory. It ends 15 minutes after the last request unless a container runs, and when the project's last open workspace on the machine closes. Images and volumes stay, and containers start again by `docker compose up` or `docker start`. When a workspace is archived, the containers and volumes Compose made from its checkout go with it. When the project's last checkout leaves the machine, so does everything its Docker kept there.
+An engine starts with the first request, in about a second, and uses about 120 MB of memory. It ends 15 minutes after the last request unless a container runs, and when the project's last open workspace on the machine closes. Images and volumes stay, and containers start again by `docker compose up` or `docker start`.
+
+When a workspace is archived or deleted, the containers Compose made from its checkout stop. They and their volumes stay on the machine for seven days: undo the archive or restore the workspace there by then, run `docker compose up`, and its database is as it was. After that they are deleted. Seven days after the project's last checkout left the machine, everything its Docker kept there is deleted. To free the room earlier, delete them from another workspace of the project with `docker rm` and `docker volume rm`.
+
+Compose names what it makes after the folder of its file, or after the file's `name:`. Two workspaces of a project whose files have the same name there share containers and volumes, as two copies of a repository do on any computer. That includes what an archived workspace left. Set `COMPOSE_PROJECT_NAME` in a workspace that should have its own.
 
 Containers outlive an update of GitSpace. `gitspace machine stop` leaves those that run running, too: stop them first with `docker compose down` or `docker stop`.
 

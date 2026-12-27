@@ -71,8 +71,9 @@ describe.skipIf(!possible || process.env.GITSPACE_REQUIRE_CONTAINERS !== '1')('a
   }, 600_000);
   afterAll(async () => {
     for (const local of checkouts) local.attachment.state = 'detached';
-    await engines.settle();
-    await engines.remove('riverbend-bakery', folder => new ContainedFiles(dirname(folder)).remove(folder));
+    const trash = (folder: string) => new ContainedFiles(dirname(folder)).remove(folder);
+    await engines.settle(trash);
+    await engines.remove('riverbend-bakery', trash);
     await close();
   }, 300_000);
 

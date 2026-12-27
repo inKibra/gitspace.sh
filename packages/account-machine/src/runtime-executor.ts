@@ -115,8 +115,9 @@ export async function createMachineExecutor(options: {
   prepareAttachment(local: LocalAttachment, signal: AbortSignal, progress: (step: RuntimeCacheObservation['setup'][number]) => Promise<void>): Promise<void>;
   /** Gives each workspace's own home folder its start: a copy of its project's (`project-home.ts`). */
   homes?: Pick<ProjectHomes, 'open' | 'keep'>;
-  /** Each project's container engine: ended when none of its workspaces is open here, deleted with its last checkout. */
-  engines?: Pick<ContainerEngines, 'settle' | 'leave' | 'remove'>;
+  /** Each project's container engine: ended when none of its workspaces is open here. What a checkout's containers kept
+   * is deleted some time after the checkout. */
+  engines?: Pick<ContainerEngines, 'settle' | 'leave'>;
   /** Called each time the cloud takes an attached checkout as ready, never waited for. */
   attached?(local: LocalAttachment): void;
   /** The commits of a branch's history (`head`) the cloud lacks (`runtime.history.missing`). */
@@ -1086,9 +1087,11 @@ export async function createMachineExecutor(options: {
   const clearMaterializeFailure = (attachment: RuntimeAttachment) => {
     if (journal.attachment(attachment.attachmentId)?.attachment.failure?.operation === 'materialize') clearFailure(attachment);
   };
-  /** Ends container engines of projects with nothing open here any more. */
+  /** Ends container engines of projects with nothing open here any more, and deletes what checkouts gone for long had. */
   const settleEngines = async (): Promise<void> => {
-    if (!stopping.signal.aborted) await options.engines?.settle().catch((error: unknown) => console.error('[gitspace-containers]', message(error)));
+    if (stopping.signal.aborted) return;
+    await options.engines?.settle(async (folder, projectId) => { await moveToTrash(folder, checkoutTrashRoots, projectId); trashReaper.kick(); })
+      .catch((error: unknown) => console.error('[gitspace-containers]', message(error)));
   };
   /** Stops sync and commands for an attachment the cloud released. The checkout stays on disk until its workspace is
    * archived or deleted (`retireCheckouts`). */
@@ -1231,7 +1234,6 @@ export async function createMachineExecutor(options: {
         // The project's last checkout here is gone: nothing borrows from its object stores any more.
         const last = await rmdir(dirname(root)).then(() => true, () => false);
         if (last) await moveToTrash(objectStoresPath(spacesRoot, item.projectId), checkoutTrashRoots, item.projectId).catch(() => null);
-        if (last) await options.engines?.remove(item.projectId, folder => moveToTrash(folder, checkoutTrashRoots, item.projectId));
         if (tmpDir !== null) await moveToTrash(tmpDir, [tmpTrashRoot], item.workspaceId).catch(() => null);
         const own = commandSandbox()?.privateFolder(item.workspaceId);
         if (own !== undefined) await moveToTrash(own, checkoutTrashRoots, item.workspaceId).catch(() => null);

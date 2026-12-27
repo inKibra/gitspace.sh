@@ -27,6 +27,12 @@ const RETRY_MS = 30 * 60_000;
 /** How long commands that lost the engine are told that it was started again. */
 const RENEWED_MS = 5 * 60_000;
 
+/** How long the containers and volumes of a checkout that left stay for it. */
+const KEPT_MS = 7 * 24 * 60 * 60_000;
+/** In an engine's folder: the checkouts that left, each with when. */
+const LEFT = 'left.json';
+const LeftSchema = z.record(z.string(), z.number());
+
 /** `strength`: the rules it was started by; absent from a release that kept none. */
 const EngineSchema = z.object({ projectId: z.string().min(1), digest: z.string(), programs: z.string(), strength: BoundaryStrengthSchema.optional() });
 type Engine = z.infer<typeof EngineSchema>;
@@ -36,6 +42,8 @@ interface Ready { readonly programs: ContainerPrograms; readonly users: ExtraIds
 const NameSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$/u);
 const LabelsSchema = z.record(z.string(), z.string()).nullable().optional();
 const ContainerListSchema = z.array(z.object({ Id: NameSchema, Labels: LabelsSchema })).max(10_000);
+type Container = z.infer<typeof ContainerListSchema>[number];
+const ContainerSchema = z.object({ State: z.object({ Running: z.boolean(), StartedAt: z.string() }), HostConfig: z.object({ RestartPolicy: z.object({ Name: z.string() }) }) });
 const VolumeListSchema = z.object({ Volumes: z.array(z.object({ Name: NameSchema })).max(10_000).nullable() });
 const NetworkListSchema = z.array(z.object({ Id: NameSchema })).max(10_000);
 const COMPOSE_FOLDER = 'com.docker.compose.project.working_dir', COMPOSE_PROJECT = 'com.docker.compose.project';
@@ -45,10 +53,11 @@ export interface ContainerEnginesOptions {
   readonly sandbox: () => CommandSandbox | null;
   /** Every checkout this machine keeps, closed ones included, and whether it is in use; null before that is known. */
   readonly checkouts: () => readonly { readonly projectId: string; readonly rootPath: string; readonly open: boolean }[] | null;
-  /** For tests: programs and ids found another way, and how long an unused engine runs. */
+  /** For tests: programs and ids found another way, how long an unused engine runs, and the time. */
   readonly programs?: () => Promise<InstalledContainerPrograms | null>;
   readonly system?: () => Promise<ContainerSystem>;
   readonly idleSeconds?: number;
+  readonly now?: () => number;
 }
 
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
@@ -230,39 +239,65 @@ export class ContainerEngines {
     });
   }
 
-  /** Ends the engines of projects with no workspace open here, containers included. Their images and volumes stay. */
-  async settle(): Promise<void> {
+  /** Ends the engines of projects with no workspace open here, containers included. Their images and volumes stay, until
+   * the project's last checkout here has been gone for KEPT_MS. `trash`: moves a folder where it is deleted. */
+  async settle(trash: (folder: string, projectId: string) => Promise<unknown>): Promise<void> {
     const root = join(this.options.environmentRoot, 'engines'), checkouts = this.options.checkouts();
     if (checkouts === null) return;
     const used = new Set<string>();
     for (const name of await readdir(root).catch(() => [])) {
       const folder = join(root, name), engine = await readEngine(folder);
       if (!engine || engine.projectId === TRIED) continue;
-      await this.turn(engine.projectId, async () => {
+      const failed = (error: unknown): boolean => { console.error('[gitspace-containers]', engine.projectId, message(error)); return false; };
+      const over = await this.turn(engine.projectId, async () => {
+        const over = await this.forget(engine.projectId, folder).catch(failed);
         if (this.report === null || !checkouts.some(({ projectId, open }) => open && projectId === engine.projectId)) { await ask(folder, 'stop'); this.told.delete(engine.projectId); }
         else if (await ask(folder, 'status') !== null) used.add(engine.programs);
-      }).catch((error: unknown) => console.error('[gitspace-containers]', engine.projectId, message(error)));
+        return over;
+      }).catch(failed);
+      if (over) await this.remove(engine.projectId, path => trash(path, engine.projectId));
     }
     await removeOldContainerPrograms(this.options.environmentRoot, used);
   }
 
-  /** Before a checkout is deleted: ends the containers Compose made for it, with their volumes, and makes files that
-   * belong to a container's users this machine's user's, who could not delete them. */
+  /** Before a checkout is deleted: stops the containers Compose made for it, and makes files that belong to a container's
+   * users this machine's user's, who could not delete them. The containers and their volumes, which are nowhere else,
+   * stay KEPT_MS for a checkout that comes back: an archive can be undone. */
   async leave(projectId: string, rootPath: string): Promise<void> {
     const folder = this.folder(projectId);
     if (!await readEngine(folder)) return;
     await this.turn(projectId, async () => {
+      // An engine that ended with the project's last open checkout is asked too: its next start would start them.
+      await this.prepare(projectId);
       if (await ask(folder, 'status') !== null) {
-        await removeComposed(join(folder, 'socket/docker.sock'), rootPath).catch((error: unknown) => console.error('[gitspace-containers]', projectId, message(error)));
+        await stopComposed(join(folder, 'socket/docker.sock'), rootPath).catch((error: unknown) => console.error('[gitspace-containers]', projectId, message(error)));
         await ask(folder, `remove\t${rootPath}`);
       }
+      // Once they have stopped: one that starts later is somebody else's.
+      await replace(join(folder, LEFT), JSON.stringify({ ...await readLeft(folder), [rootPath]: (this.options.now ?? Date.now)() }));
       this.told.get(projectId)?.delete(rootPath);
       await this.claim(rootPath);
     }).catch((error: unknown) => console.error('[gitspace-containers]', projectId, message(error)));
   }
 
-  /** Deletes all the project's engine kept, its volumes included: its last checkout here is gone. `trash`: moves a
-   * folder where it is deleted. */
+  /** Deletes what checkouts that left KEPT_MS ago, and did not come back, had here. Returns whether that is all the
+   * project's engine keeps, since no checkout of the project is here either. */
+  private async forget(projectId: string, folder: string): Promise<boolean> {
+    const now = (this.options.now ?? Date.now)(), left = Object.entries(await readLeft(folder)), over = left.filter(([, at]) => now - at >= KEPT_MS);
+    if (!over.length) return false;
+    const here = new Set(this.options.checkouts()?.flatMap(checkout => checkout.projectId === projectId ? [checkout.rootPath] : []));
+    if (!here.size && over.length === left.length) return true;
+    const gone = over.filter(([root]) => !here.has(root));
+    if (gone.length) {
+      await this.prepare(projectId);
+      if (await ask(folder, 'status') === null) return false;
+      for (const [root, at] of gone) await removeComposed(join(folder, 'socket/docker.sock'), root, at);
+    }
+    await replace(join(folder, LEFT), JSON.stringify(Object.fromEntries(left.filter(entry => !over.includes(entry)))));
+    return false;
+  }
+
+  /** Deletes all the project's engine kept, its volumes included. `trash`: moves a folder where it is deleted. */
   async remove(projectId: string, trash: (folder: string) => Promise<unknown>): Promise<void> {
     const folder = this.folder(projectId);
     if (!await readEngine(folder)) return;
@@ -310,29 +345,55 @@ function readEngine(folder: string): Promise<Engine | null> {
   return readFile(join(folder, 'engine.json'), 'utf8').then(text => EngineSchema.parse(JSON.parse(text)), () => null);
 }
 
+/** The checkouts that left the engine in `folder`, each with when. */
+function readLeft(folder: string): Promise<z.infer<typeof LeftSchema>> {
+  return readFile(join(folder, LEFT), 'utf8').then(text => LeftSchema.parse(JSON.parse(text)), () => ({}));
+}
+
 async function replace(path: string, text: string): Promise<void> {
   await writeFile(`${path}.next`, text, { mode: 0o600 });
   await rename(`${path}.next`, path);
 }
 
 /** Asks the engine itself. What is gone already, or done already, is no error. */
-async function askDocker(socket: string, method: 'GET' | 'POST' | 'DELETE', path: string, signal: AbortSignal): Promise<unknown> {
-  const response = await fetch(`http://docker${path}`, { method, unix: socket, signal });
+async function askDocker(socket: string, method: 'GET' | 'POST' | 'DELETE', path: string, signal: AbortSignal, body?: object): Promise<unknown> {
+  const response = await fetch(`http://docker${path}`, { method, unix: socket, signal, ...body ? { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } } : {} });
   const text = await response.text();
   if (!response.ok && ![304, 404, 409].includes(response.status)) throw new Error(`Docker answered HTTP ${response.status}: ${text.slice(0, 200)}`);
   return method === 'GET' ? JSON.parse(text) : null;
 }
 
-/** Deletes the containers Compose made from a file in `rootPath`, and the volumes and networks of their Compose projects
- * that no other checkout's containers use. */
-async function removeComposed(socket: string, rootPath: string): Promise<void> {
+/** The containers Compose made from a file in `rootPath`, with all the engine has. */
+async function composed(socket: string, rootPath: string, signal: AbortSignal): Promise<{ own: Container[]; all: Container[] }> {
+  const all = ContainerListSchema.parse(await askDocker(socket, 'GET', '/containers/json?all=1', signal));
+  return { own: all.filter(({ Labels }) => { const folder = Labels?.[COMPOSE_FOLDER]; return folder === rootPath || folder?.startsWith(`${rootPath}/`); }), all };
+}
+
+/** Stops the containers Compose made from a file in `rootPath`, so that no later start of the engine starts them: one
+ * that restarts `always` would. */
+async function stopComposed(socket: string, rootPath: string): Promise<void> {
   const signal = AbortSignal.timeout(120_000);
-  const containers = ContainerListSchema.parse(await askDocker(socket, 'GET', '/containers/json?all=1', signal));
-  const own = containers.filter(({ Labels }) => { const folder = Labels?.[COMPOSE_FOLDER]; return folder === rootPath || folder?.startsWith(`${rootPath}/`); });
-  const names = new Set(own.flatMap(({ Labels }) => Labels?.[COMPOSE_PROJECT] ?? []));
-  for (const { Id } of own) await askDocker(socket, 'DELETE', `/containers/${Id}?force=1&v=1`, signal);
+  await Promise.all((await composed(socket, rootPath, signal)).own.map(async ({ Id }) => {
+    const { HostConfig } = ContainerSchema.parse(await askDocker(socket, 'GET', `/containers/${Id}/json`, signal));
+    if (HostConfig.RestartPolicy.Name === 'always') await askDocker(socket, 'POST', `/containers/${Id}/update`, signal, { RestartPolicy: { Name: 'unless-stopped' } });
+    await askDocker(socket, 'POST', `/containers/${Id}/stop`, signal);
+  }));
+}
+
+/** Deletes the containers Compose made from a file in `rootPath`, and the volumes and networks of their Compose projects
+ * that no other checkout's containers use. Compose projects with a container that ran after `left` stay: for another
+ * checkout whose file has the same name and says the same, Compose starts the container it finds, as it is. */
+async function removeComposed(socket: string, rootPath: string, left: number): Promise<void> {
+  const signal = AbortSignal.timeout(120_000);
+  const { own, all: containers } = await composed(socket, rootPath, signal);
+  const names = new Set(own.flatMap(({ Labels }) => Labels?.[COMPOSE_PROJECT] ?? [])), taken = new Set<string | undefined>();
+  for (const { Id, Labels } of own) {
+    const { State } = ContainerSchema.parse(await askDocker(socket, 'GET', `/containers/${Id}/json`, signal));
+    if (State.Running || Date.parse(State.StartedAt) > left) taken.add(Labels?.[COMPOSE_PROJECT]);
+  }
+  for (const { Id, Labels } of own) if (!taken.has(Labels?.[COMPOSE_PROJECT])) await askDocker(socket, 'DELETE', `/containers/${Id}?force=1&v=1`, signal);
   for (const name of names) {
-    if (containers.some(container => !own.includes(container) && container.Labels?.[COMPOSE_PROJECT] === name)) continue;
+    if (taken.has(name) || containers.some(container => !own.includes(container) && container.Labels?.[COMPOSE_PROJECT] === name)) continue;
     const filters = `filters=${encodeURIComponent(JSON.stringify({ label: [`${COMPOSE_PROJECT}=${name}`] }))}`;
     for (const { Name } of VolumeListSchema.parse(await askDocker(socket, 'GET', `/volumes?${filters}`, signal)).Volumes ?? []) await askDocker(socket, 'DELETE', `/volumes/${Name}`, signal);
     for (const { Id } of NetworkListSchema.parse(await askDocker(socket, 'GET', `/networks?${filters}`, signal))) await askDocker(socket, 'DELETE', `/networks/${Id}`, signal);
