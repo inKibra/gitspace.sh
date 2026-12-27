@@ -156,6 +156,19 @@ it('separates explicit terminal machine targets from cloud authority in signed b
   ]));
 });
 
+it('never puts a call of the chat with GitSpace into a batch of the page’s, which a release without the chat would refuse whole', async () => {
+  const requests: string[][] = [];
+  async function fetcher(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    const decoded = deserialize(await new Request(input, init).text());
+    if (!decoded.ok) throw new Error('Invalid envelope');
+    requests.push(batchSchema.parse(decoded.value).batch.map((item) => item.path));
+    return new Response('reached');
+  }
+  const transport = createRoutedTransport({ homeUrl: 'https://account.test/rpc', fetch: fetcher });
+  await Promise.all(['settings.get', 'assistant.chat.search', 'needsYou.list', 'assistant.chat.read'].map((path) => transport.request({ v: 1, path, input: {} })));
+  expect(requests).toEqual(expect.arrayContaining([['settings.get', 'needsYou.list'], ['assistant.chat.search', 'assistant.chat.read']]));
+});
+
 it('sends each speech.clip alone: a clip answers when it is made, not with the clips asked beside it, and outlasts the batch timeout', async () => {
   vi.useFakeTimers();
   const sent: unknown[] = [];

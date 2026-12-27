@@ -69,6 +69,8 @@ Stopping a command requests native cancellation and observes its completion. Los
 
 Declare long-running services in `.gitspace/services.json`, with a name, command, arguments, working directory, environment, and named ports. GitSpace assigns stable ports and runs them through the machine supervisor. **Inspector › Services** starts and stops them and opens each service and its logs. Each `http` port gets a workspace URL that only approved browsers and [signed callers](/lifecycle-reference#signed-callers) reach.
 
+A service opens inside the Inspector, and in a tab of its own from its menu. The first time in each, you approve this browser; that lasts 8 hours. A login inside GitSpace counts only there: on another site, a private service shows only that it opens in a tab. Some browsers keep no login inside another page, among them Safari before 26.2. The service then says so and offers **Open in a tab**. An app that has its own login, or refuses to be shown inside other pages, may work only in a tab.
+
 For processes of their own, agents use the `proc` tool. See [Agent workflow](/agent-workflow#run-commands-and-processes).
 
 ### Share a running service
@@ -79,7 +81,7 @@ For processes of their own, agents use the `proc` tool. See [Agent workflow](/ag
 | --- | --- | --- |
 | **Open lease** | Everyone who opens the URL, webhooks included. | Up to 4 hours |
 | **Share link** | Everyone who has the link, without signing in. GitSpace shows the link once. | Up to 7 days |
-| **GitHub repo access** | People who sign in with GitHub and can read every GitHub repository of the project. Needs the team's GitHub App. | Up to 7 days, or until revoked |
+| **GitHub repo access** | People who sign in with GitHub and can read every GitHub repository of the project. Needs the team's GitHub App, installed on each private one of them. | Up to 7 days, or until revoked |
 
 The first two need the project permission **Share a running service outside the team**, which Leads have; Owners and Admins can give it to another role in **Settings › People & roles**. So does GitHub repo access when every repository of the project is public, because then anyone with a GitHub account would get in. If the repositories turn public later, GitHub access set up without the permission ends.
 

@@ -18,10 +18,14 @@ import { StackToasts, useStackToast } from './sidebar/stack-toast.js';
 import { checkProjectOrigin, copyProjectInAndAttach, resetProjectBase, startProjectGitHubInstall, updateProjectBase } from './project-origin.js';
 import { RepositoryAccessCard, type CopyMachine } from './GitHubAccess.js';
 import type { GitHubRepositoryReach } from '@gitspace/protocol/github';
+import { accountLiveKey } from '@gitspace/protocol/live-notice';
+import type { RepositoryChangePreview, WaitingRepositoryChange } from '@gitspace/protocol/people-contract';
+import { useLiveChanges } from './live-notices.js';
 import type { JoinableProject } from '@gitspace/protocol/account-directory';
 import { procedureStepUp, type AccountRole } from '@gitspace/protocol/teams';
 import { JoinProjectDialog, useConfirmedChange } from './settings/team-flows.js';
 import { Facts, FlowDialog, FlowError, Hint, refusalOf, Summary } from './settings/team-kit.js';
+import { ChangeRepositoryDialog, WaitingRepositoryNote } from './settings/people-repository-changes.js';
 
 export interface AccountWorkPagesProps {
   projects: readonly ProjectLifecycleView[];
@@ -445,21 +449,54 @@ export function ProjectRepositories({ project, operations, onSetBaseBranch, mach
   </section>;
 }
 
-/** A repository's address; changing it moves the project to a fork or a moved repository. For the GitSpace project,
- * one line says what its repository means for releases. */
+/** A repository's address; changing it moves the project to a fork or a moved repository. Where people join with GitHub, the
+ * repository says who gets the project: an Owner or Admin reads who could then join before they change it, and anybody
+ * else's change waits for one of them, which the row says. For the GitSpace project, one line says what its repository means
+ * for releases. */
 function ProjectRepositoryRow({ project, url }: { project: ProjectLifecycleView; url: string | null }) {
   const change = useSettingChange('Change repository');
+  const [standing, setStanding] = useState<{ change: WaitingRepositoryChange | null; deciders: readonly string[] } | null>(null);
+  const [asking, setAsking] = useState<{ repositoryUrl: string; preview: RepositoryChangePreview } | null>(null);
+  const [reads, setReads] = useState(0);
+  const notices = useLiveChanges(accountLiveKey('github'));
+  useEffect(() => {
+    let live = true;
+    void rpcClient.project.repositoryChange({ projectId: project.id }).then((answer) => { if (live && answer.status === 'ok') setStanding(answer.value); });
+    return () => { live = false; };
+  }, [project.id, project.repositoryReference, notices, reads]);
+  const set = (repositoryUrl: string) => rpcClient.project.setRepository({ projectId: project.id, expectedRevision: project.revision, repositoryUrl });
+  const save = async (repositoryUrl: string) => {
+    const now = await rpcClient.project.repositoryChange({ projectId: project.id });
+    if (now.status === 'error') throw now.error;
+    if (now.value.decides) {
+      const read = await rpcClient.team.repositories.preview({ projectId: project.id, repositoryUrl });
+      if (read.status === 'error') throw read.error;
+      if (!read.value.known || read.value.people.length) { setAsking({ repositoryUrl, preview: read.value }); return; }
+    }
+    const result = await set(repositoryUrl);
+    if (result.status === 'ok') return;
+    // A change that waits now is no failure: the row says for whom.
+    const after = await rpcClient.project.repositoryChange({ projectId: project.id });
+    if (after.status === 'error' || !after.value.change || after.value.change.changeId === now.value.change?.changeId) throw result.error;
+    setStanding(after.value);
+  };
   const upstream = isGitSpaceSourceRepository(url);
-  return <SettingRow label="Repository"
-    value={change.editing
-      ? <SettingEditor label="New repository address" placeholder="https://github.com/owner/repository" help="For a fork or a moved repository: the repository's root URL, an SSH address, or owner/repository for GitHub. Workspaces keep their branches; the base space reads from the new origin." valid={(value) => value !== ''} pending={change.pending} error={change.error}
-        onSave={(repositoryUrl) => void change.save(async () => {
-          const result = await rpcClient.project.setRepository({ projectId: project.id, expectedRevision: project.revision, repositoryUrl });
-          if (result.status === 'error') throw result.error;
-        })} onCancel={change.cancel} />
-      : <span className="truncate font-mono text-caption">{url ?? 'No origin'}</span>}
-    note={change.editing || project.role !== 'gitspace-source' ? undefined : upstream ? 'Published GitSpace releases launch as they are.' : 'GitSpace releases arrive as merges; launching builds on a machine.'}
-    actions={change.editing || project.lifecycle !== 'active' || url === null ? null : <Button variant="ghost" size="compact" onClick={change.open}>Change</Button>} />;
+  return <>
+    <SettingRow label="Repository"
+      value={change.editing
+        ? <SettingEditor label="New repository address" placeholder="https://github.com/owner/repository" help="For a fork or a moved repository: the repository's root URL, an SSH address, or owner/repository for GitHub. Workspaces keep their branches; the base space reads from the new origin." valid={(value) => value !== ''} pending={change.pending} error={change.error}
+          onSave={(repositoryUrl) => void change.save(() => save(repositoryUrl))} onCancel={change.cancel} />
+        : <span className="truncate font-mono text-caption">{url ?? 'No origin'}</span>}
+      note={change.editing ? undefined : standing?.change ? <WaitingRepositoryNote change={standing.change} deciders={standing.deciders} onEnded={() => setReads((count) => count + 1)} />
+        : project.role !== 'gitspace-source' ? undefined : upstream ? 'Published GitSpace releases launch as they are.' : 'GitSpace releases arrive as merges; launching builds on a machine.'}
+      actions={change.editing || project.lifecycle !== 'active' || url === null ? null : <Button variant="ghost" size="compact" onClick={change.open}>Change</Button>} />
+    {asking ? <ChangeRepositoryDialog project={project.name} repositoryUrl={asking.repositoryUrl} preview={asking.preview} onClose={() => setAsking(null)} act={async () => {
+      const result = await set(asking.repositoryUrl);
+      if (result.status === 'error') return refusalOf(result.error, 'Change repository');
+      setAsking(null);
+      return null;
+    }} /> : null}
+  </>;
 }
 
 /** The base branch, and its switch while it runs: Save opens the switch's dialog, where the person's passkey queues the

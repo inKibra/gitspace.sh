@@ -2,7 +2,7 @@ export * from './documents.js';
 export { answerPlan, type PlanDecision } from './plan.js';
 export * from './harness.js';
 export * from './tasks.js';
-export { ProcessExitsDoc, recordMachineReconnection, recordProcessExit } from './jobs.js';
+export { ProcessExitsDoc, commandsLeftRunning, recordMachineReconnection, recordProcessExit } from './jobs.js';
 export * from './tools.js';
 export * from './tool-results.js';
 export * from './conversation-tools.js';

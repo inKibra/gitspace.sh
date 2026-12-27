@@ -61,3 +61,10 @@ test('its script for servers that send keeps each server beside the others', asy
   await script({ body: { name: 'oven-2', disk: 12 } }, null, context(values, []));
   expect(values['servers']).toMatchObject({ 'oven-1': { disk: 71, at: expect.any(String) }, 'oven-2': { disk: 12 } });
 });
+
+test('its route for a page of the workspaces is a draft GitSpace takes, and the page reads it', async () => {
+  let proposed: unknown;
+  await new Function('tools', `return (async () => { ${examples[4] ?? ''} })()`)({ space_api: async ({ draft }: { draft: unknown }) => { proposed = draft; } });
+  expect(SpaceApiDraftSchema.parse(proposed).allow.gitspace).toEqual({ workspaces: { projects: 'this' }, show: { '/board': 'workspaces' } });
+  expect(skill).toContain(`gitspace.on('/board', ({ workspaces })`);
+});

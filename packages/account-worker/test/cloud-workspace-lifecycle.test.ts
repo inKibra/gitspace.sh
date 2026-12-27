@@ -110,6 +110,7 @@ function cloudHistory(graph: Record<string, string[]>) {
 /** An installation of the account's GitHub App covers every repository; its tokens read only that one. */
 function coveredRepositories() {
   vi.spyOn(GitHubAppDO.prototype, 'coverage').mockReturnValue(91);
+  vi.spyOn(GitHubAppDO.prototype, 'coveredName').mockImplementation(async (repository) => repository);
   return vi.spyOn(GitHubAppDO.prototype, 'repositoryToken').mockImplementation(async (repository, access) => ({ token: `ghs_${access}_${repository}`, expiresAt: new Date(Date.now() + 3_600_000).toISOString() }));
 }
 
@@ -510,7 +511,7 @@ describe('cloud workspace lifecycle with no machines', () => {
     expect(created.operation).toMatchObject({ state: 'failed', error: expect.stringContaining('Git discovery failed (404)') });
     expect(importRef).toHaveBeenCalledWith({ projectId: project.id, repository: `project-${project.id}` }, 'https://github.com/acme/private.git', 'refs/heads/staging', expect.any(Function));
     expect(credentials).toEqual([{ kind: 'basic', username: 'x-access-token', password: 'ghs_read_acme/private' }]);
-    expect(tokens).toHaveBeenCalledWith('acme/private', 'read');
+    expect(tokens).toHaveBeenCalledWith('acme/private', 'read', project.id);
     expect(machine).not.toHaveBeenCalled();
     expect(await authority.getWorkspace(created.workspace.id)).toMatchObject({ lifecycle: 'failed' });
   });

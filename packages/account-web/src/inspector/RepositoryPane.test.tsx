@@ -97,7 +97,7 @@ it('puts a comment on a line of the file, with what the line and those beside it
   await click('bake(rye);');
   await write('And spelt?');
   expect(stage).toHaveBeenCalledWith({ row: 'repo', document: { kind: 'repo', path: PATH, commit: HEAD } },
-    { kind: 'lines', exhibit: 'repo', side: 'head', start: 3, end: 3, blobId: BLOB.head, text: { above: 'const oven = 230;', lines: 'bake(rye);', below: 'rest(rye);' } }, 'bake(rye);', 'And spelt?');
+    { kind: 'lines', exhibit: 'repo', side: 'head', start: 3, end: 3, blobId: BLOB.head, text: { above: 'const oven = 230;', lines: 'bake(rye);', below: 'rest(rye);', beside: { above: ['const oven = 230;', '// Winter'], below: ['rest(rye);', ''], once: [-1, -2, 0, 1] } } }, 'bake(rye);', 'And spelt?');
 }, 20_000);
 
 it('puts a comment on a removed line of the changes, on the file as it was', async () => {
@@ -106,7 +106,7 @@ it('puts a comment on a removed line of the changes, on the file as it was', asy
   await click('const fan = true;');
   await write('Why without the fan?');
   expect(stage).toHaveBeenCalledWith({ row: 'repo', document: { kind: 'repo', path: PATH, commit: HEAD } },
-    { kind: 'lines', exhibit: 'repo', side: 'base', start: 2, end: 2, blobId: BLOB.base, text: { above: 'const oven = 230;', lines: 'const fan = true;', below: 'bake(rye);' } }, 'const fan = true;', 'Why without the fan?');
+    { kind: 'lines', exhibit: 'repo', side: 'base', start: 2, end: 2, blobId: BLOB.base, text: { above: 'const oven = 230;', lines: 'const fan = true;', below: 'bake(rye);', beside: { above: ['const oven = 230;'], below: ['bake(rye);', 'rest(rye);'], once: [-1, 0, 1, 2] } } }, 'const fan = true;', 'Why without the fan?');
 }, 20_000);
 
 it('moves a comment with its lines, and says of the others where they are', async () => {

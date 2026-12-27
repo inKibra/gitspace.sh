@@ -9,6 +9,7 @@ import {
   SERVICE_SHARE_MAX_GITHUB_TTL_S,
   SERVICE_SHARE_MAX_LINK_TTL_S,
   SERVICE_SHARE_MAX_PUBLIC_TTL_S,
+  SERVICE_STATE_COOKIE,
   type CreateServiceShareResult,
   type ServiceShareMode,
   type ServiceShareView,
@@ -21,7 +22,7 @@ import type { ProjectViewer } from './project-authority.js';
 import { acrossRelease } from './release-worker.js';
 import { projectRefusal } from './runtime-access.js';
 import { fetchInternalService, isHostedServiceHostname } from './service-access.js';
-import { safeServiceReturn, serviceCookie, SERVICE_STATE_COOKIE } from './service-sessions.js';
+import { safeServiceReturn, serviceCookie } from './service-sessions.js';
 import { sha256Hex } from './service-tokens.js';
 
 const READER_COOKIE = '__Host-gitspace-guide-reader';
@@ -105,6 +106,16 @@ async function gitHubAccessRefusal(env: Env): Promise<string | null> {
 /** What a visitor of a GitHub share reads when signing in can't work. */
 export const NO_GITHUB_SIGN_IN = 'Signing in with GitHub does not work here now: the team that shared this has no GitHub App. Ask whoever sent it for another link.';
 export const GITHUB_UNREACHABLE = 'GitHub did not answer, so GitSpace could not check that you may open this. Try again in a minute.';
+/** What a visitor reads whom GitHub lets read a repository of the share, when that is `another` one than the project's now,
+ * or GitSpace does not know which one the project's is (`unchecked`). */
+export const NOT_BY_REPOSITORY = {
+  another: 'This link lets nobody in now: on GitHub, a repository it goes by is a different one from when it was shared. Ask whoever sent it.',
+  unchecked: 'This link lets nobody in now: GitSpace can’t check which repository on GitHub it goes by. Ask whoever sent it.',
+} as const;
+/** Why nothing can be shared by `repository`, whose number GitSpace can't read. */
+export function repositoryUnreadText(repository: string): string {
+  return `GitSpace can’t check which repository ${repository} is on GitHub, so nobody could be let in by it. The team’s GitHub App has to cover it: an Owner installs it there in Settings › GitHub.`;
+}
 
 function toView(hostname: string, record: StoredServiceShare, maker: { name: string; revocable: boolean }, oneTimeToken: string | null = null): ServiceShareView {
   const shareUrl = record.mode === 'link'
@@ -151,13 +162,15 @@ function resolveExpiry(mode: ServiceShareMode, ttlSeconds: number | null | undef
 
 export async function serviceSharesView(env: Env, viewer: ProjectViewer, projectId: string, spaceId: string, rawHostname: string): Promise<ServiceSharesView> {
   const hostname = normalizeHostname(env, rawHostname);
-  const [repositories, stored, refused, noSignIn] = await Promise.all([
+  const [repositories, stored, refused, noSignIn, changed] = await Promise.all([
     projectGitHubRepositories(env, projectId),
     acrossRelease(() => env.HOSTED_ROUTES.getByName(hostname).listShares(env.ACCOUNT_ID, spaceId)),
     outsideRefusal(env, viewer, projectId),
     gitHubAccessRefusal(env),
+    acrossRelease(() => accountObject(env.GITHUB_APP, env.ACCOUNT_ID).changedRepositories()),
   ]);
   const visibility = refused === null || repositories.length === 0 ? 'private' : await repositoriesVisibility(env, repositories);
+  const another = changed.find(entry => entry.projectId === projectId);
   // Someone who left the team keeps their record, so their shares still say who made them.
   const people = stored.length > 0 ? await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).teamPeople() : [];
   const names = new Map(people.map(person => [person.principalId, person.displayName ?? person.email ?? person.principalId]));
@@ -166,7 +179,7 @@ export async function serviceSharesView(env: Env, viewer: ProjectViewer, project
     url: `https://${hostname}`,
     repositories,
     shares: stored.map(entry => toView(hostname, entry, { name: names.get(entry.createdBy) ?? entry.createdBy, revocable: refused === null || entry.createdBy === viewer.principalId })),
-    refusals: { public: shareRefusal('public', visibility, refused), link: shareRefusal('link', visibility, refused), github: noSignIn ?? shareRefusal('github', visibility, refused) },
+    refusals: { public: shareRefusal('public', visibility, refused), link: shareRefusal('link', visibility, refused), github: noSignIn ?? (another ? `On GitHub, ${another.repository} is a different repository now from the one this project was connected to. An Owner or Admin says which is right in Settings › People & roles.` : shareRefusal('github', visibility, refused)) },
   };
 }
 
@@ -188,6 +201,11 @@ export async function createServiceShare(env: Env, viewer: ProjectViewer, input:
   }
   const noSignIn = input.mode === 'github' ? await gitHubAccessRefusal(env) : null;
   if (noSignIn !== null) throw new Error(noSignIn);
+  // Refused when a repository's name is another one's now, or GitSpace can't tell.
+  if (input.mode === 'github') {
+    const unread = await acrossRelease(() => accountObject(env.GITHUB_APP, env.ACCOUNT_ID).checkRepositories(input.projectId, repositories));
+    if (unread !== null) throw new Error(repositoryUnreadText(unread));
+  }
   const registry = env.HOSTED_ROUTES.getByName(hostname);
   const refused = await outsideRefusal(env, viewer, input.projectId);
   if (refused !== null) {
@@ -255,15 +273,18 @@ async function closedToReaders(env: Env, hostname: string, share: ActiveGitHubSh
   return 'This share has ended: the project’s repositories are public now. Ask whoever sent it for a new one.';
 }
 
-type ReaderAccess = { status: 'allowed'; login: string } | { status: 'sign-in' } | { status: 'no-access'; login: string } | { status: 'unknown' };
-/** Whether the GitHub reader of the sealed cookie `sealed` can read every repository in `repositories`; `unknown` when
- * GitHub could not say. */
-async function checkGitHubReaderAccess(env: Env, sealed: string | null, repositories: readonly string[]): Promise<ReaderAccess> {
+type ReaderAccess = { status: 'allowed'; login: string } | { status: 'sign-in' } | { status: 'no-access'; login: string } | { status: 'another' } | { status: 'unchecked' } | { status: 'unknown' };
+/** Whether the GitHub reader of the sealed cookie `sealed` can read every repository of a share of `workspaceId`; `another`
+ * when one of their names is another repository's now, `unchecked` when GitSpace does not know which the project's is, and
+ * `unknown` when GitHub could not say. */
+async function checkGitHubReaderAccess(env: Env, sealed: string | null, { workspaceId, repositories }: Pick<ActiveGitHubShare, 'workspaceId' | 'repositories'>): Promise<ReaderAccess> {
   const reader = sealed ? await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).openGitHubReader(sealed) : null;
   if (!reader) return { status: 'sign-in' };
   for (const repository of repositories) {
     try {
-      await githubRequest(`/repos/${repository}`, { token: reader.token, schema: z.object({ id: z.number() }) });
+      const { id } = await githubRequest(`/repos/${repository}`, { token: reader.token, schema: z.object({ id: z.number().int().positive() }) });
+      const whose = await acrossRelease(() => accountObject(env.GITHUB_APP, env.ACCOUNT_ID).sharedRepository({ workspaceId }, repository, id));
+      if (whose !== 'own') return { status: whose === 'another' ? 'another' : 'unchecked' };
     } catch (error) {
       if (error instanceof GitHubApiError && error.status === 401) return { status: 'sign-in' };
       if (error instanceof GitHubApiError && (error.status === 403 || error.status === 404)) return { status: 'no-access', login: reader.login };
@@ -296,8 +317,9 @@ export async function serveServiceShareApi(request: Request, env: Env, url: URL)
   const clientId = await accountObject(env.GITHUB_APP, env.ACCOUNT_ID).readerClientId();
   if (url.pathname === '/v1/service-share/info') {
     if (clientId === null) return Response.json({ error: NO_GITHUB_SIGN_IN }, { status: 503, headers: NO_STORE });
-    const access = await checkGitHubReaderAccess(env, readCookie(request, READER_COOKIE), active.repositories);
+    const access = await checkGitHubReaderAccess(env, readCookie(request, READER_COOKIE), active);
     if (access.status === 'unknown') return Response.json({ error: GITHUB_UNREACHABLE }, { status: 503, headers: NO_STORE });
+    if (access.status === 'another' || access.status === 'unchecked') return Response.json({ error: NOT_BY_REPOSITORY[access.status] }, { status: 403, headers: NO_STORE });
     const closed = access.status === 'allowed' ? await closedToReaders(env, hostname, active) : null;
     if (closed !== null) return Response.json({ error: closed }, { status: 403, headers: NO_STORE });
     return Response.json({
@@ -318,8 +340,8 @@ export async function serveServiceShareApi(request: Request, env: Env, url: URL)
     if (clientId === null) return new Response(null, { status: 303, headers: { ...NO_STORE, location: sharePage(env, { hostname, state, returnTo }) } });
     const force = url.searchParams.get('force') === '1';
     if (!force) {
-      const access = await checkGitHubReaderAccess(env, readCookie(request, READER_COOKIE), active.repositories);
-      if (access.status === 'unknown') return new Response(null, { status: 303, headers: { ...NO_STORE, location: sharePage(env, { hostname, state, returnTo }) } });
+      const access = await checkGitHubReaderAccess(env, readCookie(request, READER_COOKIE), active);
+      if (access.status === 'unknown' || access.status === 'another' || access.status === 'unchecked') return new Response(null, { status: 303, headers: { ...NO_STORE, location: sharePage(env, { hostname, state, returnTo }) } });
       if (access.status === 'allowed') {
         const closed = await closedToReaders(env, hostname, active);
         if (closed !== null) return new Response(closed, { status: 403, headers: NO_STORE });
@@ -380,7 +402,7 @@ export async function completeServiceGitHubSignIn(request: Request, env: Env, ur
   const clearSignInCookie = `${SERVICE_SIGN_IN_COOKIE}=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax`;
   const active = await acrossRelease(() => env.HOSTED_ROUTES.getByName(hostname).activeGitHubShare(env.ACCOUNT_ID));
   // The share page says what is wrong: no share, no access to a repository, or a share that has ended.
-  const access = active && active.repositories.length > 0 ? await checkGitHubReaderAccess(env, reader.sealed, active.repositories) : null;
+  const access = active && active.repositories.length > 0 ? await checkGitHubReaderAccess(env, reader.sealed, active) : null;
   if (!active || access?.status !== 'allowed' || await closedToReaders(env, hostname, active) !== null) {
     const headers = new Headers({ ...NO_STORE, location: sharePage(env, { hostname, state: saved.state, returnTo: saved.returnTo }) });
     headers.append('set-cookie', clearSignInCookie);

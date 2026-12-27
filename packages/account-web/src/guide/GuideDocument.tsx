@@ -1,8 +1,8 @@
 // A Review Guide as one calm document, the same in the Inspector and on a shared link: the title and who made what;
-// the introduction and its captures; where the change is; the change map with its steps; then the walkthrough, one
-// section at a time. Its header plays the guide's narrated walkthrough. In the workspace it is also where a person
-// reads, accepts requirements, comments on sections, exhibits and lines, and routes follow-ups; a shared guide shows the
-// same parts read-only.
+// the pictures of the change at a glance; the introduction and its captures; where the change is; the change map with
+// its steps; then the walkthrough, one section at a time. Its header plays the guide's narrated walkthrough. In the
+// workspace it is also where a person reads, accepts requirements, comments on sections, exhibits and lines, and routes
+// follow-ups; a shared guide shows the same parts read-only, without the pictures.
 import type { ChangeGuideSection, ChangeMap, EvidenceReference, RepositoryDiffView } from '@gitspace/protocol';
 import { badgeColors } from '@gitspace/ui';
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -13,6 +13,8 @@ import { entitySection } from '../comments/document-notes.js';
 import { GitSpaceMarkdown } from '../GitSpaceMarkdown.js';
 import { artifactId, RuntimeAvailability, type ArtifactReference } from '../inspector/inspector-shared.js';
 import { GuideCapture, type GuideCaptures } from './GuideCapture.js';
+import { guidePictures } from './guide-pictures.js';
+import { GuidePictures } from './GuidePictures.js';
 import { Source } from './Authorship.js';
 import { ChangeMapView } from './ChangeMap.js';
 import { ChangeTreemap } from './ChangeTreemap.js';
@@ -111,6 +113,7 @@ export function GuideDocument({ guide, kicker, actions, onLoadDiff, workspace, c
   const accepted = workspace?.goal?.requirements.filter((requirement) => requirementIds.has(requirement.id) && requirement.status === 'accepted').length ?? 0;
   const artifacts = guide.captures?.filter((reference): reference is ArtifactReference => reference.kind === 'artifact') ?? [];
   const otherCaptures = guide.captures?.filter((reference) => reference.kind !== 'artifact') ?? [];
+  const pictures = useMemo(() => guidePictures(guide), [guide]);
   // Comments on sections and exhibits this revision no longer has: outdated, shown under the header.
   const notes = useContext(DocumentComments)?.notes;
   const orphaned = useMemo(() => [...new Set((notes ?? []).flatMap((note) => {
@@ -141,6 +144,12 @@ export function GuideDocument({ guide, kicker, actions, onLoadDiff, workspace, c
         {orphaned.map((entity) => <EntityThreads key={entity} entity={entity} />)}
       </div> : null}
     </header>
+
+    {/* The change at a glance; a shared guide's reader can't read the workspace's files. */}
+    {workspace && pictures.length ? <>
+      <PartHeading title="The change in pictures" source={<Source by="gitspace" what="which pictures of the guide belong together, and their sections" />} />
+      <div className={MEASURE}><GuidePictures items={pictures} sections={guide.sections} onOpenSection={openSection} /></div>
+    </> : null}
 
     {/* 1. The Story: Why this change exists, the "so what", and immediate visual proof */}
     {guide.intro || guide.captures?.length ? <>

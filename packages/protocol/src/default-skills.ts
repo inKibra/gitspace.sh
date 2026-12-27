@@ -53,7 +53,7 @@ The space_* tools are called from a codemode script, as \`tools.<name>(args)\`; 
   1. **The problem / Why now:** what was broken, slow, painful, or missing for real users or operators (include real incident details, ticket context, numbers, or logs).
   2. **The "so what" (outcome):** what measurably improves once this ships — backed by concrete proof (inline \`MetricDelta\`, \`MediaCompare\`, \`LogTable\`, \`BeforeAfter\`, or visual captures).
   3. **What to check / Biggest risk:** the 1–2 tricky seams, tradeoffs, or code smells where human judgment matters most.
-- \`captures\`: artifact references to what a reader sees or hears of the change: screenshots, videos, audio clips, or browser captures (\`drive://workspace/browser/captures/<id>/\`). Attach JSON, logs, and transcripts as \`evidence\`.
+- \`captures\`: artifact references to what a reader sees or hears of the change: screenshots, videos, audio clips, or browser captures (\`drive://workspace/browser/captures/<id>/\`). Label two pictures of the same place "Before: <what>" and "After: <what>": the guide shows them side by side at its top, with the section that has them. Attach JSON, logs, and transcripts as \`evidence\`.
 - \`map\`: \`areas\` (each part of the system the change touches: name, package, role, what it does, its changed files), \`paths\` between areas (\`added\`, \`removed\` or \`same\`), and \`steps\` walking the main flow, each naming the section that explains it. GitSpace lays the map out; never send coordinates.
 - \`sections\` in **story order** (Problem/Outcome → Core Mechanism → Edge Cases & Risks → Mechanical Cleanup), each readable in under a minute:
   - \`title\`, \`kind\` (decision, behavior, risk, mechanical), \`summary\` (one plain-English sentence of what this beat accomplishes);
@@ -188,7 +188,7 @@ Stack heads:
 
 Mutating workspace tools act on the conversation's current workspace and cache attachment. An agent cannot close or archive its own workspace from a running tool; use the browser. Cloud goal, workflow, and rubric tools can target other workspaces without opening them.`);
 const LIVE_PAGES = gitSpaceSkill('live-pages', LIVE_PAGES_DESCRIPTION, `
-A live page is a dashboard, a status page or a form that stays up to date without you. It has three parts, and you make all three:
+A live page is a dashboard, a status page, a board or a form that stays up to date without you. A page of GitSpace's own workspaces needs only the route and the page: see "The workspaces themselves" below. Any other has three parts, and you make all three:
 
 1. **A check** writes what it finds into the workspace's named values. It is an automation's script on a schedule, so no agent runs and no turn is paid for.
 2. **A route** of this workspace's Space API shows those values.
@@ -318,6 +318,29 @@ On the page, work out from \`at\` which server has been silent too long, and loo
 body='{"name":"oven-1","disk":71}'
 curl -fsS "$ADDRESS" -H 'content-type: application/json' -H "x-gitspace-signature-256: sha256=$(printf %s "$body" | openssl dgst -sha256 -hmac "$STATUS_KEY" -r | cut -d' ' -f1)" -d "$body"
 \`\`\`
+
+## The workspaces themselves
+
+A board, a kanban, who waits for whom: GitSpace knows this already, so there is no check and no value. Two parts are enough, the route and the page:
+
+\`\`\`js
+await tools.space_api({ method: 'propose', draft: { description: 'The workspaces, for the page', allow: { models: 'none', github: 'none', gitspace: { workspaces: { projects: 'this' }, show: { '/board': 'workspaces' } } } }, reason: 'The page Board reads this.' });
+\`\`\`
+
+\`projects\` is \`'this'\`, the ids of several, or \`'all'\`; take more than this project only when the person asked for it, since each is named on the card. \`lastMessages: true\` beside it adds the first lines of each last message. On the page:
+
+\`\`\`html
+<script>
+  gitspace.on('/board', ({ workspaces }) => {
+    const phases = { plan: 'Plan', code: 'Work', review: 'Review', ship: 'Ship' };
+    // one column for each of phases, the workspaces with that \`phase\` in it
+  });
+</script>
+\`\`\`
+
+Each is \`{ projectId, project, workspaceId, name, phase, state, stateText, needsYou, waitingOn: { kind, title }, since, heldBy: ['Maya'], goal, requirements: { met, total }, step: { index, count, title }, stackedOn: { workspaceId, name }, pullRequests: [{ number, state, checks }], url }\`; what there is none of is left out, and \`phase\` may be null. \`needsYou\` is about whoever has the page open. Everybody sees only the workspaces they may see, so two people may see different ones; draw an empty list well. It is drawn again within seconds of a change. A page can't open a link or move a workspace; name the workspace, and people find it in the sidebar.
+
+An automation's script reads the same with \`await ctx.gitspace.workspaces()\`, for numbers over time: it sees what whoever switched it on may see, and of other projects only names, phases and states.
 
 ## The values
 
@@ -470,6 +493,8 @@ gh api graphql -F owner='{owner}' -F name='{repo}' -F n=<n> -f query='query($own
 ## Without asking
 
 Fix what is yours to fix, answer review comments, refresh the Review Guide, and request review from the people GitHub or CODEOWNERS name. Bring the base in only when BEHIND or DIRTY, the way the repository does it (rebase or merge): a push starts the checks again and, where the repository says so, dismisses approvals. Never approve your own work, dismiss a review, change branch protection or settings, skip or fake a check, push to the base branch, or merge through \`gh api\`, where an administrator's login could skip a rule unasked.
+
+Answer a review comment in its thread, from a codemode script: \`tools.pull_request_threads({ op: 'list', number })\` lists the open threads with their ids, and \`{ op: 'reply', number, threadId, text, resolve: true }\` answers one as GitSpace's App, whoever started the turn. The reply says what you changed, or why you didn't; resolve a thread only once it is dealt with, and leave a question or a disagreement open for the person who wrote it.
 
 ## With the holder's word
 

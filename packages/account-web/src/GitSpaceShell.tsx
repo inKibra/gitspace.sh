@@ -187,7 +187,7 @@ export interface SessionControlsProps {
 
 export interface CreateProjectInput { name: string; baseBranch: string | null; repositoryUrl: string | null; /** The project's other repositories, each in its own folder beside the first; absent for a project of one. */ extraRepositoryUrls?: string[] }
 export interface CreateWorkspaceInput { projectId: string; name: string; branch: string; phase: WorkspaceView['phase']; sourceKind: 'base' | 'branch' | 'workspace' | 'pull-request' | 'tag' | 'commit'; sourceRef: string; dependsOn: readonly string[]; /** The project repositories it checks out, by id; absent (every one) for a project of one repository. */ repositories?: string[]; /** Conversation context handoff when `sourceKind` is `'workspace'` or `'base'`. */ context?: { mode: 'none' } | { mode: 'clone' } | { mode: 'select'; compaction?: boolean; entries?: Array<number | [number, number]>; drive?: string[]; ghostRef?: boolean }; /** Optional initial prompt submitted to start the workspace after creation. */ prompt?: string }
-export interface CreateWorkspaceLaunch { projectId: string; phase?: WorkspaceView['phase']; sourceKind?: CreateWorkspaceInput['sourceKind']; sourceRef?: string; contextChoice?: 'none' | 'clone' | 'select' }
+export interface CreateWorkspaceLaunch { projectId: string; phase?: WorkspaceView['phase']; sourceKind?: CreateWorkspaceInput['sourceKind']; sourceRef?: string; contextChoice?: 'none' | 'clone' | 'select'; /** What the dialog starts filled in with, for the person to change. */ words?: { name: string; branch: string; prompt: string }; /** Told of the workspace once it is made. */ onCreated?(workspaceId: string): void }
 export const OpenCreateWorkspaceContext = createContext<((launch: CreateWorkspaceLaunch) => void) | null>(null);
 export interface ProviderAuthView { id: string; name: string; hasAuth: boolean }
 export interface GitSpaceShellProps {
@@ -788,14 +788,14 @@ function parseSelectedEntries(raw: string): Array<number | [number, number]> {
   return out;
 }
 
-export function CreateWorkspaceDialog({ projectId, repositories = [], workspaces, initialPhase = 'plan', initialSourceKind = 'base', initialSourceRef = '', initialContextChoice = 'none', note, onOpenChange, onSubmit, pending, error }: { projectId: string | null; /** The project's repositories; a checklist shows when there are several. */ repositories?: ProjectLifecycleView['repositories']; workspaces: readonly WorkspacePickerItem[]; initialPhase?: WorkspaceView['phase']; initialSourceKind?: CreateWorkspaceInput['sourceKind']; initialSourceRef?: string; initialContextChoice?: 'none' | 'clone' | 'select'; /** A line under the title, such as where a ghost's draft goes. */ note?: string; onOpenChange(open: boolean): void; onSubmit(input: CreateWorkspaceInput): Promise<void>; pending: boolean; error: string | null }) {
-  const [form, setForm] = useState<Record<'name' | 'branch' | 'sourceRef', string>>({ name: '', branch: '', sourceRef: initialSourceRef });
+export function CreateWorkspaceDialog({ projectId, repositories = [], workspaces, initialPhase = 'plan', initialSourceKind = 'base', initialSourceRef = '', initialContextChoice = 'none', words, note, onOpenChange, onSubmit, pending, error }: { projectId: string | null; /** The project's repositories; a checklist shows when there are several. */ repositories?: ProjectLifecycleView['repositories']; workspaces: readonly WorkspacePickerItem[]; initialPhase?: WorkspaceView['phase']; initialSourceKind?: CreateWorkspaceInput['sourceKind']; initialSourceRef?: string; initialContextChoice?: 'none' | 'clone' | 'select'; /** What its name, branch and first prompt start as. */ words?: CreateWorkspaceLaunch['words']; /** A line under the title, such as where a ghost's draft goes. */ note?: string; onOpenChange(open: boolean): void; onSubmit(input: CreateWorkspaceInput): Promise<void>; pending: boolean; error: string | null }) {
+  const [form, setForm] = useState<Record<'name' | 'branch' | 'sourceRef', string>>({ name: words?.name ?? '', branch: words?.branch ?? '', sourceRef: initialSourceRef });
   const [sourceKind, setSourceKind] = useState<CreateWorkspaceInput['sourceKind']>(initialSourceKind);
   const [phase, setPhase] = useState<WorkspaceView['phase']>(initialPhase);
   const [contextChoice, setContextChoice] = useState<'none' | 'clone' | 'select'>(initialContextChoice);
   const [entriesInput, setEntriesInput] = useState('');
   const [includeCompaction, setIncludeCompaction] = useState(true);
-  const [initialPrompt, setInitialPrompt] = useState('');
+  const [initialPrompt, setInitialPrompt] = useState(words?.prompt ?? '');
   const [dependsOn, setDependsOn] = useState<string[]>([]);
   const [chosen, setChosen] = useState<string[]>(() => repositories.map((entry) => entry.id));
   const checklist = repositories.length > 1;

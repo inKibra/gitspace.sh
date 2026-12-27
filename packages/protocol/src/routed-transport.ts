@@ -61,13 +61,13 @@ export function tagRpcProcedures(fetch: typeof globalThis.fetch): typeof globalT
 /**
  * The budget of a call that outlasts an ordinary one, in ms; null for an ordinary call. Repository provisioning, image
  * startup, waking a paused cache for an environment run, a machine's sync capture and releasing a removed or destroyed
- * machine in each workspace it is attached to get 300 s; a narration clip and an assistant answer (several model
- * requests and tool rounds) 120 s.
+ * machine in each workspace it is attached to get 300 s, and so does a change pressed in the chat with GitSpace, which
+ * may be one of these; a narration clip and an assistant answer (several model requests and tool rounds) 120 s.
  * The web app and the MCP server both read it, so a call never has a shorter budget through one than the other.
  */
 export function longRpcTimeoutMs(path: string): number | null {
   if (path === 'project.create' || path === 'workspace.create' || path === 'workspace.retryCreate' || path === 'machine.createSandbox' ||
-      path === 'machine.resume' || path === 'machine.sleep' || path === 'machine.destroy' || path === 'machine.remove' || path === 'environment.runChecks' || path === 'environment.runPhase' || path === 'runtime.sync' ||
+      path === 'machine.resume' || path === 'machine.sleep' || path === 'machine.destroy' || path === 'machine.remove' || path === 'environment.runChecks' || path === 'environment.runPhase' || path === 'runtime.sync' || path === 'assistant.chat.do' ||
       (path.startsWith('machine.image.') && path !== 'machine.image.list')) return 300_000;
   if (path === 'speech.clip' || path === 'assistant.ask') return 120_000;
   return null;
@@ -89,6 +89,8 @@ export function createRoutedTransport(options: RoutedTransportOptions): ClientTr
   // back the other or the account's quick reads.
   const accountState = batch();
   const projectViews = batch();
+  // Asked while the page goes on under the dialog, and refused by a release without the chat: neither is another call's.
+  const chat = batch();
   const runtimes = new Map<string, ClientTransport>();
   // A signed machine batch goes whole to one explicit machine and workspace. A machine runs its own release, which
   // reloading this page cannot change: its replies carry this page's contract, so a machine on another release never
@@ -120,6 +122,7 @@ export function createRoutedTransport(options: RoutedTransportOptions): ClientTr
   const resolve = (path: string, input: unknown): ClientTransport => {
     if (path === 'speech.clip') return speech;
     if (longRpcTimeoutMs(path) !== null) return provisioning;
+    if (path.startsWith('assistant.chat.')) return chat;
     if (path === 'inspector.view' || path === 'inspector.transcript' || path === 'inspector.transcriptPage' || path === 'inspector.transcriptContent' || path === 'inspector.availability') return inspectorContext;
     if (path === 'settings.state' || path === 'inference.list' || path === 'machine.image.list' || path === 'providers.list' || path === 'personal.providers.list') return accountState;
     if (path === 'space.view' || path === 'automations.list') return projectViews;

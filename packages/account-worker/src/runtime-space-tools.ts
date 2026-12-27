@@ -1,4 +1,5 @@
-import { accountObject, spaceContextName } from './account-objects.js';
+import { accountObject } from './account-objects.js';
+import { spaceContext } from './space-context-move.js';
 import { z } from 'zod';
 import {
   appendJournalEntryInputSchema, attachRequirementEvidenceInputSchema, changeGuideAgentDraftSchema,
@@ -29,7 +30,7 @@ export async function invokeRuntimeSpaceTool(env: Env, identity: z.infer<typeof 
   const definitions = await authority.listWorkspaces();
   if (target !== identity.projectId && !definitions.some(workspace => workspace.id === target && workspace.projectId === identity.projectId)) throw new Error('Workspace does not exist in current project');
   const owned = { projectId: identity.projectId, spaceId: target };
-  const context = accountObject(env.SPACE_CONTEXT, spaceContextName(env, env.ACCOUNT_ID, owned.projectId, owned.spaceId));
+  const context = spaceContext(env, env.ACCOUNT_ID, owned.projectId, owned.spaceId);
   const key = `${input.tool}.${method}`;
   if (key === 'space_workflow.waiveGate' || key === 'space_guide.approve' || key === 'space_rubric.judge') {
     throw new Error('This decision requires authenticated team administration; agents cannot claim human approval');

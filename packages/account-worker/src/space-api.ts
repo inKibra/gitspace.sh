@@ -14,6 +14,7 @@ import { z } from 'zod';
 import {
   CODEMODE_CHANNEL_MAX,
   CodemodeApiStepResultSchema,
+  CodemodeGitSpaceGrantSchema,
   SpaceApiDraftSchema,
   SpaceApiProposalSchema,
   analyzeCodemodeScript,
@@ -27,7 +28,9 @@ import {
   type SpaceApiProposal,
   type SpaceApiSelfAction,
   type SpaceApiView,
+  type CodemodeWorkspacesGrant,
 } from '@gitspace/protocol/codemode-unit';
+import type { DeviceScope } from '@gitspace/protocol';
 import type { AccountRole } from '@gitspace/protocol/teams';
 import { CodemodeStateStore, executeCodemodeUnit, type CodemodeHostServices } from './codemode-host.js';
 import { olderAllow } from './older-grants.js';
@@ -95,12 +98,13 @@ export interface SpaceApiInvokeRequest {
   readonly app?: string;
 }
 
-/** A person who calls a route. `prompts`, `administers`: what the device they call with may do. */
+/** A person who calls a route. `prompts`, `administers`: what the device they call with may do; `scope`: what it reaches. */
 export interface SpaceApiAsker {
   readonly principalId: string;
   readonly accountRole: AccountRole;
   readonly prompts: boolean;
   readonly administers: boolean;
+  readonly scope: DeviceScope;
 }
 
 export interface SpaceApiInvokeResult {
@@ -110,6 +114,8 @@ export interface SpaceApiInvokeResult {
   readonly summary: string;
   /** The workspace's values the answer was made from, by name. */
   readonly from: readonly string[];
+  /** Of an answer that shows workspaces: of which projects, by id, and whether with the start of their last messages. */
+  readonly workspaces?: { readonly projects: readonly string[]; readonly lastMessages: boolean };
   /** Null for a route that only shows values: no script ran. */
   readonly receipt: CodemodeStepReceipt | null;
   /** Populated only when the handler returned an allowed self-action that cleared the 4-layer host loop guard. */
@@ -179,13 +185,15 @@ function validateSpaceApiDraft(raw: SpaceApiDraftInput): SpaceApiDraft {
   if (!analysis.ok) {
     throw new Error(analysis.violations.map(v => v.message).join(' '));
   }
-  if (draft.allow.board === 'read' || draft.allow.gitspace !== undefined) throw new Error('allow.board and allow.gitspace are an automation\'s: a Space API answers whoever may call it, and neither is theirs');
+  const { board, gitspace } = draft.allow;
+  if (board === 'read' || gitspace?.machines !== undefined) throw new Error('allow.board and allow.gitspace.machines are an automation\'s: a Space API answers whoever may call it, and neither is theirs');
+  if (gitspace?.workspaces !== undefined && (gitspace.show === undefined || analysis.usedCapabilities.includes('ctx.gitspace.workspaces'))) throw new Error('A Space API shows workspaces to each reader on a route in allow.gitspace.show; its script doesn\'t read them');
   if (draft.allow.data?.workspaceId !== undefined) throw new Error('Leave allow.data.workspaceId out: a Space API uses its own workspace\'s values');
-  const shown = Object.keys(draft.allow.data?.show ?? {});
-  if (draft.routes.length === 0 && shown.length === 0) throw new Error('Name a route: in routes one the script answers, in allow.data.show one that shows values');
+  const values = Object.keys(draft.allow.data?.show ?? {}), workspaces = Object.keys(gitspace?.show ?? {}), shown = [...values, ...workspaces];
+  if (draft.routes.length === 0 && shown.length === 0 && gitspace?.act === undefined) throw new Error('Name a route: in routes one the script answers, in allow.data.show one that shows values, in allow.gitspace.show one that shows workspaces');
   if (draft.routes.length > 0 && draft.code.trim() === '') throw new Error(`${draft.routes.join(', ')} need code that answers them; a route that only shows values goes in allow.data.show`);
-  const both = shown.filter((route) => draft.routes.includes(route));
-  if (both.length > 0) throw new Error(`${both.join(', ')} either shows values or runs the script: name it once`);
+  const twice = shown.filter((route, at) => draft.routes.includes(route) || shown.indexOf(route) !== at);
+  if (twice.length > 0) throw new Error(`${twice.join(', ')} shows values, shows workspaces or runs the script: name it once`);
   return draft;
 }
 
@@ -195,17 +203,27 @@ function olderDraft(draft: SpaceApiDraft): SpaceApiDraft | null {
   const allow = olderAllow(draft.allow);
   if (allow === null) return null;
   if (draft.routes.length > 0) return { ...draft, allow };
-  return { ...draft, allow, routes: Object.keys(draft.allow.data?.show ?? {}), code: 'export async function onRequest() {\n  throw new Error(\'This route shows values, which this release of GitSpace doesn’t know\');\n}' };
+  const routes = [...Object.keys(draft.allow.data?.show ?? {}), ...Object.keys(draft.allow.gitspace?.show ?? {})];
+  return { ...draft, allow, routes, code: 'export async function onRequest() {\n  throw new Error(\'This route shows values, which this release of GitSpace doesn’t know\');\n}' };
+}
+/** `draft` as it is kept whole. rc.164 refuses `gitspace` in a draft, and with it the page, so it stands beside it. */
+function wholeDraft({ allow: { gitspace, ...allow }, ...draft }: SpaceApiDraft): z.infer<typeof KeptDraftSchema> {
+  return { draft: { ...draft, allow }, ...(gitspace ? { gitspace } : {}) };
+}
+const KeptDraftSchema = z.object({ draft: SpaceApiDraftSchema, gitspace: CodemodeGitSpaceGrantSchema.optional() });
+function keptDraft({ draft, gitspace }: z.infer<typeof KeptDraftSchema>): SpaceApiDraft {
+  return gitspace ? { ...draft, allow: { ...draft.allow, gitspace } } : draft;
 }
 /** What is served, whole, with the revision it was approved at; and what waits, whole, by when it was proposed. The
  * release before knows neither, so what it approves or saves isn't taken for these. */
-const WholeActiveSchema = z.object({ revision: z.number(), draft: SpaceApiDraftSchema });
-const WholeProposalSchema = z.object({ proposedAt: z.number(), draft: SpaceApiDraftSchema });
+const WholeActiveSchema = KeptDraftSchema.extend({ revision: z.number() });
+const WholeProposalSchema = KeptDraftSchema.extend({ proposedAt: z.number() });
 
-/** The values the draft shows at `route`, by name; null when it shows none there. */
-function shownRoute({ allow }: SpaceApiDraft, route: string): readonly string[] | null {
-  const show = allow.data?.show ?? {}, match = matchSpaceApiRoute(Object.keys(show), route);
-  return match === null ? null : show[match.matched] ?? null;
+/** What the draft shows at `route` without its script: values by name, or workspaces; null when it shows nothing there. */
+function shownRoute({ allow }: SpaceApiDraft, route: string): { values: readonly string[] } | { workspaces: CodemodeWorkspacesGrant } | null {
+  const show = allow.data?.show ?? {}, values = matchSpaceApiRoute(Object.keys(show), route);
+  if (values !== null) return { values: show[values.matched] ?? [] };
+  return allow.gitspace?.workspaces && matchSpaceApiRoute(Object.keys(allow.gitspace.show ?? {}), route) ? { workspaces: allow.gitspace.workspaces } : null;
 }
 async function shownValues(names: readonly string[], { data }: CodemodeHostServices): Promise<CodemodeJson> {
   if (!data) throw new Error('This Space API has no values to show');
@@ -317,8 +335,8 @@ export class SpaceApiController {
       revision: row.revision,
       enabled: row.enabled === 1,
       versionHash: row.version_hash,
-      active: row.active_json === null ? null : active?.revision === row.revision ? active.draft : SpaceApiDraftSchema.parse(JSON.parse(row.active_json)),
-      proposal: proposal !== null && waiting?.proposedAt === proposal.proposedAt ? { ...proposal, draft: waiting.draft } : proposal,
+      active: row.active_json === null ? null : active?.revision === row.revision ? keptDraft(active) : SpaceApiDraftSchema.parse(JSON.parse(row.active_json)),
+      proposal: proposal !== null && waiting?.proposedAt === proposal.proposedAt ? { ...proposal, draft: keptDraft(waiting) } : proposal,
       approvedBy: row.approved_by,
       approvedAt: row.approved_at,
       channels,
@@ -343,7 +361,7 @@ export class SpaceApiController {
     this.storage.sql.exec(
       'UPDATE space_api_config SET proposal_json=?, proposal_whole_json=?, updated_at=? WHERE id=1',
       JSON.stringify({ ...proposal, draft: older ?? draft }),
-      older === null ? null : JSON.stringify({ proposedAt: now, draft }),
+      older === null ? null : JSON.stringify({ proposedAt: now, ...wholeDraft(draft) }),
       now,
     );
     return this.view();
@@ -376,13 +394,13 @@ export class SpaceApiController {
     this.storage.sql.exec(
       `UPDATE space_api_config
          SET revision = revision + 1, enabled = ?1, version_hash = ?2, active_json = ?3, proposal_json = NULL, proposal_whole_json = NULL,
-             active_whole_json = CASE WHEN ?4 IS NULL THEN NULL ELSE json_object('revision', revision + 1, 'draft', json(?4)) END,
+             active_whole_json = CASE WHEN ?4 IS NULL THEN NULL ELSE json_insert(json(?4), '$.revision', revision + 1) END,
              approved_by = ?5, approved_at = ?6, updated_at = ?6
        WHERE id = 1`,
       draft.enabled ? 1 : 0,
       versionHash,
       JSON.stringify(older ?? draft),
-      older === null ? null : JSON.stringify(draft),
+      older === null ? null : JSON.stringify(wholeDraft(draft)),
       approvedBy,
       now,
     );
@@ -566,7 +584,9 @@ export class SpaceApiController {
     const shown = shownRoute(draft, input.request.route);
     if (shown) {
       return {
-        ok: true, status: 200, response: await shownValues(shown, input.services), state: input.shadowState ?? {}, summary: `Shows ${shown.join(', ')}`,
+        ok: true, status: 200, state: input.shadowState ?? {},
+        // Whoever opens it gets their own, and a trial is nobody's.
+        ...('values' in shown ? { response: await shownValues(shown.values, input.services), summary: `Shows ${shown.values.join(', ')}` } : { response: null, summary: 'Shows each reader the workspaces they may see' }),
         timerKey: null, calls: [], modelCalls: 0, durationMs: 0,
       };
     }
@@ -687,9 +707,12 @@ export class SpaceApiController {
     const shown = shownRoute(current.active, input.request.route);
     if (shown) {
       const { method } = input.request;
-      if (!['GET', 'HEAD'].includes(method.toUpperCase())) return makeError(405, `${input.request.route} only shows values: read it with GET`);
+      if (!['GET', 'HEAD'].includes(method.toUpperCase())) return makeError(405, `${input.request.route} only shows what is there: read it with GET`);
       // No script runs and no receipt is kept: every open page asks at every change.
-      return { status: 200, headers: {}, body: await shownValues(shown, input.services), from: shown, summary: `Showed ${shown.join(', ')}`, receipt: null };
+      if ('values' in shown) return { status: 200, headers: {}, body: await shownValues(shown.values, input.services), from: shown.values, summary: `Showed ${shown.values.join(', ')}`, receipt: null };
+      if (!input.services.workspaces) return makeError(403, `${input.request.route} shows people the workspaces they may see: open it signed in, not with a service's token`);
+      const { workspaces, more, projects } = await input.services.workspaces(shown.workspaces);
+      return { status: 200, headers: {}, body: { workspaces, more } as unknown as CodemodeJson, from: [], workspaces: { projects, lastMessages: shown.workspaces.lastMessages === true }, summary: `Showed ${workspaces.length} workspaces`, receipt: null };
     }
     const routeMatch = matchSpaceApiRoute(current.active.routes, input.request.route);
     if (!routeMatch) return makeError(404, `Route "${input.request.route}" is not declared on this Space API`);

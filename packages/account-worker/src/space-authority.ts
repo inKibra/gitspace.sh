@@ -1,4 +1,5 @@
-import { accountObject, principalObject, spaceContextName } from './account-objects.js';
+import { accountObject, principalObject } from './account-objects.js';
+import { spaceContext } from './space-context-move.js';
 import { discoveryAskerKey, environmentRunKey, workspaceHolders } from './acting-person.js';
 import { workspaceBrowserUse } from './browser-owners.js';
 import { SpaceAuthorityRecordSchema, WorkspaceDomainError, type SpaceAuthorityRecord, type SpaceAuthorityResult } from '@gitspace/protocol-workspace';
@@ -78,7 +79,8 @@ import { BudgetedDurableObject, WORKER_VERSION, type ReleaseRestart } from './st
 import { createRuntimeStarts, RuntimeStartWaiting, START_SETTLE_MS, type RuntimeStarts } from './runtime-starts.js';
 import { SpaceApiController, type SpaceApiInvokeRequest, type SpaceApiInvokeResult, type SpaceApiDryRunResult, type VerifiedOidcCaller } from './space-api.js';
 import { createProjectCodemodeServices, type CodemodeHostServices } from './codemode-host.js';
-import type { CodemodeChannelView, CodemodeStepReceipt, SpaceApiDraftInput, SpaceApiView } from '@gitspace/protocol/codemode-unit';
+import type { CodemodeChannelView, CodemodeStepReceipt, CodemodeWorkspacesGrant, SpaceApiDraftInput, SpaceApiView } from '@gitspace/protocol/codemode-unit';
+import { readersWorkspaces } from './workspaces-as-data.js';
 import type { CodemodeJson } from '@gitspace/protocol/codemode-unit';
 import type { ManagedJwks } from './service-tokens.js';
 import type { WorkspaceDataWriter } from '@gitspace/protocol/workspace-data';
@@ -723,7 +725,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     step('project-repository');
     const reference = project.repositoryReference;
     const head = await code.resolveRef(source, `refs/heads/${branch}`)
-      ?? (reference === null ? null : await originAccess(this.env, reference).then(access => code.importSourceRef(projectCode(project.id), cloudRemote(access, reference), `refs/heads/${branch}`, originReadCredentials(access))));
+      ?? (reference === null ? null : await originAccess(this.env, reference, project.id).then(access => code.importSourceRef(projectCode(project.id), cloudRemote(access, reference), `refs/heads/${branch}`, originReadCredentials(access))));
     if (!head) throw new Error(`Branch ${branch} does not exist in the project repository`);
     step('head');
     const metadata = await code.readCommit(source, head);
@@ -1474,7 +1476,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     ].join('\n\n');
     try {
       const spaceId = identity.workspaceId;
-      const entry = await accountObject(this.env.SPACE_CONTEXT, spaceContextName(this.env, this.env.ACCOUNT_ID, identity.projectId, spaceId)).appendJournalEntry({
+      const entry = await spaceContext(this.env, this.env.ACCOUNT_ID, identity.projectId, spaceId).appendJournalEntry({
         projectId: identity.projectId, spaceId, id: `cloud-destroy:${crypto.randomUUID()}`, kind: 'narrative', phase: 'cloud/destroy',
         title: succeeded ? 'Deleted this workspace\'s cloud resources' : `cloud/destroy ${run.status}; recorded resources may remain`,
         body, outcome: succeeded ? 'Deleted' : run.failure?.message ?? run.status, decisions: [], evidence: [], createdBy: 'environment',
@@ -2625,7 +2627,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
         prSnapshot: async (num?: number) => {
           const repo = await projectRepo();
           if (!repo || num === undefined) return null;
-          const settling = await githubApp.pullRequestSettling(repo, num, []);
+          const settling = await githubApp.pullRequestSettling(repo, num, [], id.projectId);
           const copy = structuredClone(settling);
           settling[Symbol.dispose]();
           return { repository: repo, number: num, headSha: copy.headSha, suites: copy.suites, reviewBots: copy.reviewBots };
@@ -2633,7 +2635,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
         listCommits: async (num?: number) => {
           const repo = await projectRepo();
           if (!repo || num === undefined) return [];
-          return githubApp.pullRequestFiles(repo, num);
+          return githubApp.pullRequestFiles(repo, num, id.projectId);
         },
         listCheckRuns: async () => [],
       },
@@ -2739,11 +2741,14 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const name = asker === undefined ? null : (await this.peopleNames()).get(asker.principalId) ?? asker.principalId;
     const caller = request.caller?.kind === 'person' && asker !== undefined ? { ...request.caller, principalId: asker.principalId, name, app: app ?? null } : request.caller;
     const res = await api.handleRequest({
-      request: { ...request, caller }, services: this.spaceApiServices(id, async () => ({
-        kind: 'route', route: request.route,
-        // A service's subject reads "workspace:<id>:service:till".
-        by: caller?.kind === 'oidc' ? caller.sub.replace(`workspace:${id.workspaceId}:`, '') : name ?? 'somebody',
-      })),
+      request: { ...request, caller }, services: {
+        ...this.spaceApiServices(id, async () => ({
+          kind: 'route', route: request.route,
+          // A service's subject reads "workspace:<id>:service:till".
+          by: caller?.kind === 'oidc' ? caller.sub.replace(`workspace:${id.workspaceId}:`, '') : name ?? 'somebody',
+        })),
+        ...(asker === undefined ? {} : { workspaces: (grant: CodemodeWorkspacesGrant) => readersWorkspaces(this.env, { principalId: asker.principalId, accountRole: asker.accountRole }, asker.scope, id.projectId, grant) }),
+      },
       // A script may write values, so a person whose role only looks (a Viewer) runs none, in an app or at its address.
       ...(asker === undefined ? {} : { runs: async () => await principalRefusal(this.env, asker.principalId, id.projectId, 'workspace.claim') === null ? null : 'Your role in this project only looks, so you can\'t use this' }),
       // Nobody can prove that a person clicked in an app, so its calls start nothing, whoever has it open.
