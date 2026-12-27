@@ -1,4 +1,4 @@
-import { env, runInDurableObject } from 'cloudflare:test';
+import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { credentialProtocolBase64, DEFAULT_INFERENCE_PROFILE_ID, GITSPACE_SOURCE_BRANCH, type CloudProjectSummary, type HostedServiceRoute } from '@gitspace/protocol';
@@ -27,6 +27,36 @@ async function inferenceVault() {
 }
 
 describe('ProjectAuthorityDO', () => {
+  it('fetches the commits of a base head it lacks once it is noted, moves no branch, and gives up after three failures', async () => {
+    const authority = projectEnv.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:origin-head`), [copy, origin, next] = ['a', 'b', 'c'].map((digit) => digit.repeat(40)) as [string, string, string];
+    await projectEnv.USER_PROJECTS.getByName(env.ACCOUNT_ID).put(await authority.bootstrap({ id: 'origin-head', name: 'Origin head', repositoryReference: 'https://github.com/crumb/site', baseBranch: 'main', createdBy: 'machine-a' }));
+    const here = new Set([copy]), identity = { name: 'Ines', email: 'ines@example.invalid' };
+    vi.spyOn(ArtifactsCodeStore.prototype, 'resolveRef').mockResolvedValue(copy);
+    vi.spyOn(ArtifactsCodeStore.prototype, 'readCommit').mockImplementation(async (_repository, hash) => here.has(hash) ? { hash, treeHash: hash, message: '', author: identity, committer: identity, parents: hash === copy ? [] : [copy], authoredAt: 1, committedAt: 1 } : null);
+    vi.spyOn(ArtifactsCodeStore.prototype, 'log').mockResolvedValue([]);
+    const copied = vi.spyOn(ArtifactsCodeStore.prototype, 'copyCommit'), fetched = vi.spyOn(ArtifactsCodeStore.prototype, 'fetchOriginBranch').mockImplementation(async () => { here.add(origin); return origin; });
+    await authority.recordRemoteHeads([{ branch: 'main', head: origin }]);
+    expect((await authority.getProject())?.remote).toEqual({ head: origin, behind: true, checkedAt: expect.any(String), copyFrom: '1970-01-01T00:00:01.000Z' });
+    expect(await runDurableObjectAlarm(authority)).toBe(true);
+    expect((await authority.getProject())?.remote).toMatchObject({ head: origin, behind: true, held: true });
+    // Held: a comparison that asks again changes nothing.
+    await authority.wantOriginHead();
+    await runDurableObjectAlarm(authority);
+    expect(fetched).toHaveBeenCalledOnce();
+
+    fetched.mockRejectedValue(new Error('GitHub answered 500'));
+    await authority.recordRemoteHeads([{ branch: 'main', head: next }]);
+    expect((await authority.getProject())?.remote?.held).toBeUndefined();
+    for (let time = 0; time < 5; time++) {
+      await runDurableObjectAlarm(authority);
+      // Ten minutes go by.
+      await runInDurableObject(authority, (_instance, state) => { state.storage.sql.exec('UPDATE origin_fetch SET attempted_at=0'); });
+      await authority.wantOriginHead();
+    }
+    expect(fetched).toHaveBeenCalledTimes(4);
+    expect(copied).not.toHaveBeenCalled();
+  });
+
   it('assigns new canonical projects to Default without resetting an existing profile on registration retry', async () => {
     const vault = await inferenceVault();
     const authority = projectEnv.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:inference-project`);

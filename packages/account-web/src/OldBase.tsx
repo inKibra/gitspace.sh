@@ -1,5 +1,6 @@
-// A comparison with the base is made with the project's copy of that branch. While the copy is older than the origin's, a
-// branch that took newer commits in meets it further back, and what others changed since shows as this workspace's own.
+// A comparison with the base is made with the newest commits of that branch the cloud holds. While they are older than
+// the origin's (a push just now, or an origin only a computer reads), a branch that took newer commits in meets the base
+// further back, and what others changed since shows as this workspace's own.
 import { Button } from '@gitspace/ui';
 import { useContext, useEffect, useRef, useState } from 'react';
 import { latestOperation, operationActive, useAccountOperations } from './OperationProgress.js';
@@ -11,16 +12,17 @@ import { useAccountDirectorySnapshot } from './SynchronizationProvider.js';
 
 const DAY_MS = 86_400_000;
 
-/** The project's copy of its base branch, while it is older than the origin's; null while it isn't, or nobody knows.
- * `days`: how old the newest commit in it is. `rewritten`: the origin rewrote the branch, so no update brings it. */
+/** The project's copy of its base branch, while comparisons with it use one older than the origin's; null while they
+ * don't, or nobody knows. `days`: how old the newest commit in it is. `rewritten`: the origin rewrote the branch, so no
+ * update brings it. */
 export function useOldBase(projectId: string): { branch: string; days: number | null; rewritten: boolean } | null {
   const project = useAccountDirectorySnapshot().value?.projects.find(({ id }) => id === projectId);
-  if (!project?.remote?.behind) return null;
+  if (!project?.remote?.behind || project.remote.held) return null;
   const { remote, baseBranch: branch, rewrite } = project;
   return { branch, days: remote.copyFrom ? Math.floor((Date.now() - Date.parse(remote.copyFrom)) / DAY_MS) : null, rewritten: rewrite?.diverged?.branch === branch };
 }
 
-/** Calls `run` once the project's copy of its base branch is no longer old: what was compared with it reads otherwise. */
+/** Calls `run` once comparisons no longer use an old base: what was compared with it reads otherwise. */
 export function useWhenBaseUpdated(projectId: string, run: () => void): void {
   const old = useOldBase(projectId) !== null, was = useRef(old), latest = useRef(run);
   latest.current = run;

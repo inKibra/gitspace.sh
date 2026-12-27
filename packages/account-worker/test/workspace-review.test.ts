@@ -238,6 +238,29 @@ it('counts nothing as changed where only a newer base was taken in, merged or re
   expect(await get(maya)).toMatchObject({ changed: 0, problem: null, people: [{ said: { decision: 'lgtm' } }] });
 });
 
+it('counts only what the workspace changed when it took in a base newer than the project’s copy, once that is here', async () => {
+  const { projectId, maya, code, files, start, commit, get } = await reviewed(), mine = 'rye 5\n';
+  const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`);
+  const others = { ...files, 'hours.md': 'nine to five\n', 'till.ts': 'sum\n' }, origin = code.commit(others, [start]);
+  await commit({ ...others, 'menu.ts': mine }, [origin]);
+  expect(await get(maya)).toMatchObject({ changed: 3 });
+  // The origin's head is noted, and its commits are here: Update base has moved nothing.
+  await authority.recordRemoteHeads([{ branch: 'main', head: origin }]);
+  expect((await authority.getProject())?.remote).toMatchObject({ head: origin, behind: true, held: true });
+  expect(await get(maya)).toMatchObject({ changed: 1, problem: null });
+});
+
+it('compares with the copy where the origin rewrote its base and the workspace still builds on what it replaced', async () => {
+  const { projectId, maya, code, files, start, commit, get } = await reviewed();
+  const replaced = { ...files, 'hours.md': 'nine to five\n' }, copy = code.commit(replaced, [start]), rewritten = code.commit({ ...files, 'hours.md': 'ten to six\n' }, [start]);
+  code.setMain(copy);
+  await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`).recordRemoteHeads([{ branch: 'main', head: rewritten }]);
+  await commit({ ...replaced, 'menu.ts': 'rye 5\n' }, [copy]);
+  expect(await get(maya)).toMatchObject({ changed: 1 });
+  await commit({ ...files, 'hours.md': 'ten to six\n', 'menu.ts': 'rye 5\n' }, [rewritten]);
+  expect(await get(maya)).toMatchObject({ changed: 1 });
+});
+
 it('says what is wrong where earlier commits never reached the cloud, and names them to the computer that asks', async () => {
   const { projectId, id, maya, files, start, commit, get } = await reviewed(), lost = 'f'.repeat(40);
   const cut = await commit({ ...files, 'menu.ts': 'rye 5\n' }, [lost]);

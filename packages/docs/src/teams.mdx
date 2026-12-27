@@ -145,7 +145,7 @@ Anyone who can open the workspace may say either, asked or not. Bots and agents 
 
 A workspace made from an old branch, or from one that shares no commit with the base, can't be compared with the base branch. You then see what changed since the workspace began, and Files and the strip say so.
 
-A comparison with the base branch uses the project's copy of it. While that copy is older than the origin's, it can also show what others changed, and Files and **Ask for review…** say how old it is. **Update base** mends it. Until then `CODEOWNERS` picks nobody.
+A comparison with the base branch uses the newest commits of it that GitSpace has read from the origin. While newer ones are missing, a comparison can also show what others changed, and Files and **Ask for review…** say how old the copy is. They usually arrive by themselves within moments of a push; for an origin only one of your machines can read, choose **Update base**. Until then `CODEOWNERS` picks nobody.
 
 ### CODEOWNERS
 

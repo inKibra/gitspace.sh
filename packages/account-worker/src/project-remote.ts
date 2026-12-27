@@ -22,6 +22,14 @@ export async function readOriginHeads(env: Env, project: CloudProjectSummary, wo
   return projectBranchHeads(project, workspaces, refs);
 }
 
+/** Brings the commits of the origin's head of the base branch into the project's repository, for comparisons with it
+ * (`refs/gitspace/origin/heads/<branch>`), and returns that head. No branch moves: Update base does that. */
+export async function holdOriginHead(env: Env, project: CloudProjectSummary): Promise<string> {
+  if (project.repositoryReference === null) throw new Error(`Project ${project.name} has no origin`);
+  const access = await originAccess(env, project.repositoryReference);
+  return new ArtifactsCodeStore(env.ARTIFACTS).fetchOriginBranch(projectCode(project.id), cloudRemote(access, project.repositoryReference), project.baseBranch, originReadCredentials(access));
+}
+
 /** The branches the cloud records for a project from its origin: its base branch and its live workspaces' branches. */
 export function projectBranches(baseBranch: string, workspaces: CloudWorkspaceDefinition[]): string[] {
   return [...new Set([baseBranch, ...workspaces.filter((workspace) => workspace.lifecycle !== 'deleting').map((workspace) => workspace.branch)])];
