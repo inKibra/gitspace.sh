@@ -232,7 +232,17 @@ export class CloudFilesProof extends DurableObject {
     assert.equal(unbornCloud.headCommit, null);
     assert.equal(unbornCloud.indexCommit, unborn.indexCommit);
     assert.deepEqual((await invoke('read', { path: 'unborn.txt' })).content, [{ type: 'text', text: 'cloud before attachment' }]);
+    // A machine's snapshot without LFS objects only releases that machine's pins: it is answered while the project cannot
+    // be asked, and the release waits in the outbox.
+    retentionUnavailable = true;
+    const unattended = retentionCalls;
     await store.commitMachine({ ...unbornCloud, headCommit: 'a'.repeat(40), worktreeCommit: 'b'.repeat(40) }, unbornCloud.worktreeCommit, 'machine');
+    assert.equal(retentionCalls, unattended);
+    assert.equal(this.ctx.storage.sql.exec('SELECT commit_id FROM runtime_lfs_retention_outbox').toArray().length, 1);
+    retentionUnavailable = false;
+    await store.flushRetention();
+    assert.equal(retentionCalls, unattended + 1);
+    assert.equal(this.ctx.storage.sql.exec('SELECT commit_id FROM runtime_lfs_retention_outbox').toArray().length, 0);
     assert.equal((await invoke('edit', { path: 'unborn.txt', edits: [{ oldText: 'before', newText: 'after' }] })).status, 'completed');
     assert.equal((await store.snapshot())?.headCommit, 'a'.repeat(40));
     const payload = new TextEncoder().encode('real LFS content\nsecond line');

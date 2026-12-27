@@ -751,7 +751,12 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
         if (!previous) throw new Error('Base branch change has no prepared checkout');
         const refork = async () => {
           step('refork-base');
-          await code.reforkBaseRepository({ workspaceId: identity.workspaceId, source, destination: repository, branch, checkpointRef: target.checkpointRef, commit: head });
+          try { await code.reforkBaseRepository({ workspaceId: identity.workspaceId, source, destination: repository, branch, checkpointRef: target.checkpointRef, commit: head }); }
+          finally {
+            // The repository made anew may be elsewhere: where the base workspace's checkouts come from is asked again.
+            const { repositories: list, sourceFacts } = this.sourceServices(), [first] = list();
+            if (first) await sourceFacts.write(first, null);
+          }
           step('copied');
         };
         if (!await code.readCommit(repository, head) && await code.isDisjoint(source, repository, previousBranchTip)) {
@@ -1902,18 +1907,6 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       const runtime = await this.getRuntime(input);
       const clock = save = runtime.saves.begin('machine', startedAt);
       clock.mark('openRuntime');
-      step = 'verify published commits';
-      const code = new ArtifactsCodeStore(this.env.ARTIFACTS);
-      // The commits are verified in the repository the commit names (the first when it names none); a name outside the
-      // workspace's list is refused.
-      const list = workspaceRepositories(readWorkspaceMetadata(this.ctx.storage) ?? {});
-      const repository = artifactsRepositoryOf(list, input.workspaceId, input.repoId ?? list[0]!.repoId);
-      const commits = new Set([input.checkpoint.indexCommit, input.checkpoint.trackedWorktreeCommit, input.checkpoint.worktreeCommit]);
-      if (input.checkpoint.headCommit !== null) commits.add(input.checkpoint.headCommit);
-      await Promise.all([...commits].map(async commit => {
-        if (!await clock.waiting(() => code.readCommit(repository, commit))) throw new Error('Checkpoint commit was not published');
-      }));
-      clock.mark('verify');
       step = 'commit snapshot';
       const result = await runtime.snapshotCommit(input, clock);
       // Before the machine hears back: its next machine-wide read must not offer it the checkpoint this one replaced.

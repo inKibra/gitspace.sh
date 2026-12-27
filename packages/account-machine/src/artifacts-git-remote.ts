@@ -438,7 +438,12 @@ export class ArtifactsGitRemote {
     const head = input.headCommit;
     const push = async (from: string | null, rewritten = false): Promise<void> => {
       const held = from === null ? [] : await this.boundariesOutside(input, commit, from, watch);
-      await withShallowBoundary(from, held, async shallow => {
+      // Git leaves out what the remote's own tips list only when the push names a shallow commit (`pack-objects
+      // --shallow`); otherwise what the parents of the sent commits list. No snapshot has the one before as a parent, so
+      // every uncommitted file would be sent with every save. The first commit has no parents a boundary there could hide.
+      const first = from === null && head !== null && !(await checkoutBoundaries(input.repositoryPath)).length
+        ? (await git(input.repositoryPath, ['rev-list', '--max-parents=0', '--max-count=1', head], {}, { signal: watch.signal })).trim() : null;
+      await withShallowBoundary(from ?? first, held, async shallow => {
         await this.transfer(input.binding, pushToArtifacts({ repositoryPath: input.repositoryPath, refspec: `${commit}:${input.checkpointRef}`, update: 'force', rewritten, shallow, watch, lease: this.pushLease(input.binding, watch) }));
       });
       if (head !== null) this.failedRewrites.delete(head);

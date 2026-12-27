@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { Result, TaggedError } from 'better-result';
 import { artifactsPushRefusal, artifactsPushSize } from '@gitspace/protocol-workspace';
-import { ARTIFACTS_COPY_DEPTH, ArtifactsSnapshotError, copyNegotiation, deleteRefsExcept, initializeArtifactsRepository, NEGOTIATION_WINDOW, publishRef, readAdvertisedRefs, SnapshotObjects, transferCommit, validateSnapshotPath, writeArtifactsSnapshot, type GitHttpAuth, type WriteSnapshotInput } from './artifacts-snapshot.js';
+import { ARTIFACTS_COPY_DEPTH, ArtifactsSnapshotError, copyNegotiation, deleteRefsExcept, initializeArtifactsRepository, NEGOTIATION_WINDOW, publishRef, readAdvertisedRefs, SnapshotObjects, transferCommit, validateSnapshotPath, writeArtifactsSnapshot, type GitHttpAuth, type WriteLease, type WriteSnapshotInput } from './artifacts-snapshot.js';
 import { changedSnapshotEntries, planSnapshotMerge, snapshotEntries, type LeftOutLargeFiles } from './artifacts-merge.js';
 import type { RuntimeGitCheckpoint } from './artifacts-snapshot.js';
 import { artifactsRepositoryOf, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
@@ -13,6 +13,9 @@ export { ArtifactsSnapshotError, type RuntimeGitCheckpoint, type SnapshotMutatio
 export type OriginCredentials = (() => Promise<GitHttpAuth>) | null;
 /** Artifacts write leases outlive a streamed transfer's request. */
 const TRANSFER_LEASE_SECONDS = 900;
+/** A workspace's saves share a write token this long, and take the next one while it still has the spare time left. */
+const WRITE_LEASE_SECONDS = 900;
+const WRITE_LEASE_SPARE_SECONDS = 120;
 
 const commitSchema = z.string().regex(/^[0-9a-f]{40}$/u);
 const repositorySchema = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/u);
@@ -53,10 +56,10 @@ const LOADED_BLOB_BYTES = 8 * 1024 * 1024;
  * a failure to fetch them. A larger blob comes back unread: readers refuse it by its size, so its bytes are never
  * fetched (one that reads it anyway reads it outside the retry). */
 const loadedBlob = async (blob: Blob | null, maxBytes = LOADED_BLOB_BYTES) => blob && blob.size <= maxBytes ? new Blob([await blob.arrayBuffer()]) : blob;
-/** The repository handle as merges and listings use it: reads paced and retried, each tree read once (the versions a
- * merge compares share most of their directories), writes passed through. */
+/** The repository handle as merges and listings use it: reads paced and retried, each tree and commit read once (the
+ * versions a merge compares share most of their directories), writes passed through. */
 function pacedRepository(repo: ArtifactsRepo): RepositoryReads {
-  const trees = new Map<string, Promise<ArtifactsTreeEntry[] | null>>();
+  const trees = new Map<string, Promise<ArtifactsTreeEntry[] | null>>(), commits = new Map<string, Promise<ArtifactsCommitMetadata | null>>();
   let active = 0;
   const waiting: Array<() => void> = [];
   const read = async <T>(operation: string, oid: string, call: () => Promise<T>): Promise<T> => {
@@ -79,7 +82,15 @@ function pacedRepository(repo: ArtifactsRepo): RepositoryReads {
       return entries;
     },
     readBlob: (oid, maxBytes) => read('readBlob', oid, async () => loadedBlob(await repo.readBlob(oid), maxBytes)),
-    readCommit: oid => read('readCommit', oid, () => repo.readCommit(oid)),
+    readCommit: oid => {
+      let commit = commits.get(oid);
+      if (!commit) {
+        commit = read('readCommit', oid, () => repo.readCommit(oid));
+        commits.set(oid, commit);
+        void commit.catch(() => commits.delete(oid));
+      }
+      return commit;
+    },
     readFile: query => read('readFile', `${query.ref}:${query.path}`, async () => loadedBlob(await repo.readFile(query))),
     info: () => repo.info(),
     createToken: (scope, ttl) => repo.createToken(scope, ttl),
@@ -193,8 +204,30 @@ export interface ArtifactsPacedReader {
 export class ArtifactsCodeStore {
   /** The objects snapshot writes of one repository share; a workspace runtime's store writes one repository. */
   private written: { repository: string; objects: SnapshotObjects } | undefined;
+  /** The token of the repository written last: in memory only, never stored, and ended by its own expiry. */
+  private lease: (WriteLease & { repository: string; until: number }) | undefined;
   /** With `storage`, a workspace object's, those objects outlive its sleep. */
   constructor(private readonly binding: Artifacts, private readonly storage?: Pick<DurableObjectStorage, 'sql'>) {}
+
+  private objectsOf(repository: string): SnapshotObjects {
+    if (this.written?.repository !== repository) this.written = { repository, objects: new SnapshotObjects(this.storage ? { storage: this.storage, repository } : undefined) };
+    return this.written.objects;
+  }
+
+  /** The token to write `repository`, asked for now unless the one held still lasts, so it is there when the write needs it. */
+  private leaseOf(repository: string, repo: Pick<ArtifactsRepo, 'info' | 'createToken'>): (renew?: 'renew') => Promise<WriteLease> {
+    const ask = async (): Promise<WriteLease> => {
+      const until = Date.now() + WRITE_LEASE_SECONDS * 1000;
+      const [info, token] = await Promise.all([repo.info(), repo.createToken('write', WRITE_LEASE_SECONDS)]);
+      this.lease = { repository, remote: info.remote, token: token.plaintext, until };
+      return this.lease;
+    };
+    const held = this.lease;
+    const first = held?.repository === repository && held.until - Date.now() > WRITE_LEASE_SPARE_SECONDS * 1000 ? Promise.resolve(held) : ask();
+    // The write that awaits it fails with it; a write that ends before then has no use for it.
+    first.catch(() => undefined);
+    return renew => renew ? ask() : first;
+  }
 
   async writeSnapshot(input: WriteSnapshotInput & Partial<SaveSteps>) {
     const waiting: SaveSteps['waiting'] = input.waiting ?? (call => call());
@@ -205,8 +238,10 @@ export class ArtifactsCodeStore {
     if (opened.isErr()) return opened;
     input.mark?.('open');
     const repo = opened.value;
-    if (this.written?.repository !== input.repository) this.written = { repository: input.repository, objects: new SnapshotObjects(this.storage ? { storage: this.storage, repository: input.repository } : undefined) };
-    try { return await writeArtifactsSnapshot(timedRepository(repo, waiting), { ...input, objects: this.written.objects }, (url, init) => waiting(() => fetch(url, init))); }
+    try {
+      const timed = timedRepository(repo, waiting);
+      return await writeArtifactsSnapshot(timed, { ...input, objects: this.objectsOf(input.repository), lease: this.leaseOf(input.repository, timed) }, (url, init) => waiting(() => fetch(url, init)));
+    }
     finally { await waiting(() => disposeArtifactsRepository(repo)); input.mark?.('dispose'); }
   }
 
@@ -215,13 +250,33 @@ export class ArtifactsCodeStore {
     const opened = await Result.tryPromise({ try: () => waiting(() => this.binding.get(repositorySchema.parse(input.repository))), catch: error => new ArtifactsSnapshotError({ operation: 'openRepository', certainty: 'not-published', message: String(error) }) });
     if (opened.isErr()) return opened;
     input.mark?.('open');
-    const repo = opened.value;
+    const repo = opened.value, objects = this.objectsOf(input.repository);
     try {
-      const paced = timedRepository(pacedRepository(repo), waiting);
-      const plan = await Result.tryPromise({ try: () => planSnapshotMerge(paced, input.base, input.previous, input.machine, input), catch: error => new ArtifactsSnapshotError({ operation: 'planSnapshotMerge', certainty: 'not-published', message: String(error) }) });
+      const paced = timedRepository(pacedRepository(repo), waiting), lease = this.leaseOf(input.repository, paced);
+      const plan = await Result.tryPromise({
+        try: async () => {
+          // Asked together with what the merge reads first, and answered before anything is written: a version is never
+          // made of a snapshot whose commits did not arrive.
+          const { indexCommit, trackedWorktreeCommit, worktreeCommit, headCommit } = input.machine;
+          const arrived = Promise.all([...new Set([indexCommit, trackedWorktreeCommit, worktreeCommit, ...(headCommit === null ? [] : [headCommit])])].map(async commit => {
+            if (!await paced.readCommit(commit)) throw new ArtifactsSnapshotError({ operation: 'findSnapshot', certainty: 'not-published', unarrived: true, message: 'The files did not reach the cloud: Artifacts does not hold the commits of this snapshot' });
+          }));
+          // What the version is written after. Kept from when it was written or read, unless this workspace never did.
+          const before = Promise.all([input.previous.worktreeCommit, input.previous.trackedWorktreeCommit].map(async commit => {
+            const found = objects.commit(commit) ? null : await paced.readCommit(commit);
+            if (found) objects.keepCommit(commit, found);
+          }));
+          const [planned] = await Promise.all([
+            planSnapshotMerge(paced, input.base, input.previous, input.machine, input).catch(async (error: unknown) => { await arrived; throw error; }),
+            arrived, before,
+          ]);
+          return planned;
+        },
+        catch: error => error instanceof ArtifactsSnapshotError ? error : new ArtifactsSnapshotError({ operation: 'planSnapshotMerge', certainty: 'not-published', message: String(error) }),
+      });
       if (plan.isErr()) return plan;
       input.mark?.('plan');
-      return await writeArtifactsSnapshot(paced, { ...input, ...plan.value }, (url, init) => waiting(() => fetch(url, init)));
+      return await writeArtifactsSnapshot(paced, { ...input, ...plan.value, objects, lease }, (url, init) => waiting(() => fetch(url, init)));
     } finally { await waiting(() => disposeArtifactsRepository(repo)); input.mark?.('dispose'); }
   }
 
