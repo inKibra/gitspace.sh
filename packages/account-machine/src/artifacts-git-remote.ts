@@ -304,9 +304,11 @@ async function sendPack({ repository, commit, ref, also = [], update, watch }: A
     const advertised = [...new Set(refs.values())];
     // `<oid>`, or `<oid> missing`.
     const held = advertised.length ? (await git(repository, ['cat-file', '--batch-check=%(objectname)'], {}, { signal: watch.signal, input: advertised.map(oid => `${oid}\n`).join('') })).split('\n').filter(line => COMMIT.test(line)) : [];
+    // `--shallow` has git leave out what any commit the remote holds has. Without it, it looks only at the commits the
+    // new ones descend from, and each save sent every uncommitted file again: a save is no descendant of the one before.
     const child = packing = await start(repository, [
-      ...whole ? WHOLE_OBJECTS : [], 'pack-objects', '--all-progress-implied', '--revs', '--stdout', ...whole || capabilities.includes('no-thin') ? [] : ['--thin'],
-      ...capabilities.includes('ofs-delta') ? ['--delta-base-offset'] : [], ...boundaries.length ? ['--shallow'] : [], watch.progress ? '--progress' : '-q',
+      ...whole ? WHOLE_OBJECTS : [], 'pack-objects', '--all-progress-implied', '--revs', '--stdout', '--shallow', ...whole || capabilities.includes('no-thin') ? [] : ['--thin'],
+      ...capabilities.includes('ofs-delta') ? ['--delta-base-offset'] : [], watch.progress ? '--progress' : '-q',
     ], shallow?.told, [...held.map(oid => `^${oid}\n`), ...updates.map(({ to }) => `${to}\n`)].join(''));
     const said = readProgress(child.stderr, watch);
     const pack = child.stdout.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({

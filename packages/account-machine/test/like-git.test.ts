@@ -244,8 +244,10 @@ describe('a push says and sends what Git’s own would', () => {
     const [code, error] = await Promise.all([pushing.exited, new Response(pushing.stderr).text()]);
     expect(code, error).toBe(0);
     const [asGit] = pushes;
-    const sorted = (push: Push | undefined) => push && { ...push, shallow: push.shallow.toSorted() };
-    expect(sorted(sent)).toEqual(sorted(asGit));
+    const said = (push: Push | undefined) => push && { updates: push.updates, shallow: push.shallow.toSorted() };
+    expect(said(sent)).toEqual(said(asGit));
+    // Git sends some files the cloud has again, unless its history is shallow. What is there afterwards is the same.
+    expect(sent?.objects).toBeLessThanOrEqual(asGit?.objects ?? 0);
     expect(await contents(ours.path)).toEqual(await contents(theirs.path));
     expect(git(ours.path, 'rev-parse', ref)).toBe(tip);
     // The workspace's own repository is as it was.
@@ -366,6 +368,31 @@ describe('a rewritten branch and the base it left', () => {
     expect(git(there.path, 'merge-base', CHECKPOINT, moved)).toBe(moved);
   }, 120_000);
 });
+
+it('a save of a checkout with its whole history sends what changed since the last one, not every uncommitted file again', async () => {
+  const checkout = await folder('checkout'), there = cloud('ours.git');
+  redirectArtifacts(there.url, ADDRESS);
+  git(checkout, 'init', '--quiet', '-b', 'main');
+  await commit(checkout, 'menu.txt', 'wheat');
+  const headCommit = await commit(checkout, 'menu.txt', 'rye');
+  const save = async (remoteHead: string | null) => {
+    const env = { GIT_INDEX_FILE: join(checkout, '.git/save') };
+    tried(checkout, ['add', '-A'], env);
+    git(checkout, 'update-ref', CHECKPOINT, git(checkout, 'commit-tree', tried(checkout, ['write-tree'], env).output, '-p', headCommit, '-m', 'save'));
+    pushes = [];
+    await remote().publishCheckpoint({ repositoryPath: checkout, binding, checkpointRef: CHECKPOINT, headCommit, remoteHead });
+    return pushes.map(({ objects }) => objects);
+  };
+  await mkdir(join(checkout, 'orders'));
+  for (let order = 0; order < 200; order++) await writeFile(join(checkout, `orders/${order}.txt`), `loaf ${order}`);
+  // The commit, its two trees and the menu, HEAD's commit and tree, and the orders.
+  expect((await save(null))[0]).toBeGreaterThan(200);
+  await writeFile(join(checkout, 'orders/7.txt'), 'two loaves');
+  // The commit, its two trees and the changed order.
+  expect(await save(headCommit)).toEqual([4]);
+  expect(git(there.path, 'show', `${CHECKPOINT}:orders/7.txt`)).toBe('two loaves');
+  expect(tried(there.path, ['fsck', '--connectivity-only', '--no-dangling'])).toMatchObject({ code: 0 });
+}, 120_000);
 
 /** Every file of a checkout but Git's own: where a link leads, or the contents and whether it can be run. */
 async function files(checkout: string): Promise<Record<string, string>> {
