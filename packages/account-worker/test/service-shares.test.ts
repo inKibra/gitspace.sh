@@ -11,13 +11,12 @@ import {
   tunnelRequestMessageSchema,
 } from '@gitspace/protocol';
 import { credentialProtocolBase64, signCredentialAuthorityGrant } from '@gitspace/protocol/credential-vault';
-import { SERVICE_ASSERTION_HEADER, SERVICE_SHARE_COOKIE, verifyServiceAssertion, type ServiceCaller } from '@gitspace/protocol/service-access';
+import { SERVICE_ASSERTION_HEADER, SERVICE_SHARE_COOKIE, SERVICE_STATE_COOKIE, verifyServiceAssertion, type ServiceCaller } from '@gitspace/protocol/service-access';
 import { UserProjectIndexDO, type ProjectViewer } from '../src/project-authority.js';
 import { CredentialVaultDO } from '../src/application.js';
 import { GitHubAppDO } from '../src/github-app.js';
 import { HostedRouteRegistryDO } from '../src/hosted-route-registry.js';
 import { fetchInternalService } from '../src/service-access.js';
-import { SERVICE_STATE_COOKIE } from '../src/service-sessions.js';
 import { completeServiceGitHubSignIn, createServiceShare, revokeServiceShare, serviceSharesView, sharesOutsideTeam } from '../src/service-shares.js';
 import { computer } from './machines.js';
 import { network } from './network.js';
@@ -271,6 +270,9 @@ describe('3-mode hosted service sharing', () => {
     expect(location.searchParams.get('returnTo')).toBe('/dashboard');
     const state = location.searchParams.get('state')!;
     expect(extractCookie(gate, SERVICE_STATE_COOKIE)).toBe(state);
+    // GitHub's sign-in opens in no frame, and whoever sees the service in GitSpace has a login there.
+    const framed = await exports.default.fetch(new Request(`https://${URL_HOST}/dashboard`, { redirect: 'manual', headers: { 'sec-fetch-dest': 'iframe', 'sec-fetch-site': 'cross-site', referer: new URL('/', env.ACCOUNT_URL).href } }));
+    expect(new URL(framed.headers.get('location') ?? '').pathname).toBe('/service-access');
 
     // Issue a one-time ticket (as completeServiceGitHubSignIn does after verifying /repos/acme/crumb).
     const ticket = await env.HOSTED_ROUTES.getByName(URL_HOST).issueGitHubShareTicket({
