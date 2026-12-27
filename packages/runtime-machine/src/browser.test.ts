@@ -1,5 +1,5 @@
 import { test, expect, spyOn } from 'bun:test';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MachineBrowser } from './browser.js';
@@ -141,6 +141,39 @@ test('different workspaces progress independently and uncertain effects retain r
     expect(status.records.some((record: {state:string}) => record.state === 'fenced')).toBe(true);
     gate.resolve(); await pending;
   } finally { gate.resolve(); await browser.close(); await rm(directory, { recursive: true, force: true }); }
+});
+test('after a restart an unknown outcome blocks a group of a person’s Chrome, not one of the machine’s own browser', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'browser-fences-')), authority = await browserTestAuthority();
+  const fence = (groupId: string, source?: string) => writeFile(join(directory, 'fences', `fence-${groupId}`), JSON.stringify({ id: `fence-${groupId}`, projectId: 'project', workspaceId: 'workspace', targetId: 'page', groupId, expiresAt: new Date(Date.now() + 60_000).toISOString(), source }));
+  await mkdir(join(directory, 'fences'));
+  await fence('own', 'headless'); await fence('written-before'); await fence('persons', 'relay');
+  const browser = new MachineBrowser({ directory, enabled: true, executablePath: '/nonexistent/browser-fences-must-not-launch', verifyAuthorization: authority.verifyAuthorization });
+  try {
+    await browser.recover();
+    const status = browserText(await browser.execute(await authority.dispatch({ action: 'status' }, { type: 'manage', action: 'status' }), local, AbortSignal.timeout(1000)));
+    expect(status.records).toMatchObject([{ groupId: 'persons', state: 'fenced' }]);
+    expect(await readdir(join(directory, 'fences'))).toEqual(['fence-persons']);
+  } finally { await browser.close(); await rm(directory, { recursive: true, force: true }); }
+});
+test('an action in a person’s Chrome whose outcome is unknown still blocks its group after a restart, until their Chrome reconciles it', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'browser-fenced-')), authority = await browserTestAuthority(), relay = new Relay();
+  const options = { directory, enabled: true, relay, verifyAuthorization: authority.verifyAuthorization };
+  const ended = new MachineBrowser(options), next = new MachineBrowser(options);
+  const manage = async (command: { action: 'status' | 'reconcile'; recordId?: string }) => browserText(await next.execute(await authority.dispatch(command, { type: 'manage', ...command }), local, AbortSignal.timeout(5000)));
+  try {
+    const invoke = browserInvoker(ended, authority, local), opened = browserText(await invoke({ action: 'open', source: 'relay', targetId: 'orders' }));
+    const view = browserView(await invoke({ action: 'observe', source: 'relay', targetId: opened.targetId, limit: 1000 }));
+    relay.uncertain = true;
+    await expect(invoke({ action: 'act', source: 'relay', targetId: opened.targetId, ref: view.refs[1]!, operation: 'click' })).rejects.toThrow('lost acknowledgement');
+    // The process ends here, without closing anything.
+    await next.recover();
+    const { records } = await manage({ action: 'status' });
+    expect(records).toMatchObject([{ state: 'fenced' }]);
+    const asked = spyOn(relay, 'authorize');
+    await manage({ action: 'reconcile', recordId: records[0].id });
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect((await manage({ action: 'status' })).records).toMatchObject([{ id: records[0].id, state: 'stopped' }]);
+  } finally { await next.close(); await ended.close(); await rm(directory, { recursive: true, force: true }); }
 });
 test('corrupt recovery record does not reject startup or authorize a process kill', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'browser-recovery-')), authority = await browserTestAuthority();

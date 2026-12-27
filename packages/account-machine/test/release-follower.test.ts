@@ -701,6 +701,56 @@ describe('release follower', () => {
     expect(host.launches[0]).toMatchObject({ target: 'machine', sha });
   });
 
+  it('has versions of workspaces wait for an update it takes, two minutes at most, and not for one that fails, waits for work, or is none', async () => {
+    const idle: LongOperations = { running: () => [], idle: async () => {} };
+    const taken = manualClock(), first = await waitingFollower('def461', idle, taken);
+    expect(first.follower.upToDate()).toBeNull();
+    first.follower.updateFirst();
+    const waiting = first.follower.upToDate();
+    await first.follower.nudge();
+    expect(first.host.launches).toHaveLength(1);
+    // The update goes on, and so does the wait, until its limit.
+    expect(first.follower.upToDate()).toBe(waiting);
+    expect(taken.scheduled.map(({ milliseconds }) => milliseconds)).toEqual([120_000]);
+    taken.scheduled[0]!.action();
+    await waiting;
+    expect(first.follower.upToDate()).toBeNull();
+    // One that stops for its update never says that others' changes may be installed.
+    first.follower.updateFirst();
+    first.follower.stop();
+    await first.follower.nudge();
+    expect(first.follower.upToDate()).not.toBeNull();
+
+    const failing = await waitingFollower('def462', idle, manualClock());
+    failing.host.answer = 'failed';
+    failing.follower.updateFirst();
+    await failing.follower.nudge();
+    expect(failing.follower.upToDate()).toBeNull();
+    // Its failure is known: nothing is left to take.
+    failing.follower.updateFirst();
+    await failing.follower.nudge();
+    expect([failing.follower.upToDate(), failing.host.launches.length]).toEqual([null, 1]);
+    failing.follower.stop();
+
+    const busy = await waitingFollower('def463', { running: () => ['copying project crumb-and-co'], idle: () => Promise.withResolvers<void>().promise }, manualClock());
+    busy.follower.updateFirst();
+    await busy.follower.nudge();
+    expect([busy.follower.upToDate(), busy.host.launches.length]).toEqual([null, 0]);
+    busy.follower.stop();
+  });
+
+  it('waits for the pass after a connection made while another pass was reading', async () => {
+    const { follower } = await waitingFollower('def464', { running: () => ['copying project crumb-and-co'], idle: () => Promise.withResolvers<void>().promise }, manualClock());
+    const reading = follower.nudge();
+    follower.updateFirst();
+    const next = follower.nudge();
+    await reading;
+    expect(follower.upToDate()).not.toBeNull();
+    await next;
+    expect(follower.upToDate()).toBeNull();
+    follower.stop();
+  });
+
   it('clears an update whose updater ended before it stopped anything and tries the release again, instead of waiting on it forever', async () => {
     const root = mkdtempSync(join(tmpdir(), 'gitspace-follower-'));
     roots.push(root);

@@ -884,7 +884,7 @@ test('a Chrome group report tells tabs showing the Browser tab to read it again'
   try {
     await runInDurableObject(env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`), async space => {
       const at = new Date().toISOString();
-      await space.browserGroupReported(identity, { pairingId: crypto.randomUUID(), browser: 'Work Chrome', groupId: crypto.randomUUID(), groupName: 'Browsers', origins: ['example.com'], expiresAt: at, reportedAt: at, running: 1, color: 'blue', agents: [{ agent: 'main', tool: 'run', commands: 4, startedAt: at, doing: 'Typing' }], tabs: [], held: [] });
+      await space.browserGroupReported(identity, { pairingId: crypto.randomUUID(), browser: 'Work Chrome', groupId: crypto.randomUUID(), groupName: 'Browsers', origins: ['example.com'], expiresAt: at, reportedAt: at, running: 1, color: 'blue', agents: [{ agent: 'main', tool: 'run', commands: 4, startedAt: at, doing: 'Typing' }], tabs: [], held: [] }, null);
     });
     await vi.waitFor(() => expect(notices.mock.calls.some(([batch]) => batch.some(notice => notice.workspace === projectId && notice.resource === 'browsers'))).toBe(true));
   } finally { vi.restoreAllMocks(); }
@@ -904,7 +904,7 @@ test('a single step on a tab you hold waits until you hand it back, then runs; o
   const report = async (holders: RuntimeBrowserHolder[]) => {
     const before = (await workspaceBrowsersDocument(f.storage)).chrome[0]?.held ?? [];
     await f.storage.put(`runtime.browser.chrome:${card.groupId}`, { ...row, held: holders });
-    await holdersChanged({ storage: f.storage, workspaceId: 'workspace', runtime: async () => f.runtime, browser: { source: 'chrome', pairingId: f.pairing.pairingId, groupId: card.groupId, name: 'Chrome "Work Chrome"' }, before, after: holders, acting: () => false, page: () => undefined });
+    await holdersChanged({ storage: f.storage, workspaceId: 'workspace', runtime: async () => f.runtime, browser: { source: 'chrome', pairingId: f.pairing.pairingId, groupId: card.groupId, name: 'Chrome "Work Chrome"' }, before, after: holders, acting: () => false, page: () => undefined, owner: null });
   };
   await report(held);
   const waiting = f.authority.execute(first);
@@ -940,19 +940,20 @@ test('Take over and Resume agent from GitSpace: your Chrome’s extension does t
   const step = { ...f.input, args: RuntimeBrowserArgumentsSchema.parse({ action: 'observe', source: 'headless', targetId: 'cloud-tab' }), requestId: 'cloud-step', attemptId: 'cloud-step' };
   await f.authority.prepare(step);
   const waiting = f.authority.execute(step);
-  await manage({ action: 'resume', groupId: cloudGroup.groupId, targetId: 'cloud-tab' });
+  // Theo hands back the tab Maya's laptop took: the handback is Theo's.
+  await f.authority.manage(f.input.conversationId, undefined, { action: 'resume', groupId: cloudGroup.groupId, targetId: 'cloud-tab' }, 'p-theo');
   expect((await waiting).status).toBe('completed');
   expect(await overview()).toMatchObject({ tabs: [{ targetId: 'cloud-tab', holder: 'agent' }], held: [] });
   expect(f.browserEvents).toEqual([
     expect.objectContaining({ kind: 'browser-taken', sender: { id: cloudGroup.groupId, name: 'Cloud browser' }, payload: expect.objectContaining({ groupId: cloudGroup.groupId, targetId: 'cloud-tab', source: 'cloud', pairingId: null, by: 'gitspace' }), text: expect.stringContaining('The user took over tab cloud-tab (Example) in Cloud browser') }),
-    expect.objectContaining({ kind: 'browser-handback', payload: expect.objectContaining({ targetId: 'cloud-tab', source: 'cloud' }), text: expect.stringContaining('observe it again before acting') }),
+    expect.objectContaining({ kind: 'browser-handback', payload: expect.objectContaining({ targetId: 'cloud-tab', source: 'cloud' }), text: expect.stringContaining('observe it again before acting'), starter: { principalId: 'p-theo', via: null, deviceId: null } }),
   ]);
 });
 
 test('the agent hears that you took a tab only when it was acting on it, and hears the handback only after hearing the take', async () => {
   const f = await fixture();
   const holder: RuntimeBrowserHolder = { targetId: 'tab', holder: 'you', since: new Date().toISOString(), by: 'chrome', device: null };
-  const change = (before: RuntimeBrowserHolder[], after: RuntimeBrowserHolder[], acting: boolean) => holdersChanged({ storage: f.storage, workspaceId: 'workspace', runtime: async () => f.runtime, browser: { source: 'chrome', pairingId: f.pairing.pairingId, groupId: 'group', name: 'Chrome "Work Chrome"' }, before, after, acting: () => acting, page: () => ({ url: 'https://example.com/', title: 'Example' }) });
+  const change = (before: RuntimeBrowserHolder[], after: RuntimeBrowserHolder[], acting: boolean) => holdersChanged({ storage: f.storage, workspaceId: 'workspace', runtime: async () => f.runtime, browser: { source: 'chrome', pairingId: f.pairing.pairingId, groupId: 'group', name: 'Chrome "Work Chrome"' }, before, after, acting: () => acting, page: () => ({ url: 'https://example.com/', title: 'Example' }), owner: 'p-maya' });
   // You used a tab the agent was not acting on: it never hears of it.
   await change([], [holder], false);
   await change([holder], [], false);
@@ -961,8 +962,12 @@ test('the agent hears that you took a tab only when it was acting on it, and hea
   await change([holder], [], false);
   expect(f.browserEvents).toEqual([
     expect.objectContaining({ kind: 'browser-taken', requestId: `browser-taken:group:tab:${holder.since}`, sender: { id: 'group', name: 'Chrome "Work Chrome"' }, text: expect.stringContaining('The user took over tab tab (Example) in Chrome "Work Chrome"') }),
-    expect.objectContaining({ kind: 'browser-handback', payload: expect.objectContaining({ groupId: 'group', targetId: 'tab', source: 'chrome', pairingId: f.pairing.pairingId, by: 'chrome' }) }),
+    expect.objectContaining({ kind: 'browser-handback', payload: expect.objectContaining({ groupId: 'group', targetId: 'tab', source: 'chrome', pairingId: f.pairing.pairingId, by: 'chrome' }), starter: { principalId: 'p-maya', via: null, deviceId: null } }),
   ]);
+  // A hold that ended by itself was handed back by nobody, her Chrome's or not.
+  await change([], [holder], true);
+  await holdersChanged({ storage: f.storage, workspaceId: 'workspace', runtime: async () => f.runtime, browser: { source: 'chrome', pairingId: f.pairing.pairingId, groupId: 'group', name: 'Chrome "Work Chrome"' }, before: [holder], after: [], acting: () => true, page: () => undefined, owner: 'p-maya', note: 'the session restarted' });
+  expect(f.browserEvents.at(-1)).toMatchObject({ kind: 'browser-handback', starter: null });
 });
 test('agents read a capture as a mention does, replay its steps as a run with masked values as args, and only the main agent saves it as a skill', async () => {
   const f = await fixture();

@@ -95,15 +95,22 @@ export type StagedAnswer = z.infer<typeof StagedAnswerSchema>;
 /** Answers staged at once in a workspace. */
 export const STAGED_ANSWERS_MAX = 32;
 
+/** An answer taken out of the next message because the agent replaced (`replaced`) or withdrew (`withdrawn`) the
+ * question it was staged for, whose `prompt` it keeps: it was never sent. It is shown until a person's next message goes,
+ * or somebody removes it (`unstageAnswer`). */
+export const TakenAnswerSchema = SentAnswerSchema.extend({ prompt: z.string(), why: z.enum(['replaced', 'withdrawn']) });
+export type TakenAnswer = z.infer<typeof TakenAnswerSchema>;
+
 /** The staged comments a reader knows: one whose place a later release added is left out, and the others stay. */
 const KnownStagedCommentsSchema = z.array(z.unknown()).max(STAGED_COMMENTS_MAX).transform((items) => items.flatMap((item): StagedComment[] => {
   const known = StagedCommentSchema.safeParse(item);
   return known.success ? [known.data] : [];
 }));
-/** The snapshot's `gitspace.comments` document: the staged comments and answers, oldest first, the lookup's revision,
- * which moves whenever a sent comment or a reply joins the lookup, and `window`, the turn where the main conversation's
- * comment window starts (null before its first message): rows of that turn and later turns take comments. */
-export const CommentsDocumentSchema = z.object({ staged: KnownStagedCommentsSchema, answers: z.array(StagedAnswerSchema).max(STAGED_ANSWERS_MAX).default([]), lookupRevision: z.number().int().nonnegative(), window: z.string().min(1).nullable().default(null) });
+/** The snapshot's `gitspace.comments` document: the staged comments and answers, oldest first, the answers taken out of
+ * the next message (`taken`), the lookup's revision, which moves whenever a sent comment or a reply joins the lookup, and
+ * `window`, the turn where the main conversation's comment window starts (null before its first message): rows of that
+ * turn and later turns take comments. */
+export const CommentsDocumentSchema = z.object({ staged: KnownStagedCommentsSchema, answers: z.array(StagedAnswerSchema).max(STAGED_ANSWERS_MAX).default([]), taken: z.array(TakenAnswerSchema).max(STAGED_ANSWERS_MAX).default([]), lookupRevision: z.number().int().nonnegative(), window: z.string().min(1).nullable().default(null) });
 export type CommentsDocument = z.infer<typeof CommentsDocumentSchema>;
 
 /** A sent comment in the lookup: its anchor, and the person's message row that carries it. */

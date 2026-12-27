@@ -296,4 +296,13 @@ describe('a required ask in a stored message', () => {
     expect(container.querySelector('[inert]')?.textContent).toContain('Hold it');
     expect(container.textContent).not.toContain('Picking an answer');
   });
+
+  it.each([
+    [{ replacedBy: 'block-ask:m2:ship' }, 'Replaced by a newer question'],
+    [{ withdrawn: true as const }, 'Withdrawn by the agent'],
+  ])('once its agent took it back is locked and says so: %o', async (how, label) => {
+    await draw([{ ...question(null), closed: { reason: 'expired', at: '2026-11-16T10:00:00.000Z', ...how } }], async () => { throw new Error('no command expected'); }, []);
+    expect(container.querySelector('[data-block-ask="closed"]')?.textContent).toBe(label);
+    expect(container.querySelector('[inert]')?.textContent).toContain('Hold it');
+  });
 });

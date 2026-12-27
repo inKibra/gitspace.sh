@@ -11,6 +11,7 @@ import { openNodeJsonlStorage } from '@earendil-works/pi-durable/storage/jsonl/n
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import type { RuntimeTurnStarter } from '@gitspace/protocol-runtime';
 
 /** Polls until `done` holds, failing after a second. */
 async function until(done: () => boolean): Promise<void> {
@@ -45,13 +46,16 @@ async function fixture(storage: Storage = new MemoryStorage(), blocked = false, 
   const root = await harness.root(context, { agent: { model: { provider: 'test', modelId: model.id } } });
   if (blocked) await root.commit(tx => tx.createTask(background, null, { ownership: { kind: 'conversation' }, conversationId: root.id, background: true }), context);
   const reports: unknown[] = [];
+  /** The requests the lifecycle started, and as whom. */
+  const admitted: { requestId: string; starter?: RuntimeTurnStarter | null }[] = [];
   // Admission fails for a selection the profile does not define, as a role label stored before validation does.
-  const admitInference = async (input: { selection?: { kind: string; role?: string } }) => {
+  const admitInference = async (input: { requestId: string; selection?: { kind: string; role?: string }; starter?: RuntimeTurnStarter | null }) => {
     if (input.selection?.kind === 'role' && input.selection.role === 'Deep') throw new Error('Inference role Deep is not defined in this profile');
+    admitted.push({ requestId: input.requestId, ...(input.starter === undefined ? {} : { starter: input.starter }) });
     return { provider: 'test', modelId: model.id };
   };
   const lifecycle = createConversationLifecycle({ harness, storage, admitInference, report: error => { reports.push(error); }, async configureModel(id, selected) { const conversation = await harness.conversation(id, context); if (!conversation) throw new Error('Missing fixture conversation'); await conversation.configure({ model: selected }, context); } });
-  return { harness, root, lifecycle, storage, seen, reports, aborted: () => aborted, backgroundAborted: () => backgroundAborted, threeStarted: threeStarted.promise };
+  return { harness, root, lifecycle, storage, seen, admitted, reports, aborted: () => aborted, backgroundAborted: () => backgroundAborted, threeStarted: threeStarted.promise };
 }
 
 test('idle event delivery wakes inference with visible durable sender labels and does not duplicate retries', async () => {
@@ -204,6 +208,26 @@ test('events that pile up while the agent is busy reach it together as one messa
   } finally { await f.harness.close(context); }
 }, 5000);
 
+test('answers that pile up while the agent is busy each get a turn of their own, in order, as whoever gave them; events between them stay nobody\'s', async () => {
+  const hold = Promise.withResolvers<void>();
+  const f = await fixture(new MemoryStorage(), false, hold.promise);
+  try {
+    const at = { conversationId: String(f.root.id) }, maya = { principalId: 'maya', via: null, deviceId: null }, theo = { principalId: 'theo', via: 'Codex', deviceId: 'd' };
+    await f.lifecycle.deliver({ ...at, requestId: 'job-1', kind: 'command-completed', text: 'job:1 completed' });
+    await until(() => f.seen.length === 1);
+    await f.lifecycle.deliver({ ...at, requestId: 'job-2', kind: 'command-completed', text: 'job:2 completed' });
+    await f.lifecycle.deliver({ ...at, requestId: 'answer-1', kind: 'question', text: 'Maya says yes', starter: maya });
+    await f.lifecycle.deliver({ ...at, requestId: 'answer-2', kind: 'mcp-result', text: 'Theo says no', starter: theo });
+    await f.lifecycle.deliver({ ...at, requestId: 'job-3', kind: 'command-completed', text: 'job:3 completed' });
+    // One stored before answers kept their giver runs as nobody.
+    await f.lifecycle.deliver({ ...at, requestId: 'answer-3', kind: 'question', text: 'Somebody said maybe' });
+    hold.resolve();
+    await until(() => f.seen.length === 6);
+    await f.root.waitForIdle(context);
+    expect(f.admitted).toEqual([{ requestId: 'job-1' }, { requestId: 'job-2' }, { requestId: 'answer-1', starter: maya }, { requestId: 'answer-2', starter: theo }, { requestId: 'job-3' }, { requestId: 'answer-3', starter: null }]);
+  } finally { await f.harness.close(context); }
+}, 10_000);
+
 test('input queued behind a run that fails without an answer starts on the next drive', async () => {
   const fail = Promise.withResolvers<void>();
   const f = await fixture(new MemoryStorage(), false, fail.promise);
@@ -318,6 +342,18 @@ test('a wait for messages ends once a message waits for the busy conversation, a
     await f.root.submit({ type: 'input', content: 'Look at this instead.', whenBusy: 'followUp' }, context);
     expect(await forMessage).toEqual({ kind: 'message' });
     expect(await plain).toEqual({ kind: 'timeout' });
+  } finally { await f.harness.close(context); }
+});
+
+test('a wait hands no answer to the turn that waits: it ends as a message\'s does, and the answer starts a turn of its own as whoever gave it', async () => {
+  const f = await fixture();
+  try {
+    const theo = { principalId: 'theo', via: null, deviceId: null };
+    const waiting = f.lifecycle.wait(String(f.root.id), { timeoutMs: 300000 });
+    await f.lifecycle.deliver({ conversationId: String(f.root.id), requestId: 'answer', kind: 'question', text: 'Yes', starter: theo });
+    expect(await waiting).toEqual({ kind: 'message' });
+    await until(() => f.seen.length === 1);
+    expect(f.admitted).toEqual([{ requestId: 'answer', starter: theo }]);
   } finally { await f.harness.close(context); }
 });
 

@@ -8,7 +8,7 @@ import { PROCESS_CONTROL_UNADMITTED, RuntimeAttachmentSchema, RuntimeGitCheckpoi
 import { credentialProtocolBase64 } from '@gitspace/protocol';
 import { ArtifactsCodeStore, createToolResultStore, createWorkspaceRuntime, type WorkspaceRuntime, type WorkspaceRuntimeOptions } from '@gitspace/runtime-workspace-do';
 import { z } from 'zod';
-import { createRuntimeServices, savedToolDispatch, toolDispatchOver } from '../src/runtime-services.js';
+import { ASKING_A_PERSON, createRuntimeServices, savedToolDispatch, toolDispatchOver } from '../src/runtime-services.js';
 import { spaceContextName } from '../src/account-objects.js';
 import type { WorkspaceEnvironment } from '../src/space-environment.js';
 import { InspectorCloudArtifacts, readInspectorContext } from '../src/account-inspector-data.js';
@@ -26,7 +26,7 @@ import { GhostDO, type GhostAgentReply, type GhostAgentRequest } from '../src/gh
 import type { ChatterAuthor, ChatterPost } from '@gitspace/protocol/chatter-contract';
 import type { WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import { recordPrompt, SYSTEM_TURN_ACTOR } from '../src/turn-starters.js';
-import { workspaceAdmissions } from './admissions.js';
+import { heldByAll, workspaceAdmissions } from './admissions.js';
 import { CredentialVaultDO } from '../src/application.js';
 import { ProjectSecretsDO } from '../src/project-secrets.js';
 import { actAs } from './principals.js';
@@ -214,6 +214,8 @@ test('every agent carries the gitspace-ui brief and lists the skill, never the w
           expect(carried).toContain('read skill://gitspace-ui');
           expect(carried).toContain(`- gitspace-ui: ${UI_SKILL_DESCRIPTION} (read skill://gitspace-ui)`);
           expect(carried).not.toContain(prompt);
+          // Main agents are told when to ask a person with a card; a subagent's answer goes to its parent.
+          expect(carried.includes(ASKING_A_PERSON)).toBe(conversation === String(root.id));
         }
         const before = (await skills.list()).find(skill => skill.id === 'gitspace-ui');
         if (!before) throw new Error('gitspace-ui is not an account skill');
@@ -575,7 +577,7 @@ test('an agent moves the phase as the person who started its turn: a Designer\'s
   const audited = vi.spyOn(CredentialVaultDO.prototype, 'appendAccountAudit');
   await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-role:${crypto.randomUUID()}`), async (instance, ctx) => {
     const { runtime, root, invoke, text } = await ownerFixture(instance, ctx, identity);
-    const { run } = await workspaceAdmissions(ctx, identity);
+    const { run } = await workspaceAdmissions(ctx, identity, heldByAll);
     try {
       for (const [principalId, outcome] of [[people.designer, 'failed'], [people.engineer, 'completed']] as const) {
         await recordPrompt(ctx.storage, runtime, { requestId: `turn-${principalId}`, text: 'Build it', steer: false, actor: { principalId, via: null, deviceId: `device-${principalId}` }, ...identity }, () => run(String(root.id), `turn-${principalId}`));
@@ -596,7 +598,7 @@ test('an automation\'s turn moves the phase as the system, after a Designer\'s t
   const audited = vi.spyOn(CredentialVaultDO.prototype, 'appendAccountAudit');
   await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-system:${crypto.randomUUID()}`), async (instance, ctx) => {
     const { runtime, root, invoke, text } = await ownerFixture(instance, ctx, identity);
-    const { run } = await workspaceAdmissions(ctx, identity);
+    const { run } = await workspaceAdmissions(ctx, identity, heldByAll);
     try {
       // A workspace whose turns were taken before starters were recorded moves as the system.
       const unrecorded = await invoke('space_phase', { phase: 'review' });
@@ -625,7 +627,7 @@ test('an agent moves into Ship as whoever started its turn; a bot\'s turn, or on
   await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-ship-gate:${crypto.randomUUID()}`), async (instance, ctx) => {
     const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
     const { runtime, root, invoke, text } = await ownerFixture(instance, ctx, identity);
-    const { run } = await workspaceAdmissions(ctx, identity);
+    const { run } = await workspaceAdmissions(ctx, identity, heldByAll);
     const { workspaceId } = identity;
     const turnOf = async (principalId: string) => {
       const requestId = `turn-${crypto.randomUUID()}`;
@@ -678,7 +680,7 @@ test('a bash dispatch credits its turn\'s starter and other prompters by their G
   }
   await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-commits:${crypto.randomUUID()}`), async (instance, ctx) => {
     const { runtime, root, invoke, text } = await ownerFixture(instance, ctx, identity);
-    const { run } = await workspaceAdmissions(ctx, identity);
+    const { run } = await workspaceAdmissions(ctx, identity, heldByAll);
     const machine = vi.spyOn(runtime.attachments, 'execute').mockImplementation(async dispatch => ({ status: 'completed', requestId: dispatch.requestId, attemptId: dispatch.attemptId, content: [{ type: 'text', text: 'ran' }] }));
     const attach = (capabilities: string[]) => {
       const cache = RuntimeAttachmentSchema.parse({ ...identity, attachmentId: 'commit-cache', machineId: 'commit-machine', generation: 1, state: 'ready', checkout: { kind: 'shared', branch: 'main' }, capabilities, updatedAt: new Date().toISOString(), online: true });
@@ -727,7 +729,7 @@ test('every bash dispatch reaches GitHub by its attempt, whoever holds it, only 
   const { identity, people } = await starterProject('starter-github');
   await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-github:${crypto.randomUUID()}`), async (instance, ctx) => {
     const { runtime, root, invoke, text } = await ownerFixture(instance, ctx, identity);
-    const { run } = await workspaceAdmissions(ctx, identity);
+    const { run } = await workspaceAdmissions(ctx, identity, heldByAll);
     const machine = vi.spyOn(runtime.attachments, 'execute').mockImplementation(async dispatch => ({ status: 'completed', requestId: dispatch.requestId, attemptId: dispatch.attemptId, content: [{ type: 'text', text: 'ran' }] }));
     const attach = (capabilities: string[]) => {
       const cache = RuntimeAttachmentSchema.parse({ ...identity, attachmentId: 'github-cache', machineId: 'github-machine', generation: 1, state: 'ready', checkout: { kind: 'shared', branch: 'main' }, capabilities, updatedAt: new Date().toISOString(), online: true });
@@ -799,7 +801,7 @@ test('a bash dispatch carries the cleared shells its turn\'s person has open in 
   const live = vi.spyOn(ProjectSecretsDO.prototype, 'liveShells').mockImplementation((workspaceId, principalId) => workspaceId === identity.workspaceId && principalId === people.engineer ? ['shell-engineer'] : []);
   await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-shells:${crypto.randomUUID()}`), async (instance, ctx) => {
     const { runtime, root, invoke, text } = await ownerFixture(instance, ctx, identity);
-    const { run } = await workspaceAdmissions(ctx, identity);
+    const { run } = await workspaceAdmissions(ctx, identity, heldByAll);
     const machine = vi.spyOn(runtime.attachments, 'execute').mockImplementation(async dispatch => ({ status: 'completed', requestId: dispatch.requestId, attemptId: dispatch.attemptId, content: [{ type: 'text', text: 'ran' }] }));
     const attach = (capabilities: string[]) => {
       const cache = RuntimeAttachmentSchema.parse({ ...identity, attachmentId: 'shell-cache', machineId: 'shell-machine', generation: 1, state: 'ready', checkout: { kind: 'shared', branch: 'main' }, capabilities, updatedAt: new Date().toISOString(), online: true });
@@ -839,7 +841,7 @@ test('a note a holder included credits its writer as a co-author of the turn it 
   }
   await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-note:${crypto.randomUUID()}`), async (instance, ctx) => {
     const { runtime, root, invoke, text } = await ownerFixture(instance, ctx, identity);
-    const { run } = await workspaceAdmissions(ctx, identity);
+    const { run } = await workspaceAdmissions(ctx, identity, heldByAll);
     const machine = vi.spyOn(runtime.attachments, 'execute').mockImplementation(async dispatch => ({ status: 'completed', requestId: dispatch.requestId, attemptId: dispatch.attemptId, content: [{ type: 'text', text: 'ran' }] }));
     const cache = RuntimeAttachmentSchema.parse({ ...identity, attachmentId: 'note-cache', machineId: 'note-machine', generation: 1, state: 'ready', checkout: { kind: 'shared', branch: 'main' }, capabilities: ['bash', 'commit-attribution'], updatedAt: new Date().toISOString(), online: true });
     ctx.storage.sql.exec('INSERT OR REPLACE INTO runtime_attachments(id,record,secret) VALUES(?,?,?)', cache.attachmentId, JSON.stringify(cache), 'fixture');
@@ -861,7 +863,7 @@ test('a turn waiting in the queue does not lend its starter to the running turn\
   const { identity, people } = await starterProject('starter-queued');
   await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-queued:${crypto.randomUUID()}`), async (instance, ctx) => {
     const { runtime, root, invoke, text } = await ownerFixture(instance, ctx, identity);
-    const { inference, run } = await workspaceAdmissions(ctx, identity);
+    const { inference, run } = await workspaceAdmissions(ctx, identity, heldByAll);
     try {
       await recordPrompt(ctx.storage, runtime, { requestId: 'turn-designer', text: 'Sketch it', steer: false, actor: { principalId: people.designer, via: null, deviceId: 'device-designer' }, ...identity }, () => run(String(root.id), 'turn-designer'));
       // The engineer's prompt is admitted behind the designer's running turn.
@@ -966,7 +968,7 @@ const machineId = (ids: Record<string, string>, label: string) => { const id = i
 
 /** A turn of the first Owner's, whose default machine `withFleet` sets: a turn nobody started prefers no machine. */
 async function startTurn(ctx: DurableObjectState, identity: { projectId: string; workspaceId: string }, runtime: WorkspaceRuntime, conversationId: string) {
-  const { run } = await workspaceAdmissions(ctx, identity);
+  const { run } = await workspaceAdmissions(ctx, identity, heldByAll);
   await recordPrompt(ctx.storage, runtime, { requestId: 'turn-owner', text: 'Go', steer: false, actor: { principalId: env.ACCOUNT_ID, via: null, deviceId: 'device-owner' }, ...identity }, () => run(conversationId, 'turn-owner'));
 }
 

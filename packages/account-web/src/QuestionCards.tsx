@@ -1,5 +1,5 @@
 import { createContext } from 'react';
-import { questionState, type RuntimeAnswerInput, type RuntimeQuestion, type RuntimeQuestionClosed } from '@gitspace/protocol-runtime';
+import { questionState, type QuestionClosedAs, type RuntimeAnswerInput, type RuntimeQuestion } from '@gitspace/protocol-runtime';
 import type { RuntimeSessionCommand, RuntimeSessionResult } from '@gitspace/protocol-runtime/session-controls';
 
 /** What a transcript needs to show the question cards agents post (ask and propose_plan cards, ask_takeover,
@@ -19,12 +19,14 @@ export interface QuestionCards {
  * transcript's `onAnswer`. */
 export const QuestionCardsContext = createContext<QuestionCards | null>(null);
 
-/** What a card that closed unanswered says about why. */
-export const CLOSED_REASON: Readonly<Record<RuntimeQuestionClosed['reason'], string>> = {
+/** What a card that closed unanswered says about why, by `questionClosedAs`. */
+export const CLOSED_REASON: Readonly<Record<QuestionClosedAs, string>> = {
   dismissed: 'Dismissed',
   stopped: 'Closed: the conversation was stopped or reset',
   expired: 'Expired',
   replied: 'You replied in chat',
+  replaced: 'Replaced by a newer question',
+  withdrawn: 'Withdrawn by the agent',
 };
 
 /** Whether `question` is a plan conversation `conversationId` proposed: its approval that gates no tool. */

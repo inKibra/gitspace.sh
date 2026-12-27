@@ -36,8 +36,9 @@ export async function run(cwd: string, ...args: string[]): Promise<string> {
 export class Cloud {
   current: GitIntermediateCheckpoint | null = null;
   readonly known = new Map<string, GitIntermediateCheckpoint>();
-  /** The versions made of a snapshot with nothing to merge into. */
-  readonly adopted = new Set<string>();
+  /** The versions made of a snapshot with nothing to merge into, each with that snapshot. One that brings nothing is
+   * answered with the version there is, which can be another machine's. */
+  readonly adopted = new Map<string, string>();
   private readonly answers = new Map<string, GitIntermediateCheckpoint>();
   private queue: Promise<unknown> = Promise.resolve();
   constructor(readonly dir: string, private readonly form: 'own' | 'other' = 'own') {}
@@ -85,7 +86,7 @@ export class Cloud {
       const plan = await planSnapshotMerge(this.repo, base ?? machine, current ?? machine, machine, { forcePublication });
       const written = await writeArtifactsSnapshot(this.repo, { repository: 'fixture', workspaceId: 'workspace', previous: current ?? machine, ...plan, ...(this.form === 'other' ? { message: 'Worded otherwise\n' } : {}) }, this.request);
       if (written.isErr()) throw written.error;
-      if ('adopt' in plan || current === null) this.adopted.add(written.value.worktreeCommit);
+      if ('adopt' in plan || current === null) this.adopted.set(written.value.worktreeCommit, machine.worktreeCommit);
       this.known.set(machine.worktreeCommit, machine);
       this.answers.set(machine.worktreeCommit, written.value);
       return this.accept(written.value);
@@ -142,6 +143,12 @@ export interface Faults {
   obtained: (() => Promise<void>) | null;
   /** While set, nothing can be fetched. */
   offline: boolean;
+  /** While set, a fetch ends only when it is given up. */
+  stalled: boolean;
+  /** While set, this machine may have to update: called each time something waits for that. */
+  updating: (() => Promise<void>) | null;
+  /** While set, the cloud takes no snapshot, for this reason. */
+  refused: Error | null;
 }
 
 export interface JournalRow {
@@ -163,8 +170,9 @@ export interface Machine {
   own: Set<string>;
   /** What each failed `syncNow` said. */
   problems: string[];
-  /** A command that changes nothing: what is on disk is sent, and the cloud's version taken, before and after it. */
-  bash(): Promise<void>;
+  /** A command that changes nothing: what is on disk is sent, and the cloud's version taken, before and after it. What the
+   * agent reads: `done`, and what the machine adds. */
+  bash(): Promise<string>;
   /** Sync now. A failure is this machine's to show, and is kept in `problems`. */
   syncNow(): Promise<void>;
   /** Discard changes: this machine's unsent ones go into a backup, and its files back to the last synced version. Null when
@@ -198,7 +206,7 @@ export async function machine(root: string, name: string, clouds: readonly Cloud
     await restoreGitIntermediateCheckpoint({ repositoryPath: path, checkpoint: cloud.current, branch: cloud.current.branch });
   }
   const first = folders[0]!;
-  const faults: Faults = { answered: null, loseAnswer: false, obtained: null, offline: false };
+  const faults: Faults = { answered: null, loseAnswer: false, obtained: null, offline: false, stalled: false, updating: null, refused: null };
   const fetched: string[] = [], problems: string[] = [], own = new Set<string>();
   let attachment = RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', machineId: name, attachmentId: 'attachment', generation: 0, checkout: { kind: 'shared', branch: 'main' }, state: 'attaching', capabilities: [], updatedAt: new Date().toISOString() });
   const source = () => {
@@ -218,6 +226,11 @@ export async function machine(root: string, name: string, clouds: readonly Cloud
   class Remote extends ArtifactsGitRemote {
     override async fetchCheckpoint(input: Parameters<ArtifactsGitRemote['fetchCheckpoint']>[0]): Promise<void> {
       if (faults.offline) throw new Error('The repository did not answer');
+      if (faults.stalled) {
+        const signal = input.watch?.signal, given = Promise.withResolvers<never>();
+        signal?.addEventListener('abort', () => given.reject(signal.reason), { once: true });
+        await given.promise;
+      }
       if (input.commit) fetched.push(input.commit);
       await super.fetchCheckpoint(input);
     }
@@ -234,16 +247,17 @@ export async function machine(root: string, name: string, clouds: readonly Cloud
     checkpointClock: clock, checkpointEvents: () => () => {},
     cloud: new Client({ baseUrl: 'https://sync-machines.invalid', userId: 'account', machineId: name, signingPrivateKey: new Uint8Array(32) }),
     gitRemote: new Remote({ credentials: async () => ({ remote: REMOTE, plaintext: 'offline', expiresAt: new Date(Date.now() + 3_600_000).toISOString() }) }),
-    prepareAttachment: async () => {}, lifecycleRetired: async () => false, originEnvironment: async () => ({}),
+    prepareAttachment: async () => {}, lifecycleRetired: async () => false, originEnvironment: async () => ({}), upToDate: () => faults.updating?.() ?? null,
     operations: { bash: async () => [{ type: 'text', text: 'done' }] },
     lfs: {
       read: async () => { const { obtained } = faults; faults.obtained = null; await obtained?.(); return access; },
       publish: async () => access,
     },
     commitSnapshot: async (_local, candidate, previous, _signal, repoId) => {
+      if (faults.refused) throw faults.refused;
       const target = folders.find(folder => folder.repoId === repoId) ?? first;
       const accepted = await target.cloud.commit(candidate, previous);
-      if (target.cloud.adopted.has(accepted.worktreeCommit)) own.add(accepted.worktreeCommit);
+      if (target.cloud.adopted.get(accepted.worktreeCommit) === candidate.worktreeCommit) own.add(accepted.worktreeCommit);
       const { answered, loseAnswer } = faults;
       faults.answered = null; faults.loseAnswer = false;
       await answered?.();
@@ -272,7 +286,7 @@ export async function machine(root: string, name: string, clouds: readonly Cloud
   return {
     name, checkout, faults, fetched, problems, own,
     folders: folders.map(folder => folder.path),
-    bash: async () => { await execute('bash', { command: 'true' }); },
+    bash: async () => { const [content] = (await execute('bash', { command: 'true' })).content; return content?.type === 'text' ? content.text : ''; },
     syncNow: async () => { try { await syncMachine({ op: 'capture' }); } catch (error) { problems.push(String(error)); } },
     // A sync follows a discard by itself; the notice's waits for it.
     discard: async () => {

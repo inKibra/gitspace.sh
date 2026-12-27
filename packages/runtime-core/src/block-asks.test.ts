@@ -2,12 +2,12 @@ import { expect, test } from 'vitest';
 import { AssistantEntry, Harness, MemoryStorage, createRegistry, type EntryRecord } from '@earendil-works/pi-durable';
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
 import { createAssistantMessageEventStream, createModels, type Api, type AssistantMessage, type Model } from '@earendil-works/pi-ai';
-import { RuntimeIdentitySchema, questionState } from '@gitspace/protocol-runtime';
+import { RuntimeIdentitySchema, questionClosedAs, questionState } from '@gitspace/protocol-runtime';
 import { piMessageRowId } from '@gitspace/blocks';
 import { blockAskQuestionId } from '@gitspace/protocol/gitspace-ui';
 import { createRuntimeHarness } from './harness.js';
-import { BlockAsksDoc, CommentLookupDoc, QuestionsDoc } from './documents.js';
-import { closeRepliedQuestions } from './questions.js';
+import { BlockAsksDoc, CommentLookupDoc, QuestionsDoc, StagedCommentsDoc } from './documents.js';
+import { closeRepliedQuestions, postQuestion, withdrawCard } from './questions.js';
 import { followStoredEntries } from './entry-follow-up.js';
 import { createSessionControls } from './session-controls.js';
 
@@ -28,14 +28,17 @@ function choiceBlock(required: boolean): string {
   return `Pick one:\n\`\`\`gitspace-ui\n${JSON.stringify(spec)}\n\`\`\`\n`;
 }
 
-/** The workspace runtime's harness whose model replies `first` (thinking, then the text) to the first request and
- * "Done." to every later one; every request's messages are recorded. */
-async function open(first: string, storage = new MemoryStorage()) {
+/** The workspace runtime's harness whose model gives the `replies` in order, the first after thinking, and "Done." to
+ * every request after them; every request's messages are recorded. `{ withdraw }` is a script that withdraws that card. */
+async function open(reply: string | readonly (string | { withdraw: string })[], storage = new MemoryStorage()) {
+  const replies = typeof reply === 'string' ? [reply] : reply;
   const requests: string[] = [];
   const reports: unknown[] = [];
   let arrived = Promise.withResolvers<void>();
   const models = Object.assign(createModels(), { getModel: () => model, streamSimple(_model: Model<Api>, request: { messages: unknown[] }) {
-    const reply: AssistantMessage = { role: 'assistant', content: requests.length === 0 ? [{ type: 'thinking', thinking: 'A choice for the user.' }, { type: 'text', text: first }] : [{ type: 'text', text: 'Done.' }], api: model.api, provider: model.provider, model: model.id, stopReason: 'stop', timestamp: Date.now(), usage };
+    const next = replies[requests.length] ?? 'Done.';
+    const content: AssistantMessage['content'] = typeof next === 'string' ? [...(requests.length === 0 ? [{ type: 'thinking' as const, thinking: 'A choice for the user.' }] : []), { type: 'text', text: next }] : [{ type: 'toolCall', id: 'script', name: 'codemode', arguments: { code: 'await tools.blocks({ op: "withdraw" });' } }];
+    const reply: AssistantMessage = { role: 'assistant', content, api: model.api, provider: model.provider, model: model.id, stopReason: typeof next === 'string' ? 'stop' : 'toolUse', timestamp: Date.now(), usage };
     const stream = createAssistantMessageEventStream();
     stream.push({ type: 'done', reason: 'stop', message: reply }); stream.end(reply);
     requests.push(JSON.stringify(request.messages));
@@ -44,13 +47,19 @@ async function open(first: string, storage = new MemoryStorage()) {
   } });
   const runtime = await createRuntimeHarness({
     identity: RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), storage, models, model: { provider: 'test', modelId: model.id },
-    tools: { images: { store: async image => image, load: async image => image }, invoke: unused, prepareBrowser: unused, takeoverTab: unused, lifecycleApproval: async () => null, instructions: async () => '', preflight: async () => {}, results: { put: unused, text: unused } },
+    tools: { images: { store: async image => image, load: async image => image }, prepareBrowser: unused, takeoverTab: unused, lifecycleApproval: async () => null, instructions: async () => '', preflight: async () => {}, results: { put: unused, text: unused },
+      async invoke(input) {
+        const id = replies.flatMap(reply => typeof reply === 'string' ? [] : [reply.withdraw])[0];
+        if (input.tool !== 'codemode' || id === undefined) throw new Error(`Unexpected tool ${input.tool}`);
+        const outcome = await input.codemodeTools?.({ tool: 'blocks', args: { op: 'withdraw', id }, callId: 'withdraw', signal: new AbortController().signal });
+        return { requestId: input.requestId, attemptId: input.attemptId, status: 'completed', content: [{ type: 'text', text: JSON.stringify(outcome) }] };
+      } },
     operations: { execute: unused, reconcile: async () => null, cancel: unused, jobScope: () => ({ projectId: 'project', workspaceId: 'workspace' }), controlJob: unused, observeProcess: unused, stopProcess: unused, wakeAt: async () => {} },
     retainedRules: { loadRules: async () => [] }, editTool: () => 'edit',
     onReport: error => { reports.push(error); }, admitInference: async () => ({ provider: 'test', modelId: model.id }), bindInferenceConversation: async () => {},
     refuseRequest: unused, unfinished: { begin: () => 0, end: () => {} },
   });
-  const controls = createSessionControls({ ...runtime, admitInference: unused, reload: async () => {}, catalog: async () => ({ models: [], roles: [] }),
+  const controls = createSessionControls({ ...runtime, admitInference: async () => ({ provider: 'test', modelId: model.id }), reload: async () => {}, catalog: async () => ({ models: [], roles: [] }),
     history: { conversation: unused, recent: async () => ({ anchorId: null, prompts: [], tokens: null }), page: unused, resolve: unused, transcriptPage: unused, transcriptContent: unused, usage: unused } });
   /** Submits "Pick a cache" and waits for the turn to end; answers the input's entry and the reply's entry. */
   async function turn(): Promise<{ input: number; reply: EntryRecord }> {
@@ -65,13 +74,13 @@ async function open(first: string, storage = new MemoryStorage()) {
   async function questions() {
     return (await runtime.harness.snapshot(QuestionsDoc, context))?.items.filter(item => item.id.startsWith('block-ask:')) ?? [];
   }
-  /** The block-ask questions once there are any: they are posted after the commit that stored the reply. */
-  async function posted() {
+  /** The block-ask questions once there are `count`: they are posted after the commit that stored the reply. */
+  async function posted(count = 1) {
     let committed = Promise.withResolvers<void>();
     const observation = runtime.harness.observeCommits({ end() {}, advance() { const done = committed; committed = Promise.withResolvers(); done.resolve(); } });
     try {
       for (let found = await questions(); ; found = await questions()) {
-        if (found.length > 0) return found;
+        if (found.length >= count) return found;
         await committed.promise;
       }
     } finally { observation.detach(); }
@@ -233,4 +242,75 @@ test('a person\'s message taken before a reply\'s question is posted makes it po
     expect(reasked && questionState(reasked)).toBe('open');
     expect(later.reply).toBeGreaterThan(stored.reply);
   } finally { await plain.close(context); }
+});
+
+/** A reply whose AskCard `id` asks `question`. */
+const card = (id: string, question: string): string => `\`\`\`gitspace-ui AskCard id=${id} ask=required\n${JSON.stringify({ question, options: [{ value: 'yes', label: 'Yes' }, { value: 'no', label: 'No' }] })}\n\`\`\``;
+
+test('a new card with the id of an open one takes its place in the same commit: no turn starts, its staged answer leaves the message with why, and an answer to it is refused with the newer one', async () => {
+  const f = await open([card('merge-214', 'Merge #214?'), `${card('merge-214', 'Merge #214 without the browser check?')}\n${card('name', 'Which name?')}`]);
+  try {
+    const id = String(f.root.id);
+    await f.turn();
+    const [first] = await f.posted();
+    if (!first) throw new Error('No card was posted');
+    const yes = [{ id: 'merge-214', selectedOptions: ['Yes'], customInput: null }];
+    await f.controls.execute(id, { type: 'stageAnswer', questionId: first.id, answer: yes }, false, 'phone');
+    // The checks finish: a turn nobody started looks again and asks anew.
+    await f.root.submit({ type: 'input', requestId: 'checks', content: 'The checks failed.' }, context);
+    await f.root.waitForIdle(context);
+    const [old, newer, other] = await f.posted(3);
+    if (!old || !newer || !other) throw new Error('No newer card was posted');
+    expect(old).toMatchObject({ id: first.id, answer: null, closed: { reason: 'expired', replacedBy: newer.id } });
+    expect(old.closed && questionClosedAs(old.closed)).toBe('replaced');
+    expect([newer, other].map(item => [item.prompt, questionState(item)])).toEqual([['Merge #214 without the browser check?', 'open'], ['Which name?', 'open']]);
+    expect(await f.harness.snapshot(StagedCommentsDoc, context)).toMatchObject({ answers: [], taken: [{ questionId: first.id, answer: yes, prompt: 'Merge #214?', why: 'replaced' }] });
+    // Every way to answer the old one is refused, and none answers the new one.
+    const refused = `Question ${first.id} was replaced by a newer question, so this answer was not applied. Open in its place is question ${newer.id}: “Merge #214 without the browser check?” Its choices: Yes, No.`;
+    await expect(f.controls.execute(id, { type: 'answerAsk', id: first.id, answers: yes }, false, 'phone')).rejects.toThrow(refused);
+    await expect(f.controls.execute(id, { type: 'stageAnswer', questionId: first.id, answer: yes }, false, 'phone')).rejects.toThrow(refused);
+    await expect(f.controls.execute(id, { type: 'prompt', text: 'Go on', answers: [{ questionId: first.id, answer: yes }] }, false, 'phone')).rejects.toThrow(refused);
+    expect((await f.questions()).filter(item => questionState(item) === 'open')).toHaveLength(2);
+    // Reading the stored replies again changes nothing, and neither closing started a turn.
+    await followStoredEntries(f.harness, f.storage);
+    expect((await f.questions()).filter(item => questionState(item) === 'open')).toHaveLength(2);
+    expect(f.requests).toHaveLength(2);
+    // The note on the answer goes when it is hidden, or with the person's next message.
+    await f.controls.execute(id, { type: 'unstageAnswer', questionId: first.id }, false, 'phone');
+    expect((await f.harness.snapshot(StagedCommentsDoc, context))?.taken).toEqual([]);
+    expect(f.reports).toEqual([]);
+  } finally { await f.harness.close(context); }
+});
+
+test('an agent withdraws its own open card by its id: it is asked no more, no turn starts, and a card of another conversation is not touched', async () => {
+  const f = await open([card('merge-214', 'Merge #214?'), { withdraw: 'merge-214' }]);
+  try {
+    const id = String(f.root.id);
+    await f.turn();
+    const [asked] = await f.posted();
+    if (!asked) throw new Error('No card was posted');
+    // Another conversation of this workspace has a card with the same id.
+    const theirs = asked.id.replace(`pi:${id}:`, 'pi:77:');
+    await f.harness.commit(tx => postQuestion(tx, { id: theirs, conversationId: '77', kind: 'ask', prompt: 'Merge #214?', choices: ['Yes'] }), context);
+    const answer = [{ id: 'merge-214', selectedOptions: ['Yes'], customInput: null }];
+    await f.controls.execute(id, { type: 'stageAnswer', questionId: asked.id, answer }, false, 'phone');
+    await f.root.submit({ type: 'input', requestId: 'merged', content: 'Mina merged it on GitHub.' }, context);
+    await f.root.waitForIdle(context);
+    const [mine, other] = await f.questions();
+    expect(mine).toMatchObject({ id: asked.id, answer: null, closed: { reason: 'expired', withdrawn: true } });
+    expect(other && questionState(other)).toBe('open');
+    expect((await f.harness.snapshot(StagedCommentsDoc, context))?.taken).toEqual([{ questionId: asked.id, answer, prompt: 'Merge #214?', why: 'withdrawn' }]);
+    // The turn went on to its end with the call's answer; the withdrawal itself started none.
+    expect(f.requests).toHaveLength(3);
+    expect(f.requests[2]).toContain('Withdrew question card merge-214');
+    await expect(f.controls.execute(id, { type: 'answerAsk', id: asked.id, answers: answer }, false, 'phone')).rejects.toThrow('its agent withdrew it');
+    const withdraw = (element: string) => f.harness.commit(tx => withdrawCard(tx, id, element), context);
+    // Made again by a retried call it says the same; it reaches no other conversation's card and none that is over.
+    expect(await withdraw('merge-214')).toContain('Withdrew question card merge-214');
+    await f.harness.commit(tx => postQuestion(tx, { id: theirs.replace('merge-214', 'name'), conversationId: '77', kind: 'ask', prompt: 'Which name?', choices: [] }), context);
+    await expect(withdraw('name')).rejects.toThrow('This conversation posted no question card name');
+    // The person's next message takes the note with it.
+    await f.controls.execute(id, { type: 'prompt', text: 'Thanks' }, false, 'phone');
+    expect((await f.harness.snapshot(StagedCommentsDoc, context))?.taken).toEqual([]);
+  } finally { await f.harness.close(context); }
 });

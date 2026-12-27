@@ -11,9 +11,9 @@
 // <writer>" lines. A proposed plan is not staged: its Approve plan answers at once, with the composer's draft as the
 // approval's note (`draft`).
 import { Button } from '@gitspace/ui';
-import { answerShown, answersMessage, commentExcerpt, commentsMessage, notesMessage, type CommentAnchor, type IncludedNote, type SentAnswer, type SentComment, type StagedAnswer } from '@gitspace/protocol-runtime/comments';
+import { answerShown, answersMessage, commentExcerpt, commentsMessage, notesMessage, type CommentAnchor, type IncludedNote, type SentAnswer, type SentComment, type StagedAnswer, type TakenAnswer } from '@gitspace/protocol-runtime/comments';
 import { RuntimeMessageDecisionSchema, type RuntimeMessageDecision } from '@gitspace/protocol-runtime/session-controls';
-import { Annotation, CheckCircle, GitPullRequest, MessageChatCircle, MessageQuestionCircle, StickerSquare, XClose } from '@untitledui/icons';
+import { Annotation, CheckCircle, GitPullRequest, InfoCircle, MessageChatCircle, MessageQuestionCircle, StickerSquare, XClose } from '@untitledui/icons';
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ComponentType, type ReactNode, type SVGProps } from 'react';
 import { BlockActionsProvider, type BlockActions, type BlockState } from '../blocks/BlockActions.js';
 import { CommentLayer } from '../comments/context.js';
@@ -68,10 +68,13 @@ export interface ComposerStaging {
   chips: readonly StagedChip[];
   stage(chip: StagedChip, block?: StagedBlock): void;
   /** Removes the chip; its block shows it as no longer staged. A comment's chip takes the comment back, an answer's
-   * chip the answer, and its question's card opens again; a note's chip takes the note back. */
+   * chip the answer, and its question's card opens again; a note's chip takes the note back. A taken answer's key hides
+   * its note. */
   unstage(key: string): void;
   /** The workspace's staged answers to its open questions. */
   answers: readonly StagedAnswer[];
+  /** Answers that left the message unsent because the agent replaced or withdrew their question. */
+  taken: readonly TakenAnswer[];
   /** Stages an answer to the workspace's open question `questionId` for the next message, replacing one staged before. */
   stageAnswer(questionId: string, answer: SentAnswer['answer']): Promise<void>;
   /** The message a send of `text` delivers: the text, the chips' lines, the included notes' lines, the staged answers'
@@ -96,7 +99,13 @@ const CHIP: Record<StagedChip['kind'], { label: string; icon: ComponentType<SVGP
   question: { label: 'Answer', icon: MessageQuestionCircle },
   note: { label: 'Note', icon: StickerSquare },
 };
+/** Why an answer left the message, as the composer says it. */
+const TAKEN: Record<TakenAnswer['why'], string> = {
+  replaced: 'The agent replaced this question with a newer one.',
+  withdrawn: 'The agent withdrew this question.',
+};
 const NO_ANSWERS: readonly StagedAnswer[] = [];
+const NO_TAKEN: readonly TakenAnswer[] = [];
 const NO_NOTES: readonly IncludedNoteDraft[] = [];
 const ID = /^[A-Za-z0-9._:-]{1,128}$/u;
 
@@ -137,8 +146,8 @@ interface Staged { chip: StagedChip; block?: StagedBlock }
 
 const ComposerStagingContext = createContext<ComposerStaging | null>(null);
 
-/** `answers`: the workspace's staged answers (the snapshot's `gitspace.comments`). */
-export function ComposerStagingProvider({ children, answers = NO_ANSWERS }: { children: ReactNode; answers?: readonly StagedAnswer[] }) {
+/** `answers`: the workspace's staged answers, and `taken` those taken out (the snapshot's `gitspace.comments`). */
+export function ComposerStagingProvider({ children, answers = NO_ANSWERS, taken = NO_TAKEN }: { children: ReactNode; answers?: readonly StagedAnswer[]; taken?: readonly TakenAnswer[] }) {
   const [staged, setStaged] = useState<readonly Staged[]>([]);
   const current = useRef(staged);
   current.current = staged;
@@ -186,13 +195,13 @@ export function ComposerStagingProvider({ children, answers = NO_ANSWERS }: { ch
   const unstage = useCallback((key: string) => {
     if (remove && latestComments.current.some((comment) => comment.id === key)) { void remove(key); return; }
     if (takeBack && latestNotes.current.some((note) => note.noteId === key)) { void takeBack(key); return; }
-    if (request && latestAnswers.current.some((answer) => answer.sent.questionId === key)) { void request({ type: 'unstageAnswer', questionId: key }); return; }
+    if (request && (latestAnswers.current.some((answer) => answer.sent.questionId === key) || taken.some((answer) => answer.questionId === key))) { void request({ type: 'unstageAnswer', questionId: key }); return; }
     const item = current.current.find((candidate) => candidate.chip.key === key);
     if (!item) return;
     item.block?.state.setStaged(item.block.key, null);
     current.current = current.current.filter((candidate) => candidate !== item);
     setStaged(current.current);
-  }, [remove, request, takeBack]);
+  }, [remove, request, takeBack, taken]);
 
   const message = useCallback((text: string) => {
     const lines = stagedMessage(text, current.current.map((item) => item.chip));
@@ -224,7 +233,7 @@ export function ComposerStagingProvider({ children, answers = NO_ANSWERS }: { ch
       ...(setIncludedText ? { edit: { text: note.text, set: (text: string) => setIncludedText(note.noteId, text) } } : {}),
     })),
   ], [staged, shown, comments, notes, setIncludedText]);
-  const value = useMemo<ComposerStaging>(() => ({ chips, stage, unstage, answers, stageAnswer, message, deliver, draft }), [chips, stage, unstage, answers, stageAnswer, message, deliver]);
+  const value = useMemo<ComposerStaging>(() => ({ chips, stage, unstage, answers, taken, stageAnswer, message, deliver, draft }), [chips, stage, unstage, answers, taken, stageAnswer, message, deliver]);
   return <ComposerStagingContext.Provider value={value}>{children}</ComposerStagingContext.Provider>;
 }
 
@@ -234,13 +243,13 @@ export function useComposerStaging(): ComposerStaging | null {
 }
 
 /** The chips above the composer's input, each removable; a note's chip opens a box for the text the message carries
- * for it. */
+ * for it. Under them, the answers the agent's own change to its question took out, and why. */
 export function StagedChips({ staging, disabled }: { staging: ComposerStaging; disabled?: boolean }) {
   const [editing, setEditing] = useState<string | null>(null);
-  if (!staging.chips.length) return null;
+  if (!staging.chips.length && !staging.taken.length) return null;
   const edited = staging.chips.find((chip) => chip.key === editing)?.edit;
   return <div className="flex flex-col gap-1.5">
-    <ul aria-label="Staged in your message" className="flex flex-wrap gap-1.5">{staging.chips.map((chip) => {
+    {staging.chips.length ? <ul aria-label="Staged in your message" className="flex flex-wrap gap-1.5">{staging.chips.map((chip) => {
       const { label, icon: Icon } = CHIP[chip.kind];
       const face = <>
         <Icon className="shrink-0" width={13} height={13} aria-hidden />
@@ -255,9 +264,17 @@ export function StagedChips({ staging, disabled }: { staging: ComposerStaging; d
           : <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md border border-border bg-surface-1 px-2 py-1 text-caption">{face}</span>}
         <Button variant="ghost" size="icon-compact" aria-label={`Remove ${label.toLowerCase()} ${chip.label}`} disabled={disabled} onClick={() => staging.unstage(chip.key)}><XClose width={14} height={14} /></Button>
       </li>;
-    })}</ul>
+    })}</ul> : null}
     {edited ? <textarea aria-label="What the agent reads for this note" value={edited.text} rows={3} onChange={(event) => edited.set(event.currentTarget.value)}
       className="w-full resize-y rounded-md border border-border bg-surface-2 px-2 py-1 text-caption text-foreground outline-none focus-visible:ring-1 focus-visible:ring-[color:var(--focus-ring,#6B97FF)]" /> : null}
+    {staging.taken.length ? <ul aria-label="Taken out of your message" className="flex flex-col gap-1">{staging.taken.map((answer) => {
+      const given = commentExcerpt(answerShown(answer.answer), 60);
+      return <li key={answer.questionId} className="flex min-w-0 items-start gap-1.5 text-caption text-muted-foreground">
+        <InfoCircle className="mt-0.5 shrink-0" width={13} height={13} aria-hidden />
+        <span className="min-w-0 flex-1">{TAKEN[answer.why]} Your answer “{given}” to “{commentExcerpt(answer.prompt, 80)}” is no longer in your message.</span>
+        <Button variant="ghost" size="icon-compact" aria-label={`Hide the note about ${given}`} disabled={disabled} onClick={() => staging.unstage(answer.questionId)}><XClose width={14} height={14} /></Button>
+      </li>;
+    })}</ul> : null}
   </div>;
 }
 

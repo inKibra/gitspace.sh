@@ -6,8 +6,7 @@ import { z } from 'zod';
 import { RuntimeGitCheckpointSchema } from '@gitspace/protocol-runtime';
 import { captureGitLfs, checkoutGitLfs, gitLfsHeldHere, gitLfsRestoreReceipt, gitLfsWorktreeTree, hydrateGitLfs, joinedGitLfs, restoredGitLfsPaths, type MachineGitLfs, type MachineGitLfsPublication } from './git-lfs.js';
 import { gitWorktreeClock, gitWorktreeDelay, type GitWorktreeClock } from './git-worktree-watch.js';
-import { artifactsPublicationRejection } from './artifacts-git-remote.js';
-import { hardenedGitEnvironment } from './git-hardening.js';
+import { anchorCheckpoint, artifactsPublicationRejection } from './artifacts-git-remote.js';
 import { checkIgnore, GitCheckpointError, runGit } from './git-command.js';
 import { hiddenHere, holdExposedFiles, settleWaitingFiles, staysOnDisk, waitingFiles, waitingListing } from './git-waiting-files.js';
 
@@ -32,9 +31,11 @@ function checkpointEnvironment(): Record<string, string> {
   };
 }
 
-async function commitTree(repositoryPath: string, tree: string, parent: string | null, message: string, signal?: AbortSignal): Promise<string> {
-  const committed = await runGit(repositoryPath, ['commit-tree', tree, ...(parent === null ? [] : ['-p', parent])], {
-    env: checkpointEnvironment(),
+/** `seconds`: the commit's time, in UTC; now when absent. */
+async function commitTree(repositoryPath: string, tree: string, parents: readonly string[], message: string, signal?: AbortSignal, seconds?: number): Promise<string> {
+  const time: Record<string, string> = seconds === undefined ? {} : { GIT_AUTHOR_DATE: `@${seconds} +0000`, GIT_COMMITTER_DATE: `@${seconds} +0000` };
+  const committed = await runGit(repositoryPath, ['commit-tree', tree, ...parents.flatMap(parent => ['-p', parent])], {
+    env: { ...checkpointEnvironment(), ...time },
     input: `${message}\n`,
     signal,
   });
@@ -142,25 +143,23 @@ export async function createGitIntermediateCheckpoint(input: {
     }
     await lfs.sanitize(temporaryIndex, 'staged');
     const indexTree = (await runGit(input.repositoryPath, ['write-tree'], { env: indexEnvironment, signal })).stdout;
-    const indexCommit = await commitTree(input.repositoryPath, indexTree, headCommit, `GitSpace index checkpoint ${input.revision}`, signal);
+    const indexCommit = await commitTree(input.repositoryPath, indexTree, headCommit === null ? [] : [headCommit], `GitSpace index checkpoint ${input.revision}`, signal);
     await runGit(input.repositoryPath, [...rawFilters, 'add', '-u', '--', '.'], { env: indexEnvironment, signal });
     await lfs.sanitize(temporaryIndex, 'modified');
     const trackedWorktreeTree = (await runGit(input.repositoryPath, ['write-tree'], { env: indexEnvironment, signal })).stdout;
     const trackedWorktreeCommit = await commitTree(
       input.repositoryPath,
       trackedWorktreeTree,
-      indexCommit,
+      [indexCommit],
       `GitSpace tracked worktree checkpoint ${input.revision}`,
       signal,
     );
     const waiting = input.portableUntrackedPaths ? null : await waitingListing(input.repositoryPath);
     const discovered = input.portableUntrackedPaths ?? (await runGit(input.repositoryPath, ['ls-files', '--others', '--exclude-standard', withoutKept, ...waiting?.exclude ?? [], '-z'], { raw: true, signal })).stdout.split('\0').filter(path => path && !waiting?.holds(path));
     const portablePaths = [...new Set(discovered.map((path) => portablePath(input.repositoryPath, path)))].sort();
-    for (const path of portablePaths) {
-      signal?.throwIfAborted();
-      const ignored = Bun.spawn(['git', 'check-ignore', '-q', '--', path], { cwd: input.repositoryPath, env: hardenedGitEnvironment(Bun.env), stdout: 'ignore', stderr: 'ignore' });
-      if (await ignored.exited === 0) throw new GitCheckpointError('portable path', `${path} is ignored and may contain machine-local or secret state`);
-    }
+    // One question for all of them: a workspace can hold thousands of files nobody has committed.
+    const [ignored] = await checkIgnore(input.repositoryPath, portablePaths, { signal });
+    if (ignored) throw new GitCheckpointError('portable path', `${ignored} is ignored and may contain machine-local or secret state`);
     const existingPaths = async (paths: string[]): Promise<string[]> => {
       const kept: string[] = [];
       for (const path of paths) {
@@ -217,7 +216,7 @@ export async function createGitIntermediateCheckpoint(input: {
     const worktreeCommit = await commitTree(
       input.repositoryPath,
       worktreeTree,
-      trackedWorktreeCommit,
+      [trackedWorktreeCommit],
       `GitSpace portable worktree checkpoint ${input.revision}`,
       signal,
     );
@@ -389,8 +388,8 @@ export async function gitCheckoutUnsyncedWork(input: {
 /** The working copy exactly as a snapshot following `committed` would send it, without publishing anything. The LFS
  * objects of `committed`, the last synced snapshot, are taken as placed; any other LFS object in the history needs the
  * store, which this has not. */
-export async function readGitWorktreeSnapshot(repositoryPath: string, spaceId: string, committed?: GitIntermediateCheckpoint | null): Promise<GitIntermediateCheckpoint> {
-  const scratch = await createGitIntermediateCheckpoint({ repositoryPath, spaceId, captureId: `status-${crypto.randomUUID()}`, revision: Date.now(), committedLfs: committed?.lfs, version: committed });
+export async function readGitWorktreeSnapshot(repositoryPath: string, spaceId: string, committed?: GitIntermediateCheckpoint | null, signal?: AbortSignal): Promise<GitIntermediateCheckpoint> {
+  const scratch = await createGitIntermediateCheckpoint({ repositoryPath, spaceId, captureId: `status-${crypto.randomUUID()}`, revision: Date.now(), committedLfs: committed?.lfs, version: committed, signal });
   await runGit(repositoryPath, ['update-ref', '-d', scratch.checkpointRef]);
   return scratch;
 }
@@ -572,7 +571,9 @@ async function moveAside(repositoryPath: string, moves: readonly KeptGitFile[], 
  * human edits reject reconciliation rather than being reset out of the checkout. An ignored local file or folder where
  * the version adds a path is kept beside it, under a name of its own (`KEPT`); a refused version puts it back. A file the
  * version stops ignoring waits for a person (`holdExposedFiles`). One the version no longer has because it, or a version
- * since `previous`, ignored it was deleted by nobody: it stays on this disk (`staysOnDisk`). */
+ * since `previous`, ignored it was deleted by nobody: it stays on this disk (`staysOnDisk`). Between two versions with
+ * the same files, index and HEAD nothing is compared and the index is not rewritten, which the watcher would take for a
+ * change; a file holding only its LFS pointer is still filled in. */
 export async function applyGitCacheCheckpoint(input: {
   repositoryPath: string;
   previous: GitIntermediateCheckpoint;
@@ -583,9 +584,16 @@ export async function applyGitCacheCheckpoint(input: {
   signal?: AbortSignal;
 }): Promise<void> {
   const { repositoryPath, previous, checkpoint, signal } = input;
-  await hydrateGitLfs(repositoryPath, [previous.worktreeCommit], previous.lfs, input.lfs, signal);
+  const unchanged = sameGitState(previous, checkpoint);
+  if (!unchanged) await hydrateGitLfs(repositoryPath, [previous.worktreeCommit], previous.lfs, input.lfs, signal);
   await hydrateGitLfs(repositoryPath, [checkpoint.worktreeCommit], checkpoint.lfs, input.lfs, signal);
   const protectedPaths = [...new Set([...(previous.lfs?.heldBack ?? []), ...(checkpoint.lfs?.heldBack ?? [])].map(item => item.path))];
+  if (unchanged) {
+    const holding = await holdExposedFiles(repositoryPath, [checkpoint.worktreeCommit], signal);
+    await checkoutGitLfs(repositoryPath, checkpoint.worktreeCommit, protectedPaths, signal);
+    await holding.done();
+    return;
+  }
   const [beforeTree, afterTree] = await Promise.all([
     gitLfsWorktreeTree(repositoryPath, previous.worktreeCommit, checkpoint.worktreeCommit, protectedPaths, true, signal),
     gitLfsWorktreeTree(repositoryPath, checkpoint.worktreeCommit, previous.worktreeCommit, protectedPaths, false, signal),
@@ -659,6 +667,44 @@ export async function applyGitCacheCheckpoint(input: {
 
 export async function gitCheckpointIncludes(repositoryPath: string, checkpoint: GitIntermediateCheckpoint, previous: GitIntermediateCheckpoint): Promise<boolean> {
   return (await runGit(repositoryPath, ['merge-base', '--is-ancestor', previous.worktreeCommit, checkpoint.worktreeCommit], { allowMissingRef: true })).exitCode === 0;
+}
+
+/** Whether two checkpoints hold the same files, staged changes, HEAD and branch. */
+export function sameGitState(a: GitIntermediateCheckpoint, b: GitIntermediateCheckpoint): boolean {
+  return a.headCommit === b.headCommit && a.branch === b.branch && a.indexTree === b.indexTree && a.worktreeTree === b.worktreeTree;
+}
+
+/** Makes the commit of `accepted`, the cloud's answer to the snapshot `sent`, from that snapshot and `previous`, the
+ * version it was taken against (null for a workspace's first), without a fetch, and keeps it with its history under its
+ * checkpoint ref as a fetch does. It is written as the cloud writes the version of a snapshot it had nothing to merge
+ * into (`writeArtifactsSnapshot`), so an equal id proves equal files, index and history. False when another commit comes
+ * out or a parent is not in this checkout: `accepted` then has to be fetched. */
+export async function buildAcceptedVersion(input: {
+  repositoryPath: string;
+  previous: GitIntermediateCheckpoint | null;
+  sent: GitIntermediateCheckpoint;
+  accepted: GitIntermediateCheckpoint;
+  signal?: AbortSignal;
+}): Promise<boolean> {
+  const { repositoryPath, sent, accepted, signal } = input;
+  const previous = input.previous ?? sent;
+  try {
+    const [time, trackedTree] = await Promise.all([
+      // `<seconds> <commit>`; no setting of the person's changes it, as `log.showSignature` changes `git show`.
+      runGit(repositoryPath, ['rev-list', '--no-walk', '--timestamp', previous.worktreeCommit], { signal }),
+      runGit(repositoryPath, ['rev-parse', '--verify', `${sent.trackedWorktreeCommit}^{tree}`], { signal }),
+    ]);
+    const seconds = Number.parseInt(time.stdout, 10) + 1;
+    // `commit-tree` refuses a parent this repository lacks.
+    const tracked = await commitTree(repositoryPath, trackedTree.stdout, [previous.trackedWorktreeCommit], 'GitSpace cloud tracked worktree snapshot', signal, seconds);
+    const built = await commitTree(repositoryPath, sent.worktreeTree, [...new Set([previous.worktreeCommit, tracked, sent.indexCommit, sent.worktreeCommit])], 'GitSpace cloud worktree snapshot', signal, seconds);
+    if (built !== accepted.worktreeCommit) return false;
+  } catch (error) {
+    if (signal?.aborted || !(error instanceof GitCheckpointError)) throw error;
+    return false;
+  }
+  await anchorCheckpoint(repositoryPath, accepted.checkpointRef, accepted.worktreeCommit);
+  return true;
 }
 
 /** A captured snapshot and the committed worktree it was taken against. */
@@ -826,7 +872,7 @@ export class IncrementalGitSnapshots {
     // the same files lists the objects they point to and changes nothing unless it holds a change back. Compared as
     // listed, every checkout admitted or updated at such a checkpoint published a snapshot of nothing before it could
     // attach.
-    if (committed && committed.headCommit === checkpoint.headCommit && committed.branch === checkpoint.branch && committed.indexTree === checkpoint.indexTree && committed.worktreeTree === checkpoint.worktreeTree) {
+    if (committed && sameGitState(committed, checkpoint)) {
       if (committed.lfs && checkpoint.lfs) checkpoint = { ...checkpoint, lfs: joinedGitLfs(committed.lfs, checkpoint.lfs, heldBefore) };
       const nothingNew = committed.lfs === undefined ? !checkpoint.lfs?.heldBack.length : sameGitLfsSnapshot(committed.lfs, checkpoint.lfs);
       if (nothingNew || !this.unchangedSnapshots.admit(this.options.repositoryPath)) {

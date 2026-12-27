@@ -131,10 +131,11 @@ export async function stagedComments(harness: Harness, ids: readonly string[]): 
  * one staged for it before. The answer must be one the question takes from a message (`messageAnswer`). */
 export async function stageAnswer(harness: Harness, conversation: Conversation, questionId: string, answer: unknown, canApprove: boolean, deviceId: string | null): Promise<void> {
   await harness.commit(async tx => {
-    const question = (await tx.doc(QuestionsDoc)).items.find(item => item.id === questionId);
+    const questions = (await tx.doc(QuestionsDoc)).items;
+    const question = questions.find(item => item.id === questionId);
     if (!question) throw new Error(`Question ${questionId} is not one this workspace's agents asked`);
     if (question.conversationId !== String(conversation.id)) throw new Error(`Question ${questionId} belongs to another conversation`);
-    if (questionState(question) !== 'open') throw new Error(questionRefusal(question));
+    if (questionState(question) !== 'open') throw new Error(questionRefusal(question, questions));
     const staged = await tx.doc(StagedCommentsDoc);
     const answers = staged.answers ?? [];
     const next = { questionId, answer: messageAnswer(question, answer, canApprove), stagedAt: new Date().toISOString(), deviceId };
@@ -144,11 +145,12 @@ export async function stageAnswer(harness: Harness, conversation: Conversation, 
   }, BACKGROUND_CONTEXT);
 }
 
-/** Takes a staged answer back: its question waits for an answer again. */
+/** Takes a staged answer back: its question waits for an answer again. For one already taken out, hides the note on it. */
 export async function unstageAnswer(harness: Harness, questionId: string): Promise<void> {
   await harness.commit(async tx => {
     const staged = await tx.doc(StagedCommentsDoc);
     staged.answers = (staged.answers ?? []).filter(item => item.questionId !== questionId);
+    if (staged.taken?.some(item => item.questionId === questionId)) staged.taken = staged.taken.filter(item => item.questionId !== questionId);
   }, BACKGROUND_CONTEXT);
 }
 

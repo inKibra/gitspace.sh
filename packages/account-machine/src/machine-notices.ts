@@ -6,6 +6,8 @@ import type { WorkspaceIdentity } from './runtime-executor.js';
 export interface MachineNoticeTargets {
   /** The project of a workspace this machine holds or held a checkout of, or null. */
   projectOf(workspaceId: string): string | null;
+  /** The machine is connected again, after a time in which it heard nothing. */
+  connected(): void;
   /** One workspace's assignments, or the machine's when null; through them every ready checkout read also applies its
    * workspace's cloud version. */
   assignments(workspace: WorkspaceIdentity | null): Promise<void>;
@@ -49,6 +51,8 @@ export function receiveMachineNotices(notices: readonly RelayNotice[], targets: 
       await targets.assignments(null);
     }
   };
+  // Only a new connection names both for the whole machine (`RELAY_NOTICE_TOPICS`).
+  if (machineWide && topics.has('release')) targets.connected();
   if (machineWide) void targets.assignments(null).catch(error => targets.failed('assignments', error, null));
   else {
     for (const workspace of targeted.values()) void readWorkspace(workspace).catch(error => targets.failed('assignments', error, workspace));

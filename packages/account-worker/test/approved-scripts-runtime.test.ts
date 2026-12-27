@@ -163,18 +163,18 @@ describe('the script tool', () => {
         await script(engineer.principalId, { ...submission, body: 'psql "$DATABASE_URL" -c "call seed_menu_twice()"' });
         expect(await open()).toEqual(waiting);
         // An answer through the questions is refused: the version is decided on its card.
-        await expect(runtime.answer({ ...RuntimeIdentitySchema.parse(place), questionId, answer: { approved: true, note: '' } }, { deviceId: 'device', canApprove: true, person: true }))
+        await expect(runtime.answer({ ...RuntimeIdentitySchema.parse(place), questionId, answer: { approved: true, note: '' } }, { deviceId: 'device', canApprove: true, starter: null }))
           .rejects.toThrow('A script is approved, declined or sent back on its approval card');
         expect(await open()).toEqual(waiting);
 
         const before = requests.length;
-        await runtime.scriptDecided({ scriptId: submitted.scriptId, n: 1, outcome: 'approved', text: 'seed-staging-db v1 was approved.' });
+        await runtime.scriptDecided({ scriptId: submitted.scriptId, n: 1, outcome: 'approved', text: 'seed-staging-db v1 was approved.', starter: null });
         await idle();
         expect(await open()).toEqual([]);
         expect(requests.length).toBe(before + 1);
         expect(count(requests.at(-1) ?? '', 'seed-staging-db v1 was approved.')).toBe(1);
         // A decision told again finds no open question: no second turn.
-        await runtime.scriptDecided({ scriptId: submitted.scriptId, n: 1, outcome: 'approved', text: 'seed-staging-db v1 was approved.' });
+        await runtime.scriptDecided({ scriptId: submitted.scriptId, n: 1, outcome: 'approved', text: 'seed-staging-db v1 was approved.', starter: null });
         await idle();
         expect(requests.length).toBe(before + 1);
       } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
@@ -194,7 +194,7 @@ describe('the script tool', () => {
         const { scriptId } = Submitted.parse(JSON.parse(await script(engineer.principalId, submission)));
         const open = async () => (await runtime.snapshot()).questions.filter(question => questionState(question) === 'open').map(question => question.id);
         expect(await open()).toEqual([scriptQuestionId(scriptId, 1)]);
-        const before = requests.length;
+        const before = requests.length, decided = vi.spyOn(runtime, 'scriptDecided');
         const versionHash = (await secrets().script(scriptId))?.versions[0]?.versionHash ?? '';
         const approve = { scriptId, n: 1, versionHash, scope: 'project', revokeOld: true, projectId: place.projectId };
         const stepUp = procedureStepUp('scripts.approve', approve);
@@ -207,6 +207,9 @@ describe('the script tool', () => {
         const heard = requests.at(-1) ?? '';
         expect(count(heard, 'seed-staging-db v1 was approved.')).toBe(1);
         expect(count(heard, `seed-staging-db v1 was approved for ${place.name} by `)).toBe(1);
+        // The turn is the approver's, not the Engineer's whose turn submitted it.
+        expect(decided.mock.calls.map(([input]) => input.starter)).toEqual([{ principalId: owner.principalId, via: null, deviceId: null }]);
+        decided.mockRestore();
       } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
     });
   }, 60_000);
