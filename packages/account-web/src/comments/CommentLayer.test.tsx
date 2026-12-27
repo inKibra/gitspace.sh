@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
 import type { TranscriptItem, TranscriptRow } from '@gitspace/blocks';
-import type { RuntimeSessionResult } from '@gitspace/protocol-runtime/session-controls';
+import { RuntimeSessionCommandSchema, SessionControlSchema, type RuntimeSessionResult } from '@gitspace/protocol-runtime/session-controls';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CommentLayerProvider, CommentMessage, gutterSlot, openRows, SentComments } from './CommentLayer.js';
 import { WorkspaceNotes, type WorkspaceNotesValue } from '../notes-context.js';
+import { SmallMarks } from '../viewer/small-marks.js';
 
 function row(turnId: string, item: TranscriptItem, ordinal: number): TranscriptRow {
   return { id: item.id, ordinal, turnId, turnStatus: 'done', item, truncated: false, contentBytes: 0 };
@@ -112,6 +113,32 @@ describe('the chat after a notice', () => {
       anchor: { document: { kind: 'repo', path: 'src/100%/oven.ts', commit: 'a'.repeat(40) }, target: { kind: 'lines', exhibit: 'repo', side: 'base', start: 8, end: 9, blobId: null }, quote: 'const fan = true;' },
     }]} />));
     expect(container.querySelector('[data-sent-comment] button')?.textContent).toBe('oven.ts · Lines 8–9 before the change');
+  });
+
+  it('shows the comments on every one of 300 pictures, asking no lookup for more files than it takes', async () => {
+    const pictures = Array.from({ length: 300 }, (_, at) => ({ path: `drive://workspace/shop/${String(at).padStart(3, '0')}.jpg`, hash: 'sha256:1' }));
+    const on = (at: number) => ({ id: `cm-${String(at).padStart(12, '0')}`, conversationId: 'c', message: 'a:user', anchor: { document: { kind: 'drive' as const, ...pictures[at]! }, target: { kind: 'area' as const, block: 'drive', area: { x: 0.5, y: 0.5, w: 0, h: 0 } }, quote: 'A loaf' } });
+    const comments = [on(3), on(20), on(255), on(256), on(299)];
+    // The agent answered the last picture's comment in a turn that is loaded.
+    const answer = { row: 'b:answer', comment: on(299).id };
+    let lookups = 0;
+    const control = SessionControlSchema.parse({ sessionId: 'c', role: null, roleLabel: null, roles: [], provider: null, models: [], model: null, thinking: null, fastMode: false, planMode: false, context: null, cost: 0, todos: [], queue: { steering: [], followUp: [] }, historyAnchorId: null, history: [], goal: null, pendingAsk: null });
+    const request = async (sent: unknown): Promise<RuntimeSessionResult> => {
+      // As the server reads it: refused when it asks for too much.
+      const command = RuntimeSessionCommandSchema.parse(sent);
+      if (command.type !== 'commentLookup') return { control };
+      lookups += 1;
+      const loaded = command.turnIds.includes(last);
+      const found = comments.filter((comment) => command.drivePaths?.includes(comment.anchor.document.path) || (loaded && comment.id === answer.comment));
+      return { control, commentLookup: { comments: found, replies: loaded || found.some(({ id }) => id === answer.comment) ? [answer] : [] } };
+    };
+    await act(async () => root.render(<CommentLayerProvider conversationId="c" document={{ staged: [], lookupRevision: 0, window: last }} rows={[...older, ...since]} request={request}>
+      {pictures.map((picture) => <figure key={picture.path} data-picture={picture.path}><SmallMarks file={picture} /></figure>)}
+    </CommentLayerProvider>));
+    expect([...container.querySelectorAll('[data-small-marks]')].map((marks) => [marks.closest('[data-picture]')?.getAttribute('data-picture'), marks.getAttribute('data-small-marks')])).toEqual(comments.map((comment) => [comment.anchor.document.path, '1']));
+    expect(container.querySelectorAll('.bg-white')).toHaveLength(1);
+    // One before the pictures were there, and two parts.
+    expect(lookups).toBeLessThanOrEqual(3);
   });
 });
 
