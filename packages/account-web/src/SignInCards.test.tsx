@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { NeedsYouItem } from '@gitspace/protocol/rpc-contract';
+import { RuntimeScriptPromptViewSchema } from '@gitspace/protocol-runtime/secure-input';
 import { SIGN_IN_API_PATH, SignInPageRequestSchema, type SignInPageRequest } from '@gitspace/protocol-runtime/sign-in';
 import { InboxSourcesContext } from './inbox/data.js';
 import type { AccountItem, InboxSources } from './inbox/model.js';
@@ -269,14 +270,14 @@ it('in a line of the Inbox a sign-in is its card, answered there, and a scriptâ€
   await click('Not now');
   await heard(() => text() === 'Not signed in.');
   expect(requests).toEqual([{ op: 'decline', id }]);
-  const asked: unknown[] = [];
+  const asked: unknown[] = [], promptId = 'p'.repeat(43);
   api.handle = async (_input, init) => {
     asked.push(JSON.parse(String(init?.body)));
-    return Response.json({ status: 'ok', value: { state: 'open', script: 'aws-login', n: 1, workspace: 'Menu', machine: 'Studio', expiresAt: signIn.expiresAt, passkey: false, prompt: { name: 'AWS_CODE', label: 'The code from your phone', kind: 'code', answeredBy: 'holder' }, link: null, unlocks: ['AWS'] } });
+    return Response.json({ status: 'ok', value: RuntimeScriptPromptViewSchema.parse({ id: promptId, state: 'open', script: 'aws-login', n: 1, workspace: 'Menu', machine: 'Studio', expiresAt: signIn.expiresAt, passkey: false, prompt: { name: 'AWS_CODE', label: 'The code from your phone', kind: 'code', choices: [] }, link: null, unlocks: ['AWS'] }) });
   };
-  const scriptPrompt = { runId: 'run', step: 0, script: 'aws-login', n: 1, prompt: 'AWS_CODE', label: 'The code from your phone', kind: 'code' as const, workspaceId: 'menu', workspace: 'Menu', url: 'https://riverbend.example/secure-input/made-up/prompt', expiresAt: signIn.expiresAt };
+  const scriptPrompt = { runId: 'run', step: 0, script: 'aws-login', n: 1, prompt: 'AWS_CODE', label: 'The code from your phone', kind: 'code' as const, workspaceId: 'menu', workspace: 'Menu', url: `https://riverbend.example/secure-input/${promptId}/prompt`, expiresAt: signIn.expiresAt };
   await line({ key: 'b', kind: 'script-prompt', projectId: 'storefront', stale: false, item: { ...row, id: 'b', kind: 'script-prompt', scriptPrompt } });
   await heard(() => container.querySelector('input[type=password]') !== null);
-  expect(asked[0]).toEqual({ op: 'promptView', id: 'made-up' });
+  expect(asked[0]).toEqual({ op: 'promptView', id: promptId });
   expect(text()).toContain('Then AWS is unlocked for commands in your turns');
 });
