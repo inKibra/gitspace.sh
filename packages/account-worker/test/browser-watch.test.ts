@@ -270,7 +270,7 @@ test.each(['at once, told by the project', 'within a minute, unasked'] as const)
     const closed = Promise.withResolvers<CloseEvent>();
     left.socket.addEventListener('close', closed.resolve, { once: true });
     const members = env.USER_PROJECTS.getByName(env.ACCOUNT_ID), principalId = `mina-${projectId}`;
-    if (how === 'at once, told by the project') await members.leaveHandles({ principalId, projectId, leftAt: Date.now(), people: [] });
+    if (how === 'at once, told by the project') await members.leaveHandles({ principalId, projectId, leftAt: Date.now(), people: [], by: null });
     else {
       await members.removeProjectMember(projectId, principalId);
       vi.advanceTimersByTime(60_000);
