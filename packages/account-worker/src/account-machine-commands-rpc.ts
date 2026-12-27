@@ -1,9 +1,10 @@
 // What people set for the commands on a machine: its command sandbox, the logins of its computer that projects use there,
-// and whose computer it is. The procedure policy has checked Owners' and Admins' calls; letting a login in is the
-// computer's own person's, checked here, and takes their passkey (`machine-login.allow`).
+// and whose computer it is. The procedure policy has checked Owners' and Admins' calls; who may let a login in is checked
+// here (`loginDecision`), and it takes their passkey (`machine-login.allow`).
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import type { GitSpaceRpcContext } from '@gitspace/protocol';
+import { commandSandboxLabel } from '@gitspace/protocol/deployment';
 import { MACHINE_LOGIN_NAMES } from '@gitspace/protocol/machine-logins';
 import {
   endEarlierProgramsContract, machineOwnerChangeContract, readMachineCommandSettingsContract, setMachineLoginContract, setMachineOwnerContract, updateMachineCommandSandboxContract,
@@ -13,7 +14,7 @@ import { accountObject } from './account-objects.js';
 import type { AuditConfirmation } from './audit-batch.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority } from './device-authority.js';
 import { ownComputerRefusal } from './machine-access.js';
-import { endMachineLogin, settleMachineLogins, sharedProjects } from './machine-logins.js';
+import { endMachineLogin, loginDecision, sharedProjects } from './machine-logins.js';
 import { notifyMachines } from './machine-notices.js';
 import type { ProjectViewer } from './project-authority.js';
 import { appendAuditBestEffort } from './turn-starters.js';
@@ -29,14 +30,17 @@ export function machineCommandProcedures(env: Env, userId: string, viewer: Proje
     if (!machine || !seesMachine(viewer, machine.owner)) throw new Error('Machine does not exist');
     return machine;
   };
-  /** The settings as the viewer may read them: which project uses which login is the computer's own person's to know. */
+  /** The settings as the viewer may read them: which logins the computer has and which project uses which is for whoever
+   * decides on them. */
   const settings = async (machineId: string) => {
     const machine = await machineOf(machineId);
     const { commandSandbox, logins } = await catalog.machineCommands(machineId);
-    if (machine.owner !== viewer.principalId || machine.kind !== 'physical') return { commandSandbox, logins: [], projects: [] };
-    const listed = await projectIndex.visibleProjects(viewer, 'active');
+    const { by, because } = await loginDecision(env, userId, machine);
+    // Why nobody may is an Owner's to change.
+    if (by !== viewer.principalId) return { commandSandbox, decider: because !== null && viewer.accountRole === 'owner' ? because : 'no', found: [], logins: [], projects: [] };
+    const [{ logins: found }, listed] = await Promise.all([accountObject(env.TENANT_RELEASES, userId).machineFoundLogins(machineId), projectIndex.visibleProjects(viewer, 'active')]);
     const shared = await sharedProjects(env, userId, viewer.principalId, listed.map(({ id }) => id));
-    return { commandSandbox, logins, projects: listed.map(({ id, name }) => ({ projectId: id, name, alone: !shared.has(id) })) };
+    return { commandSandbox, decider: 'you' as const, found, logins, projects: listed.map(({ id, name }) => ({ projectId: id, name, alone: !shared.has(id) })) };
   };
 
   const commandSettings = server.implement(readMachineCommandSettingsContract).handler(async ({ input, errors }) => {
@@ -62,15 +66,21 @@ export function machineCommandProcedures(env: Env, userId: string, viewer: Proje
     try {
       const { machineId, projectId, login, allowed } = input;
       const machine = await machineOf(machineId), use = { projectId, login }, name = MACHINE_LOGIN_NAMES[login];
-      if (machine.owner === undefined) throw new Error(`${machine.label} is the team’s machine, and anyone’s work runs there. A login can be let into a project only on somebody’s own computer.`);
-      if (machine.owner !== viewer.principalId) throw new Error(`Only the person whose computer ${machine.label} is lets projects use its logins`);
+      const { by, because } = await loginDecision(env, userId, machine);
+      if (by !== viewer.principalId) throw new Error(machine.kind !== 'physical' ? `${machine.label} is a cloud machine, which holds no login of yours`
+        : by !== null ? machine.owner === undefined ? `Only the team’s Owner lets projects use the logins of ${machine.label}` : `Only the person whose computer ${machine.label} is lets projects use its logins`
+        : because === 'several-owners' ? `${machine.label} is the team’s machine, and the team has several Owners. A login can be let into a project there only while there is one, or on somebody’s own computer.`
+        : because === 'connected-by-other' ? `Somebody else connected ${machine.label}, so its logins may be theirs. They can let one in once the computer is given to them.`
+        : `GitSpace doesn’t know who connected ${machine.label}, so its logins may be somebody else’s. Remove it there with gitspace machine remove and add it again.`);
       if (!allowed) {
         await endMachineLogin(env, userId, { machineId, label: machine.label, use, actor: viewer.principalId, by: through });
         return ok(await settings(machineId));
       }
-      if (machine.kind !== 'physical') throw new Error(`${machine.label} is a cloud machine, which holds no login of yours`);
       if ((await projectIndex.projectAccess(viewer, projectId)).status !== 'member') throw new Error('You are not in this project');
       if ((await sharedProjects(env, userId, viewer.principalId, [projectId])).has(projectId)) throw new Error('Somebody else is in this project, and what they commit runs as your own agent. Add a project secret and use it in an approved script.');
+      const found = await accountObject(env.TENANT_RELEASES, userId).machineFoundLogins(machineId);
+      if (found.sandbox !== 'full') throw new Error(`Projects can use a login only while the command sandbox of ${machine.label} is Full. It says “${commandSandboxLabel(found.sandbox, machine.owner === undefined)}” now.`);
+      if (!found.logins.includes(login)) throw new Error(`GitSpace found no ${name} login on ${machine.label}`);
       if (await catalog.setMachineLogin(machineId, use, true)) {
         await appendAuditBestEffort(env, { actor: viewer.principalId, action: 'machine-login.allow', subject: null, projectId, detail: { login: name, machine: machine.label, machineId }, ...(confirmation ?? through) });
         await notifyMachines(env, [machineId], ['settings']);
@@ -90,8 +100,11 @@ export function machineCommandProcedures(env: Env, userId: string, viewer: Proje
         const principal = (await principals()).find((item) => item.principalId === input.owner);
         if (!principal || (principal.kind !== 'person' && principal.kind !== 'bot') || (principal.status ?? 'active') !== 'active') throw new Error('A machine is given to an active person or bot of the team');
       }
-      const machine = await catalog.setMachineOwner(input.machineId, input.owner);
-      await settleMachineLogins(env, userId);
+      const before = await catalog.getMachine(input.machineId), machine = await catalog.setMachineOwner(input.machineId, input.owner);
+      // Whoever has it now decides anew, the same person too.
+      if (before?.owner !== machine.owner) for (const use of (await catalog.machineCommands(machine.id)).logins) {
+        await endMachineLogin(env, userId, { machineId: machine.id, label: machine.label, use, actor: viewer.principalId, why: 'the computer changed hands', by: through });
+      }
       // It uses its new owner's SSH key and profile from here on.
       await notifyMachines(env, [input.machineId], ['settings']);
       return ok(machine);

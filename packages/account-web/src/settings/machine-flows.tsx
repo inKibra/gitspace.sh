@@ -176,7 +176,7 @@ function GiveDialog({ machine, people, viewerId, act, onClose }: { machine: Sett
         : stops.names.length ? <Callout warn title={`No new commands there for ${stops.names.length === 1 ? 'this workspace' : 'these workspaces'}:`}>
           <span>{new Intl.ListFormat('en').format(stops.names)}. {to === viewerId ? 'You aren’t' : `${name} isn’t`} driving {stops.names.length === 1 ? 'it' : 'them'}. What was changed there stays.</span>
         </Callout> : null}
-      <Hint>What runs there now keeps running.{machine.owner === undefined || machine.kind !== 'physical' ? '' : ' Any login a project uses there is taken back.'}</Hint>
+      <Hint>What runs there now keeps running.{machine.kind === 'physical' ? ' Any login a project uses there is taken back.' : ''}</Hint>
     </>}
   </ActionDialog>;
 }

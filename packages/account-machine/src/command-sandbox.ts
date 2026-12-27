@@ -3,9 +3,9 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { CONTAINERS_REPORTS, MACHINE_FEATURES, OUTSIDE_NAMED_MAX, commandSandboxFeature, containersFeature, homeCopiesFeature, outsideFeature, parseCommandSandbox, commandSandboxSettingSchema, type CommandSandboxReport, type CommandSandboxSetting } from '@gitspace/protocol/deployment';
-import { MACHINE_LOGINS, machineLoginFeature, NO_LOGINS_FEATURE } from '@gitspace/protocol/machine-logins';
-import { BoundaryStrengthSchema, CommandSandbox, checkCommandSandboxApart, commandSandbox, computerStart, configureCommandSandbox, foundLogins, isBehind, measureCommandSandbox, type BoundaryStrength, type CommandSandboxOptions, type SandboxCheck, type SandboxMeasurement } from '@gitspace/supervisor';
+import { CONTAINERS_REPORTS, MACHINE_FEATURES, OUTSIDE_NAMED_MAX, commandSandboxFeature, commandSandboxLabel, containersFeature, homeCopiesFeature, outsideFeature, parseCommandSandbox, commandSandboxSettingSchema, type CommandSandboxReport, type CommandSandboxSetting } from '@gitspace/protocol/deployment';
+import { MACHINE_LOGINS, machineLoginFeature, NO_LOGINS_FEATURE, type MachineLogin } from '@gitspace/protocol/machine-logins';
+import { BoundaryStrengthSchema, CommandSandbox, checkCommandSandboxApart, commandSandbox, computerStart, configureCommandSandbox, foundLogins, isBehind, measureCommandSandbox, type BoundaryStrength, type CommandSandboxOptions, type SandboxCheck, type SandboxMeasurement, type SandboxWorkspace } from '@gitspace/supervisor';
 import { clonesFiles } from './project-home-files.js';
 
 /** What the machine's process last reported, for the host that started it: the host runs no commands and measures
@@ -197,8 +197,16 @@ export const containersReportFile = (environmentRoot: string) => join(environmen
 
 /** The logins of the computer's user, by tool, as this machine last found them. */
 const loginsFile = (environmentRoot: string) => join(environmentRoot, 'logins-found');
-/** Looks which logins the computer's user has, for that person to let projects use. On a computer that is nobody's own
- * there are none to let in, so none is looked for. Returns whether that is news. */
+/** What a project that was let use `logins` of the computer's user has of them now: all, or none while the sandbox isn't
+ * Full. In anything less a command can type into another project's terminal, and a program from before can still run
+ * outside. */
+export function loginsHere(logins: readonly MachineLogin[]): Pick<SandboxWorkspace, 'logins' | 'withheldLogins'> {
+  const report = commandSandboxReport();
+  if (!logins.length || report === 'full') return { logins };
+  return { withheldLogins: { logins, why: `only while the command sandbox there is Full, and it says “${commandSandboxLabel(report)}” now. ${report === 'restart' ? 'Restarting the computer makes it Full.' : 'Its panel under Settings › Machines says what makes it Full.'}` } };
+}
+/** Looks which logins the computer's user has, for whoever may let projects use them. Where nobody may (`personal`),
+ * none is looked for. Returns whether that is news. */
 export async function lookForLogins(personal: boolean): Promise<boolean> {
   const sandbox = commandSandbox();
   if (sandbox?.options.loginHome === undefined) return false;
@@ -219,7 +227,8 @@ export function reportedMachineFeatures(report: CommandSandboxReport = commandSa
   if (report === 'earlier') features.push(...readText(outsideFile(environmentRoot)).split('\n').filter(Boolean));
   const written = readText(containersReportFile(environmentRoot)), containers = CONTAINERS_REPORTS.find(value => value === written);
   if (containers) features.push(containersFeature(containers));
-  const logins = readText(loginsFile(environmentRoot)).split('\n');
+  // Only then may a project use one (`loginsHere`).
+  const logins = report === 'full' ? readText(loginsFile(environmentRoot)).split('\n') : [];
   features.push(...MACHINE_LOGINS.filter(login => logins.includes(login)).map(machineLoginFeature));
   const { projects, workspaces } = homeFolders(environmentRoot);
   for (const folder of [projects, workspaces]) mkdirSync(folder, { recursive: true, mode: 0o700 });

@@ -25,7 +25,7 @@ import { useAccountDirectorySnapshot } from '../SynchronizationProvider.js';
 import { SettingsCanvas, Term, useChangeLine, useSettingsProject, type SettingsHeading } from './frame.js';
 import { ItemList, ListBar, ListFilter, ListTabs, PanelSection, SidePanel, useOpenItem, type ListColumn, type ListItem } from './list.js';
 import { machineKind, SANDBOX_SETTING, shortImage, useMachineFlows, type MachineCalls, type MachineFlows, type NamedRun } from './machine-flows.js';
-import { BARE_LOGINS, MachineLogins, runsBare, useCommandSettings } from './machine-logins.js';
+import { MachineLogins, useCommandSettings } from './machine-logins.js';
 import { ProfilesOnMachine } from './machine-profile-decisions.js';
 import { useNeedAction } from './needs.js';
 import { ScopeBadge } from './scope.js';
@@ -295,8 +295,7 @@ function MachinePanel({ item, project, viewerId, manager, launches, teamImage, f
       {containers ? <Hint>{containersDetail(containers)}</Hint> : null}
       {copies ? <Hint>{homeCopiesDetail(copies)}</Hint> : null}
     </PanelSection>
-    {cloud || !manages || theirs ? null : shared ? <PanelSection title="Logins"><Hint>{runsBare(sandbox) ? BARE_LOGINS : features.includes(NO_LOGINS_FEATURE) ? 'Commands have none of this computer’s logins, and GitSpace can’t let one in on a Mac yet.' : 'Commands have none of this computer’s logins. Once it is somebody’s own (Give to… above), that person can let a project use one.'}</Hint></PanelSection>
-      : <MachineLogins machine={machine} features={features} settings={settings} />}
+    {cloud || !manages || theirs ? null : <MachineLogins machine={machine} features={features} settings={settings} />}
     {machine.notes || manages ? <PanelSection title="Notes for agents">
       {machine.notes ? <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{machine.notes}</p> : <Hint>None. Say what this machine is for.</Hint>}
       {manages ? <div><Button variant="tertiary" size="compact" disabled={busy} onClick={() => flows.open({ kind: 'notes', machineId: id })}>Edit notes…</Button></div> : null}

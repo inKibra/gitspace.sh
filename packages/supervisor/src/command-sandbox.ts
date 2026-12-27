@@ -115,6 +115,8 @@ export interface SandboxWorkspace {
   readonly containers?: 'setup' | { readonly socket: string; readonly client: string; readonly plugins: string };
   /** The logins of the computer's user its commands may use. */
   readonly logins?: readonly ToolLogin[];
+  /** Those its project was let use that the machine holds back now, with why, as the agent reads it. */
+  readonly withheldLogins?: { readonly logins: readonly ToolLogin[]; readonly why: string };
 }
 
 /** One path a program inside may use. `lend`: as `read`, and programs may connect to the socket files in it. `pin`: it
@@ -693,8 +695,10 @@ export class CommandSandbox {
     if (/no new privileges|sudo: (?:effective uid|unable|\/)|must be setuid/u.test(output)) notes.push('sudo does not work in this workspace’s commands: they never get more rights than they start with. Ask a person to install what needs it.');
     for (const { name, login, missing, instead } of MISSING_LOGINS) {
       if (!missing.test(output)) continue;
-      notes.push(login !== undefined && workspace.logins?.includes(login) ? `This project uses the ${name} login of this computer, which looks ended: its owner signs in again there.`
-        : `${name} has no login here: a workspace’s commands have a home folder of their own, without the logins of the computer’s user. ${instead ?? 'A person can add a project secret for it, used in an approved script.'}${login === undefined ? '' : ' On somebody’s own computer, its owner can also let this project use the login there: Settings › Machines, Logins.'}`);
+      const withheld = login !== undefined && workspace.withheldLogins?.logins.includes(login) ? workspace.withheldLogins.why : null;
+      notes.push(withheld !== null ? `This project may use the ${name} login of this computer, but ${withheld}`
+        : login !== undefined && workspace.logins?.includes(login) ? `This project uses the ${name} login of this computer, which looks ended: whoever signed in there does so again.`
+        : `${name} has no login here: a workspace’s commands have a home folder of their own, without the logins of the computer’s user. ${instead ?? 'A person can add a project secret for it, used in an approved script.'}${login === undefined ? '' : ' Whoever decides on this computer’s logins can also let this project use the one there, if nobody else is in the project: Settings › Machines, Logins.'}`);
     }
     if (!notes.length) return '';
     return `\n[GitSpace sandbox]\n${notes.map(note => `- ${note}`).join('\n')}\n- Trying again won’t change this. Ask a person if the work needs it.\n`;
