@@ -101,6 +101,13 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
       if (!roles.has(project.roleId)) throw new Error(`Project role ${project.roleId} does not exist`);
     }
   };
+  /** The workspace an invitation gives its person: in one of its projects, as a role that may hold workspaces. */
+  const checkInviteWorkspace = async ({ projects, workspace }: { projects: readonly InviteProject[]; workspace?: { projectId: string; workspaceId: string } }): Promise<void> => {
+    if (!workspace) return;
+    const role = (await index.projectRoles()).find(({ roleId }) => roleId === projects.find(({ projectId }) => projectId === workspace.projectId)?.roleId);
+    if (!role?.allowed.includes('workspace.claim')) throw new Error('A workspace is given only in a project they join, with a role that can work in it');
+    if (!(await index.namedWorkspaces([workspace.workspaceId])).some(({ projectId, archived }) => projectId === workspace.projectId && !archived)) throw new Error('This workspace is not in that project');
+  };
   /** The signed browser invite an invitation's link carries. */
   const signedLink = (token: string): SignedDeviceInvite => {
     const invite = decodeDeviceInviteToken(token);
@@ -314,7 +321,7 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
     } catch (error) { return err(errors.OperationFailed({ operation: 'revoke', message: message(error) })); }
   });
   const notices = server.implement(listPrincipalNoticesContract).handler(async ({ input, errors }) => {
-    try { return ok(await vault.principalNotices(actor.principalId, 'all', input.signInLinks ?? false)); }
+    try { return ok(await vault.principalNotices(actor.principalId, 'all', input.signInLinks ?? false, input.onboarding ?? false)); }
     catch (error) { return err(errors.OperationFailed({ operation: 'read notices', message: message(error) })); }
   });
   const stars = server.implement(listPersonalStarsContract).handler(async ({ errors }) => {
@@ -480,8 +487,9 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
       if (!token) throw new Error('The invitation must be signed by a connected browser');
       const signed = signedLink(token);
       await checkInviteProjects(input);
+      await checkInviteWorkspace(input);
       const inviteSignerDeviceId = input.invite ? actor.deviceId : confirmingInvite?.signerDeviceId;
-      return ok(sent(unwrap(await vault.createTeamInvite({ invite: signed, inviteSignerDeviceId, email: input.email, accountRole: input.accountRole, projects: input.projects, actor: vaultActor })), token));
+      return ok(sent(unwrap(await vault.createTeamInvite({ invite: signed, inviteSignerDeviceId, email: input.email, accountRole: input.accountRole, projects: input.projects, workspace: input.workspace, actor: vaultActor })), token));
     } catch (error) { return err(errors.OperationFailed({ operation: 'invite person', message: message(error) })); }
   });
   const resend = server.implement(resendTeamInviteContract).handler(async ({ input, errors }) => {
@@ -515,7 +523,8 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
 /**
  * Finishes joins through accepted team invitations (one invitation's, or one person's): puts the person in the
  * invitation's projects, marks their onboarding done, since a person joining a team uses its inference (TEAMS-DESIGN
- * question 23), and gives them their first steps, then marks the invitation applied; and the joining with GitHub of one
+ * question 23), gives them the workspace they were invited with, and begins their pages
+ * after joining, then marks the invitation applied; and the joining with GitHub of one
  * person whose projects were not applied. Each step is safe to repeat. A failure is logged and the join stays pending, so
  * the person's next request (`handleAccountCloudRpc`) applies it.
  */
@@ -531,7 +540,19 @@ export async function applyTeamJoins(env: Env, userId: string, select: { inviteI
         const written = await settings.update('team-invite', { expectedRevision: current.revision, onboardingComplete: true, profile: current.profile, git: current.git, defaults: current.defaults });
         if (written.status !== 'ok') throw new Error('Their settings changed while they joined');
       }
-      await settings.beginFirstSteps();
+      let workspace = join.workspace;
+      if (workspace) {
+        // One that is gone by now, or that they can't hold, is left out: they join without it.
+        try {
+          const access = await accountObject(env.USER_PROJECTS, userId).projectAccess({ principalId: join.principalId, accountRole: 'member' }, workspace.projectId);
+          if (access.status !== 'member' || !access.role.allowed.includes('workspace.claim')) throw new Error('They can’t work in its project');
+          await accountObject(env.USER_PROJECTS, userId).assignHandle({ workspaceId: workspace.workspaceId, principalId: join.principalId, by: join.createdBy });
+        } catch (error) {
+          console.warn(JSON.stringify({ event: 'invited_workspace_not_given', workspaceId: workspace.workspaceId, message: message(error) }));
+          workspace = null;
+        }
+      }
+      await settings.beginJoining(workspace);
       await vault.completeTeamJoin({ inviteId: join.inviteId, applied });
     }
     if ('principalId' in select && joins.length === 0) await acrossRelease(() => accountObject(env.GITHUB_APP, userId).resumeJoin(select.principalId));

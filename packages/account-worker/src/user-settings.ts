@@ -19,6 +19,9 @@ import {
   type UserSettings,
   type UserSettingsUpdate,
 } from '@gitspace/protocol';
+import { changedPlan, readPlan, type JoiningChange, type Plan, type PlanChange, type PlanEntry } from '@gitspace/protocol/onboarding';
+import type { SquareChange } from '@gitspace/protocol/square';
+import { z } from 'zod';
 import { subscriptionIdentity, subscriptionActive } from './account-access.js';
 import { LiveChanges } from './live-changes.js';
 import { notifyBrowsers } from './live-notices.js';
@@ -118,6 +121,15 @@ export class UserSettingsDO extends BudgetedDurableObject {
         CREATE TABLE IF NOT EXISTS directory_name (id INTEGER PRIMARY KEY CHECK (id = 1), name TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS team_name (id INTEGER PRIMARY KEY CHECK (id = 1), name TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS first_steps (id INTEGER PRIMARY KEY CHECK (id = 1), begun_at TEXT NOT NULL, dismissed_at TEXT, kept_json TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS square (id INTEGER PRIMARY KEY CHECK (id = 1), hidden INTEGER NOT NULL DEFAULT 0, news_at TEXT, done_json TEXT NOT NULL DEFAULT '[]');
+        -- pages_json: the pages they get, kept as they first open so that one doesn't go while they are on it. workspace_json: the
+        -- workspace they were invited with. ticked_json: the team's own steps they ticked.
+        CREATE TABLE IF NOT EXISTS joining (
+          id INTEGER PRIMARY KEY CHECK (id = 1), begun_at TEXT NOT NULL, finished_at TEXT, at_page TEXT NOT NULL DEFAULT 'you', pages_json TEXT, workspace_json TEXT, ticked_json TEXT NOT NULL DEFAULT '[]'
+        );
+        CREATE TABLE IF NOT EXISTS login_asked (id INTEGER PRIMARY KEY CHECK (id = 1), at INTEGER NOT NULL);
+        -- Only in the account's own settings: what the team asks of somebody new.
+        CREATE TABLE IF NOT EXISTS onboarding_plan (id INTEGER PRIMARY KEY CHECK (id = 1), plan_json TEXT NOT NULL);
       `);
       if (!this.ctx.storage.sql.exec('SELECT id FROM runtime_config WHERE id = 1').toArray().length) {
         const legacy = this.readOmp();
@@ -153,6 +165,66 @@ export class UserSettingsDO extends BudgetedDurableObject {
   }
   dismissFirstSteps(): void {
     this.ctx.storage.sql.exec('UPDATE first_steps SET dismissed_at = ? WHERE id = 1 AND dismissed_at IS NULL', new Date().toISOString());
+  }
+  /** What the person's square remembers. `newsSince`: what's new they saw up to; before any, when they joined, and null
+   * for somebody who was here before first steps. `done`: the steps seen done that nothing undoes. `begun`: they are new
+   * enough to be asked for a first answer and a first workspace. */
+  square(): { hidden: boolean; newsSince: string | null; done: string[]; begun: boolean } {
+    const row = this.ctx.storage.sql.exec<{ hidden: number; news_at: string | null; done_json: string }>('SELECT hidden, news_at, done_json FROM square WHERE id = 1').toArray()[0];
+    const began = this.ctx.storage.sql.exec<{ at: string | null }>('SELECT coalesce((SELECT begun_at FROM joining), (SELECT begun_at FROM first_steps)) AS at').one().at;
+    return { hidden: row?.hidden === 1, newsSince: row?.news_at ?? began, done: z.array(z.string()).parse(JSON.parse(row?.done_json ?? '[]')), begun: began !== null };
+  }
+  /** Closes the square or shows it again. Seen news (`news`) never goes back, and shows a closed square again. */
+  changeSquare(change: SquareChange): void {
+    this.ctx.storage.sql.exec('INSERT OR IGNORE INTO square(id) VALUES (1)');
+    if (change.kind === 'news') this.ctx.storage.sql.exec('UPDATE square SET hidden = 0, news_at = max(coalesce(news_at, ?1), ?1) WHERE id = 1', change.at);
+    else this.ctx.storage.sql.exec('UPDATE square SET hidden = ? WHERE id = 1', change.kind === 'hide' ? 1 : 0);
+  }
+  /** Somebody who joins a team gets its pages, once; `workspace`: the one they were invited with. */
+  beginJoining(workspace: { projectId: string; workspaceId: string } | null): void {
+    this.ctx.storage.sql.exec('INSERT OR IGNORE INTO joining(id, begun_at, workspace_json) VALUES (1, ?, ?)', new Date().toISOString(), workspace && JSON.stringify(workspace));
+  }
+  /** Where they are in them; null for whoever never joined with them. `pages`: null until they opened them. */
+  joining(): { begunAt: string; finished: boolean; at: string; pages: string[] | null; workspace: { projectId: string; workspaceId: string } | null; ticked: string[]; asked: boolean } | null {
+    const row = this.ctx.storage.sql.exec<{ begun_at: string; finished_at: string | null; at_page: string; pages_json: string | null; workspace_json: string | null; ticked_json: string }>('SELECT * FROM joining').toArray()[0];
+    return row === undefined ? null : {
+      begunAt: row.begun_at, finished: row.finished_at !== null, at: row.at_page, pages: row.pages_json === null ? null : z.array(z.string()).parse(JSON.parse(row.pages_json)),
+      workspace: row.workspace_json === null ? null : z.object({ projectId: z.string(), workspaceId: z.string() }).parse(JSON.parse(row.workspace_json)), ticked: z.array(z.string()).parse(JSON.parse(row.ticked_json)),
+      asked: this.ctx.storage.sql.exec('SELECT 1 FROM login_asked').toArray().length > 0,
+    };
+  }
+  joiningPages(pages: readonly string[]): void {
+    this.ctx.storage.sql.exec('UPDATE joining SET pages_json = ? WHERE pages_json IS NULL', JSON.stringify(pages));
+  }
+  changeJoining(change: Exclude<JoiningChange, { kind: 'ask' }>): void {
+    const { sql } = this.ctx.storage;
+    if (change.kind === 'at') { sql.exec('UPDATE joining SET at_page = ?', change.page); return; }
+    if (change.kind === 'tick') {
+      const ticked = (this.joining()?.ticked ?? []).filter((id) => id !== change.id);
+      sql.exec('UPDATE joining SET ticked_json = ?', JSON.stringify(change.done ? [...ticked, change.id] : ticked));
+      return;
+    }
+    this.ctx.storage.transactionSync(() => { sql.exec('UPDATE joining SET finished_at = ? WHERE finished_at IS NULL', new Date().toISOString()); this.changes.mark('settings'); });
+    this.changes.wake();
+  }
+  /** They ask the team for a provider account; false when they did within a day. */
+  askLogin(): boolean {
+    const now = Date.now();
+    return this.ctx.storage.sql.exec('INSERT INTO login_asked(id, at) VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET at = ?1 WHERE at < ?2 RETURNING id', now, now - 24 * 60 * 60_000).toArray().length > 0;
+  }
+  /** What the team asks of somebody new. Only the account's own settings hold it. */
+  onboardingPlan(): Plan {
+    return readPlan(this.ctx.storage.sql.exec<{ plan_json: string }>('SELECT plan_json FROM onboarding_plan').toArray()[0]?.plan_json ?? null);
+  }
+  changeOnboardingPlan(change: PlanChange, by: PlanEntry['by']): Plan {
+    const plan = changedPlan(this.onboardingPlan(), change, by);
+    this.ctx.storage.sql.exec('INSERT INTO onboarding_plan(id, plan_json) VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET plan_json = ?1', JSON.stringify(plan));
+    return plan;
+  }
+  /** Keeps that `steps` are done, so that what tells is not asked again. */
+  squareDone(steps: readonly string[]): void {
+    this.ctx.storage.sql.exec('INSERT OR IGNORE INTO square(id) VALUES (1)');
+    this.ctx.storage.sql.exec('UPDATE square SET done_json = ? WHERE id = 1', JSON.stringify([...new Set([...this.square().done, ...steps])]));
   }
   get(machineId: string): UserSettings {
     const row = this.ctx.storage.sql.exec<StoredSettingsRow>('SELECT revision, settings_json, updated_at, updated_by FROM user_settings WHERE id = 1').toArray()[0];

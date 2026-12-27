@@ -12,6 +12,7 @@ import { ACCOUNT_ROLES, PUBLIC_EMAIL_DOMAINS, accountChangeNeedsStepUp, accountR
 import { signSignInLink, signTeamInvitation, type SignedTeamInvitation } from '../browser-enrollment.js';
 import { rpcClient } from '../rpc-client.js';
 import { stepUpErrorMessage } from '../StepUpPrompt.js';
+import { useAccountDirectorySnapshot } from '../SynchronizationProvider.js';
 import { momentText, valueOf } from './page-parts.js';
 import { activePeople, askTeam, isManager, leadsAlone, managesMembers, memberIn, ownersText, projectName, roleView, useSceneChange, whyInProject, type PeopleScene } from './people-scene.js';
 import { AutomationReview, Choose, DialogRows, HeirRows, LinkShown, PickField, ProjectRoles, Tick, choiceOf, runsTheSame, useChromesOf, useHeirs } from './people-parts.js';
@@ -60,9 +61,14 @@ export function InviteDialog({ scene, email: first, onClose }: DialogProps & { e
   const { viewer, data: { roles } } = scene;
   const managed = scene.projects.filter(({ id, name }) => managesMembers(scene, id) && whyChangeMemberRole({ actor: viewer.accountRole, target: accountRole, targetName: name }) === null);
   const places = accountRole === 'owner' ? [] : managed.flatMap((project) => { const role = roles.find(({ roleId }) => roleId === picked[project.id]); return role ? [{ projectId: project.id, project: project.name, role }] : []; });
+  // A workspace they hold once they join: in a project where their role can work in one.
+  const directory = useAccountDirectorySnapshot().value, [workspaceId, setWorkspaceId] = useState('');
+  const giveable = (directory?.workspaces ?? []).filter(({ projectId, lifecycle }) => lifecycle === 'active' && places.some((place) => place.projectId === projectId && place.role.allowed.includes('workspace.claim')))
+    .toSorted((left, right) => left.name.localeCompare(right.name));
+  const given = giveable.find(({ id }) => id === workspaceId);
   const change = useSceneChange(scene, {
     action: signing.signed ? { purpose: 'team.invite.create', targets: [signing.signed.inviteId] } : null, operation: `Invite ${address}`,
-    call: (client) => client.invites.create({ email: address, accountRole, projects: places.map(({ projectId, role }) => ({ projectId, roleId: role.roleId })), invite: signing.signed?.token }),
+    call: (client) => client.invites.create({ email: address, accountRole, projects: places.map(({ projectId, role }) => ({ projectId, roleId: role.roleId })), ...(given ? { workspace: { projectId: given.projectId, workspaceId: given.id } } : {}), invite: signing.signed?.token }),
     done: (sent) => { setLink(sent.link); return { text: `${sent.invite.email} is invited.` }; },
   });
   const allow = async (entry: string) => {
@@ -81,6 +87,8 @@ export function InviteDialog({ scene, email: first, onClose }: DialogProps & { e
     {entry ? <div><Button variant="tertiary" size="compact" disabled={scene.busy('allow')} loading={scene.busy('allow')} onClick={() => void allow(entry)}>Allow {allowedEntryLabel(entry)}</Button></div> : null}
     <PickField label="Team role" value={accountRole} onChange={(value) => { if (isAccountRole(value)) setAccountRole(value); }} options={ACCOUNT_ROLES.map((role) => ({ id: role, label: accountRoleName(role), disabled: role === 'owner' ? owners : null }))} />
     {accountRole === 'owner' ? null : <ProjectRoles projects={managed} roles={roles} picked={picked} onPick={setPicked} />}
+    {giveable.length ? <PickField label="A workspace to begin with" value={given?.id ?? 'none'} onChange={(value) => setWorkspaceId(value === 'none' ? '' : value)}
+      options={[{ id: 'none', label: 'None' }, ...giveable.map(({ id, name, projectId }) => ({ id, label: places.length > 1 ? `${name}, in ${projectName(scene, projectId)}` : name }))]} /> : null}
     <Callout title="What they will be able to do"><span>{inviteSays(accountRole, places)}</span></Callout>
     {signing.error ? <FlowError>{signing.error}</FlowError> : null}
   </PasskeyDialog>;

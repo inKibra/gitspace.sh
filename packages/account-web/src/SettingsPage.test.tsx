@@ -16,7 +16,7 @@ const session = vi.hoisted(() => {
   const state: { role: AccountRole; team: string | null } = { role: 'owner', team: null };
   return state;
 });
-vi.mock('./SynchronizationProvider.js', () => ({ useViewer: () => ({ principalId: 'robin', accountRole: session.role, owner: { principalId: 'robin', name: 'Robin' }, team: session.team }), useAccountHandle: () => 'meadowlark', useAccountDirectorySnapshot: () => ({ value: undefined }), useSynchronizationOwner: () => ({ channel: () => ({ refresh: async () => undefined }) }) }));
+vi.mock('./SynchronizationProvider.js', () => ({ useSynchronizedResource: () => ({ value: null, refetch: async () => undefined }), useViewer: () => ({ principalId: 'robin', accountRole: session.role, owner: { principalId: 'robin', name: 'Robin' }, team: session.team }), useAccountHandle: () => 'meadowlark', useAccountDirectorySnapshot: () => ({ value: undefined }), useSynchronizationOwner: () => ({ channel: () => ({ refresh: async () => undefined }) }) }));
 
 describe('Settings as a full page', () => {
   const stamp = '2026-11-30T00:00:00.000Z';
@@ -33,7 +33,7 @@ describe('Settings as a full page', () => {
     projects: [], onComplete: noop, runtimeSync: { status: 'synced', message: null }, deployment: null, onRefreshDeployment: noop, saving: false, error: null,
   };
   const yourPages = ['Profile', 'Agent preferences', 'Inference', 'Plugins', 'Browsers', 'Skills', 'Secrets & values', 'Approved scripts', 'Machines', 'Passkeys and devices', 'MCP clients'];
-  const teamPages = ['People & roles', 'Inference', 'Plugins', 'Browsers', 'Skills', 'Secrets & values', 'Approved scripts', 'Machines', 'Machine profiles', 'Slack', 'GitHub', 'Domains', 'Releases', 'Runtime', 'Audit log', 'Mail & Contacts'];
+  const teamPages = ['People & roles', 'What new people do', 'Inference', 'Plugins', 'Browsers', 'Skills', 'Secrets & values', 'Approved scripts', 'Machines', 'Machine profiles', 'Slack', 'GitHub', 'Domains', 'Releases', 'Runtime', 'Audit log', 'Mail & Contacts'];
   const handle: HandleApi = { principalId: 'robin', viewerName: 'Robin Meadowlark', nameOf: () => 'Someone', sponsors: new Map(), mayAssign: () => true, claim: async () => [], release: async () => [] };
   const frame = (page: SettingsFrameProps['page'], overrides: Partial<SettingsFrameProps> = {}) => <HandleContext.Provider value={handle}><SettingsPage {...props} page={page} atMenu={false} onOpenPage={() => undefined} onBack={() => undefined} {...overrides} bot={null} /></HandleContext.Provider>;
   const labels = (html: HTMLElement, group: string) => [...html.querySelectorAll(`[data-settings-group="${group}"] [data-settings-nav]`)].map((item) => item.textContent);

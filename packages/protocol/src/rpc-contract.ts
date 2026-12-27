@@ -131,6 +131,8 @@ import {
 } from './mcp-contract.js';
 import { MachineDiscardConfirmationCodec, MachineDiscardRequiredCodec } from './machine-discard.js';
 import { FirstStepsChangeCodec, FirstStepsCodec } from './first-steps.js';
+import { JoiningChangeCodec, JoiningCodec, NewcomerCodec, OnboardingCodec, PlanChangeCodec } from './onboarding.js';
+import { SquareChangeCodec, SquareCodec } from './square.js';
 import { GitHubAppManifestFormCodec, GitHubAppOwnerCodec, GitHubPersonCodec, GitHubProjectAccessCodec, GitHubRemoteReachCodec, GitHubRepositoryReachCodec, GitHubStateCodec } from './github.js';
 import { ChangedRepositoryCodec, CutOffFields, GitHubJoinerCodec, JoinPreviewCodec, JoinRequestCodec, JoinStateCodec, LeftBehindCodec, RepositoryChangePreviewCodec, RoleSourceCodec, TeamNewsCodec, WaitingRepositoryChangeCodec } from './people-contract.js';
 import { ChatEntryCodec, ChatEventCodec, ChatHitCodec, ChatPageCodec, ChatPlaceCodec } from './assistant-chat.js';
@@ -1242,6 +1244,32 @@ export const getFirstStepsContract = gitspaceRpc.procedure().input(wire.object({
 export const setFirstStepsContract = gitspaceRpc.procedure().input(FirstStepsChangeCodec)
   .output(wire.nullable(FirstStepsCodec)).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
 
+/** The caller's square; a bot has none. */
+export const getSquareContract = gitspaceRpc.procedure().input(wire.object({}))
+  .output(wire.nullable(SquareCodec)).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+/** Changes what the caller's own square remembers: closed, shown again, or what's new seen. */
+export const setSquareContract = gitspaceRpc.procedure().input(SquareChangeCodec)
+  .output(wire.object({})).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+
+/** The caller's pages after joining; null once they are through, and for everybody who didn't join with them. */
+export const getJoiningContract = gitspaceRpc.procedure().input(wire.object({}))
+  .output(wire.nullable(JoiningCodec)).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+/** Changes what is kept of the caller's own way through them. */
+export const setJoiningContract = gitspaceRpc.procedure().input(JoiningChangeCodec)
+  .output(wire.object({})).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+/** What the team asks of somebody new. A Member gets their projects' entries to change, if they lead any. */
+export const getOnboardingContract = gitspaceRpc.procedure().input(wire.object({}))
+  .output(OnboardingCodec).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+/** Changes it: Owners and Admins all of it, a Lead the entries for a project they lead. */
+export const setOnboardingContract = gitspaceRpc.procedure().input(PlanChangeCodec)
+  .output(OnboardingCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+/** Who is new and still has something they must do: for Owners and Admins everybody, for a Lead who is in their projects. */
+export const listNewcomersContract = gitspaceRpc.procedure().input(wire.object({}))
+  .output(wire.array(NewcomerCodec)).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+/** Leaves one of them a notice from the caller, and opens their square again. */
+export const remindNewcomerContract = gitspaceRpc.procedure().input(wire.object({ principalId: wire.string }))
+  .output(wire.object({})).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+
 export const getRuntimeSettingsContract = gitspaceRpc
   .procedure()
   .input(wire.object({}))
@@ -2346,7 +2374,8 @@ const AccountRoleCodec = wire.enum(['owner', 'admin', 'member']);
  * principal the requesting device acts as and `accountRole` its account role. `ai` is what the install's AI binding
  * offers GitSpace's Cloudflare services; it is absent while the binding has answered no listing, and every option is
  * offered then. Workers before `owner` send the Owner's settings as `user`; workers before principals send no
- * `accountId` or `principalId`; workers before roles send no `accountRole`; workers before `ai` send none. */
+ * `accountId` or `principalId`; workers before roles send no `accountRole`; workers before `ai` send none. `joining`: the
+ * requesting person is still on the pages after joining (`settings.joining`). */
 export const settingsStateContract = gitspaceRpc
   .procedure()
   .input(wire.object({}))
@@ -2354,6 +2383,7 @@ export const settingsStateContract = gitspaceRpc
     user: UserSettingsViewCodec, runtime: RuntimeConfigDocumentCodec, git: wire.nullable(TeamGitIdentityViewCodec), inferenceRevision: wire.optional(wire.number),
     accountId: wire.optional(wire.string), principalId: wire.optional(wire.string), accountRole: wire.optional(AccountRoleCodec),
     owner: wire.optional(wire.object({ displayName: wire.string, handle: wire.nullable(wire.string) })), teamName: wire.optional(wire.nullable(wire.string)), ai: wire.optional(AiServicesCodec),
+    joining: wire.optional(wire.boolean),
   }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
@@ -2885,13 +2915,18 @@ export const PrincipalNoticeCodec = wire.union([
    * them with it. */
   wire.object({ ...noticeBase, kind: wire.literal('sign-in-link.made'), person: wire.object({ principalId: wire.string, name: wire.string }), yours: wire.boolean }),
   wire.object({ ...noticeBase, kind: wire.literal('sign-in-link.used'), person: wire.object({ principalId: wire.string, name: wire.string }), yours: wire.boolean, browser: wire.string }),
+  /** The actor asks the reader to finish what somebody new must do. */
+  wire.object({ ...noticeBase, kind: wire.literal('onboarding.reminded') }),
+  /** To each Owner and Admin: the actor has no provider account of their own and asks for one for the team. */
+  wire.object({ ...noticeBase, kind: wire.literal('inference.asked') }),
 ]);
 export type PrincipalNotice = InputOf<typeof PrincipalNoticeCodec>;
-/** `signInLinks` asks for the `sign-in-link.*` notices too: pages and clients of the releases before them can't read a
+/** `signInLinks` asks for the `sign-in-link.*` notices too, and `onboarding` for `onboarding.reminded` and
+ * `inference.asked`: pages and clients of the releases before them can't read a
  * list that holds one, and get the others. */
 export const listPrincipalNoticesContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ signInLinks: wire.optional(wire.boolean) }))
+  .input(wire.object({ signInLinks: wire.optional(wire.boolean), onboarding: wire.optional(wire.boolean) }))
   .output(wire.array(PrincipalNoticeCodec))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
@@ -3018,7 +3053,7 @@ export type NeedsYouItem = InputOf<typeof NeedsYouItemCodec>;
  * also the `sign-in` rows, which a reader from before them can't read. */
 export const listNeedsYouContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ signInLinks: wire.optional(wire.boolean), signIns: wire.optional(wire.boolean) }))
+  .input(wire.object({ signInLinks: wire.optional(wire.boolean), signIns: wire.optional(wire.boolean), onboarding: wire.optional(wire.boolean) }))
   .output(wire.object({ items: wire.array(NeedsYouItemCodec), notices: wire.array(PrincipalNoticeCodec), settings: wire.array(SettingsNeedCodec), unread: wire.array(wire.enum(NEED_PARTS)) }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
@@ -3310,7 +3345,7 @@ export const listTeamInvitesContract = gitspaceRpc
  * Non-browser callers omit `invite`; the confirming browser signs it when the person confirms `/confirm/<id>`. */
 export const createTeamInviteContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ email: wire.string, accountRole: AccountRoleCodec, projects: wire.array(InviteProjectCodec), invite: wire.optional(wire.string) }))
+  .input(wire.object({ email: wire.string, accountRole: AccountRoleCodec, projects: wire.array(InviteProjectCodec), workspace: wire.optional(wire.object({ projectId: wire.string, workspaceId: wire.string })), invite: wire.optional(wire.string) }))
   .output(SentTeamInviteCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
@@ -5340,6 +5375,8 @@ export const gitspaceContract = gitspaceRpc.contract({
     state: settingsStateContract,
     agent: { get: getAgentPreferencesContract, set: setAgentPreferencesContract },
     steps: { get: getFirstStepsContract, set: setFirstStepsContract },
+    square: { get: getSquareContract, set: setSquareContract },
+    joining: { get: getJoiningContract, set: setJoiningContract },
   },
   inference: {
     list: inferenceListContract, create: inferenceCreateContract, update: inferenceUpdateContract, delete: inferenceDeleteContract, assign: inferenceAssignContract,
@@ -5390,6 +5427,7 @@ export const gitspaceContract = gitspaceRpc.contract({
   projects: { members: { list: listProjectMembersContract, add: addProjectMemberContract, setRole: setProjectMemberRoleContract, remove: removeProjectMemberContract, join: joinProjectContract, followGitHub: followGitHubRoleContract } },
   projectRoles: { list: listProjectRolesContract, create: createProjectRoleContract, update: updateProjectRoleContract, delete: deleteProjectRoleContract },
   team: {
+    onboarding: { get: getOnboardingContract, set: setOnboardingContract, people: listNewcomersContract, remind: remindNewcomerContract },
     name: { set: setTeamNameContract },
     domains: { list: listAllowedDomainsContract, add: addAllowedDomainContract, remove: removeAllowedDomainContract },
     join: { get: getTeamJoinContract, preview: previewTeamJoinContract, set: setTeamJoinContract, keepPeople: keepTeamJoinContract, waiting: listJoinRequestsContract, admit: admitJoinRequestContract, letBack: letBackContract, settle: settleKeptOutContract },

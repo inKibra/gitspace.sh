@@ -11,6 +11,7 @@ import { LineContent } from './LineContent.js';
 import { keepOrder, type InboxLine, type LineKind, type MergedLine } from './lines.js';
 import { openLine, readInboxProject, storeInboxProject } from './location.js';
 import { useInbox } from './useInbox.js';
+import { SquareEnd } from '../square/SquareEnd.js';
 
 const KIND: Record<LineKind, { one: string; many: string; color: string }> = {
   question: { one: 'Question', many: 'Questions', color: badgeColors.orange },
@@ -117,7 +118,7 @@ export function InboxPage({ open: openKey, projects, mayArchive, onArchive }: { 
     className={`inline-flex h-8 shrink-0 items-center gap-2 rounded-full border px-3 text-[13px] font-medium ${kind === name ? 'border-foreground bg-foreground text-background' : 'border-border text-muted-foreground hover:bg-hover hover:text-foreground'}`}>{label}<span className={`tabular-nums ${kind === name ? '' : 'text-foreground'}`}>{count}</span></button>;
   const toKnow = read.older.length + read.issues.length + read.notices.length;
   return <ScrollArea className="min-h-0 flex-1" viewportClassName="h-full" data-return-scroll="inbox">
-    <div data-inbox="" className="grid w-full grid-cols-[minmax(0,1fr)] px-3 pb-24">
+    <div data-inbox="" className="grid w-full grid-cols-[minmax(0,1fr)] px-3 pb-[calc(6rem+var(--square-room,0px))]">
       <div className="mx-auto flex w-full min-w-0 max-w-[820px] flex-col gap-5 pt-2">
         <header className="flex flex-col gap-3">
           <div className="flex min-w-0 items-center gap-1.5">
@@ -141,6 +142,7 @@ export function InboxPage({ open: openKey, projects, mayArchive, onArchive }: { 
           <GroupHeading count={toKnow}>To know</GroupHeading>
           <ReadRows rows={read} onOpen={(inProject, id) => selectInspection(inProject, id === inProject ? null : id)} />
         </section> : null}
+        <SquareEnd />
       </div>
     </div>
   </ScrollArea>;

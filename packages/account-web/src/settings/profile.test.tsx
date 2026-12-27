@@ -20,7 +20,7 @@ const session = vi.hoisted(() => {
   const state: { role: AccountRole } = { role: 'member' };
   return state;
 });
-vi.mock('../SynchronizationProvider.js', () => ({ useViewer: () => ({ principalId: 'p-mina', accountRole: session.role, owner: { principalId: 'maya', name: 'Maya Park' } }) }));
+vi.mock('../SynchronizationProvider.js', () => ({ useSynchronizedResource: () => ({ value: null, refetch: async () => undefined }), useViewer: () => ({ principalId: 'p-mina', accountRole: session.role, owner: { principalId: 'maya', name: 'Maya Park' } }) }));
 
 const stamp = '2026-11-30T00:00:00.000Z';
 const settings: UserSettings = { version: 1, revision: 2, onboardingComplete: true, profile: { displayName: 'Mina Okafor', handle: null }, git: { authorName: '', authorEmail: '' }, defaults: { machineId: 'studio', enterAction: 'queue', appearance: 'system' }, updatedAt: stamp, updatedBy: 'browser' };

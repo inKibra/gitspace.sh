@@ -42,7 +42,7 @@ const PATH_BY_ROUTE: Record<ProductRoute, string> = {
 
 /** Settings' pages, in the order its nav lists them: a new person's first steps, what waits for the viewer, the viewer's
  * own (`my-*` the personal half of a resource the team also has), then the team's. `/settings?page=<id>` opens one. */
-export const SETTINGS_PAGE_IDS = ['start', 'needs', 'profile', 'agent', 'my-inference', 'my-plugins', 'my-browsers', 'my-skills', 'my-secrets', 'my-scripts', 'my-machines', 'my-people', 'passkeys', 'mcp', 'people', 'inference', 'plugins', 'browsers', 'skills', 'secrets', 'approved-scripts', 'machines', 'machine-profiles', 'team-slack', 'github', 'domains', 'source', 'runtime', 'audit', 'mail'] as const;
+export const SETTINGS_PAGE_IDS = ['start', 'needs', 'profile', 'agent', 'my-inference', 'my-plugins', 'my-browsers', 'my-skills', 'my-secrets', 'my-scripts', 'my-machines', 'my-people', 'my-new-people', 'passkeys', 'mcp', 'people', 'new-people', 'inference', 'plugins', 'browsers', 'skills', 'secrets', 'approved-scripts', 'machines', 'machine-profiles', 'team-slack', 'github', 'domains', 'source', 'runtime', 'audit', 'mail'] as const;
 export type SettingsPageId = (typeof SETTINGS_PAGE_IDS)[number];
 export const SETTINGS_PAGE_LABELS: Record<SettingsPageId, string> = {
   start: 'Get your agents ready',
@@ -57,9 +57,11 @@ export const SETTINGS_PAGE_LABELS: Record<SettingsPageId, string> = {
   'my-scripts': 'Approved scripts',
   'my-machines': 'Machines',
   'my-people': 'People in your projects',
+  'my-new-people': 'What new people do',
   passkeys: 'Passkeys and devices',
   mcp: 'MCP clients',
   people: 'People & roles',
+  'new-people': 'What new people do',
   audit: 'Audit log',
   inference: 'Inference',
   plugins: 'Plugins',
@@ -96,7 +98,7 @@ export const NEW_BOT_PARAM = 'new-bot';
 /** `?whose=yours` named the Yours side of a team page's old Team | Yours toggle; it opens that page's You page, and
  * `?whose=team` the team page. */
 const LEGACY_SCOPE_PARAM = 'whose';
-const YOUR_PAGES: Partial<Readonly<Record<SettingsPageId, SettingsPageId>>> = { people: 'my-people', inference: 'my-inference', plugins: 'my-plugins', browsers: 'my-browsers', skills: 'my-skills', secrets: 'my-secrets', 'approved-scripts': 'my-scripts', machines: 'my-machines' };
+const YOUR_PAGES: Partial<Readonly<Record<SettingsPageId, SettingsPageId>>> = { people: 'my-people', 'new-people': 'my-new-people', inference: 'my-inference', plugins: 'my-plugins', browsers: 'my-browsers', skills: 'my-skills', secrets: 'my-secrets', 'approved-scripts': 'my-scripts', machines: 'my-machines' };
 /** What a Settings page reads from its own URL; each leaves with its page. Any page: `part`, `item` and `do`. People &
  * roles: `tab`, and `new-bot`, a name Create bot opens with. Plugins: `tab`, `pair`, `resume`, `manage` and `setup`.
  * Slack: `slack` and `message`, its install's outcome. GitHub: `github` and `message`, its callbacks' outcome. Profile:

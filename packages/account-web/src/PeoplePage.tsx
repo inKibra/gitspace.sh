@@ -148,6 +148,8 @@ export function noticeTitle(notice: PrincipalNotice): string {
     case 'bot.sponsored': return `${notice.actor} made you the sponsor of ${notice.bot.name} (${notice.bot.handle}): your name goes on what it does`;
     case 'machine-profile.declined': return `${notice.actor} declined your proposed machine profile ${notice.profile.name}: “${notice.profile.reason}”`;
     case 'chromes.unpaired': return `GitSpace unpaired ${notice.count === 1 ? 'the 1 paired Chrome' : `all ${notice.count} paired Chromes`}: each Chrome is now someone’s own, or the team’s, so it is paired again by its person in Settings › Browsers (Owners and Admins pair team Chromes)`;
+    case 'onboarding.reminded': return `${notice.actor} asks you to finish setting up. What is left is in the square at the bottom left`;
+    case 'inference.asked': return `${notice.actor} has no Claude or ChatGPT of their own, and asks you to connect one for the team in Settings › Inference`;
     case 'chrome.unpaired': return `${notice.actor} unpaired your Chrome ${notice.name}; pair it again in Settings › Browsers to use it`;
     case 'sign-in-link.made': return notice.yours ? `${notice.actor} made a link that signs one browser in as you, for when you have no passkey` : `${notice.actor} made a sign-in link for ${notice.person.name}: it signs one browser in as them`;
     case 'sign-in-link.used': return notice.yours ? `${notice.browser} signed in as you with the link ${notice.actor} made; if that wasn’t you, revoke it in Settings › Passkeys and devices` : `${notice.browser} signed in as ${notice.person.name} with the link ${notice.actor} made`;

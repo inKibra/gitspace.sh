@@ -386,3 +386,119 @@ describe('First steps', () => {
     expect(ids(view, 'yours')?.filter((id) => ['git', 'passkey', 'skill', 'plugin', 'chrome'].includes(id))).toEqual(['passkey', 'skill', 'plugin']);
   });
 });
+
+describe('The square', () => {
+  const Square = z.object({ steps: z.array(z.object({ id: z.string(), done: z.boolean(), about: z.array(z.string()) })), newsSince: z.string().nullable(), hidden: z.boolean() });
+  const square = async (person: Person) => Square.parse(await call(person, 'settings.square.get', {}));
+  const ids = ({ steps }: z.infer<typeof Square>) => steps.map(({ id }) => id);
+  const step = ({ steps }: z.infer<typeof Square>, id: string) => steps.find((entry) => entry.id === id);
+
+  it('has the team’s steps for an Owner and an Admin, a person’s own for a Member, and nothing a Viewer can’t do', async () => {
+    const [owner, mina, jules] = await Promise.all([browser(), browser({ name: 'Mina', accountRole: 'member' }), browser({ name: 'Jules', accountRole: 'member' })]), projectId = await project();
+    await Promise.all([join(projectId, mina, 'engineer'), join(projectId, jules, 'viewer')]);
+    expect(ids(await square(owner))).toEqual(expect.arrayContaining(['inference', 'team-github', 'machine', 'mcp', 'plugin', 'team-slack', 'invite']));
+    expect(ids(await square(mina))).toEqual(['inference', 'mcp', 'plugin', 'chrome', 'skill']);
+    expect(ids(await square(jules))).toEqual(['mcp']);
+  });
+
+  it('asks only somebody new for a first answer and a first workspace, and ticks each once for good', async () => {
+    const mina = await browser({ name: 'Mina', accountRole: 'member' }), projectId = await project();
+    await join(projectId, mina, 'engineer');
+    const settings = env.USER_SETTINGS.getByName(mina.principalId);
+    await settings.beginFirstSteps();
+    const before = await square(mina);
+    expect([step(before, 'answer')?.done, step(before, 'start')?.done]).toEqual([false, false]);
+    // What's new is new from when they joined.
+    expect(before.newsSince).not.toBeNull();
+    const audit = env.AUDIT_LOG.getByName(env.ACCOUNT_ID);
+    await audit.append([{ uid: `square:${projectId}`, at: Date.now(), actor: mina.principalId, via: null, viaDevice: null, group: 'setting', action: 'workspace.create', projectId, workspaceId: null, subject: null, confirmedWith: null, sponsor: null, detail: {} }]);
+    const after = await square(mina);
+    expect([step(after, 'answer')?.done, step(after, 'start')?.done]).toEqual([false, true]);
+    expect((await settings.square()).done).toEqual(['start']);
+  });
+
+  it('names what is connected, stays closed until news is seen, and never takes seen news back', async () => {
+    const mina = await browser({ name: 'Mina', accountRole: 'member' }), projectId = await project();
+    await join(projectId, mina, 'engineer');
+    await call(mina, 'mcp.connections.create', { scope: 'personal', connection: { id: `p${crypto.randomUUID().slice(0, 8)}`, label: 'Ledger', enabled: true, target: { kind: 'workspace' }, transport: { type: 'http', url: 'https://ledger.example/mcp', headers: [] }, timeoutMs: 5_000 } });
+    expect(step(await square(mina), 'plugin')).toEqual({ id: 'plugin', done: true, about: ['Ledger'] });
+    await call(mina, 'settings.square.set', { kind: 'hide' });
+    expect((await square(mina)).hidden).toBe(true);
+    await call(mina, 'settings.square.set', { kind: 'news', at: '2026-12-27T00:00:00.000Z' });
+    await call(mina, 'settings.square.set', { kind: 'news', at: '2026-12-01T00:00:00.000Z' });
+    expect(await square(mina)).toMatchObject({ hidden: false, newsSince: '2026-12-27T00:00:00.000Z' });
+  });
+});
+
+describe('What somebody new goes through', () => {
+  const Joining = z.object({ pages: z.array(z.object({ id: z.string(), must: z.boolean(), done: z.boolean() })), at: z.string(), asked: z.boolean(), works: z.boolean(), starts: z.boolean() }).nullable();
+  const joining = async (person: Person) => Joining.parse(await call(person, 'settings.joining.get', {}));
+  const pages = (view: z.infer<typeof Joining>) => view?.pages.map(({ id }) => id);
+  const change = (person: Person, input: unknown) => call(person, 'team.onboarding.set', input);
+  const step = (id: string, whom: unknown) => ({ kind: 'save', entry: { id, kind: 'step', title: 'Read our style guide', text: '', link: 'https://riverbend.example/style', for: whom } });
+  const newcomer = async (roleId: string) => {
+    const person = await browser({ name: 'Mina', accountRole: 'member' }), projectId = await project();
+    await join(projectId, person, roleId);
+    await env.USER_SETTINGS.getByName(person.principalId).beginJoining(null);
+    return { person, projectId };
+  };
+
+  it('gives somebody who joined only the pages they have something to do on, once, and nobody else any', async () => {
+    const [{ person: mina }, { person: jules }, old] = await Promise.all([newcomer('engineer'), newcomer('viewer'), browser({ name: 'Ada', accountRole: 'admin' })]);
+    expect(await joining(old)).toBeNull();
+    expect(pages(await joining(mina))).toEqual(['you', 'github', 'inference', 'mcp', 'ready']);
+    expect(pages(await joining(jules))).toEqual(['you', 'mcp', 'ready']);
+    await call(mina, 'settings.joining.set', { kind: 'at', page: 'mcp' });
+    expect((await joining(mina))?.at).toBe('mcp');
+    const state = z.object({ joining: z.boolean().optional() });
+    expect(state.parse(await call(mina, 'settings.state', {})).joining).toBe(true);
+    await call(mina, 'settings.joining.set', { kind: 'finish' });
+    expect([await joining(mina), state.parse(await call(mina, 'settings.state', {})).joining]).toEqual([null, undefined]);
+  });
+
+  it('asks the Owners and Admins once for a login, which is all somebody without one must do', async () => {
+    const [{ person: mina }, ada] = await Promise.all([newcomer('engineer'), browser({ name: 'Ada', accountRole: 'admin' })]);
+    const login = async () => (await joining(mina))?.pages.find(({ id }) => id === 'inference');
+    expect(await login()).toMatchObject({ must: true, done: false });
+    await call(mina, 'settings.joining.set', { kind: 'ask' });
+    await call(mina, 'settings.joining.set', { kind: 'ask' });
+    expect(await login()).toMatchObject({ done: true });
+    const notices = z.object({ notices: z.array(z.object({ kind: z.string() })) });
+    expect(notices.parse(await call(ada, 'needsYou.list', { onboarding: true })).notices.map(({ kind }) => kind)).toEqual(['inference.asked']);
+    // A page from before these can't read them.
+    expect(notices.parse(await call(ada, 'needsYou.list', {})).notices).toEqual([]);
+  });
+
+  it('lets an Owner or Admin change all of it, and a Lead only what is for a project they lead', async () => {
+    const [{ person: mina, projectId }, ada, theo] = await Promise.all([newcomer('engineer'), browser({ name: 'Ada', accountRole: 'admin' }), browser({ name: 'Theo', accountRole: 'member' })]);
+    await join(projectId, theo, 'lead');
+    const style = `own-${crypto.randomUUID()}`, other = await project();
+    await change(theo, step(style, { kind: 'project', projectId }));
+    await expect(change(theo, step('own-all', { kind: 'everybody' }))).rejects.toThrow('Only an Owner or Admin');
+    await expect(change(theo, step(style, { kind: 'project', projectId: other }))).rejects.toThrow('Only an Owner or Admin');
+    await expect(change(theo, { kind: 'level', id: 'mcp', level: 'off' })).rejects.toThrow('Only an Owner or Admin');
+    await expect(change(mina, step('own-mina', { kind: 'project', projectId }))).rejects.toThrow('Only an Owner or Admin');
+    expect(await joining(mina)).toMatchObject({ pages: [{ id: 'you' }, { id: 'github' }, { id: 'inference' }, { id: 'mcp' }, { id: style, must: true, done: false }, { id: 'ready' }] });
+    await change(ada, { kind: 'move', id: style, before: 'github' });
+    await change(ada, { kind: 'level', id: 'mcp', level: 'off' });
+    expect(pages(await joining(mina))).toEqual(['you', style, 'github', 'inference', 'ready']);
+    await call(mina, 'settings.joining.set', { kind: 'tick', id: style, done: true });
+    const square = z.object({ steps: z.array(z.object({ id: z.string() })), own: z.array(z.object({ entry: z.object({ id: z.string() }), done: z.boolean() })) }).parse(await call(mina, 'settings.square.get', {}));
+    expect(square.own).toEqual([{ entry: { id: style }, done: true }]);
+    expect(square.steps.map(({ id }) => id)).not.toContain('mcp');
+    await change(ada, { kind: 'remove', id: style });
+    await change(ada, { kind: 'standard' });
+  });
+
+  it('tells who still has something to do, to a Lead for their projects, and reminds them', async () => {
+    const [{ person: mina, projectId }, ada, theo, vera] = await Promise.all([newcomer('engineer'), browser({ name: 'Ada', accountRole: 'admin' }), browser({ name: 'Theo', accountRole: 'member' }), browser({ name: 'Vera', accountRole: 'member' })]);
+    await Promise.all([join(projectId, theo, 'lead'), join(projectId, vera, 'viewer')]);
+    const list = async (person: Person) => z.array(z.object({ principalId: z.string(), musts: z.array(z.object({ id: z.string(), done: z.boolean() })) })).parse(await call(person, 'team.onboarding.people', {}));
+    expect((await list(ada)).find(({ principalId }) => principalId === mina.principalId)?.musts.map(({ id }) => id)).toEqual(['you', 'inference', 'answer', 'start']);
+    expect((await list(theo)).map(({ principalId }) => principalId)).toEqual([mina.principalId]);
+    expect(await list(vera)).toEqual([]);
+    await call(theo, 'team.onboarding.remind', { principalId: mina.principalId });
+    expect(z.object({ notices: z.array(z.object({ kind: z.string(), actor: z.string() })) }).parse(await call(mina, 'needsYou.list', { onboarding: true })).notices).toEqual([expect.objectContaining({ kind: 'onboarding.reminded', actor: 'Theo' })]);
+    await expect(call(vera, 'team.onboarding.remind', { principalId: mina.principalId })).rejects.toThrow('nothing left');
+  });
+});

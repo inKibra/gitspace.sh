@@ -432,7 +432,7 @@ export class GitHubJoining {
       const written = await settings.update('github-join', { expectedRevision: current.revision, onboardingComplete: true, profile: { ...current.profile, displayName: name }, git: current.git, defaults: current.defaults });
       if (written.status !== 'ok') throw new Error('Their settings changed while they joined');
     }
-    await settings.beginFirstSteps();
+    await settings.beginJoining(null);
     this.host.savePersonLogin(principalId, identity.login);
     await this.vault.githubJoinApplied(principalId, (await this.index.principalProjects(principalId)).map((project) => ({ projectId: project.projectId, roleId: project.roleId })));
     const joiner = (await this.vault.githubJoiners()).find((candidate) => candidate.principalId === principalId);

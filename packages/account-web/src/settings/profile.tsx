@@ -19,6 +19,7 @@ import { useViewer } from '../SynchronizationProvider.js';
 import { KeepCommitAuthor } from './first-steps.js';
 import { PartIndex, SettingsCanvas, Term, useChangeLine, type SettingsHeading } from './frame.js';
 import { SlackLinks } from './slack-link.js';
+import { SquareRow } from './square-row.js';
 import { FlowDialog, FlowError, Hint, Row, RowField, Rows, Section, refusalOf } from './team-kit.js';
 
 const LOGIN_RULE = 'A GitHub login has letters, digits and hyphens, at most 39, and starts with a letter or digit.';
@@ -217,7 +218,7 @@ function gitHubAuthor(settings: UserSettings, github: PersonGitHub, email: strin
 // ── The rest ──
 
 /** The viewer's name and appearance. Picking an appearance saves it at once. */
-export function YouSection({ settings, name, onName, nameError, onAppearance }: { settings: UserSettings; name: string; onName(name: string): void; nameError: string | null; onAppearance(appearance: UserSettings['defaults']['appearance']): void }) {
+export function YouSection({ settings, name, onName, nameError, onAppearance, more }: { settings: UserSettings; name: string; onName(name: string): void; nameError: string | null; onAppearance(appearance: UserSettings['defaults']['appearance']): void; /** Further rows. */ more?: ReactNode }) {
   return <Section part="you" title="You">
     <Rows label="You">
       <Row title="Display name" description="Shown on your machines and shared work."><RowField label="Display name" placeholder="Your name" value={name} error={nameError} onChange={onName} /></Row>
@@ -226,6 +227,7 @@ export function YouSection({ settings, name, onName, nameError, onAppearance }: 
           <SelectTrigger aria-label="Appearance" /><SelectContent>{APPEARANCES.map((entry, index) => <SelectItem key={entry.id} value={entry.id} index={index}>{entry.label}</SelectItem>)}</SelectContent>
         </Select>
       </Row>
+      {more}
     </Rows>
   </Section>;
 }
@@ -333,7 +335,7 @@ export function ProfilePage({ heading, settings: kept, viewerEmail, onSave }: Pi
     <PartIndex parts={PARTS} action={<Button variant="primary" loading={saving} disabled={saving || !(nameChanged || gitChanged || loginChanged)} onClick={() => void save()}>Save changes</Button>} />
     <div className="flex flex-col gap-11">
       <YouSection settings={settings} name={name ?? before.displayName} nameError={errors.name} onName={(value) => { setName(value); setErrors((now) => ({ ...now, name: null })); }}
-        onAppearance={(picked) => void pickAppearance(picked)} />
+        onAppearance={(picked) => void pickAppearance(picked)} more={<SquareRow />} />
       <CommitsSection settings={settings} git={git} errors={errors.author} viewerEmail={viewerEmail} github={(github.person?.tokens.length ?? 0) > 0} onGitHubEmail={takeGitHubEmail} onSame={followProfile}
         onGit={(value) => { setGit(value); setErrors((now) => ({ ...now, author: null })); }} />
       <GitHubSection github={github} login={login} loginError={errors.login} onSaid={said} onLogin={(value) => { setLogin(value); setErrors((now) => ({ ...now, login: null })); }} />

@@ -3239,13 +3239,13 @@ describe('team management', () => {
     return signed;
   };
   /** `invites.create` with a fresh link `from` signed and the step-up naming it. */
-  const invite = async (from: Caller, input: { email: string; accountRole: string; projects?: { projectId: string; roleId: string }[] }) => {
+  const invite = async (from: Caller, input: { email: string; accountRole: string; projects?: { projectId: string; roleId: string }[]; workspace?: { projectId: string; workspaceId: string } }) => {
     const token = inviteLink(from);
     return call(from, 'invites.create', { projects: [], ...input, invite: token }, await stepUp(from, 'team.invite.create', [linkedInvite(token).invite.inviteId]));
   };
   const InviteSchema = z.object({ inviteId: z.string(), principalId: z.string(), email: z.string(), accountRole: z.string(), status: z.string(), createdBy: z.string() });
   const SentSchema = z.object({ invite: InviteSchema, link: z.string() });
-  const sent = async (from: Caller, input: { email: string; accountRole: string; projects?: { projectId: string; roleId: string }[] }) => {
+  const sent = async (from: Caller, input: Parameters<typeof invite>[1]) => {
     const { text } = await invite(from, input);
     const parsed = answered.safeParse(parse(text));
     if (!parsed.success) throw new Error(text);
@@ -3344,6 +3344,18 @@ describe('team management', () => {
       ['invite.revoke', env.ACCOUNT_ID, grace.invite.principalId],
       ['device.join', first.invite.principalId, first.invite.principalId],
     ]);
+  });
+
+  it('gives a person who joins the workspace of the invitation, in a project they join with a role that can hold one', async () => {
+    const owner = await account(capabilities, 'browser', { kind: 'user' }, true);
+    const [{ projectId, spaceId }, other] = await Promise.all([inspectorWorkspace(owner.userId), inspectorWorkspace(owner.userId)]);
+    await value(owner, 'team.domains.add', { domain: 'studio.crumbco.example' });
+    const mina = (roleId: string, workspaceId: string) => ({ email: 'mina@studio.crumbco.example', accountRole: 'member', projects: [{ projectId, roleId }], workspace: { projectId, workspaceId } });
+    expect((await invite(owner, mina('viewer', spaceId))).text).toContain('with a role that can work in it');
+    expect((await invite(owner, mina('engineer', other.spaceId))).text).toContain('This workspace is not in that project');
+    const invited = await sent(owner, mina('engineer', spaceId)), browser = await joined(invited.link);
+    expect((await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).namedWorkspaces([spaceId]))[0]?.holders).toEqual([invited.invite.principalId]);
+    expect(z.object({ workspace: z.unknown(), at: z.string(), works: z.boolean() }).parse(await value(browser, 'settings.joining.get'))).toEqual({ workspace: { projectId, workspaceId: spaceId }, at: 'you', works: true });
   });
 
   it('puts a person who joins in the invitation\'s projects once with onboarding done, and finishes an interrupted join on their next request', async () => {

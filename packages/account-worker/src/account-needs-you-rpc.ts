@@ -24,7 +24,7 @@ const message = (error: unknown): string => error instanceof Error ? error.messa
  * notices not yet cleared, and everybody on the team, its bots and those who left. `signInLinks`: also the notices about
  * sign-in links; `signIns`: also whom their projects' workspaces wait for to sign in (a reader from before those rows
  * can't read them). */
-export async function needsYouFor(env: Env, userId: string, viewer: ProjectViewer, { signInLinks, signIns }: { signInLinks: boolean; signIns: boolean } = { signInLinks: false, signIns: false }): Promise<{ items: NeedsYouItem[]; notices: PrincipalNotice[]; people: readonly PersonView[] }> {
+export async function needsYouFor(env: Env, userId: string, viewer: ProjectViewer, { signInLinks, signIns, onboarding }: { signInLinks: boolean; signIns: boolean; onboarding: boolean } = { signInLinks: false, signIns: false, onboarding: false }): Promise<{ items: NeedsYouItem[]; notices: PrincipalNotice[]; people: readonly PersonView[] }> {
   const vault = accountObject(env.CREDENTIALS, userId);
   const index = accountObject(env.USER_PROJECTS, userId);
   /** The viewer's access to a project, read once per project. */
@@ -42,7 +42,7 @@ export async function needsYouFor(env: Env, userId: string, viewer: ProjectViewe
     const read = await access(projectId);
     return read.status === 'member' && read.role.id === DEFAULT_PROJECT_ROLES.lead.id;
   };
-  const [rows, notices, people] = await Promise.all([vault.openAttention(), vault.principalNotices(viewer.principalId, 'uncleared', signInLinks), vault.teamPeople()]);
+  const [rows, notices, people] = await Promise.all([vault.openAttention(), vault.principalNotices(viewer.principalId, 'uncleared', signInLinks, onboarding), vault.teamPeople()]);
   const names = new Map(people.map((person) => [person.principalId, person.displayName ?? person.email ?? person.principalId]));
   // A script row is for whoever could approve its version for the requested scope now (their role there, then every
   // secret it uses), read in one call for the list; for those it was forwarded to or who are asked about it, while they
@@ -129,7 +129,7 @@ export function needsYouCloudProcedures(env: Env, userId: string, viewer: Projec
   const vault = accountObject(env.CREDENTIALS, userId);
   const list = server.implement(listNeedsYouContract).handler(async ({ input, errors }) => {
     try {
-      const { items, notices, people } = await needsYouFor(env, userId, viewer, { signInLinks: input.signInLinks ?? false, signIns: input.signIns ?? false });
+      const { items, notices, people } = await needsYouFor(env, userId, viewer, { signInLinks: input.signInLinks ?? false, signIns: input.signIns ?? false, onboarding: input.onboarding ?? false });
       return ok({ items, notices, ...await settingsNeeds(new NeedsReader(env, userId, viewer, people), needsSources(items)) });
     }
     catch (error) { return err(errors.OperationFailed({ operation: 'read Needs you', message: message(error) })); }

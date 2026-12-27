@@ -175,8 +175,8 @@ function YourModels({ projects, picked, choices, mine, manager, onKeep, said, fa
   </Section>;
 }
 
-/** What both pages read: the accounts of whom `client` acts as, and the profiles of `projects`. */
-function useOwn(client: typeof rpcClient, projects: readonly { id: string; name: string }[] | null) {
+/** What each of these reads: the accounts of whom `client` acts as, and the profiles of `projects`. */
+export function useOwn(client: typeof rpcClient, projects: readonly { id: string; name: string }[] | null) {
   const inference = useInference(), team = inference?.state ?? null;
   const used = team && projects ? [...new Set(projects.flatMap(({ id }) => profileOfProject(team, id)?.id ?? []))] : [];
   const { reads, error } = useProfileReads(used);

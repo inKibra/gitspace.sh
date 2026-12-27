@@ -59,6 +59,7 @@ import { TurnTranscript } from './chat/TurnTranscript.js';
 import { VirtualTranscript } from './VirtualTranscript.js';
 import { TranscriptTurnTimeline } from './TranscriptTurnTimeline.js';
 import type { TranscriptHistory } from './useTranscriptHistory.js';
+import { LoginCard, useLoginNeed } from './joining/LoginCard.js';
 import { SignInCards } from './SignInCards.js';
 import { WorkspaceTerminals, type WorkspaceTerminalsProps } from './WorkspaceTerminals.js';
 import { WorkspacePicker, type WorkspacePickerItem } from './WorkspacePicker.js';
@@ -521,9 +522,12 @@ function AgentCanvas({ workspace, mainAgent, sessionControls, controlsError, onR
     setContinueError(null);
     try { await onContinueAgent(); } catch (failure) { setContinueError(rpcErrorMessage(failure, 'Continue')); } finally { setContinuing(false); }
   };
+  const loginFailure = mainAgent?.failed && mainAgent.state !== 'running' && mainAgent.state !== 'retrying' ? mainAgent.errorMessage ?? '' : null;
+  // Whoever may send a message here connects it in the card over the composer.
+  const connects = !access && noteBar === undefined && onContinueAgent !== undefined, loginNeed = useLoginNeed(workspace.projectId, connects ? loginFailure : null) !== null;
   useToasts([
     history?.error ? { key: `transcript-history:${history.error}`, tone: 'error', persistent: true, message: `Transcript history could not be loaded: ${history.error}`, action: { label: 'Retry transcript', onClick: history.onRetry, pending: history.loading } } : null,
-    !line && (mainAgent?.errorMessage || mainAgent?.failed) ? {
+    !line && !loginNeed && (mainAgent?.errorMessage || mainAgent?.failed) ? {
       key: `agent-failure:${mainAgent.failureId ?? ''}:${mainAgent.errorMessage ?? ''}`, tone: 'error', persistent: true,
       message: `Agent failure: ${mainAgent.errorMessage ?? 'No failure reason was recorded for this session.'}${continueError ? ` · ${continueError}` : ''}`,
       action: mainAgent.failed && onContinueAgent && !running ? { label: 'Continue', onClick: () => void continueRun(), pending: continuing } : undefined,
@@ -602,6 +606,7 @@ function AgentCanvas({ workspace, mainAgent, sessionControls, controlsError, onR
         </div>
       : null}
     {access ? null : <SignInCards workspaceId={workspace.id} terminal={null} />}
+    {!connects ? null : <LoginCard projectId={workspace.projectId} projectName={workspace.projectName} failure={loginFailure} onContinue={() => void continueRun()} />}
     {notes}
     {access
       ? <>
