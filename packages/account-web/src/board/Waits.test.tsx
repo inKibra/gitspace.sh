@@ -31,7 +31,7 @@ type Spec = {
   waiting?: WaitingItem[]; pulls?: LinkedPullRequest[]; goal?: { met: number; total: number }; dependsOn?: string[];
 };
 
-function ask(key: string, title: string, minutes: number): WaitingItem {
+function ask(key: string, title: string, minutes: number): Extract<WaitingItem, { kind: 'ask' }> {
   return { kind: 'ask', key, since: ago(minutes), title, characters: title.length, conversation: { id: '1', agent: null }, choices: [] };
 }
 function pull(number: number, state: 'open' | 'merged', checks: LinkedPullRequest['checks'] = null): LinkedPullRequest {
@@ -304,7 +304,7 @@ it('lists who asks for a handle where the workspace waits, counted, until the re
 });
 
 it('gives an automation’s question in a free workspace to whoever set it up, and to the Leads when they are gone', async () => {
-  const nightly = (setUpBy: string | null): readonly Spec[] => [{ id: 'orders', waiting: [{ ...ask('q', 'Merge the order fix?', 5), kind: 'ask', automation: { name: 'Nightly orders', setUpBy } }] }];
+  const nightly = (setUpBy: string | null): readonly Spec[] => [{ id: 'orders', waiting: [{ ...ask('q', 'Merge the order fix?', 5), automation: { name: 'Nightly orders', setUpBy } }] }];
   await show('/board', account(nightly(ME), DEFAULT_PROJECT_ROLES.contributor));
   expect(row('orders').textContent).toContain('Started by “Nightly orders”, not by a person');
   await show('/board', account(nightly('theo')));
