@@ -165,6 +165,23 @@ describe('AppSidebar selected status', () => {
     expect(previews.every((match) => match[1]?.includes('truncate'))).toBe(true);
   });
 
+  it('says what an agent left running in place of its last words, until that ends', () => {
+    const { status } = verticalSliceFixture.baseSpace;
+    const row = { projectId: 'active', branch: 'main', closedAt: null };
+    const summary = { holder: { kind: 'cloud' as const }, closedAt: null, freshness: 'fresh' as const, preview: 'It runs.' };
+    const html = renderToStaticMarkup(<SidebarProvider persist={false}><AppSidebar
+      {...base}
+      selected={null}
+      projects={[{ id: 'active', name: 'Active project', workspaces: [
+        { ...row, id: 'import', name: 'Import', summary: { ...summary, status: { ...status, primaryColor: 'green', runs: { kind: 'command', name: 'bun run import', more: 1 } } } },
+        { ...row, id: 'review', name: 'Review', summary: { ...summary, status: { ...status, primaryColor: 'green', runs: { kind: 'agent', name: 'reviewer', more: 0 } } } },
+        { ...row, id: 'menu', name: 'Menu', summary: { ...summary, status: { ...status, primaryColor: 'green' } } },
+      ] }]}
+      deployment={null}
+    /></SidebarProvider>);
+    expect([...html.matchAll(/data-workspace-preview="" class="[^"]*">([^<]*)</gu)].map((match) => match[1])).toEqual(['Runs: bun run import and 1 more', 'Runs: reviewer (subagent)', 'It runs.']);
+  });
+
   it('says whom an agent waits on to a viewer it is not addressed to, a Lead on a free workspace their role may not assign; Needs you follows', () => {
     const status = { ...verticalSliceFixture.baseSpace.status, primaryColor: 'orange' as const, agents: { ...verticalSliceFixture.baseSpace.status.agents, orange: 1 } };
     const row = { projectId: 'active', branch: 'main', closedAt: null };

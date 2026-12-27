@@ -1,5 +1,5 @@
 import { questionState, type RuntimeAttachment, type RuntimePlanStep, type RuntimeQuestion, type RuntimeSnapshot, type RuntimeWorkspaceStatus } from '@gitspace/protocol-runtime';
-import { WAITING_ITEMS_MAX, WAITING_TITLE_MAX, type WaitingAutomation, type WaitingItem, type WorkspacePlanStep, type WorkspaceStatusColor, type WorkspaceStatusSummary, type WorkspaceWaiting } from '@gitspace/protocol-workspace';
+import { RUNS_NAME_MAX, WAITING_ITEMS_MAX, WAITING_TITLE_MAX, type WaitingAutomation, type WaitingItem, type WorkspacePlanStep, type WorkspaceRuns, type WorkspaceStatusColor, type WorkspaceStatusSummary, type WorkspaceWaiting } from '@gitspace/protocol-workspace';
 
 type Conversation = RuntimeSnapshot['conversations'][number];
 
@@ -51,11 +51,24 @@ export function agentCounts(conversations: LiveAgents['conversations'], activity
   return agents;
 }
 
-export function workspaceStatusSummary(agents: WorkspaceStatusSummary['agents'], status: Pick<RuntimeWorkspaceStatus, 'cloud' | 'machines'>): WorkspaceStatusSummary {
+/** What still runs once the main agent's turn is over, and starts its next one: the subagents that work (`agents`: their
+ * names by conversation), then the commands left running (`commands`). Null when nothing does, or the main agent works,
+ * asks or failed. */
+export function workspaceRuns({ rootId, activity, agents, commands }: { rootId: string; activity: ReadonlyMap<string, AgentActivity>; agents: ReadonlyMap<string, string>; commands: readonly string[] }): WorkspaceRuns | null {
+  if (activity.get(rootId) !== 'idle') return null;
+  const names = [...agents].flatMap(([id, name]) => activity.get(id) === 'working' ? [name] : []);
+  const name = names[0] ?? commands[0]?.trim().split('\n')[0];
+  if (name === undefined) return null;
+  return { kind: names.length ? 'agent' : 'command', name: name.length > RUNS_NAME_MAX ? `${name.slice(0, RUNS_NAME_MAX - 1)}…` : name, more: names.length + commands.length - 1 };
+}
+
+/** `runs` makes a workspace green, and is no working agent in `agents`: a command that runs on a machine keeps no
+ * heartbeat going here. */
+export function workspaceStatusSummary(agents: WorkspaceStatusSummary['agents'], runs: WorkspaceRuns | null, status: Pick<RuntimeWorkspaceStatus, 'cloud' | 'machines'>): WorkspaceStatusSummary {
   const machines = { attached: status.machines.length, online: status.machines.filter(machine => machine.online).length, ready: status.machines.filter(machine => machine.ready).length };
   const sync = { conflicts: status.cloud.conflicts.length, problems: status.machines.filter(machine => machine.sync.problem !== null).length };
-  const primaryColor: WorkspaceStatusColor = agents.red ? 'red' : agents.orange || sync.conflicts ? 'orange' : agents.green ? 'green' : agents.blue ? 'blue' : 'dim';
-  return { primaryColor, agents, machines, sync };
+  const primaryColor: WorkspaceStatusColor = agents.red ? 'red' : agents.orange || sync.conflicts ? 'orange' : agents.green || runs ? 'green' : agents.blue ? 'blue' : 'dim';
+  return { primaryColor, ...(runs && primaryColor === 'green' ? { runs } : {}), agents, machines, sync };
 }
 
 /** What one rebuild reads to list the workspace's open items. `agents`: subagent names by conversation id;

@@ -50,7 +50,7 @@ import { headRefusal, phaseRefusal, pickRefusal, type PickKind } from './sidebar
 import { StackToasts, useStackToast, type StackToastApi } from './sidebar/stack-toast.js';
 import { usePaneActive } from './pane.js';
 import { FilterBar, ProjectFilter } from './sidebar/FilterBar.js';
-import { listEntries, matches, readCollapsedGroups, readCollapsedStacks, relationsOf, restackItems, rowItem, runsOf, STATE_COLOR, storeCollapsedGroups, storeCollapsedStacks, type RowItem, type SidebarFilter, type SidebarGroupBy } from './sidebar/rows.js';
+import { agentLine, listEntries, matches, readCollapsedGroups, readCollapsedStacks, relationsOf, restackItems, rowItem, runsOf, STATE_COLOR, storeCollapsedGroups, storeCollapsedStacks, type RowItem, type SidebarFilter, type SidebarGroupBy } from './sidebar/rows.js';
 import { HandleChips, useHandle } from './handle.js';
 import { useMachineRefusals } from './machine-refusals.js';
 import { ProjectPermissionContext } from './project-permission.js';
@@ -524,6 +524,7 @@ function WorkspaceRow({ item, kin, selected, inset, guides, caption, meta, overr
   const handled = handle !== null;
   // An agent's wait addressed to others (carried Q7): the row says whom, before its preview.
   const waitingOn = handle && item.waitingOn && !summary?.closedAt ? `Waiting on ${item.waitingOn.length ? new Intl.ListFormat('en', { type: 'conjunction' }).format(item.waitingOn.map((id) => handle.nameOf(id))) : 'a Lead'}` : null;
+  const second = agentLine(summary);
   const tone = kin === 'upstream' ? UPSTREAM_TONE : kin === 'downstream' ? DOWNSTREAM_TONE : null;
   const released = summary?.holder.kind === 'released';
   const freshness = summary?.freshness ?? (summary?.status ? 'fresh' : 'unknown');
@@ -547,7 +548,7 @@ function WorkspaceRow({ item, kin, selected, inset, guides, caption, meta, overr
     {/* The second line is as tall as a pull request chip, its tallest part, whatever it holds: a preview never changes the
         row's height. It is clipped, so nothing on it runs under the row's actions. */}
     <span className="relative flex min-h-[18px] min-w-0 items-center gap-1.5 overflow-hidden pl-[22px] text-[11px] text-muted-foreground">
-      {override ?? <>{meta}{waitingOn ? <span data-waiting-on="" className="shrink-0 text-foreground/80">{waitingOn}</span> : null}{summary?.preview && !summary.closedAt ? <span data-workspace-preview="" className="min-w-0 flex-1 truncate text-muted-foreground/90">{summary.preview}</span> : null}</>}
+      {override ?? <>{meta}{waitingOn ? <span data-waiting-on="" className="shrink-0 text-foreground/80">{waitingOn}</span> : null}{second ? <span data-workspace-preview="" className="min-w-0 flex-1 truncate text-muted-foreground/90">{second}</span> : null}</>}
     </span>
     {target?.role === 'choice' ? <Ring chosen={target.chosen} /> : null}
   </>;

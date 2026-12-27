@@ -40,6 +40,8 @@ test('a board line shows each workspace\'s phase, what it is doing and on what i
   // A cut question says how long it is and where the whole is.
   expect(approval).toContain(`Planner (plan) · code · waiting for an approval: "${'x'.repeat(120)}…" (120 of 640 characters; whole: space_workspace questions { workspaceId: "plan" })`);
   expect(approval).toContain('Broken (broken) · code · failed');
+  const left = row('import', 'Importer', { status: { ...colored('green'), runs: { kind: 'command', name: 'bun run import', more: 0 } } });
+  expect(workspaceBoard([left], at)).toContain('Importer (import) · code · working (Runs: bun run import) · since 17:02');
   expect(workspaceBoard([rows[5]!], at)).toBe('Workspace board, 2026-11-08 18:46:05 UTC: no workspaces.');
 });
 

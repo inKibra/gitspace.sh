@@ -6,13 +6,26 @@ export type WorkspaceStatusColor = z.infer<typeof WorkspaceStatusColorSchema>;
 
 const count = z.number().int().nonnegative();
 
+/** Characters of what a workspace's status says still runs. */
+export const RUNS_NAME_MAX = 80;
+/** What an agent left running when its turn ended, and goes on from by itself: a command (the first line of it) or a
+ * subagent (its name). `more`: how many others run beside it. */
+export const WorkspaceRunsSchema = z.object({ kind: z.enum(['command', 'agent']), name: z.string().max(RUNS_NAME_MAX), more: count });
+export type WorkspaceRuns = z.infer<typeof WorkspaceRunsSchema>;
+/** What still runs, in words. */
+export function runsText({ kind, name, more }: WorkspaceRuns): string {
+  return `Runs: ${name}${kind === 'agent' ? ' (subagent)' : ''}${more ? ` and ${more} more` : ''}`;
+}
+
 /** The one status summary of a workspace. Its workspace object computes it from live state, publishes it in the
  * `gitspace.status` document and stores it where listings read it; every surface shows it as is. */
 export const WorkspaceStatusSummarySchema = z.object({
   /** Red when an agent failed; orange when a question, an approval or a sync conflict needs a person; green while a task
-   * runs; blue when the agents finished and it is a person's turn; dim when nothing was reported. `workspaceState`
-   * (`@gitspace/protocol-runtime`) names what each says. */
+   * runs, or a command the agent left running (`runs`); blue when the agents finished and it is a person's turn; dim when
+   * nothing was reported. `workspaceState` (`@gitspace/protocol-runtime`) names what each says. */
   primaryColor: WorkspaceStatusColorSchema,
+  /** Only while green with the main agent's turn over; absent in rows stored before it. */
+  runs: WorkspaceRunsSchema.optional(),
   /** Agents by state: green has a live task, blue finished its turn, orange waits for an answer or an approval, red
    * failed. */
   agents: z.object({ green: count, blue: count, orange: count, red: count }),
