@@ -91,7 +91,7 @@ export type WorkspaceRuntime = {
   saveDraft(input: WorkspaceDraftSave, deviceId: string): Promise<WorkspaceDraftSaveResult>;
   cancel(input: RuntimeCancelInput): Promise<RuntimeAccepted>;
   /** An answer to an open question by `actor.starter` (null: a machine, which is nobody); the asking conversation hears it
-   * as its next input, in a turn that runs as them (`text`, when given, is what it hears instead of the answer's own
+   * as its next input, in a turn of its own (`text`, when given, is what it hears instead of the answer's own
    * description). Somebody's answer also closes the conversation's other open questions as replied. A question that is
    * not open refuses it, except a retry of the answer it already has. */
   answer(input: RuntimeAnswerInput, actor: { deviceId: string; canApprove: boolean; starter: RuntimeTurnStarter | null }, text?: string): Promise<RuntimeAccepted>;
@@ -100,7 +100,7 @@ export type WorkspaceRuntime = {
   events(after: number | null): Promise<RuntimeWatchEvent[]>;
   wake(): Promise<void>;
   /** `deviceId` and `by`: the device and principal of the person who sent the command, when a person sent it; `starter`:
-   * who the turn an answer in it starts runs as, nobody without one. */
+   * who gives an answer in it, nobody without one. */
   session(conversationId: string | undefined, command: RuntimeSessionCommand, canApprove?: boolean, deviceId?: string, by?: string, starter?: RuntimeTurnStarter | null): Promise<RuntimeSessionResult>;
   /** Whether a person's message to the conversation (the main one without an id) replies to a question it has open. */
   asks(conversationId: string | undefined): Promise<boolean>;
@@ -134,19 +134,19 @@ export type WorkspaceRuntime = {
   /** The questions open in this workspace, main and subagents, as the project agent or its stack's head reads them. */
   projectQuestions(): Promise<ProjectQuestion[]>;
   /** The project agent or this workspace's stack head (`by`) answers a plain ask in the person's place, with that
-   * person's approval (`for`, their name; `starter`, as whom the turn it starts runs): the question records both, and the
+   * person's approval (`for`, their name; `starter`, who they are): the question records both, and the
    * asking conversation's next input says who answered. A question no longer open is not delivered (a retry of this same
    * answer is); approvals, take-over requests and answers that do not fit are refused. */
   projectAnswer(input: { questionId: string; answers: readonly PendingAskAnswer[]; for: string; by: AskAnswerSource; starter: RuntimeTurnStarter }): Promise<ProjectAnswerOutcome>;
   /** Version `n` of approved script `scriptId`, which a conversation here submitted, was decided (`outcome`) by `starter`
    * (null when nobody decided it, such as one replaced elsewhere): its open question closes and that conversation hears
-   * `text` as its next input, starting a turn as them when it is idle. A version with no open question here changes
+   * `text` as its next input, starting a turn when it is idle. A version with no open question here changes
    * nothing. */
   scriptDecided(input: { scriptId: string; n: number; outcome: string; text: string; starter: RuntimeTurnStarter | null }): Promise<void>;
   /** You took a tab the agent was using, or handed one back (docs/APERTURE-DESIGN.md §7.2), or asked for a capture's
    * steps to be replayed (§11); a person commented on a page or replied in a comment thread (§9): an event for the
    * main conversation, which starts a turn when it is idle (after the current one when it is busy). `starter`: who handed
-   * a tab back (null: its hold ended by itself), as whom the turn runs when a take-over card asked for it. */
+   * a tab back (null: its hold ended by itself), which answers the take-over card that asked for it. */
   browserEvent(event: { kind: 'browser-taken' | 'browser-handback' | 'capture-replay' | 'page-comment'; requestId: string; sender: { id: string; name: string }; text: string; payload: JsonValue; starter?: RuntimeTurnStarter | null }): Promise<void>;
   /** Secure input (docs/APERTURE-DESIGN.md §10.1): `secureInputOpen` says whether question `questionId` still waits
    * for request `requestId` (a page fills a value only while it does); `secureInputSettled` answers it with what the

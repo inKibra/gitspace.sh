@@ -314,7 +314,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
 
   /** The answer of the project agent or of this workspace's stack head (`by`) to a plain ask here, which `for` (the
    * person, `starter`) approved: recorded as that agent's answer, not a person's, delivered only while the question is
-   * open, and gone on with in a turn of that person. */
+   * open. */
   async projectAnswer(raw: unknown, input: DeliveredAnswer & { starter: RuntimeTurnStarter }): Promise<ProjectAnswerOutcome> {
     return (await this.getRuntime(RuntimeIdentitySchema.parse(raw))).projectAnswer(input);
   }
@@ -897,9 +897,8 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   /**
    * A person answered request `record` on its page with `value`: while its question is still open, the workspace fills
    * the value into the request's tab (`secureFillTab`), on your Chrome only while its origin is still an approved site,
-   * and answers the question provided, or declined with why the fill refused, as `by`, whose turn goes on with it. The
-   * value is used for this call only.
-   */
+   * and answers the question provided, or declined with why the fill refused, as `by`. The value is used for this call
+   * only. */
   async secureInputFill(raw: unknown, record: SecureInputRecord, value: string, by: RuntimeTurnStarter): Promise<RuntimeSecureFillResult> {
     const identity = RuntimeIdentitySchema.parse(raw);
     if (record.projectId !== identity.projectId || record.workspaceId !== identity.workspaceId) throw new Error('Secure-input request belongs to another workspace');
@@ -1518,7 +1517,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     await (await this.getRuntime(identity)).browserEvent({ kind: 'capture-replay', requestId: `capture-replay:${capture.captureId}:${at}`, sender: { id: request.pairingId, name: `Chrome "${request.browser}"` }, text: captureReplayAskedText(capture), payload: { captureId: capture.captureId, at } });
   }
   async runtimeCancel(raw: unknown) { const input = RuntimeCancelInputSchema.parse(raw); return (await this.getRuntime(input)).cancel(input); }
-  /** `by` as the starter of the turn their answer starts, null for the system. */
+  /** `by` as who gives an answer, null for the system; whose turn it starts, `turnActors` decides. */
   private async answerer(by: TurnActor): Promise<RuntimeTurnStarter | null> {
     if (by.principalId === SYSTEM_TURN_ACTOR.principalId) return null;
     const { principalId, via, deviceId } = by, bot = (await teamMember(this.env, principalId))?.kind === 'bot';
@@ -1531,7 +1530,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     if (by.principalId === SYSTEM_TURN_ACTOR.principalId || !answers && !await runtime.asks(conversationId)) return false;
     return !await startedRunningTurn(this.ctx.storage, runtime, by.principalId);
   }
-  /** Sends one answer of an approved batch card to its workspace as `by`, who approved it, where its turn runs as them.
+  /** Sends one answer of an approved batch card to its workspace as `by`, who approved it.
    * They answer there as they would themselves: a free workspace is claimed for them, and one they may not drive refuses. */
   private async deliverProjectAnswer(projectId: string, workspace: { id: string; name: string }, answer: DeliveredAnswer, by: RuntimeTurnStarter): Promise<ProjectAnswerOutcome> {
     const refused = await principalRefusal(this.env, by.principalId, projectId, 'workspace.claim');
@@ -1547,9 +1546,8 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
    * lifecycle control, before the card records the answer and the agent hears it. Approving the batch card of the project
    * agent or a stack's head (`project-answers.ts`) sends each of its answers, as that agent's for this person, before the
    * card records the decision; that agent hears each answer's outcome. Only an open question takes an answer. A
-   * lifecycle approval and a decided plan write their approver's audit row (best effort, Q-A6), and the turn the answer
-   * starts runs as whoever gave it. `automationsRefusal`: why the person may not switch an automation on, which
-   * approving its card does. */
+   * lifecycle approval and a decided plan write their approver's audit row (best effort, Q-A6). `automationsRefusal`: why
+   * the person may not switch an automation on, which approving its card does. */
   async runtimeAnswer(raw: unknown, actor: { deviceId: string; principalId: string; via: string | null; kind: LifecycleActor['kind']; canApprove: boolean; lifecycleControl: boolean; automationsRefusal: string | null }) {
     const input = RuntimeAnswerInputSchema.parse(raw);
     const runtime = await this.getRuntime(input);

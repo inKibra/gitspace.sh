@@ -100,8 +100,10 @@ test('a question nobody answers in time pauses the call and ends the turn; answe
     expect(await runOf(f.harness, f.storage, f.root, 'deploy', context)).toMatchObject({ state: 'finished', text: 'Done.' });
     expect(Object.values((await f.harness.snapshot(McpElicitationsDoc, context))?.calls ?? {}).map(call => call.state)).not.toContain('waiting');
     // The first call was the turn's own; the one the answer continued, and the turn its result started, are its giver's.
-    expect(f.ranAs).toEqual([undefined, THEO]);
-    expect(f.admittedAs).toEqual([THEO]);
+    // With when the question was asked, which names whose turn asked.
+    const answered = { ...THEO, askedAt: asked.askedAt };
+    expect(f.ranAs).toEqual([undefined, answered]);
+    expect(f.admittedAs).toEqual([answered]);
   } finally { await f.harness.close(context); }
 });
 

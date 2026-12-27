@@ -1,6 +1,7 @@
-// An answer runs as whoever gave it, by every way in: the turn it starts has their rights, their GitHub and their
-// secrets, and the audit log names them. Maya is an Engineer whose turns get the project's secret; Theo is a Designer
-// whose turns do not.
+// An answer runs as whoever gave it while they hold the workspace, by every way in: the turn it starts has their rights,
+// their GitHub and their secrets, and the audit log names them. Somebody without the handle decides that one thing: the
+// turn is that of the person whose turn asked, while they hold it, else nobody's. Maya is an Engineer whose turns get the
+// project's secret, Theo a Designer whose turns do not; both hold the workspace. Mina, a Lead, does not.
 import { env, runInDurableObject } from 'cloudflare:test';
 import { createAssistantMessageEventStream, createModels, type AssistantMessage, type Context } from '@earendil-works/pi-ai';
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context';
@@ -11,11 +12,12 @@ import { postQuestion, postScriptApproval, QuestionsDoc } from '@gitspace/runtim
 import { createWorkspaceRuntime, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
 import { afterEach, expect, test, vi } from 'vitest';
 import type { z } from 'zod';
-import { actingFor, connectionUser } from '../src/acting-person.js';
+import { actingFor } from '../src/acting-person.js';
 import { CredentialVaultDO } from '../src/application.js';
+import { secretUser } from '../src/secret-delivery.js';
 import { autofillSecret } from '../src/secure-input.js';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
-import { recordPrompt, turnCommitCredits, type TurnActor } from '../src/turn-starters.js';
+import { connectionUser, recordPrompt, turnCommitCredits, type TurnActor } from '../src/turn-starters.js';
 import { workspaceAdmissions } from './admissions.js';
 import { actAs } from './principals.js';
 
@@ -31,7 +33,7 @@ const ASK = `\`\`\`gitspace-ui\n${JSON.stringify({ root: 'merge', state: { answe
 interface Ran { principalId: string; via: string | null; github: string | null; secret: string }
 
 /** Riverbend Bakery's workspace "Oven timers" with its real object, admissions and turn records and a scripted model that
- * answers each request once its rights are read. `project`: its own project, with Maya, Theo and a bot. */
+ * answers each request once its rights are read, in a project of its own. Maya and Theo hold it, Mina does not. */
 async function bakery() {
   await env.CREDENTIALS.getByName(env.ACCOUNT_ID).bootstrap({ userId: env.ACCOUNT_ID, rootPublicKey: env.AUTH_PUBLIC_KEY, vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(19)) });
   const projectId = `bakery-${crypto.randomUUID()}`, workspaceId = `${projectId}-ovens`, other = `${projectId}-menu`;
@@ -48,12 +50,17 @@ async function bakery() {
     await index.putProjectMember({ projectId, principalId, roleId, joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
     return { principalId, via: null, deviceId };
   };
-  const maya = await person('maya', 'engineer'), theo = await person('theo', 'designer');
+  const maya = await person('maya', 'engineer'), theo = await person('theo', 'designer'), mina = await person('mina', 'lead');
+  // Each call has its own stub: a test calls them from inside the workspace's object too.
+  const claimed = { hold: async (who: TurnActor) => { await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).assignHandle({ workspaceId, principalId: who.principalId, by: env.ACCOUNT_ID }); },
+    letGo: async (who: TurnActor) => { await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).releaseHandle({ workspaceId, principalId: who.principalId }); } };
+  await claimed.hold(maya);
+  await claimed.hold(theo);
   await secrets.bootstrap({ userId: env.ACCOUNT_ID, vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(72)) });
   await secrets.put({ projectId, name: 'OVEN_PASSWORD', value: 'warm-bread', updatedBy: env.ACCOUNT_ID });
   await secrets.setRule({ target: { scope: 'project', projectId, name: 'OVEN_PASSWORD' }, roleIds: (await index.projectRoles()).map(role => role.roleId), updatedBy: env.ACCOUNT_ID,
     rule: { accountRoles: [], projectRoles: [{ projectId, roles: ['engineer'] }], whileHolding: false, delivery: { kind: 'autofill', origins: ['ovens.example'] }, shellForbidden: false } });
-  return { identity: RuntimeIdentitySchema.parse({ projectId, workspaceId }), other, maya, theo, index };
+  return { identity: RuntimeIdentitySchema.parse({ projectId, workspaceId }), other, maya, theo, mina, index, secrets, ...claimed };
 }
 
 type Identity = z.infer<typeof RuntimeIdentitySchema>;
@@ -106,7 +113,7 @@ async function opened(instance: SpaceAuthorityDO, ctx: DurableObjectState, ident
     operations: { execute: unsupported, reconcile: async () => null, cancel: unsupported, jobScope: () => identity, controlJob: unsupported, observeProcess: unsupported, stopProcess: unsupported, wakeAt: async () => {} },
     code: { readFile: async () => null, listSnapshotPaths: async () => [], changedSnapshotPaths: unsupported, mergeSnapshot: unsupported, writeSnapshot: unsupported, reader: () => ({ readTree: async () => [], readBlob: async () => null, close: async () => {} }) },
     initialCheckpoint: async () => checkpoint, lfs: { has: unsupported, get: unsupported, put: unsupported }, retainLfs: async () => {}, retainedRules: { loadRules: async () => [] }, editTool: () => 'edit',
-    async admitInference(input) { await inference.admitInference(input); return { provider: 'fixture', modelId: 'fixture' }; },
+    async admitInference(input) { const { spokenBy } = await inference.admitInference(input); return { provider: 'fixture', modelId: 'fixture', ...(spokenBy === undefined ? {} : { spokenBy }) }; },
     bindInferenceConversation: inference.bindInferenceConversation, refuseRequest: () => {},
     session: { catalog: async () => ({ models: [], roles: [] }), reload: unsupported },
     attachments: { seal: async value => value, open: async value => value, dispatch: unsupported },
@@ -191,11 +198,12 @@ test('an answer by an MCP client, from a browser or as a dismissal runs as whoev
 }, 60_000);
 
 test('a machine\'s answer runs as nobody, and a bot\'s as the bot, whose agent hears that no person said it', async () => {
-  const place = await bakery(), { identity, maya, index } = place;
+  const place = await bakery(), { identity, maya, index, hold } = place;
   const bot: TurnActor = { principalId: `p-bot-${crypto.randomUUID()}`, via: 'Release bot', deviceId: 'device-bot' };
   await actAs('device-bot', bot.principalId, 'member');
   await runInDurableObject(env.CREDENTIALS.getByName(env.ACCOUNT_ID), (_instance, state) => { state.storage.sql.exec("UPDATE principals SET kind='bot' WHERE principal_id=?", bot.principalId); });
   await index.putProjectMember({ projectId: identity.projectId, principalId: bot.principalId, roleId: 'designer', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+  await hold(bot);
   await inWorkspace(place, async (f, instance) => {
     let id = await f.askedIn(maya);
     await f.runtime.harness.commit(tx => postQuestion(tx, { id: 'other', conversationId: f.conversationId, kind: 'ask', prompt: 'Which oven?', choices: ['Left', 'Right'] }), BACKGROUND_CONTEXT);
@@ -277,9 +285,9 @@ test('a card answered on its own page or decided elsewhere runs as whoever did: 
 }, 60_000);
 
 test('answers a project agent proposes run, in the workspaces they go to, as the person who approved them, who has to be allowed to answer there', async () => {
-  const place = await bakery(), { identity, other, maya, theo, index } = place;
+  const place = await bakery(), { identity, other, maya, theo, hold, letGo } = place;
   const delivered = vi.spyOn(SpaceAuthorityDO.prototype, 'projectAnswer');
-  await index.claimHandle({ workspaceId: identity.workspaceId, principalId: maya.principalId, via: 'claim' });
+  await letGo(theo);
   await inWorkspace(place, async (f, instance) => {
     /** `by` approves a card that answers question `id` of workspace `workspaceId`; what the agent that proposed it hears. */
     const approve = async (by: TurnActor, workspaceId: string, id: string) => {
@@ -288,13 +296,16 @@ test('answers a project agent proposes run, in the workspaces they go to, as the
       await instance.runtimeAnswer({ ...identity, questionId: card, answer: { approved: true, note: null } }, { principalId: by.principalId, via: by.via, deviceId: by.deviceId ?? '', kind: 'browser', canApprove: true, lifecycleControl: false, automationsRefusal: null });
       return before;
     };
+    f.script.push({ text: 'Asked.' });
+    await f.session(maya, { type: 'prompt', text: 'Answer the others.' });
+    await f.idle();
     // Theo does not hold Maya's workspace: he may not answer there himself, so not through a project agent either.
     delivered.mockResolvedValue({ delivered: true });
     let before = await approve(theo, identity.workspaceId, 'q-1');
     let told = await f.after(before + 1);
     expect(told.heard).toContain(`failed: ${maya.principalId} holds Oven timers: ask for the handle`);
-    // The agent that proposed them goes on as Theo, who decided its card.
-    expect(told).toMatchObject(asTheo(theo));
+    // The agent that proposed them goes on as Maya, whose turn asked: Theo, who decided its card, holds nothing here.
+    expect(told).toMatchObject(asMaya(maya));
     expect(delivered).not.toHaveBeenCalled();
     // A free workspace is claimed for whoever approved, as starting it is.
     before = await approve(theo, other, 'q-2');
@@ -304,6 +315,7 @@ test('answers a project agent proposes run, in the workspaces they go to, as the
     expect((await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).drivingHandle(other, { principalId: env.ACCOUNT_ID, accountRole: 'owner' }))?.holders).toEqual([theo.principalId]);
     delivered.mockRestore();
     // Where it lands, the turn is the approver's.
+    await hold(theo);
     const id = await f.askedIn(theo), count = f.ran.length;
     expect(await instance.projectAnswer(identity, { questionId: id, answers: yes(id), for: 'Maya', by: { by: 'project-agent' }, starter: maya })).toEqual({ delivered: true });
     expect(await f.after(count + 1)).toMatchObject(asMaya(maya));
@@ -343,16 +355,109 @@ test('a message steered into a turn that ended before taking it lends its turn\'
   });
 });
 
-test('a plugin\'s call that goes on with an answer uses the connections of whoever gave it, and the team\'s when nobody did', async () => {
-  const { identity, maya, theo } = await bakery();
+test('a plugin\'s call that goes on with an answer uses the connections of whoever gave it while they hold the workspace, else of whose turn asked, and the team\'s when nobody did', async () => {
+  const { identity, maya, theo, mina, letGo } = await bakery();
   await runInDurableObject(env.SPACE_AUTHORITY.getByName(`connections:${crypto.randomUUID()}`), async (_instance, ctx) => {
     const { run } = await workspaceAdmissions(ctx, identity);
-    ctx.storage.sql.exec('INSERT INTO turn_starters(request_id, principal_id, via, device_id, at) VALUES (?, ?, NULL, NULL, 1)', 'turn', maya.principalId);
-    ctx.storage.sql.exec('INSERT INTO turn_prompts(request_id, turn_id, principal_id, via, device_id, at) VALUES (?, ?, ?, NULL, NULL, 1)', 'turn', 'turn', maya.principalId);
-    await run('main', 'turn');
-    const call = { requestId: 'call', conversationId: 'main' };
-    expect(await connectionUser(ctx.storage, call)).toMatchObject({ principalId: maya.principalId, system: false });
-    expect(await connectionUser(ctx.storage, { ...call, starter: theo })).toMatchObject({ principalId: theo.principalId, system: false });
-    expect(await connectionUser(ctx.storage, { ...call, starter: null })).toMatchObject({ principalId: 'system', system: true });
+    const turn = (requestId: string, actor: TurnActor) => recordPrompt(ctx.storage, { turn: async () => null }, { requestId, text: 'Look', steer: false, actor, ...identity }, () => run('main', requestId));
+    await turn('turn', maya);
+    const call = { requestId: 'call', conversationId: 'main' }, askedAt = new Date().toISOString();
+    const user = async (starter?: TurnActor | null) => { const found = await connectionUser(env, ctx.storage, identity, { ...call, ...(starter === undefined ? {} : { starter: starter && { ...starter, askedAt } }) }); return found.system ? null : found.principalId; };
+    expect(await user()).toBe(maya.principalId);
+    expect(await user(theo)).toBe(theo.principalId);
+    expect(await user(null)).toBeNull();
+    // Theo's turn runs a second later: the question is still Maya's.
+    await turn('later', theo);
+    ctx.storage.sql.exec('UPDATE conversation_turns SET at=at+1000 WHERE principal_id=?', theo.principalId);
+    expect(await user(mina)).toBe(maya.principalId);
+    await letGo(maya);
+    expect(await user(mina)).toBeNull();
   });
 });
+
+test('a Lead without the handle decides a script, a secure input and a take-over, and Maya\'s agent goes on as Maya, with her own secret and script', async () => {
+  const place = await bakery(), { identity, maya, theo, mina, secrets } = place;
+  const audited = vi.spyOn(CredentialVaultDO.prototype, 'appendAccountAudit');
+  await secrets.setAsk({ projectId: identity.projectId, name: 'OVEN_PIN', description: 'Your own oven PIN', holderRoles: ['lead', 'engineer', 'designer'], updatedBy: env.ACCOUNT_ID });
+  await secrets.putPersonal({ owner: maya.principalId, projectId: identity.projectId, name: 'OVEN_PIN', value: 'mayas-own' });
+  const { scriptId } = await secrets.submitScript({ name: 'warm-up', description: 'Warms the ovens', scope: 'personal', submittedBy: maya.principalId, submittedVia: 'agent in Oven timers', projectId: identity.projectId, projectName: 'Riverbend Bakery', workspaceId: identity.workspaceId, conversationId: null,
+    declaration: { body: 'warm-ovens', manifest: { secrets: [], inputs: [], prompts: [], network: [], profile: null } } });
+  await runInDurableObject(secrets, (_instance, state) => { state.storage.sql.exec("UPDATE approved_script_versions SET state='approved' WHERE script_id=?", scriptId); });
+  await inWorkspace(place, async (f, instance, ctx) => {
+    const groupId = crypto.randomUUID(), at = new Date().toISOString(), requestId = 's'.repeat(43);
+    const request: RuntimeSecureInputQuestion = { requestId, url: `${env.ACCOUNT_URL}/secure-input/${requestId}`, source: 'cloud', pairingId: null, browser: 'Cloud browser', groupId, targetId: 'form', title: 'Ovens', workspace: 'Oven timers', origin: 'https://ovens.example', selector: '#password', kind: 'password', purpose: 'Sign in to the ovens', expiresAt: new Date(Date.now() + 60_000).toISOString(), callId: 'call', askedAt: at };
+    const by = { principalId: mina.principalId, via: null, deviceId: mina.deviceId };
+    const ways: { ask: Parameters<typeof f.runtime.harness.commit>[0]; decide(): Promise<unknown>; heard: string }[] = [
+      { ask: tx => postScriptApproval(tx, f.conversationId, { scriptId, n: 1, name: 'warm-up' }), heard: 'warm-up v1 was approved.',
+        decide: () => instance.runtimeScriptDecided(identity, { scriptId, n: 1, outcome: 'approved', text: 'warm-up v1 was approved.', starter: by }) },
+      { ask: tx => postQuestion(tx, { id: 'secure', conversationId: f.conversationId, kind: 'secure-input', prompt: 'Sign in to the ovens', choices: ['Decline'], secureInput: request }), heard: 'Not today',
+        decide: () => instance.secureInputDeclined(identity, { id: requestId, ...identity, conversationId: f.conversationId, questionId: 'secure', request, state: 'open' }, 'Not today', by) },
+      { ask: tx => postQuestion(tx, { id: 'takeover', conversationId: f.conversationId, kind: 'takeover', prompt: 'Sign in for me', choices: ['Take over', 'Not now'], takeover: { source: 'cloud', groupId, targetId: 'tab', pairingId: null, browser: 'Cloud browser', title: 'Ovens', url: 'https://ovens.example', holder: 'you', callId: 'call', askedAt: at } }), heard: 'The user handed the tab back.',
+        decide: () => f.runtime.browserEvent({ kind: 'browser-handback', requestId: 'handback', sender: { id: groupId, name: 'Cloud browser' }, text: 'The user handed the tab back.', payload: { groupId, targetId: 'tab', source: 'cloud', pairingId: null, at, by: 'gitspace' }, starter: by }) },
+    ];
+    // Maya's turn asks all three; Theo's runs a second later, and leaves them open.
+    f.script.push({ text: 'Asked.' });
+    await f.session(maya, { type: 'prompt', text: 'Warm the ovens.' });
+    await f.idle();
+    for (const way of ways) await f.runtime.harness.commit(way.ask, BACKGROUND_CONTEXT);
+    const { run } = await workspaceAdmissions(ctx, identity);
+    await recordPrompt(ctx.storage, { turn: async () => null }, { requestId: 'theos', text: 'Look', steer: false, actor: theo, ...identity }, () => run(f.conversationId, 'theos'));
+    ctx.storage.sql.exec('UPDATE conversation_turns SET at=at+1000 WHERE principal_id=?', theo.principalId);
+    expect((await actingFor(ctx.storage, f.conversationId)).principalId).toBe(theo.principalId);
+    for (const [index, way] of ways.entries()) {
+      await way.decide();
+      const ran = await f.after(2 + index);
+      expect(ran).toMatchObject(asMaya(maya));
+      expect(ran.heard).toContain(way.heard);
+      expect(ran.heard).toContain(`Answered by ${mina.principalId}, who does not hold this workspace: the answer is theirs, and this turn does not have their rights.`);
+    }
+    // Her own PIN and the script approved for her alone still reach that turn.
+    const { principalId } = await actingFor(ctx.storage, f.conversationId), store = env.PROJECT_SECRETS.getByName(env.ACCOUNT_ID);
+    expect(await store.materialize({ projectId: identity.projectId, names: ['OVEN_PIN'], workspaceId: identity.workspaceId, user: await secretUser(env, env.ACCOUNT_ID, { principalId, ...identity }), channel: 'script' })).toMatchObject([{ value: 'mayas-own' }]);
+    expect(await store.resolveScript({ projectId: identity.projectId, personalPrincipalId: principalId }, { name: 'warm-up' })).toMatchObject({ script: { id: scriptId } });
+  });
+  await vi.waitFor(() => expect(audited.mock.calls.map(([change]) => change).filter(change => change.action === 'prompt.answer').map(change => change.actor)).toEqual([mina.principalId, mina.principalId, mina.principalId]));
+}, 60_000);
+
+test('a decision by somebody without the handle runs as nobody once whoever asked let go, or when nobody\'s turn asked', async () => {
+  const place = await bakery(), { identity, maya, mina, hold, letGo } = place;
+  await inWorkspace(place, async (f, instance) => {
+    const decided = async (n: number, count: number) => {
+      await f.runtime.harness.commit(tx => postScriptApproval(tx, f.conversationId, { scriptId: 'warm-up', n, name: 'warm-up' }), BACKGROUND_CONTEXT);
+      if (n === 1) await letGo(maya);
+      await instance.runtimeScriptDecided(identity, { scriptId: 'warm-up', n, outcome: 'approved', text: `warm-up v${n} was approved.`, starter: { principalId: mina.principalId, via: null, deviceId: null } });
+      return f.after(count);
+    };
+    f.script.push({ text: 'Asked.' });
+    await f.session(maya, { type: 'prompt', text: 'Warm the ovens.' });
+    await f.idle();
+    expect(f.ran[0]).toMatchObject(asMaya(maya));
+    expect(await decided(1, 2)).toMatchObject(asNobody);
+    // The turn that asks now is nobody's, and Maya holds the workspace again: she is not whose turn asked.
+    await hold(maya);
+    expect(await decided(2, 3)).toMatchObject(asNobody);
+  });
+}, 60_000);
+
+test('whoever lets go between their answer and the start of its turn counts as not holding: an answer goes on as whose turn asked, a queued message as nobody', async () => {
+  const place = await bakery(), { maya, theo, hold, letGo } = place;
+  await inWorkspace(place, async (f) => {
+    for (const [round, answered] of [
+      (id: string) => f.session(theo, { type: 'answerAsk', id, answers: yes(id) }),
+      (id: string) => f.session(theo, { type: 'prompt', text: 'Go on.', answers: [{ questionId: id, answer: yes(id) }] }),
+    ].entries()) {
+      const held = Promise.withResolvers<void>(), id = `card-${round}`;
+      f.script.push({ text: 'Looking.', gate: held.promise });
+      const running = f.nextRequest();
+      await f.session(maya, { type: 'prompt', text: 'Look at the timers.' });
+      await running;
+      await f.runtime.harness.commit(tx => postQuestion(tx, { id, conversationId: f.conversationId, kind: 'ask', prompt: 'Merge anyway?', choices: ['Yes', 'No'] }), BACKGROUND_CONTEXT);
+      if (round === 1) await f.session(theo, { type: 'stageAnswer', questionId: id, answer: yes(id) });
+      await answered(id);
+      await letGo(theo);
+      held.resolve();
+      expect(await f.after(2 * round + 2)).toMatchObject(round === 0 ? asMaya(maya) : asNobody);
+      await hold(theo);
+    }
+  });
+}, 60_000);

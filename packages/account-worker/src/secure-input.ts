@@ -174,7 +174,7 @@ async function answerRefusal(env: Env, principalId: string, record: SecureInputR
  * the asks its value can be saved as; `submit` (a typed value, saved in the vault for the origin when `save`, and as the
  * person's own value for an ask of the workspace's project when `saveAs`), `useSaved` (a value saved for that origin and
  * kind) and `decline` answer it, once: a used, expired or closed request takes no answer, and a leaked link alone reads
- * nothing. The turn the answer starts runs as that person. Every answer is audited; no answer, error or log carries the
+ * nothing. Every answer is audited; no answer, error or log carries the
  * value. A script prompt's request is served by `serveScriptPrompt`.
  */
 export async function serveSecureInput(request: Request, env: Env): Promise<Response> {

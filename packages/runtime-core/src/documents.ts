@@ -47,7 +47,7 @@ export type McpAsked = { state: 'live' | 'paused'; call: string | null; inputId:
  * arguments it is called again with, the server's task it follows (`task`), the questions it waits for (`waits`), the
  * answers it replays, values of secret-looking answers redacted from what the agent hears (`secrets`), and `result`
  * (the text delivered next). `delivered` keeps only what run tracking reads (`runOf`). `starter`: who gave the latest
- * answer it goes on with (null: nobody); the call and the turn its result starts run as them.
+ * answer it goes on with (null: nobody); the host decides by it whose connections the call uses and whose turn follows.
  */
 export type McpCall = { conversationId: string; callId: string; at: string; event: string; connectionId: string; connection: string; tool: string; args: JsonValue; task: RuntimeMcpTaskReference | null; waits: string[]; replay: McpReplay[]; secrets: string[]; state: 'waiting' | 'continuing' | 'delivered'; result?: string; starter?: RuntimeTurnStarter | null };
 /** Never shown: answers (secret-looking ones too) and arguments stay here, not in the questions. */

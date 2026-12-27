@@ -52,11 +52,11 @@ import { PROCESS_CONTROL_UNADMITTED, PROCESS_MACHINE_DETACHED, RuntimeBlocksArgu
 import { fetchInternalService, isHostedServiceHostname } from './service-access.js';
 import { mintServiceToken, sha256Hex } from './service-tokens.js';
 import { changeAgentWorkspace, claimFreeWorkspaceHandle, setCloudWorkspacePhase } from './cloud-workspace-lifecycle.js';
-import { appendAuditBestEffort, phaseRefusal, principalRefusal, turnCommitCredits } from './turn-starters.js';
+import { appendAuditBestEffort, connectionUser, phaseRefusal, principalRefusal, turnCommitCredits } from './turn-starters.js';
 import { scriptDeciderIn, syncScriptAttention, tellScriptSubmitter } from './account-scripts-rpc.js';
 import { scopeOfView, scopePhrase, scriptApprovalPage, type ScriptPrompt, type ScriptResolution, type ScriptRunView } from '@gitspace/protocol/approved-scripts';
 import { RuntimeScriptArgumentsSchema, type RuntimeScriptArguments } from '@gitspace/protocol-runtime/tool-arguments';
-import { actingFor, connectionUser, defaultMachines, HOLDERS_TTL_MS, lifecycleRequester, personalPrincipals, workspaceHolders, type ActingPerson } from './acting-person.js';
+import { actingFor, defaultMachines, HOLDERS_TTL_MS, lifecycleRequester, personalPrincipals, workspaceHolders, type ActingPerson } from './acting-person.js';
 import { machineWorkRefusal, ownComputerRefusal } from './machine-access.js';
 import { autofillSecret } from './secure-input.js';
 import { workspaceBrowserUse } from './browser-owners.js';
@@ -1301,7 +1301,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       if (input.tool === 'browser_control') throw new Error('Browser management requires human control');
       if (input.tool === 'mcp_discover' || input.tool === 'mcp_invoke') {
         const args = object.parse(input.args);
-        const mcp = createCloudRuntimeMcp(env, identity, await connectionUser(ctx.storage, input), delivered, mcpHost);
+        const mcp = createCloudRuntimeMcp(env, identity, await connectionUser(env, ctx.storage, identity, input), delivered, mcpHost);
         if (typeof args.connectionId === 'string' && await mcp.onAttachment(input.args)) return executeMachine(input);
         if (input.tool === 'mcp_discover') return completed(input, await mcp.discover(input.args, input.signal));
         // A server's requests for input go to the workspace (`mcpElicit`); a handed-off task is resumed (`mcpTask`).
@@ -1794,7 +1794,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
           if (args.method !== 'backups' && args.method !== 'resolve') await selections.cache(args);
         } else if (input.tool === 'mcp_invoke' || input.tool === 'mcp_discover') {
           const args = object.parse(input.args);
-          if (typeof args.connectionId === 'string' && await createCloudRuntimeMcp(env, identity, await connectionUser(ctx.storage, input), delivered, mcpHost).onAttachment(args)) await selections.cache(args);
+          if (typeof args.connectionId === 'string' && await createCloudRuntimeMcp(env, identity, await connectionUser(env, ctx.storage, identity, input), delivered, mcpHost).onAttachment(args)) await selections.cache(args);
         }
       },
       // An `environment` run whose executions are not approved waits on a card listing them; a dispatched one never asks again.

@@ -6,7 +6,7 @@ import type { RuntimeTurnStarter } from '@gitspace/protocol-runtime';
 import type { PendingAskAnswer } from '@gitspace/protocol-runtime/session-controls';
 import { askAnswererName, type AskAnswerer } from '@gitspace/blocks';
 import { McpElicitationsDoc, QuestionsDoc, type McpCall, type McpReplay, type Question } from './documents.js';
-import { postQuestion, type QuestionClosure } from './questions.js';
+import { answering, postQuestion, type QuestionClosure } from './questions.js';
 import type { ConversationEvent, ConversationLifecycle } from './conversation-lifecycle.js';
 import type { ToolServices } from './tools.js';
 
@@ -108,7 +108,8 @@ async function waitOrContinue(tx: Tx, id: string, task: McpCallTask, follow: boo
 export async function continueMcpCall(tx: Tx, questionId: string, starter: RuntimeTurnStarter | null, task: McpCallTask): Promise<void> {
   const asked = (await tx.doc(McpElicitationsDoc)).asked[questionId];
   if (!asked) return;
-  asked.starter = starter;
+  const question = (await tx.doc(QuestionsDoc)).items.find(item => item.id === questionId);
+  asked.starter = question ? answering(question, starter) : starter;
   if (asked.state === 'paused' && asked.call) await waitOrContinue(tx, asked.call, task, false);
 }
 

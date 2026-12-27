@@ -235,6 +235,11 @@ export async function answerQuestion(tx: Tx, question: Question, closure: Exclud
   await dropStagedAnswers(tx, [question.id]);
 }
 
+/** `starter` as who answered `question`: with when it was asked, which names the turn that asked. */
+export function answering(question: Question, starter: RuntimeTurnStarter | null): RuntimeTurnStarter | null {
+  return starter === null || question.askedAt === undefined ? starter : { ...starter, askedAt: question.askedAt };
+}
+
 /** Closes `question`, which is open, as `closure`, given by `starter` (null: nobody), in `tx`, and returns the event its
  * conversation (`conversationId`) hears next. A dismissed proposal is withdrawn (`withdrawPlan`); an answered one's plan
  * is the caller's (`answerPlan`). */
@@ -254,7 +259,7 @@ export async function settleQuestion(tx: Tx, conversationId: ConversationId, que
     : answerer.by === 'project-agent' ? { id: 'project-agent', name: `Project agent for ${answerer.for ?? 'the user'}` }
     : answerer.by === 'mcp-client' ? { id: 'user', name: 'The user (through an MCP client)' }
     : { id: answerer.workspaceId, name: `${askAnswererName(answerer)} for ${answerer.for ?? 'the user'}` };
-  return { conversationId: question.conversationId, requestId: `question-closed:${question.id}`, kind: 'question', sender, text, starter,
+  return { conversationId: question.conversationId, requestId: `question-closed:${question.id}`, kind: 'question', sender, text, starter: answering(question, starter),
     payload: { questionId: question.id, kind: question.kind, state: questionState(question), answer: question.answer, ...(question.answeredBy ? { answeredBy: question.answeredBy } : {}), ...(question.closed ? { closed: question.closed } : {}) } };
 }
 

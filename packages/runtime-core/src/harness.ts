@@ -37,8 +37,9 @@ export const PROJECT_INSTRUCTIONS_SECTION = 'project-instructions';
 export const REPOSITORY_INSTRUCTIONS_SECTION = 'repository-instructions';
 /** The model as pi knows it, by its company; `connection` is the provider when the company has two (`StoredModel`).
  * `role` is the profile role the model came from, when it came from one. `withoutTools` are the tools the profile's
- * Services turn off (`SERVICE_TOOLS`): the conversation is not offered them. */
-export type InferenceModelAdmission = ModelRef & { connection?: string; thinking?: ModelRoleSelector['thinking']; role?: string; withoutTools?: readonly string[] };
+ * Services turn off (`SERVICE_TOOLS`): the conversation is not offered them. `spokenBy`: the name of who gave the answer
+ * that starts this turn, when it does not run as them because they do not hold the workspace. */
+export type InferenceModelAdmission = ModelRef & { connection?: string; thinking?: ModelRoleSelector['thinking']; role?: string; withoutTools?: readonly string[]; spokenBy?: string };
 export type RuntimeHarnessOptions = {
   identity: Pick<RuntimeSnapshot, 'projectId' | 'workspaceId'>;
   storage: Storage;

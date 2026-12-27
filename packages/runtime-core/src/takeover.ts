@@ -29,6 +29,7 @@ export async function noteTakeoverEvent(tx: Tx, event: ConversationEvent): Promi
     card.holder = 'agent';
     question.answer = TAKEOVER_ANSWERS.handedBack;
     question.answeredAt = new Date().toISOString();
+    if (event.starter && question.askedAt !== undefined) event.starter = { ...event.starter, askedAt: question.askedAt };
     answered = true;
   }
   return answered;
