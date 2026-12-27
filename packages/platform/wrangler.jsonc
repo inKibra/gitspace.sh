@@ -80,6 +80,9 @@
     // <handle>.SERVICE_DOMAIN. The routes above, COMPUTE_SANDBOX_HOSTNAME, PLATFORM_URL and WATCHDOG_EMAIL_FROM follow them.
     "ACCOUNT_DOMAIN": "gitspace.sh",
     "SERVICE_DOMAIN": "gssh.dev",
+    // Teams' workspaces get mail at <workspace>.<team>@MAIL_DOMAIN. It is a zone's own domain, with Email Routing on and
+    // its catch-all rule sending to this Worker: Cloudflare has no catch-all for a subdomain.
+    "MAIL_DOMAIN": "gssh.dev",
     "DEFAULT_CPU_MS": 500,
     "DEFAULT_SUBREQUESTS": 10000,
     "ADMIN_PUBLIC_KEY": "vOSduG2Ge02PoTK0oGKKFODyStGjBO46mv9TQXdRmLA=",

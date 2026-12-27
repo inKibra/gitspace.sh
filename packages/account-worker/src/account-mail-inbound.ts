@@ -2,9 +2,11 @@
 // and deployment mail transport config (`readMailConfig`) — kept free of heavy RPC contract imports
 // so inbound email invocations stay fast and lightweight.
 import {
-  bareEmailAddress, MAX_RAW_MAIL_BYTES, parseAuthenticationResults, type MailConfigView,
+  bareEmailAddress, MAX_RAW_MAIL_BYTES, parseAuthenticationResults, type MailConfigView, type PlatformMailReplySchema,
 } from '@gitspace/protocol/mail-contract';
+import { z } from 'zod';
 import { accountObject, compactObjectName } from './account-objects.js';
+import { accountHost } from './host.js';
 import { notifyBrowsers } from './live-notices.js';
 import { parseMimeEmail } from './mail-mime.js';
 import { acrossRelease } from './release-worker.js';
@@ -27,6 +29,13 @@ export function workspaceMailboxName(accountId: string, projectId: string, works
 export function inboundDomainOf(env: Env): string | null {
   const d = (env as unknown as Record<string, unknown>).INBOUND_MAIL_DOMAIN;
   return typeof d === 'string' && d.trim() ? d.trim().toLowerCase() : null;
+}
+
+/** The team's name as its addresses end before the `@` (`<workspace>.<team>@…`), for an account on GitSpace's platform:
+ * its teams share one mail domain, and the platform hands each message to the team named there. Null where the install
+ * has a mail domain of its own. */
+export function mailTeamOf(env: Env): string | null {
+  return accountHost(env).inbound ? env.TENANT_ID : null;
 }
 
 export function emailSenderOf(env: Env): { send(message: Record<string, unknown>): Promise<{ messageId: string }> } | null {
@@ -67,9 +76,18 @@ export async function retireWorkspaceMailbox(env: Env, projectId: string, worksp
   await acrossRelease(() => accountObject(env.WORKSPACE_MAILBOX, workspaceMailboxName(env.ACCOUNT_ID, projectId, workspaceId)).purgeWorkspace());
 }
 
-/** Cloudflare / Cell `email(message, env)` handler for account-worker. */
+/** A message the platform received for this team (`POST /__platform/mail?from&to&size`, its body the raw message). */
+export async function platformMail(request: Request, env: Env): Promise<Response> {
+  const envelope = z.object({ from: z.string(), to: z.string().min(1), size: z.coerce.number().int().nonnegative() }).safeParse(Object.fromEntries(new URL(request.url).searchParams));
+  if (!envelope.success || !request.body) return Response.json({ error: 'A message names its sender, recipient and size' }, { status: 400 });
+  let rejected: string | null = null;
+  await handleInboundEmail({ from: envelope.data.from, to: envelope.data.to, raw: request.body, rawSize: envelope.data.size, setReject: reason => { rejected = reason; } }, env);
+  return Response.json({ rejected } satisfies z.infer<typeof PlatformMailReplySchema>);
+}
+
+/** Takes one message: from `email(message, env)` on an install with its own mail domain, or `platformMail`. */
 export async function handleInboundEmail(
-  message: InboundEmailMessage,
+  message: Pick<InboundEmailMessage, 'from' | 'to' | 'raw' | 'rawSize' | 'setReject'>,
   env: Env,
 ): Promise<void> {
   if (!inboundDomainOf(env)) {

@@ -106,7 +106,7 @@ export function scriptUploadMetadata(
   metadata: WorkerReleaseMetadata,
   migrations: MigrationUpload | null,
   tags: string[],
-  tenant: { id: string; accountId: string; rootPublicKey: string; blobBucket: string; platformUrl: string; platformService: string; token: string; publicAssetsService: string; releaseChannelService: string; domains: GitSpaceDomains },
+  tenant: { id: string; accountId: string; rootPublicKey: string; blobBucket: string; platformUrl: string; platformService: string; token: string; publicAssetsService: string; releaseChannelService: string; domains: GitSpaceDomains; mailDomain?: string | undefined },
 ): ScriptUploadMetadata {
   const bindings: ScriptUploadMetadata['bindings'] = metadata.durableObjects.map(binding => ({ type: 'durable_object_namespace', name: binding.name, class_name: binding.className }));
   const names = new Set(bindings.map(binding => binding.name));
@@ -135,6 +135,7 @@ export function scriptUploadMetadata(
       case 'transport-url': value = relayUrl(tenant.domains, tenant.id); break;
       case 'account-domain': value = tenant.domains.account; break;
       case 'service-domain': value = tenant.domains.service; break;
+      case 'mail-domain': if (!tenant.mailDomain) continue; value = tenant.mailDomain; break;
       case 'literal': if (resource.value === undefined) throw new Error('Literal binding value is required'); value = resource.value; break;
       // A source from a release built by newer code than this deployer: bound by nothing here, so the release is
       // deployed without it rather than refused.
@@ -448,6 +449,7 @@ async function swap(env: Env, tenant: string, records: DeploymentRecords, state:
     publicAssetsService: env.PUBLIC_ASSETS_SERVICE,
     releaseChannelService: env.RELEASE_CHANNEL_SERVICE,
     domains: domainsFromSettings(env),
+    mailDomain: env.MAIL_DOMAIN,
   });
   const uploaded = await uploadScript(env, tenant, candidate.sha, candidate.workerKey, uploadMetadata);
   if (uploaded.status === 'error') return uploaded;
@@ -468,7 +470,7 @@ async function swap(env: Env, tenant: string, records: DeploymentRecords, state:
       fallback.metadata,
       fallbackDelta,
       [tenant, fallback.sha],
-      { id: tenant, accountId, token, platformUrl: env.PLATFORM_URL, platformService: env.PLATFORM_SERVICE_NAME, rootPublicKey: tenantConfig.rootPublicKey, blobBucket: tenantConfig.blobBucket, publicAssetsService: env.PUBLIC_ASSETS_SERVICE, releaseChannelService: env.RELEASE_CHANNEL_SERVICE, domains: domainsFromSettings(env) },
+      { id: tenant, accountId, token, platformUrl: env.PLATFORM_URL, platformService: env.PLATFORM_SERVICE_NAME, rootPublicKey: tenantConfig.rootPublicKey, blobBucket: tenantConfig.blobBucket, publicAssetsService: env.PUBLIC_ASSETS_SERVICE, releaseChannelService: env.RELEASE_CHANNEL_SERVICE, domains: domainsFromSettings(env), mailDomain: env.MAIL_DOMAIN },
     ));
     if (fallbackUploaded.status === 'error') {
       console.error(JSON.stringify({ event: 'deploy-revert-rejected', tenant, sha: candidate.sha, message: fallbackUploaded.error.message }));

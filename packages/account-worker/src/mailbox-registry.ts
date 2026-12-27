@@ -180,6 +180,8 @@ export class MailboxRegistryDO extends BudgetedDurableObject {
     projectId: string;
     workspaceId: string;
     domain: string;
+    /** Ends the part before the `@` where teams share a mail domain (`mailTeamOf`). */
+    team?: string | null;
     label?: string;
   }): Promise<MailAddress> {
     this.ensureSchema();
@@ -193,13 +195,15 @@ export class MailboxRegistryDO extends BudgetedDurableObject {
     const cleanLabel = input.label?.trim() ? slug(input.label.trim(), 24) : (active.length === 0 ? 'primary' : `alt${active.length + 1}`);
     const wsPrefix = slug(input.workspaceId, 20);
     const suffix = crypto.randomUUID().slice(0, 4);
-    const localBase = cleanLabel === 'primary' ? `${wsPrefix}-${suffix}` : `${wsPrefix}-${suffix}-${cleanLabel}`;
+    const teamPart = input.team ? `.${input.team}` : '';
+    // At most 64 characters stand before the `@`, five of them for a second suffix.
+    const localBase = (cleanLabel === 'primary' ? `${wsPrefix}-${suffix}` : `${wsPrefix}-${suffix}-${cleanLabel}`).slice(0, 59 - teamPart.length).replace(/-$/u, '');
 
-    let localPart = localBase;
+    let localPart = `${localBase}${teamPart}`;
     for (let attempt = 0; attempt < 5; attempt++) {
       const taken = this.rows<AddressRow>('SELECT id FROM mail_addresses WHERE local_part=?', localPart);
       if (taken.length === 0) break;
-      localPart = `${localBase}-${crypto.randomUUID().slice(0, 4)}`;
+      localPart = `${localBase}-${crypto.randomUUID().slice(0, 4)}${teamPart}`;
     }
 
     const id = `ma_${crypto.randomUUID().slice(0, 12)}`;

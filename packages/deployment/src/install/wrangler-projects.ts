@@ -133,6 +133,8 @@ const ACCOUNT_SOURCES: { readonly [S in ResourceSource]: ((target: WranglerProje
   'release-channel': (target, resource, { config }) => { (target.services ??= []).push({ binding: resource.name, service: config.scripts.channel }); },
   'account-domain': (target, resource, { config }) => setVar(target, resource.name, config.domains.account),
   'service-domain': (target, resource, { config }) => setVar(target, resource.name, config.domains.service),
+  // The platform's teams share its mail domain; an install that receives mail sets its own.
+  'mail-domain': null,
   'sandbox-service': (target, resource, { config }) => { (target.services ??= []).push({ binding: resource.name, service: config.scripts.sandbox }); },
   literal: (target, resource) => {
     if (resource.value === undefined) throw new Error(`${target.name}: literal ${resource.name} has no value`);

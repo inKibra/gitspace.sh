@@ -13,6 +13,7 @@ import { CloudflareR2PlatformClient } from './storage-provider.js';
 import { CreditLedgerDO, isCreditLedgerRecord } from './credit-ledger.js';
 import { deployTenantWorker, type DeployResult } from './deployer.js';
 import { TenantControlDO } from './tenant-control.js';
+import { deliverTenantMail } from './tenant-mail.js';
 import { invokeCompute } from './compute-provider.js';
 import { fetchUsageReport, usageReportKey, usageReportSchema, usageReportScripts, usageSpikes, utcDate, utcDayWindow, HOURLY_SPIKE_FLOORS, SPIKE_FLOORS, SPIKE_RATIO, type UsageReport } from './usage-report.js';
 
@@ -620,6 +621,10 @@ export default {
 
     ctx.waitUntil(meterDispatch(env, tenant));
     return response;
+  },
+
+  async email(message: ForwardableEmailMessage, env: Env): Promise<void> {
+    await deliverTenantMail(message, env);
   },
 
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {

@@ -1,4 +1,4 @@
-import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import { env, runDurableObjectAlarm, runInDurableObject, SELF } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   isValidContactPattern, MAIL_NOT_SET_UP, matchesContactRule, parseAuthenticationResults, parseSubaddressedEmail,
@@ -314,6 +314,41 @@ describe('MailboxRegistryDO + WorkspaceMailboxDO + handleInboundEmail lifecycle 
     expect(await tool({ op: 'list', from: 'oven@', subject: 'menu' })).toEqual({ messages: [] });
     expect(await tool({ op: 'list', address: 'someone@inbox.example.com' })).toEqual({ messages: [] });
     expect(await tool({ op: 'wait', address: 'someone@inbox.example.com', timeoutSec: 30 })).toMatchObject({ timedOut: true, note: expect.stringContaining('not an address of this workspace') });
+  });
+});
+
+describe('a team on GitSpace’s platform, whose teams share a mail domain', () => {
+  const domainWas = env.INBOUND_MAIL_DOMAIN;
+  afterEach(() => { env.INBOUND_MAIL_DOMAIN = domainWas; });
+
+  it('gets an address that names it, and the mail the platform hands it there', async () => {
+    env.INBOUND_MAIL_DOMAIN = 'mail.example';
+    const maya = await client(['rpc.read', 'rpc.write']);
+    const { projectId } = await project(maya.principalId);
+    const workspaceId = (await workspaces(projectId, ['oven']))('oven');
+    expect(await rpc(maya, 'mail.addresses.create', { projectId, workspaceId })).toMatchObject({ body: { status: 'ok' } });
+    const registry = accountObject(env.MAILBOX_REGISTRY, env.ACCOUNT_ID);
+    const address = (await registry.listAddresses(projectId, workspaceId))[0]?.address ?? '';
+    expect(address).toMatch(new RegExp(`^[a-z0-9-]+\\.${env.TENANT_ID}@mail\\.example$`, 'u'));
+    await registry.upsertContact({ scope: 'project', projectId, pattern: '*@example.com', label: 'Example', direction: 'receive', requireAuth: true, createdBy: null });
+
+    const deliver = async (to: string, token = env.PLATFORM_TOKEN) => {
+      const raw = `Authentication-Results: mx.cloudflare.net; dkim=pass header.d=example.com\r\nFrom: Sam <sam@example.com>\r\nTo: ${to}\r\nSubject: Rye\r\n\r\nTwo loaves, please.`;
+      const search = new URLSearchParams({ from: 'sam@example.com', to, size: String(raw.length) });
+      return SELF.fetch(`https://${env.TENANT_ID}.gitspace.sh/__platform/mail?${search}`, { method: 'POST', body: raw, headers: { authorization: `Bearer ${token}` } });
+    };
+    expect((await deliver(address, 'not-the-platform')).status).toBe(401);
+    expect(await (await deliver(address.replace('@', '+rye@'))).json()).toEqual({ rejected: null });
+    expect(await (await deliver(`nobody.${env.TENANT_ID}@mail.example`)).json()).toEqual({ rejected: 'Unknown recipient' });
+    const mailbox = env.WORKSPACE_MAILBOX.getByName(workspaceMailboxName(env.ACCOUNT_ID, projectId, workspaceId));
+    expect(await mailbox.listMessages({})).toMatchObject([{ subject: 'Rye', from: 'sam@example.com', tag: 'rye' }]);
+  });
+
+  it('keeps the part before the @ within 64 characters for the longest names', async () => {
+    const registry = accountObject(env.MAILBOX_REGISTRY, env.ACCOUNT_ID), team = 't'.repeat(30);
+    const { localPart } = await registry.createAddress({ projectId: 'proj-long', workspaceId: 'overnight-batches-for-the-storefront', domain: 'mail.example', team, label: 'the-second-shift-at-the-oven' });
+    expect(localPart.length).toBeLessThanOrEqual(64);
+    expect(localPart.endsWith(`.${team}`)).toBe(true);
   });
 });
 

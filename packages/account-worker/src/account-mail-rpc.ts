@@ -13,7 +13,7 @@ import { gitspaceContract } from '@gitspace/protocol/rpc-contract';
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import {
-  emailSenderOf, handleInboundEmail, inboundDomainOf, mailChanged, readMailConfig, retireWorkspaceMailbox,
+  emailSenderOf, handleInboundEmail, inboundDomainOf, mailChanged, mailTeamOf, platformMail, readMailConfig, retireWorkspaceMailbox,
   workspaceMailboxName, type InboundEmailMessage,
 } from './account-mail-inbound.js';
 import { accountObject } from './account-objects.js';
@@ -22,7 +22,7 @@ import { acrossRelease } from './release-worker.js';
 import { projectRefusal } from './runtime-access.js';
 import { workspaceDrive } from './workspace-drive.js';
 
-export { handleInboundEmail, readMailConfig, retireWorkspaceMailbox, workspaceMailboxName, type InboundEmailMessage };
+export { handleInboundEmail, platformMail, readMailConfig, retireWorkspaceMailbox, workspaceMailboxName, type InboundEmailMessage };
 
 async function sendWorkspaceEmail(
   env: Env,
@@ -265,6 +265,7 @@ export function mailCloudProcedures(env: Env, userId: string, viewer: ProjectVie
             projectId: input.projectId,
             workspaceId: input.workspaceId,
             domain,
+            team: mailTeamOf(env),
             label: input.label,
           }));
           await mailChanged(env, input.projectId, input.workspaceId);
@@ -390,6 +391,7 @@ export async function executeSpaceMailTool(
         projectId: identity.projectId,
         workspaceId: identity.workspaceId,
         domain,
+        team: mailTeamOf(env),
         label: args.label,
       }));
       await mailChanged(env, identity.projectId, identity.workspaceId);
