@@ -4,6 +4,7 @@
 // the next read of the people or the vault's alarm tries it again (`finishLeavings`). What only a person can decide is
 // left for the list of what they left behind (`leftBehind`): their machines, the automations that paused, the workspaces
 // nobody drives since, projects without a Lead, and what they stored for themself.
+import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import type { McpConnection } from '@gitspace/protocol/mcp-contract';
 import { LEFT_STEPS, type LeftBehind, type LeftStep } from '@gitspace/protocol/people-contract';
 import { accountObject, principalObject } from './account-objects.js';
@@ -17,11 +18,14 @@ import { storedSkills } from './user-skills.js';
 
 export interface LeaveTeam {
   principalId: string;
-  /** Who removed them. */
-  actor: TeamActor;
+  /** Who removed them; null: they left `organization` on GitHub. */
+  actor: TeamActor | null;
+  organization: string | null;
   /** Whether the turns running in workspaces only they were driving stop. */
   stopAgents: boolean;
   handBotsTo: Readonly<Record<string, string>>;
+  /** Whom whoever removes them says they are on GitHub; its number null while GitHub has not said it. */
+  github?: { login: string; id: number | null } | null;
 }
 
 /** What a step ended, and how many things it could not. */
@@ -39,7 +43,7 @@ export async function leaveTeam(env: Env, leaving: LeaveTeam): Promise<Credentia
   const key = { principalId: leaving.principalId, projectId: null };
   // A vault still on the release before would remove them and keep no record of it.
   await acrossRelease(() => vault.leavingOf(key));
-  const removed = await vault.removePrincipal({ principalId: leaving.principalId, actor: leaving.actor, stopAgents: leaving.stopAgents, handBotsTo: leaving.handBotsTo });
+  const removed = await vault.removePrincipal({ principalId: leaving.principalId, actor: leaving.actor, organization: leaving.organization, stopAgents: leaving.stopAgents, handBotsTo: leaving.handBotsTo, github: leaving.github ?? null });
   if (removed.status === 'error') return removed;
   try {
     const recorded = await vault.leavingOf(key);
@@ -48,10 +52,11 @@ export async function leaveTeam(env: Env, leaving: LeaveTeam): Promise<Credentia
   return removed;
 }
 
-/** Takes somebody out of a project, as `actor`: their handles there go, the automations they turned on there pause, their
- * agents there stop where nobody else drives the workspace, and their share links there end. False when they were not in
- * it. Throws, with nothing changed, when they could not be taken out; the other steps are tried again later. */
-export async function leaveProject(env: Env, input: { projectId: string; principalId: string; actor: string }): Promise<boolean> {
+/** Takes somebody out of a project, as `actor` (null: GitHub took it, and the caller records that): their handles there
+ * go, the automations they turned on there pause, their agents there stop where nobody else drives the workspace, and
+ * their share links there end. False when they were not in it. Throws, with nothing changed, when they could not be
+ * taken out; the other steps are tried again later. */
+export async function leaveProject(env: Env, input: { projectId: string; principalId: string; actor: string | null }): Promise<boolean> {
   const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
   const { projectId, principalId } = input;
   if (!(await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).projectMembers(projectId)).some((member) => member.principalId === principalId)) return false;
@@ -111,9 +116,20 @@ async function finishLeaving(env: Env, leaving: Leaving): Promise<void> {
     step('plugins', () => signOutPlugins(env, principalId)),
     // Unpairing a Chrome ends its shares too, without saying which.
     step('shares', () => endShares(env, leaving)).then(() => step('chromes', () => unpairChromes(env, leaving))),
+    step('kept-out', () => identifyOnGitHub(env, principalId)),
   ]);
   if (projectId !== null && done.every(Boolean)) await acrossRelease(() => accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).forgetLeftProjectHandles(principalId, projectId));
   await vault.settleLeaving(leaving);
+}
+
+/** Asks GitHub whose the logins are that keep somebody who was removed from joining with GitHub again. */
+async function identifyOnGitHub(env: Env, principalId: string): Promise<Ended> {
+  const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
+  return forEach(await vault.githubToIdentify(principalId), async (login) => {
+    const id = await accountObject(env.GITHUB_APP, env.ACCOUNT_ID).accountNumber(login);
+    await vault.githubIdentified(principalId, login, id);
+    return id === null ? [] : [{ key: login, name: login, projectId: null }];
+  });
 }
 
 /** Runs `end` for each of `targets`, keeping what it ended and counting those it failed for. */
@@ -142,23 +158,23 @@ async function pauseAutomations(env: Env, leaving: Leaving): Promise<Ended> {
   return forEach(await projectsOf(env, leaving), async (projectId) => (await acrossRelease(() => accountObject(env.PROJECT_AUTOMATIONS, `${env.ACCOUNT_ID}:${projectId}`).pauseEnabledBy({ projectId, principalId, name })))
     .map((automation): LeftItem => ({
       key: automation.automationId, name: automation.name, projectId,
-      audit: { actor: leaving.actor, action: 'automation.pause', subject: principalId, detail: { automation: automation.name, automationId: automation.automationId }, projectId },
+      audit: { actor: leaving.actor ?? SYSTEM_ACTOR, action: 'automation.pause', subject: principalId, detail: { automation: automation.name, automationId: automation.automationId }, projectId },
     })));
 }
 
-/** They let go of every handle and, leaving a project, are out of it, which is audited here. */
+/** They let go of every handle and, leaving a project, are out of it, which is audited here when a person took them out. */
 async function letGo(env: Env, leaving: Leaving): Promise<Ended> {
   const { principalId, projectId, leftAt, actor } = leaving;
   const people = (await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).teamPeople()).filter((person) => person.status === 'active').map((person) => person.principalId);
-  const handles = await acrossRelease(() => accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).leaveHandles({ principalId, projectId, leftAt, people }));
+  const handles = await acrossRelease(() => accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).leaveHandles({ principalId, projectId, leftAt, people, by: actor }));
   const items = await Promise.all(handles.map(async (handle): Promise<LeftItem> => {
     const workspace = await workspaceName(env, handle.projectId, handle.workspaceId).catch(() => handle.workspaceId);
     return {
       key: handle.workspaceId, name: workspace, projectId: handle.projectId,
-      audit: { actor, action: 'handle.release', subject: principalId, detail: { workspace, removedFrom: projectId === null ? 'account' : 'project' }, projectId: handle.projectId, workspaceId: handle.workspaceId },
+      audit: { actor: actor ?? SYSTEM_ACTOR, action: 'handle.release', subject: principalId, detail: { workspace, removedFrom: projectId === null ? 'account' : 'project' }, projectId: handle.projectId, workspaceId: handle.workspaceId },
     };
   }));
-  if (projectId !== null) items.unshift({ key: 'member', name: projectId, projectId, audit: { actor, action: 'project.member.remove', subject: principalId, detail: { projectId } } });
+  if (projectId !== null && actor !== null) items.unshift({ key: 'member', name: projectId, projectId, audit: { actor, action: 'project.member.remove', subject: principalId, detail: { projectId } } });
   return { items, failed: 0 };
 }
 
@@ -214,7 +230,7 @@ export async function signOutPlugin(env: Env, principalId: string, plugin: McpCo
 }
 
 async function unpairChromes(env: Env, leaving: Leaving): Promise<Ended> {
-  const { unpaired, failed } = await acrossRelease(() => env.RELAY.getByName(env.RELAY_NAME).browserRelayUnpairAllOf(leaving.principalId, leaving.actor));
+  const { unpaired, failed } = await acrossRelease(() => env.RELAY.getByName(env.RELAY_NAME).browserRelayUnpairAllOf(leaving.principalId, leaving.actor ?? SYSTEM_ACTOR));
   return { items: unpaired.map((chrome) => ({ key: chrome.pairingId, name: chrome.name, projectId: null })), failed };
 }
 
@@ -244,7 +260,7 @@ export async function leftBehind(env: Env, viewer: ProjectViewer): Promise<LeftB
       acrossRelease(() => chatObject(env, principalId).chatHeld(principalId)),
     ]);
     return {
-      principalId, name: leaving.name, email: leaving.email, leftAt: new Date(leaving.leftAt).toISOString(), by: leaving.by,
+      principalId, name: leaving.name, email: leaving.email, leftAt: new Date(leaving.leftAt).toISOString(), by: leaving.by, organization: leaving.organization,
       done: LEFT_STEPS.filter((what) => !leaving.unfinished.includes(what)).map((what) => ({ what, names: ended.filter((item) => item.what === what).map((item) => item.name) }))
         .filter((step) => step.what === 'signed-out' || step.names.length > 0),
       unfinished: leaving.unfinished,

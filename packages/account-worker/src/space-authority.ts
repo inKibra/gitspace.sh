@@ -725,7 +725,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     step('project-repository');
     const reference = project.repositoryReference;
     const head = await code.resolveRef(source, `refs/heads/${branch}`)
-      ?? (reference === null ? null : await originAccess(this.env, reference).then(access => code.importSourceRef(projectCode(project.id), cloudRemote(access, reference), `refs/heads/${branch}`, originReadCredentials(access))));
+      ?? (reference === null ? null : await originAccess(this.env, reference, project.id).then(access => code.importSourceRef(projectCode(project.id), cloudRemote(access, reference), `refs/heads/${branch}`, originReadCredentials(access))));
     if (!head) throw new Error(`Branch ${branch} does not exist in the project repository`);
     step('head');
     const metadata = await code.readCommit(source, head);
@@ -2627,7 +2627,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
         prSnapshot: async (num?: number) => {
           const repo = await projectRepo();
           if (!repo || num === undefined) return null;
-          const settling = await githubApp.pullRequestSettling(repo, num, []);
+          const settling = await githubApp.pullRequestSettling(repo, num, [], id.projectId);
           const copy = structuredClone(settling);
           settling[Symbol.dispose]();
           return { repository: repo, number: num, headSha: copy.headSha, suites: copy.suites, reviewBots: copy.reviewBots };
@@ -2635,7 +2635,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
         listCommits: async (num?: number) => {
           const repo = await projectRepo();
           if (!repo || num === undefined) return [];
-          return githubApp.pullRequestFiles(repo, num);
+          return githubApp.pullRequestFiles(repo, num, id.projectId);
         },
         listCheckRuns: async () => [],
       },

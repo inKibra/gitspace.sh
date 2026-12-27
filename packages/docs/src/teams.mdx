@@ -59,6 +59,32 @@ The person opens the link on your team's address, chooses **Join**, and creates 
 
 Settings opens with **Get your agents ready** for them, a short list of their own: check the name on their commits, add the secrets their projects ask for, tell agents how they like to work, connect an app. What is on it depends on their projects. Each step ticks itself when it is done, and **Dismiss** removes the list. People who were on the team before the list existed don't get one.
 
+## Join with GitHub
+
+People in a GitHub organization can join without an invitation. It is off until an Owner or Admin turns it on, for each organization with the team's GitHub App, under **Settings › People & roles › Who can join**. Turning it on shows who would get which project, and takes your passkey.
+
+Someone who joins gets each project whose repositories they can all use on GitHub: **Contributor** if they can write to them, **Viewer** if they can only read one. Nobody becomes a Lead this way. Turn on **Only people who can write** to leave out projects a person can only read.
+
+They open your team's address, choose **Continue with GitHub**, and create a passkey. They are in as soon as an Owner or Admin of the team has GitSpace open: that browser signs for their passkey by itself, without asking. It does so only for an organization that somebody who is an Owner or Admin now let in with their passkey. If that person leaves or changes role, **Needs you** asks another one to confirm the organization once. Until somebody signs, the page of whoever joins waits, for up to seven days, and goes on by itself. After ten minutes the Owners and Admins find them in **Needs you**, with **Let them in**, and in a Slack message if they linked themselves to your team's Slack app.
+
+- **Changes on GitHub follow.** When someone's access changes, their projects and roles do too, at the latest within a day. Someone who leaves the organization is off the team; if they join again, they start as someone new. While GitHub doesn't answer, nobody joins and nobody loses anything.
+- **What you set by hand wins.** A project role you change, or a project you take someone out of, stays that way until you choose **Use GitHub's again**.
+- **Someone you remove** can't join again with GitHub; you can still invite them. GitSpace knows who they are there if they joined or signed in with GitHub. If it doesn't, it asks you for their GitHub login as you remove them: without it, they may be able to join again. When GitHub doesn't know that login, or hasn't answered yet, nobody new gets in: **Needs you** asks for the right one, or you say that nobody can tell. **Who can join** lists who can't, and an Owner can let them join again.
+- **People you invited** aren't affected. An Owner who leaves the organization stays, and the Owners are told. GitSpace knows who they are on GitHub once they connect GitHub under **Settings › Profile**. Until then, someone invited who continues with GitHub joins a second time, as a Member. Ask people you invite to sign in with their passkey, and remove the second one if it happens.
+- **Turning it off** lets nobody new in. Who joined stays, and GitHub still decides their projects.
+- **A repository keeps its project under a new name.** If its old name later belongs to a different repository, that one gives nobody the project. **Needs you** on **People & roles** asks an Owner or Admin which is right.
+- **Changing a project's repository** can change who may join it, now or later: whoever runs a repository on GitHub can give it to others. So when a Lead points a project at a repository of an organization whose people can join, the change waits for an Owner or Admin. They find it in **Needs you**, see who could join now, and accept or decline it. Until then the project keeps its repository. The Lead sees that it waits under **Project settings › Repositories**, and can **Withdraw** it. An Owner or Admin who changes the repository sees who could join before it is done.
+- **A repository that moves into the organization on GitHub** lets nobody join until an Owner or Admin says yes in **Needs you**.
+- **Restoring an archived project** needs an Owner or Admin when its repository lets people join and nobody said yes to it, or people who aren't on the team could join it right now.
+
+People choose their own name on GitHub. The list and **New** show their GitHub login beside it, which only they have.
+
+The App needs the **Members** permission, which only reads who is in the organization. An organization that hasn't approved it shows **Needs approval on GitHub**; **How to fix it** has the link for its owner.
+
+GitSpace asks GitHub for a repository by its number, and a project from before it kept numbers gets them at its first look. If a repository was renamed before that and another one took its name, GitSpace keeps the other one. So check who would get each project when you turn joining on: somebody you don't expect there means the project points at the wrong repository.
+
+**If your organization uses SAML single sign-on or an IP allow list:** GitSpace reads who may use what with the App's own access, so those rules don't check the people who join here. GitSpace doesn't let people join from an organization GitHub says has its own SAML sign-in. GitHub doesn't tell it about an enterprise's SAML sign-in or an IP allow list, so leave joining off for those and invite people instead. An allow list can also turn GitSpace's own requests away; then nobody new joins, and nobody loses anything.
+
 ## Remove someone
 
 Removing a person takes their first name to confirm. It ends their browsers, passkeys and invitations at once, stops agents in workspaces nobody else drives, ends links they shared, and pauses automations they turned on. Their row stays so history keeps their name. If they sponsor bots, you hand each bot to another Owner or Admin, or block it.
@@ -68,8 +94,9 @@ What they left is listed on **People & roles** under **Left the team**: their co
 ## Lost passkeys and devices
 
 - **No passkey left:** an Owner opens the person and makes a **sign-in link**. It works once, for a day. The person opens it and creates a new passkey. Every Owner is told when a link is made and when it is used, and so is the person once they are in. The audit log records the sign-in under the Owner who made the link.
-- **Somebody ended another person's last passkey:** for three days, a sign-in link for that person takes a second person. Another Owner than the one who ended the passkey can make it at once, or an Owner confirms it with the team's recovery key. The other Owner counts once they have had that role for three days. After three days any Owner can make the link. This doesn't apply when the person ended their own passkey.
+- **Somebody ended another person's last passkey:** for three days, a sign-in link for that person takes a second person. Another Owner than the one who ended the passkey can make it at once, or an Owner confirms it with the team's recovery key. The other Owner counts once they have had that role for three days. After three days any Owner can make the link. This doesn't apply when the person ended their own passkey, or never made one: any Owner makes the link at once then. When an Admin ended the passkey, one Owner is enough. With only one Owner, keep the recovery key at hand: without it, somebody whose passkey you ended waits the three days, and you can't get back in yourself after losing every passkey and browser.
 - **A lost laptop or phone:** for your own, open **Settings › Passkeys and devices** and choose **Lost a device?**. Owners and Admins can also open a person on **People & roles** and choose **Lost a device**. Pick the browsers, passkeys, computers and paired Chromes that were on it; one passkey confirmation ends them all.
+- **GitSpace won't add a passkey or make a link in this browser:** up to 16 browsers can be signed in one from another, and this one is at the end of such a line. Use a browser you signed in earlier, or sign in again with an older passkey or the recovery key, and do it there.
 
 ## People
 

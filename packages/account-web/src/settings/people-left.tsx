@@ -26,10 +26,11 @@ const DONE: Readonly<Record<LeftStep, (names: string) => string>> = {
   'signed-out': () => 'Signed out of every browser, passkey and app', automations: (names) => `Paused: ${names || 'their automations'}`, agents: (names) => names ? `Agents stopped in ${names}` : 'Agents stopped',
   handles: (names) => names ? `No longer driving ${names}` : 'No longer driving any workspace', shares: (names) => names ? `Links stopped: ${names}` : 'Links they shared stopped', plugins: (names) => names ? `Signed out of ${names}` : 'Plugins signed out',
   chromes: (names) => names ? `Unpaired: ${names}` : 'Chromes unpaired', bots: (names) => names ? `No longer answers for ${names}` : 'No longer answers for a bot', github: () => 'GitHub sign-in deleted',
+  'kept-out': (names) => names ? `Can’t join with GitHub again as ${names}` : 'Nobody on GitHub has the login that was named',
 };
 const UNFINISHED: Readonly<Record<LeftStep, string>> = {
   'signed-out': 'Signing them out', automations: 'Pausing their automations', agents: 'Stopping their agents', handles: 'Freeing their workspaces', shares: 'Stopping links they shared', plugins: 'Signing their plugins out',
-  chromes: 'Unpairing their Chromes', bots: 'Handing on their bots', github: 'Deleting their GitHub sign-in',
+  chromes: 'Unpairing their Chromes', bots: 'Handing on their bots', github: 'Deleting their GitHub sign-in', 'kept-out': 'Asking GitHub whose their login is, so they can’t join with it',
 };
 
 /** What stays stored of theirs, by name. */
@@ -44,7 +45,7 @@ export function LeftPanel({ scene, left, line, onFlow, onClose }: { scene: Peopl
   const stored = storedNames(left);
   const spaces = left.workspaces;
   const key = `left:${left.principalId}`;
-  const why = `Removed by ${left.by.principalId === scene.viewer.principalId ? 'you' : left.by.name}`;
+  const why = left.organization ? `Left @${left.organization} on GitHub` : left.by ? `Removed by ${left.by.principalId === scene.viewer.principalId ? 'you' : left.by.name}` : 'Removed';
   return <SidePanel id={`left-${left.principalId}`} title={`What ${name} left`} badge={<Pill>Removed</Pill>} detail={<><span>{[left.name, left.email].filter(Boolean).join(' · ')}</span><span>{why}</span></>} line={line} onClose={onClose}
     footer={left.email ? <Button variant="tertiary" size="compact" onClick={() => onFlow({ kind: 'invite', email: left.email ?? '' })}>Invite {name} again…</Button> : null}>
     {unfinished.length ? <Callout title="Still finishing."><span>{unfinished.map((step) => UNFINISHED[step]).join('. ')}. GitSpace keeps trying by itself.</span></Callout> : null}

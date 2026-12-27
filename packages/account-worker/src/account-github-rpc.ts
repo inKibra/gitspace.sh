@@ -119,7 +119,7 @@ export function githubCloudProcedures(env: Env, viewer: ProjectViewer) {
   const remoteAccess = server.implement(githubRemoteAccessContract).handler(async ({ input, errors }) => {
     try {
       const url = normalizeRemoteRepositoryUrl(input.url);
-      const [defaultBranch, access] = await Promise.all([remoteDefaultBranch(env, url), github.remoteAccess(url)]);
+      const [defaultBranch, access] = await Promise.all([remoteDefaultBranch(env, url, null), github.remoteAccess(url)]);
       return ok({ url, defaultBranch, access });
     } catch (error) { return err(errors.OperationFailed({ operation: 'check repository access', message: message(error) })); }
   });

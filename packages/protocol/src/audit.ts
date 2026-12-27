@@ -36,6 +36,18 @@ const DIRECT_ACTIONS = {
   'sign-in-link.create': 'team',
   /** What a lost device of `subject`'s held was cut off: `count`; each thing has its own row too. */
   'device.lost': 'team',
+  /** Joining with GitHub. `github-join.set`: who in an `organization` may join (`who`: `everyone`, `writers`, `nobody`).
+   * `github.join`: someone joined from `organization` as `login`, with `projects`; the browser of `signedBy` signed for
+   * them. `github.let-back`: an Owner lets somebody who was removed join again, as `login`. `github.kept-out`: whom a
+   * removal keeps out, which GitHub had no number for by `login`: `correct` theirs, empty when nobody could say.
+   * `github.leave`: GitSpace ended the access of someone who left it. `github.role`: GitHub gave, changed or took a
+   * project role (`to` empty: they are out). */
+  'github-join.set': 'team',
+  'github.join': 'team',
+  'github.let-back': 'team',
+  'github.kept-out': 'team',
+  'github.leave': 'team',
+  'github.role': 'team',
   /** An automation paused because the person who turned it on left: `automation` its name. */
   'automation.pause': 'setting',
   'project.member.add': 'team',
@@ -310,6 +322,8 @@ export const PROCEDURE_AUDIT = {
   'people.left.deleteStored': team,
   'people.signInLink': team,
   'people.cutOff': team,
+  'people.news': null,
+  'people.clearNews': own,
   'bots.create': handler('bot'),
   'bots.update': handler('bot'),
   'bots.reassign': handler('bot'),
@@ -327,6 +341,7 @@ export const PROCEDURE_AUDIT = {
   'projects.members.setRole': team,
   'projects.members.remove': team,
   'projects.members.join': team,
+  'projects.members.followGitHub': team,
   'projectRoles.list': null,
   'projectRoles.create': team,
   'projectRoles.update': team,
@@ -335,6 +350,18 @@ export const PROCEDURE_AUDIT = {
   'team.domains.list': null,
   'team.domains.add': team,
   'team.domains.remove': team,
+  'team.join.get': null,
+  'team.join.preview': null,
+  'team.join.set': team,
+  'team.join.keepPeople': unrecorded('The people stay as they are; only the reminder goes'),
+  'team.join.waiting': null,
+  'team.join.admit': team,
+  'team.join.letBack': team,
+  'team.join.settle': team,
+  'team.repositories.list': null,
+  'team.repositories.confirm': setting,
+  'team.repositories.preview': null,
+  'team.repositories.decide': setting,
   'invites.list': null,
   'invites.create': team,
   'invites.resend': team,
@@ -598,6 +625,8 @@ export const PROCEDURE_AUDIT = {
   'project.restore': setting,
   'project.setBaseBranch': setting,
   'project.setRepository': setting,
+  'project.repositoryChange': null,
+  'project.withdrawRepositoryChange': setting,
   'project.updateBase': setting,
   'project.resetBase': setting,
   'project.seed': setting,
@@ -676,10 +705,14 @@ export const PROCEDURE_AUDIT = {
 
 const AttachmentCall = z.object({ machineId: z.string().min(1) });
 const ServicesCall = z.object({ command: z.object({ op: z.string(), machineId: z.string().optional(), name: z.string().optional() }) });
-/** What the RPC layer's row says of a call beyond who, where and which procedure: the machine it names and `detail`; null
- * when the call only reads. */
+const ConfirmCall = z.object({ repository: z.string() });
+const DecideCall = z.object({ accept: z.boolean() });
+/** What the RPC layer's row says of a call beyond who, where and which procedure: the machine it names and `detail`, such as
+ * how it decided; null when the call only reads. */
 export function recordedCall(path: string, input: unknown): { machineId: string | null; detail: Readonly<Record<string, string>> } | null {
   if (path === 'runtime.attachment.cache.request' || path === 'runtime.attachment.detach') return { machineId: AttachmentCall.safeParse(input).data?.machineId ?? null, detail: {} };
+  if (path === 'team.repositories.confirm') return { machineId: null, detail: { repository: ConfirmCall.safeParse(input).data?.repository ?? '' } };
+  if (path === 'team.repositories.decide') return { machineId: null, detail: { decision: DecideCall.safeParse(input).data?.accept ? 'accepted' : 'declined' } };
   const command = path === 'runtime.services' ? ServicesCall.safeParse(input).data?.command : undefined;
   if (command === undefined) return { machineId: null, detail: {} };
   if (command.op === 'list' || command.op === 'logs') return null;
@@ -1041,6 +1074,21 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'person.stored-delete': said = `Deleted what ${subject} had stored: ${text(detail, 'count')} ${text(detail, 'count') === '1' ? 'thing' : 'things'}`; break;
     case 'sign-in-link.create': said = `Made a sign-in link for ${subject}`; break;
     case 'device.lost': said = entry.subject === entry.actor ? 'Cut off a device they lost' : `Cut off a device ${subject} lost`; break;
+    case 'github-join.set': {
+      const who = text(detail, 'who');
+      said = who === 'nobody' ? `Stopped people in @${text(detail, 'organization')} joining with GitHub` : `Let ${who === 'writers' ? 'people who can write' : 'people'} in @${text(detail, 'organization')} join with GitHub`;
+      break;
+    }
+    case 'github.join': said = `Joined with GitHub as ${text(detail, 'login')}, from @${text(detail, 'organization')}${projectsOf(detail.projects).map((entry) => ` · ${entry}`).join('')}${text(detail, 'signedBy') ? `. ${possessive(names.person(text(detail, 'signedBy')))} browser signed for them` : ''}`; namesProject = true; break;
+    case 'github.let-back': said = `Let ${subject} join with GitHub again, as ${text(detail, 'login')}`; break;
+    case 'github.kept-out': said = text(detail, 'correct') ? `Said that ${subject}, removed as ${text(detail, 'login')}, is ${text(detail, 'correct')} on GitHub` : `Stopped keeping out ${text(detail, 'login')}, whom ${subject} was removed as: GitHub never said whose login it is`; break;
+    case 'github.leave': said = `Removed ${subject} from the team, who left @${text(detail, 'organization')} on GitHub`; break;
+    case 'github.role': said = text(detail, 'to') === '' ? `Took ${subject} out of ${project ?? ''}, as on GitHub`
+      : text(detail, 'from') === '' ? `Added ${subject} to ${project ?? ''} as ${role('to')}, as on GitHub`
+      : `Changed ${possessive(subject)} project role in ${project ?? ''}: ${role('from')} → ${role('to')}, as on GitHub`; namesProject = true; break;
+    case 'team.repositories.confirm': said = `Confirmed ${text(detail, 'repository') || 'a repository'} as the repository`; break;
+    case 'team.repositories.decide': said = `${text(detail, 'decision') === 'accepted' ? 'Accepted' : 'Declined'} the repository that waited`; break;
+    case 'project.withdrawRepositoryChange': said = 'Put away a change of the repository'; break;
     case 'automation.pause': said = `Paused the automation ${text(detail, 'automation')}: ${subject}, who turned it on, left`; break;
     case 'project.member.add': said = `Added ${subject} to ${project ?? ''} as ${role('roleId')}${text(detail, 'inviteId') ? ' (invitation accepted)' : ''}`; namesProject = true; break;
     case 'project.member.role': said = `Changed ${possessive(subject)} project role in ${project ?? ''}: ${role('from')} → ${role('to')}`; namesProject = true; break;
