@@ -6,13 +6,14 @@ import { readdir, readFile, readlink } from 'node:fs/promises';
 import { connect, type Socket } from 'node:net';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { DaemonRequest, DaemonResponse } from './protocol.js';
+import type { DaemonRequest, DaemonResponse, LoopbackAddress } from './protocol.js';
 
 export type LoopbackRequest = Extract<DaemonRequest, { op: 'loopback' }>;
 export type LoopbackOutcome = Omit<Extract<DaemonResponse, { op: 'loopback' }>, 'op'>;
 type Family = 'v4' | 'v6';
-/** `reaches`: the loopback addresses it takes connections on. `owned`: a process under this broker has it open. */
-export interface LoopbackListener { readonly id: string; readonly reaches: readonly Family[]; readonly owned: boolean }
+/** `reaches`: the loopback addresses it takes connections on. `owner`: the process under this broker that has it open;
+ * null for another's. */
+export interface LoopbackListener { readonly id: string; readonly reaches: readonly Family[]; readonly owner: number | null }
 export type ListListeners = (port: number) => Promise<LoopbackListener[]>;
 
 const exec = promisify(execFile);
@@ -40,14 +41,14 @@ async function processesUnder(roots: readonly number[]): Promise<Set<number>> {
   return found;
 }
 
-/** The sockets `pids` have open, by inode. A process that ended meanwhile has none. */
-async function socketsOf(pids: Iterable<number>): Promise<Set<string>> {
-  const inodes = new Set<string>();
+/** The sockets `pids` have open, by inode, with the process that has each. A process that ended meanwhile has none. */
+async function socketsOf(pids: Iterable<number>): Promise<Map<string, number>> {
+  const inodes = new Map<string, number>();
   await Promise.all([...pids].map(async pid => {
     const folder = `/proc/${pid}/fd`;
     for (const fd of await readdir(folder).catch(() => [])) {
       const inode = /^socket:\[(\d+)\]$/u.exec(await readlink(`${folder}/${fd}`).catch(() => ''))?.[1];
-      if (inode !== undefined) inodes.add(inode);
+      if (inode !== undefined) inodes.set(inode, pid);
     }
   }));
   return inodes;
@@ -65,7 +66,7 @@ async function linuxListeners(port: number, roots: readonly number[]): Promise<L
   }
   if (listening.length === 0) return [];
   const ours = await socketsOf(await processesUnder(roots));
-  return listening.map(({ inode, reaches }) => ({ id: inode, reaches, owned: ours.has(inode) }));
+  return listening.map(({ inode, reaches }) => ({ id: inode, reaches, owner: ours.get(inode) ?? null }));
 }
 
 async function macListeners(port: number, roots: readonly number[]): Promise<LoopbackListener[]> {
@@ -85,7 +86,7 @@ async function macListeners(port: number, roots: readonly number[]): Promise<Loo
     else if (line.startsWith('n')) {
       const address = value.slice(0, value.lastIndexOf(':'));
       const reaches: readonly Family[] = address === '127.0.0.1' ? ['v4'] : address === '[::1]' ? ['v6'] : address !== '*' ? [] : type === 'IPv6' ? ['v4', 'v6'] : ['v4'];
-      if (reaches.length > 0) found.push({ id: `${pid}:${fd}`, reaches, owned: ours.has(pid) });
+      if (reaches.length > 0) found.push({ id: `${pid}:${fd}`, reaches, owner: ours.has(pid) ? pid : null });
     }
   }
   return found;
@@ -126,14 +127,24 @@ function ask(socket: Socket, request: LoopbackRequest, path: string): Promise<nu
   return promise;
 }
 
+/** The programs that could take a connection to `address`. */
+async function listenersAt({ host, port }: LoopbackAddress, list: ListListeners): Promise<LoopbackListener[]> {
+  return (await list(port)).filter(({ reaches }) => reaches.some(family => FAMILIES[host].includes(family)));
+}
+
+/** The process that listens at `address`; null when none does, or one could that isn't under the roots of `list`. */
+export async function programAt(address: LoopbackAddress, list: ListListeners): Promise<number | null> {
+  const owners = (await listenersAt(address, list)).map(({ owner }) => owner);
+  return owners.includes(null) ? null : owners[0] ?? null;
+}
+
 /** Whether a program under this broker listens at `request`'s address, and with a `path`, hands it over. The path is
  * sent only when every program that could take the connection is this broker's, before connecting and again after. */
 export async function askLoopback(request: LoopbackRequest, list: ListListeners): Promise<LoopbackOutcome> {
-  const families = FAMILIES[request.host];
-  const look = async () => (await list(request.port)).filter(({ reaches }) => reaches.some(family => families.includes(family)));
+  const families = FAMILIES[request.host], look = () => listenersAt(request, list);
   const before = await look();
   if (before.length === 0) return { outcome: 'nobody', status: null };
-  if (!before.every(({ owned }) => owned)) return { outcome: 'elsewhere', status: null };
+  if (!before.every(({ owner }) => owner !== null)) return { outcome: 'elsewhere', status: null };
   if (request.path === undefined) return { outcome: 'listening', status: null };
   for (const family of families) {
     if (!before.some(({ reaches }) => reaches.includes(family))) continue;
@@ -141,7 +152,7 @@ export async function askLoopback(request: LoopbackRequest, list: ListListeners)
     if (socket === null) continue;
     const ids = (listeners: readonly LoopbackListener[]) => listeners.map(({ id }) => id).sort().join();
     const after = await look();
-    if (ids(after) !== ids(before) || !after.every(({ owned }) => owned)) { socket.destroy(); return { outcome: 'elsewhere', status: null }; }
+    if (ids(after) !== ids(before) || !after.every(({ owner }) => owner !== null)) { socket.destroy(); return { outcome: 'elsewhere', status: null }; }
     const status = await ask(socket, request, request.path);
     return status === null ? { outcome: 'silent', status } : { outcome: 'taken', status };
   }

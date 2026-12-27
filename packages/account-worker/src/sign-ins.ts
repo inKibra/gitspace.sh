@@ -71,7 +71,7 @@ export class SignInRows {
     // A terminal outlives its commands, so its person's no is to one page, not to what they start there next.
     if (last?.end === 'declined' && detail.source.kind === 'command') return { refused: 'its person said no to a page of this command' };
     const same = last?.state === 'open' && last.detail.link.url === detail.link.url;
-    return { subjectKey: subjectKey(detail), detail: same ? { ...detail, id: last.detail.id, opened: last.detail.opened } : detail };
+    return { subjectKey: subjectKey(detail), detail: same ? { ...detail, id: last.detail.id, opened: last.detail.opened, program: detail.program ?? last.detail.program } : detail };
   }
 
   opened(id: string): void {

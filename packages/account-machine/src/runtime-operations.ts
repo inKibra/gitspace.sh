@@ -40,7 +40,7 @@ function checkoutRepository(local: LocalAttachment, repoId: string | undefined):
 export type ShellSecrets = (attachment: CheckoutLease, attemptId: string) => Promise<Record<string, string>>;
 
 /** How commands ask their person to sign in (`SignIns`). */
-export type CommandSignIns = Pick<SignIns, 'delivered' | 'pass' | 'ended'>;
+export type CommandSignIns = Pick<SignIns, 'delivered' | 'pass' | 'ended' | 'promptLink' | 'linkPrompts'>;
 
 /** `commitHooks`: the wrapper hooks a command's commits run through, verified before each command that names them.
  * `github`: how a command sent as its person (`github` on its dispatch) reaches GitHub as them. `shells`: the values of
@@ -153,7 +153,7 @@ export function machineOperationalTools(options: { environments: Pick<WorkspaceE
         : await client.request({ op: 'logs', name, lines: args.lines, head: args.head, cursor: args.cursor }, signal);
       return [{ type: 'text', text: JSON.stringify(result, (_key, child: unknown) => typeof child === 'string' ? redactKnown(child, delivered) : child) }];
     },
-    script: (dispatch, local, signal, call) => asking(dispatch, local, call, runCommand => runApprovedScript(dispatch, local, signal, { runCommand, environmentRevision: options.environmentRevision, secrets: options.scriptSecrets, prompts: options.scriptPrompts, delivered, pickedUp: call?.resume })),
+    script: (dispatch, local, signal, call) => asking(dispatch, local, call, runCommand => runApprovedScript(dispatch, local, signal, { runCommand, environmentRevision: options.environmentRevision, secrets: options.scriptSecrets, prompts: options.scriptPrompts, signIns: options.signIns, delivered, pickedUp: call?.resume })),
     proc: machineProcessOperation(options),
   };
 }

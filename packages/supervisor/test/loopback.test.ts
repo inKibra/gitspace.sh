@@ -1,7 +1,7 @@
 // A sign-in's answer reaches the broker's own program on a port of this computer's address, and no other program there.
 import { afterEach, expect, test } from 'bun:test';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,6 +11,7 @@ import { ProcessSupervisor } from '../src/supervisor.js';
 
 const supervisors: { root: string; supervisor: ProcessSupervisor }[] = [];
 const servers: Server[] = [];
+const cleanups: (() => Promise<void>)[] = [];
 async function broker() {
   const root = await mkdtemp(join(tmpdir(), 'gitspace-loopback-test-'));
   const supervisor = new ProcessSupervisor(root);
@@ -57,6 +58,7 @@ afterEach(async () => {
     await supervisor.request({ op: 'shutdown' });
     await rm(root, { recursive: true, force: true });
   }
+  for (const cleanup of cleanups.splice(0)) await cleanup();
 });
 
 for (const [listens, host] of [['127.0.0.1', '127.0.0.1'], ['127.0.0.1', 'localhost'], ['::1', 'localhost'], ['::1', '[::1]'], ['0.0.0.0', '127.0.0.1'], ['::', 'localhost']] as const) {
@@ -105,8 +107,42 @@ test('a port that changes hands between looking and sending gets nothing', async
   const server = createServer(socket => { socket.on('data', data => { received += String(data); }); socket.on('error', () => undefined); socket.on('close', () => ended.resolve()); });
   servers.push(server);
   const port = await listening(server);
-  const looks: LoopbackListener[][] = [[{ id: 'tool', reaches: ['v4'], owned: true }], [{ id: 'somebody', reaches: ['v4'], owned: true }]];
+  const looks: LoopbackListener[][] = [[{ id: 'tool', reaches: ['v4'], owner: 1 }], [{ id: 'somebody', reaches: ['v4'], owner: 1 }]];
   expect(await askLoopback({ op: 'loopback', host: '127.0.0.1', port, path: '/callback?code=c' }, async () => looks.shift() ?? [])).toEqual({ outcome: 'elsewhere', status: null });
   await ended.promise;
   expect(received).toBe('');
 });
+
+/** Starts a program whose `BROWSER` tells `opened` the link it was given and the process that waits for its answer. */
+async function printing(supervisor: ProcessSupervisor, name: string, script: string, pty = false) {
+  const root = await mkdtemp(join(tmpdir(), 'gitspace-printed-test-')), browser = join(root, 'gitspace-browser');
+  const opened: (string | null)[][] = [], first = Promise.withResolvers<void>();
+  const told = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) { const form = new URLSearchParams(await request.text()); opened.push([form.get('link'), form.get('pid')]); first.resolve(); return new Response(); } });
+  cleanups.push(async () => { await told.stop(true); await rm(root, { recursive: true, force: true }); });
+  await writeFile(browser, `#!/bin/sh\nexec curl --silent --data-urlencode "link=$1" --data-urlencode "pid=$GITSPACE_SIGN_IN_PID" http://127.0.0.1:${told.port}/\n`, { mode: 0o755 });
+  await start(supervisor, { ...tool(name, '', 0), env: { ...process.env.PATH === undefined ? {} : { PATH: process.env.PATH }, RUNNER: process.execPath, SCRIPT: script, BROWSER: browser }, pty });
+  return { opened, first: first.promise };
+}
+const signIn = (port: number) => `https://login.example/authorize?redirect_uri=${encodeURIComponent(`http://localhost:${port}/callback`)}&state=s`;
+
+// The programs' own timers run in their processes: what they print arrives in pieces and before they listen.
+for (const pty of [false, true]) {
+  test(`a link a program only prints is opened once it listens there itself (${pty ? 'in a terminal' : 'as a command'})`, async () => {
+    const supervisor = await broker(), port = await freePort(), link = signIn(port);
+    const { opened, first } = await printing(supervisor, 'tool', `process.stdout.write('Open \\x1b[36m${link.slice(0, 50)}'); setTimeout(() => { console.log('${link.slice(50)}\\x1b[0m.\\nAgain: (${link})'); setTimeout(() => require('node:net').createServer().listen(${port}, '127.0.0.1', () => console.log('up ' + process.pid + ' ')), 300); }, 100);`, pty);
+    const pid = /up (\d+) /u.exec(await output(supervisor, 'tool'))?.[1] ?? '';
+    await first;
+    expect(opened).toEqual([[link, pid]]);
+  }, 30_000);
+}
+
+test('a printed link opens nothing when the program that printed it doesn’t wait for it', async () => {
+  const mine = await broker(), other = await broker(), port = await freePort(), taken = await freePort();
+  await start(mine, tool('waits', '127.0.0.1', port));
+  await start(other, tool('theirs', '127.0.0.1', taken));
+  // As `cat` of a log would: another program here waits on the first port, another workspace's on the second.
+  const links = [signIn(port), signIn(taken), 'https://login.example/authorize?redirect_uri=https%3A%2F%2Fapp.example%2Fcallback', 'https://github.example/login/device'];
+  const { opened } = await printing(mine, 'reads', `console.log(${JSON.stringify(links.join('\n'))}); console.log('up'); setTimeout(() => console.log('done'), 1_600); setInterval(() => {}, 1_000);`);
+  await mine.request({ op: 'wait', name: 'reads', pattern: 'done', timeoutMs: 10_000 });
+  expect(opened).toEqual([]);
+}, 30_000);

@@ -65,8 +65,8 @@ async function browser(principalId: string | null, kind: 'browser' | 'client' = 
 
 let lease: { projectId: string; workspaceId: string; machineId: string; attachmentId: string; generation: number };
 /** What the machine tells the account (`runtime.signIn`). */
-async function tell(input: { event: 'ask'; source: SignInSource; url?: string } | { event: 'ended'; source: SignInSource }) {
-  const payload = { ...lease, ...input, ...input.event === 'ask' ? { url: input.url ?? PAGE, program: 'wrangler' } : {} };
+async function tell(input: { event: 'ask'; source: SignInSource; url?: string; program?: null } | { event: 'ended'; source: SignInSource }) {
+  const payload = { ...lease, ...input.event === 'ask' ? { url: PAGE, program: 'wrangler' } : {}, ...input };
   const response = await worker.fetch(new Request('https://auth.test/v1/control', { method: 'POST', body: JSON.stringify(createSignedControlRequest({ userId: env.ACCOUNT_ID, machineId: MACHINE, operation: 'runtime.signIn', payload, signingPrivateKey: machineKey })) }), env);
   return MachineSignInReplySchema.parse(z.object({ value: z.unknown() }).parse(await response.json()).value);
 }
@@ -243,8 +243,9 @@ describe('signing in from a workspace', () => {
     const source = await sent('attempt-1', 'p-theo');
     await tell({ event: 'ask', source });
     const first = await idOf(theo);
-    await tell({ event: 'ask', source });
-    expect(await idOf(theo)).toBe(first);
+    // An approved script's `prompt-link` asks for it too, and doesn't know the program.
+    await tell({ event: 'ask', source, program: null });
+    expect((await theo.rows())[0]?.signIn.ask).toMatchObject({ id: first, program: 'wrangler' });
     await tell({ event: 'ask', source, url: `${PAGE}&again=1` });
     const second = await idOf(theo);
     expect(second).not.toBe(first);

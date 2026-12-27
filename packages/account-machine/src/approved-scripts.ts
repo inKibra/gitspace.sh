@@ -5,6 +5,7 @@
 // A run asks a person through `gitspace prompt NAME` (ENVIRONMENT-DESIGN §5, approvals map §4h): a `gitspace` command
 // first on the run's `PATH` that talks only to this run's private socket, which asks the account only the prompts the
 // version declares and hands the account's answer (`/runtime/script-input`) back to that command alone.
+import { once } from 'node:events';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Socket } from 'node:net';
@@ -17,6 +18,7 @@ import { redactKnown } from '@gitspace/protocol/redact';
 import { RuntimeScriptDispatchArgumentsSchema, RuntimeScriptInputSchema, RuntimeScriptPromptInputSchema, SECURE_INPUT_TTL_MS, type RuntimeScriptInput, type RuntimeScriptPromptInput, type RuntimeScriptPromptLink, type RuntimeToolDispatch } from '@gitspace/protocol-runtime';
 import { machineFilePath, runCheckoutBash, type BashCommandOptions, type ExecutorContent, type LocalAttachment } from '@gitspace/runtime-machine';
 import { gitPersonEnvironment, type CheckoutLease } from './github-credential-helper.js';
+import type { SignIns } from './sign-in.js';
 
 /** An approved script run's secrets, by name, which the account answers by the dispatch's attempt
  * (`runtime.script.secrets`); it refuses a run whose version was revoked or whose person may not use one. */
@@ -78,9 +80,9 @@ export interface ScriptPrompts {
 }
 
 /** `delivered`: every secret value this machine delivered to a command, for `redactKnown`; this run's secrets and
- * prompt answers join it. `prompts`: how the run asks a person. `pickedUp`: the run's process was started before GitSpace
- * restarted, and is attached to. */
-export type ApprovedScriptOptions = Pick<BashCommandOptions, 'runCommand' | 'environmentRevision'> & { readonly secrets: ScriptSecrets; readonly delivered: Set<string>; readonly prompts: ScriptPrompts; readonly pickedUp?: boolean };
+ * prompt answers join it. `prompts`: how the run asks a person. `signIns`: how a sign-in's link gets its card. `pickedUp`:
+ * the run's process was started before GitSpace restarted, and is attached to. */
+export type ApprovedScriptOptions = Pick<BashCommandOptions, 'runCommand' | 'environmentRevision'> & { readonly secrets: ScriptSecrets; readonly delivered: Set<string>; readonly prompts: ScriptPrompts; readonly signIns?: Pick<SignIns, 'promptLink' | 'linkPrompts'>; readonly pickedUp?: boolean };
 
 /** Stands for the output of a run whose prompts' answers can no longer be redacted. */
 const OUTPUT_LEFT_OUT = '[Output left out: GitSpace restarted during this run and no longer knows what a person typed into it]\n';
@@ -151,7 +153,7 @@ export function promptLink(text: string): RuntimeScriptPromptLink | null {
  * (`ask`), then the step waits up to `ttlMs` for the account's answer. An answer is joined to `delivered` (redacted
  * from anything printed later) and written only to the asking command; a decline, the deadline or an ask the account
  * refused ends the run with why (`stop`), and the deadline is reported (`expired`). A link prompt also finishes when its
- * command ends (`done`).
+ * command ends (`done`), and asks nobody when the link's own card stands (`SignIns.promptLink`).
  */
 async function servePrompts(input: { socketPath: string; dispatch: RuntimeToolDispatch; local: LocalAttachment; runId: string; label: string; declared: ReadonlyArray<{ name: string; kind: string }>; options: ApprovedScriptOptions; stop: (reason: string) => void }): Promise<() => Promise<void>> {
   const { prompts } = input.options;
@@ -189,6 +191,11 @@ async function servePrompts(input: { socketPath: string; dispatch: RuntimeToolDi
         const waiting = prompts.inbox.wait(input.runId, step, token);
         void (async () => {
           try {
+            if (link !== null && await input.options.signIns?.promptLink(input.local, input.dispatch.attemptId, link.url)) {
+              if (!closing.signal.aborted) await Promise.race([finished.promise, once(closing.signal, 'abort')]);
+              reply({ value: '' });
+              return;
+            }
             await report({ event: 'ask', step, name: prompt.name, link, token });
             const ended = Promise.withResolvers<'expired' | 'closed'>();
             AbortSignal.timeout(ttlMs).addEventListener('abort', () => ended.resolve('expired'), { once: true });
@@ -285,6 +292,7 @@ export async function runApprovedScript(dispatch: RuntimeToolDispatch, local: Lo
       socketPath, dispatch, local, runId: args.runId, label: `${args.name} v${args.n}`, declared: args.prompts ?? [], options,
       stop: reason => { stopReason ??= reason; stopped.abort(new Error(reason)); },
     });
+    if (args.prompts?.some(({ kind }) => kind === 'link')) options.signIns?.linkPrompts.add(dispatch.attemptId);
     let content: ExecutorContent;
     try {
       if (!options.pickedUp) await checkScriptFiles(args, local.rootPath);
@@ -301,6 +309,7 @@ export async function runApprovedScript(dispatch: RuntimeToolDispatch, local: Lo
     if (stopReason !== null) throw new Error(`${args.name} v${args.n} stopped: ${stopReason}`);
     return content.map(item => item.type === 'text' ? { ...item, text: `Ran ${args.name} v${args.n} #${short}\n${item.text}` } : item);
   } finally {
+    options.signIns?.linkPrompts.delete(dispatch.attemptId);
     await closePrompts?.();
     await rm(directory, { recursive: true, force: true });
   }

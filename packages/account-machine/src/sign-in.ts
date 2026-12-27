@@ -10,7 +10,7 @@ import { createServer, type IncomingMessage } from 'node:http';
 import { once } from 'node:events';
 import { basename, join } from 'node:path';
 import { z } from 'zod';
-import { MachineSignInInputSchema, MachineSignInReplySchema, MachineSignInSchema, SignInSourceSchema, type MachineSignIn, type MachineSignInOutcome, type SignInSource } from '@gitspace/protocol-runtime';
+import { MachineSignInInputSchema, MachineSignInReplySchema, MachineSignInSchema, signInLink, SignInSourceSchema, type MachineSignIn, type MachineSignInOutcome, type SignInSource } from '@gitspace/protocol-runtime';
 import { SupervisorRequestError, type DaemonBrokerClient } from '@gitspace/supervisor';
 import type { LocalAttachment } from '@gitspace/runtime-machine';
 import type { CloudRuntimeClient } from './cloud-runtime-client.js';
@@ -25,7 +25,7 @@ const NAMES = ['gitspace-browser', 'xdg-open', 'open', 'wslview', 'sensible-brow
 // the system's program of its name, and `gitspace-browser` the one that opens links there, as if neither it nor `BROWSER`
 // were set: a tool that found `BROWSER` names it to a Mac's `open` as an app (`-a`), and `xdg-open` runs `BROWSER` in
 // turn. The pass goes in on stdin, so no process list shows it. `ps` names the program that asked, past openers' own
-// scripts.
+// scripts, or the one that waits for a link it only printed (`printed-links.ts` in supervisor).
 const HELPER = `#!/bin/sh
 here=\${0%/*}
 name=\${0##*/}
@@ -54,7 +54,7 @@ if [ -z "$url" ]; then
   echo 'GitSpace opens https pages only, and nothing on this computer opens the rest' >&2
   exit 1
 fi
-asking=$PPID
+asking=\${GITSPACE_SIGN_IN_PID:-$PPID}
 program=
 for step in 1 2 3; do
   program=$(ps -o args= -p "$asking" 2>/dev/null) || break
@@ -97,6 +97,9 @@ export class SignIns {
   readonly delivered = new Set<string>();
   /** The commands whose person was asked, by attempt: the account knows how it went. */
   private readonly asked = new Set<string>();
+  /** The approved scripts, by attempt, that ask for pages with `prompt-link`: a page whose answer doesn't come back by
+   * itself is theirs, since they show its code beside it. */
+  readonly linkPrompts = new Set<string>();
   private constructor(private readonly options: SignInOptions, private readonly key: Buffer) {}
 
   /** Puts the helpers in the folder and answers them there. The key stays, so a terminal's pass outlives a restart. */
@@ -160,13 +163,26 @@ export class SignIns {
     const local = this.checkout(pass.workspaceId);
     if (local === null) return 'this computer no longer holds the workspace';
     const form = new URLSearchParams(body);
+    return this.ask(local, pass.source, (form.get('url') ?? '').trim(), programName(form.get('program') ?? ''));
+  }
+
+  /** Asks whose `source` it is to open `url`; null once a card stands, else why none does. */
+  private async ask(local: LocalAttachment, source: SignInSource, url: string, program: string | null): Promise<string | null> {
+    if (source.kind === 'command' && this.linkPrompts.has(source.attemptId) && signInLink(url)?.way.kind === 'none') return 'the script that runs it asks for such a page itself';
     const { projectId, workspaceId, machineId, attachmentId, generation } = local.attachment;
-    const input = MachineSignInInputSchema.safeParse({ projectId, workspaceId, machineId, attachmentId, generation, event: 'ask', source: pass.source, url: (form.get('url') ?? '').trim(), program: programName(form.get('program') ?? '') });
+    const input = MachineSignInInputSchema.safeParse({ projectId, workspaceId, machineId, attachmentId, generation, event: 'ask', source, url, program });
     if (!input.success) return 'that is not a link it can open';
     const reply = await this.options.cloud.call('runtime.signIn', input.data, MachineSignInReplySchema);
     if ('refused' in reply) return reply.refused;
-    if (pass.source.kind === 'command') this.asked.add(pass.source.attemptId);
+    if (source.kind === 'command') this.asked.add(source.attemptId);
     return null;
+  }
+
+  /** An approved script's `prompt-link` was given `url`: whether its person has a card that brings the page's answer
+   * back, the one the command got itself if it asked too. The prompt then asks nobody, and waits for the command. */
+  async promptLink(local: LocalAttachment, attemptId: string, url: string): Promise<boolean> {
+    const link = signInLink(url);
+    return link !== null && link.way.kind !== 'none' && await this.ask(local, { kind: 'command', attemptId }, url, null) === null;
   }
 
   /** The command sent as `attemptId` ended: its open card goes, and its agent reads how its sign-ins went. */

@@ -117,6 +117,8 @@ When a command or a terminal opens a sign-in page, a card shows over the message
 
 Only the person who sent the agent's turn, or who opened the terminal, can open the page and answer, and only while they hold the workspace: nobody's account goes into a workspace somebody else holds. Others in the project read whom the workspace waits for. A turn nobody sent, such as an automation's or a bot's, asks nobody: the tool is told that no page was opened. A card waits ten minutes, or until its command ends.
 
+A tool that only prints its link gets a card too, when the link names an address on that computer and the tool waits there. A link in a file or a log makes none, and one broken over several lines is missed.
+
 A tool may also only want to show a page, as `gh pr view --web` does. Its card says so, and it stays for ten minutes when the command is over before you open it. A dev server's own `http://localhost` page opens on the computer it runs on, as without GitSpace.
 
 The extension stops that one address in the tab it opened, for ten minutes at most, and gives it to the GitSpace page the card is on. It is not in Chrome's history. The extension doesn't need to be paired for this. It leaves the address to you when it may not read every site, and when the GitSpace page is in a tab your agents use.

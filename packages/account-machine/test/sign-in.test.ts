@@ -133,6 +133,28 @@ test('a tool whose page posts its answer gets the form, and its code isn’t pri
   expect(output).not.toContain(CODE);
 }, 30_000);
 
+test('a tool that only prints its link gets a card and its answer too, named by the program that waits', async () => {
+  const finished = Promise.withResolvers<void>();
+  const m = await machine(async (input, signIns) => {
+    if (input.event === 'ended') { await finished.promise; return { ended: [] }; }
+    void ask(signIns, input, true).then(() => finished.resolve());
+    return { asked: true };
+  });
+  const output = await m.bash(run('echo Open'));
+  expect(output).toContain('Signed in with [redacted] to /oauth/callback');
+  expect(m.told.map(told => told.event === 'ask' ? told.program : told.event)).toEqual(['storefront-cli', 'ended']);
+}, 30_000);
+
+test('an approved script’s prompt-link has one card for a page: the sign-in’s when its answer comes back, else its own', async () => {
+  const m = await machine(async input => input.event === 'ended' ? { ended: [] } : { asked: true }), signIns = m.signIns();
+  const local = { attachment: RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', attachmentId: 'cache', machineId: 'machine', generation: 1, checkout: { kind: 'shared', branch: 'main' }, state: 'ready', capabilities: [], updatedAt: new Date().toISOString() }), rootPath: m.repo, executionSecret: 'secret', prerequisitesComplete: true };
+  const back = 'https://login.example/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A8976%2Fcallback', device = 'https://login.example/device';
+  expect([await signIns.promptLink(local, 'attempt-1', back), await signIns.promptLink(local, 'attempt-1', device)]).toEqual([true, false]);
+  signIns.linkPrompts.add('attempt-1');
+  expect(await m.bash(`"$BROWSER" '${device}' 2>&1`, 'attempt-1')).toBe('Exit code: 1\nGitSpace: the script that runs it asks for such a page itself\n');
+  expect(m.told.map(told => told.event === 'ask' ? told.url : told.event)).toEqual([back, 'ended']);
+}, 30_000);
+
 test('a refused page leaves the tool to print its link, and a command that asked nobody says nothing more', async () => {
   const m = await machine(async () => ({ refused: 'nobody started this, so there is nobody to ask' }));
   const output = await m.bash(run('BROWSER'));

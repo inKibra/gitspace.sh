@@ -11,7 +11,7 @@ import { scriptFileHash } from '@gitspace/protocol/script-files';
 import { RuntimeAttachmentSchema, RuntimeToolDispatchSchema, type RuntimeScriptInput } from '@gitspace/protocol-runtime';
 import { daemonClientForProject } from '@gitspace/supervisor';
 import { ScriptInputInbox, scriptPromptInput, serveScriptInput, SCRIPT_SHIM_REFUSAL, type ScriptPromptEvent } from '../src/approved-scripts.js';
-import { machineOperationalTools } from '../src/runtime-operations.js';
+import { machineOperationalTools, type CommandSignIns } from '../src/runtime-operations.js';
 import { CommitHooks } from '../src/commit-attribution.js';
 
 function git(cwd: string, ...args: string[]): void {
@@ -28,8 +28,8 @@ type Answering = (event: ScriptPromptEvent) => RuntimeScriptInput['answer'] | nu
  * whose prompts are told to the fake account (`runtime.script.prompt`'s input in `sent`; `reported`, tokens left out)
  * and answered by `answering` through `/runtime/script-input` as the relay carries it (each push's status in `pushes`),
  * and `send(tool, attemptId, args)` dispatching one operation to it. A step waits `ttlMs` for its answer. With
- * `refusal`, the account refuses every ask with it. */
-async function machine(secrets: Record<string, string>, answering: Answering = () => null, ttlMs = 30_000, refusal: string | null = null) {
+ * `refusal`, the account refuses every ask with it; `signIns`: how sign-ins get their own cards. */
+async function machine(secrets: Record<string, string>, answering: Answering = () => null, ttlMs = 30_000, refusal: string | null = null, signIns?: CommandSignIns) {
   const root = mkdtempSync(join(tmpdir(), 'approved-script-'));
   const repo = join(root, 'repo');
   git(root, 'init', '-q', '-b', 'main', repo);
@@ -47,7 +47,7 @@ async function machine(secrets: Record<string, string>, answering: Answering = (
   const hooks = await CommitHooks.install(join(root, 'commit-hooks'));
   const operations = machineOperationalTools({
     get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision: async () => null, get mcp() { return unexpected(); },
-    get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get github() { return unexpected(); }, get shells() { return unexpected(); }, commitHooks: hooks,
+    get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get github() { return unexpected(); }, get shells() { return unexpected(); }, commitHooks: hooks, signIns,
     // The account's answer for the run's attempt.
     async scriptSecrets(attachment, attemptId) { pulled.push(`${attachment.attachmentId}:${attachment.generation}:${attemptId}`); return secrets; },
     scriptPrompts: {
@@ -177,6 +177,25 @@ test('a link prompt asks with the page and code its command printed, and finishe
     expect(output).toContain('link-exit=0');
     expect(m.reported).toEqual([{ event: 'ask', step: 0, name: 'LOGIN', link: { url: 'https://example.test/device', code: 'ABCD-1234' } }, { event: 'done', step: 0 }]);
   } finally { await m.close(); }
+}, 30_000);
+
+test('a link prompt asks nobody for a sign-in whose own card stands, and still waits for the command; without one it asks', async () => {
+  const link = 'https://login.example/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A8976%2Fcallback&state=s';
+  for (const stands of [true, false]) {
+    const asked: string[] = [], scripts: string[][] = [], linkPrompts = new Set<string>();
+    const m = await machine({}, () => null, 30_000, null, {
+      delivered: new Set(), pass: () => ({}), ended: async () => [], linkPrompts,
+      async promptLink(_local, attemptId, url) { asked.push(`${attemptId} ${url}`); scripts.push([...linkPrompts]); return stands; },
+    });
+    try {
+      const output = await m.send('script', 'attempt-sign-in', await run(`{ echo "Open ${link}"; sleep 1; echo "over" >&2; } | gitspace prompt-link LOGIN; echo "link-exit=$?"`, {}, undefined, [{ name: 'LOGIN', kind: 'link' }]));
+      expect(output).toMatch(/over\nlink-exit=0/u);
+      expect(asked).toEqual([`attempt-sign-in ${link}`]);
+      expect(m.reported).toEqual(stands ? [] : [{ event: 'ask', step: 0, name: 'LOGIN', link: { url: link, code: null } }, { event: 'done', step: 0 }]);
+      // The run is known to ask for pages itself for as long as it runs.
+      expect([scripts, [...linkPrompts]]).toEqual([[['attempt-sign-in']], []]);
+    } finally { await m.close(); }
+  }
 }, 30_000);
 
 test('a declined prompt stops the run with why; an unanswered one reaches its deadline, is reported expired and stops the run', async () => {
