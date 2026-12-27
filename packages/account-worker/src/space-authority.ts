@@ -1027,12 +1027,31 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     return recorded;
   }
 
-  /** This workspace's own record of its archive. */
+  /** This workspace's own record of its archive, with the machines attached to it then, for the archive's Undo
+   * (`attachArchivedMachines`). An archive run again after one cut off adds the machines it still finds. */
   private writeArchived(current: WorkspaceMetadata, name: string): WorkspaceMetadata {
     if (current.lifecycle !== 'active' && current.lifecycle !== 'failed' && current.lifecycle !== 'archived') throw new Error(`Workspace ${name} is ${current.lifecycle}; retry or delete its creation instead`);
+    const { sql } = this.ctx.storage;
+    sql.exec('CREATE TABLE IF NOT EXISTS runtime_archived_machines(machine_id TEXT PRIMARY KEY) WITHOUT ROWID');
+    if (current.lifecycle !== 'archived') sql.exec('DELETE FROM runtime_archived_machines');
+    for (const { machineId, state } of this.attachmentRows()) if (state !== 'detached') sql.exec('INSERT OR IGNORE INTO runtime_archived_machines(machine_id) VALUES(?)', machineId);
     const archived = writeWorkspaceMetadata(this.ctx.storage, { ...current, lifecycle: 'archived' });
     closeOpenNotes(this.ctx.storage);
     return archived;
+  }
+
+  /** An archive's Undo, once this workspace is active: attaches the machines it had when it was archived, by the rules of
+   * any attach (`runtimeCacheAttachmentRequest`). One that is off joins when it is back. One those rules refuse now, or
+   * that was removed, stays out, and holds up neither the others nor the Undo. */
+  async attachArchivedMachines({ projectId, id: workspaceId }: CloudWorkspaceDefinition): Promise<void> {
+    const { sql } = this.ctx.storage;
+    // A workspace archived before its archive recorded them has no such table.
+    if (!sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='runtime_archived_machines'").toArray().length) return;
+    for (const { machine_id: machineId } of sql.exec<{ machine_id: string }>('SELECT machine_id FROM runtime_archived_machines').toArray()) {
+      try { await this.runtimeCacheAttachmentRequest({ projectId, workspaceId, machineId }, SYSTEM_TURN_ACTOR); }
+      catch (error) { console.warn(JSON.stringify({ event: 'undo_attach_refused', workspaceId, machineId, message: error instanceof Error ? error.message : String(error) })); }
+      sql.exec('DELETE FROM runtime_archived_machines WHERE machine_id=?', machineId);
+    }
   }
 
   /** Ends an archived workspace's mailbox. A failure keeps no archive waiting: it is tried again from the alarm until it
