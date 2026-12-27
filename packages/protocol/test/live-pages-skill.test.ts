@@ -62,6 +62,12 @@ test('its script for servers that send keeps each server beside the others', asy
   expect(values['servers']).toMatchObject({ 'oven-1': { disk: 71, at: expect.any(String) }, 'oven-2': { disk: 12 } });
 });
 
+test('its card for buttons and what people save is a draft GitSpace takes', async () => {
+  let proposed: unknown;
+  await new Function('tools', `return (async () => { ${examples[5] ?? ''} })()`)({ space_api: async ({ draft }: { draft: unknown }) => { proposed = draft; } });
+  expect(SpaceApiDraftSchema.parse(proposed).allow).toMatchObject({ data: { write: ['scores'] }, gitspace: { act: ['message', 'start'], scripts: ['repair-oven'] } });
+});
+
 test('its route for a page of the workspaces is a draft GitSpace takes, and the page reads it', async () => {
   let proposed: unknown;
   await new Function('tools', `return (async () => { ${examples[4] ?? ''} })()`)({ space_api: async ({ draft }: { draft: unknown }) => { proposed = draft; } });

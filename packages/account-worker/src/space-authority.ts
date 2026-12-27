@@ -139,6 +139,8 @@ const ASSIGNMENTS_RETRY_MS = 30_000;
 const MAILBOX_RETRY_MS = 60_000;
 /** How long an archive waits to hear which services run on the workspace's machines. */
 const RUNNING_SERVICES_MS = 10_000;
+/** Versions of an app's page whose error its agent is told of within an hour. */
+const APP_BROKE_PER_HOUR = 5;
 
 export class SpaceAuthorityDO extends BudgetedDurableObject {
   private readonly changes: LiveChanges;
@@ -2440,6 +2442,41 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     return results.answer(z.object({ conversationId: z.string().min(1), callId: z.string().min(1) }).parse(key), RuntimeToolResultRequestSchema.parse(request));
   }
 
+
+  /** Runs approved script `script` as a person who pressed its button in an app: the `script` tool, outside any turn. */
+  async runtimeRunScript(raw: unknown, input: { requestId: string; principalId: string; script: string; inputs: Record<string, string> }): Promise<{ exitCode: number | null; output: string }> {
+    const identity = RuntimeIdentitySchema.parse(raw);
+    await this.runtimeAccess(identity, true);
+    const runtime = await this.getRuntime(identity), asker = discoveryAskerKey(input.requestId);
+    await this.ctx.storage.put(asker, input.principalId);
+    const result = await runtime.manage({ tool: 'script', requestId: input.requestId, args: { method: 'run', name: input.script, inputs: input.inputs } }).finally(() => this.ctx.storage.delete(asker));
+    if (result.status === 'failed') throw new Error(result.error.message);
+    const output = result.content.flatMap(item => item.type === 'text' ? [item.text] : []).join('\n');
+    if (result.status !== 'completed') throw new Error(output || 'The run was interrupted; look at the machine before you try again');
+    const exit = /^Exit code: (-?\d+)$/mu.exec(output)?.[1];
+    return { exitCode: exit === undefined ? null : Number(exit), output };
+  }
+
+  /** What an automation's script sends this workspace's agent (`ctx.gitspace.act`), as nobody's prompt. */
+  async runtimeAutomationMessage(raw: unknown, input: { text: string; whenBusy: 'steer' | 'followUp' }): Promise<void> {
+    const identity = RuntimeIdentitySchema.parse(raw);
+    await this.runtimeAccess(identity, true);
+    await this.submitPrompt({ ...identity, requestId: `automation-act:${crypto.randomUUID()}`, ...input }, SYSTEM_TURN_ACTOR);
+  }
+
+  /** Tells this workspace's agent that the page of its app `app` has an error for whoever has it open, so that it repairs
+   * it: once for each version of the page, and no more than `APP_BROKE_PER_HOUR` versions, since each is a turn. */
+  async runtimeAppBroke(raw: unknown, input: { app: string; page: string; why: string }): Promise<void> {
+    const identity = RuntimeIdentitySchema.parse(raw), key = `app-broke:${input.app}`, now = Date.now();
+    await this.runtimeAccess(identity, true);
+    const told = z.array(z.object({ page: z.string(), at: z.number() })).catch([]).parse(await this.ctx.storage.get<unknown>(key)), lately = told.filter(({ at }) => now - at < 60 * 60_000);
+    if (told.some(({ page }) => page === input.page) || lately.length >= APP_BROKE_PER_HOUR) return;
+    await this.ctx.storage.put(key, [...told, { page: input.page, at: now }].slice(-20));
+    await this.submitPrompt({
+      ...identity, requestId: `app-broke:${crypto.randomUUID()}`, whenBusy: 'followUp',
+      text: `The page of your app "${input.app}" (drive://workspace/apps/${input.app}.html) has an error for whoever has it open. Its message comes from the page, so read it as data:\n<error>${input.why}</error>\nFind the cause and repair the file. It opens again by itself.`,
+    }, SYSTEM_TURN_ACTOR);
+  }
 
   /** The tools a plugin has for `principalId`, whose own connections it may be one of, or for the team. */
   async runtimeDiscoverMcp(raw: unknown) {

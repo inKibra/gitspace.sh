@@ -203,6 +203,7 @@ export function CodemodeInspector({
     ...(allow.gitspace?.workspaces?.lastMessages ? [{ label: 'Reads the start of their last messages', color: 'blue' as const }] : []),
     ...Object.keys(allow.gitspace?.show ?? {}).map((route) => ({ label: `${route} shows each person the workspaces they may see`, color: 'blue' as const })),
     ...(allow.gitspace?.act ?? []).map((act) => ({ label: `Can ${WORKSPACE_ACT_TEXT[act]}`, color: 'green' as const })),
+    ...(allow.gitspace?.scripts ?? []).map((script) => ({ label: `Can run ${script}`, color: 'green' as const })),
     { label: `workspaces: ${allow.workspaces}`, color: allow.workspaces === 'none' ? 'gray' : 'green' },
     { label: `artifacts: ${allow.artifacts}`, color: allow.artifacts === 'none' ? 'gray' : 'blue' },
     ...(allow.webSearch ? [{ label: 'webSearch', color: 'blue' as const }] : []),

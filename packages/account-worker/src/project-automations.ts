@@ -71,7 +71,8 @@ import type { PullRequestCheckSuite, PullRequestSettling } from './github-app.js
 import { notifyBrowsers } from './live-notices.js';
 import { acrossRelease } from './release-worker.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
-import { phaseRefusal } from './turn-starters.js';
+import { phaseRefusal, principalRefusal, teamMember } from './turn-starters.js';
+import { automationCaller, performAct } from './workspace-acts.js';
 import { sharedWorkspaces } from './workspaces-as-data.js';
 import {
   CodemodeAllowSchema,
@@ -2261,7 +2262,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       }
       case 'codemode': {
         const { data, gitspace } = action.allow;
-        if (gitspace?.show !== undefined) refuse('action.allow', 'allow.gitspace.show is a Space API\'s: an automation has no routes');
+        if (gitspace?.show !== undefined || gitspace?.scripts !== undefined) refuse('action.allow', 'allow.gitspace.show and scripts are a Space API\'s: an automation has no routes and no buttons');
         if (data === undefined) return 'codemode reducer';
         if (data.show !== undefined) refuse('action.allow', 'allow.data.show is a Space API\'s: an automation has no routes');
         if (data.workspaceId === undefined) refuse('action.allow', 'Name the workspace whose values it uses in allow.data.workspaceId');
@@ -2771,6 +2772,27 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       workspaces: async (grant) => {
         const row = this.rows<{ enabled_by: string | null; enabled_by_name: string | null }>('SELECT enabled_by, enabled_by_name FROM automations WHERE id=?', automationId)[0];
         return sharedWorkspaces(this.env, row?.enabled_by ? { principalId: row.enabled_by, name: row.enabled_by_name ?? 'Whoever' } : null, projectId, grant);
+      },
+      act: async (act) => {
+        const by = this.rows<{ enabled_by: string | null }>('SELECT enabled_by FROM automations WHERE id=?', automationId)[0]?.enabled_by ?? null;
+        const member = by === null ? null : await teamMember(this.env, by);
+        if (by === null || member === null) throw new Error('Whoever switched it on is no longer on the team');
+        const allowed = automation.action.kind === 'codemode' ? automation.action.allow.gitspace?.act ?? [] : [];
+        if ((act.act === 'message' || act.act === 'move') && act.workspaceId !== undefined && allowed.includes(act.act)) {
+          // As any automation's: it reaches the workspace whoever holds it, and nobody comes to hold it.
+          const { workspaceId } = act, refused = await principalRefusal(this.env, by, projectId, 'workspace.claim')
+            ?? (act.act === 'move' ? await phaseRefusal(this.env, { projectId, phase: act.phase, by: 'automation', workspaceId }) : null);
+          if (refused !== null) throw new Error(refused);
+          if ((await accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).getWorkspace(workspaceId))?.kind !== 'worktree') throw new Error('No workspace of this project has this id');
+          const space = accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${workspaceId}`);
+          if (act.act === 'move') { await space.setWorkspacePhase({ projectId, workspaceId }, act.phase); return {}; }
+          // A message wakes an agent, so it is held to the limits of a wake.
+          const held = await this.boardWake(automationId, workspaceId, 0);
+          if (held !== null) throw new Error(held);
+          await space.runtimeAutomationMessage({ projectId, workspaceId }, { text: `[Automation "${automation.name}"]\n${act.text}`, whenBusy: act.when === 'queue' ? 'followUp' : 'steer' });
+          return {};
+        }
+        return performAct(this.env, automationCaller(automation, { principalId: by, accountRole: member.accountRole, bot: member.kind === 'bot' }), projectId, act, allowed);
       },
     };
   }

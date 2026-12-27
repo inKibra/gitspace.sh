@@ -220,7 +220,7 @@ test('SpaceApiController enforces versionHash approval, bearer tokens, multi-ten
     expect(proposed.proposal?.versionHash).toBe(await codemodeVersionHash({ ...draft, allow: draft.allow, maxModelCalls: 4, timeoutMs: 10_000 }));
     await expect(api.approve({ versionHash: 'sha256:wrong', approvedBy: 'maya' })).rejects.toThrow('mismatch');
     for (const allow of [{ board: 'read' }, { gitspace: { machines: 'read' } }] as const) {
-      await expect(api.propose({ draft: { ...draft, allow: { ...draft.allow, ...allow } }, proposedBy: 'workspace:labs-maya-orders', reason: 'Read more' })).rejects.toThrow('allow.board and allow.gitspace are an automation\'s');
+      await expect(api.propose({ draft: { ...draft, allow: { ...draft.allow, ...allow } }, proposedBy: 'workspace:labs-maya-orders', reason: 'Read more' })).rejects.toThrow('allow.board and allow.gitspace.machines are an automation\'s');
     }
     const approved = await api.approve({ versionHash: proposed.proposal!.versionHash, approvedBy: 'maya' });
     // 3. ES256 OIDC JWT mint, JWKS verification, audience isolation, jti revocation, and key rotation

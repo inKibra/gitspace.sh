@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { AutomationView } from '@gitspace/protocol/automations-contract';
 import type { WorkspaceDataValue, WorkspaceDataView } from '@gitspace/protocol/workspace-data';
+import type { AppActDone, AppActInput } from '@gitspace/protocol/app-acts';
 import { appAge } from './app-age.js';
 import { AppSurface, type AppAnswer, type AppSurfaceProps } from './AppSurface.js';
 import { appLabel, appName } from './WorkspaceApps.js';
@@ -28,7 +29,7 @@ afterEach(async () => { await act(async () => root.unmount()); container.remove(
 /** The app `ovens`, whose page is played by the test: `says` sends what the page would, `heard` is what it was told. */
 async function opened(props: Partial<AppSurfaceProps> = {}) {
   const onCall = vi.fn(async (_app: string, route: string): Promise<AppAnswer> => ({ status: 200, body: { asked: route }, from: ['ovens'] }));
-  const all: AppSurfaceProps = { name: 'ovens', html: '<p>Ovens</p>', data: view(value('ovens')), news: { subscribe: () => () => {}, read: () => '' }, automations: [automation], apiVersion: null, onCall, onAct: async () => ({}), onOpen: () => {}, ...props };
+  const all: AppSurfaceProps = { name: 'ovens', html: '<p>Ovens</p>', version: 'v1', data: view(value('ovens')), news: { subscribe: () => () => {}, read: () => '' }, automations: [automation], apiVersion: null, onCall, onAct: async () => ({}), onOpen: () => {}, ...props };
   const show = (next: Partial<AppSurfaceProps> = {}) => act(async () => root.render(<AppSurface {...all} {...next} />));
   await show();
   const page = container.querySelector('iframe')?.contentWindow;
@@ -79,6 +80,40 @@ it('draws workspaces again when a row it shows changed, once in a while, and by 
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
     expect(onCall).toHaveBeenCalledTimes(3);
   } finally { vi.useRealTimers(); }
+});
+
+it('does what a click asks for and nothing without one, saves a value at the revision it shows, and tells the agent of an error', async () => {
+  const onAct = vi.fn(async (_app: string, act: AppActInput): Promise<AppActDone> => act.act === 'save' ? { moved: { value: 7, revision: 5 } } : act.act === 'run' ? { ran: { exitCode: 0, output: 'Exit code: 0' } } : {});
+  const onOpen = vi.fn(), { says, heard } = await opened({ onAct, onOpen, data: view(value('scores', { value: 3, revision: 4 })) });
+  const activation = { isActive: false };
+  vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { userActivation: activation }));
+  await says({ kind: 'act', id: 1, act: { act: 'archive', workspaceId: 'w' } });
+  await says({ kind: 'open', workspaceId: 'w' });
+  expect(heard.at(-1)).toEqual({ gitspaceApp: 1, kind: 'answer', id: 1, error: 'GitSpace does this from a click or a key on the page only' });
+
+  // A click elsewhere on GitSpace's page doesn't count either.
+  activation.isActive = true;
+  await says({ kind: 'act', id: 2, act: { act: 'archive', workspaceId: 'w' } });
+  expect(onAct).not.toHaveBeenCalled();
+  expect(onOpen).not.toHaveBeenCalled();
+  vi.spyOn(document, 'activeElement', 'get').mockReturnValue(container.querySelector('iframe'));
+  await says({ kind: 'act', id: 3, act: { act: 'message', text: 'Look at the ovens' } });
+  await says({ kind: 'act', id: 4, act: { act: 'run', script: 'repair', inputs: { OVEN: 'four' } } });
+  await says({ kind: 'open', workspaceId: 'w' });
+  expect(onAct.mock.calls.map(([app, act]) => [app, act.act])).toEqual([['ovens', 'message'], ['ovens', 'run']]);
+  expect(heard.at(-1)).toMatchObject({ id: 4, body: { ran: { exitCode: 0 } } });
+  expect(onOpen).toHaveBeenCalledWith('w');
+
+  activation.isActive = false;
+  await says({ kind: 'value', id: 5, name: 'scores' });
+  expect(heard.at(-1)).toMatchObject({ id: 5, body: { value: 3, revision: 4 } });
+  await says({ kind: 'act', id: 6, act: { act: 'save', name: 'scores', value: 4, revision: 4 } });
+  expect(heard.at(-1)).toMatchObject({ id: 6, body: { moved: { value: 7, revision: 5 } } });
+  await says({ kind: 'act', id: 7, act: { act: 'explode' } });
+  expect(heard.at(-1)).toMatchObject({ id: 7, error: expect.stringContaining('act') });
+  await says({ kind: 'broke', why: 'ovens is not defined' });
+  expect(onAct).toHaveBeenLastCalledWith('ovens', { act: 'broke', page: 'v1', why: 'ovens is not defined' });
+  vi.restoreAllMocks();
 });
 
 it('draws only the newest of two answers that cross', async () => {

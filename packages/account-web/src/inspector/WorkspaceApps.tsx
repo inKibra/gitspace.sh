@@ -19,7 +19,7 @@ export function appLabel(name: string): string {
   return `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
 }
 
-export interface WorkspaceAppsProps extends Omit<AppSurfaceProps, 'name' | 'html' | 'beside'> {
+export interface WorkspaceAppsProps extends Omit<AppSurfaceProps, 'name' | 'html' | 'version' | 'beside'> {
   readonly files: readonly AppFile[];
   /** The app the workspace opens with, by name. */
   readonly opensWith: string | null;
@@ -34,7 +34,7 @@ export function WorkspaceApps({ files, opensWith, asked = null, onOpenWith, onRe
   const [chosen, setChosen] = useState<string | null>(asked);
   useEffect(() => { if (asked !== null) setChosen(asked); }, [asked]);
   const file = files.find(({ name }) => name === (chosen ?? opensWith)) ?? files[0];
-  const [page, setPage] = useState<{ name: string; html: string } | null>(null);
+  const [page, setPage] = useState<{ name: string; hash: string; html: string } | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [tries, setTries] = useState(0);
   const read = useRef(onRead);
@@ -48,7 +48,7 @@ export function WorkspaceApps({ files, opensWith, asked = null, onOpenWith, onRe
       content.dispose?.();
       if (controller.signal.aborted) return;
       if (content.source === null) throw new Error('Its page is too large to show');
-      setPage({ name: file.name, html: content.source });
+      setPage({ name: file.name, hash: file.hash, html: content.source });
     }).catch((cause: unknown) => { if (!controller.signal.aborted) setFailed(rpcErrorMessage(cause, `Open ${file.name}`)); });
     return () => controller.abort();
   }, [file?.url, file?.hash, tries]);
@@ -60,7 +60,7 @@ export function WorkspaceApps({ files, opensWith, asked = null, onOpenWith, onRe
     </TabsSubtle> : null}
     {failed !== null && html === null
       ? <Padded><EmptyState icon={ic(AlertCircle, 22)} title={`${appLabel(file.name)} could not open`} description={failed} action={<Button variant="secondary" size="compact" type="button" onClick={() => setTries((count) => count + 1)}>Try again</Button>} /></Padded>
-      : <AppSurface key={file.name} name={file.name} html={html} {...app} beside={onOpenWith ? <Button variant="ghost" size="compact" type="button" aria-pressed={opensWith === file.name} title="For everybody who opens this workspace" onClick={() => void onOpenWith(opensWith === file.name ? null : file.name)}>
+      : <AppSurface key={file.name} name={file.name} html={html} version={html === null ? null : page?.hash ?? null} {...app} beside={onOpenWith ? <Button variant="ghost" size="compact" type="button" aria-pressed={opensWith === file.name} title="For everybody who opens this workspace" onClick={() => void onOpenWith(opensWith === file.name ? null : file.name)}>
         {opensWith === file.name ? <><Check width={13} height={13} strokeWidth={1.75} />Opens with this</> : 'Open with this'}
       </Button> : null} />}
   </div>;

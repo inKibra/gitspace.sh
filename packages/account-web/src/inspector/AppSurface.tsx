@@ -7,7 +7,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactElement, type R
 import { z } from 'zod';
 import type { AutomationView } from '@gitspace/protocol/automations-contract';
 import { CodemodeJsonSchema, SpaceApiRouteSchema, type CodemodeJson } from '@gitspace/protocol/codemode-unit';
-import { WorkspaceActSchema } from '@gitspace/protocol/workspace-acts';
+import { AppActSchema, type AppActDone, type AppActInput } from '@gitspace/protocol/app-acts';
 import { describeDataWriter, type WorkspaceDataView } from '@gitspace/protocol/workspace-data';
 import { useDarkScheme } from '../appearance.js';
 import { shortTime } from '../chat/time.js';
@@ -19,8 +19,10 @@ import { appAge, type AppAge } from './app-age.js';
 import type { ShownWorkspaces, WorkspaceNews } from './workspace-news.js';
 
 /** What an app's page can do: `gitspace.on(route, draw)` draws what a route answers, now and whenever it changes;
- * `gitspace.call(route, body)` calls one; `gitspace.act(act, input)` does something to a workspace and
- * `gitspace.open(workspaceId)` goes to one, both from a click. `<html>` has the class `dark` while GitSpace is dark. */
+ * `gitspace.call(route, body)` calls one; `gitspace.save(name, change)` changes a value of the workspace. From a click only:
+ * `gitspace.act(act, input)` does something to a workspace, `gitspace.send(text)` messages this workspace's agent,
+ * `gitspace.run(script, inputs)` runs an approved script and `gitspace.open(workspaceId)` goes to a workspace. `<html>` has
+ * the class `dark` while GitSpace is dark. */
 const IN_APP = `(() => {
   const waiting = new Map(), drawn = new Map(), root = document.documentElement;
   let count = 0;
@@ -43,18 +45,28 @@ const IN_APP = `(() => {
   addEventListener('error', ({ message }) => tell({ kind: 'broke', why: String(message) }));
   addEventListener('unhandledrejection', ({ reason }) => tell({ kind: 'broke', why: String(reason?.message ?? reason) }));
   addEventListener('securitypolicyviolation', ({ effectiveDirective, blockedURI }) => { if (effectiveDirective !== 'frame-src') tell({ kind: 'broke', why: blockedURI + ' is outside: an app loads and sends nothing itself' }); });
+  const ask = (message) => {
+    const { promise, resolve, reject } = Promise.withResolvers();
+    waiting.set(++count, { resolve, reject });
+    tell({ id: count, ...message });
+    return promise;
+  };
+  const act = (act, input) => ask({ kind: 'act', act: { ...input, act } });
   window.gitspace = Object.freeze({
-    call(route, body) {
-      const { promise, resolve, reject } = Promise.withResolvers();
-      waiting.set(++count, { resolve, reject });
-      tell({ kind: 'call', id: count, route, ...(body === undefined ? {} : { body }) });
-      return promise;
-    },
-    act(act, input) {
-      const { promise, resolve, reject } = Promise.withResolvers();
-      waiting.set(++count, { resolve, reject });
-      tell({ kind: 'act', id: count, act: { act, ...input } });
-      return promise;
+    call: (route, body) => ask({ kind: 'call', route, ...(body === undefined ? {} : { body }) }),
+    act,
+    send: (text) => act('message', { text }),
+    run: async (script, inputs = {}) => (await act('run', { script, inputs })).ran,
+    async save(name, change) {
+      let now = await ask({ kind: 'value', name });
+      for (let tries = 0; tries < 8; tries++) {
+        const given = now.value, returned = typeof change === 'function' ? await change(given) : change;
+        const value = returned === undefined ? given : returned;
+        const { moved } = await act('save', { name, value, revision: now.revision });
+        if (!moved) return value;
+        now = moved;
+      }
+      throw new Error('Others keep changing ' + name + '; try again');
     },
     open(workspaceId) { tell({ kind: 'open', workspaceId }); },
     on(route, draw) {
@@ -71,7 +83,8 @@ const AppMessageSchema = z.discriminatedUnion('kind', [
   z.object({ gitspaceApp: z.literal(1), kind: z.literal('ready') }),
   z.object({ gitspaceApp: z.literal(1), kind: z.literal('on'), route: SpaceApiRouteSchema }),
   z.object({ gitspaceApp: z.literal(1), kind: z.literal('call'), id: z.number(), route: SpaceApiRouteSchema, body: CodemodeJsonSchema.optional() }),
-  z.object({ gitspaceApp: z.literal(1), kind: z.literal('act'), id: z.number(), act: WorkspaceActSchema }),
+  z.object({ gitspaceApp: z.literal(1), kind: z.literal('act'), id: z.number(), act: z.unknown() }),
+  z.object({ gitspaceApp: z.literal(1), kind: z.literal('value'), id: z.number(), name: z.string() }),
   z.object({ gitspaceApp: z.literal(1), kind: z.literal('open'), workspaceId: z.string().max(200) }),
   z.object({ gitspaceApp: z.literal(1), kind: z.literal('broke'), why: z.string().transform((why) => why.slice(0, 300)) }),
 ]);
@@ -91,6 +104,8 @@ export interface AppSurfaceProps {
   name: string;
   /** Its page; null while it is read. */
   html: string | null;
+  /** The version of the page; null for one whose errors its agent isn't told of. */
+  version: string | null;
   data: WorkspaceDataView | undefined;
   /** What happens on the board, for an app that shows workspaces. */
   news: WorkspaceNews;
@@ -99,8 +114,8 @@ export interface AppSurfaceProps {
   /** Changes when the Space API does: another version answers. */
   apiVersion: number | null;
   onCall(app: string, route: string, body: CodemodeJson | undefined): Promise<AppAnswer>;
-  /** Does what a click in the app asks for, as the person who clicked. */
-  onAct(app: string, act: z.input<typeof WorkspaceActSchema>): Promise<{ workspaceId?: string | undefined }>;
+  /** Does what the page asks for, as the person who has it open. */
+  onAct(app: string, act: AppActInput): Promise<AppActDone>;
   onOpen(workspaceId: string): void;
   /** Runs the automation once now; absent for who may not. */
   onCheck?: ((automationId: string) => Promise<void>) | undefined;
@@ -124,7 +139,7 @@ function ageText(age: AppAge, now: number): ReactNode {
   }
 }
 
-export function AppSurface({ name, html, data, automations, apiVersion, news, onCall, onAct, onOpen, onCheck, beside }: AppSurfaceProps): ReactElement {
+export function AppSurface({ name, html, version, data, automations, apiVersion, news, onCall, onAct, onOpen, onCheck, beside }: AppSurfaceProps): ReactElement {
   const now = useNow(15_000), dark = useDarkScheme(), frame = useRef<HTMLIFrameElement>(null);
   /** The routes the page draws: the values the last answer came from, how often it was read, and of an answer that shows
    * workspaces whose they are, how the board read then, and whether pull requests are among it. */
@@ -149,7 +164,8 @@ export function AppSurface({ name, html, data, automations, apiVersion, news, on
   call.current = onCall;
   doAct.current = onAct;
   open.current = onOpen;
-  const acts = useRef<Promise<void>>(Promise.resolve());
+  const acts = useRef<Promise<void>>(Promise.resolve()), values = useRef(data);
+  values.current = data;
   /** Whether a person just clicked or typed in the app: a click in a frame counts for the pages around it too, and the
    * page here has its focus on the frame only when the click was there. The app itself can make neither happen. */
   const clicked = (): boolean => navigator.userActivation.isActive && document.activeElement === frame.current;
@@ -213,16 +229,29 @@ export function AppSurface({ name, html, data, automations, apiVersion, news, on
             .finally(() => { underway.current -= 1; });
           break;
         }
+        case 'value': {
+          const kept = values.current?.values.find((value) => value.name === message.name);
+          post({ kind: 'answer', id: message.id, body: { value: kept?.value ?? null, revision: kept?.revision ?? 0 } });
+          break;
+        }
         case 'act': {
-          const { id, act } = message;
-          if (!clicked()) { post({ kind: 'answer', id, error: 'GitSpace does this from a click or a key on the page only' }); break; }
-          // One after the other: a button may do the same to several workspaces.
-          acts.current = acts.current.then(() => doAct.current(name, act))
-            .then((body) => post({ kind: 'answer', id, body }), (cause: unknown) => post({ kind: 'answer', id, error: rpcErrorMessage(cause, `Do ${act.act}`) }));
+          const { id } = message, asked = AppActSchema.safeParse(message.act);
+          if (!asked.success) { post({ kind: 'answer', id, error: asked.error.issues.map((issue) => `${issue.path.join('.') || 'act'}: ${issue.message}`).join('; ') }); break; }
+          const act = asked.data;
+          if (act.act !== 'save' && !clicked()) { post({ kind: 'answer', id, error: 'GitSpace does this from a click or a key on the page only' }); break; }
+          const done = act.act === 'run' || act.act === 'save' ? doAct.current(name, act)
+            // One after the other: a button may do the same to several workspaces.
+            : acts.current.then(() => doAct.current(name, act));
+          if (act.act !== 'run' && act.act !== 'save') acts.current = done.then(() => undefined, () => undefined);
+          void done.then((body) => post({ kind: 'answer', id, body }), (cause: unknown) => post({ kind: 'answer', id, error: rpcErrorMessage(cause, `Do ${act.act}`) }));
           break;
         }
         case 'open': if (clicked()) open.current(message.workspaceId); break;
-        case 'broke': setBroke(message.why); break;
+        case 'broke':
+          setBroke(message.why);
+          // Its agent repairs it; a new version of the page then opens by itself.
+          if (version !== null) void doAct.current(name, { act: 'broke', page: version, why: message.why }).catch(() => undefined);
+          break;
       }
     };
     window.addEventListener('message', hear);

@@ -74,7 +74,7 @@ function projectQuestionKind(question: { kind: 'ask' | 'approval' | 'takeover' |
 }
 /** Waking a paused cache before its environment run is dispatched can take minutes; discovery cannot. A sync capture
  * uploads the machine's changes. */
-const MANAGEMENT_TIMEOUT_MS: Readonly<Record<'mcp_discover' | 'lifecycle' | 'sync', number>> = { mcp_discover: 30_000, lifecycle: 240_000, sync: 120_000 };
+const MANAGEMENT_TIMEOUT_MS: Readonly<Record<'mcp_discover' | 'lifecycle' | 'sync' | 'script', number>> = { mcp_discover: 30_000, lifecycle: 240_000, sync: 120_000, script: 600_000 };
 type ManagementTool = keyof typeof MANAGEMENT_TIMEOUT_MS;
 type RuntimeBrowserService = NonNullable<SessionControlServices['browser']>;
 export type WorkspaceRuntime = {
@@ -167,7 +167,7 @@ export type WorkspaceRuntime = {
   secureInputSettled(questionId: string, requestId: string, answer: RuntimeSecureInputAnswer, starter: RuntimeTurnStarter | null): Promise<void>;
   invokeConversationTool: ToolServices['invoke'];
   /** A human request run once per request id as a tool call of the main conversation: MCP discovery, a sync action,
-   * or an environment run dispatched to the cache machine its arguments name. */
+   * an environment run dispatched to the cache machine its arguments name, or an approved script's button in an app. */
   manage(input: { tool: ManagementTool; requestId: string; args: JsonValue }): Promise<RuntimeToolResult>;
   /** `save` times the commit's steps. */
   snapshotCommit(input: RuntimeSnapshotCommitInput, save?: SaveSteps): Promise<RuntimeSnapshotCommitResult>;

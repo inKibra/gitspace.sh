@@ -694,18 +694,22 @@ export interface Caller { device: VerifiedDevice; principalId: string; accountRo
 
 /** The label and audit `via` of the assistant's calls for a Slack user. */
 export const SLACK_ASSISTANT_LABEL = 'GitSpace in Slack';
-/** What the assistant's calls for a Slack user may do (TEAMS-DESIGN §7): read, write and prompt. No `account.admin`,
- * so a `requiredAdministrativeCapability` procedure is refused at the device, and no `operator.decide`. */
-const SLACK_ASSISTANT_CAPABILITIES: readonly DeviceCapability[] = ['rpc.read', 'rpc.write', 'session.prompt'];
+/** What a person's calls through no device of theirs may do (TEAMS-DESIGN §7): read, write and prompt. No
+ * `account.admin`, so a `requiredAdministrativeCapability` procedure is refused at the device, and no `operator.decide`. */
+const PERSON_CAPABILITIES: readonly DeviceCapability[] = ['rpc.read', 'rpc.write', 'session.prompt'];
 
-/** The caller the assistant's calls for a Slack user run as: `viewer`, the active person the user is, through the
- * device `deviceId` (`slackDeviceId`), which no grant holds. */
-export function slackPersonCaller(deviceId: string, viewer: ProjectViewer): Caller {
+/** The caller `viewer`'s calls run as through the device `deviceId`, which no grant holds, called `label`. */
+export function personCaller(deviceId: string, label: string, viewer: ProjectViewer): Caller {
   const device: VerifiedDevice = {
-    deviceId, kind: 'client', label: SLACK_ASSISTANT_LABEL, scope: { kind: 'user' }, capabilities: SLACK_ASSISTANT_CAPABILITIES,
+    deviceId, kind: 'client', label, scope: { kind: 'user' }, capabilities: PERSON_CAPABILITIES,
     canDelegate: false, signingPublicKey: new Uint8Array(), generation: 1, boundAt: 0, expiresAt: null,
   };
-  return { device, principalId: viewer.principalId, accountRole: viewer.accountRole, bot: false, via: SLACK_ASSISTANT_LABEL };
+  return { device, principalId: viewer.principalId, accountRole: viewer.accountRole, bot: false, via: label };
+}
+/** The caller the assistant's calls for a Slack user run as: `viewer`, the active person the user is, through the
+ * device `deviceId` (`slackDeviceId`). */
+export function slackPersonCaller(deviceId: string, viewer: ProjectViewer): Caller {
+  return personCaller(deviceId, SLACK_ASSISTANT_LABEL, viewer);
 }
 
 /** The capabilities a device needs to make `items`: each procedure's (`requiredCapability`), and `deployment.control`

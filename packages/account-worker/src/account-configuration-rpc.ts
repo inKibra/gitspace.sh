@@ -99,7 +99,7 @@ import {
 import type { AutomationView } from '@gitspace/protocol/automations-contract';
 import { ruleLine, secretRuleSubject, SecretRuleSchema, TEAM_SERVER_HOLDER, withShellForbidden, type SecretRuleTarget } from '@gitspace/protocol/secret-rules';
 import { SpaceApiViewSchema, type CodemodeChannelView, type SpaceApiDryRunResponse, type SpaceApiView } from '@gitspace/protocol/codemode-unit';
-import { WorkspaceActSchema } from '@gitspace/protocol/workspace-acts';
+import { AppActSchema } from '@gitspace/protocol/app-acts';
 import { clientCaller } from './account-cloud-rpc.js';
 import type { SpaceApiInvokeRequest, SpaceApiInvokeResult } from './space-api.js';
 import { SECRET_RULE_POLICY, whyAccount } from '@gitspace/protocol/teams';
@@ -114,7 +114,7 @@ import { connectionGrant, ProjectMcpGrantNotFoundError, ProjectMcpGrantRevisionC
 import { SkillRevisionConflict, personalSkills, teamSkills } from './user-skills.js';
 import { McpConnectionNotFoundError, McpConnectionRevisionConflictError, McpConnectionValidationError, validateComposioToolPolicy } from './local-mcp.js';
 import { acrossRelease } from './release-worker.js';
-import { performAct } from './workspace-acts.js';
+import { performAppAct } from './app-acts.js';
 import { needsYouChanged } from './needs-you/reader.js';
 import { automationFailureMessage, type AutomationOutcome } from './project-automations.js';
 import { ComposioPluginGateway } from './composio-plugins.js';
@@ -1250,7 +1250,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       const { enabled, active } = SpaceApiViewSchema.parse(JSON.parse(await space.spaceApiView(id)));
       const caller = await clientCaller(env, deviceId);
       if (caller.status === 'error') return err(errors.OperationFailed({ operation: `do ${act.act}`, message: caller.error.message }));
-      return ok(await performAct(env, { ...caller.value, via: `the app ${app}` }, id.projectId, WorkspaceActSchema.parse(act), enabled ? active?.allow.gitspace?.act ?? [] : []));
+      return ok(await performAppAct(env, caller.value, await person(), app, id, AppActSchema.parse(act), enabled ? active?.allow : undefined));
     } catch (error) {
       return err(errors.OperationFailed({ operation: `do ${act.act}`, message: failure(error) }));
     }
