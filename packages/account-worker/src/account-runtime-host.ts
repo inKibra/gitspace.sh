@@ -22,6 +22,8 @@ import type { WorkspaceStatusSend } from './project-authority.js';
 import { createAccountGitLfsStore } from './git-lfs-store.js';
 import { importedProjectRepository, setCloudWorkspacePhase } from './cloud-workspace-lifecycle.js';
 import { readSourceCheckpoint, readWorkspaceMetadata, readWorkspaceReport, storeWorkspaceReport, storeWorkspaceStatus } from './workspace-metadata.js';
+import { giveBackAnsweredNote, takeAnsweredNotes } from './workspace-notes.js';
+import { commentExcerpt } from '@gitspace/protocol-runtime/comments';
 import { slackNotifyThreadMilestoneBestEffort } from './slack-app.js';
 import { projectWatchHooks, reconcileProjectWatch } from './project-watch.js';
 import { ASSISTANT_REQUEST_PREFIX, automationOf, automationTurnHooks, reconcileAutomationTurns } from './automation-turns.js';
@@ -262,6 +264,24 @@ export async function createAccountWorkspaceRuntime(
       // Every attachment change publishes, including those made inside the runtime (the machines tool's detach); the
       // write is skipped when nothing a machine reads changed.
       waitUntil('machine assignments', environment.publishMachineAssignments());
+    },
+    /** The writers of the notes the agent answered get a notice, once each. */
+    onAnswered: comments => {
+      const notes = takeAnsweredNotes(ctx.storage, comments).filter(note => note.author !== note.sentBy);
+      if (!notes.length) return;
+      waitUntil('notes answered', (async () => {
+        const name = (await accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`).getWorkspace(identity.workspaceId))?.name ?? identity.workspaceId;
+        for (let note = notes[0]; note; note = notes[0]) {
+          await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).leaveHandleNotices({
+            to: [note.author], actor: note.sentBy,
+            notice: { kind: 'note.answered', workspace: { workspaceId: identity.workspaceId, name, projectId: identity.projectId }, excerpt: commentExcerpt(note.text, 140), noteId: note.noteId },
+          });
+          notes.shift();
+        }
+      })().catch((error: unknown) => {
+        for (const note of notes) giveBackAnsweredNote(ctx.storage, note.noteId);
+        console.error('Note writers were not told of an answer', { workspaceId: identity.workspaceId, error });
+      }));
     },
     turnChanged: (requestId, turn) => { watch.turnChanged(requestId, turn); automationTurns.turnChanged(requestId, turn); },
     automationOf: requestId => automationOf(ctx.storage, requestId),

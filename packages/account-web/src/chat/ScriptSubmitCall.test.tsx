@@ -62,7 +62,7 @@ afterEach(async () => { await act(async () => root.unmount()); container.remove(
 
 async function render(items: TurnBlock['items'], questions: readonly RuntimeQuestion[] | null = null): Promise<void> {
   const transcript = <TurnTranscript turns={[{ id: 'turn', type: 'turn', status: 'done', sideAgents: [], items }]} transport={[]} />;
-  const cards: QuestionCards | null = questions === null ? null : { questions, request: async () => { throw new Error('Unexpected command'); }, answer: async () => { throw new Error('Unexpected answer'); }, watch: () => null };
+  const cards: QuestionCards | null = questions === null ? null : { questions, request: async () => { throw new Error('Unexpected command'); }, answer: async () => { throw new Error('Unexpected answer'); } };
   await act(async () => root.render(cards ? <QuestionCardsContext.Provider value={cards}>{transcript}</QuestionCardsContext.Provider> : transcript));
   await act(async () => { const tick = Promise.withResolvers<void>(); setTimeout(tick.resolve, 0); await tick.promise; });
 }

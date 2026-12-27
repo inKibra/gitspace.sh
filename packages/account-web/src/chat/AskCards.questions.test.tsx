@@ -34,7 +34,7 @@ afterEach(async () => { await act(() => root.unmount()); container.remove(); vi.
 
 function questionCards(questions: RuntimeQuestion[], refusal?: string): QuestionCards {
   return {
-    questions, watch: () => null,
+    questions,
     async request(command) { if (refusal) throw new Error(refusal); requested.push(command); return { control }; },
     async answer(questionId, answer) { if (refusal) throw new Error(refusal); answered.push({ questionId, answer }); },
   };
@@ -58,7 +58,7 @@ function radio(label: string): HTMLElement {
 describe('a question in a workspace others hold', () => {
   const refuse = async (): Promise<void> => { throw new Error('Not in this test'); };
   const heldByTheo: WorkspaceNotesValue = {
-    notes: [], me: 'mina', holders: ['theo'], holding: false, writing: true, posting: true, lead: false, archived: false, nameOf: () => 'Theo Lind', current: () => true, included: [],
+    notes: [], me: 'mina', myName: 'Mina Okafor', holders: ['theo'], holding: false, writing: true, posting: true, lead: false, archived: false, nameOf: () => 'Theo Lind', current: () => true, included: [],
     add: refuse, edit: refuse, remove: refuse, reply: refuse, dismiss: refuse, include: refuse, takeBack: refuse, setIncludedText: () => undefined, flushEdits: refuse,
   };
   async function renderHeld(item: AskBlock, question: RuntimeQuestion): Promise<void> {

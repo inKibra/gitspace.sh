@@ -255,6 +255,21 @@ it('shows a failing automation with who enabled it and counts it; Run again runs
   expect(rpc.retryRun).toHaveBeenCalledExactlyOnceWith({ projectId: 'crumb', runId: 'run-9' });
 });
 
+it('says that the agent answered a note of the viewer’s, uncounted, and Show leads to the note', () => {
+  const value = sources([], { needsYou: { items: [], notices: [{ id: 4, at: minutesAgo(3), actor: 'Maya', kind: 'note.answered', workspace: { workspaceId: 'menu', name: 'Winter menu', projectId: 'crumb' }, excerpt: 'Larger date', noteId: 'note-1' }] } });
+  render(value, <AccountRows scope={null} onOpen={() => {}} />);
+  expect(container.querySelector('[data-notice-row]')?.textContent).toContain('The agent in Winter menu answered your note: “Larger date”');
+  expect(inboxCount(value, null, () => false, NOW)).toBe(0);
+  act(() => button('Show').click());
+  expect(Object.fromEntries(new URLSearchParams(window.location.search))).toMatchObject({ project: 'crumb', workspace: 'menu', note: 'note-1' });
+  // On the board the workspace opens beside it, and the board stays as it was.
+  window.history.replaceState(null, '', '/board?group=phase&note=old');
+  act(() => button('Show').click());
+  expect(window.location.pathname).toBe('/board');
+  expect(Object.fromEntries(new URLSearchParams(window.location.search))).toEqual({ group: 'phase', project: 'crumb', workspace: 'menu', note: 'note-1' });
+  window.history.replaceState(null, '', '/');
+});
+
 it('shows a bot’s request to use its own secret once, naming the workspace and the use, and Deny sends the reason', async () => {
   const ask = { requestId: 'req-1', bot: { principalId: 'b-release', name: 'Release bot' }, name: 'NPM_PUBLISH_TOKEN', workspaceId: 'ws-1', workspace: 'release-2026-11', use: { kind: 'script' as const, label: 'publish v2' }, expiresAt: '2026-11-23T12:50:00.000Z' };
   const value = sources([], { viewer: 'p-theo', needsYou: { items: [{ id: 'row-9', kind: 'bot-secret', projectId: 'crumb', since: minutesAgo(10), updatedAt: minutesAgo(10), count: 1, botSecret: ask }], notices: [] } });

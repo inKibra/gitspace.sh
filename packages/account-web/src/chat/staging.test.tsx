@@ -158,7 +158,7 @@ it('shows the workspace\'s staged answer as a chip with its question; a send wit
   const cards: QuestionCards = {
     questions: [{ id: 'block-ask:m1:bucket', conversationId: 'main', kind: 'ask', prompt: 'Which bucket?', choices: ['assets', 'uploads'], answer: null }],
     async request(command) { requested.push(command); return { control: SessionControlSchema.parse({ sessionId: 'main', role: null, roleLabel: null, roles: [], provider: null, models: [], model: null, thinking: null, fastMode: false, planMode: false, context: null, cost: 0, todos: [], queue: { steering: [], followUp: [] }, historyAnchorId: null, history: [], goal: null, pendingAsk: null }) }; },
-    async answer() { throw new Error('no answer expected'); }, watch: () => null,
+    async answer() { throw new Error('no answer expected'); },
   };
   const answer = [{ id: 'bucket', selectedOptions: ['uploads'], customInput: null }];
   await act(() => root.render(<QuestionCardsContext.Provider value={cards}><ComposerStagingProvider answers={[{ questionId: 'block-ask:m1:bucket', answer, stagedAt: '2026-11-16T10:00:00.000Z', deviceId: 'browser' }]}>
@@ -182,7 +182,7 @@ it.each([false, true])('in a workspace nobody holds, keeps an answer here until 
   const control = SessionControlSchema.parse({ sessionId: 'main', role: null, roleLabel: null, roles: [], provider: null, models: [], model: null, thinking: null, fastMode: false, planMode: false, context: null, cost: 0, todos: [], queue: { steering: [], followUp: [] }, historyAnchorId: null, history: [], goal: null, pendingAsk: null });
   const cards: QuestionCards = {
     questions: [{ id: 'q-merge', conversationId: 'main', kind: 'ask', prompt: 'Merge it?', choices: ['Merge', 'Not yet'], answer: null }],
-    async request(command) { steps.push(command.type); return { control }; }, async answer() { throw new Error('no answer expected'); }, watch: () => null,
+    async request(command) { steps.push(command.type); return { control }; }, async answer() { throw new Error('no answer expected'); },
   };
   const take = vi.fn<() => Promise<void>>().mockRejectedValueOnce(new Error('Theo holds Saturday prices: ask for the handle')).mockImplementation(async () => { steps.push('take'); });
   const done = async () => undefined;
@@ -210,7 +210,7 @@ it('says why an answer left the message when the agent replaced or withdrew its 
   const onSend = vi.fn<NonNullable<GitSpaceShellProps['onSend']>>(async () => undefined);
   const requested: RuntimeSessionCommand[] = [];
   const cards: QuestionCards = {
-    questions: [], async answer() { throw new Error('no answer expected'); }, watch: () => null,
+    questions: [], async answer() { throw new Error('no answer expected'); },
     async request(command) { requested.push(command); return { control: SessionControlSchema.parse({ sessionId: 'main', role: null, roleLabel: null, roles: [], provider: null, models: [], model: null, thinking: null, fastMode: false, planMode: false, context: null, cost: 0, todos: [], queue: { steering: [], followUp: [] }, historyAnchorId: null, history: [], goal: null, pendingAsk: null }) }; },
   };
   const given = (option: string) => [{ id: 'merge', selectedOptions: [option], customInput: null }];
@@ -237,7 +237,7 @@ it('says why an answer left the message when the agent replaced or withdrew its 
 it('says the same of an answer that waited in the page because nobody holds the workspace, and hides it without asking the workspace', async () => {
   const request = vi.fn<QuestionCards['request']>(async () => { throw new Error('no request expected'); });
   const show = (closed?: { reason: 'expired'; at: string; withdrawn: true }) => act(() => root.render(<QuestionCardsContext.Provider value={{
-    questions: [{ id: 'q-merge', conversationId: 'main', kind: 'ask', prompt: 'Merge it?', choices: ['Merge', 'Not yet'], answer: null, closed }], request, async answer() { throw new Error('no answer expected'); }, watch: () => null,
+    questions: [{ id: 'q-merge', conversationId: 'main', kind: 'ask', prompt: 'Merge it?', choices: ['Merge', 'Not yet'], answer: null, closed }], request, async answer() { throw new Error('no answer expected'); },
   }}><ComposerStagingProvider free><Probe /><Composer workspace={verticalSliceFixture.workspace} running={false} pending={false} onSend={async () => undefined} /></ComposerStagingProvider></QuestionCardsContext.Provider>));
   await show();
   await act(async () => { await staging?.stageAnswer('q-merge', [{ id: 'q-merge', selectedOptions: ['Merge'], customInput: null }]); });

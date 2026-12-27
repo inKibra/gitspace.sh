@@ -67,6 +67,9 @@ body:has(.gitspace-shell) { overflow: hidden; }
 /* Full width: the Inspector takes the conversation's place; the conversation stays mounted, hidden. */
 .workspace-content[data-inspector-full] > .conversation-stage, .workspace-content[data-inspector-full] > .inspector-resize-handle { display: none; }
 .workspace-content[data-inspector-full] > .inspector-pane { position: static; flex: 1 1 auto; width: auto; max-width: none; box-shadow: none; }
+/* The whole window: what the viewer shows covers the app, under its dialogs and menus. The pane stays where it is in the
+ * page, so a page or a video in it goes on as it was. */
+.workspace-content[data-viewer-whole] > .inspector-pane { position: fixed; inset: 0; z-index: 45; width: auto; max-width: none; box-shadow: none; padding: var(--app-safe-area-inset-top) env(safe-area-inset-right, 0px) var(--app-safe-area-inset-bottom) env(safe-area-inset-left, 0px); background: var(--background); }
 
 /* ── Resize handles (keyboard-focusable; the visible line reads from Fluid tokens) ── */
 .inspector-resize-handle { position: relative; z-index: 12; width: 7px; flex: 0 0 7px; margin-inline: -3px; cursor: col-resize; touch-action: none; }

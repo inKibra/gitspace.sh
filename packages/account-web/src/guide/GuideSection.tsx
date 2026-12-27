@@ -14,7 +14,7 @@ import { CommentEntity, EntityThreads, anchorEntity } from '../comments/CommentL
 import { DocumentComments } from '../comments/context.js';
 import { entityQuote, entitySection } from '../comments/document-notes.js';
 import { GitSpaceMarkdown } from '../GitSpaceMarkdown.js';
-import { EVIDENCE_ICON, EvidenceBlock } from '../goal/Evidence.js';
+import { EVIDENCE_ICON, EvidenceBlock, type OpenEvidence } from '../goal/Evidence.js';
 import { ic } from '../inspector/inspector-shared.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
 import { Source } from './Authorship.js';
@@ -50,7 +50,7 @@ export interface GuideWorkspace {
   goal: GoalRecordView | null;
   /** Accepts or reopens a requirement at once; absent where the viewer cannot. */
   onSetAcceptance?(requirementId: string, accepted: boolean): Promise<void>;
-  onOpenEvidence(reference: EvidenceReference): void;
+  onOpenEvidence: OpenEvidence;
   /** The workspace's composer, where follow-ups for the agent wait; null without one. */
   staging: ComposerStaging | null;
   /** Other open workspaces of the project a follow-up may be related to, and how to relate one. */
@@ -62,9 +62,9 @@ function PartHeading({ children, source }: { children: ReactNode; source?: React
 }
 
 /** The evidence a section or the guide cites as Evidence blocks: opened in the Inspector, or listed on a shared guide. */
-export function EvidenceLinks({ evidence, onOpen }: { evidence: readonly EvidenceReference[]; onOpen: ((reference: EvidenceReference) => void) | null }) {
+export function EvidenceLinks({ evidence, onOpen }: { evidence: readonly EvidenceReference[]; onOpen: OpenEvidence | null }) {
   return <ul className="flex flex-wrap gap-1">{evidence.map((reference, index) => <li key={`${reference.kind}:${index}`}>
-    {onOpen ? <EvidenceBlock reference={reference} onOpen={onOpen} />
+    {onOpen ? <EvidenceBlock reference={reference} onOpen={() => onOpen(reference, evidence)} />
       : <span data-block-type="Evidence" className="inline-flex items-center gap-1.5 px-1 text-caption text-muted-foreground">{ic(EVIDENCE_ICON[reference.kind], 14)}{reference.kind === 'command' ? `${reference.label} · exit ${reference.exitCode}` : reference.label}</span>}
   </li>)}</ul>;
 }

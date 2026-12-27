@@ -1,6 +1,7 @@
 import { Badge, Card, CardDescription, CardHeader, CardTitle, SelectContent, SelectItem, type BadgeProps } from '@gitspace/ui';
 import type { EvidenceReference, RepositoryDiffView, RepositoryMode, ReviewAnchor } from '@gitspace/protocol';
 import { createContext, type ComponentType, type ReactNode } from 'react';
+import type { ViewerRoom } from '../viewer/room.js';
 
 export interface InspectorArtifactContent {
   url: string;
@@ -35,9 +36,9 @@ export function diffIdentities(diff: RepositoryDiffView, path: string): ThreadId
   return { base: context, head: context };
 }
 export const RuntimeAvailability = createContext(true);
-/** The pane the Inspector is mounted in: beside the conversation, or at full width in its place. Absent where the
- * Inspector has no conversation to replace. */
-export const InspectorLayout = createContext<{ full: boolean; onFull(full: boolean): void } | null>(null);
+/** The pane the Inspector is mounted in: beside the conversation, or at full width in its place; and the room its viewer
+ * has, up to the whole window. Absent where the Inspector has no conversation to replace. */
+export const InspectorLayout = createContext<{ full: boolean; onFull(full: boolean): void; room: ViewerRoom } | null>(null);
 export const openWorkspaceFirst = 'Open this workspace on a machine first';
 export const repositoryModes: ReadonlyArray<{ id: RepositoryMode; label: string }> = [
   { id: 'current', label: 'Current files' },

@@ -5,6 +5,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CommentLayerProvider, CommentMessage, gutterSlot, openRows, SentComments } from './CommentLayer.js';
+import { WorkspaceNotes, type WorkspaceNotesValue } from '../notes-context.js';
 
 function row(turnId: string, item: TranscriptItem, ordinal: number): TranscriptRow {
   return { id: item.id, ordinal, turnId, turnStatus: 'done', item, truncated: false, contentBytes: 0 };
@@ -87,14 +88,22 @@ describe('the chat after a notice', () => {
     expect(container.querySelector('[role="status"]')?.textContent).toBe('Comments go on what the agent wrote since the last message');
   });
 
-  it('shows a comment on a place of a picture in the message that carried it, by its file, its place and its quote', async () => {
-    await act(async () => root.render(<SentComments comments={[{
+  it('shows a comment on a place of a picture in the message that carried it, by who else wrote it, its file, its place and its quote', async () => {
+    const unused = async (): Promise<never> => { throw new Error('Unexpected call'); };
+    const notes = (myName: string): WorkspaceNotesValue => ({
+      notes: [], me: 'me', holders: [], holding: true, writing: false, posting: true, lead: false, archived: false, nameOf: (id) => id, myName, current: () => false, included: [],
+      add: unused, edit: unused, remove: unused, reply: unused, dismiss: unused, include: unused, takeBack: unused, setIncludedText: () => undefined, flushEdits: unused,
+    });
+    const show = (myName: string) => act(async () => root.render(<WorkspaceNotes.Provider value={notes(myName)}><SentComments comments={[{
       id: 'cm-0123456789ab', note: 'Make this shorter', by: 'Ines',
       anchor: { document: { kind: 'drive', path: 'drive://workspace/pages/menu.html', hash: 'sha256:1' }, target: { kind: 'area', block: 'drive', area: { x: 0.29, y: 0.16, w: 0, h: 0 } }, quote: 'Winter loaves are here' },
-    }]} />));
+    }]} /></WorkspaceNotes.Provider>));
+    await show('Maya');
     expect(container.querySelector('[data-sent-comment] button')?.textContent).toBe('From Ines · menu.html · Place');
     expect(container.querySelector('blockquote')?.textContent).toBe('Winter loaves are here');
     expect(container.textContent).toContain('Make this shorter');
+    await show('Ines');
+    expect(container.querySelector('[data-sent-comment] button')?.textContent).toBe('menu.html · Place');
   });
 });
 

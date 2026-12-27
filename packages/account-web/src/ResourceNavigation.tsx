@@ -1,11 +1,10 @@
 import { createContext, useContext, useState, type MouseEvent, type ReactNode } from 'react';
 import { parseResourceUri, resolveResourceReference, resourceLinkHref, resourceUriFromHref } from '@gitspace/protocol/resource-uri';
 import { productLink } from './routes.js';
+import type { ViewRequest } from './viewer/live-view.js';
 
-/** `diff`: open a `repo://` file's changes against the workspace's base rather than the file. `hash`: a drive file's
- * earlier version (`sha256:…`), the one a ghost read. */
-export interface ResourceRequest { uri: string; diff?: boolean; hash?: string }
-export const ResourceNavigation = createContext<((request: ResourceRequest) => void) | null>(null);
+/** Opens something in the Inspector's viewer; null where there is no Inspector. */
+export const ResourceNavigation = createContext<((request: ViewRequest) => void) | null>(null);
 
 /** Capture before Streamdown's external-link confirmation; internal links never leave this workspace. */
 export function ResourceLinkSurface({ children }: { children: ReactNode }) {

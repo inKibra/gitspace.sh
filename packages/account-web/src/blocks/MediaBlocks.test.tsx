@@ -32,7 +32,7 @@ it('shows a capture’s current image in a later message after the capture was r
     if (command.type !== 'browserCaptures') throw new Error(`unexpected ${command.type}`);
     return { control, browserCaptures: views };
   });
-  const cards: QuestionCards = { questions: [], request, answer: async () => { throw new Error('no answer expected'); }, watch: () => null };
+  const cards: QuestionCards = { questions: [], request, answer: async () => { throw new Error('no answer expected'); } };
   const capture = (url: string): RuntimeBrowserCaptureView => ({
     capture: { version: 2, captureId, name: 'Home', by: 'agent', source: 'headless', browser: 'Cloud browser', page: { url: 'https://app.example.com', title: 'App' }, target: null, startedAt: '2026-11-18T12:00:00.000Z', endedAt: '2026-11-18T12:00:01.000Z', state: 'saved', reason: null, tracks: { image: { path: 'image.jpg', width: 1280, height: 800 } } },
     files: { 'image.jpg': url },

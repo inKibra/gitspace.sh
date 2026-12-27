@@ -225,7 +225,8 @@ export function DriveSurface({ drive, references, uploads, uploadDisabledReason,
   actions?: ArtifactActionsHandlers;
   previewUrl(reference: ArtifactReference): string | null;
   onRequestPreview(reference: ArtifactReference): void;
-  onOpen(reference: ArtifactReference): void;
+  /** `among`: the files listed with it, in their order, which next and previous go through. */
+  onOpen(reference: ArtifactReference, among: readonly ArtifactReference[]): void;
   onDownload(reference: ArtifactReference): Promise<void>;
 }) {
   const shape = useShape();
@@ -266,10 +267,12 @@ export function DriveSurface({ drive, references, uploads, uploadDisabledReason,
   const selectedReferences = selectedItems.flatMap((item) => filesOf(item).map(referenceOf).filter((reference): reference is ArtifactReference => reference !== null));
   const switchRoot = (next: 'workspace' | 'base') => { setRoot(next); setFolder(''); setSelected(new Set()); setQuery(''); };
   const toggle = (path: string) => setSelected((current) => { const next = new Set(current); if (next.has(path)) next.delete(path); else next.add(path); return next; });
+  /** What opening an item shows: a file, or a capture's recording or picture. */
+  const openedBy = (item: Item) => item.kind === 'folder' ? null : referenceOf(item.kind === 'capture' ? item.capture.primary : item.file);
   const open = (item: Item) => {
     if (item.kind === 'folder') { setFolder(item.path); setSelected(new Set()); return; }
-    const reference = referenceOf(item.kind === 'capture' ? item.capture.primary : item.file);
-    if (reference) onOpen(reference);
+    const reference = openedBy(item);
+    if (reference) onOpen(reference, items.map(openedBy).filter((entry) => entry !== null));
   };
   const run = async (action: () => Promise<void>, failure: string) => {
     setError(null);

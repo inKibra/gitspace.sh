@@ -1,13 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { workspaceLiveKey } from '@gitspace/protocol/live-notice';
 import { RuntimeIdentitySchema, type BrowserPower, type RuntimeBrowserCaptureView, type RuntimeBrowserCommentThread, type RuntimeBrowserCommentThreadView, type RuntimeBrowserGroupColor, type RuntimeBrowserOverview, type RuntimeBrowserPreview, type RuntimeBrowserRun, type RuntimeBrowserShare, type RuntimeBrowserStatus, type RuntimeSnapshot } from '@gitspace/protocol-runtime';
 import type { RuntimeSessionCommand, RuntimeSessionResult } from '@gitspace/protocol-runtime/session-controls';
-import { Badge, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, useShape } from '@gitspace/ui';
+import { Badge, Button, useShape } from '@gitspace/ui';
 import { Cloud01, Eye, Monitor01, Plus, Server01, StopCircle, VideoRecorder, XClose } from '@untitledui/icons';
 import { approveChrome, withPower } from './browser-approvals.js';
 import { projectBrowserSettings, updateProjectBrowserSettings } from './browser-relay-client.js';
 import { glyph } from './glyph.js';
-import { BrowserWatchDialog } from './BrowserWatchDialog.js';
 import { BrowserCaptures, Elapsed } from './RuntimeBrowserCaptures.js';
 import { BrowserComments, commentShowTarget, type CommentFilter, type CommentShowTarget } from './RuntimeBrowserComments.js';
 import { BrowserShares, ShareTab, type BrowserShareOptions } from './RuntimeBrowserShares.js';
@@ -17,9 +16,12 @@ import { useLiveChanges } from './live-notices.js';
 import { useNow, usePaneActive, usePaneReturn } from './pane.js';
 import { browserPluginsUrl, navigateProductUrl } from './routes.js';
 import { rpcClient } from './rpc-client.js';
+import { ResourceNavigation } from './ResourceNavigation.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
+import type { LiveView } from './viewer/live-view.js';
 
 type Tab = RuntimeBrowserOverview['cloud']['tabs'][number];
+type TabView = Extract<LiveView, { kind: 'tab' }>;
 type Chrome = RuntimeBrowserOverview['chromes'][number];
 type Request = (command: RuntimeSessionCommand, signal?: AbortSignal) => Promise<RuntimeSessionResult>;
 type Records = { machineId: string | null; records: RuntimeBrowserStatus['records']; error: string | null };
@@ -42,7 +44,7 @@ export interface BrowserActivity { open: number; running: number }
 
 /** How often the overview, the captures and each visible tab's preview are read while the tab is shown. */
 export const BROWSER_REFRESH_MS = 10_000;
-/** How often the Watch dialog reads its tab's preview. */
+/** How often the viewer reads the preview of a machine's headless tab. */
 export const WATCH_REFRESH_MS = 3_000;
 /** Comment threads the Browser tab lists, newest first. */
 const COMMENTS_SHOWN = 100;
@@ -136,8 +138,7 @@ export function RuntimeBrowserTab({ snapshot, projectName, browsers, machines, o
   const [comments, setComments] = useState<readonly RuntimeBrowserCommentThreadView[] | null>(null);
   const [commentsError, setCommentsError] = useState<string | null>(null);
   const [commentFilter, setCommentFilter] = useState<CommentFilter>('open');
-  /** Show on page in the Watch dialog: the thread's tab, with its pin. */
-  const [commentWatch, setCommentWatch] = useState<{ thread: RuntimeBrowserCommentThread; n: number; target: Extract<CommentShowTarget, { kind: 'watch' }> } | null>(null);
+  const openResource = useContext(ResourceNavigation);
   // Bumped by each reply and resolve, so a list read that began before one does not overwrite what it returned.
   const commentChanges = useRef(0);
   const busy = useRef(false);
@@ -261,16 +262,17 @@ export function RuntimeBrowserTab({ snapshot, projectName, browsers, machines, o
       try { keepThread((await request({ type: 'browserCommentResolve', threadId, ...(reopen ? { reopen } : {}) })).browserComment); } catch (cause) { throw new Error(rpcErrorMessage(cause, reopen ? 'Reopen' : 'Resolve')); }
     },
   };
-  /** Show on page: your Chrome brings the tab forward in comment mode with the thread open; elsewhere the Watch dialog
-   * opens on the tab with the thread's pin. */
+  /** Show on page: your Chrome brings the tab forward in comment mode with the thread open; elsewhere the viewer shows
+   * the tab with the thread's pin. */
   const showComment = (thread: RuntimeBrowserCommentThread, n: number, target: CommentShowTarget) => {
-    if (target.kind === 'watch') { setCommentWatch({ thread, n, target }); return; }
+    const { anchor } = thread.root;
+    if (target.kind === 'watch') { openResource?.({ view: { ...target.view, ...anchor ? { pin: { n, box: anchor.box } } : {} } }); return; }
     void act(`show:${thread.root.id}`, async () => { await request({ type: 'browserCommentShow', groupId: target.groupId, targetId: target.targetId, threadId: thread.root.id }); });
   };
   const machineLabel = (machineId: string) => machines.find(machine => machine.id === machineId)?.label ?? machineId;
   const recovery = records.filter(row => row.records.length > 0 || row.error !== null);
   const approved = overview?.chromes.filter(chrome => chrome.approved) ?? [];
-  const tiles = { identity, request, pending, captures: captureControls };
+  const tiles = { request, pending, captures: captureControls };
   return <section aria-label="Workspace browsers" className="flex flex-col gap-4 px-4 pb-8 pt-2">
     {browsers.error ? <p role="alert" className="text-caption text-destructive">{browsers.error}{overview ? ' Showing the last state read.' : ''}</p> : null}
     {error ? <p role="alert" className="text-caption text-destructive">{error}</p> : null}
@@ -322,27 +324,23 @@ export function RuntimeBrowserTab({ snapshot, projectName, browsers, machines, o
                 <RevokeButton groupId={groupId} pending={pending} onRevoke={revoke} />
               </span>
             </div>
-            <TabTiles {...tiles} groupId={groupId} tabs={chrome.tabs} watchLabel={`${chrome.name} · ${chrome.groupName ?? 'this workspace’s'} group`} live={{ source: 'chrome', takeover: chrome.takeover }} acting={acting} onShare={shareTab} onCloseTab={chrome.connected ? closeTab : null} focusInChrome={chrome.connected} />
+            <TabTiles {...tiles} groupId={groupId} tabs={chrome.tabs} watchLabel={`${chrome.name} · ${chrome.groupName ?? 'this workspace’s'} group`} browser="chrome" acting={acting} onShare={shareTab} onCloseTab={chrome.connected ? closeTab : null} />
             {chrome.tabs.length && chrome.connected ? <p className="text-caption text-muted-foreground">{CHROME_CAPTURE_HINT}</p> : null}
           </>}
         </BrowserCard>;
       })}
       <BrowserCard label="Cloud browser" icon={<Cloud01 width={18} height={18} />} title="Cloud browser" meta={`Headless · this workspace’s profile${overview.cloud.running ? ` · ${overview.cloud.running} running` : ''}`} badges={null} action={overview.cloud.groupId ? <RevokeButton groupId={overview.cloud.groupId} pending={pending} onRevoke={revoke} /> : null}>
-        {overview.cloud.groupId ? <TabTiles {...tiles} groupId={overview.cloud.groupId} tabs={overview.cloud.tabs} watchLabel="Cloud browser" live={{ source: 'cloud', takeover: true }} acting={() => overview.cloud.running > 0 && overview.cloud.tabs.length === 1} onShare={null} onCloseTab={closeTab} focusInChrome={false} /> : <p className="text-caption text-muted-foreground">No open tabs.</p>}
+        {overview.cloud.groupId ? <TabTiles {...tiles} groupId={overview.cloud.groupId} tabs={overview.cloud.tabs} watchLabel="Cloud browser" browser="cloud" acting={() => overview.cloud.running > 0 && overview.cloud.tabs.length === 1} onShare={null} onCloseTab={closeTab} /> : <p className="text-caption text-muted-foreground">No open tabs.</p>}
       </BrowserCard>
       {overview.machines.map(machine => <BrowserCard key={machine.machineId} label={`Headless browser on ${machineLabel(machine.machineId)}`} icon={<Server01 width={18} height={18} />} title={`Headless browser on ${machineLabel(machine.machineId)}`} meta="Headless · on this machine" badges={null} action={machine.groupId ? <RevokeButton groupId={machine.groupId} pending={pending} onRevoke={groupId => revoke(groupId, machine.machineId)} /> : null}>
         {machine.error ? <p role="alert" className="text-caption text-destructive">{machine.error}</p> : null}
-        {machine.groupId ? <TabTiles {...tiles} groupId={machine.groupId} tabs={machine.tabs} watchLabel={`Headless browser on ${machineLabel(machine.machineId)}`} live={null} acting={() => false} onShare={null} onCloseTab={null} focusInChrome={false} /> : <p className="text-caption text-muted-foreground">No open tabs.</p>}
+        {machine.groupId ? <TabTiles {...tiles} groupId={machine.groupId} tabs={machine.tabs} watchLabel={`Headless browser on ${machineLabel(machine.machineId)}`} browser="machine" acting={() => false} onShare={null} onCloseTab={null} /> : <p className="text-caption text-muted-foreground">No open tabs.</p>}
       </BrowserCard>)}
     </> : null}
     <BrowserCaptures identity={identity} request={request} captures={captures} error={capturesError} onMention={onCompose} />
     {overview ? <RecentRuns runs={overview.runs} machineLabel={machineLabel} /> : null}
     <BrowserShares shares={shares} error={sharesError} pending={pending} onStop={stopShare} />
     <BrowserComments threads={comments} error={commentsError} filter={commentFilter} onFilter={setCommentFilter} actions={threadActions} showTarget={root => commentShowTarget(root, overview, shares)} onShow={showComment} pending={pending} />
-    {commentWatch?.thread.root.anchor ? <BrowserWatchDialog
-      key={commentWatch.thread.root.id} identity={identity} request={request} target={commentWatch.target.target} focusInChrome={commentWatch.target.focusInChrome} takeover={commentWatch.target.takeover}
-      pin={{ n: commentWatch.n, box: commentWatch.thread.root.anchor.box }} onClose={() => setCommentWatch(null)}
-    /> : null}
     {recovery.length ? <section aria-label="Browser recovery" className="flex flex-col gap-2">
       <h3 className="text-body font-medium">Recovery</h3>
       <ul className="flex flex-col divide-y divide-border rounded-xl border border-border bg-surface-1 text-caption">
@@ -388,14 +386,15 @@ function RevokeButton({ groupId, pending, onRevoke }: { groupId: string; pending
 }
 
 /** A group's tabs as tiles. `pending` is the Browser tab's action in progress, if any: one action runs at a time.
- * `watchLabel` names the browser and group in the Watch dialog; `live` opens it live, with Take over where `takeover`
- * (your Chrome's group and the cloud browser's; a machine's headless browser shows screenshots). `acting` says whether
- * an agent acts on a tab now. `onShare` is set for a Chrome's group: its tiles get Share. `onCloseTab` is set where tabs
- * can be closed from here: their tiles get Close tab. `focusInChrome` gives the Watch dialog Focus in Chrome (a
- * connected Chrome's group). */
-function TabTiles({ identity, groupId, tabs, watchLabel, live, acting, request, pending, captures, onShare, onCloseTab, focusInChrome }: { identity: { projectId: string; workspaceId: string }; groupId: string; tabs: readonly Tab[]; watchLabel: string; live: { source: 'chrome' | 'cloud'; takeover: boolean } | null; acting(targetId: string): boolean; request: Request; pending: string | null; captures: CaptureControls; onShare: ShareCreate | null; onCloseTab: ((groupId: string, targetId: string) => void) | null; focusInChrome: boolean }) {
-  const [watching, setWatching] = useState<Tab | null>(null);
+ * `browser` is where the group is, and `watchLabel` names the browser and group, for the viewer a tile opens its tab in:
+ * live on your Chrome and the cloud browser, as a new picture every few seconds on a machine's headless browser.
+ * `acting` says whether an agent acts on a tab now. `onShare` is set for a Chrome's group: its tiles get Share.
+ * `onCloseTab` is set where tabs can be closed from here: their tiles get Close tab. */
+function TabTiles({ groupId, tabs, watchLabel, browser, acting, request, pending, captures, onShare, onCloseTab }: { groupId: string; tabs: readonly Tab[]; watchLabel: string; browser: TabView['browser']; acting(targetId: string): boolean; request: Request; pending: string | null; captures: CaptureControls; onShare: ShareCreate | null; onCloseTab: ((groupId: string, targetId: string) => void) | null }) {
+  const openResource = useContext(ResourceNavigation);
   if (!tabs.length) return <p className="text-caption text-muted-foreground">No open tabs.</p>;
+  const viewOf = (tab: Tab): TabView => ({ kind: 'tab', browser, groupId, targetId: tab.targetId, title: tab.title, url: tab.url, label: watchLabel });
+  const watch = (tab: Tab): void => openResource?.({ view: viewOf(tab), run: tabs.map(viewOf) });
   return <>
     <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2">{tabs.map(tab => {
       const label = tab.title || tab.url;
@@ -405,7 +404,7 @@ function TabTiles({ identity, groupId, tabs, watchLabel, live, acting, request, 
         tab.holder === 'you' ? <Badge key="holder" size="compact" color="gray">You’re in control</Badge> : acting(tab.targetId) ? <Badge key="holder" size="compact" color="blue">Agent acting</Badge> : null,
       ].filter(badge => badge !== null);
       return <li key={tab.targetId} aria-label={`Tab ${label}`} className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-surface-1">
-        <TabPreview groupId={groupId} tab={tab} request={request} badges={badges} onWatch={() => setWatching(tab)} />
+        <TabPreview groupId={groupId} tab={tab} request={request} badges={badges} onWatch={() => watch(tab)} />
         <div className="flex min-w-0 flex-col gap-0.5 px-2.5 py-2">
           <span className="truncate text-caption font-medium" title={tab.title}>{label}</span>
           <span className="truncate font-mono text-[11px] text-muted-foreground" title={tab.url}>{tab.url.replace(/^https?:\/\//u, '')}</span>
@@ -417,18 +416,16 @@ function TabTiles({ identity, groupId, tabs, watchLabel, live, acting, request, 
           {recording ? <Button variant="ghost" size="icon-compact" aria-label={`Stop capturing ${label}`} title="Stop capturing" disabled={pending !== null} loading={pending === `stop:${recording.capture.captureId}`} onClick={() => captures.stop(recording.capture.captureId)}><StopCircle width={14} height={14} /></Button>
             : <Button variant="ghost" size="icon-compact" aria-label={`Capture ${label}`} title="Capture" disabled={pending !== null} loading={pending === `capture:${groupId}:${tab.targetId}`} onClick={() => captures.start(groupId, tab.targetId)}><VideoRecorder width={14} height={14} /></Button>}
           {onShare ? <ShareTab label={label} pending={pending === `share:${groupId}:${tab.targetId}`} busy={pending !== null} onCreate={(options, onCreated) => onShare(groupId, tab.targetId, options, onCreated)} /> : null}
-          <Button variant="ghost" size="icon-compact" aria-label={`Watch ${label}`} title="Watch" onClick={() => setWatching(tab)}><Eye width={14} height={14} /></Button>
+          <Button variant="ghost" size="icon-compact" aria-label={`Watch ${label}`} title="Watch" onClick={() => watch(tab)}><Eye width={14} height={14} /></Button>
           {onCloseTab ? <Button variant="ghost" size="icon-compact" aria-label={`Close tab ${label}`} title="Close tab" disabled={pending !== null} loading={pending === `close:${groupId}:${tab.targetId}`} onClick={() => onCloseTab(groupId, tab.targetId)}><XClose width={14} height={14} /></Button> : null}
         </div>
       </li>;
     })}</ul>
-    {watching ? live ? <BrowserWatchDialog key={watching.targetId} identity={identity} request={request} target={{ source: live.source, groupId, targetId: watching.targetId, title: watching.title, url: watching.url, label: watchLabel }} focusInChrome={focusInChrome} takeover={live.takeover} onClose={() => setWatching(null)} />
-      : <WatchDialog key={watching.targetId} groupId={groupId} tab={watching} watchLabel={watchLabel} request={request} onClose={() => setWatching(null)} /> : null}
   </>;
 }
 
 /** A tab's preview, read when it is shown and every `ms` after; `null` until the first read. */
-function useTabPreview(groupId: string, targetId: string, request: Request, ms: number) {
+export function useTabPreview(groupId: string, targetId: string, request: Request, ms: number) {
   const [preview, setPreview] = useState<RuntimeBrowserPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const read = useCallback(async (signal?: AbortSignal) => {
@@ -443,13 +440,13 @@ function useTabPreview(groupId: string, targetId: string, request: Request, ms: 
 }
 
 /** How long ago a preview was taken, ticking every second. */
-function PreviewAge({ capturedAt }: { capturedAt: string }) {
+export function PreviewAge({ capturedAt }: { capturedAt: string }) {
   const now = useNow(1000);
   return <span className="absolute bottom-1 right-1.5 rounded bg-black/60 px-1 text-[10px] tabular-nums text-white">{age(now - Date.parse(capturedAt))}</span>;
 }
 
 /** A tile's preview, flush at its top; the reason replaces it when there is no image. `badges` (recording, who holds
- * the tab) sit at its bottom left. Opens the Watch dialog. */
+ * the tab) sit at its bottom left. Opens the tab in the viewer. */
 function TabPreview({ groupId, tab, request, badges, onWatch }: { groupId: string; tab: Tab; request: Request; badges: readonly ReactNode[]; onWatch(): void }) {
   const { preview, error } = useTabPreview(groupId, tab.targetId, request, BROWSER_REFRESH_MS);
   const image = preview?.image;
@@ -459,25 +456,6 @@ function TabPreview({ groupId, tab, request, badges, onWatch }: { groupId: strin
     {badges.length ? <span className="absolute bottom-1 left-1.5 flex flex-wrap gap-1">{badges}</span> : null}
     {image && preview ? <PreviewAge capturedAt={preview.capturedAt} /> : null}
   </button>;
-}
-
-/** Watching a tab of a machine's headless browser: its preview large, read every few seconds while the dialog is open
- * (your Chrome's and the cloud browser's tabs are watched live, `BrowserWatchDialog`). */
-function WatchDialog({ groupId, tab, watchLabel, request, onClose }: { groupId: string; tab: Tab; watchLabel: string; request: Request; onClose(): void }) {
-  const { preview, error } = useTabPreview(groupId, tab.targetId, request, WATCH_REFRESH_MS);
-  const image = preview?.image;
-  const title = tab.title || tab.url;
-  return <Dialog open onOpenChange={open => { if (!open) onClose(); }}><DialogContent size="lg">
-    <DialogHeader><DialogTitle>{title}</DialogTitle><DialogDescription>{watchLabel} · a new screenshot every few seconds</DialogDescription></DialogHeader>
-    <div className="relative flex aspect-[16/10] items-center justify-center overflow-hidden rounded-lg border border-border bg-surface-2">
-      {image ? <img className="h-full w-full object-contain object-top" src={`data:${image.mediaType};base64,${image.data}`} alt={`Live view of ${title}`} />
-        : <p className="p-4 text-center text-caption text-muted-foreground">{error ?? preview?.reason ?? 'Loading preview…'}</p>}
-      {image && preview ? <PreviewAge capturedAt={preview.capturedAt} /> : null}
-    </div>
-    <DialogFooter>
-      <Button variant="primary" onClick={onClose}>Done</Button>
-    </DialogFooter>
-  </DialogContent></Dialog>;
 }
 
 /** The workspace's browser runs, newest first: when each began, where it ran and what it did, a failure or refusal in

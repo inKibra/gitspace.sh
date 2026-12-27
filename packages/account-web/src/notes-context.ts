@@ -24,6 +24,8 @@ export interface WorkspaceNotesValue {
   lead: boolean;
   archived: boolean;
   nameOf(principalId: string): string;
+  /** The viewer's own name, which `nameOf` gives as You; null while it isn't known. */
+  myName: string | null;
   /** The note is on a turn of the comment window (since the last message from a person), or on no turn: the strip's. */
   current(note: WorkspaceNote): boolean;
   /** The notes the viewer included, in the order they included them. */

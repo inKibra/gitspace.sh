@@ -1,6 +1,7 @@
 import { SCRIPT_APPROVAL_PAGE, scriptApprovalPage } from '@gitspace/protocol/approved-scripts';
 import { SLACK_LINK_PARAM } from '@gitspace/protocol/slack';
 import { z } from 'zod';
+import { SHOW_PARAM, showParam } from './viewer/live-view.js';
 
 const PRODUCT_ROUTES = ['agent', 'board', 'projects', 'people', 'machines', 'browsers', 'usage', 'automations', 'monitoring', 'settings'] as const;
 export type ProductRoute = (typeof PRODUCT_ROUTES)[number];
@@ -457,8 +458,9 @@ export function leaveProjectSettings(projectId: string): void {
   returnFromSettings(shown === null || shown === projectId ? held : null, inspectionUrl(projectId, null));
 }
 
-/** What a link into one workspace asks to see there: a message, a question's card, an Inspector panel, a capture. */
-const WORKSPACE_LINK_PARAMS = ['entry', 'question', 'panel', 'capture'];
+/** What a link into one workspace asks to see there: a message, a question's card, a note, an Inspector panel, a capture,
+ * or one thing alone in a window of its own. */
+const WORKSPACE_LINK_PARAMS = ['entry', 'question', 'note', 'panel', 'capture', SHOW_PARAM];
 
 /** `url` asking nothing in particular of the workspace it opens. */
 export function withoutWorkspaceLink(url: URL): URL {
@@ -466,18 +468,34 @@ export function withoutWorkspaceLink(url: URL): URL {
   return url;
 }
 
-/** The address of a project's agent view: one of its workspaces, or the project agent's when `workspaceId` is null. */
-function inspectionUrl(projectId: string, workspaceId: string | null): URL {
+/** The address of a project's agent view: one of its workspaces, or the project agent's when `workspaceId` is null; with
+ * `route` `board`, beside the board. */
+function inspectionUrl(projectId: string, workspaceId: string | null, route: 'agent' | 'board' = 'agent'): URL {
   const url = withoutWorkspaceLink(new URL(window.location.href));
   url.searchParams.set('project', projectId);
   if (workspaceId) url.searchParams.set('workspace', workspaceId);
   else url.searchParams.delete('workspace');
-  return setProductRoute(url, 'agent');
+  return setProductRoute(url, route);
 }
 
 /** Shows a project's agent view: one of its workspaces, or the project agent's when `workspaceId` is null. */
 export function selectInspection(projectId: string, workspaceId: string | null): void {
   navigateProductUrl(inspectionUrl(projectId, workspaceId));
+}
+
+/** The address of a window that shows one thing of a workspace and nothing else. The project page's space is its own. */
+export function viewWindowUrl(projectId: string, spaceId: string, shown: Parameters<typeof showParam>[0]): URL {
+  const url = inspectionUrl(projectId, spaceId === projectId ? null : spaceId);
+  url.searchParams.set(SHOW_PARAM, showParam(shown));
+  return url;
+}
+
+/** The address of a note in a workspace: what it is on opens there, with the note and what was answered beside it. On the
+ * board, the workspace opens beside it. */
+export function workspaceNoteUrl(projectId: string, spaceId: string, noteId: string): URL {
+  const url = inspectionUrl(projectId, spaceId === projectId ? null : spaceId, productRouteFromLocation(window.location) === 'board' ? 'board' : 'agent');
+  url.searchParams.set('note', noteId);
+  return url;
 }
 
 /** `href` as an address this page opens in place: a project or one of its workspaces in this account, the board, Settings

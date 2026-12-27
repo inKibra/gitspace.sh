@@ -89,6 +89,7 @@ export function LiveNotesProvider({ projectId, workspaceId, archived, windowStar
       posting: role?.allowed.has('chatter.post') ?? true,
       lead: role?.allowed.has('notes.delete') ?? false,
       nameOf: handle.nameOf,
+      myName: handle.viewerName,
       current: (note) => note.turn === null || inCommentWindow(note.turn.turnId, windowStart),
       included,
       add: async (text, anchor) => { await changed(rpcClient.workspace.notes.add({ workspaceId, text, ...(anchor ? { anchor } : {}) })); },

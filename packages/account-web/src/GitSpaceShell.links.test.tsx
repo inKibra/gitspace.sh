@@ -3,10 +3,13 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { planQuestions } from '@gitspace/blocks';
+import type { WorkspaceNote } from '@gitspace/protocol/rpc-contract';
+import type { CommentAnchor } from '@gitspace/protocol-runtime/comments';
 import type { RuntimeQuestion } from '@gitspace/protocol-runtime';
 import { verticalSliceFixture } from './App.js';
 import { GitSpaceShell, type GitSpaceShellProps } from './GitSpaceShell.js';
 import { QuestionCardsContext, type QuestionCards } from './QuestionCards.js';
+import { WorkspaceNotes, type WorkspaceNotesValue } from './notes-context.js';
 import type { TranscriptHistory } from './useTranscriptHistory.js';
 
 const plan: RuntimeQuestion = { id: 'question:task-2', conversationId: 'main', kind: 'approval', prompt: '## Loyalty stamps\n\nOne stamp per paid order.', choices: ['Approve', 'Reject'], answer: null };
@@ -34,7 +37,7 @@ afterEach(async () => {
 /** The workspace opened from `link`, its main conversation's cards answering `questions`. */
 async function open(link: string, questions: RuntimeQuestion[], props: Partial<GitSpaceShellProps>): Promise<void> {
   window.history.replaceState(null, '', link);
-  const cards: QuestionCards = { questions, watch: () => null, request: rejects, answer: rejects };
+  const cards: QuestionCards = { questions, request: rejects, answer: rejects };
   await act(async () => root.render(<QuestionCardsContext.Provider value={cards}><GitSpaceShell {...verticalSliceFixture} {...props} /></QuestionCardsContext.Provider>));
 }
 
@@ -74,6 +77,22 @@ it('a link naming the Environment panel opens the Inspector on it', async () => 
   await open('/?project=project&workspace=workspace&panel=environment', [], { renderInspector });
   expect(renderInspector).toHaveBeenCalled();
   expect(renderInspector.mock.calls.at(-1)?.[1]).toBe('environment');
+});
+
+it('a link naming a note on a picture opens the picture at the note, once the notes are read', async () => {
+  const anchor: CommentAnchor = { document: { kind: 'drive', path: 'drive://workspace/poster.jpg', hash: 'sha256:1' }, target: { kind: 'area', block: 'drive', area: { x: 0.5, y: 0.5, w: 0, h: 0 } }, quote: 'poster.jpg' };
+  const note: WorkspaceNote = { noteId: 'note-1', author: 'mina', via: null, text: 'Larger date', turn: null, anchor, createdAt: '2026-12-27T10:00:00.000Z', editedAt: null, state: 'sent', decidedBy: 'maya', decidedAt: null, includedText: null, replies: [] };
+  const notes = (all: readonly WorkspaceNote[]): WorkspaceNotesValue => ({
+    notes: all, me: 'mina', holders: ['maya'], holding: false, writing: true, posting: true, lead: false, archived: false, nameOf: (id) => id, myName: 'Mina', current: () => false, included: [],
+    add: rejects, edit: rejects, remove: rejects, reply: rejects, dismiss: rejects, include: rejects, takeBack: rejects, setIncludedText: () => undefined, flushEdits: rejects,
+  });
+  const renderInspector = vi.fn<NonNullable<GitSpaceShellProps['renderInspector']>>(() => <p>Inspector</p>);
+  window.history.replaceState(null, '', '/?project=project&workspace=workspace&note=note-1');
+  const show = (all: readonly WorkspaceNote[]) => act(async () => root.render(<WorkspaceNotes.Provider value={notes(all)}><GitSpaceShell {...verticalSliceFixture} renderInspector={renderInspector} /></WorkspaceNotes.Provider>));
+  await show([]);
+  expect(renderInspector).not.toHaveBeenCalled();
+  await show([note]);
+  expect(renderInspector.mock.calls.at(-1)?.[5]).toMatchObject({ anchor, serial: 1 });
 });
 
 it('a link naming a transcript entry (?entry=<ordinal>) jumps the transcript directly to that message', async () => {

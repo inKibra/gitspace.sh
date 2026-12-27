@@ -15,13 +15,16 @@ interface ResourceTransport extends DriveArtifactTransport {
   readBrowserArtifact?(input: { machineId: string; artifactId: string; offset: number; limit: number }, signal?: AbortSignal): Promise<RuntimeBrowserArtifactPage>;
 }
 
-/** A drive file for the inspector. Images, audio and video play from a file URL (byte ranges, the browser's cache), so
- * no bytes pass through the page; a file over the text preview limit only downloads; anything else is read in. */
+/** Files read from their URL as they are needed, in ranges, through the browser's cache, so no bytes pass through the
+ * page: images, sound, video, and a PDF, whose pages are fetched as they are scrolled to. */
+const BY_URL = /^(?:(?:image|audio|video)\/(?!svg\+xml)|application\/pdf$)/u;
+
+/** A drive file for the inspector: one read by its URL, or read in. A text over the preview limit only downloads. */
 export async function loadDriveArtifact(transport: DriveArtifactTransport, input: ArtifactInput, url: string, signal?: AbortSignal): Promise<InspectorArtifactContent> {
   const file = await transport.artifactFile(input, { signal });
   const { mediaType } = file;
-  if (mediaType && /^(image|audio|video)\//u.test(mediaType) && mediaType !== 'image/svg+xml') return { url, source: null, mediaType, previewUrl: file.url, downloadUrl: file.downloadUrl };
-  if (file.size > RESOURCE_TEXT_PREVIEW_BYTES && mediaType !== 'application/pdf') return { url, source: null, mediaType, previewUrl: file.url, downloadUrl: file.downloadUrl, oversized: true };
+  if (mediaType && BY_URL.test(mediaType)) return { url, source: null, mediaType, previewUrl: file.url, downloadUrl: file.downloadUrl };
+  if (file.size > RESOURCE_TEXT_PREVIEW_BYTES) return { url, source: null, mediaType, previewUrl: file.url, downloadUrl: file.downloadUrl, oversized: true };
   return { ...await loadInspectorContent(transport.readArtifact(input, { signal }), url, signal), downloadUrl: file.downloadUrl };
 }
 

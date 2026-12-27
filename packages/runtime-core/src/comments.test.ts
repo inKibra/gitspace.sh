@@ -36,6 +36,7 @@ function replyTo(messages: readonly unknown[]): string {
 async function open(storage = new MemoryStorage()) {
   const requests: unknown[][] = [];
   const reports: unknown[] = [];
+  const answered: string[][] = [];
   const models = Object.assign(createModels(), { getModel: () => model, streamSimple(_model: Model<Api>, request: { messages: unknown[] }) {
     const reply: AssistantMessage = { role: 'assistant', content: [{ type: 'text', text: replyTo(request.messages) }], api: model.api, provider: model.provider, model: model.id, stopReason: 'stop', timestamp: Date.now(), usage };
     const stream = createAssistantMessageEventStream();
@@ -48,7 +49,7 @@ async function open(storage = new MemoryStorage()) {
     tools: { images: { store: async image => image, load: async image => image }, invoke: unused, prepareBrowser: unused, takeoverTab: unused, lifecycleApproval: async () => null, instructions: async () => '', preflight: async () => {}, results: { put: unused, text: unused } },
     operations: { execute: unused, reconcile: async () => null, cancel: unused, jobScope: () => ({ projectId: 'project', workspaceId: 'workspace' }), controlJob: unused, observeProcess: unused, stopProcess: unused, wakeAt: async () => {} },
     retainedRules: { loadRules: async () => [] }, editTool: () => 'edit',
-    onReport: error => { reports.push(error); }, admitInference: async () => ({ provider: 'test', modelId: model.id }), bindInferenceConversation: async () => {},
+    onReport: error => { reports.push(error); }, onAnswered: comments => { answered.push([...comments]); }, admitInference: async () => ({ provider: 'test', modelId: model.id }), bindInferenceConversation: async () => {},
     refuseRequest: unused, unfinished: { begin: () => 0, end: () => {} },
   });
   const controls = createSessionControls({ ...runtime, admitInference: async () => ({ provider: 'test', modelId: model.id }), reload: async () => {}, catalog: async () => ({ models: [], roles: [] }),
@@ -90,7 +91,7 @@ async function open(storage = new MemoryStorage()) {
     } finally { observation.detach(); }
   }
   const staged = async () => (await runtime.harness.snapshot(StagedCommentsDoc, context))?.items ?? [];
-  return { ...runtime, storage, controls, requests, reports, conversationId, send, newestTurn, newestReply, replyRow, settled, staged };
+  return { ...runtime, storage, controls, requests, reports, answered, conversationId, send, newestTurn, newestReply, replyRow, settled, staged };
 }
 
 function anchorOn(conversationId: string, turnId: string, row: string): CommentAnchor {
@@ -124,13 +125,13 @@ test('a send carries its staged comments as data, the agent\'s Reply links to it
     const reply = await f.newestReply();
     const row = piMessageRowId(f.conversationId, Number(first.split(':turn:')[1]) / PI_ENTRY_ORDINALS, reply, 0, 0);
     const anchor = anchorOn(f.conversationId, first, row);
-    await f.controls.execute(f.conversationId, { type: 'stageComment', anchor, note: 'Why not D1?' });
+    await f.controls.execute(f.conversationId, { type: 'stageComment', anchor, note: 'Why not D1?', by: 'Maya' });
     const [comment] = await f.staged();
     if (!comment) throw new Error('Nothing staged');
     const second = await f.send('Thanks.', [comment.id]);
     const request = lastText(f.requests.at(-1) ?? []);
-    expect(request).toContain('Thanks.\n\nComment on “Use KV.”: Why not D1?\n~~~json');
-    expect(messageComments(request)).toEqual([{ id: comment.id, note: 'Why not D1?', anchor }]);
+    expect(request).toContain('Thanks.\n\nComment on “Use KV.”, from Maya: Why not D1?\n~~~json');
+    expect(messageComments(request)).toEqual([{ id: comment.id, note: 'Why not D1?', by: 'Maya', anchor }]);
     expect(await f.staged()).toEqual([]);
     // A person's new message closes the window the commented turn was in: it takes no new comments.
     await expect(f.controls.execute(f.conversationId, { type: 'stageComment', anchor, note: 'One more' })).rejects.toThrow('Comments go on what the agent wrote since the last message');
@@ -145,6 +146,8 @@ test('a send carries its staged comments as data, the agent\'s Reply links to it
     await rebuildCommentLookup(f.harness, f.storage);
     const rebuilt = await f.harness.snapshot(CommentLookupDoc, context);
     expect({ comments: rebuilt?.comments, replies: rebuilt?.replies }).toEqual({ comments: lookup?.comments, replies: lookup?.replies });
+    // The host hears which comments are answered.
+    expect(f.answered.at(-1)).toEqual([comment.id]);
     expect(f.reports).toEqual([]);
   } finally { await f.harness.close(context); }
 });

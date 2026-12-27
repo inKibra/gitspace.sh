@@ -219,7 +219,7 @@ Today:
   `workspaceStatusColor` (`GitSpaceShell.tsx`) also makes rows orange when the holder is unknown or the status is
   stale, so today Needs you includes "status not confirmed" rows.
 
-**The Board** (`account-web/src/board/`, SIMPLIFICATION 339 and 660). The Inbox is not a page of its own: it is the
+**The Board** (`account-web/src/board/`, SIMPLIFICATION 339 and 669). The Inbox is not a page of its own: it is the
 Board's first view, **Waits for you**, a list beside the open workspace. A workspace is one row (`waits.ts`), with one
 line that says why it is there, and is dealt with in the workspace; rows about no single workspace (`inbox/rows.tsx`)
 are acted on in the list, with Undo. **All work** is the sidebar's groups as columns. `/board` is the list;
@@ -424,7 +424,7 @@ row. Archived projects' rows are hidden, as the sidebar hides their counts (SIMP
 
 ## 7. The Today strip
 
-Built with the first Board (decision 10 a) and removed (SIMPLIFICATION 660): its numbers led nowhere, and what waits is
+Built with the first Board (decision 10 a) and removed (SIMPLIFICATION 669): its numbers led nowhere, and what waits is
 listed instead.
 
 ## 8. Ghosts and Chatter
@@ -607,7 +607,7 @@ the QA flood SIMPLIFICATION 43 cleaned up.
 waits on a feature not built. Resolve in the alert's own tool waits for a per-provider integration. Until then
 Acknowledge and Resolve are GitSpace's state only, and the row says so.
 
-**10. The Today strip.** Built as a, then removed: c (SIMPLIFICATION 660).
+**10. The Today strip.** Built as a, then removed: c (SIMPLIFICATION 669).
 - a. Only tiles from existing data and the Inbox's counts: agents working, waiting, approvals, problems, machines,
   project health.
 - b. Also spend today against a budget (a per-account daily usage roll-up and a budget setting), and calls and turns

@@ -3,7 +3,7 @@
 // accepts (inspector.requirement.setAcceptance); the row then says who accepted it and when, and unticking reopens it.
 // Its Markdown form is `requirementMarkdown`.
 import { Badge, Button, useShape } from '@gitspace/ui';
-import type { ChangeGuideView, EvidenceReference, GoalRequirement, RequirementStatus } from '@gitspace/protocol';
+import type { ChangeGuideView, GoalRequirement, RequirementStatus } from '@gitspace/protocol';
 import { BookOpen01, Check } from '@untitledui/icons';
 import { useState, type ReactElement } from 'react';
 import { CommentEntity, EntityThreads } from '../comments/CommentLayer.js';
@@ -11,7 +11,7 @@ import { entityQuote } from '../comments/document-notes.js';
 import { GitSpaceMarkdown } from '../GitSpaceMarkdown.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
 import { formatDate } from '../inspector/inspector-shared.js';
-import { EvidenceList, personLabel } from './Evidence.js';
+import { EvidenceList, personLabel, type OpenEvidence } from './Evidence.js';
 
 const STATUS_COLOR: Record<RequirementStatus, 'green' | 'amber' | 'gray'> = { accepted: 'green', review: 'amber', missing: 'gray' };
 const STATUS_LABEL: Record<RequirementStatus, string> = { accepted: 'accepted', review: 'evidence to check', missing: 'no evidence' };
@@ -21,7 +21,7 @@ const STATUS_LABEL: Record<RequirementStatus, string> = { accepted: 'accepted', 
 export function RequirementBlock({ requirement, sections, viewerId, pending, onSetAcceptance, onOpenEvidence, onOpenGuideSection }: {
   requirement: GoalRequirement; sections: readonly { id: string; number: number }[]; viewerId: string; pending: boolean;
   onSetAcceptance?(accepted: boolean): void;
-  onOpenEvidence(reference: EvidenceReference): void; onOpenGuideSection(sectionId: string): void;
+  onOpenEvidence: OpenEvidence; onOpenGuideSection(sectionId: string): void;
 }): ReactElement {
   const checked = requirement.status === 'accepted';
   const disabled = !onSetAcceptance || pending || (!checked && requirement.status === 'missing');
@@ -55,7 +55,7 @@ export function RequirementBlock({ requirement, sections, viewerId, pending, onS
 export function RequirementsSection({ requirements, guide, viewerId, onSetAcceptance, onOpenEvidence, onOpenGuideSection }: {
   requirements: readonly GoalRequirement[]; guide: ChangeGuideView | null; viewerId: string;
   onSetAcceptance?(requirementId: string, accepted: boolean): Promise<void>;
-  onOpenEvidence(reference: EvidenceReference): void; onOpenGuideSection(sectionId: string): void;
+  onOpenEvidence: OpenEvidence; onOpenGuideSection(sectionId: string): void;
 }): ReactElement {
   const shape = useShape();
   const [pending, setPending] = useState<string | null>(null);

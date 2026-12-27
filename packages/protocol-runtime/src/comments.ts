@@ -76,8 +76,8 @@ export type CommentTarget = z.infer<typeof CommentTargetSchema>;
 
 export const CommentNoteSchema = z.string().trim().min(1).max(COMMENT_NOTE_MAX);
 
-/** A comment as a message carries it. `by`: the name of who wrote it, when that isn't the message's sender (somebody's
- * note that a holder sent on). */
+/** A comment as a message carries it. `by`: the name of who wrote it, a holder or somebody whose note a holder sent on;
+ * absent on one made before comments kept it. */
 export const SentCommentSchema = z.object({ id: CommentIdSchema, anchor: CommentAnchorSchema, note: CommentNoteSchema, by: z.string().trim().min(1).max(200).optional() }).strict();
 export type SentComment = z.infer<typeof SentCommentSchema>;
 
@@ -133,23 +133,40 @@ export function commentExcerpt(value: string, max: number): string {
 const COMMENT_DATA = /^Comment on [^\n]*\n~~~json\n([\s\S]*?)\n~~~$/gmu;
 const CommentDataSchema = z.object({ comment: SentCommentSchema });
 
+/** A moment of a recording as people read it: "0:34". */
+export function momentLabel(seconds: number): string {
+  return `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+}
+
 /** An area's place as a comment's line says it: "on page 2, at 29% across and 16% down", "from 10% across and 20% down to
- * 40% across and 50% down". */
+ * 40% across and 50% down"; '' for the whole of a picture. */
 function areaPlace({ area, page, seconds }: Extract<CommentTarget, { kind: 'area' }>): string {
   const corner = (x: number, y: number): string => `${Math.round(x * 100)}% across and ${Math.round(y * 100)}% down`;
+  const whole = area.w === 1 && area.h === 1;
   return [
     ...(page === undefined ? [] : [`on page ${page}`]),
-    ...(seconds === undefined ? [] : [`at ${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`]),
-    area.w === 0 && area.h === 0 ? `at ${corner(area.x, area.y)}` : `from ${corner(area.x, area.y)} to ${corner(area.x + area.w, area.y + area.h)}`,
-  ].join(', ');
+    ...(seconds === undefined ? [] : [`at ${momentLabel(seconds)}`]),
+    ...(whole ? [] : [area.w === 0 && area.h === 0 ? `at ${corner(area.x, area.y)}` : `from ${corner(area.x, area.y)} to ${corner(area.x + area.w, area.y + area.h)}`]),
+  ].map((place) => `, ${place}`).join('');
+}
+
+/** Where in a drive file a comment is, as its line says it after the file; '' where the quote says enough. */
+function filePlace(target: CommentTarget): string {
+  switch (target.kind) {
+    case 'area': return areaPlace(target);
+    case 'time': return `, at ${momentLabel(target.seconds)}`;
+    case 'item': return `, ${target.label}`;
+    case 'lines': return target.start === target.end ? `, line ${target.start}` : `, lines ${target.start} to ${target.end}`;
+    default: return '';
+  }
 }
 
 /** The message a send delivers with staged comments: the person's text, then each comment's line and data. A drive
- * file's comment line names the file, an area's says where it is, and one from somebody else says from whom. */
+ * file's comment line names the file and the place in it, and one from somebody else says from whom. */
 export function commentsMessage(text: string, comments: readonly SentComment[]): string {
   const lines = comments.map(({ id, note, by, anchor }) => {
     const { document, target, quote } = anchor;
-    const where = `${document.kind === 'drive' ? ` in ${document.path}` : ''}${target.kind === 'area' ? `, ${areaPlace(target)}` : ''}${by === undefined ? '' : `, from ${commentExcerpt(by, 80)}`}`;
+    const where = `${document.kind === 'drive' ? ` in ${document.path}${filePlace(target)}` : ''}${by === undefined ? '' : `, from ${commentExcerpt(by, 80)}`}`;
     return `Comment on “${commentExcerpt(quote, 80)}”${where}: ${commentExcerpt(note, 160)}\n~~~json\n${JSON.stringify({ comment: { id, note, ...(by === undefined ? {} : { by }), anchor } }, null, 2)}\n~~~`;
   });
   return [text.trim(), lines.join('\n')].filter(Boolean).join('\n\n');
@@ -162,11 +179,23 @@ export const MESSAGE_NOTES_MAX = 50;
 export const IncludedNoteSchema = z.object({ noteId: z.string().min(1).max(128), text: CommentNoteSchema }).strict();
 export type IncludedNote = z.infer<typeof IncludedNoteSchema>;
 
-/** The message a send delivers with included notes: the person's text, then each note's line, "Note from <writer>"
- * and the quote it was left on, followed by the text the holder sends for it. */
-export function notesMessage(text: string, notes: readonly { writer: string; quote: string | null; text: string }[]): string {
-  const lines = notes.map((note) => `Note from ${note.writer}${note.quote ? ` on “${commentExcerpt(note.quote, 80)}”` : ''}:\n${note.text.trim()}`);
-  return [text.trim(), ...lines].filter(Boolean).join('\n\n');
+/** The comment a note on a drive file becomes when a holder sends it on: the agent answers it as any other, and the
+ * answer is found from the note. */
+export function noteCommentId(noteId: string): string {
+  return `cm-${noteId.replace(/^note-/u, '').replaceAll('-', '').slice(0, 12)}`;
+}
+
+/** The message a send delivers with included notes, each with the text the holder sends for it: the person's text, then
+ * each note's line, "Note from <writer>" and the quote it was left on; then those on drive files, as comments from their
+ * writers. */
+export function notesMessage(text: string, notes: readonly { noteId: string; writer: string; anchor: CommentAnchor | null; text: string }[]): string {
+  const lines: string[] = [];
+  const onFiles: SentComment[] = [];
+  for (const note of notes) {
+    if (note.anchor?.document.kind === 'drive') onFiles.push({ id: noteCommentId(note.noteId), anchor: note.anchor, note: note.text.trim(), by: note.writer.slice(0, 200) });
+    else lines.push(`Note from ${note.writer}${note.anchor?.quote ? ` on “${commentExcerpt(note.anchor.quote, 80)}”` : ''}:\n${note.text.trim()}`);
+  }
+  return commentsMessage([text.trim(), ...lines].filter(Boolean).join('\n\n'), onFiles);
 }
 
 /** An answer as people read it: a plan approval's decision and note, an ask's chosen options and written text. */
