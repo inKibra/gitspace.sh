@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
-import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RuntimeAttachmentSchema } from '@gitspace/protocol-runtime';
@@ -82,7 +82,9 @@ test('SSH takes git’s own requests and nothing else', () => {
     ['git@git.crumbco.example', 'id'],
     ['git@git.crumbco.example'],
     ['git@git.crumbco.example', "git-upload-pack 'shop/menu.git'; id"],
-    ['git@git.crumbco.example', "git-upload-pack 'shop/$(id).git'"],
+    ['git@git.crumbco.example', "git-upload-pack 'shop/menu.git' 'ledger.git'"],
+    ['git@git.crumbco.example', "git-upload-pack 'shop/menu.git\nid'"],
+    ['git@git.crumbco.example', 'git-upload-pack "shop/$(id).git"'],
     ['-oProxyCommand=id', "git-upload-pack 'shop/menu.git'"],
   ];
   expect(refused.map(args => sshRequest(args))).toEqual(refused.map(() => null));
@@ -108,4 +110,31 @@ test('SSH serves a workspace’s own address as it is written: the user, host, p
   expect(serves('git@github.com:crumbco/menu.git', 'git@github.com', "git-upload-pack '/CrumbCo/menu'")).toBe(true);
   expect(serves('git@github.com:crumbco/menu.git', 'git@github.com', "git-upload-pack 'crumbco/ledger.git'")).toBe(false);
   expect(serves('/srv/menu.git', 'git@git.crumbco.example', "git-upload-pack 'srv/menu.git'")).toBe(false);
+  // What a shell would run is a name inside git's quotes, and no repository of this workspace's.
+  expect(serves('git@git.crumbco.example:shop/menu.git', 'git@git.crumbco.example', "git-upload-pack 'shop/$(id).git'")).toBe(false);
+});
+
+// Asked of git itself: what it tells `ssh` for each kind of address people write.
+test.each([
+  'git@git.crumbco.example:shop/menu.git', 'git.crumbco.example:menu.git', 'mina@git.crumbco.example:/srv/menu.git', 'git@git.crumbco.example:v3/Crumb Co/menu', 'git@git.crumbco.example:shop/menu.git/',
+  'git@git.crumbco.example:brød/menü.git', 'git@git.crumbco.example:パン/menu.git', "git@git.crumbco.example:mina's/menu.git", 'git@git.crumbco.example:new!/menu.git', 'git@git.crumbco.example:a,b(c)=d&e/menu.git', 'git@git.crumbco.example:100%/menu.git',
+  'ssh://git@git.crumbco.example/shop/menu.git', 'ssh://git@git.crumbco.example:2222/shop/menu.git', 'ssh://git@git.crumbco.example:22/shop/menu.git', 'ssh://git@GIT.CrumbCo.example/shop/menu.git', 'ssh://mina@git.crumbco.example/~mina/menu.git', 'ssh://git@git.crumbco.example//srv/menu.git',
+  'ssh://git@git.crumbco.example/v3/Crumb%20Co/Shop%20Front/menu', 'ssh://git@git.crumbco.example/br%C3%B8d/men%C3%BC.git', 'ssh://git@git.crumbco.example/brød/menü.git', 'ssh://git@git.crumbco.example/a%2Bb/[x]/menu.git', 'ssh://mina%40crumbco.example@git.crumbco.example/shop/menu.git',
+  'git+ssh://git@git.crumbco.example/shop/menu.git', 'ssh+git://git@git.crumbco.example/shop/menu.git', 'ssh://git@[fd00::1]:2222/shop/menu.git', 'git@[fd00::1]:shop/menu.git', '[git@git.crumbco.example:2222]:shop/menu.git',
+])('git reads and pushes %s with the machine’s SSH, and nobody else’s address does', async address => {
+  const root = await mkdtemp(join(tmpdir(), 'gitspace-gateway-'));
+  roots.push(root);
+  const ssh = join(root, 'ssh'), asked = join(root, 'asked');
+  await writeFile(ssh, `#!/bin/sh\nprintf '%s\\0' "$@" > '${asked}'\nexit 1\n`, { mode: 0o755 });
+  const env = { ...Bun.env, GIT_SSH: ssh, GIT_SSH_VARIANT: 'ssh', GIT_AUTHOR_NAME: 'Maya', GIT_AUTHOR_EMAIL: 'maya@crumbco.example', GIT_COMMITTER_NAME: 'Maya', GIT_COMMITTER_EMAIL: 'maya@crumbco.example' };
+  const git = (...args: string[]) => Bun.spawnSync(['git', ...args], { cwd: root, env, stdout: 'ignore', stderr: 'ignore' });
+  git('init', '--quiet');
+  git('commit', '--quiet', '--allow-empty', '-m', 'Menu');
+  for (const use of [['ls-remote', address], ['push', address, 'HEAD:refs/heads/menu']]) {
+    git(...use);
+    const request = sshRequest((await readFile(asked, 'utf8')).split('\0').slice(0, -1));
+    expect(request && sshServes(address, request)).toBe(true);
+    expect(request && sshServes(address.replace(/menu|menü|men%C3%BC/u, 'ledger'), request)).toBe(false);
+    await rm(asked);
+  }
 });

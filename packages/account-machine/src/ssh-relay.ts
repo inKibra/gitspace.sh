@@ -62,31 +62,55 @@ export function sshRequest(args: readonly string[]): SshRequest | null {
     break;
   }
   const [host, ...words] = rest;
-  if (!host || !/^(?:\w[\w.-]*@)?\w[\w.-]*$/u.test(host)) return null;
+  // A user may hold an `@` of its own; a host is a name or an IPv6 address.
+  if (!host || !/^(?:\w[\w.@+-]*@)?(?:\w[\w.-]*|[\da-f]*:[\da-f:.]+)$/iu.test(host)) return null;
   const command = words.join(' ');
-  const stored = /^git[ -](?:upload-pack|receive-pack) '([\w./~@+ -]+)'$/u.exec(command)?.[1], lfs = /^git-lfs-authenticate '?([\w./~@+-]+)'? (?:download|upload)$/u.exec(command)?.[1];
-  const path = stored ?? lfs;
-  return path === undefined ? null : { host, port, command, path, lfs: stored === undefined };
+  const stored = /^git[ -](?:upload-pack|receive-pack) (.+)$/u.exec(command)?.[1], lfs = /^git-lfs-authenticate (.+) (?:download|upload)$/u.exec(command)?.[1];
+  const word = stored ?? lfs;
+  const path = word === undefined ? null : quotedWord(word) ?? (lfs === undefined ? null : /^[\w./~@+-]+$/u.exec(word)?.[0] ?? null);
+  return path === null ? null : { host, port, command, path, lfs: stored === undefined };
+}
+
+/** What the one word `text` says to a shell, quoted as git quotes a path: whole in `'`, with `'` and `!` outside behind a
+ * backslash. Null for anything else, which could say more than one word. */
+function quotedWord(text: string): string | null {
+  return /^'(?:[^'!\p{Cc}]|'\\['!]')+'$/u.test(text) ? text.slice(1, -1).replace(/'\\(['!])'/gu, '$1') : null;
+}
+
+/** `%` and two digits as git reads them in an address; others stay as they are. */
+function decoded(text: string): string {
+  return text.replace(/(?:%[\da-f]{2})+/giu, part => { try { return decodeURIComponent(part); } catch { return part; } });
+}
+
+/** Where git goes over SSH for the repository address `address`, as `ssh` is told: null for one it doesn't use SSH for,
+ * or no file system. */
+function sshAddress(address: string): { user: string; host: string; port: string; path: string } | null {
+  const url = /^(?:ssh|git\+ssh|ssh\+git):\/\/(?:([^@/]*)@)?(?:\[([^\]/]+)\]|([^:/@]+))(?::(\d*))?(\/.*)$/iu.exec(address);
+  if (url) {
+    const [, user = '', six, name = '', port, path = ''] = url;
+    // Git leaves out the `/` before a home folder's `~`.
+    return { user: decoded(user), host: (six ?? decoded(name)).toLowerCase(), port: port || '22', path: decoded(path).replace(/^\/(?=~)/u, '') };
+  }
+  // `user@host:path`. Brackets hold an IPv6 address, or a user, a name and a port.
+  const boxed = /^\[(?:([^\]@/]+)@)?([^\]:/@]+):(\d+)\]:(.+)$/u.exec(address);
+  if (boxed) return { user: boxed[1] ?? '', host: (boxed[2] ?? '').toLowerCase(), port: boxed[3] ?? '', path: boxed[4] ?? '' };
+  const scp = /^(?:([^/:[\]]+)@)?(?:\[([^\]/]+)\]|([^:/@[\]]+)):(?!\/\/)(.+)$/u.exec(address);
+  return scp ? { user: scp[1] ?? '', host: (scp[2] ?? scp[3] ?? '').toLowerCase(), port: '22', path: scp[4] ?? '' } : null;
 }
 
 /** Whether `asked` is what git asks SSH for when it uses the repository address `address`: the same user, host, port and
  * path, as written. On a server of one's own each names something else. A hosting service that is also reached over
  * HTTPS, and GitHub, has one user for everyone and one repository however its path is written. */
 export function sshServes(address: string, { host, port, path, lfs }: SshRequest): boolean {
-  const scp = /^(?:([\w.-]+)@)?([\w.-]+):(?!\/\/)(.+)$/u.exec(address);
-  const url = scp ? null : URL.parse(address);
-  const web = url?.protocol === 'https:';
-  if (!scp && !web && !['ssh:', 'git+ssh:'].includes(url?.protocol ?? '')) return false;
-  const named = (scp?.[2] ?? url?.hostname ?? '').toLowerCase(), user = scp?.[1] ?? (web ? 'git' : url?.username ?? '');
+  const url = URL.parse(address), web = url?.protocol === 'https:';
+  const own = web ? { user: 'git', host: url?.hostname.toLowerCase() ?? '', port: '22', path: decoded(url?.pathname ?? '') } : sshAddress(address);
   const at = host.lastIndexOf('@');
-  if (host.slice(at + 1).toLowerCase() !== named || host.slice(0, Math.max(at, 0)) !== user || (port ?? '22') !== (web ? '22' : url?.port || '22')) return false;
-  // Git leaves out the `/` before a home folder's `~`.
-  const own = scp?.[3] ?? url?.pathname.replace(/^\/(?=~)/u, '') ?? '', given = url ? encodeURI(path) : path;
-  if (own === given) return true;
+  if (own === null || host.slice(at + 1).toLowerCase() !== own.host || host.slice(0, Math.max(at, 0)) !== own.user || (port ?? '22') !== own.port) return false;
+  if (own.path === path) return true;
   const repository = (written: string) => written.replace(/^\/+/u, '').replace(/\/+$/u, '').replace(/\.git$/u, '');
-  if (named === 'github.com') return repository(own).toLowerCase() === repository(given).toLowerCase();
+  if (own.host === 'github.com') return repository(own.path).toLowerCase() === repository(path).toLowerCase();
   // Git LFS writes a path with or without its first `/`, and only asks for an address and a token.
-  return (web || lfs) && repository(own) === repository(given);
+  return (web || lfs) && repository(own.path) === repository(path);
 }
 
 /** Serves `ssh` on the gateway. `repositories`: the addresses of a workspace's own repositories. `command`: the real
