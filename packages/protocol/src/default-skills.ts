@@ -202,7 +202,7 @@ Look first: what the person said, the project's files, \`tools.machines({ op: 'l
 {"question":"Which machines should I check?","options":[{"value":"connected","label":"The computers connected to GitSpace","description":"Now: oven-controller. State, CPU, memory and disk."},{"value":"servers","label":"Servers with a public address","description":"Tell me the addresses in this chat."},{"value":"sending","label":"Servers nobody can reach from outside","description":"They send their state; I give you what each one runs."}]}
 \`\`\`
 
-- **Computers connected to GitSpace** (Settings › Machines, and the list above): the script reads them with \`await ctx.gitspace.machines()\`, granted by \`gitspace: { machines: 'read' }\`. It needs no address and no secret. Each is \`{ id, label, state, measuredAt, cpu, memory, disk }\`; \`cpu.percent\`, \`memory.percent\` and \`disk.percent\` are the load. The last four are null for one that is offline.
+- **Computers connected to GitSpace** (Settings › Machines, and the list above): the script reads them with \`await ctx.gitspace.machines()\`, granted by \`gitspace: { machines: 'read' }\`. It needs no address and no secret. Each is \`{ id, label, state, measuredAt, cpu, memory, disk }\`; \`cpu.percent\`, \`memory.percent\` and \`disk.percent\` are the load. The last four are null for one that is offline, and now and then for one that is online, until it reports again: say so on the page, and don't take it for trouble.
 - **Servers or sites that answer at a public https address**: \`const page = await ctx.webFetch({ url })\`, granted by \`webFetch: true\` and \`webFetchHosts: ['shop.riverbend.example']\`, which must name every host. \`page.content\` is the text; use \`JSON.parse\` for JSON. It throws when a server doesn't answer or answers with an error: catch that for each server, see "Servers at an address" below. Ask for the addresses if you don't have them; never guess one.
 - **Servers nobody can reach from outside**: they send their state themselves. See "Servers that send" below.
 - **What only you can read** (a repository, a command on a machine, a plugin): write the values yourself with \`tools.space_data({ method: 'write', … })\`. To repeat it, an automation has to wake you, which is the project agent's to propose, and every run is a turn that is paid for. Say so before you do it.
@@ -262,7 +262,7 @@ The page, at \`drive://workspace/apps/machines.html\`; the file's name is the ta
     list.replaceChildren(...(machines ?? []).map((machine) => {
       const row = document.createElement('li'), name = document.createElement('b'), says = document.createElement('span');
       name.textContent = machine.label;
-      says.textContent = machine.state !== 'online' ? machine.state : machine.cpu ? 'CPU ' + machine.cpu.percent + '%, memory ' + machine.memory.percent + '%, disk ' + machine.disk.percent + '%' : 'online';
+      says.textContent = machine.state !== 'online' ? machine.state : machine.cpu ? 'CPU ' + machine.cpu.percent + '%, memory ' + machine.memory.percent + '%, disk ' + machine.disk.percent + '%' : 'online, no report of its load yet';
       row.className = machine.state === 'online' ? '' : 'bad';
       row.append(name, says);
       return row;
