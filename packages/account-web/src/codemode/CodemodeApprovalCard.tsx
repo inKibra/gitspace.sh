@@ -35,6 +35,8 @@ const AutomationCardArgsSchema = z.object({
   reason: z.string().optional(),
   asked: z.string().optional(),
   writesIn: z.string().optional(),
+  /** An automation started the workspace whose agent proposed it, or messaged that agent. */
+  automated: z.boolean().optional(),
   action: z.object({
     kind: z.literal('codemode'),
     code: z.string(),
@@ -121,6 +123,7 @@ export function CodemodeApprovalCard({ question, cards }: { question: RuntimeQue
       <div className="flex min-w-0 flex-col gap-0.5">
         <strong className="text-body font-semibold text-foreground [overflow-wrap:anywhere]">{title}</strong>
         {subtitle ? <span className="text-caption text-muted-foreground [overflow-wrap:anywhere]">{subtitle}</span> : null}
+        {autoData?.automated ? <span className="text-caption text-foreground">An automation started or messages this agent, so what it read may come from outside.</span> : null}
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-1.5">
         {routes.map(route => <Badge key={route} size="compact" color="gray">{route}</Badge>)}

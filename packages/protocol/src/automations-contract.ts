@@ -687,8 +687,9 @@ export const AutomationProposalCodec = wire.object({
   reason: wire.string,
   tested: wire.array(AutomationTestResultCodec),
   proposedAt: wire.date,
-  /** The workspace whose agent proposed it; absent, the project agent did. */
-  by: wire.optional(wire.object({ workspaceId: wire.string, name: wire.string })),
+  /** The workspace whose agent proposed it; absent, the project agent did. `automated`: an automation started that
+   * workspace or messaged its agent, so what the agent read may come from outside. */
+  by: wire.optional(wire.object({ workspaceId: wire.string, name: wire.string, automated: wire.boolean })),
 });
 export type AutomationProposal = InputOf<typeof AutomationProposalCodec>;
 

@@ -345,6 +345,7 @@ test('the project agent manages automations, and a workspace agent asks only for
         [{ method: 'propose', draft: script({ data: { ...own, workspaceId: 'storefront' } }), ...asked }, only],
         [{ method: 'propose', draft: script({ data: own, workspaces: 'wake' }), ...asked }, only],
         [{ method: 'propose', draft: script({ data: own, artifacts: 'read-write' }), ...asked }, only],
+        [{ method: 'propose', draft: script({ data: own, webFetch: true }), ...asked }, 'Name the addresses it fetches from in allow.webFetchHosts'],
         [{ method: 'propose', draft: script({ data: own }), automationId: 'someone-elses', ...asked }, 'may only change automations that use this workspace\'s own values'],
         [{ method: 'disable', automationId: 'someone-elses' }, 'Only the project agent'], [{ method: 'delete', automationId: 'someone-elses' }, 'Only the project agent'],
       ];
@@ -384,9 +385,12 @@ test('a workspace agent proposes a check that writes its own values, and a chang
         return z.object({ id: z.string(), revision: z.number() }).loose().parse(JSON.parse(text(answer)));
       };
       const first = await propose('*/5 * * * *');
-      expect(first).toMatchObject({ enabled: false, awaitingApproval: true, proposal: { by: { workspaceId, name: 'Ovens' } } });
+      expect(first).toMatchObject({ enabled: false, awaitingApproval: true, proposal: { by: { workspaceId, name: 'Ovens', automated: false } } });
       automationValue(await env.PROJECT_AUTOMATIONS.getByName(`${env.ACCOUNT_ID}:${projectId}`).approve({ projectId, automationId: first.id, revision: first.revision, by: { principalId: 'p-maya', name: 'Maya' } }));
-      expect(await propose('0 * * * *', first.id)).toMatchObject({ enabled: false, changes: { automationId: first.id } });
+      // Once an automation messaged this agent, what it read may come from outside, and whoever approves is told.
+      ctx.storage.sql.exec("INSERT INTO turn_prompts(request_id, turn_id, principal_id, at) VALUES ('automation:run-1', 'automation:run-1', 'system', 1)");
+      expect(await propose('0 * * * *', first.id)).toMatchObject({ enabled: false, changes: { automationId: first.id }, proposal: { by: { automated: true } } });
+      expect((await runtime.snapshot()).questions.at(-1)?.tool?.args).toMatchObject({ automated: true, writesIn: 'Ovens' });
       const listed = await invoke('space_automations', { method: 'list' });
       expect(JSON.parse(text(listed))).toMatchObject({ automations: [{ name: 'Oven checks' }, { name: 'Oven checks' }] });
       expect((await runtime.snapshot()).questions.map(({ prompt }) => prompt)).toEqual(['Approve codemode automation "Oven checks"?', 'Approve a new version of codemode automation "Oven checks"?']);

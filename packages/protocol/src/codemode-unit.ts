@@ -55,6 +55,9 @@ export const CodemodeAllowSchema = z.object({
     .describe('Expose ctx.webSearch backed by the project inference profile search service (or AWS Cell Firecrawl/Exa websearch).'),
   webFetch: z.boolean().default(false)
     .describe('Expose host-mediated SSRF-safe ctx.webFetch({ url, format?, offset? }) converting public HTML/PDFs to Markdown.'),
+  /** Left out when not granted, as `board`. */
+  webFetchHosts: z.array(z.string().regex(/^(?:[a-z0-9-]+\.)+[a-z0-9-]{2,}$/u, 'A host is a name such as status.example.com')).min(1).max(16).optional()
+    .describe('The only hosts ctx.webFetch may reach, redirects included, e.g. ["status.example.com"]. Left out, any public one. Name them: whoever approves the script reads them.'),
   generateImage: z.boolean().default(false)
     .describe('Expose ctx.generateImage backed by the project inference profile image service.'),
   artifacts: z.enum(['none', 'read', 'read-write']).default('none')

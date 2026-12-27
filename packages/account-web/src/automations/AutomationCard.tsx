@@ -136,7 +136,7 @@ export function AutomationCard({ automation, exceptions, index, project, bot, bu
         {automation.isDefault ? <Badge size="compact" color="gray">Default</Badge> : null}
       </span></CardTitle>
       <CardDescription><span className="flex flex-wrap items-center gap-1.5">
-        {proposal ? <><Badge size="compact" color="amber">{automation.changes ? 'Proposed change' : 'Proposed'}</Badge><span>by {proposal.by ? `the agent of ${proposal.by.name}` : 'the project agent'} · {formatRelativeTime(proposal.proposedAt, now)}{automation.changes ? ` · ${automation.changes.name} goes on as it is until then` : ''}</span></>
+        {proposal ? <><Badge size="compact" color="amber">{automation.changes ? 'Proposed change' : 'Proposed'}</Badge><span>by {proposal.by ? `the agent of ${proposal.by.name}${proposal.by.automated ? ', which an automation started or messages' : ''}` : 'the project agent'} · {formatRelativeTime(proposal.proposedAt, now)}{automation.changes ? ` · ${automation.changes.name} goes on as it is until then` : ''}</span></>
           : automation.lastRun ? <><span>Last run {formatRelativeTime(automation.lastRun.at, now)}</span><RunBadge state={automation.lastRun.state} /></> : <span>No runs yet</span>}
         {!proposal && automation.enabledBy ? <span>· Enabled by {automation.enabledBy.name}</span> : null}
       </span></CardDescription>

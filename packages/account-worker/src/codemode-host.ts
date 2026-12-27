@@ -468,7 +468,8 @@ export interface CodemodeHostServices {
   judge?(args: unknown, signal?: AbortSignal): Promise<unknown>;
   completion?(args: unknown, signal?: AbortSignal): Promise<unknown>;
   webSearch?(args: unknown, signal?: AbortSignal): Promise<unknown>;
-  webFetch?(args: unknown, signal?: AbortSignal): Promise<unknown>;
+  /** `hosts`: the only ones it may reach; absent, any public one. */
+  webFetch?(args: unknown, signal?: AbortSignal, hosts?: readonly string[]): Promise<unknown>;
   generateImage?(args: unknown, signal?: AbortSignal): Promise<unknown>;
   artifacts?: {
     read(path: string): Promise<unknown>;
@@ -638,7 +639,7 @@ export async function executeCodemodeUnit(params: ExecuteCodemodeUnitInput): Pro
       return runCap('ctx.webFetch', 'web fetch', false, async () => {
         if (!allow.webFetch) throw new Error('ctx.webFetch is not granted by allow.webFetch');
         if (!params.services.webFetch) throw new Error('Web fetch service is not configured');
-        return params.services.webFetch(args, controller.signal);
+        return params.services.webFetch(args, controller.signal, allow.webFetchHosts);
       });
     }
 
@@ -955,8 +956,8 @@ export function createProjectCodemodeServices(env: Env, projectId: string, works
         results: found.results.slice(0, limit).map(r => r.description ? { ...r, description: r.description.slice(0, DEFAULT_WEB_SEARCH_DESCRIPTION_CHARS) } : r),
       };
     },
-    async webFetch(rawArgs, signal) {
-      const [{ RuntimeWebFetchArgumentsSchema }, { publicFetch }, { fetchWeb, windowWebFetchPage }] = await Promise.all([
+    async webFetch(rawArgs, signal, hosts) {
+      const [{ RuntimeWebFetchArgumentsSchema }, { publicFetch, publicFetchFrom }, { fetchWeb, windowWebFetchPage }] = await Promise.all([
         import('@gitspace/protocol-runtime'),
         import('./public-fetch.js'),
         import('agents/webfetch'),
@@ -964,7 +965,7 @@ export function createProjectCodemodeServices(env: Env, projectId: string, works
       const parsed = RuntimeWebFetchArgumentsSchema.parse(rawArgs);
       const page = await fetchWeb(
         { url: parsed.url, ...(parsed.format ? { format: parsed.format } : {}) },
-        { binding: env.AI, fetch: publicFetch, ...(signal ? { signal } : {}) },
+        { binding: env.AI, fetch: hosts ? publicFetchFrom(hosts) : publicFetch, ...(signal ? { signal } : {}) },
       );
       const windowed = windowWebFetchPage(page, parsed.offset === undefined ? {} : { offset: parsed.offset });
       return { ...windowed, url: page.url, status: page.status, contentType: page.contentType };

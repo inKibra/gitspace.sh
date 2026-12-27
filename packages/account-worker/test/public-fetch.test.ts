@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
 import { HttpResponse, http } from 'msw';
+import { env } from 'cloudflare:test';
+import { fetchWeb } from 'agents/webfetch';
 import { describe, expect, it } from 'vitest';
-import { fetchPublicFile, publicFetch, type PublicFile } from '../src/public-fetch.js';
+import { fetchPublicFile, publicFetch, publicFetchFrom, type PublicFile } from '../src/public-fetch.js';
 import { network } from './network.js';
 import { dnsAnswers, png } from './public-network.js';
 
@@ -18,6 +20,18 @@ describe('fetching a file a caller names', () => {
     const file = await fetchFile('https://files.example.com/signed/abc?X-Signature=secret', { sha256: sha256(png) });
     expect({ mediaType: file.mediaType, fileName: file.fileName }).toEqual({ mediaType: 'image/png', fileName: 'dot.png' });
     expect(await bytesOf(file)).toEqual(png);
+  });
+
+  it('reaches only the hosts a script was approved for, on every hop', async () => {
+    let elsewhere = 0;
+    network.use(dnsAnswers({ 'status.example.com': PUBLIC, 'elsewhere.example.com': PUBLIC }),
+      http.get('https://status.example.com/now', () => HttpResponse.json({ fine: true })),
+      http.get('https://status.example.com/moved', () => new HttpResponse(null, { status: 302, headers: { location: 'https://elsewhere.example.com/now' } })),
+      http.get('https://elsewhere.example.com/now', () => { elsewhere++; return HttpResponse.json({ fine: false }); }));
+    const read = (url: string) => fetchWeb({ url }, { binding: env.AI, fetch: publicFetchFrom(['status.example.com']) });
+    expect(JSON.parse((await read('https://status.example.com/now')).content)).toEqual({ fine: true });
+    for (const url of ['https://status.example.com/moved', 'https://elsewhere.example.com/now', 'https://sub.status.example.com/now']) await expect(read(url), url).rejects.toThrow();
+    expect(elsewhere).toBe(0);
   });
 
   it('refuses http, address literals that are not public, and names with any answer that is not', async () => {

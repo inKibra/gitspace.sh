@@ -1529,6 +1529,9 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
           if (action.kind !== 'codemode' || !usesOwnValues(action) || action.allow.workspaces !== 'none' || action.allow.artifacts === 'read-write') {
             throw new Error(`A workspace's agent may only propose a script that writes this workspace's own values: action.kind "codemode", allow.data.workspaceId "${identity.workspaceId}", allow.workspaces "none" and no writing to the drive. Ask the project agent for any other automation`);
           }
+          if (action.allow.webFetch && action.allow.webFetchHosts === undefined) {
+            throw new Error('Name the addresses it fetches from in allow.webFetchHosts, e.g. ["status.example.com"]: whoever approves it sees them, and it reaches no others');
+          }
           if (args.method === 'propose' && args.automationId !== undefined) {
             const listed = (await automations.list(projectId)).automations, named = listed.find(({ id }) => id === args.automationId);
             const changed = named?.changes ? listed.find(({ id }) => id === named.changes?.automationId) : named;
@@ -1539,7 +1542,10 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
           case 'list': return completed(input, own ? { automations: (await automations.list(projectId)).automations.filter(({ action }) => usesOwnValues(action)) } : await automations.list(projectId));
           case 'test': return completed(input, automationValue(await automations.testDraft({ projectId, draft: { ...args.draft, enabled: true }, requestedBy: 'a person' })));
           case 'propose': {
-            const by = own ? { workspaceId: identity.workspaceId, name: (await authority().getWorkspace(identity.workspaceId))?.name ?? identity.workspaceId } : undefined;
+            const by = own ? {
+              workspaceId: identity.workspaceId, name: (await authority().getWorkspace(identity.workspaceId))?.name ?? identity.workspaceId,
+              automated: ctx.storage.sql.exec('SELECT 1 FROM turn_prompts WHERE request_id LIKE ? LIMIT 1', `${AUTOMATION_REQUEST_PREFIX}%`).toArray().length > 0,
+            } : undefined;
             const proposed = automationValue(await automations.propose({ projectId, automationId: args.automationId, draft: { ...args.draft, enabled: false }, conversationId: input.conversationId, by, asked: args.asked, reason: args.reason }));
             if (args.draft.action.kind === 'codemode' && typeof proposed === 'object' && proposed !== null && 'id' in proposed && 'revision' in proposed) {
               const auto = proposed as { id: string; revision: number; name: string; action: unknown; changes?: { name: string } };
@@ -1552,8 +1558,9 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
                   kind: 'approval',
                   prompt: auto.changes ? `Approve a new version of codemode automation "${auto.changes.name}"?` : `Approve codemode automation "${auto.name}"?`,
                   choices: [APPROVE, REJECT],
-                  // `writesIn`: the workspace whose values it may use, by name, for who approves it.
-                  tool: { name: 'space_automations', args: { projectId, automationId: auto.id, revision: auto.revision, name: auto.name, reason: args.reason, asked: args.asked, action: auto.action as never, ...(writesIn ? { writesIn: writesIn.name } : {}) } },
+                  // `writesIn`: the workspace whose values it may use, by name, and `automated`: that what its agent read
+                  // may come from outside, for who approves it.
+                  tool: { name: 'space_automations', args: { projectId, automationId: auto.id, revision: auto.revision, name: auto.name, reason: args.reason, asked: args.asked, action: auto.action as never, ...(writesIn ? { writesIn: writesIn.name } : {}), ...(by?.automated ? { automated: true } : {}) } },
                 });
               }, BACKGROUND_CONTEXT);
               return completed(input, { ...auto, approvalQuestionId: questionId, awaitingApproval: true });

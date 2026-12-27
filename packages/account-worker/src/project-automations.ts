@@ -192,8 +192,9 @@ const ProposalSchema = z.object({
   reason: z.string(),
   tested: z.array(z.object({ label: z.string(), result: z.string(), runs: z.boolean() })),
   proposedAt: z.number(),
-  /** The workspace whose agent proposed it; absent, the project agent did. */
-  by: z.object({ workspaceId: z.string(), name: z.string() }).optional(),
+  /** The workspace whose agent proposed it; absent, the project agent did. `automated`: an automation started that
+   * workspace or messaged its agent, so what the agent read may come from outside. */
+  by: z.object({ workspaceId: z.string(), name: z.string(), automated: z.boolean() }).optional(),
 });
 type StoredProposal = z.infer<typeof ProposalSchema>;
 

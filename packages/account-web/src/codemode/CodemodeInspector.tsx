@@ -196,7 +196,7 @@ export function CodemodeInspector({
     { label: `workspaces: ${allow.workspaces}`, color: allow.workspaces === 'none' ? 'gray' : 'green' },
     { label: `artifacts: ${allow.artifacts}`, color: allow.artifacts === 'none' ? 'gray' : 'blue' },
     ...(allow.webSearch ? [{ label: 'webSearch', color: 'blue' as const }] : []),
-    ...(allow.webFetch ? [{ label: 'webFetch', color: 'blue' as const }] : []),
+    ...(allow.webFetch ? [{ label: allow.webFetchHosts ? `Reaches ${allow.webFetchHosts.join(', ')}` : 'Reaches any public address', color: allow.webFetchHosts ? 'blue' as const : 'amber' as const }] : []),
     ...(allow.generateImage ? [{ label: 'generateImage', color: 'purple' as const }] : []),
     ...([['Writes', allow.data?.write], ['Reads', allow.data?.read]] as const).flatMap(([verb, names]) =>
       names?.length ? [{ label: `${verb} ${names.join(', ')}${workspace === undefined ? '' : ` in ${workspace}`}`, color: verb === 'Writes' ? 'green' as const : 'blue' as const }] : []),

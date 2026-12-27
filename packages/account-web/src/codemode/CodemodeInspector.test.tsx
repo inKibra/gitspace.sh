@@ -147,7 +147,7 @@ it('renders inline Space API approval card and delivers Approve and Request chan
   };
   act(() => { root.render(<CodemodeApprovalCard question={question} cards={cards} />); });
   expect(container.textContent).toContain('Space API proposal · Orders Vaulted API');
-  expect(container.textContent).toContain('webFetch');
+  expect(container.textContent).toContain('Reaches any public address');
   expect(container.textContent).toContain('Static check passed');
 
   const reqBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Request changes');
