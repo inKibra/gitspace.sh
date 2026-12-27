@@ -37,7 +37,20 @@ beforeEach(() => {
   };
   container = document.createElement('div'); document.body.append(container); root = createRoot(container);
 });
-afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+afterEach(async () => { await act(async () => root.unmount()); container.remove(); extension = null; vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+/** The extension's script on this page: the port it was given, and what it answers (null: there is no extension). The
+ * page connects once, with its first card. */
+let port: MessagePort | null = null;
+let extension: ((message: { op: string }) => object) | null = null;
+// happy-dom's `MessagePort` isn't the class of the ports Node makes.
+const isPort = (value: unknown): value is MessagePort => typeof value === 'object' && value !== null && 'postMessage' in value;
+vi.spyOn(window, 'postMessage').mockImplementation((...sent: unknown[]) => {
+  const [given] = Array.isArray(sent[2]) ? sent[2] : [];
+  port = isPort(given) ? given : null;
+  if (port) port.onmessage = ({ data }) => { if (extension) port?.postMessage({ n: data.n, reply: extension(data.message) }); };
+});
+const heard = (done: () => boolean) => act(async () => { await vi.waitFor(() => { if (!done()) throw new Error('Not yet'); }); });
 
 const shown = async (change: Partial<NonNullable<SignIn['ask']>> | null = {}, place: Partial<SignIn> = {}, terminal: string | null = null) => {
   const signIn: SignIn = { person: { principalId: 'maya', name: 'Maya' }, workspaceId: 'menu', workspace: 'Menu', machine: 'Studio', conversationId: 'main', terminal: null, expiresAt: new Date(Date.now() + 600_000).toISOString(), ask: change === null ? null : { ...ask, ...change }, ...place };
@@ -122,7 +135,7 @@ it('says to use a code where the answer can’t be passed on, and that a page wi
   expect(button('Open the page')).toBeUndefined();
   expect(text()).toContain('--use-device-code');
   await shown({ way: 'none', opened: true });
-  expect(text()).toContain('Finish on the page that opened. wrangler goes on by itself.');
+  expect(text()).toContain('Sign in on the page that opened. wrangler goes on by itself.');
   expect(container.querySelector('input')).toBeNull();
 });
 
@@ -136,6 +149,52 @@ it('declines; a terminal’s card is only closed once its page was opened', asyn
   await shown({ id: '00000000-0000-4000-8000-000000000002', command: null, why: null, opened: true }, { terminal: 'shell-1', conversationId: null }, 'shell-1');
   await click('Close');
   expect(text()).toBe('');
+});
+
+it('with the extension the page opens there and its address goes to the program by itself; the tab hears how it went', async () => {
+  const link = `https://dash.cloudflare.example/oauth2/auth?${new URLSearchParams({ redirect_uri: 'http://127.0.0.1:8976/oauth/callback', state: 's' })}`;
+  reply = { status: 200, body: { status: 'ok', value: { outcome: 'open', url: link } } };
+  const opens = vi.spyOn(window, 'open'), told: unknown[] = [];
+  extension = message => { told.push(message); return message.op === 'ready' ? { ready: true, watching: [] } : message.op === 'open' ? { opened: true } : {}; };
+  await shown();
+  await heard(() => told.length === 1);
+  await click('Open the page');
+  await shown({ opened: true });
+  await heard(() => text().includes('Sign in on the page that opened. wrangler goes on by itself.'));
+  expect(opens).not.toHaveBeenCalled();
+  expect(container.querySelector('input')).toBeNull();
+  expect(told.at(-1)).toEqual({ op: 'open', id, url: link, address: { host: '127.0.0.1', port: 8976, path: '/oauth/callback' }, state: 's', program: 'wrangler', workspace: 'Menu' });
+
+  // An answer GitSpace can't pass on now is said in both places, and the card asks for the address.
+  reply = { status: 502, body: { status: 'error', error: { code: 'SIGN_IN_UNREACHABLE', message: 'GitSpace can’t reach Studio just now. Try again.' } } };
+  port?.postMessage({ answer: { id, address: back } });
+  await heard(() => told.length === 3);
+  expect(told.at(-1)).toEqual({ op: 'result', id, said: 'GitSpace can’t reach Studio just now. Try again.' });
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe('GitSpace can’t reach Studio just now. Try again.');
+  expect(container.querySelector('input')).not.toBeNull();
+
+  reply = { status: 200, body: { status: 'ok', value: { outcome: 'sent', ok: true } } };
+  port?.postMessage({ answer: { id, address: back } });
+  await heard(() => told.length === 4);
+  expect(requests.at(-1)).toEqual({ op: 'answer', id, address: back });
+  expect(told.at(-1)).toEqual({ op: 'result', id, said: 'wrangler has the answer. You can close this tab.' });
+  expect(text()).toBe('wrangler has the answer.');
+
+  // An answer whose card isn't shown any more is sent nowhere, and its tab says what to do.
+  await act(async () => root.render(null));
+  port?.postMessage({ answer: { id, address: back } });
+  await heard(() => told.length === 5);
+  expect(told.at(-1)).toEqual({ op: 'result', id, said: 'GitSpace shows another page now, so nothing was sent. Go back to the workspace there and choose Open again.' });
+  expect(requests.filter(({ op }) => op === 'answer')).toHaveLength(2);
+});
+
+it('links to the page when the extension opens no tab', async () => {
+  extension = message => message.op === 'ready' ? { ready: true, watching: [] } : { error: 'Agents use this tab' };
+  await shown();
+  await heard(() => true);
+  await click('Open the page');
+  await heard(() => container.querySelector('a') !== null);
+  expect(container.querySelector('a')?.href).toBe('https://dash.cloudflare.example/oauth2/auth');
 });
 
 it('everybody else reads whom the workspace waits for; a terminal’s stands at that terminal; one that is over stands nowhere', async () => {

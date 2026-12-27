@@ -112,10 +112,12 @@ Tools such as `wrangler login` and `aws sso login` open a page in a browser, the
 When a command or a terminal opens a sign-in page, a card shows over the message box, or over that terminal, and in your **Needs you**. It names the command, the site and, for an agent's command, what the agent last said about it.
 
 1. Choose **Open the page** and sign in there. Nothing opens before you do.
-2. If the last page doesn't load, copy its whole address, which starts with `http://127.0.0.1` or `http://localhost`, and paste it into the card. If your browser runs on the computer the tool runs on, that page loads and there is nothing to paste.
+2. With the GitSpace extension in that Chrome (**Settings › Browsers**, 5.16 or later), the answer comes back by itself. Without it, the last page may not load: copy its whole address, which starts with `http://127.0.0.1` or `http://localhost`, and paste it into the card. If your browser runs on the computer the tool runs on, that page loads and there is nothing to paste.
 3. The tool goes on. The agent reads that you signed in or declined, never the address or the code in it.
 
 Only the person who sent the agent's turn, or who opened the terminal, can open the page and answer. Others in the project read whom the workspace waits for. A turn nobody sent, such as an automation's or a bot's, asks nobody: the tool is told that no page was opened. A card waits ten minutes, or until its command ends.
+
+The extension stops that one address in the tab it opened, for ten minutes at most, and gives it to the GitSpace page the card is on. It is not in Chrome's history. The extension doesn't need to be paired for this. It leaves the address to you when it may not read every site, and when the GitSpace page is in a tab your agents use.
 
 **What you give away.** The tool keeps what it gets, usually in a file on that computer. The command that asked can use your account at that site, and so can anything else that runs in the workspace. If you are signed in there already, opening the page can be enough, without another question. Open only what you expected, and sign out again (`wrangler logout`, `aws sso logout`) when the work is done. GitSpace keeps the page's link for the card and never the address you paste. The [audit log](/teams#audit-log) records the site and the program you answered or declined.
 

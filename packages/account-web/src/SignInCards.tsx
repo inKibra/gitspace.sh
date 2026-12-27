@@ -1,11 +1,12 @@
 // The cards of programs in a workspace that wait for somebody to sign in on a page (`@gitspace/protocol-runtime/sign-in`),
 // over the composer for what an agent runs and over the terminal for what a person runs there. They are the workspace's
-// `sign-in` rows of Needs you. Its person's card opens the page and takes the address their browser came back to, which
-// goes to the program and is kept nowhere: it leaves this page's state the moment it is sent. Everybody else in the
-// project reads whom the workspace waits for.
+// `sign-in` rows of Needs you. Its person's card opens the page and takes the address their browser came back to, from
+// the GitSpace extension where this browser has it (`sign-in-extension.ts`) or pasted. It goes to the program and is kept
+// nowhere: it leaves this page's state the moment it is sent. Everybody else in the project reads whom the workspace
+// waits for.
 import { useContext, useState, type FormEvent } from 'react';
 import type { NeedsYouItem } from '@gitspace/protocol/rpc-contract';
-import { SIGN_IN_API_PATH, SignInPageReplySchema, type SignInPageReply, type SignInPageRequest } from '@gitspace/protocol-runtime/sign-in';
+import { SIGN_IN_API_PATH, signInLink, SignInPageReplySchema, type SignInPageReply, type SignInPageRequest } from '@gitspace/protocol-runtime/sign-in';
 import { Badge, Button, InputField, InputGroup, useShape } from '@gitspace/ui';
 import { Key01, LinkExternal01, XClose } from '@untitledui/icons';
 import { z } from 'zod';
@@ -13,6 +14,7 @@ import { shortTime } from './chat/time.js';
 import { createDeviceSignedFetch, DeviceRejectedError, loadDevice } from './device.js';
 import { InboxSourcesContext } from './inbox/data.js';
 import { useNow } from './pane.js';
+import { useSignInExtension } from './sign-in-extension.js';
 
 type SignIn = Extract<NeedsYouItem, { kind: 'sign-in' }>['signIn'];
 type Ask = NonNullable<SignIn['ask']>;
@@ -65,7 +67,6 @@ function SignInCard({ signIn, ask, onEnd }: { signIn: SignIn; ask: Ask; onEnd(sa
   const [blocked, setBlocked] = useState<string | null>(null);
   const program = ask.program ?? (ask.command === null ? 'A program in this terminal' : 'This command');
   async function run(action: () => Promise<void>) {
-    if (busy) return;
     setBusy(true); setError(null);
     try { await action(); }
     catch (failure) {
@@ -73,27 +74,39 @@ function SignInCard({ signIn, ask, onEnd }: { signIn: SignIn; ask: Ask; onEnd(sa
       if (failure instanceof SignInOver) onEnd(said); else setError(said);
     } finally { setBusy(false); }
   }
+  const taken = `${program} has the answer.`, refused = `${program} got the answer and didn’t accept it. See there what it says.`;
+  /** Sends the address the browser came back to; false when the program didn't accept it. */
+  async function hand(given: string): Promise<boolean> {
+    const reply = await post({ op: 'answer', id: ask.id, address: given });
+    return reply.outcome === 'sent' && reply.ok;
+  }
+  const extension = useSignInExtension(ask.id, ask.way === 'address', given => {
+    void run(async () => {
+      const ok = await hand(given).catch((failure: unknown) => { extension?.said(failure instanceof Error ? failure.message : 'That didn’t work. Go back to GitSpace and try again.'); throw failure; });
+      extension?.said(ok ? `${taken} You can close this tab.` : refused);
+      onEnd(ok ? taken : refused);
+    });
+  });
   const open = () => run(async () => {
     const url = post({ op: 'open', id: ask.id }).then(reply => {
       if (reply.outcome !== 'open') throw new Error('GitSpace didn’t answer. Try again.');
       return reply.url;
     });
-    setBlocked(await openTab(url) ? null : await url);
+    if (!extension) { setBlocked(await openTab(url) ? null : await url); return; }
+    const way = signInLink(await url)?.way;
+    setBlocked(way?.kind === 'address' && await extension.open({ url: await url, address: way.address, state: way.state, program, workspace: signIn.workspace }) ? null : await url);
   });
   function send(event: FormEvent) {
     event.preventDefault();
     const typed = address;
     if (busy || !typed.trim()) return;
     setAddress('');
-    void run(async () => {
-      const reply = await post({ op: 'answer', id: ask.id, address: typed });
-      onEnd(reply.outcome === 'sent' && !reply.ok ? `${program} got the answer and didn’t accept it. See there what it says.` : `${program} has the answer. You can close the tab you signed in on.`);
-    });
+    void run(async () => { onEnd(await hand(typed) ? `${taken} You can close the tab you signed in on.` : refused); });
   }
   // A terminal says nothing when its program is done, so a card whose page was opened there is closed by hand.
   const closes = ask.opened && ask.command === null;
-  const decline = () => run(async () => { await post({ op: 'decline', id: ask.id }); onEnd(closes ? null : 'Not signed in.'); });
-  const waitsForAddress = ask.way === 'address' && ask.opened;
+  const decline = () => run(async () => { await post({ op: 'decline', id: ask.id }); extension?.stop(); onEnd(closes ? null : 'Not signed in.'); });
+  const waitsForAddress = ask.way === 'address' && ask.opened && !extension?.watching;
   // Beside its buttons where there is room, as over a terminal, which it leaves in view.
   return <section aria-label={`Sign in at ${ask.site}`} data-sign-in={ask.id} className={`@container w-full shrink-0 border border-border bg-card shadow-surface-3 ${shape.container}`}><div className="@3xl:flex @3xl:items-end">
     <div className="flex min-w-0 flex-1 flex-col gap-2 px-4 pb-1 pt-3 @md:px-5 @3xl:gap-1.5 @3xl:pb-3">
@@ -108,7 +121,7 @@ function SignInCard({ signIn, ask, onEnd }: { signIn: SignIn; ask: Ask; onEnd(sa
       {ask.why === null ? null : <p className="text-[13px] leading-snug text-muted-foreground [overflow-wrap:anywhere]" data-sign-in-why>Why, in the agent’s words: “{ask.why}”</p>}
       {ask.way === 'form' ? <p className="text-[13px] leading-relaxed text-foreground">{program} takes its answer in a way GitSpace can’t pass on. Start it again with its sign-in by code, often <span className="font-mono text-[12px]">--use-device-code</span>.</p>
         : waitsForAddress ? <p className="text-[13px] leading-relaxed text-foreground">Sign in on the page that opened. If the last page doesn’t load, copy its whole address and paste it here.</p>
-          : ask.opened ? <p className="text-[13px] leading-relaxed text-foreground">Finish on the page that opened. {program} goes on by itself.</p>
+          : ask.opened ? <p className="text-[13px] leading-relaxed text-foreground">Sign in on the page that opened. {program} goes on by itself.</p>
             : <p className="text-[13px] leading-relaxed text-foreground">If you sign in there, this command can use your account there, and so can everything else that runs in {signIn.workspace}. If you’re signed in there already, opening the page can be enough.</p>}
       {waitsForAddress ? <form ref={showField} id={`sign-in-${ask.id}`} className="scroll-mb-16" autoComplete="off" onSubmit={send}>
         <InputGroup className="w-full"><InputField index={0} label="Address of the last page" value={address} onChange={setAddress} placeholder="http://…" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} inputMode="url" disabled={busy} /></InputGroup>
@@ -117,7 +130,8 @@ function SignInCard({ signIn, ask, onEnd }: { signIn: SignIn; ask: Ask; onEnd(sa
       {error === null ? null : <p role="alert" className="text-caption text-destructive [overflow-wrap:anywhere]">{error}</p>}
     </div>
     <div className={`sticky bottom-0 flex flex-wrap items-center gap-2 bg-card px-3 pb-2.5 pt-1.5 @md:px-4 ${shape.container}`}>
-      <span className="flex-1 whitespace-nowrap pl-1 text-caption text-muted-foreground">Until {shortTime(new Date(signIn.expiresAt))}</span>
+      <span className="basis-full pl-1 text-caption text-muted-foreground @md:flex-1 @md:basis-0">This card waits until {shortTime(new Date(signIn.expiresAt))}</span>
+      <span className="flex-1 @md:hidden" />
       <Button type="button" variant="ghost" size="sm" className="max-sm:min-h-10" disabled={busy} onClick={() => void decline()}>{closes ? 'Close' : 'Not now'}</Button>
       {ask.way === 'form' ? null : <Button type="button" variant={ask.opened ? 'secondary' : 'primary'} size="sm" className="max-sm:min-h-10" disabled={busy} onClick={() => void open()}>{ask.opened ? 'Open again' : <>Open the page<LinkExternal01 width={13} height={13} aria-hidden /></>}</Button>}
       {waitsForAddress ? <Button type="submit" form={`sign-in-${ask.id}`} variant="primary" size="sm" className="max-sm:min-h-10" disabled={busy || !address.trim()} loading={busy}>Send</Button> : null}
