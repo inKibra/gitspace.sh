@@ -4,5 +4,5 @@
     "lib": ["ES2024", "DOM"],
     "types": ["bun", "@cloudflare/workers-types"]
   },
-  "include": ["smoke/artifacts-*.test.ts", "live-check/**/*.ts"]
+  "include": ["smoke/artifacts-*.test.ts", "smoke/memory-artifacts.ts", "live-check/**/*.ts"]
 }

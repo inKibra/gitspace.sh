@@ -10,7 +10,7 @@ import { GitLfsObjectSchema, type GitLfsObject, type GitLfsStore } from '@gitspa
 import { gitScratchRoot } from '@gitspace/supervisor';
 import { trickleRemoveTree } from '../src/checkout-gc.js';
 import { applyGitCacheCheckpoint, createGitIntermediateCheckpoint, readGitCacheBase, readGitCheckpointInputStamp, restoreGitIntermediateCheckpoint, saveGitCacheBase, type GitIntermediateCheckpoint } from '../src/git-checkpoint.js';
-import { checkoutGitLfs, gitLfsPointerFiles, gitLfsRestoreReceipt, hydrateGitLfs } from '../src/git-lfs.js';
+import { checkoutGitLfs, gitLfsHeldOf, gitLfsPointerFiles, gitLfsRestoreReceipt, hydrateGitLfs, restoreLeftOutGitLfs } from '../src/git-lfs.js';
 import { holdExposedFiles, staysOnDisk, waitingFiles } from '../src/git-waiting-files.js';
 import { linuxWorktreeEvents, watchGitWorktree } from '../src/git-worktree-watch.js';
 import { applicable, boundaries, boundaryFixture, git, removeBoundaryFixtures } from './boundary-fixture.js';
@@ -242,6 +242,26 @@ describe.skipIf(!applicable).each(boundaries)('%s boundary: GitSpace’s Git fil
     await bash(`mkdir menu && git mv asset.bin menu/rye.txt && printf 'menu/rye.txt filter=lfs -text\\n' > .gitattributes && git add . && git -c user.name=Maya -c user.email=maya@crumbco.example commit -qm Move && rm -r menu && ln -s ${join(theirs, 'menu')} menu`);
     await expect(checkoutGitLfs(checkout, 'HEAD')).rejects.toThrow('is a link');
     await unharmed();
+  });
+
+  test('a large file left out here is put in place, and none behind a link or in place of one', async () => {
+    const own = lfsObject('our own video');
+    await bash(`mkdir menu && printf '*.bin filter=lfs -text\\n' > .gitattributes && printf '${pointerOf(own).replaceAll('\n', '\\n')}' > menu/oven.bin && git add . && git -c user.name=Maya -c user.email=maya@crumbco.example commit -qm Video`);
+    const access = { store: { has: async () => true, get: async () => bytes('our own video') }, originEnvironment: async () => ({}), canonicalOrigin: null };
+    expect(await hydrateGitLfs(checkout, ['HEAD'], undefined, access)).toEqual([]);
+    /** Git has the file by index and HEAD, and never saw it on the disk, where `standing` leaves something else. */
+    const leftOut = (standing: string) => bash(`entry=$(git ls-files -s menu/oven.bin | awk '{ print $1 "," $2 }'); rm -rf menu; ${standing}; git update-index --force-remove menu/oven.bin && git update-index --add --cacheinfo "$entry,menu/oven.bin"`);
+    for (const standing of [`ln -s ${join(theirs, 'menu')} menu`, 'echo closed > menu', `mkdir menu && ln -s ${join(theirs, 'costs.txt')} menu/oven.bin`]) {
+      expect(await leftOut(standing)).toStartWith('Exit code: 0');
+      expect(await restoreLeftOutGitLfs(checkout, 'HEAD')).toEqual([]);
+      await unharmed();
+    }
+    expect(await gitLfsHeldOf(checkout, 'HEAD', ['menu/oven.bin'])).toEqual(['menu/oven.bin']);
+    expect(await leftOut('mkdir menu')).toStartWith('Exit code: 0');
+    expect(await gitLfsHeldOf(checkout, 'HEAD', ['menu/oven.bin'])).toEqual([]);
+    expect(await restoreLeftOutGitLfs(checkout, 'HEAD')).toEqual(['menu/oven.bin']);
+    expect(readFileSync(join(checkout, 'menu/oven.bin'), 'utf8')).toBe('our own video');
+    expect(await bash('git status --porcelain')).toBe('Exit code: 0\n');
   });
 
   test('an inventory of LFS objects that is a link is made again from the history', async () => {

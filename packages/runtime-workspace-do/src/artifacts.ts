@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { Result, TaggedError } from 'better-result';
 import { artifactsPushRefusal, artifactsPushSize, type GitHttpAuth } from '@gitspace/protocol-workspace';
 import { ARTIFACTS_COPY_DEPTH, ArtifactsSnapshotError, copyNegotiation, deleteRefsExcept, initializeArtifactsRepository, NEGOTIATION_WINDOW, publishRef, readAdvertisedRefs, SnapshotObjects, transferCommit, validateSnapshotPath, writeArtifactsSnapshot, type WriteSnapshotInput } from './artifacts-snapshot.js';
-import { changedSnapshotEntries, planSnapshotMerge, snapshotEntries } from './artifacts-merge.js';
+import { changedSnapshotEntries, planSnapshotMerge, snapshotEntries, type LeftOutLargeFiles } from './artifacts-merge.js';
 import type { RuntimeGitCheckpoint } from './artifacts-snapshot.js';
 import { artifactsRepositoryOf, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import type { SaveSteps } from './save-times.js';
@@ -210,7 +210,7 @@ export class ArtifactsCodeStore {
     finally { await waiting(() => disposeArtifactsRepository(repo)); input.mark?.('dispose'); }
   }
 
-  async mergeSnapshot(input: { repository: string; workspaceId: string; previous: RuntimeGitCheckpoint; base: RuntimeGitCheckpoint; machine: RuntimeGitCheckpoint; forcePublication?: boolean } & Pick<WriteSnapshotInput, 'planned'> & Partial<SaveSteps>) {
+  async mergeSnapshot(input: { repository: string; workspaceId: string; previous: RuntimeGitCheckpoint; base: RuntimeGitCheckpoint; machine: RuntimeGitCheckpoint; forcePublication?: boolean; leftOut?: LeftOutLargeFiles } & Pick<WriteSnapshotInput, 'planned'> & Partial<SaveSteps>) {
     const waiting: SaveSteps['waiting'] = input.waiting ?? (call => call());
     const opened = await Result.tryPromise({ try: () => waiting(() => this.binding.get(repositorySchema.parse(input.repository))), catch: error => new ArtifactsSnapshotError({ operation: 'openRepository', certainty: 'not-published', message: String(error) }) });
     if (opened.isErr()) return opened;

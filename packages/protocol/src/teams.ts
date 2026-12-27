@@ -852,6 +852,7 @@ export const PROCEDURE_POLICY = {
   'inspector.artifacts.uploadAbort': drive,
   'inspector.artifacts.readPage': visible,
   'inspector.artifacts.file': visible,
+  'inspector.artifacts.versions': visible,
   'inspector.artifacts.list': visible,
   'inspector.artifacts.copyToProject': drive,
   'inspector.artifacts.delete': drive,

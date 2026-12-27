@@ -1359,6 +1359,10 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "readOnlyHint": true,
     "openWorldHint": false
   },
+  "inspector.artifacts.versions": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
   "inspector.artifacts.import": {
     "readOnlyHint": false,
     "destructiveHint": true,

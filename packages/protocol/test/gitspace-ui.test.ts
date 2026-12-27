@@ -43,6 +43,19 @@ describe('gitspace-ui specs', () => {
     for (const src of ['drive://workspaces/oven.png', 'drive://workspaces//shots/oven.png', 'drive://elsewhere/shots/oven.png', 'https://crumbco.example/oven.png']) expect(picture(src)).toEqual(['/elements/shot/props/src']);
   });
 
+  it('takes up to five callouts on a picture, each inside it and in a few words', () => {
+    const callout = (at: Record<string, number> = {}, text = 'Orders close at noon') => ({ at: { x: 0.1, y: 0.2, w: 0.3, h: 0.1, ...at }, text });
+    const picture = (callouts: unknown[]) => paths(validateUiSpec({ root: 'shot', elements: { shot: { type: 'Image', props: { src: 'drive://workspace/page.png', alt: 'The page', callouts }, children: [] } }, state: {} }));
+    expect(picture([callout(), callout({ x: 0.7 })])).toEqual([]);
+    expect(picture(Array.from({ length: 6 }, () => callout()))).toEqual(['/elements/shot/props/callouts']);
+    expect(picture([callout({ x: 0.8 })])).toEqual(['/elements/shot/props/callouts/0/at']);
+    // Pixels are the mistake to expect.
+    expect(picture([callout({ x: 120, w: 40 })])).not.toEqual([]);
+    expect(picture([callout({}, 'x'.repeat(141))])).toEqual(['/elements/shot/props/callouts/0/text']);
+    // Agents hear of them a release after pages draw them.
+    expect(uiBlockPrompt()).not.toContain('callouts');
+  });
+
   it('rejects a FlowMap whose paths or steps name areas or paths it does not have', () => {
     const map = (props: Record<string, unknown>) => validateUiSpec({ root: 'map', elements: { map: { type: 'FlowMap', props, children: [] } }, state: {} });
     const areas = [{ id: 'web', name: 'Web app', group: 'account-web' }, { id: 'worker', name: 'Worker', group: 'account-worker' }];

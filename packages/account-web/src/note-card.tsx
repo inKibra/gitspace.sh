@@ -8,6 +8,7 @@ import { useContext, useState } from 'react';
 import { useShowAnchor } from './comments/CommentLayer.js';
 import { WorkspaceNotes, type WorkspaceNotesValue } from './notes-context.js';
 import { formatRelativeTime } from './relative-time.js';
+import { useWritten } from './written-words.js';
 
 /** A note's and a reply's text box. */
 export const NOTE_BOX = 'w-full resize-none rounded-lg bg-surface-2 px-2 py-1 text-[12px] text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-[color:var(--focus-ring,#6B97FF)]';
@@ -28,8 +29,9 @@ export function NoteCard({ note }: { note: WorkspaceNote }) {
   const notes = useContext(WorkspaceNotes);
   const shape = useShape();
   const showAnchor = useShowAnchor();
-  const [editing, setEditing] = useState<string | null>(null);
-  const [reply, setReply] = useState('');
+  const [editing, setEditing] = useWritten(`edit:${note.noteId}`);
+  const [written, setReply] = useWritten(`reply:${note.noteId}`);
+  const reply = written ?? '';
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   if (!notes) return null;
@@ -74,8 +76,8 @@ export function NoteCard({ note }: { note: WorkspaceNote }) {
         <span className="font-medium">{each.author === notes.me ? 'You' : notes.nameOf(each.author)}</span> · {each.text}
       </li>)}
     </ul> : null}
-    {live && notes.posting ? <form className="flex items-end gap-1 pl-2.5" onSubmit={(event) => { event.preventDefault(); if (reply.trim()) run(notes.reply(note.noteId, reply), () => setReply('')); }}>
-      <textarea aria-label={mine ? 'Reply' : `Reply to ${first}`} value={reply} rows={1} maxLength={WORKSPACE_NOTE_MAX} placeholder={mine ? 'Reply…' : `Reply to ${first}…`} onChange={(event) => setReply(event.currentTarget.value)} className={NOTE_BOX} />
+    {live && notes.posting ? <form className="flex items-end gap-1 pl-2.5" onSubmit={(event) => { event.preventDefault(); if (reply.trim()) run(notes.reply(note.noteId, reply), () => setReply(null)); }}>
+      <textarea aria-label={mine ? 'Reply' : `Reply to ${first}`} value={reply} rows={1} maxLength={WORKSPACE_NOTE_MAX} placeholder={mine ? 'Reply…' : `Reply to ${first}…`} onChange={(event) => setReply(event.currentTarget.value || null)} className={NOTE_BOX} />
       <Button variant="secondary" size="compact" type="submit" disabled={pending || !reply.trim()}>Reply</Button>
     </form> : null}
     {error ? <p role="alert" className="text-caption text-destructive">{error}</p> : null}

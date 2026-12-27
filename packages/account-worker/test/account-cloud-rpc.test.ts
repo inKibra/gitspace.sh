@@ -2795,6 +2795,18 @@ describe('project actions by project role', () => {
     expect(await value(engineer, 'skills.create', { scope: 'personal', ...written, id: 'space-goal' })).toMatchObject({ status: 'error', error: { data: { field: 'id', message: 'GitSpace has a skill by this name. Choose another.' } } });
   });
 
+  it('answers a file’s earlier versions only to somebody who may read the file', async () => {
+    const owner = await account(capabilities);
+    const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
+    const [viewer, outsider] = await Promise.all([member([[projectId, 'viewer']]), member([])]);
+    const file = { spaceId, expectedGeneration: 0, url: 'drive://workspace/menu.html' };
+    const versions = { ...file, before: null, limit: 10 };
+    expect((await call(viewer, 'inspector.artifacts.versions', versions)).text).toContain('Artifact does not exist');
+    const refused = await call(outsider, 'inspector.artifacts.file', { ...file, hash: null });
+    expect(refused.text).not.toContain('Artifact does not exist');
+    expect(await call(outsider, 'inspector.artifacts.versions', versions)).toEqual(refused);
+  });
+
   it('lets a Viewer read but not submit or claim, keeps a Designer out of Work, lets an Engineer in, lets a Lead manage, and passes the Owner without a membership', async () => {
     const owner = await account(capabilities);
     const { projectId, spaceId } = await inspectorWorkspace(owner.userId);

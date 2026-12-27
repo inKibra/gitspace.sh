@@ -4416,6 +4416,22 @@ export const inspectorArtifactFileContract = gitspaceRpc
   .errors(inspectorReadErrors)
   .query();
 
+/** The versions a drive file had before the one `before` names (its hash and the time it was written), or before its
+ * current one: newest first, `limit` of them, `more` when the drive holds still earlier ones. A file no longer in the
+ * drive has none to ask for. */
+export const inspectorArtifactVersionsContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({
+    spaceId: wire.string, expectedGeneration: wire.optional(wire.integer({ min: 0 })), url: wire.string,
+    before: wire.nullable(wire.object({ hash: wire.string, writtenAt: wire.string })), limit: wire.integer({ min: 1, max: 10 }),
+  }))
+  .output(wire.object({
+    versions: wire.array(wire.object({ hash: wire.string, size: wire.integer({ min: 0 }), writtenAt: wire.nullable(wire.string) })),
+    more: wire.boolean,
+  }))
+  .errors(inspectorReadErrors)
+  .query();
+
 export const inspectorReadResourceContract = gitspaceRpc
   .procedure()
   .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.optional(wire.integer({ min: 0 })), sessionId: wire.nullable(wire.string), url: wire.string }))
@@ -5250,7 +5266,7 @@ export const gitspaceContract = gitspaceRpc.contract({
       read: inspectorReadArtifactContract, write: inspectorWriteArtifactContract, import: inspectorImportArtifactContract,
       uploadBegin: inspectorBeginArtifactUploadContract, uploadChunk: inspectorUploadArtifactChunkContract,
       uploadCommit: inspectorCommitArtifactUploadContract, uploadAbort: inspectorAbortArtifactUploadContract,
-      readPage: inspectorReadArtifactPageContract, file: inspectorArtifactFileContract,
+      readPage: inspectorReadArtifactPageContract, file: inspectorArtifactFileContract, versions: inspectorArtifactVersionsContract,
       list: inspectorListArtifactsContract, copyToProject: inspectorCopyArtifactsContract, delete: inspectorDeleteArtifactsContract,
       shares: { list: inspectorListArtifactSharesContract, create: inspectorCreateArtifactShareContract, revoke: inspectorRevokeArtifactShareContract },
     },

@@ -128,6 +128,11 @@ function MachineCard({ machine, index, busy, props }: { machine: EnvironmentMach
           <ul className="flex flex-col gap-1">{machine.waiting.files.map(file => <li key={file.path} className="break-words"><span className="break-all font-mono">{file.path}</span>{file.named ? <> · <code className="font-mono">.gitignore</code> names it, so <code className="font-mono">git add -A</code> on {machine.name} sends it too</> : null}</li>)}</ul>
           {machine.waiting.more ? <p className="tabular-nums text-muted-foreground">and {machine.waiting.more} more</p> : null}
         </div> : null}
+        {machine.onlyHere ? <div role="status" aria-label="Files only here" className="flex flex-col gap-1 break-words text-caption">
+          <p className="text-warning">{machine.onlyHere.files.length + machine.onlyHere.more === 1 ? '1 large file is' : `${machine.onlyHere.files.length + machine.onlyHere.more} large files are`} only on {machine.name} until {machine.onlyHere.files.length + machine.onlyHere.more === 1 ? 'it is' : 'they are'} committed. Everybody else has there what was last committed, or nothing.</p>
+          <ul className="flex flex-col gap-1 font-mono">{machine.onlyHere.files.map(file => <li key={file} className="break-all">{file}</li>)}</ul>
+          {machine.onlyHere.more ? <p className="tabular-nums text-muted-foreground">and {machine.onlyHere.more} more</p> : null}
+        </div> : null}
         {machine.runs.length ? <details className="text-caption">
           <summary className="min-h-10 cursor-pointer py-2 text-muted-foreground">Recent runs · last {machine.runs.length}</summary>
           <ul className="flex flex-col">{machine.runs.map(run => <li key={run.id} className="flex min-h-10 flex-wrap items-center gap-2">

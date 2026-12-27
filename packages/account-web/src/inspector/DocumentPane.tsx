@@ -6,6 +6,7 @@ import { Button, Select, SelectTrigger, ThinkingIndicator, useTouchPrimary } fro
 import { AlertCircle, Copy01, Download01, File02, Folder, Share07 } from '@untitledui/icons';
 import { useEffect, useState, type ReactNode } from 'react';
 import { EmptyState } from '../GitSpaceShell.js';
+import { parseAt, shortTime } from '../chat/time.js';
 import { glyph } from '../glyph.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
 import { viewWindowUrl } from '../routes.js';
@@ -15,6 +16,7 @@ import { COLOURED_CHARACTERS, FileView, type DriveFileComments, type ViewedFile 
 import { MarkControls, useMarks, type Marking } from '../viewer/marks.js';
 import type { ViewFrame } from '../viewer/room.js';
 import { ViewerFrame, type ViewerMenuItem } from '../viewer/ViewerFrame.js';
+import { COMPARED, useEarlier, WhatChanged, type RequestVersions, type Versions } from '../viewer/WhatChanged.js';
 import { useArtifactActions, type ArtifactActionsHandlers } from './ArtifactActions.js';
 import { PierreViewer, repositoryPatch } from './FilesSurface.js';
 import { diffIdentities, ic, repositoryModes, selectOptions, type ArtifactReference, type InspectorArtifactContent, type LoadStatus } from './inspector-shared.js';
@@ -32,8 +34,9 @@ type Reading = { state: 'loading' } | { state: 'failed'; why: string; again: (()
 const NO_MARKING: Marking = { file: null, focus: null, saveCutout: null, onShowVersion: null };
 
 /** The frame around a file being read. `sourceFirst`: kinds that open as their source, as the code they are. `code`: how a
- * repository file's text shows, with the threads on it. `marking`: the comments on places of a drive file. */
-function FilePane({ frame, name, uri, mediaType, reading, comments = null, marking = NO_MARKING, controls, menu = [], actions, sourceFirst, code, note, children }: {
+ * repository file's text shows, with the threads on it. `marking`: the comments on places of a drive file. `versions`: a
+ * drive file's, to see what changed; `earlierShown`: the one shown is not the drive's own, which is said above it. */
+function FilePane({ frame, name, uri, mediaType, reading, comments = null, marking = NO_MARKING, versions = null, earlierShown = false, controls, menu = [], actions, sourceFirst, code, children }: {
   frame: PaneFrame;
   name: string;
   uri: string;
@@ -41,12 +44,13 @@ function FilePane({ frame, name, uri, mediaType, reading, comments = null, marki
   reading: Reading;
   comments?: DriveFileComments | null;
   marking?: Marking;
+  versions?: Versions | null;
+  earlierShown?: boolean;
   controls?: ReactNode;
   menu?: readonly ViewerMenuItem[];
   actions?: { reference: ArtifactReference; handlers: ArtifactActionsHandlers } | null;
   sourceFirst?: Partial<Record<FileKind, true>>;
   code?(): ReactNode;
-  note?: ReactNode;
   /** In place of the file. */
   children?: ReactNode;
 }) {
@@ -59,8 +63,13 @@ function FilePane({ frame, name, uri, mediaType, reading, comments = null, marki
   const both = kind !== null && !children && hasSource(kind, text);
   const source = both && (frame.source ?? sourceFirst?.[kind] === true);
   const file: ViewedFile | null = content && kind ? { name, uri, kind, content, comments } : null;
-  // A Markdown file has its comments on its paragraphs and blocks (MarkdownFileDocument).
-  const marks = useMarks({ ...marking, file: kind !== null && kind !== 'markdown' && !children ? marking.file : null });
+  const [comparing, setComparing] = useState(false);
+  // A Markdown file has its comments on its paragraphs and blocks (MarkdownFileDocument). A comparison takes none.
+  const takesMarks = kind !== null && kind !== 'markdown' && !children;
+  const marks = useMarks({ ...marking, file: takesMarks ? marking.file : null });
+  const compared = kind !== null && COMPARED[kind] === true && !content?.oversized;
+  const earlier = useEarlier(compared || earlierShown ? versions : null, marks?.elsewhere.flatMap(({ anchor: { document } }) => document.kind === 'drive' ? [document.hash] : []) ?? []);
+  const differences = comparing && compared && versions && earlier.version ? <WhatChanged key={uri} name={name} versions={versions} earlier={earlier} picture={kind === 'picture' && !source} /> : null;
   // The comment looked at shows where it was made: on lines of the source, or on what is drawn.
   const lookedAt = marks?.here.find(({ id }) => id === marks.active)?.anchor.target.kind;
   useEffect(() => {
@@ -78,8 +87,9 @@ function FilePane({ frame, name, uri, mediaType, reading, comments = null, marki
     { label: 'Copy address', icon: CopyGlyph, onSelect: () => void navigator.clipboard.writeText(uri).then(() => setNotice('Address copied'), () => setNotice(`Could not copy ${uri}`)) },
     ...menu,
   ];
-  const body = children ?? (reading.state === 'loading' ? <span className="m-auto p-6"><ThinkingIndicator aria-label={`Loading ${name}…`} /></span>
-    : reading.state === 'failed' ? <div className="m-auto p-6"><EmptyState icon={ic(AlertCircle, 22)} title="This file could not load" description={reading.why} action={reading.again ? <Button variant="secondary" size="compact" type="button" onClick={reading.again}>Retry</Button> : undefined} /></div>
+  const shownAt = earlierShown && earlier.version?.hash === marking.file?.hash ? parseAt(earlier.version?.writtenAt ?? undefined) : null;
+  const body = children ?? differences ?? (reading.state === 'loading' ? <span className="m-auto p-6"><ThinkingIndicator aria-label={`Loading ${name}…`} /></span>
+    : reading.state === 'failed' ? <div className="m-auto p-6"><EmptyState icon={ic(AlertCircle, 22)} title="This file could not load" description={reading.why} action={reading.again ? <Button variant="secondary" size="compact" type="button" onClick={reading.again}>Try again</Button> : undefined} /></div>
     : file && code && (source || kind === 'text') && (file.content.source?.length ?? 0) <= COLOURED_CHARACTERS ? code()
     : file ? <FileView key={uri} file={file} source={source} width={frame.width} marks={marks} onWidth={frame.onWidth} /> : null);
   const inFrame = (more: readonly ViewerMenuItem[], dialogs: ReactNode): ReactNode => <ViewerFrame
@@ -87,11 +97,14 @@ function FilePane({ frame, name, uri, mediaType, reading, comments = null, marki
     detail={uri}
     run={frame.run}
     room={frame.room}
-    controls={<>{controls}{both ? <Button variant="ghost" size="compact" type="button" active={source} aria-pressed={source} onClick={() => frame.onSource(!source)}>Source</Button> : null}{marks ? <MarkControls marks={marks} /> : null}</>}
-    {...(kind === 'page' && !source && !children ? { width: { value: frame.width, onChange: frame.onWidth } } : {})}
+    controls={<>{controls}
+      {compared && earlier.version ? <Button variant="ghost" size="compact" type="button" aria-label="What changed" active={comparing} aria-pressed={comparing} onClick={() => setComparing(!comparing)}><span className="@max-[440px]:hidden">What changed</span><span className="hidden @max-[440px]:inline">Changed</span></Button> : null}
+      {both && (!differences || kind === 'picture') ? <Button variant="ghost" size="compact" type="button" active={source} aria-pressed={source} onClick={() => frame.onSource(!source)}>Source</Button> : null}
+      {marks && !differences ? <MarkControls marks={marks} /> : null}</>}
+    {...(kind === 'page' && !source && !children && !differences ? { width: { value: frame.width, onChange: frame.onWidth } } : {})}
     menu={[...items, ...more]}
     windowUrl={touch ? null : viewWindowUrl(frame.projectId, frame.spaceId, { uri })}
-  >{note}{body}{dialogs}</ViewerFrame>;
+  >{earlierShown && !differences ? <p role="note" data-drive-version={marking.file?.hash} className="shrink-0 border-b border-border px-4 py-1.5 text-caption text-muted-foreground">{shownAt ? `The version of ${shortTime(shownAt)}, not the newest.` : versions ? 'An earlier version, not the newest.' : 'An earlier version of this file.'}</p> : null}{body}{dialogs}</ViewerFrame>;
   return actions ? <WithActions {...actions}>{inFrame}</WithActions> : inFrame([], null);
 }
 
@@ -105,7 +118,7 @@ function WithActions({ reference, handlers, children }: { reference: ArtifactRef
 }
 
 /** A drive file. `reference` is null once the drive no longer lists it. */
-export function DrivePane({ frame, label, reference, content, status, error, onRequest, comments, marking, actions }: {
+export function DrivePane({ frame, label, reference, content, status, error, onRequest, comments, marking, versions, actions }: {
   frame: PaneFrame;
   label: string;
   reference: ArtifactReference | null;
@@ -114,7 +127,8 @@ export function DrivePane({ frame, label, reference, content, status, error, onR
   error: string | undefined;
   onRequest(reference: ArtifactReference): void;
   comments: Omit<DriveFileComments, 'file'>;
-  marking: Pick<Marking, 'saveCutout' | 'commenting' | 'onShowVersion'>;
+  marking: Pick<Marking, 'saveCutout' | 'commenting' | 'callouts' | 'onShowVersion'>;
+  versions: VersionReads;
   actions: ArtifactActionsHandlers | null;
 }) {
   if (!reference) return <ViewerFrame name={label} run={frame.run} room={frame.room} windowUrl={null}>
@@ -128,20 +142,29 @@ export function DrivePane({ frame, label, reference, content, status, error, onR
     reading={content ? { state: 'ready', content } : status === 'error' ? { state: 'failed', why: error ?? 'The read failed.', again: () => onRequest(reference) } : { state: 'loading' }}
     comments={{ ...comments, file: { path: reference.url, hash: reference.hash } }}
     marking={{ ...marking, focus: comments.focus, file: { path: reference.url, hash: reference.hash } }}
+    versions={versionsOf(versions, reference.url, reference.hash, reference.hash)}
     actions={actions ? { reference, handlers: actions } : null}
   />;
+}
+
+/** How versions of a drive file are asked for and read. */
+export interface VersionReads {
+  onRequest: ((uri: string, signal?: AbortSignal, hash?: string) => Promise<InspectorArtifactContent>) | undefined;
+  onVersions: RequestVersions | undefined;
+}
+function versionsOf({ onRequest, onVersions }: VersionReads, uri: string, now: string | null, shown: string | null): Versions | null {
+  return onRequest && now !== null && shown !== null ? { uri, now, shown, request: onVersions ?? null, read: (hash, signal) => onRequest(uri, signal, hash) } : null;
 }
 
 /** A file a link named, read by its address. `version` is the drive's current hash for it, when the drive lists it, so it
  * is read again once its path gets new bytes. `hash` shows that version of a drive file (the one a ghost read, or a
  * comment is on) and says so. */
-export function ResourcePane({ frame, uri, version, hash, marking, onRequest }: {
+export function ResourcePane({ frame, uri, version, hash, marking, onRequest, onVersions }: VersionReads & {
   frame: PaneFrame;
   uri: string;
   version: string | null;
   hash?: string;
-  marking: Pick<Marking, 'saveCutout' | 'commenting'>;
-  onRequest: ((uri: string, signal?: AbortSignal, hash?: string) => Promise<InspectorArtifactContent>) | undefined;
+  marking: Pick<Marking, 'saveCutout' | 'commenting' | 'callouts'>;
 }) {
   const [attempt, setAttempt] = useState(0);
   const [reading, setReading] = useState<Reading>({ state: 'loading' });
@@ -160,17 +183,18 @@ export function ResourcePane({ frame, uri, version, hash, marking, onRequest }: 
       }
     })();
     return () => { controller.abort(); loaded?.dispose?.(); };
-  }, [uri, version, attempt]);
+  }, [uri, hash ?? version, attempt]);
   return <FilePane frame={frame} name={uri.replace(/^[a-z-]+:\/\//u, '')} uri={uri} mediaType={null} reading={reading}
     {...(hash === undefined ? {} : { marking: { ...marking, file: { path: uri, hash }, focus: null, onShowVersion: null } })}
-    note={hash === undefined ? null : <p role="note" data-drive-version={hash} className="shrink-0 border-b border-border px-4 py-1.5 text-caption text-muted-foreground">Version {hash.replace(/^sha256:/u, '').slice(0, 7)} of this file. There may be a newer one in the drive.</p>} />;
+    versions={versionsOf({ onRequest, onVersions }, uri, version, hash ?? version)}
+    earlierShown={hash !== undefined && hash !== version} />;
 }
 
 /** Repository files whose drawing would miss what lies beside them, or that are read as code: they open as their source. */
 const AS_CODE: Partial<Record<FileKind, true>> = { page: true, json: true };
 
 /** A repository file: as it is now, or what changed in it. */
-export function RepositoryPane({ frame, path, mode, onMode, file, diff, threads, onSelectThread }: {
+export function RepositoryPane({ frame, path, mode, onMode, file, diff, failed, threads, onSelectThread }: {
   frame: PaneFrame;
   path: string;
   mode: RepositoryMode;
@@ -178,6 +202,8 @@ export function RepositoryPane({ frame, path, mode, onMode, file, diff, threads,
   /** The file or the change asked for, once read. */
   file: RepositoryFileView | null;
   diff: RepositoryDiffView | null;
+  /** It could not be read. */
+  failed: { why: string; again(): void } | null;
   threads: readonly ReviewThreadView[];
   onSelectThread(thread: ReviewThreadView): void;
 }) {
@@ -197,7 +223,7 @@ export function RepositoryPane({ frame, path, mode, onMode, file, diff, threads,
     name={path}
     uri={uri}
     mediaType={mediaType}
-    reading={content ? { state: 'ready', content } : { state: 'loading' }}
+    reading={content ? { state: 'ready', content } : failed ? { state: 'failed', ...failed } : { state: 'loading' }}
     sourceFirst={AS_CODE}
     controls={<div className="w-44 min-w-0 shrink"><Select value={mode} onValueChange={(value) => { const next = repositoryModes.find((entry) => entry.id === value); if (next) onMode(next.id); }} size="compact"><SelectTrigger aria-label="Repository view mode" />{selectOptions(repositoryModes.map(({ id, label }) => ({ value: id, label })))}</Select></div>}
     {...(file && now ? { code: () => <PierreViewer path={path} identities={{ base: now, head: now }} patch={repositoryPatch(file)} threads={threads} onSelectThread={onSelectThread} /> } : {})}

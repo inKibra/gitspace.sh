@@ -64,7 +64,7 @@ export const PROCESS_MACHINE_DETACHED = 'machine_detached';
  * start's dispatch is gone or names another process): no control can reach the process again. */
 export const PROCESS_CONTROL_UNADMITTED = 'process_control_unadmitted';
 export const RuntimeCheckoutSchema = z.object({ kind: z.literal('shared'), branch: z.string().min(1) });
-/** At most this many kept or waiting files are named in a report; `more` counts the rest. */
+/** At most this many kept, waiting or uncommitted large files are named in a report; `more` counts the rest. */
 export const KEPT_FILES_MAX = 50;
 /** Ignored files and folders a machine moved aside because the cloud's version has something else at their paths, still
  * on its disk: the workspace path each had, and the one it has now. They stay on that machine; nothing sends them. */
@@ -84,6 +84,10 @@ export const RuntimeWorkspaceHomeSchema = z.discriminatedUnion('state', [
   z.object({ state: z.literal('empty'), why: z.enum(['slow', 'disk', 'failed']) }),
 ]);
 export type RuntimeWorkspaceHome = z.infer<typeof RuntimeWorkspaceHomeSchema>;
+/** Large files (Git LFS) made or changed on a machine that no commit holds, by workspace path. They leave it once they
+ * are committed: until then everybody else has there what was last committed, or nothing. */
+export const RuntimeOnlyHereFilesSchema = z.object({ files: z.array(z.string().min(1)).max(KEPT_FILES_MAX), more: z.number().int().nonnegative() });
+export type RuntimeOnlyHereFiles = z.infer<typeof RuntimeOnlyHereFilesSchema>;
 export const RuntimeCacheObservationSchema = z.object({
   state: z.enum(['setup', 'live']),
   platform: z.string().nullable(),
@@ -98,6 +102,8 @@ export const RuntimeCacheObservationSchema = z.object({
   waiting: RuntimeWaitingFilesSchema.optional(),
   /** Absent where the project has no home on the machine. */
   home: RuntimeWorkspaceHomeSchema.optional(),
+  /** Absent when there are none, and from a machine that does not say. */
+  onlyHere: RuntimeOnlyHereFilesSchema.optional(),
 });
 export type RuntimeCacheObservation = z.infer<typeof RuntimeCacheObservationSchema>;
 /** The last failure of a machine-side operation, recorded on the attachment it affected. `publish`: the machine's changes

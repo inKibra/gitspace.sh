@@ -9,6 +9,7 @@ import { Inspector, type InspectorProps } from '../inspector/Inspector.js';
 import { InspectorLayout, type InspectorArtifactContent } from '../inspector/inspector-shared.js';
 import { viewWindowUrl } from '../routes.js';
 import { Toasts } from '../toasts.js';
+import { changedAreas } from './changed.js';
 import { cellNumber, parseDelimited } from './delimited.js';
 import { fileKind } from './file-kind.js';
 import { requestFromShowParam, SHOW_PARAM, type LiveView } from './live-view.js';
@@ -151,8 +152,90 @@ describe('other files', () => {
     await press(inBar('Next'));
     expect(viewer()?.textContent).toContain('This file could not load');
     files['d.txt'] = { source: '' };
-    await press([...viewer()?.querySelectorAll('button') ?? []].find((node) => node.textContent === 'Retry'));
+    await press([...viewer()?.querySelectorAll('button') ?? []].find((node) => node.textContent === 'Try again'));
     expect(viewer()?.textContent).toContain('This file is empty.');
+  });
+});
+
+describe('what changed', () => {
+  const strip = () => container.querySelector('[role="group"][aria-label="What changed"]');
+  const inStrip = (name: string) => strip()?.querySelector(`button[aria-label="${name}"]`);
+  const at = (day: number) => new Date(2025, 10, day, 21, 12).toISOString();
+  /** The drive's earlier versions of `menu.md`, newest first. */
+  const earlier = [{ hash: 'sha256:b', writtenAt: at(26), text: 'Order by ten\nPick up at four\n' }, { hash: 'sha256:a', writtenAt: at(2), text: 'Pick up at four\nAsk Sam\n' }];
+  const versioned = (text: string): Partial<InspectorProps> => ({
+    onRequestVersions: async (_uri, before, limit) => {
+      const older = earlier.slice(before ? earlier.findIndex(({ hash }) => hash === before.hash) + 1 : 0);
+      return { versions: older.slice(0, limit), more: older.length > limit };
+    },
+    onRequestResource: async (url, _signal, hash) => ({ url, mediaType: null, previewUrl: `https://files.example/${hash}`, source: earlier.find((version) => version.hash === hash)?.text ?? text }),
+  });
+
+  it('says what differs from the version before, and goes further back with the time of each', async () => {
+    files = { 'menu.md': { source: 'Order by noon\nPick up at four\n' } };
+    props = versioned('Order by noon\nPick up at four\n');
+    await openFile('menu.md');
+    await press(inBar('What changed'));
+    expect(strip()?.textContent).toBe('1 line changed since the version of Nov 26, 2025 · 21:12');
+    expect(inStrip('Later version')?.hasAttribute('disabled')).toBe(true);
+    await press(inStrip('Earlier version'));
+    expect(strip()?.textContent).toBe('1 line added, 1 removed since the version of Nov 2, 2025 · 21:12');
+    expect(inStrip('Earlier version')?.hasAttribute('disabled')).toBe(true);
+    await press(inStrip('Later version'));
+    expect(strip()?.textContent).toContain('Nov 26');
+    await press(inBar('What changed'));
+    expect(strip()).toBeNull();
+  });
+
+  it('shows a picture as it was and as it is', async () => {
+    files = { 'poster.png': { mediaType: 'image/png' } };
+    props = versioned('');
+    await openFile('poster.png');
+    await press(inBar('What changed'));
+    const seen = () => [...viewer()?.querySelectorAll('img') ?? []].filter((image) => !image.classList.contains('hidden')).map((image) => image.src);
+    expect(seen()).toEqual([`https://files.example/sha256:${'0'.repeat(64)}`]);
+    await press([...strip()?.querySelectorAll('button') ?? []].find((button) => button.textContent === 'Before'));
+    expect(seen()).toEqual(['https://files.example/sha256:b']);
+  });
+
+  it('is not offered for a new file, nor by a server that knows no versions', async () => {
+    files = { 'menu.md': { source: 'New' } };
+    props = { ...versioned('New'), onRequestVersions: async () => ({ versions: [], more: false }) };
+    await openFile('menu.md');
+    expect(inBar('What changed')).toBeUndefined();
+    props = { ...props, onRequestVersions: unavailable };
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await openFile('menu.md');
+    expect(viewer()?.textContent).toContain('New');
+    expect(inBar('What changed')).toBeUndefined();
+  });
+
+  it('says when the version a comment is on was written, and compares it with the newest', async () => {
+    files = { 'menu.md': { source: 'Order by noon\nPick up at four\n' } };
+    props = { ...versioned('Order by noon\nPick up at four\n'), resourceRequest: { uri: 'drive://workspace/menu.md', hash: 'sha256:a' } };
+    await act(async () => root.render(<Pane />));
+    await arrive();
+    expect(viewer()?.querySelector('[role="note"]')?.textContent).toBe('The version of Nov 2, 2025 · 21:12, not the newest.');
+    expect(viewer()?.textContent).toContain('Ask Sam');
+    await press(inBar('What changed'));
+    expect(strip()?.textContent).toBe('1 line added, 1 removed since the version of Nov 2, 2025 · 21:12');
+    await press(inStrip('Later version'));
+    expect(strip()?.textContent).toContain('Nov 26');
+  });
+
+  it('finds the areas where two pictures differ, and says when most of one does', () => {
+    const width = 160, height = 80;
+    const picture = (...dark: readonly (readonly [x: number, y: number, w: number, h: number])[]) => {
+      const pixels = new Uint8ClampedArray(width * height * 4).fill(255);
+      for (const [left, top, w, h] of dark) for (let y = top; y < top + h; y += 1) pixels.fill(0, (y * width + left) * 4, (y * width + left + w) * 4);
+      return pixels;
+    };
+    expect(changedAreas(picture(), picture(), width)).toEqual({ areas: [], most: false });
+    // A digit in one corner; a line of two words, near enough to be one place, in another.
+    const { areas } = changedAreas(picture(), picture([1, 1, 4, 5], [100, 60, 20, 6], [128, 60, 20, 6]), width);
+    expect(areas.map(({ x, y, w, h }) => [x, y, w, h].map((part) => Math.round(part * 100)))).toEqual([[0, 0, 5, 10], [60, 70, 35, 20]]);
+    expect(changedAreas(picture(), picture([0, 0, 160, 50]), width)).toEqual({ areas: [], most: true });
   });
 });
 
@@ -206,6 +289,22 @@ describe('a repository file', () => {
     expect(inBar('Source')?.getAttribute('aria-pressed')).toBe('true');
     await press(inBar('Source'));
     expect(viewer()?.querySelector('iframe')?.getAttribute('srcdoc')).toBe('<h1>Site</h1>');
+  });
+
+  it('says why it could not be read, in its place, and tries again', async () => {
+    const read = vi.fn();
+    props = {
+      initialView: 'files', onRequestRepositoryFile: read,
+      repositoryEntries: [{ spaceId: 'winter-menu', generation: 1, mode: 'current', path: 'index.html', name: 'index.html', kind: 'file', status: 'clean', oldPath: null, blobId: null, size: null }],
+      repositoryFailure: { path: 'index.html', mode: 'current', why: 'The machine is away.' },
+    };
+    await act(async () => root.render(<Pane />));
+    await press([...container.querySelectorAll('button')].find((node) => node.textContent === 'Open the first file'));
+    expect(viewer()?.textContent).toContain('This file could not load');
+    expect(viewer()?.textContent).toContain('The machine is away.');
+    read.mockClear();
+    await press([...viewer()?.querySelectorAll('button') ?? []].find((node) => node.textContent === 'Try again'));
+    expect(read).toHaveBeenCalledWith('index.html', 'current');
   });
 });
 

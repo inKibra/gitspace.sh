@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { RuntimeSnapshotSchema, type RuntimeKeptFiles, type RuntimeOutOfStep, type RuntimeSnapshot, type RuntimeWaitingFiles, type RuntimeWorkspaceHome } from '@gitspace/protocol-runtime';
+import { RuntimeSnapshotSchema, type RuntimeKeptFiles, type RuntimeOnlyHereFiles, type RuntimeOutOfStep, type RuntimeSnapshot, type RuntimeWaitingFiles, type RuntimeWorkspaceHome } from '@gitspace/protocol-runtime';
 import { RuntimeGitCheckpointSchema } from '@gitspace/protocol-runtime/workspace-controls';
 import { browserOriginHash, emptyLifecycleState, executionHash, projectEnvironmentState, type LifecycleState } from '@gitspace/protocol-environment';
 import { emptyWorkspaceStatus } from '@gitspace/protocol-workspace';
@@ -73,7 +73,7 @@ function withSites(view: WorkspaceEnvironmentView, lifecycle: LifecycleState, wo
   return { ...view, bundleJson, lifecycle, browserOriginsRevision: revision, browserSites: projectEnvironmentState({ ...lifecycle, bundleJson }, revision, false).browserSites };
 }
 
-type MachineFixture = { id: string; online?: boolean; ready?: boolean; platform?: string; unsent?: number | null; outOfStep?: RuntimeOutOfStep; kept?: RuntimeKeptFiles; waiting?: RuntimeWaitingFiles; home?: RuntimeWorkspaceHome };
+type MachineFixture = { id: string; online?: boolean; ready?: boolean; platform?: string; unsent?: number | null; outOfStep?: RuntimeOutOfStep; kept?: RuntimeKeptFiles; waiting?: RuntimeWaitingFiles; home?: RuntimeWorkspaceHome; onlyHere?: RuntimeOnlyHereFiles };
 function snapshot(machines: MachineFixture[], conflicts: string[] = []): RuntimeSnapshot {
   return RuntimeSnapshotSchema.parse({
     version: 1, projectId: 'project', workspaceId: 'workspace', cursor: 1, conversations: [], tasks: [], questions: [],
@@ -82,7 +82,7 @@ function snapshot(machines: MachineFixture[], conflicts: string[] = []): Runtime
       'gitspace.code': { checkpointRef: 'refs/gitspace/checkpoint', headCommit: commit, branch: 'main', indexCommit: commit, trackedWorktreeCommit: commit, worktreeCommit: commit, indexTree: commit, worktreeTree: commit, trackedWorktreeTree: commit },
       'gitspace.status': {
         summary: emptyWorkspaceStatus, cloud: { version: commit, conflicts },
-        machines: machines.map(machine => ({ machineId: machine.id, attachmentId: `attachment-${machine.id}`, generation: 2, online: machine.online ?? true, ready: machine.ready ?? true, setup: [], sync: { lastSyncAt: stamp, unsent: machine.unsent === undefined ? 2 : machine.unsent, unapplied: false, problem: machine.outOfStep?.message ?? null, outOfStep: machine.outOfStep ?? null, conflicts }, kept: machine.kept ?? null, waiting: machine.waiting ?? null, home: machine.home ?? null })),
+        machines: machines.map(machine => ({ machineId: machine.id, attachmentId: `attachment-${machine.id}`, generation: 2, online: machine.online ?? true, ready: machine.ready ?? true, setup: [], sync: { lastSyncAt: stamp, unsent: machine.unsent === undefined ? 2 : machine.unsent, unapplied: false, problem: machine.outOfStep?.message ?? null, outOfStep: machine.outOfStep ?? null, conflicts }, kept: machine.kept ?? null, waiting: machine.waiting ?? null, home: machine.home ?? null, onlyHere: machine.onlyHere ?? null })),
       },
     },
   });
@@ -175,6 +175,15 @@ it('says what a workspace’s home folder started with where its project has a h
   expect(said()).toEqual([null, 'Getting a copy of the project home…']);
   await render(snapshot([{ id: 'lab', home: { state: 'empty', why: 'slow' } }, { id: 'mbp', home: { state: 'copied', madeAt: stamp } }]));
   expect(said()).toEqual(['Its home folder started empty, so its first install downloads everything: the copy of the project home wasn’t ready in 20 seconds.', `Its home folder started as a copy of the project home made ${new Date(stamp).toLocaleString()}.`]);
+});
+
+it('names the large files that are only on a machine, on its card, also while it is offline', async () => {
+  await render(snapshot([{ id: 'lab', unsent: 0, onlyHere: { files: ['art/sign.psd'], more: 0 } }, { id: 'mbp', online: false, ready: false, onlyHere: { files: ['film/a.psd', 'film/b.psd'], more: 1 } }, { id: 'sandbox' }]));
+  const said = (name: string) => machineCard(name).querySelector('[aria-label="Files only here"]');
+  expect(machineCard('Lab').textContent).toContain('0 unsent changes');
+  expect(said('Lab')?.textContent).toBe('1 large file is only on Lab until it is committed. Everybody else has there what was last committed, or nothing.art/sign.psd');
+  expect(said('MacBook Pro')?.textContent).toBe('3 large files are only on MacBook Pro until they are committed. Everybody else has there what was last committed, or nothing.film/a.psdfilm/b.psdand 1 more');
+  expect(said('Sandbox')).toBeNull();
 });
 
 it('lists the named setup steps with approvals and interactive scripts', async () => {

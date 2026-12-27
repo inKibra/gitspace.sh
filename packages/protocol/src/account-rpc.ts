@@ -397,6 +397,7 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'inspector.artifacts.uploadAbort': 'cloud',
   'inspector.artifacts.readPage': 'cloud',
   'inspector.artifacts.file': 'cloud',
+  'inspector.artifacts.versions': 'cloud',
   'inspector.artifacts.list': 'cloud',
   'inspector.artifacts.copyToProject': 'cloud',
   'inspector.artifacts.delete': 'cloud',

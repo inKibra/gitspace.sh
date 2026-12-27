@@ -81,6 +81,14 @@ export interface UploadArtifactOptions {
   folder?: string;
 }
 
+/** How long a comment waits for its cut-out to be kept; past that it goes without one. */
+const CUTOUT_MS = 10_000;
+/** Keeps the cut-out of a comment on a picture in the drive, where the agent opens it; answers with its address. */
+export async function keepCutout(client: ArtifactUploadClient, picture: Blob): Promise<string> {
+  const file = new File([picture], `${crypto.randomUUID()}.jpg`, { type: picture.type });
+  return (await uploadArtifactFile(client, file, { signal: AbortSignal.timeout(CUTOUT_MS), folder: 'comments', onSession() {} })).url;
+}
+
 /**
  * Hashes `file` slice by slice (the authority stores it under its digest), then sends it as raw parts of the size begin
  * names, strictly in order: only the current part is ever in memory.

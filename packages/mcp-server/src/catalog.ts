@@ -158,7 +158,7 @@ export const ASSISTANT_ALLOW: Readonly<Record<string, true>> = Object.fromEntrie
   'inspector.view', 'inspector.transcriptPage', 'inspector.availability', 'inspector.overview', 'inspector.journal.list', 'inspector.traces.list',
   'inspector.guide.diff', 'inspector.guide.revisions', 'inspector.guide.get', 'inspector.guide.shares.list', 'inspector.review.list',
   'inspector.repository.treePage', 'inspector.repository.status', 'inspector.repository.diff',
-  'inspector.artifacts.list', 'inspector.artifacts.shares.list',
+  'inspector.artifacts.list', 'inspector.artifacts.versions', 'inspector.artifacts.shares.list',
   'project.list', 'project.remote.checkInterval', 'project.commands.settings', 'project.operation',
   'space.view', 'workspace.stackStatus', 'workspace.handle.read', 'workspace.saves.list', 'workspace.saves.read', 'workspace.notes.list',
   'mail.config', 'mail.contacts.list', 'mail.addresses.list', 'mail.messages.list', 'mail.blocked.list',

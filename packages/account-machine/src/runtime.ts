@@ -465,7 +465,8 @@ export async function startMachineRuntime() {
   let preparingReplacement = !startupCommitted;
   let activeRpcRequests = 0;
   let replacementControl: Promise<unknown> = Promise.resolve();
-  /** Stops local work and pushes the machine's changes; the cloud store then holds everything a successor needs. */
+  /** Stops local work and pushes the machine's changes; the cloud store then holds everything a successor needs. Refused
+   * while something is only on this disk. */
   const prepareReplacement = async () => {
     preparingReplacement = true;
     await executorRuntime?.executor.settle(CALLS_SETTLE_MS);
@@ -474,6 +475,8 @@ export async function startMachineRuntime() {
     await Promise.all([projectCopies.stop(), homes.stop()]);
     await serviceManager.dispose();
     await executorRuntime?.sync();
+    const lost = await executorRuntime?.lostWithDisk();
+    if (lost) throw new Error(lost);
     return { prepared: true, machineId };
   };
   const cancelReplacement = async () => {
@@ -563,6 +566,7 @@ export async function startMachineRuntime() {
   startup('rpc-server');
   executorRuntime = await createMachineExecutor({
     environmentRoot, managedSpaceRoot, machineId, cloud: cloudRuntime, gitRemote, lfs, gateway,
+    machineName: async () => (await authority.listMachineDefinitions()).find(machine => machine.id === machineId)?.label ?? 'this machine',
     environmentRevision: projectId => authority.environmentRevision(projectId),
     browser: { enabled: true, services: {
       serviceHostname: hostname => hostname.endsWith(`--${process.env.GITSPACE_SERVICE_NAMESPACE}-srv.${process.env.GITSPACE_SERVICE_DOMAIN}`),
@@ -595,7 +599,7 @@ export async function startMachineRuntime() {
     commitSnapshot: async (local, checkpoint, previousWorktreeCommit, signal, repoId) => {
       const accepted = await cloudRuntime.call('runtime.snapshot.commit', RuntimeSnapshotCommitInputSchema.parse({
         projectId: local.attachment.projectId, workspaceId: local.attachment.workspaceId,
-        attachmentId: local.attachment.attachmentId, generation: local.attachment.generation, checkpoint, previousWorktreeCommit, repoId,
+        attachmentId: local.attachment.attachmentId, generation: local.attachment.generation, checkpoint, previousWorktreeCommit, repoId, takesLargeFiles: true,
       }), RuntimeSnapshotCommitResultSchema, signal);
       return accepted.checkpoint;
     },

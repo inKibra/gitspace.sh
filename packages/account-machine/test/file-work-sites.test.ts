@@ -33,7 +33,7 @@ const FILE_WORK: Readonly<Record<string, readonly [count: number, reason: string
   'account-machine/src/release-client.ts': [8, 'the installed `gitspace` command'],
   'account-machine/src/release-follower.ts': [28, 'releases'],
   'account-machine/src/replacement-environment.ts': [24, 'GitSpace’s state and releases'],
-  'account-machine/src/runtime-executor.ts': [7, 'GitSpace’s state, and whether whole checkouts are there'],
+  'account-machine/src/runtime-executor.ts': [8, 'GitSpace’s state, and whether whole checkouts are there'],
   'account-machine/src/runtime.ts': [4, 'GitSpace’s state and program'],
   'account-machine/src/shared-git-identity.ts': [15, 'the machine’s SSH key, in GitSpace’s state'],
   'account-machine/src/ssh-relay.ts': [5, 'the folder a workspace’s commands only read'],
