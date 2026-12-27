@@ -3441,6 +3441,13 @@ export const undoStackChangeContract = gitspaceRpc
   .output(StackRestackCodec)
   .errors(stackChangeErrors)
   .mutation();
+/** The app a workspace opens with for everybody, by its name (`apps/<name>.html` of its drive); null for none. */
+export const openWorkspaceWithContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string, app: wire.nullable(wire.string) }))
+  .output(wire.object({ opensWith: wire.nullable(wire.string) }))
+  .errors({ WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
 /** What a workspace is called; its id and branch stay. */
 export const renameWorkspaceContract = gitspaceRpc
   .procedure()
@@ -5376,6 +5383,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     disbandStack: disbandStackContract,
     undoStackChange: undoStackChangeContract,
     rename: renameWorkspaceContract,
+    openWith: openWorkspaceWithContract,
     stackStatus: stackStatusContract,
     saves: { list: listWorkspaceSavesContract, read: readWorkspaceSavesContract },
     handle: {

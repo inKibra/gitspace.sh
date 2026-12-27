@@ -106,6 +106,36 @@ describe('Inspector full width', () => {
   });
 });
 
+describe('Inspector with an app', () => {
+  /** The tab shown. Its label is drawn twice, once for its width. */
+  const shown = () => { const text = container.querySelector('[role="tab"][aria-selected="true"]')?.textContent ?? ''; return text.slice(0, text.length / 2); };
+
+  it('opens on it once the drive is read, unless another tab was asked for or chosen', async () => {
+    const app = { label: 'Oven fleet', view: <p>Ovens</p> };
+    props = { ...props, initialView: undefined };
+    await render();
+    expect(shown()).toBe('Goal');
+    props = { ...props, app };
+    await render();
+    expect(shown()).toBe('Oven fleet');
+    expect(container.querySelector('[role="tab"]')?.getAttribute('aria-selected')).toBe('true');
+    await tab('Usage');
+    props = { ...props, app: { ...app, label: 'Ovens' } };
+    await render();
+    expect(shown()).toBe('Usage');
+    await tab('Ovens');
+    props = { ...props, app: undefined };
+    await render();
+    expect(shown()).toBe('Goal');
+  });
+
+  it('leaves a tab that was asked for', async () => {
+    props = { ...props, app: { label: 'Oven fleet', view: <p>Ovens</p> } };
+    await render();
+    expect(shown()).toBe('Journal');
+  });
+});
+
 describe('Inspector open files', () => {
   it('keeps one strip of open files across Files and Drive', async () => {
     props = {

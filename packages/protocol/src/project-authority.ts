@@ -236,6 +236,8 @@ export const cloudWorkspaceDefinitionSchema = z.object({
   /** Where each of its repositories sits in it (`workspaceRepositories`). Definitions recorded before the list read as
    * its default; copies saved before the field lack it. */
   repositories: z.array(WorkspaceRepositorySchema).min(1).max(64).optional(),
+  /** The app of its drive it opens with, by name, for everybody; absent for none. */
+  opensWith: z.string().min(1).max(160).optional(),
   archivedAt: z.string().datetime().nullable(),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),

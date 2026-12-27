@@ -24,8 +24,9 @@ async function member(projectId: string, roleId: string, name: string) {
     const body = stringify({ v: 1, path, input });
     const signature = signRpcRequest({ deviceId: binding.deviceId, method: 'POST', path: '/rpc', body: new TextEncoder().encode(body), signingPrivateKey: key });
     const headers = { 'content-type': 'application/result-rpc+devalue; sv=1', 'x-gitspace-user': userId, 'x-gitspace-device': signature };
-    const answer = await SELF.fetch(new Request(`https://${env.TENANT_ID}.gitspace.sh/rpc`, { method: 'POST', body, headers }));
-    return answer.status === 403 ? answer.json() : parse(await answer.text());
+    const answer = await SELF.fetch(new Request(`https://${env.TENANT_ID}.gitspace.sh/rpc`, { method: 'POST', body, headers })), text = await answer.text();
+    // A call refused before its procedure runs is answered as JSON; a procedure's answers come as devalue.
+    return answer.headers.get('content-type')?.includes('devalue') ? parse(text) : { ...JSON.parse(text), status: 'error', http: answer.status };
   };
 }
 
@@ -89,4 +90,15 @@ it('shows an app the workspace’s values with no script, and runs a route for t
   expect(await call(mina, '/score', 'POST', { loaf: 'rye', score: 5 })).toMatchObject({ value: { status: 200, body: { kind: 'person', principalId: expect.stringContaining('p-mina'), app: 'ovens' }, from: ['scores'] } });
   expect(await space.spaceApiReceipts(id, 1)).toMatchObject([{ outcome: 'skipped', summary: expect.stringContaining('A call from an app doesn\'t message the agent') }]);
   expect(JSON.parse(await space.workspaceData(id))).toMatchObject({ values: [{ name: 'ovens' }, { name: 'scores', value: { rye: 5 }, writtenBy: { kind: 'route', route: '/score' } }] });
+});
+
+it('opens a workspace with the app whoever drives chose, for everybody', async () => {
+  const place = await bakery(), workspaceId = place.spaceId, authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${place.projectId}`);
+  const theo = await member(place.projectId, 'lead', 'theo'), mina = await member(place.projectId, 'viewer', 'mina');
+  expect(await theo('workspace.handle.claim', { workspaceId })).toMatchObject({ status: 'ok' });
+  expect(await theo('workspace.openWith', { workspaceId, app: 'oven-fleet' })).toMatchObject({ value: { opensWith: 'oven-fleet' } });
+  expect(await mina('workspace.openWith', { workspaceId, app: null })).toMatchObject({ status: 'error', http: 403 });
+  expect(await authority.getWorkspace(workspaceId)).toMatchObject({ opensWith: 'oven-fleet', name: 'Ovens' });
+  expect(await theo('workspace.openWith', { workspaceId, app: null })).toMatchObject({ value: { opensWith: null } });
+  expect(await authority.getWorkspace(workspaceId)).not.toHaveProperty('opensWith');
 });

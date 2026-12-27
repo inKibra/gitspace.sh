@@ -447,6 +447,11 @@ export function LiveInspector({
     mailCount={mailCount}
     app={appFiles.length ? { label: appFiles.length === 1 ? appLabel(appFiles[0]?.name ?? '') : 'Apps', view: <WorkspaceApps
       files={appFiles} data={dataValue} automations={goalAutomations.read ? goalAutomations.automations : null} apiVersion={apiVersion}
+      opensWith={mailDirectory?.workspaces.find(({ id }) => id === spaceId)?.opensWith ?? null}
+      onOpenWith={drives && spaceId !== projectId ? async (app) => {
+        const result = await rpcClient.workspace.openWith({ workspaceId: spaceId, app });
+        if (result.status === 'error') setActionError(rpcErrorMessage(result.error, 'Choose what the workspace opens with'));
+      } : undefined}
       onRead={({ url, hash, name }, signal) => requestArtifact({ kind: 'artifact', url, hash, label: name, mediaType: 'text/html', generation }, signal)}
       onCall={async (app, route, body) => {
         const result = await rpcClient.spaceApi.call({ projectId, spaceId, app, route, method: body === undefined ? 'GET' : 'POST', ...(body === undefined ? {} : { body }) });

@@ -82,6 +82,8 @@ export interface AppSurfaceProps {
   onCall(app: string, route: string, body: CodemodeJson | undefined): Promise<AppAnswer>;
   /** Runs the automation once now; absent for who may not. */
   onCheck?: ((automationId: string) => Promise<void>) | undefined;
+  /** What stands at the end of the line above the page. */
+  beside?: ReactNode;
 }
 
 /** What is wrong with the checks, or how old what the app shows is. */
@@ -100,7 +102,7 @@ function ageText(age: AppAge, now: number): ReactNode {
   }
 }
 
-export function AppSurface({ name, html, data, automations, apiVersion, onCall, onCheck }: AppSurfaceProps): ReactElement {
+export function AppSurface({ name, html, data, automations, apiVersion, onCall, onCheck, beside }: AppSurfaceProps): ReactElement {
   const now = useNow(15_000), dark = useDarkScheme(), frame = useRef<HTMLIFrameElement>(null);
   /** The routes the page draws: the values the last answer came from, and how often it was read. */
   const routes = useRef(new Map<string, { from: readonly string[]; reads: number }>());
@@ -195,13 +197,14 @@ export function AppSurface({ name, html, data, automations, apiVersion, onCall, 
   };
   const wrong = [...[...unread].map(([route, why]) => `${route}: ${why}`), ...(broke === null ? [] : [`The app has an error: ${broke}`]), ...(failed === null ? [] : [failed])];
   return <section aria-label={name} data-app={name} className="flex min-h-0 min-w-0 flex-1 flex-col">
-    {age || wrong.length ? <div role="status" data-app-age={trouble?.kind ?? 'fine'} className={`flex shrink-0 flex-col gap-1 border-b border-border px-3 py-1.5 text-caption ${trouble ? 'bg-amber-500/15 text-foreground' : 'text-muted-foreground'}`}>
-      {age ? <div className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-1">
+    {age || beside || wrong.length ? <div role="status" data-app-age={trouble?.kind ?? 'fine'} className={`flex shrink-0 flex-col gap-1 border-b border-border px-3 py-1.5 text-caption ${trouble ? 'bg-amber-500/15 text-foreground' : 'text-muted-foreground'}`}>
+      {age || beside ? <div className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-1">
         <span className="flex min-w-0 flex-1 basis-52 items-start gap-2">
-          {trouble ? <AlertTriangle width={14} height={14} strokeWidth={1.75} className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" /> : <Clock width={14} height={14} strokeWidth={1.5} className="mt-0.5 shrink-0" />}
-          <span className="min-w-0">{ageText(age, now)}</span>
+          {age === null ? null : trouble ? <AlertTriangle width={14} height={14} strokeWidth={1.75} className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" /> : <Clock width={14} height={14} strokeWidth={1.5} className="mt-0.5 shrink-0" />}
+          {age === null ? null : <span className="min-w-0">{ageText(age, now)}</span>}
         </span>
         {automation && onCheck ? <Button variant={trouble ? 'secondary' : 'ghost'} size="compact" type="button" disabled={checking} onClick={() => void check(automation.id)}>{checking ? 'Checking…' : 'Check now'}</Button> : null}
+        {beside}
       </div> : null}
       {wrong.map((line) => <p key={line} className="[overflow-wrap:anywhere]">{line}</p>)}
     </div> : null}

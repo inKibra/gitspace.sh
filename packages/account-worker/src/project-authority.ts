@@ -234,6 +234,7 @@ interface WorkspaceRow extends Record<string, SqlStorageValue>, RemoteColumns {
   updated_at: string;
   /** `CloudWorkspaceDefinition.repositories` as JSON; null in rows recorded before the list, which read as its default. */
   repositories_json: string | null;
+  opens_with: string | null;
 }
 
 interface OperationRow extends Record<string, SqlStorageValue> {
@@ -422,6 +423,7 @@ function workspaceDefinition(row: WorkspaceRow): CloudWorkspaceDefinition {
     revision: row.revision,
     remote: remoteState(row),
     repositories: workspaceRepositories(row.repositories_json ? { repositories: cloudWorkspaceDefinitionSchema.shape.repositories.parse(JSON.parse(row.repositories_json)) } : {}),
+    ...(row.opens_with ? { opensWith: row.opens_with } : {}),
     archivedAt: row.archived_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -2359,8 +2361,10 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
       }
       try { this.ctx.storage.sql.exec('ALTER TABLE workspaces ADD COLUMN source_commit TEXT'); }
       catch (error) { if (!(error instanceof Error) || !/duplicate column name/u.test(error.message)) throw error; }
-      try { this.ctx.storage.sql.exec('ALTER TABLE workspaces ADD COLUMN repositories_json TEXT'); }
-      catch (error) { if (!(error instanceof Error) || !/duplicate column name/u.test(error.message)) throw error; }
+      for (const column of ['repositories_json', 'opens_with']) {
+        try { this.ctx.storage.sql.exec(`ALTER TABLE workspaces ADD COLUMN ${column} TEXT`); }
+        catch (error) { if (!(error instanceof Error) || !/duplicate column name/u.test(error.message)) throw error; }
+      }
       addRemoteColumns(this.ctx.storage, 'project');
       addRemoteColumns(this.ctx.storage, 'workspaces');
       try { this.ctx.storage.sql.exec('ALTER TABLE project_mcp_grants ADD COLUMN project_space_enabled INTEGER NOT NULL DEFAULT 1'); } catch {}
@@ -3254,6 +3258,19 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
   /** Records a phase the workspace object has already applied to itself. Repeating a recorded phase returns it. */
   commitWorkspacePhase(workspaceId: string, phase: WorkspacePhase): CloudWorkspaceDefinition {
     return this.commitWorkspaceChange(workspaceId, { phase });
+  }
+
+  /** The app of its drive a workspace opens with; null for none. */
+  setWorkspaceOpensWith(workspaceId: string, app: string | null): CloudWorkspaceDefinition {
+    const opensWith = cloudWorkspaceDefinitionSchema.shape.opensWith.parse(app ?? undefined) ?? null;
+    const current = this.getWorkspace(workspaceId);
+    if (!current || current.kind === 'base') throw new Error('Only a workspace opens with an app');
+    if (current.lifecycle !== 'active') throw new Error(`Workspace ${current.name} is ${current.lifecycle}`);
+    if ((current.opensWith ?? null) === opensWith) return current;
+    return this.commit('workspace', workspaceId, () => {
+      this.ctx.storage.sql.exec('UPDATE workspaces SET opens_with=?,revision=revision+1,updated_at=? WHERE workspace_id=?', opensWith, new Date().toISOString(), workspaceId);
+      return workspaceDefinition(this.ctx.storage.sql.exec<WorkspaceRow>('SELECT * FROM workspaces WHERE workspace_id=?', workspaceId).one());
+    });
   }
 
   /** Changes what a workspace is called; its id and branch stay. The base workspace is named after its project. */

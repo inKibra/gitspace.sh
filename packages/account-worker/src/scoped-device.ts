@@ -59,6 +59,7 @@ const TARGETED: Readonly<Record<string, (input: unknown) => ScopedTargets | null
   'workspace.archive': projectAndSpaceIdTarget,
   'workspace.restore': spaceIdTarget,
   'workspace.rename': workspaceTarget,
+  'workspace.openWith': workspaceTarget,
   'workspace.setRelations': workspaceTarget,
   'workspace.leaveStack': workspaceTarget,
   'workspace.disbandStack': workspaceTarget,
