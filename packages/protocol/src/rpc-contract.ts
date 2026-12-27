@@ -3961,6 +3961,16 @@ export const markWorkspaceReviewContract = gitspaceRpc
   .output(WorkspaceReviewCodec)
   .errors(reviewErrors)
   .mutation();
+/** Says the same on the workspace's open pull requests on GitHub, as the caller, with a login they connected. `version`:
+ * the one they marked; null for what is committed now, which a holder looks at. Asked by the browser after the caller
+ * said it here, which stands whatever GitHub answers: `line` tells what became of it there, null when there is no pull
+ * request. */
+export const reviewOnGitHubContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string, version: wire.nullable(wire.integer({ min: 1 })), decision: ReviewDecisionCodec, note: wire.nullable(wire.string) }))
+  .output(wire.object({ line: wire.nullable(wire.string) }))
+  .errors(reviewErrors)
+  .mutation();
 /** The reviews the caller has a part in, as their list of waiting workspaces shows them: those they are asked for, and
  * those of workspaces they hold. `toLook`: how many files that person still has to look at; `again`: they said something
  * of an earlier version. Read again on the live notice `waits`; it reads the project index alone. */
@@ -5637,7 +5647,7 @@ export const gitspaceContract = gitspaceRpc.contract({
       reply: replyWorkspaceNoteContract, dismiss: dismissWorkspaceNoteContract, include: includeWorkspaceNoteContract, takeBack: takeBackWorkspaceNoteContract,
     },
     data: { list: listWorkspaceDataContract, putBack: putBackWorkspaceDataContract },
-    review: { list: listWorkspaceReviewsContract, get: getWorkspaceReviewContract, since: sinceWorkspaceReviewContract, owners: ownersWorkspaceReviewContract, ask: askWorkspaceReviewContract, mark: markWorkspaceReviewContract },
+    review: { list: listWorkspaceReviewsContract, get: getWorkspaceReviewContract, since: sinceWorkspaceReviewContract, owners: ownersWorkspaceReviewContract, ask: askWorkspaceReviewContract, mark: markWorkspaceReviewContract, github: reviewOnGitHubContract },
   },
   terminals: {
     events: terminalEventsContract,

@@ -789,7 +789,7 @@ export function requiredAdministrativeCapability(path: string, input?: unknown):
 const OPERATOR_PROCEDURES: Readonly<Record<string, true>> = {
   // Which repository on GitHub is a project's, and whom a removal keeps out: who joins with GitHub follows from it.
   'team.repositories.confirm': true, 'team.repositories.decide': true, 'team.join.settle': true,
-  'runtime.answer': true, 'workspace.review.mark': true, 'inspector.requirement.setAcceptance': true,
+  'runtime.answer': true, 'workspace.review.mark': true, 'workspace.review.github': true, 'inspector.requirement.setAcceptance': true,
   'github.request.cancel': true, 'github.installation.confirm': true, 'github.installation.uninstall': true,
   'github.uninstalled.dismiss': true, 'github.removed.clear': true, 'github.person.set': true,
   'storageIncidents.resume': true, 'storageIncidents.pause': true, 'storageIncidents.inspect': true,

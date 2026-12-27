@@ -1,6 +1,6 @@
 import { env, SELF } from 'cloudflare:test';
 import { http, HttpResponse } from 'msw';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { credentialProtocolBase64 } from '@gitspace/protocol';
 import { RuntimePullRequestThreadsArgumentsSchema } from '@gitspace/protocol-runtime/tool-arguments';
@@ -10,7 +10,7 @@ import { executePullRequestThreadsTool } from '../src/pull-request-threads.js';
 import { network } from './network.js';
 
 const API = 'https://api.github.com';
-const STOREFRONT = 'crumb-co/storefront';
+const STOREFRONT = 'crumb-co/storefront', STOREFRONT_NUMBER = 501;
 const maya: ActingPerson = { principalId: 'p-maya', via: null, deviceId: null, turnId: null, system: false };
 
 interface Thread { pull: number; path: string; line: number | null; resolved: boolean; comments: Array<{ id: string; by: string | null; bot?: boolean; text: string }> }
@@ -102,19 +102,20 @@ async function installed() {
       id: 4242, slug: 'gitspace-test', name: 'GitSpace test', html_url: 'https://github.com/apps/gitspace-test',
       owner: { login: 'crumb-co', type: 'Organization' }, client_id: 'Iv1.client', client_secret: 'client-secret', webhook_secret: 'webhook-secret', pem,
     }, { status: 201 })),
-    http.get(`${API}/app/installations/77`, () => HttpResponse.json({ id: 77, account: { login: 'crumb-co', type: 'Organization' }, repository_selection: 'selected', permissions: github.granted, created_at: '2026-12-01T12:00:00Z' })),
-    http.get(`${API}/installation/repositories`, () => HttpResponse.json({ total_count: 1, repositories: [{ full_name: STOREFRONT }] })),
+    http.get(`${API}/app/installations/77`, () => HttpResponse.json({ id: 77, account: { id: 5, login: 'crumb-co', type: 'Organization' }, repository_selection: 'selected', permissions: github.granted, created_at: '2026-12-01T12:00:00Z' })),
+    http.get(`${API}/installation/repositories`, () => HttpResponse.json({ total_count: 1, repositories: [{ id: STOREFRONT_NUMBER, full_name: STOREFRONT }] })),
     http.post(`${API}/app/installations/77/access_tokens`, async ({ request }) => {
       const body = await request.text();
-      // The first token reads which repositories the installation covers and names nothing.
-      if (body === '') return HttpResponse.json({ token: 'token-e30=', expires_at: new Date(Date.now() + 3_600_000).toISOString() }, { status: 201 });
-      const asked = z.object({ repositories: z.array(z.string()), permissions: z.record(z.string(), z.string()) }).parse(JSON.parse(body));
+      // A token over the whole installation reads which repositories it covers, and names none.
+      if (body === '' || !body.includes('repository_ids')) return HttpResponse.json({ token: 'token-e30=', expires_at: new Date(Date.now() + 3_600_000).toISOString() }, { status: 201 });
+      const { repository_ids: numbers, permissions } = z.object({ repository_ids: z.array(z.literal(STOREFRONT_NUMBER)).length(1), permissions: z.record(z.string(), z.string()) }).parse(JSON.parse(body));
+      const asked = { repositories: numbers.map(() => 'storefront'), permissions };
       if (Object.entries(asked.permissions).some(([name, level]) => !allows(github.granted, name, level))) return HttpResponse.json({ message: 'The permissions requested are not granted to this installation.' }, { status: 422 });
       github.minted.push(asked);
       return HttpResponse.json({ token: `token-${btoa(JSON.stringify(asked.permissions))}`, expires_at: new Date(Date.now() + 3_600_000).toISOString() }, { status: 201 });
     }),
     // Linking a pull request reads its state; that it can't be read here changes nothing.
-    http.get(`${API}/repos/:owner/:name/pulls/:number`, () => HttpResponse.json({ message: 'Not Found' }, { status: 404 })),
+    http.get(`${API}/repositories/:repository/pulls/:number`, () => HttpResponse.json({ message: 'Not Found' }, { status: 404 })),
     http.post(`${API}/repos/:owner/:name/pulls/:number/comments/:comment/replies`, async ({ request, params }) => {
       github.requests += 1;
       github.writes.push(`POST ${new URL(request.url).pathname}`);
@@ -177,10 +178,12 @@ describe('pull_request_threads', () => {
 
   it('replies, resolves, and does both at once, each with the least a token needs, and records who did it', async () => {
     const { storefront, receipts } = await installed();
-    const from = Date.now();
+    const from = new Date().toISOString();
     expect(await receipts({ op: 'reply', number: 7, threadId: 'PRRT_total', text: 'Rounded once, in 4f2a9c1.' })).toEqual({ replyUrl: `https://github.com/${STOREFRONT}/pull/7#discussion_r3000000099`, resolved: false });
     expect(github.threads.PRRT_total).toMatchObject({ resolved: false, comments: [{}, {}, { text: 'Rounded once, in 4f2a9c1.' }] });
-    expect(github.minted).toEqual([{ repositories: ['storefront'], permissions: { pull_requests: 'write', metadata: 'read' } }]);
+    // Linking the pull request reads it with a token of its own; these are the ones that write.
+    const writing = () => github.minted.filter(({ permissions }) => Object.values(permissions).includes('write'));
+    expect(writing()).toEqual([{ repositories: ['storefront'], permissions: { pull_requests: 'write', metadata: 'read' } }]);
 
     expect(await receipts({ op: 'resolve', number: 7, threadId: 'PRRT_total' })).toEqual({ replyUrl: null, resolved: true });
     expect(github.threads.PRRT_total).toMatchObject({ resolved: true, comments: { length: 3 } });
@@ -188,13 +191,16 @@ describe('pull_request_threads', () => {
     const both = await receipts({ op: 'reply', number: 7, threadId: 'PRRT_old', text: 'Once now.', resolve: true });
     expect(both).toEqual({ replyUrl: `https://github.com/${STOREFRONT}/pull/7#discussion_r3000000099`, resolved: true });
     expect(github.threads.PRRT_old).toMatchObject({ resolved: true, comments: [{}, { text: 'Once now.' }] });
-    expect(github.minted.slice(1)).toEqual([{ repositories: ['storefront'], permissions: { pull_requests: 'write', metadata: 'read', contents: 'write' } }]);
+    expect(writing().slice(1)).toEqual([{ repositories: ['storefront'], permissions: { pull_requests: 'write', metadata: 'read', contents: 'write' } }]);
     // The token stays on the server.
     expect(JSON.stringify(both)).not.toContain('token');
 
-    const { rows } = await env.AUDIT_LOG.getByName(env.ACCOUNT_ID).list({ filter: { from }, scope: { kind: 'all' }, cursor: null, limit: 100 });
-    expect(rows.filter(row => row.action === 'review-thread.answer').map(row => [row.actor, row.projectId, row.detail]).reverse()).toEqual(['replied', 'resolved', 'replied-resolved']
-      .map(did => ['p-maya', storefront, { workspace: 'receipts', pullRequest: `${STOREFRONT} #7`, did }]));
+    // The account's log gets its entries a moment later.
+    await vi.waitFor(async () => {
+      const { rows } = await env.AUDIT_LOG.getByName(env.ACCOUNT_ID).list({ filter: { from }, scope: { kind: 'all' }, cursor: null, limit: 100 });
+      expect(rows.filter(row => row.action === 'review-thread.answer').map(row => [row.actor, row.projectId, row.detail]).reverse()).toEqual(['replied', 'resolved', 'replied-resolved']
+        .map(did => ['p-maya', storefront, { workspace: 'receipts', pullRequest: `${STOREFRONT} #7`, did }]));
+    });
   });
 
   it('says the reply is there when only resolving failed', async () => {

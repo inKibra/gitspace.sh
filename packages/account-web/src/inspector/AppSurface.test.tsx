@@ -28,7 +28,7 @@ afterEach(async () => { await act(async () => root.unmount()); container.remove(
 /** The app `ovens`, whose page is played by the test: `says` sends what the page would, `heard` is what it was told. */
 async function opened(props: Partial<AppSurfaceProps> = {}) {
   const onCall = vi.fn(async (_app: string, route: string): Promise<AppAnswer> => ({ status: 200, body: { asked: route }, from: ['ovens'] }));
-  const all: AppSurfaceProps = { name: 'ovens', html: '<p>Ovens</p>', data: view(value('ovens')), news: { subscribe: () => () => {}, read: () => '' }, automations: [automation], apiVersion: null, onCall, ...props };
+  const all: AppSurfaceProps = { name: 'ovens', html: '<p>Ovens</p>', data: view(value('ovens')), news: { subscribe: () => () => {}, read: () => '' }, automations: [automation], apiVersion: null, onCall, onAct: async () => ({}), onOpen: () => {}, ...props };
   const show = (next: Partial<AppSurfaceProps> = {}) => act(async () => root.render(<AppSurface {...all} {...next} />));
   await show();
   const page = container.querySelector('iframe')?.contentWindow;

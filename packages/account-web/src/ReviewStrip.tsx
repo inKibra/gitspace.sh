@@ -12,6 +12,7 @@ import { useHandle, useHandleHolders, useViewerProjectRole } from './handle.js';
 import { WorkspaceNotes } from './notes-context.js';
 import { filesOf, firstNames, needWords, reviewAsks, reviewStands } from './review-stands.js';
 import { InboxSourcesContext } from './inbox/data.js';
+import { reviewOnGitHub } from './review-on-github.js';
 import { rpcClient } from './rpc-client.js';
 import { useStackToast } from './sidebar/stack-toast.js';
 
@@ -53,9 +54,12 @@ function Strip({ projectId, phase, review, version, refresh }: { projectId: stri
   if (!shows) return null;
 
   const send = async (decision: ReviewDecision): Promise<void> => {
-    if (!await run(rpcClient.workspace.review.mark({ workspaceId, version: version.n, decision, note: note.trim() || null }), 'Say what you think', decision === 'lgtm' ? 'Said: LGTM' : 'Said: needs changes')) return;
+    const words = note.trim() || null, said = decision === 'lgtm' ? 'Said: LGTM' : 'Said: needs changes';
+    if (!await run(rpcClient.workspace.review.mark({ workspaceId, version: version.n, decision, note: words }), 'Say what you think', said)) return;
     setPanel(null);
     setNote('');
+    const line = await reviewOnGitHub(workspaceId, version.n, decision, words);
+    if (line !== null) toast.applied(`${said}. ${line}`, null);
   };
   /** The viewer holds the workspace from then on, with what they wanted changed in their own message, unsent. */
   const takeOver = async (): Promise<void> => {

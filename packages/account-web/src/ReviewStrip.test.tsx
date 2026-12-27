@@ -16,8 +16,8 @@ import { SynchronizationOwner } from './synchronization.js';
 import { SynchronizationContext } from './SynchronizationProvider.js';
 import { workspaceStatuses } from './workspace-statuses.js';
 
-const calls = vi.hoisted(() => ({ get: vi.fn(), ask: vi.fn(), mark: vi.fn(), since: vi.fn(), owners: vi.fn(), members: vi.fn(), takeOver: vi.fn(), updateBase: vi.fn() })), look = vi.fn(), include = vi.fn(async () => undefined);
-vi.mock('./rpc-client.js', async (original) => ({ ...await original<object>(), rpcClient: { workspace: { handle: { takeOver: calls.takeOver, read: async () => ({ status: 'ok', value: { requests: [] } }) }, review: { get: calls.get, ask: calls.ask, mark: calls.mark, since: calls.since, owners: calls.owners } }, projects: { members: { list: calls.members } } } }));
+const calls = vi.hoisted(() => ({ get: vi.fn(), ask: vi.fn(), mark: vi.fn(), github: vi.fn(async (_input: unknown): Promise<unknown> => ({ status: 'ok', value: { line: null } })), since: vi.fn(), owners: vi.fn(), members: vi.fn(), takeOver: vi.fn(), updateBase: vi.fn() })), look = vi.fn(), include = vi.fn(async () => undefined);
+vi.mock('./rpc-client.js', async (original) => ({ ...await original<object>(), rpcClient: { workspace: { handle: { takeOver: calls.takeOver, read: async () => ({ status: 'ok', value: { requests: [] } }) }, review: { get: calls.get, ask: calls.ask, mark: calls.mark, github: calls.github, since: calls.since, owners: calls.owners } }, projects: { members: { list: calls.members } } } }));
 /** What the viewer's role may do, as the directory says it; `changed` sends it anew. */
 const directory = vi.hoisted(() => ({ may: ['workspace.takeover', 'phase.review'], project: {} as object, changed: (): void => undefined }));
 vi.mock('./project-origin.js', () => ({ updateProjectBase: calls.updateBase }));
@@ -187,6 +187,7 @@ it('names what CODEOWNERS still wants, and an owner’s own files', async () => 
 
 it('says LGTM only on Send, then goes on to what waits next', async () => {
   calls.mark.mockResolvedValue(ok(null));
+  calls.github.mockResolvedValue(ok({ line: '#7 is approved on GitHub too.' }));
   await show('theo', review([person('theo')], { uncommitted: 1 }), { phase: 'code', waits: LISTED });
   expect(strip()?.textContent).toContain('Maya asks you to look at 9 files.');
   await click('More');
@@ -199,6 +200,8 @@ it('says LGTM only on Send, then goes on to what waits next', async () => {
   calls.get.mockResolvedValue(ok(review([person('theo', { said: said('lgtm') })])));
   await click('Send LGTM');
   expect(calls.mark).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'prices', version: 1, decision: 'lgtm', note: null });
+  // What became of it on GitHub follows in the same pill.
+  expect(document.body.textContent).toContain('Said: LGTM. #7 is approved on GitHub too.');
   // Everybody asked has answered, and work goes on.
   expect(strip()).toBeNull();
 });
@@ -215,6 +218,7 @@ it('sends what has to change with words only', async () => {
   });
   await click('Send');
   expect(calls.mark).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'prices', version: 1, decision: 'changes', note: 'Round the prices' });
+  expect(calls.github).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'prices', version: 1, decision: 'changes', note: 'Round the prices' });
 });
 
 it('gives the holder one button to ask the same people again once files changed, and nothing asks by itself', async () => {

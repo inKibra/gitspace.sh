@@ -15,6 +15,8 @@ import { AutomationEventSchema, automationEvent, type AutomationEvent, type Watc
 import { isBotLogin, type AutomationWatchOn, type PullRequestState } from '@gitspace/protocol/automations-contract';
 import type { TeamActor } from './application.js';
 import { GitHubApiError, base64url, githubRequest } from './github-api.js';
+import type { ReviewDecision } from '@gitspace/protocol/rpc-contract';
+import { reviewPull, type PullReviewOutcome, type ReviewedPull } from './github-pull-review.js';
 import type { GitHubRead } from './github-access.js';
 import { GITHUB_JOINING_TABLES, GitHubJoining, JOIN_COOKIE, type InstalledOrganization, type JoinStarted, type NumberedRepository, type RepositoryPlace } from './github-joining.js';
 import { CHANGED_REPOSITORIES_TABLE, RepositoryNumbers, type RepositoryIdentity } from './github-repositories.js';
@@ -1065,6 +1067,18 @@ export class GitHubAppDO extends BudgetedDurableObject {
       if (files.length < REPOSITORY_PAGE_SIZE) break;
     }
     return paths;
+  }
+
+  /** Reviews pull requests on GitHub as `principalId`, with a token they connected; null when they connected none. The
+   * caller has checked that they are `projectId`'s. */
+  async reviewAsPerson(principalId: string, projectId: string, pulls: readonly ReviewedPull[], decision: ReviewDecision, note: string | null): Promise<PullReviewOutcome[] | null> {
+    const clientId = this.app()?.client_id ?? null;
+    const tokens = await acrossRelease(() => accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).openGitHubPersonTokens(principalId, clientId));
+    if (!tokens.length) return null;
+    return Promise.all(pulls.map(async (pull): Promise<PullReviewOutcome> => {
+      try { return await reviewPull(tokens, addressOf(pull.repository, await this.ownNumber(pull.repository, projectId)), pull, decision, note); }
+      catch (error) { return { number: pull.number, outcome: 'failed', problem: error instanceof Error ? error.message : String(error) }; }
+    }));
   }
 
   /** An open pull request's review threads. The caller has checked whose pull request it is, here and below. */

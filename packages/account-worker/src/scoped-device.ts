@@ -210,6 +210,7 @@ const TARGETED: Readonly<Record<string, (input: unknown) => ScopedTargets | null
   'workspace.review.owners': workspaceTarget,
   'workspace.review.ask': workspaceTarget,
   'workspace.review.mark': workspaceTarget,
+  'workspace.review.github': workspaceTarget,
 };
 /** Procedures whose handler filters its answer by the device's scope (`scopeAllowsProject`). Of skills, a device gets
  * those offered to MCP clients that are on in a project it reaches. */
