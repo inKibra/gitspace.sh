@@ -46,7 +46,7 @@ const fixtureRepository = () => ({
   trees: new Map<string, ArtifactsTreeEntry[]>(), blobs: new Map<string, Blob>(), revision: 1,
 });
 
-async function ownerFixture(environment: WorkspaceEnvironment, ctx: DurableObjectState, identity = RuntimeIdentitySchema.parse({ projectId: 'owner-project', workspaceId: 'owner-workspace' }), decide: (input: { args: JsonValue }) => Promise<ProfileDecision> = unsupported, loadInstructions: () => Promise<string> = async () => '', stored = fixtureRepository()) {
+async function ownerFixture(environment: WorkspaceEnvironment, ctx: DurableObjectState, identity = RuntimeIdentitySchema.parse({ projectId: 'owner-project', workspaceId: 'owner-workspace' }), decide: (input: { args: JsonValue }) => Promise<ProfileDecision> = unsupported, loadInstructions: () => Promise<string> = async () => '', stored = fixtureRepository(), admitInference: WorkspaceRuntimeOptions['admitInference'] = unsupported) {
     const { files, trees, blobs } = stored;
     const digest = async (value: string) => [...new Uint8Array(await crypto.subtle.digest('SHA-1', new TextEncoder().encode(value)))].map(byte => byte.toString(16).padStart(2, '0')).join('');
     /** Content-addressed trees of the current files, as Artifacts serves them. */
@@ -111,7 +111,7 @@ async function ownerFixture(environment: WorkspaceEnvironment, ctx: DurableObjec
       return stream;
     };
     models.setProvider({ id: 'fixture', name: 'Fixture', auth: { apiKey: { name: 'Fixture', resolve: async () => ({ auth: { apiKey: 'fixture' } }) } }, getModels: () => [{ id: 'fixture', name: 'Fixture', provider: 'fixture', api: 'fixture', baseUrl: 'https://fixture.invalid', input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, reasoning: false, contextWindow: 200000, maxTokens: 1024 }], stream: streamFixture, streamSimple: streamFixture });
-    runtime = await createWorkspaceRuntime({ ...services, onReport: error => { reports.push(error); }, storage: ctx.storage, identity, code, initialCheckpoint: async () => checkpoint, models, model: { provider: 'fixture', modelId: 'fixture' }, lfs: { has: unsupported, get: unsupported, put: unsupported }, retainLfs: async () => {}, retainedRules: { loadRules: async () => [] }, editTool: () => 'edit', admitInference: unsupported, bindInferenceConversation: async () => undefined, refuseRequest: () => {}, session: { catalog: async () => ({ models: [], roles: [] }), reload: unsupported }, attachments: { seal: async value => value, open: async value => value, dispatch: unsupported }, waitUntil: value => ctx.waitUntil(value), schedule: async () => {} });
+    runtime = await createWorkspaceRuntime({ ...services, onReport: error => { reports.push(error); }, storage: ctx.storage, identity, code, initialCheckpoint: async () => checkpoint, models, model: { provider: 'fixture', modelId: 'fixture' }, lfs: { has: unsupported, get: unsupported, put: unsupported }, retainLfs: async () => {}, retainedRules: { loadRules: async () => [] }, editTool: () => 'edit', admitInference, bindInferenceConversation: async () => undefined, refuseRequest: () => {}, session: { catalog: async () => ({ models: [], roles: [] }), reload: unsupported }, attachments: { seal: async value => value, open: async value => value, dispatch: unsupported }, waitUntil: value => ctx.waitUntil(value), schedule: async () => {} });
     const root = await runtime.harness.root(BACKGROUND_CONTEXT);
     const invoke = (tool: string, args: Parameters<typeof services.tools.invoke>[0]['args']) => services.tools.invoke({ tool, args, conversationId: String(root.id), taskId: 'proof', requestId: crypto.randomUUID(), attemptId: crypto.randomUUID(), replay: 'unsafe', signal: AbortSignal.timeout(500) });
     const text = (result: RuntimeToolResult) => result.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
@@ -1387,6 +1387,32 @@ test('cd then a bash call naming no cwd reaches the machine with that directory;
     } finally { machine.mockRestore(); await runtime.snapshot(); await runtime.harness.close(BACKGROUND_CONTEXT); }
   });
 });
+
+test('a workspace whose agent left a command running is not a person\'s turn until the command ends', async () => {
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`left-running:${crypto.randomUUID()}`), async (instance, ctx) => {
+    // The command's end starts the agent's next turn, which this fixture admits.
+    const { runtime, root, calls, identity } = await ownerFixture(instance, ctx, undefined, undefined, undefined, undefined, async () => ({ provider: 'fixture', modelId: 'fixture' }));
+    const ended = Promise.withResolvers<void>();
+    const machine = vi.spyOn(runtime.attachments, 'execute').mockImplementation(async dispatch => { await ended.promise; return { status: 'completed', requestId: dispatch.requestId, attemptId: dispatch.attemptId, content: [{ type: 'text', text: 'Exit code: 0\nimported' }] }; });
+    await runtime.harness.commit(async tx => { (await tx.doc(WorkspaceDoc)).phase = 'code'; }, BACKGROUND_CONTEXT);
+    try {
+      const cache = RuntimeAttachmentSchema.parse({ ...identity, attachmentId: 'import-cache', machineId: 'import-machine', generation: 1, state: 'ready', checkout: { kind: 'shared', branch: 'main' }, capabilities: ['bash'], updatedAt: new Date().toISOString(), online: true });
+      ctx.storage.sql.exec('INSERT OR REPLACE INTO runtime_attachments(id,record,secret) VALUES(?,?,?)', cache.attachmentId, JSON.stringify(cache), 'fixture');
+      calls.push({ type: 'toolCall', id: 'import', name: 'bash', arguments: { command: 'bun run import --staging', background: true } });
+      await root.submit({ type: 'input', requestId: 'import', content: 'Import the orders.' }, BACKGROUND_CONTEXT);
+      const summary = async () => { await runtime.snapshot(); return (await runtime.status()).summary; };
+      await vi.waitFor(async () => expect(await summary()).toMatchObject({ primaryColor: 'green', agents: { green: 0, blue: 1 }, runs: { kind: 'command', name: 'bun run import --staging', since: expect.any(String), more: 0 } }), 5000);
+      ended.resolve();
+      await vi.waitFor(async () => {
+        await runtime.wake();
+        const now = await summary();
+        expect(now.primaryColor).toBe('blue');
+        expect(now.runs).toBeUndefined();
+      }, 10_000);
+      expect(machine).toHaveBeenCalledTimes(1);
+    } finally { ended.resolve(); machine.mockRestore(); await runtime.snapshot(); await runtime.harness.close(BACKGROUND_CONTEXT); }
+  });
+}, 20_000);
 
 test('a process watch\'s stop tries keep no envelope a day past their deadline, while the start the watch controls the process through stays', async () => {
   await runInDurableObject(env.SPACE_AUTHORITY.getByName(`dispatch-retention:${crypto.randomUUID()}`), async (instance, ctx) => {

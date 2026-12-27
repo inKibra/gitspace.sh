@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { cutForAgent, type TextSource, type WorkspacePhase, type WorkspaceQuestionHead, type WorkspaceStatusSummary } from '@gitspace/protocol-workspace';
+import { cutForAgent, runsText, type TextSource, type WorkspacePhase, type WorkspaceQuestionHead, type WorkspaceStatusSummary } from '@gitspace/protocol-workspace';
 
 /** One workspace as the project agent's board shows it, from stored rows only: the project's definition, the account's
  * status row and the project's pull-request links. No workspace object is read. */
@@ -79,10 +79,11 @@ const PROMPT_CHARACTERS = 120;
 /** Characters of the latest message a board line carries. */
 const REPLY_CHARACTERS = 200;
 
-/** The workspace's state in words, with the question or approval it waits on. A cut question says how long it is and
- * that `space_workspace questions` reads it whole. */
+/** The workspace's state in words, with the question or approval it waits on, or what still runs after its agent's turn.
+ * A cut question says how long it is and that `space_workspace questions` reads it whole. */
 export function workspaceActivity(row: Pick<WorkspaceBoardRow, 'status' | 'waitingOn' | 'workspaceId'>): string {
   const state = workspaceState(row.status, row.waitingOn?.kind ?? null);
+  if (state === 'working' && row.status?.runs) return `${WORKSPACE_STATE_TEXT[state]} (${runsText(row.status.runs)})`;
   if (!row.waitingOn || (state !== 'question' && state !== 'approval')) return WORKSPACE_STATE_TEXT[state];
   const prompt = row.waitingOn.prompt.replace(/\s+/gu, ' ').trim();
   const whole = row.waitingOn.characters ?? prompt.length;
