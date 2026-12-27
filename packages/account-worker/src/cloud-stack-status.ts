@@ -209,6 +209,13 @@ export async function readProjectBranchTip(env: Env, projectId: string, branch: 
   return head === null ? null : { head, repositories: [repository] };
 }
 
+/** When the newest commit in the project's copy of `branch` was made; null without one. */
+export async function projectCopyFrom(env: Env, projectId: string, branch: string): Promise<string | null> {
+  const tip = await readProjectBranchTip(env, projectId, branch);
+  const commit = tip && await new ArtifactsCodeStore(env.ARTIFACTS).readCommit(tip.repositories[0]!, tip.head);
+  return commit ? new Date(commit.committedAt * 1000).toISOString() : null;
+}
+
 /** One repository's tip, with its branch there. */
 type RepositoryTip = { branch: string; tip: Tip | null };
 /** A workspace's tips keyed by `repositoryKey`: the first repository's under `''`, so the first repositories of two

@@ -136,8 +136,9 @@ over a video's picture within a second of their moment.
 
 **Comments on a repository file** are on the document `repo`: its `path` as Files names it and the head `commit` of its
 repository. Its places are `lines` of the exhibit `repo`, side `head` or `base`, with the file's blob id and the lines'
-`text`, or the entity `repo` for the whole file. `findLines` (`protocol-runtime/src/comments.ts`) says where the lines
-stand in another version, or that they stand nowhere. Files takes them on the file and on both sides of its changes
+`text` with what stood beside them, or the entity `repo` for the whole file. `findLines`
+(`protocol-runtime/src/comments.ts`) says where the lines stand in another version, or what is left of them, or that they
+stand nowhere: never on a guess. Files takes them on the file and on both sides of its changes
 (`viewer/CodeText.tsx`), and lists apart those on lines not shown and those whose lines are gone (`viewer/standing.ts`).
 
 ## 5. Typed blocks

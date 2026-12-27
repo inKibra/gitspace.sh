@@ -15,15 +15,16 @@ import { SynchronizationOwner } from './synchronization.js';
 import { SynchronizationContext } from './SynchronizationProvider.js';
 import { workspaceStatuses } from './workspace-statuses.js';
 
-const calls = vi.hoisted(() => ({ get: vi.fn(), ask: vi.fn(), mark: vi.fn(), since: vi.fn(), owners: vi.fn(), members: vi.fn(), takeOver: vi.fn() })), took = vi.fn(), look = vi.fn(), include = vi.fn(async () => undefined);
+const calls = vi.hoisted(() => ({ get: vi.fn(), ask: vi.fn(), mark: vi.fn(), since: vi.fn(), owners: vi.fn(), members: vi.fn(), takeOver: vi.fn(), updateBase: vi.fn() })), took = vi.fn(), look = vi.fn(), include = vi.fn(async () => undefined);
 vi.mock('./rpc-client.js', async (original) => ({ ...await original<object>(), rpcClient: { workspace: { handle: { takeOver: calls.takeOver }, review: { get: calls.get, ask: calls.ask, mark: calls.mark, since: calls.since, owners: calls.owners } }, projects: { members: { list: calls.members } } } }));
 /** What the viewer's role may do, as the directory says it; `changed` sends it anew. */
-const directory = vi.hoisted(() => ({ may: ['workspace.takeover', 'phase.review'], changed: (): void => undefined }));
+const directory = vi.hoisted(() => ({ may: ['workspace.takeover', 'phase.review'], project: {} as object, changed: (): void => undefined }));
+vi.mock('./project-origin.js', () => ({ updateProjectBase: calls.updateBase }));
 vi.mock('./account-directory-transport.js', () => ({ accountDirectorySource: async function* (_after: number | null, signal: AbortSignal) {
   for (let cursor = 1; !signal.aborted; cursor++) {
     const next = Promise.withResolvers<void>();
     directory.changed = next.resolve;
-    yield { status: 'ok', value: { type: 'snapshot', resource: 'account-directory', cursor, revision: cursor, previous: null, value: { projects: [{ id: 'storefront', viewerRole: { id: 'role', name: 'Role', allowed: directory.may } }], workspaces: [], machines: [] } } };
+    yield { status: 'ok', value: { type: 'snapshot', resource: 'account-directory', cursor, revision: cursor, previous: null, value: { projects: [{ id: 'storefront', viewerRole: { id: 'role', name: 'Role', allowed: directory.may }, ...directory.project }], workspaces: [], machines: [], operations: [] } } };
     await next.promise;
   }
 } }));
@@ -49,6 +50,7 @@ afterEach(async () => {
   container.remove();
   vi.unstubAllGlobals();
   vi.resetAllMocks();
+  directory.project = {};
   if (!animationDescriptor) Reflect.deleteProperty(Element.prototype, 'getAnimations');
 });
 
@@ -116,6 +118,50 @@ it('picks the people CODEOWNERS names, and says what the holder has to see to', 
   ]);
   await click('Ask');
   expect(calls.ask).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'prices', people: ['mina'] });
+});
+
+it('says that the base is old before anybody is asked, picks nobody then, and picks by CODEOWNERS once it is updated', async () => {
+  calls.members.mockResolvedValue(ok([{ principalId: 'theo', displayName: 'Theo Lind' }, { principalId: 'mina', displayName: 'Mina Sol' }]));
+  calls.owners.mockResolvedValue(ok({ ...NO_OWNERS, people: [{ principalId: 'mina', name: 'Mina Sol', fileCount: 2 }] }));
+  calls.updateBase.mockResolvedValue(undefined);
+  const copyFrom = new Date(Date.now() - 39.5 * 86_400_000).toISOString();
+  directory.project = { baseBranch: 'develop', remote: { head: 'a'.repeat(40), checkedAt: copyFrom, behind: true, copyFrom } };
+  await show('maya', review([], { version: null, changed: 8_016 }));
+  await click('Ask for review…');
+  const people = () => [...document.querySelectorAll('[role="dialog"] [role="group"] button')].map((each) => [each.textContent, each.getAttribute('aria-pressed')]);
+  const note = () => document.querySelector('[role="dialog"] [aria-label="Old base"]');
+  expect(note()?.querySelector('p')?.textContent).toBe('Your copy of develop is 39 days old, so this can also show what others changed.');
+  expect(people()).toEqual([['Theo Lind', 'false'], ['Mina Sol', 'false']]);
+  expect(button('Ask')?.disabled).toBe(true);
+  expect(calls.owners).not.toHaveBeenCalled();
+  await click('Update base');
+  expect(calls.updateBase).toHaveBeenCalledExactlyOnceWith('storefront');
+  // The copy is as new as the origin's: the review is read anew, and CODEOWNERS says who owns what this workspace changed.
+  calls.get.mockResolvedValue(ok(review([], { version: null, changed: 5 })));
+  directory.project = { baseBranch: 'develop', remote: { head: 'a'.repeat(40), checkedAt: copyFrom, behind: false } };
+  await act(async () => directory.changed());
+  await vi.waitFor(() => expect(people()).toEqual([['Theo Lind', 'false'], ['Mina Sol · 2 files', 'true']]));
+  expect(note()).toBeNull();
+  await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain('5 files changed'));
+});
+
+it('reads the review again with every newer base comparisons use, without a note once its commits are here', async () => {
+  const at = (digit: string, state: { behind: boolean; held?: true }) => { directory.project = { baseBranch: 'develop', remote: { head: digit.repeat(40), checkedAt: '2026-12-01T00:00:00.000Z', ...state } }; };
+  at('a', { behind: true, held: true });
+  await show('maya', review([], { version: null, changed: 6 }));
+  calls.get.mockClear();
+  calls.get.mockResolvedValue(ok(review([], { version: null, changed: 1 })));
+  at('b', { behind: true, held: true });
+  await act(async () => directory.changed());
+  await vi.waitFor(() => expect(calls.get).toHaveBeenCalledOnce());
+  // Update base moves the project's copy to that very head: nothing reads otherwise.
+  at('b', { behind: false });
+  await act(async () => directory.changed());
+  expect(calls.get).toHaveBeenCalledOnce();
+  at('c', { behind: true, held: true });
+  await act(async () => directory.changed());
+  await vi.waitFor(() => expect(calls.get).toHaveBeenCalledTimes(2));
+  expect(document.querySelector('[aria-label="Old base"]')).toBeNull();
 });
 
 it('names what CODEOWNERS still wants, and an owner’s own files', async () => {

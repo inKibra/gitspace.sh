@@ -115,6 +115,11 @@ export const remoteBranchStateSchema = z.object({
   head: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u).nullable(),
   checkedAt: z.string().datetime(),
   behind: z.boolean(),
+  /** While the project's copy is behind: when the newest commit in it was made. */
+  copyFrom: z.string().datetime().optional(),
+  /** While the project's copy is behind: the cloud read this head at the origin itself, and its commits are here, so
+   * comparisons with the base use it. */
+  held: z.literal(true).optional(),
 });
 export type RemoteBranchState = z.infer<typeof remoteBranchStateSchema>;
 

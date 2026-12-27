@@ -603,11 +603,12 @@ describe('GitHub App', () => {
 
     expect(await push('push-main', { ref: 'refs/heads/main', after: pushed, deleted: false })).toBe(`main → ${pushed.slice(0, 7)} for 2 projects`);
     // The origin is ahead of one project's copy; the other's copy already contains the pushed head.
-    expect((await authority(stale.id).getProject())?.remote).toMatchObject({ head: pushed, behind: true });
-    expect((await authority(current.id).getProject())?.remote).toMatchObject({ head: pushed, behind: false });
+    // Behind, it says how old the copy is, which a comparison with the base shows.
+    expect((await authority(stale.id).getProject())?.remote).toMatchObject({ head: pushed, behind: true, copyFrom: expect.stringMatching(/^\d{4}-/u) });
+    expect((await authority(current.id).getProject())?.remote).toEqual({ head: pushed, behind: false, checkedAt: expect.any(String) });
     expect((await authority(other.id).getProject())?.remote).toBeNull();
     const listed = await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).list();
-    expect(listed.find((entry) => entry.id === stale.id)?.remote).toMatchObject({ head: pushed, behind: true });
+    expect(listed.find((entry) => entry.id === stale.id)?.remote).toMatchObject({ head: pushed, behind: true, copyFrom: expect.stringMatching(/^\d{4}-/u) });
     expect(listed.find((entry) => entry.id === current.id)?.remote).toMatchObject({ head: pushed, behind: false });
 
     // GitHub redelivering the same delivery changes nothing, not even when the origin was checked.

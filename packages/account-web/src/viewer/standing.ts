@@ -1,6 +1,6 @@
 // Where the comments on a repository file stand in the version of it that is shown: on their own lines while the file is
-// the one they were made on, else where those lines read as they did (`findLines`), else nowhere.
-import { findLines } from '@gitspace/protocol-runtime/comments';
+// the one they were made on, else where those lines are for certain (`findLines`), else nowhere.
+import { findLines, type FoundLines } from '@gitspace/protocol-runtime/comments';
 import { useEffect, useMemo, useState } from 'react';
 import type { CommentNote } from '../comments/context.js';
 
@@ -57,20 +57,20 @@ export function useStanding(file: RepositoryFile | null, notes: readonly Comment
     const here: CommentNote[] = [], other: CommentNote[] = [], gone: CommentNote[] = [];
     if (!file) return { here, other, gone };
     for (const note of notes) {
-      const { document, target } = note.anchor;
+      const { target } = note.anchor;
       if (target.kind !== 'lines') { here.push(note); continue; }
       const { side } = target;
       const blob = file.blobs[side];
       if (blob === undefined) { (side === 'base' ? other : gone).push(note); continue; }
-      let lines: { start: number; end: number } | null = target;
+      let lines: FoundLines | null = { start: target.start, end: target.end };
       if (blob === null || blob !== target.blobId) {
         const text = texts?.[side];
         if (text === undefined) continue;
-        lines = text === null || !target.text ? null : findLines(text, { ...target, text: target.text }, document.kind === 'repo' && document.commit === file.commit);
+        lines = text === null || !target.text ? null : findLines(text, { ...target, text: target.text });
       }
       if (!lines) { gone.push(note); continue; }
-      const { start, end } = lines;
-      (file.lines && !file.lines[side].has(end) ? other : here).push({ ...note, anchor: { ...note.anchor, target: { ...target, start, end } } });
+      const { start, end, part } = lines;
+      (file.lines && !file.lines[side].has(end) ? other : here).push({ ...note, anchor: { ...note.anchor, target: { ...target, start, end } }, ...(part ? { part } : {}) });
     }
     return { here, other, gone };
   }, [notes, version, texts, file?.lines]);

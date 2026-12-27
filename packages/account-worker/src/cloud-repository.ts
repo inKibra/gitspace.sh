@@ -1,7 +1,7 @@
 import { accountObject } from './account-objects.js';
 import { ArtifactsCodeStore, cloudRepositoryOf, projectCode } from '@gitspace/runtime-workspace-do';
 import { artifactsRepositoryOf, listedPathOf, locate, workspaceLayoutOf, workspaceRepositories, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
-import { projectRepositories, type CloudProjectSummary } from '@gitspace/protocol/project-authority';
+import { projectRepositories, type CloudProjectSummary, type RemoteBranchState } from '@gitspace/protocol/project-authority';
 import { RuntimeIdentitySchema, type RuntimeGitCheckpoint, type WorkspaceStatePin } from '@gitspace/protocol-runtime';
 import { collectBytes, parseGitLfsPointer } from '@gitspace/protocol-workspace';
 import {
@@ -10,7 +10,7 @@ import {
 } from '@gitspace/protocol/inspector-contract';
 import type { InspectorCloudContext } from './account-inspector-data.js';
 import { createAccountGitLfsStore } from './git-lfs-store.js';
-import { compareCloudHistory, EARLIER_COMMITS_ELSEWHERE } from './cloud-stack-status.js';
+import { compareCloudHistory, EARLIER_COMMITS_ELSEWHERE, walkCloudHistory } from './cloud-stack-status.js';
 import { gitFilePatch, type PatchSide } from './git-patch.js';
 import { GitObjects, type CachedPatch } from './git-object-cache.js';
 import { CODEOWNERS_MAX_BYTES, CODEOWNERS_PATHS, readCodeOwners, type CodeOwners } from './codeowners.js';
@@ -121,44 +121,54 @@ async function inventory(objects: GitObjects, root: string | null, path: string 
   return new Map([...files].map(([file, { after }]) => [file, after!]));
 }
 
-
+type ComparedSource = Pick<InspectorCloudContext, 'project' | 'workspace' | 'authority'>;
 /**
- * The tip of `branch`, and how to compare `head` with it; null when no repository holds the branch. A machine's
- * remote-tracking name (`origin/<name>`) names the same branch. The branch is read from the project's copy first, else
- * from the workspace's: a workspace repository keeps the project's default branch as it was when it was forked, and
- * against that one, work taken in from a newer base would count as the workspace's own. `HEAD`, the origin's default
- * branch, is read from the project's only: a workspace repository's HEAD is its own branch.
+ * The tips of `branch` as the cloud holds them, and how to compare `head` with them; null when no repository holds the
+ * branch. A machine's remote-tracking name (`origin/<name>`) names the same branch. The project's copy counts, else the
+ * workspace's: a workspace repository keeps the project's default branch as it was when it was forked, and against that
+ * one, work taken in from a newer base would count as the workspace's own. The copy stands still until Update base moves
+ * it, so the head the cloud read at the origin counts too once its commits are here (`remote.held`): what `head` took in
+ * from the origin lies below it. Until then they are asked for. Of both, `head` is compared with the newest commit it
+ * shares.
+ * `HEAD`, the origin's default branch, is read from the project's copy only: a workspace repository's HEAD is its own
+ * branch.
  */
-async function comparedWith(env: Env, objects: GitObjects, project: string, head: string, branch: string) {
-  const name = branch.startsWith('origin/') ? branch.slice('origin/'.length) : branch, store = new ArtifactsCodeStore(env.ARTIFACTS);
-  const tip = await store.resolveRef(project, name) ?? (name === 'HEAD' ? null : await store.resolveRef(objects.repository, name));
-  if (tip === null) return null;
+async function comparedWith(env: Env, source: ComparedSource, repo: WorkspaceRepository, objects: GitObjects, head: string, branch: string) {
+  const base = projectBaseOf(source.project, repo), name = branch.startsWith('origin/') ? branch.slice('origin/'.length) : branch, store = new ArtifactsCodeStore(env.ARTIFACTS);
   const repositories = [objects.repository];
-  return { tip, compare: () => compareCloudHistory(objects.history(), { head, repositories }, { head: tip, repositories }) };
+  const tip = await store.resolveRef(base.repository, name) ?? (name === 'HEAD' ? null : await store.resolveRef(objects.repository, name));
+  const origin = name === base.branch ? base.origin : null;
+  if (origin && !origin.held) await source.authority.wantOriginHead().catch((error: unknown) => { console.warn(JSON.stringify({ event: 'origin_head_not_asked_for', projectId: source.project.id, message: error instanceof Error ? error.message : String(error) })); });
+  const tips = [...new Set([tip, origin?.held ? origin.head : null])].filter(each => each !== null);
+  return tips.length ? { tips, compare: () => walkCloudHistory(objects.history(), [{ head, repositories }], tips.map(each => ({ head: each, repositories }))) } : null;
 }
 
-/** `repo`'s base branch in the project (`'HEAD'`: its origin's default branch) and the project-level copy of it
- * (`projectCode`), which holds that branch as imported from the origin. */
-function projectBaseOf(project: CloudProjectSummary, repo: WorkspaceRepository): { branch: string; repository: string } {
+/** `repo`'s base branch in the project (`'HEAD'`: its origin's default branch), the project-level copy of it
+ * (`projectCode`), which holds that branch as imported from the origin, and what the origin last had of it where that is
+ * more than the copy: known for the first repository only. */
+function projectBaseOf(project: CloudProjectSummary, repo: WorkspaceRepository): { branch: string; repository: string; origin: RemoteBranchState | null } {
   const available = projectRepositories(project);
   const entry = available.find(candidate => candidate.id === repo.repoId);
   if (!entry) throw new Error(`Repository ${repo.repoId} at ${repo.path} is not a repository of project ${project.id}`);
-  return { branch: entry.baseBranch, repository: projectCode(project.id, { list: workspaceLayoutOf(available), repoId: repo.repoId }).repository };
+  return {
+    branch: entry.baseBranch, repository: projectCode(project.id, { list: workspaceLayoutOf(available), repoId: repo.repoId }).repository,
+    origin: entry === available[0] && project.remote?.behind ? project.remote : null,
+  };
 }
 
 /** What `head` is compared with in `repo`, read from its workspace copy (`objects`) and its project copy: its merge base
  * with `branch`, or the commit the workspace began at (`began`) where nothing leads to one: the branch has another root,
  * or is older than what the cloud keeps of a branch's history (`ARTIFACTS_COPY_DEPTH`), so no computer has the rest
  * either. A branch neither copy holds is an error naming the repository and the branch. */
-async function repositoryBase(env: Env, source: Pick<InspectorCloudContext, 'project' | 'workspace'>, repo: WorkspaceRepository, objects: GitObjects, head: string, branch: string): Promise<{ commit: string; began: boolean }> {
-  const found = await comparedWith(env, objects, projectBaseOf(source.project, repo).repository, head, branch);
+async function repositoryBase(env: Env, source: ComparedSource, repo: WorkspaceRepository, objects: GitObjects, head: string, branch: string): Promise<{ commit: string; began: boolean }> {
+  const found = await comparedWith(env, source, repo, objects, head, branch);
   if (found === null) {
     const named = branch === 'HEAD' ? 'The default branch' : `Base branch ${branch}`;
     throw new Error(`${named} of repository ${repo.repoId} at ${repo.path} is in neither this workspace's nor the project's cloud repository`);
   }
   // Kept for these two commits, as nothing that arrives later changes it, unless commits are missing: those can arrive.
   const unkept: { began?: string } = {};
-  const compared = await objects.mergeBase(head, found.tip, async () => {
+  const compared = await objects.mergeBase(head, found.tips.join('+'), async () => {
     const comparison = await found.compare(), began = source.workspace.sourceCommit;
     if (comparison.complete && comparison.bases[0]) return comparison.bases[0];
     if (began && comparison.holds(began)) {
@@ -181,9 +191,9 @@ export async function missingHistory(env: Env, source: InspectorCloudContext, re
   if (!repo) throw new Error(`Repository ${repoId} is not in the workspace`);
   if (source.workspace.kind === 'base') return [];
   return withObjects(env, [copiesOf(source, list, repo)], async ([held]) => {
-    const objects = held!, base = projectBaseOf(source.project, repo);
+    const objects = held!;
     // A head the cloud has not received yet comes with its own save.
-    const found = await objects.history().readCommit(objects.repository, head) ? await comparedWith(env, objects, base.repository, head, base.branch) : null;
+    const found = await objects.history().readCommit(objects.repository, head) ? await comparedWith(env, source, repo, objects, head, projectBaseOf(source.project, repo).branch) : null;
     return found === null ? [] : (await found.compare()).missing;
   });
 }
@@ -301,8 +311,8 @@ export async function reviewCommits(env: Env, source: InspectorCloudContext, hea
   }))));
 }
 
-/** Each repository's CODEOWNERS file at the tip of its base branch in the project, from the project's copy first, which is
- * the origin's; a repository without one is left out. `owners`: null when it could not be read, `problem` saying why. */
+/** Each repository's CODEOWNERS file at the tip of its base branch, from the project's copy first, which is the
+ * origin's; a repository without one is left out. `owners`: null when it could not be read, `problem` saying why. */
 export async function cloudCodeOwners(env: Env, source: InspectorCloudContext, repoIds: readonly string[]): Promise<(ReviewOwnersFile & { owners: CodeOwners | null })[]> {
   const list = workspaceRepositories(source.workspace), store = new ArtifactsCodeStore(env.ARTIFACTS);
   const found = await Promise.all(list.filter(repo => repoIds.includes(repo.repoId)).map(async (repo): Promise<(ReviewOwnersFile & { owners: CodeOwners | null }) | null> => {
@@ -310,7 +320,8 @@ export async function cloudCodeOwners(env: Env, source: InspectorCloudContext, r
     try {
       const base = projectBaseOf(source.project, repo), branch = base.branch.startsWith('origin/') ? base.branch.slice('origin/'.length) : base.branch;
       for (const repository of branch === 'HEAD' ? [base.repository] : [base.repository, artifactsRepositoryOf(list, source.workspace.id, repo.repoId)]) {
-        const tip = await store.resolveRef(repository, branch);
+        // The newest one, as the comparison uses it: origin's, where its commits are here.
+        const origin = repository === base.repository && base.origin?.held ? base.origin.head : null, tip = origin ?? await store.resolveRef(repository, branch);
         if (!tip) continue;
         const text = await withObjects(env, [{ own: repository, project: repository }], async ([held]) => {
           const objects = held!, root = await objects.tree(await objects.commitTree(tip));

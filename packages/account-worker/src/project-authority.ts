@@ -3,7 +3,7 @@ import { Result } from 'better-result';
 import { baseRewriteSchema, cloudProjectSummarySchema, cloudWorkspaceDefinitionSchema, DEVICE_SOCKET_PROTOCOL, GITSPACE_SOURCE_BRANCH, GITSPACE_SOURCE_PROJECT_ROLE, GITSPACE_SOURCE_REPOSITORY, hostedServicePointerSchema, hostedServiceUrlKind, isGitSpaceSourceRepository, NO_BASE_REWRITE, normalizeRemoteRepositoryUrl, ORIGIN_CHECK_INTERVAL_MS, originCheckIntervalSchema, projectRepositories, remoteBranchStateSchema, RPC_DEVICE_HEADER, socketProtocolProof, type BaseRewrite, type GitSpaceSourceProvenance, type HostedServicePointer, type OriginCheckInterval, type ProjectRepository, type RemoteBranchState } from '@gitspace/protocol';
 import { workspaceLayoutOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import { OriginNeedsMachineError } from './origin-access.js';
-import { readOriginHeads } from './project-remote.js';
+import { holdOriginHead, readOriginHeads } from './project-remote.js';
 import { runQueuedOperation } from './cloud-workspace-lifecycle.js';
 import { AgentHealthStateSchema, SessionActivitySchema } from '@gitspace/protocol-agent';
 import type {
@@ -45,7 +45,7 @@ import { repositoriesVisibility } from './service-shares.js';
 import { confirmCloudOrigin } from './git-lfs-origin.js';
 import { gitLfsObjectKey } from './git-lfs-store.js';
 import { tenantStore } from './tenant-store.js';
-import { behindOrigin } from './cloud-stack-status.js';
+import { behindOrigin, projectCopyFrom } from './cloud-stack-status.js';
 import { GUIDE_SHARE_MAX_BYTES, guideShareRecordSchema, type GuideShareRecord } from './guide-shares.js';
 import { AutomationRunRecordSchema, automationRunView, utcDay, type AutomationRunRecord } from './project-automations.js';
 import type { AutomationProjectSummary, AutomationRunView } from '@gitspace/protocol/automations-contract';
@@ -65,8 +65,11 @@ const RemoteHeadsSchema = z.array(z.object({ branch: z.string().min(1).max(512),
 /** A change to a project's `BaseRewrite`: the fields it sets. */
 const BaseRewritePatchSchema = baseRewriteSchema.omit({ version: true }).partial();
 export type BaseRewritePatch = z.input<typeof BaseRewritePatchSchema>;
-/** Origin-tracking columns on `project`, `workspaces` and `user_projects`; null until the branch is first checked. */
-const REMOTE_COLUMNS: Record<string, string> = { remote_head: 'TEXT', remote_checked_at: 'TEXT', remote_behind: 'INTEGER' };
+/** Origin-tracking columns on `project`, `workspaces` and `user_projects`; null until the branch is first checked.
+ * `remote_read_here`: `remote.held`. */
+const REMOTE_COLUMNS: Record<string, string> = { remote_head: 'TEXT', remote_checked_at: 'TEXT', remote_behind: 'INTEGER', remote_copy_from: 'TEXT', remote_read_here: 'INTEGER' };
+/** Times the commits of one head of the origin's base branch are fetched, and how long after a failure. */
+const ORIGIN_FETCH_ATTEMPTS = 3, ORIGIN_FETCH_RETRY_MS = 10 * 60_000;
 /** Lifecycles after which a workspace's (or a project's) machine checkouts are no longer needed. */
 const RETIRED_LIFECYCLES: Record<Extract<ProjectLifecycle, 'archived' | 'deleting'>, true> = { archived: true, deleting: true };
 
@@ -80,10 +83,15 @@ interface RemoteColumns {
   remote_head: string | null;
   remote_checked_at: string | null;
   remote_behind: number | null;
+  remote_copy_from: string | null;
+  remote_read_here: number | null;
 }
 
 function remoteState(row: RemoteColumns): RemoteBranchState | null {
-  return row.remote_checked_at === null ? null : { head: row.remote_head, checkedAt: row.remote_checked_at, behind: row.remote_behind === 1 };
+  return row.remote_checked_at === null ? null : {
+    head: row.remote_head, checkedAt: row.remote_checked_at, behind: row.remote_behind === 1,
+    ...(row.remote_copy_from ? { copyFrom: row.remote_copy_from } : {}), ...(row.remote_read_here === 1 ? { held: true } : {}),
+  };
 }
 
 
@@ -1975,7 +1983,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     // An origin check does not revise the project, so of two summaries at one revision the later check wins.
     const laterRemote = 'excluded.revision>user_projects.revision OR excluded.remote_checked_at>=COALESCE(user_projects.remote_checked_at,\'\')';
     this.ctx.storage.sql.exec(
-      `INSERT INTO user_projects(project_id,name,lifecycle,repository_reference,base_branch,revision,archived_at,updated_at,role,source_json,remote_head,remote_checked_at,remote_behind,repositories_json,base_rewrite_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      `INSERT INTO user_projects(project_id,name,lifecycle,repository_reference,base_branch,revision,archived_at,updated_at,role,source_json,remote_head,remote_checked_at,remote_behind,remote_copy_from,remote_read_here,repositories_json,base_rewrite_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
        ON CONFLICT(project_id) DO UPDATE SET
          name=excluded.name,
          lifecycle=excluded.lifecycle,
@@ -1990,6 +1998,8 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
          remote_head=CASE WHEN ${laterRemote} THEN excluded.remote_head ELSE user_projects.remote_head END,
          remote_checked_at=CASE WHEN ${laterRemote} THEN excluded.remote_checked_at ELSE user_projects.remote_checked_at END,
          remote_behind=CASE WHEN ${laterRemote} THEN excluded.remote_behind ELSE user_projects.remote_behind END,
+         remote_copy_from=CASE WHEN ${laterRemote} THEN excluded.remote_copy_from ELSE user_projects.remote_copy_from END,
+         remote_read_here=CASE WHEN ${laterRemote} THEN excluded.remote_read_here ELSE user_projects.remote_read_here END,
          base_rewrite_json=CASE WHEN COALESCE(json_extract(excluded.base_rewrite_json,'$.version'),-1)>=COALESCE(json_extract(user_projects.base_rewrite_json,'$.version'),-1) THEN excluded.base_rewrite_json ELSE user_projects.base_rewrite_json END
        WHERE excluded.revision >= user_projects.revision`,
       input.id,
@@ -2005,6 +2015,8 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       input.remote?.head ?? null,
       input.remote?.checkedAt ?? null,
       input.remote ? Number(input.remote.behind) : null,
+      input.remote?.copyFrom ?? null,
+      input.remote ? Number(input.remote.held ?? false) : null,
       input.repositories && input.repositories.length > 1 ? JSON.stringify(input.repositories) : null,
       // A summary without it (a copy saved before it existed) keeps the one recorded.
       input.rewrite ? JSON.stringify(input.rewrite) : null,
@@ -2385,6 +2397,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
       this.ctx.storage.sql.exec("DELETE FROM project_events WHERE entity='qa'");
       this.ctx.storage.sql.exec('DROP TABLE IF EXISTS qa_retry_reports_purged');
       this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS origin_check(id INTEGER PRIMARY KEY CHECK(id=1),interval TEXT NOT NULL,attempted_at INTEGER)');
+      this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS origin_fetch(id INTEGER PRIMARY KEY CHECK(id=1),head TEXT NOT NULL,attempts INTEGER NOT NULL,attempted_at INTEGER NOT NULL)');
       await this.armAlarm();
     });
   }
@@ -2460,11 +2473,30 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     return !this.ctx.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='legacy_events_purged'").toArray().length;
   }
 
-  /** The alarm wakes at once for a background operation, else for the earlier of the legacy purge's next batch and the
-   * next origin check, or not at all. */
+  /** When the commits of the base branch's head on the origin are fetched next, for comparisons with it: now for a head
+   * noted for the first time, later again after a failure, `ORIGIN_FETCH_ATTEMPTS` times. Null when they are here,
+   * whether or not Update base moved the copy there, and for a project whose repository was never copied in. */
+  private nextOriginFetch(): number | null {
+    const project = this.getProject(), remote = project?.remote;
+    if (!project?.repositoryReference || project.lifecycle === 'deleting' || project.lifecycle === 'archived' || !remote?.head || !remote.behind || remote.held) return null;
+    // Noted by a release before this one, it says nothing of the copy yet.
+    if (!remote.copyFrom && this.ctx.storage.sql.exec<{ remote_read_here: number | null }>('SELECT remote_read_here FROM project').one().remote_read_here !== null) return null;
+    const last = this.ctx.storage.sql.exec<{ head: string; attempts: number; attempted_at: number }>('SELECT head,attempts,attempted_at FROM origin_fetch WHERE id=1').toArray()[0];
+    if (last?.head !== remote.head) return Date.now();
+    return last.attempts >= ORIGIN_FETCH_ATTEMPTS ? null : last.attempted_at + ORIGIN_FETCH_RETRY_MS;
+  }
+
+  /** A comparison found that the base branch's head on the origin isn't here: it is fetched if that is still due, for a
+   * project whose head was noted before heads were fetched. */
+  async wantOriginHead(): Promise<void> {
+    if (this.nextOriginFetch() !== null) await this.armAlarm();
+  }
+
+  /** The alarm wakes at once for a background operation, else for the earliest of the legacy purge's next batch, the
+   * next origin check and the next fetch of the origin's head, or not at all. */
   private async armAlarm(purgeAt: number | null = null): Promise<void> {
     if (this.nextQueuedOperation()) { await this.ctx.storage.setAlarm(Date.now()); return; }
-    const due = Math.min(purgeAt ?? (this.legacyEventsPending() ? Date.now() + 1_000 : Infinity), this.nextOriginCheck() ?? Infinity);
+    const due = Math.min(purgeAt ?? (this.legacyEventsPending() ? Date.now() + 1_000 : Infinity), this.nextOriginCheck() ?? Infinity, this.nextOriginFetch() ?? Infinity);
     if (due === Infinity) await this.ctx.storage.deleteAlarm();
     else await this.ctx.storage.setAlarm(Math.max(Date.now() + 1_000, due));
   }
@@ -2536,12 +2568,22 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
       this.ctx.storage.sql.exec("INSERT INTO origin_check(id,interval,attempted_at) VALUES(1,'daily',?) ON CONFLICT(id) DO UPDATE SET attempted_at=excluded.attempted_at", Date.now());
       try {
         const heads = await readOriginHeads(this.env, project, this.listWorkspaces());
-        if (heads.length > 0) await this.recordRemoteHeads(heads);
+        if (heads.length > 0) await this.recordRemoteHeads(heads, 'cloud');
       } catch (error) {
         // Tried again at the next interval; the project keeps its last known origin state. An origin only a machine reads
         // is not a failure: the cloud cannot call a machine, so only Check origin on the project page reads it.
         if (error instanceof OriginNeedsMachineError) console.log(JSON.stringify({ event: 'origin_check_skipped', projectId: project.id, reason: error.message }));
         else console.warn(JSON.stringify({ event: 'origin_check_failed', projectId: project.id, message: error instanceof Error ? error.message : String(error) }));
+      }
+    }
+    const fetchAt = this.nextOriginFetch();
+    if (fetchAt !== null && fetchAt <= Date.now()) {
+      const project = this.requireProject(), wanted = project.remote?.head ?? null;
+      this.ctx.storage.sql.exec('INSERT INTO origin_fetch(id,head,attempts,attempted_at) VALUES(1,?,1,?) ON CONFLICT(id) DO UPDATE SET attempts=CASE WHEN head=excluded.head THEN attempts+1 ELSE 1 END,head=excluded.head,attempted_at=excluded.attempted_at', wanted, Date.now());
+      try { await this.recordRemoteHeads([{ branch: project.baseBranch, head: await holdOriginHead(this.env, project) }], 'cloud'); }
+      catch (error) {
+        // A comparison with the base goes on saying that its copy is old.
+        console.warn(JSON.stringify({ event: 'origin_head_not_held', projectId: project.id, head: wanted, message: error instanceof Error ? error.message : String(error) }));
       }
     }
     await this.armAlarm(purgeAt);
@@ -2686,9 +2728,10 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
    * The origin's heads of some branches, as a push webhook or a check of the origin read them (`head` null: the branch
    * is absent there). The project takes its base branch's head and every workspace on a listed branch takes its own,
    * each checked now and marked behind when GitSpace's copy lacks it. Committed with a project notice and mirrored into
-   * the account's project list.
+   * the account's project list. `readBy`: the cloud, at the origin itself or from GitHub's push, or a computer, whose
+   * word says that the copy is behind but never what a workspace is compared with (`remote.held`).
    */
-  recordRemoteHeads(heads: Array<{ branch: string; head: string | null }>): Promise<CloudProjectSummary> {
+  recordRemoteHeads(heads: Array<{ branch: string; head: string | null }>, readBy: 'cloud' | 'computer' = 'computer'): Promise<CloudProjectSummary> {
     const reported = new Map(RemoteHeadsSchema.parse(heads).map(({ branch, head }) => [branch, head]));
     const checkedAt = new Date().toISOString();
     const update = this.remoteUpdates.then(async () => {
@@ -2705,10 +2748,15 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
       const states = await Promise.all(targets.map(async ({ workspace, branch, head }) => ({
         workspace, branch, head, behind: head !== null && await behindOrigin(this.env, this.env.ACCOUNT_ID, project.id, branch, workspace, head),
       })));
+      // Both say how a comparison with the base stands while its copy is behind; the origin's state is recorded without
+      // them too.
+      const base = states.find(({ workspace, behind }) => workspace === null && behind);
+      const copyFrom = base ? await projectCopyFrom(this.env, project.id, project.baseBranch).catch(() => null) : null;
+      const held = readBy === 'cloud' && base?.head ? await new ArtifactsCodeStore(this.env.ARTIFACTS).readCommit(artifactsProjectRepository(project.id), base.head).then(commit => commit !== null, () => false) : false;
       const updated = this.commit('project', null, () => {
         // A branch renamed while histories were read keeps its state cleared.
         for (const { workspace, branch, head, behind } of states) {
-          if (workspace === null) this.ctx.storage.sql.exec('UPDATE project SET remote_head=?,remote_checked_at=?,remote_behind=? WHERE base_branch=?', head, checkedAt, Number(behind), branch);
+          if (workspace === null) this.ctx.storage.sql.exec('UPDATE project SET remote_head=?,remote_checked_at=?,remote_behind=?,remote_copy_from=?,remote_read_here=? WHERE base_branch=?', head, checkedAt, Number(behind), copyFrom, Number(held), branch);
           else this.ctx.storage.sql.exec('UPDATE workspaces SET remote_head=?,remote_checked_at=?,remote_behind=? WHERE workspace_id=? AND branch=?', head, checkedAt, Number(behind), workspace.id, branch);
           // The copy holds origin's head again: what diverged before is over.
           if (workspace === null && head !== null && !behind && this.requireProject().rewrite?.diverged) this.writeBaseRewrite({ diverged: null });
@@ -2716,6 +2764,8 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
         return this.requireProject();
       });
       await accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).put(updated);
+      // Where the base branch's head isn't here yet, its commits are fetched next (`nextOriginFetch`).
+      await this.armAlarm();
       return updated;
     });
     // A failed update fails its caller only; the next one still runs.

@@ -1366,6 +1366,7 @@ describe('account routing of machine work', () => {
     if (read.status === 'error') throw read.error;
     expect(await client.project.remote.refresh({ projectId: held.projectId, branches: read.value })).toMatchObject({ status: 'ok' });
     expect((await held.authority.getProject())?.remote).toMatchObject({ head: commit(1) });
+    expect((await held.authority.getProject())?.remote?.held).toBeUndefined();
     expect((await held.authority.getWorkspace(held.spaceId))?.remote).toMatchObject({ head: commit(2) });
     expect(sent.map(({ procedures }) => procedures)).toEqual(['github.projectAccess', 'project.remote.branches', 'project.remote.refresh']);
     expect(Math.max(...sent.map(({ bytes }) => bytes))).toBeLessThan(4_096);

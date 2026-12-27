@@ -112,7 +112,7 @@ it('says when the checkout lacks the commits too, or they hold a file the storag
   expect(existsSync(join(f.remote, 'hooks/pre-receive'))).toBe(false);
 });
 
-it('asks about one checkout at a time, once per head, and not again for a branch that grew from a whole one', async () => {
+it('asks about one checkout at a time, and once per head', async () => {
   const f = cutOff(), database = new Database(':memory:'), asked: string[] = [];
   const first = f.commit('menu'), second = f.commit('prices');
   const started = Promise.withResolvers<void>(), answer = Promise.withResolvers<void>();
@@ -130,12 +130,41 @@ it('asks about one checkout at a time, once per head, and not again for a branch
   await repairs.check(checkout('hours', second));
   // Remembered across restarts.
   await createHistoryRepairs(database, new AbortController().signal).check(checkout('hours', second));
-  expect(asked).toHaveLength(2);
-  // Rewritten: asked again, once, also where this computer cannot help.
+  expect(asked.slice(2)).toEqual([`hours ${second}`]);
+  // Once, also where this computer cannot help.
   git(f.root, 'commit', '-q', '--amend', '-m', 'new prices');
   const rewritten = git(f.root, 'rev-parse', 'HEAD');
   for (let time = 0; time < 2; time++) await repairs.check(checkout('hours', rewritten, [second], async () => 'absent'));
-  expect(asked.slice(2)).toEqual([`hours ${rewritten}`]);
+  expect(asked.slice(3)).toEqual([`hours ${rewritten}`]);
+});
+
+it('completes a branch that an older release cut off after this one had found it whole, there and back again', async () => {
+  const f = cutOff(), database = new Database(':memory:');
+  // Every start is a new process, which finds only what the one before wrote down.
+  const start = async (head: string) => createHistoryRepairs(database, new AbortController().signal).check(() => ({
+    key: 'hours', root: f.root, head, missing: async () => f.history().missing, send: async () => f.link(head),
+  }));
+  /** What a release up to rc.148 does with a branch that was reset to `whole` and got two new commits: the last alone. */
+  const cutByOlder = async (whole: string, name: string) => {
+    git(f.root, 'reset', '-q', '--hard', whole);
+    f.commit(name); const head = f.commit(`${name}, later`);
+    await f.save(head, null);
+    expect(f.history().missing).toHaveLength(1);
+    return head;
+  };
+  const menu = f.commit('menu');
+  await f.save(menu, null);
+  await start(menu);
+  // The cut head grew from the one known to be whole, as far as Git can tell.
+  const first = await cutByOlder(menu, 'prices');
+  await start(first);
+  expect(f.history()).toEqual({ subjects: ['prices, later', 'prices', 'menu'], missing: [] });
+  const second = await cutByOlder(first, 'hours');
+  // rc.150 took such a head for whole and wrote that down.
+  database.exec('CREATE TABLE IF NOT EXISTS whole_history (attachment TEXT PRIMARY KEY, head TEXT NOT NULL)');
+  database.query("INSERT OR REPLACE INTO whole_history (attachment, head) VALUES ('hours', ?)").run(second);
+  await start(second);
+  expect(f.history()).toEqual({ subjects: ['hours, later', 'hours', 'prices, later', 'prices', 'menu'], missing: [] });
 });
 
 it('asks again when an answer fails, but not forever, and goes on with the next checkout', async () => {

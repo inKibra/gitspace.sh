@@ -54,6 +54,7 @@ import { CONFIRM_PAGE } from '@gitspace/protocol/confirmations';
 import { MCP_OAUTH_CONSENT_PAGE } from '@gitspace/protocol/mcp-authorization';
 import { OAuthConsentPage, type OAuthConsentProjects } from './OAuthConsentPage.js';
 import { DEFAULT_PROJECT_ROLES, whyAccount, whyPhaseMove, type ProjectAction } from '@gitspace/protocol/teams';
+import { OldBase, useWhenBaseUpdated } from './OldBase.js';
 import { ProjectPermissionContext } from './project-permission.js';
 import { AUTOMATIONS_OVERVIEW_INPUT, AutomationsPage } from './automations/AutomationsPage.js';
 import { MonitoringPage } from './MonitoringPage.js';
@@ -165,6 +166,7 @@ export function LiveInspector({
   // a key the requests ignore would block their still-current cached values until reload.
   const readKey = JSON.stringify([projectId, spaceId, generation]);
   const repository = useRepositoryTree(spaceId, generation, repositoryMode, readKey, runtimeAvailable && secondaryQueries.repository);
+  useWhenBaseUpdated(projectId, () => { if (repositoryMode === 'base') void repository.refetch(); });
   const journal = useResultQuery(rpcClient.inspector.journal.list, request, { enabled: secondaryQueries.journal });
   const threads = useResultQuery(rpcClient.inspector.review.list, request, { enabled: secondaryQueries.threads });
   const goalAutomations = useWorkspaceAutomations(projectId);
@@ -331,6 +333,8 @@ export function LiveInspector({
     lfsHeldBack={runtimeLfsHeldBack(runtimeContext?.snapshot)}
     repositoryMode={repositoryMode}
     onRepositoryModeChange={setRepositoryMode}
+    // The project's own space is its base: nothing there is compared with it.
+    oldBase={spaceId === projectId ? null : <OldBase projectId={projectId} />}
     repositoryFile={repositoryFile}
     repositoryDiff={repositoryDiff}
     repositoryFailure={repositoryFailure}

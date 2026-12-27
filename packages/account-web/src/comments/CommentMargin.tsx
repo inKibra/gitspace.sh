@@ -154,6 +154,7 @@ function CommentCard({ note, author, onHover, onClose }: { note: CommentNote; au
       </> : null}
     </span>
     {note.anchor.quote ? <span className="truncate border-l-2 border-border pl-1.5 text-[11px] italic text-muted-foreground">{commentExcerpt(note.anchor.quote, 90)}</span> : null}
+    {note.part ? <span data-comment-part="" className="text-[11px] text-muted-foreground">Part of it changed</span> : null}
     {draft === null ? <p className="whitespace-pre-wrap text-caption text-foreground [overflow-wrap:anywhere]">{note.note ?? 'Sent with your message.'}</p> : <>
       {/* FLUID-GAP: multi-line textarea — the registry has no textarea field. */}
       <textarea aria-label="Your comment" rows={3} value={draft} autoFocus onChange={(event) => setDraft(event.currentTarget.value)}

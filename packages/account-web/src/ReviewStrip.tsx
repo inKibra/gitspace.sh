@@ -10,6 +10,7 @@ import { createContext, lazy, Suspense, useContext, useEffect, useMemo, useRef, 
 import { TookMessageContext } from './board/waits-context.js';
 import { useHandle, useHandleHolders, useViewerProjectRole } from './handle.js';
 import { WorkspaceNotes } from './notes-context.js';
+import { OldBase, useOldBase, useWhenBaseUpdated } from './OldBase.js';
 import { filesOf, firstNames, needWords, reviewAsks, reviewStands } from './review-stands.js';
 import { InboxSourcesContext } from './inbox/data.js';
 import { liveState } from './live-notices.js';
@@ -44,6 +45,7 @@ function LiveReview({ projectId, workspaceId, since, inWork }: { projectId: stri
     read.current = since;
     void owner.channel(resource, source).refresh();
   }, [since, owner, resource, source]);
+  useWhenBaseUpdated(projectId, () => void owner.channel(resource, source).refresh());
   return review ? <Strip projectId={projectId} review={review} inWork={inWork} onRead={() => owner.channel(resource, source).refresh()} /> : null;
 }
 
@@ -173,21 +175,23 @@ function AskDialog({ projectId, review, me, moves, onClose, onAsk }: { projectId
     return new Set(before.length || !review.version || review.version.askedBy.principalId === me ? before : [review.version.askedBy.principalId]);
   });
   const [sending, setSending] = useState(false), asked = review.people.some((person) => person.asked);
+  // With an old base CODEOWNERS would pick whoever owns what others changed: nobody is picked until it is updated.
+  const oldBase = useOldBase(projectId) !== null;
   useEffect(() => {
     let current = true;
-    void Promise.all([rpcClient.projects.members.list({ projectId }), rpcClient.workspace.review.owners({ workspaceId: review.workspaceId })]).then(([members, found]) => {
+    void Promise.all([rpcClient.projects.members.list({ projectId }), oldBase ? { status: 'ok' as const, value: null } : rpcClient.workspace.review.owners({ workspaceId: review.workspaceId })]).then(([members, found]) => {
       if (!current) return;
       if (members.status === 'error') throw members.error;
       if (found.status === 'error') toast.refused(found.error, 'Read who owns the files');
       else {
         setOwners(found.value);
         // Later the holder has chosen, and the strip says what is still missing.
-        if (review.version === null) setPicked(new Set(found.value.people.map(({ principalId }) => principalId)));
+        if (found.value && review.version === null) setPicked(new Set(found.value.people.map(({ principalId }) => principalId)));
       }
       setPeople(members.value.filter(({ principalId }) => principalId !== me && !handle?.sponsors.has(principalId)).map(({ principalId, displayName }) => ({ principalId, name: displayName ?? handle?.nameOf(principalId) ?? principalId })));
     }).catch((failure: unknown) => { if (current) { toast.refused(failure, 'Read who is in the project'); onClose(); } });
     return () => { current = false; };
-  }, [projectId, review.workspaceId]);
+  }, [projectId, review.workspaceId, oldBase]);
   const chosen = (people ?? []).filter(({ principalId }) => picked.has(principalId)), owned = new Map(owners?.people.map(({ principalId, fileCount }) => [principalId, fileCount]));
   const files = review.changed || review.version?.fileCount || 0;
   return <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}><DialogContent>
@@ -195,6 +199,7 @@ function AskDialog({ projectId, review, me, moves, onClose, onAsk }: { projectId
       <DialogTitle>Ask for a review</DialogTitle>
       <DialogDescription>{filesOf(files)} changed{review.version && review.changed ? ' since the last time' : ''}. You keep the handle{moves ? ', and the workspace moves into Review' : ''}.{review.uncommitted ? ` ${filesOf(review.uncommitted)} ${review.uncommitted === 1 ? 'isn’t' : 'aren’t'} committed and won’t be part of it.` : ''}</DialogDescription>
     </DialogHeader>
+    <div className="mb-3 empty:hidden"><OldBase projectId={projectId} /></div>
     {people === null ? <p className="text-caption text-muted-foreground">Reading who is in the project…</p> : people.length === 0 ? <p className="text-caption text-muted-foreground">Nobody else is in this project.</p>
       : <div role="group" aria-label="People" className="flex flex-wrap gap-1.5">{people.map(({ principalId, name }) => <Button key={principalId} variant={picked.has(principalId) ? 'primary' : 'secondary'} size="compact" aria-pressed={picked.has(principalId)}
         onClick={() => setPicked((current) => { const next = new Set(current); if (!next.delete(principalId)) next.add(principalId); return next; })}>{name}{owned.has(principalId) ? <span className="opacity-70"> · {filesOf(owned.get(principalId)!)}</span> : null}</Button>)}</div>}
