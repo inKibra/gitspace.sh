@@ -2986,6 +2986,31 @@ export const clearNeedsYouNoticesContract = gitspaceRpc
   .output(wire.object({ cleared: wire.integer({ min: 0 }) }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
+/**
+ * What the caller's list of waiting workspaces shows beside the board. `requests`: open requests for the handle of a
+ * workspace they hold, or a bot they sponsor holds, oldest first; one past `expiresAt` has lapsed, which no notice says.
+ * `later`: the workspaces they put off at `at`, each until the time `until` (null: no time) or until its board row's
+ * `since` is no longer this `since`, whichever comes first. Only in projects they see. Read again on the live notice
+ * `waits`; it reads the project index alone, so it is not part of `needsYou.list`.
+ */
+export const WorkspaceWaitsCodec = wire.object({
+  requests: wire.array(wire.object({ requestId: wire.string, workspaceId: wire.string, projectId: wire.string, requester: wire.object({ principalId: wire.string, name: wire.string }), note: wire.string, createdAt: wire.string, expiresAt: wire.string })),
+  later: wire.array(wire.object({ workspaceId: wire.string, until: wire.nullable(wire.string), since: wire.nullable(wire.string), at: wire.string })),
+});
+export type WorkspaceWaits = InputOf<typeof WorkspaceWaitsCodec>;
+export const readWorkspaceWaitsContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(WorkspaceWaitsCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+/** Puts a workspace off in the caller's own list (`WorkspaceWaitsCodec`), or brings it back (`later` null). */
+export const putOffWorkspaceContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string, later: wire.nullable(wire.object({ until: wire.nullable(wire.string), since: wire.nullable(wire.string) })) }))
+  .output(WorkspaceWaitsCodec)
+  .errors({ WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
 /** The kinds of open item a board row waits on (`WaitingItemSchema`). */
 const BOARD_WAITING_KINDS = ['ask', 'plan', 'approval', 'lifecycle-approval', 'script', 'takeover', 'secure-input', 'mcp-elicitation', 'failed', 'setup-failed', 'conflict'] as const satisfies readonly WaitingItem['kind'][];
 /**
@@ -3665,6 +3690,35 @@ export const stackStatusContract = gitspaceRpc
   .procedure()
   .input(wire.object({ workspaceId: wire.string }))
   .output(StackStatusCodec)
+  .errors({ WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed })
+  .query();
+
+/** How long a workspace's newest saves of its files in the cloud took: the median and the slowest of the last few.
+ * `slow`: long enough that commands stop waiting for them. */
+export const WorkspaceSaveSpeedCodec = wire.object({
+  projectId: wire.string, workspaceId: wire.string, at: wire.string,
+  medianMs: wire.number, slowestMs: wire.number, saves: wire.number, slow: wire.boolean,
+});
+export type WorkspaceSaveSpeed = InputOf<typeof WorkspaceSaveSpeedCodec>;
+/** The workspaces the caller sees whose files were saved in the last seven days, the slowest first. */
+export const listWorkspaceSavesContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(wire.array(WorkspaceSaveSpeedCodec))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+/** One save, by step, in milliseconds. `artifacts`: waiting for Cloudflare Artifacts to answer; `blocked`: the
+ * workspace's one thread was busy; `others`: what else it was doing, each with how long. The three overlap. */
+export const WorkspaceSaveCodec = wire.object({
+  at: wire.string, by: wire.enum(['machine', 'agent']), ok: wire.boolean, totalMs: wire.number,
+  steps: wire.array(wire.object({ step: wire.string, ms: wire.number, artifacts: wire.number, blocked: wire.number, others: wire.record(wire.number) })),
+});
+export type WorkspaceSave = InputOf<typeof WorkspaceSaveCodec>;
+/** A workspace's last saves, newest first: a machine's snapshots and the file tools' writes. */
+export const readWorkspaceSavesContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string }))
+  .output(wire.array(WorkspaceSaveCodec))
   .errors({ WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed })
   .query();
 
@@ -4985,7 +5039,7 @@ export const gitspaceContract = gitspaceRpc.contract({
   bots: { create: createBotContract, update: updateBotContract, reassign: reassignBotContract, secretRequests: { list: listSponsorRequestsContract, decide: decideSponsorRequestContract } },
   board: boardContract,
   waitFor: waitForContract,
-  needsYou: { list: listNeedsYouContract, clear: clearNeedsYouNoticesContract },
+  needsYou: { list: listNeedsYouContract, clear: clearNeedsYouNoticesContract, workspaces: readWorkspaceWaitsContract, putOff: putOffWorkspaceContract },
   projects: { members: { list: listProjectMembersContract, add: addProjectMemberContract, setRole: setProjectMemberRoleContract, remove: removeProjectMemberContract, join: joinProjectContract } },
   projectRoles: { list: listProjectRolesContract, create: createProjectRoleContract, update: updateProjectRoleContract, delete: deleteProjectRoleContract },
   team: { name: { set: setTeamNameContract }, domains: { list: listAllowedDomainsContract, add: addAllowedDomainContract, remove: removeAllowedDomainContract } },
@@ -5233,6 +5287,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     undoStackChange: undoStackChangeContract,
     rename: renameWorkspaceContract,
     stackStatus: stackStatusContract,
+    saves: { list: listWorkspaceSavesContract, read: readWorkspaceSavesContract },
     handle: {
       read: readWorkspaceHandleContract, claim: claimWorkspaceHandleContract, release: releaseWorkspaceHandleContract, ask: askWorkspaceHandleContract, decide: decideWorkspaceHandleContract,
       takeOver: takeOverWorkspaceHandleContract, assign: assignWorkspaceHandleContract,

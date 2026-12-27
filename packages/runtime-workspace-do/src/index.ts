@@ -7,6 +7,7 @@ export * from './workspace-state.js';
 export * from './cloud-search-index.js';
 export * from './tool-results.js';
 export { GitDiscoveryError, readAdvertisedRefs } from './artifacts-snapshot.js';
+export { SaveTimes, type SaveClock, type SaveSpeed, type SaveTime } from './save-times.js';
 export { snapshotEntries, readSnapshotText, resolveSnapshotConflictText } from './artifacts-merge.js';
 export { readConflict, unsettledConflict } from './conflicts.js';
 export { readSavedTranscriptPage, readSavedTranscriptContent, readSavedTranscriptResponse } from './saved-transcript.js';

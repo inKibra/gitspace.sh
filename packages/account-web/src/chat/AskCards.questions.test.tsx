@@ -10,6 +10,7 @@ import { verticalSliceFixture } from '../App.js';
 import { CommentLayerProvider } from '../comments/CommentLayer.js';
 import { StandaloneComposer } from '../Composer.js';
 import type { GitSpaceShellProps, SessionControlsProps } from '../GitSpaceShell.js';
+import { WorkspaceNotes, type WorkspaceNotesValue } from '../notes-context.js';
 import { QuestionCardsContext, type QuestionCards } from '../QuestionCards.js';
 import { AskBlockView } from './AskCards.js';
 import { ComposerStagingProvider } from './staging.js';
@@ -53,6 +54,46 @@ function radio(label: string): HTMLElement {
   if (!found) throw new Error(`No option ${label}`);
   return found;
 }
+
+describe('a question in a workspace others hold', () => {
+  const refuse = async (): Promise<void> => { throw new Error('Not in this test'); };
+  const heldByTheo: WorkspaceNotesValue = {
+    notes: [], me: 'mina', myName: 'Mina Okafor', holders: ['theo'], holding: false, writing: true, posting: true, lead: false, archived: false, nameOf: () => 'Theo Lind', current: () => true, included: [],
+    add: refuse, edit: refuse, remove: refuse, reply: refuse, dismiss: refuse, include: refuse, takeBack: refuse, setIncludedText: () => undefined, flushEdits: refuse,
+  };
+  async function renderHeld(item: AskBlock, question: RuntimeQuestion): Promise<void> {
+    await act(async () => root.render(<WorkspaceNotes.Provider value={heldByTheo}><QuestionCardsContext.Provider value={questionCards([question])}><ComposerStagingProvider answers={[]}><AskBlockView item={item} /></ComposerStagingProvider></QuestionCardsContext.Provider></WorkspaceNotes.Provider>));
+  }
+
+  it('is there to read, says who can answer and what the viewer can do, and offers nothing the workspace would refuse', async () => {
+    await renderHeld(ask, asked);
+    expect(origin()).toBe('Questionasked by the workspace agentWaiting for Theo');
+    expect(container.textContent).toContain('Which bucket?');
+    expect(container.textContent).toContain('Only Theo can answer. Ask for the handle, or leave a note below.');
+    expect(radio('assets').closest('[inert]')).not.toBeNull();
+    expect(button('Dismiss')).toBeUndefined();
+    expect(container.textContent).not.toContain('Your answer goes with your next message.');
+    await act(async () => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '1', bubbles: true })); });
+    expect(requested).toEqual([]);
+  });
+
+  it('a number key answers the question on screen, not one in a workspace kept open behind it', async () => {
+    const other: AskBlock = { ...ask, id: 'main:ask:other', questionId: 'question:other' };
+    const card = (item: AskBlock, hidden: boolean) => <div key={item.id} inert={hidden}><AskBlockView item={item} /></div>;
+    // The hidden one is the last mounted.
+    await act(async () => root.render(<QuestionCardsContext.Provider value={questionCards([asked, { ...asked, id: 'question:other' }])}><ComposerStagingProvider answers={[]}>{card(ask, false)}{card(other, true)}</ComposerStagingProvider></QuestionCardsContext.Provider>));
+    await act(async () => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true })); });
+    expect(requested).toEqual([{ type: 'stageAnswer', questionId: 'question:task-1', answer: [{ id: 'question-1', selectedOptions: ['uploads'], customInput: null }] }]);
+  });
+
+  it('a plan is there to read without Approve plan', async () => {
+    await renderHeld(plan, proposed);
+    expect(origin()).toBe('Plan waiting for Theoasked by the workspace agent');
+    expect(container.textContent).toContain('One stamp per paid order.');
+    expect(button('Approve plan')).toBeUndefined();
+    expect(button('Dismiss')).toBeUndefined();
+  });
+});
 
 describe('an ask card that posted a workspace question', () => {
   it('is open while its question is open, or not in the snapshot yet; a pick stages the answer and answers nothing', async () => {

@@ -81,6 +81,8 @@ import { accountLiveKey } from '@gitspace/protocol/live-notice';
 import { ProjectGraphsContext, useProjectGraphs } from './sidebar/project-graph.js';
 import { BoardBesideContext } from './board/beside.js';
 import { closeBeside, foldBoard } from './board/location.js';
+import { PhoneBoardBar } from './board/WaitsBar.js';
+import { WaitsProvider } from './board/WaitsProvider.js';
 import { InboxProvider } from './inbox/index.js';
 import { StackToasts } from './sidebar/stack-toast.js';
 import { RuntimeWorkspace, type RuntimeInspectorContext } from './RuntimeWorkspace.js';
@@ -325,6 +327,7 @@ export function LiveInspector({
     onOpenJournalTranscript={(id) => setOpenTrace({ readKey, id })}
     journalFocusSerial={journalFocusSerial || undefined}
     artifactReferences={artifactReferences}
+    artifactsLoading={artifactCatalog.state === 'pending' && artifactValue === undefined}
     drive={artifactValue ? {
       files: artifactValue.artifacts,
       own: driveOwn,
@@ -622,7 +625,7 @@ function AccountFrame({ children }: { children: ReactNode }) {
   return <PersonalStarsProvider><RecentSessionsProvider><PhasePermissionContext.Provider value={phasePermissionRefusal}><ProjectPermissionContext.Provider value={projectAllows}><AccountWorkActionsContext.Provider value={actions}><OpenCreateWorkspaceContext.Provider value={openCreateWorkspace}><AccountSidebarContext.Provider value={setRuntimeSidebar}><AccountDirectoryContext.Provider value={accountDirectory}><ProjectGraphsContext.Provider value={graphs}><BoardBesideContext.Provider value={beside}><HandleProvider><InboxProvider><StackToasts>
     {graphReaders}
     {/* Settings covers the frame, which stays mounted and quiet under it, as a hidden pane does. */}
-    <PaneContext.Provider value={fullPage ? COVERED_FRAME : null}><RegionShown.Provider value={!fullPage}><SidebarProvider className={fullPage ? 'hidden' : 'gitspace-shell'} inert={fullPage} shortcut={fullPage ? null : undefined} persist={false} width="19rem">
+    <PaneContext.Provider value={fullPage ? COVERED_FRAME : null}><RegionShown.Provider value={!fullPage}><WaitsProvider location={location} onBoard={route === 'board'}><SidebarProvider className={fullPage ? 'hidden' : 'gitspace-shell'} inert={fullPage} shortcut={fullPage ? null : undefined} persist={false} width="19rem">
       <ChatterVolumesProvider projectIds={sidebarProjects.map((project) => project.id)}>
       <AppSidebar {...(live ?? globalSidebar)} view={frameView} onView={navigate} selected={(route === 'agent' || route === 'board') && projectId ? { projectId, workspaceId } : null} projects={sidebarProjects} machines={(machineValues ?? []).filter((machine) => machine.state === 'online' && machine.rpcEndpoint !== null).map(({ id, label }) => ({ id, label }))} onSelectProject={(id) => selectInspection(id, null)} onSelectWorkspace={(workspace) => selectInspection(workspace.projectId, workspace.id)} onOpenCommandK={() => setCommandKOpen(true)} onOpenSettings={(page) => navigateProductUrl(settingsUrl(page ?? null))}
         releasePendingSpaceId={releasePendingSpaceId}
@@ -640,8 +643,6 @@ function AccountFrame({ children }: { children: ReactNode }) {
         onOpenProjectSettings={(id) => navigateProductUrl(projectSettingsUrl(id, 'repositories'))}
         onOpenProjectAutomations={(id) => navigateProductUrl(automationsUrl(id))}
         failedAutomationRuns={automationSummaries.reduce((sum, summary) => sum + summary.failedToday, 0)}
-        machineCount={machineValues ? { online: machineValues.filter((machine) => machine.state === 'online').length, total: machineValues.length } : undefined}
-        proposedAutomations={Object.fromEntries(automationSummaries.map((summary) => [summary.projectId, summary.proposed]))}
         onSetRelations={setRelations}
         onSetPhase={setPhase}
         onChangeStack={changeStack}
@@ -651,6 +652,7 @@ function AccountFrame({ children }: { children: ReactNode }) {
       {/* The whole board leaves no room beside it: the page shows only with a workspace open beside the board. */}
       <SidebarInset className={`min-w-0 overflow-hidden ${route === 'board' && !projectId ? 'hidden' : ''}`}>
         {!live ? <SidebarInsetTopbar><nav aria-label="Location" className="min-w-0"><span aria-current="page" className="truncate text-body font-medium">{frameView === 'agent' || frameView === 'board' ? projectValues.find((project) => project.id === projectId)?.name ?? 'Your account' : PRODUCT_ROUTE_LABELS[frameView]}</span></nav></SidebarInsetTopbar> : null}
+        {route === 'board' ? <PhoneBoardBar /> : null}
         <KeptWorkspaces />
         {fullPage ? null : <>{children}{lfsTransition.dialog}</>}
       </SidebarInset>
@@ -662,7 +664,7 @@ function AccountFrame({ children }: { children: ReactNode }) {
         finally { createPendingRef.current = false; setCreatePending(false); }
       }} />
       <GhostLayer onOpenWorkspace={selectInspection} />
-    </SidebarProvider></RegionShown.Provider></PaneContext.Provider>
+    </SidebarProvider></WaitsProvider></RegionShown.Provider></PaneContext.Provider>
     {fullPage ? <div className="gitspace-shell flex">{children}{lfsTransition.dialog}</div> : null}
     <CommandKModal
       open={commandKOpen}

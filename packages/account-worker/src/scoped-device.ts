@@ -187,6 +187,7 @@ const TARGETED: Readonly<Record<string, (input: unknown) => ScopedTargets | null
   'workspace.handle.takeOver': workspaceTarget,
   'workspace.handle.decide': workspaceTarget,
   'workspace.handle.release': workspaceTarget,
+  'workspace.saves.read': workspaceTarget,
   // A workspace's notes (TEAMS-DESIGN §6): reading them, leaving, editing and deleting one, replying, and a holder's
   // dismissing, including and taking back. Which of these the caller may do is the handler's rule (`account-notes-rpc.ts`).
   'workspace.notes.list': workspaceTarget,

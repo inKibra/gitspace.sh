@@ -149,7 +149,8 @@ export const RuntimeSessionCommandSchema = z.union([
   /** Comments (comments.ts): stage one on what the agent wrote, change a staged one's note, or take one back; the
    * lookup's sent comments on some turns and on every revision of the `documents` named (the Goal, the Review Guide,
    * drive docs: those of the files `drivePaths` names when it is given), and the replies to them. */
-  z.object({ type: z.literal('stageComment'), anchor: CommentAnchorSchema, note: CommentNoteSchema }),
+  /** `by`: its writer's name, which the account sets from who asks, whatever a caller gives. */
+  z.object({ type: z.literal('stageComment'), anchor: CommentAnchorSchema, note: CommentNoteSchema, by: z.string().trim().min(1).max(200).optional() }),
   z.object({ type: z.literal('editComment'), id: CommentIdSchema, note: CommentNoteSchema }),
   z.object({ type: z.literal('unstageComment'), id: CommentIdSchema }),
   /** A person's answer to an open question of the conversation, staged for their next message (replacing one staged

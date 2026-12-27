@@ -1,28 +1,25 @@
-// The Inbox's rows as the board's Needs you column draws them (docs/INBOX-DESIGN.md §2): inside a workspace's card its
-// questions and plans (answered in place), problems and approval waits; heading the column the account's own rows, the
-// approvals one per content hash with Approve all declared, and the open issue topics. An acted-on row stays one line
-// high with Undo for six seconds; its call goes when that ends (held.ts).
-import { useEffect, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react';
-import { AskUserQuestions, Badge, badgeColors, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, InputField, InputGroup, Tooltip, type AskUserAnswer } from '@gitspace/ui';
-import { AlertCircle, ArrowUpRight, Bell01, Check, ClipboardCheck, Clock, Code02, Fingerprint01, Flag01, GitBranch01, Hourglass03, Key01, MessageQuestionCircle, PauseCircle, Server01, Settings02, TerminalSquare, Zap } from '@untitledui/icons';
+// The Inbox's rows about no single workspace, as the Board's "Waits for you" shows them (docs/INBOX-DESIGN.md §2): the
+// account's own rows and the approvals, one per content hash with Approve all declared, then the open issue topics and
+// the viewer's notices. An acted-on row stays one line high with Undo for six seconds; its call goes when that ends
+// (held.ts). What waits in a workspace is a row that opens it (board/WaitsList.tsx).
+import { Fragment, useEffect, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react';
+import { Badge, badgeColors, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, InputField, InputGroup, Tooltip } from '@gitspace/ui';
+import { AlertCircle, ArrowUpRight, Bell01, Check, ClipboardCheck, Clock, Code02, Fingerprint01, Flag01, GitBranch01, Key01, PauseCircle, Server01, Settings02, TerminalSquare, Zap } from '@untitledui/icons';
 import { SPONSOR_DENY_REASON_MAX, sponsorUseLine } from '@gitspace/protocol/bots';
 import { procedureStepUp } from '@gitspace/protocol/teams';
 import { glyph } from '../glyph.js';
 import { rpcClient, stepUpRpcClient } from '../rpc-client.js';
 import { NeedRow, needWhere } from '../settings/needs.js';
 import { useConfirmedChange } from '../settings/team-flows.js';
-import { Field, FlowDialog, FlowError, FlowSuccess, Summary, refusalOf } from '../settings/team-kit.js';
+import { Field, FlowDialog, FlowError, FlowSuccess, RowField, Summary, refusalOf } from '../settings/team-kit.js';
 import type { PrincipalNotice } from '@gitspace/protocol/rpc-contract';
-import type { WaitingItem } from '@gitspace/protocol-workspace';
 import type { ChatterTopicAction } from '@gitspace/protocol/chatter-contract';
-import { GitSpaceMarkdown } from '../GitSpaceMarkdown.js';
 import { noticeTitle } from '../PeoplePage.js';
-import { automationsUrl, environmentRevisionUrl, navigateProductUrl, projectSettingsUrl, settingsUrl } from '../routes.js';
+import { automationsUrl, environmentRevisionUrl, navigateProductUrl, projectSettingsUrl, settingsUrl, workspaceNoteUrl } from '../routes.js';
 import { StorageInspection } from '../StorageIncidents.js';
-import { rpcErrorMessage } from '../rpc-error-message.js';
-import { actOnTopic, answerLifecycle, clearNotice, pauseObject, resumeObject, retryAutomationRun, retryProblem, runLog, sendAnswer, setMachineDismissed, startMachine, useInboxSources, type AnswerValue } from './data.js';
+import { actOnTopic, answerLifecycle, clearNotice, pauseObject, resumeObject, retryAutomationRun, saveSecret, setMachineDismissed, startMachine, useInboxSources } from './data.js';
 import { UNDO_MS, useHeldActions, type HeldActions } from './held.js';
-import { accountItems, approvalGroups, entrySince, issueItems, noticeItems, workspaceItems, type AccountItem, type ApprovalEntry, type ApprovalGroup, type InboxSources, type IssueItem, type Scope, type WorkspaceItem } from './model.js';
+import { accountItems, approvalGroups, entrySince, issueItems, noticeItems, roleAllows, type AccountItem, type ApprovalEntry, type ApprovalGroup, type InboxSources, type IssueItem, type Scope } from './model.js';
 
 /** Opens a workspace beside the board. */
 export type OpenWorkspace = (projectId: string, workspaceId: string) => void;
@@ -58,9 +55,9 @@ export function waitedFor(since: string | null, now: number): string | null {
 }
 
 /** The kind's mark: a tinted circle with its glyph. */
-function KindMark({ icon: Icon, tone, size = 'default' }: { icon: Glyph; tone: string; size?: 'default' | 'small' }) {
-  return <span aria-hidden className={`flex shrink-0 items-center justify-center rounded-full ${size === 'small' ? 'size-5' : 'size-6'}`} style={{ color: tone, background: `color-mix(in oklab, ${tone} 14%, transparent)` }}>
-    <Icon width={size === 'small' ? 12 : 13} height={size === 'small' ? 12 : 13} strokeWidth={1.75} />
+function KindMark({ icon: Icon, tone }: { icon: Glyph; tone: string }) {
+  return <span aria-hidden className="flex size-6 shrink-0 items-center justify-center rounded-full" style={{ color: tone, background: `color-mix(in oklab, ${tone} 14%, transparent)` }}>
+    <Icon width={13} height={13} strokeWidth={1.75} />
   </span>;
 }
 
@@ -92,136 +89,22 @@ function Held({ rowKey, held, now, children }: { rowKey: string; held: HeldActio
   </>;
 }
 
-const PLAN_OPTIONS = [{ id: 'approve', title: 'Approve · moves to Work' }, { id: 'reject', title: 'Reject' }];
-
-/** An agent's question or plan, answered in place: the chat's own option rows, an optional note, and Send. The answer
- * and the note go as one message to the asking conversation, after the Undo window (decision 4a). */
-function QuestionRow({ entry, said, about, held, now }: { entry: WorkspaceItem & { item: Extract<WaitingItem, { kind: 'ask' | 'plan' }> }; said: string | null; about: string; held: HeldActions; now: number }) {
-  const { item } = entry;
-  const [answers, setAnswers] = useState<Record<string, AskUserAnswer>>({});
-  const [note, setNote] = useState('');
-  const plan = item.kind === 'plan';
-  const options = plan ? PLAN_OPTIONS : item.choices.map(choice => ({ id: choice, title: choice }));
-  const picked = answers[item.key]?.selectedIds ?? [];
-  const written = note.trim();
-  // An ask without choices is answered by what is written.
-  const ready = options.length ? picked.length > 0 : written.length > 0;
-  const send = (): void => {
-    if (!ready) return;
-    const approved = picked[0] === 'approve';
-    const answer: AnswerValue = plan ? { approved, note: written || null } : [{ id: item.key, selectedOptions: picked, customInput: options.length ? null : written }];
-    const text = plan || !options.length ? '' : written;
-    const outcome = plan ? approved ? 'Plan approved · moves to Work' : 'Plan rejected' : options.length ? `Answered · ${picked.join(', ')}` : 'Answered';
-    held.hold(entry.key, {
-      label: written && options.length ? `${outcome} · “${written}”` : outcome, about,
-      run: () => sendAnswer({ projectId: entry.projectId, workspaceId: entry.workspaceId, conversationId: item.conversation.id, questionId: item.key, answer, text }),
-    });
-  };
-  return <div className="flex min-w-0 flex-col gap-2" data-item={entry.key}>
-    <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-caption text-muted-foreground">
-      <KindMark icon={plan ? ClipboardCheck : MessageQuestionCircle} tone={badgeColors.orange} size="small" />
-      <span className="text-foreground">{plan ? 'Plan approval' : 'Question'}</span>
-      {item.conversation.agent ? <span>· {item.conversation.agent}</span> : null}
-      <Waited since={item.since} now={now} agent />
-    </p>
-    {said ? <p className="border-l-2 border-border pl-3 text-[12.5px] leading-relaxed text-muted-foreground">{said}</p> : null}
-    {options.length ? <AskUserQuestions size="compact"
-      questions={[{ id: item.key, title: item.title, options, allowOther: false, skippable: false, layout: 'inline' }]}
-      answers={answers} onAnswersChange={setAnswers}
-      renderTitle={(prompt) => <div className="text-[13.5px] [&_p]:my-0"><GitSpaceMarkdown>{prompt}</GitSpaceMarkdown></div>} />
-      : <div className="text-[13.5px] [&_p]:my-0"><GitSpaceMarkdown>{item.title}</GitSpaceMarkdown></div>}
-    {item.characters > item.title.length ? <p className="text-caption text-muted-foreground">The first {item.title.length} of {item.characters.toLocaleString('en-US')} characters · open the workspace for the rest</p> : null}
-    <div className="flex items-center gap-2">
-      <InputGroup size="compact" className="min-w-0 flex-1"><InputField label={options.length ? 'Note' : 'Answer'} labelHidden index={0} placeholder={options.length ? 'Add a note (optional)…' : 'Write your answer…'} value={note} onChange={setNote} onKeyDown={(event) => { if (event.key === 'Enter') send(); }} /></InputGroup>
-      <Button variant="primary" size="compact" disabled={!ready} onClick={send}>Send</Button>
-    </div>
-  </div>;
-}
-
-const PROBLEM_TITLE: Record<'failed' | 'setup-failed' | 'conflict', string> = { failed: 'Agent stopped on an error', 'setup-failed': 'Setup script failed', conflict: 'Sync conflict' };
-
-/** Something broken in the workspace: its error (a failed step's last log line), Retry, and its log or the workspace. */
-function ProblemRow({ entry, about, held, now, onOpen }: { entry: WorkspaceItem & { item: Extract<WaitingItem, { kind: 'failed' | 'setup-failed' | 'conflict' }> }; about: string; held: HeldActions; now: number; onOpen: OpenWorkspace }) {
-  const { item } = entry;
-  const [log, setLog] = useState<{ state: 'loading' } | { state: 'ready'; text: string } | { state: 'error'; error: string } | null>(null);
-  const openLog = (runId: string): void => {
-    if (log) { setLog(null); return; }
-    setLog({ state: 'loading' });
-    runLog(entry.workspaceId, runId).then(text => setLog({ state: 'ready', text }), (cause: unknown) => setLog({ state: 'error', error: rpcErrorMessage(cause, 'Read the run log') }));
-  };
-  const detail = item.kind === 'setup-failed' ? `${item.title.split('\n')[0] ?? item.title} · ${item.phase} on ${item.machineId}` : item.kind === 'conflict' ? `${item.paths} conflicted ${item.paths === 1 ? 'path' : 'paths'}: ${item.title}` : item.title;
-  return <div className="flex min-w-0 flex-col gap-1.5" data-item={entry.key}>
-    <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-caption text-muted-foreground">
-      <KindMark icon={item.kind === 'failed' ? AlertCircle : TerminalSquare} tone={badgeColors.red} size="small" />
-      <span className="text-foreground">{PROBLEM_TITLE[item.kind]}</span>
-      <Waited since={item.since} now={now} agent={false} />
-    </p>
-    <p className="text-[13px] leading-snug text-foreground/90 [overflow-wrap:anywhere]">{detail}</p>
-    {item.kind === 'setup-failed' ? <pre className="overflow-x-auto whitespace-pre rounded-[10px] bg-surface-2 px-2.5 py-1.5 font-mono text-[11.5px] text-destructive"><span className="select-none text-muted-foreground">last line │ </span>{item.lastLine}</pre> : null}
-    {log?.state === 'ready' ? <pre aria-label="Run log" className="max-h-60 overflow-auto whitespace-pre-wrap rounded-[10px] bg-surface-2 px-2.5 py-1.5 font-mono text-[11.5px] text-muted-foreground">{log.text.split('\n').slice(-80).join('\n')}</pre> : null}
-    {log?.state === 'error' ? <p role="alert" className="text-caption text-destructive">{log.error}</p> : null}
-    <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
-      {item.kind === 'setup-failed' && item.runId !== null ? <Button variant="ghost" size="compact" loading={log?.state === 'loading'} onClick={() => openLog(item.runId ?? '')}>{log ? 'Hide log' : 'Open log'}</Button> : null}
-      {item.kind === 'conflict' ? <Button variant="primary" size="compact" onClick={() => onOpen(entry.projectId, entry.workspaceId)}>Open</Button>
-        : <Button variant="primary" size="compact" onClick={() => held.hold(entry.key, { label: item.kind === 'failed' ? 'Retrying the turn' : 'Retrying setup', about, run: () => retryProblem(entry.projectId, entry.workspaceId, item) })}>Retry</Button>}
-    </div>
-  </div>;
-}
-
-const CARD_KIND: Record<'approval' | 'takeover' | 'secure-input' | 'mcp-elicitation', string> = { approval: 'Permission', takeover: 'Take over the browser', 'secure-input': 'Secure input', 'mcp-elicitation': 'Plugin request' };
-
-/** The rows inside a workspace's card: everything open in it, answered in place where the Inbox can. */
-export function InboxRows({ projectId, workspaceId, onOpen }: { projectId: string; workspaceId: string; onOpen: OpenWorkspace }) {
-  const sources = useInboxSources();
-  const held = useHeldActions();
-  const entries = workspaceItems(sources, new Set([projectId]), Date.now()).filter(entry => entry.workspaceId === workspaceId);
-  const now = useNow(held, entries.map(entry => entry.key));
-  const row = sources.rows.find(candidate => candidate.workspaceId === workspaceId);
-  const more = row?.waiting?.more ?? 0;
-  const groups = entries.some(entry => entry.item.kind === 'lifecycle-approval') ? approvalGroups(sources, new Set([projectId])) : [];
-  if (!entries.some(entry => held.state(entry.key)?.kind !== 'sent')) return null;
-  const about = names(sources).workspace(workspaceId);
-  return <div className="flex flex-col gap-3 border-t border-border pt-3" data-inbox-rows={workspaceId}>
-    {entries.map(entry => {
-      const { item } = entry;
-      switch (item.kind) {
-        // The main agent's latest message is what it said before asking; a subagent's is not in the row.
-        case 'ask': case 'plan': return <Held key={entry.key} rowKey={entry.key} held={held} now={now}><QuestionRow entry={{ ...entry, item }} said={item.conversation.agent === null ? row?.preview ?? null : null} about={about} held={held} now={now} /></Held>;
-        case 'failed': case 'setup-failed': case 'conflict': return <Held key={entry.key} rowKey={entry.key} held={held} now={now}><ProblemRow entry={{ ...entry, item }} about={about} held={held} now={now} onOpen={onOpen} /></Held>;
-        case 'lifecycle-approval': {
-          const approval = groups.flatMap(group => group.entries).find(candidate => candidate.waiting.some(wait => wait.workspaceId === workspaceId && wait.questionId === item.key));
-          const what = item.scripts.map(script => script.fileName ?? script.label).join(', ') || item.title;
-          return <div key={entry.key} className="flex min-w-0 items-center gap-2 text-caption text-muted-foreground">
-            <KindMark icon={Hourglass03} tone={badgeColors.amber} size="small" />
-            <span className="min-w-0 flex-1 truncate"><span className="text-foreground">Waits on {what}</span> · <Waited since={item.since} now={now} agent /></span>
-            {approval ? <button type="button" onClick={() => document.querySelector(`[data-approval="${CSS.escape(approval.key)}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })} className="shrink-0 font-medium text-foreground/80 underline decoration-border underline-offset-4 hover:text-foreground">Approval ↓</button> : null}
-          </div>;
-        }
-        case 'approval': case 'takeover': case 'secure-input': case 'mcp-elicitation': return <div key={entry.key} className="flex min-w-0 items-center gap-2 text-caption text-muted-foreground">
-          <KindMark icon={MessageQuestionCircle} tone={badgeColors.orange} size="small" />
-          <span className="min-w-0 flex-1 truncate"><span className="text-foreground">{CARD_KIND[item.kind]}</span> · {item.title}</span>
-          <Button variant="ghost" size="compact" className="shrink-0" onClick={() => onOpen(projectId, workspaceId)}>Answer in the workspace</Button>
-        </div>;
-      }
-    })}
-    {more ? <button type="button" onClick={() => onOpen(projectId, workspaceId)} className="self-start text-caption text-muted-foreground underline decoration-border underline-offset-4 hover:text-foreground">and {more} more in this workspace · Open</button> : null}
-  </div>;
-}
-
-/** A frame for the rows heading the column: rounded, bordered, the card surface. */
+/** A frame for a row: rounded, bordered, the card surface. */
 function ColumnCard({ children, tone, id }: { children: ReactNode; tone?: string; id?: string }) {
   return <section data-column-card={id} className="flex min-w-0 flex-col gap-2 rounded-2xl border border-border bg-card px-3 py-2.5" style={tone ? { boxShadow: `inset 3px 0 0 color-mix(in oklab, ${tone} 70%, transparent)` } : undefined}>{children}</section>;
 }
 
-/** The account's own rows: a machine offline (Start, Move workspace, Dismiss), a failing automation (Open log, Automation
- * settings, Run again), the legacy API clients revoked soon (Open them), an Environment proposal (Review: its diff on the
- * Environment page, where it is approved or declined), a bot's request to use its own secret once (Deny, Approve with
- * passkey), what waits for the viewer in Settings (`NeedRow`, as its page shows it), an object the storage watchdog
- * paused or flagged (Inspect, Pause, Resume, Dismiss). */
+/** The account's own rows: a missing secret (typed there, once for every workspace it stops), a machine offline (Start,
+ * Move workspace, Dismiss), a failing automation (Open log, Automation settings, Run again), the legacy API clients
+ * revoked soon (Open them), an Environment proposal (Review: its diff on the Environment page, where it is approved or
+ * declined), a bot's request to use its own secret once (Deny, Approve with passkey), what waits for the viewer in
+ * Settings (`NeedRow`, as its page shows it), an object the storage watchdog paused or flagged (Inspect, Pause, Resume,
+ * Dismiss). */
 function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: HeldActions; now: number; onOpen: OpenWorkspace }) {
   const sources = useInboxSources();
   const name = names(sources);
   const [inspecting, setInspecting] = useState(false);
+  if (item.kind === 'secret') return <SecretRow item={item} now={now} onOpen={onOpen} />;
   if (item.kind === 'automation') {
     const { automation, count, since } = item.item;
     return <ColumnCard tone={badgeColors.red}><Held rowKey={item.key} held={held} now={now}>
@@ -341,6 +224,39 @@ function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: Held
   </Held></ColumnCard>;
 }
 
+/** A project's secret that setup stops for: typed here once, it starts every workspace that waits for it
+ * (`secretSaved` on the server). Whoever may not save one reads who can. */
+function SecretRow({ item, now, onOpen }: { item: Extract<AccountItem, { kind: 'secret' }>; now: number; onOpen: OpenWorkspace }) {
+  const sources = useInboxSources();
+  const name = names(sources);
+  const [value, setValue] = useState('');
+  const [state, setState] = useState<'open' | 'saving' | 'saved'>('open');
+  const [error, setError] = useState<string | null>(null);
+  const project = name.project(item.projectId), many = item.workspaces.length;
+  const save = async (): Promise<void> => {
+    if (!value) { setError('Paste it here first.'); return; }
+    setState('saving');
+    try { await saveSecret(item.projectId, item.name, value); setValue(''); setState('saved'); }
+    catch (cause) { setError(refusalOf(cause, `Save ${item.name}`)); setState('open'); }
+  };
+  return <ColumnCard tone={badgeColors.amber}>
+    <div className="flex min-w-0 items-start gap-2.5" data-secret={item.name}>
+      <KindMark icon={Key01} tone={badgeColors.amber} />
+      <div className="flex min-w-0 flex-1 flex-col gap-1.5 text-[12px] leading-snug text-muted-foreground">
+        <span className="flex min-w-0 items-baseline justify-between gap-2"><span className="min-w-0 text-[13.5px] font-medium text-foreground [overflow-wrap:anywhere]"><span className="font-mono">{item.name}</span> is missing</span><Waited since={item.since} now={now} agent={false} /></span>
+        <span><span className="text-foreground/80">{project}</span> · {many === 1 ? 'one workspace waits' : `${many} workspaces wait`} for it: {item.workspaces.map((workspaceId, index) => <Fragment key={workspaceId}>{index ? ', ' : ''}<button type="button" onClick={() => onOpen(item.projectId, workspaceId)} className="text-foreground underline decoration-border underline-offset-2 hover:decoration-current">{name.workspace(workspaceId)}</button></Fragment>)}</span>
+        {state === 'saved' ? <span role="status" className="text-foreground">Saved. {many === 1 ? 'It goes' : 'They go'} on now.</span>
+          : !roleAllows(sources, item.projectId, 'secrets.edit') ? <span>A Lead of {project} can add it.</span>
+          : <form aria-label={`Add ${item.name}`} onSubmit={(event) => { event.preventDefault(); void save(); }} className="flex flex-col gap-1.5">
+            <span className="flex items-start gap-2"><RowField className="min-w-0 flex-1" type="password" label={item.name} placeholder="Paste it here" value={value} onChange={(next) => { setValue(next); setError(null); }} error={error} />
+              <Button variant="primary" type="submit" loading={state === 'saving'} disabled={state === 'saving'}>Save</Button></span>
+            <span>It becomes a secret of {project}. Nobody can view it afterwards.</span>
+          </form>}
+      </div>
+    </div>
+  </ColumnCard>;
+}
+
 /** A bot the viewer sponsors asks to use its own secret once (TEAMS-DESIGN §10): the bot, the secret's name, the
  * workspace and the use. Approve with passkey lets exactly that use have it; Deny fails it with the reason. */
 function BotSecretRow({ item, now, onOpen }: { item: Extract<AccountItem, { kind: 'bot-secret' }>; now: number; onOpen: OpenWorkspace }) {
@@ -427,6 +343,7 @@ function NoticeRow({ notice, held, now }: { notice: PrincipalNotice; held: HeldA
         <span className="text-[13.5px] font-medium text-foreground">{noticeTitle(notice)}</span>
         <span className="text-[12px] leading-snug text-muted-foreground">{waited === null ? '' : `${waited} ago · `}not counted</span>
       </div>
+      {notice.kind === 'note.answered' ? <Button variant="secondary" size="compact" onClick={() => navigateProductUrl(workspaceNoteUrl(notice.workspace.projectId, notice.workspace.workspaceId, notice.noteId))}>Show</Button> : null}
       <Button variant="ghost" size="compact" onClick={() => held.hold(key, { label: 'Cleared', about: `notice from ${notice.actor}`, run: () => clearNotice(notice.id) })}>Got it</Button>
     </div>
   </Held></ColumnCard>;
@@ -551,30 +468,53 @@ function IssueRow({ issue, held, now, onOpen }: { issue: IssueItem; held: HeldAc
   </Held></ColumnCard>;
 }
 
-/** The rows heading the Needs you column for the projects in `scope`: the account's, the approvals by declaration, the
- * open issue topics, then the viewer's notices. Nothing when there are none. */
-export function AccountRows({ scope, onOpen }: { scope: Scope; onOpen: OpenWorkspace }) {
+/** The rows about no single workspace, less those already sent. `act` waits for the viewer and is counted: the account's
+ * own and the approvals by where they are declared, the longest waiting first. `read` is listed and not counted: alerts
+ * older than two days, the open issues, the notices. */
+export type AccountRowLists = {
+  act: { account: readonly AccountItem[]; groups: readonly ApprovalGroup[] };
+  read: { older: readonly AccountItem[]; issues: readonly IssueItem[]; notices: readonly PrincipalNotice[] };
+};
+
+/** The rows of `scope`; `elsewhere`: the keys of those a workspace's own row shows. */
+export function useAccountRows(scope: Scope, elsewhere: ReadonlySet<string>): AccountRowLists {
   const sources = useInboxSources();
   const held = useHeldActions();
-  const account = accountItems(sources, scope, Date.now());
-  const [olderOpen, setOlderOpen] = useState(false);
-  const groups = approvalGroups(sources, scope);
-  const issues = issueItems(sources, scope);
-  const notices = noticeItems(sources, scope);
-  const keys = [...account.map(item => item.key), ...groups.flatMap(group => group.entries.map(entry => entry.key)), ...issues.map(issue => issue.key), ...notices.map(notice => `notice:${notice.id}`)];
-  const now = useNow(held, keys);
-  if (keys.every(key => held.state(key)?.kind === 'sent')) return null;
+  const listed = (key: string): boolean => held.state(key)?.kind !== 'sent';
+  const account = accountItems(sources, scope, Date.now()).filter(item => listed(item.key) && !elsewhere.has(item.key));
+  const groups = approvalGroups(sources, scope).filter(group => group.entries.some(entry => listed(entry.key)))
+    .map(group => ({ group, since: group.entries.map(entrySince).filter(since => since !== null).sort()[0] ?? '' })).sort((left, right) => left.since.localeCompare(right.since)).map(({ group }) => group);
+  return {
+    act: { account: account.filter(item => !item.stale), groups },
+    read: { older: account.filter(item => item.stale), issues: issueItems(sources, scope).filter(issue => listed(issue.key)), notices: noticeItems(sources, scope).filter(notice => listed(`notice:${notice.id}`)) },
+  };
+}
+
+/** The account's rows and the approvals that wait for the viewer. */
+export function ActRows({ rows: { account, groups }, onOpen }: { rows: AccountRowLists['act']; onOpen: OpenWorkspace }) {
+  const held = useHeldActions();
+  const now = useNow(held, [...account.map(item => item.key), ...groups.flatMap(group => group.entries.map(entry => entry.key))]);
+  if (!account.length && !groups.length) return null;
   return <div className="flex flex-col gap-2" data-inbox-account="">
-    {account.filter(item => !item.stale).map(item => <AccountRow key={item.key} item={item} held={held} now={now} onOpen={onOpen} />)}
-    {account.some(item => item.stale) ? <button type="button" aria-expanded={olderOpen} onClick={() => setOlderOpen(open => !open)} data-older-alerts=""
+    {account.map(item => <AccountRow key={item.key} item={item} held={held} now={now} onOpen={onOpen} />)}
+    {groups.map(group => <ApprovalGroupCard key={group.key} group={group} held={held} now={now} />)}
+  </div>;
+}
+
+/** What is listed and not counted, the notices last. */
+export function ReadRows({ rows: { older, issues, notices }, onOpen }: { rows: AccountRowLists['read']; onOpen: OpenWorkspace }) {
+  const held = useHeldActions();
+  const [olderOpen, setOlderOpen] = useState(false);
+  const now = useNow(held, [...older.map(item => item.key), ...issues.map(issue => issue.key), ...notices.map(notice => `notice:${notice.id}`)]);
+  if (!older.length && !issues.length && !notices.length) return null;
+  return <div className="flex flex-col gap-2" data-inbox-read="">
+    {older.length ? <button type="button" aria-expanded={olderOpen} onClick={() => setOlderOpen(open => !open)} data-older-alerts=""
       className="flex min-h-8 items-center gap-2 rounded-xl border border-dashed border-border px-3 text-left text-[12.5px] text-muted-foreground hover:bg-hover hover:text-foreground">
       <Clock width={12} height={12} strokeWidth={1.75} className="shrink-0" />
-      <span className="min-w-0 flex-1 truncate">Older alerts · {account.filter(item => item.stale).length} · over 2 days, not counted</span>
+      <span className="min-w-0 flex-1 truncate">Older alerts · {older.length} · over 2 days, not counted</span>
       <span aria-hidden>{olderOpen ? '−' : '+'}</span>
     </button> : null}
-    {olderOpen ? account.filter(item => item.stale).map(item => <AccountRow key={item.key} item={item} held={held} now={now} onOpen={onOpen} />) : null}
-    {groups.map(group => ({ group, since: group.entries.map(entrySince).filter(since => since !== null).sort()[0] ?? '' })).sort((left, right) => left.since.localeCompare(right.since))
-      .map(({ group }) => <ApprovalGroupCard key={group.key} group={group} held={held} now={now} />)}
+    {olderOpen ? older.map(item => <AccountRow key={item.key} item={item} held={held} now={now} onOpen={onOpen} />) : null}
     {issues.map(issue => <IssueRow key={issue.key} issue={issue} held={held} now={now} onOpen={onOpen} />)}
     {notices.map(notice => <NoticeRow key={notice.id} notice={notice} held={held} now={now} />)}
   </div>;

@@ -162,7 +162,7 @@ function mockNotes(notes: readonly Note[], row: Row, me: string, answerId: strin
   return {
     notes: notes.map((each) => workspaceNote(each, answerId)), me, holders: row.holders, holding: row.mine, archived,
     writing: !archived && !row.mine && row.holders.length > 0, posting: true, lead: projectRoleOf(me, row.workspace.projectId)?.fixed === true,
-    nameOf: actorLabel,
+    nameOf: actorLabel, myName: actorLabel(me),
     current: (each) => each.turn?.turnId === CURRENT_TURN,
     included: notes.filter((each) => each.state === 'included' && each.by === me)
       .map((each) => ({ note: workspaceNote(each, answerId), writer: actorLabel(each.from), text: each.includedText ?? each.text })),

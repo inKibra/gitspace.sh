@@ -12,6 +12,7 @@ import { viewWindowUrl } from '../routes.js';
 import { useToasts } from '../toasts.js';
 import { fileKind, hasSource, type FileKind } from '../viewer/file-kind.js';
 import { COLOURED_CHARACTERS, FileView, type DriveFileComments, type ViewedFile } from '../viewer/FileView.js';
+import { MarkControls, useMarks, type Marking } from '../viewer/marks.js';
 import type { ViewFrame } from '../viewer/room.js';
 import { ViewerFrame, type ViewerMenuItem } from '../viewer/ViewerFrame.js';
 import { useArtifactActions, type ArtifactActionsHandlers } from './ArtifactActions.js';
@@ -28,15 +29,18 @@ const ShareGlyph = glyph(Share07);
 interface PaneFrame extends ViewFrame { source: boolean | undefined; onSource(source: boolean): void }
 type Reading = { state: 'loading' } | { state: 'failed'; why: string; again: (() => void) | null } | { state: 'ready'; content: InspectorArtifactContent };
 
+const NO_MARKING: Marking = { file: null, focus: null, saveCutout: null, onShowVersion: null };
+
 /** The frame around a file being read. `sourceFirst`: kinds that open as their source, as the code they are. `code`: how a
- * repository file's text shows, with the threads on it. */
-function FilePane({ frame, name, uri, mediaType, reading, comments = null, controls, menu = [], actions, sourceFirst, code, note, children }: {
+ * repository file's text shows, with the threads on it. `marking`: the comments on places of a drive file. */
+function FilePane({ frame, name, uri, mediaType, reading, comments = null, marking = NO_MARKING, controls, menu = [], actions, sourceFirst, code, note, children }: {
   frame: PaneFrame;
   name: string;
   uri: string;
   mediaType: string | null;
   reading: Reading;
   comments?: DriveFileComments | null;
+  marking?: Marking;
   controls?: ReactNode;
   menu?: readonly ViewerMenuItem[];
   actions?: { reference: ArtifactReference; handlers: ArtifactActionsHandlers } | null;
@@ -55,6 +59,14 @@ function FilePane({ frame, name, uri, mediaType, reading, comments = null, contr
   const both = kind !== null && !children && hasSource(kind, text);
   const source = both && (frame.source ?? sourceFirst?.[kind] === true);
   const file: ViewedFile | null = content && kind ? { name, uri, kind, content, comments } : null;
+  // A Markdown file has its comments on its paragraphs and blocks (MarkdownFileDocument).
+  const marks = useMarks({ ...marking, file: kind !== null && kind !== 'markdown' && !children ? marking.file : null });
+  // The comment looked at shows where it was made: on lines of the source, or on what is drawn.
+  const lookedAt = marks?.here.find(({ id }) => id === marks.active)?.anchor.target.kind;
+  useEffect(() => {
+    if (!both || lookedAt === undefined || lookedAt === 'entity') return;
+    if ((lookedAt === 'lines') !== source) frame.onSource(!source);
+  }, [marks?.active, lookedAt]);
   const url = content?.downloadUrl ?? (content?.previewUrl || null);
   const items: ViewerMenuItem[] = [
     ...(url ? [{ label: 'Download', icon: DownloadGlyph, onSelect: () => {
@@ -69,13 +81,13 @@ function FilePane({ frame, name, uri, mediaType, reading, comments = null, contr
   const body = children ?? (reading.state === 'loading' ? <span className="m-auto p-6"><ThinkingIndicator aria-label={`Loading ${name}…`} /></span>
     : reading.state === 'failed' ? <div className="m-auto p-6"><EmptyState icon={ic(AlertCircle, 22)} title="This file could not load" description={reading.why} action={reading.again ? <Button variant="secondary" size="compact" type="button" onClick={reading.again}>Retry</Button> : undefined} /></div>
     : file && code && (source || kind === 'text') && (file.content.source?.length ?? 0) <= COLOURED_CHARACTERS ? code()
-    : file ? <FileView key={uri} file={file} source={source} width={frame.width} /> : null);
+    : file ? <FileView key={uri} file={file} source={source} width={frame.width} marks={marks} onWidth={frame.onWidth} /> : null);
   const inFrame = (more: readonly ViewerMenuItem[], dialogs: ReactNode): ReactNode => <ViewerFrame
     name={name.split('/').at(-1) ?? name}
     detail={uri}
     run={frame.run}
     room={frame.room}
-    controls={<>{controls}{both ? <Button variant="ghost" size="compact" type="button" active={source} aria-pressed={source} onClick={() => frame.onSource(!source)}>Source</Button> : null}</>}
+    controls={<>{controls}{both ? <Button variant="ghost" size="compact" type="button" active={source} aria-pressed={source} onClick={() => frame.onSource(!source)}>Source</Button> : null}{marks ? <MarkControls marks={marks} /> : null}</>}
     {...(kind === 'page' && !source && !children ? { width: { value: frame.width, onChange: frame.onWidth } } : {})}
     menu={[...items, ...more]}
     windowUrl={touch ? null : viewWindowUrl(frame.projectId, frame.spaceId, { uri })}
@@ -93,7 +105,7 @@ function WithActions({ reference, handlers, children }: { reference: ArtifactRef
 }
 
 /** A drive file. `reference` is null once the drive no longer lists it. */
-export function DrivePane({ frame, label, reference, content, status, error, onRequest, comments, actions }: {
+export function DrivePane({ frame, label, reference, content, status, error, onRequest, comments, marking, actions }: {
   frame: PaneFrame;
   label: string;
   reference: ArtifactReference | null;
@@ -102,6 +114,7 @@ export function DrivePane({ frame, label, reference, content, status, error, onR
   error: string | undefined;
   onRequest(reference: ArtifactReference): void;
   comments: Omit<DriveFileComments, 'file'>;
+  marking: Pick<Marking, 'saveCutout' | 'commenting' | 'onShowVersion'>;
   actions: ArtifactActionsHandlers | null;
 }) {
   if (!reference) return <ViewerFrame name={label} run={frame.run} room={frame.room} windowUrl={null}>
@@ -114,18 +127,20 @@ export function DrivePane({ frame, label, reference, content, status, error, onR
     mediaType={reference.mediaType ?? null}
     reading={content ? { state: 'ready', content } : status === 'error' ? { state: 'failed', why: error ?? 'The read failed.', again: () => onRequest(reference) } : { state: 'loading' }}
     comments={{ ...comments, file: { path: reference.url, hash: reference.hash } }}
+    marking={{ ...marking, focus: comments.focus, file: { path: reference.url, hash: reference.hash } }}
     actions={actions ? { reference, handlers: actions } : null}
   />;
 }
 
 /** A file a link named, read by its address. `version` is the drive's current hash for it, when the drive lists it, so it
- * is read again once its path gets new bytes. `hash` shows that earlier version of a drive file (the one a ghost read) and
- * says so. */
-export function ResourcePane({ frame, uri, version, hash, onRequest }: {
+ * is read again once its path gets new bytes. `hash` shows that version of a drive file (the one a ghost read, or a
+ * comment is on) and says so. */
+export function ResourcePane({ frame, uri, version, hash, marking, onRequest }: {
   frame: PaneFrame;
   uri: string;
   version: string | null;
   hash?: string;
+  marking: Pick<Marking, 'saveCutout' | 'commenting'>;
   onRequest: ((uri: string, signal?: AbortSignal, hash?: string) => Promise<InspectorArtifactContent>) | undefined;
 }) {
   const [attempt, setAttempt] = useState(0);
@@ -147,7 +162,8 @@ export function ResourcePane({ frame, uri, version, hash, onRequest }: {
     return () => { controller.abort(); loaded?.dispose?.(); };
   }, [uri, version, attempt]);
   return <FilePane frame={frame} name={uri.replace(/^[a-z-]+:\/\//u, '')} uri={uri} mediaType={null} reading={reading}
-    note={hash === undefined ? null : <p role="note" data-drive-version={hash} className="shrink-0 border-b border-border px-4 py-1.5 text-caption text-muted-foreground">The version the ghost read ({hash.slice(0, 15)}…), not necessarily the drive’s current one.</p>} />;
+    {...(hash === undefined ? {} : { marking: { ...marking, file: { path: uri, hash }, focus: null, onShowVersion: null } })}
+    note={hash === undefined ? null : <p role="note" data-drive-version={hash} className="shrink-0 border-b border-border px-4 py-1.5 text-caption text-muted-foreground">Version {hash.replace(/^sha256:/u, '').slice(0, 7)} of this file. There may be a newer one in the drive.</p>} />;
 }
 
 /** Repository files whose drawing would miss what lies beside them, or that are read as code: they open as their source. */

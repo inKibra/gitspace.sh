@@ -3,6 +3,9 @@ import { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+// The viewer loads these with the first file opened; loaded here, a busy computer doesn't take that from a test's time.
+import './inspector/DocumentPane.js';
+import './inspector/MarkdownFileDocument.js';
 import { GitSpaceMarkdown } from './GitSpaceMarkdown.js';
 import { ResourceNavigation } from './ResourceNavigation.js';
 import type { ViewRequest } from './viewer/live-view.js';

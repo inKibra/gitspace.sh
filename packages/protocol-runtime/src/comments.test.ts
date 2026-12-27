@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { STAGED_CHOICE_DATA } from './session-controls.js';
-import { CommentsDocumentSchema, commentsMessage, findTextQuote, messageComments, textQuoteAt, withoutComments, type SentComment } from './comments.js';
+import { CommentsDocumentSchema, commentsMessage, findTextQuote, messageComments, noteCommentId, notesMessage, textQuoteAt, withoutComments, type SentComment } from './comments.js';
 
 describe('a text-quote anchor', () => {
   const reply = 'Use KV for the session cache. KV keeps reads at the edge; D1 would add a hop. Use KV for flags too.';
@@ -59,6 +59,31 @@ describe('comments in a message', () => {
     const sentOn: SentComment = { ...place, by: 'Ines Duarte' };
     expect(commentsMessage('', [sentOn])).toContain('at 29% across and 16% down, from Ines Duarte: Make this shorter\n');
     expect(messageComments(commentsMessage('', [sentOn]))).toEqual([sentOn]);
+  });
+
+  test('on a cell of a table name its row and column, on a text its lines', () => {
+    const cell: SentComment = {
+      id: 'cm-1123456789ab', note: 'Too low',
+      anchor: { document: { kind: 'drive', path: 'drive://workspace/data/loaves.csv', hash: 'sha256:1' }, target: { kind: 'item', block: 'drive', path: 'rows/2/1', label: 'row 3, Price' }, quote: '5.40' },
+    };
+    expect(commentsMessage('', [cell])).toStartWith('Comment on “5.40” in drive://workspace/data/loaves.csv, row 3, Price: Too low\n');
+    const lines: SentComment = { ...cell, anchor: { document: { kind: 'drive', path: 'drive://workspace/oven.ts', hash: 'sha256:1' }, target: { kind: 'lines', exhibit: 'drive', side: 'head', start: 8, end: 10, blobId: null }, quote: 'const base = grams / 20;' } };
+    expect(commentsMessage('', [lines])).toStartWith('Comment on “const base = grams / 20;” in drive://workspace/oven.ts, lines 8 to 10: Too low\n');
+  });
+
+  test('on a moment of a recording name it, with the place in its picture', () => {
+    const about = (target: SentComment['anchor']['target']) => commentsMessage('', [{ id: 'cm-1123456789ab', note: 'Too fast', anchor: { document: { kind: 'drive', path: 'drive://workspace/door.mp4', hash: 'sha256:1' }, target, quote: 'door.mp4' } }]).split('\n')[0];
+    expect(about({ kind: 'time', block: 'drive', seconds: 64.5 })).toBe('Comment on “door.mp4” in drive://workspace/door.mp4, at 1:04: Too fast');
+    expect(about({ kind: 'area', block: 'drive', area: { x: 0, y: 0, w: 1, h: 1 }, seconds: 34 })).toBe('Comment on “door.mp4” in drive://workspace/door.mp4, at 0:34: Too fast');
+    expect(about({ kind: 'area', block: 'drive', area: { x: 0.5, y: 0.25, w: 0, h: 0 }, seconds: 34 })).toBe('Comment on “door.mp4” in drive://workspace/door.mp4, at 0:34, at 50% across and 25% down: Too fast');
+  });
+
+  test('from a note on a file go as a comment of its writer, after the notes on the chat', () => {
+    const anchor: SentComment['anchor'] = { document: { kind: 'drive', path: 'drive://workspace/poster.jpg', hash: 'sha256:1' }, target: { kind: 'area', block: 'drive', area: { x: 0.5, y: 0.5, w: 0, h: 0 } }, quote: 'poster.jpg' };
+    const noteId = 'note-0a1b2c3d-4e5f-4000-8000-000000000001';
+    const message = notesMessage('Go ahead', [{ noteId, writer: 'Mina', anchor, text: 'Larger date' }, { noteId: 'note-2', writer: 'Theo', anchor: null, text: 'Add a test' }]);
+    expect(message).toStartWith('Go ahead\n\nNote from Theo:\nAdd a test\n\nComment on “poster.jpg” in drive://workspace/poster.jpg, at 50% across and 50% down, from Mina: Larger date\n');
+    expect(messageComments(message)).toEqual([{ id: noteCommentId(noteId), anchor, note: 'Larger date', by: 'Mina' }]);
   });
 });
 

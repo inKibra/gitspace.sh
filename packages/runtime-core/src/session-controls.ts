@@ -390,7 +390,7 @@ export function createSessionControls(services: SessionControlServices) {
         });
         break;
       }
-      case 'stageComment': await stageComment(harness, services.storage, target, command.anchor, command.note, deviceId ?? null); break;
+      case 'stageComment': await stageComment(harness, services.storage, target, command, deviceId ?? null); break;
       case 'editComment': await editStagedComment(harness, command.id, command.note); break;
       case 'unstageComment': await unstageComments(harness, [command.id]); break;
       case 'stageAnswer': await stageAnswer(harness, target, command.questionId, command.answer, canApprove, deviceId ?? null); break;

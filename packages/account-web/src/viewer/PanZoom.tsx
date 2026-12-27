@@ -4,6 +4,7 @@ import { Button } from '@gitspace/ui';
 import { ZoomIn, ZoomOut } from '@untitledui/icons';
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from 'react';
 import { useBoxSize, type BoxSize } from '../use-box-size.js';
+import { MarkZoom } from './mark-zoom.js';
 
 const MIN_SCALE = 0.1;
 const MAX_SCALE = 8;
@@ -133,7 +134,7 @@ export function PanZoom({ label, maxFit = MAX_FIT, children }: { label: string; 
       className="relative min-h-0 flex-1 cursor-grab touch-none overflow-hidden rounded-md border border-border bg-surface-1 outline-none focus-visible:ring-1 focus-visible:ring-[color:var(--focus-ring,#6B97FF)] active:cursor-grabbing"
       onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={pointerUp} onClickCapture={clickCapture} onKeyDown={key}>
       <div ref={content} className="absolute left-0 top-0 w-max origin-top-left"
-        style={{ transform: view ? `translate(${view.x}px, ${view.y}px) scale(${view.scale})` : undefined, visibility: view ? 'visible' : 'hidden' }}>{children}</div>
+        style={{ transform: view ? `translate(${view.x}px, ${view.y}px) scale(${view.scale})` : undefined, visibility: view ? 'visible' : 'hidden' }}><MarkZoom.Provider value={view?.scale ?? 1}>{children}</MarkZoom.Provider></div>
     </div>
   </div>;
 }

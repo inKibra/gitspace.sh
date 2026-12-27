@@ -287,6 +287,12 @@ export function projectEnvironmentState(lifecycle: LifecycleState, browserOrigin
     runs: lifecycle.runs, lifecycle,
   };
 }
+const MISSING_SECRET = /^Required environment secret (\S+) is missing$/u;
+/** The secret whose absence refused a run before it started, from the refusal's words, which are what a machine reports
+ * of a setup step (`assertEnvironmentExecutionReady`); null for any other error. */
+export function missingSecret(error: string): string | null {
+  return MISSING_SECRET.exec(error)?.[1] ?? null;
+}
 export function assertEnvironmentExecutionReady(input: {
   phase: LifecycleRunPhase; state: LifecycleState; bundle: EnvironmentBundle; effective: EffectiveEnvironmentProfile;
   values: Readonly<Record<string, string>>; configuredSecrets: readonly string[]; executionCount: number;

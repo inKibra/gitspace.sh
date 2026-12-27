@@ -40,10 +40,11 @@ export function liveViewId(view: LiveView): string {
 }
 
 /** Something to open in the viewer. A file by its address; `diff`: a `repo://` file's changes against the workspace's
- * base; `hash`: a drive file's earlier version (`sha256:…`), the one a ghost read. Or a live view; `run`: the views it was
- * opened among, which the viewer's next and previous go through. */
+ * base; `hash`: one version of a drive file (`sha256:…`), the one a message shows or a ghost read; `comment`: ready to
+ * have a place of it commented on. Or a live view; `run`: the views it was opened among, which the viewer's next and
+ * previous go through. */
 export type ViewRequest =
-  | { uri: string; diff?: boolean; hash?: string }
+  | { uri: string; diff?: boolean; hash?: string; comment?: boolean }
   | { view: LiveView; run?: readonly LiveView[] };
 
 /** The URL parameter that opens one thing alone in a window of its own. */

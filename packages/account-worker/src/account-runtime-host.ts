@@ -22,9 +22,11 @@ import type { WorkspaceStatusSend } from './project-authority.js';
 import { createAccountGitLfsStore } from './git-lfs-store.js';
 import { importedProjectRepository, setCloudWorkspacePhase } from './cloud-workspace-lifecycle.js';
 import { readSourceCheckpoint, readWorkspaceMetadata, readWorkspaceReport, storeWorkspaceReport, storeWorkspaceStatus } from './workspace-metadata.js';
+import { giveBackAnsweredNote, takeAnsweredNotes } from './workspace-notes.js';
+import { commentExcerpt } from '@gitspace/protocol-runtime/comments';
 import { slackNotifyThreadMilestoneBestEffort } from './slack-app.js';
 import { projectWatchHooks, reconcileProjectWatch } from './project-watch.js';
-import { ASSISTANT_REQUEST_PREFIX, automationTurnHooks, reconcileAutomationTurns } from './automation-turns.js';
+import { ASSISTANT_REQUEST_PREFIX, automationOf, automationTurnHooks, reconcileAutomationTurns } from './automation-turns.js';
 import { assistantTurnChanged } from './assistant-thread.js';
 import { notifyMachines } from './machine-notices.js';
 import { notifyBrowsers } from './live-notices.js';
@@ -106,10 +108,14 @@ export async function createAccountWorkspaceRuntime(
     if (!current || current.projectId !== identity.projectId || current.workspaceId !== identity.workspaceId) throw new Error('Workspace metadata is unavailable');
     return current;
   };
+  /** The names of the background work not settled yet. */
+  const background = new Map<symbol, string>();
   // Diagnostic for idle wakes (2026-10-22): remove once diagnosed. Background work this slow keeps the object awake.
   const waitUntil = (label: string, promise: Promise<unknown>) => {
-    const startedAt = Date.now();
+    const startedAt = Date.now(), id = Symbol(label);
+    background.set(id, label);
     ctx.waitUntil(promise.finally(() => {
+      background.delete(id);
       const durationMs = Date.now() - startedAt;
       if (durationMs >= 30_000) console.warn(JSON.stringify({ event: 'slow_wait_until', label, durationMs }));
     }));
@@ -263,7 +269,26 @@ export async function createAccountWorkspaceRuntime(
       // write is skipped when nothing a machine reads changed.
       waitUntil('machine assignments', environment.publishMachineAssignments());
     },
+    /** The writers of the notes the agent answered get a notice, once each. */
+    onAnswered: comments => {
+      const notes = takeAnsweredNotes(ctx.storage, comments).filter(note => note.author !== note.sentBy);
+      if (!notes.length) return;
+      waitUntil('notes answered', (async () => {
+        const name = (await accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`).getWorkspace(identity.workspaceId))?.name ?? identity.workspaceId;
+        for (let note = notes[0]; note; note = notes[0]) {
+          await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).leaveHandleNotices({
+            to: [note.author], actor: note.sentBy,
+            notice: { kind: 'note.answered', workspace: { workspaceId: identity.workspaceId, name, projectId: identity.projectId }, excerpt: commentExcerpt(note.text, 140), noteId: note.noteId },
+          });
+          notes.shift();
+        }
+      })().catch((error: unknown) => {
+        for (const note of notes) giveBackAnsweredNote(ctx.storage, note.noteId);
+        console.error('Note writers were not told of an answer', { workspaceId: identity.workspaceId, error });
+      }));
+    },
     turnChanged: (requestId, turn) => { watch.turnChanged(requestId, turn); automationTurns.turnChanged(requestId, turn); },
+    automationOf: requestId => automationOf(ctx.storage, requestId),
     personPrompted: watch.personPrompted,
     snapshotChanged: machineIds => {
       // The fleet catalog holds the new checkpoint before any machine hears of it: a machine-wide read offering the one
@@ -327,6 +352,12 @@ export async function createAccountWorkspaceRuntime(
     version: WORKER_VERSION,
     waitUntil: promise => waitUntil('runtime', promise),
     schedule,
+    // The runtime names its own work in its marks.
+    background: () => [...background.values()].filter(label => label !== 'runtime'),
+    savesTold: speed => {
+      waitUntil('save speed', accountObject(env.ACCOUNT_STATE, 'account').recordSaveSpeed({ ...speed, projectId: identity.projectId, workspaceId: identity.workspaceId })
+        .catch((error: unknown) => console.error('Save speed was not recorded', { workspaceId: identity.workspaceId, error })));
+    },
     browsers: () => workspaceBrowsersDocument(ctx.storage),
     onReport: (error, source) => { waitUntil('runtime failure', reportFailure(source, error)); },
     attachments: {

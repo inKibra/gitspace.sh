@@ -5,7 +5,7 @@ import type { MachineReport } from './tenant-releases.js';
 import type { AttachmentStore, ArtifactsCodeStore } from '@gitspace/runtime-workspace-do';
 import { z } from 'zod';
 
-export const CheckoutSourceFactsSchema = z.object({ commit: z.string(), remote: z.string(), requiresFiltersOrSubmodules: z.boolean() });
+export const CheckoutSourceFactsSchema = z.object({ commit: z.string(), remote: z.string() });
 export type CheckoutSourceFacts = z.infer<typeof CheckoutSourceFactsSchema>;
 
 /** What the fleet catalog holds of one workspace for one machine, written by the workspace: what
@@ -38,7 +38,8 @@ export function layoutNeeds(list: readonly WorkspaceRepository[]): string[] {
 
 export type RuntimeAttachmentControllerOptions = {
   attachments: AttachmentStore;
-  code: ArtifactsCodeStore;
+  /** Asked where a repository is, never what it holds: this runs after every save, before the machine is answered. */
+  code: Pick<ArtifactsCodeStore, 'info'>;
   snapshot(): Promise<RuntimeSnapshotCommitInput['checkpoint'] | null>;
   /** A repository's canonical origin URL (`projectRepositories` of the project); never supplied by the request or the
    * execution grant. */
@@ -56,33 +57,17 @@ export type RuntimeAttachmentControllerOptions = {
 };
 export type CheckoutSourceServices = Pick<RuntimeAttachmentControllerOptions, 'code' | 'origin' | 'sourceFacts' | 'repositories' | 'checkpoints'>;
 
-async function requiresFiltersOrSubmodules(code: ArtifactsCodeStore, repository: string, commit: string) {
-  const metadata = await code.readCommit(repository, commit);
-  if (!metadata) throw new Error('Selected snapshot commit is unavailable');
-  const trees = [metadata.treeHash];
-  while (trees.length) {
-    const next = trees.pop();
-    if (!next) break;
-    const tree = await code.readTree(repository, next);
-    if (!tree) throw new Error('Selected snapshot tree is unavailable');
-    for (const entry of tree) {
-      if (entry.type === 'gitlink' || entry.name === '.gitattributes' || entry.name === '.gitmodules') return true;
-      if (entry.type === 'tree') trees.push(entry.hash);
-    }
-  }
-  return false;
-}
-
 /** Where a machine checks out one repository of the workspace at `checkpoint`: its Artifacts repository. */
 async function repositoryCheckout(services: CheckoutSourceServices, identity: Pick<RuntimeAttachment, 'projectId' | 'workspaceId'>, list: readonly WorkspaceRepository[], repo: WorkspaceRepository, checkpoint: RuntimeGitCheckpoint): Promise<RuntimeRepositoryCheckout> {
   const repository = artifactsRepositoryOf(list, identity.workspaceId, repo.repoId);
   let facts = await services.sourceFacts.read(repo);
   if (facts?.commit !== checkpoint.worktreeCommit) {
-    const [info, filtered] = await Promise.all([services.code.info(repository), requiresFiltersOrSubmodules(services.code, repository, checkpoint.worktreeCommit)]);
-    facts = { commit: checkpoint.worktreeCommit, remote: info.remote, requiresFiltersOrSubmodules: filtered };
+    facts = { commit: checkpoint.worktreeCommit, remote: (await services.code.info(repository)).remote };
     await services.sourceFacts.write(repo, facts);
   }
-  return { repoId: repo.repoId, ref: checkpoint.checkpointRef, commit: checkpoint.worktreeCommit, requiresFiltersOrSubmodules: facts.requiresFiltersOrSubmodules, remote: facts.remote, origin: await services.origin(identity.projectId, repo.repoId), checkpoint };
+  // The machine looks for submodules itself, in its own checkout: whether there are any, or `.gitattributes`, would take
+  // reading every folder of every version here.
+  return { repoId: repo.repoId, ref: checkpoint.checkpointRef, commit: checkpoint.worktreeCommit, requiresFiltersOrSubmodules: true, remote: facts.remote, origin: await services.origin(identity.projectId, repo.repoId), checkpoint };
 }
 
 /** Where a machine's checkout of the workspace comes from: the first repository's checkout at `checkpoint` (the fields

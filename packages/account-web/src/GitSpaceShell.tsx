@@ -58,6 +58,7 @@ import type { TranscriptHistory } from './useTranscriptHistory.js';
 import { WorkspaceTerminals, type WorkspaceTerminalsProps } from './WorkspaceTerminals.js';
 import { WorkspacePicker, type WorkspacePickerItem } from './WorkspacePicker.js';
 import { glyph } from './glyph.js';
+import { MessageOrNote } from './message-or-note.js';
 import { ResourceLink, ResourceNavigation } from './ResourceNavigation.js';
 import { requestFromShowParam, SHOW_PARAM, type ViewRequest } from './viewer/live-view.js';
 import { ResourceFiles, type ResourceFile } from './resource-files.js';
@@ -70,6 +71,7 @@ import { BlockReferences, type BlockReferenceTargets } from './blocks/references
 import { GuideSectionNavigation } from './chat/staging.js';
 import { anchorEntity } from './comments/CommentLayer.js';
 import { DocumentNavigation } from './comments/context.js';
+import { WorkspaceNotes } from './notes-context.js';
 import { OutgoingMessages, useOutbox, type OutboxArrivals, type SentMessage } from './chat/outbox.js';
 import { Toasts, useToasts } from './toasts.js';
 import { GhostGlyph } from './ghost/ghost-parts.js';
@@ -256,10 +258,14 @@ export interface GitSpaceShellProps {
   chatter?: ReactNode;
   /** A workspace's handle: its holders and the handle menu, in the header after its status. */
   handle?: ReactNode;
+  /** What somebody asks of the workspace's holder, in a strip under the header. */
+  strip?: ReactNode;
   /** A workspace's current notes, in a strip above the composer. */
   notes?: ReactNode;
   /** In place of the composer: the note bar of someone who does not hold the workspace's handle. */
   noteBar?: ReactNode;
+  /** Over the composer, for as long as someone writes there after somebody else took the workspace: who holds it. */
+  heldBy?: ReactNode;
   /** Machine-local model provider auth state; drives the composer's not-connected notice. */
   providers?: readonly ProviderAuthView[];
   /** Self-development: drives the sidebar's Source pill, launched badges, and launch actions. */
@@ -426,7 +432,7 @@ function RetryCountdown({ retry }: { retry: { at: string; error: string } }) {
 }
 
 // ── Agent canvas ──
-function AgentCanvas({ workspace, mainAgent, sessionControls, controlsError, onRetryControls, onRetryAgent, onContinueAgent, turns, transcript, history, transport, onSend, draft, artifactUpload, sessionCommand, pending, error, providers, skills, access, notes, noteBar }: {
+function AgentCanvas({ workspace, mainAgent, sessionControls, controlsError, onRetryControls, onRetryAgent, onContinueAgent, turns, transcript, history, transport, onSend, draft, artifactUpload, sessionCommand, pending, error, providers, skills, access, notes, noteBar, heldBy }: {
   workspace: AgentScopeView;
   mainAgent: GitSpaceShellProps['mainAgent'];
   sessionControls?: SessionControlsProps;
@@ -449,6 +455,7 @@ function AgentCanvas({ workspace, mainAgent, sessionControls, controlsError, onR
   access?: { card: ReactNode; notice: string };
   notes?: ReactNode;
   noteBar?: ReactNode;
+  heldBy?: ReactNode;
 }) {
   const shape = useShape();
   // An archived workspace's agent is gone; its banner offers a ghost of it instead.
@@ -609,7 +616,7 @@ function AgentCanvas({ workspace, mainAgent, sessionControls, controlsError, onR
                   : ghostWorkspace ? <button type="button" onClick={() => summonGhost(ghostWorkspace)} className="ghost-ask inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-3 text-[12px] font-medium"><GhostGlyph size={14} />Ask a ghost</button> : null}
                 {openError ? <p role="alert" className="text-caption text-destructive">{openError}</p> : null}
               </div>
-            : noteBar ?? <Composer workspace={workspace} draft={draft} artifactUpload={artifactUpload} sessionCommand={sessionCommand} controls={sessionControls} providers={providers} skills={skills} running={running} onSend={onSend} pending={pending} recovering={mainAgent?.recovering} error={error} outbox={outbox} />}
+            : <MessageOrNote noteBar={noteBar} heldBy={heldBy} draft={draft}><Composer workspace={workspace} draft={draft} artifactUpload={artifactUpload} sessionCommand={sessionCommand} controls={sessionControls} providers={providers} skills={skills} running={running} onSend={onSend} pending={pending} recovering={mainAgent?.recovering} error={error} outbox={outbox} /></MessageOrNote>}
         <BranchLine branch={workspace.branch} />
       </div>
     </div>
@@ -948,7 +955,7 @@ export function GitSpaceShell(props: GitSpaceShellProps) {
   return <Toasts><StackToasts><Shell {...props} /></StackToasts></Toasts>;
 }
 
-function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent, turns, transcript, history, transport, runtimeSummary, machines = [], onSend, draft, artifactUpload, sessionCommand, resolveResourceFile, sessionControls, controlsError, onRetryControls, onRetryAgent, onContinueAgent, onSetWorkspacePhase, onUpdateBase, projectOperation, sendPending = false, sendError, onSelectWorkspace, onSelectProject, onArchiveWorkspace, onCreateProject, onCreateWorkspace, onOpenSettings, onNavigateView, terminals, skills, defaultInspectorOpen = false, renderInspector, renderEnvironmentStatus, chatter, handle: handleMenu, notes, noteBar, providers, deployment, access }: GitSpaceShellProps) {
+function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent, turns, transcript, history, transport, runtimeSummary, machines = [], onSend, draft, artifactUpload, sessionCommand, resolveResourceFile, sessionControls, controlsError, onRetryControls, onRetryAgent, onContinueAgent, onSetWorkspacePhase, onUpdateBase, projectOperation, sendPending = false, sendError, onSelectWorkspace, onSelectProject, onArchiveWorkspace, onCreateProject, onCreateWorkspace, onOpenSettings, onNavigateView, terminals, skills, defaultInspectorOpen = false, renderInspector, renderEnvironmentStatus, chatter, handle: handleMenu, strip, notes, noteBar, heldBy, providers, deployment, access }: GitSpaceShellProps) {
   const accountSidebar = useContext(AccountSidebarContext);
   const accountDirectory = useContext(AccountDirectoryContext);
   const openCreateWorkspace = useContext(OpenCreateWorkspaceContext);
@@ -1179,6 +1186,18 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
     shownEntry.current = linkedEntry;
     transcript.jumpToOrdinal(parsed);
   }, [linkedEntry, transcript, transcriptReady]);
+  // A link to a note on a drive file (`?note=<id>`, the notice that the agent answered it) opens the file there, once each
+  // time the address names it.
+  const linkedNote = link?.get('note') ?? null;
+  const shownNote = useRef<string | null>(null);
+  const workspaceNotes = useContext(WorkspaceNotes)?.notes;
+  useEffect(() => {
+    if (!linkedNote) { shownNote.current = null; return; }
+    const anchor = workspaceNotes?.find((note) => note.noteId === linkedNote)?.anchor;
+    if (shownNote.current === linkedNote || anchor?.document.kind !== 'drive') return;
+    shownNote.current = linkedNote;
+    openDocument(anchor);
+  }, [linkedNote, workspaceNotes]);
   const openResource = (request: ViewRequest): void => {
     const parsed = 'uri' in request ? parseResourceUri(request.uri) : null;
     if (parsed?.kind === 'workspace') {
@@ -1242,14 +1261,16 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
             {chatter}
             {terminals ? <Tooltip content="Terminals" side="bottom"><Button variant="ghost" size="icon-compact" aria-label="Open terminals" aria-pressed={terminalOpen} onClick={() => setTerminalOpen((value) => !value)}><Terminal width={16} height={16} strokeWidth={1.5} /></Button></Tooltip> : null}
             {renderInspector ? <Tooltip content="Inspector" side="bottom"><Button variant="ghost" size="icon-compact" aria-label="Open Inspector" aria-pressed={inspectorOpen} onClick={() => { if (inspectorOpen && inspectorFull) setInspectorFull(false); else setInspectorOpen((value) => !value); }}><LayoutRight width={16} height={16} strokeWidth={1.5} /></Button></Tooltip> : null}
-            {beside ? <><span aria-hidden className="mx-0.5 h-4 w-px bg-border" /><Tooltip content="Close · back to the whole board" side="bottom"><Button variant="ghost" size="icon-compact" aria-label="Close workspace" onClick={beside.onClose}><XClose width={16} height={16} strokeWidth={1.5} /></Button></Tooltip></> : null}
+            {/* A phone goes back by the bar above (`PhoneBoardBar`). */}
+            {beside ? <span className="flex items-center gap-1 max-md:hidden"><span aria-hidden className="mx-0.5 h-4 w-px bg-border" /><Tooltip content="Close · back to the whole board" side="bottom"><Button variant="ghost" size="icon-compact" aria-label="Close workspace" onClick={beside.onClose}><XClose width={16} height={16} strokeWidth={1.5} /></Button></Tooltip></span> : null}
         </div>
       </SidebarInsetTopbar>
+      {strip}
 
       <div className="workspace-workbench" data-terminal-open={terminalOpen && !!terminals || undefined} style={{ '--inspector-width': `${inspectorWidth}px`, '--terminal-height': `${terminalHeight}px` } as CSSProperties}>
             <div className="workspace-content" data-inspector-full={inspectorOpen && inspectorFull && !!renderInspector || undefined} data-viewer-whole={inspectorOpen && viewerWhole && !!renderInspector || undefined}>
               <div className="conversation-stage">
-                <GhostMainTranscript.Provider value={true}><AgentCanvas key={workspace.id} workspace={workspace} mainAgent={mainAgent} sessionControls={sessionControls} controlsError={controlsError} onRetryControls={onRetryControls} onRetryAgent={onRetryAgent} onContinueAgent={onContinueAgent} turns={turns} transcript={transcript} history={history} transport={transport} onSend={onSend} draft={draft} artifactUpload={artifactUpload} sessionCommand={sessionCommand} pending={sendPending} error={sendError} providers={providers} skills={skills} access={access ? { card: access.card(openEnvironment), notice: access.notice } : undefined} notes={notes} noteBar={noteBar} /></GhostMainTranscript.Provider>
+                <GhostMainTranscript.Provider value={true}><AgentCanvas key={workspace.id} workspace={workspace} mainAgent={mainAgent} sessionControls={sessionControls} controlsError={controlsError} onRetryControls={onRetryControls} onRetryAgent={onRetryAgent} onContinueAgent={onContinueAgent} turns={turns} transcript={transcript} history={history} transport={transport} onSend={onSend} draft={draft} artifactUpload={artifactUpload} sessionCommand={sessionCommand} pending={sendPending} error={sendError} providers={providers} skills={skills} access={access ? { card: access.card(openEnvironment), notice: access.notice } : undefined} notes={notes} noteBar={noteBar} heldBy={heldBy} /></GhostMainTranscript.Provider>
               </div>
               {inspectorOpen && renderInspector ? <InspectorResizeHandle width={inspectorWidth} onWidth={updateInspectorWidth} /> : null}
               {/* Opaque in every state: on narrow viewports the pane overlays the conversation, so a transparent loading or error state would still swallow its clicks. */}

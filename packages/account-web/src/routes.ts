@@ -132,11 +132,11 @@ export const AUTOMATIONS_PROJECT_PARAM = SETTINGS_PROJECT_PARAM;
 export const AUTOMATIONS_RUN_PARAM = 'run';
 /** The person whose page the People page opens; absent, it lists everyone. */
 export const PEOPLE_PERSON_PARAM = 'person';
-/** How the board groups its columns: `state`, `phase` or `project`. */
+/** How the board groups its columns: `state`, `phase` or `project`; absent, the board shows what waits for the viewer. */
 export const BOARD_GROUP_PARAM = 'group';
 /** The projects the board's Project filter picked, comma-separated; absent, this browser's last pick. */
 export const BOARD_PROJECTS_PARAM = 'projects';
-/** `graph`: the board shows the account's workspace graph in place of its columns. */
+/** Written while the board had a graph (`graph`); it opens the columns, and the next address drops it. */
 export const BOARD_VIEW_PARAM = 'show';
 
 function trimmedPath(pathname: string): string {
@@ -458,18 +458,24 @@ export function leaveProjectSettings(projectId: string): void {
   returnFromSettings(shown === null || shown === projectId ? held : null, inspectionUrl(projectId, null));
 }
 
-/** What a link into one workspace asks to see there: a message, a question's card, an Inspector panel, a capture, or one
- * thing alone in a window of its own. */
-const WORKSPACE_LINK_PARAMS = ['entry', 'question', 'panel', 'capture', SHOW_PARAM];
+/** What a link into one workspace asks to see there: a message, a question's card, a note, an Inspector panel, a capture,
+ * or one thing alone in a window of its own. */
+const WORKSPACE_LINK_PARAMS = ['entry', 'question', 'note', 'panel', 'capture', SHOW_PARAM];
 
-/** The address of a project's agent view: one of its workspaces, or the project agent's when `workspaceId` is null. */
-function inspectionUrl(projectId: string, workspaceId: string | null): URL {
-  const url = new URL(window.location.href);
+/** `url` asking nothing in particular of the workspace it opens. */
+export function withoutWorkspaceLink(url: URL): URL {
   for (const name of WORKSPACE_LINK_PARAMS) url.searchParams.delete(name);
+  return url;
+}
+
+/** The address of a project's agent view: one of its workspaces, or the project agent's when `workspaceId` is null; with
+ * `route` `board`, beside the board. */
+function inspectionUrl(projectId: string, workspaceId: string | null, route: 'agent' | 'board' = 'agent'): URL {
+  const url = withoutWorkspaceLink(new URL(window.location.href));
   url.searchParams.set('project', projectId);
   if (workspaceId) url.searchParams.set('workspace', workspaceId);
   else url.searchParams.delete('workspace');
-  return setProductRoute(url, 'agent');
+  return setProductRoute(url, route);
 }
 
 /** Shows a project's agent view: one of its workspaces, or the project agent's when `workspaceId` is null. */
@@ -481,6 +487,14 @@ export function selectInspection(projectId: string, workspaceId: string | null):
 export function viewWindowUrl(projectId: string, spaceId: string, shown: Parameters<typeof showParam>[0]): URL {
   const url = inspectionUrl(projectId, spaceId === projectId ? null : spaceId);
   url.searchParams.set(SHOW_PARAM, showParam(shown));
+  return url;
+}
+
+/** The address of a note in a workspace: what it is on opens there, with the note and what was answered beside it. On the
+ * board, the workspace opens beside it. */
+export function workspaceNoteUrl(projectId: string, spaceId: string, noteId: string): URL {
+  const url = inspectionUrl(projectId, spaceId === projectId ? null : spaceId, productRouteFromLocation(window.location) === 'board' ? 'board' : 'agent');
+  url.searchParams.set('note', noteId);
   return url;
 }
 

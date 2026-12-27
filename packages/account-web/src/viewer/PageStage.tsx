@@ -4,18 +4,19 @@ import { useRef, type CSSProperties, type ReactNode, type Ref } from 'react';
 import { useBoxSize } from '../use-box-size.js';
 import type { PageWidth } from './ViewerFrame.js';
 
-const COMPUTER_WIDTH = 1280;
-const PHONE_WIDTH = 390;
+/** The width a page is laid out at. */
+export const LAYOUT: Record<PageWidth, number> = { computer: 1280, phone: 390 };
 
-/** `children` draws the page's frame with the style that sizes it. A room wider than a computer's page is the page's. */
-export function PageStage({ width, children }: { width: PageWidth; children(style: CSSProperties): ReactNode }) {
+/** `children` draws the page's frame with the style that sizes it and `scale`, how much smaller than laid out it is. A room
+ * wider than a computer's page is the page's, unless it is to be laid out at `exact`ly the width comments name. */
+export function PageStage({ width, exact = false, children }: { width: PageWidth; exact?: boolean; children(style: CSSProperties, scale: number): ReactNode }) {
   const stage = useRef<HTMLDivElement>(null);
   const room = useBoxSize(stage);
-  const page = width === 'phone' ? PHONE_WIDTH : Math.max(COMPUTER_WIDTH, room?.width ?? 0);
+  const page = width === 'phone' || exact ? LAYOUT[width] : Math.max(LAYOUT.computer, room?.width ?? 0);
   const scale = room ? Math.min(1, room.width / page) : 1;
   return <div ref={stage} data-page-width={width} className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
-    <div className={`mx-auto h-full overflow-hidden ${width === 'phone' ? 'border-x border-border' : ''}`} style={{ width: page * scale }}>
-      {children({ width: page, height: room ? room.height / scale : '100%', transform: `scale(${scale})`, transformOrigin: '0 0' })}
+    <div className={`relative mx-auto h-full overflow-hidden ${width === 'phone' ? 'border-x border-border' : ''}`} style={{ width: page * scale }}>
+      {children({ width: page, height: room ? room.height / scale : '100%', transform: `scale(${scale})`, transformOrigin: '0 0' }, scale)}
     </div>
   </div>;
 }
