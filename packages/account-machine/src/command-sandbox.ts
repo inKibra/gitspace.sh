@@ -1,11 +1,11 @@
 // This machine's command sandbox (#173): what the computer can apply, measured once when the machine starts, and the
-// setting its Owners and Admins gave it (`commandSandbox` on its definition). `@gitspace/supervisor` applies it.
+// setting its Owners and Admins chose (`machine.updateCommandSandbox`). `@gitspace/supervisor` applies it.
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { CONTAINERS_REPORTS, MACHINE_FEATURES, OUTSIDE_NAMED_MAX, commandSandboxFeature, containersFeature, homeCopiesFeature, outsideFeature, parseCommandSandbox, commandSandboxSettingSchema, type CommandSandboxReport, type CommandSandboxSetting } from '@gitspace/protocol/deployment';
-import { MACHINE_LOGINS, machineLoginFeature } from '@gitspace/protocol/machine-logins';
-import { BoundaryStrengthSchema, CommandSandbox, checkCommandSandbox, commandSandbox, computerStart, configureCommandSandbox, foundLogins, isBehind, measureCommandSandbox, type BoundaryStrength, type CommandSandboxOptions } from '@gitspace/supervisor';
+import { MACHINE_LOGINS, machineLoginFeature, NO_LOGINS_FEATURE } from '@gitspace/protocol/machine-logins';
+import { BoundaryStrengthSchema, CommandSandbox, checkCommandSandboxApart, commandSandbox, computerStart, configureCommandSandbox, foundLogins, isBehind, measureCommandSandbox, type BoundaryStrength, type CommandSandboxOptions, type SandboxCheck, type SandboxMeasurement } from '@gitspace/supervisor';
 import { clonesFiles } from './project-home-files.js';
 
 /** What the machine's process last reported, for the host that started it: the host runs no commands and measures
@@ -15,8 +15,17 @@ export function hostCommandSandboxReport(environmentRoot: string): CommandSandbo
   try { return parseCommandSandbox(readFileSync(reportFile(environmentRoot), 'utf8')) ?? 'none'; } catch { return 'none'; }
 }
 
-/** The last setting read from the account, for a start that can't read it. Commands can't reach it. */
+/** The last setting read from the account, for a start that can't read it; not there while nobody chose one. Commands
+ * can't reach it. */
 const settingFile = (environmentRoot: string) => join(environmentRoot, 'command-sandbox-setting');
+/** There once this machine applied a boundary. */
+const appliedFile = (environmentRoot: string) => join(environmentRoot, 'command-sandbox-applied');
+interface Computer { platform: NodeJS.Platform; measure(launchers: string): Promise<SandboxMeasurement>; tryBoundary(options: { programs: readonly string[] }): Promise<Pick<SandboxCheck, 'results'>> }
+let computer: Computer = { platform: process.platform, measure: measureCommandSandbox, tryBoundary: checkCommandSandboxApart };
+/** What Owners and Admins chose; undefined while they chose nothing. */
+let chosen: CommandSandboxSetting | undefined;
+/** What applies until somebody chooses. A Mac's sandbox hasn't been tried on one, so it waits for that. */
+const unchosen = (platform: NodeJS.Platform): CommandSandboxSetting => platform === 'darwin' ? 'off' : 'on';
 /** The boundary everything was last found in, and else what still ran outside of it, as features. */
 const insideFile = (environmentRoot: string) => join(environmentRoot, 'command-sandbox-inside');
 const outsideFile = (environmentRoot: string) => join(environmentRoot, 'command-sandbox-outside');
@@ -57,35 +66,40 @@ async function readHistory(environmentRoot: string): Promise<void> {
 }
 
 /** Measures the computer and applies the sandbox to every command from here on. That it applied one is kept: a later
- * start that can't refuses commands instead of running them with nothing around them. */
-export async function startCommandSandbox(options: MachineSandboxOptions, measure = measureCommandSandbox): Promise<void> {
+ * start that can't refuses commands instead of running them with nothing around them. `on`: another computer, for tests. */
+export async function startCommandSandbox(options: MachineSandboxOptions, measure = measureCommandSandbox, on: Partial<Omit<Computer, 'measure'>> = {}): Promise<void> {
+  computer = { platform: process.platform, tryBoundary: checkCommandSandboxApart, ...on, measure };
   // What git operations of an earlier machine process left.
   await rm(join(options.environmentRoot, 'scratch'), { recursive: true, force: true });
-  const measured = await measure(join(options.environmentRoot, 'sandbox'));
-  // Seatbelt's rules differ between macOS releases, and rules one doesn't take would refuse every command. So this Mac
-  // tries the whole boundary first. It says "Full" only when all of it held, "Partial" when no more than names or
-  // terminals showed, and "Not sandboxed" when anything else got out or programs don't run in it.
-  if (measured.seatbelt) {
-    const check = await checkCommandSandbox({ programs: options.shared });
-    const failed = check.results.filter(result => !result.held && !result.network);
-    if (failed.length || !check.results.length) {
-      console.error(JSON.stringify({ event: 'command_sandbox_unusable', failed: failed.map(({ name, detail, gap }) => ({ name, detail, gap })) }));
-      if (check.results.length && failed.every(result => result.gap)) measured.gaps = true;
-      else measured.seatbelt = false;
-    }
-  }
-  const setting = commandSandboxSettingSchema.catch('on').parse(await readFile(settingFile(options.environmentRoot), 'utf8').catch(() => 'on'));
-  const applied = join(options.environmentRoot, 'command-sandbox-applied');
-  const expected = await readFile(applied).then(() => true, () => false);
-  const sandbox = new CommandSandbox({ ...options, measured, setting, expected });
-  if (sandbox.level !== 'none' && !expected) await replaceFile(applied, sandbox.level);
-  if (sandbox.lost) console.error(JSON.stringify({ event: 'command_sandbox_lost', measured }));
+  chosen = commandSandboxSettingSchema.safeParse(await readFile(settingFile(options.environmentRoot), 'utf8').catch(() => undefined)).data;
+  const setting = chosen ?? unchosen(computer.platform);
+  const sandbox = new CommandSandbox({ ...options, ...await look(options, setting), setting });
+  if (sandbox.lost) console.error(JSON.stringify({ event: 'command_sandbox_lost', measured: sandbox.options.measured }));
   await readHistory(options.environmentRoot);
   await configure(sandbox);
 }
 
+/** What this computer can apply, tried where it has to be, and whether it applied a boundary before. */
+async function look(options: MachineSandboxOptions, setting: CommandSandboxSetting): Promise<Pick<CommandSandboxOptions, 'measured' | 'expected'>> {
+  const measured = await computer.measure(join(options.environmentRoot, 'sandbox'));
+  // Seatbelt's rules differ between macOS releases, and rules one doesn't take would refuse every command. So this Mac
+  // tries the whole boundary first. It says "Full" only when all of it held, "Partial" when no more than names or
+  // terminals showed, and "Not sandboxed" when anything else got out or programs don't run in it.
+  if (measured.seatbelt && setting !== 'off') {
+    const { results } = await computer.tryBoundary({ programs: options.shared }).catch((error: unknown) => { console.error('[gitspace-sandbox]', error); return { results: [] }; });
+    const failed = results.filter(result => !result.held && !result.network);
+    if (failed.length || !results.length) {
+      console.error(JSON.stringify({ event: 'command_sandbox_unusable', failed: failed.map(({ name, detail, gap }) => ({ name, detail, gap })) }));
+      if (results.length && failed.every(result => result.gap)) measured.gaps = true;
+      else measured.seatbelt = false;
+    }
+  }
+  return { measured, expected: existsSync(appliedFile(options.environmentRoot)) };
+}
+
 async function configure(sandbox: CommandSandbox): Promise<void> {
   const { environmentRoot, setting } = sandbox.options;
+  if (setting !== 'off' && sandbox.level !== 'none' && !existsSync(appliedFile(environmentRoot))) await replaceFile(appliedFile(environmentRoot), sandbox.level);
   // Whatever starts from here on is in no boundary.
   if (setting === 'off' || !(sandbox.applies || sandbox.refuses || sandbox.lost)) await ranBare(environmentRoot);
   configureCommandSandbox(sandbox);
@@ -135,14 +149,21 @@ export async function showOutside(running: readonly { workspaceId: string; progr
   return true;
 }
 
-/** Applies the machine's setting to commands started from now on; `BoundaryRenewal` ends what ran in less. Returns
- * whether it changed. */
-export async function applyCommandSandboxSetting(setting: CommandSandboxSetting): Promise<boolean> {
-  const sandbox = commandSandbox();
-  if (!sandbox || sandbox.options.setting === setting) return false;
-  await replaceFile(settingFile(sandbox.options.environmentRoot), setting);
-  await configure(new CommandSandbox({ ...sandbox.options, setting }));
-  return true;
+/** Applies the machine's setting to commands started from now on (`undefined`: nobody chose one); `BoundaryRenewal` ends
+ * what ran in less. Returns whether what applies here, or what the machine says of it, changed. */
+export async function applyCommandSandboxSetting(setting: CommandSandboxSetting | undefined): Promise<boolean> {
+  const sandbox = commandSandbox(), next = setting ?? unchosen(computer.platform);
+  if (!sandbox || (chosen === setting && sandbox.options.setting === next)) return false;
+  const { environmentRoot, setting: before } = sandbox.options, reported = commandSandboxReport();
+  if (setting === undefined) await rm(settingFile(environmentRoot), { force: true });
+  else await replaceFile(settingFile(environmentRoot), setting);
+  chosen = setting;
+  // A Mac's boundary isn't tried while it is off.
+  const found = computer.platform === 'darwin' && before === 'off' && next !== 'off' ? await look(sandbox.options, next) : {};
+  // Somebody may have chosen again meanwhile.
+  if (chosen !== setting) return false;
+  await configure(new CommandSandbox({ ...sandbox.options, ...found, setting: next }));
+  return before !== next || reported !== commandSandboxReport();
 }
 
 /** Looks whether an administrator has allowed the launcher what this computer kept from it, and applies the whole
@@ -160,7 +181,7 @@ export async function allowedCommandSandbox(measure = measureCommandSandbox): Pr
 export function commandSandboxReport(): CommandSandboxReport {
   const sandbox = commandSandbox();
   if (!sandbox) return 'none';
-  if (sandbox.options.setting === 'off') return 'off';
+  if (sandbox.options.setting === 'off') return chosen === undefined ? 'untried' : 'off';
   if (sandbox.refuses) return 'refused';
   if (sandbox.lost) return 'lost';
   if (!everythingInside()) return 'earlier';
@@ -192,8 +213,8 @@ export async function lookForLogins(personal: boolean): Promise<boolean> {
  * applies, whether projects get a Docker of their own, the logins found (`lookForLogins`) and how it copies project
  * homes, tried on their folders each time. The host reports for the machine it started, whose answer (`report`) and
  * state folder it passes. */
-export function reportedMachineFeatures(report: CommandSandboxReport = commandSandboxReport(), environmentRoot = commandSandbox()?.options.environmentRoot): string[] {
-  const features = [...MACHINE_FEATURES, commandSandboxFeature(report)];
+export function reportedMachineFeatures(report: CommandSandboxReport = commandSandboxReport(), environmentRoot = commandSandbox()?.options.environmentRoot, platform: NodeJS.Platform = process.platform): string[] {
+  const features = [...MACHINE_FEATURES, commandSandboxFeature(report), ...platform === 'darwin' ? [NO_LOGINS_FEATURE] : []];
   if (environmentRoot === undefined || !['full', 'partial', 'restricted', 'earlier', 'restart'].includes(report)) return features;
   if (report === 'earlier') features.push(...readText(outsideFile(environmentRoot)).split('\n').filter(Boolean));
   const written = readText(containersReportFile(environmentRoot)), containers = CONTAINERS_REPORTS.find(value => value === written);

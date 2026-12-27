@@ -10,7 +10,7 @@ const FILE_WORK: Readonly<Record<string, readonly [count: number, reason: string
   'account-machine/src/artifacts-credential-helper.ts': [2, 'the folder a workspace’s commands only read'],
   'account-machine/src/browser-relay.ts': [10, 'the browser extension’s folder in GitSpace’s state'],
   'account-machine/src/checkout-gc.ts': [9, 'the folders projects and trash lie in, /proc, and whole checkouts, which no workspace can rename'],
-  'account-machine/src/command-sandbox.ts': [16, 'GitSpace’s state and programs'],
+  'account-machine/src/command-sandbox.ts': [18, 'GitSpace’s state and programs'],
   'account-machine/src/commit-attribution.ts': [17, 'the hooks every workspace only reads'],
   'account-machine/src/container-engines.ts': [12, 'engines’ folders but for their storage, which containers write, and whole checkouts'],
   'account-machine/src/container-programs.ts': [13, 'Docker’s programs in GitSpace’s state, which engines and commands only read'],
@@ -60,7 +60,7 @@ const FILE_WORK: Readonly<Record<string, readonly [count: number, reason: string
   'supervisor/src/git.ts': [2, 'makes a scratch folder of its own'],
   'supervisor/src/launcher-profile.ts': [1, '/proc'],
   'supervisor/src/earlier.ts': [7, 'brokers’ folders, of which one inside a boundary sees only `state`, and /proc'],
-  'supervisor/src/sandbox-check.ts': [22, 'the check’s own folder'],
+  'supervisor/src/sandbox-check.ts': [23, 'the check’s own folder, and what it answers on its own output'],
   'supervisor/src/supervisor.ts': [23, 'a broker’s own folder, inside its boundary'],
   'supervisor/src/tool-logins.ts': [5, 'the login files of the computer’s user, looked at and never opened; where a workspace may renew one it can make no link'],
 };

@@ -336,6 +336,7 @@ it('lets a project the viewer is alone in use a login of their own computer, wit
   expect(logins()).toContain('add a project secret and use it in an approved script');
   await click('Let a project use a login…');
   expect(dialog()?.textContent).toContain('can use this login, with all its rights, and could send it elsewhere');
+  expect(dialog()?.textContent).toContain('a program in this project can also change what the tool finds there, and your own terminal would then use it');
   expect(button('Let it in with passkey')?.disabled).toBe(true);
   await press(document.body.querySelector<HTMLElement>('[aria-label="Project"]'));
   expect([...document.body.querySelectorAll('[role="option"]')].map((option) => option.textContent)).not.toContain('Storefront');
@@ -349,6 +350,7 @@ it('lets a project the viewer is alone in use a login of their own computer, wit
   expect(logins()).toContain('Riverbend Bakery uses AWS');
   await click('Take back AWS from Riverbend Bakery…');
   expect(dialog()?.textContent).toContain('A copy made meanwhile stays valid');
+  expect(dialog()?.textContent).toContain('A computer that can’t reach GitSpace keeps the login until it does');
   await click('Take back');
   expect(rpc.setLogin).toHaveBeenLastCalledWith({ machineId: 'studio', ...use, allowed: false });
   expect(logins()).not.toContain('uses AWS');
@@ -357,6 +359,38 @@ it('lets a project the viewer is alone in use a login of their own computer, wit
   expect(logins()).toContain('Once it is somebody’s own (Give to… above), that person can let a project use one');
   await render({ machines: [computer('studio', 'Studio desk', 'mina')], deployment: reporting('command-sandbox:full') });
   expect(logins()).toBeUndefined();
+});
+
+it('leaves a Mac’s sandbox off without a warning until somebody turns it on, and says what that takes', async () => {
+  const change = vi.fn<Props['onSetMachineCommandSandbox']>(noop);
+  rpc.commandSettings.mockResolvedValue(ok({ logins: [], projects: [] }));
+  const mac = { onSetMachineCommandSandbox: change, machines: [computer('studio', 'Studio desk', 'maya')], deployment: reporting('command-sandbox:untried', 'login:none') };
+  await render(mac);
+  expect(container.querySelector('[data-item="studio"]')?.textContent).not.toContain('Sandbox:');
+  await open('studio');
+  expect(panel()?.querySelector('[role="alert"]')).toBeNull();
+  const section = (name: string) => panel()?.querySelector(`section[aria-label="${name}"]`)?.textContent;
+  expect(section('Command sandbox')).toContain('Not tried on a Mac yet; you can turn it on.');
+  expect(section('Command sandbox')).toMatch(/Now.*Off.*Setting.*Off/u);
+  expect(section('Logins')).toBe('LoginsCommands run without a sandbox there, so they can use every login on this computer.');
+  await click('Change the command sandbox…');
+  await press(dialog()?.querySelector<HTMLElement>('[data-choice="on"]'));
+  expect(dialog()?.textContent).toContain('No logins can be let in on a Mac');
+  expect(dialog()?.textContent).toContain('so save open work first');
+  await click('Save');
+  expect(change).toHaveBeenCalledWith('studio', 'on');
+  rpc.commandSettings.mockResolvedValue(ok({ commandSandbox: 'on', logins: [], projects: [] }));
+  await click('Close');
+  await render({ ...mac, deployment: reporting('command-sandbox:restart', 'login:none') });
+  await open('studio');
+  expect(section('Command sandbox')).toMatch(/Setting.*On/u);
+  expect(section('Logins')).toContain('GitSpace can’t let one in on a Mac yet');
+  // Any other computer nobody chose a setting for has it on.
+  rpc.commandSettings.mockResolvedValue(ok({ logins: [], projects: [] }));
+  await click('Close');
+  await render({ ...mac, deployment: reporting('command-sandbox:full') });
+  await open('studio');
+  expect(section('Command sandbox')).toMatch(/Setting.*On/u);
 });
 
 it('says that a busy machine updates when its work is done, and since when it waits, until the update starts', async () => {

@@ -1,7 +1,7 @@
 // What people set for the commands on a machine, as its panel reads it, and the panel's section for the logins of the
 // viewer's own computer: which project uses which, letting another one in with a passkey, and taking it back.
-import { MACHINE_LOGIN_NAMES, LOGIN_INSTEAD, LOGIN_MEANS, LOGIN_TAKEN_BACK, MACHINE_LOGINS, machineLoginSchema, reportedMachineLogins, type MachineLogin, type MachineLoginUse } from '@gitspace/protocol/machine-logins';
-import type { CommandSandboxSetting } from '@gitspace/protocol/deployment';
+import { MACHINE_LOGIN_NAMES, LOGIN_CHANGES, LOGIN_INSTEAD, LOGIN_KEPT_OFFLINE, LOGIN_MEANS, LOGIN_TAKEN_BACK, MACHINE_LOGINS, machineLoginSchema, NO_LOGINS_FEATURE, reportedMachineLogins, type MachineLogin, type MachineLoginUse } from '@gitspace/protocol/machine-logins';
+import { reportedCommandSandbox, type CommandSandboxReport, type CommandSandboxSetting } from '@gitspace/protocol/deployment';
 import { Button, Select, SelectContent, SelectItem, SelectTrigger } from '@gitspace/ui';
 import { useEffect, useState } from 'react';
 import { rpcClient, stepUpRpcClient } from '../rpc-client.js';
@@ -11,7 +11,7 @@ import type { SettingsMachineView } from './props.js';
 import { ActionDialog, FlowError, Hint, refusalOf } from './team-kit.js';
 
 /** `projects`: the viewer's, and whether nobody else is in each; empty for a computer that isn't their own. */
-export interface CommandSettings { commandSandbox: CommandSandboxSetting; logins: readonly MachineLoginUse[]; projects: readonly { projectId: string; name: string; alone: boolean }[] }
+export interface CommandSettings { commandSandbox?: CommandSandboxSetting; logins: readonly MachineLoginUse[]; projects: readonly { projectId: string; name: string; alone: boolean }[] }
 export interface CommandSettingsRead { value: CommandSettings | null; error: string | null; set(value: CommandSettings): void }
 
 /** A machine's settings for its commands, read when its panel opens and after each change to it (`busy` ends). `value` is
@@ -32,32 +32,37 @@ export function useCommandSettings(machineId: string, busy: boolean): CommandSet
   return { value, error, set };
 }
 
+/** Whether a machine says that commands run there with nothing around them. */
+export const runsBare = (sandbox: CommandSandboxReport | null): boolean => sandbox === 'off' || sandbox === 'untried' || sandbox === 'none';
+export const BARE_LOGINS = 'Commands run without a sandbox there, so they can use every login on this computer.';
+
 /** The logins projects use on `machine`, a computer of the viewer's own. */
 export function MachineLogins({ machine, features, settings }: { machine: SettingsMachineView; features: readonly string[]; settings: CommandSettingsRead }) {
   const [open, setOpen] = useState<'allow' | MachineLoginUse | null>(null);
   if (settings.value === null) return settings.error ? <PanelSection title="Logins"><FlowError>{settings.error}</FlowError></PanelSection> : null;
   const { logins, projects } = settings.value;
-  const found = reportedMachineLogins(features), alone = projects.filter((project) => project.alone);
+  const found = reportedMachineLogins(features), alone = projects.filter((project) => project.alone), bare = runsBare(reportedCommandSandbox(features));
   const nameOf = (projectId: string) => projects.find((project) => project.projectId === projectId)?.name ?? projectId;
   const close = () => setOpen(null);
   const saved = (value: CommandSettings) => { settings.set(value); close(); };
   return <PanelSection title="Logins">
-    <Hint>Commands have no login of yours unless you let their project use it.</Hint>
+    <Hint>{bare ? BARE_LOGINS : 'Commands have no login of yours unless you let their project use it.'}</Hint>
     {logins.length ? <ul className="flex flex-col gap-1.5">{logins.map((use) => <li key={`${use.projectId}/${use.login}`} className="flex flex-wrap items-center justify-between gap-2">
       <span className="min-w-0 [overflow-wrap:anywhere]">{nameOf(use.projectId)} uses {MACHINE_LOGIN_NAMES[use.login]}</span>
       <Button variant="tertiary" size="compact" aria-label={`Take back ${MACHINE_LOGIN_NAMES[use.login]} from ${nameOf(use.projectId)}…`} onClick={() => setOpen(use)}>Take back…</Button>
     </li>)}</ul> : null}
-    {found.length === 0 ? <Hint>None found on it. GitSpace looks for {new Intl.ListFormat('en').format(MACHINE_LOGINS.map((login) => MACHINE_LOGIN_NAMES[login]))}.</Hint>
+    {bare ? null : features.includes(NO_LOGINS_FEATURE) ? <Hint>GitSpace can’t let one in on a Mac yet.</Hint>
+      : found.length === 0 ? <Hint>None found on it. GitSpace looks for {new Intl.ListFormat('en').format(MACHINE_LOGINS.map((login) => MACHINE_LOGIN_NAMES[login]))}.</Hint>
       : alone.length === 0 ? <Hint>Only a project you’re alone in can use one.</Hint>
       : <div><Button variant="tertiary" size="compact" onClick={() => setOpen('allow')}>Let a project use a login…</Button></div>}
-    {projects.length > alone.length ? <Hint>{LOGIN_INSTEAD}</Hint> : null}
+    {!bare && projects.length > alone.length ? <Hint>{LOGIN_INSTEAD}</Hint> : null}
     {open === null ? null : open === 'allow' ? <AllowDialog machine={machine} found={found} projects={alone} logins={logins} onSaved={saved} onClose={close} />
       : <ActionDialog id="machine-login-end" title={`Take back ${MACHINE_LOGIN_NAMES[open.login]} from ${nameOf(open.projectId)}?`} label="Take back" onClose={close} act={async () => {
         const answer = await rpcClient.machine.setLogin({ machineId: machine.id, ...open, allowed: false });
         if (answer.status === 'error') return refusalOf(answer.error, 'Take back the login');
         saved(answer.value);
         return null;
-      }}><p className="text-body text-foreground">{LOGIN_TAKEN_BACK}</p></ActionDialog>}
+      }}><p className="text-body text-foreground">{LOGIN_TAKEN_BACK}</p><Hint>{LOGIN_KEPT_OFFLINE}</Hint></ActionDialog>}
   </PanelSection>;
 }
 
@@ -83,6 +88,7 @@ function AllowDialog({ machine, found, projects, logins, onSaved, onClose }: { m
     </Select>
     {has ? <Hint>That project uses it already.</Hint> : null}
     <p className="text-body text-foreground">{LOGIN_MEANS}</p>
+    <p className="text-body text-foreground">{LOGIN_CHANGES}</p>
     <Hint>It ends when somebody else joins the project or the computer changes hands.</Hint>
   </PasskeyDialog>;
 }

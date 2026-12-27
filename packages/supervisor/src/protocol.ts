@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 export const DAEMON_BROKER_WORKER_ARG = '--gitspace-supervisor';
 export const TERMINAL_OUTPUT_WORKER_ARG = '--gitspace-terminal-output';
+export const SANDBOX_CHECK_WORKER_ARG = '--gitspace-sandbox-check';
 /** A broker's shutdown still running after this (a process whose output never closes) ends the broker anyway: the
  * records stay on disk and the next broker recovers them. */
 export const SHUTDOWN_DEADLINE_MS = 30_000;

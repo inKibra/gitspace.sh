@@ -9,8 +9,8 @@ export { computerStart, getDaemonRuntimeDir, processIdentity, sameProcess, super
 export { foundLogins, type ToolLogin } from './tool-logins.js';
 export { reconcileBrokers, type BrokerReconciliation } from './reconcile.js';
 export { ProcessSupervisor } from './supervisor.js';
-export { DAEMON_BROKER_WORKER_ARG, TERMINAL_OUTPUT_WORKER_ARG, ProcessIdentitySchema, DaemonSpecSchema, DaemonStartSpecSchema, DaemonSnapshotSchema, DaemonStateSchema, DaemonRequestSchema, DaemonResponseSchema, SupervisorRequestError } from './protocol.js';
+export { DAEMON_BROKER_WORKER_ARG, TERMINAL_OUTPUT_WORKER_ARG, SANDBOX_CHECK_WORKER_ARG, ProcessIdentitySchema, DaemonSpecSchema, DaemonStartSpecSchema, DaemonSnapshotSchema, DaemonStateSchema, DaemonRequestSchema, DaemonResponseSchema, SupervisorRequestError } from './protocol.js';
 export type { DaemonSpec, DaemonStartSpec, DaemonSnapshot, DaemonState, DaemonRequest, DaemonResponse } from './protocol.js';
 export { TerminalProjection, startTerminalOutputWorker } from './terminal-output.js';
 export { executeMcpNetwork, executeMcpStdio, mcpServersBehind, type McpNetworkOperation, type McpStdioOperation, type McpStdioResult } from './mcp-stdio.js';
-export { checkCommandSandbox, describeSandboxCheck, type SandboxCheck } from './sandbox-check.js';
+export { checkCommandSandbox, checkCommandSandboxApart, describeSandboxCheck, runSandboxCheckWorker, type SandboxCheck } from './sandbox-check.js';

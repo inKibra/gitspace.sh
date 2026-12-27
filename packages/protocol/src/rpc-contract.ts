@@ -1299,12 +1299,12 @@ export const updateMachineAgentAttachContract = gitspaceRpc
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
-/** What people set for the commands on a machine: its sandbox (`CommandSandboxSetting`) and the logins of its computer
- * that projects use there (`machine-logins.ts`). Kept apart from the machine's record, which an earlier release reads
- * whole and refuses with a field it doesn't know. `projects`: those its owner may let a login into (`alone`: nobody else
- * is in it), for its owner only. */
+/** What people set for the commands on a machine: its sandbox (`CommandSandboxSetting`, absent until somebody chooses)
+ * and the logins of its computer that projects use there (`machine-logins.ts`). Kept apart from the machine's record,
+ * which an earlier release reads whole and refuses with a field it doesn't know. `projects`: those its owner may let a
+ * login into (`alone`: nobody else is in it), for its owner only. */
 export const MachineCommandSettingsCodec = wire.object({
-  commandSandbox: wire.enum(['on', 'required', 'off']),
+  commandSandbox: wire.optional(wire.enum(['on', 'required', 'off'])),
   logins: wire.array(wire.object({ projectId: wire.string, login: wire.enum(MACHINE_LOGINS) })),
   projects: wire.array(wire.object({ projectId: wire.string, name: wire.string, alone: wire.boolean })),
 });

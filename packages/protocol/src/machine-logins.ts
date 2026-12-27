@@ -16,14 +16,17 @@ export function machineLoginFeature(login: MachineLogin): string { return `${LOG
 export function reportedMachineLogins(features: readonly string[]): MachineLogin[] {
   return MACHINE_LOGINS.filter(login => features.includes(machineLoginFeature(login)));
 }
+/** What a computer reports whose sandbox can let no login in: a Mac, where that hasn't been tried. */
+export const NO_LOGINS_FEATURE = `${LOGIN_FEATURE}none`;
 
 /** A login a project's workspaces on the machine use. */
 export const machineLoginUseSchema = z.object({ projectId: z.string().min(1), login: machineLoginSchema });
 export type MachineLoginUse = z.infer<typeof machineLoginUseSchema>;
-/** What people set for the commands on a machine, as the machine reads it. `endEarlierAt`: when someone last asked for
- * the end of what it started before its sandbox applied. A login a later release knows is left out. */
+/** What people set for the commands on a machine, as the machine reads it. `commandSandbox` is absent until somebody
+ * chooses: the machine then takes its computer's default. `endEarlierAt`: when someone last asked for the end of what it
+ * started before its sandbox applied. A login a later release knows is left out. */
 export const machineCommandSettingsSchema = z.object({
-  commandSandbox: commandSandboxSettingSchema.default('on'),
+  commandSandbox: commandSandboxSettingSchema.optional(),
   endEarlierAt: z.string().optional(),
   logins: z.array(z.unknown()).default([]).transform(uses => uses.flatMap(use => machineLoginUseSchema.safeParse(use).data ?? [])),
 });
@@ -35,7 +38,11 @@ export type MachineCommandsAnswer = z.infer<typeof machineCommandsAnswerSchema>;
 
 /** What letting a project use a login means, said before it is allowed. */
 export const LOGIN_MEANS = 'Everything agents and commands in this project run on this computer can use this login, with all its rights, and could send it elsewhere.';
+/** The same for the logins whose tool renews them in files the project's commands can write, said beside it. */
+export const LOGIN_CHANGES = 'For AWS and Cloudflare, a program in this project can also change what the tool finds there, and your own terminal would then use it.';
 /** What taking it back leaves, said before it is taken back. */
 export const LOGIN_TAKEN_BACK = 'What runs there with it is ended. A copy made meanwhile stays valid: if you have any doubt, renew the login at its provider.';
+/** When that happens on a computer that is cut off, said there too. */
+export const LOGIN_KEPT_OFFLINE = 'A computer that can’t reach GitSpace keeps the login until it does.';
 /** What to use where a login isn't offered. */
 export const LOGIN_INSTEAD = 'For a project with other members, add a project secret and use it in an approved script.';

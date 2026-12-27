@@ -52,7 +52,8 @@ it('a person lets a project use a login of their own computer with their passkey
   const use = { machineId, projectId, login: 'aws' };
   expect(await call(maya, 'machine.setLogin', { ...use, allowed: true })).toContain('to confirm this');
   expect(await allow(maya, use)).toMatchObject({ logins: [{ projectId, login: 'aws' }], projects: expect.arrayContaining([{ projectId, name: 'Oven timers', alone: true }]) });
-  expect(await catalog().machineCommands(machineId)).toEqual({ commandSandbox: 'on', logins: [{ projectId, login: 'aws' }] });
+  // Nobody chose a sandbox setting, and letting a login in chooses none: the machine's own default stays.
+  expect(await catalog().machineCommands(machineId)).toStrictEqual({ logins: [{ projectId, login: 'aws' }] });
   expect(await value(maya, 'machine.setLogin', { ...use, allowed: false })).toMatchObject({ logins: [] });
   expect((await rows(machineId)).map((row) => [row.action, row.actor, row.detail.login])).toEqual([['machine-login.allow', env.ACCOUNT_ID, 'AWS'], ['machine-login.end', env.ACCOUNT_ID, 'AWS']]);
 });
@@ -69,7 +70,7 @@ it('no login is let into a team machine, by anyone but its person, or into a pro
   // On Mina's own computer too: the team's Owner is in every project.
   await expect(allow(other, { machineId: minas, projectId, login: 'aws' })).rejects.toThrow('approved script');
   expect(await value(maya, 'machine.commandSettings', { machineId: own })).toMatchObject({ projects: expect.arrayContaining([{ projectId, name: 'Storefront', alone: false }]) });
-  expect(await value(maya, 'machine.commandSettings', { machineId: minas })).toEqual({ commandSandbox: 'on', logins: [], projects: [] });
+  expect(await value(maya, 'machine.commandSettings', { machineId: minas })).toEqual({ logins: [], projects: [] });
 });
 
 it('a login ends for good once somebody joins the project, and once the computer changes hands', async () => {

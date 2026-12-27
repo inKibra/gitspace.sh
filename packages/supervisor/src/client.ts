@@ -207,10 +207,11 @@ function acquire(project: string, boundary: string | null, own: boolean): Promis
   return connecting;
 }
 
-const brokerArguments = () => [process.execPath, process.env.GITSPACE_SUPERVISOR_WORKER_ENTRY ?? fileURLToPath(new URL('./entry.ts', import.meta.url)), DAEMON_BROKER_WORKER_ARG];
+/** Starts one of this package's own processes, from the release that runs or from source. */
+export const workerArguments = (worker: string): string[] => [process.execPath, process.env.GITSPACE_SUPERVISOR_WORKER_ENTRY ?? fileURLToPath(new URL('./entry.ts', import.meta.url)), worker];
 
 function startUnconfined(project: string, runtimeDir: string, own: boolean) {
-  const [program = process.execPath, ...args] = brokerArguments();
+  const [program = process.execPath, ...args] = workerArguments(DAEMON_BROKER_WORKER_ARG);
   const child = spawn(program, args, { detached: true, stdio: 'ignore', env: { ...process.env, GITSPACE_SUPERVISOR_PROJECT: project, GITSPACE_SUPERVISOR_DIRECTORY: runtimeDir, GITSPACE_SUPERVISOR_OWN: own ? '1' : '0' } });
   return { child, refusal: async () => '' };
 }
@@ -227,7 +228,7 @@ async function startConfined(project: string, runtimeDir: string, boundary: stri
   const linux = process.platform === 'linux';
   // On macOS the broker makes the socket itself, in a place where it may make nothing else.
   if (!linux) await rm(socket, { force: true });
-  const command = await sandbox.confine(project, brokerArguments(), {
+  const command = await sandbox.confine(project, workerArguments(DAEMON_BROKER_WORKER_ARG), {
     extra: [{ kind: 'write', path: state }], listen: socket, logins: true, ...linux ? { lock: join(runtimeDir, 'broker.held') } : {},
   });
   const [program, ...args] = command?.argv ?? [];
