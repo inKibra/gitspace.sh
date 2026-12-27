@@ -2394,6 +2394,11 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return null;
   }
   signIn(id: string): SignInRecord | null { return this.signIns.get(id); }
+  /** Whether `principalId` signed in on the page `command` opened: they opened it, and its answer reached the program. */
+  signedInBy(command: SignInAsking, principalId: string): boolean {
+    const last = this.signIns.of(command);
+    return last !== null && last.detail.principalId === principalId && last.detail.opened && (last.end === 'sent' || last.state === 'taken');
+  }
   signInOpened(id: string): void { this.signIns.opened(id); this.needsYouChanged(); }
   signInTake(id: string, by: string): boolean {
     const taken = this.signIns.take(id, by);
@@ -7048,8 +7053,9 @@ const worker = {
         signedControl = body;
         recordSyncRequestParsed(diagnostics, body);
         // A cleared shell's values (`runtime.dispatch.secrets`) and a script run's (`runtime.script.secrets`) are plaintext
-        // secrets, as a materialize is.
-        const capability = body.operation === 'secrets.materialize' || body.operation === 'runtime.dispatch.secrets' || body.operation === 'runtime.script.secrets' ? 'credential.access'
+        // A cleared shell's values (`runtime.dispatch.secrets`), a script run's (`runtime.script.secrets`) and a login it
+        // unlocks (`runtime.script.unlock`) are plaintext secrets, as a materialize is.
+        const capability = body.operation === 'secrets.materialize' || body.operation === 'runtime.dispatch.secrets' || body.operation === 'runtime.script.secrets' || body.operation === 'runtime.script.unlock' ? 'credential.access'
           : body.operation.startsWith('runtime.repository.') || body.operation.startsWith('settings.') ? 'storage.access'
           : body.operation.startsWith('runtime.')
             || body.operation.startsWith('catalog.')

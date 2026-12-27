@@ -15,7 +15,7 @@ import { workspaceProcessRestart, workspaceProcessVisible } from './workspace-pr
 import { commitAttributionEnvironment, personGitHubEnvironment, type CommitHooks } from './commit-attribution.js';
 import { redactKnown } from '@gitspace/protocol/redact';
 import type { CheckoutLease, GitHubAttemptAccess } from './github-credential-helper.js';
-import { runApprovedScript, type ScriptPrompts, type ScriptSecrets } from './approved-scripts.js';
+import { runApprovedScript, type ScriptPrompts, type ScriptSecrets, type ScriptUnlocks } from './approved-scripts.js';
 import type { SignIns } from './sign-in.js';
 import { hardenedGitEnvironment } from './git-hardening.js';
 
@@ -47,9 +47,10 @@ export type CommandSignIns = Pick<SignIns, 'delivered' | 'pass' | 'ended' | 'pro
 
 /** `commitHooks`: the wrapper hooks a command's commits run through, verified before each command that names them.
  * `github`: how a command sent as its person (`github` on its dispatch) reaches GitHub as them. `shells`: the values of
- * a command's cleared shells. `scriptSecrets`: an approved script run's secrets (`runApprovedScript`). `scriptPrompts`:
- * how its prompts reach a person. `signIns`: how a command asks its person to sign in; without it, none does. */
-export function machineOperationalTools(options: { environments: Pick<WorkspaceEnvironmentManager, 'acceptRun'>; services: WorkspaceServiceManager; reportProcessExit: ProcessExitReporter; authority: CloudSpaceCheckpointAuthority; environmentRevision: CloudSpaceCheckpointAuthority['environmentRevision']; mcp: MachineMcpCoordinator; gitRemote: Pick<ArtifactsGitRemote, 'publishRef'>; originEnvironment: (checkout: LocalAttachment, target: CheckoutRepository) => Promise<Record<string, string>>; commitHooks: CommitHooks; github: GitHubAttemptAccess; shells: ShellSecrets; scriptSecrets: ScriptSecrets; scriptPrompts: ScriptPrompts; signIns?: CommandSignIns }): Record<string, ExecutorOperationHandler> {
+ * a command's cleared shells. `scriptSecrets`: an approved script run's secrets (`runApprovedScript`). `scriptUnlock`:
+ * how a login it unlocks reaches the account. `scriptPrompts`: how its prompts reach a person. `signIns`: how a command
+ * asks its person to sign in; without it, none does. */
+export function machineOperationalTools(options: { environments: Pick<WorkspaceEnvironmentManager, 'acceptRun'>; services: WorkspaceServiceManager; reportProcessExit: ProcessExitReporter; authority: CloudSpaceCheckpointAuthority; environmentRevision: CloudSpaceCheckpointAuthority['environmentRevision']; mcp: MachineMcpCoordinator; gitRemote: Pick<ArtifactsGitRemote, 'publishRef'>; originEnvironment: (checkout: LocalAttachment, target: CheckoutRepository) => Promise<Record<string, string>>; commitHooks: CommitHooks; github: GitHubAttemptAccess; shells: ShellSecrets; scriptSecrets: ScriptSecrets; scriptUnlock: ScriptUnlocks; scriptPrompts: ScriptPrompts; signIns?: CommandSignIns }): Record<string, ExecutorOperationHandler> {
   // Every secret value delivered to a bash command or an approved script here (`GH_TOKEN`, a cleared shell's secrets, a
   // script run's, a sign-in's code), kept in memory: a command's result and any command's background logs are redacted
   // for all of them (`redactKnown`).
@@ -170,7 +171,7 @@ export function machineOperationalTools(options: { environments: Pick<WorkspaceE
       const hidden = result.op === 'logs' && unknown(dispatch) ? { ...result, text: OUTPUT_LEFT_OUT } : result;
       return [{ type: 'text', text: JSON.stringify(hidden, (_key, child: unknown) => typeof child === 'string' ? redactKnown(child, delivered) : child) }];
     },
-    script: (dispatch, local, signal, call) => asking(dispatch, local, call, runCommand => runApprovedScript(dispatch, local, signal, { runCommand, environmentRevision: options.environmentRevision, secrets: options.scriptSecrets, prompts: options.scriptPrompts, signIns: options.signIns, delivered, pickedUp: call?.resume })),
+    script: (dispatch, local, signal, call) => asking(dispatch, local, call, runCommand => runApprovedScript(dispatch, local, signal, { runCommand, environmentRevision: options.environmentRevision, secrets: options.scriptSecrets, unlock: options.scriptUnlock, prompts: options.scriptPrompts, signIns: options.signIns, delivered, pickedUp: call?.resume })),
     proc: machineProcessOperation(options),
   };
 }

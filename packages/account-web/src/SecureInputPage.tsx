@@ -250,6 +250,7 @@ export function ScriptPromptPage({ id }: { id: string }) {
   }
   const seconds = Math.max(0, Math.ceil(left / 1000));
   const decline = <Button type="button" variant="secondary" className={TAP} disabled={busy} onClick={() => { setValue(''); void send({ op: 'decline', id }, null); }}>Decline</Button>;
+  const unlocks = prompt?.unlocks ? <p data-script-prompt-unlocks className="text-caption text-foreground">Then {prompt.unlocks.join(' and ')} {prompt.unlocks.length > 1 ? 'are' : 'is'} unlocked for commands in your turns, for up to 12 hours.</p> : null;
   return <main className={`${STANDALONE_PAGE} items-center p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-6`}>
     <Card className="w-full max-w-lg shrink-0 sm:my-auto">
       <CardHeader>
@@ -275,6 +276,7 @@ export function ScriptPromptPage({ id }: { id: string }) {
                     <div className="flex flex-col gap-2" role="group" aria-label={prompt.prompt.label}>
                       {prompt.prompt.choices.map(choice => <Button key={choice} type="button" variant="primary" className="h-11 w-full sm:h-9" disabled={busy} onClick={() => void send({ op: 'answer', id, value: choice }, null)}>{choice}</Button>)}
                     </div>
+                    {unlocks}
                     {error ? <p role="alert" className="text-caption text-destructive [overflow-wrap:anywhere]">{error}</p> : null}
                     <div className="flex justify-end">{decline}</div>
                   </div>
@@ -284,6 +286,7 @@ export function ScriptPromptPage({ id }: { id: string }) {
                       {prompt.link.code ? <p className="text-body text-foreground">Enter the code <span className="font-mono text-[20px] font-semibold tracking-wider" data-script-prompt-code>{prompt.link.code}</span></p> : null}
                     </> : null}
                     <p className="text-caption text-muted-foreground">The script continues once its sign-in command finishes, or when you say you finished.</p>
+                    {unlocks}
                     {error ? <p role="alert" className="text-caption text-destructive [overflow-wrap:anywhere]">{error}</p> : null}
                     <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
                       {decline}
@@ -294,6 +297,7 @@ export function ScriptPromptPage({ id }: { id: string }) {
                     <InputGroup className="w-full">
                       <InputField index={0} label={prompt.prompt.kind === 'code' ? 'Code' : 'Password'} type="password" value={value} onChange={setValue} autoComplete={prompt.prompt.kind === 'code' ? 'one-time-code' : 'off'} inputMode={prompt.prompt.kind === 'code' ? 'numeric' : undefined} autoCapitalize="none" autoCorrect="off" spellCheck={false} maxLength={SECURE_INPUT_VALUE_MAX} disabled={busy} autoFocus />
                     </InputGroup>
+                    {unlocks}
                     {challenge?.passkeyAvailable && !recovered ? <p className="text-caption text-muted-foreground">Sending asks for your passkey.</p> : null}
                     {error ? <p role="alert" className="text-caption text-destructive [overflow-wrap:anywhere]">{error}</p> : null}
                     <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">

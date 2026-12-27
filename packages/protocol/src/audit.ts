@@ -766,6 +766,7 @@ function accountRoleLabel(value: string): string {
 function secretLabel(detail: AuditDetail): string {
   const scope = text(detail, 'scope');
   if (scope === 'ask') return `the ask ${text(detail, 'name')}`;
+  if (scope === 'script') return `their login ${text(detail, 'name')}`;
   return `${scope === 'personal' ? 'their own' : scope} secret ${text(detail, 'name')}`;
 }
 
@@ -1048,9 +1049,9 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'secret.delete': said = `Deleted ${secretLabel(detail)}`; break;
     case 'secret.rule.set': said = `Changed the rule for ${secretLabel(detail)}: ${text(detail, 'rule')}`; break;
     case 'secret.use': said = text(detail, 'channel') === 'autofill' ? `Filled ${secretLabel(detail)} on ${text(detail, 'autofill')} · value not shown`
-      : text(detail, 'channel') === 'shell' ? `Delivered ${secretLabel(detail)}, unlocked with a passkey, to a command`
+      : text(detail, 'channel') === 'shell' ? `Delivered ${secretLabel(detail)}, unlocked with ${text(detail, 'scope') === 'script' ? 'a script' : 'a passkey'}, to a command`
       : `Delivered ${secretLabel(detail)} to ${text(detail, 'channel') === 'connection' ? `the MCP connection ${text(detail, 'connection')}` : `the script ${text(detail, 'script')}`}`; break;
-    case 'secret.shell.open': said = `Unlocked ${secretLabel(detail)} for ${lengthText(Number(text(detail, 'minutes')))}`; break;
+    case 'secret.shell.open': said = `Unlocked ${secretLabel(detail)} for ${lengthText(Number(text(detail, 'minutes')))}${text(detail, 'scope') === 'script' ? ` with the script ${text(detail, 'script')}` : ''}`; break;
     case 'secret.shell.drop': said = `Ended the unlock of ${secretLabel(detail)}`; break;
     case 'secret.autofill': said = `Filled ${secretLabel(detail)} on ${text(detail, 'origin')} · value not shown`; break;
     case 'environment.revision.save': said = `Saved Environment revision ${text(detail, 'n')}: “${text(detail, 'summary')}”`; break;

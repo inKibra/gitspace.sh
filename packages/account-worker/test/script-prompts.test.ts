@@ -27,6 +27,7 @@ import { createRuntimeServices } from '../src/runtime-services.js';
 import { inferenceKey } from '../src/acting-person.js';
 import { ScriptLibrary } from '../src/approved-scripts.js';
 import { askScriptPrompt, endScriptPromptStep } from '../src/script-prompts.js';
+import { deliverShellSecrets, shellsReaching, unlockFromScript } from '../src/secret-delivery.js';
 import type { WorkspaceEnvironment } from '../src/space-environment.js';
 import { actAs } from './principals.js';
 import { browser, recoveryProof, type TestBrowser } from './fixtures/passkeys.js';
@@ -363,6 +364,101 @@ describe('script prompts', () => {
       } finally { await f.close(); }
     });
   }, 60_000);
+
+  it('a script unlocks a login for the person whose turn runs it, once they themselves answered in that run: nobody else gets the field, no answer or somebody’s unopened page unlocks nothing, and it ends with the script', async () => {
+    const [owner, maya, theo] = await Promise.all([caller('owner'), caller(), caller()]);
+    const place = await project([[maya, 'engineer'], [theo, 'engineer']]);
+    for (const holder of [maya, theo]) await index().assignHandle({ workspaceId: place.workspaceId, principalId: holder.principalId, by: env.ACCOUNT_ID });
+    const relay = await relayMachine();
+    const aws = { name: 'AWS', variables: ['AWS_ACCESS_KEY_ID', 'AWS_SESSION_TOKEN'], until: 'AWS_CREDENTIAL_EXPIRATION' };
+    const login = { ...deploy, name: 'aws-login', description: 'Signs in to AWS', body: 'CODE=$(gitspace prompt OTP)\naws-values "$CODE" | gitspace unlock AWS', unlocks: [aws], prompts: [...deploy.prompts, { name: 'PAGE', label: 'Sign in to AWS', kind: 'link', answeredBy: 'scope' }] };
+    const values = { AWS_ACCESS_KEY_ID: 'made-up-key-id', AWS_SESSION_TOKEN: 'made-up-session-token' };
+    const tomorrow = new Date(Date.now() + 86_400_000).toISOString();
+    await runInDurableObject(room(), async (instance, ctx) => {
+      const f = await fixture(instance, ctx, place);
+      try {
+        const run = (as: string) => f.script(as, { method: 'run', name: 'aws-login', inputs: {} });
+        expect(await f.script(maya.principalId, { ...login, prompts: [], body: 'aws-values | gitspace unlock AWS' })).toBe('aws-login unlocks AWS but asks nobody. Add a prompt the person answers.');
+        expect(await f.script(maya.principalId, { ...login, unlocks: [{ ...aws, variables: ['NODE_OPTIONS'] }] })).toContain('changes what every command runs, so no script unlocks it');
+        const { scriptId } = Submitted.parse(JSON.parse(await f.script(maya.principalId, login)));
+        // What it unlocks is kept beside the manifest, which the release before reads.
+        expect(await runInDurableObject(secrets(), (_library, state) => state.storage.sql.exec<{ manifest_json: string }>('SELECT manifest_json FROM approved_script_versions WHERE script_id = ?', scriptId).one().manifest_json)).not.toContain('unlocks');
+        await approve(owner, scriptId, 1, place.projectId);
+        await f.machine(['approved-scripts', 'script-prompts']);
+        expect(await run(maya.principalId)).toBe('Studio needs a machine release to run scripts that unlock a login: update GitSpace on it, then run aws-login again');
+        await f.machine(['approved-scripts', 'script-prompts', 'script-unlock']);
+        expect(await run('p-nobody')).toBe('aws-login unlocks AWS for the person whose turn runs it, who holds this workspace. This turn is no such person’s, so it did not run');
+        expect(f.dispatches).toEqual([]);
+
+        const reach = async (who: Caller) => shellsReaching(env, { principalId: who.principalId, ...place, machineId: 'machine' });
+        /** Maya's run: it asks prompt `name` as step 0, `meanwhile` happens, and it answers what `unlock` with `more` said. */
+        const unlocking = async (name: 'OTP' | 'PAGE', meanwhile: (id: string, runId: string) => Promise<void>, more: { name?: string; values?: Record<string, string>; expiresAt?: string; machineOwner?: string } = {}) => {
+          f.hooks.onScript = async dispatch => {
+            const { runId, unlocks } = RuntimeScriptDispatchArgumentsSchema.parse(dispatch.args);
+            expect(unlocks).toEqual([aws]);
+            await askScriptPrompt(env, { runId, attemptId: dispatch.attemptId, machineId: 'machine', ...place, step: 0, name, link: name === 'PAGE' ? { url: 'https://aws.example/device', code: null } : null, token: 'u'.repeat(43) });
+            const [row] = await promptRows(maya);
+            expect(await promptRows(theo)).toEqual([]);
+            await meanwhile(requestIdOf(row?.url ?? ''), runId);
+            const said = await unlockFromScript(env, env.ACCOUNT_ID, { runId, principalId: maya.principalId, machineId: 'machine', machineOwner: null, ...place, attemptId: dispatch.attemptId, name: 'AWS', values, expiresAt: tomorrow, ...more })
+              .then(({ person, expiresAt }) => `unlocked for ${person} until ${expiresAt}`, (error: unknown) => error instanceof Error ? error.message : String(error));
+            return { status: 'completed', content: [{ type: 'text', text: `Exit code: 0\n${said}` }] };
+          };
+          return (await run(maya.principalId)).split('\n').at(-1) ?? '';
+        };
+        const answer = async (id: string) => {
+          expect(await page(maya, { op: 'answer', id, value: '123456' }, await recoveryProof(maya, { purpose: 'secure-input.answer', targets: [id] }))).toMatchObject({ status: 200 });
+        };
+        // Theo holds the workspace too, and reads whom it waits for. Once Maya answers, it is hers, for 12 hours at most.
+        const waits = { status: 403, json: { error: { message: `This waits for ${maya.principalId}. It unlocks AWS for the person who answers, so only ${maya.principalId} can` } } };
+        const said = await unlocking('OTP', async id => {
+          expect(await page(theo, { op: 'promptView', id })).toMatchObject(waits);
+          expect(await page(theo, { op: 'answer', id, value: '123456' }, await recoveryProof(theo, { purpose: 'secure-input.answer', targets: [id] }))).toMatchObject(waits);
+          expect((await page(maya, { op: 'promptView', id })).json).toMatchObject({ value: { unlocks: ['AWS'] } });
+          await answer(id);
+        });
+        expect(said).toContain(`unlocked for ${maya.principalId} until `);
+        expect(Math.round((Date.parse(said.split(' until ')[1] ?? '') - Date.now()) / 60_000)).toBe(720);
+        const [first] = await reach(maya);
+        expect([first, await reach(theo)]).toEqual([{ id: expect.any(String), name: 'AWS', refused: null }, []]);
+        const deliver = (who: Caller, machineOwner: string | null = null) => deliverShellSecrets(env, env.ACCOUNT_ID, { principalId: who.principalId, machineId: 'machine', machineOwner, ...place, ids: [first?.id ?? ''], attemptId: 'attempt-command' });
+        expect([await deliver(maya), await deliver(theo), await deliver(maya, theo.principalId)]).toEqual([values, {}, {}]);
+        // Sealed where it is kept; the audit names the login and the script.
+        expect(await storageText(secrets())).not.toContain('made-up-session-token');
+        await env.CREDENTIALS.getByName(env.ACCOUNT_ID).forwardAudit();
+        const { rows } = await env.AUDIT_LOG.getByName(env.ACCOUNT_ID).list({ filter: { actor: maya.principalId }, scope: { kind: 'all' }, cursor: null, limit: 100 });
+        expect(rows.filter(row => row.action.startsWith('secret.')).map(row => [row.action, row.detail]).reverse()).toEqual([
+          ['secret.shell.open', { name: 'AWS', scope: 'script', minutes: '720', script: 'aws-login' }], ['secret.use', { name: 'AWS', scope: 'script', channel: 'shell', shell: 'attempt-command' }],
+        ]);
+        expect(JSON.stringify(rows)).not.toContain('made-up');
+
+        // Nothing she did in that run, nothing unlocked; what she had stays.
+        const nothing = `AWS isn’t unlocked: ${maya.principalId} answered nothing in this run, and only their own answer unlocks it`;
+        expect(await unlocking('PAGE', async (_id, runId) => { await endScriptPromptStep(env, { runId, step: 0, event: 'done' }); })).toBe(nothing);
+        // She opened the page the run asked for, and its command finished by itself: that is hers, in place of the one before.
+        expect(await unlocking('PAGE', async (id, runId) => {
+          expect((await page(maya, { op: 'promptView', id })).status).toBe(200);
+          await endScriptPromptStep(env, { runId, step: 0, event: 'done' });
+        })).toContain('unlocked for ');
+        const [second, ...others] = await reach(maya);
+        expect([second?.id === first?.id, others]).toEqual([false, []]);
+        // What it declares and no more, until a time still to come, and never from somebody else's computer.
+        expect(await unlocking('OTP', answer, { values: { ...values, AWS_REGION: 'eu-west-1' } })).toBe('aws-login v1 unlocks AWS with AWS_ACCESS_KEY_ID, AWS_SESSION_TOKEN, no more and no less');
+        expect(await unlocking('OTP', answer, { name: 'CLOUDFLARE' })).toBe('aws-login v1 doesn’t say it unlocks CLOUDFLARE');
+        expect(await unlocking('OTP', answer, { expiresAt: '2026-01-01T00:00:00.000Z' })).toBe('AWS has ended already');
+        expect(await unlocking('OTP', answer, { machineOwner: theo.principalId })).toBe(`AWS would be ${maya.principalId}’s own, so it isn’t unlocked from ${theo.principalId}’s computer`);
+        // She ends it herself, or leaves the project, or the script is stopped.
+        const [last] = await reach(maya);
+        const revoke = { scriptId, scope: 'project', projectId: place.projectId, reason: 'Not needed' }, stepUp = procedureStepUp('scripts.revoke', revoke);
+        await call(owner, 'scripts.revoke', revoke, stepUp === null ? null : await recoveryProof(owner, stepUp.action));
+        expect(await reach(maya)).toEqual([{ id: last?.id, name: 'AWS', refused: 'aws-login v1, which unlocked it, was stopped' }]);
+        expect(await deliver(maya)).toEqual({});
+        expect(await secrets().closeShells({ principalId: maya.principalId, projectId: place.projectId })).toMatchObject([{ name: 'AWS', scope: 'script' }]);
+        expect(await reach(maya)).toEqual([]);
+      } finally { await f.close(); }
+    });
+    expect(relay.received.length).toBeGreaterThan(0);
+  }, 90_000);
 
   it('an object holding the library’s tables from before prompts starts, and its runs take prompts', async () => {
     await runInDurableObject(room(), (_instance, state) => {

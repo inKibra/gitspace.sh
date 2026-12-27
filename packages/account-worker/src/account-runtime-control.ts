@@ -5,7 +5,7 @@ import { MachineSignInInputSchema, RuntimeIdentitySchema, RuntimeMachineIdSchema
 import { RuntimeSessionInputSchema, RuntimeSessionResultSchema } from '@gitspace/protocol-runtime/session-controls';
 import { RuntimeAssignmentsInputSchema, RuntimeAttachmentReadyInputSchema, RuntimeCacheAttachmentRequestInputSchema, RuntimeRetiredCheckoutsInputSchema } from '@gitspace/protocol-runtime/attachment-controls';
 import { RuntimeSnapshotCommitInputSchema } from '@gitspace/protocol-runtime/workspace-controls';
-import { RuntimeDispatchSecretsInputSchema, RuntimeGitHubTokenInputSchema, RuntimeMcpHostCallInputSchema, RuntimeMcpTestInputSchema, RuntimeOriginAccessInputSchema, RuntimeRepositoryCredentialsInputSchema, RuntimeScriptPromptInputSchema, type RuntimeRepositoryCredentialsInput } from '@gitspace/protocol-runtime/machine-controls';
+import { RuntimeDispatchSecretsInputSchema, RuntimeGitHubTokenInputSchema, RuntimeMcpHostCallInputSchema, RuntimeMcpTestInputSchema, RuntimeOriginAccessInputSchema, RuntimeRepositoryCredentialsInputSchema, RuntimeScriptPromptInputSchema, RuntimeScriptUnlockInputSchema, type RuntimeRepositoryCredentialsInput } from '@gitspace/protocol-runtime/machine-controls';
 import { askScriptPrompt, endScriptPromptStep } from './script-prompts.js';
 import { machineSignIn } from './sign-ins.js';
 import { GitHubRepositoryNameSchema, githubRepositoryOf, type GitHubAttemptToken, type GitHubRepositoryToken, type MachineOriginAccess } from '@gitspace/protocol/github';
@@ -17,7 +17,7 @@ import { ensureProjectCodeRepository, ensureRuntimeCodeRepository } from './acco
 import { originAccess } from './origin-access.js';
 import { recordMachineDivergence, updateCloudProjectBase } from './cloud-workspace-lifecycle.js';
 import { acrossRelease, onEitherRelease } from './release-worker.js';
-import { deliverScriptRunSecrets, deliverShellSecrets } from './secret-delivery.js';
+import { deliverScriptRunSecrets, deliverShellSecrets, unlockFromScript } from './secret-delivery.js';
 import { workspaceHolders } from './acting-person.js';
 import { personGitIdentity, SYSTEM_TURN_ACTOR } from './turn-starters.js';
 import { deviceAuthority } from './device-authority.js';
@@ -278,6 +278,19 @@ async function dispatchMachineControl(env: Env, request: SignedControlRequest, {
     if (!attachment || attachment.state === 'detached') throw new MachineRefusal('Approved script runs reach only a current assigned checkout');
     const sent = await acrossRelease(() => access.authority.runtimeAttemptScript(input)).catch(refusedThere);
     return deliverScriptRunSecrets(env, userId, { runId: sent.runId, principalId: sent.principalId, machineId: machine, machineOwner: owner?.principalId ?? null, projectId: input.projectId, workspaceId: input.workspaceId, attemptId: input.attemptId }).catch(refusedThere);
+  }
+  if (operation === 'runtime.script.unlock') {
+    // A login an approved script run unlocks (TEAMS-DESIGN §12): only from a `script` dispatch this workspace sent this
+    // machine's current checkout, for the person it was sent as (`unlockFromScript`).
+    const input = RuntimeScriptUnlockInputSchema.parse(payload);
+    if (input.machineId !== machine) throw new MachineRefusal('Script unlock target does not match the authenticated machine');
+    const access = await requireWorkspaceAccess(env, userId, input, false);
+    const attachment = (await access.authority.runtimeAttachmentRecords(input))
+      .find(item => item.attachmentId === input.attachmentId && item.machineId === machine && item.generation === input.generation);
+    if (!attachment || attachment.state === 'detached') throw new MachineRefusal('Approved script runs reach only a current assigned checkout');
+    const { name, values, expiresAt, ...lease } = input;
+    const sent = await acrossRelease(() => access.authority.runtimeAttemptScript(lease)).catch(refusedThere);
+    return unlockFromScript(env, userId, { runId: sent.runId, principalId: sent.principalId, machineId: machine, machineOwner: owner?.principalId ?? null, projectId: input.projectId, workspaceId: input.workspaceId, attemptId: input.attemptId, name, values, expiresAt }).catch(refusedThere);
   }
   if (operation === 'runtime.script.prompt') {
     // An approved script run's prompt (ENVIRONMENT-DESIGN §5): only from a `script` dispatch this workspace sent this

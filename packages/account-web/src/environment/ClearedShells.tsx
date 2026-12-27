@@ -74,7 +74,7 @@ export function ClearedShells({ projectId, workspaceId, viewerId, shells, offers
           </span></CardTitle>
             <CardDescription className="flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-muted-foreground">
               <Badge className="shrink-0" size="compact" color={shell.notHere !== null || shell.off !== null ? 'gray' : remaining <= SOON_MINUTES ? 'amber' : 'green'}><time dateTime={shell.expiresAt}>until {ends.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</time>{remaining < 60 ? ` · ${lengthText(remaining)} left` : null}</Badge>
-              <span>{mine ? 'Yours' : shell.person}{` · ${shell.scope === 'personal' ? 'own value' : `${shell.scope} secret`} · only ${mine ? 'your' : 'their'} turns`}</span></CardDescription>
+              <span>{mine ? 'Yours' : shell.person}{` · ${shell.scope === 'personal' ? 'own value' : shell.scope === 'script' ? 'login from a script' : `${shell.scope} secret`} · only ${mine ? 'your' : 'their'} turns`}</span></CardDescription>
             {shell.notHere !== null ? <p className="text-caption text-amber-800 dark:text-amber-200">Not here: {shell.notHere}.</p> : null}
             {shell.off !== null ? <p className="text-caption text-amber-800 dark:text-amber-200">Off in the turn running now: {shell.off}. {mine ? 'Your' : 'Their'} next message has it again.</p> : null}</CardHeader>
         </Card>;

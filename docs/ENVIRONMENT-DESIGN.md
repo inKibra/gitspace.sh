@@ -109,9 +109,9 @@ A script may declare prompts it asks while running: **code**, **password**, **ch
 an AWS MFA code or an SSO device code). Built, not deployed (SIMPLIFICATION 479); a machine needs the release that
 reports `script-prompts`, and older machines are refused with an update message.
 
-- The run's `PATH` starts with a `gitspace` command that does only `gitspace prompt NAME` and
-  `gitspace prompt-link NAME` (a device-login command piped into it), for names the version declares; anything else
-  exits 2.
+- The run's `PATH` starts with a `gitspace` command that does only `gitspace prompt NAME`, `gitspace prompt-link NAME`
+  (a device-login command piped into it) and `gitspace unlock NAME` (below), for names the version declares; anything
+  else exits 2.
 - The run **pauses** and a Needs-you row goes to the answerers: for a holder prompt, the workspace's holders (a bot's
   sponsor in its place); for a scope prompt, the project's members and the Owners. It opens GitSpace's prompt page
   beside the secure-input page; code and password answers take a passkey, choice and link answers a signed-in browser.
@@ -119,6 +119,11 @@ reports `script-prompts`, and older machines are refused with an update message.
   are redacted. GitSpace records who answered and when, never the answer.
 - A decline, or 15 minutes without an answer, stops the process and ends the run as failed.
 - **Over MCP**, a task paused on a prompt elicits its page's URL.
+- **A login** (SIMPLIFICATION 661): a version may declare `unlocks` (`{name, variables, until}`). `gitspace unlock NAME`
+  takes `VARIABLE=value` lines, blacks them out on that machine and gives them to the account, which keeps them for the
+  person the run is for as an unlocked secret (`TEAMS-DESIGN.md` › Secrets), until the time `until` names and 12 hours at
+  most. That person alone gets the run's prompts, and only a run they answered, or signed in on a page of, unlocks
+  anything. A machine needs the release that reports `script-unlock`.
 
 ## 6. Secret delivery
 

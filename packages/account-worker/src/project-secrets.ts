@@ -1,7 +1,7 @@
 import { credentialProtocolBase64 } from '@gitspace/protocol';
 import {
   approverSecretRefusal, inputRefusal, ScriptDeclarationSchema, scriptContentHash, scriptDeclarationRefusal, ScriptNameSchema, scriptOfView, scopeChangeRefusal, scopeRoleRefusal, SCRIPT_SCOPES,
-  scriptVersionHash, SCRIPT_DESCRIPTION_MAX, undeclaredVariables, widerScope,
+  scriptVersionHash, SCRIPT_DESCRIPTION_MAX, undeclaredVariables, unlockRefusal, widerScope,
   type ApprovedScriptView, type OpenedScriptFile, type ScriptAsk, type ScriptDecider, type ScriptDeclaration, type ScriptResolution, type ScriptReview, type ScriptRunContext, type ScriptRunView,
   type ScriptPrompt, type ScriptScope, type ScriptScopeKind, type ScriptSecretView, type ScriptStanding,
 } from '@gitspace/protocol/approved-scripts';
@@ -9,10 +9,10 @@ import { filesNamed, type ScriptFileContent } from '@gitspace/protocol/script-fi
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import { sponsorApprovalRefusal, sponsorlessRefusal, type SponsorUse } from '@gitspace/protocol/bots';
 import { credentialMaterial } from '@gitspace/protocol-environment';
-import { RUNTIME_DISPATCH_SHELLS_MAX } from '@gitspace/protocol-runtime';
+import { RUNTIME_DISPATCH_SHELLS_MAX, RuntimeDispatchSecretsSchema } from '@gitspace/protocol-runtime';
 import type { AccountSecretMetadata, AskedSecretState, BotSecret, EffectiveSecretMetadata, ListedAccountSecret, ListedProjectSecret, PersonalSecret, SecretAsk, SecretUses } from '@gitspace/protocol/rpc-contract';
 import {
-  askRule, botSecretRule, botSecretSubject, entryReaches, legacyRule, namesNoRole, narrowRule, ruleLine, ruleRefusal, ruleAdmits, secretRefusal, secretRuleSubject, SecretRuleSchema, shellMinutes, turnedOn,
+  askRule, botSecretRule, botSecretSubject, entryReaches, legacyRule, namesNoRole, narrowRule, ruleLine, ruleRefusal, ruleAdmits, secretRefusal, secretRuleSubject, SecretRuleSchema, SHELL_MAX_MINUTES, shellMinutes, turnedOn,
   type SecretActor, type SecretNames, type SecretRule, type SecretRuleTarget, type SecretSubject,
 } from '@gitspace/protocol/secret-rules';
 import { accountObject } from './account-objects.js';
@@ -95,11 +95,12 @@ export interface SponsorWait {
   readonly requests: readonly { readonly request: SponsorRequestRecord; readonly raised: boolean }[];
   readonly refusal: string;
 }
-/** One delivered value, with the scope it came from. */
+/** One delivered value, with the scope it came from; `login`: the login whose variable `name` is, unlocked by a script. */
 export interface DeliveredSecret {
   readonly name: string;
-  readonly scope: 'team' | 'project' | 'personal';
+  readonly scope: 'team' | 'project' | 'personal' | 'script';
   readonly value: string;
+  readonly login?: string;
 }
 /** A cleared shell: whose, the secret it holds and where it resolved from, the project, and when it opened and closes. */
 export interface SecretShell {
@@ -107,7 +108,8 @@ export interface SecretShell {
   readonly projectId: string;
   readonly principalId: string;
   readonly name: string;
-  readonly scope: 'team' | 'project' | 'personal';
+  /** `script`: a login an approved script unlocked, `name` the login's. */
+  readonly scope: 'team' | 'project' | 'personal' | 'script';
   readonly openedAt: string;
   readonly expiresAt: string;
 }
@@ -121,6 +123,27 @@ interface ShellRow extends Record<string, SqlStorageValue> {
   minutes: number;
   opened_at: number;
   expires_at: number;
+}
+
+interface LoginRow extends Record<string, SqlStorageValue> {
+  id: string;
+  project_id: string;
+  principal_id: string;
+  name: string;
+  script_id: string;
+  script: string;
+  n: number;
+  sealed_values: string;
+  opened_at: number;
+  expires_at: number;
+}
+/** What a login's values are sealed under, with its id. */
+const loginScope = ({ project_id, principal_id }: Pick<LoginRow, 'project_id' | 'principal_id'>): string => `login-of:${principal_id}:${project_id}`;
+function loginOf(row: LoginRow): SecretShell {
+  return {
+    id: row.id, projectId: row.project_id, principalId: row.principal_id, name: row.name, scope: 'script',
+    openedAt: new Date(row.opened_at).toISOString(), expiresAt: new Date(row.expires_at).toISOString(),
+  };
 }
 
 function shellOf(row: ShellRow): SecretShell {
@@ -239,7 +262,7 @@ async function seal(value: string, key: Uint8Array, projectId: string, name: str
   return credentialProtocolBase64.encode(sealed);
 }
 
-async function open(row: SecretRow, key: Uint8Array): Promise<string> {
+async function open(row: Pick<SecretRow, 'project_id' | 'name' | 'sealed_value' | 'revision'>, key: Uint8Array): Promise<string> {
   const sealed = credentialProtocolBase64.decode(row.sealed_value);
   if (sealed.byteLength <= 12) throw new Error('Stored secret is malformed');
   const plaintext = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: ownedBuffer(sealed.subarray(0, 12)), additionalData: additionalData(row.project_id, row.name, row.revision) }, await cryptoKey(key), ownedBuffer(sealed.subarray(12)));
@@ -388,6 +411,21 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
         CREATE INDEX IF NOT EXISTS secret_unlocks_open ON secret_unlocks(project_id, principal_id, expires_at);
         -- Shells of a release that opened them in one workspace, for an hour at most.
         DROP TABLE IF EXISTS secret_shells;
+        -- A login an approved script unlocked (\`gitspace unlock\`) for the person it ran as, until \`expires_at\`: its
+        -- variables' values, sealed together. Ended as a cleared shell is.
+        CREATE TABLE IF NOT EXISTS script_unlocks (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          principal_id TEXT NOT NULL,
+          name TEXT NOT NULL,
+          script_id TEXT NOT NULL,
+          script TEXT NOT NULL,
+          n INTEGER NOT NULL,
+          sealed_values TEXT NOT NULL,
+          opened_at INTEGER NOT NULL,
+          expires_at INTEGER NOT NULL,
+          UNIQUE(project_id, principal_id, name)
+        );
       `);
       if (!this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(project_secret_config)').toArray().some((column) => column.name === 'secrets_moved_at')) {
         this.ctx.storage.sql.exec('ALTER TABLE project_secret_config ADD COLUMN secrets_moved_at TEXT');
@@ -1051,7 +1089,7 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
       const open = this.ctx.storage.sql.exec<{ secret_name: string }>('SELECT secret_name FROM secret_unlocks WHERE project_id = ? AND principal_id = ?', projectId, actor.principalId).toArray();
       const already = names.find((name) => open.some((shell) => shell.secret_name === name));
       if (already !== undefined) throw new Error(`You have ${already} unlocked in this project already: end that first`);
-      if (open.length + names.length > RUNTIME_DISPATCH_SHELLS_MAX) throw new Error(`You can keep ${RUNTIME_DISPATCH_SHELLS_MAX} secrets unlocked in a project: end one first`);
+      if (open.length + this.logins(projectId, actor.principalId).length + names.length > RUNTIME_DISPATCH_SHELLS_MAX) throw new Error(`You can keep ${RUNTIME_DISPATCH_SHELLS_MAX} secrets unlocked in a project: end one first`);
       return names.map((name) => {
         const scope = rows.find((candidate) => candidate.row.name === name)?.scope ?? 'project';
         return shellOf(this.ctx.storage.sql.exec<ShellRow>(`
@@ -1079,26 +1117,31 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
   /** The ids of the cleared shells `principalId` has open in `projectId` now. */
   liveShells(projectId: string, principalId: string): string[] {
     return this.ctx.storage.sql.exec<{ id: string }>('SELECT id FROM secret_unlocks WHERE project_id = ? AND principal_id = ? AND expires_at > ? ORDER BY opened_at, id', projectId, principalId, Date.now())
-      .toArray().map((row) => row.id);
+      .toArray().map((row) => row.id).concat(this.logins(projectId, principalId).map(({ id }) => id));
   }
 
   /** The cleared shells open in `projectId` now, oldest first. */
   listShells(projectId: string): SecretShell[] {
-    return this.ctx.storage.sql.exec<ShellRow>('SELECT * FROM secret_unlocks WHERE project_id = ? AND expires_at > ? ORDER BY opened_at, id', projectId, Date.now()).toArray().map(shellOf);
+    return this.ctx.storage.sql.exec<ShellRow>('SELECT * FROM secret_unlocks WHERE project_id = ? AND expires_at > ? ORDER BY opened_at, id', projectId, Date.now()).toArray().map(shellOf)
+      .concat(this.logins(projectId).map(loginOf));
   }
 
   /** Ends `principalId`'s open shell `id` in `projectId`; null when they have no such shell open. Only its person drops
    * a shell. */
   dropShell(input: { projectId: string; principalId: string; id: string }): SecretShell | null {
-    const row = this.ctx.storage.sql.exec<ShellRow>('DELETE FROM secret_unlocks WHERE id = ? AND project_id = ? AND principal_id = ? AND expires_at > ? RETURNING *', input.id, input.projectId, input.principalId, Date.now()).toArray()[0];
-    return row ? shellOf(row) : null;
+    const given = [input.id, input.projectId, input.principalId, Date.now()] as const;
+    const row = this.ctx.storage.sql.exec<ShellRow>('DELETE FROM secret_unlocks WHERE id = ? AND project_id = ? AND principal_id = ? AND expires_at > ? RETURNING *', ...given).toArray()[0];
+    if (row) return shellOf(row);
+    const login = this.ctx.storage.sql.exec<LoginRow>('DELETE FROM script_unlocks WHERE id = ? AND project_id = ? AND principal_id = ? AND expires_at > ? RETURNING *', ...given).toArray()[0];
+    return login ? loginOf(login) : null;
   }
 
   /** Ends every shell `principalId` has open in `projectId` (null: in any project), as when they leave it. Answers the
    * shells it ended. */
   closeShells(input: { principalId: string; projectId: string | null }): SecretShell[] {
-    return this.ctx.storage.sql.exec<ShellRow>('DELETE FROM secret_unlocks WHERE principal_id = ? AND (? IS NULL OR project_id = ?) AND expires_at > ? RETURNING *',
-      input.principalId, input.projectId, input.projectId, Date.now()).toArray().map(shellOf);
+    const given = [input.principalId, input.projectId, input.projectId, Date.now()] as const;
+    return this.ctx.storage.sql.exec<ShellRow>('DELETE FROM secret_unlocks WHERE principal_id = ? AND (? IS NULL OR project_id = ?) AND expires_at > ? RETURNING *', ...given).toArray().map(shellOf)
+      .concat(this.ctx.storage.sql.exec<LoginRow>('DELETE FROM script_unlocks WHERE principal_id = ? AND (? IS NULL OR project_id = ?) AND expires_at > ? RETURNING *', ...given).toArray().map(loginOf));
   }
 
   /** Whether each of `user`'s cleared shells open in `projectId` reaches their commands in its workspace `workspaceId`
@@ -1110,7 +1153,7 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
       .toArray().map((shell) => {
         const found = this.shellEntry(shell, input);
         return { id: shell.id, name: shell.secret_name, refused: typeof found === 'string' ? found : null };
-      });
+      }).concat(this.logins(projectId, input.user.actor.principalId).map((login) => ({ id: login.id, name: login.name, refused: this.loginRefusal(login, input) })));
   }
 
   /** The stored secret of `shell` as it reaches a command of its person, `user`, or why it doesn't: they must hold the
@@ -1142,7 +1185,59 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
       const entry = shell === undefined ? null : this.shellEntry(shell, input);
       if (entry !== null && typeof entry !== 'string') delivered.push({ name: entry.row.name, scope: entry.scope, value: await open(entry.row, key) });
     }
+    for (const login of this.logins(projectId, input.user.actor.principalId)) {
+      if (!input.ids.includes(login.id) || this.loginRefusal(login, input) !== null) continue;
+      const values = RuntimeDispatchSecretsSchema.parse(JSON.parse(await open({ project_id: loginScope(login), name: login.id, sealed_value: login.sealed_values, revision: 1 }, key)));
+      for (const [name, value] of Object.entries(values)) delivered.push({ name, scope: 'script', value, login: login.name });
+    }
     return delivered;
+  }
+
+  // ── Logins an approved script unlocked (TEAMS-DESIGN §12): kept, listed, reached and ended as the unlocks above ──
+
+  /** The logins open in `projectId` now, oldest first; `principalId`'s alone when given. */
+  private logins(projectId: string, principalId: string | null = null): LoginRow[] {
+    return this.ctx.storage.sql.exec<LoginRow>('SELECT * FROM script_unlocks WHERE project_id = ? AND (? IS NULL OR principal_id = ?) AND expires_at > ? ORDER BY opened_at, id', projectId, principalId, principalId, Date.now()).toArray();
+  }
+
+  /** Why `login` doesn't reach a command of its person, `user`, or null: they must hold the workspace, its script's version
+   * must still be approved, and it is their own, so it never goes to somebody else's computer (`keeper`). */
+  private loginRefusal(login: LoginRow, { user, keeper }: { user: SecretUser; keeper?: SecretUser }): string | null {
+    if (!user.actor.holding) return `${user.name} doesn’t hold this workspace`;
+    const script = this.scripts.get(login.script_id);
+    if (script === null || script.revokedAt !== null || script.versions.find((version) => version.n === login.n)?.state !== 'approved') return `${login.script} v${login.n}, which unlocked it, was stopped`;
+    return keeper === undefined ? null : `${login.name} is ${user.name}’s own, so it never goes to ${keeper.name}’s computer`;
+  }
+
+  /** Keeps login `name` for `user`, the person run `runId` runs as, in place of the one of that name they had: until
+   * `expiresAt`, 12 hours at most (`SHELL_MAX_MINUTES`). The run was sent as `attemptId` to this project's workspace and
+   * runs a version still approved (`runVersion`) that declares `name` with exactly the variables of `values`; `user`
+   * holds the workspace, and answered something in that very run (`answeredIn`), or signed in on a page it opened
+   * (`signedIn`). Throws naming the first that fails, never a value. */
+  async unlockFromRun(input: { runId: string; attemptId: string; projectId: string; workspaceId: string; name: string; values: Readonly<Record<string, string>>; expiresAt: string; user: SecretUser; signedIn: boolean }): Promise<{ script: string; expiresAt: string; minutes: number }> {
+    const projectId = validateProjectId(input.projectId), { user, name } = input, { principalId } = user.actor;
+    const config = this.config();
+    if (!config) throw new Error('Project secrets are not configured');
+    const id = crypto.randomUUID();
+    const sealed = await seal(JSON.stringify(input.values), credentialProtocolBase64.decode(config.vault_key), loginScope({ project_id: projectId, principal_id: principalId }), id, 1);
+    return this.ctx.storage.transactionSync(() => {
+      if (user.actor.kind !== 'person' || user.actor.accountRole === null) throw new Error(`${user.name} is no person of this team, so ${name} isn’t unlocked`);
+      if (!user.actor.holding) throw new Error(`${user.name} doesn’t hold this workspace, so ${name} isn’t unlocked`);
+      const version = this.scripts.runVersion({ runId: input.runId, attemptId: input.attemptId, projectId, workspaceId: input.workspaceId, principalId, holding: true });
+      const run = this.scripts.run(input.runId), unlock = version.unlocks.find((entry) => entry.name === name);
+      if (run === null || run.principalId !== principalId) throw new Error(`${version.name} doesn’t run as ${user.name}`);
+      if (unlock === undefined) throw new Error(`${version.name} v${version.n} doesn’t say it unlocks ${name}`);
+      const given = Object.keys(input.values);
+      if (given.length !== unlock.variables.length || !unlock.variables.every((variable) => given.includes(variable))) throw new Error(`${version.name} v${version.n} unlocks ${name} with ${unlock.variables.join(', ')}, no more and no less`);
+      if (!input.signedIn && !this.scripts.answeredIn(run.runId, principalId)) throw new Error(`${name} isn’t unlocked: ${user.name} answered nothing in this run, and only their own answer unlocks it`);
+      const now = Date.now(), ends = Math.min(Date.parse(input.expiresAt), now + SHELL_MAX_MINUTES * 60_000);
+      if (ends <= now) throw new Error(`${name} has ended already`);
+      this.ctx.storage.sql.exec('DELETE FROM script_unlocks WHERE expires_at <= ? OR (project_id = ? AND principal_id = ? AND name = ?)', now, projectId, principalId, name);
+      if (this.liveShells(projectId, principalId).length >= RUNTIME_DISPATCH_SHELLS_MAX) throw new Error(`You can keep ${RUNTIME_DISPATCH_SHELLS_MAX} secrets unlocked in a project: end one first`);
+      this.ctx.storage.sql.exec('INSERT INTO script_unlocks(id, project_id, principal_id, name, script_id, script, n, sealed_values, opened_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        id, projectId, principalId, name, run.scriptId, version.name, version.n, sealed, now, ends);
+      return { script: version.name, expiresAt: new Date(ends).toISOString(), minutes: Math.ceil((ends - now) / 60_000) };
+    });
   }
 
   // ── The approved-script library (TEAMS-DESIGN §14): its decisions check secrets here, as delivery does ──
@@ -1161,6 +1256,8 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     const description = input.description.trim();
     if (description.length === 0 || description.length > SCRIPT_DESCRIPTION_MAX) throw new Error(`Describe the script in 1–${SCRIPT_DESCRIPTION_MAX} characters`);
     const declaration = this.scriptDeclaration(input.declaration);
+    const asksNobody = unlockRefusal(name.data, declaration.manifest);
+    if (asksNobody !== null) throw new Error(asksNobody);
     // A bot submitting may name its own secrets; a person has none of that kind.
     const missing = declaration.manifest.secrets.find((secret) => this.effectiveRows(projectId, input.workspaceId, [secret], null, input.submittedBy).length === 0 && this.askRule(projectId, secret) === null);
     if (missing !== undefined) throw new Error(`No secret ${missing} is set for ${input.projectName}`);
@@ -1360,6 +1457,11 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
   /** Step `step` of run `runId`, or null (`ScriptLibrary.prompt`). */
   scriptPrompt(runId: string, step: number): ScriptPromptRecord | null {
     return this.scripts.prompt(runId, step);
+  }
+
+  /** `principalId` opened the page of an open step (`ScriptLibrary.promptOpened`). */
+  scriptPromptOpened(runId: string, step: number, principalId: string): void {
+    this.scripts.promptOpened(runId, step, principalId);
   }
 
   /** Settles an open step of a run's prompts (`ScriptLibrary.settlePrompt`); null when it was not open. */

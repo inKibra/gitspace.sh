@@ -69,7 +69,7 @@ async function machine(account: (input: MachineSignInInput, signIns: SignIns) =>
   const hooks = await CommitHooks.install(join(root, 'commit-hooks'));
   const operations = machineOperationalTools({
     get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision: async () => null, get mcp() { return unexpected(); },
-    get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get github() { return unexpected(); }, get shells() { return unexpected(); }, get scriptSecrets() { return unexpected(); }, get scriptPrompts() { return unexpected(); }, commitHooks: hooks, signIns,
+    get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get github() { return unexpected(); }, get shells() { return unexpected(); }, get scriptSecrets() { return unexpected(); }, get scriptUnlock() { return unexpected(); }, get scriptPrompts() { return unexpected(); }, commitHooks: hooks, signIns,
   });
   cleanups.push(async () => {
     await (await daemonClientForProject(repo)).request({ op: 'shutdown' }).catch(() => undefined);

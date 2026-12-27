@@ -593,22 +593,29 @@ describe('account lifecycle authorization', () => {
     await keep('attempt-script', {});
     await keep('attempt-bash', { tool: 'bash', args: { command: 'deploy' } });
     await keep('attempt-older', { generation: 0 });
-    const pull = async (attemptId: string, lease: Record<string, unknown> = {}) => (await SELF.fetch('https://auth.test/v1/control', {
-      method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(a.signed('runtime.script.secrets', { projectId, workspaceId, machineId: 'machine', attachmentId: attachment.attachmentId, generation: 1, attemptId, ...lease })),
-    })).json();
-    // The script dispatch reaches the library, which knows no such run.
-    expect(await pull('attempt-script')).toMatchObject({ status: 'error', error: { message: 'This command was not sent as that approved script run' } });
-    // A bash command, one kept for an older generation of the checkout, and one never sent are no script run.
-    for (const attemptId of ['attempt-bash', 'attempt-older', 'attempt-unknown']) {
-      expect({ attemptId, answer: await pull(attemptId) }).toMatchObject({ attemptId, answer: { status: 'error', error: { message: 'This command was not sent as an approved script run' } } });
+    await env.PROJECT_SECRETS.getByName(a.userId).bootstrap({ userId: a.userId, vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(5)) });
+    const login = { name: 'AWS', values: { AWS_SESSION_TOKEN: 'made-up-session-token' }, expiresAt: '2099-01-01T00:00:00.000Z' };
+    const operations = [['runtime.script.secrets', {}], ['runtime.script.unlock', login]] as const;
+    for (const [operation, more] of operations) {
+      const pull = async (attemptId: string, lease: Record<string, unknown> = {}) => (await SELF.fetch('https://auth.test/v1/control', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(a.signed(operation, { projectId, workspaceId, machineId: 'machine', attachmentId: attachment.attachmentId, generation: 1, attemptId, ...more, ...lease })),
+      })).json();
+      // The script dispatch reaches the library, which knows no such run.
+      expect(await pull('attempt-script')).toMatchObject({ status: 'error', error: { message: 'This command was not sent as that approved script run' } });
+      // A bash command, one kept for an older generation of the checkout, and one never sent are no script run.
+      for (const attemptId of ['attempt-bash', 'attempt-older', 'attempt-unknown']) {
+        expect({ attemptId, answer: await pull(attemptId) }).toMatchObject({ attemptId, answer: { status: 'error', error: { message: 'This command was not sent as an approved script run' } } });
+      }
+      expect(await pull('attempt-script', { generation: 0 })).toMatchObject({ status: 'error', error: { message: 'Approved script runs reach only a current assigned checkout' } });
     }
-    expect(await pull('attempt-script', { generation: 0 })).toMatchObject({ status: 'error', error: { message: 'Approved script runs reach only a current assigned checkout' } });
     // A machine that may read storage but not credentials is refused before anything is read.
     await a.vault.registerDevice(signCredentialAuthorityGrant({ ...a.grant.grant, machineId: 'storage-only', capabilities: ['storage.access', 'space.control'] }, a.root));
-    const refused = await SELF.fetch('https://auth.test/v1/control', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(createSignedControlRequest({
-      userId: a.userId, machineId: 'storage-only', operation: 'runtime.script.secrets', payload: { projectId, workspaceId, machineId: 'storage-only', attachmentId: attachment.attachmentId, generation: 1, attemptId: 'attempt-script' }, signingPrivateKey: a.signing,
-    })) });
-    expect(refused.status).toBe(401);
+    for (const [operation, more] of operations) {
+      const refused = await SELF.fetch('https://auth.test/v1/control', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(createSignedControlRequest({
+        userId: a.userId, machineId: 'storage-only', operation, payload: { projectId, workspaceId, machineId: 'storage-only', attachmentId: attachment.attachmentId, generation: 1, attemptId: 'attempt-script', ...more }, signingPrivateKey: a.signing,
+      })) });
+      expect(refused.status).toBe(401);
+    }
   });
 });

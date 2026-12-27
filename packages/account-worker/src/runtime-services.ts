@@ -63,7 +63,7 @@ import { autofillSecret } from './secure-input.js';
 import { workspaceBrowserUse } from './browser-owners.js';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import { redactKnown } from '@gitspace/protocol/redact';
-import { APPROVED_SCRIPTS_FEATURE, COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE, SCRIPT_FILES_FEATURE, SCRIPT_PROMPTS_FEATURE, SECRET_SHELL_FEATURE } from '@gitspace/protocol/deployment';
+import { APPROVED_SCRIPTS_FEATURE, COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE, SCRIPT_FILES_FEATURE, SCRIPT_PROMPTS_FEATURE, SCRIPT_UNLOCK_FEATURE, SECRET_SHELL_FEATURE } from '@gitspace/protocol/deployment';
 import { captureScriptFiles } from '@gitspace/protocol/script-files';
 import { ScriptInputSchema } from '@gitspace/protocol/approved-scripts';
 import { oneOf, whoMay } from './whom-to-ask.js';
@@ -1109,7 +1109,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     const submitted = await acrossRelease(() => library.submitScript({
       name: args.name, description: args.description, scope: args.scope, submittedBy: actor.principalId, submittedVia: via, projectId: identity.projectId, projectName, workspaceId,
       conversationId: input.conversationId, files,
-      declaration: { body: args.body, manifest: { secrets: args.secrets, inputs: args.inputs, prompts: args.prompts, network: args.network, profile: args.profile } },
+      declaration: { body: args.body, manifest: { secrets: args.secrets, inputs: args.inputs, prompts: args.prompts, network: args.network, profile: args.profile, ...(args.unlocks.length === 0 ? {} : { unlocks: args.unlocks }) } },
     }));
     if (submitted.state === 'approved') return { ...submitted, message: `${args.name} is already approved as v${submitted.n}` };
     await ctx.storage.put(scriptSubmitterKey(input.conversationId), true);
@@ -1183,7 +1183,8 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     // With no machine named, a ready one that runs approved scripts (relays prompts, when the version asks any, and is
     // ready for the version's profile) first.
     const selection = args.on === undefined ? {} : { on: args.on };
-    const needs = [APPROVED_SCRIPTS_FEATURE, ...(asks ? [SCRIPT_PROMPTS_FEATURE] : []), ...(files.length > 0 ? [SCRIPT_FILES_FEATURE] : [])];
+    const unlocks = manifest?.unlocks ?? [];
+    const needs = [APPROVED_SCRIPTS_FEATURE, ...(asks ? [SCRIPT_PROMPTS_FEATURE] : []), ...(files.length > 0 ? [SCRIPT_FILES_FEATURE] : []), ...(unlocks.length > 0 ? [SCRIPT_UNLOCK_FEATURE] : [])];
     const asker = await askerIn(input.conversationId);
     const preferred = args.on === undefined ? (await workMachine({ on: { needs, ...(profile === null ? {} : { profile }) } }, asker)).machine : null;
     if (preferred === null) await requireMachine(input, selection);
@@ -1195,6 +1196,16 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     if (files.length > 0 && !selected.capabilities.includes(SCRIPT_FILES_FEATURE)) throw new Error(`${label} needs a machine release to run scripts that run other files, which it checks first: update GitSpace on it, then run ${args.name} again`);
     if (profile !== null && !((await fleet.readyMachines([profile]))[profile] ?? []).includes(selected.machineId)) {
       throw new Error(`${args.name} v${resolved.version.n} runs on a machine ready for the ${profile} profile, and ${label} isn’t`);
+    }
+    // Refused before anybody is asked for a code that would unlock nothing (`unlockFromScript` checks it all again).
+    if (unlocks.length > 0) {
+      if (!selected.capabilities.includes(SCRIPT_UNLOCK_FEATURE)) throw new Error(`${label} needs a machine release to run scripts that unlock a login: update GitSpace on it, then run ${args.name} again`);
+      const [people, machine] = await Promise.all([accountObject(env.CREDENTIALS, env.ACCOUNT_ID).teamPeople(), fleet.machineEntry(selected.machineId)]);
+      const starter = own === null ? undefined : people.find(entry => entry.principalId === own);
+      const what = unlocks.map(unlock => unlock.name).join(' and ');
+      if (starter === undefined || starter.kind === 'bot') throw new Error(`${args.name} unlocks ${what} for the person whose turn runs it, who holds this workspace. This turn is no such person’s, so it did not run`);
+      const owner = machine?.owner ?? null;
+      if (owner !== null && owner !== own) throw new Error(`${label} is somebody else’s own computer, where nobody else’s login is unlocked: run ${args.name} on another machine`);
     }
     /** A bot's run asks its sponsor to approve its own `sponsor`-delivered secrets (TEAMS-DESIGN §10) before it is sent:
      * while they decide it is held in `waiting-sponsor` and not sent; a denial, an expiry or a blocked bot refuses it. */
@@ -1226,7 +1237,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     const prompts = started.prompts.map(prompt => ({ name: prompt.name, kind: prompt.kind }));
     const result = await executeMachine({
       ...input, tool: 'script', replay: 'unsafe',
-      args: RuntimeJsonSchema.parse({ on: selected.machineId, runId: run.runId, scriptId: run.scriptId, name: started.name, n: run.n, contentHash: run.contentHash, body: started.body, inputs: run.inputs, ...(args.cwd === undefined ? {} : { cwd: args.cwd }), ...(prompts.length === 0 ? {} : { prompts }), ...(files.length === 0 ? {} : { files }) }),
+      args: RuntimeJsonSchema.parse({ on: selected.machineId, runId: run.runId, scriptId: run.scriptId, name: started.name, n: run.n, contentHash: run.contentHash, body: started.body, inputs: run.inputs, ...(args.cwd === undefined ? {} : { cwd: args.cwd }), ...(prompts.length === 0 ? {} : { prompts }), ...(files.length === 0 ? {} : { files }), ...(unlocks.length === 0 ? {} : { unlocks }) }),
     }, undefined, person);
     const text = result.content.map(item => item.type === 'text' ? item.text : '').join('\n');
     const exit = result.status === 'completed' ? /^Exit code: (-?\d+)$/mu.exec(text)?.[1] ?? null : null;

@@ -37,7 +37,7 @@ import { pinnedGitLfs, pinnedRipgrep } from '../../deployment/src/native-build.j
 import { CloudRuntimeClient } from './cloud-runtime-client.js';
 import { z } from 'zod';
 import { MACHINE_SIGN_IN_PATH } from '@gitspace/protocol-runtime/sign-in';
-import { RuntimeDispatchSecretsInputSchema, RuntimeDispatchSecretsSchema, RuntimeMcpHostCallInputSchema, RuntimeMcpHostCallSchema, RuntimeMcpTestCallSchema, RuntimeMcpTestInputSchema } from '@gitspace/protocol-runtime/machine-controls';
+import { RuntimeDispatchSecretsInputSchema, RuntimeDispatchSecretsSchema, RuntimeMcpHostCallInputSchema, RuntimeMcpHostCallSchema, RuntimeMcpTestCallSchema, RuntimeMcpTestInputSchema, RuntimeScriptUnlockedSchema, RuntimeScriptUnlockInputSchema } from '@gitspace/protocol-runtime/machine-controls';
 import { hostMcpCall, testMcpCall } from './local-mcp.js';
 import { ScriptInputInbox, scriptPromptInput, serveScriptInput } from './approved-scripts.js';
 import { createMachineExecutor, type MachineExecutorRuntime, type WorkspaceIdentity } from './runtime-executor.js';
@@ -458,6 +458,7 @@ export async function startMachineRuntime() {
       ...machineOperationalTools({ environments, services: serviceManager, reportProcessExit: async input => { await cloudRuntime.call('runtime.process.exited', input, z.null()); }, authority, environmentRevision: projectId => authority.environmentRevision(projectId), mcp, gitRemote, originEnvironment: (checkout, target) => gitIdentity.originEnvironment(checkout, target), commitHooks, github,
         shells: (attachment, attemptId) => cloudRuntime.call('runtime.dispatch.secrets', RuntimeDispatchSecretsInputSchema.parse({ ...attachment, attemptId }), RuntimeDispatchSecretsSchema),
         scriptSecrets: (attachment, attemptId) => cloudRuntime.call('runtime.script.secrets', RuntimeDispatchSecretsInputSchema.parse({ ...attachment, attemptId }), RuntimeDispatchSecretsSchema),
+        scriptUnlock: (attachment, attemptId, login) => cloudRuntime.call('runtime.script.unlock', RuntimeScriptUnlockInputSchema.parse({ ...RuntimeDispatchSecretsInputSchema.parse({ ...attachment, attemptId }), ...login }), RuntimeScriptUnlockedSchema),
         scriptPrompts: { inbox: scriptInbox, report: async (attachment, attemptId, event) => { await cloudRuntime.call('runtime.script.prompt', scriptPromptInput(attachment, attemptId, event), z.null()); } }, signIns }),
       drive_transfer: driveTransferOperation({ blobs: checkpointBlobs, accountId: controlOptions.userId }),
     },

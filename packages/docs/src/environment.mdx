@@ -163,6 +163,8 @@ In a workspace you hold, open **Inspector › Environment › Unlocked secrets**
 
 While a secret is unlocked, whatever runs in your turns can use it for everything it allows, and can copy it. **End now** doesn't take back what was copied: replace the value where it was made. A command that prints the value itself shows `[redacted]` in GitSpace, but its raw output stays in a file on the computer it ran on, which only that computer's user can read.
 
+An approved script can unlock a login of yours the same way, such as AWS with a code from your phone. See [a script that unlocks a login](/approvals#a-script-that-unlocks-a-login).
+
 ## What changes with the first revision
 
 A project moves to the Environment model the first time a revision is saved or a proposal approved, including the import's. Declining the import doesn't move it. From then on, for its workspaces:

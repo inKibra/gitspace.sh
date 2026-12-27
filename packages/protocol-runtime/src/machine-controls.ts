@@ -55,6 +55,14 @@ export const RuntimeScriptPromptInputSchema = z.discriminatedUnion('event', [
   RuntimeDispatchSecretsInputSchema.extend({ event: z.enum(['expired', 'done']), step: z.number().int().nonnegative() }).strict(),
 ]);
 export type RuntimeScriptPromptInput = z.infer<typeof RuntimeScriptPromptInputSchema>;
+/** A login an approved script unlocks (`runtime.script.unlock`), by the attempt its `script` dispatch was sent as: the
+ * `values` it piped into `gitspace unlock NAME`, by variable, and when the provider ends them. The account takes only the
+ * variables the version declares, and answers whose it is now and until when. */
+export const RuntimeScriptUnlockInputSchema = RuntimeDispatchSecretsInputSchema.extend({
+  name: z.string().regex(/^[A-Z][A-Z0-9_]{0,127}$/u), values: z.record(z.string().regex(/^[A-Z][A-Z0-9_]{0,127}$/u), z.string().min(1).max(65_536)), expiresAt: z.iso.datetime(),
+}).strict();
+export const RuntimeScriptUnlockedSchema = z.strictObject({ person: z.string(), expiresAt: z.iso.datetime() });
+export type RuntimeScriptUnlocked = z.infer<typeof RuntimeScriptUnlockedSchema>;
 /** An answer to a run's prompt as the relay carries it to the machine's `/runtime/script-input`: the run and step, the
  * token the machine gave when it asked (which only the account holds), and the person's answer or why it was declined.
  * The machine hands an answer to the one process that asked, and drops a body whose token isn't the step's. */

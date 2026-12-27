@@ -78,6 +78,22 @@ export type ScriptPrompt = z.infer<typeof ScriptPromptSchema>;
 /** A host the script says it reaches, optionally with a port; `*.` allows its subdomains. Declared, not enforced (Q-V4). */
 export const NetworkDestinationSchema = z.string().regex(/^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+(:\d{1,5})?$/u);
 
+/** Variables a script never unlocks: they change what any command runs, or hold what GitSpace itself gives one. */
+const COMMAND_VARIABLE = /^(?:PATH|HOME|SHELL|SHELLOPTS|BASHOPTS|BASH_ENV|ENV|IFS|PS4|PROMPT_COMMAND|NODE_OPTIONS|NODE_PATH|PYTHON[A-Z]*|PERL5?[A-Z]*|RUBY[A-Z]*|JAVA_TOOL_OPTIONS|LD_[A-Z_]+|DYLD_[A-Z_]+|GIT_[A-Z0-9_]+|GITSPACE_[A-Z0-9_]+|GH_TOKEN|GITHUB_TOKEN)$/u;
+/** The most logins one script unlocks, and the most variables of one. */
+const SCRIPT_UNLOCKS_MAX = 4;
+const SCRIPT_UNLOCK_VARIABLES_MAX = 16;
+/** A login the script unlocks (`gitspace unlock NAME`, reading `VARIABLE=value` lines): the `variables` every command
+ * in that person's turns then has, until the time in the piped value `until`, which no command gets. */
+export const ScriptUnlockSchema = z.object({
+  name: variableName,
+  variables: z.array(variableName.refine((name) => !COMMAND_VARIABLE.test(name), 'changes what every command runs, so no script unlocks it')).min(1).max(SCRIPT_UNLOCK_VARIABLES_MAX),
+  until: variableName,
+}).strict().superRefine((unlock, context) => {
+  if (new Set([...unlock.variables, unlock.until]).size !== unlock.variables.length + 1) context.addIssue({ code: 'custom', message: `${unlock.name} names a variable twice` });
+});
+export type ScriptUnlock = z.infer<typeof ScriptUnlockSchema>;
+
 export const ScriptManifestSchema = z.object({
   secrets: z.array(variableName).max(32),
   inputs: z.array(ScriptInputSchema).max(32),
@@ -85,14 +101,23 @@ export const ScriptManifestSchema = z.object({
   network: z.array(NetworkDestinationSchema).max(32),
   /** The machine profile id it runs on, or null for any. */
   profile: z.string().min(1).max(128).nullable(),
+  /** The logins it unlocks for the person it runs as. Absent: none. */
+  unlocks: z.array(ScriptUnlockSchema).min(1).max(SCRIPT_UNLOCKS_MAX).optional(),
 }).strict().superRefine((manifest, context) => {
   const seen = new Set<string>();
-  for (const name of [...manifest.secrets, ...manifest.inputs.map((input) => input.name), ...manifest.prompts.map((prompt) => prompt.name)]) {
+  for (const name of [...manifest.secrets, ...manifest.inputs.map((input) => input.name), ...manifest.prompts.map((prompt) => prompt.name), ...(manifest.unlocks ?? []).map((unlock) => unlock.name)]) {
     if (seen.has(name)) context.addIssue({ code: 'custom', message: `${name} is declared twice` });
     seen.add(name);
   }
 });
 export type ScriptManifest = z.infer<typeof ScriptManifestSchema>;
+
+/** Why script `name` can't unlock what it declares, or null: only a person's own answer in a run unlocks a login, so it
+ * must ask something. */
+export function unlockRefusal(name: string, { unlocks, prompts }: ScriptManifest): string | null {
+  const [unlock] = unlocks ?? [];
+  return unlock === undefined || prompts.length > 0 ? null : `${name} unlocks ${unlock.name} but asks nobody. Add a prompt the person answers.`;
+}
 
 /** One submitted version's content: the body and what it declares. */
 export const ScriptDeclarationSchema = z.object({

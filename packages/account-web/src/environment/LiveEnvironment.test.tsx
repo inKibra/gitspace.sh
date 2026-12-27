@@ -332,7 +332,7 @@ it('lists what is unlocked here with its end, why it is not here or off now, End
   if (!rina) throw new Error('The fixture has nothing unlocked');
   const mine = { ...rina, principalId: 'p-maya', person: 'Maya' }, evening = new Date(Date.now() + 240 * 60_000).toISOString();
   reads.set('environment', { ...view, shells: [rina, { ...mine, id: 'shell-maya', off: 'Sam answered' }, { ...mine, id: 'shell-own', name: 'DEPLOY_TOKEN', scope: 'personal', expiresAt: evening, notHere: 'DEPLOY_TOKEN is Maya’s own, so it never goes to Theo’s computer' },
-    { ...mine, id: 'shell-over', name: 'SITE_TOKEN', expiresAt: new Date(Date.now() - 1_000).toISOString() }],
+    { ...mine, id: 'shell-aws', name: 'AWS', scope: 'script', expiresAt: evening }, { ...mine, id: 'shell-over', name: 'SITE_TOKEN', expiresAt: new Date(Date.now() - 1_000).toISOString() }],
     shellOffers: [{ name: 'NPM_TOKEN', scope: 'project', minutes: 15 }, { name: 'SITE_TOKEN', scope: 'project', minutes: 90 }] });
   await render(snapshot([{ id: 'lab' }]));
   const shells = document.querySelector('[aria-label="Unlocked secrets"]')!;
@@ -342,6 +342,7 @@ it('lists what is unlocked here with its end, why it is not here or off now, End
     `NPM_TOKEN${until}Rina Vale · project secret · only their turns`,
     `NPM_TOKENEnd now${until}Yours · project secret · only your turnsOff in the turn running now: Sam answered. Your next message has it again.`,
     `DEPLOY_TOKENEnd now${at(evening)}Yours · own value · only your turnsNot here: DEPLOY_TOKEN is Maya’s own, so it never goes to Theo’s computer.`,
+    `AWSEnd now${at(evening)}Yours · login from a script · only your turns`,
   ].map(text => expect.stringMatching(new RegExp(`${text.replace(/[.]/gu, '\\.')}$`, 'u'))));
   await act(async () => { [...shells.querySelectorAll('button')].find(button => button.textContent?.includes('Unlock…'))!.click(); });
   // What the viewer has unlocked already is not offered again.

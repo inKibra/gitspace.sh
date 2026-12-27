@@ -31,7 +31,7 @@ test('a cache accepts the human run the account authorized, including interactiv
     environments: { async acceptRun(spaceId, request, _local, principalId) { accepted.push({ spaceId, request, principalId }); return run; } },
     get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision: async () => null,
     get mcp() { return unexpected(); }, get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get commitHooks() { return unexpected(); }, get github() { return unexpected(); }, get shells() { return unexpected(); },
-    get scriptSecrets() { return unexpected(); },
+    get scriptSecrets() { return unexpected(); }, get scriptUnlock() { return unexpected(); },
     get scriptPrompts() { return unexpected(); },
   });
   const attachment = RuntimeAttachmentSchema.parse({
@@ -76,7 +76,7 @@ test('import_ref publishes the origin ref the base checkout fetched, leaving its
       get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision: async () => null, get mcp() { return unexpected(); },
       gitRemote: { async publishRef(input) { published.push({ ref: input.ref, commit: input.commit, repository: input.binding.repository }); } },
       originEnvironment: async () => ({}), get commitHooks() { return unexpected(); }, get github() { return unexpected(); }, get shells() { return unexpected(); },
-      get scriptSecrets() { return unexpected(); },
+      get scriptSecrets() { return unexpected(); }, get scriptUnlock() { return unexpected(); },
       get scriptPrompts() { return unexpected(); },
     });
     const attachment = RuntimeAttachmentSchema.parse({
@@ -128,7 +128,7 @@ test('publish_commit publishes a commit to the workspace repository, fetching it
     const operations = machineOperationalTools({
       get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision: async () => null, get mcp() { return unexpected(); },
       gitRemote, originEnvironment: async () => { originReads++; return {}; }, get commitHooks() { return unexpected(); }, get github() { return unexpected(); }, get shells() { return unexpected(); },
-      get scriptSecrets() { return unexpected(); },
+      get scriptSecrets() { return unexpected(); }, get scriptUnlock() { return unexpected(); },
       get scriptPrompts() { return unexpected(); },
     });
     const attachment = RuntimeAttachmentSchema.parse({
@@ -199,7 +199,7 @@ test('publish_commit runs git in the first repository\'s root, not the workspace
       get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision: async () => null, get mcp() { return unexpected(); },
       gitRemote: { async publishRef(input) { published.push(input.repositoryPath); } },
       get originEnvironment() { return unexpected(); }, get commitHooks() { return unexpected(); }, get github() { return unexpected(); }, get shells() { return unexpected(); },
-      get scriptSecrets() { return unexpected(); },
+      get scriptSecrets() { return unexpected(); }, get scriptUnlock() { return unexpected(); },
       get scriptPrompts() { return unexpected(); },
     });
     const attachment = RuntimeAttachmentSchema.parse({
@@ -239,7 +239,7 @@ test('import_ref and publish_commit with `repo` act on that repository of a two-
       get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision: async () => null, get mcp() { return unexpected(); },
       gitRemote: { async publishRef(input) { published.push({ ref: input.ref, commit: input.commit, binding: input.binding, repositoryPath: input.repositoryPath }); } },
       originEnvironment: async (_checkout, target) => { reached.push(target.repo.repoId); return {}; }, get commitHooks() { return unexpected(); }, get github() { return unexpected(); }, get shells() { return unexpected(); },
-      get scriptSecrets() { return unexpected(); },
+      get scriptSecrets() { return unexpected(); }, get scriptUnlock() { return unexpected(); },
       get scriptPrompts() { return unexpected(); },
     });
     const attachment = RuntimeAttachmentSchema.parse({
@@ -289,7 +289,7 @@ test('a command sent with its person\'s cleared shells gets their secrets in its
     get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision: async () => null, get mcp() { return unexpected(); },
     get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get github() { return unexpected(); }, commitHooks: hooks,
     shells: (attachment, attemptId) => values(`${attachment.attachmentId}:${attachment.generation}:${attemptId}`),
-    get scriptSecrets() { return unexpected(); },
+    get scriptSecrets() { return unexpected(); }, get scriptUnlock() { return unexpected(); },
     get scriptPrompts() { return unexpected(); },
   });
   let operations = tools(async lease => { asked.push(lease); return { SHELL_TOKEN: secret }; });
@@ -368,7 +368,7 @@ test('a bash command sent to the machine runs through its bash operation: GitHub
       commitHooks: hooks,
       github: { async attempt() { return { helper: '!f() { echo username=x-access-token; echo password=unused; }; f', token }; } },
       async shells() { return { SHELL_TOKEN: shellValue }; },
-      get scriptSecrets() { return unexpected(); },
+      get scriptSecrets() { return unexpected(); }, get scriptUnlock() { return unexpected(); },
       get scriptPrompts() { return unexpected(); },
     }),
   });
@@ -402,7 +402,7 @@ test('proc start runs a process with the workspace command environment, as bash 
   const operations = machineOperationalTools({
     get environments() { return unexpected(); }, get services() { return unexpected(); }, reportProcessExit: async () => {}, get authority() { return unexpected(); }, environmentRevision, get mcp() { return unexpected(); },
     get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get github() { return unexpected(); }, get commitHooks() { return unexpected(); },
-    get shells() { return unexpected(); }, get scriptSecrets() { return unexpected(); }, get scriptPrompts() { return unexpected(); },
+    get shells() { return unexpected(); }, get scriptSecrets() { return unexpected(); }, get scriptUnlock() { return unexpected(); }, get scriptPrompts() { return unexpected(); },
   });
   const attachment = RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', attachmentId: 'cache', machineId: 'machine', generation: 1, checkout: { kind: 'shared', branch: 'main' }, state: 'ready', capabilities: ['proc'], updatedAt: new Date().toISOString() });
   const local = { attachment, rootPath: repo, executionSecret: 'secret', prerequisitesComplete: true };
@@ -443,7 +443,7 @@ test('after its supervisor restarts, a proc process restarts with the workspace 
   const operations = machineOperationalTools({
     get environments() { return unexpected(); }, get services() { return unexpected(); }, reportProcessExit: async () => {}, get authority() { return unexpected(); }, environmentRevision: async () => revision, get mcp() { return unexpected(); },
     get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get github() { return unexpected(); }, get commitHooks() { return unexpected(); },
-    get shells() { return unexpected(); }, get scriptSecrets() { return unexpected(); }, get scriptPrompts() { return unexpected(); },
+    get shells() { return unexpected(); }, get scriptSecrets() { return unexpected(); }, get scriptUnlock() { return unexpected(); }, get scriptPrompts() { return unexpected(); },
   });
   const attachment = RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', attachmentId: 'cache', machineId: 'machine', generation: 1, checkout: { kind: 'shared', branch: 'main' }, state: 'ready', capabilities: ['proc'], updatedAt: new Date().toISOString() });
   const local = { attachment, rootPath: repo, executionSecret: 'secret', prerequisitesComplete: true };
