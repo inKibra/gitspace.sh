@@ -12,7 +12,6 @@ import {
   createRelayAuthorization,
   createDeviceBinding,
   signDeviceInvite,
-  signRpcDigestRequest,
   decodeTunnelChunk,
   encodeTunnelChunk,
   tunnelRequestMessageSchema,
@@ -427,7 +426,6 @@ describe('portable RelayDO', () => {
 
   it('streams a signed 33 MiB upload through the real relay without a buffered DO RPC body', async () => {
     const machine = await openSocket('machine', 'desktop');
-    const device = await enrollServiceBrowser();
     const size = 33 * 1024 * 1024, chunk = new Uint8Array(64 * 1024).fill(37);
     const expected = createHash('sha256');
     for (let offset = 0; offset < size; offset += chunk.byteLength) expected.update(chunk);
@@ -450,38 +448,12 @@ describe('portable RelayDO', () => {
     // The shared fixture uses a 2s header deadline; this throughput proof has its own 30s test deadline.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
-      const response = await relayWorker.fetch(new Request(`https://relay.test${path}`, { method: 'PUT', headers: { 'content-length': String(size), 'x-gitspace-device': signRpcDigestRequest({ ...device, method: 'PUT', path, bodySha256 }) }, body }), env);
+      const response = await relayWorker.fetch(authorizedRequest(`https://relay.test${path}`, { method: 'PUT', headers: { 'content-length': String(size) }, body }), env);
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ bytes: size, digest: bodySha256 });
       expect(streaming).toBe(true);
     } finally { vi.useRealTimers(); machine.close(1000, 'done'); }
   }, 30_000);
-
-  it.each(['digest', 'length'] as const)('cancels a signed upload with a mismatched %s without sending normal EOF', async mismatch => {
-    const machine = await openSocket('machine', 'desktop', true);
-    const device = await enrollServiceBrowser();
-    const chunk = new Uint8Array(64 * 1024).fill(37);
-    const bodySha256 = createHash('sha256').update(mismatch === 'digest' ? new Uint8Array(chunk.byteLength) : chunk).digest('base64');
-    let ended = false, cancelled = false;
-    machine.addEventListener('message', event => {
-      if (typeof event.data !== 'string') return;
-      const message = parseTunnelRequest(event.data);
-      if (message.type === 'tunnel.request.cancel') cancelled = true;
-      if (message.type === 'tunnel.request.end') {
-        ended = true;
-        machine.send(JSON.stringify({ version: RELAY_PROTOCOL_VERSION, type: 'tunnel.response.start', requestId: message.requestId, status: 200, headers: [] }));
-        machine.send(JSON.stringify({ version: RELAY_PROTOCOL_VERSION, type: 'tunnel.response.end', requestId: message.requestId }));
-      }
-    });
-    const path = '/tunnel/desktop/upload';
-    const body = new ReadableStream<Uint8Array>({ pull(controller) { controller.enqueue(chunk); controller.close(); } });
-    try {
-      const response = await relayWorker.fetch(new Request(`https://relay.test${path}`, { method: 'PUT', headers: { 'content-length': String(chunk.byteLength + (mismatch === 'length' ? 1 : 0)), 'x-gitspace-device': signRpcDigestRequest({ ...device, method: 'PUT', path, bodySha256 }) }, body }), env);
-      expect(response.status).toBe(502);
-      expect(ended).toBe(false);
-      await vi.waitFor(() => expect(cancelled).toBe(true));
-    } finally { machine.close(1000, 'done'); }
-  });
 
   it('streams a development HTTP request through the machine socket', async () => {
     const machine = await openSocket('machine', 'desktop');

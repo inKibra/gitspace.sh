@@ -4,7 +4,7 @@ import { scriptApprovalUrl } from '../routes.js';
 import { Badge, Button, TabsSubtle, TabsSubtleItem, TabsSubtlePanel, Tooltip, ThinkingIndicator } from '@gitspace/ui';
 import { browserCaptureFolder, type EvidenceReference, type InspectorOverview, type JournalEntryView, type RepositoryDiffView, type RepositoryFileView, type RepositoryMode, type RepositoryTreeEntry, type ReviewAnchor, type ReviewThreadView, type SessionUsageReport, type ServiceView } from '@gitspace/protocol';
 import type { GitLfsHeldBack } from '@gitspace/protocol-workspace';
-import { AlertCircle, Archive, ArrowLeft, Columns03, Globe01, Tool02, XClose } from '@untitledui/icons';
+import { AlertCircle, Archive, ArrowLeft, Expand06, Globe01, Minimize02, Tool02, XClose } from '@untitledui/icons';
 import { lazy, Suspense, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { CommentAnchor } from '@gitspace/protocol-runtime/comments';
 import { rpcErrorMessage } from '../rpc-error-message.js';
@@ -678,8 +678,8 @@ export function Inspector(props: InspectorProps) {
           : <TabsSubtleItem index={index} label={counts[tab.id] === undefined ? tab.label : `${tab.label} · ${counts[tab.id]}`} key={tab.id} />)}
       </TabsSubtle>
       {onFull ? full
-        ? <Button variant="secondary" size="compact" className="shrink-0" onClick={() => onFull(false)}><Columns03 width={14} height={14} strokeWidth={1.5} />Back to conversation</Button>
-        : <Tooltip content={`Open ${viewLabel} at full width`} side="bottom"><Button variant="ghost" size="icon-compact" className="shrink-0" aria-label="Open at full width" onClick={() => onFull(true)}><Columns03 width={14} height={14} strokeWidth={1.5} /></Button></Tooltip> : null}
+        ? <Button variant="secondary" size="compact" className="shrink-0" onClick={() => onFull(false)}><Minimize02 width={14} height={14} strokeWidth={1.5} />Back to conversation</Button>
+        : <Tooltip content={`Open ${viewLabel} at full width`} side="bottom"><Button variant="ghost" size="icon-compact" className="shrink-0" aria-label="Open at full width" onClick={() => onFull(true)}><Expand06 width={14} height={14} strokeWidth={1.5} /></Button></Tooltip> : null}
       {props.onClose && !full ? <Button variant="ghost" size="icon-compact" type="button" aria-label="Close Inspector" onClick={() => { if (!agentSetupDirty || window.confirm('Close Inspector and discard unsaved agent definition edits?')) props.onClose?.(); }}><XClose width={16} height={16} strokeWidth={1.5} /></Button> : null}
     </div>
     <div className={`flex min-h-0 flex-1 flex-col ${whole ? '' : 'border-t border-border'}`}>
