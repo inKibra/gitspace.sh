@@ -18,14 +18,16 @@ import type { GuideShareHandlers } from './GuideShare.js';
 import type { GuideDiffTarget, GuideRevisionHandlers } from '../guide/GuideRevisions.js';
 import { useArtifactUploads } from './ArtifactUploads.js';
 import { DriveSurface, type DriveFileView, type InspectorDrive } from './DriveSurface.js';
-import { uploadArtifactFile, type ArtifactUploadClient } from './artifact-upload.js';
+import { keepCutout, type ArtifactUploadClient } from './artifact-upload.js';
 import { ResourceNavigation } from '../ResourceNavigation.js';
 import { canonicalDriveResourceUrl, parseResourceUri } from '@gitspace/protocol/resource-uri';
 import { PHONE_WIDTH } from '../board/beside.js';
 import { PartBoundary } from '../on-demand.js';
+import type { NumberedCallout } from '../viewer/callouts.js';
 import type { LiveView, ViewRequest } from '../viewer/live-view.js';
 import type { ViewFrame } from '../viewer/room.js';
 import type { PageWidth } from '../viewer/ViewerFrame.js';
+import type { RequestVersions } from '../viewer/WhatChanged.js';
 import { IssuesView, openIssueCount, type IssuesViewProps } from './IssuesView.js';
 import { type InspectorArtifactContent, type ArtifactReference, InspectorLayout, RuntimeAvailability, openWorkspaceFirst, ic, artifactId, Padded } from './inspector-shared.js';
 import { GoalSurface, WorkflowDocument, RubricDocument } from './GoalSurface.js';
@@ -44,9 +46,6 @@ import { usePaneActive, usePaneRoot } from '../pane.js';
 const RepositoryPane = lazy(async () => ({ default: (await import('./DocumentPane.js')).RepositoryPane }));
 const DrivePane = lazy(async () => ({ default: (await import('./DocumentPane.js')).DrivePane }));
 const ResourcePane = lazy(async () => ({ default: (await import('./DocumentPane.js')).ResourcePane }));
-
-/** How long a comment waits for its cut-out to be kept; past that it goes without one. */
-const CUTOUT_MS = 10_000;
 
 export type InspectorPermanentView = 'overview' | 'environment' | 'browser' | 'goal' | 'agents' | 'subagents' | 'files' | 'artifacts' | 'services' | 'mail' | 'issues' | 'usage' | 'guide' | 'journal';
 export interface InspectorUsageState {
@@ -118,6 +117,8 @@ export interface InspectorProps {
   driveFocus?: { anchor: CommentAnchor; serial: number };
   /** Reads a resource a link named; `hash` asks for a drive file's earlier version (the one a ghost read). */
   onRequestResource?(uri: string, signal?: AbortSignal, hash?: string): Promise<InspectorArtifactContent>;
+  /** Asks for the versions a drive file had before the one named, or before its current one. */
+  onRequestVersions?: RequestVersions;
   artifactActions?: ArtifactActionsHandlers;
   /** Present when the viewer may upload files into the drive this space writes. */
   artifactUpload?: ArtifactUploadClient;
@@ -249,11 +250,7 @@ export function Inspector(props: InspectorProps) {
   const tabStrip = useRef<HTMLDivElement>(null);
   const uploads = useArtifactUploads(props.artifactUpload);
   const { artifactUpload } = props;
-  /** Keeps the cut-out of a comment on a picture in the drive, where the agent opens it. */
-  const saveCutout = artifactUpload ? async (picture: Blob): Promise<string> => {
-    const file = new File([picture], `${crypto.randomUUID()}.jpg`, { type: picture.type });
-    return (await uploadArtifactFile(artifactUpload, file, { signal: AbortSignal.timeout(CUTOUT_MS), folder: 'comments', onSession() {} })).url;
-  } : null;
+  const saveCutout = artifactUpload ? (picture: Blob) => keepCutout(artifactUpload, picture) : null;
   // Leaving a space cancels its reads and forgets what they loaded. This runs as the old space's cleanup, before the
   // views of the next space start their reads in the same commit, so it never forgets a read they just started.
   useEffect(() => () => {
@@ -354,6 +351,8 @@ export function Inspector(props: InspectorProps) {
   /** The document shown was asked for to be commented on: a new number each time. */
   const [commenting, setCommenting] = useState<number | null>(null);
   const asked = useRef(0);
+  /** What the agent points at in open pictures, by document, on the version it was said of. */
+  const [explained, setExplained] = useState<Readonly<Record<string, { hash: string; callouts: readonly NumberedCallout[] } | undefined>>>({});
   /** Opens a document into its tab; Files and Drive show each other's. `run`: what it was opened among. */
   const openDocument = (document: InspectorOpenDocument, run?: readonly InspectorOpenDocument[]): void => {
     setOpenFiles((current) => openInStrip(current, document, run));
@@ -373,6 +372,10 @@ export function Inspector(props: InspectorProps) {
   const closeDocument = (id: string): void => moveTo(closeInStrip(openFiles, id));
   const openProduct = (kind: ProductKind): void => { if (kind === 'workflow' ? props.overview.workflow : props.overview.rubric) setProduct(kind); };
   const parentOpenResource = useContext(ResourceNavigation);
+  const openExplained = (document: InspectorOpenDocument, { hash, callouts }: { hash?: string; callouts?: readonly NumberedCallout[] }): void => {
+    setExplained((current) => ({ ...current, [document.id]: hash !== undefined && callouts ? { hash, callouts } : undefined }));
+    openDocument(document);
+  };
   const openResource = (request: ViewRequest): void => {
     if ('view' in request) { openDocument(liveDocument(request.view), request.run?.map(liveDocument)); return; }
     const { uri, diff, hash } = request;
@@ -387,8 +390,8 @@ export function Inspector(props: InspectorProps) {
     const listed = parsed?.kind === 'drive' && !parsed.suffix ? artifacts.find((candidate) => candidate.url === canonicalDriveResourceUrl(parsed, props.drive?.own ?? 'workspace')) : undefined;
     // A ChangeSet file opens its diff against the base in Files, where the workspace's runtime serves it.
     if (resource?.kind === 'repo' && runtimeAvailable) openFile(resource.path, 'base');
-    else if (listed && (hash === undefined || hash === listed.hash)) { openDocument(driveDocument(listed)); void loadArtifact(listed); }
-    else if (hash !== undefined) openDocument({ id: `resource:${uri}@${hash}`, kind: 'resource', label: `${fileName(uri)} · ${hash.replace(/^sha256:/u, '').slice(0, 7)}`, target: uri, hash });
+    else if (listed && (hash === undefined || hash === listed.hash)) { openExplained(driveDocument(listed), request); void loadArtifact(listed); }
+    else if (hash !== undefined) openExplained({ id: `resource:${uri}@${hash}`, kind: 'resource', label: `${fileName(uri)} · ${hash.replace(/^sha256:/u, '').slice(0, 7)}`, target: uri, hash }, request);
     else openDocument({ id: `resource:${uri}`, kind: 'resource', label: fileName(uri), target: uri });
     if (request.comment) setCommenting((asked.current += 1));
   };
@@ -483,15 +486,18 @@ export function Inspector(props: InspectorProps) {
         error={activeArtifact ? artifactErrors[artifactId(activeArtifact)] : undefined}
         onRequest={(reference) => void loadArtifact(reference)}
         comments={{ readVersion, focus: props.driveFocus?.anchor.document.kind === 'drive' && props.driveFocus.anchor.document.path === activeArtifact?.url ? props.driveFocus : null }}
-        marking={{ saveCutout, commenting, onShowVersion: activeArtifact && props.onRequestResource ? (hash) => openResource({ uri: activeArtifact.url, hash }) : null }}
+        marking={{
+          saveCutout, commenting, callouts: explained[document.id]?.hash === activeArtifact?.hash ? explained[document.id]?.callouts : undefined,
+          onShowVersion: activeArtifact && props.onRequestResource ? (hash) => openResource({ uri: activeArtifact.url, hash }) : null,
+        }}
+        versions={{ onRequest: props.onRequestResource, onVersions: props.onRequestVersions }}
         actions={props.artifactActions ?? null}
       />;
       case 'resource': {
         const resource = parseResourceUri(document.target);
-        // The drive's current version of the file, so the document reads it again once the path gets new bytes; or the
-        // earlier version asked for, which never changes.
-        const version = document.hash ?? (resource?.kind === 'drive' ? driveFiles.find((file) => file.scope === (resource.mount ?? props.drive?.own) && file.path === resource.path)?.hash ?? null : null);
-        return <ResourcePane key={`${props.overview.spaceId}:${document.id}`} frame={frame} uri={document.target} version={version} {...document.hash === undefined ? {} : { hash: document.hash }} marking={{ saveCutout, commenting }} onRequest={props.onRequestResource} />;
+        // The drive's current version of the file, so the document reads it again once the path gets new bytes.
+        const version = resource?.kind === 'drive' ? driveFiles.find((file) => file.scope === (resource.mount ?? props.drive?.own) && file.path === resource.path)?.hash ?? null : null;
+        return <ResourcePane key={`${props.overview.spaceId}:${document.id}`} frame={frame} uri={document.target} version={version} {...document.hash === undefined ? {} : { hash: document.hash }} marking={{ saveCutout, commenting, callouts: explained[document.id]?.callouts }} onRequest={props.onRequestResource} onVersions={props.onRequestVersions} />;
       }
     }
   };

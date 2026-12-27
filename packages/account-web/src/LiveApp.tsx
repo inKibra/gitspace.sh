@@ -68,6 +68,7 @@ import { machinesUpdating } from './release.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
 import { useRepositoryTree } from './useRepositoryTree.js';
 import type { ViewRequest } from './viewer/live-view.js';
+import { canonicalDriveResourceUrl, parseResourceUri } from '@gitspace/protocol/resource-uri';
 import { loadDriveArtifact, loadInspectorResource } from './resource-content.js';
 import { artifactUploadRpcClient } from './artifact-upload-rpc.js';
 import { SynchronizationProvider, useAccountDirectorySnapshot, useAccountSettings, useAccountGitIdentity, useAccountRuntimeConfiguration, useAccountMachines, useAccountCloudImages, useAccountProjects, useEnvironmentSynchronization, useEventRefresh, useProjectChanges, useViewer } from './SynchronizationProvider.js';
@@ -306,6 +307,13 @@ export function LiveInspector({
         return response.value.browserArtifact;
       },
     }, { spaceId, projectId, generation, sessionId, runtimeAvailable }, uri, signal, hash)}
+    onRequestVersions={async (uri, before, limit) => {
+      const resource = parseResourceUri(uri);
+      if (resource?.kind !== 'drive') throw new Error('Only a drive keeps versions of its files.');
+      const result = await rpcClient.inspector.artifacts.versions({ spaceId, expectedGeneration: generation, url: canonicalDriveResourceUrl(resource, spaceId === projectId ? 'base' : 'workspace'), before, limit });
+      if (result.status === 'error') throw result.error;
+      return result.value;
+    }}
     scope={scope}
     workspaces={workspaces}
     environment={(openAgentSetup, openBrowser) => <LiveEnvironment projectId={projectId} projectName={scope?.projectName ?? projectId} workspaceName={scope?.name ?? spaceId} spaceId={spaceId} workspace={spaceId !== projectId} onAskAgent={onAskAgent} onOpenAgent={() => selectInspection(projectId, spaceId !== projectId ? spaceId : null)} onOpenAgentSetup={openAgentSetup} browser={browsersActive} onOpenBrowser={openBrowser} runtimeContext={runtimeContext} />}

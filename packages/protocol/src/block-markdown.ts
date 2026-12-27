@@ -431,7 +431,7 @@ const MARKDOWN: Record<keyof typeof components, Draw> = {
     return paragraphs([`${bold(`${props.label}:`)} ${amount(used, props.unit)} of ${amount(props.limit, props.unit)} used, ${amount(Math.max(0, props.limit - used), props.unit)} left`, table(['Day', 'Used'], props.days.map((day) => [day.day, amount(day.used, props.unit)]), ['left', 'right'])]);
   }),
   BlockRef: draw(components.BlockRef.props, (props, _, context) => refMarkdown(props.id, context)),
-  Image: draw(components.Image.props, (props) => paragraphs([`![${props.alt}](${props.src})`, props.caption ? `_${props.caption}_` : null])),
+  Image: draw(components.Image.props, (props) => paragraphs([`![${props.alt}](${props.src})`, props.callouts?.map(({ text }) => `- ${text}`).join('\n') ?? null, props.caption ? `_${props.caption}_` : null])),
   Video: draw(components.Video.props, (props) => paragraphs([`[Video: ${props.alt}](${props.src})`, props.caption ? `_${props.caption}_` : null])),
   MediaCompare: draw(components.MediaCompare.props, (props) => paragraphs([
     props.title ? bold(props.title) : null,

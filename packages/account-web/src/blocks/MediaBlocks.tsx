@@ -7,12 +7,13 @@ import type { RuntimeBrowserCaptureView } from '@gitspace/protocol-runtime';
 import type { gitspaceUiCatalog } from '@gitspace/protocol/gitspace-ui';
 import { Button, Dialog, DialogContent, DialogTitle, useShape } from '@gitspace/ui';
 import { Maximize01, PauseCircle, PlayCircle } from '@untitledui/icons';
-import { useContext, useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { z } from 'zod';
 import { CAPTURE_THUMBNAIL, FramesPlayer, captureMedia, formatClock } from '../capture/CapturePlayer.js';
 import { QuestionCardsContext, type QuestionCards } from '../QuestionCards.js';
 import { useMediaPin, useResourceFile } from '../resource-files.js';
 import { FileImage, UpdatedSince } from '../resource-media.js';
+import { CalloutList, numbered } from '../viewer/callouts.js';
 import { SequenceFrame } from './BlockDocument.js';
 import { LightboxComments, LightboxPlaceReport, type LightboxPlace } from '../comments/LightboxComments.js';
 
@@ -89,14 +90,22 @@ export function MediaPending({ label, error }: { label: string; error: string | 
   return <span aria-busy="true" aria-label={`Loading ${label}`} className="block h-40 w-64 max-w-full animate-pulse rounded-md bg-surface-2" />;
 }
 
-export function ImageView({ src, alt, caption }: ImageProps) {
+/** `callouts`: what the agent points at in it, its words beside the picture, or under it where that is narrow. */
+export function ImageView({ src, alt, caption, callouts }: ImageProps) {
   const { media, error } = useMedia(src, true);
   const pin = useMediaPin(src);
+  const numbers = useMemo(() => callouts ? numbered(callouts) : null, [callouts]);
+  const [lit, setLit] = useState<number | null>(null);
+  const picture = media?.kind === 'frames' || !media ? <MediaPending label={alt} error={error} />
+    : <FileImage uri={src} version={pin ?? (media.kind === 'image' ? media.version : undefined)} alt={alt} src={media.url} {...(numbers ? { callouts: numbers, lit } : {})} />;
   // An SVG without width and height has no size of its own and would shrink to nothing in the thumbnail's fit-content
   // frame; a minimum width lets its aspect ratio set the height. Any other picture has its own shape, which the marks
   // on it need.
-  return <figure className={`flex flex-col gap-1.5 ${/\.svg$/iu.test(src) ? '[&_img]:min-w-64' : ''}`}>
-    {media?.kind === 'frames' || !media ? <MediaPending label={alt} error={error} /> : <FileImage uri={src} version={pin ?? (media.kind === 'image' ? media.version : undefined)} alt={alt} src={media.url} />}
+  return <figure className={`flex flex-col gap-1.5 ${/\.svg$/iu.test(src) ? '[&_img]:min-w-64' : ''} ${numbers ? '@container w-full' : ''}`}>
+    {numbers ? <div className="flex flex-col gap-3 @min-[560px]:flex-row">
+      <div className="min-w-0 @min-[560px]:max-w-[70%]">{picture}</div>
+      <div className="min-w-0 @min-[560px]:max-w-64 @min-[560px]:flex-1"><CalloutList callouts={numbers} onLit={setLit} /></div>
+    </div> : picture}
     <UpdatedSince uri={src} pin={pin} />
     {caption ? <figcaption className="text-caption text-muted-foreground">{caption}</figcaption> : null}
   </figure>;

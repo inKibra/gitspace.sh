@@ -50,6 +50,8 @@ import { useToasts } from './toasts.js';
 import { TookMessageContext } from './board/waits-context.js';
 import { operationActive, OperationStatusLine } from './OperationProgress.js';
 import { copyProjectInAndAttach, startProjectGitHubInstall, updateProjectBase } from './project-origin.js';
+import { useKeptWords } from './useKeptWords.js';
+import { Writing } from './written-words.js';
 
 export interface RuntimeInspectorContext {
   snapshot: RuntimeSnapshot;
@@ -400,6 +402,7 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
   useRepositoryBridgeToasts(bridged, installApp, () => props.onOpenSettings?.('github'));
   // The session's models count people's own accounts too, so a provider only the viewer connected isn't missing.
   const effectiveProviders = useMemo(() => reads.providers.value && providerAuthViews(reads.providers.value, new Set((value?.models ?? []).map((model) => model.provider))), [reads.providers.value, value?.models]);
+  const written = useKeptWords(identity.projectId, identity.workspaceId);
   return <>
     <QuestionCardsContext.Provider value={questionCards}>
     <WorkspaceServicesContext.Provider value={servicesBridge}>
@@ -408,6 +411,7 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
     <CommentLayerProvider conversationId={conversationId} document={snapshot.documents['gitspace.comments']} rows={transcript.rows} generation={transcript.generation} request={sessionCommand} take={take} free={free}>
     <ComposerStagingProvider answers={stagedAnswers} taken={commentsDocument?.taken} take={take} free={free}>
     <RequirementAcceptance.Provider value={acceptRequirement}>
+    <Writing.Provider value={written}>
     <SpeechProvider projectId={identity.projectId} workspaceId={identity.workspaceId}>
     {/* No onSend, so a closed composer, until the draft binding exists: text typed before it would be replaced by the workspace draft. A session command in flight only holds the send (sendPending); the box stays editable. */}
     <GitSpaceShell project={{ id: inspection.project.id, name: inspection.project.name, repository: inspection.project.repositoryReference ?? '', connected }} {...scope} mainAgent={{ id: value?.sessionId ?? conversationId ?? 'root', title: conversation?.title ?? 'Workspace agent', state: conversation?.status === 'running' ? 'running' : conversation?.status === 'waiting' ? 'permission-needed' : 'waiting', model: value?.model ?? '', controlsAvailable: true, recovering: !value, failed: conversation?.status === 'failed', errorMessage: conversation?.error ?? null, failureId, retry: conversation?.retry ?? null }} turns={turns} transcript={conversationId ? transcript : undefined} history={conversationId ? { loading: transcript.initialLoading, saved: transcript.saved, error: transcript.error, onRetry: transcript.refresh } : undefined} transport={[]} artifacts={[]} sessionControls={controls} skills={reads.skills} providers={effectiveProviders} draft={draft} sendPending={session.pending} onSend={value && draft ? async (text, streamingBehavior, draft, decisions, comments, answers, notes) => { await run({ type: 'prompt', text, streamingBehavior, draftRevision: draft?.draftRevision, draftText: draft?.text, decisions: decisions?.length ? decisions : undefined, comments: comments?.length ? [...comments] : undefined, answers: answers?.length ? [...answers] : undefined, notes: notes?.length ? [...notes] : undefined }); } : undefined}
@@ -454,6 +458,7 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
       heldBy={<HeldBy workspaceId={identity.workspaceId} workspaceName={scope.workspace.name} />}
     />
     </SpeechProvider>
+    </Writing.Provider>
     </RequirementAcceptance.Provider>
     </ComposerStagingProvider>
     </CommentLayerProvider>

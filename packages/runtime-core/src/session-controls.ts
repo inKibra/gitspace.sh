@@ -521,7 +521,7 @@ export function createSessionControls(services: SessionControlServices) {
     if (command.type === 'transcriptPage') result.transcriptPage = await services.history.transcriptPage(target.id, command.request);
     if (command.type === 'transcriptContent') result.transcriptContent = await services.history.transcriptContent(target.id, command.request);
     if (command.type === 'usage') result.usage = await services.history.usage(target.id, harness);
-    if (command.type === 'commentLookup') result.commentLookup = await commentLookup(harness, command.turnIds, command.documents, command.drivePaths);
+    if (command.type === 'commentLookup') result.commentLookup = await commentLookup(harness, command.turnIds, command.documents, command.drivePaths, command.repoPaths);
     if (command.type === 'run') result.run = await runOf(harness, services.storage, target, command.requestId, ctx);
     return result;
   }

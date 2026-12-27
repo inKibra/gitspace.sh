@@ -111,6 +111,21 @@ describe('files in messages', () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
+  it('numbers what the agent points at in a picture from top to bottom, says it beside, and hands it to the viewer', async () => {
+    const version = `sha256:${'1'.repeat(64)}`;
+    const requests: ViewRequest[] = [];
+    const resolve = async (): Promise<ResourceFile> => ({ url: '/files/page.png', downloadUrl: '/files/page.png?download=1', size: 2048, mediaType: 'image/png', expiresAt: new Date(Date.now() + 7_200_000).toISOString(), version });
+    const lower = { at: { x: 0.1, y: 0.8, w: 0.2, h: 0.05 }, text: 'Pay is new' }, right = { at: { x: 0.7, y: 0.1, w: 0.2, h: 0.05 }, text: 'The basket' }, left = { at: { x: 0.1, y: 0.11, w: 0.2, h: 0.04 }, text: 'The name' };
+    await act(async () => root.render(<ResourceFiles.Provider value={resolve}><ResourceNavigation.Provider value={(request) => { requests.push(request); }}>
+      <GitSpaceMarkdown>{`\`\`\`gitspace-ui Image\n${JSON.stringify({ src: 'drive://workspace/page.png', alt: 'The page', callouts: [lower, right, left] })}\n\`\`\``}</GitSpaceMarkdown>
+    </ResourceNavigation.Provider></ResourceFiles.Provider>));
+    await settle();
+    expect([...container.querySelectorAll('ol[aria-label="Explained"] li')].map((item) => item.textContent)).toEqual(['1The name', '2The basket', '3Pay is new']);
+    expect(container.querySelectorAll('button[aria-label="Open The page"] [data-callout]')).toHaveLength(3);
+    await click(container.querySelector('button[aria-label="Open The page"]'));
+    expect(requests).toEqual([{ uri: 'drive://workspace/page.png', hash: version, callouts: [{ ...left, n: 1 }, { ...right, n: 2 }, { ...lower, n: 3 }] }]);
+  });
+
   it('shows a repository image pinned to a commit beside its current version, or once when unchanged', async () => {
     const commit = 'c'.repeat(40);
     const versions: Record<string, string> = { [`repo://shots/home.png@${commit}`]: 'old', 'repo://shots/home.png': 'new', [`repo://shots/logo.png@${commit}`]: 'same', 'repo://shots/logo.png': 'same' };

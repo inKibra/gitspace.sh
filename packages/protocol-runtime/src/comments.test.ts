@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { STAGED_CHOICE_DATA } from './session-controls.js';
-import { CommentsDocumentSchema, commentsMessage, findTextQuote, messageComments, noteCommentId, notesMessage, textQuoteAt, withoutComments, type SentComment } from './comments.js';
+import { CommentsDocumentSchema, commentsMessage, findLines, findTextQuote, keepLines, messageComments, noteCommentId, notesMessage, textQuoteAt, withoutComments, type SentComment } from './comments.js';
 
 describe('a text-quote anchor', () => {
   const reply = 'Use KV for the session cache. KV keeps reads at the edge; D1 would add a hop. Use KV for flags too.';
@@ -27,6 +27,41 @@ describe('a text-quote anchor', () => {
     const breaks = [text.indexOf('Cache'), text.indexOf('Then')];
     const at = text.indexOf('KV');
     expect(textQuoteAt(text, at, at + 2, breaks)).toEqual({ exact: 'KV', prefix: 'Cache in ', suffix: ' now.' });
+  });
+});
+
+describe('a comment on lines of a repository file', () => {
+  const file = ['const oven = 230;', '', 'bake(rye);', 'rest(rye);', '', 'bake(spelt);', 'rest(spelt);', ''].join('\n');
+  const on = (start: number, end = start) => ({ start, end, text: keepLines(file, start, end) });
+
+  test('moves with its lines, however the file ends its lines', () => {
+    const later = `// Winter\n\n${file}`;
+    expect(findLines(later, on(3, 4))).toEqual({ start: 5, end: 6 });
+    expect(findLines(later.replaceAll('\n', '\r\n'), on(3, 4))).toEqual({ start: 5, end: 6 });
+    // At the file's start and end there is no line beside them.
+    expect(findLines(file, on(1))).toEqual({ start: 1, end: 1 });
+    expect(findLines(later, on(1))).toBeNull();
+  });
+
+  test('stands nowhere once its lines or the ones beside them read differently, or read so twice', () => {
+    expect(findLines(file.replace('bake(rye)', 'bake(rye, 50)'), on(3))).toBeNull();
+    expect(findLines(file.replace('rest(rye)', 'cool(rye)'), on(3))).toBeNull();
+    expect(findLines(`${file}\n${file}`, on(6, 7))).toBeNull();
+  });
+
+  test('stays with the nearest of its lines while the file\'s change is the same', () => {
+    expect(findLines(`${file}\n${file}`, on(6, 7), true)).toEqual({ start: 6, end: 7 });
+    // The line beside them is outside the change, and changed.
+    expect(findLines(file.replace('const oven = 230;\n', 'const oven = 210;\nconst fan = true;\n').replace('\n\nbake(rye)', '\n// Rye first\nbake(rye)'), on(3), true)).toEqual({ start: 4, end: 4 });
+    expect(findLines('', on(3), true)).toBeNull();
+  });
+
+  test('keeps the beginning of many or long lines, and still finds all of them', () => {
+    const long = Array.from({ length: 300 }, (_, at) => `line ${at} ${'x'.repeat(at === 20 ? 5000 : 60)}`).join('\n');
+    const text = keepLines(long, 11, 200);
+    expect(text.lines.length).toBeLessThanOrEqual(4000);
+    expect(text.below).toStartWith('line 200 ');
+    expect(findLines(`one more\n${long}`, { start: 11, end: 200, text })).toEqual({ start: 12, end: 201 });
   });
 });
 
@@ -69,6 +104,9 @@ describe('comments in a message', () => {
     expect(commentsMessage('', [cell])).toStartWith('Comment on “5.40” in drive://workspace/data/loaves.csv, row 3, Price: Too low\n');
     const lines: SentComment = { ...cell, anchor: { document: { kind: 'drive', path: 'drive://workspace/oven.ts', hash: 'sha256:1' }, target: { kind: 'lines', exhibit: 'drive', side: 'head', start: 8, end: 10, blobId: null }, quote: 'const base = grams / 20;' } };
     expect(commentsMessage('', [lines])).toStartWith('Comment on “const base = grams / 20;” in drive://workspace/oven.ts, lines 8 to 10: Too low\n');
+    const removed: SentComment = { ...cell, anchor: { document: { kind: 'repo', path: 'src/oven.ts', commit: 'a'.repeat(40) }, target: { kind: 'lines', exhibit: 'repo', side: 'base', start: 8, end: 8, blobId: 'b'.repeat(40), text: { above: null, lines: 'const fan = true;', below: '' } }, quote: 'const fan = true;' } };
+    expect(commentsMessage('', [removed])).toStartWith('Comment on “const fan = true;” in src/oven.ts, line 8 before the change: Too low\n');
+    expect(messageComments(commentsMessage('', [removed]))).toEqual([removed]);
   });
 
   test('on a moment of a recording name it, with the place in its picture', () => {

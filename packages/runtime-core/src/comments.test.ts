@@ -228,25 +228,30 @@ test('a comment on a Goal requirement or a Guide exhibit\'s lines stages on any 
   } finally { await f.harness.close(context); }
 });
 
-test('a comment on a drive doc stages on any turn, its line names the file, it stays open after the send, and the lookup finds it by its file\'s path', async () => {
+test('a comment on a file of the drive or a repository stages on any turn, its line names the file, it stays open after the send, and the lookup finds it by its file\'s path', async () => {
   const f = await open();
   try {
     const plan: CommentAnchor = { document: { kind: 'drive', path: 'drive://workspace/notes/plan.md', hash: `sha256:${'a'.repeat(64)}` }, target: { kind: 'text', within: 'drive', exact: 'Ship on Friday', prefix: 'We ', suffix: '.' }, quote: 'Ship on Friday' };
     const notes: CommentAnchor = { document: { kind: 'drive', path: 'drive://workspace/notes/meeting.md', hash: `sha256:${'b'.repeat(64)}` }, target: { kind: 'block', id: 'drive#deploy' }, quote: 'Timeline: Deploy' };
+    const code: CommentAnchor = { document: { kind: 'repo', path: 'src/oven.ts', commit: 'c'.repeat(40) }, target: { kind: 'lines', exhibit: 'repo', side: 'head', start: 8, end: 8, blobId: 'd'.repeat(40), text: { above: '', lines: 'bake(rye);', below: null } }, quote: 'bake(rye);' };
     await f.send('Start.');
     await f.controls.execute(f.conversationId, { type: 'stageComment', anchor: plan, note: 'Which Friday?' });
     await f.controls.execute(f.conversationId, { type: 'stageComment', anchor: notes, note: 'Why so long?' });
+    await f.controls.execute(f.conversationId, { type: 'stageComment', anchor: code, note: 'And spelt?' });
     const staged = await f.staged();
-    await f.send('Two drive comments.', staged.map((comment) => comment.id));
+    await f.send('Three comments on files.', staged.map((comment) => comment.id));
     const sent = lastText(f.requests.at(-1) ?? []);
     expect(sent).toContain('Comment on “Ship on Friday” in drive://workspace/notes/plan.md: Which Friday?');
-    expect(messageComments(sent).map((comment) => comment.anchor)).toEqual([plan, notes]);
+    expect(sent).toContain('Comment on “bake(rye);” in src/oven.ts, line 8: And spelt?');
+    expect(messageComments(sent).map((comment) => comment.anchor)).toEqual([plan, notes, code]);
     await f.controls.execute(f.conversationId, { type: 'stageComment', anchor: plan, note: 'And the hour?' });
     expect((await f.staged()).map((comment) => comment.note)).toEqual(['And the hour?']);
     await f.settled();
     expect((await commentLookup(f.harness, [], ['drive'], ['drive://workspace/notes/plan.md'])).comments.map((comment) => comment.anchor)).toEqual([plan]);
     expect((await commentLookup(f.harness, [], ['drive'])).comments.map((comment) => comment.anchor)).toEqual([plan, notes]);
     expect((await commentLookup(f.harness, [], ['goal', 'guide'])).comments).toEqual([]);
+    expect((await commentLookup(f.harness, [], ['drive', 'repo'], [], ['src/oven.ts'])).comments.map((comment) => comment.anchor)).toEqual([code]);
+    expect((await commentLookup(f.harness, [], ['repo'], [], ['src/other.ts'])).comments).toEqual([]);
     expect(f.reports).toEqual([]);
   } finally { await f.harness.close(context); }
 });

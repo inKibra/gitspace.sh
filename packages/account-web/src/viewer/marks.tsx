@@ -10,7 +10,9 @@ import { anchorLabel, CommentEditorHost, NoteEditor } from '../comments/CommentL
 import { CommentCards, useAuthor } from '../comments/CommentMargin.js';
 import { CommentLayer, type CommentNote } from '../comments/context.js';
 import { usePaneActive } from '../pane.js';
+import { Writing } from '../written-words.js';
 import { DRIVE_ENTITY } from '../comments/document-notes.js';
+import { CalloutList, CalloutMarks, type NumberedCallout } from './callouts.js';
 import { MarkZoom } from './mark-zoom.js';
 import { placedNotes, type MarkedFile } from './small-marks.js';
 
@@ -35,11 +37,9 @@ export interface Marks {
   /** The next click or drag marks a place. */
   placing: boolean;
   onPlacing(placing: boolean): void;
-  /** The place marked, on the version it was marked on, while its comment is written, and the words so far. */
-  draft: (MarkedPlace & { on: MarkedFile }) | null;
+  /** The place marked, on the version it was marked on, while its comment is written; its words are kept under `id`. */
+  draft: (MarkedPlace & { on: MarkedFile; id: string }) | null;
   onDraft(draft: MarkedPlace | null): void;
-  words: string;
-  onWords(words: string): void;
   save(note: string): Promise<void>;
   /** The comment looked at. */
   active: string | null;
@@ -49,11 +49,19 @@ export interface Marks {
   /** Of a recording: the moment it is at, as a place. */
   moment: (() => MarkedPlace) | null;
   onReady(takes: Takes | null, moment?: () => MarkedPlace): void;
+  /** What the agent points at in this picture, shown with `explaining`; `lit`: the one looked at. */
+  callouts: readonly NumberedCallout[];
+  explaining: boolean;
+  onExplaining(explaining: boolean): void;
+  lit: number | null;
+  onLit(n: number | null): void;
   /** Opens the version a comment is on; null where the version shown is itself an earlier one. */
   onShowVersion: ((hash: string) => void) | null;
 }
 
 export const MarksContext = createContext<Marks | null>(null);
+
+const NO_CALLOUTS: readonly NumberedCallout[] = [];
 
 /** What a file's comments need: its version shown, the comment a link opened it for, how a picture's cut-out is kept
  * (answers with its address), and how to open another version of it. */
@@ -62,12 +70,14 @@ export interface Marking {
   focus: { anchor: CommentAnchor; serial: number } | null;
   /** It was opened to be commented on; another number asks again. */
   commenting?: number | null;
+  /** What the agent points at in it, where a message showed it. */
+  callouts?: readonly NumberedCallout[] | undefined;
   saveCutout: ((picture: Blob) => Promise<string>) | null;
   onShowVersion: ((hash: string) => void) | null;
 }
 
 /** The comments on a file; null where it takes none. */
-export function useMarks({ file, focus, commenting = null, saveCutout, onShowVersion }: Marking): Marks | null {
+export function useMarks({ file, focus, commenting = null, callouts = NO_CALLOUTS, saveCutout, onShowVersion }: Marking): Marks | null {
   const layer = useContext(CommentLayer);
   const onScreen = usePaneActive();
   const path = file?.path ?? null;
@@ -76,13 +86,22 @@ export function useMarks({ file, focus, commenting = null, saveCutout, onShowVer
   useEffect(() => path === null ? undefined : showDrive?.(path), [path, showDrive]);
   const [shown, setShown] = useState(true);
   const [placing, setPlacing] = useState(false);
-  // The place and the words stay while the file is read again: they are on the version they were made on.
+  // The place and the words stay while the file is read again: they are on the version they were made on. Once the file
+  // is left they wait above the message box (comments/UnfinishedComments.tsx).
+  const written = useContext(Writing);
   const [draft, setDraft] = useState<Marks['draft']>(null);
-  const [words, setWords] = useState('');
+  const drafting = draft?.id ?? null;
+  useEffect(() => drafting === null ? undefined : written.onPage(`comment:${drafting}`), [written, drafting]);
+  const begin = (next: Marks['draft']): void => {
+    if (drafting !== null) for (const box of ['comment', 'cutout']) written.write(`${box}:${drafting}`, null);
+    setDraft(next);
+  };
   const [chosen, setChosen] = useState<string | null>(null);
   const [ready, setReady] = useState<Takes | null>(null);
   const [moment, setMoment] = useState<Marks['moment']>(null);
   const onReady = useCallback<Marks['onReady']>((takes, now) => { setReady(takes); setMoment(() => now ?? null); }, []);
+  const [explaining, setExplaining] = useState(true);
+  const [lit, setLit] = useState<number | null>(null);
   // A comment a link named can be read after the file is: it is looked at once it is there, until another is chosen.
   const [wanted, setWanted] = useState<string | null>(null);
   useEffect(() => {
@@ -103,22 +122,36 @@ export function useMarks({ file, focus, commenting = null, saveCutout, onShowVer
     const onKey = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape') return;
       event.preventDefault();
-      setDraft(null);
+      begin(null);
       setPlacing(false);
     };
     // Before the viewer hears it, for which Escape leaves the whole window.
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [busy, onScreen]);
+  }, [busy, drafting, onScreen]);
   if (!layer || path === null || hash === null) return null;
-  const begin = (next: MarkedPlace | null): void => { setDraft(next && { ...next, on: { path, hash } }); setWords(''); };
+  const mark = (next: MarkedPlace): void => {
+    const id = crypto.randomUUID();
+    // The picture is cut out once, and kept with the words.
+    const picture = next.cutout?.().catch(() => null);
+    begin({ ...next, ...(picture ? { cutout: () => picture } : {}), on: { path, hash }, id });
+    void picture?.then(async (blob) => {
+      if (!blob) return;
+      const { promise, resolve } = Promise.withResolvers<void>();
+      const reader = new FileReader();
+      reader.onloadend = () => resolve();
+      reader.readAsDataURL(blob);
+      await promise;
+      if (typeof reader.result === 'string' && written.isOnPage(`comment:${id}`)) written.write(`cutout:${id}`, reader.result);
+    });
+  };
   return {
-    hash, here, elsewhere, shown, placing, draft, words, ready, moment, onShowVersion,
-    open: placing || draft !== null || (shown && here.length + elsewhere.length > 0),
+    hash, here, elsewhere, shown, placing, draft, ready, moment, onShowVersion,
+    callouts, explaining, onExplaining: setExplaining, lit, onLit: setLit,
+    open: placing || draft !== null || (shown && here.length + elsewhere.length > 0) || (explaining && callouts.length > 0),
     onShown: setShown,
     onPlacing: (next) => { setPlacing(next); begin(null); if (next) setShown(true); },
-    onDraft: (next) => { begin(next); if (next) setPlacing(false); },
-    onWords: setWords,
+    onDraft: (next) => { if (next) { mark(next); setPlacing(false); } else begin(null); },
     save: async (note) => {
       if (!draft) return;
       const { target, quote, on } = draft;
@@ -126,7 +159,6 @@ export function useMarks({ file, focus, commenting = null, saveCutout, onShowVer
       const picture = await draft.cutout?.().catch(() => null);
       const cutout = picture && saveCutout ? await saveCutout(picture).catch(() => null) : null;
       await layer.stage({ row: DRIVE_ENTITY, document: { kind: 'drive', ...on } }, target.kind === 'area' && cutout ? { ...target, cutout } : target, commentExcerpt(quote, COMMENT_QUOTE_MAX), note);
-      begin(null);
     },
     active: chosen ?? placed.find(({ anchor }) => JSON.stringify(anchor) === wanted)?.id ?? null,
     onActive: (id) => { setWanted(null); setChosen(id); },
@@ -142,6 +174,7 @@ export function MarkControls({ marks }: { marks: Marks }) {
     {marks.ready ? <Button variant="ghost" size="compact" type="button" aria-label="Comment" active={marks.placing} aria-pressed={marks.placing} onClick={() => marks.onPlacing(!marks.placing)}>
       <Annotation width={15} height={15} strokeWidth={1.5} /><span className="@max-[440px]:hidden">Comment</span>
     </Button> : null}
+    {marks.callouts.length ? <Button variant="ghost" size="compact" type="button" active={marks.explaining} aria-pressed={marks.explaining} onClick={() => marks.onExplaining(!marks.explaining)}>Explained</Button> : null}
     {count ? <Tooltip content={`${marks.shown ? 'Hide' : 'Show'} ${label}`} side="bottom">
       <Button variant="ghost" size="compact" type="button" aria-label={label} active={marks.shown} aria-pressed={marks.shown} onClick={() => marks.onShown(!marks.shown)}>{count}</Button>
     </Tooltip> : null}
@@ -174,11 +207,12 @@ export function Marked({ marks, what, children }: { marks: Marks; what: string; 
         })}>{marks.moment ? 'This moment' : `The whole ${what}`}</Button>
       </div> : null}
       <div ref={setHost} className={draft ? '' : 'hidden'} />
-      {draft && host ? <CommentEditorHost.Provider value={host}><NoteEditor key={JSON.stringify(draft.target)} quote={draft.quote} at={null}
+      {draft && host ? <CommentEditorHost.Provider value={host}><NoteEditor key={draft.id} id={draft.id} on={{ document: { kind: 'drive', ...draft.on }, target: draft.target }} quote={draft.quote} at={null}
         label={draft.on.hash !== marks.hash ? `an earlier version of this ${what}`
           : draft.target.kind === 'entity' || (draft.target.kind === 'area' && draft.target.page === undefined && draft.target.seconds === undefined) ? `this ${what}`
           : anchorLabel({ document: { kind: 'drive', ...draft.on }, target: draft.target, quote: draft.quote })}
-        words={marks.words} onWords={marks.onWords} onSave={marks.save} onCancel={() => marks.onDraft(null)} /></CommentEditorHost.Provider> : null}
+        onSave={marks.save} onClose={() => marks.onDraft(null)} /></CommentEditorHost.Provider> : null}
+      {marks.explaining && marks.callouts.length ? <CalloutList callouts={marks.callouts} onLit={marks.onLit} /> : null}
       {marks.shown && here.length ? <CommentCards notes={here} active={active} onActive={marks.onActive} /> : null}
       {marks.shown && elsewhere.length ? <section aria-label="On another version" className="flex flex-col gap-2">
         <h3 className="text-caption font-medium text-muted-foreground">On another version</h3>
@@ -261,6 +295,7 @@ export function MarkOverlay({ layout, page, seconds, moment, describe, onWheel }
       start.current = null;
       void describe(area).then((place) => { setDrawing(null); marks.onDraft(place); });
     }}>
+    {marks.explaining && page === undefined && seconds === undefined ? <CalloutMarks callouts={marks.callouts} zoom={zoom} lit={marks.lit} /> : null}
     {marks.shown ? marks.here.map((note) => {
       const { target } = note.anchor;
       if (target.kind !== 'area' || !isHere(target)) return null;

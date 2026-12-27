@@ -568,6 +568,7 @@ export const PROCEDURE_AUDIT = {
   'inspector.artifacts.uploadAbort': unrecorded('An aborted upload leaves nothing'),
   'inspector.artifacts.readPage': null,
   'inspector.artifacts.file': null,
+  'inspector.artifacts.versions': null,
   'inspector.artifacts.list': null,
   'inspector.artifacts.copyToProject': resource,
   'inspector.artifacts.delete': resource,

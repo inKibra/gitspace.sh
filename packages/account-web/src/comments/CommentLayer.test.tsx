@@ -129,6 +129,14 @@ describe('the chat after a notice', () => {
     await show('Ines');
     expect(container.querySelector('[data-sent-comment] button')?.textContent).toBe('menu.html · Place');
   });
+
+  it('names the repository file and the lines a comment is on', async () => {
+    await act(async () => root.render(<SentComments comments={[{
+      id: 'cm-0123456789ab', note: 'Why?',
+      anchor: { document: { kind: 'repo', path: 'src/100%/oven.ts', commit: 'a'.repeat(40) }, target: { kind: 'lines', exhibit: 'repo', side: 'base', start: 8, end: 9, blobId: null }, quote: 'const fan = true;' },
+    }]} />));
+    expect(container.querySelector('[data-sent-comment] button')?.textContent).toBe('oven.ts · Lines 8–9 before the change');
+  });
 });
 
 describe('comment icons sit in the gutter right of the column', () => {

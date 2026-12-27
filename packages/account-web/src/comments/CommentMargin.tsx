@@ -20,6 +20,7 @@ import { CommentLayer, type CommentNote } from './context.js';
 import { NoteCard } from '../note-card.js';
 import { WorkspaceNotes } from '../notes-context.js';
 import { usePaneActive } from '../pane.js';
+import { useWritten } from '../written-words.js';
 
 /** Width of the margin column and its gap from the column; the gap holds the comment icons. */
 const MARGIN_WIDTH = 244;
@@ -127,9 +128,10 @@ function CommentCard({ note, author, onHover, onClose }: { note: CommentNote; au
   const shape = useShape();
   const layer = useContext(CommentLayer);
   const who = useAuthor(note, author);
-  const [draft, setDraft] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const sent = note.state === 'sent';
+  const [changed, setDraft] = useWritten(`edit:${note.id}`);
+  const draft = sent ? null : changed;
+  const [error, setError] = useState<string | null>(null);
   const act = (operation: Promise<void>, after: () => void): void => {
     setError(null);
     operation.then(after, (failure: unknown) => setError(failure instanceof Error ? failure.message : String(failure)));

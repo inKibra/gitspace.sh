@@ -60,6 +60,7 @@ import { WorkspacePicker, type WorkspacePickerItem } from './WorkspacePicker.js'
 import { glyph } from './glyph.js';
 import { MessageOrNote } from './message-or-note.js';
 import { ReviewNavigation } from './ReviewStrip.js';
+import { UnfinishedComments } from './comments/UnfinishedComments.js';
 import { ResourceLink, ResourceNavigation } from './ResourceNavigation.js';
 import { requestFromShowParam, SHOW_PARAM, type ViewRequest } from './viewer/live-view.js';
 import { ResourceFiles, type ResourceFile } from './resource-files.js';
@@ -617,7 +618,7 @@ function AgentCanvas({ workspace, mainAgent, sessionControls, controlsError, onR
                   : ghostWorkspace ? <button type="button" onClick={() => summonGhost(ghostWorkspace)} className="ghost-ask inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-3 text-[12px] font-medium"><GhostGlyph size={14} />Ask a ghost</button> : null}
                 {openError ? <p role="alert" className="text-caption text-destructive">{openError}</p> : null}
               </div>
-            : <MessageOrNote noteBar={noteBar} heldBy={heldBy} draft={draft}><Composer workspace={workspace} draft={draft} artifactUpload={artifactUpload} sessionCommand={sessionCommand} controls={sessionControls} providers={providers} skills={skills} running={running} onSend={onSend} pending={pending} recovering={mainAgent?.recovering} error={error} outbox={outbox} /></MessageOrNote>}
+            : <><UnfinishedComments artifactUpload={artifactUpload} /><MessageOrNote noteBar={noteBar} heldBy={heldBy} draft={draft}><Composer workspace={workspace} draft={draft} artifactUpload={artifactUpload} sessionCommand={sessionCommand} controls={sessionControls} providers={providers} skills={skills} running={running} onSend={onSend} pending={pending} recovering={mainAgent?.recovering} error={error} outbox={outbox} /></MessageOrNote></>}
         <BranchLine branch={workspace.branch} />
       </div>
     </div>
@@ -1087,7 +1088,8 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
   const openGuideEntity = (entity: string): void => { setGuideSection((current) => ({ spaceId: workspace.id, entity, serial: (current?.serial ?? 0) + 1 })); setInspectorSection(undefined); setInspectorOpen(true); };
   const openOutsideTranscript = (traceId: string): void => { setOutsideTranscript((current) => ({ spaceId: workspace.id, traceId, serial: (current?.serial ?? 0) + 1 })); setInspectorSection(undefined); setInspectorOpen(true); };
   // A comment on the Goal opens the Goal tab: the Inspector follows its initial view when it changes, so it is cleared
-  // for a frame first and a second link to the Goal opens it again. A comment on a drive doc opens its file.
+  // for a frame first and a second link to the Goal opens it again. A comment on a drive doc opens its file, one on a
+  // repository file the version it is on.
   const openDocument = (anchor: CommentAnchor): void => {
     if (anchor.document.kind === 'guide') {
       const entity = anchorEntity(anchor);
@@ -1098,6 +1100,11 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
       setDriveFocus((current) => ({ spaceId: workspace.id, anchor, serial: (current?.serial ?? 0) + 1 }));
       setInspectorSection(undefined);
       setInspectorOpen(true);
+      return;
+    }
+    if (anchor.document.kind === 'repo') {
+      const { path, commit } = anchor.document;
+      openResource({ uri: `repo://${path.split('/').map(encodeURIComponent).join('/')}@${commit}` });
       return;
     }
     setInspectorSection(undefined);
@@ -1190,15 +1197,15 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
     shownEntry.current = linkedEntry;
     transcript.jumpToOrdinal(parsed);
   }, [linkedEntry, transcript, transcriptReady]);
-  // A link to a note on a drive file (`?note=<id>`, the notice that the agent answered it) opens the file there, once each
-  // time the address names it.
+  // A link to a note on a file (`?note=<id>`, the notice that the agent answered it) opens the file there, once each time
+  // the address names it.
   const linkedNote = link?.get('note') ?? null;
   const shownNote = useRef<string | null>(null);
   const workspaceNotes = useContext(WorkspaceNotes)?.notes;
   useEffect(() => {
     if (!linkedNote) { shownNote.current = null; return; }
     const anchor = workspaceNotes?.find((note) => note.noteId === linkedNote)?.anchor;
-    if (shownNote.current === linkedNote || anchor?.document.kind !== 'drive') return;
+    if (shownNote.current === linkedNote || (anchor?.document.kind !== 'drive' && anchor?.document.kind !== 'repo')) return;
     shownNote.current = linkedNote;
     openDocument(anchor);
   }, [linkedNote, workspaceNotes]);

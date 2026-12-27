@@ -206,18 +206,19 @@ export async function addToCommentLookup(tx: Tx, additions: CommentLookupAdditio
 }
 
 /** The lookup's comments on the turns `turnIds` and on every revision of the open documents `documents` (the Goal, the
- * Review Guide, drive docs: only those of the files `drivePaths` names when it is given), and the replies to them, with
- * the comments the replies in those turns answer. */
-export async function commentLookup(harness: Harness, turnIds: readonly string[], documents: readonly OpenDocumentKind[] = [], drivePaths?: readonly string[]): Promise<CommentLookup> {
+ * Review Guide, drive docs, repository files: only those of the files `drivePaths` and `repoPaths` name when they are
+ * given), and the replies to them, with the comments the replies in those turns answer. */
+export async function commentLookup(harness: Harness, turnIds: readonly string[], documents: readonly OpenDocumentKind[] = [], drivePaths?: readonly string[], repoPaths?: readonly string[]): Promise<CommentLookup> {
   const lookup = await harness.snapshot(CommentLookupDoc, BACKGROUND_CONTEXT);
   if (!lookup) return { comments: [], replies: [] };
   const turns = new Set(turnIds);
   const local = new Map(Object.entries(lookup.replies).filter(([row]) => turnIds.some(turn => row.startsWith(`${turn}:`))));
   const answered = new Set([...local.values()].flat());
+  const paths = { drive: drivePaths, repo: repoPaths };
   const comments = Object.entries(lookup.comments).filter(([id, { anchor: { document } }]) => {
     if (answered.has(id)) return true;
     if (document.kind === 'turn') return turns.has(document.turnId);
-    return documents.includes(document.kind) && (document.kind !== 'drive' || drivePaths === undefined || drivePaths.includes(document.path));
+    return documents.includes(document.kind) && (!('path' in document) || paths[document.kind]?.includes(document.path) !== false);
   });
   const ids = new Set(comments.map(([id]) => id));
   return {

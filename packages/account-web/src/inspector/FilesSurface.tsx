@@ -1,4 +1,4 @@
-import { DIFFS_TAG_NAME, FileDiff, getLineAnnotationName, parsePatchFiles, type DiffLineAnnotation, type FileDiffOptions, type SelectedLineRange, type ThemeTypes } from '@pierre/diffs';
+import { DIFFS_TAG_NAME, FileDiff, getLineAnnotationName, parsePatchFiles, type DiffLineAnnotation, type FileDiffMetadata, type FileDiffOptions, type SelectedLineRange, type ThemeTypes } from '@pierre/diffs';
 import { FileTree, useFileTree } from '@pierre/trees/react';
 import type { GitStatusEntry } from '@pierre/trees';
 import { Badge, Button, Select, SelectTrigger, TabsSubtle, TabsSubtleItem, ThinkingIndicator } from '@gitspace/ui';
@@ -21,12 +21,12 @@ interface LineAnnotation { thread: ReviewThreadView | null }
 const NO_THREADS: readonly ReviewThreadView[] = [];
 /** Pierre's gutter slot: pinned to the hovered row's gutter, as its React wrapper places it. */
 const gutterSlotStyle = { position: 'absolute', top: 0, bottom: 0, textAlign: 'center', whiteSpace: 'normal', touchAction: 'none' } satisfies CSSProperties;
-/** Without `onSelectRange` the diff is read-only: no line selection starts a thread. Without `identities` no thread
- * anchors to it. `lineNumbers: false` hides the gutter's numbers, for a patch whose hunks do not know their file lines.
- * `notes`: what stands under lines of the file as it is, by line; `selected`: the lines shown as selected; `onDrawn`:
- * its lines were drawn, first when its colours have loaded, and again whenever they change. */
-export function PierreViewer({ path, identities, patch, threads = NO_THREADS, onSelectThread, onSelectRange, lineNumbers = true, notes, selected = null, onDrawn }: { path: string; identities?: ThreadIdentities; patch: string; threads?: readonly ReviewThreadView[]; onSelectThread?: (thread: ReviewThreadView) => void; onSelectRange?: (selection: ThreadSelection) => void; lineNumbers?: boolean; notes?: ReadonlyMap<number, ReactNode>; selected?: { start: number; end: number } | null; onDrawn?(): void }) {
-  const fileDiff = useMemo(() => parsePatchFiles(patch).flatMap((parsed) => parsed.files)[0] ?? null, [patch]);
+/** `patch`: as text, or already read. Without `onSelectRange` the diff is read-only: no line selection starts a thread.
+ * Without `identities` no thread anchors to it. `lineNumbers: false` hides the gutter's numbers, for a patch whose hunks
+ * do not know their file lines. `notes`: what stands under lines of the file as it is, by line; `selected`: the lines
+ * shown as selected; `onDrawn`: its lines were drawn, first when its colours have loaded, and again whenever they change. */
+export function PierreViewer({ path, identities, patch, threads = NO_THREADS, onSelectThread, onSelectRange, lineNumbers = true, notes, selected = null, onDrawn }: { path: string; identities?: ThreadIdentities; patch: string | FileDiffMetadata; threads?: readonly ReviewThreadView[]; onSelectThread?: (thread: ReviewThreadView) => void; onSelectRange?: (selection: ThreadSelection) => void; lineNumbers?: boolean; notes?: ReadonlyMap<number, ReactNode>; selected?: { start: number; end: number } | null; onDrawn?(): void }) {
+  const fileDiff = useMemo(() => typeof patch === 'string' ? parsePatchFiles(patch).flatMap((parsed) => parsed.files)[0] ?? null : patch, [patch]);
   const container = useRef<HTMLElement>(null);
   const instance = useRef<FileDiff<LineAnnotation> | null>(null);
   const selectLine = (side: 'base' | 'head', startLine: number, endLine: number): void => { if (identities) onSelectRange?.({ path, identity: identities[side], side, startLine, endLine }); };
