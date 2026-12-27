@@ -26,7 +26,7 @@ export async function readOriginHeads(env: Env, project: CloudProjectSummary, wo
  * (`refs/gitspace/origin/heads/<branch>`), and returns that head. No branch moves: Update base does that. */
 export async function holdOriginHead(env: Env, project: CloudProjectSummary): Promise<string> {
   if (project.repositoryReference === null) throw new Error(`Project ${project.name} has no origin`);
-  const access = await originAccess(env, project.repositoryReference);
+  const access = await originAccess(env, project.repositoryReference, project.id);
   return new ArtifactsCodeStore(env.ARTIFACTS).fetchOriginBranch(projectCode(project.id), cloudRemote(access, project.repositoryReference), project.baseBranch, originReadCredentials(access));
 }
 
