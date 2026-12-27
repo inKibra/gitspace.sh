@@ -23,7 +23,7 @@ let github: {
   /** What the installation was granted; a token asking for more is refused. */
   granted: Record<string, string>;
   /** Every token asked for: its repositories and permissions. */
-  minted: Array<{ repositories: string[]; permissions: Record<string, string> }>;
+  minted: Array<{ repository_ids: number[]; permissions: Record<string, string> }>;
   /** Every request a token made that changes something. */
   writes: string[];
   requests: number;
@@ -32,7 +32,7 @@ let github: {
 
 const allows = (granted: Record<string, string>, name: string, level: string) => granted[name] === 'write' || granted[name] === level;
 const forbidden = (path: string) => HttpResponse.json({ data: { [path]: null }, errors: [{ type: 'FORBIDDEN', path: [path], message: 'Resource not accessible by integration' }] });
-const permissionsOf = (request: Request) => z.record(z.string(), z.string()).parse(JSON.parse(atob(request.headers.get('authorization')?.replace(/^Bearer token-/u, '') ?? '')));
+const permissionsOf = (request: { headers: { get(name: string): string | null } }) => z.record(z.string(), z.string()).parse(JSON.parse(atob(request.headers.get('authorization')?.replace(/^Bearer token-/u, '') ?? '')));
 const GraphqlRequestSchema = z.object({ query: z.string(), variables: z.object({ number: z.number().optional(), thread: z.string().optional(), after: z.string().nullish(), owner: z.string().optional(), name: z.string().optional() }) });
 const PAGE = 2;
 
@@ -102,13 +102,13 @@ async function installed() {
       id: 4242, slug: 'gitspace-test', name: 'GitSpace test', html_url: 'https://github.com/apps/gitspace-test',
       owner: { login: 'crumb-co', type: 'Organization' }, client_id: 'Iv1.client', client_secret: 'client-secret', webhook_secret: 'webhook-secret', pem,
     }, { status: 201 })),
-    http.get(`${API}/app/installations/77`, () => HttpResponse.json({ id: 77, account: { login: 'crumb-co', type: 'Organization' }, repository_selection: 'selected', permissions: github.granted, created_at: '2026-12-01T12:00:00Z' })),
-    http.get(`${API}/installation/repositories`, () => HttpResponse.json({ total_count: 1, repositories: [{ full_name: STOREFRONT }] })),
+    http.get(`${API}/app/installations/77`, () => HttpResponse.json({ id: 77, account: { id: 501, login: 'crumb-co', type: 'Organization' }, repository_selection: 'selected', permissions: github.granted, created_at: '2026-12-01T12:00:00Z' })),
+    http.get(`${API}/installation/repositories`, () => HttpResponse.json({ total_count: 1, repositories: [{ id: 7100, full_name: STOREFRONT }] })),
     http.post(`${API}/app/installations/77/access_tokens`, async ({ request }) => {
       const body = await request.text();
       // The first token reads which repositories the installation covers and names nothing.
       if (body === '') return HttpResponse.json({ token: 'token-e30=', expires_at: new Date(Date.now() + 3_600_000).toISOString() }, { status: 201 });
-      const asked = z.object({ repositories: z.array(z.string()), permissions: z.record(z.string(), z.string()) }).parse(JSON.parse(body));
+      const asked = z.object({ repository_ids: z.array(z.number()), permissions: z.record(z.string(), z.string()) }).parse(JSON.parse(body));
       if (Object.entries(asked.permissions).some(([name, level]) => !allows(github.granted, name, level))) return HttpResponse.json({ message: 'The permissions requested are not granted to this installation.' }, { status: 422 });
       github.minted.push(asked);
       return HttpResponse.json({ token: `token-${btoa(JSON.stringify(asked.permissions))}`, expires_at: new Date(Date.now() + 3_600_000).toISOString() }, { status: 201 });
@@ -171,16 +171,16 @@ describe('pull_request_threads', () => {
       more: false,
     });
     expect(await receipts({ op: 'list', number: 7, repository: 'Crumb-Co/Storefront', resolved: true })).toMatchObject({ threads: [{ id: 'PRRT_total' }, { id: 'PRRT_done', resolved: true }, { id: 'PRRT_old' }] });
-    expect(github.minted).toEqual([{ repositories: ['storefront'], permissions: { pull_requests: 'read', metadata: 'read' } }]);
+    expect(github.minted).toEqual([{ repository_ids: [7100], permissions: { pull_requests: 'read', metadata: 'read' } }]);
     expect(github.writes).toEqual([]);
   });
 
   it('replies, resolves, and does both at once, each with the least a token needs, and records who did it', async () => {
     const { storefront, receipts } = await installed();
-    const from = Date.now();
+    const from = new Date().toISOString();
     expect(await receipts({ op: 'reply', number: 7, threadId: 'PRRT_total', text: 'Rounded once, in 4f2a9c1.' })).toEqual({ replyUrl: `https://github.com/${STOREFRONT}/pull/7#discussion_r3000000099`, resolved: false });
     expect(github.threads.PRRT_total).toMatchObject({ resolved: false, comments: [{}, {}, { text: 'Rounded once, in 4f2a9c1.' }] });
-    expect(github.minted).toEqual([{ repositories: ['storefront'], permissions: { pull_requests: 'write', metadata: 'read' } }]);
+    expect(github.minted).toEqual([{ repository_ids: [7100], permissions: { pull_requests: 'write', metadata: 'read' } }]);
 
     expect(await receipts({ op: 'resolve', number: 7, threadId: 'PRRT_total' })).toEqual({ replyUrl: null, resolved: true });
     expect(github.threads.PRRT_total).toMatchObject({ resolved: true, comments: { length: 3 } });
@@ -188,7 +188,7 @@ describe('pull_request_threads', () => {
     const both = await receipts({ op: 'reply', number: 7, threadId: 'PRRT_old', text: 'Once now.', resolve: true });
     expect(both).toEqual({ replyUrl: `https://github.com/${STOREFRONT}/pull/7#discussion_r3000000099`, resolved: true });
     expect(github.threads.PRRT_old).toMatchObject({ resolved: true, comments: [{}, { text: 'Once now.' }] });
-    expect(github.minted.slice(1)).toEqual([{ repositories: ['storefront'], permissions: { pull_requests: 'write', metadata: 'read', contents: 'write' } }]);
+    expect(github.minted.slice(1)).toEqual([{ repository_ids: [7100], permissions: { pull_requests: 'write', metadata: 'read', contents: 'write' } }]);
     // The token stays on the server.
     expect(JSON.stringify(both)).not.toContain('token');
 
