@@ -65,8 +65,9 @@ const RemoteHeadsSchema = z.array(z.object({ branch: z.string().min(1).max(512),
 /** A change to a project's `BaseRewrite`: the fields it sets. */
 const BaseRewritePatchSchema = baseRewriteSchema.omit({ version: true }).partial();
 export type BaseRewritePatch = z.input<typeof BaseRewritePatchSchema>;
-/** Origin-tracking columns on `project`, `workspaces` and `user_projects`; null until the branch is first checked. */
-const REMOTE_COLUMNS: Record<string, string> = { remote_head: 'TEXT', remote_checked_at: 'TEXT', remote_behind: 'INTEGER', remote_copy_from: 'TEXT', remote_held: 'INTEGER' };
+/** Origin-tracking columns on `project`, `workspaces` and `user_projects`; null until the branch is first checked.
+ * `remote_read_here`: `remote.held`. */
+const REMOTE_COLUMNS: Record<string, string> = { remote_head: 'TEXT', remote_checked_at: 'TEXT', remote_behind: 'INTEGER', remote_copy_from: 'TEXT', remote_read_here: 'INTEGER' };
 /** Times the commits of one head of the origin's base branch are fetched, and how long after a failure. */
 const ORIGIN_FETCH_ATTEMPTS = 3, ORIGIN_FETCH_RETRY_MS = 10 * 60_000;
 /** Lifecycles after which a workspace's (or a project's) machine checkouts are no longer needed. */
@@ -83,13 +84,13 @@ interface RemoteColumns {
   remote_checked_at: string | null;
   remote_behind: number | null;
   remote_copy_from: string | null;
-  remote_held: number | null;
+  remote_read_here: number | null;
 }
 
 function remoteState(row: RemoteColumns): RemoteBranchState | null {
   return row.remote_checked_at === null ? null : {
     head: row.remote_head, checkedAt: row.remote_checked_at, behind: row.remote_behind === 1,
-    ...(row.remote_copy_from ? { copyFrom: row.remote_copy_from } : {}), ...(row.remote_held === 1 ? { held: true } : {}),
+    ...(row.remote_copy_from ? { copyFrom: row.remote_copy_from } : {}), ...(row.remote_read_here === 1 ? { held: true } : {}),
   };
 }
 
@@ -1982,7 +1983,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     // An origin check does not revise the project, so of two summaries at one revision the later check wins.
     const laterRemote = 'excluded.revision>user_projects.revision OR excluded.remote_checked_at>=COALESCE(user_projects.remote_checked_at,\'\')';
     this.ctx.storage.sql.exec(
-      `INSERT INTO user_projects(project_id,name,lifecycle,repository_reference,base_branch,revision,archived_at,updated_at,role,source_json,remote_head,remote_checked_at,remote_behind,remote_copy_from,remote_held,repositories_json,base_rewrite_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      `INSERT INTO user_projects(project_id,name,lifecycle,repository_reference,base_branch,revision,archived_at,updated_at,role,source_json,remote_head,remote_checked_at,remote_behind,remote_copy_from,remote_read_here,repositories_json,base_rewrite_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
        ON CONFLICT(project_id) DO UPDATE SET
          name=excluded.name,
          lifecycle=excluded.lifecycle,
@@ -1998,7 +1999,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
          remote_checked_at=CASE WHEN ${laterRemote} THEN excluded.remote_checked_at ELSE user_projects.remote_checked_at END,
          remote_behind=CASE WHEN ${laterRemote} THEN excluded.remote_behind ELSE user_projects.remote_behind END,
          remote_copy_from=CASE WHEN ${laterRemote} THEN excluded.remote_copy_from ELSE user_projects.remote_copy_from END,
-         remote_held=CASE WHEN ${laterRemote} THEN excluded.remote_held ELSE user_projects.remote_held END,
+         remote_read_here=CASE WHEN ${laterRemote} THEN excluded.remote_read_here ELSE user_projects.remote_read_here END,
          base_rewrite_json=CASE WHEN COALESCE(json_extract(excluded.base_rewrite_json,'$.version'),-1)>=COALESCE(json_extract(user_projects.base_rewrite_json,'$.version'),-1) THEN excluded.base_rewrite_json ELSE user_projects.base_rewrite_json END
        WHERE excluded.revision >= user_projects.revision`,
       input.id,
@@ -2479,7 +2480,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     const project = this.getProject(), remote = project?.remote;
     if (!project?.repositoryReference || project.lifecycle === 'deleting' || project.lifecycle === 'archived' || !remote?.head || !remote.behind || remote.held) return null;
     // Noted by a release before this one, it says nothing of the copy yet.
-    if (!remote.copyFrom && this.ctx.storage.sql.exec<{ remote_held: number | null }>('SELECT remote_held FROM project').one().remote_held !== null) return null;
+    if (!remote.copyFrom && this.ctx.storage.sql.exec<{ remote_read_here: number | null }>('SELECT remote_read_here FROM project').one().remote_read_here !== null) return null;
     const last = this.ctx.storage.sql.exec<{ head: string; attempts: number; attempted_at: number }>('SELECT head,attempts,attempted_at FROM origin_fetch WHERE id=1').toArray()[0];
     if (last?.head !== remote.head) return Date.now();
     return last.attempts >= ORIGIN_FETCH_ATTEMPTS ? null : last.attempted_at + ORIGIN_FETCH_RETRY_MS;
@@ -2755,7 +2756,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
       const updated = this.commit('project', null, () => {
         // A branch renamed while histories were read keeps its state cleared.
         for (const { workspace, branch, head, behind } of states) {
-          if (workspace === null) this.ctx.storage.sql.exec('UPDATE project SET remote_head=?,remote_checked_at=?,remote_behind=?,remote_copy_from=?,remote_held=? WHERE base_branch=?', head, checkedAt, Number(behind), copyFrom, Number(held), branch);
+          if (workspace === null) this.ctx.storage.sql.exec('UPDATE project SET remote_head=?,remote_checked_at=?,remote_behind=?,remote_copy_from=?,remote_read_here=? WHERE base_branch=?', head, checkedAt, Number(behind), copyFrom, Number(held), branch);
           else this.ctx.storage.sql.exec('UPDATE workspaces SET remote_head=?,remote_checked_at=?,remote_behind=? WHERE workspace_id=? AND branch=?', head, checkedAt, Number(behind), workspace.id, branch);
           // The copy holds origin's head again: what diverged before is over.
           if (workspace === null && head !== null && !behind && this.requireProject().rewrite?.diverged) this.writeBaseRewrite({ diverged: null });
