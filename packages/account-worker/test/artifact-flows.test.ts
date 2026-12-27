@@ -165,6 +165,21 @@ describe('user artifact flows', () => {
     expect((await readBytes(client.inspector.resources.read({ ...request, url: `drive://workspaces/${siblingId}/private.txt` }))).toString()).toBe('sibling workspace');
   });
 
+  it('shows the newest picture made in a workspace on its card: none that was uploaded, tiny or a thumbnail, and none once deleted', async () => {
+    const { workspaceId, projectId } = await fixture();
+    const artifacts = new InspectorCloudArtifacts(env, env.ACCOUNT_ID, await readInspectorContext(env, env.ACCOUNT_ID, workspaceId, projectId));
+    const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+    const shown = () => runInDurableObject(index, (_instance, state) => state.storage.sql.exec<{ url: string }>("SELECT json_extract(picture_json,'$.url') AS url FROM workspace_pictures WHERE workspace_id=?", workspaceId).toArray()[0]?.url ?? null);
+    const picture = (path: string, size = 5_000) => artifacts.write(`drive://workspace/${path}`, { bytes: new Uint8Array(size).fill(path.length), mediaType: 'image/png' });
+    await picture('shots/first.png');
+    await picture('shots/menu.png');
+    for (const [path, size] of [['uploads/whiteboard.png', 5_000], ['browser/comments/cut.png', 5_000], ['browser/captures/1/thumbnail.png', 5_000], ['shots/dot.png', 178]] as const) await picture(path, size);
+    await artifacts.write('drive://workspace/notes.md', { bytes: new Uint8Array(5_000).fill(97), mediaType: 'text/markdown' });
+    expect(await shown()).toBe('drive://workspace/shots/menu.png');
+    await artifacts.delete(['drive://workspace/shots/menu.png']);
+    expect(await shown()).toBeNull();
+  });
+
   it('reads and lists another workspace’s drive in the project, archived or as of a time, but never writes, shares or reaches another project’s', async () => {
     const { authority, workspaceId, projectId, publish } = await fixture();
     const siblingId = crypto.randomUUID();

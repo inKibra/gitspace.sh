@@ -47,7 +47,7 @@ function account(specs: readonly Spec[], role: ProjectRole = DEFAULT_PROJECT_ROL
   const names: Record<string, string> = { storefront: 'Storefront', ovens: 'Oven Ops' };
   const rows = specs.map((spec): WorkspaceStatusRow => ({
     projectId: spec.project ?? 'storefront', workspaceId: spec.id, status: { ...emptyWorkspaceStatus, primaryColor: spec.color ?? (spec.waiting ? 'orange' : 'blue') },
-    preview: spec.said === undefined ? `${spec.id} is done` : spec.said, waiting: { items: spec.waiting ?? [], more: 0 }, goal: spec.goal ? { title: spec.id, emoji: null, step: null, ...spec.goal } : null, since: ago(spec.since ?? 30), ...spec.holders ? { holders: spec.holders } : {},
+    preview: spec.said === undefined ? `${spec.id} is done` : spec.said, waiting: { items: spec.waiting ?? [], more: 0 }, goal: spec.goal ? { title: spec.id, emoji: null, ready: 0, step: null, ...spec.goal } : null, work: null, picture: null, pulls: [], since: ago(spec.since ?? 30), ...spec.holders ? { holders: spec.holders } : {},
   }));
   const places = specs.filter((spec) => spec.id !== (spec.project ?? 'storefront'));
   const sources: InboxSources = {

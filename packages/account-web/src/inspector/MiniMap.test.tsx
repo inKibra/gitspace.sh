@@ -37,7 +37,7 @@ const snapshotOf = (more: { online?: boolean; status?: 'idle' | 'running' } = {}
   attachments: more.online === undefined ? [] : [{ projectId, workspaceId, attachmentId: 'at-1', machineId, generation: 1, checkout: { kind: 'shared', branch: 'main' }, state: 'ready', capabilities: ['service'], updatedAt: stamp, online: more.online }],
 });
 const inbox = (items: readonly WaitingItem[]): InboxSources => {
-  const row: WorkspaceStatusRow = { projectId, workspaceId, status: emptyWorkspaceStatus, preview: null, waiting: { items: [...items], more: 0 }, goal: null, since: null, holders: ['maya'] };
+  const row: WorkspaceStatusRow = { projectId, workspaceId, status: emptyWorkspaceStatus, preview: null, waiting: { items: [...items], more: 0 }, goal: null, work: null, picture: null, pulls: [], since: null, holders: ['maya'] };
   return { rows: [row], directory: null, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: 'maya', managesStorage: true, sponsors: new Map(), waits: null, reviews: [], needsYou: { items: [], notices: [], settings: [], unread: [] } };
 };
 const setupFailed: WaitingItem = { kind: 'setup-failed', key: 'setup', since: stamp, title: 'Oven sensors', characters: 12, machineId, phase: 'checks', runId: null, lastLine: 'fnm: command not found' };
@@ -202,7 +202,7 @@ it('lists what the Inspector settles and leaves the questions to the conversatio
   const reviewed: InboxSources = { ...asked, reviews: [{ workspaceId, projectId, version: 1, askedBy: { principalId: 'theo', name: 'Theo Lind' }, askedAt: stamp, people: [{ principalId: 'maya', name: 'Maya Park', said: null, toLook: 3, again: false }] }] };
   const goal: NonNullable<InspectorOverview['goal']> = { projectId, spaceId: workspaceId, id: 'goal', revision: 1, title: 'The winter menu', summary: '', phase: 'code', createdAt: stamp, updatedAt: stamp, updatedBy: 'agent',
     requirements: [{ id: 'noon', title: 'Orders close at noon', description: '', required: true, status: 'review', workflowNodeId: null, criterionId: null, evidence: [] }] };
-  const waits = (met: number) => inspectorWaits({ ...reviewed, rows: reviewed.rows.map((row) => ({ ...row, goal: { title: goal.title, emoji: null, met, total: 1, step: null } })) }, place, { ...overview, goal }, Date.parse(stamp)).map(({ text, page, tab }) => [text, page, tab]);
+  const waits = (met: number) => inspectorWaits({ ...reviewed, rows: reviewed.rows.map((row) => ({ ...row, goal: { title: goal.title, emoji: null, met, ready: 0, total: 1, step: null } })) }, place, { ...overview, goal }, Date.parse(stamp)).map(({ text, page, tab }) => [text, page, tab]);
   const both = [['Plan to approve: Winter menu', 'goal', 'goal'], ['Theo asks you to look at 3 files', 'review', 'files']];
   expect(waits(0)).toEqual([...both, ['To accept: Orders close at noon', 'goal', 'goal']]);
   // Somebody accepted it since the page read the goal.

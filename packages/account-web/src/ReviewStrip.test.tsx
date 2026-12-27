@@ -84,7 +84,7 @@ async function show(viewer: string, now: WorkspaceReview, { phase = 'review', wa
   calls.get.mockResolvedValue(ok(now));
   workspaceStatuses.receive({ type: 'status', projectId: 'storefront', workspaceId: 'prices', status: idle, holders: [holder] });
   const sources: InboxSources = {
-    rows: [{ projectId: 'storefront', workspaceId: 'prices', status: { ...idle, sync: { ...idle.sync } }, preview: null, waiting: { items: [], more: 0 }, goal: null, since }], directory: null, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer, managesStorage: false,
+    rows: [{ projectId: 'storefront', workspaceId: 'prices', status: { ...idle, sync: { ...idle.sync } }, preview: null, waiting: { items: [], more: 0 }, goal: null, work: null, picture: null, pulls: [], since }], directory: null, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer, managesStorage: false,
     needsYou: { items: [], notices: [], settings: [], unread: [] }, waits: null, reviews: waits, sponsors: new Map(),
   };
   await act(async () => root.render(<SynchronizationContext.Provider value={owner}><HandleContext.Provider value={handleApi(viewer)}><InboxSourcesContext.Provider value={sources}><TookMessageContext.Provider value={took}><ReviewNavigation.Provider value={look}><WorkspaceNotes.Provider value={{ include } as unknown as WorkspaceNotesValue}><StackToasts>

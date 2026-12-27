@@ -26,7 +26,7 @@ const main = { id: '1', agent: null };
 const hash = (letter: string) => `sha256:${letter.repeat(64)}`;
 
 function row(projectId: string, workspaceId: string, items: WaitingItem[]): WorkspaceStatusRow {
-  return { projectId, workspaceId, status: { ...emptyWorkspaceStatus, primaryColor: 'orange' }, preview: null, waiting: { items, more: 0 }, goal: null, since: null };
+  return { projectId, workspaceId, status: { ...emptyWorkspaceStatus, primaryColor: 'orange' }, preview: null, waiting: { items, more: 0 }, goal: null, work: null, picture: null, pulls: [], since: null };
 }
 /** A row of Settings about nothing in particular; a test names what it is about. */
 const NEED: SettingsNeed = { id: 'need', page: 'my-secrets', item: null, projectIds: null, since: null, title: 'Something waits', text: 'It waits.', note: null, action: { label: 'Open…', does: 'read' }, more: null, ask: null, waitsFor: null, workspace: null };

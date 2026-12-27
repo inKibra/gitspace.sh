@@ -11,7 +11,7 @@ import { AUDIT_EXPORT_MAX_ROWS, auditEntry } from '@gitspace/protocol/audit';
 import { accountLiveKey, liveNoticeMessageSchema, workspaceLiveKey, type LiveKey, type LiveNotice } from '@gitspace/protocol/live-notice';
 import { workspaceStatusMessageSchema } from '@gitspace/protocol/account-directory';
 import { createGitSpaceClient } from '@gitspace/protocol/client';
-import { spaceCheckpointManifestKey, spaceGitCheckpointRef, spaceOmpCheckpointKey, type SpaceCheckpointManifest, type WorkspaceWaiting } from '@gitspace/protocol-workspace';
+import { emptyWorkspaceStatus, spaceCheckpointManifestKey, spaceGitCheckpointRef, spaceOmpCheckpointKey, type SpaceCheckpointManifest, type WorkspaceWaiting } from '@gitspace/protocol-workspace';
 import type { ProviderView, ReleaseArtifact } from '@gitspace/protocol';
 import { SIGNED_CALLERS_REVISION_COMMAND, executionHash, loadEnvironmentBundle, machineProfileHash, serviceIngressContent, type LifecycleRun } from '@gitspace/protocol-environment';
 import { gitspaceContract, projectOriginBranchesContract, rpcErrors, UserSettingsViewCodec, type GitSpaceRpcContext } from '@gitspace/protocol/rpc-contract';
@@ -130,11 +130,11 @@ describe('cloud lifecycle inspection and explicit authorization', () => {
       if (parsed.success) messages.push(parsed.data);
     });
     socket.accept();
-    await vi.waitFor(() => expect(messages).toEqual([{ type: 'statuses', rows: expect.arrayContaining([{ projectId, workspaceId: spaceId, status: idle, preview: null, waiting: none, goal: null, since: expect.any(String) }]) }]));
+    await vi.waitFor(() => expect(messages).toEqual([{ type: 'statuses', rows: expect.arrayContaining([{ projectId, workspaceId: spaceId, status: idle, preview: null, waiting: none, goal: null, work: null, picture: null, pulls: [], since: expect.any(String) }]) }]));
     const working = { ...idle, primaryColor: 'green' as const, agents: { green: 1, blue: 0, orange: 0, red: 0 } };
     await index.setWorkspaceStatus({ projectId, workspaceId: spaceId, status: working, waiting: none, lastReply: null, cursor: 2 });
     await index.setWorkspaceStatus({ projectId, workspaceId: spaceId, status: working, waiting: none, lastReply: null, cursor: 3 });
-    await vi.waitFor(() => expect(messages.slice(1)).toEqual([{ type: 'status', projectId, workspaceId: spaceId, status: working, preview: null, waiting: none, goal: null, since: expect.any(String) }]));
+    await vi.waitFor(() => expect(messages.slice(1)).toEqual([{ type: 'status', projectId, workspaceId: spaceId, status: working, preview: null, waiting: none, goal: null, work: null, picture: null, pulls: [], since: expect.any(String) }]));
     // A turn's end and its last message, sent a moment apart, arrive out of order: the older send is dropped.
     await index.setWorkspaceStatus({ projectId, workspaceId: spaceId, status: idle, preview: 'Done. · Timeline: Deploy', waiting: none, lastReply: 'Done.', lastReplySource: { conversationId: '1', ordinal: 5120, characters: 5 }, cursor: 5 });
     await index.setWorkspaceStatus({ projectId, workspaceId: spaceId, status: working, waiting: none, lastReply: 'Done.', cursor: 4 });
@@ -143,9 +143,9 @@ describe('cloud lifecycle inspection and explicit authorization', () => {
     // A new last message with the status unchanged sends its preview.
     await index.setWorkspaceStatus({ projectId, workspaceId: spaceId, status: idle, preview: 'Rolled back.', waiting: none, lastReply: 'Rolled back.', cursor: 6 });
     await vi.waitFor(() => expect(messages.slice(1)).toEqual([
-      { type: 'status', projectId, workspaceId: spaceId, status: working, preview: null, waiting: none, goal: null, since: expect.any(String) },
-      { type: 'status', projectId, workspaceId: spaceId, status: idle, preview: 'Done. · Timeline: Deploy', waiting: none, goal: null, since: expect.any(String) },
-      { type: 'status', projectId, workspaceId: spaceId, status: idle, preview: 'Rolled back.', waiting: none, goal: null, since: expect.any(String) },
+      { type: 'status', projectId, workspaceId: spaceId, status: working, preview: null, waiting: none, goal: null, work: null, picture: null, pulls: [], since: expect.any(String) },
+      { type: 'status', projectId, workspaceId: spaceId, status: idle, preview: 'Done. · Timeline: Deploy', waiting: none, goal: null, work: null, picture: null, pulls: [], since: expect.any(String) },
+      { type: 'status', projectId, workspaceId: spaceId, status: idle, preview: 'Rolled back.', waiting: none, goal: null, work: null, picture: null, pulls: [], since: expect.any(String) },
     ]));
     socket.close();
   });
@@ -168,6 +168,25 @@ describe('cloud lifecycle inspection and explicit authorization', () => {
     expect((await index.projectWorkspaceStatuses(projectId)).search?.waiting).toEqual({ items: [expect.objectContaining({ kind: 'approval', title: 'Approve the plan?', characters: 17 })], more: 0 });
   });
 
+  it('keeps what a workspace’s work came to and its newest picture in its row, and none of it for one that never said', async () => {
+    const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID), projectId = `project-${crypto.randomUUID()}`, workspaceId = `rye-${crypto.randomUUID()}`;
+    const status = { ...emptyWorkspaceStatus, primaryColor: 'blue' as const }, waiting = { items: [], more: 0 };
+    const row = () => runInDurableObject(index, (_instance, state) => state.storage.sql.exec<{ work_json: string | null }>('SELECT work_json FROM workspace_statuses WHERE workspace_id=?', workspaceId).one().work_json);
+    const picture = { url: 'drive://workspace/shots/rye.png', hash: `sha256:${'a'.repeat(64)}`, size: 20_000, at: '2026-12-01T09:00:00.000Z' };
+    const shown = () => runInDurableObject(index, async (_instance, state) => state.storage.sql.exec<{ url: string }>("SELECT json_extract(picture_json,'$.url') AS url FROM workspace_pictures WHERE workspace_id=?", workspaceId).toArray().map(({ url }) => url));
+    await index.setWorkspaceStatus({ projectId, workspaceId, status, waiting, lastReply: null, cursor: 1 });
+    expect(await row()).toBe('null');
+    const work = { outcome: 'Rye bread can be ordered by phone.', repliedAt: '2026-12-01T09:01:00.000Z', todo: { done: 7, total: 8, running: null, more: 0, next: 'Label' } };
+    await index.setWorkspaceStatus({ projectId, workspaceId, status, waiting, work, lastReply: null, cursor: 2 });
+    expect(JSON.parse(await row() ?? '')).toEqual(work);
+    await index.setWorkspacePicture({ projectId, workspaceId, picture });
+    // Another file's deletion leaves the picture; its own takes it from the card.
+    await index.dropWorkspacePicture({ workspaceId, urls: ['drive://workspace/notes.md'] });
+    expect(await shown()).toEqual([picture.url]);
+    await index.dropWorkspacePicture({ workspaceId, urls: [picture.url] });
+    expect(await shown()).toEqual([]);
+  });
+
   it('gives a workspace with a goal its goal and plan step in its row, and one without a goal none', async () => {
     const fixture = await account();
     const { projectId, spaceId } = await inspectorWorkspace(fixture.userId);
@@ -179,7 +198,7 @@ describe('cloud lifecycle inspection and explicit authorization', () => {
     const requirement = { description: '', required: true, workflowNodeId: null, criterionId: null, evidence: [] };
     await env.SPACE_CONTEXT.getByName(spaceContextName(env, fixture.userId, projectId, spaceId)).putGoal({ projectId, spaceId, expectedRevision: 0, goal: {
       id: 'stamps', title: '🥐 Loyalty stamps on the receipt', summary: '', phase: 'code', updatedBy: 'agent',
-      requirements: [{ ...requirement, id: 'earn', title: 'A paid order earns a stamp', status: 'accepted' }, { ...requirement, id: 'refund', title: 'A refund takes it back', status: 'missing' }],
+      requirements: [{ ...requirement, id: 'earn', title: 'A paid order earns a stamp', status: 'accepted' }, { ...requirement, id: 'refund', title: 'A refund takes it back', status: 'missing' }, { ...requirement, id: 'print', title: 'The receipt shows the stamps', status: 'review' }],
     } });
     const path = '/v1/directory/events';
     const goals = async () => {
@@ -196,7 +215,7 @@ describe('cloud lifecycle inspection and explicit authorization', () => {
       socket.close();
       return read;
     };
-    await vi.waitFor(async () => expect((await goals()).get(spaceId)).toEqual({ title: 'Loyalty stamps on the receipt', emoji: '🥐', met: 1, total: 2, step: { index: 2, count: 3, title: 'Print the stamp on the receipt' } }));
+    await vi.waitFor(async () => expect((await goals()).get(spaceId)).toEqual({ title: 'Loyalty stamps on the receipt', emoji: '🥐', met: 1, ready: 1, total: 3, step: { index: 2, count: 3, title: 'Print the stamp on the receipt' } }));
     expect((await goals()).get(projectId)).toBeNull();
   });
 

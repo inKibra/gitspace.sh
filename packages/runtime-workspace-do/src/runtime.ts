@@ -14,7 +14,7 @@ import { AttachmentStore, isAttachmentOnline, isAttachmentReady, type Attachment
 import { applyInferenceThinking, createSessionControls, SessionControlsDoc, type SessionControlServices } from '@gitspace/runtime-core/session-controls';
 import type { PendingAskAnswer, RuntimeSessionCommand, RuntimeSessionResult } from '@gitspace/protocol-runtime/session-controls';
 import { filesLeftOnMachines, filesLeftText, RuntimeSnapshotCommitInputSchema, type RuntimeBrowsersDocument, type RuntimeProcessExitedInput, type RuntimeSecureInputAnswer, type RuntimeSnapshotCommitInput, type RuntimeSnapshotCommitResult } from '@gitspace/protocol-runtime';
-import { createAutomationRequests, PlanDoc, UNANSWERED_INPUT, type RuntimeAutomationInput, type RuntimeRequestStatus } from '@gitspace/runtime-core';
+import { createAutomationRequests, PlanDoc, TodosDoc, UNANSWERED_INPUT, type RuntimeAutomationInput, type RuntimeRequestStatus } from '@gitspace/runtime-core';
 import type { JsonValue } from '@earendil-works/chord/json';
 import { createSessionHistory } from './session-history.js';
 import { boundSnapshotMessages, createReplicaStore, replicaEvents } from './replica-store.js';
@@ -38,7 +38,7 @@ import { measureEntries, measureTables, openWakeRecord, type WakeRecord } from '
 import { linkImportedDrives, stubCodemodeChildren } from './entry-migrations.js';
 import { isolateRuntimes, openIsolateRuntime, type IsolateRuntime } from './isolate-runtimes.js';
 import { createStoredRetry } from './stored-retry.js';
-import { agentActivity, agentCounts, conversationStatus, workspacePlanStep, workspaceStatusSummary, workspaceWaiting } from './workspace-status.js';
+import { agentActivity, agentCounts, conversationStatus, workspacePlanStep, workspaceStatusSummary, workspaceTodo, workspaceWaiting } from './workspace-status.js';
 import { createToolResultStore, type WorkspaceToolResults } from './tool-results.js';
 import { createMessageDecisions, type SentDecisions } from './message-decisions.js';
 export type { SentDecisions } from './message-decisions.js';
@@ -648,7 +648,7 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
     }
     const rootId = String(runtime.root.id);
     const root = conversationViews.get(rootId);
-    const [agent, controls, plan] = await Promise.all([runtime.root.agent(BACKGROUND_CONTEXT), harness.snapshot(SessionControlsDoc, runtime.root.id, BACKGROUND_CONTEXT), harness.snapshot(PlanDoc, runtime.root.id, BACKGROUND_CONTEXT)]);
+    const [agent, controls, plan, todos] = await Promise.all([runtime.root.agent(BACKGROUND_CONTEXT), harness.snapshot(SessionControlsDoc, runtime.root.id, BACKGROUND_CONTEXT), harness.snapshot(PlanDoc, runtime.root.id, BACKGROUND_CONTEXT), harness.snapshot(TodosDoc, runtime.root.id, BACKGROUND_CONTEXT)]);
     const waiting = workspaceWaiting({
       rootId, agents: new Map(views.flatMap((view): [string, string][] => view.id === rootId ? [] : [[view.id, view.title]])), questions: questions?.items ?? [],
       automationOf: options.automationOf,
@@ -660,7 +660,7 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
     const [replyEntry, replyIndex] = replied?.id.split(':').map(Number) ?? [];
     options.published?.(publishedSnapshot, {
       summary: status.summary, phase: workspace?.phase ?? null,
-      waiting, planStep: workspacePlanStep(plan),
+      waiting, planStep: workspacePlanStep(plan), todo: workspaceTodo(todos?.items ?? []), repliedAt: replied?.createdAt ?? null,
       failure: root?.failure ?? null,
       lastReply: reply ? reply.slice(0, 280) : null,
       lastReplySource: reply && replyEntry !== undefined && replyIndex !== undefined ? { conversationId: rootId, ordinal: replyEntry * 1024 + replyIndex, characters: reply.length } : null,

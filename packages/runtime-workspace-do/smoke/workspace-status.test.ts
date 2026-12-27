@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { RuntimeSnapshotSchema, RuntimeWorkspaceStatusSchema, type RuntimeWorkspaceStatus } from '@gitspace/protocol-runtime';
-import { agentActivity, agentCounts, conversationStatus, workspacePlanStep, workspaceStatusSummary, workspaceWaiting, type LiveAgents } from '../src/workspace-status.js';
+import { agentActivity, agentCounts, conversationStatus, workspacePlanStep, workspaceStatusSummary, workspaceTodo, workspaceWaiting, type LiveAgents } from '../src/workspace-status.js';
 
 const noMachines: Pick<RuntimeWorkspaceStatus, 'cloud' | 'machines'> = { cloud: { version: null, conflicts: [] }, machines: [] };
 const main = { id: 'main', parentId: null, failure: null };
@@ -114,4 +114,11 @@ test('the plan step is the active step of the plan in effect; none without an ap
   expect(workspacePlanStep({ status: 'proposed', steps: [step('x', 'pending')], approved: { steps: [step('a', 'completed'), step('b', 'pending')] } })).toEqual({ index: 2, count: 2, title: 'Step b' });
   expect(workspacePlanStep({ status: 'proposed', steps: [step('x', 'pending')], approved: null })).toBeNull();
   expect(workspacePlanStep(undefined)).toBeNull();
+});
+
+test('a to-do list says how much is done, what runs and what comes next', () => {
+  const item = (text: string, status: 'pending' | 'active' | 'completed') => ({ id: text, text, status });
+  expect(workspaceTodo([])).toBeNull();
+  expect(workspaceTodo([item('Bake', 'completed'), item('Slice  the\nrye', 'active'), item('Pack', 'active'), item('Label', 'pending')])).toEqual({ done: 1, total: 4, running: 'Slice the rye', more: 1, next: 'Label' });
+  expect(workspaceTodo([item('Bake', 'completed')])).toEqual({ done: 1, total: 1, running: null, more: 0, next: null });
 });

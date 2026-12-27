@@ -149,7 +149,7 @@ it('populates every project and holder independently of the selected pane', asyn
 it('shows a cloud workspace by its status row, without its stale legacy placement or any machine', async () => {
   const scene = fixture();
   scene.cloud.add('a-work');
-  const goal = { title: 'Hold a pickup slot while the customer pays', emoji: null, met: 3, total: 5, step: { index: 2, count: 4, title: 'Redis-backed hold' } };
+  const goal = { title: 'Hold a pickup slot while the customer pays', emoji: null, met: 3, ready: 1, total: 5, step: { index: 2, count: 4, title: 'Redis-backed hold' } };
   const waitingItem = { kind: 'ask' as const, key: 'q-1', since: '2026-11-23T08:00:00.000Z', title: 'Which hold length?', characters: 18, conversation: { id: 'main', agent: null }, choices: [] };
   statuses.receive({ type: 'statuses', rows: [{ projectId: 'a', workspaceId: 'a-work', status: waiting, preview: 'The migration failed. · Timeline: Deploy', goal, since: '2026-11-23T09:00:00.000Z', waiting: { items: [waitingItem], more: 0 }, holders: ['principal-rina'] }] });
   await act(async () => { root.render(<Probe scene={scene} />); });
