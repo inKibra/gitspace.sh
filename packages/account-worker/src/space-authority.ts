@@ -1767,7 +1767,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
         if (outcome.status !== 'ok') throw new Error('Automation proposal could not be approved (it may have been superseded)');
         replyText = `Codemode automation "${payload.data.name}" approved and switched on by ${personName}.${note ? ` Note: ${note}` : ''}`;
       } else {
-        await automations.delete({ projectId: payload.data.projectId, automationId: payload.data.automationId });
+        await automations.decline({ projectId: payload.data.projectId, automationId: payload.data.automationId });
         replyText = note
           ? `Changes requested on codemode automation "${payload.data.name}" by ${personName}: ${note}`
           : `Codemode automation "${payload.data.name}" proposal was declined by ${personName}.`;

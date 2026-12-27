@@ -715,6 +715,9 @@ export const AutomationViewCodec = wire.object({
   isDefault: wire.boolean,
   /** Set while it waits for a person; a proposed automation never runs. */
   proposal: wire.nullable(AutomationProposalCodec),
+  /** On a proposed change to an approved automation: that automation, which goes on as it is until this is approved.
+   * Absent on every other, and from a worker on a release before it. */
+  changes: wire.optional(wire.object({ automationId: wire.string, name: wire.string })),
   nextRunAt: wire.nullable(wire.date),
   lastRun: wire.nullable(wire.object({ at: wire.date, state: AutomationRunStateCodec })),
   createdAt: wire.date,
