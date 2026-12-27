@@ -50,6 +50,11 @@ export type SandboxSetting = 'on' | 'required' | 'off';
  * folders. The private file view covers the first alone; the second makes Landlock unusable. */
 const PARTIAL_LANDLOCK = 3;
 const USABLE_LANDLOCK = 2;
+/** Whether a boundary also applies Landlock's rules. Under them the kernel refuses every mount, and programs that make a
+ * sandbox of their own (`bwrap`, `unshare`) need some. A private file view keeps the rest out without them, in a view a
+ * program makes inside it too. Commands that are root keep them: root could write the kernel's settings through a /proc
+ * it mounted. */
+const appliesLandlock = (measured: SandboxMeasurement): boolean => measured.landlock >= USABLE_LANDLOCK && (!measured.namespaces || process.getuid?.() === 0);
 
 export function sandboxLevel(measured: SandboxMeasurement): SandboxLevel {
   if (measured.seatbelt) return measured.gaps ? 'partial' : 'full';
@@ -615,7 +620,7 @@ export class CommandSandbox {
     const { measured } = this.options;
     const policy = measured.seatbelt ? seatbeltProfile(grants, { listen: options.listen, home: await realpath(homedir()) }) : [
       `namespaces\t${measured.namespaces ? 1 : 0}`,
-      `landlock\t${measured.landlock >= USABLE_LANDLOCK ? 1 : 0}`,
+      `landlock\t${appliesLandlock(measured) ? 1 : 0}`,
       'sockets\t1',
       `scratch\t${this.gitScratch()}`,
       ...lines,

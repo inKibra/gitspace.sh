@@ -124,7 +124,9 @@ Owners and Admins choose **on**, **required** or **off** for a machine in **Sett
 - **required**: commands run only where the computer applies the whole sandbox. Choose it for a team machine whose projects must never share a computer without it.
 - **off**: no sandbox.
 
-On Linux the sandbox uses user, mount and PID namespaces with Landlock, and on macOS Seatbelt.
+On Linux the sandbox uses user, mount and PID namespaces, with Landlock where the computer allows no namespaces or commands run as `root`. On macOS it uses Seatbelt.
+
+On a machine that says **Full**, programs that set up a sandbox of their own, such as `bwrap` or `unshare`, work in a workspace, and theirs reaches no more than the workspace does. In a cloud machine, whose commands are `root`, they don't.
 
 **On a Mac the sandbox is off until somebody turns it on.** Nobody has tried it on one yet, so commands on a Mac can use every project and login on the computer, as before. On a team Mac the list warns about that, since other people's work runs there; on your own it doesn't. When an Owner or Admin turns it on, GitSpace tries the whole sandbox first and applies it only if it holds; the panel says which. Tools such as `aws` then start [signed out](#signing-in-to-tools). `gitspace machine check-sandbox` tries it on that Mac without turning it on.
 
@@ -193,7 +195,7 @@ After that `docker`, `docker compose` and `docker build` work in every workspace
 - **Within a project nothing is kept apart.** Whoever works in one workspace of a project can open its other workspaces' checkouts on that machine through a container.
 - **Published ports** open on the computer's `127.0.0.1` alone, not on its network. When another program has the port, the container doesn't start and says so. Ports below 1024 stay an administrator's.
 - **A container can't reach a dev server outside containers by `host.docker.internal`.** Run both in containers, or publish the container's port and connect to that.
-- **Folders**: only a checkout can be mounted. A folder elsewhere fails with `read-only file system`, a workspace's own temporary folder included.
+- **Folders**: only a checkout can be mounted. A folder elsewhere fails with `read-only file system`. One in `/tmp`, the workspace's own temporary folder, is mounted empty, without an error.
 - **Files a container makes** as a user other than `root` belong to that user: a workspace's own commands can't change them. `docker run --rm -v "$PWD:/w" alpine chown -R root /w` gives them back.
 - **Limits on memory and CPU** (`--memory`, `--cpus`) have no effect.
 

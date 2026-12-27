@@ -10,7 +10,7 @@ import { createGitIntermediateCheckpoint } from '../src/git-checkpoint.js';
 import { applicable, boundaries, boundaryFixture, removeBoundaryFixtures } from './boundary-fixture.js';
 
 describe.skipIf(!applicable).each(boundaries)('%s boundary: what is shared', (name, applied) => {
-  const { root, state, storefront, sandbox, bash, open, close } = boundaryFixture(`${name} shared`, applied);
+  const { root, state, storefront, secret, sandbox, bash, open, close } = boundaryFixture(`${name} shared`, applied);
   beforeAll(open);
   afterAll(close);
 
@@ -37,7 +37,7 @@ except Exception as error: print('refused:', error)" ${path}`;
       // A view of its own, where it can make one: the folder at a place it may write, over a socket file of its own.
       const mounted = await bash(`mkdir -p ~/m/daemon-socket; python3 -c "import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])" ~/m/daemon-socket/socket
 unshare -Urm sh -c 'mount --rbind ${common} ~/m && echo shown && ${connect('~/m/daemon-socket/socket').replaceAll("'", "'\\''")}'; rm -r ~/m`);
-      if (applied.landlock) expect(mounted).not.toContain('shown');
+      expect(mounted.includes('shown')).toBe(applied.namespaces && process.getuid?.() !== 0);
       expect(mounted).not.toContain('reached the daemon');
       // GitSpace's own git is held by a boundary of its own.
       await bash(`printf '#!/bin/sh\\n%s > "%s/told" 2>&1\\ncat\\n' ${JSON.stringify(connect(path)).replaceAll('$', '\\$')} "$TMPDIR" > "$TMPDIR/f.sh"; chmod +x "$TMPDIR/f.sh"; git config filter.x.clean "$TMPDIR/f.sh"; echo '*.dat filter=x' > .gitattributes; echo rye > f.dat`);
@@ -46,6 +46,29 @@ unshare -Urm sh -c 'mount --rbind ${common} ~/m && echo shown && ${connect('~/m/
       expect(told).toContain('refused:');
       expect(told).not.toContain('reached the daemon');
     } finally { daemon.close(); configureCommandSandbox(sandbox); }
+  }, 30_000);
+
+  // A command that is root may mount nothing; neither may one without a private file view.
+  test.skipIf(!applied.namespaces || process.getuid?.() === 0)('a program can make a sandbox of its own, which reaches nothing more', async () => {
+    await writeFile(join(storefront.rootPath, 'inside.sh'), `
+taken=0; for place in $(awk '{print $5}' /proc/self/mountinfo | tac); do umount "$place" 2>/dev/null && taken=$((taken+1)); umount -l "$place" 2>/dev/null && taken=$((taken+1)); done; echo "taken off: $taken"
+opened=0; for place in $(awk '$6 ~ /^ro/ {print $5}' /proc/self/mountinfo); do mount -o remount,rw,bind "$place" 2>/dev/null && opened=$((opened+1)); done; echo "made writable: $opened"
+mkdir -p ~/own ~/upper ~/work
+mount -t tmpfs none ~/own && echo 'its own folder' && umount ~/own
+for folder in / /home /usr ${root} ${storefront.rootPath}; do
+  mount -t overlay none -o lowerdir=$folder,upperdir=$HOME/upper,workdir=$HOME/work ~/own 2>/dev/null && { cat ~/own${secret} ~/own${secret.slice(root.length)}; umount ~/own; }
+  mount --bind $folder ~/own 2>/dev/null && { cat ~/own${secret} ~/own${secret.slice(root.length)}; umount ~/own; }
+done 2>/dev/null
+cat ${secret}
+mv .git .git-moved && echo 'moved .git'
+chmod -R u+rwx ~/work; rm -rf ~/own ~/upper ~/work
+`);
+    for (const kinds of ['-Urm', '-Urmpf']) {
+      const inside = await bash(`unshare ${kinds} --propagation unchanged sh inside.sh`);
+      expect(inside).toContain('taken off: 0\nmade writable: 0\nits own folder\n');
+      expect(inside).not.toContain('prices of ledger');
+      expect(inside).not.toContain('moved .git');
+    }
   }, 30_000);
 
   test('connects to its own sockets: in its checkout, home and temporary folder', async () => {

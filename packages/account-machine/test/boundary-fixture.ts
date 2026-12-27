@@ -1,6 +1,6 @@
 // Two workspaces of two projects on one machine, with its command sandbox as the machine sets it up, for tests that try
-// to leave one of them. Each boundary this computer can apply is tried: the whole one, Landlock without namespaces (as
-// where the system blocks them), and namespaces without Landlock.
+// to leave one of them. Each boundary this computer can apply is tried: the whole one, and Landlock without namespaces
+// (as where the system blocks them).
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -21,7 +21,6 @@ export const measured: SandboxMeasurement = linux ? await measureCommandSandbox(
 const states: [string, 'full' | 'partial', SandboxMeasurement][] = [
   ['full', 'full', measured],
   ['partial', 'partial', { ...measured, namespaces: false }],
-  ['full without Landlock', 'full', { ...measured, landlock: 0 }],
 ];
 /** Those this computer can apply as this process runs. The others are left out, never tried with nothing around the
  * commands. */
