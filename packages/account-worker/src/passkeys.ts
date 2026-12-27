@@ -4,9 +4,11 @@ import {
   credentialProtocolBase64,
   decodeBase64Url,
   decodeStepUpProof,
+  delegationDepth,
   deviceHasCapability,
   deviceInvitePayload,
   encodeBase64Url,
+  MAX_DELEGATION_DEPTH,
   parseAuthenticatorData,
   passkeyChallengePayload,
   passkeyChallengeSchema,
@@ -169,6 +171,16 @@ export class PasskeyVault {
     return last;
   }
 
+  /** Records the passkey somebody joined the team with, whose registration another person's browser signed and the caller
+   * checked (`GitHubJoinVault.admit`), as `principalId`'s. Runs in the caller's transaction. */
+  add(input: { registration: SignedPasskeyRegistration; signCount: number; principalId: string }): CredentialVaultResult<null> {
+    const { credentialId, label } = input.registration.registration;
+    if (this.passkey(credentialId)) return refuse('PASSKEY_EXISTS', 'This passkey is already registered');
+    this.host.storage.sql.exec('INSERT INTO passkeys(credential_id, registration_json, sign_count, last_used_at, revoked_at, principal_id) VALUES (?, ?, ?, NULL, NULL, ?)', credentialId, JSON.stringify(input.registration), input.signCount, input.principalId);
+    this.host.audit({ actor: input.principalId, action: 'passkey.enroll', subject: input.principalId, detail: { credentialId, label } });
+    return { status: 'ok', value: null };
+  }
+
   private registration(row: PasskeyRow): SignedPasskeyRegistration {
     return signedPasskeyRegistrationSchema.parse(JSON.parse(row.registration_json));
   }
@@ -215,13 +227,18 @@ export class PasskeyVault {
    * A ceremony challenge for `deviceId`, acting as `principalId`: `passkey.register` for a new passkey's `create()`,
    * any other purpose for a step-up. Only the principal's own passkeys are offered or excluded, and the WebAuthn user
    * handle is the principal ID (the account ID for the owner). `required: false` when the principal has no active
-   * passkey and the purpose may bootstrap one.
+   * passkey and the purpose may bootstrap one. A browser whose passkey could sign in no other (`MAX_DELEGATION_DEPTH`)
+   * gets none for a registration, so its authenticator makes no passkey that never works.
    */
   private async challenge(userId: string, deviceId: string, principalId: string, request: { purpose: PasskeyChallenge['purpose']; targets: string[] }, accountName: string): Promise<CredentialVaultResult<PasskeyChallengeView>> {
     const register = request.purpose === 'passkey.register';
     const device = this.host.currentDevice(deviceId);
     if (register && (request.targets.length > 0 || !device?.canDelegate || !deviceHasCapability(device, 'devices.manage'))) {
       return refuse('RPC_FORBIDDEN', 'Only a browser with full account access may enroll a passkey');
+    }
+    const grant = register ? this.host.deviceGrant(deviceId) : null;
+    if (grant && delegationDepth(grant, (id) => this.host.deviceGrant(id)) + 1 > MAX_DELEGATION_DEPTH) {
+      return refuse('SIGN_IN_LINE_FULL', `This browser is the last of ${MAX_DELEGATION_DEPTH} signed in one from another, so a passkey added here could never sign in. Add it in a browser you signed in earlier, or sign in again with an older passkey or the recovery key and add it there`);
     }
     const rows = this.principalPasskeys(userId, principalId);
     const active = rows.filter((row) => row.revoked_at === null);

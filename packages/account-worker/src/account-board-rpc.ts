@@ -9,10 +9,10 @@ import type { DeviceScope, GitSpaceRpcContext } from '@gitspace/protocol';
 import { WORKSPACE_PREVIEW_MAX } from '@gitspace/protocol/account-directory';
 import { BOARD_WATCH_WORKSPACES_MAX, WAIT_CALL_SECONDS } from '@gitspace/protocol/board-watch';
 import { botSponsors } from '@gitspace/protocol/bots';
-import { boardContract, waitForContract, type Board, type BoardWorkspace } from '@gitspace/protocol/rpc-contract';
+import { boardContract, waitForContract, type Board, type BoardWorkspace, type PersonView } from '@gitspace/protocol/rpc-contract';
 import { WORKSPACE_STATE_TEXT, type BoardPullRequest, type BoardState } from '@gitspace/protocol-runtime/workspace-board';
 import { accountObject } from './account-objects.js';
-import { boardEntries, boardProjects, line, NAME_CHARACTERS, TITLE_CHARACTERS, waitingOn, workspaceUrl } from './board-rows.js';
+import { boardEntries, boardProjects, line, NAME_CHARACTERS, TITLE_CHARACTERS, waitingOn, workspaceUrl, type BoardEntry, type ShownDirectory } from './board-rows.js';
 import type { ProjectViewer } from './project-authority.js';
 import { acrossRelease } from './release-worker.js';
 import { projectPullRequests } from './workspace-board.js';
@@ -36,6 +36,37 @@ function pullRequests(pulls: readonly BoardPullRequest[]): Pick<BoardWorkspace, 
   return { pullRequests: pulls.toSorted((left, right) => done(left) - done(right)).slice(0, ROW_PULL_REQUESTS), ...(more > 0 ? { morePullRequests: more } : {}) };
 }
 
+/** `entries` as rows, each text cut, with their pull requests. */
+export async function boardWorkspaces(env: Env, { directory }: ShownDirectory, people: readonly PersonView[], entries: readonly BoardEntry[]): Promise<BoardWorkspace[]> {
+  const names = new Map(people.map((person) => [person.principalId, person.displayName ?? person.email ?? person.principalId]));
+  const links = new Map<string, Map<string, BoardPullRequest[]>>();
+  await Promise.all([...new Set(entries.map(({ workspace }) => workspace.projectId))].map(async (projectId) => {
+    // A project whose links cannot be read leaves them out of its rows.
+    try { links.set(projectId, await projectPullRequests(env, projectId)); }
+    catch (error) { console.warn(JSON.stringify({ event: 'board_pull_requests_unread', projectId, error: error instanceof Error ? error.message : String(error) })); }
+  }));
+  const workspaceNames = new Map(directory.workspaces.map((workspace) => [workspace.id, workspace.name]));
+  return entries.map(({ workspace, row, waiting, state, since, needsYou }): BoardWorkspace => {
+    const waits = waitingOn(state, waiting);
+    const holders = (row?.holders ?? []).map((principalId) => line(names.get(principalId) ?? principalId, NAME_CHARACTERS));
+    const step = row?.goal?.step;
+    const parent = workspace.relations?.stackedOn;
+    const linked = links.get(workspace.projectId);
+    return {
+      projectId: workspace.projectId, workspaceId: workspace.id, name: line(workspace.name, NAME_CHARACTERS), phase: workspace.phase ?? null,
+      ...(workspace.lifecycle === 'active' ? {} : { lifecycle: workspace.lifecycle }),
+      state, stateText: WORKSPACE_STATE_TEXT[state], needsYou, ...(waits ? { waitingOn: waits } : {}), since,
+      heldBy: holders.length > ROW_HOLDERS ? [...holders.slice(0, ROW_HOLDERS - 1), `and ${holders.length - ROW_HOLDERS + 1} more`] : holders,
+      ...(row?.goal ? { goal: line(row.goal.title, TITLE_CHARACTERS), ...(row.goal.total > 0 ? { requirements: { met: row.goal.met, total: row.goal.total } } : {}) } : {}), ...(step ? { step } : {}),
+      // `messagePreview` ends a cut message with "…" at its limit.
+      ...(row?.preview ? { lastMessage: { text: row.preview, ...(row.preview.length >= WORKSPACE_PREVIEW_MAX - 1 && row.preview.endsWith('…') ? { cutTo: row.preview.length - 1 } : {}) } } : {}),
+      ...(parent ? { stackedOn: { workspaceId: parent, name: line(workspaceNames.get(parent) ?? parent, NAME_CHARACTERS) } } : {}),
+      ...(linked ? pullRequests(linked.get(workspace.id) ?? []) : {}),
+      url: workspaceUrl(env, workspace.projectId, workspace.id),
+    };
+  });
+}
+
 /** The board `viewer` sees through a device of `scope`; null when `projectId` is not a project they see there. */
 export async function readBoard(env: Env, viewer: ProjectViewer, scope: DeviceScope, input: { projectId?: string; offset?: number }): Promise<Board | null> {
   const [shown, people] = await Promise.all([
@@ -46,7 +77,6 @@ export async function readBoard(env: Env, viewer: ProjectViewer, scope: DeviceSc
   const covered = boardProjects(directory, scope, input.projectId);
   if (input.projectId !== undefined && covered.length === 0) return null;
   const projects = new Map(covered.map((project) => [project.id, { project, open: 0, archived: 0 }]));
-  const names = new Map(people.map((person) => [person.principalId, person.displayName ?? person.email ?? person.principalId]));
   const totals: Record<BoardState, number> = { working: 0, person_turn: 0, question: 0, approval: 0, conflict: 0, failed: 0, not_started: 0 };
   for (const workspace of directory.workspaces) {
     const listed = projects.get(workspace.projectId);
@@ -60,33 +90,7 @@ export async function readBoard(env: Env, viewer: ProjectViewer, scope: DeviceSc
   }
   entries.sort((left, right) => Number(right.needsYou) - Number(left.needsYou) || (right.since ?? '').localeCompare(left.since ?? ''));
   const offset = input.offset ?? 0;
-  const candidates = entries.slice(offset, offset + PAGE_WORKSPACES);
-  const links = new Map<string, Map<string, BoardPullRequest[]>>();
-  await Promise.all([...new Set(candidates.map(({ workspace }) => workspace.projectId))].map(async (projectId) => {
-    // A project whose links cannot be read leaves them out of its rows.
-    try { links.set(projectId, await projectPullRequests(env, projectId)); }
-    catch (error) { console.warn(JSON.stringify({ event: 'board_pull_requests_unread', projectId, error: error instanceof Error ? error.message : String(error) })); }
-  }));
-  const workspaceNames = new Map(directory.workspaces.map((workspace) => [workspace.id, workspace.name]));
-  const rowed = candidates.map(({ workspace, row, waiting, state, since, needsYou }): BoardWorkspace => {
-    const waits = waitingOn(state, waiting);
-    const holders = (row?.holders ?? []).map((principalId) => line(names.get(principalId) ?? principalId, NAME_CHARACTERS));
-    const step = row?.goal?.step;
-    const parent = workspace.relations?.stackedOn;
-    const linked = links.get(workspace.projectId);
-    return {
-      projectId: workspace.projectId, workspaceId: workspace.id, name: line(workspace.name, NAME_CHARACTERS), phase: workspace.phase ?? null,
-      ...(workspace.lifecycle === 'active' ? {} : { lifecycle: workspace.lifecycle }),
-      state, stateText: WORKSPACE_STATE_TEXT[state], needsYou, ...(waits ? { waitingOn: waits } : {}), since,
-      heldBy: holders.length > ROW_HOLDERS ? [...holders.slice(0, ROW_HOLDERS - 1), `and ${holders.length - ROW_HOLDERS + 1} more`] : holders,
-      ...(row?.goal ? { goal: line(row.goal.title, TITLE_CHARACTERS) } : {}), ...(step ? { step } : {}),
-      // `messagePreview` ends a cut message with "…" at its limit.
-      ...(row?.preview ? { lastMessage: { text: row.preview, ...(row.preview.length >= WORKSPACE_PREVIEW_MAX - 1 && row.preview.endsWith('…') ? { cutTo: row.preview.length - 1 } : {}) } } : {}),
-      ...(parent ? { stackedOn: { workspaceId: parent, name: line(workspaceNames.get(parent) ?? parent, NAME_CHARACTERS) } } : {}),
-      ...(linked ? pullRequests(linked.get(workspace.id) ?? []) : {}),
-      url: workspaceUrl(env, workspace.projectId, workspace.id),
-    };
-  });
+  const rowed = await boardWorkspaces(env, shown, people, entries.slice(offset, offset + PAGE_WORKSPACES));
   const listed = [...projects.values()].sort((left, right) => right.open - left.open);
   const summary = {
     asOf: new Date(now).toISOString(), open: entries.length, needsYou: entries.filter((entry) => entry.needsYou).length, totals,

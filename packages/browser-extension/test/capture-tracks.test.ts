@@ -217,13 +217,13 @@ describe('a capture on your Chrome', () => {
   async function chrome() {
     const key = await crypto.subtle.generateKey('Ed25519', false, ['sign', 'verify']);
     const uploads = new Map<string, Uint8Array[]>(), completed: string[] = [], sent: object[] = [], opened: string[] = [], copied: string[] = [], released: string[] = [], stopped: string[] = [];
-    const modes: (CaptureCommentMode | null)[] = [];
+    const modes: (CaptureCommentMode | null)[] = [], linkCopied = Promise.withResolvers<void>();
     const host: CaptureTracksHost = {
       account: 'https://account.gitspace.test',
       upload: (_capture, file) => ({ write: async bytes => { uploads.set(file, [...uploads.get(file) ?? [], bytes]); }, complete: async () => { completed.push(file); }, abort: async () => {} }),
       redraw: () => {},
       call: async (_targetId, name, argument) => {
-        if (name === 'bar' && argument && typeof argument === 'object' && 'copy' in argument && typeof argument.copy === 'string') { copied.push(argument.copy); return true; }
+        if (name === 'bar' && argument && typeof argument === 'object' && 'copy' in argument && typeof argument.copy === 'string') { copied.push(argument.copy); if (argument.copy.startsWith('https:')) linkCopied.resolve(); return true; }
         return null;
       },
       send: message => { sent.push(message); },
@@ -235,13 +235,13 @@ describe('a capture on your Chrome', () => {
       sound: async () => {},
       release: async targetId => { released.push(targetId); },
     };
-    return { tracks: new CaptureTracksInChrome(host), uploads, completed, sent, opened, copied, released, stopped, modes };
+    return { tracks: new CaptureTracksInChrome(host), uploads, completed, sent, opened, copied, linkCopied: linkCopied.promise, released, stopped, modes };
   }
   const settle = async () => { for (let turn = 0; turn < 20; turn++) await Promise.resolve(); };
 
   it('counts your steps and comments, ends with Done, uploads steps and layout, and the saved card copies the mention, shares, asks for a replay and opens GitSpace', async () => {
     jest.useFakeTimers();
-    const { tracks, uploads, completed, sent, opened, copied, stopped, modes } = await chrome();
+    const { tracks, uploads, completed, sent, opened, copied, linkCopied, stopped, modes } = await chrome();
     const capture: ChromeCapture = { captureId: crypto.randomUUID(), track: 'video', groupId: crypto.randomUUID(), tabId: 4, targetId: 'tab', url: 'https://shop.example/order', title: 'Order a pizza', startedAt: Date.now(), ending: null };
     tracks.start(capture, true);
     expect(tracks.shows('tab')).toBe(true);
@@ -277,7 +277,9 @@ describe('a capture on your Chrome', () => {
       return Response.json({ status: 'ok', value: { captureShare: { link: 'https://account.gitspace.test/c/share#secret' } } });
     }, { preconnect: realFetch.preconnect });
     try {
-      for (const command of ['captureMention', 'captureShare', 'captureReplay', 'captureOpen']) { tracks.message('tab', command); await settle(); const loop = Promise.withResolvers<void>(); setImmediate(loop.resolve); await loop.promise; await settle(); }
+      for (const command of ['captureMention', 'captureShare', 'captureReplay', 'captureOpen']) { tracks.message('tab', command); await settle(); }
+      // The share is signed on the host's crypto threads.
+      await linkCopied;
     } finally { globalThis.fetch = realFetch; }
     expect(copied).toEqual([`capture://${capture.captureId}`, 'https://account.gitspace.test/c/share#secret']);
     expect(fetches).toEqual([{ url: 'https://account.gitspace.test/api/browser-relay/capture-shares', body: { op: 'create', captureId: capture.captureId, groupId: capture.groupId, comment: true, expiresInMinutes: 10_080 } }]);

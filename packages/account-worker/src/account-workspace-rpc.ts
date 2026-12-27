@@ -1,9 +1,10 @@
 import type { CloudProjectSummary, CloudWorkspaceDefinition, GitSpaceRpcContext } from '@gitspace/protocol';
 import {
-  archiveProjectContract, restoreProjectContract, setProjectBaseBranchContract, setProjectRepositoryContract, updateProjectBaseContract, resetProjectBaseContract, deleteProjectContract,
+  archiveProjectContract, restoreProjectContract, setProjectBaseBranchContract, setProjectRepositoryContract, projectRepositoryChangeContract, withdrawRepositoryChangeContract, updateProjectBaseContract, resetProjectBaseContract, deleteProjectContract,
   createWorkspaceContract, retryCreateWorkspaceContract, archiveWorkspaceContract, restoreWorkspaceContract, deleteWorkspaceContract,
   projectOperationContract, retryProjectOperationContract, dismissProjectOperationContract,
 } from '@gitspace/protocol/rpc-contract';
+import { whyAccount } from '@gitspace/protocol/teams';
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import { projectOperationView as operationView, readCloudSpaceView } from './cloud-project.js';
@@ -14,6 +15,7 @@ import {
 } from './cloud-workspace-lifecycle.js';
 import { accountObject } from './account-objects.js';
 import type { ProjectViewer } from './project-authority.js';
+import { acrossRelease } from './release-worker.js';
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
@@ -85,7 +87,7 @@ export function workspaceLifecycleCloudProcedures(env: Env, userId: string, view
     }
   });
   const restoreProject = server.implement(restoreProjectContract).handler(async ({ input, errors }) => {
-    try { await inProject(input.projectId); return ok(operationView(await restoreCloudProject(env, userId, input.projectId, input.expectedRevision))); }
+    try { await inProject(input.projectId); return ok(operationView(await restoreCloudProject(env, userId, viewer, input.projectId, input.expectedRevision))); }
     catch (error) {
       if (error instanceof CloudLifecycleTargetMissing) return err(errors.ProjectNotFound({ projectId: input.projectId }));
       return err(errors.OperationFailed({ operation: 'restore project', message: message(error) }));
@@ -99,10 +101,24 @@ export function workspaceLifecycleCloudProcedures(env: Env, userId: string, view
     }
   });
   const setRepository = server.implement(setProjectRepositoryContract).handler(async ({ input, errors }) => {
-    try { await inProject(input.projectId); return ok(projectView(await setCloudProjectRepository(env, userId, input.projectId, input.expectedRevision, input.repositoryUrl))); }
+    try { await inProject(input.projectId); return ok(projectView(await setCloudProjectRepository(env, userId, viewer, input))); }
     catch (error) {
       if (error instanceof CloudLifecycleTargetMissing) return err(errors.ProjectNotFound({ projectId: input.projectId }));
       return err(errors.OperationFailed({ operation: 'set project repository', message: message(error) }));
+    }
+  });
+  const repositoryChange = server.implement(projectRepositoryChangeContract).handler(async ({ input, errors }) => {
+    try { await inProject(input.projectId); return ok({ ...await acrossRelease(() => accountObject(env.GITHUB_APP, userId).repositoryChangeOf(input.projectId)), decides: whyAccount(viewer.accountRole, 'account.team') === null }); }
+    catch (error) {
+      if (error instanceof CloudLifecycleTargetMissing) return err(errors.ProjectNotFound({ projectId: input.projectId }));
+      return err(errors.OperationFailed({ operation: 'read what waits for the project’s repository', message: message(error) }));
+    }
+  });
+  const withdrawRepositoryChange = server.implement(withdrawRepositoryChangeContract).handler(async ({ input, errors }) => {
+    try { await inProject(input.projectId); await acrossRelease(async () => { await accountObject(env.GITHUB_APP, userId).endRepositoryChange(input.projectId, input.changeId); }); return ok({}); }
+    catch (error) {
+      if (error instanceof CloudLifecycleTargetMissing) return err(errors.ProjectNotFound({ projectId: input.projectId }));
+      return err(errors.OperationFailed({ operation: 'withdraw the project’s other repository', message: message(error) }));
     }
   });
   const updateBase = server.implement(updateProjectBaseContract).handler(async ({ input, errors }) => {
@@ -137,7 +153,7 @@ export function workspaceLifecycleCloudProcedures(env: Env, userId: string, view
     }
   });
   const retryOperation = server.implement(retryProjectOperationContract).handler(async ({ input, errors }) => {
-    try { await inProject(input.projectId); return ok(operationView(await retryCloudOperation(env, userId, input.projectId, input.operationId))); }
+    try { await inProject(input.projectId); return ok(operationView(await retryCloudOperation(env, userId, viewer, input.projectId, input.operationId))); }
     catch (error) {
       if (error instanceof CloudLifecycleTargetMissing) return err(errors.ProjectNotFound({ projectId: input.projectId }));
       return err(errors.OperationFailed({ operation: 'retry project operation', message: message(error) }));
@@ -155,7 +171,7 @@ export function workspaceLifecycleCloudProcedures(env: Env, userId: string, view
   });
   return {
     project: {
-      archive: archiveProject, restore: restoreProject, setBaseBranch, setRepository, updateBase, resetBase, delete: deleteProject,
+      archive: archiveProject, restore: restoreProject, setBaseBranch, setRepository, repositoryChange, withdrawRepositoryChange, updateBase, resetBase, delete: deleteProject,
       operation, operations: { retry: retryOperation, dismiss: dismissOperation },
     },
     workspace: { create, retryCreate, archive: archiveWorkspace, restore: restoreWorkspace, delete: deleteWorkspace },

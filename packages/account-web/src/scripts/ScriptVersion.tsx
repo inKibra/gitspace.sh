@@ -124,23 +124,42 @@ export function ScriptRuns({ read, review, version, decides }: { read: ScriptVer
 function inputText(input: ScriptInput): string {
   return input.kind === 'enum' ? `one of ${input.values.join(', ')}` : `matches ${input.pattern}, such as ${input.example}`;
 }
-function promptText(prompt: ScriptPrompt): string {
+/** `unlocks`: the script unlocks a login, so it asks only the person whose login it becomes. */
+function promptText(prompt: ScriptPrompt, unlocks: boolean): string {
   const shape = prompt.kind === 'choice' ? `, one of ${prompt.choices.join(', ')}` : '';
-  return `${prompt.label}${shape}, answered by ${prompt.answeredBy === 'holder' ? 'whoever is driving' : 'anyone in the project'}`;
+  return `${prompt.label}${shape}, answered by ${unlocks ? 'the person whose agent runs it, nobody else' : prompt.answeredBy === 'holder' ? 'whoever is driving' : 'anyone in the project'}`;
+}
+
+/** What a waiting version unlocks that the one in use doesn't: whoever approves it lets that login reach every command of
+ * the person who answers, which the script itself doesn't show. */
+export function ScriptUnlockWarning({ review, version }: { review: ScriptReview; version: ScriptVersionView }) {
+  const { unlocks = [] } = version.manifest, { previous } = review;
+  if (version.state !== 'pending' || unlocks.length === 0) return null;
+  const before = previous === null ? [] : review.script.versions.find((entry) => entry.n === previous.n)?.manifest.unlocks ?? [];
+  const logins = unlocks.filter((unlock) => !before.some((entry) => entry.name === unlock.name)).map((unlock) => unlock.name);
+  const more = unlocks.flatMap((unlock) => unlock.variables.filter((name) => before.some((entry) => entry.name === unlock.name && !entry.variables.includes(name))));
+  if (logins.length === 0 && more.length === 0) return null;
+  const unlocked = logins.length > 0 ? `unlocks ${listed(logins)}` : `also unlocks ${listed(more)}`;
+  const all = listed(unlocks.map((unlock) => unlock.name));
+  return <Callout warn title={previous === null ? `It ${unlocked}.` : `New in v${version.n}: it ${unlocked}.`}>
+    <span>Whoever’s agent runs it gets asked first. Once they answer, every command in their turns has {all}, not only this script, for up to 12 hours. Those commands can use it for everything it allows, and can copy it.</span>
+  </Callout>;
 }
 
 /** The secrets, sites and inputs of the version, and what it asks. `missing`: what the viewer can do about a secret that
  * isn't set or a value they don't have, beside its name. */
 export function ScriptReach({ review, version, missing }: { review: ScriptReview; version: ScriptVersionView; missing?(name: string): ReactNode }) {
-  const { manifest } = version;
+  const { manifest } = version, { unlocks = [] } = manifest;
   const lines = (entries: readonly ReactNode[]) => <div className="flex flex-col gap-1.5">{entries.map((entry, index) => <div key={index}>{entry}</div>)}</div>;
   return <PanelSection title="What it can reach"><Summary rows={[
     ['Secrets', review.secrets.length === 0 ? 'None' : lines(review.secrets.map((secret) => <span data-script-secret={secret.name} data-secret-refused={secret.refusal === null ? undefined : ''}>
       <span className="font-mono text-caption">{secret.name}</span> <span className="text-caption text-muted-foreground">{secret.rule === null ? `not set in ${review.projectName}` : `${secret.refusal === null ? 'you can use it' : 'you can’t use it'} · for ${secret.rule}`}</span>
       {secret.rule === null && missing ? <div className="mt-1">{missing(secret.name)}</div> : null}</span>))],
+    ...(unlocks.length === 0 ? [] : [['Unlocks', <>{lines(unlocks.map((unlock) => <span data-script-unlock={unlock.name}><span className="font-mono text-caption">{unlock.name}</span>: <span className="font-mono text-caption [overflow-wrap:anywhere]">{unlock.variables.join(', ')}</span></span>))}
+      <Hint>Only these names. Until the time {listed(unlocks.map((unlock) => unlock.name))} gives it, 12 hours at most. Each person gets their own, sees it under Environment and can end it there.</Hint></>] satisfies [string, ReactNode]]),
     ['Sites it says it uses', manifest.network.length === 0 ? 'None' : <><span className="font-mono text-caption">{manifest.network.join(', ')}</span><Hint>GitSpace doesn’t block others.</Hint></>],
     ['Inputs', manifest.inputs.length === 0 ? 'None' : lines(manifest.inputs.map((input) => <><span className="font-mono text-caption">{input.name}</span> {inputText(input)}</>))],
-    ['Asks while it runs', manifest.prompts.length === 0 ? 'Nothing' : <>{lines(manifest.prompts.map((prompt) => <span data-script-prompt={prompt.name}><span className="font-mono text-caption">{prompt.name}</span> {promptText(prompt)}
+    ['Asks while it runs', manifest.prompts.length === 0 ? 'Nothing' : <>{lines(manifest.prompts.map((prompt) => <span data-script-prompt={prompt.name}><span className="font-mono text-caption">{prompt.name}</span> {promptText(prompt, unlocks.length > 0)}
       {missing ? <div className="mt-1">{missing(prompt.name)}</div> : null}</span>))}<Hint>Answers go straight to the script. The agent never sees them.</Hint></>],
     ['Machine', manifest.profile === null ? 'Any' : `One set up for ${manifest.profile}`],
   ]} /></PanelSection>;

@@ -1,4 +1,5 @@
-import { accountObject, principalObject, spaceContextName } from './account-objects.js';
+import { accountObject, principalObject } from './account-objects.js';
+import { spaceContext } from './space-context-move.js';
 import { attributedPrincipals } from './device-authority.js';
 import type { WorkspaceEnvironment } from './space-environment.js';
 import { createDocumentMarkdown } from './document-markdown.js';
@@ -27,11 +28,14 @@ import { commentExcerpt } from '@gitspace/protocol-runtime/comments';
 import { slackNotifyThreadMilestoneBestEffort } from './slack-app.js';
 import { projectWatchHooks, reconcileProjectWatch } from './project-watch.js';
 import { ASSISTANT_REQUEST_PREFIX, automationOf, automationTurnHooks, reconcileAutomationTurns } from './automation-turns.js';
+import { setupApproval, setupEnded } from './setup-approvals.js';
+import { lastWords } from './last-words.js';
 import { assistantTurnChanged } from './assistant-thread.js';
 import { notifyMachines } from './machine-notices.js';
 import { notifyBrowsers } from './live-notices.js';
+import { othersWords } from './turn-words.js';
 import { workspaceLiveKey } from '@gitspace/protocol/live-notice';
-import { WORKSPACE_PREVIEW_MAX } from '@gitspace/protocol/account-directory';
+import { WORKSPACE_PREVIEW_MAX, type WorkspaceWords } from '@gitspace/protocol/account-directory';
 import { messagePreview } from '@gitspace/protocol/block-markdown';
 import { originAccess, originReadCredentials } from './origin-access.js';
 import { remoteDefaultBranch } from './cloud-project.js';
@@ -55,9 +59,9 @@ export async function ensureProjectCodeRepository(env: Env, code: ArtifactsCodeS
   const { url, baseBranch } = first ? { url: project.repositoryReference, baseBranch: project.baseBranch } : entry;
   const target = projectCode(project.id, { list: workspaceLayoutOf(available), repoId: entry.id });
   if (url === null) return code.ensureEmptyProject(target, baseBranch);
-  const access = await originAccess(env, url);
+  const access = await originAccess(env, url, project.id);
   // A covered import is read by branch name: an unresolved base ('HEAD') is the origin's default branch.
-  const branch = access.kind === 'github-app' && baseBranch === 'HEAD' ? await remoteDefaultBranch(env, url) : baseBranch;
+  const branch = access.kind === 'github-app' && baseBranch === 'HEAD' ? await remoteDefaultBranch(env, url, project.id) : baseBranch;
   if (branch === null) throw new Error(`GitSpace can't read the default branch of ${access.remote}`);
   if (first) return code.importProject(target, { url: access.remote, branch }, originReadCredentials(access));
   return code.importProject(target, { url: access.remote, branch }, originReadCredentials(access)).catch((error: unknown) => {
@@ -209,7 +213,7 @@ export async function createAccountWorkspaceRuntime(
   () => { void schedule(Date.now() + 60_000).catch(() => {}); });
   // The sidebar's preview of the main agent's latest message, made once per message, and the one this instance last sent.
   let preview: { reply: string | null; text: string | null } = { reply: null, text: null };
-  let sentPreview: string | null | undefined;
+  let sentPreview: string | null | undefined, sentWords: WorkspaceWords | null | undefined;
   runtime = await createWorkspaceRuntime({
     ...inference,
     statusOwed: () => status.owed(),
@@ -229,7 +233,7 @@ export async function createAccountWorkspaceRuntime(
       const owned = { projectId: identity.projectId, spaceId: identity.workspaceId };
       try {
         const createdBy = (await attributedPrincipals(env))(decision.deviceId);
-        const entry = await accountObject(env.SPACE_CONTEXT, spaceContextName(env, env.ACCOUNT_ID, owned.projectId, owned.spaceId)).appendJournalEntry({
+        const entry = await spaceContext(env, env.ACCOUNT_ID, owned.projectId, owned.spaceId).appendJournalEntry({
           ...owned, id: `plan-decision:${crypto.randomUUID()}`, kind: 'decision', phase: 'plan', title: decision.title, body: decision.body,
           outcome: null, decisions: decision.decisions, evidence: [], createdBy,
         });
@@ -248,12 +252,13 @@ export async function createAccountWorkspaceRuntime(
       // Sent when the status, what the board shows or the preview changed, or while an earlier send is still owed. Sends
       // run in the background and can arrive out of order (a turn's last message, then its end, a moment apart), so each
       // carries the snapshot's cursor and the account keeps the newest.
-      const previous = readWorkspaceReport(ctx.storage);
-      const reportChanged = JSON.stringify(previous?.waiting ?? null) !== JSON.stringify(report.waiting) || JSON.stringify(previous?.planStep ?? null) !== JSON.stringify(report.planStep) || (previous?.lastReply ?? null) !== report.lastReply || JSON.stringify(previous?.lastReplySource ?? null) !== JSON.stringify(report.lastReplySource) || sentPreview !== preview.text;
+      const previous = readWorkspaceReport(ctx.storage), words = lastWords(ctx.storage, snapshot.conversations.find(({ parentId }) => parentId === null)?.messages ?? []);
+      const reportChanged = JSON.stringify(previous?.waiting ?? null) !== JSON.stringify(report.waiting) || JSON.stringify(previous?.planStep ?? null) !== JSON.stringify(report.planStep) || (previous?.lastReply ?? null) !== report.lastReply || JSON.stringify(previous?.lastReplySource ?? null) !== JSON.stringify(report.lastReplySource) || sentPreview !== preview.text || JSON.stringify(sentWords) !== JSON.stringify(words);
       const statusChanged = storeWorkspaceStatus(ctx.storage, summary);
       if (statusChanged || reportChanged || status.owed()) {
-        status.send({ ...identity, status: summary, preview: preview.text, waiting: report.waiting, planStep: report.planStep, lastReply: report.lastReply, lastReplySource: report.lastReplySource, cursor: snapshot.cursor });
+        status.send({ ...identity, status: summary, preview: preview.text, asked: words, waiting: report.waiting, planStep: report.planStep, lastReply: report.lastReply, lastReplySource: report.lastReplySource, cursor: snapshot.cursor });
         sentPreview = preview.text;
+        sentWords = words;
       }
       // A question the agent itself replaced or withdrew waits no more: its post in Slack says so.
       for (const item of previous?.waiting?.items ?? []) {
@@ -289,6 +294,8 @@ export async function createAccountWorkspaceRuntime(
     },
     turnChanged: (requestId, turn) => { watch.turnChanged(requestId, turn); automationTurns.turnChanged(requestId, turn); },
     automationOf: requestId => automationOf(ctx.storage, requestId),
+    setupApproval: runId => setupApproval(ctx.storage, runId),
+    setupEnded: runId => setupEnded(ctx.storage, runId),
     personPrompted: watch.personPrompted,
     snapshotChanged: machineIds => {
       // The fleet catalog holds the new checkpoint before any machine hears of it: a machine-wide read offering the one
@@ -361,6 +368,7 @@ export async function createAccountWorkspaceRuntime(
     },
     browsers: () => workspaceBrowsersDocument(ctx.storage),
     onReport: (error, source) => { waitUntil('runtime failure', reportFailure(source, error)); },
+    words: othersWords(env, ctx.storage, identity),
     attachments: {
       seal: (secret, scope) => accountObject(env.CREDENTIALS, env.ACCOUNT_ID).sealRuntimeGrant(secret, scope),
       open: (ciphertext, scope) => accountObject(env.CREDENTIALS, env.ACCOUNT_ID).openRuntimeGrant(ciphertext, scope),
@@ -396,6 +404,11 @@ export function dispatchRuntimeMcpTest(env: Env, input: { machineId: string; bod
  * one process that asked. */
 export function dispatchRuntimeScriptInput(env: Env, input: { machineId: string; body: string; signal: AbortSignal }): Promise<Response> {
   return dispatchThroughRelay(env, input.machineId, '/runtime/script-input', {}, input.body, input.signal);
+}
+/** A sign-in's question or answer to the machine whose program waits for it (`sign-ins.ts`). The body may carry a code
+ * worth a login: like a script's answer, it is never logged. */
+export function dispatchMachineSignIn(env: Env, input: { machineId: string; path: string; body: string; signal: AbortSignal }): Promise<Response> {
+  return dispatchThroughRelay(env, input.machineId, input.path, {}, input.body, input.signal);
 }
 
 async function dispatchThroughRelay(env: Env, machineId: string, path: string, headers: Record<string, string>, body: string, signal: AbortSignal): Promise<Response> {

@@ -19,11 +19,13 @@ import {
   type CodemodeStepReceipt,
   type CodemodeTimerDirective,
   type CodemodeTimerView,
+  type CodemodeWorkspacesGrant,
 } from '@gitspace/protocol/codemode-unit';
 import { accountObject } from './account-objects.js';
 import type { ProfileModels } from '@gitspace/runtime-core/inference';
 import type { InferenceProfile } from '@gitspace/protocol/inference';
 import { ValueChangeSchema, type ReadValue, type ValueChange, type WriteOutcome } from './workspace-data.js';
+import type { WorkspacesAsData } from './workspaces-as-data.js';
 
 const MAX_OUTPUT_BYTES = 65_536;
 const MAX_ARGUMENT_BYTES = 256 * 1024;
@@ -482,6 +484,10 @@ export interface CodemodeHostServices {
   };
   /** The project's own board rows (`BoardRow`), as `ctx.board()` reads them. */
   board?(): Promise<unknown>;
+  /** GitSpace's own computers with their load, as `ctx.gitspace.machines()` reads them. */
+  machines?(): Promise<unknown>;
+  /** The open workspaces of `grant`, as an automation's `ctx.gitspace.workspaces()` or a route that shows them reads them. */
+  workspaces?(grant: CodemodeWorkspacesGrant): Promise<WorkspacesAsData>;
   /** The values of the workspace the grant is for (`WorkspaceDataStore`), written in the name of who runs the script. */
   data?: {
     read(names: readonly string[]): Promise<Record<string, ReadValue>>;
@@ -683,6 +689,23 @@ export async function executeCodemodeUnit(params: ExecuteCodemodeUnitInput): Pro
       });
     }
 
+    workspaces() {
+      return runCap('ctx.gitspace.workspaces', 'workspaces', false, async () => {
+        const grant = allow.gitspace?.workspaces;
+        if (!grant) throw new Error('ctx.gitspace.workspaces is not granted by allow.gitspace.workspaces');
+        if (!params.services.workspaces) throw new Error('This script has no workspaces to read');
+        return (await params.services.workspaces(grant)).workspaces;
+      });
+    }
+
+    machines() {
+      return runCap('ctx.gitspace.machines', 'machines', false, async () => {
+        if (allow.gitspace?.machines !== 'read') throw new Error('ctx.gitspace.machines is not granted by allow.gitspace.machines');
+        if (!params.services.machines) throw new Error('This script has no machines to read');
+        return params.services.machines();
+      });
+    }
+
     board() {
       return runCap('ctx.board', 'project board', false, async () => {
         if (allow.board !== 'read') throw new Error('ctx.board is not granted by allow.board');
@@ -769,6 +792,7 @@ export default class Sandbox extends WorkerEntrypoint {
         listCheckRuns: ref => unwrap(cap.github('listCheckRuns', ref)),
       }),
       board: () => unwrap(cap.board()),
+      gitspace: Object.freeze({ machines: () => unwrap(cap.machines()), workspaces: () => unwrap(cap.workspaces()) }),
       data: Object.freeze({
         get: async name => (await unwrap(cap.dataRead([name])))[name].value,
         set: async (name, value) => { await unwrap(cap.dataWrite([{ name, value: value ?? null, revision: null }])); return value; },

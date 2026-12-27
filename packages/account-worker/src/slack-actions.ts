@@ -9,14 +9,12 @@
 // - Share to channel (`gs.share`): posts an answer GitSpace wrote in the clicker's own thread to the channel for
 //   everyone, attributed to them, once.
 import { waitUntil } from 'cloudflare:workers';
-import { parse } from 'devalue';
 import { z } from 'zod';
-import { normalizeToolInput } from '@gitspace/mcp-server/catalog';
-import { procedureJsonRepresentation } from '@gitspace/protocol/json-representation';
 import { SLACK_LINK_TTL_MS } from '@gitspace/protocol/slack';
 import { accountObject } from './account-objects.js';
-import { runAssistantCalls, type AssistantActor } from './assistant-caller.js';
+import type { AssistantActor } from './assistant-caller.js';
 import type { AssistantSuggested } from './assistant-agent.js';
+import { makeSuggestion, suggestionCall, type SuggestionWorkspace } from './assistant-suggestions.js';
 import { assistantTaskCall, assistantTaskStarted } from './assistant-tasks.js';
 import { assistantThread, ASSISTANT_SUGGESTION_TTL_MS, type AssistantThreadKey } from './assistant-thread.js';
 import { readWebhookBody } from './github-app.js';
@@ -89,8 +87,6 @@ const ClickSchema = z.object({
 type Click = z.infer<typeof ClickSchema>;
 /** A Share to channel button's value: the Slack thread and the answer in the clicker's thread. */
 const ShareSchema = z.strictObject({ v: z.literal(1), threadTs: z.string().min(1), answerId: z.string().min(1) });
-const RefusedSchema = z.object({ error: z.object({ code: z.string(), message: z.string() }) });
-const AnsweredSchema = z.discriminatedUnion('status', [z.object({ status: z.literal('ok'), value: z.unknown() }), z.object({ status: z.literal('error'), error: z.unknown() })]);
 
 /** `POST /slack/interactivity`: verifies Slack's signature and window, acknowledges at once and handles the click after
  * the response (Slack waits 3 seconds). */
@@ -130,24 +126,11 @@ async function respond(click: Click, text: string, options?: { blocks?: readonly
   if (!response.ok) throw new Error(`Slack answered the response URL with HTTP ${response.status}`);
 }
 
-/** Extracts `{ projectId, workspaceId }` from an RPC result when it created or named a workspace. */
-function workspaceRef(value: unknown): { projectId: string; workspaceId: string } | null {
-  if (value === null || typeof value !== 'object') return null;
-  const record = value as Record<string, unknown>;
-  const nested = record.workspace !== null && typeof record.workspace === 'object' ? record.workspace as Record<string, unknown> : null;
-  const projectId = typeof nested?.projectId === 'string' ? nested.projectId : typeof record.projectId === 'string' ? record.projectId : null;
-  const workspaceId = typeof nested?.id === 'string' ? nested.id : typeof record.workspaceId === 'string' ? record.workspaceId : null;
-  if (projectId === null || workspaceId === null) return null;
-  return { projectId, workspaceId };
-}
-
-/** Extracts a clickable GitSpace workspace link from an RPC result when it created or named a workspace. */
-function workspaceLink(accountUrl: string, value: unknown): string | null {
-  const ref = workspaceRef(value);
-  if (ref === null) return null;
+/** A clickable link to `workspace`, in Slack mrkdwn. */
+function workspaceLink(accountUrl: string, workspace: SuggestionWorkspace): string {
   const url = new URL('/', accountUrl);
-  url.searchParams.set('project', ref.projectId);
-  url.searchParams.set('workspace', ref.workspaceId);
+  url.searchParams.set('project', workspace.projectId);
+  url.searchParams.set('workspace', workspace.workspaceId);
   return `<${escaped(url.href)}|Open in GitSpace>`;
 }
 type ExecutedSuggestion =
@@ -195,22 +178,22 @@ async function executeSuggestion(env: Env, key: AssistantThreadKey, action: Slac
   }
   const settle = (outcome: { failed: boolean; confirmationId: string | null }) => acrossRelease(async () => (await assistantThread(env, key)).settleSuggestion(action.asker, nonce, outcome));
   const title = escaped(suggestion.title);
-  const representation = procedureJsonRepresentation(suggestion.tool);
-  let input: unknown;
-  try {
-    const parsedArgs = JSON.parse(suggestion.argsJson) as Record<string, unknown>;
-    input = representation.decodeInput(normalizeToolInput(suggestion.tool, parsedArgs, representation.inputSchema));
-  } catch {
+  const kept = suggestionCall(suggestion.tool, suggestion.argsJson);
+  if (kept === null) {
     await settle({ failed: true, confirmationId: null });
     return { status: 'failed', line: `${title} was not made: its arguments no longer match the change.` };
   }
   const actor: AssistantActor = { surface: 'slack', teamId: action.team, slackUserId: click.user.id };
-  const call = await assistantTaskCall(key, nonce, { path: suggestion.tool, input });
-  const outcome = await runAssistantCalls(env, actor, [call]);
+  const call = await assistantTaskCall(key, nonce, kept);
+  const outcome = await makeSuggestion(env, actor, call);
   if (outcome.status === 'refused') {
     if (!action.channel.startsWith('D')) await acrossRelease(async () => (await assistantThread(env, key)).reopenSuggestion(action.asker, nonce));
     else await settle({ failed: true, confirmationId: null });
-    return { status: 'refused', line: `${title} was not made: ${escaped(outcome.message.slice(0, REASON_CHARACTERS))}` };
+    return { status: 'refused', line: `${title} was not made: ${escaped(outcome.reason.slice(0, REASON_CHARACTERS))}` };
+  }
+  if (outcome.status === 'failed') {
+    await settle({ failed: true, confirmationId: null });
+    return { status: 'failed', line: `${title} failed: ${escaped(outcome.reason.slice(0, REASON_CHARACTERS))}` };
   }
   if (outcome.status === 'confirm') {
     const { confirmation } = outcome;
@@ -223,48 +206,12 @@ async function executeSuggestion(env: Env, key: AssistantThreadKey, action: Slac
     const until = Math.floor(Date.parse(confirmation.expiresAt) / 1000);
     return { status: 'confirm', line: `${escaped(confirmation.change)} needs your passkey: <${escaped(confirmation.url)}|confirm it in GitSpace> by <!date^${until}^{time}|${confirmation.expiresAt}>. I'll say here how it went.` };
   }
-  const text = await outcome.response.text();
-  let failure: string | null = null;
-  let refused = false;
-  let link: string | null = null;
-  if (outcome.response.headers.get('content-type')?.startsWith('application/json')) {
-    const parsedRefusal = RefusedSchema.safeParse(JSON.parse(text));
-    failure = parsedRefusal.success ? parsedRefusal.data.error.message : 'GitSpace refused it';
-    refused = outcome.response.status === 403 || (parsedRefusal.success && /FORBIDDEN|DENIED|UNAUTHORIZED/iu.test(parsedRefusal.data.error.code));
-  } else {
-    const answered = AnsweredSchema.parse(parse(text));
-    if (answered.status === 'error') {
-      const err = answered.error as { code?: unknown; message?: unknown; data?: { message?: unknown; code?: unknown } } | null;
-      const code = typeof err?.code === 'string' ? err.code : typeof err?.data?.code === 'string' ? err.data.code : '';
-      let detail: string;
-      if (typeof err?.data?.message === 'string' && err.data.message.trim() !== '') {
-        detail = err.data.message;
-      } else if (typeof err?.message === 'string' && err.message.trim() !== '') {
-        detail = err.message;
-      } else {
-        try { detail = JSON.stringify(representation.encodeError(answered.error)); }
-        catch { detail = typeof answered.error === 'object' && answered.error !== null ? JSON.stringify(answered.error) : String(answered.error); }
-      }
-      failure = detail;
-      refused = /FORBIDDEN|DENIED|UNAUTHORIZED/iu.test(code) || /not allowed|permission|forbidden|only a |does not belong to this team|not a member|not visible/iu.test(detail);
-    } else {
-      const ref = workspaceRef(answered.value);
-      link = workspaceLink(env.ACCOUNT_URL, answered.value);
-      if (ref !== null && !action.channel.startsWith('D')) {
-        await vault.slackSubscribeThread({ channelId: action.channel, threadTs: action.threadTs, projectId: ref.projectId, workspaceIds: [ref.workspaceId] }).catch(() => undefined);
-      }
-    }
-  }
-  if (failure !== null) {
-    if (refused) {
-      if (!action.channel.startsWith('D')) await acrossRelease(async () => (await assistantThread(env, key)).reopenSuggestion(action.asker, nonce));
-      else await settle({ failed: true, confirmationId: null });
-      return { status: 'refused', line: `${title} was not made: ${escaped(failure.slice(0, REASON_CHARACTERS))}` };
-    }
-    await settle({ failed: true, confirmationId: null });
-    return { status: 'failed', line: `${title} failed: ${escaped(failure.slice(0, REASON_CHARACTERS))}` };
+  const { workspace } = outcome;
+  if (workspace !== null && !action.channel.startsWith('D')) {
+    await vault.slackSubscribeThread({ channelId: action.channel, threadTs: action.threadTs, projectId: workspace.projectId, workspaceIds: [workspace.workspaceId] }).catch(() => undefined);
   }
   await assistantTaskStarted(env, { key, actor, call });
+  const link = workspace === null ? null : workspaceLink(env.ACCOUNT_URL, workspace);
   return { status: 'done', title, link, line: link === null ? `Done: ${title}.` : `Done: ${title} (${link}).` };
 }
 

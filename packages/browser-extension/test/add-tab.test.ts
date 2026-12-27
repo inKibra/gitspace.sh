@@ -28,12 +28,14 @@ function searchBox({ window }: Popup) {
   if (!(found instanceof window.HTMLInputElement)) throw new Error('No workspace search box');
   return found;
 }
-/** You click into the search box and type `text`, as React hears it. */
-async function search(popup: Popup, text: string) {
+/** You click into the search box and type `text`, as React hears it. The picker asks for the workspaces once, as it
+ * opens, with a request signed on the host's crypto threads. */
+async function search(chrome: { requests: readonly { pathname: string }[]; waitFor(check: () => boolean): Promise<void> }, popup: Popup, text: string) {
   const input = searchBox(popup);
   input.focus();
   Object.getOwnPropertyDescriptor(popup.window.HTMLInputElement.prototype, 'value')?.set?.call(input, text);
   input.dispatchEvent(new popup.window.Event('input', { bubbles: true }));
+  await chrome.waitFor(() => chrome.requests.some(request => request.pathname === '/api/browser-relay/workspaces'));
   await popup.rendered();
 }
 async function press(popup: Popup, key: string) {
@@ -61,21 +63,21 @@ describe('adding a tab to a workspace from the popup', () => {
     expect(popup.document.body.textContent).toContain('Add the tab to a workspace to let people comment: their comments go to that workspace, and its agent can use the tab on its approved sites.');
     expect(chrome.workspaceRequests).toEqual([]);
 
-    await search(popup, '');
+    await search(chrome, popup, '');
     expect(chrome.workspaceRequests).toEqual([{ op: 'list' }]);
     expect(await chrome.authorizedAsRequired(chrome.requests.at(-1) ?? { method: '', pathname: '', header: null, body: new Uint8Array(0) })).toBe(true);
     expect(rows(popup)).toEqual(['Recent', '> Checkout · ShopIts group here · 3 tabs', 'Coach subscriptions · ToneTempoNo tab group here yet · adding makes one', 'Challenges and streaks · ToneTempoNo tab group here yet · adding makes one']);
 
-    await search(popup, 'work');
+    await search(chrome, popup, 'work');
     expect(rows(popup)).toEqual(['Acme core', 'Workflow schedulesThis Chrome isn\'t approved in Acme coreApprove…']);
-    await search(popup, 'tone');
+    await search(chrome, popup, 'tone');
     expect(rows(popup)).toEqual(['ToneTempo', '> Coach subscriptionsNo tab group here yet · adding makes one', 'Challenges and streaksNo tab group here yet · adding makes one']);
     await press(popup, 'ArrowDown');
     await press(popup, 'ArrowDown');
     expect(rows(popup)).toEqual(['ToneTempo', 'Coach subscriptionsNo tab group here yet · adding makes one', '> Challenges and streaksNo tab group here yet · adding makes one']);
     await press(popup, 'ArrowUp');
     expect(rows(popup)[1]).toStartWith('> Coach subscriptions');
-    await search(popup, 'nothing like it');
+    await search(chrome, popup, 'nothing like it');
     expect(popup.document.body.textContent).toContain('No workspace matches “nothing like it”.');
     // The list came once, when the picker opened.
     expect(chrome.workspaceRequests).toEqual([{ op: 'list' }]);
@@ -85,7 +87,7 @@ describe('adding a tab to a workspace from the popup', () => {
     const chrome = await adding();
     const popup = await chrome.openPopup();
     closing.push(popup.close);
-    await search(popup, 'check');
+    await search(chrome, popup, 'check');
     await press(popup, 'Enter');
     await chrome.waitFor(() => chrome.requests.filter(request => request.pathname === '/api/browser-relay/workspaces').length === 2);
     await popup.rendered();
@@ -110,7 +112,7 @@ describe('adding a tab to a workspace from the popup', () => {
     for (const tab of chrome.tabs.values()) if (tab.groupId === 7) tab.groupId = -1;
     const popup = await chrome.openPopup();
     closing.push(popup.close);
-    await search(popup, 'checkout');
+    await search(chrome, popup, 'checkout');
     expect(rows(popup)).toEqual(['Shop', '> CheckoutNo tab group here yet · adding makes one']);
     const option = popup.window.document.querySelector('[role="option"]');
     if (!(option instanceof popup.window.HTMLElement)) throw new Error('No Checkout row');
@@ -128,7 +130,7 @@ describe('adding a tab to a workspace from the popup', () => {
     const chrome = await adding();
     const popup = await chrome.openPopup();
     closing.push(popup.close);
-    await search(popup, 'workflow');
+    await search(chrome, popup, 'workflow');
     await press(popup, 'Enter');
     const option = popup.window.document.querySelector('[role="option"]');
     if (!(option instanceof popup.window.HTMLElement)) throw new Error('No Workflow schedules row');
@@ -142,7 +144,7 @@ describe('adding a tab to a workspace from the popup', () => {
 
     // The account refuses a workspace it no longer lists as approved.
     chrome.workspaces.splice(1, 1, { projectId: 'tone', project: 'ToneTempo', workspaceId: 'coach', name: 'Coach subscriptions', approved: false });
-    await search(popup, 'coach');
+    await search(chrome, popup, 'coach');
     await press(popup, 'Enter');
     await chrome.waitFor(() => chrome.requests.filter(request => request.pathname === '/api/browser-relay/workspaces').length === 2);
     await popup.rendered();

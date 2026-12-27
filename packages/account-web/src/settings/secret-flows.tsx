@@ -3,7 +3,7 @@
 // and on the page's change line. A secret's value is typed once and never shown again.
 import { Select, SelectContent, SelectItem, SelectTrigger, Switch } from '@gitspace/ui';
 import type { PersonalSecret, SecretAskTold, SecretUses, SecretUseView } from '@gitspace/protocol/rpc-contract';
-import { narrowRule, SecretRuleSchema, type Delivery, type SecretRule, type SecretRuleTarget } from '@gitspace/protocol/secret-rules';
+import { lengthText, narrowRule, SecretRuleSchema, shellDelivery, shellMinutes, type Delivery, type SecretRule, type SecretRuleTarget } from '@gitspace/protocol/secret-rules';
 import { procedureStepUp } from '@gitspace/protocol/teams';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { rpcClient, stepUpRpcClient } from '../rpc-client.js';
@@ -164,18 +164,18 @@ function LimitDialog({ entry, project, act, onClose }: { entry: PersonalSecret; 
   const [base, setBase] = useState(now.base);
   const [workspaces, setWorkspaces] = useState(now.workspaces);
   const [scripts, setScripts] = useState(current.delivery.kind === 'scripts');
-  const [minutes, setMinutes] = useState(String(current.delivery.kind === 'shell' ? current.delivery.minutes : bound.delivery.kind === 'shell' ? bound.delivery.minutes : ''));
+  const [minutes, setMinutes] = useState(String(current.delivery.kind === 'shell' ? shellMinutes(current.delivery) : bound.delivery.kind === 'shell' ? shellMinutes(bound.delivery) : ''));
   const [sites, setSites] = useState((current.delivery.kind === 'autofill' ? current.delivery.origins : bound.delivery.kind === 'autofill' ? bound.delivery.origins : []).join(', '));
   const problem = (): string | null => {
     if (!base && !workspaces) return 'Leave one on. With neither, yours is never used.';
     if (scripts) return null;
-    if (bound.delivery.kind === 'shell') return minutesIn(minutes, bound.delivery.minutes) === null ? `${project} allows ${bound.delivery.minutes} minutes at most.` : null;
+    if (bound.delivery.kind === 'shell') return minutesIn(minutes, shellMinutes(bound.delivery)) === null ? `${project} allows ${lengthText(shellMinutes(bound.delivery))} at most.` : null;
     return bound.delivery.kind === 'autofill' ? sitesProblem(sites) : null;
   };
   const save = async (): Promise<string | null> => {
     const wrong = problem();
     if (wrong !== null) return wrong;
-    const delivery: Delivery = scripts ? { kind: 'scripts' } : bound.delivery.kind === 'shell' ? { kind: 'shell', minutes: Number(minutes) } : bound.delivery.kind === 'autofill' ? { kind: 'autofill', origins: sitesIn(sites) } : bound.delivery;
+    const delivery: Delivery = scripts ? { kind: 'scripts' } : bound.delivery.kind === 'shell' ? shellDelivery(Number(minutes)) : bound.delivery.kind === 'autofill' ? { kind: 'autofill', origins: sitesIn(sites) } : bound.delivery;
     const everywhere = base === most.base && workspaces === most.workspaces && bound.projectRoles.every((candidate) => candidate.applies === undefined);
     const next: SecretRule = {
       ...current, delivery,
@@ -191,7 +191,7 @@ function LimitDialog({ entry, project, act, onClose }: { entry: PersonalSecret; 
     {bound.delivery.kind === 'scripts' || bound.delivery.kind === 'sponsor' ? null : <ChoiceCards label="Given to" value={scripts ? 'scripts' : 'bound'} onChange={(id) => setScripts(id === 'scripts')} choices={[
       { id: 'bound', title: `What ${project} allows`, detail: givenText(bound.delivery) }, { id: 'scripts', title: 'Scripts and plugins only', detail: 'Less than the project allows.' },
     ]} />}
-    {!scripts && bound.delivery.kind === 'shell' ? <Field label={`Minutes after each passkey (1 to ${bound.delivery.minutes})`} value={minutes} onChange={setMinutes} /> : null}
+    {!scripts && bound.delivery.kind === 'shell' ? <Field label={`Minutes after each passkey (1 to ${shellMinutes(bound.delivery)})`} value={minutes} onChange={setMinutes} /> : null}
     {!scripts && bound.delivery.kind === 'autofill' ? <Field label="Sites it fills on" value={sites} onChange={setSites} /> : null}
   </ActionDialog>;
 }
@@ -311,7 +311,7 @@ export function useSecretFlows({ items, roles, access, projects, picked, said, f
         return <ShellDialog target={targetOf(item)} rule={item.rule} onClose={close}
           stepUp={(change) => procedureStepUp('secrets.rule.set', { ...targetOf(item), change })?.action ?? null}
           send={(change, proof) => valueOf((proof ? stepUpRpcClient(proof) : rpcClient).secrets.rule.set({ ...targetOf(item), change }))}
-          onSaved={(forbidden) => { said(forbidden ? `${item.name} never opens in a shell.` : `${item.name} may open in a shell again, once its Leads choose that.`); void refresh(); }} />;
+          onSaved={(forbidden) => { said(forbidden ? `Nobody unlocks ${item.name} any more.` : `People may unlock ${item.name} again, once its Leads choose that.`); void refresh(); }} />;
       }
       case 'give': {
         const { item } = flow;

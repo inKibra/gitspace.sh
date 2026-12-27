@@ -8,7 +8,6 @@ import { REVIEW_NOTE_MAX, type ReviewDecision, type WorkspaceReview } from '@git
 import type { WorkspacePhase } from '@gitspace/protocol-workspace';
 import { createContext, Fragment, lazy, Suspense, useContext, useEffect, useState, type ReactNode } from 'react';
 import { AskForReview, concerned, KeepReview, useReview, useReviewCalls } from './AskForReview.js';
-import { TookMessageContext } from './board/waits-context.js';
 import { useHandle, useHandleHolders, useViewerProjectRole } from './handle.js';
 import { WorkspaceNotes } from './notes-context.js';
 import { filesOf, firstNames, needWords, reviewAsks, reviewStands } from './review-stands.js';
@@ -40,7 +39,7 @@ function LiveReview({ projectId, workspaceId, phase }: { projectId: string; work
 
 function Strip({ projectId, phase, review, version, refresh }: { projectId: string; phase: WorkspacePhase | null; review: WorkspaceReview; version: NonNullable<WorkspaceReview['version']>; refresh(): Promise<void> }) {
   const { workspaceId, people, changed, you } = review;
-  const handle = useHandle(), holders = useHandleHolders(workspaceId), role = useViewerProjectRole(projectId), notes = useContext(WorkspaceNotes), toast = useStackToast(), look = useContext(ReviewNavigation), tookMessage = useContext(TookMessageContext), { sending, run, ask } = useReviewCalls(workspaceId, refresh);
+  const handle = useHandle(), holders = useHandleHolders(workspaceId), role = useViewerProjectRole(projectId), notes = useContext(WorkspaceNotes), toast = useStackToast(), look = useContext(ReviewNavigation), { sending, run, ask } = useReviewCalls(workspaceId, refresh);
   const [panel, setPanel] = useState<ReviewDecision | null>(null), [note, setNote] = useState(''), [choosing, setChoosing] = useState(false), [comparing, setComparing] = useState(false), [taking, setTaking] = useState(false), [more, setMore] = useState(false);
   if (!handle) return null;
   const holds = holders.includes(handle.principalId), me = people.find(({ principalId }) => principalId === handle.principalId);
@@ -57,7 +56,6 @@ function Strip({ projectId, phase, review, version, refresh }: { projectId: stri
     if (!await run(rpcClient.workspace.review.mark({ workspaceId, version: version.n, decision, note: note.trim() || null }), 'Say what you think', decision === 'lgtm' ? 'Said: LGTM' : 'Said: needs changes')) return;
     setPanel(null);
     setNote('');
-    tookMessage(workspaceId);
   };
   /** The viewer holds the workspace from then on, with what they wanted changed in their own message, unsent. */
   const takeOver = async (): Promise<void> => {

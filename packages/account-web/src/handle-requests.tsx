@@ -11,7 +11,6 @@ import type { WorkspacePhase } from '@gitspace/protocol-workspace';
 import { useContext, useEffect, useState } from 'react';
 import { Refusal } from './AppSidebar.js';
 import { AskForReview, AskForReviewItem, useMayAsk } from './AskForReview.js';
-import { TookMessageContext } from './board/waits-context.js';
 import { LiveHandleMenu, useHandle, useHandleHolders, useViewerProjectRole } from './handle.js';
 import { useHandleManage } from './handle-manage.js';
 import { decideHandleRequest, InboxSourcesContext } from './inbox/data.js';
@@ -121,7 +120,7 @@ export function HandleStrip({ workspaceId, workspaceName }: { workspaceId: strin
 type HandleAnswerMode = 'decline' | 'hand-over' | 'add';
 function HandleAnswer({ request, workspaceName }: { request: WorkspaceWaits['requests'][number]; workspaceName: string }) {
   const { workspaceId, requestId, requester: { name }, note } = request;
-  const handle = useHandle(), holders = useHandleHolders(workspaceId), toast = useStackToast(), tookMessage = useContext(TookMessageContext);
+  const handle = useHandle(), holders = useHandleHolders(workspaceId), toast = useStackToast();
   const [mode, setMode] = useState<HandleAnswerMode | null>(null);
   const [state, setState] = useState<'open' | 'sending' | 'sent'>('open');
   // The holder the viewer answers for is a bot they sponsor, unless they hold it themself.
@@ -138,7 +137,6 @@ function HandleAnswer({ request, workspaceName }: { request: WorkspaceWaits['req
     try {
       await decideHandleRequest(workspaceId, requestId, chosen);
       setState('sent');
-      tookMessage(workspaceId);
       toast.applied(answers[chosen].said, null);
     } catch (failure) { setState('open'); toast.refused(failure, 'Answer the request'); }
   };

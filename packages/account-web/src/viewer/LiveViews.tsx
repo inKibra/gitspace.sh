@@ -71,7 +71,8 @@ function ServiceView({ view, frame, snapshot }: { view: ServiceShown; frame: Vie
     setShown(({ n }) => ({ path, n: n + 1 }));
   };
   let body: ReactNode;
-  if (running && url) body = <PageStage width={frame.width}>{(style) => <iframe key={shown.n} title={name} src={url} style={style} className="block border-0 bg-background" />}</PageStage>;
+  // The service's login in a frame counts only where the browser says this page loads it (`service-frame.ts`).
+  if (running && url) body = <PageStage width={frame.width}>{(style) => <iframe key={shown.n} title={name} src={url} referrerPolicy="strict-origin" style={style} className="block border-0 bg-background" />}</PageStage>;
   else if (machines === null && !error) body = <span className="m-auto p-6"><ThinkingIndicator aria-label={`Loading ${name}…`} /></span>;
   else if (!machine || !service) body = <Nothing title={`${view.name} isn’t here any more`} why={error ?? 'Its machine is no longer attached, or the service was removed.'} />;
   else if (!machine.available) body = <Nothing title={`${view.name} can’t be reached`} why={machine.error ?? 'Its machine is offline.'} />;

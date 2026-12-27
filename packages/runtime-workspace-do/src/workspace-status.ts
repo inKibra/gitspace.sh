@@ -1,5 +1,6 @@
+import { missingSecret } from '@gitspace/protocol-environment';
 import { questionState, type RuntimeAttachment, type RuntimePlanStep, type RuntimeQuestion, type RuntimeSnapshot, type RuntimeWorkspaceStatus } from '@gitspace/protocol-runtime';
-import { RUNS_NAME_MAX, WAITING_ITEMS_MAX, WAITING_TITLE_MAX, type WaitingAutomation, type WaitingItem, type WorkspacePlanStep, type WorkspaceRuns, type WorkspaceStatusColor, type WorkspaceStatusSummary, type WorkspaceWaiting } from '@gitspace/protocol-workspace';
+import { RUNS_NAME_MAX, WAITING_ITEMS_MAX, WAITING_TITLE_MAX, type WaitingAutomation, type WaitingItem, type WaitingScript, type WorkspacePlanStep, type WorkspaceRuns, type WorkspaceStatusColor, type WorkspaceStatusSummary, type WorkspaceWaiting } from '@gitspace/protocol-workspace';
 
 type Conversation = RuntimeSnapshot['conversations'][number];
 
@@ -76,12 +77,18 @@ export function workspaceStatusSummary(agents: WorkspaceStatusSummary['agents'],
 }
 
 /** What one rebuild reads to list the workspace's open items. `agents`: subagent names by conversation id;
- * `automationOf`: the automation whose message a request id names, null for any other. */
+ * `automationOf`: the automation whose message a request id names, null for any other; `setupApproval`: the scripts a
+ * setup step's run waits on, and since when, null when it waits on none; `setupEnded`: when a setup step's run ended.
+ * `repliedAt`: when the main agent last wrote: a setup that failed before has been dealt with or left, so it waits for
+ * nobody, unless it still lacks a secret. */
 export interface WaitingSources {
   rootId: string;
   agents: ReadonlyMap<string, string>;
   questions: readonly (RuntimeQuestion & { request?: string })[];
   automationOf?(requestId: string): WaitingAutomation | null;
+  setupApproval?(runId: string): { since: string; scripts: readonly WaitingScript[] } | null;
+  setupEnded?(runId: string): string | null;
+  repliedAt?: string | null;
   /** The main conversation's failure. */
   failure: string | null;
   machines: RuntimeWorkspaceStatus['machines'];
@@ -103,11 +110,7 @@ function questionItem(question: WaitingSources['questions'][number], { agents, r
     }
     // A plan's approval has no tool; a permission prompt names its tool.
     case 'approval': return question.tool ? { kind: 'approval', ...base, choices } : { kind: 'plan', ...base, choices };
-    case 'lifecycle-approval': {
-      const scripts = question.lifecycle?.scripts ?? [];
-      return { kind: 'lifecycle-approval', ...base, phase: question.lifecycle?.phase ?? '', more: Math.max(0, scripts.length - 4),
-        scripts: scripts.slice(0, 4).map(script => ({ hash: script.hash, label: script.label.slice(0, 80), fileName: script.fileName?.slice(-160) ?? null, phase: script.phase })) };
-    }
+    case 'lifecycle-approval': return { kind: 'lifecycle-approval', ...base, phase: question.lifecycle?.phase ?? '', ...scriptsShown(question.lifecycle?.scripts ?? []) };
     // A question posted without its script (none is) still names one, by the question's id.
     case 'script-approval': return { kind: 'script', ...base, scriptId: question.script?.scriptId ?? question.id, n: question.script?.n ?? 1, name: (question.script?.name ?? '').slice(0, 80) };
     case 'takeover': return { kind: 'takeover', ...base };
@@ -116,18 +119,31 @@ function questionItem(question: WaitingSources['questions'][number], { agents, r
   }
 }
 
+/** At most 4 of the scripts that wait for approval, and how many more. */
+function scriptsShown(scripts: readonly WaitingScript[]): { scripts: WaitingScript[]; more: number } {
+  return { more: Math.max(0, scripts.length - 4), scripts: scripts.slice(0, 4).map(script => ({ hash: script.hash, label: script.label.slice(0, 80), fileName: script.fileName?.slice(-160) ?? null, phase: script.phase })) };
+}
+
 /** Every open item of the workspace, oldest first (items without a time last), at most `WAITING_ITEMS_MAX`: the open
- * questions of every conversation, the main conversation's failure, failed setup steps, conflicted paths. */
+ * questions of every conversation, the main conversation's failure, setup steps that failed or wait for approval,
+ * conflicted paths. */
 export function workspaceWaiting(sources: WaitingSources): WorkspaceWaiting {
   const items: WaitingItem[] = sources.questions.filter(question => questionState(question) === 'open').map(question => questionItem(question, sources));
   if (sources.failure) items.push({ kind: 'failed', key: `failed:${sources.rootId}`, since: null, ...cut(sources.failure), conversation: { id: sources.rootId, agent: null } });
   for (const machine of sources.machines) {
     const updatedAt = sources.attachments.find(attachment => attachment.attachmentId === machine.attachmentId)?.updatedAt ?? null;
     for (const step of machine.setup) {
+      const approval = step.state === 'waiting-for-approval' && step.runId !== null ? sources.setupApproval?.(step.runId) : null;
+      if (approval?.scripts.length) items.push({
+        kind: 'lifecycle-approval', key: `setup:${machine.machineId}:${step.phase}`, since: approval.since, ...cut(`${step.phase} waits for ${approval.scripts.map(script => script.fileName ?? script.label).join(', ')}`),
+        conversation: { id: sources.rootId, agent: null }, phase: step.phase, ...scriptsShown(approval.scripts), machineId: machine.machineId,
+      });
       if (step.state !== 'failed') continue;
       const error = step.error ?? 'Setup failed';
+      const since = (step.runId === null ? null : sources.setupEnded?.(step.runId)) ?? updatedAt;
+      if (missingSecret(error) === null && since !== null && sources.repliedAt != null && since < sources.repliedAt) continue;
       const lastLine = error.split('\n').map(line => line.trim()).filter(Boolean).at(-1) ?? error;
-      items.push({ kind: 'setup-failed', key: `setup:${machine.machineId}:${step.phase}`, since: updatedAt, ...cut(error), machineId: machine.machineId, phase: step.phase, runId: step.runId, lastLine: lastLine.slice(0, WAITING_TITLE_MAX) });
+      items.push({ kind: 'setup-failed', key: `setup:${machine.machineId}:${step.phase}`, since, ...cut(error), machineId: machine.machineId, phase: step.phase, runId: step.runId, lastLine: lastLine.slice(0, WAITING_TITLE_MAX) });
     }
   }
   if (sources.conflicts.length) items.push({ kind: 'conflict', key: 'conflict', since: null, ...cut(sources.conflicts.join(', ')), paths: sources.conflicts.length });

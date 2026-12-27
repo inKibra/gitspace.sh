@@ -7,6 +7,7 @@ import { PHASE_LABEL, WorkspacePhaseSchema } from '@gitspace/protocol-workspace'
 import type { GitSpaceProcedurePath } from './account-rpc.js';
 import { accountRoleName, allowedEntryLabel, isAccountRole } from './teams.js';
 import { botActorLabel } from './bots.js';
+import { lengthText } from './secret-rules.js';
 
 /** The log's kinds. `agent` (per-person MCP grants) has no actions yet (TEAMS-DESIGN step 9); `bot` holds bots' own
  * changes and their sponsors' approvals (step 10). */
@@ -35,6 +36,18 @@ const DIRECT_ACTIONS = {
   'sign-in-link.create': 'team',
   /** What a lost device of `subject`'s held was cut off: `count`; each thing has its own row too. */
   'device.lost': 'team',
+  /** Joining with GitHub. `github-join.set`: who in an `organization` may join (`who`: `everyone`, `writers`, `nobody`).
+   * `github.join`: someone joined from `organization` as `login`, with `projects`; the browser of `signedBy` signed for
+   * them. `github.let-back`: an Owner lets somebody who was removed join again, as `login`. `github.kept-out`: whom a
+   * removal keeps out, which GitHub had no number for by `login`: `correct` theirs, empty when nobody could say.
+   * `github.leave`: GitSpace ended the access of someone who left it. `github.role`: GitHub gave, changed or took a
+   * project role (`to` empty: they are out). */
+  'github-join.set': 'team',
+  'github.join': 'team',
+  'github.let-back': 'team',
+  'github.kept-out': 'team',
+  'github.leave': 'team',
+  'github.role': 'team',
   /** An automation paused because the person who turned it on left: `automation` its name. */
   'automation.pause': 'setting',
   'project.member.add': 'team',
@@ -64,6 +77,8 @@ const DIRECT_ACTIONS = {
   'prompt.answer': 'prompt',
   'comment.stage': 'comment',
   'comment.browser': 'comment',
+  /** An agent replied in a review thread on GitHub, resolved it, or both (`did`): `pullRequest` as `owner/name #12`. */
+  'review-thread.answer': 'comment',
   'note.delete': 'comment',
   'note.dismiss': 'comment',
   'handle.claim': 'handle',
@@ -128,6 +143,10 @@ const DIRECT_ACTIONS = {
    * (ENVIRONMENT-DESIGN §5): `script`, `n`, `runId`, `prompt` its name and `kind`; never the answer. */
   'script.prompt.answer': 'approval',
   'script.prompt.decline': 'approval',
+  /** A person sent a program in a workspace the answer of a page it opened (`sign-in.send`), or declined
+   * (`sign-in.decline`): `site` and `program`; never the address, which holds a code. */
+  'sign-in.send': 'approval',
+  'sign-in.decline': 'approval',
   /** A bot created, its profile edited, its sponsor changed (reassigned or taken over), or its sign-ins blocked when its
    * sponsor left or lost Admin. */
   'bot.create': 'bot',
@@ -305,6 +324,8 @@ export const PROCEDURE_AUDIT = {
   'people.left.deleteStored': team,
   'people.signInLink': team,
   'people.cutOff': team,
+  'people.news': null,
+  'people.clearNews': own,
   'bots.create': handler('bot'),
   'bots.update': handler('bot'),
   'bots.reassign': handler('bot'),
@@ -322,6 +343,7 @@ export const PROCEDURE_AUDIT = {
   'projects.members.setRole': team,
   'projects.members.remove': team,
   'projects.members.join': team,
+  'projects.members.followGitHub': team,
   'projectRoles.list': null,
   'projectRoles.create': team,
   'projectRoles.update': team,
@@ -330,6 +352,18 @@ export const PROCEDURE_AUDIT = {
   'team.domains.list': null,
   'team.domains.add': team,
   'team.domains.remove': team,
+  'team.join.get': null,
+  'team.join.preview': null,
+  'team.join.set': team,
+  'team.join.keepPeople': unrecorded('The people stay as they are; only the reminder goes'),
+  'team.join.waiting': null,
+  'team.join.admit': team,
+  'team.join.letBack': team,
+  'team.join.settle': team,
+  'team.repositories.list': null,
+  'team.repositories.confirm': setting,
+  'team.repositories.preview': null,
+  'team.repositories.decide': setting,
   'invites.list': null,
   'invites.create': team,
   'invites.resend': team,
@@ -459,6 +493,15 @@ export const PROCEDURE_AUDIT = {
   'slack.link.confirm': handler('resource'),
   'slack.link.remove': handler('resource'),
   'assistant.ask': unrecorded('The asker’s own assistant thread; its tools only read'),
+  // A person's own chat is theirs alone, so nothing says when they asked or deleted.
+  'assistant.chat.read': null,
+  'assistant.chat.search': null,
+  'assistant.chat.ask': unrecorded('The asker’s own chat; its tools only read'),
+  'assistant.chat.follow': null,
+  'assistant.chat.do': unrecorded('The change it makes is recorded as its own call'),
+  'assistant.chat.started': unrecorded('A note in the asker’s own chat; workspace.create is recorded'),
+  'assistant.chat.delete': unrecorded('The asker’s own chat'),
+  'assistant.chat.clear': unrecorded('The asker’s own chat'),
   'mcp.grants.list': null,
   'mcp.grants.own': null,
   'mcp.grants.put': setting,
@@ -495,6 +538,7 @@ export const PROCEDURE_AUDIT = {
   'spaceApi.disable': setting,
   'spaceApi.test': null,
   'spaceApi.call': unrecorded('A value keeps who wrote it, and the API the runs of its script'),
+  'spaceApi.act': unrecorded('The call it makes is recorded as any other of the person’s'),
   'spaceApi.resetChannel': setting,
   'spaceApi.mintOidcToken': setting,
   'spaceApi.rotateOidcKeys': setting,
@@ -583,6 +627,8 @@ export const PROCEDURE_AUDIT = {
   'project.restore': setting,
   'project.setBaseBranch': setting,
   'project.setRepository': setting,
+  'project.repositoryChange': null,
+  'project.withdrawRepositoryChange': setting,
   'project.updateBase': setting,
   'project.resetBase': setting,
   'project.seed': setting,
@@ -661,10 +707,14 @@ export const PROCEDURE_AUDIT = {
 
 const AttachmentCall = z.object({ machineId: z.string().min(1) });
 const ServicesCall = z.object({ command: z.object({ op: z.string(), machineId: z.string().optional(), name: z.string().optional() }) });
-/** What the RPC layer's row says of a call beyond who, where and which procedure: the machine it names and `detail`; null
- * when the call only reads. */
+const ConfirmCall = z.object({ repository: z.string() });
+const DecideCall = z.object({ accept: z.boolean() });
+/** What the RPC layer's row says of a call beyond who, where and which procedure: the machine it names and `detail`, such as
+ * how it decided; null when the call only reads. */
 export function recordedCall(path: string, input: unknown): { machineId: string | null; detail: Readonly<Record<string, string>> } | null {
   if (path === 'runtime.attachment.cache.request' || path === 'runtime.attachment.detach') return { machineId: AttachmentCall.safeParse(input).data?.machineId ?? null, detail: {} };
+  if (path === 'team.repositories.confirm') return { machineId: null, detail: { repository: ConfirmCall.safeParse(input).data?.repository ?? '' } };
+  if (path === 'team.repositories.decide') return { machineId: null, detail: { decision: DecideCall.safeParse(input).data?.accept ? 'accepted' : 'declined' } };
   const command = path === 'runtime.services' ? ServicesCall.safeParse(input).data?.command : undefined;
   if (command === undefined) return { machineId: null, detail: {} };
   if (command.op === 'list' || command.op === 'logs') return null;
@@ -775,6 +825,7 @@ function accountRoleLabel(value: string): string {
 function secretLabel(detail: AuditDetail): string {
   const scope = text(detail, 'scope');
   if (scope === 'ask') return `the ask ${text(detail, 'name')}`;
+  if (scope === 'script') return `their login ${text(detail, 'name')}`;
   return `${scope === 'personal' ? 'their own' : scope} secret ${text(detail, 'name')}`;
 }
 
@@ -1025,6 +1076,21 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'person.stored-delete': said = `Deleted what ${subject} had stored: ${text(detail, 'count')} ${text(detail, 'count') === '1' ? 'thing' : 'things'}`; break;
     case 'sign-in-link.create': said = `Made a sign-in link for ${subject}`; break;
     case 'device.lost': said = entry.subject === entry.actor ? 'Cut off a device they lost' : `Cut off a device ${subject} lost`; break;
+    case 'github-join.set': {
+      const who = text(detail, 'who');
+      said = who === 'nobody' ? `Stopped people in @${text(detail, 'organization')} joining with GitHub` : `Let ${who === 'writers' ? 'people who can write' : 'people'} in @${text(detail, 'organization')} join with GitHub`;
+      break;
+    }
+    case 'github.join': said = `Joined with GitHub as ${text(detail, 'login')}, from @${text(detail, 'organization')}${projectsOf(detail.projects).map((entry) => ` · ${entry}`).join('')}${text(detail, 'signedBy') ? `. ${possessive(names.person(text(detail, 'signedBy')))} browser signed for them` : ''}`; namesProject = true; break;
+    case 'github.let-back': said = `Let ${subject} join with GitHub again, as ${text(detail, 'login')}`; break;
+    case 'github.kept-out': said = text(detail, 'correct') ? `Said that ${subject}, removed as ${text(detail, 'login')}, is ${text(detail, 'correct')} on GitHub` : `Stopped keeping out ${text(detail, 'login')}, whom ${subject} was removed as: GitHub never said whose login it is`; break;
+    case 'github.leave': said = `Removed ${subject} from the team, who left @${text(detail, 'organization')} on GitHub`; break;
+    case 'github.role': said = text(detail, 'to') === '' ? `Took ${subject} out of ${project ?? ''}, as on GitHub`
+      : text(detail, 'from') === '' ? `Added ${subject} to ${project ?? ''} as ${role('to')}, as on GitHub`
+      : `Changed ${possessive(subject)} project role in ${project ?? ''}: ${role('from')} → ${role('to')}, as on GitHub`; namesProject = true; break;
+    case 'team.repositories.confirm': said = `Confirmed ${text(detail, 'repository') || 'a repository'} as the repository`; break;
+    case 'team.repositories.decide': said = `${text(detail, 'decision') === 'accepted' ? 'Accepted' : 'Declined'} the repository that waited`; break;
+    case 'project.withdrawRepositoryChange': said = 'Put away a change of the repository'; break;
     case 'automation.pause': said = `Paused the automation ${text(detail, 'automation')}: ${subject}, who turned it on, left`; break;
     case 'project.member.add': said = `Added ${subject} to ${project ?? ''} as ${role('roleId')}${text(detail, 'inviteId') ? ' (invitation accepted)' : ''}`; namesProject = true; break;
     case 'project.member.role': said = `Changed ${possessive(subject)} project role in ${project ?? ''}: ${role('from')} → ${role('to')}`; namesProject = true; break;
@@ -1058,10 +1124,10 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'secret.delete': said = `Deleted ${secretLabel(detail)}`; break;
     case 'secret.rule.set': said = `Changed the rule for ${secretLabel(detail)}: ${text(detail, 'rule')}`; break;
     case 'secret.use': said = text(detail, 'channel') === 'autofill' ? `Filled ${secretLabel(detail)} on ${text(detail, 'autofill')} · value not shown`
-      : text(detail, 'channel') === 'shell' ? `Delivered ${secretLabel(detail)} to a command in a cleared shell`
+      : text(detail, 'channel') === 'shell' ? `Delivered ${secretLabel(detail)}, unlocked with ${text(detail, 'scope') === 'script' ? 'a script' : 'a passkey'}, to a command`
       : `Delivered ${secretLabel(detail)} to ${text(detail, 'channel') === 'connection' ? `the MCP connection ${text(detail, 'connection')}` : `the script ${text(detail, 'script')}`}`; break;
-    case 'secret.shell.open': said = `Opened a cleared shell with ${secretLabel(detail)} for ${text(detail, 'minutes')} min`; break;
-    case 'secret.shell.drop': said = `Closed the cleared shell with ${secretLabel(detail)}`; break;
+    case 'secret.shell.open': said = `Unlocked ${secretLabel(detail)} for ${lengthText(Number(text(detail, 'minutes')))}${text(detail, 'scope') === 'script' ? ` with the script ${text(detail, 'script')}` : ''}`; break;
+    case 'secret.shell.drop': said = `Ended the unlock of ${secretLabel(detail)}`; break;
     case 'secret.autofill': said = `Filled ${secretLabel(detail)} on ${text(detail, 'origin')} · value not shown`; break;
     case 'environment.revision.save': said = `Saved Environment revision ${text(detail, 'n')}: “${text(detail, 'summary')}”`; break;
     case 'environment.revision.rollback': said = `Rolled the Environment back to revision ${text(detail, 'from')} as revision ${text(detail, 'n')}`; break;
@@ -1101,6 +1167,8 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'script.revoke': said = `Revoked script ${text(detail, 'script')}${text(detail, 'n') ? ` v${text(detail, 'n')}` : ''}${text(detail, 'reason') ? `: ${text(detail, 'reason')}` : ''}`; break;
     case 'script.prompt.answer': said = `Answered ${text(detail, 'prompt')} for script ${text(detail, 'script')} v${text(detail, 'n')} · answer not shown`; break;
     case 'script.prompt.decline': said = `Declined ${text(detail, 'prompt')} for script ${text(detail, 'script')} v${text(detail, 'n')}`; break;
+    case 'sign-in.send': said = `Signed in at ${text(detail, 'site')} for ${text(detail, 'program')}`; break;
+    case 'sign-in.decline': said = `Declined to sign in at ${text(detail, 'site')} for ${text(detail, 'program')}`; break;
     case 'script.run': {
       const inputs = Array.isArray(detail.inputs) ? detail.inputs : [];
       said = `Ran script ${text(detail, 'script')} v${text(detail, 'n')} on ${text(detail, 'machine')}${inputs.length > 0 ? ` with ${inputs.join(', ')}` : ''}`
@@ -1139,6 +1207,7 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'workspace.handle.assign': said = `Gave ${subject || 'someone'} the handle of a workspace`; break;
     case 'workspace.review.ask': said = 'Asked for a review of a workspace'; break;
     case 'workspace.review.mark': said = 'Said what they think of a workspace under review'; break;
+    case 'review-thread.answer': said = `${text(detail, 'did') === 'resolved' ? 'Resolved a review comment' : text(detail, 'did') === 'replied' ? 'Replied to a review comment' : 'Replied to and resolved a review comment'} on ${text(detail, 'pullRequest')} from ${text(detail, 'workspace') || 'a workspace'}`; break;
     case 'note.delete': said = `Deleted ${possessive(subject)} note in ${text(detail, 'workspace') || 'a workspace'} as ${text(detail, 'as') === 'holder' ? 'a holder' : 'Lead'}: “${text(detail, 'excerpt')}”`; break;
     case 'note.dismiss': said = `Dismissed ${possessive(subject)} note in ${text(detail, 'workspace') || 'a workspace'}: “${text(detail, 'excerpt')}”`; break;
     case 'runtime.attachment.cache.request': said = `Attached ${text(detail, 'machine') || 'a machine'} to ${text(detail, 'workspace') || 'a workspace'}`; break;

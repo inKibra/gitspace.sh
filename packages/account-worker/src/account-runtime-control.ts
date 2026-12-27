@@ -1,12 +1,13 @@
 import { accountObject } from './account-objects.js';
 import { z } from 'zod';
 import type { SignedControlRequest } from '@gitspace/protocol/credential-vault';
-import { RuntimeIdentitySchema, RuntimeMachineIdSchema, RuntimeProcessExitedInputSchema, RuntimeSnapshotSchema } from '@gitspace/protocol-runtime';
+import { MachineSignInInputSchema, RuntimeIdentitySchema, RuntimeMachineIdSchema, RuntimeProcessExitedInputSchema, RuntimeSnapshotSchema } from '@gitspace/protocol-runtime';
 import { RuntimeSessionInputSchema, RuntimeSessionResultSchema } from '@gitspace/protocol-runtime/session-controls';
 import { RuntimeAssignmentsInputSchema, RuntimeAttachmentReadyInputSchema, RuntimeCacheAttachmentRequestInputSchema, RuntimeRetiredCheckoutsInputSchema } from '@gitspace/protocol-runtime/attachment-controls';
 import { RuntimeSnapshotCommitInputSchema } from '@gitspace/protocol-runtime/workspace-controls';
-import { RuntimeDispatchSecretsInputSchema, RuntimeGitHubTokenInputSchema, RuntimeHistoryMissingInputSchema, RuntimeMcpHostCallInputSchema, RuntimeMcpTestInputSchema, RuntimeOriginAccessInputSchema, RuntimeRepositoryCredentialsInputSchema, RuntimeScriptPromptInputSchema, type RuntimeHistoryMissingSchema, type RuntimeRepositoryCredentialsInput } from '@gitspace/protocol-runtime/machine-controls';
+import { RuntimeDispatchSecretsInputSchema, RuntimeGitHubTokenInputSchema, RuntimeHistoryMissingInputSchema, RuntimeMcpHostCallInputSchema, RuntimeMcpTestInputSchema, RuntimeOriginAccessInputSchema, RuntimeRepositoryCredentialsInputSchema, RuntimeScriptPromptInputSchema, RuntimeScriptUnlockInputSchema, type RuntimeHistoryMissingSchema, type RuntimeRepositoryCredentialsInput } from '@gitspace/protocol-runtime/machine-controls';
 import { askScriptPrompt, endScriptPromptStep } from './script-prompts.js';
+import { machineSignIn } from './sign-ins.js';
 import { GitHubRepositoryNameSchema, githubRepositoryOf, type GitHubAttemptToken, type GitHubRepositoryToken, type MachineOriginAccess } from '@gitspace/protocol/github';
 import { projectRepositories } from '@gitspace/protocol';
 import { ArtifactsCodeStore, ArtifactsNotFoundSchema, projectCode } from '@gitspace/runtime-workspace-do';
@@ -18,7 +19,7 @@ import { ensureProjectCodeRepository, ensureRuntimeCodeRepository } from './acco
 import { originAccess } from './origin-access.js';
 import { recordMachineDivergence, updateCloudProjectBase } from './cloud-workspace-lifecycle.js';
 import { acrossRelease, onEitherRelease } from './release-worker.js';
-import { deliverScriptRunSecrets, deliverShellSecrets } from './secret-delivery.js';
+import { deliverScriptRunSecrets, deliverShellSecrets, unlockFromScript } from './secret-delivery.js';
 import { workspaceHolders } from './acting-person.js';
 import { personGitIdentity, SYSTEM_TURN_ACTOR } from './turn-starters.js';
 import { deviceAuthority } from './device-authority.js';
@@ -132,9 +133,9 @@ async function checkoutOrigin(env: Env, userId: string, machine: string, owner: 
     const asked = token.repository === undefined ? null : GitHubRepositoryNameSchema.parse(token.repository).toLowerCase();
     const repository = asked === null ? (reference === null ? null : githubRepositoryOf(reference)) : origins.find(origin => origin.toLowerCase() === asked) ?? null;
     if (repository === null) throw new MachineRefusal(asked === null ? 'This workspace repository\'s origin is not on GitHub' : `${token.repository} is not the origin of a repository in this workspace`);
-    return acrossRelease(() => accountObject(env.GITHUB_APP, env.ACCOUNT_ID).personRepositoryToken(principalId, repository, token.access, team ? holders : null));
+    return acrossRelease(() => accountObject(env.GITHUB_APP, env.ACCOUNT_ID).personRepositoryToken(principalId, repository, token.access, team ? holders : null, input.projectId));
   }
-  const origin = reference === null ? null : await originAccess(env, reference);
+  const origin = reference === null ? null : await originAccess(env, reference, input.projectId);
   if (!token) {
     const holder = holders[0];
     const author = holder === undefined ? null : await personGitIdentity(env, holder, true);
@@ -146,11 +147,11 @@ async function checkoutOrigin(env: Env, userId: string, machine: string, owner: 
     if (repository === null) throw new Error('This project\'s origin is not on GitHub, so no GitHub App token reaches it');
     if (team) {
       const acting = await gitPersonOf(env, token);
-      return acrossRelease(() => accountObject(env.GITHUB_APP, env.ACCOUNT_ID).holderRepositoryToken(acting, holders, repository));
+      return acrossRelease(() => accountObject(env.GITHUB_APP, env.ACCOUNT_ID).holderRepositoryToken(acting, holders, repository, input.projectId));
     }
     throw new Error(`A GitHub App token for ${repository} needs the GitSpace App on ${repository.slice(0, repository.indexOf('/'))}: install it from the project's page.`);
   }
-  return accountObject(env.GITHUB_APP, env.ACCOUNT_ID).repositoryToken(origin.repository, token.access);
+  return accountObject(env.GITHUB_APP, env.ACCOUNT_ID).repositoryToken(origin.repository, token.access, input.projectId);
 }
 
 /** The person git runs for, as the machine names them: who asked for the lifecycle or script run (`principalId`), or
@@ -265,11 +266,11 @@ async function dispatchMachineControl(env: Env, request: SignedControlRequest, {
     // A command's cleared shells (TEAMS-DESIGN §12): only for a dispatch this workspace sent this machine's current
     // checkout with `shells`, as the person it was sent for, each shell open now and its secret allowed by its rule.
     const input = RuntimeDispatchSecretsInputSchema.parse(payload);
-    if (input.machineId !== machine) throw new MachineRefusal('Cleared shell target does not match the authenticated machine');
+    if (input.machineId !== machine) throw new MachineRefusal('These unlocked secrets are for another machine');
     const access = await requireWorkspaceAccess(env, userId, input, false);
     const attachment = (await access.authority.runtimeAttachmentRecords(input))
       .find(item => item.attachmentId === input.attachmentId && item.machineId === machine && item.generation === input.generation);
-    if (!attachment || attachment.state === 'detached') throw new MachineRefusal('Cleared shells reach only a current assigned checkout');
+    if (!attachment || attachment.state === 'detached') throw new MachineRefusal('Unlocked secrets reach only a current assigned checkout');
     const sent = await acrossRelease(() => access.authority.runtimeAttemptShells(input)).catch(refusedThere);
     return deliverShellSecrets(env, userId, { principalId: sent.principalId, machineId: machine, machineOwner: owner?.principalId ?? null, projectId: input.projectId, workspaceId: input.workspaceId, ids: sent.shells, attemptId: input.attemptId }).catch(refusedThere);
   }
@@ -286,6 +287,19 @@ async function dispatchMachineControl(env: Env, request: SignedControlRequest, {
     const sent = await acrossRelease(() => access.authority.runtimeAttemptScript(input)).catch(refusedThere);
     return deliverScriptRunSecrets(env, userId, { runId: sent.runId, principalId: sent.principalId, machineId: machine, machineOwner: owner?.principalId ?? null, projectId: input.projectId, workspaceId: input.workspaceId, attemptId: input.attemptId }).catch(refusedThere);
   }
+  if (operation === 'runtime.script.unlock') {
+    // A login an approved script run unlocks (TEAMS-DESIGN §12): only from a `script` dispatch this workspace sent this
+    // machine's current checkout, for the person it was sent as (`unlockFromScript`).
+    const input = RuntimeScriptUnlockInputSchema.parse(payload);
+    if (input.machineId !== machine) throw new MachineRefusal('Script unlock target does not match the authenticated machine');
+    const access = await requireWorkspaceAccess(env, userId, input, false);
+    const attachment = (await access.authority.runtimeAttachmentRecords(input))
+      .find(item => item.attachmentId === input.attachmentId && item.machineId === machine && item.generation === input.generation);
+    if (!attachment || attachment.state === 'detached') throw new MachineRefusal('Approved script runs reach only a current assigned checkout');
+    const { name, values, expiresAt, ...lease } = input;
+    const sent = await acrossRelease(() => access.authority.runtimeAttemptScript(lease)).catch(refusedThere);
+    return unlockFromScript(env, userId, { runId: sent.runId, principalId: sent.principalId, machineId: machine, machineOwner: owner?.principalId ?? null, projectId: input.projectId, workspaceId: input.workspaceId, attemptId: input.attemptId, name, values, expiresAt }).catch(refusedThere);
+  }
   if (operation === 'runtime.script.prompt') {
     // An approved script run's prompt (ENVIRONMENT-DESIGN §5): only from a `script` dispatch this workspace sent this
     // machine's current checkout; the run's version must declare the prompt (`askScriptPrompt`).
@@ -300,6 +314,17 @@ async function dispatchMachineControl(env: Env, request: SignedControlRequest, {
     if (input.event === 'ask') await askScriptPrompt(env, { ...lease, runId: sent.runId, step: input.step, name: input.name, link: input.link, token: input.token });
     else await endScriptPromptStep(env, { runId: sent.runId, step: input.step, event: input.event });
     return null;
+  }
+  if (operation === 'runtime.signIn') {
+    // A program in a workspace wants its person to sign in on a page (`machineSignIn`): only from this machine's
+    // current checkout.
+    const input = MachineSignInInputSchema.parse(payload);
+    if (input.machineId !== machine) throw new MachineRefusal('Sign-in target does not match the authenticated machine');
+    const access = await requireWorkspaceAccess(env, userId, input, false);
+    const attachment = (await access.authority.runtimeAttachmentRecords(input))
+      .find(item => item.attachmentId === input.attachmentId && item.machineId === machine && item.generation === input.generation);
+    if (!attachment || attachment.state === 'detached') throw new MachineRefusal('A sign-in needs a current assigned checkout');
+    return machineSignIn(env, { label, owner }, input);
   }
   if (operation === 'runtime.mcp.call') {
     // A call to an MCP server this machine hosts (TEAMS-DESIGN §13): only the machine the workspace sent it to claims

@@ -127,6 +127,13 @@ export const controlOperationSchema = z.enum([
    *  asked only for a prompt its version declares, by a dispatch the workspace sent this machine's attachment.
    *  `space.control`. */
   'runtime.script.prompt',
+  /** A login an approved script unlocks for the person it runs as, by the attempt its `script` dispatch was sent as
+   *  (`RuntimeScriptUnlockInputSchema`): taken only from a running, approved version that declares it, in a run that
+   *  person answered. It carries plaintext values. `credential.access`. */
+  'runtime.script.unlock',
+  /** A program in a workspace wants its person to sign in on a page, or the command that did ended
+   *  (`MachineSignInInputSchema`): the person is read from the attempt or terminal it names. `space.control`. */
+  'runtime.signIn',
   /** A call to an MCP server pinned to this machine, by its id (`RuntimeMcpHostCallInputSchema`): answered once, only
    *  to the machine the workspace sent it to. `space.control`. */
   'runtime.mcp.call',

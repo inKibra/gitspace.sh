@@ -5,15 +5,17 @@ import type { FileHandle } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { createConnection } from 'node:net';
 import { z } from 'zod';
-import { DaemonSpecSchema, PROCESS_INSTANCE_REPLACED, StoredDaemonSchema, SupervisorRequestError, type DaemonRequest, type DaemonResponse } from './protocol.js';
+import { DaemonSpecSchema, PROCESS_INSTANCE_REPLACED, SIGN_IN_ENV, StoredDaemonSchema, SupervisorRequestError, type DaemonRequest, type DaemonResponse } from './protocol.js';
 import { bootIdentity, descendants, processIdentity, sameProcess, signalIdentity } from './process-identity.js';
+import { askLoopback, listenersUnder } from './loopback.js';
+import { PrintedLinks } from './printed-links.js';
 import { TerminalProjection } from './terminal-output.js';
 
 type Stored = z.infer<typeof StoredDaemonSchema>;
 /** A launch's `keepOutput` file: `total` bytes of output arrived, the first `queued` of them were accepted (everything
  * after the first dropped byte is dropped too), and `written` reached the file. */
 type KeptOutput = { file: FileHandle; maxBytes: number; total: number; queued: number; written: number; writes: Promise<void>; failure?: string };
-type Running = { stored: Stored; bindings?: Record<string, string>; pipe?: ChildProcess; pty?: Bun.Subprocess; terminal?: Bun.Terminal; text: string; projection: TerminalProjection; kept?: KeptOutput; listeners: Set<() => void>; writes: Promise<void>; launching?: Promise<void>; readinessTask?: Promise<void>; exitTask?: Promise<void>; stoppingTask?: Promise<void>; backgroundFailure?: Error; writing?: boolean; dirty?: boolean; stopping: boolean; recovered: boolean; restart?: NodeJS.Timeout; outputOffset?: number; outputTask?: Promise<void>; outputTimer?: NodeJS.Timeout; released?: boolean };
+type Running = { stored: Stored; bindings?: Record<string, string>; pipe?: ChildProcess; pty?: Bun.Subprocess; terminal?: Bun.Terminal; text: string; projection: TerminalProjection; kept?: KeptOutput; links?: PrintedLinks; listeners: Set<() => void>; writes: Promise<void>; launching?: Promise<void>; readinessTask?: Promise<void>; exitTask?: Promise<void>; stoppingTask?: Promise<void>; backgroundFailure?: Error; writing?: boolean; dirty?: boolean; stopping: boolean; recovered: boolean; restart?: NodeJS.Timeout; outputOffset?: number; outputTask?: Promise<void>; outputTimer?: NodeJS.Timeout; released?: boolean };
 const MAX_LOG = 1024 * 1024;
 const StoredOutputSchema = StoredDaemonSchema.extend({ output: z.string().max(MAX_LOG), outputOffset: z.number().int().nonnegative().optional() });
 // Read legacy values only to retain their required names, never as launch bindings.
@@ -65,7 +67,8 @@ export class ProcessSupervisor {
     }
     return true;
   }
-  constructor(readonly root: string) {}
+  /** `signInSocket`: where the machine takes sign-ins; without it no printed link is asked for. */
+  constructor(readonly root: string, private readonly signInSocket?: string) {}
   private async claimAbsent(stored: Stored): Promise<boolean> {
     if (stored.claimBoot) {
       const currentBoot = await bootIdentity();
@@ -154,6 +157,7 @@ export class ProcessSupervisor {
     if (run.text.length > MAX_LOG) { const removed = run.text.length - MAX_LOG; run.text = run.text.slice(removed); run.stored.base += removed; }
     run.projection.push(text);
     if (run.kept) this.keep(run.kept, text);
+    run.links?.push(text);
     void this.persist(run).catch(error => { run.stored.daemon.failure = `Log persistence failed: ${String(error)}`; this.changed(run); });
     this.notify(run);
   }
@@ -231,6 +235,8 @@ export class ProcessSupervisor {
     const decoder = new TextDecoder();
     const inherited = spec.inheritEnv === false ? {} : Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GITSPACE_')));
     const env = { ...inherited, ...run.bindings };
+    const pass = run.bindings?.[SIGN_IN_ENV];
+    run.links = pass && this.signInSocket ? new PrintedLinks(this.signInSocket, pass, () => daemon.pid) : undefined;
     try {
       if (spec.keepOutput) {
         await mkdir(dirname(spec.keepOutput.path), { recursive: true, mode: 0o700 });
@@ -288,6 +294,7 @@ export class ProcessSupervisor {
     if (run.released) return;
     if (run.stored.spec.detached) await this.readDetachedOutput(run);
     run.terminal?.close(); run.terminal = undefined;
+    run.links?.close();
     await this.closeKept(run);
     run.stored.daemon.exitCode = code;
     run.stored.daemon.pid = null;
@@ -390,6 +397,11 @@ export class ProcessSupervisor {
   }
   async request(request: DaemonRequest, signal?: AbortSignal): Promise<DaemonResponse> {
     if (request.op === 'list') return { op: 'list', daemons: [...this.runs.values()].map(run => ({ ...run.stored.daemon })) };
+    if (request.op === 'loopback') {
+      const identities = [...this.runs.values()].flatMap(run => run.stored.identity && !finished(run) ? [run.stored.identity] : []);
+      const alive = await Promise.all(identities.map(async identity => await sameProcess(identity) ? [identity.pid] : []));
+      return { op: 'loopback', ...await askLoopback(request, listenersUnder(alive.flat())) };
+    }
     if (request.op === 'shutdown') {
       this.closing = true;
       for (const run of this.runs.values()) { run.stopping = true; clearTimeout(run.restart); }

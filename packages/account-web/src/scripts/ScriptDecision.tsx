@@ -15,7 +15,7 @@ import { useNeedAction } from '../settings/needs.js';
 import { PasskeyDialog } from '../settings/passkey-dialog.js';
 import { ActionDialog, Callout, ChoiceCards, Hint } from '../settings/team-kit.js';
 import type { ApproveInput, AskInput, ScriptActions, ScriptTarget } from './script-actions.js';
-import { listed, unread, type ScriptVersionRead } from './ScriptVersion.js';
+import { listed, ScriptUnlockWarning, unread, type ScriptVersionRead } from './ScriptVersion.js';
 
 type Scoped = Pick<ScriptReview, 'projectName' | 'personalFor' | 'viewer'>;
 /** Whom an approval for `scope` is for, as its button and what it did name them. */
@@ -136,6 +136,7 @@ export function ScriptDecision({ read, review, version, actions, onDone, childre
     return true;
   }, standing !== null);
 
+  const unlocks = version.manifest.unlocks === undefined ? null : listed(version.manifest.unlocks.map((unlock) => unlock.name));
   const callouts = <>
     {toMe.map((ask) => ask.kind === 'help' ? <Callout key={ask.id} warn title={`${ask.from.name} asks for your help.`} actions={<Button variant="secondary" size="compact" onClick={() => setDialog({ kind: 'refuse', ask })}>Say no…</Button>}>
       <span>Their agent{from} can’t go on until somebody approves this.</span>{quote(ask.note)}
@@ -159,6 +160,7 @@ export function ScriptDecision({ read, review, version, actions, onDone, childre
       </Callout>}
     {decides && !help ? <Callout warn title={`${version.submittedVia === null ? review.submittedBy : review.submittedBy === review.viewer ? 'Your agent' : `${review.submittedBy}’s agent`}${from} is waiting for this.`}><span>Read what it runs, then approve it or ask for changes.</span></Callout> : null}
     {pending && !decides && stuck === null && toMe.length === 0 ? <Callout title={`Waiting for ${version.requestedScope === 'team' ? 'an Owner or Admin' : version.requestedScope === 'project' ? `a Lead of ${review.projectName}, an Owner or an Admin` : 'whoever is driving its workspace'}.`}><span>{old}</span></Callout> : null}
+    <ScriptUnlockWarning review={review} version={version} />
     {sent.filter((ask) => ask.kind !== 'help').map((ask) => ask.state === 'open' ? <Callout key={ask.id} title={`Asked ${askedOf(ask)} ${ask.kind === 'check' ? 'to check it' : `about ${ask.about ?? 'it'}`} · ${when(ask)}.`} />
       : ask.kind === 'value' ? <Callout key={ask.id} title={`${ask.by?.name ?? askedOf(ask)} answered about ${ask.about ?? 'it'}.`}>{quote(ask.answer)}</Callout>
         : ask.state === 'yes' ? <Callout key={ask.id} title={`${ask.by?.name ?? askedOf(ask)} checked it: it looks right.`}>{quote(ask.answer)}</Callout>
@@ -202,7 +204,8 @@ export function ScriptDecision({ read, review, version, actions, onDone, childre
       act={async (proof) => {
         const landed = await actions.approve(approval, proof);
         return typeof landed === 'string' ? landed : done(`${named} is approved. ${runners(scope, review)} can run it.${gone}`, landed);
-      }}><p className="text-body text-foreground">{runners(scope, review)} can run it whenever they need to, until somebody stops it.{gone}</p></PasskeyDialog>
+      }}><p className="text-body text-foreground">{runners(scope, review)} can run it whenever they need to, until somebody stops it.{gone}</p>
+        {unlocks === null ? null : <p className="text-body text-foreground">Each time somebody answers it, it unlocks {unlocks} for them for up to 12 hours.</p>}</PasskeyDialog>
       : dialog.kind === 'changes' ? <NoteDialog id="script-changes" title={`Ask for changes to ${script.name}`} description="The agent reads your note, changes the script and submits it again." field="What should the agent change?" label="Send to the agent" onClose={close}
         act={async (note) => {
           if (closes === undefined) return 'It waits for no decision any more';

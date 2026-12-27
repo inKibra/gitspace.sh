@@ -53,6 +53,8 @@ describe('auditSentence', () => {
       { actor: 'Maya Chen via Claude Code', text: 'Prompted slot-holds: “Run the hold-expiry tests” in Crumb' }],
     ['a phase move by an automation', { actor: 'system', action: 'phase.move', subject: null, projectId: 'ledger', detail: { workspace: 'tax-rates-2027', to: 'ship' } },
       { actor: 'GitSpace', text: 'Moved tax-rates-2027 into Ship in Ledger' }],
+    ['a review comment an agent answered on GitHub', { actor: 'maya', action: 'review-thread.answer', subject: null, projectId: 'crumb', detail: { workspace: 'receipts', pullRequest: 'crumb-co/storefront #7', did: 'replied-resolved' } },
+      { actor: 'Maya Chen', text: 'Replied to and resolved a review comment on crumb-co/storefront #7 from receipts in Crumb' }],
     ['a secure-input fill', { actor: 'theo', action: 'site-credential.use', subject: null, projectId: 'crumb', detail: { event: 'filled', origin: 'https://accounts.example.com', requestId: 'r-1', credentialId: null } },
       { actor: 'Theo Park', text: 'Filled a value for https://accounts.example.com through secure input in Crumb' }],
     ['a failed MCP tool call', { actor: 'maya', action: 'mcp.call', subject: null, projectId: 'ledger', detail: { connectionId: 'orchard', connection: 'Orchard', tool: 'pick', outcome: 'failed' } },
@@ -149,6 +151,15 @@ describe('auditSentence', () => {
     expect(service({ op: 'restart', machineId: 'studio', name: 'web' })).toEqual({ machineId: 'studio', detail: { op: 'restart', service: 'web' } });
     for (const path of ['runtime.attachment.cache.request', 'runtime.attachment.detach'] as const) expect(recordedCall(path, { machineId: 'studio' }), path).toEqual({ machineId: 'studio', detail: {} });
     expect(recordedCall('machine.sleep', { machineId: 'studio' })).toEqual({ machineId: null, detail: {} });
+  });
+
+  it('says which repository somebody confirmed for a project, and how they decided about one that waited', () => {
+    const said = (action: 'team.repositories.confirm' | 'team.repositories.decide' | 'project.withdrawRepositoryChange', input: object) =>
+      auditSentence(auditEntry('test:1', 0, { actor: 'theo', action, subject: null, projectId: 'crumb', detail: recordedCall(action, input)?.detail ?? {} }), names).text;
+    expect(said('team.repositories.confirm', { projectId: 'crumb', repository: 'crumbco/storefront', number: 7003 })).toBe('Confirmed crumbco/storefront as the repository in Crumb');
+    expect(said('team.repositories.decide', { projectId: 'crumb', changeId: 'c-1', accept: true, number: 7002 })).toBe('Accepted the repository that waited in Crumb');
+    expect(said('team.repositories.decide', { projectId: 'crumb', changeId: 'c-1', accept: false, number: null })).toBe('Declined the repository that waited in Crumb');
+    expect(said('project.withdrawRepositoryChange', { projectId: 'crumb', changeId: 'c-1' })).toBe('Put away a change of the repository in Crumb');
   });
 
   it('files bots’ changes and sponsor approvals under the bot kind', () => {

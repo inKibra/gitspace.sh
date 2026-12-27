@@ -9,6 +9,7 @@
  */
 import { z } from 'zod';
 import { wire } from './json-wire.js';
+import { WORKSPACE_ACTS } from './workspace-acts.js';
 
 export const CODEMODE_CODE_MAX_BYTES = 32 * 1024;
 
@@ -47,6 +48,23 @@ export const CodemodeDataGrantSchema = z.object({
 }).strict().refine(({ read, write, show }) => read.length + write.length + Object.keys(show ?? {}).length > 0, 'Name the values it reads, writes or shows');
 export type CodemodeDataGrant = z.infer<typeof CodemodeDataGrantSchema>;
 
+/** What a script or a route may read of GitSpace itself, each part named on the card. */
+export const CodemodeGitSpaceGrantSchema = z.object({
+  machines: z.literal('read').optional()
+    .describe('Automations only: ctx.gitspace.machines() reads GitSpace\'s own computers, the team\'s and those of whoever switched the automation on: [{ id, label, state: "online" | "offline" | "sleeping" | …, measuredAt, cpu: { load1m, cores, percent }, memory: { totalBytes, usedBytes, availableBytes, percent }, disk: { same as memory } }]. measuredAt, cpu, memory and disk are null while a machine reports none, as an offline one.'),
+  workspaces: z.object({
+    projects: z.union([z.enum(['this', 'all']), z.array(z.string().min(1).max(200)).min(1).max(20)]).default('this').describe('Whose workspaces: this project\'s, those of the projects with these ids, or every project\'s.'),
+    lastMessages: z.literal(true).optional().describe('Also the first lines of each workspace\'s last message.'),
+  }).strict().optional()
+    .describe('The open workspaces as the board has them: [{ projectId, project, workspaceId, name, phase: "plan" | "code" | "review" | "ship" | null, state, stateText, waitingOn: { kind, title }, since, heldBy: [names], goal, requirements: { met, total }, step: { index, count, title }, lastMessage: { text }, stackedOn: { workspaceId, name }, pullRequests: [{ number, state, checks }], url }]; what there is none of is left out. An automation reads them with ctx.gitspace.workspaces(), as whoever switched it on sees them, and of other projects only names, phases and states, since everybody in this project sees what it makes of them. A route shows them (show), each reader their own.'),
+  show: z.record(SpaceApiRouteSchema, z.literal('workspaces')).refine((routes) => Object.keys(routes).length <= 32, 'Show workspaces on 32 routes at most').optional()
+    .describe('A Space API\'s only: routes that answer GET with { workspaces, more } and run no script, e.g. { "/board": "workspaces" }. Each reader gets the workspaces they may see themselves; `more` counts those left out of a very long list.'),
+  act: z.array(z.enum(WORKSPACE_ACTS)).min(1).max(WORKSPACE_ACTS.length).optional()
+    .describe('What it may do to the workspaces of this project: "start" one with a first message, "message" one\'s agent, "move" one to another phase, "rename", "putOff" and "archive". An app does it with gitspace.act(name, input) from a click, as the person who clicked and with their rights. Name only what its buttons do: each stands on the card.'),
+}).strict().refine(({ machines, workspaces, act }) => (machines ?? workspaces ?? act) !== undefined, 'Name what it reads (machines, workspaces) or does (act)')
+  .refine(({ workspaces, show }) => show === undefined || workspaces !== undefined, 'A route that shows workspaces needs gitspace.workspaces');
+export type CodemodeWorkspacesGrant = NonNullable<z.infer<typeof CodemodeGitSpaceGrantSchema>['workspaces']>;
+
 /** Explicit capability grants reviewed at proposal/approval time and enforced both statically and at runtime. */
 export const CodemodeAllowSchema = z.object({
   models: z.enum(['none', 'judge', 'completion-and-judge']).default('judge')
@@ -69,6 +87,9 @@ export const CodemodeAllowSchema = z.object({
   /** Left out when not granted: `codemodeVersionHash` covers this object, and a grant approved without it keeps its hash. */
   board: z.enum(['none', 'read']).optional()
     .describe('Automations only: ctx.board() reads the project\'s own board rows (projectId, project, workspaceId, name, phase, state, stateText, waitingOn, since). Off unless read.'),
+  /** Left out when not granted, as `board`. */
+  gitspace: CodemodeGitSpaceGrantSchema.optional()
+    .describe('What it reads of GitSpace itself: its machines and its open workspaces.'),
   /** Left out when not granted, as `board`. */
   data: CodemodeDataGrantSchema.optional()
     .describe('ctx.data: the named values a workspace keeps, which its agent, its apps and its Space API see. ctx.data.get(name) reads one, null when there is none. await ctx.data.update(name, now => next) changes one: fetch first, then update, since the function gets the value as it is at that moment and is called again if somebody wrote in between. update([names], ([a, b]) => [nextA, nextB]) changes several together. ctx.data.set(name, value) writes whatever is there. A null value takes it away. A value is JSON up to 64 KiB, and holds no secrets: every member of the project may see it.'),
@@ -482,6 +503,8 @@ export function analyzeCodemodeScript(code: string, allow: CodemodeAllow): Codem
   checkCtx(/\bctx\s*\.\s*artifacts\s*\.\s*write\b/u, 'ctx.artifacts.write', allow.artifacts === 'read-write', 'allow.artifacts = "read-write"');
   checkCtx(/\bctx\s*\.\s*github\b/u, 'ctx.github', allow.github === 'read', 'allow.github = "read"');
   checkCtx(/\bctx\s*\.\s*board\b/u, 'ctx.board', allow.board === 'read', 'allow.board = "read"');
+  checkCtx(/\bctx\s*\.\s*gitspace\s*\.\s*machines\b/u, 'ctx.gitspace.machines', allow.gitspace?.machines === 'read', 'allow.gitspace.machines = "read"');
+  checkCtx(/\bctx\s*\.\s*gitspace\s*\.\s*workspaces\b/u, 'ctx.gitspace.workspaces', allow.gitspace?.workspaces !== undefined, 'allow.gitspace.workspaces');
   checkCtx(/\bctx\s*\.\s*data\s*\.\s*get\b/u, 'ctx.data.get', allow.data !== undefined, 'the values it reads in allow.data.read');
   checkCtx(/\bctx\s*\.\s*data\s*\.\s*(?:update|set)\b/u, 'ctx.data.update', (allow.data?.write.length ?? 0) > 0, 'the values it writes in allow.data.write');
 

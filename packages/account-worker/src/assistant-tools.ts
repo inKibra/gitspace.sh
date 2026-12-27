@@ -74,6 +74,7 @@ const AskGhostSchema = z.object({
   question: z.string().trim().min(1).max(GHOST_QUESTION_MAX).describe('Concrete question for the read-only ghost about its transcript, files, diff, tests, or Review Guide.'),
   ghostId: z.uuid().optional().describe('Optional ghostId returned by a previous ask_ghost call in this answer to ask a follow-up.'),
 });
+const SearchChatSchema = z.object({ query: z.string().trim().min(1).max(200).describe('Words to look for, all of which an exchange must have.') });
 
 /** Asks one read-only workspace or project-agent ghost (`GhostDO.ask`) using the team's default inference profile.
  * Caller must already have verified the target project is authorized. */
@@ -158,9 +159,10 @@ function unsuggestable(entry: CatalogEntry, readable: ReadonlyMap<string, Catalo
   return null;
 }
 
-/** The assistant's tools for `actor`, the person `principalId`, whose device grants `grant`. */
-export function createAssistantTools(input: { env: Env; actor: AssistantActor; principalId: string; grant: CatalogGrant; ledger: AssistantLedger }): AssistantTools {
-  const { env, actor, principalId, grant, ledger } = input;
+/** The assistant's tools for `actor`, the person `principalId`, whose device grants `grant`; with `searchChat`, also the
+ * search of their own chat. */
+export function createAssistantTools(input: { env: Env; actor: AssistantActor; principalId: string; grant: CatalogGrant; ledger: AssistantLedger; searchChat?: (query: string) => string }): AssistantTools {
+  const { env, actor, principalId, grant, ledger, searchChat } = input;
   const readable = new Map(buildReadOnlyCatalog(grant).map((entry) => [entry.name, entry]));
   let catalog: Map<string, CatalogEntry> | null = null;
   /** Every tool the asker's grant may call, read on first use. */
@@ -182,6 +184,7 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
     { name: 'read_skill', description: `Read a GitSpace assistant playbook: which tools answer a kind of question and how to answer it. Playbooks: ${skills}.`, parameters: runtimeToolParameters(ReadSkillSchema) },
     { name: 'find_changes', description: 'Search the GitSpace tools that change something, which you may suggest with suggest_change and never call, by words, or name one exactly. Returns each match\'s name, description and inputSchema; past the result limit, later matches come without their schema: search again for one by its exact name.', parameters: runtimeToolParameters(FindToolsSchema) },
     { name: 'suggest_change', description: 'Suggest a change for the asker to make themselves: a GitSpace tool found with find_changes, and its arguments, each read with call_tool rather than guessed. It is checked and kept for the asker, and never made by you. Never put a secret value in a suggestion.', parameters: runtimeToolParameters(SuggestChangeSchema) },
+    ...(searchChat === undefined ? [] : [{ name: 'search_chat', description: 'Search the whole of this person\'s chat with you, for older questions and answers than the ones you were given. Returns the newest exchanges that have every word of the query, with their dates.', parameters: runtimeToolParameters(SearchChatSchema) }]),
   ];
   /** Builds a compact pruned schema when an exact-name match's full JSON Schema exceeds ASSISTANT_RESULT_BYTES (e.g. the 131 KiB gitspace_runtime_session union). */
   function compactSchemaSummary(entry: CatalogEntry): Record<string, unknown> {
@@ -417,7 +420,7 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
     try { decoded = representation.decodeInput(normalized); } catch { return refuse(`These arguments do not match ${tool}'s inputSchema.`); }
     if (entry.path === 'runtime.session' ? ConversationPromptSchema.safeParse(decoded).success : entry.path === 'runtime.submit' && ConversationSubmitSchema.safeParse(decoded).success) return refuse(`The assistant sends prompts to a workspace's main conversation only, whose outcome it reports: suggest ${tool} without conversationId.`);
     if (requiresOperatorDecision(entry.path, decoded)) return refuse(`${tool} decides as the person: they do it in GitSpace.`);
-    if (!toolAllowed(grant, entry.path, decoded)) return refuse(`The asker's ${actor.surface === 'mcp' ? 'connection' : 'Slack account'} may not make this change.`);
+    if (!toolAllowed(grant, entry.path, decoded)) return refuse(`The asker's ${actor.surface === 'slack' ? 'Slack account' : actor.surface === 'mcp' ? 'connection' : 'browser'} may not make this change.`);
     if (inputSecrets(entry.path, decoded).length > 0) return refuse(`${tool} carries a secret value, which a suggestion never holds: the asker enters it in GitSpace themselves.`);
     const stepUp = procedureStepUp(entry.path, decoded);
     const project = stepUp?.projectId == null ? undefined : (await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).list()).find((candidate) => candidate.id === stepUp.projectId);
@@ -439,7 +442,11 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
       if (call.name === 'read_skill') return readSkill(args);
       if (call.name === 'find_changes') return search('find_changes', changes(), args);
       if (call.name === 'suggest_change') return suggestChange(args);
-      return { text: `There is no tool ${call.name}: use find_tools, call_tool, find_workspaces, ask_ghost, read_skill, find_changes or suggest_change.`, isError: true };
+      if (call.name === 'search_chat' && searchChat !== undefined) {
+        const parsed = SearchChatSchema.safeParse(args);
+        return parsed.success ? record('search_chat', {}, 'ok', searchChat(parsed.data.query)) : { text: 'search_chat takes a query.', isError: true };
+      }
+      return { text: `There is no tool ${call.name}: use ${definitions.map((tool) => tool.name).join(', ')}.`, isError: true };
     },
   };
 }

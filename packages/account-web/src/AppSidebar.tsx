@@ -56,12 +56,10 @@ import { useMachineRefusals } from './machine-refusals.js';
 import { ProjectPermissionContext } from './project-permission.js';
 import { typing } from './board/beside.js';
 import { BoardColumns } from './board/BoardColumns.js';
-import { BoardHeader, BoardRailButton, InboxBoardRailButton, useViewportWidth } from './board/BoardView.js';
-import { InboxSourcesContext } from './inbox/index.js';
-import { BOARD_SNAP, CLOSE_BESIDE_SLOP, SidebarEdge } from './board/Edge.js';
-import { closeBeside, foldBoard, openBeside, openBoard, readBoardLocation, readGroupBy, readPicked, setBoard, storeGroupBy, storePicked, type BoardState } from './board/location.js';
-import { useWaits } from './board/waits-context.js';
-import { NothingWaits, WaitsList } from './board/WaitsList.js';
+import { BoardHeader, BoardRailButton } from './board/BoardView.js';
+import { BOARD_SNAP, SidebarEdge } from './board/Edge.js';
+import { foldBoard, openBoard, readBoardLocation, readGroupBy, readPicked, setBoard, storeGroupBy, storePicked } from './board/location.js';
+import { InboxButton, InboxPage, InboxSourcesContext, readOpenLine } from './inbox/index.js';
 import { usePersonalStars } from './personal-stars.js';
 export type PhasePermissionRefusal = (projectId: string, projectName: string, phase: WorkspaceView['phase']) => string | null;
 export const PhasePermissionContext = createContext<PhasePermissionRefusal>(() => null);
@@ -823,14 +821,6 @@ function readCollapsedProjects(): ReadonlySet<string> {
   return new Set(Array.isArray(parsed) ? parsed.filter((id: unknown): id is string => typeof id === 'string') : []);
 }
 
-/** The workspace's width beside the board, and the narrowest the board gets beside it. */
-const BESIDE_WIDTH = 700;
-const BOARD_BESIDE_MIN = 640;
-/** The list of what waits: its width, how far a drag takes it, and the least the workspace beside it keeps. */
-const WAITS_WIDTH = 384;
-const WAITS_MIN = 300;
-const WAITS_BESIDE_MIN = 440;
-
 /** The account sidebar. Stack, relation and phase changes made from it report in the stack pill, with Undo. */
 export function AppSidebar(props: AppSidebarProps) {
   // On a phone the sidebar is a sheet over the page: whatever leaves it, for a page or a dialog, closes it first.
@@ -852,18 +842,13 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
   const [storedPicked, setStoredPicked] = useState(readPicked);
   // A drag past the snap width shows the list as the board's columns before the board opens.
   const [reflowing, setReflowing] = useState(false);
-  const board = view === 'board';
-  // On the board its URL says which view it shows, which projects, and how the columns group.
+  const board = view === 'board', inbox = view === 'inbox', columns = board || reflowing && !inbox;
+  // On the board its URL says which projects it shows, and how the columns group.
   const boardLocation = board ? readBoardLocation(new URL(window.location.href)) : null;
   const groupBy = boardLocation?.group ?? storedGroupBy;
   const picked = boardLocation?.projects ?? storedPicked;
-  // What waits for the viewer, while the board lists it; null in the columns, and outside the account's Inbox.
-  const waits = useWaits();
-  // A phone has no room for the list beside a page: it is a sheet over the page, and the whole board is the page itself.
+  // The board and the Inbox have the whole page. On a phone the sidebar is a sheet over the page, and they the page itself.
   const { width, setWidth, isResizing, isMobile, setOpenMobile } = useSidebar();
-  const boardPage = isMobile && board && !selected;
-  const listed = waits !== null && !reflowing && (!isMobile || boardPage);
-  const columns = isMobile ? boardPage && waits === null : board && waits === null || reflowing;
   // A page that changes under the open sheet (the board, Back) shows.
   const shownPage = `${view} ${selected?.projectId ?? ''} ${selected?.workspaceId ?? ''}`;
   useEffect(() => { if (isMobile) setOpenMobile(false); }, [shownPage, isMobile]);
@@ -875,7 +860,7 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
   const [pickHover, setPickHover] = useState<string | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
-  // Under the account's InboxProvider the Board entry counts the Inbox's rows; elsewhere, the orange workspaces.
+  // The Inbox, and its number, need the account's InboxProvider.
   const inboxed = useContext(InboxSourcesContext) !== null;
   const toast = useStackToast();
   const collapseProject = (projectId: string, collapse: boolean): void => {
@@ -895,14 +880,14 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
   };
   const chooseGroupBy = (next: SidebarGroupBy): void => {
     keepGroupBy(next);
-    if (board) setBoard({ view: 'all', group: next, projects: picked });
+    if (board) setBoard({ group: next, projects: picked });
   };
   const pick = (next: readonly string[]): void => {
     keepPicked(next);
-    if (board) setBoard({ view: waits ? 'waits' : 'all', group: groupBy, projects: next });
+    if (board) setBoard({ group: groupBy, projects: next });
   };
-  const toBoard = (): void => { if (!board) openBoard({ view: 'waits', group: groupBy, projects: picked }); };
-  // The workspace the list opens with: the one beside the board, else the last one opened, else the board's first.
+  const toBoard = (): void => { if (!board) openBoard({ group: groupBy, projects: picked }); };
+  // The workspace the list opens with: the last one opened, else the board's first.
   const lastOpen = useRef<{ projectId: string; workspaceId: string } | null>(null);
   useEffect(() => { if (selected?.workspaceId) lastOpen.current = { projectId: selected.projectId, workspaceId: selected.workspaceId }; }, [selected?.projectId, selected?.workspaceId]);
   // The list goes on as the board left it: its grouping and its project pick.
@@ -910,7 +895,7 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
     keepGroupBy(groupBy);
     keepPicked(picked);
     const first = scoped.flatMap((project) => runsOf(items.filter((item) => item.workspace.projectId === project.id)).flatMap((run) => run.map(({ item }) => item)))[0];
-    foldBoard(selected ? null : lastOpen.current ?? (first ? { projectId: first.workspace.projectId, workspaceId: first.id } : null));
+    foldBoard(lastOpen.current ?? (first ? { projectId: first.workspace.projectId, workspaceId: first.id } : null));
   };
   // The open pane's status shows on its row; the row keeps the directory's last-message preview.
   const shown = projects.map((project) => selectedSummary && selected?.projectId === project.id
@@ -1057,40 +1042,27 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
   });
-  // The board's width: the page's, or what the workspace beside it leaves; the list's, as a drag left it. The edge sets
-  // the width live while it moves. The kit provider resets the width to its own prop in its mount effect, which runs after
-  // this component's: the width is set once the effects of the render have run.
+  // The board and the Inbox have the page; the list has the width a drag left it. The edge sets the width live while it moves. The kit
+  // provider resets the width to its own prop in its mount effect, which runs after this component's: the width is set
+  // once the effects of the render have run.
   const [listWidth, setListWidth] = useState(width);
-  const viewport = useViewportWidth();
-  // The list of what waits keeps its width beside a workspace; with none to open beside it, it has the page.
-  const [waitsWidth, setWaitsWidth] = useState(WAITS_WIDTH);
-  const waitsShown = selected || waits?.todo.length ? Math.max(WAITS_MIN, Math.min(waitsWidth, viewport - WAITS_BESIDE_MIN)) : viewport;
-  const wanted = boardPage ? '100%' : waits ? `${waitsShown}px` : board ? `${selected ? Math.max(BOARD_BESIDE_MIN, viewport - BESIDE_WIDTH) : viewport}px` : listWidth;
+  const wanted = board || inbox ? '100%' : listWidth;
   useEffect(() => { if (!isResizing && width !== wanted) queueMicrotask(() => setWidth(wanted)); });
-  // B opens and folds the board; Escape outside the workspace closes the one beside the columns.
+  // B opens and folds the board.
   useEffect(() => {
     if (!onScreen) return;
     const key = (event: KeyboardEvent): void => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || mode || typing(event.target)) return;
-      const target = event.target;
       if (event.key === 'b' || event.key === 'B') { event.preventDefault(); if (board) toList(); else toBoard(); }
-      if (event.key === 'Escape' && board && !waits && selected && (target === document.body || (target instanceof Node && scroller.current?.contains(target)))) closeBeside();
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
   });
   const release = (released: number): void => {
     setReflowing(false);
-    if (board && selected && released >= window.innerWidth - CLOSE_BESIDE_SLOP) { closeBeside(); return; }
-    if (released >= BOARD_SNAP) {
-      const all: BoardState = { view: 'all', group: groupBy, projects: picked };
-      if (!board) openBoard(all);
-      else if (waits) setBoard(all);
-      return;
-    }
-    if (waits) { setWaitsWidth(released); return; }
+    if (released >= BOARD_SNAP) { if (!inbox) toBoard(); return; }
     setListWidth(`${released}px`);
-    if (board) toList();
+    if (board || inbox) toList();
   };
   // Merged work archived in one go: one pill for all of it, whose Undo brings all of it back.
   const allows = useContext(ProjectPermissionContext);
@@ -1130,13 +1102,14 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
     storeCollapsedGroups(next);
   };
   const rowProps = { selected, deployment, onSelectProject, onSelectWorkspace, onReleaseMachines, releasePendingSpaceId, onArchive: archive, onRestore, onDelete, onRename, onNewWorkspace, onOpenProjectSettings, onOpenProjectAutomations, filter, groupBy, collapsedGroups: foldedGroups, onToggleGroup: toggleGroup, hovered, onHover: setHovered, picker, edit, move, change, folds };
-  return <Sidebar ref={scroller} variant="inset" rail={false} collapsible={boardPage ? 'none' : undefined}>
+  return <Sidebar ref={scroller} variant="inset" rail={false} collapsible={isMobile && (board || inbox) ? 'none' : undefined}>
     {isMobile ? null : <SidebarEdge onReflow={setReflowing} onRelease={release} />}
     <SidebarHeader>
-      <div className={columns ? 'flex items-center gap-3 max-md:flex-wrap max-md:gap-y-2' : listed ? 'flex flex-col gap-2' : undefined}>
-        <div className={columns ? 'relative w-[264px] shrink-0 max-md:w-full' : 'relative'}>
+      <div className={columns || inbox ? 'flex items-center gap-3 max-md:flex-wrap max-md:gap-y-2' : undefined}>
+        <div className={columns || inbox ? 'relative w-[280px] shrink-0 max-md:w-full' : 'relative'}>
           <nav aria-label="Navigate" aria-hidden={mode ? true : undefined} className={`flex items-center justify-between gap-1 px-0.5 transition-opacity duration-200 ${mode ? 'pointer-events-none opacity-0' : ''}`}>
-            {inboxed ? <InboxBoardRailButton active={board} onClick={toBoard} /> : <BoardRailButton needs={everyItem.filter((item) => item.state === 'needs-you').length} active={board} onClick={toBoard} />}
+            <BoardRailButton active={board} onClick={toBoard} />
+            {inboxed ? <InboxButton active={inbox} onClick={() => onView('inbox')} /> : null}
             {NAV.map((item) => {
               const label = PRODUCT_ROUTE_LABELS[item.view];
               const active = view === item.view;
@@ -1161,23 +1134,18 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
               onReveal={() => scroller.current?.querySelector(`[data-workspace="${CSS.escape(mode.id)}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' })} /> : null}
           </AnimatePresence>
         </div>
-        {columns || listed ? <BoardHeader view={inboxed ? waits && !reflowing ? 'waits' : 'all' : null} onShow={(next) => setBoard({ view: next, group: groupBy, projects: picked })} reflowing={reflowing} onSidebarView={board && !selected && !isMobile ? toList : null}>
-          {listed && active.length > 1 ? <span className="min-w-0 text-[11px] text-muted-foreground"><ProjectFilter projects={active} items={everyItem} filter="all" picked={pickedIds} onPick={pick} /></span> : null}
-        </BoardHeader> : null}
+        {columns || inbox ? <BoardHeader title={columns ? 'Board' : null} reflowing={reflowing} onSidebarView={(board || inbox) && !isMobile ? toList : null} /> : null}
       </div>
     </SidebarHeader>
 
     {columns ? <div className="flex min-h-0 flex-1 flex-col">
       {filters}
-      <BoardColumns groupBy={groupBy} filter={filter} selectedId={board ? selected?.workspaceId ?? null : null}
+      <BoardColumns groupBy={groupBy} filter={filter} selectedId={null}
         projects={scoped.map((project) => ({ id: project.id, name: project.name, items: items.filter((item) => item.workspace.projectId === project.id), pullRequests: project.graph?.pullRequests ?? {} }))}
-        onOpen={(item) => { if (board) openBeside(item.workspace.projectId, item.id); else onSelectWorkspace(item.workspace); }}
+        onOpen={(item) => onSelectWorkspace(item.workspace)}
         collapsed={foldedGroups} onToggleGroup={toggleGroup} onMove={boardMove} onNewWorkspace={onNewWorkspace} />
     </div>
-      : listed && waits ? <WaitsList waits={waits} projectNames={new Map(active.map((project) => [project.id, project.name]))}
-        workspaces={new Map(everyItem.map((item) => [item.id, { item, pulls: active.find((project) => project.id === item.workspace.projectId)?.graph?.pullRequests?.[item.id] ?? [] }]))}
-        mayArchive={(projectId) => archiveAll !== null && allows(projectId, 'workspace.archive')} onArchive={(row) => void archive?.(row.key)} onArchiveAll={(rows) => void archiveAll?.(rows)}
-        empty={<NothingWaits working={items.filter((item) => item.state === 'running').length} workspaces={items.length} onAll={() => setBoard({ view: 'all', group: groupBy, projects: picked })} onEveryProject={pickedIds.length ? () => pick([]) : null} />} />
+      : inbox ? inboxed ? <InboxPage open={readOpenLine()} projects={active} mayArchive={(projectId) => archiveAll !== null && allows(projectId, 'workspace.archive')} onArchive={(rows) => { const [only, ...others] = rows; if (only && !others.length) void archive?.(only.key); else void archiveAll?.(rows); }} /> : null
       : <>
         <SidebarContent data-return-scroll="sidebar">
           {filters}

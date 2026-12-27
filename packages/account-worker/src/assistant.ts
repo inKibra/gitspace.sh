@@ -1,23 +1,25 @@
-// One question to the GitSpace assistant (map §2), from any surface: Slack (`slack-answers.ts`) or MCP
-// (`account-assistant-rpc.ts`). The asker's thread gives the question its subject. A question that names a workspace or
+// One question to the GitSpace assistant (map §2), from any surface: Slack (`slack-answers.ts`), MCP
+// (`account-assistant-rpc.ts`) or a person's own chat (`assistant-chat.ts`). The asker's thread or chat gives the question
+// its subject. A question that names a workspace or
 // project exactly picks it without a model (`assistant-subject.ts`); one that is only that name is answered with its
 // status and no model. Otherwise the team's Decisions service (the team's default inference profile, paid by the team's
 // accounts) reads what is asked: what is waiting on the asker, how one workspace or one project is going, or an
 // overview is answered in sentences GitSpace writes from its records (`assistant-fixed.ts`); why something is so, an
 // explanation, advice and anything else go to the agent in the thread's object (`assistant-agent.ts`) with the
 // subject's status already read, where the surface runs it. With no model on the assistant's profile the agent cannot run,
-// and the answer says so. The thread keeps its subject and the answers GitSpace wrote, never the question.
+// and the answer says so. A thread keeps its subject and the answers GitSpace wrote, never the question; a chat keeps both.
 import { z } from 'zod';
 import { waitingItemAddressed, type AccountDirectorySnapshot, type WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
 import { botSponsors } from '@gitspace/protocol/bots';
+import type { ChatPlace } from '@gitspace/protocol/assistant-chat';
 import { teamDefaults } from './vault-inference.js';
 import { accountObject } from './account-objects.js';
 import { needsYouFor } from './account-needs-you-rpc.js';
 import type { AssistantActor } from './assistant-caller.js';
 import { FixedAnswer, MARKDOWN_FORMAT, SLACK_FORMAT, type AnswerFormat, type Waiting } from './assistant-fixed.js';
-import { defaultSubject, exactSubject, offered, subjectProject, type SubjectContext } from './assistant-subject.js';
-import { assistantThread, type AssistantSubject, type AssistantThreadKey } from './assistant-thread.js';
-import type { AssistantSuggested } from './assistant-agent.js';
+import { defaultSubject, exactSubject, offered, subjectProject, type AssistantSubject, type SubjectContext } from './assistant-subject.js';
+import { assistantThread, type AssistantThreadKey } from './assistant-thread.js';
+import type { AssistantAgentRequest, AssistantAgentResult, AssistantSuggested } from './assistant-agent.js';
 import { profileDecider, type DigestDecide } from './chatter-digest.js';
 import type { ProjectViewer } from './project-authority.js';
 import { acrossRelease } from './release-worker.js';
@@ -78,41 +80,64 @@ interface Records {
 /** A classified question: answered in fixed sentences, or for the agent, with the subject it is about. */
 type Classified = { kind: 'fixed'; text: string; privateText?: string | null; subject: AssistantSubject | null } | { kind: 'agent'; subject: AssistantSubject | null; fastStatus?: string };
 
-/** Answers `asked` and keeps the thread's subject and the answer. */
-export async function askAssistant(env: Env, asked: AssistantQuestion): Promise<AssistantReply> {
-  const { key, viewer } = asked;
-  const thread = await acrossRelease(async () => (await assistantThread(env, key)).open(key));
-  const format = key.surface === 'slack' ? SLACK_FORMAT : MARKDOWN_FORMAT;
+/** What the place a question is asked in gives it: how answers are written there, what it is about when it names nothing
+ * (`subject`, then the question's `channelProject`), GitSpace's last answer in a thread, what is open on the asker's
+ * screen, the exchanges before it in a chat (`said`, from what the asker sees now), and how the agent is run. */
+export interface Talk {
+  format: AnswerFormat;
+  subject: AssistantSubject | null;
+  lastAnswer: string | null;
+  open: ChatPlace | null;
+  said: ((directory: AccountDirectorySnapshot) => string | null) | null;
+  answer(request: AssistantAgentRequest): Promise<AssistantAgentResult>;
+}
+
+/** Answers `asked` as its viewer, who is read now: every question meets the rights they have at that moment. `failed`:
+ * the agent could not finish, and `text` says why. */
+export async function answerQuestion(env: Env, asked: Omit<AssistantQuestion, 'key'>, talk: Talk): Promise<Omit<AssistantReply, 'answerId'> & { failed: boolean }> {
+  const { viewer } = asked;
+  const { format } = talk;
   const records = await readRecords(env, viewer);
-  const classified = await classify(env, records, viewer, format, asked.question.slice(0, QUESTION_CHARACTERS), { thread: thread.subject, channelProject: asked.channelProject, publicChannel: asked.publicChannel === true, agent: asked.agent });
-  let reply: Omit<AssistantReply, 'answerId' | 'subjectName'>;
+  const classified = await classify(env, records, viewer, format, asked.question.slice(0, QUESTION_CHARACTERS), { thread: talk.subject, channelProject: asked.channelProject, publicChannel: asked.publicChannel === true, agent: asked.agent });
+  let reply: Omit<AssistantReply, 'answerId' | 'subjectName'> & { failed: boolean };
   if (classified.kind === 'fixed') {
-    reply = { text: classified.text, ...(classified.privateText ? { privateText: classified.privateText } : {}), subject: classified.subject, suggestions: [] };
+    reply = { text: classified.text, ...(classified.privateText ? { privateText: classified.privateText } : {}), subject: classified.subject, suggestions: [], failed: false };
   } else if (!asked.agent) {
-    reply = { text: `I answer questions about what is waiting on you and the projects and workspaces you can see in GitSpace; I change nothing. Open ${format.link(env.ACCOUNT_URL, 'GitSpace')} for anything else.`, subject: classified.subject, suggestions: [] };
+    reply = { text: `I answer questions about what is waiting on you and the projects and workspaces you can see in GitSpace; I change nothing. Open ${format.link(env.ACCOUNT_URL, 'GitSpace')} for anything else.`, subject: classified.subject, suggestions: [], failed: false };
   } else {
     if (classified.fastStatus && asked.onProgress) {
       await asked.onProgress(classified.fastStatus).catch(() => undefined);
     }
     const prSummary = await mentionedPrSummary(env, records, asked, classified.subject);
-    const brief = briefing(records, classified.subject, thread.lastAnswer, prSummary);
-    const ran = await acrossRelease(async () => (await assistantThread(env, key)).answer({ principalId: viewer.principalId, actor: asked.actor, surface: key.surface, publicChannel: asked.publicChannel === true, question: asked.question, brief, context: asked.context }));
+    const brief = briefing(records, classified.subject, talk, prSummary);
+    const ran = await talk.answer({ principalId: viewer.principalId, actor: asked.actor, surface: asked.actor.surface, publicChannel: asked.publicChannel === true, question: asked.question, brief, context: talk.said?.(records.directory) ?? asked.context });
     reply = {
       text: ran.status === 'answered' ? ran.text
         : ran.status === 'no-model' ? `The assistant needs a model provider to answer this: the inference profile it uses has no model available. An Owner or Admin connects a provider in ${format.link(inferenceProvidersUrl(env), 'Settings › Inference')}.`
         : `I could not finish: ${ran.reason}.`,
-      subject: classified.subject, suggestions: ran.suggestions,
+      subject: classified.subject, suggestions: ran.suggestions, failed: ran.status === 'failed',
     };
   }
   const { subject } = reply;
-  const answerId = await acrossRelease(async () => {
-    const object = await assistantThread(env, key);
-    if (subject !== null) await object.setSubject(viewer.principalId, subject);
-    return object.recordAnswer(viewer.principalId, reply.text);
-  });
   const subjectName = subject === null ? null
     : subject.kind === 'project' ? records.projectNames.get(subject.id) ?? null : records.workspaces.find((workspace) => workspace.id === subject.id)?.name ?? null;
-  return { ...reply, subjectName, answerId };
+  return { ...reply, subjectName };
+}
+
+/** Answers `asked` in its Slack or MCP thread, which keeps the subject and the answer. */
+export async function askAssistant(env: Env, asked: AssistantQuestion): Promise<AssistantReply> {
+  const { key, viewer } = asked;
+  const thread = await acrossRelease(async () => (await assistantThread(env, key)).open(key));
+  const { failed: _failed, ...reply } = await answerQuestion(env, asked, {
+    format: key.surface === 'slack' ? SLACK_FORMAT : MARKDOWN_FORMAT, subject: thread.subject, lastAnswer: thread.lastAnswer, open: null, said: null,
+    answer: (request) => acrossRelease(async () => (await assistantThread(env, key)).answer(request)),
+  });
+  const answerId = await acrossRelease(async () => {
+    const object = await assistantThread(env, key);
+    if (reply.subject !== null) await object.setSubject(viewer.principalId, reply.subject);
+    return object.recordAnswer(viewer.principalId, reply.text);
+  });
+  return { ...reply, answerId };
 }
 
 /** Settings › Inference, where an Owner or Admin connects what the assistant's profile allows. */
@@ -239,7 +264,7 @@ export function extractPrNumbers(text: string): number[] {
 
 /** Pre-resolves any GitHub PR numbers mentioned in the question or Slack context against both `pullRequestLinks` and
  * active workspace names/branches, so the agent answers PR/workspace questions with zero truncation. */
-async function mentionedPrSummary(env: Env, records: Records, asked: AssistantQuestion, subject: AssistantSubject | null): Promise<string | null> {
+async function mentionedPrSummary(env: Env, records: Records, asked: Omit<AssistantQuestion, 'key'>, subject: AssistantSubject | null): Promise<string | null> {
   const numbers = extractPrNumbers(`${asked.question}\n${asked.context ?? ''}`);
   if (numbers.length === 0 || records.projects.length === 0) return null;
   const priorityIds = new Set<string>();
@@ -290,16 +315,23 @@ async function mentionedPrSummary(env: Env, records: Records, asked: AssistantQu
 
 /** What the agent is told GitSpace's records already say: the subject with its ids and status, what is waiting on the
  * asker, the projects they see, any pre-resolved PR matches, and the last answer in the thread. */
-function briefing(records: Records, subject: AssistantSubject | null, lastAnswer: string | null, prSummary: string | null = null): string {
+function briefing(records: Records, subject: AssistantSubject | null, talk: Pick<Talk, 'lastAnswer' | 'open'>, prSummary: string | null = null): string {
   const answer = records.answer(MARKDOWN_FORMAT);
   const lines: string[] = [];
+  const { open, lastAnswer } = talk;
+  if (open !== null && records.projectNames.has(open.projectId)) {
+    const workspace = records.workspaces.find((candidate) => candidate.id === open.workspaceId && candidate.projectId === open.projectId);
+    lines.push(`Open on the asker's screen: ${workspace === undefined ? '' : `workspace "${workspace.name}" (workspaceId ${workspace.id}) in `}project "${records.projectNames.get(open.projectId) ?? ''}" (projectId ${open.projectId}).`);
+  }
+  // In a thread the subject was talked about; in a chat it may only be what is open or was asked about last.
+  const about = open === null ? 'The thread is about' : 'Unless the question is about something else, it is about';
   if (subject?.kind === 'workspace') {
     const workspace = records.workspaces.find((candidate) => candidate.id === subject.id);
     const row = records.rows.find((candidate) => candidate.workspaceId === subject.id);
-    lines.push(`The thread is about workspace "${workspace?.name ?? ''}" (workspaceId ${subject.id}) in project "${records.projectNames.get(workspace?.projectId ?? '') ?? ''}" (projectId ${workspace?.projectId ?? ''}):`, answer.subject(subject));
+    lines.push(`${about} workspace "${workspace?.name ?? ''}" (workspaceId ${subject.id}) in project "${records.projectNames.get(workspace?.projectId ?? '') ?? ''}" (projectId ${workspace?.projectId ?? ''}):`, answer.subject(subject));
     if (row !== undefined) lines.push(`Its status row: ${JSON.stringify(row).slice(0, STATUS_ROW_CHARACTERS)}`);
   } else if (subject?.kind === 'project') {
-    lines.push(`The thread is about project "${records.projectNames.get(subject.id) ?? ''}" (projectId ${subject.id}):`, answer.subject(subject));
+    lines.push(`${about} project "${records.projectNames.get(subject.id) ?? ''}" (projectId ${subject.id}):`, answer.subject(subject));
   } else {
     lines.push('The question names no one workspace or project.');
   }

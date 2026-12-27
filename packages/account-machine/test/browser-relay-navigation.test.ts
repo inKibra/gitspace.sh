@@ -37,6 +37,7 @@ function harness(timeout = 60_000, sameDocument = false, destination = 'https://
       },
       tabs: { onActivated: { addListener() {} }, onCreated: { addListener() {} }, onRemoved: { addListener() {} }, get: async () => ({ groupId, url }), onUpdated: { addListener: (listener: Updated) => { updatedListeners.push(listener); } } },
       tabGroups: { onRemoved: { addListener() {} } }, downloads: { onCreated: { addListener() {} } }, alarms: { create() {}, onAlarm: { addListener() {} } },
+      webRequest: { onBeforeRequest: { addListener() {} } },
     },
   });
   runInContext(extensionFiles('http://127.0.0.1:9224')['background.js'], context);

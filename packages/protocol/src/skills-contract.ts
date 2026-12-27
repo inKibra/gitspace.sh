@@ -103,10 +103,13 @@ export function skillsOnIn<Skill extends LibrarySkill>(skills: readonly Skill[],
  * pull request, and everybody else tells it to. */
 export const WORKSPACE_MERGE_DESCRIPTION = 'For a workspace\'s own agent: get its pull request merged. Read it on: merge it, ship it, is this ready, get this merged, why can\'t this merge, checks are red, approve or override, merge anyway, and when somebody merged it on GitHub.';
 export const WORKING_WITH_WORKSPACES_DESCRIPTION = 'Coordinate GitSpace workspaces from outside them (external agents, CLIs, the project agent, peer workspaces): one workspace per effort and per pull request, context transfer via traces, and who merges. A pull request is merged by its own workspace: asked to merge, ship or unblock one from outside, find that workspace, archived ones included, and tell it to; read this first.';
+/** When an agent reads it: people ask for this in their own words, and none of those is "Space API" or "automation". */
+export const LIVE_PAGES_DESCRIPTION = 'Show people something that keeps itself up to date: a dashboard, a status page, a board or kanban of the workspaces, numbers on a page, a form. Read it whenever someone wants something checked, watched or collected regularly, or wants to see or enter something on a page, for example "check my machines every hour and show me a page".';
 
 export const DEFAULT_GITSPACE_SKILLS: readonly Omit<SkillView, 'revision'>[] = [
   { id: 'space-goal', name: 'space-goal', description: 'Goal intent, requirements, evidence, and decisions.', source: 'gitspace', scope: 'project', enabled: true, exceptions: [], assignments: [] },
   { id: 'space-chain', name: 'space-chain', description: 'Related spaces and their position in a goal chain.', source: 'gitspace', scope: 'project', enabled: true, exceptions: [], assignments: [] },
+  { id: 'live-pages', name: 'live-pages', description: LIVE_PAGES_DESCRIPTION, source: 'gitspace', scope: 'all', enabled: true, exceptions: [], assignments: [] },
   { id: 'space-review', name: 'space-review', description: 'Files and diffs, answering the comments people send with Reply blocks, and older review threads, read-only.', source: 'gitspace', scope: 'all', enabled: true, exceptions: [], assignments: [] },
   { id: 'space-artifacts', name: 'space-artifacts', description: 'Publish, inspect, and attach durable space artifacts.', source: 'gitspace', scope: 'all', enabled: true, exceptions: [], assignments: [] },
   { id: 'phase-journal', name: 'phase-journal', description: 'Curated phase narrative, snapshots, and state deltas.', source: 'gitspace', scope: 'project', enabled: true, exceptions: [], assignments: [] },

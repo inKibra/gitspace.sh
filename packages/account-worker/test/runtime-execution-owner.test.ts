@@ -30,6 +30,7 @@ import { recordPrompt, SYSTEM_TURN_ACTOR } from '../src/turn-starters.js';
 import { heldByAll, workspaceAdmissions } from './admissions.js';
 import { CredentialVaultDO } from '../src/application.js';
 import { ProjectSecretsDO } from '../src/project-secrets.js';
+import { secretUser } from '../src/secret-delivery.js';
 import { actAs } from './principals.js';
 import { invalidateDeviceAuthority } from '../src/device-authority.js';
 import { inferenceKey } from '../src/acting-person.js';
@@ -864,10 +865,50 @@ test('a bash command is over once its machine answers, it is told to stop, or it
   });
 });
 
-test('a bash dispatch carries the cleared shells its turn\'s person has open in the workspace, never a co-holder\'s, only to a machine that takes them', async () => {
+test('an unlock that ends in the middle of a turn is said once, after the command it ended in or the first one without it; a renewed one never', async () => {
+  const { identity, people } = await starterProject('ended-unlocks');
+  const { projectId, workspaceId } = identity, library = () => env.PROJECT_SECRETS.getByName(env.ACCOUNT_ID);
+  await library().bootstrap({ userId: env.ACCOUNT_ID, vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(5)) });
+  await library().put({ projectId, name: 'DEPLOY_TOKEN', value: 'made-up-token', updatedBy: env.ACCOUNT_ID });
+  await library().setRule({ target: { scope: 'project', projectId, name: 'DEPLOY_TOKEN' }, roleIds: ['engineer'], updatedBy: env.ACCOUNT_ID, rule: { accountRoles: [], projectRoles: [{ projectId, roles: ['engineer'] }], whileHolding: false, delivery: { kind: 'shell', minutes: 15 }, shellForbidden: false } });
+  await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).assignHandle({ workspaceId, principalId: people.engineer, by: env.ACCOUNT_ID });
+  const found = await secretUser(env, env.ACCOUNT_ID, { principalId: people.engineer, projectId, workspaceId });
+  const user = { ...found, actor: { ...found.actor, device: 'browser' as const } };
+  const unlock = async () => (await library().unlock({ projectId, workspaceId, names: ['DEPLOY_TOKEN'], minutes: 15, user, confirmedWith: 'passkey' }))[0]?.id ?? '';
+  const end = async (id: string) => { await library().dropShell({ projectId, principalId: people.engineer, id }); };
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`ended-unlocks:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, root, invoke, text } = await ownerFixture(instance, ctx, identity);
+    const { run } = await workspaceAdmissions(ctx, identity, heldByAll);
+    let meanwhile = async () => {};
+    const machine = vi.spyOn(runtime.attachments, 'execute').mockImplementation(async dispatch => { await meanwhile(); return { status: 'completed', requestId: dispatch.requestId, attemptId: dispatch.attemptId, content: [{ type: 'text', text: `ran with ${dispatch.shells?.length ?? 0}` }] }; });
+    const cache = RuntimeAttachmentSchema.parse({ ...identity, attachmentId: 'ended-cache', machineId: 'ended-machine', generation: 1, state: 'ready', checkout: { kind: 'shared', branch: 'main' }, capabilities: ['bash', 'commit-attribution', 'secret-shell'], updatedAt: new Date().toISOString(), online: true });
+    ctx.storage.sql.exec('INSERT OR REPLACE INTO runtime_attachments(id,record,secret) VALUES(?,?,?)', cache.attachmentId, JSON.stringify(cache), 'fixture');
+    const command = async (during = async () => {}) => { meanwhile = during; return text(await invoke('bash', { command: 'npm publish' })).replaceAll(/\d\d:\d\d UTC/gu, 'NOW'); };
+    const again = `Only ${people.engineer} can unlock it again, in this workspace’s Environment tab.`;
+    try {
+      await recordPrompt(ctx.storage, runtime, { requestId: 'turn-engineer', text: 'Publish it', steer: false, actor: { principalId: people.engineer, via: null, deviceId: 'device-engineer' }, ...identity }, () => run(String(root.id), 'turn-engineer'));
+      expect(await command()).toBe('ran with 0');
+      const first = await unlock();
+      expect(await command()).toBe('ran with 1');
+      expect(await command(() => end(first))).toContain(`[DEPLOY_TOKEN ended at NOW while this ran. It may be half done: check before you repeat it. ${again}]`);
+      expect(await command()).toBe('ran with 0');
+      const second = await unlock();
+      expect(await command()).toBe('ran with 1');
+      await end(second);
+      expect(await command()).toContain(`[DEPLOY_TOKEN ended at NOW, so this ran without it. ${again}]`);
+      expect(await command()).toBe('ran with 0');
+      await unlock();
+      expect(await command(async () => { await unlock(); })).toBe('ran with 1');
+      expect(await command()).toBe('ran with 1');
+    } finally { machine.mockRestore(); await runtime.snapshot(); await runtime.harness.close(BACKGROUND_CONTEXT); }
+  });
+});
+
+test('a bash dispatch carries the cleared shells its turn\'s person has open that reach the workspace, never a co-holder\'s, only to a machine that takes them', async () => {
   const { identity, people } = await starterProject('starter-shells');
-  // Only the engineer has a shell open here.
-  const live = vi.spyOn(ProjectSecretsDO.prototype, 'liveShells').mockImplementation((workspaceId, principalId) => workspaceId === identity.workspaceId && principalId === people.engineer ? ['shell-engineer'] : []);
+  // Only the engineer has shells open here, one of which doesn't reach this machine.
+  vi.spyOn(ProjectSecretsDO.prototype, 'liveShells').mockImplementation((projectId, principalId) => projectId === identity.projectId && principalId === people.engineer ? ['shell-engineer', 'shell-kept'] : []);
+  vi.spyOn(ProjectSecretsDO.prototype, 'shellsReach').mockReturnValue([{ id: 'shell-engineer', name: 'NPM_TOKEN', refused: null }, { id: 'shell-kept', name: 'OWN_TOKEN', refused: 'It never goes there' }]);
   await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-shells:${crypto.randomUUID()}`), async (instance, ctx) => {
     const { runtime, root, invoke, text } = await ownerFixture(instance, ctx, identity);
     const { run } = await workspaceAdmissions(ctx, identity, heldByAll);
@@ -898,7 +939,7 @@ test('a bash dispatch carries the cleared shells its turn\'s person has open in 
       expect(await sent()).toEqual({ person: undefined, shells: undefined });
     } finally { machine.mockRestore(); await runtime.snapshot(); await runtime.harness.close(BACKGROUND_CONTEXT); }
   });
-  live.mockRestore();
+  vi.restoreAllMocks();
 });
 
 test('a note a holder included credits its writer as a co-author of the turn it starts, after the holder who sent it', async () => {

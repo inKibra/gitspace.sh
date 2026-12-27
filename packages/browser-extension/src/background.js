@@ -18,6 +18,7 @@ import { TabScreencast } from './screencast.ts';
 import { ChromeEverything, EVERYTHING_ORIGINS, powerStepCommand, stepReach } from './powers.ts';
 import { CaptureTracksInChrome } from './capture-tracks.ts';
 import { DOWNLOAD_URL_MAX, relaySignature, Upload } from './upload.ts';
+import { ChromeSignIns, SIGN_IN_ALARM, SIGN_IN_FORM_URLS } from './sign-in.ts';
 import { workspaceRequest } from './workspaces.ts';
 
 const endpoint = new URL('/api/browser-relay/extension', GITSPACE_ACCOUNT_URL).href.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:');
@@ -1880,6 +1881,12 @@ chrome.tabs.onRemoved.addListener(tabId => { void leave(tabId).then(reconcileHol
 chrome.tabGroups.onRemoved.addListener(group => { void serially(async () => {
   for (const { key, record } of await groupRecords()) if (record.chromeGroupId === group.id) { await persist(key, null); scheduleReport(record.groupId); }
 }).then(async () => { for (const [id, channel] of channels) { try { await check(id,channel); } catch {} } await reconcileHolders(); }).catch(() => { socket?.close(); }); });
+// ── Signing in from a workspace: the address a tool waits for goes back to its card (`sign-in.ts`) ──
+const signIns = new ChromeSignIns(chrome, async tabId => { const { groupId } = await chrome.tabs.get(tabId); return (await workspaceGroups()).some(({ group }) => group.id === groupId); });
+chrome.tabs.onUpdated.addListener((tabId, change) => { if (change.url) void signIns.navigated(tabId, change.url).catch(() => {}); });
+chrome.webRequest.onBeforeRequest.addListener(({ tabId, method, url, requestBody }) => { if (method === 'POST') void signIns.posted(tabId, url, requestBody).catch(() => {}); }, { urls: SIGN_IN_FORM_URLS, types: ['main_frame'] }, ['requestBody']);
+chrome.tabs.onCreated.addListener(tab => { void signIns.created(tab).catch(() => {}); });
+chrome.tabs.onRemoved.addListener(tabId => { void signIns.removed(tabId).catch(() => {}); });
 // ── Comments (CommentTool): the in-page comment tool on tabs of workspace groups (`comments.ts`) ──
 /** Tabs of a workspace group that show its toolbar (`idle` while nothing else uses them), kept until they leave the
  * group, by target id: `{ groupId, workspace, tabId }`. The tab you look at in a workspace group gets one while the
@@ -2415,6 +2422,11 @@ if (sender.id === chrome.runtime.id && Number.isInteger(sender.tab?.id) && sende
   void pageMessage(sender.tab.id, message.gitspaceOverlay).then(() => respond({}), error => respond({ error: error instanceof Error ? error.message : String(error) }));
   return true;
 }
+// A card on the account's own site (`sign-in-card.js`).
+if (sender.id === chrome.runtime.id && Number.isInteger(sender.tab?.id) && sender.frameId === 0 && sender.origin === ACCOUNT_ORIGIN && message?.signIn) {
+  void signIns.message(sender.tab, message.signIn).then(respond, error => respond({ error: error instanceof Error ? error.message : String(error) }));
+  return true;
+}
 if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL('popup.html')) return;
 const request = popupRequest(message);
 if (request) { void request.then(respond, error => respond({ error: error.message })); return true; }
@@ -2473,11 +2485,11 @@ async function pairFromFolder() {
 }
 chrome.alarms.create('relay-reconnect', { periodInMinutes: 0.5 });
 /** A folder the `gitspace` command keeps (`gitspace browser install`) gets each machine release's files in place,
- * `build.txt` last (`extensionFiles`). Once no agent acts here, nothing records, you hold no tab and no tab's debugger
- * is in use (a share someone watches, the comment tool: `debuggerUsed`), the extension reloads into the files there
- * when their build is not the one this worker runs. A downloaded copy never changes. */
+ * `build.txt` last (`extensionFiles`). Once no agent acts here, nothing records, you hold no tab, no tab's debugger
+ * is in use (a share someone watches, the comment tool: `debuggerUsed`) and no sign-in is on its way, the extension
+ * reloads into the files there when their build is not the one this worker runs. A downloaded copy never changes. */
 async function reloadIfReplaced() {
-  if (runs.size || captures.size || holders.size || debuggees.size || actingGroups().size) return;
+  if (runs.size || captures.size || holders.size || debuggees.size || actingGroups().size || await signIns.busy()) return;
   const response = await fetch(chrome.runtime.getURL('build.txt'), { cache: 'no-store' });
   if (!response.ok) return;
   const build = (await response.text()).trim();
@@ -2486,6 +2498,7 @@ async function reloadIfReplaced() {
 chrome.alarms.onAlarm.addListener(alarm => {
   if (alarm.name === ENABLE_ALARM) { void setEnabled(true).catch(() => {}); return; }
   if (alarm.name === EVERYTHING_ALARM) { void everything.expire().catch(() => {}); return; }
+  if (alarm.name === SIGN_IN_ALARM) { void signIns.expire().catch(() => {}); return; }
   for (const [id] of channels) void check(id).catch(() => {});
   for (const [attemptId, run] of runs) if (!live(run)) void endRun(attemptId, 'deadline').catch(() => {});
   // Keeps each overlay from expiring, and takes down that of a single step that has ended.

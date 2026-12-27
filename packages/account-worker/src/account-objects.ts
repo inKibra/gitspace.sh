@@ -17,15 +17,22 @@ export function compactObjectName(legacy: string, plainFallback: string): string
   return `h.${createHash('sha256').update(legacy).digest('hex')}`;
 }
 
-/** A workspace's context object's name: its legacy JSON name, or on a Cell install (`CELL_OBJECT_KEYS`) a compact one
- * where the legacy name is past Cell's key limit. Cloudflare has no such limit, and its objects keep their legacy names:
- * a compact name there would open an empty object beside the one holding the workspace's goals, journal and reviews. */
-export function spaceContextName(env: Pick<Env, 'CELL_OBJECT_KEYS'>, accountId: string, projectId: string, spaceId: string): string {
-  const legacy = JSON.stringify([accountId, projectId, spaceId]);
-  return env.CELL_OBJECT_KEYS === 'true' ? compactObjectName(legacy, `ctx.${accountId}.${projectId}.${spaceId}`) : legacy;
+/** The two names of a workspace's context object: `old`, which every name was at first, and `compact`, the same unless
+ * the old one is past Cell's key limit. Where they differ, one object holds the workspace's goals, journal, Review Guide
+ * and reviews, and the other name opens another object: `space-context-move.ts` keeps the two one record. */
+export function spaceContextNames(accountId: string, projectId: string, spaceId: string): { old: string; compact: string } {
+  const old = JSON.stringify([accountId, projectId, spaceId]);
+  return { old, compact: compactObjectName(old, `ctx.${accountId}.${projectId}.${spaceId}`) };
 }
 
-/** A workspace's cloud browser session object's name, kept as `spaceContextName` keeps a context object's. */
+/** The name a workspace's context object is called by: the compact one on a Cell install (`CELL_OBJECT_KEYS`), whose
+ * platform refuses longer names, and the old one on Cloudflare. Call it through `spaceContext`. */
+export function spaceContextName(env: Pick<Env, 'CELL_OBJECT_KEYS'>, accountId: string, projectId: string, spaceId: string): string {
+  const { old, compact } = spaceContextNames(accountId, projectId, spaceId);
+  return env.CELL_OBJECT_KEYS === 'true' ? compact : old;
+}
+
+/** A workspace's cloud browser session object's name: compact on a Cell install, as `spaceContextName`. */
 export function browserSessionName(env: Pick<Env, 'CELL_OBJECT_KEYS'>, accountId: string, projectId: string, workspaceId: string): string {
   const legacy = `${accountId}:${projectId}:${workspaceId}`;
   return env.CELL_OBJECT_KEYS === 'true' ? compactObjectName(legacy, `bs.${accountId}.${projectId}.${workspaceId}`) : legacy;
@@ -41,14 +48,17 @@ export function browserSessionName(env: Pick<Env, 'CELL_OBJECT_KEYS'>, accountId
 const OVERLOADED_CALLS = /\bhas \d+ calls in flight\b/u;
 const OVERLOAD_RETRY_DELAYS_MS = [100, 250, 500];
 
+/** Whether `property` of a Durable Object stub is a call to the object, not a part of the stub itself. */
+export function isObjectCall(property: string | symbol): property is string {
+  return typeof property === 'string' && !['then', 'catch', 'finally', 'id', 'name'].includes(property);
+}
+
 /** Wraps a Durable Object stub to retry transient Cell `Overloaded` refusals (`has N calls in flight`).
  * Cell rejects overloaded calls before invoking the callee, so repeating them never double-runs work. */
 function withOverloadRetry<T extends Rpc.DurableObjectBranded | undefined>(stub: DurableObjectStub<T>): DurableObjectStub<T> {
   return new Proxy(stub, {
     get(target, property) {
-      if (typeof property === 'symbol' || property === 'then' || property === 'catch' || property === 'finally' || property === 'id' || property === 'name') {
-        return Reflect.get(target, property, target);
-      }
+      if (!isObjectCall(property)) return Reflect.get(target, property, target);
       const member = Reflect.get(target, property, target);
       if (typeof member !== 'function') return member;
       return (...args: unknown[]) => {

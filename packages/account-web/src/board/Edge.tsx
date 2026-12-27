@@ -6,16 +6,12 @@ export const BOARD_SNAP = 520;
 /** The narrowest the list goes, and how far past it a drag folds the sidebar away (the kit rail's clamp). */
 const MIN = 160;
 const COLLAPSE_SLOP = 56;
-/** How close to the window's right edge a release closes the workspace beside the board. */
-export const CLOSE_BESIDE_SLOP = 160;
 
 interface Drag { x: number; width: number; last: number; moved: boolean; collapsed: boolean; columns: boolean }
 
 /**
- * The sidebar's right edge: on the board, the divider between the board and the workspace beside it. Dragged, it resizes
- * the sidebar live, past the kit rail's clamp up to the window's edge; past the snap width the list reflows into columns
- * (`onReflow`), and released there the board opens (`onRelease`, which also closes the workspace beside the board when
- * released near the window's edge). Dragged well past the narrowest it folds the sidebar away, and a press that never
+ * The sidebar's right edge. Dragged, it resizes the sidebar live, past the kit rail's clamp up to the window's edge; past
+ * the snap width the list reflows into columns (`onReflow`), and released there the board opens (`onRelease`). Dragged well past the narrowest it folds the sidebar away, and a press that never
  * moved folds it too, as the kit rail does. While it moves the width spring is off, so the panel follows the pointer.
  */
 export function SidebarEdge({ onReflow, onRelease }: { onReflow(columns: boolean): void; onRelease(width: number): void }) {
