@@ -75,13 +75,16 @@ async function rowText(request: (command: RuntimeSessionCommand) => Promise<Runt
  * (the runtime's lookup, asked again when its revision moves or another drive doc shows), and the loaded rows that take
  * new ones (in the document's comment window). A Goal, Guide or drive doc comment's note and replies are read from the
  * transcript when their messages are not loaded. */
-export function CommentLayerProvider({ conversationId, document, rows, generation = null, request, children }: {
+export function CommentLayerProvider({ conversationId, document, rows, generation = null, request, take = null, free = false, children }: {
   conversationId: string | undefined;
   document: unknown;
   rows: readonly TranscriptRow[];
   /** The transcript's generation, which reads rows that are not loaded. */
   generation?: string | null;
   request(command: RuntimeSessionCommand): Promise<RuntimeSessionResult>;
+  /** Before a comment is staged or changed: makes a workspace nobody holds (`free`) the viewer's (`useTakeFree`). */
+  take?: (() => Promise<void>) | null;
+  free?: boolean;
   children: ReactNode;
 }) {
   const workspaceNotes = useContext(WorkspaceNotes);
@@ -181,13 +184,14 @@ export function CommentLayerProvider({ conversationId, document, rows, generatio
     if (where === null && conversationId !== undefined && turnId !== undefined) where = { kind: 'turn', conversationId, turnId };
     if (where === null) throw new Error(`${addNote ? 'Notes' : 'Comments'} go on what the agent wrote since the last message`);
     const anchor = { document: where, target, quote: commentExcerpt(quote, COMMENT_QUOTE_MAX) };
-    if (addNote) await addNote(note, anchor);
-    else await request({ type: 'stageComment', anchor, note });
-  }, [byRow, conversationId, request, addNote]);
-  const edit = useCallback(async (id: string, note: string) => { await request({ type: 'editComment', id, note }); }, [request]);
+    if (addNote) { await addNote(note, anchor); return; }
+    await take?.();
+    await request({ type: 'stageComment', anchor, note });
+  }, [byRow, conversationId, request, take, addNote]);
+  const edit = useCallback(async (id: string, note: string) => { await take?.(); await request({ type: 'editComment', id, note }); }, [request, take]);
   const remove = useCallback(async (id: string) => { await request({ type: 'unstageComment', id }); }, [request]);
-  const value = useMemo((): CommentLayerValue | null => conversationId === undefined ? null : { conversationId, mode, notes, open, turnOf, author, stage, edit, remove, showDrive },
-    [conversationId, mode, notes, open, turnOf, author, stage, edit, remove, showDrive]);
+  const value = useMemo((): CommentLayerValue | null => conversationId === undefined ? null : { conversationId, mode, free, notes, open, turnOf, author, stage, edit, remove, showDrive },
+    [conversationId, mode, free, notes, open, turnOf, author, stage, edit, remove, showDrive]);
   return <CommentLayer.Provider value={value}>{children}</CommentLayer.Provider>;
 }
 
@@ -431,7 +435,7 @@ export const CommentEditorHost = createContext<HTMLElement | null>(null);
 export function NoteEditor({ quote, label, at, words = '', onWords, onSave, onCancel }: { quote: string | null; label: string; at: EditorAt | null; words?: string; onWords?(words: string): void; onSave(note: string): Promise<void>; onCancel(): void }) {
   const shape = useShape();
   const host = useContext(CommentEditorHost);
-  const noting = useContext(CommentLayer)?.mode === 'note';
+  const layer = useContext(CommentLayer), noting = layer?.mode === 'note';
   const active = usePaneActive();
   const [draft, setDraft] = useState(words);
   const [state, setState] = useState<{ saving: boolean; error: string | null }>({ saving: false, error: null });
@@ -452,6 +456,7 @@ export function NoteEditor({ quote, label, at, words = '', onWords, onSave, onCa
     {/* FLUID-GAP: multi-line textarea — the registry has no textarea field. */}
     <textarea ref={box} aria-label={noting ? 'Your note' : 'Your comment'} placeholder={noting ? 'Your note for the holders' : 'Your comment'} rows={3} value={draft} onChange={(event) => { setDraft(event.currentTarget.value); onWords?.(event.currentTarget.value); }}
       className={`${shape.input} w-full resize-y border border-border bg-surface-2 px-2.5 py-1.5 text-body text-foreground`} />
+    {layer?.free ? <p data-take-free="" className="text-caption text-muted-foreground">Nobody holds this. Commenting makes it yours.</p> : null}
     {state.error ? <p role="alert" className="text-caption text-destructive">{state.error}</p> : null}
     <div className="flex items-center gap-2">
       <Button variant="primary" size="compact" type="button" disabled={!draft.trim() || state.saving} onClick={save}>{noting ? 'Add note' : 'Comment'}</Button>

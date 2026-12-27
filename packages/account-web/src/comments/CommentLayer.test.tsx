@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import type { TranscriptItem, TranscriptRow } from '@gitspace/blocks';
-import type { RuntimeSessionResult } from '@gitspace/protocol-runtime/session-controls';
+import type { RuntimeSessionCommand, RuntimeSessionResult } from '@gitspace/protocol-runtime/session-controls';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -86,6 +86,30 @@ describe('the chat after a notice', () => {
     await select('a:answer');
     expect(container.querySelector('[aria-label="Comment on the selection"]')).toBeNull();
     expect(container.querySelector('[role="status"]')?.textContent).toBe('Comments go on what the agent wrote since the last message');
+  });
+
+  it('makes a workspace nobody holds the viewer\'s before the comment goes, says so first, and sends nothing when it cannot', async () => {
+    const steps: string[] = [];
+    const request = async (command: RuntimeSessionCommand): Promise<RuntimeSessionResult> => { steps.push(command.type); return {} as RuntimeSessionResult; };
+    const take = vi.fn<() => Promise<void>>().mockRejectedValueOnce(new Error('Theo holds Saturday prices: ask for the handle')).mockImplementation(async () => { steps.push('take'); });
+    await act(async () => root.render(<CommentLayerProvider conversationId="c" document={{ staged: [], lookupRevision: 0, window: last }} rows={since} request={request} take={take} free>
+      <CommentMessage row="b:answer"><p>Reads stay at the edge.</p></CommentMessage>
+    </CommentLayerProvider>));
+    steps.length = 0;
+    await select('b:answer');
+    await act(async () => container.querySelector<HTMLElement>('[aria-label="Comment on the selection"]')!.click());
+    const editor = document.querySelector<HTMLElement>('[data-comment-editor]')!, box = editor.querySelector('textarea')!;
+    expect(editor.querySelector('[data-take-free]')?.textContent).toBe('Nobody holds this. Commenting makes it yours.');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box, 'Which edge?');
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const save = [...editor.querySelectorAll('button')].find((button) => button.textContent === 'Comment')!;
+    await act(async () => save.click());
+    expect(editor.querySelector('[role="alert"]')?.textContent).toBe('Theo holds Saturday prices: ask for the handle');
+    expect(steps).toEqual([]);
+    await act(async () => save.click());
+    expect(steps).toEqual(['take', 'stageComment']);
   });
 
   it('shows a comment on a place of a picture in the message that carried it, by who else wrote it, its file, its place and its quote', async () => {

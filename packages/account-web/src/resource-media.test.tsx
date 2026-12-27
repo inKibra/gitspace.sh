@@ -99,7 +99,7 @@ describe('files in messages', () => {
     const requests: ViewRequest[] = [];
     const on = (id: string, hash: string): CommentNote => ({ id, anchor: { document: { kind: 'drive', path: 'drive://workspace/chart.png', hash }, target: { kind: 'area', block: 'drive', area: { x: 0.2, y: 0.4, w: 0, h: 0 } }, quote: 'chart.png' }, note: 'Larger', state: 'sent', replies: [] });
     const unused = async (): Promise<never> => { throw new Error('Unexpected call'); };
-    const layer: CommentLayerValue = { conversationId: 'main', mode: 'comment', notes: [on('cm-000000000001', version), on('cm-000000000002', `sha256:${'2'.repeat(64)}`)], open: new Set(), turnOf: () => undefined, author: 'You', stage: unused, edit: unused, remove: unused, showDrive: () => () => undefined };
+    const layer: CommentLayerValue = { conversationId: 'main', mode: 'comment', free: false, notes: [on('cm-000000000001', version), on('cm-000000000002', `sha256:${'2'.repeat(64)}`)], open: new Set(), turnOf: () => undefined, author: 'You', stage: unused, edit: unused, remove: unused, showDrive: () => () => undefined };
     const resolve = async (): Promise<ResourceFile> => ({ url: '/files/chart.png', downloadUrl: '/files/chart.png?download=1', size: 2048, mediaType: 'image/png', expiresAt: new Date(Date.now() + 7_200_000).toISOString(), version });
     await act(async () => root.render(<CommentLayer.Provider value={layer}><ResourceFiles.Provider value={resolve}><ResourceNavigation.Provider value={(request) => { requests.push(request); }}>
       <GitSpaceMarkdown>{'![Chart](drive://workspace/chart.png)'}</GitSpaceMarkdown>

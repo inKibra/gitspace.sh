@@ -405,7 +405,7 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
     <WorkspaceServicesContext.Provider value={servicesBridge}>
     <InlineGuideContext.Provider value={inlineGuide}>
     <LiveNotesProvider projectId={inspection.project.id} workspaceId={identity.workspaceId} archived={scope.workspace.closedAt !== null} windowStart={commentsDocument?.window ?? null}>
-    <CommentLayerProvider conversationId={conversationId} document={snapshot.documents['gitspace.comments']} rows={transcript.rows} generation={transcript.generation} request={sessionCommand}>
+    <CommentLayerProvider conversationId={conversationId} document={snapshot.documents['gitspace.comments']} rows={transcript.rows} generation={transcript.generation} request={sessionCommand} take={take} free={free}>
     <ComposerStagingProvider answers={stagedAnswers} taken={commentsDocument?.taken} take={take} free={free}>
     <RequirementAcceptance.Provider value={acceptRequirement}>
     <SpeechProvider projectId={identity.projectId} workspaceId={identity.workspaceId}>

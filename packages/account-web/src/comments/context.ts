@@ -28,6 +28,8 @@ export interface CommentLayerValue {
   /** `note`: the viewer does not hold a held workspace, so what they write on the agent's messages is a workspace note,
    * not a comment for their next message. */
   mode: 'comment' | 'note';
+  /** Nobody holds the workspace, and staging or changing a comment makes it the viewer's. */
+  free: boolean;
   notes: readonly CommentNote[];
   /** The rows that take new comments: everything the agent wrote since the last message from a person or the project
    * agent, the comment window (its stored messages, before, between and after its tool calls, and its tool calls). */
