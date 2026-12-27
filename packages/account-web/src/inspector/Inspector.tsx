@@ -39,6 +39,7 @@ import { OlderComments } from './OlderComments.js';
 import { SubagentsSurface } from './SubagentsSurface.js';
 import { ServicesSurface } from './ServicesSurface.js';
 import { ChangeGuideSurface } from './ChangeGuideSurface.js';
+import { AskForReviewLine } from '../AskForReview.js';
 import { JournalSurface } from './JournalSurface.js';
 import { HOME_LABEL, OpenFilesLayout, OpenFilesStrip, closeInStrip, homeOf, liveDocument, openInStrip, sharesStrip, stepInStrip, type DocumentHome, type InspectorOpenDocument, type OpenFiles } from './OpenFiles.js';
 import { entitySection } from '../comments/document-notes.js';
@@ -612,7 +613,7 @@ export function Inspector(props: InspectorProps) {
       case 'mail': return props.mail ?? null;
       case 'issues': return props.issues ? <IssuesView {...props.issues} /> : <Padded><EmptyState icon={ic(AlertCircle, 22)} title="Issues unavailable" description="This view has no workspace issues to show." /></Padded>;
       case 'usage': return <UsageView sessionId={props.usage.sessionId} report={props.usage.report} status={props.usage.status} error={props.usage.error} onLoad={props.usage.load} onRefresh={props.usage.refresh} providerUsage={props.usage.providerUsage} />;
-      case 'guide': return <ChangeGuideSurface
+      case 'guide': return <>{props.scope?.kind === 'workspace' && !props.scope.closedAt ? <AskForReviewLine projectId={props.scope.projectId} workspaceId={props.scope.id} phase={props.scope.phase} /> : null}<ChangeGuideSurface
         guide={props.overview.changeGuide}
         reviewerId={props.reviewerId}
         review={{
@@ -647,7 +648,7 @@ export function Inspector(props: InspectorProps) {
         shares={props.guideShares}
         revisions={props.guideRevisions}
         focusSection={guideFocus}
-      />;
+      /></>;
       default: return props.journalTranscript
         ? <div className="flex min-h-0 flex-1 flex-col">{props.journalTranscript}</div>
         : <div className={full ? 'mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col' : 'flex min-h-0 flex-1 flex-col'}><JournalSurface entries={props.journalEntries} guide={props.overview.changeGuide} artifactContent={artifactContent} artifactLoad={artifactLoad} artifactErrors={artifactErrors} onLoadArtifact={loadArtifact} onOpenEvidence={openEvidence} onOpenSection={openGuideSection} onOpenTranscript={props.onOpenJournalTranscript} /></div>;

@@ -128,7 +128,7 @@ Holders don't write notes: they message the agent, and comment on its messages, 
 
 ## Reviews
 
-A holder asks people to look at the work, and keeps the handle. In **Work** or **Review**, choose **Ask for review…** under the workspace's header, pick people of the project, then **Ask**. It covers what is committed now; the dialog says how many files that is, and how many aren't committed. Asking from Work also moves the workspace into Review, if your role may move it there.
+A holder asks people to look at the work, and keeps the handle. In **Work** or **Review**, open the **Handle** menu in the workspace's header, or the **Review Guide** in the Inspector, and choose **Ask for review…**. Pick people of the project, then **Ask**. Both places say how many files changed, or why nobody can be asked yet. It covers what is committed now; the dialog says how many files that is, and how many aren't committed. Asking from Work also moves the workspace into Review, if your role may move it there.
 
 Whoever is asked finds the workspace on their Board under **Review**. It opens with the Review Guide, or with the changed files when there is no guide. Then they choose one of these, and send it:
 
@@ -137,13 +137,13 @@ Whoever is asked finds the workspace on their Board under **Review**. It opens w
 
 If your role may take over a workspace and you'd rather do it yourself, choose **Take over and make these changes…** once you sent what has to change. You hold the workspace then, whoever held it is told, and your note is in your message box, for you to send. Files you change are yours from then on: ask whoever made the rest to look at them.
 
-The holder's Board says who still has to look, who said LGTM and who wants changes. Once files changed after that, the strip says how many, and the holder can ask the same people again with one click. Nothing asks again by itself.
+The holder's Board says who still has to look, who said LGTM and who wants changes; the **Handle** menu and the Review Guide say it too, and that is where you change whom you ask. A line under the workspace's header shows only when there is something to know or do: it waits for you, somebody answered you, or files changed since. **More** opens the rest, such as whole notes. In Work it goes once everybody has answered. When files change after that, it says how many, and the holder can ask the same people again with one click. Nothing asks again by itself.
 
 Being asked again, you look only at what changed: **What changed** shows your files as they differ from the version you last spoke of. Your LGTM stands for the files that read the same, and if all of them do, you aren't asked again. A rebase that changes nothing in them changes nothing here. If you wanted changes, you look again at the next version, whatever changed in it.
 
 Anyone who can open the workspace may say either, asked or not. Bots and agents can't. An LGTM never counts for a file that you changed while you held the handle; you are offered it for the others, and can't be asked when all of them are yours. Changes that weren't committed when the handle changed hands belong to whoever held it when they were committed.
 
-A workspace made from an old branch, or from one that shares no commit with the base, can't be compared with the base branch. You then see what changed since the workspace began, and Files and the strip say so.
+A workspace made from an old branch, or from one that shares no commit with the base, can't be compared with the base branch. You then see what changed since the workspace began, and Files and **Ask for review…** say so.
 
 A comparison with the base branch uses the newest commits of it that GitSpace has read from the origin. While newer ones are missing, a comparison can also show what others changed, and Files and **Ask for review…** say how old the copy is. They usually arrive by themselves within moments of a push; for an origin only one of your machines can read, choose **Update base**. Until then `CODEOWNERS` picks nobody.
 
@@ -151,7 +151,7 @@ A comparison with the base branch uses the newest commits of it that GitSpace ha
 
 If a repository has a `CODEOWNERS` file, **Ask for review…** picks the people it names, each with how many files they own. An owner looks only at those files. It is read as GitHub reads it: from the base branch, in `.github/`, the root or `docs/`, the first one found, and the last line that matches a file decides. Lines with a mistake are skipped, and the dialog says which. It needs no GitHub.
 
-- One owner's LGTM is enough for a file. The strip under the header says what is still missing, for whom.
+- One owner's LGTM is enough for a file. **More** on the line under the header says what is still missing, for whom.
 - `@login` is whoever connected that GitHub account under **Settings › Profile**; an email is whoever has it here. A GitHub team such as `@org/team`, and anybody who isn't here, is shown as written: pick somebody. Everybody you ask looks at those files too, and one LGTM of theirs is enough.
 - If only you own a file that you changed yourself, your own LGTM counts for it when your role may move work into Ship. Otherwise a Lead looks at it. GitHub never lets you approve your own pull request.
 - Files nobody owns wait for nobody.

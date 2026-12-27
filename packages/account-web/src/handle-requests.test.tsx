@@ -61,7 +61,7 @@ const button = (label: string) => [...document.querySelectorAll<HTMLButtonElemen
 async function render(viewer: string, holders: readonly string[], sponsors: ReadonlyMap<string, string | null> = new Map()): Promise<void> {
   workspaceStatuses.receive({ type: 'status', projectId: 'p-crumb', workspaceId: 'w-review', status: idle, ...(holders.length ? { holders: [...holders] } : {}) });
   await act(() => root.render(<HandleContext.Provider value={handleApi(viewer, sponsors)}><StackToasts>
-    <HandleRequestsMenu projectId="p-crumb" projectName="Crumb" workspaceId="w-review" workspaceName="Review" />
+    <HandleRequestsMenu projectId="p-crumb" projectName="Crumb" workspaceId="w-review" workspaceName="Review" phase="plan" />
   </StackToasts></HandleContext.Provider>));
   await act(() => container.querySelector<HTMLElement>('[aria-label="Handle"]')!.click());
 }
