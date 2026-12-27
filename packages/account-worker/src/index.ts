@@ -67,7 +67,7 @@ import { browserProjectManager, browserTeam, teamBrowserManager, type BrowserUse
 import { BROWSER_UPLOAD_PATH, browserRouteReply, readBrowserSignedRequest, serveBrowserUpload, type BrowserSignedRequest, type BrowserUploadStep } from './browser-upload.js';
 import { BROWSER_COMMENT_PATH, BROWSER_WORKSPACES_PATH, type RuntimeBrowserCommentThread } from '@gitspace/protocol-runtime';
 import { BROWSER_SHARE_PATH, bearerMatchesSecret, browserShareAccount, serveBrowserShare } from './browser-share.js';
-import { BROWSER_WATCH_INTERNAL_PATH, browserWatchDeviceActive, serveBrowserWatch } from './browser-watch.js';
+import { BROWSER_WATCH_INTERNAL_PATH, browserViewerActive, serveBrowserWatch } from './browser-watch.js';
 import { serveBrowserCaptureShare, type CaptureShareViewer } from './browser-capture-share.js';
 import { serveSecureInput } from './secure-input.js';
 import { serveConfirmation } from './confirm-action.js';
@@ -379,7 +379,7 @@ export class UserRelayDO extends BudgetedDurableObject {
     const authority = view.serviceDeviceAuthority(deviceId, Date.now());
     return authority !== null && await acrossRelease(() => serviceClosedTo(this.env, viewer, hostname)) ? null : authority;
   });
-  private readonly browserRelay = new AccountBrowserRelay(this.ctx, this.env, identity => workspaceDrive(this.env, identity), browserShareAccount(this.env), () => this.scheduleAlarm(), deviceId => browserWatchDeviceActive(this.env, deviceId), browserTeam(this.env));
+  private readonly browserRelay = new AccountBrowserRelay(this.ctx, this.env, identity => workspaceDrive(this.env, identity), browserShareAccount(this.env), () => this.scheduleAlarm(), (deviceId, projectId) => browserViewerActive(this.env, deviceId, projectId), browserTeam(this.env));
   async serviceApprove(input: { hostname: string; deviceId: string; state: string; returnTo: string }) {
     const ticket = await this.serviceSessions.approve(input);
     await this.scheduleAlarm();
