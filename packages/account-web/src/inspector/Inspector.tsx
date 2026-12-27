@@ -20,7 +20,7 @@ import { useArtifactUploads } from './ArtifactUploads.js';
 import { DriveSurface, type DriveFileView, type InspectorDrive } from './DriveSurface.js';
 import { uploadArtifactFile, type ArtifactUploadClient } from './artifact-upload.js';
 import { ResourceNavigation } from '../ResourceNavigation.js';
-import { parseResourceUri } from '@gitspace/protocol/resource-uri';
+import { canonicalDriveResourceUrl, parseResourceUri } from '@gitspace/protocol/resource-uri';
 import { PHONE_WIDTH } from '../board/beside.js';
 import { PartBoundary } from '../on-demand.js';
 import type { LiveView, ViewRequest } from '../viewer/live-view.js';
@@ -106,6 +106,8 @@ export interface InspectorProps {
   agentSetup: InspectorAgentSetupState;
   onRequestArtifact(reference: Extract<EvidenceReference, { kind: 'artifact' }>, signal?: AbortSignal): Promise<InspectorArtifactContent>;
   artifactReferences?: readonly Extract<EvidenceReference, { kind: 'artifact' }>[];
+  /** The drive's list is being read for the first time. */
+  artifactsLoading?: boolean;
   resourceRequest?: ViewRequest;
   /** Draws a live view (a service, a browser tab, a capture) in the viewer; absent where none can be shown. */
   renderLive?(view: LiveView, frame: ViewFrame): ReactNode;
@@ -376,17 +378,23 @@ export function Inspector(props: InspectorProps) {
       return;
     }
     const resource = diff ? parsed : null;
+    // A file the drive lists opens as it does from the drive, unless another version of it is asked for.
+    const listed = parsed?.kind === 'drive' && !parsed.suffix ? artifacts.find((candidate) => candidate.url === canonicalDriveResourceUrl(parsed, props.drive?.own ?? 'workspace')) : undefined;
     // A ChangeSet file opens its diff against the base in Files, where the workspace's runtime serves it.
     if (resource?.kind === 'repo' && runtimeAvailable) openFile(resource.path, 'base');
+    else if (listed && (hash === undefined || hash === listed.hash)) { openDocument(driveDocument(listed)); void loadArtifact(listed); }
     else if (hash !== undefined) openDocument({ id: `resource:${uri}@${hash}`, kind: 'resource', label: `${fileName(uri)} · ${hash.replace(/^sha256:/u, '').slice(0, 7)}`, target: uri, hash });
-    else {
-      // A file the drive lists opens as it does from the drive, where it takes comments.
-      const reference = artifacts.find((candidate) => candidate.url === uri);
-      if (reference) { openDocument(driveDocument(reference)); void loadArtifact(reference); }
-      else openDocument({ id: `resource:${uri}`, kind: 'resource', label: fileName(uri), target: uri });
-    }
+    else openDocument({ id: `resource:${uri}`, kind: 'resource', label: fileName(uri), target: uri });
   };
-  useEffect(() => { if (props.resourceRequest) openResource(props.resourceRequest); }, [props.resourceRequest]);
+  // A drive file asked for as the Inspector opens waits for the drive's list, which says whether it is the current version.
+  const { resourceRequest } = props;
+  const requested = useRef<ViewRequest | null>(null);
+  const listing = props.artifactsLoading === true && resourceRequest !== undefined && 'uri' in resourceRequest && parseResourceUri(resourceRequest.uri)?.kind === 'drive';
+  useEffect(() => {
+    if (!resourceRequest || listing || requested.current === resourceRequest) return;
+    requested.current = resourceRequest;
+    openResource(resourceRequest);
+  }, [resourceRequest, listing]);
   const openFile = (path: string, mode: RepositoryMode, among: readonly string[] = [path]): void => {
     const run = among.map(repositoryDocument);
     setFileModes((current) => ({ ...current, ...Object.fromEntries(run.map(({ id }) => [id, mode])) }));

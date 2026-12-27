@@ -10,11 +10,9 @@ import { CommentCards, useAuthor } from '../comments/CommentMargin.js';
 import { CommentLayer, type CommentNote } from '../comments/context.js';
 import { usePaneActive } from '../pane.js';
 import { MarkZoom } from './mark-zoom.js';
+import { placedNotes, type MarkedFile } from './small-marks.js';
 
 export type Area = Extract<CommentTarget, { kind: 'area' }>['area'];
-/** The version of a file that is shown: its address in the drive and its content hash. */
-export interface MarkedFile { path: string; hash: string }
-
 /** What a picture or page knows of a place marked on it: the words under it, the width a page was laid out at, and a
  * JPEG of what is around it. */
 export interface MarkedPlace { area: Area; quote: string; layout?: number; cutout?(): Promise<Blob | null> }
@@ -77,8 +75,7 @@ export function useMarks({ file, focus, saveCutout, onShowVersion }: Marking): M
     setChosen(null);
     setShown(true);
   }, [focus?.serial]);
-  // What waits in a holder's message is not said yet: only holders see it.
-  const placed = useMemo(() => (layer?.notes ?? []).filter(({ state, anchor: { document, target } }) => document.kind === 'drive' && document.path === path && target.kind === 'area' && !(state === 'staged' && layer?.mode === 'note')), [layer?.notes, layer?.mode, path]);
+  const placed = useMemo(() => placedNotes(layer, path), [layer?.notes, layer?.mode, path]);
   const here = useMemo(() => placed.filter(({ anchor: { document } }) => document.kind === 'drive' && document.hash === hash), [placed, hash]);
   // An earlier version shows its own comments only.
   const elsewhere = useMemo(() => onShowVersion ? placed.filter((note) => !here.includes(note)) : [], [placed, here, onShowVersion !== null]);

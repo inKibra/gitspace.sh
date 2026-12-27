@@ -4,6 +4,7 @@ import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CommentLayer, type CommentLayerValue, type CommentNote } from './comments/context.js';
 import { GitSpaceMarkdown } from './GitSpaceMarkdown.js';
 import { ResourceFiles, type ResourceFile } from './resource-files.js';
 import { ResourceNavigation } from './ResourceNavigation.js';
@@ -91,6 +92,23 @@ describe('files in messages', () => {
     expect(opened).toEqual(['drive://workspaces/ws-source/report.html']);
     expect(container.querySelector('img[alt="Chart"]')?.getAttribute('src')).toBe('/files/chart.png');
     expect(resolve.mock.calls.map(([uri]) => uri)).toEqual(['drive://workspaces/ws-source/shots/chart.png']);
+  });
+
+  it('opens a picture of the drive in the viewer at the version it shows, with the marks of what was said on that version', async () => {
+    const version = `sha256:${'1'.repeat(64)}`;
+    const requests: ViewRequest[] = [];
+    const on = (id: string, hash: string): CommentNote => ({ id, anchor: { document: { kind: 'drive', path: 'drive://workspace/chart.png', hash }, target: { kind: 'area', block: 'drive', area: { x: 0.2, y: 0.4, w: 0, h: 0 } }, quote: 'chart.png' }, note: 'Larger', state: 'sent', replies: [] });
+    const unused = async (): Promise<never> => { throw new Error('Unexpected call'); };
+    const layer: CommentLayerValue = { conversationId: 'main', mode: 'comment', notes: [on('cm-000000000001', version), on('cm-000000000002', `sha256:${'2'.repeat(64)}`)], open: new Set(), turnOf: () => undefined, author: 'You', stage: unused, edit: unused, remove: unused, showDrive: () => () => undefined };
+    const resolve = async (): Promise<ResourceFile> => ({ url: '/files/chart.png', downloadUrl: '/files/chart.png?download=1', size: 2048, mediaType: 'image/png', expiresAt: new Date(Date.now() + 7_200_000).toISOString(), version });
+    await act(async () => root.render(<CommentLayer.Provider value={layer}><ResourceFiles.Provider value={resolve}><ResourceNavigation.Provider value={(request) => { requests.push(request); }}>
+      <GitSpaceMarkdown>{'![Chart](drive://workspace/chart.png)'}</GitSpaceMarkdown>
+    </ResourceNavigation.Provider></ResourceFiles.Provider></CommentLayer.Provider>));
+    await settle();
+    expect(container.querySelector('[data-small-marks]')?.getAttribute('aria-label')).toBe('1 comment');
+    await click(container.querySelector('button[aria-label="Open Chart"]'));
+    expect(requests).toEqual([{ uri: 'drive://workspace/chart.png', hash: version }]);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
   it('shows a repository image pinned to a commit beside its current version, or once when unchanged', async () => {

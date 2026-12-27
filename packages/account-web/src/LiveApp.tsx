@@ -323,6 +323,7 @@ export function LiveInspector({
     onOpenJournalTranscript={(id) => setOpenTrace({ readKey, id })}
     journalFocusSerial={journalFocusSerial || undefined}
     artifactReferences={artifactReferences}
+    artifactsLoading={artifactCatalog.state === 'pending' && artifactValue === undefined}
     drive={artifactValue ? {
       files: artifactValue.artifacts,
       own: driveOwn,
