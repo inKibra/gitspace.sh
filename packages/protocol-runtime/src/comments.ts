@@ -7,6 +7,7 @@
 // the message.
 import { z } from 'zod';
 import { RuntimeApprovalAnswerSchema, RuntimeJsonSchema, askAnswerParts } from './base.js';
+import { RuntimeBrowserCommentBoxSchema } from './browser-comments.js';
 
 /** What a comment quotes, as people read it. */
 export const COMMENT_QUOTE_MAX = 280;
@@ -48,6 +49,10 @@ export type OpenDocumentKind = (typeof OPEN_DOCUMENT_KINDS)[number];
  * `item`: a row, step, line or frame of a block (`path` as `rows/2`, `label` as people read it). `text`: a text-quote
  * selector inside `within` (a message, an entity or a block), found again by `findTextQuote`. `lines`: lines of an
  * exhibit's diff on one side, at the file's blob there. `time`: a moment of a video; `frame`: a frame of a Sequence.
+ * `area`: a place on a picture or page, in parts of its width and height from the top left (a point has no width and
+ * height); on a drive file its block is `drive`. `page`: the PDF page it is on; `seconds`: the moment of a recording;
+ * `layout`: the width in CSS pixels a web page was laid out at, which its places move with; `cutout`: the drive URL of a
+ * JPEG of what is around it.
  */
 export const CommentTargetSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('block'), id: Reference }).strict(),
@@ -58,17 +63,22 @@ export const CommentTargetSchema = z.discriminatedUnion('kind', [
     .refine((target) => target.end >= target.start, { message: 'A line range ends at or after its start', path: ['end'] }),
   z.object({ kind: z.literal('time'), block: Reference, seconds: z.number().nonnegative() }).strict(),
   z.object({ kind: z.literal('frame'), block: Reference, index: z.number().int().nonnegative() }).strict(),
+  z.object({
+    kind: z.literal('area'), block: Reference, area: RuntimeBrowserCommentBoxSchema,
+    page: z.number().int().positive().optional(), seconds: z.number().nonnegative().optional(), layout: z.number().int().positive().optional(), cutout: z.string().min(1).max(4096).optional(),
+  }).strict(),
 ]);
 
-/** `quote`: what the person saw where they commented. */
+/** `quote`: what the person saw where they commented; for an area, the words under it, else the file's name. */
 export const CommentAnchorSchema = z.object({ document: CommentDocumentSchema, target: CommentTargetSchema, quote: z.string().max(COMMENT_QUOTE_MAX) }).strict();
 export type CommentAnchor = z.infer<typeof CommentAnchorSchema>;
 export type CommentTarget = z.infer<typeof CommentTargetSchema>;
 
 export const CommentNoteSchema = z.string().trim().min(1).max(COMMENT_NOTE_MAX);
 
-/** A comment as a message carries it. */
-export const SentCommentSchema = z.object({ id: CommentIdSchema, anchor: CommentAnchorSchema, note: CommentNoteSchema }).strict();
+/** A comment as a message carries it. `by`: the name of who wrote it, when that isn't the message's sender (somebody's
+ * note that a holder sent on). */
+export const SentCommentSchema = z.object({ id: CommentIdSchema, anchor: CommentAnchorSchema, note: CommentNoteSchema, by: z.string().trim().min(1).max(200).optional() }).strict();
 export type SentComment = z.infer<typeof SentCommentSchema>;
 
 /** A comment waiting for the person's next message; `deviceId`: the device that staged it. */
@@ -91,11 +101,16 @@ export const STAGED_ANSWERS_MAX = 32;
 export const TakenAnswerSchema = SentAnswerSchema.extend({ prompt: z.string(), why: z.enum(['replaced', 'withdrawn']) });
 export type TakenAnswer = z.infer<typeof TakenAnswerSchema>;
 
+/** The staged comments a reader knows: one whose place a later release added is left out, and the others stay. */
+const KnownStagedCommentsSchema = z.array(z.unknown()).max(STAGED_COMMENTS_MAX).transform((items) => items.flatMap((item): StagedComment[] => {
+  const known = StagedCommentSchema.safeParse(item);
+  return known.success ? [known.data] : [];
+}));
 /** The snapshot's `gitspace.comments` document: the staged comments and answers, oldest first, the answers taken out of
  * the next message (`taken`), the lookup's revision, which moves whenever a sent comment or a reply joins the lookup, and
  * `window`, the turn where the main conversation's comment window starts (null before its first message): rows of that
  * turn and later turns take comments. */
-export const CommentsDocumentSchema = z.object({ staged: z.array(StagedCommentSchema).max(STAGED_COMMENTS_MAX), answers: z.array(StagedAnswerSchema).max(STAGED_ANSWERS_MAX).default([]), taken: z.array(TakenAnswerSchema).max(STAGED_ANSWERS_MAX).default([]), lookupRevision: z.number().int().nonnegative(), window: z.string().min(1).nullable().default(null) });
+export const CommentsDocumentSchema = z.object({ staged: KnownStagedCommentsSchema, answers: z.array(StagedAnswerSchema).max(STAGED_ANSWERS_MAX).default([]), taken: z.array(TakenAnswerSchema).max(STAGED_ANSWERS_MAX).default([]), lookupRevision: z.number().int().nonnegative(), window: z.string().min(1).nullable().default(null) });
 export type CommentsDocument = z.infer<typeof CommentsDocumentSchema>;
 
 /** A sent comment in the lookup: its anchor, and the person's message row that carries it. */
@@ -118,13 +133,24 @@ export function commentExcerpt(value: string, max: number): string {
 const COMMENT_DATA = /^Comment on [^\n]*\n~~~json\n([\s\S]*?)\n~~~$/gmu;
 const CommentDataSchema = z.object({ comment: SentCommentSchema });
 
+/** An area's place as a comment's line says it: "on page 2, at 29% across and 16% down", "from 10% across and 20% down to
+ * 40% across and 50% down". */
+function areaPlace({ area, page, seconds }: Extract<CommentTarget, { kind: 'area' }>): string {
+  const corner = (x: number, y: number): string => `${Math.round(x * 100)}% across and ${Math.round(y * 100)}% down`;
+  return [
+    ...(page === undefined ? [] : [`on page ${page}`]),
+    ...(seconds === undefined ? [] : [`at ${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`]),
+    area.w === 0 && area.h === 0 ? `at ${corner(area.x, area.y)}` : `from ${corner(area.x, area.y)} to ${corner(area.x + area.w, area.y + area.h)}`,
+  ].join(', ');
+}
+
 /** The message a send delivers with staged comments: the person's text, then each comment's line and data. A drive
- * doc's comment line names the file. */
+ * file's comment line names the file, an area's says where it is, and one from somebody else says from whom. */
 export function commentsMessage(text: string, comments: readonly SentComment[]): string {
-  const lines = comments.map((comment) => {
-    const { document } = comment.anchor;
-    const where = document.kind === 'drive' ? ` in ${document.path}` : '';
-    return `Comment on “${commentExcerpt(comment.anchor.quote, 80)}”${where}: ${commentExcerpt(comment.note, 160)}\n~~~json\n${JSON.stringify({ comment: { id: comment.id, note: comment.note, anchor: comment.anchor } }, null, 2)}\n~~~`;
+  const lines = comments.map(({ id, note, by, anchor }) => {
+    const { document, target, quote } = anchor;
+    const where = `${document.kind === 'drive' ? ` in ${document.path}` : ''}${target.kind === 'area' ? `, ${areaPlace(target)}` : ''}${by === undefined ? '' : `, from ${commentExcerpt(by, 80)}`}`;
+    return `Comment on “${commentExcerpt(quote, 80)}”${where}: ${commentExcerpt(note, 160)}\n~~~json\n${JSON.stringify({ comment: { id, note, ...(by === undefined ? {} : { by }), anchor } }, null, 2)}\n~~~`;
   });
   return [text.trim(), lines.join('\n')].filter(Boolean).join('\n\n');
 }
