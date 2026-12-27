@@ -167,6 +167,7 @@ it.each([
   const write = (text: string, how: InputEventInit) => act(async () => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(box, text);
     box?.dispatchEvent(new InputEvent('input', { bubbles: true, ...how }));
+    await new Promise((resolve) => { setTimeout(resolve, 5); });
   });
   await write('Six', { inputType: 'insertText', data: 'Six' });
   expect(box?.value).toBe('Six');
