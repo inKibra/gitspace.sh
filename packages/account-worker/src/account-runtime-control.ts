@@ -1,12 +1,13 @@
 import { accountObject } from './account-objects.js';
 import { z } from 'zod';
 import type { SignedControlRequest } from '@gitspace/protocol/credential-vault';
-import { RuntimeIdentitySchema, RuntimeMachineIdSchema, RuntimeProcessExitedInputSchema, RuntimeSnapshotSchema } from '@gitspace/protocol-runtime';
+import { MachineSignInInputSchema, RuntimeIdentitySchema, RuntimeMachineIdSchema, RuntimeProcessExitedInputSchema, RuntimeSnapshotSchema } from '@gitspace/protocol-runtime';
 import { RuntimeSessionInputSchema, RuntimeSessionResultSchema } from '@gitspace/protocol-runtime/session-controls';
 import { RuntimeAssignmentsInputSchema, RuntimeAttachmentReadyInputSchema, RuntimeCacheAttachmentRequestInputSchema, RuntimeRetiredCheckoutsInputSchema } from '@gitspace/protocol-runtime/attachment-controls';
 import { RuntimeSnapshotCommitInputSchema } from '@gitspace/protocol-runtime/workspace-controls';
 import { RuntimeDispatchSecretsInputSchema, RuntimeGitHubTokenInputSchema, RuntimeMcpHostCallInputSchema, RuntimeMcpTestInputSchema, RuntimeOriginAccessInputSchema, RuntimeRepositoryCredentialsInputSchema, RuntimeScriptPromptInputSchema, type RuntimeRepositoryCredentialsInput } from '@gitspace/protocol-runtime/machine-controls';
 import { askScriptPrompt, endScriptPromptStep } from './script-prompts.js';
+import { machineSignIn } from './sign-ins.js';
 import { GitHubRepositoryNameSchema, githubRepositoryOf, type GitHubAttemptToken, type GitHubRepositoryToken, type MachineOriginAccess } from '@gitspace/protocol/github';
 import { projectRepositories } from '@gitspace/protocol';
 import { ArtifactsCodeStore, ArtifactsNotFoundSchema, projectCode } from '@gitspace/runtime-workspace-do';
@@ -292,6 +293,17 @@ async function dispatchMachineControl(env: Env, request: SignedControlRequest, {
     if (input.event === 'ask') await askScriptPrompt(env, { ...lease, runId: sent.runId, step: input.step, name: input.name, link: input.link, token: input.token });
     else await endScriptPromptStep(env, { runId: sent.runId, step: input.step, event: input.event });
     return null;
+  }
+  if (operation === 'runtime.signIn') {
+    // A program in a workspace wants its person to sign in on a page (`machineSignIn`): only from this machine's
+    // current checkout.
+    const input = MachineSignInInputSchema.parse(payload);
+    if (input.machineId !== machine) throw new MachineRefusal('Sign-in target does not match the authenticated machine');
+    const access = await requireWorkspaceAccess(env, userId, input, false);
+    const attachment = (await access.authority.runtimeAttachmentRecords(input))
+      .find(item => item.attachmentId === input.attachmentId && item.machineId === machine && item.generation === input.generation);
+    if (!attachment || attachment.state === 'detached') throw new MachineRefusal('A sign-in needs a current assigned checkout');
+    return machineSignIn(env, { label, owner }, input);
   }
   if (operation === 'runtime.mcp.call') {
     // A call to an MCP server this machine hosts (TEAMS-DESIGN §13): only the machine the workspace sent it to claims

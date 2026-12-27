@@ -165,6 +165,7 @@ export const MACHINE_RULES: Readonly<Record<ControlOperation, RuleOf>> = {
   'runtime.dispatch.secrets': read,
   'runtime.script.secrets': read,
   'runtime.script.prompt': read,
+  'runtime.signIn': read,
   // Queued for this machine, which hosts the server, and claimed once; it needs no checkout of the workspace.
   'runtime.mcp.call': own,
   'runtime.mcp.test': own,

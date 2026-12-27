@@ -26,6 +26,7 @@ import { retireWorkspaceMailbox } from './account-mail-rpc.js';
 import { attachmentOutOfStep, questionState, RuntimeCacheObservationSchema, RuntimeScriptDispatchArgumentsSchema, type BrowserSitesSource, type RuntimeSecureFillResult, type WorkspaceState, type WorkspaceStatePin } from '@gitspace/protocol-runtime';
 import { approvedBrowserSites, browserOriginHash, browserOriginMatches } from '@gitspace/protocol-environment';
 import { secureFillTab, type SecureInputRecord } from './secure-input.js';
+import { lastWords, signInCommand } from './sign-ins.js';
 import { createAccountWorkspaceRuntime, dispatchRuntimeAttachment, ensureProjectCodeRepository } from './account-runtime-host.js';
 import { CreditSettleOutbox, createCreditSettleTable } from './gitspace-credits.js';
 import { claimMcpHostCall, savedToolDispatch, sentLifecycleRuns, toolDispatchOver } from './runtime-services.js';
@@ -1734,6 +1735,22 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       throw new Error('This command was not sent as an approved script run');
     }
     return { runId: args.data.runId, principalId: dispatch.principal?.principalId ?? null };
+  }
+
+  /** Whose a command is that wants somebody to sign in (`runtime.signIn`), of a dispatch this workspace keeps for that
+   * machine's attachment at its generation: its `principal` (null when no person started it), what it runs, its
+   * conversation and what the agent said just before. A process outlives the call that started it; for a command or a
+   * script that is over, null. */
+  async runtimeAttemptSignIn(raw: unknown): Promise<{ principalId: string | null; command: string; conversationId: string; why: string | null } | null> {
+    const input = RuntimeIdentitySchema.extend({ machineId: z.string(), attachmentId: z.string(), generation: z.number().int().nonnegative(), attemptId: z.string().min(1) }).parse(raw);
+    // Opening the runtime opens the kept dispatches.
+    const runtime = await this.getRuntime(input);
+    const dispatch = savedToolDispatch(this.ctx.storage, input.attemptId);
+    const command = dispatch === null ? null : signInCommand(dispatch);
+    if (!dispatch || command === null || dispatch.machineId !== input.machineId || dispatch.attachmentId !== input.attachmentId || dispatch.generation !== input.generation) throw new Error('This command was not sent to this machine');
+    if (dispatch.tool !== 'proc' && toolDispatchOver(this.ctx.storage, dispatch)) return null;
+    const said = (await runtime.snapshot()).conversations.find(({ id }) => id === dispatch.conversationId)?.messages ?? [];
+    return { principalId: dispatch.principal?.principalId ?? null, command, conversationId: dispatch.conversationId, why: lastWords(said) };
   }
 
   /** Whether a lifecycle run this workspace sent the machine for `principalId` (`runtimeEnvironmentRun`, an agent's

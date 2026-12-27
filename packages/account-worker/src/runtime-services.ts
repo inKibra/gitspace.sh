@@ -641,8 +641,9 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
           ? await acrossRelease(() => accountObject(env.PROJECT_SECRETS, env.ACCOUNT_ID).liveShells(identity.workspaceId, person)) : [];
         const shells = open.length > 0 ? { shells: open } : {};
         // A lifecycle run's scripts use secrets as the person who asked for it, an approved script run's as its person; a
-        // machine reads it from `principal`.
-        const requester = tool === 'lifecycle' ? await lifecycleRequester(ctx.storage, input.requestId, input.conversationId) : tool === 'script' ? runPerson : null;
+        // machine reads it from `principal`. A process asks its turn's person to sign in (`runtimeAttemptSignIn`).
+        const starter = tool === 'proc' ? await actingFor(ctx.storage, input.conversationId) : null;
+        const requester = tool === 'lifecycle' ? await lifecycleRequester(ctx.storage, input.requestId, input.conversationId) : tool === 'script' ? runPerson : starter?.system === false ? starter.principalId : null;
         dispatch = RuntimeToolDispatchSchema.parse({ version: 1, ...identity, conversationId: input.conversationId, conversationKind: conversation.root ? 'main' : 'subagent', taskId: input.taskId, machineId: selected.machineId, attachmentId: selected.attachmentId, generation: selected.generation, requestId: input.requestId, attemptId: input.attemptId, snapshot, ...credits, ...github, ...shells, ...(requester === null ? {} : { principal: { principalId: requester, git: null } }), tool, args: input.args, deadlineAt: deadline, replay: input.replay });
         const state = await runtime.cloudFiles.state();
         keepDispatch(dispatch, { stateVersion: state.version, repositories: state.repositories });

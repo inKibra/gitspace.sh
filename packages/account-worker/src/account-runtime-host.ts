@@ -363,6 +363,11 @@ export function dispatchRuntimeMcpTest(env: Env, input: { machineId: string; bod
 export function dispatchRuntimeScriptInput(env: Env, input: { machineId: string; body: string; signal: AbortSignal }): Promise<Response> {
   return dispatchThroughRelay(env, input.machineId, '/runtime/script-input', {}, input.body, input.signal);
 }
+/** A sign-in's question or answer to the machine whose program waits for it (`sign-ins.ts`). The body may carry a code
+ * worth a login: like a script's answer, it is never logged. */
+export function dispatchMachineSignIn(env: Env, input: { machineId: string; path: string; body: string; signal: AbortSignal }): Promise<Response> {
+  return dispatchThroughRelay(env, input.machineId, input.path, {}, input.body, input.signal);
+}
 
 async function dispatchThroughRelay(env: Env, machineId: string, path: string, headers: Record<string, string>, body: string, signal: AbortSignal): Promise<Response> {
   const machine = await accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).getMachine(machineId);

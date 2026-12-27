@@ -105,6 +105,7 @@ import { sendSized, tenantNamespace, tenantStore, TenantObjectIntegrityError, ve
 import { requireWorkspaceAccess } from './runtime-access.js';
 import { RuntimeIdentitySchema, RuntimeScriptPromptRequestSchema, RuntimeSecureInputQuestionSchema, ServiceUsageSchema } from '@gitspace/protocol-runtime';
 import type { ScriptPromptInputRecord, SecureInputRecord } from './secure-input.js';
+import { SignInAttentionSchema, SignInRows, type SignInAsking, type SignInAttention, type SignInEnd, type SignInRecord } from './sign-ins.js';
 import { migratedRoleSettings } from './inference-role-migration.js';
 import { accountLiveKey } from '@gitspace/protocol/live-notice';
 import { notifyBrowsers } from './live-notices.js';
@@ -509,7 +510,8 @@ export type AttentionRecord = { id: string; subjectKey: string; since: string; u
     | { kind: 'machine-profile'; proposal: ProfileProposalAttention }
     | { kind: 'profile-machine'; profileMachine: ProfileMachineAttention }
     | { kind: 'script-prompt'; projectId: string; scriptPrompt: ScriptPromptAttention }
-    | { kind: 'bot-secret'; projectId: string; botSecret: BotSecretAttention });
+    | { kind: 'bot-secret'; projectId: string; botSecret: BotSecretAttention }
+    | { kind: 'sign-in'; projectId: string; signIn: SignInAttention });
 
 /** A project an invitation puts its person in, as `roleId`. */
 export interface InviteProject {
@@ -791,6 +793,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   private readonly inviteLookups = new Map<string, { startedAt: number; count: number }>();
   /** The team's Slack app, in this object's storage with its secrets sealed under the vault key. */
   private readonly slack: SlackApp;
+  /** The sign-ins workspaces wait for, rows of `attention` (`sign-ins.ts`). */
+  private readonly signIns: SignInRows;
   /** A device credential changed: this isolate's registry drops its view, the relay rechecks its machine sockets and
    * service sessions against it, and connected machines refetch their device list. */
   private deviceCredentialsChanged(): void {
@@ -808,6 +812,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       knownProviders: () => describeCloudProviders().flatMap(({ id }) => providersNamed(id)),
       modelIds: provider => describeModelProviders({}, {}).find(({ id }) => id === provider)?.models.map(({ id }) => id) ?? [],
     });
+    this.signIns = new SignInRows(ctx.storage.sql);
     const vaultKey = () => {
       const config = this.config();
       if (!config) throw new Error('This team has no credential vault');
@@ -2379,8 +2384,38 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     });
   }
 
+  // Sign-ins wanted in workspaces (`sign-ins.ts`), each a row for its person alone.
+  /** Asks `detail.principalId`; why it may not be asked, else null. */
+  signInAsk(input: { projectId: string; detail: SignInAttention }): string | null {
+    const admitted = this.signIns.admit(input.detail);
+    if ('refused' in admitted) return admitted.refused;
+    this.upsertAttention({ kind: 'sign-in', projectId: input.projectId, ...admitted, audience: { staff: false, leadsOf: null, principals: [input.detail.principalId] } });
+    return null;
+  }
+  signIn(id: string): SignInRecord | null { return this.signIns.get(id); }
+  signInOpened(id: string): void { this.signIns.opened(id); this.needsYouChanged(); }
+  signInTake(id: string, by: string): boolean {
+    const taken = this.signIns.take(id, by);
+    if (taken) this.needsYouChanged();
+    return taken;
+  }
+  signInPutBack(id: string): void { this.signIns.putBack(id); this.needsYouChanged(); }
+  signInEnd(id: string, by: string, end: SignInEnd): boolean {
+    const ended = this.signIns.end(id, by, end);
+    if (ended) this.needsYouChanged();
+    return ended;
+  }
+  /** `command` ended: its open sign-in ends with it. That sign-in, as it went; null when it wanted none. An
+   * answer on its way when its command ends was the last thing the command waited for. */
+  signInCommandEnded(command: SignInAsking): SignInRecord | null {
+    const last = this.signIns.of(command);
+    if (last?.state === 'taken') return { ...last, end: 'sent' };
+    if (last && last.state !== 'ended') this.signInEnd(last.detail.id, SYSTEM_ACTOR, 'ended');
+    return last;
+  }
+
   /** Opens the row of `subjectKey`, or updates an open one; true when it opened. */
-  private upsertAttention(input: { kind: AttentionRecord['kind']; projectId: string | null; subjectKey: string; detail: AutomationAttention | BotAttention | z.infer<typeof apiClientsAttentionSchema> | z.infer<typeof slackUpdateAttentionSchema> | EnvironmentAttention | ScriptAttention | ProfileProposalAttention | ProfileMachineAttention | ScriptPromptAttention | BotSecretAttention; audience: AttentionAudience }): boolean {
+  private upsertAttention(input: { kind: AttentionRecord['kind']; projectId: string | null; subjectKey: string; detail: AutomationAttention | BotAttention | z.infer<typeof apiClientsAttentionSchema> | z.infer<typeof slackUpdateAttentionSchema> | EnvironmentAttention | ScriptAttention | ProfileProposalAttention | ProfileMachineAttention | ScriptPromptAttention | BotSecretAttention | SignInAttention; audience: AttentionAudience }): boolean {
     const now = Date.now();
     const opens = this.ctx.storage.sql.exec('SELECT 1 FROM attention WHERE subject_key = ? AND resolved_at IS NULL', input.subjectKey).toArray().length === 0;
     this.ctx.storage.sql.exec(`
@@ -2406,7 +2441,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
    * clients' row names the ones left now. */
   openAttention(): AttentionRecord[] {
     return this.ctx.storage.sql.exec<{ id: string; kind: string; project_id: string | null; subject_key: string; detail_json: string; audience_json: string; raised: number; created_at: number; updated_at: number }>(
-      "SELECT id, kind, project_id, subject_key, detail_json, audience_json, raised, created_at, updated_at FROM attention WHERE resolved_at IS NULL AND kind IN ('automation', 'bot', 'api-clients', 'slack-update', 'environment', 'script', 'machine-profile', 'profile-machine', 'script-prompt', 'bot-secret') ORDER BY created_at, id",
+      "SELECT id, kind, project_id, subject_key, detail_json, audience_json, raised, created_at, updated_at FROM attention WHERE resolved_at IS NULL AND kind IN ('automation', 'bot', 'api-clients', 'slack-update', 'environment', 'script', 'machine-profile', 'profile-machine', 'script-prompt', 'bot-secret', 'sign-in') ORDER BY created_at, id",
     ).toArray().map((row): AttentionRecord => {
       const base = { id: row.id, subjectKey: row.subject_key, since: new Date(row.created_at).toISOString(), updatedAt: new Date(row.updated_at).toISOString(), count: row.raised, audience: attentionAudienceSchema.parse(JSON.parse(row.audience_json)) };
       const detail: unknown = JSON.parse(row.detail_json);
@@ -2418,6 +2453,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       if (row.kind === 'profile-machine') return { ...base, kind: 'profile-machine', profileMachine: profileMachineAttentionSchema.parse(detail) };
       if (row.kind === 'script-prompt') return { ...base, kind: 'script-prompt', projectId: row.project_id ?? '', scriptPrompt: scriptPromptAttentionSchema.parse(detail) };
       if (row.kind === 'bot-secret') return { ...base, kind: 'bot-secret', projectId: row.project_id ?? '', botSecret: botSecretAttentionSchema.parse(detail) };
+      if (row.kind === 'sign-in') return { ...base, kind: 'sign-in', projectId: row.project_id ?? '', signIn: SignInAttentionSchema.parse(detail) };
       return row.kind === 'bot' ? { ...base, kind: 'bot', bot: botAttentionSchema.parse(detail) } : { ...base, kind: 'automation', projectId: row.project_id ?? '', automation: automationAttentionSchema.parse(detail) };
     });
   }
