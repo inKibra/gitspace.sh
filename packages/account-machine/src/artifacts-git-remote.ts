@@ -136,11 +136,11 @@ const COMMIT = /^[0-9a-f]{40}$/u;
 const MAX_BLOB_BYTES = 32_000_000;
 
 
-/** A repository's own shallow boundaries: commits whose parents it does not hold. A workspace can write the file that
- * names them, so a line that is no commit, which git would repeat in its answer, is left out. */
+/** A repository's own shallow boundaries, each once: commits whose parents it does not hold. A workspace can write the
+ * file that names them, so a line that is no commit, which git would repeat in its answer, is left out. */
 export async function repositoryBoundaries({ repositoryPath, own }: GitRepository): Promise<string[]> {
   const { files, path } = own ? { files: new ContainedFiles(repositoryPath), path: 'shallow' } : await gitFolderFile(repositoryPath, 'shallow');
-  return (await files.readText(path).catch(whenNoFile) ?? '').split('\n').filter(line => COMMIT.test(line));
+  return [...new Set((await files.readText(path).catch(whenNoFile) ?? '').split('\n').filter(line => COMMIT.test(line)))];
 }
 
 /** The only shallow commits git sees, and how it is told. */

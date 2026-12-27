@@ -108,7 +108,8 @@ export async function acquireCheckout(input: {
     await mkdir(project, { recursive: true, mode: 0o700 });
     const directory = join(await mkdtemp(join(project, ACQUIRING)), 'checkout');
     try {
-      const commits = [input.source.commit, ...input.source.layers ?? []];
+      // A new workspace's base, HEAD, index and files are often one commit.
+      const commits = [...new Set([input.source.commit, ...input.source.layers ?? []])];
       await fillObjectStore({ store: input.store, seed: input.seed, remote: input.source.remote, commits, env, signal: input.signal });
       const own = async (repository: string | null, args: string[]) => gitOutput(ownGit(repository, args), args, input.signal);
       await own(null, ['init', directory]);

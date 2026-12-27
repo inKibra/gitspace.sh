@@ -110,8 +110,11 @@ function readPushAnswer(answer: Uint8Array, banded: boolean): { said: string[]; 
  * pack holding the objects it lacks, sent as they arrive and not looked at; null for a push that only deletes.
  * `shallow`: commits the sender has without their parents. `sent` hears how many bytes of the pack went. */
 export async function sendGitPush(input: GitPushRemote & { updates: readonly GitRefUpdate[]; capabilities: readonly string[]; shallow: readonly string[]; pack: ReadableStream<Uint8Array> | null; sent?(bytes: number): void }, request: GitFetch): Promise<void> {
-  const { updates, shallow, signal } = input;
-  if ([...shallow, ...updates.flatMap(({ from, to }) => [from, to])].some(commit => !COMMIT.test(commit)) || updates.some(({ ref }) => !/^refs\/[^\0\s]+$/u.test(ref))) throw new Error('Invalid Git push');
+  const { updates, signal } = input;
+  // As git names them: Artifacts answers a push that names one twice with nothing at all.
+  const shallow = [...new Set(input.shallow)];
+  // Git allows any other character in a ref's name, a wide space among them.
+  if ([...shallow, ...updates.flatMap(({ from, to }) => [from, to])].some(commit => !COMMIT.test(commit)) || updates.some(({ ref }) => !/^refs\/[^\0-\x20\x7f]+$/u.test(ref))) throw new Error('Invalid Git push');
   if (!input.capabilities.includes('report-status')) throw new Error('The remote does not report what became of a push');
   const asked = ['report-status', SIDE_BAND, 'object-format=sha1'].filter(capability => input.capabilities.includes(capability));
   const commands = [

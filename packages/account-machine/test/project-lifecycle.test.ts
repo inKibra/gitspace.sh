@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { NO_BASE_REWRITE } from '@gitspace/protocol';
@@ -154,6 +154,42 @@ it('fills a new cache from a checkout of the project on the machine, fetching on
   expect(copy.received.objects).toBe(git(f.origin, 'rev-list', '--objects', tip, '--not', checkedOut).split('\n').length);
   expect(f.copied()).toBe(`refs/heads/main ${tip}`);
   expect(git(f.cache, 'for-each-ref', '--format=%(refname)')).toBe('refs/heads/main');
+});
+
+// What enters the cache from a checkout is what fetching all of it from the origin would have brought.
+const oddCheckouts: Record<string, (checkout: string) => void> = {
+  'names its shallow boundary four times': checkout => { const file = join(checkout, '.git/shallow'); writeFileSync(file, readFileSync(file, 'utf8').repeat(4)); },
+  'has thousands of refs': checkout => {
+    const head = git(checkout, 'rev-parse', 'HEAD');
+    Bun.spawnSync(['git', 'update-ref', '--stdin'], { cwd: checkout, stdin: Buffer.from(Array.from({ length: 3000 }, (_, index) => `create refs/heads/order-${index} ${head}\n`).join('')) });
+  },
+  'has a detached HEAD on work of its own': checkout => { git(checkout, 'checkout', '-q', '--detach'); writeFileSync(join(checkout, 'own'), 'own'); git(checkout, 'add', 'own'); git(checkout, 'commit', '-qm', 'own'); },
+  'has a merge under way': checkout => {
+    git(checkout, 'checkout', '-q', '-b', 'side'); writeFileSync(join(checkout, 'file-2'), 'side'); git(checkout, 'commit', '-qam', 'side');
+    git(checkout, 'checkout', '-q', 'main'); writeFileSync(join(checkout, 'file-2'), 'main'); git(checkout, 'commit', '-qam', 'main');
+    if (!fails(checkout, 'merge', 'side')) throw new Error('The merge has no conflict');
+  },
+  'replaces a commit with another': checkout => { git(checkout, 'replace', git(checkout, 'rev-parse', 'HEAD'), git(checkout, 'commit-tree', '-m', 'Another', 'HEAD^{tree}')); },
+};
+for (const [name, change] of Object.entries(oddCheckouts)) it(`fills a new cache with the origin’s own history from a checkout that ${name}`, async () => {
+  const f = fixture();
+  f.commit('first');
+  f.commit('second');
+  const checkout = join(f.root, 'workspace');
+  git(f.root, 'clone', '-q', '--depth', '1', `file://${f.origin}`, checkout);
+  change(checkout);
+  f.checkouts.push(checkout);
+  const tip = f.commit('third');
+  expect(await f.copy()).toMatchObject({ state: 'moved', commit: tip, filledFrom: checkout, fresh: null });
+  expect(f.copied()).toBe(`refs/heads/main ${tip}`);
+  expect(git(f.cache, 'for-each-ref', '--format=%(refname) %(objectname)')).toBe(`refs/heads/main ${tip}`);
+  expect(git(f.cache, 'ls-tree', '-r', tip)).toBe(git(f.origin, 'ls-tree', '-r', tip));
+  git(f.cache, 'fsck', '--connectivity-only', '--no-dangling');
+  const boundaries = existsSync(join(f.cache, 'shallow')) ? readFileSync(join(f.cache, 'shallow'), 'utf8').split('\n').filter(Boolean) : [];
+  expect(boundaries).toEqual([...new Set(boundaries)]);
+  // And it goes on from there.
+  const next = f.commit('fourth');
+  expect(await f.copy()).toMatchObject({ state: 'moved', previous: tip, commit: next });
 });
 
 it('continues the cache on a later copy, fetching only the new commits', async () => {
