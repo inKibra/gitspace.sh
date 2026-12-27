@@ -32,28 +32,57 @@ describe('a text-quote anchor', () => {
 
 describe('a comment on lines of a repository file', () => {
   const file = ['const oven = 230;', '', 'bake(rye);', 'rest(rye);', '', 'bake(spelt);', 'rest(spelt);', ''].join('\n');
-  const on = (start: number, end = start) => ({ start, end, text: keepLines(file, start, end) });
+  const on = (start: number, end = start, of = file) => ({ start, end, text: keepLines(of, start, end) });
 
-  test('moves with its lines, however the file ends its lines', () => {
+  test('moves with its lines, however the file ends its lines and however far they are indented', () => {
     const later = `// Winter\n\n${file}`;
     expect(findLines(later, on(3, 4))).toEqual({ start: 5, end: 6 });
     expect(findLines(later.replaceAll('\n', '\r\n'), on(3, 4))).toEqual({ start: 5, end: 6 });
-    // At the file's start and end there is no line beside them.
-    expect(findLines(file, on(1))).toEqual({ start: 1, end: 1 });
-    expect(findLines(later, on(1))).toBeNull();
+    expect(findLines(later, on(1))).toEqual({ start: 3, end: 3 });
+    expect(findLines(file.replace('bake(rye);\nrest(rye);', 'if (winter) {\n  bake(rye);\n  rest(rye);\n}'), on(3, 4))).toEqual({ start: 4, end: 5 });
   });
 
-  test('stands nowhere once its lines or the ones beside them read differently, or read so twice', () => {
+  test('stays when the lines beside it change, and is nowhere once it reads differently', () => {
+    expect(findLines(file.replace('rest(rye);', '// Older ovens need longer.\ncool(rye);'), on(3))).toEqual({ start: 3, end: 3 });
+    // What was asked for changes the line above and adds one below: the next above still says where.
+    const opening = ['const NOON = 12;', '/** Orders close at noon. */', 'function canOrder(now: Date) {', '  return now.getHours() < NOON;', '}', ''].join('\n');
+    expect(findLines(opening.replace('(now: Date)', '(now: Date, close = NOON)').replace('NOON;\n}', 'NOON;\n  // Older browsers choke on 204.\n}'), on(4, 4, opening))).toEqual({ start: 4, end: 4 });
     expect(findLines(file.replace('bake(rye)', 'bake(rye, 50)'), on(3))).toBeNull();
-    expect(findLines(file.replace('rest(rye)', 'cool(rye)'), on(3))).toBeNull();
     expect(findLines(`${file}\n${file}`, on(6, 7))).toBeNull();
   });
 
-  test('stays with the nearest of its lines while the file\'s change is the same', () => {
-    expect(findLines(`${file}\n${file}`, on(6, 7), true)).toEqual({ start: 6, end: 7 });
-    // The line beside them is outside the change, and changed.
-    expect(findLines(file.replace('const oven = 230;\n', 'const oven = 210;\nconst fan = true;\n').replace('\n\nbake(rye)', '\n// Rye first\nbake(rye)'), on(3), true)).toEqual({ start: 4, end: 4 });
-    expect(findLines('', on(3), true)).toBeNull();
+  test('does not take a line for its own that only reads like it', () => {
+    const before = ['function Oven() {', '  useEffect(() => {', '    heat();', '  });', '}', '', 'function Shelf() {', '  count();', '}'].join('\n');
+    // Its own effect went, and another came.
+    const after = ['function Shelf() {', '  useEffect(() => {', '    refill();', '  });', '  count();', '}'].join('\n');
+    expect(findLines(after, on(2, 2, before))).toBeNull();
+  });
+
+  test('keeps a line that reads like others between the same two lines, and nowhere else', () => {
+    const before = ['function bake() {', '  if (cold) return;', '  heat();', '}', '', 'function rest() {', '  if (cold) return;', '  wait();', '}'].join('\n');
+    expect(findLines(`import { cold } from './oven';\n\n${before}`, on(2, 2, before))).toEqual({ start: 4, end: 4 });
+    expect(findLines(before.replace('heat();', 'heat(230);'), on(2, 2, before))).toBeNull();
+    // Now the other one is the only one.
+    expect(findLines(before.split('\n').slice(5).join('\n'), on(2, 2, before))).toBeNull();
+    expect(findLines(before.replace('wait();', 'wait(20);'), on(9, 9, before))).toBeNull();
+    expect(findLines(`// Winter\n${before}`, on(9, 9, before))).toEqual({ start: 10, end: 10 });
+  });
+
+  test('stands on what is left of its lines, at least half of them, in order and close together', () => {
+    const before = ['const oven = 230;', 'const fan = true;', 'const tray = 2;', '', 'bake(rye);'].join('\n');
+    expect(findLines(before.replace('fan = true', 'fan = false'), on(1, 3, before))).toEqual({ start: 1, end: 3, part: true });
+    expect(findLines(before.replace('oven = 230', 'oven = 210'), on(1, 3, before))).toEqual({ start: 2, end: 3, part: true });
+    expect(findLines(before.replace('oven = 230', 'oven = 210').replace('fan = true', 'fan = false'), on(1, 3, before))).toBeNull();
+    expect(findLines(['const tray = 2;', 'const oven = 230;', 'bake(rye);'].join('\n'), on(1, 3, before))).toBeNull();
+    const apart = ['const oven = 230;', ...Array.from({ length: 10 }, (_, at) => `log(${at});`), 'const tray = 2;', 'bake(rye);'].join('\n');
+    expect(findLines(apart, on(1, 3, before))).toBeNull();
+  });
+
+  test('one kept without what was beside it stands only between the lines above and below, in one place', () => {
+    const { beside: _, ...text } = keepLines(file, 3, 3);
+    expect(findLines(`// Winter\n\n${file}`, { start: 3, end: 3, text })).toEqual({ start: 5, end: 5 });
+    expect(findLines(file.replace('rest(rye)', 'cool(rye)'), { start: 3, end: 3, text })).toBeNull();
+    expect(findLines(`${file}\n${file}`, { start: 3, end: 3, text })).toBeNull();
   });
 
   test('keeps the beginning of many or long lines, and still finds all of them', () => {
@@ -62,6 +91,14 @@ describe('a comment on lines of a repository file', () => {
     expect(text.lines.length).toBeLessThanOrEqual(4000);
     expect(text.below).toStartWith('line 200 ');
     expect(findLines(`one more\n${long}`, { start: 11, end: 200, text })).toEqual({ start: 12, end: 201 });
+    // Its end, which isn't kept, changed.
+    const kept = text.lines.split('\n').length;
+    expect(findLines(long.replace(/line 150 .*\n/u, ''), { start: 11, end: 200, text })).toEqual({ start: 11, end: 10 + kept, part: true });
+  });
+
+  test('keeps the lines beside it as far as the second that stands there once, five at most', () => {
+    expect(keepLines(file, 3, 3).beside).toEqual({ above: ['', 'const oven = 230;'], below: ['rest(rye);', '', 'bake(spelt);'], once: [-2, 0, 1, 3] });
+    expect(keepLines(`${'}\n'.repeat(9)}bake(rye);\n${'}\n'.repeat(9)}`, 10, 10).beside).toEqual({ above: Array(5).fill('}'), below: Array(5).fill('}'), once: [0] });
   });
 });
 
