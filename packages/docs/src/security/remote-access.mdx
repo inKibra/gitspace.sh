@@ -164,6 +164,8 @@ A program started before the sandbox applied runs outside it, and one started be
 
 Your own programs on the computer are left alone, and so is what approved machine setup started. One exception: releases without the sandbox did not mark what setup started, so the first update from one ends that too. Run the setup again.
 
+A program that serves all your terminals ends too if it was first started in a workspace. `tmux` is one: if its first session was opened in a GitSpace terminal, all your `tmux` sessions end. Start `tmux` outside GitSpace first to keep them.
+
 Until all of it is gone the label says **Not everything is inside yet** and names how many programs of which workspace, and which projects' Docker, still run. Owners and Admins can press **End them now**.
 
 ### After an update with other rules
