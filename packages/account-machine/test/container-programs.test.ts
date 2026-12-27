@@ -68,7 +68,8 @@ test.skipIf(process.platform !== 'linux' || process.getuid?.() === 0)('a machine
   let measured: typeof whole & { restricted?: boolean } = whole, setting: 'on' | 'off' = 'on', packages: string[] = ['uidmap'];
   let installed: InstalledContainerPrograms | null = null;
   const ids = { start: 100_000, count: 65_536 };
-  const engines = new ContainerEngines({ environmentRoot, sandbox: () => new CommandSandbox({ ...options, measured, setting }), checkouts: () => [], programs: async () => installed, system: async () => ({ packages, users: ids, groups: ids }) });
+  const start = () => new ContainerEngines({ environmentRoot, sandbox: () => new CommandSandbox({ ...options, measured, setting }), checkouts: () => [], programs: async () => installed, system: async () => ({ packages, users: ids, groups: ids }) });
+  const engines = start();
   const told = () => reportedContainers(reportedMachineFeatures('full', environmentRoot));
   expect(told()).toBeNull();
   expect(await engines.look()).toBe(true);
@@ -76,7 +77,10 @@ test.skipIf(process.platform !== 'linux' || process.getuid?.() === 0)('a machine
   expect(await engines.look()).toBe(false);
   packages = [];
   installed = { programs: { root: '/r', engine: '/r/engine', client: '/r/client', plugins: '/r/plugins' }, older: false };
+  // `gitspace machine allow-docker` looks first, in a process of its own: the machine's own look is still news.
+  expect(await start().look()).toBe(true);
   expect(await engines.look()).toBe(true);
+  expect(await engines.look()).toBe(false);
   expect(told()).toBe('ready');
   const [mine, theirs] = [engines.of('riverbend-bakery'), engines.of('crumb-co')];
   expect(mine).toMatchObject({ client: '/r/client', plugins: '/r/plugins' });

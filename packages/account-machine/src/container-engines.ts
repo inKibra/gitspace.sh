@@ -53,6 +53,8 @@ export class ContainerEngines {
   private ready: Ready | null = null;
   private installing: Promise<void> | null = null;
   private failedAt = 0;
+  /** The report as this process last looked. */
+  private seen: string | null = null;
   /** What is done for one project, one after another. */
   private readonly turns = new Map<string, Promise<unknown>>();
   /** The folders each project's engine was last told of, and which folder stood there. */
@@ -80,7 +82,7 @@ export class ContainerEngines {
   }
 
   /** Looks what the computer has now, and gets this build's versions of Docker's programs where only an earlier build's
-   * are. Returns whether the report changed. */
+   * are. Returns whether the report changed since this process last looked. */
   async look(): Promise<boolean> {
     const { environmentRoot } = this.options;
     const [installed, { users, groups, packages }] = await Promise.all([(this.options.programs ?? (() => installedContainerPrograms(environmentRoot)))(), (this.options.system ?? containerSystem)()]);
@@ -91,12 +93,16 @@ export class ContainerEngines {
         console.error('[gitspace-containers]', `Docker’s programs of this release were not installed: ${message(error)}`);
       }).finally(() => { this.installing = null; });
     }
-    // The host's relay connection tells the account too, from there.
+    // The host's relay connection tells the account too, from there. `gitspace machine allow-docker` writes it as well,
+    // so it can hold news before this process has seen it.
     const file = containersReportFile(environmentRoot), now = this.report ?? '';
-    if (await readFile(file, 'utf8').catch(() => '') === now) return false;
-    await mkdir(environmentRoot, { recursive: true, mode: 0o700 });
-    await replace(file, now);
-    return true;
+    const written = await readFile(file, 'utf8').catch(() => ''), before = this.seen ?? written;
+    this.seen = now;
+    if (written !== now) {
+      await mkdir(environmentRoot, { recursive: true, mode: 0o700 });
+      await replace(file, now);
+    }
+    return before !== now;
   }
 
   private turn<Result>(projectId: string, work: () => Promise<Result>): Promise<Result> {
