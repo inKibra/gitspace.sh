@@ -17,7 +17,7 @@ export async function settingsNeeds(reader: NeedsReader, sources: readonly Needs
     } finally { clearTimeout(timer); }
   }));
   return {
-    settings: read.flatMap(({ rows }) => (rows ?? []).map((row): SettingsNeed => ({ item: null, projectIds: null, since: null, note: null, more: null, ask: null, waitsFor: null, ...row }))),
+    settings: read.flatMap(({ rows }) => (rows ?? []).map((row): SettingsNeed => ({ item: null, projectIds: null, since: null, note: null, more: null, ask: null, waitsFor: null, workspace: null, ...row }))),
     unread: [...new Set(read.flatMap(({ part, rows }) => rows === null ? [part] : []))],
   };
 }

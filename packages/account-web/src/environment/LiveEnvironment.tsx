@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useResultQuery } from 'result-rpc/react';
-import { LIFECYCLE_APPROVAL_CHOICES, RuntimeIdentitySchema, RuntimeMachineIdSchema, type RuntimeLifecycleApprovalAnswer, type RuntimeSyncRequestInput, type RuntimeSyncRequestResult } from '@gitspace/protocol-runtime';
+import { filesLeftOnMachines, filesLeftText, LIFECYCLE_APPROVAL_CHOICES, RuntimeIdentitySchema, RuntimeMachineIdSchema, type RuntimeLifecycleApprovalAnswer, type RuntimeSyncRequestInput, type RuntimeSyncRequestResult } from '@gitspace/protocol-runtime';
 import { BROWSER_SITE_LEVELS, BrowserSiteLevelSchema, EnvironmentBundleSchema, PROFILE_EXECUTION_PREFIX, executionHash, isLifecycleRunActive, latestExecutionRun, lifecycleExecutionOutcome, lifecyclePhaseRetired, parseServiceIngressContent, projectEnvironmentState, type BrowserSiteLevel, type LifecycleRunPhase } from '@gitspace/protocol-environment';
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@gitspace/ui';
 import { rpcClient } from '../rpc-client.js';
@@ -157,6 +157,7 @@ export function LiveEnvironment({ projectId, projectName, workspaceName, spaceId
     .flatMap(item => parseServiceIngressContent(item.content)).filter(group => group.routes.some(route => route.tokens)).map(group => group.service))];
   const selectedLogRun = logSelection && remote.lifecycle.runs.find(run => run.id === logSelection.runId);
   const heldBack = runtimeLfsHeldBack(snapshot);
+  const elsewhere = filesLeftOnMachines(snapshot?.attachments ?? []).filter(({ attachment }) => attachment.state === 'detached');
   const commitLfs = async () => { if (onAskAgent) await onAskAgent('Help me review and commit the uncommitted Git LFS changes before continuing.'); else onOpenAgent(); };
   return <div className="flex min-h-0 flex-1 flex-col">
     {read.refreshing ? <p role="status" className="sr-only">Refreshing environment…</p> : null}
@@ -167,7 +168,8 @@ export function LiveEnvironment({ projectId, projectName, workspaceName, spaceId
     <EnvironmentView
       model={model}
       busy={busy}
-      machinesFooter={heldBack.length && !model.machines.some(machine => machine.onlyHere) ? <p role="alert" className="text-caption text-warning">Uncommitted Git LFS changes are held back on their machine. Commit them before detaching.</p> : null}
+      machinesFooter={elsewhere.length ? <div role="status" aria-label="Files on other computers" className="flex flex-col gap-1 break-words text-caption text-warning">{elsewhere.map(({ attachment, left }) => <p key={attachment.attachmentId}>{filesLeftText(left, directory?.find(entry => entry.id === attachment.machineId)?.label ?? attachment.machineId)}</p>)}</div>
+        : heldBack.length && !model.machines.some(machine => machine.onlyHere) ? <p role="alert" className="text-caption text-warning">Uncommitted Git LFS changes are held back on their machine. Commit them before detaching.</p> : null}
       serviceTokens={tokenServices.map(service => <ServiceTokens key={service} spaceId={spaceId} service={service} />)}
       clearedShells={<ClearedShells projectId={projectId} workspaceId={spaceId} viewerId={viewer?.principalId ?? null} shells={remote.shells} offers={remote.shellOffers} onChanged={() => void query.refetch()} />}
       onProfileChange={profile => mutate(async () => { const result = await rpcClient.environment.setProfile({ spaceId, profile }); if (result.status === 'error') throw result.error; })}

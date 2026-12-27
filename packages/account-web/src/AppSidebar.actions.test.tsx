@@ -297,7 +297,7 @@ it('reports an archive at once with Undo, then what moved in its stack; its Undo
     moved: [{ workspaceId: 'menu-redesign', from: 'billing-ui', to: 'billing-export' }],
     kept: [{ workspaceId: 'billing-ui', from: 'billing-export', to: null, reason: 'Billing UI was moved since' }],
   }));
-  const onArchive = vi.fn(async (): Promise<SidebarArchive> => ({ done: archived.promise, undo: putBack }));
+  const onArchive = vi.fn(async (): Promise<SidebarArchive> => ({ stays: null, done: archived.promise, undo: putBack }));
   await renderProject({ projects: [bakery({ 'menu-redesign': rel('billing-export') })], onArchive });
   await openMenu('Billing export');
   await choose('Archive workspace');
@@ -315,7 +315,7 @@ it('reports an archive at once with Undo, then what moved in its stack; its Undo
 });
 
 it('calls a promoted workspace the head when something stays stacked on it, and at the top level when nothing does', async () => {
-  const archived = (moved: StackRestack['moved']): SidebarArchive => ({ done: Promise.resolve({ moved, kept: [] }), undo: async () => ({ moved: [], kept: [] }) });
+  const archived = (moved: StackRestack['moved']): SidebarArchive => ({ stays: null, done: Promise.resolve({ moved, kept: [] }), undo: async () => ({ moved: [], kept: [] }) });
   // Billing emails stays on Billing UI, so Billing UI heads a stack once Billing export is archived.
   await renderProject({ projects: [bakery()], onArchive: async () => archived([{ workspaceId: 'billing-ui', from: 'billing-export', to: null }]) });
   await openMenu('Billing export');
@@ -325,6 +325,20 @@ it('calls a promoted workspace the head when something stays stacked on it, and 
   await openMenu('Loyalty points');
   await choose('Archive workspace');
   expect(toast()?.textContent).toContain('Loyalty points archived. Gift cards is at the top level now.');
+});
+
+it('says which file stays where, on a line that stands with its Undo until it is closed, whatever is reported after it', async () => {
+  const stays = 'art/sign.psd is in no commit and stays on Darktop, in ~/gitspace/spaces/oven-ops/billing-export.';
+  const nothing: StackRestack = { moved: [], kept: [] };
+  const texts = () => [...document.querySelectorAll('[data-stack-toast] span')].map((line) => line.textContent);
+  await renderProject({ projects: [bakery()], onArchive: async (id) => ({ stays: id === 'billing-export' ? stays : null, done: Promise.resolve(nothing), undo: async () => nothing }) });
+  await openMenu('Billing export');
+  await choose('Archive workspace');
+  expect(texts()).toEqual([`Billing export archived. ${stays}`]);
+  expect(Array.from(toast()!.querySelectorAll('button'), (button) => button.textContent)).toEqual(['Undo', 'Dismiss']);
+  await openMenu('Loyalty points');
+  await choose('Archive workspace');
+  expect(texts()).toEqual([`Billing export archived. ${stays}`, 'Loyalty points archived']);
 });
 
 it('chooses waits-on as a draft: a cycle and the stack parent are refused, Done applies it', async () => {
