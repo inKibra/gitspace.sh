@@ -240,7 +240,7 @@ describe('a project’s Instructions', () => {
     expect(reached('admin')).toEqual(instructions);
     expect(reached('owner')).toEqual(instructions);
     expect(reached('member')).toEqual([]);
-    expect(projectActionsFor('environment.revisions.save', project)).toEqual(['project.settings']);
+    for (const path of ['environment.revisions.save', 'project.commands.setOwnSandboxes'] as const) expect(projectActionsFor(path, project)).toEqual(['project.settings']);
     expect(teamReaches('workspace.handle.claim', { workspaceId: 'w' }, 'admin')).toBe(false);
     expect(teamReaches('project.remote.setCheckInterval', project, 'admin')).toBe(false);
   });

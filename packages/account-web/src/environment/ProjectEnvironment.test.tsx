@@ -104,7 +104,12 @@ it('lets a Lead allow programs a sandbox of their own with a passkey, and says w
   expect(dialog()).toContain('Restart those that need it');
   await click('Done');
   expect(section()).toContain('Programs here may set up a sandbox of their own On');
-  expect(buttons('Turn off…')).toHaveLength(1);
+  await click('Turn off…');
+  expect(dialog()).toContain('To end it, restart the project’s services, close its terminals, and have its agents stop the processes they started.');
+  rpc.setOwnSandboxes.mockResolvedValue(ok({ ownSandboxes: false }));
+  await click('Turn off with passkey');
+  expect(rpc.proven).toHaveBeenLastCalledWith('project.own-sandboxes.set crumb forbid');
+  expect(dialog()).toContain('What runs now may go on setting up its own until it ends.');
 });
 
 it('shows a Lead the current revision with Edit and Roll back, and a member Propose only', async () => {
