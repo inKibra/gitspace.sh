@@ -16,7 +16,7 @@
 import type { TranscriptRow } from '@gitspace/blocks';
 import { blockReplies } from '@gitspace/protocol/gitspace-ui';
 import {
-  COMMENT_EXACT_MAX, COMMENT_QUOTE_MAX, CommentsDocumentSchema, commentExcerpt, findTextQuote, messageComments, momentLabel, textQuoteAt,
+  COMMENT_EXACT_MAX, COMMENT_LOOKUP_FILES, COMMENT_QUOTE_MAX, CommentsDocumentSchema, commentExcerpt, findTextQuote, messageComments, momentLabel, textQuoteAt,
   noteCommentId, type CommentAnchor, type CommentDocument, type CommentLookup, type CommentTarget, type OpenDocumentKind, type SentComment,
 } from '@gitspace/protocol-runtime/comments';
 import type { RuntimeSessionCommand, RuntimeSessionResult } from '@gitspace/protocol-runtime/session-controls';
@@ -52,8 +52,6 @@ export function openRows(rows: readonly TranscriptRow[], windowStart: string | n
 const NO_LOOKUP: CommentLookup = { comments: [], replies: [] };
 /** Turns one lookup asks about: the newest loaded ones. */
 const LOOKUP_TURNS = 256;
-/** Files of a kind one lookup asks about. */
-const LOOKUP_FILES = 256;
 /** The documents whose comments the layer always reads, whichever turns are loaded: files' only for those shown
  * (`showFile`). */
 const OPEN_DOCUMENTS: OpenDocumentKind[] = ['goal', 'guide', 'drive', 'repo'];
@@ -119,9 +117,24 @@ export function CommentLayerProvider({ conversationId, document, rows, generatio
   useEffect(() => {
     if (conversationId === undefined) return;
     let live = true;
-    const pathsOf = (kind: string): string[] => ask.current.shownFiles.flatMap((file) => file.startsWith(`${kind}:`) ? [file.slice(kind.length + 1)] : []).slice(0, LOOKUP_FILES);
+    const pathsOf = (kind: string): string[] => ask.current.shownFiles.flatMap((file) => file.startsWith(`${kind}:`) ? [file.slice(kind.length + 1)] : []);
+    const drives = pathsOf('drive'), repos = pathsOf('repo');
+    // More files than one lookup takes are asked for in parts: the first has everything else.
+    const parts: RuntimeSessionCommand[] = [];
+    for (let at = 0; at === 0 || at < Math.max(drives.length, repos.length); at += COMMENT_LOOKUP_FILES) parts.push({
+      type: 'commentLookup', ...(at === 0 ? { turnIds: ask.current.turnIds, documents: OPEN_DOCUMENTS } : { turnIds: [], documents: ['drive', 'repo'] }),
+      drivePaths: drives.slice(at, at + COMMENT_LOOKUP_FILES), repoPaths: repos.slice(at, at + COMMENT_LOOKUP_FILES),
+    });
     // A failed read keeps the comments already shown; the next revision or loaded turn asks again.
-    ask.current.request({ type: 'commentLookup', turnIds: ask.current.turnIds, documents: OPEN_DOCUMENTS, drivePaths: pathsOf('drive'), repoPaths: pathsOf('repo') }).then((result) => { if (live && result.commentLookup) setLookup(result.commentLookup); }, () => {});
+    void Promise.all(parts.map((part) => ask.current.request(part))).then((results) => {
+      const found = results.flatMap(({ commentLookup }) => commentLookup ?? []);
+      if (!live || found.length < parts.length) return;
+      // One answered in a loaded turn is in the first part, whatever file it is on, and in its file's.
+      setLookup({
+        comments: [...new Map(found.flatMap(({ comments }) => comments).map((comment) => [comment.id, comment])).values()],
+        replies: [...new Map(found.flatMap(({ replies }) => replies).map((reply) => [`${reply.row}\n${reply.comment}`, reply])).values()],
+      });
+    }, () => {});
     return () => { live = false; };
   }, [conversationId, turnKey, revision, filesKey]);
   const byRow = useMemo(() => new Map(rows.map((row) => [row.id, row])), [rows]);

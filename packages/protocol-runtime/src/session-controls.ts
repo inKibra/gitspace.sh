@@ -8,7 +8,7 @@ import { RuntimeBrowserStatusSchema, RuntimeBrowserArtifactPageSchema, RuntimeBr
 import { RuntimeBrowserConnectedTabSchema, RuntimeBrowserShareExpirySchema, RuntimeBrowserShareSchema } from './browser-share.js';
 import { RuntimeBrowserCommentAnchorSchema, RuntimeBrowserCommentPageSchema, RuntimeBrowserCommentSourceSchema, RuntimeBrowserCommentStatusSchema, RuntimeBrowserCommentTextSchema, RuntimeBrowserCommentThreadSchema, RuntimeBrowserCommentThreadViewSchema } from './browser-comments.js';
 import { RuntimeBrowserCaptureShareExpirySchema, RuntimeBrowserCaptureShareSchema } from './browser-capture-share.js';
-import { CommentAnchorSchema, CommentIdSchema, CommentLookupSchema, CommentNoteSchema, IncludedNoteSchema, MESSAGE_NOTES_MAX, OPEN_DOCUMENT_KINDS, STAGED_ANSWERS_MAX, STAGED_COMMENTS_MAX, SentAnswerSchema } from './comments.js';
+import { COMMENT_LOOKUP_FILES, CommentAnchorSchema, CommentIdSchema, CommentLookupSchema, CommentNoteSchema, IncludedNoteSchema, MESSAGE_NOTES_MAX, OPEN_DOCUMENT_KINDS, STAGED_ANSWERS_MAX, STAGED_COMMENTS_MAX, SentAnswerSchema } from './comments.js';
 import { PROMPT_ATTACHMENTS_MAX, PromptAttachmentSchema } from './chat-attachments.js';
 export { SessionUsageReportSchema, ServiceUsageSchema, UsageTotalsSchema, type SessionUsageReport, type ServiceUsage, type UsageTotals } from './usage.js';
 import { StoredModelSchema } from './model-providers.js';
@@ -158,7 +158,7 @@ export const RuntimeSessionCommandSchema = z.union([
    * for it before), or taken back. */
   z.object({ type: z.literal('stageAnswer'), questionId: z.string().min(1).max(512), answer: RuntimeJsonSchema }),
   z.object({ type: z.literal('unstageAnswer'), questionId: z.string().min(1).max(512) }),
-  z.object({ type: z.literal('commentLookup'), turnIds: z.array(z.string().min(1)).max(256), documents: z.array(z.enum(OPEN_DOCUMENT_KINDS)).max(OPEN_DOCUMENT_KINDS.length).optional(), drivePaths: z.array(z.string().min(1).max(4096)).max(256).optional(), repoPaths: z.array(z.string().min(1).max(4096)).max(256).optional() }),
+  z.object({ type: z.literal('commentLookup'), turnIds: z.array(z.string().min(1)).max(256), documents: z.array(z.enum(OPEN_DOCUMENT_KINDS)).max(OPEN_DOCUMENT_KINDS.length).optional(), drivePaths: z.array(z.string().min(1).max(4096)).max(COMMENT_LOOKUP_FILES).optional(), repoPaths: z.array(z.string().min(1).max(4096)).max(COMMENT_LOOKUP_FILES).optional() }),
   /** `expectedPhase`, when given, is the phase the person last read: a move over a phase that changed since is refused
    * (Undo takes back only its own move). */
   z.object({ type: z.literal('setWorkspacePhase'), phase: z.enum(['plan', 'code', 'review', 'ship']), expectedPhase: z.enum(['plan', 'code', 'review', 'ship']).optional() }),

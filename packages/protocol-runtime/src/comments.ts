@@ -44,6 +44,8 @@ export type CommentDocument = z.infer<typeof CommentDocumentSchema>;
 /** The documents whose comments stay open across turns. */
 export const OPEN_DOCUMENT_KINDS = ['goal', 'guide', 'drive', 'repo'] as const;
 export type OpenDocumentKind = (typeof OPEN_DOCUMENT_KINDS)[number];
+/** Files of a kind one lookup of comments takes; a page that shows more asks in parts. */
+export const COMMENT_LOOKUP_FILES = 256;
 
 /** Lines as they read when they were commented on: their text (its beginning, of many or long ones), and the line above
  * and below, null where the file ends. */
