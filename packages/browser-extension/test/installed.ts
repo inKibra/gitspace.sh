@@ -412,6 +412,7 @@ export async function installed(options: { local?: Record<string, unknown>; live
         const result: unknown = await window.eval(`(${String(func)})`)(...passed);
         // A call that found no page script in the document (null) reached no function of it.
         if (result !== null) pageScripts.push({ tabId: target.tabId, world, ...(typeof name === 'string' && typeof json === 'string' ? { name, command: z.record(z.string(), z.unknown()).parse(JSON.parse(json)) } : {}) });
+        notify();
         return [{ frameId: 0, result: result === undefined ? null : JSON.parse(JSON.stringify(result)) }];
       },
     },

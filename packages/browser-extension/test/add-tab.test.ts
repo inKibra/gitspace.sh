@@ -30,12 +30,12 @@ function searchBox({ window }: Popup) {
 }
 /** You click into the search box and type `text`, as React hears it. The picker asks for the workspaces once, as it
  * opens, with a request signed on the host's crypto threads. */
-async function search(chrome: { workspaceRequests: readonly unknown[]; waitFor(check: () => boolean): Promise<void> }, popup: Popup, text: string) {
+async function search(chrome: { requests: readonly { pathname: string }[]; waitFor(check: () => boolean): Promise<void> }, popup: Popup, text: string) {
   const input = searchBox(popup);
   input.focus();
   Object.getOwnPropertyDescriptor(popup.window.HTMLInputElement.prototype, 'value')?.set?.call(input, text);
   input.dispatchEvent(new popup.window.Event('input', { bubbles: true }));
-  await chrome.waitFor(() => chrome.workspaceRequests.length > 0);
+  await chrome.waitFor(() => chrome.requests.some(request => request.pathname === '/api/browser-relay/workspaces'));
   await popup.rendered();
 }
 async function press(popup: Popup, key: string) {
