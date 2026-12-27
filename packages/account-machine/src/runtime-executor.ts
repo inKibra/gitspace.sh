@@ -13,6 +13,7 @@ import { Database } from 'bun:sqlite';
 import { IncrementalGitSnapshots, UnchangedSnapshots, createGitIntermediateCheckpoint, gitCheckoutUnsyncedWork, gitRefsBeyond, gitTreeChanges, gitTreePatch, readGitCheckpointInputStamp, readGitWorktreeSnapshot, resetGitWorktree, mergeGitBackupIntoWorktree, deleteGitRef, restoreGitIntermediateCheckpoint, applyGitCacheCheckpoint, buildAcceptedVersion, gitCheckpointIncludes, readGitCacheBase, sameGitState, saveGitCacheBase } from './git-checkpoint.js';
 import { GitCheckpointError } from './git-command.js';
 import { waitingFiles, waitingName } from './git-waiting-files.js';
+import { MachineHoldsWork, type MachineOnlyWork } from '@gitspace/protocol/machine-discard';
 import type { GitIntermediateCheckpoint, GitTreeChange, KeptGitFile } from './git-checkpoint.js';
 import { artifactsPublicationRejection, repositoryBindingOf, type ArtifactsGitRemote } from './artifacts-git-remote.js';
 import { spaceGitCheckpointRef } from '@gitspace/protocol-workspace';
@@ -88,7 +89,7 @@ export type WorkspaceIdentity = { projectId: string; workspaceId: string };
  * `refreshWorkspace` reads one workspace's cloud version (every `workspace.snapshot` notice). */
 export type MachineExecutorRuntime = { executor: MachineExecutor; journal: ExecutorJournal; sync(workspace?: WorkspaceIdentity): Promise<void>; refreshWorkspace(workspaceId: string): Promise<void>; drainWorkspace(workspaceId: string): Promise<void>; useWorkspace(workspaceId: string): Promise<void>;
   /** What would be lost with this machine's disk: changes that could not be sent, large files no commit holds. Null when nothing. */
-  lostWithDisk(): Promise<string | null>;
+  lostWithDisk(): Promise<MachineHoldsWork | null>;
   working(): string[]; idle(): Promise<void>; close(): Promise<void> };
 export async function createMachineExecutor(options: {
   environmentRoot: string; machineId: string; cloud: CloudRuntimeClient;
@@ -1540,17 +1541,19 @@ export async function createMachineExecutor(options: {
   void sync().catch(error => console.error('[runtime-attachments]', message(error)));
   return { executor, journal, sync, refreshWorkspace,
     lostWithDisk: async () => {
-      const checkouts = new Map(journal.attachments().map(local => [local.rootPath, local])), named: string[] = [];
+      const checkouts = new Map(journal.attachments().map(local => [local.rootPath, local])), work: MachineOnlyWork[] = [];
       for (const [root, local] of checkouts) {
         if (!await stat(root).then(() => true, () => false)) continue;
+        const only: string[] = [];
         for (const target of checkpointRepositories(local)) {
           // A checkout that never got as far as a version holds nothing of anybody's.
           const base = committedOf(keyOf(local.attachment, extraRepoId(local, target)));
-          const only = base && await onlyIn(local, target, base);
-          if (only) named.push(`${target.root === root ? '' : `${target.repo.path} in `}workspace ${local.attachment.workspaceId}: ${only}`);
+          const what = base && await onlyIn(local, target, base);
+          if (what) only.push(`${target.root === root ? '' : `${target.repo.path}: `}${what}`);
         }
+        if (only.length) work.push({ projectId: local.attachment.projectId, workspaceId: local.attachment.workspaceId, what: only.join('; ') });
       }
-      return named.length ? `This machine has work that is nowhere else. ${named.join('; ')}` : null;
+      return work.length ? new MachineHoldsWork({ message: `This machine has work that is nowhere else. ${work.map(({ workspaceId, what }) => `workspace ${workspaceId}: ${what}`).join('; ')}`, work }) : null;
     },
     /** The workspaces whose checkout is being worked on now: attached, or synced or released. */
     working: () => [...lanes.values()].map(lane => lane.workspaceId),

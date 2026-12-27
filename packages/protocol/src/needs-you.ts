@@ -18,12 +18,13 @@ const NeedActionCodec = wire.object({ label: wire.string, does: wire.string });
 /** One row. `id` names what is asked, the same at every read. `page`: where the reader fixes it. `item`: the row it
  * marks there. `projectIds`: what it is about, null for no project in particular. `note`: what somebody wrote or
  * answered. `ask`: the reader's own secret `name` for a project, typed in the row itself. `waitsFor`: whom the reader
- * asked and still waits for; such a row is in no count. */
+ * asked and still waits for; such a row is in no count. `workspace`: the one an action that `does` `workspace` opens. */
 export const SettingsNeedCodec = wire.object({
   id: wire.string, page: wire.enum(NEED_PAGES), item: wire.nullable(wire.string), projectIds: wire.nullable(wire.array(wire.string)), since: wire.nullable(wire.string),
   title: wire.string, text: wire.string, note: wire.nullable(wire.string),
   action: NeedActionCodec, more: wire.nullable(NeedActionCodec),
   ask: wire.nullable(wire.object({ projectId: wire.string, name: wire.string })), waitsFor: wire.nullable(wire.string),
+  workspace: wire.nullable(wire.object({ projectId: wire.string, workspaceId: wire.string })),
 });
 export type SettingsNeed = InputOf<typeof SettingsNeedCodec>;
 

@@ -1313,6 +1313,12 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     return { workspaceId, projectId, holders: this.handleHolders(workspaceId), requests: this.handleRequests(workspaceId) };
   }
 
+  /** Those of `ids` the team still has: each one's name, project, state and who holds it, oldest holder first. */
+  async namedWorkspaces(ids: readonly string[]): Promise<Array<{ id: string; projectId: string; name: string; archived: boolean; holders: string[] }>> {
+    return (await this.directorySnapshot()).workspaces.filter(workspace => ids.includes(workspace.id))
+      .map(({ id, projectId, name, lifecycle }) => ({ id, projectId, name, archived: lifecycle === 'archived', holders: this.handleHolders(id).map(({ principalId }) => principalId) }));
+  }
+
   /** Who holds a workspace's handle and its open requests; null for a workspace the directory does not place or one in
    * a project `viewer` is not in. */
   workspaceHandle(workspaceId: string, viewer: ProjectViewer): WorkspaceHandle | null {

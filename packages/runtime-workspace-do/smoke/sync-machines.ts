@@ -324,7 +324,7 @@ export async function machine(root: string, name: string, clouds: readonly Cloud
       archived = true;
       try { await clock.until(runtime.sync(), 60_000); return await clock.until(said.promise, 60_000); } finally { for (const spy of spies) spy.mockRestore(); }
     },
-    lost: () => runtime.lostWithDisk(),
+    lost: async () => (await runtime.lostWithDisk())?.message ?? null,
     forget: async () => {
       await clock.until(runtime.close(), 60_000);
       await rm(join(home, 'runtime'), { recursive: true });
