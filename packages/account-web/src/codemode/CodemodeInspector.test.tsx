@@ -147,8 +147,14 @@ it('renders inline Space API approval card and delivers Approve and Request chan
   };
   act(() => { root.render(<CodemodeApprovalCard question={question} cards={cards} />); });
   expect(container.textContent).toContain('Space API proposal · Orders Vaulted API');
-  expect(container.textContent).toContain('webFetch');
+  expect(container.textContent).toContain('Reaches any public address');
   expect(container.textContent).toContain('Static check passed');
+  // A change to an approved automation says so, and names every host it reaches on its own.
+  const { code } = question.tool.args.draft, allow = { ...question.tool.args.draft.allow, webFetchHosts: ['status.example.com', 'ovens.example.com'] };
+  const change = { ...question, id: 'change', tool: { name: 'space_automations', args: { projectId: 'proj-1', automationId: 'a-2', revision: 1, name: 'Oven checks', changes: 'Oven checks', previousCode: 'old', action: { kind: 'codemode', code, allow } } } };
+  act(() => { root.render(<CodemodeApprovalCard question={change} cards={cards} />); });
+  for (const words of ['New version of Oven checks', 'The approved one goes on until you use this.', 'Reaches status.example.com', 'Reaches ovens.example.com', 'Use this version']) expect(container.textContent).toContain(words);
+  act(() => { root.render(<CodemodeApprovalCard question={question} cards={cards} />); });
 
   const reqBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Request changes');
   expect(reqBtn).toBeDefined();

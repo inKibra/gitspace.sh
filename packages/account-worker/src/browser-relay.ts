@@ -16,7 +16,7 @@ import { BROWSER_DOWNLOAD, BrowserUploads, browserRequestSigner, type BrowserDow
 import type { WorkspaceDrive } from './workspace-drive.js';
 import { DownloadList, StepDownloads, type DownloadOutcome, type ScriptDownload, type ScriptDownloads } from './browser-downloads.js';
 import { BrowserShareEventSchema, BrowserShareFrameSchema, BrowserShares, closeOpenSocket, equalSecret, type BrowserShareAccount } from './browser-share.js';
-import { BrowserWatches } from './browser-watch.js';
+import { BrowserWatches, type BrowserWatchHost } from './browser-watch.js';
 import { BrowserCaptureShares, type CaptureShareViewer } from './browser-capture-share.js';
 import type { RuntimeBrowserCaptureShareComment } from '@gitspace/protocol-runtime';
 // Browser powers and Everything (`browser-powers.ts`): approval powers in grants, Everything per workspace and Chrome.
@@ -265,9 +265,9 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
   private readonly captureShares: BrowserCaptureShares;
   /** `drive` opens a workspace's drive, for capture records, comment crops and the files your Chrome uploads; `account`
    * names the account to share links' viewers; `schedule` re-arms the host's alarm when a share deadline changes;
-   * `deviceActive` says whether a watching device still verifies; `team` names the people who own Chromes and tells
+   * `viewerActive` says whether someone watching a tab may go on; `team` names the people who own Chromes and tells
    * the Owners and Admins of the Chromes `start` unpaired. */
-  constructor(private readonly ctx: DurableObjectState, private readonly env: { ACCOUNT_ID: string; SPACE_AUTHORITY: BrowserWorkspaces; USER_PROJECTS: BrowserProjects }, private readonly drive: (identity: { projectId: string; workspaceId: string }) => BrowserRelayDrive, private readonly account: BrowserShareAccount, schedule: () => Promise<void>, deviceActive: (deviceId: string) => Promise<boolean>, private readonly team: BrowserTeam) {
+  constructor(private readonly ctx: DurableObjectState, private readonly env: { ACCOUNT_ID: string; SPACE_AUTHORITY: BrowserWorkspaces; USER_PROJECTS: BrowserProjects }, private readonly drive: (identity: { projectId: string; workspaceId: string }) => BrowserRelayDrive, private readonly account: BrowserShareAccount, schedule: () => Promise<void>, viewerActive: BrowserWatchHost['viewerActive'], private readonly team: BrowserTeam) {
     // `drive`: debug files of your Chrome's tabs (`browser-powers.ts`); `downloads`: what a single step's result lists.
     this.stepDownloads = new StepDownloads(ctx.storage, BROWSER_DOWNLOAD);
     this.runtime = new AccountBrowserRuntime({ storage: ctx.storage, relay: this, drive, downloads: async scope => scope.placement.kind === 'account-relay' ? this.stepDownloads.report(`${scope.projectId}:${scope.workspaceId}:${scope.placement.pairingId}`) : [] });
@@ -324,7 +324,7 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
       protocol: async pairingId => (await this.registry()).pairings.find(item => item.pairingId === pairingId)?.extension?.protocol ?? 0,
       request: async (pairingId, command) => this.request(pairingId, command),
       group: groupId => this.liveGroup(groupId),
-      deviceActive,
+      viewerActive,
     });
     // Capture share links: the recording is read from its workspace's drive; comments go to its threads.
     this.captureShares = new BrowserCaptureShares(ctx.storage, {
@@ -680,12 +680,19 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
       await this.ctx.storage.put('browser.relay.cloud', sessions);
     });
   }
+  /** The cloud browser sessions whose browser is open now, by object name. */
+  async openCloudSessions(): Promise<string[]> {
+    const now = Date.now();
+    return Object.entries(CloudSessions.parse(await this.ctx.storage.get('browser.relay.cloud') ?? {})).flatMap(([name, at]) => now - at < CLOUD_OPEN_MS ? [name] : []);
+  }
+  /** Closes the watches of paired Chromes' tabs whose viewer may no longer watch. */
+  checkViewers(): Promise<void> { return this.watches.checkViewers(); }
   /** The pairings `viewer` sees as Settings › Browsers shows them (`browserVisible`), each with whose it is, what they
    * may do with it and whether it is their default Chrome, and how many workspaces have their cloud browser open. */
   async status(viewer: BrowserViewer) {
     const registry = await this.registry(), now = Date.now();
     const seen = registry.pairings.filter(pairing => browserVisible({ owner: pairing.ownerPrincipal }, viewer)), owners = await this.owners(seen), mine = await this.personDefault(viewer.principalId, seen);
-    const cloudWorkspaces = Object.values(CloudSessions.parse(await this.ctx.storage.get('browser.relay.cloud') ?? {})).filter(at => now - at < CLOUD_OPEN_MS).length;
+    const cloudWorkspaces = (await this.openCloudSessions()).length;
     return RuntimeAccountBrowserRelayStatusSchema.parse({ cloudWorkspaces, teamManager: teamBrowserManager(viewer.accountRole), pairings: await Promise.all(seen.map(async pairing => {
       // An unconfirmed pairing reports nothing its extension said: its hello could claim anything.
       const confirmed = pairing.state === 'confirmed', chrome = owners.chrome(pairing);

@@ -4,7 +4,7 @@ import { scriptApprovalUrl } from '../routes.js';
 import { Badge, Button, TabsSubtle, TabsSubtleItem, TabsSubtlePanel, Tooltip, ThinkingIndicator } from '@gitspace/ui';
 import { browserCaptureFolder, type EvidenceReference, type InspectorOverview, type JournalEntryView, type RepositoryDiffView, type RepositoryFileView, type RepositoryMode, type RepositoryTreeEntry, type ReviewAnchor, type ReviewThreadView, type SessionUsageReport, type ServiceView } from '@gitspace/protocol';
 import type { GitLfsHeldBack } from '@gitspace/protocol-workspace';
-import { AlertCircle, Archive, ArrowLeft, Columns03, Globe01, Tool02, XClose } from '@untitledui/icons';
+import { AlertCircle, Archive, ArrowLeft, Expand06, Globe01, Minimize02, Tool02, XClose } from '@untitledui/icons';
 import { lazy, Suspense, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { CommentAnchor } from '@gitspace/protocol-runtime/comments';
 import { rpcErrorMessage } from '../rpc-error-message.js';
@@ -30,7 +30,7 @@ import type { ViewFrame } from '../viewer/room.js';
 import type { PageWidth } from '../viewer/ViewerFrame.js';
 import type { RequestVersions } from '../viewer/WhatChanged.js';
 import { IssuesView, openIssueCount, type IssuesViewProps } from './IssuesView.js';
-import { type InspectorArtifactContent, type ArtifactReference, InspectorLayout, RuntimeAvailability, openWorkspaceFirst, ic, artifactId, Padded } from './inspector-shared.js';
+import { type InspectorArtifactContent, type ArtifactReference, InspectorLayout, RuntimeAvailability, openWorkspaceFirst, ic, artifactId, Padded, Placeholder } from './inspector-shared.js';
 import { GoalSurface, WorkflowDocument, RubricDocument } from './GoalSurface.js';
 import type { GoalAutomations } from '../goal/useWorkspaceAutomations.js';
 import type { SessionControlView } from '@gitspace/protocol-runtime/session-controls';
@@ -39,8 +39,10 @@ import { OlderComments } from './OlderComments.js';
 import { SubagentsSurface } from './SubagentsSurface.js';
 import { ServicesSurface } from './ServicesSurface.js';
 import { ChangeGuideSurface } from './ChangeGuideSurface.js';
+import { AskForReviewLine } from '../AskForReview.js';
 import { JournalSurface } from './JournalSurface.js';
 import { HOME_LABEL, OpenFilesLayout, OpenFilesStrip, closeInStrip, homeOf, liveDocument, openInStrip, sharesStrip, stepInStrip, type DocumentHome, type InspectorOpenDocument, type OpenFiles } from './OpenFiles.js';
+import { keepLastPage } from './mini-map.js';
 import { entitySection } from '../comments/document-notes.js';
 import { usePaneActive, usePaneRoot } from '../pane.js';
 
@@ -48,7 +50,7 @@ const RepositoryPane = lazy(async () => ({ default: (await import('./DocumentPan
 const DrivePane = lazy(async () => ({ default: (await import('./DocumentPane.js')).DrivePane }));
 const ResourcePane = lazy(async () => ({ default: (await import('./DocumentPane.js')).ResourcePane }));
 
-export type InspectorPermanentView = 'overview' | 'environment' | 'browser' | 'goal' | 'agents' | 'subagents' | 'files' | 'artifacts' | 'services' | 'mail' | 'issues' | 'usage' | 'guide' | 'journal';
+export type InspectorPermanentView = 'app' | 'overview' | 'environment' | 'browser' | 'goal' | 'agents' | 'subagents' | 'files' | 'artifacts' | 'data' | 'services' | 'mail' | 'issues' | 'usage' | 'guide' | 'journal';
 export interface InspectorUsageState {
   sessionId: string | null;
   report: SessionUsageReport | null;
@@ -82,6 +84,8 @@ export interface InspectorProps {
   lfsHeldBack?: readonly GitLfsHeldBack[];
   repositoryMode: RepositoryMode;
   onRepositoryModeChange(mode: RepositoryMode): void;
+  /** Beside a comparison with the base: that the base is old, and what mends it. */
+  oldBase?: ReactNode;
   repositoryFile: RepositoryFileView | null;
   repositoryDiff: RepositoryDiffView | null;
   /** The file or change asked for last that could not be read, and why. */
@@ -93,7 +97,11 @@ export interface InspectorProps {
   runtimeServices?: ReactNode;
   /** Optional Workspace Mail surface and badge count. */
   mail?: ReactNode;
+  /** The workspace's apps, in the first tab; absent while its drive has none. */
+  app?: { readonly label: string; readonly view: ReactNode } | undefined;
   mailCount?: number;
+  /** The values this workspace keeps; absent while it has none, and so is the tab. */
+  data?: ReactNode;
   /** Optional synced commit/note transcript viewer shown inside the Journal tab (keeping the Inspector tab bar mounted). */
   journalTranscript?: ReactNode;
   onOpenJournalTranscript?(transcriptId: string): void;
@@ -161,12 +169,13 @@ export interface InspectorProps {
 
 const runtimeViews: Partial<Record<InspectorPermanentView, true>> = { overview: true, browser: true, agents: true, subagents: true, files: true, services: true, usage: true };
 
-const permanentTabs: ReadonlyArray<{ id: InspectorPermanentView; label: string }> = [
+export const permanentTabs: ReadonlyArray<{ id: InspectorPermanentView; label: string }> = [
   { id: 'goal', label: 'Goal' },
   { id: 'guide', label: 'Review Guide' },
   { id: 'overview', label: 'Relations' },
   { id: 'files', label: 'Files' },
   { id: 'artifacts', label: 'Drive' },
+  { id: 'data', label: 'Data' },
   { id: 'browser', label: 'Browser' },
   { id: 'services', label: 'Services' },
   { id: 'mail', label: 'Mail' },
@@ -179,7 +188,7 @@ const permanentTabs: ReadonlyArray<{ id: InspectorPermanentView; label: string }
 ];
 /** Files and Drive stay mounted once opened, hidden while another tab shows or a file replaces their browser: the
  * tree's open folders, the drive's folder, filter and sort, and both scroll positions survive opening a file. */
-const keptMounted: Partial<Record<InspectorPermanentView, true>> = { files: true, artifacts: true };
+const keptMounted: Partial<Record<InspectorPermanentView, true>> = { app: true, files: true, artifacts: true };
 /** The tabs whose documents open in them. */
 const DOCUMENT_TABS: Partial<Record<InspectorPermanentView, DocumentHome>> = { files: 'files', artifacts: 'artifacts', services: 'services', browser: 'browser' };
 type ProductKind = 'workflow' | 'rubric';
@@ -229,10 +238,16 @@ export function Inspector(props: InspectorProps) {
   const room = layout?.room ?? null;
   const whole = room?.whole ?? false;
   const tabs = useId();
-  const [view, setView] = useState<InspectorPermanentView>(props.initialView ?? 'goal');
+  const alone = layout?.alone;
+  const [view, setView] = useState<InspectorPermanentView>(alone ?? props.initialView ?? 'goal');
   const [agentSetupDirty, setAgentSetupDirty] = useState(false);
-  useEffect(() => { if (props.initialView) setView(props.initialView); }, [props.initialView]);
+  useEffect(() => { if (props.initialView && !alone) setView(props.initialView); }, [props.initialView, alone]);
   useEffect(() => { if (props.journalFocusSerial) setView('journal'); }, [props.journalFocusSerial]);
+  // A workspace with an app opens on it, once its drive is read, unless somebody asked for another tab.
+  const chose = useRef(false), hasApp = props.app !== undefined;
+  useEffect(() => { chose.current = false; }, [props.overview.spaceId]);
+  useEffect(() => setView((shown) => hasApp ? shown === 'goal' && !props.initialView && !chose.current ? 'app' : shown : shown === 'app' ? 'goal' : shown), [hasApp, props.overview.spaceId]);
+  useEffect(() => keepLastPage(props.overview.spaceId, view), [props.overview.spaceId, view]);
   const [opened, setOpened] = useState<ReadonlySet<InspectorPermanentView>>(() => new Set());
   useEffect(() => { if (keptMounted[view]) setOpened((current) => current.has(view) ? current : new Set([...current, view])); }, [view]);
   const [openFiles, setOpenFiles] = useState<OpenFiles>({ items: [], active: null, viewing: false, run: [] });
@@ -346,7 +361,7 @@ export function Inspector(props: InspectorProps) {
     }
   };
   useEffect(() => { if (activeArtifact) void loadArtifact(activeArtifact); }, [props.overview.spaceId, activeArtifact ? artifactId(activeArtifact) : null]);
-  const selectSurface = (next: InspectorPermanentView): void => { setView(next); setGuideFocus(null); };
+  const selectSurface = (next: InspectorPermanentView): void => { chose.current = true; setView(next); setGuideFocus(null); };
   /** Reads the repository file a document shows, as it is now or what changed. */
   const requestFile = (path: string, mode: RepositoryMode): void => { if (mode === 'current') props.onRequestRepositoryFile(path, mode); else props.onRequestRepositoryDiff(path, mode); };
   /** The document shown was asked for to be commented on: a new number each time. */
@@ -467,7 +482,11 @@ export function Inspector(props: InspectorProps) {
     void loadArtifact(reference);
   }, [props.driveFocus?.serial, artifacts]);
   const chooseMode = (mode: RepositoryMode): void => { if (activeDocument?.kind !== 'file') return; setFileModes((current) => ({ ...current, [activeDocument.id]: mode })); requestFile(activeDocument.target, mode); };
-  const visibleTabs = useMemo(() => permanentTabs.filter((tab) => tab.id !== 'mail' || props.mail !== undefined), [props.mail]);
+  const appTab = props.app?.label;
+  const visibleTabs = useMemo(() => [
+    ...(appTab === undefined ? [] : [{ id: 'app' as const, label: appTab }]),
+    ...permanentTabs.filter((tab) => (tab.id !== 'mail' || props.mail !== undefined) && (tab.id !== 'data' || props.data !== undefined)),
+  ], [appTab, props.mail, props.data]);
   const counts: Partial<Record<InspectorPermanentView, number>> = { browser: props.browserCount || undefined, subagents: props.subagents.length, files: props.repositoryEntries.filter((entry) => entry.kind === 'file' && entry.status !== 'clean').length, artifacts: artifacts.length, services: props.runtimeServices === undefined ? props.services.length : undefined, mail: props.mailCount || undefined, issues: props.issues ? openIssueCount(props.issues.issues) : undefined };
   for (const tab of permanentTabs) if (props.sectionErrors?.[tab.id] && !props.sectionErrors[tab.id]!.retained) delete counts[tab.id];
   useToasts(props.loading || props.error ? [] : permanentTabs.map((tab): Toast | null => {
@@ -582,6 +601,7 @@ export function Inspector(props: InspectorProps) {
       case 'agents': return null;
       case 'subagents': return <SubagentsSurface subagents={props.subagents} onStop={props.onStopSubagent} renderTranscript={props.renderSubagentTranscript} />;
       case 'files': return fileWorkbench('files', <FilesSurface entries={props.repositoryEntries.filter((entry) => entry.mode === props.repositoryMode)} heldBack={props.repositoryMode === 'working' ? props.lfsHeldBack ?? [] : []} mode={props.repositoryMode} onModeChange={props.onRepositoryModeChange} changedOnly={changedOnly} setChangedOnly={setChangedOnly} onOpen={(entry, among) => openFile(entry.path, props.repositoryMode, among)} onOpenHeldBack={path => openFile(path, 'working')} loading={props.repositoryLoading} onLoadDirectory={props.onLoadRepositoryDirectory}
+        oldBase={props.oldBase}
         older={<OlderComments threads={props.threads} {...older} onOpenList={(open) => setOlder((current) => ({ ...current, open }))} onOpen={openOlder} />} />);
       case 'artifacts': return fileWorkbench('artifacts', props.drive ? <DriveSurface
         drive={{ ...props.drive, files: driveFiles }}
@@ -607,9 +627,11 @@ export function Inspector(props: InspectorProps) {
       /> : <Padded><EmptyState icon={ic(Archive, 22)} title="Drive unavailable" description="This view has no drive to show." /></Padded>);
       case 'services': return fileWorkbench('services', props.runtimeServices ?? <ServicesSurface services={props.services} onOpenTerminal={(name) => props.onOpenServiceTerminal?.(name)} onStart={props.onStartService} onStop={props.onStopService} />);
       case 'mail': return props.mail ?? null;
+      case 'app': return props.app?.view ?? null;
+      case 'data': return props.data ?? <Placeholder>No values are left.</Placeholder>;
       case 'issues': return props.issues ? <IssuesView {...props.issues} /> : <Padded><EmptyState icon={ic(AlertCircle, 22)} title="Issues unavailable" description="This view has no workspace issues to show." /></Padded>;
       case 'usage': return <UsageView sessionId={props.usage.sessionId} report={props.usage.report} status={props.usage.status} error={props.usage.error} onLoad={props.usage.load} onRefresh={props.usage.refresh} providerUsage={props.usage.providerUsage} />;
-      case 'guide': return <ChangeGuideSurface
+      case 'guide': return <>{props.scope?.kind === 'workspace' && !props.scope.closedAt && !alone ? <AskForReviewLine projectId={props.scope.projectId} workspaceId={props.scope.id} phase={props.scope.phase} /> : null}<ChangeGuideSurface
         guide={props.overview.changeGuide}
         reviewerId={props.reviewerId}
         review={{
@@ -644,7 +666,7 @@ export function Inspector(props: InspectorProps) {
         shares={props.guideShares}
         revisions={props.guideRevisions}
         focusSection={guideFocus}
-      />;
+      /></>;
       default: return props.journalTranscript
         ? <div className="flex min-h-0 flex-1 flex-col">{props.journalTranscript}</div>
         : <div className={full ? 'mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col' : 'flex min-h-0 flex-1 flex-col'}><JournalSurface entries={props.journalEntries} guide={props.overview.changeGuide} artifactContent={artifactContent} artifactLoad={artifactLoad} artifactErrors={artifactErrors} onLoadArtifact={loadArtifact} onOpenEvidence={openEvidence} onOpenSection={openGuideSection} onOpenTranscript={props.onOpenJournalTranscript} /></div>;
@@ -665,6 +687,11 @@ export function Inspector(props: InspectorProps) {
       ? <div role="tabpanel" id={`${tabs}-panel-${index}`} aria-labelledby={`${tabs}-tab-${index}`} hidden={view !== tab.id} className={view === tab.id ? 'flex min-h-0 flex-1 flex-col' : 'hidden'} key={tab.id}>{content}</div>
       : <TabsSubtlePanel idPrefix={tabs} index={index} selectedIndex={tabIndex} className="flex min-h-0 flex-1 flex-col" key={tab.id}>{content}</TabsSubtlePanel>;
   });
+  // In a line the part takes the height it needs; a file or a list opened from it has the window's.
+  if (alone) return <ResourceNavigation.Provider value={openResource}><RuntimeAvailability.Provider value={runtimeAvailable}><div data-inspector-alone={alone} aria-label="Workspace Inspector" className={`flex min-w-0 flex-col ${view === alone && alone !== 'files' ? '' : 'h-[70dvh] min-h-0'}`}>
+    {view === alone ? null : <Button variant="ghost" size="compact" className="mb-1 shrink-0 self-start" onClick={() => setView(alone)}><ArrowLeft width={14} height={14} strokeWidth={1.5} />Back</Button>}
+    {body}
+  </div></RuntimeAvailability.Provider></ResourceNavigation.Provider>;
   return <ResourceNavigation.Provider value={openResource}><RuntimeAvailability.Provider value={runtimeAvailable}><div className={`flex h-full min-h-0 flex-col ${full ? 'bg-background' : 'bg-surface-2'}`} aria-label="Workspace Inspector" data-inspector-layout={full ? 'full' : 'side'}>
     {!runtimeAvailable && !whole ? <p className="px-4 pt-3 text-caption text-muted-foreground">Cloud Inspector · Saved records. Live files, processes, terminals, and services are unavailable.</p> : null}
     {props.waitingScripts?.length && !whole ? <WaitingScripts scripts={props.waitingScripts} /> : null}
@@ -675,8 +702,8 @@ export function Inspector(props: InspectorProps) {
           : <TabsSubtleItem index={index} label={counts[tab.id] === undefined ? tab.label : `${tab.label} · ${counts[tab.id]}`} key={tab.id} />)}
       </TabsSubtle>
       {onFull ? full
-        ? <Button variant="secondary" size="compact" className="shrink-0" onClick={() => onFull(false)}><Columns03 width={14} height={14} strokeWidth={1.5} />Back to conversation</Button>
-        : <Tooltip content={`Open ${viewLabel} at full width`} side="bottom"><Button variant="ghost" size="icon-compact" className="shrink-0" aria-label="Open at full width" onClick={() => onFull(true)}><Columns03 width={14} height={14} strokeWidth={1.5} /></Button></Tooltip> : null}
+        ? <Button variant="secondary" size="compact" className="shrink-0" onClick={() => onFull(false)}><Minimize02 width={14} height={14} strokeWidth={1.5} />Back to conversation</Button>
+        : <Tooltip content={`Open ${viewLabel} at full width`} side="bottom"><Button variant="ghost" size="icon-compact" className="shrink-0" aria-label="Open at full width" onClick={() => onFull(true)}><Expand06 width={14} height={14} strokeWidth={1.5} /></Button></Tooltip> : null}
       {props.onClose && !full ? <Button variant="ghost" size="icon-compact" type="button" aria-label="Close Inspector" onClick={() => { if (!agentSetupDirty || window.confirm('Close Inspector and discard unsaved agent definition edits?')) props.onClose?.(); }}><XClose width={16} height={16} strokeWidth={1.5} /></Button> : null}
     </div>
     <div className={`flex min-h-0 flex-1 flex-col ${whole ? '' : 'border-t border-border'}`}>

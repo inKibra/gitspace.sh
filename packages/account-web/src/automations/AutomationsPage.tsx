@@ -145,7 +145,7 @@ export function AutomationsPage({ projects, projectId, runId, onSelectProject, o
     remove: automation => setDeleting(automation),
     approve: automation => void perform(automation.id, 'Switch on', () => settle(rpcClient.automations.approve({ projectId: automation.projectId, automationId: automation.id, revision: automation.revision }))),
     dismiss: automation => void perform(automation.id, 'Dismiss', () => settle(rpcClient.automations.delete({ projectId: automation.projectId, automationId: automation.id }))),
-    openConversation: automation => onOpenWorkspace(automation.projectId, automation.projectId),
+    openConversation: automation => onOpenWorkspace(automation.projectId, automation.proposal?.by?.workspaceId ?? automation.projectId),
     setException: (automation, workspaceId, phase, enabled) => void perform(automation.id, enabled === null ? 'Remove the exception' : 'Make an exception', () => settle(rpcClient.automations.exceptions.set({ projectId: automation.projectId, automationId: automation.id, workspaceId, phase, enabled }))),
   };
 

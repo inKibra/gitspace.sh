@@ -23,12 +23,15 @@ import {
 import { accountObject } from './account-objects.js';
 import type { ProfileModels } from '@gitspace/runtime-core/inference';
 import type { InferenceProfile } from '@gitspace/protocol/inference';
+import { ValueChangeSchema, type ReadValue, type ValueChange, type WriteOutcome } from './workspace-data.js';
 
 const MAX_OUTPUT_BYTES = 65_536;
 const MAX_ARGUMENT_BYTES = 256 * 1024;
 const MAX_CAPABILITY_CALLS = 64;
 const KEPT_RECEIPTS_PER_UNIT = 50;
 const MAX_IDLE_CHANNELS_PER_UNIT = 30;
+/** How often `ctx.data.update` asks its function again while others write the same value. */
+const DATA_UPDATE_TRIES = 8;
 type StateRow = {
   unit_id: string;
   channel: string;
@@ -58,6 +61,8 @@ export interface DueCodemodeTimer {
   readonly channel: string;
   readonly key: string;
   readonly fireAt: number;
+  /** When it was set. */
+  readonly createdAt: number;
   readonly payload: unknown;
 }
 export type LoopGuardFailureCode =
@@ -217,6 +222,7 @@ export class CodemodeStateStore {
       channel: row.channel,
       key: row.timer_key,
       fireAt: row.fire_at,
+      createdAt: row.created_at,
       payload: row.payload_json === null ? null : JSON.parse(row.payload_json),
     }));
   }
@@ -234,6 +240,7 @@ export class CodemodeStateStore {
       channel: row.channel,
       key: row.timer_key,
       fireAt: row.fire_at,
+      createdAt: row.created_at,
       payload: row.payload_json === null ? null : JSON.parse(row.payload_json),
     };
   }
@@ -461,7 +468,8 @@ export interface CodemodeHostServices {
   judge?(args: unknown, signal?: AbortSignal): Promise<unknown>;
   completion?(args: unknown, signal?: AbortSignal): Promise<unknown>;
   webSearch?(args: unknown, signal?: AbortSignal): Promise<unknown>;
-  webFetch?(args: unknown, signal?: AbortSignal): Promise<unknown>;
+  /** `hosts`: the only ones it may reach; absent, any public one. */
+  webFetch?(args: unknown, signal?: AbortSignal, hosts?: readonly string[]): Promise<unknown>;
   generateImage?(args: unknown, signal?: AbortSignal): Promise<unknown>;
   artifacts?: {
     read(path: string): Promise<unknown>;
@@ -474,6 +482,13 @@ export interface CodemodeHostServices {
   };
   /** The project's own board rows (`BoardRow`), as `ctx.board()` reads them. */
   board?(): Promise<unknown>;
+  /** GitSpace's own computers with their load, as `ctx.gitspace.machines()` reads them. */
+  machines?(): Promise<unknown>;
+  /** The values of the workspace the grant is for (`WorkspaceDataStore`), written in the name of who runs the script. */
+  data?: {
+    read(names: readonly string[]): Promise<Record<string, ReadValue>>;
+    write(changes: readonly ValueChange[]): Promise<WriteOutcome>;
+  };
 }
 
 export interface ExecuteCodemodeUnitInput {
@@ -496,9 +511,10 @@ export interface ExecuteCodemodeUnitInput {
   readonly cpuMs?: number;
 }
 
-export type ExecuteCodemodeUnitResult =
-  | { readonly ok: true; readonly value: unknown; readonly calls: readonly CodemodeCallTrace[]; readonly modelCalls: number; readonly durationMs: number }
-  | { readonly ok: false; readonly error: string; readonly calls: readonly CodemodeCallTrace[]; readonly modelCalls: number; readonly durationMs: number };
+/** `data`: the workspace's values it read or wrote, by name. */
+export type ExecuteCodemodeUnitResult = { readonly calls: readonly CodemodeCallTrace[]; readonly modelCalls: number; readonly durationMs: number; readonly data: readonly string[] } & (
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly error: string });
 
 const SandboxEnvelopeSchema = z.discriminatedUnion('ok', [
   z.object({ ok: z.literal(true), value: z.unknown() }),
@@ -525,6 +541,7 @@ export async function executeCodemodeUnit(params: ExecuteCodemodeUnitInput): Pro
       calls,
       modelCalls,
       durationMs: Date.now() - startedAt,
+      data: [],
     };
   }
 
@@ -624,7 +641,7 @@ export async function executeCodemodeUnit(params: ExecuteCodemodeUnitInput): Pro
       return runCap('ctx.webFetch', 'web fetch', false, async () => {
         if (!allow.webFetch) throw new Error('ctx.webFetch is not granted by allow.webFetch');
         if (!params.services.webFetch) throw new Error('Web fetch service is not configured');
-        return params.services.webFetch(args, controller.signal);
+        return params.services.webFetch(args, controller.signal, allow.webFetchHosts);
       });
     }
 
@@ -668,6 +685,14 @@ export async function executeCodemodeUnit(params: ExecuteCodemodeUnitInput): Pro
       });
     }
 
+    machines() {
+      return runCap('ctx.gitspace.machines', 'machines', false, async () => {
+        if (allow.gitspace?.machines !== 'read') throw new Error('ctx.gitspace.machines is not granted by allow.gitspace.machines');
+        if (!params.services.machines) throw new Error('This script has no machines to read');
+        return params.services.machines();
+      });
+    }
+
     board() {
       return runCap('ctx.board', 'project board', false, async () => {
         if (allow.board !== 'read') throw new Error('ctx.board is not granted by allow.board');
@@ -675,7 +700,39 @@ export async function executeCodemodeUnit(params: ExecuteCodemodeUnitInput): Pro
         return params.services.board();
       });
     }
+
+    dataRead(names: unknown) {
+      const list = z.array(z.string()).min(1).max(32).parse(names);
+      return runCap('ctx.data.get', list.join(', '), false, async () => {
+        const read = await dataService(list, false).read(list);
+        return Object.fromEntries(list.map((name) => [name, tried.get(name) ?? read[name]]));
+      });
+    }
+
+    dataWrite(changes: unknown) {
+      const list = z.array(ValueChangeSchema).min(1).max(32).parse(changes);
+      const names = list.map(({ name }) => name);
+      return runCap('ctx.data.update', names.join(', '), false, async () => {
+        const service = dataService(names, true);
+        if (!params.meta.dryRun) return service.write(list);
+        for (const { name, value, revision } of list) tried.set(name, { value, revision: (revision ?? 0) + 1 });
+        return { status: 'written' } satisfies WriteOutcome;
+      });
+    }
   }
+
+  /** What a trial run would have written, which it reads back. */
+  const tried = new Map<string, ReadValue>();
+  const dataUsed = new Set<string>();
+  /** The workspace's values, once the grant names each of `names`. */
+  const dataService = (names: readonly string[], write: boolean): NonNullable<CodemodeHostServices['data']> => {
+    const granted = write ? allow.data?.write ?? [] : [...allow.data?.read ?? [], ...allow.data?.write ?? []];
+    const missing = names.filter((name) => !granted.includes(name));
+    if (missing.length > 0) throw new Error(`${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} not in allow.data.${write ? 'write' : 'read'}`);
+    if (!params.services.data) throw new Error('This script has no workspace whose values it could use');
+    for (const name of names) dataUsed.add(name);
+    return params.services.data;
+  };
 
   const hostCaps = new HostCapabilities();
 
@@ -722,6 +779,26 @@ export default class Sandbox extends WorkerEntrypoint {
         listCheckRuns: ref => unwrap(cap.github('listCheckRuns', ref)),
       }),
       board: () => unwrap(cap.board()),
+      gitspace: Object.freeze({ machines: () => unwrap(cap.machines()) }),
+      data: Object.freeze({
+        get: async name => (await unwrap(cap.dataRead([name])))[name].value,
+        set: async (name, value) => { await unwrap(cap.dataWrite([{ name, value: value ?? null, revision: null }])); return value; },
+        update: async (which, change) => {
+          const several = Array.isArray(which), names = several ? which : [which];
+          let now = await unwrap(cap.dataRead(names));
+          for (let tries = 0; tries < ${DATA_UPDATE_TRIES}; tries++) {
+            const given = names.map(name => now[name].value);
+            // A function that changes what it was given and returns nothing means that.
+            const returned = await change(several ? given : given[0]);
+            const next = returned === undefined ? given : several ? returned : [returned];
+            if (!Array.isArray(next) || next.length !== names.length) throw new Error('ctx.data.update: return one value for each name, in their order');
+            const outcome = await unwrap(cap.dataWrite(names.map((name, at) => ({ name, value: next[at] ?? null, revision: now[name].revision }))));
+            if (outcome.status === 'written') return several ? next : next[0];
+            now = outcome.now;
+          }
+          throw new Error('ctx.data.update: ' + names.join(', ') + ' kept changing meanwhile');
+        },
+      }),
     });
     const fn = typeof mod[entry] === 'function' ? mod[entry] : typeof mod.default === 'function' ? mod.default : null;
     if (!fn) {
@@ -756,9 +833,9 @@ export default class Sandbox extends WorkerEntrypoint {
     revoked = true;
     const envelope = SandboxEnvelopeSchema.parse(JSON.parse(body));
     if (!envelope.ok) {
-      return { ok: false, error: envelope.error, calls, modelCalls, durationMs: Date.now() - startedAt };
+      return { ok: false, error: envelope.error, calls, modelCalls, durationMs: Date.now() - startedAt, data: [...dataUsed] };
     }
-    return { ok: true, value: envelope.value, calls, modelCalls, durationMs: Date.now() - startedAt };
+    return { ok: true, value: envelope.value, calls, modelCalls, durationMs: Date.now() - startedAt, data: [...dataUsed] };
   } catch (error) {
     return {
       ok: false,
@@ -766,6 +843,7 @@ export default class Sandbox extends WorkerEntrypoint {
       calls,
       modelCalls,
       durationMs: Date.now() - startedAt,
+      data: [...dataUsed],
     };
   } finally {
     revoked = true;
@@ -889,8 +967,8 @@ export function createProjectCodemodeServices(env: Env, projectId: string, works
         results: found.results.slice(0, limit).map(r => r.description ? { ...r, description: r.description.slice(0, DEFAULT_WEB_SEARCH_DESCRIPTION_CHARS) } : r),
       };
     },
-    async webFetch(rawArgs, signal) {
-      const [{ RuntimeWebFetchArgumentsSchema }, { publicFetch }, { fetchWeb, windowWebFetchPage }] = await Promise.all([
+    async webFetch(rawArgs, signal, hosts) {
+      const [{ RuntimeWebFetchArgumentsSchema }, { publicFetch, publicFetchFrom }, { fetchWeb, windowWebFetchPage }] = await Promise.all([
         import('@gitspace/protocol-runtime'),
         import('./public-fetch.js'),
         import('agents/webfetch'),
@@ -898,7 +976,7 @@ export function createProjectCodemodeServices(env: Env, projectId: string, works
       const parsed = RuntimeWebFetchArgumentsSchema.parse(rawArgs);
       const page = await fetchWeb(
         { url: parsed.url, ...(parsed.format ? { format: parsed.format } : {}) },
-        { binding: env.AI, fetch: publicFetch, ...(signal ? { signal } : {}) },
+        { binding: env.AI, fetch: hosts ? publicFetchFrom(hosts) : publicFetch, ...(signal ? { signal } : {}) },
       );
       const windowed = windowWebFetchPage(page, parsed.offset === undefined ? {} : { offset: parsed.offset });
       return { ...windowed, url: page.url, status: page.status, contentType: page.contentType };

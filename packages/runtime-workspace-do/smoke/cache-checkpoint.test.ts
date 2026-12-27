@@ -1,10 +1,14 @@
 import { wranglerWorkerModules } from './search-wasm.js';
-import { test, expect } from 'bun:test';
+import { beforeAll, test, expect } from 'bun:test';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Miniflare } from 'miniflare';
 import { createGitIntermediateCheckpoint, restoreGitIntermediateCheckpoint } from '../../account-machine/src/git-checkpoint.js';
+import { writeInferenceWorker } from '../../inference-worker/src/build.js';
+
+// The fixture builds account-worker's sources, and this one is generated, not committed.
+beforeAll(() => writeInferenceWorker(new URL('../../account-worker/src/generated/inference-worker.js', import.meta.url)), 60_000);
 
 for (const scenario of ['source', 'empty', 'unborn']) test(`first cache reaches ready from ${scenario === 'source' ? 'canonical committed source' : scenario === 'unborn' ? 'canonical unborn checkpoint' : 'empty Artifacts namespace and real local Git HEAD'}`, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'gitspace-cache-checkpoint-'));

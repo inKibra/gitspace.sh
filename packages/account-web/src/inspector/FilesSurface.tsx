@@ -113,16 +113,19 @@ function RepositoryTree({ entries, changedOnly, onOpen, onLoadDirectory }: { ent
   return <FileTree model={model} className="h-full" />;
 }
 
-/** `older`: the comments from before comments went with messages. */
-export function FilesSurface({ entries, heldBack, mode, onModeChange, changedOnly, setChangedOnly, onOpen, onOpenHeldBack, loading = false, onLoadDirectory, older }: { entries: readonly RepositoryTreeEntry[]; heldBack: readonly GitLfsHeldBack[]; mode: RepositoryMode; onModeChange: (mode: RepositoryMode) => void; changedOnly: boolean; setChangedOnly: (value: boolean) => void; onOpen: OpenRepositoryFile; onOpenHeldBack(path: string): void; loading?: boolean; onLoadDirectory?: (path: string) => void; older: ReactNode }) {
+/** `older`: the comments from before comments went with messages. `oldBase`: what a comparison with the base has to say of
+ * the base's age. */
+export function FilesSurface({ entries, heldBack, mode, onModeChange, changedOnly, setChangedOnly, onOpen, onOpenHeldBack, loading = false, onLoadDirectory, older, oldBase = null }: { entries: readonly RepositoryTreeEntry[]; heldBack: readonly GitLfsHeldBack[]; mode: RepositoryMode; onModeChange: (mode: RepositoryMode) => void; changedOnly: boolean; setChangedOnly: (value: boolean) => void; onOpen: OpenRepositoryFile; onOpenHeldBack(path: string): void; loading?: boolean; onLoadDirectory?: (path: string) => void; older: ReactNode; oldBase?: ReactNode }) {
   const changed = new Set([...entries.filter((entry) => entry.kind !== 'directory' && entry.status !== 'clean').map(entry => entry.path), ...heldBack.map(item => item.path)]).size;
   const ordinaryEntries = entries.filter(entry => !heldBack.some(item => item.path === entry.path));
+  const fromStart = entries.some(entry => entry.comparedWith === 'start');
   return <div className="flex min-h-0 flex-1 flex-col">
     <header className="flex flex-col gap-2 px-4 pb-2 pt-4">
       <div className="flex items-center justify-between gap-2"><strong className="text-body font-medium text-foreground">Repository</strong><span className="text-caption text-muted-foreground tabular-nums">{entries[0] ? `generation ${entries[0].generation}` : heldBack.length ? 'Saved LFS changes' : loading ? 'Loading…' : 'No checkout'}</span></div>
       <Select value={mode} onValueChange={(value) => onModeChange(value as RepositoryMode)} size="compact"><SelectTrigger aria-label="Repository comparison" />{selectOptions(repositoryModes.map(({ id, label }) => ({ value: id, label })))}</Select>
       <TabsSubtle size="compact" selectedIndex={changedOnly ? 1 : 0} onSelect={(index) => setChangedOnly(index === 1)} aria-label="Repository filter"><TabsSubtleItem index={0} label="All" /><TabsSubtleItem index={1} label={`Changed · ${changed}`} /></TabsSubtle>
-      <p className="text-caption text-muted-foreground">{entries.some(entry => entry.comparedWith === 'start') ? 'This branch can’t be compared with its base, so you see what changed since this workspace began.' : 'Choose any file from All, or focus the tree to paths changed in this workspace.'}</p>
+      {mode === 'base' && !fromStart ? oldBase : null}
+      <p className="text-caption text-muted-foreground">{fromStart ? 'This branch can’t be compared with its base, so you see what changed since this workspace began.' : 'Choose any file from All, or focus the tree to paths changed in this workspace.'}</p>
     </header>
     {older}
     {heldBack.length ? <section className="flex flex-col gap-2 px-4 pb-3" aria-label="Machine-local LFS changes"><p className="text-caption text-muted-foreground">LFS changes leave this machine only after a commit</p><ul className="flex max-h-60 flex-col gap-1 overflow-auto">{heldBack.map(item => <li key={item.path} className="flex items-center justify-between gap-2"><Button variant="ghost" size="compact" className="min-w-0 justify-start" onClick={() => onOpenHeldBack(item.path)}><span className="truncate font-mono">{item.path}</span></Button><Badge color="amber">Only on this machine</Badge></li>)}</ul></section> : null}

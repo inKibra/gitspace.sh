@@ -49,6 +49,13 @@ export async function visibleService(env: Env, viewer: ProjectViewer, hostname: 
   return viewer.accountRole === 'owner' || await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).locateWorkspace(service.workspaceId, viewer) !== null ? service.target : null;
 }
 
+/** Whether the service at `hostname` is in a project `viewer` is not in; false where no service is, live or offline. */
+export async function serviceClosedTo(env: Env, viewer: ProjectViewer, hostname: string): Promise<boolean> {
+  if (viewer.accountRole === 'owner') return false;
+  const service = await serviceAt(env, hostname);
+  return service !== null && await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).locateWorkspace(service.workspaceId, viewer) === null;
+}
+
 /** As `visibleService`, for a team machine: the services of the projects it has work from. */
 export async function machineService(env: Env, machine: Pick<MachineWork, 'workspaces'>, hostname: string): Promise<HostedRouteTarget | null> {
   const service = await serviceAt(env, hostname);

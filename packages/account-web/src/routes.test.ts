@@ -29,16 +29,18 @@ describe('stable product routes', () => {
     expect(url.searchParams.has('view')).toBe(false);
   });
 
-  it('keeps the workspace open beside the board, and leaves the board parameters behind elsewhere', () => {
+  it('leaves the workspace behind on the board and in the Inbox, and their parameters elsewhere', () => {
     const board = setProductRoute(new URL('https://gitspace.test/?project=project-a&workspace=space-a'), 'board');
     expect(board.pathname).toBe('/board');
-    expect(board.searchParams.get('project')).toBe('project-a');
-    expect(board.searchParams.get('workspace')).toBe('space-a');
+    expect(board.searchParams.has('project')).toBe(false);
+    expect(board.searchParams.has('workspace')).toBe(false);
+    const inbox = setProductRoute(new URL('https://gitspace.test/inbox?line=space-a'), 'inbox');
+    expect(inbox.searchParams.get('line')).toBe('space-a');
+    expect(setProductRoute(inbox, 'agent').searchParams.has('line')).toBe(false);
     board.searchParams.set(BOARD_GROUP_PARAM, 'phase');
     board.searchParams.set(BOARD_PROJECTS_PARAM, 'project-a');
     const list = setProductRoute(board, 'agent');
     expect(list.pathname).toBe('/');
-    expect(list.searchParams.get('workspace')).toBe('space-a');
     expect(list.searchParams.has(BOARD_GROUP_PARAM)).toBe(false);
     expect(list.searchParams.has(BOARD_PROJECTS_PARAM)).toBe(false);
   });

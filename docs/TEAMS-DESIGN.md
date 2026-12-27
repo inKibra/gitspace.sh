@@ -583,8 +583,8 @@ One model replaces the earlier step-up credentials and workspace credentials. Se
   - **commands once a person unlocks it with a passkey, for 1 minute to 12 hours** (a cleared shell, in the code). An
     Admin can forbid it per secret. Never for bots, which have no passkey. The unlock is its person's in the project: it
     reaches the commands of their turns in each workspace they hold, while every word of the turn is theirs
-    (`turn-words.ts`, SIMPLIFICATION 704). Never on somebody else's own computer for a value that is the person's own;
-    An approved script unlocks a login the same way (SIMPLIFICATION 705); it is always the person's own;
+    (`turn-words.ts`, SIMPLIFICATION 787). Never on somebody else's own computer for a value that is the person's own;
+    An approved script unlocks a login the same way (SIMPLIFICATION 788); it is always the person's own;
   - for a bot's secrets, **"the sponsor approves each use with a passkey"**, through the sponsor's Needs you. Built,
     not deployed (SIMPLIFICATION 477, 482): a bot's own secrets under Settings for <bot> › <bot>'s secrets, managed by
     its sponsor, Owners and Admins; a bot's secret starts as only while holding, only to approved scripts, and takes

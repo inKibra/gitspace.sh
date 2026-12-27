@@ -1211,7 +1211,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
     const head = payload.deleted || !pushed.success ? null : pushed.data;
     const projects = (await this.repositoryProjects()).filter((project) => project.first && project.repository === repository);
     const results = await Promise.allSettled(projects.map((project) =>
-      accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${project.id}`).recordRemoteHeads([{ branch, head }])));
+      accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${project.id}`).recordRemoteHeads([{ branch, head }], 'cloud')));
     const failures = results.flatMap((result) => result.status === 'rejected' ? [result.reason instanceof Error ? result.reason.message : String(result.reason)] : []);
     const moved = `${branch} → ${head === null ? 'deleted' : head.slice(0, 7)} for ${projects.length} ${projects.length === 1 ? 'project' : 'projects'}`;
     const queued = payload.forced && head !== null ? await Promise.allSettled(projects.map((project) => queueBaseRewriteCheck(this.env, project.id, branch, 'push'))) : [];

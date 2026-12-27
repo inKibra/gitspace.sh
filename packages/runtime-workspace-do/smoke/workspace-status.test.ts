@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { askedItem } from '@gitspace/protocol-workspace';
 import { RuntimeSnapshotSchema, RuntimeWorkspaceStatusSchema, type RuntimeWorkspaceStatus } from '@gitspace/protocol-runtime';
 import { agentActivity, agentCounts, conversationStatus, workspacePlanStep, workspaceStatusSummary, workspaceWaiting, type LiveAgents } from '../src/workspace-status.js';
 
@@ -105,6 +106,22 @@ test('a failed setup step reports its last log line, and past twenty items the r
   expect(waiting.items).toHaveLength(20);
   expect(waiting.more).toBe(3);
   expect(waiting.items[0]).toMatchObject({ kind: 'setup-failed', machineId: 'desk', runId: 'run-7', lastLine: 'error: certificate expired', since: '2026-11-23T09:00:00.000Z' });
+});
+
+test('a setup that waits for a script is an open item of its machine, asked by no agent; one that failed before the agent last wrote waits for nobody, unless it lacks a secret', () => {
+  const hash = `sha256:${'b'.repeat(64)}`;
+  const machine = (setup: { phase: 'checks' | 'workspace/materialize'; state: 'failed' | 'waiting-for-approval'; runId: string; error: string }[]) => RuntimeWorkspaceStatusSchema.shape.machines.parse([{ machineId: 'desk', attachmentId: 'a', generation: 1, online: true, ready: false, sync: { lastSyncAt: null, unsent: null, unapplied: false, problem: null, conflicts: [] }, setup }]);
+  const read = (setup: Parameters<typeof machine>[0], repliedAt: string | null) => workspaceWaiting({
+    rootId: 'main', agents: new Map(), questions: [], failure: null, machines: machine(setup), attachments: [{ attachmentId: 'a', updatedAt: '2026-11-25T09:00:00.000Z' }], conflicts: [], repliedAt, setupEnded: () => '2026-11-23T09:00:00.000Z',
+    setupApproval: runId => runId === 'run-1' ? { since: '2026-11-23T08:00:00.000Z', scripts: [{ hash, label: 'Printer', fileName: '10-printer.sh', phase: 'workspace/materialize' }] } : null,
+  });
+  const waiting = read([{ phase: 'workspace/materialize', state: 'waiting-for-approval', runId: 'run-1', error: 'Awaiting human approval' }, { phase: 'checks', state: 'waiting-for-approval', runId: 'run-2', error: 'not approved for this machine' }], null);
+  expect(waiting.items).toEqual([{ kind: 'lifecycle-approval', key: 'setup:desk:workspace/materialize', since: '2026-11-23T08:00:00.000Z', title: 'workspace/materialize waits for 10-printer.sh', characters: 'workspace/materialize waits for 10-printer.sh'.length, conversation: { id: 'main', agent: null }, phase: 'workspace/materialize', scripts: [{ hash, label: 'Printer', fileName: '10-printer.sh', phase: 'workspace/materialize' }], more: 0, machineId: 'desk' }]);
+  expect(askedItem(waiting)).toBeNull();
+  const failed = [{ phase: 'checks' as const, state: 'failed' as const, runId: 'run-3', error: 'docker is missing' }];
+  expect(read(failed, '2026-11-22T09:00:00.000Z').items).toMatchObject([{ kind: 'setup-failed', since: '2026-11-23T09:00:00.000Z' }]);
+  expect(read(failed, '2026-11-24T09:00:00.000Z').items).toEqual([]);
+  expect(read([{ ...failed[0]!, error: 'Required environment secret RECEIPT_KEY is missing' }], '2026-11-24T09:00:00.000Z').items).toHaveLength(1);
 });
 
 test('the plan step is the active step of the plan in effect; none without an approved plan', () => {

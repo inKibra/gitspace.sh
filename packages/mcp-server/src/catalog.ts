@@ -31,7 +31,7 @@ export const excluded = (path: string) => path.startsWith('providers.login.') ||
   'mcp.composio.authorize', 'mcp.composio.reconnect', 'mcp.connections.signIn', 'terminals.live', 'runtime.browserTrust',
   'github.app.start', 'github.app.rotateKey', 'github.install.start', 'github.request.record', 'github.person.signIn', 'github.person.connect',
   'slack.credentials.set', 'slack.install', 'slack.link.preview', 'slack.link.confirm', 'settings.steps.get', 'settings.steps.set', 'skills.list', 'skills.update',
-  'people.signInLink',
+  'people.signInLink', 'spaceApi.call',
 ].includes(path);
 /** Without `operator.decide`, a session command that decides as the person is left out of the schema. */
 function agentInputSchema(path: string, schema: Record<string, unknown>, decides: boolean): Record<string, unknown> {
@@ -160,7 +160,7 @@ export const ASSISTANT_ALLOW: Readonly<Record<string, true>> = Object.fromEntrie
   'inspector.repository.treePage', 'inspector.repository.status', 'inspector.repository.diff',
   'inspector.artifacts.list', 'inspector.artifacts.versions', 'inspector.artifacts.shares.list',
   'project.list', 'project.remote.checkInterval', 'project.operation',
-  'space.view', 'workspace.stackStatus', 'workspace.handle.read', 'workspace.saves.list', 'workspace.saves.read', 'workspace.notes.list',
+  'space.view', 'workspace.stackStatus', 'workspace.handle.read', 'workspace.saves.list', 'workspace.saves.read', 'workspace.notes.list', 'workspace.data.list',
   'mail.config', 'mail.contacts.list', 'mail.addresses.list', 'mail.messages.list', 'mail.blocked.list',
 ].map((path) => [path, true]));
 

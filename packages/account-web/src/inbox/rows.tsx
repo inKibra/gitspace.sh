@@ -1,23 +1,28 @@
-// The Inbox's rows about no single workspace, as the Board's "Waits for you" shows them (docs/INBOX-DESIGN.md §2): the
-// account's own rows and the approvals, one per content hash with Approve all declared, then the open issue topics and
-// the viewer's notices. An acted-on row stays one line high with Undo for six seconds; its call goes when that ends
-// (held.ts). What waits in a workspace is a row that opens it (board/WaitsList.tsx).
+// The Inbox's rows about no single workspace (docs/INBOX-DESIGN.md §2): the account's own and the environment scripts to
+// approve, each opened in its line, then the open issue topics and the viewer's notices. An acted-on row stays one line
+// high with Undo for six seconds; its call goes when that ends (held.ts).
+import { useResultQuery } from 'result-rpc/react';
 import { Fragment, useEffect, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react';
 import { Badge, badgeColors, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, InputField, InputGroup, Tooltip } from '@gitspace/ui';
-import { AlertCircle, ArrowUpRight, Bell01, Check, ClipboardCheck, Clock, Code02, Fingerprint01, Flag01, GitBranch01, Key01, PauseCircle, Server01, Settings02, TerminalSquare, Zap } from '@untitledui/icons';
+import { AlertCircle, ArrowUpRight, Bell01, Check, ClipboardCheck, Clock, Fingerprint01, Flag01, Key01, PauseCircle, Server01, Settings02, Zap } from '@untitledui/icons';
 import { SPONSOR_DENY_REASON_MAX, sponsorUseLine } from '@gitspace/protocol/bots';
 import { procedureStepUp } from '@gitspace/protocol/teams';
 import { glyph } from '../glyph.js';
 import { rpcClient, stepUpRpcClient } from '../rpc-client.js';
+import { rpcErrorMessage } from '../rpc-error-message.js';
+import { Code } from '../scripts/ScriptVersion.js';
 import { NeedRow, needWhere } from '../settings/needs.js';
 import { useConfirmedChange } from '../settings/team-flows.js';
 import { Field, FlowDialog, FlowError, FlowSuccess, RowField, Summary, refusalOf } from '../settings/team-kit.js';
+import type { RuntimeLifecycleApprovalAnswer } from '@gitspace/protocol-runtime';
 import type { PrincipalNotice } from '@gitspace/protocol/rpc-contract';
 import type { ChatterTopicAction } from '@gitspace/protocol/chatter-contract';
 import { noticeTitle } from '../PeoplePage.js';
 import { automationsUrl, environmentRevisionUrl, navigateProductUrl, projectSettingsUrl, settingsUrl, workspaceNoteUrl } from '../routes.js';
+import { ScriptPrompt } from '../SecureInputPage.js';
+import { SignInCard } from '../SignInCards.js';
 import { StorageInspection } from '../StorageIncidents.js';
-import { actOnTopic, answerLifecycle, clearNotice, pauseObject, resumeObject, retryAutomationRun, saveSecret, setMachineDismissed, startMachine, useInboxSources } from './data.js';
+import { actOnTopic, answerLifecycle, approveScript, clearNotice, pauseObject, resumeObject, retryAutomationRun, saveSecret, setMachineDismissed, startMachine, useInboxSources } from './data.js';
 import { UNDO_MS, useHeldActions, type HeldActions } from './held.js';
 import { accountItems, approvalGroups, entrySince, issueItems, noticeItems, roleAllows, type AccountItem, type ApprovalEntry, type ApprovalGroup, type InboxSources, type IssueItem, type Scope } from './model.js';
 
@@ -46,7 +51,7 @@ function names(sources: InboxSources) {
   return { project: (id: string | null) => id === null ? 'Team' : projects.get(id)?.name ?? id, branch: (id: string) => projects.get(id)?.baseBranch ?? 'the base branch', workspace: (id: string) => workspaces.get(id) ?? id };
 }
 
-export function waitedFor(since: string | null, now: number): string | null {
+function waitedFor(since: string | null, now: number): string | null {
   if (since === null) return null;
   const minutes = Math.max(0, Math.round((now - Date.parse(since)) / 60_000));
   if (minutes < 60) return `${minutes}m`;
@@ -97,11 +102,12 @@ function ColumnCard({ children, tone, id }: { children: ReactNode; tone?: string
 /** The account's own rows: a missing secret (typed there, once for every workspace it stops), a machine offline (Start,
  * Move workspace, Dismiss), a failing automation (Open log, Automation settings, Run again), the legacy API clients
  * revoked soon (Open them), an Environment proposal (Review: its diff on the Environment page, where it is approved or
- * declined), a bot's request to use its own secret once (Deny, Approve with passkey), what waits for the viewer in
+ * declined), what a running script asks and a sign-in's card (both answered here), a bot's request to use its own secret once (Deny, Approve with passkey), what waits for the viewer in
  * Settings (`NeedRow`, as its page shows it), an object the storage watchdog paused or flagged (Inspect, Pause, Resume,
  * Dismiss). */
-function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: HeldActions; now: number; onOpen: OpenWorkspace }) {
-  const sources = useInboxSources();
+export function AccountRow({ item, onOpen }: { item: AccountItem; onOpen: OpenWorkspace }) {
+  const sources = useInboxSources(), held = useHeldActions();
+  const now = useNow(held, [item.key]);
   const name = names(sources);
   const [inspecting, setInspecting] = useState(false);
   if (item.kind === 'secret') return <SecretRow item={item} now={now} onOpen={onOpen} />;
@@ -162,38 +168,8 @@ function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: Held
     </Held></ColumnCard>;
   }
   if (item.kind === 'bot-secret') return <BotSecretRow item={item} now={now} onOpen={onOpen} />;
-  if (item.kind === 'script-prompt') {
-    const { scriptPrompt: prompt, since } = item.item;
-    const asks = prompt.kind === 'code' ? 'a code' : prompt.kind === 'password' ? 'a password' : prompt.kind === 'choice' ? 'a choice' : 'a finished sign-in';
-    return <ColumnCard tone={badgeColors.amber}><Held rowKey={item.key} held={held} now={now}>
-      <div className="flex min-w-0 items-start gap-2.5" data-needs-you={item.item.id}>
-        <KindMark icon={Code02} tone={badgeColors.amber} />
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="flex min-w-0 items-baseline justify-between gap-2"><span className="truncate text-[13.5px] font-medium text-foreground"><span className="font-mono">{prompt.script}</span> asks: {prompt.label}</span><Waited since={since} now={now} agent={false} /></span>
-          <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">{name.project(item.projectId)} · {prompt.workspace}</span> · approved script v{prompt.n} is paused until someone gives it {asks} · the answer goes only to the script</span>
-        </div>
-      </div>
-      <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
-        <Button variant="ghost" size="compact" onClick={() => onOpen(item.projectId, prompt.workspaceId)}>Open workspace</Button>
-        <Button variant="primary" size="compact" onClick={() => window.location.assign(prompt.url)}>Answer</Button>
-      </div>
-    </Held></ColumnCard>;
-  }
-  if (item.kind === 'sign-in') {
-    const { signIn: { ask, workspace, workspaceId, terminal, signsIn }, since } = item.item;
-    return <ColumnCard tone={badgeColors.amber}><Held rowKey={item.key} held={held} now={now}>
-      <div className="flex min-w-0 items-start gap-2.5" data-needs-you={item.item.id}>
-        <KindMark icon={Key01} tone={badgeColors.amber} />
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="flex min-w-0 items-baseline justify-between gap-2"><span className="truncate text-[13.5px] font-medium text-foreground">{ask?.program ?? 'A program'} wants {signsIn ? 'you to sign in' : 'to open a page'} at {ask?.site}</span><Waited since={since} now={now} agent={false} /></span>
-          <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">{name.project(item.projectId)} · {workspace}</span> · {terminal === null ? <>an agent runs <span className="font-mono [overflow-wrap:anywhere]">{ask?.command}</span></> : 'in your terminal'}</span>
-        </div>
-      </div>
-      <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
-        <Button variant="primary" size="compact" onClick={() => onOpen(item.projectId, workspaceId)}>Open workspace</Button>
-      </div>
-    </Held></ColumnCard>;
-  }
+  if (item.kind === 'script-prompt') return <ScriptPrompt id={new URL(item.item.scriptPrompt.url).pathname.split('/')[2] ?? ''} />;
+  if (item.kind === 'sign-in') return <SignInRow signIn={item.item.signIn} />;
   if (item.kind === 'machine') {
     const first = item.workspaces[0];
     const waiting = item.workspaces.map(workspace => name.workspace(workspace.workspaceId));
@@ -237,6 +213,13 @@ function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: Held
       </> : null}
     </div>
   </Held></ColumnCard>;
+}
+
+/** A sign-in's card (`SignInCards.tsx`), and once it is over, how it went. */
+function SignInRow({ signIn }: { signIn: Extract<AccountItem, { kind: 'sign-in' }>['item']['signIn'] }) {
+  const [said, setSaid] = useState<string | null | undefined>(undefined);
+  if (said !== undefined || signIn.ask === null) return <p role="status" className="text-body text-foreground">{said ?? 'Closed.'}</p>;
+  return <SignInCard signIn={signIn} ask={signIn.ask} onEnd={setSaid} />;
 }
 
 /** A project's secret that setup stops for: typed here once, it starts every workspace that waits for it
@@ -364,68 +347,72 @@ function NoticeRow({ notice, held, now }: { notice: PrincipalNotice; held: HeldA
   </Held></ColumnCard>;
 }
 
-/** Answers every question waiting on these approvals, once each. */
-async function answerAll(projectId: string, entries: readonly ApprovalEntry[], answer: 'project' | 'not-now'): Promise<void> {
-  const questions = new Map(entries.flatMap(entry => entry.waiting.map((wait): [string, ApprovalEntry['waiting'][number]] => [`${wait.workspaceId}:${wait.questionId}`, wait])));
-  for (const wait of questions.values()) await answerLifecycle(projectId, wait.workspaceId, wait.questionId, answer);
+type ApprovalWait = ApprovalEntry['waiting'][number];
+/** What one answer settles: a card with all its scripts, or one script of a machine's setup. */
+function settles(entry: ApprovalEntry, wait: ApprovalWait): string {
+  return `${wait.workspaceId}:${wait.questionId ?? entry.hash}`;
 }
 
-function EntryRow({ entry, held, now }: { entry: ApprovalEntry; held: HeldActions; now: number }) {
-  const sources = useInboxSources();
-  const name = names(sources);
-  const others = entry.declaredIn.filter(workspaceId => workspaceId !== entry.projectId).map(name.workspace);
-  const base = entry.declaredIn.includes(entry.projectId);
-  const where = [base ? `On ${name.branch(entry.projectId)}` : null, others.length ? `${base ? 'in' : 'In'} ${others.length} ${others.length === 1 ? 'workspace' : 'workspaces'}: ${others.join(', ')}` : null].filter(Boolean).join(' and ');
-  const only = entry.waiting[0];
+/** Answers what waits on this approval. A machine's setup asked nobody: its script is approved, and it goes on. */
+async function answerAll(entry: ApprovalEntry, waiting: readonly ApprovalWait[], answer: RuntimeLifecycleApprovalAnswer): Promise<void> {
+  for (const { workspaceId, questionId } of waiting) {
+    if (questionId !== null) await answerLifecycle(entry.projectId, workspaceId, questionId, answer);
+    else if (answer !== 'not-now') await approveScript(workspaceId, entry.hash, answer);
+  }
+}
+
+/** What an environment script runs, as the workspace that waits for it has it. */
+function ScriptCode({ entry }: { entry: ApprovalEntry }) {
+  const from = entry.waiting[0]?.workspaceId ?? entry.projectId;
+  const environment = useResultQuery(rpcClient.environment.get, { spaceId: from });
+  if (environment.state === 'failure') return <p role="alert" className="text-caption text-destructive">{rpcErrorMessage(environment.error, 'Read the script')}</p>;
+  if (environment.state !== 'success') return <p className="text-caption text-muted-foreground">Reading the script…</p>;
+  const execution = environment.value.executions.find(({ hash }) => hash === entry.hash);
+  if (!execution) return <p className="text-caption text-muted-foreground">It has changed since. The new version asks by itself.</p>;
+  return <Code>{execution.kind === 'ingress' ? execution.label : execution.content}</Code>;
+}
+
+/** One script: its code, and the approval. `named`: its line above names only some of it, so it says which script this is.
+ * Where several workspaces wait for it, it says who. */
+function EntryRow({ entry, held, now, named }: { entry: ApprovalEntry; held: HeldActions; now: number; named: boolean }) {
+  const name = names(useInboxSources());
+  const only = entry.waiting[0], several = new Set(entry.waiting.map(({ workspaceId }) => workspaceId)).size > 1;
   const file = entry.fileName ?? entry.label;
-  return <div className="flex min-w-0 flex-col gap-1.5 border-t border-border pt-2.5 first:border-t-0 first:pt-0" data-approval={entry.key}><Held rowKey={entry.key} held={held} now={now}>
-    <div className="flex min-w-0 items-start gap-2.5">
-      <KindMark icon={TerminalSquare} tone={badgeColors.amber} />
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="text-[12px] font-medium" style={{ color: `color-mix(in oklab, ${badgeColors.amber} 70%, var(--foreground))` }}>Lifecycle script{entry.phase ? ` · ${entry.phase}` : ''}</span>
-        <span className="flex min-w-0 items-baseline gap-1.5"><span className="truncate font-mono text-[12.5px] text-foreground">{file}</span><span className="shrink-0 font-mono text-[10.5px] text-muted-foreground" title="Content hash: one approval covers every place that declares it">#{entry.hash.replace(/^sha256:/u, '').slice(0, 7)}</span></span>
-        {entry.fileName ? <span className="text-[12px] text-muted-foreground">{entry.label}</span> : null}
-        <span className="inline-flex min-w-0 items-center gap-1 truncate text-[12px] text-muted-foreground" title={where}><GitBranch01 width={11} height={11} strokeWidth={1.75} className="shrink-0" /><span className="truncate">{where}</span></span>
-        <span className="inline-flex items-center gap-1 text-[12px] text-muted-foreground"><Clock width={11} height={11} strokeWidth={1.75} className="shrink-0" style={{ color: badgeColors.orange }} />
-          {entry.waiting.map(wait => `${name.workspace(wait.workspaceId)}’s agent waiting${waitedFor(wait.since, now) === null ? '' : ` ${waitedFor(wait.since, now)}`}`).join(' · ')}</span>
-      </div>
-    </div>
-    <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
-      <Button variant="ghost" size="compact" onClick={() => held.hold(entry.key, { label: 'Not now · asks again on the next run', about: file, run: () => answerAll(entry.projectId, [entry], 'not-now') })}>Not now</Button>
-      {only ? <Tooltip content={`Only ${name.workspace(only.workspaceId)}; the other workspaces keep asking`} side="top"><Button variant="secondary" size="compact" onClick={() => held.hold(entry.key, { label: `Approved for ${name.workspace(only.workspaceId)} only`, about: file, run: () => answerLifecycle(entry.projectId, only.workspaceId, only.questionId, 'workspace') })}>Only this workspace</Button></Tooltip> : null}
-      <Button variant="primary" size="compact" onClick={() => held.hold(entry.key, { label: `Approved for ${name.project(entry.projectId)}`, about: file, run: () => answerAll(entry.projectId, [entry], 'project') })}>Approve for the project</Button>
+  return <div className="flex min-w-0 flex-col gap-2" data-approval={entry.key}><Held rowKey={entry.key} held={held} now={now}>
+    {named ? <span className="font-mono text-[13px] font-medium text-foreground [overflow-wrap:anywhere]">{file}</span> : null}
+    <ScriptCode entry={entry} />
+    {several ? <span className="text-[12.5px] text-muted-foreground">{entry.waiting.map(wait => `${name.workspace(wait.workspaceId)}’s ${wait.questionId === null ? 'setup' : 'agent'}`).join(', ')} wait for it.</span> : null}
+    <div className="-mx-1 flex flex-wrap items-center gap-1.5">
+      <Button variant="primary" size="compact" onClick={() => held.hold(entry.key, { label: `Approved for ${name.project(entry.projectId)}`, about: file, run: () => answerAll(entry, entry.waiting, 'project') })}>Approve for the project</Button>
+      {only ? <Tooltip content={`Only ${name.workspace(only.workspaceId)}; the other workspaces keep asking`} side="top"><Button variant="secondary" size="compact" onClick={() => held.hold(entry.key, { label: `Approved for ${name.workspace(only.workspaceId)} only`, about: file, run: () => answerAll(entry, entry.waiting.filter(wait => wait.workspaceId === only.workspaceId), 'workspace') })}>Only this workspace</Button></Tooltip> : null}
+      {entry.waiting.some(wait => wait.questionId !== null) ? <Button variant="ghost" size="compact" onClick={() => held.hold(entry.key, { label: 'Not now · asks again on the next run', about: file, run: () => answerAll(entry, entry.waiting, 'not-now') })}>Not now</Button> : null}
     </div>
   </Held></div>;
 }
 
-/** One declaration place's approvals, one per content hash, with Approve all declared (after a confirmation) when it
- * holds more than one. */
-function ApprovalGroupCard({ group, held, now }: { group: ApprovalGroup; held: HeldActions; now: number }) {
-  const sources = useInboxSources();
+/** One declaration place's approvals, one per content hash with its code, with Approve all (after a
+ * confirmation) when it holds more than one. */
+export function ApprovalGroupCard({ group }: { group: ApprovalGroup }) {
+  const sources = useInboxSources(), held = useHeldActions();
+  const now = useNow(held, group.entries.map(entry => entry.key));
   const name = names(sources);
   const [confirming, setConfirming] = useState(false);
   const entries = group.entries.filter(entry => held.state(entry.key)?.kind !== 'sent');
   if (!entries.length) return null;
   const pending = entries.filter(entry => !held.cleared(entry.key));
-  const place = group.place.kind === 'base' ? `Declared on ${name.branch(group.projectId)}` : `Declared in ${name.workspace(group.place.workspaceId)}`;
   const approveAll = (): void => {
     setConfirming(false);
     // A card waiting on several of these is answered once, with the first of them.
     const answered = new Set<string>();
     for (const entry of pending) {
-      const waiting = entry.waiting.filter(wait => !answered.has(`${wait.workspaceId}:${wait.questionId}`));
-      for (const wait of waiting) answered.add(`${wait.workspaceId}:${wait.questionId}`);
-      held.hold(entry.key, { label: `Approved for ${name.project(group.projectId)}`, about: entry.fileName ?? entry.label, run: () => answerAll(group.projectId, [{ ...entry, waiting }], 'project') });
+      const waiting = entry.waiting.filter(wait => !answered.has(settles(entry, wait)));
+      for (const wait of waiting) answered.add(settles(entry, wait));
+      held.hold(entry.key, { label: `Approved for ${name.project(group.projectId)}`, about: entry.fileName ?? entry.label, run: () => answerAll(entry, waiting, 'project') });
     }
   };
-  return <ColumnCard tone={badgeColors.amber} id={group.key}>
-    <div className="flex min-w-0 items-center gap-2">
-      <span className="min-w-0 truncate text-[13px] font-medium text-foreground">{name.project(group.projectId)} · {place}</span>
-      <span className="shrink-0 text-[12px] text-muted-foreground">· {pending.length} pending</span>
-      <span className="h-px min-w-2 flex-1 bg-border" />
-      {pending.length > 1 ? <Button variant="secondary" size="compact" className="shrink-0 whitespace-nowrap" onClick={() => setConfirming(true)}>Approve all declared</Button> : null}
-    </div>
-    {entries.map(entry => <EntryRow key={entry.key} entry={entry} held={held} now={now} />)}
+  return <div data-column-card={group.key} className="flex min-w-0 flex-col gap-5">
+    {pending.length > 1 ? <Button variant="secondary" size="compact" className="self-start" onClick={() => setConfirming(true)}>Approve all {pending.length}…</Button> : null}
+    {entries.map(entry => <EntryRow key={entry.key} entry={entry} held={held} now={now} named={group.entries.length > 1} />)}
     <Dialog open={confirming} onOpenChange={setConfirming}><DialogContent>
       <DialogHeader><DialogTitle>Approve {pending.length} for {name.project(group.projectId)}?</DialogTitle><DialogDescription>Each runs, or opens, in every {name.project(group.projectId)} workspace that declares it, now and later, until its content changes. Agents waiting on them continue at once.</DialogDescription></DialogHeader>
       <ul className="flex flex-col divide-y divide-border">{pending.map(entry => <li key={entry.key} className="flex min-w-0 flex-col gap-0.5 py-2">
@@ -434,7 +421,7 @@ function ApprovalGroupCard({ group, held, now }: { group: ApprovalGroup; held: H
       </li>)}</ul>
       <DialogFooter><Button variant="secondary" onClick={() => setConfirming(false)}>Cancel</Button><Button variant="primary" onClick={approveAll}>Approve {pending.length} for {name.project(group.projectId)}</Button></DialogFooter>
     </DialogContent></Dialog>
-  </ColumnCard>;
+  </div>;
 }
 
 /** An open issue: listed, never counted. The chip names its project, or how many projects have it open; the line says
@@ -483,44 +470,24 @@ function IssueRow({ issue, held, now, onOpen }: { issue: IssueItem; held: HeldAc
   </Held></ColumnCard>;
 }
 
-/** The rows about no single workspace, less those already sent. `act` waits for the viewer and is counted: the account's
- * own and the approvals by where they are declared, the longest waiting first. `read` is listed and not counted: alerts
- * older than two days, the open issues, the notices. */
-export type AccountRowLists = {
-  act: { account: readonly AccountItem[]; groups: readonly ApprovalGroup[] };
-  read: { older: readonly AccountItem[]; issues: readonly IssueItem[]; notices: readonly PrincipalNotice[] };
-};
+/** What is only to know, less what was already dealt with: alerts older than two days, the open issues, the notices. */
+export interface AccountReadRows { older: readonly AccountItem[]; issues: readonly IssueItem[]; notices: readonly PrincipalNotice[] }
 
-/** The rows of `scope`; `elsewhere`: the keys of those a workspace's own row shows. */
-export function useAccountRows(scope: Scope, elsewhere: ReadonlySet<string>): AccountRowLists {
-  const sources = useInboxSources();
-  const held = useHeldActions();
+/** What is listed and not counted, in `scope`. */
+export function useReadRows(scope: Scope): AccountReadRows {
+  const sources = useInboxSources(), held = useHeldActions(), now = Date.now();
   const listed = (key: string): boolean => held.state(key)?.kind !== 'sent';
-  const account = accountItems(sources, scope, Date.now()).filter(item => listed(item.key) && !elsewhere.has(item.key));
-  const groups = approvalGroups(sources, scope).filter(group => group.entries.some(entry => listed(entry.key)))
-    .map(group => ({ group, since: group.entries.map(entrySince).filter(since => since !== null).sort()[0] ?? '' })).sort((left, right) => left.since.localeCompare(right.since)).map(({ group }) => group);
   return {
-    act: { account: account.filter(item => !item.stale), groups },
-    read: { older: account.filter(item => item.stale), issues: issueItems(sources, scope).filter(issue => listed(issue.key)), notices: noticeItems(sources, scope).filter(notice => listed(`notice:${notice.id}`)) },
+    older: accountItems(sources, scope, now).filter(item => item.stale && listed(item.key)),
+    issues: issueItems(sources, scope).filter(issue => listed(issue.key)), notices: noticeItems(sources, scope).filter(notice => listed(`notice:${notice.id}`)),
   };
 }
 
-/** The account's rows and the approvals that wait for the viewer. */
-export function ActRows({ rows: { account, groups }, onOpen }: { rows: AccountRowLists['act']; onOpen: OpenWorkspace }) {
-  const held = useHeldActions();
-  const now = useNow(held, [...account.map(item => item.key), ...groups.flatMap(group => group.entries.map(entry => entry.key))]);
-  if (!account.length && !groups.length) return null;
-  return <div className="flex flex-col gap-2" data-inbox-account="">
-    {account.map(item => <AccountRow key={item.key} item={item} held={held} now={now} onOpen={onOpen} />)}
-    {groups.map(group => <ApprovalGroupCard key={group.key} group={group} held={held} now={now} />)}
-  </div>;
-}
-
 /** What is listed and not counted, the notices last. */
-export function ReadRows({ rows: { older, issues, notices }, onOpen }: { rows: AccountRowLists['read']; onOpen: OpenWorkspace }) {
+export function ReadRows({ rows: { older, issues, notices }, onOpen }: { rows: AccountReadRows; onOpen: OpenWorkspace }) {
   const held = useHeldActions();
   const [olderOpen, setOlderOpen] = useState(false);
-  const now = useNow(held, [...older.map(item => item.key), ...issues.map(issue => issue.key), ...notices.map(notice => `notice:${notice.id}`)]);
+  const now = useNow(held, [...issues.map(issue => issue.key), ...notices.map(notice => `notice:${notice.id}`)]);
   if (!older.length && !issues.length && !notices.length) return null;
   return <div className="flex flex-col gap-2" data-inbox-read="">
     {older.length ? <button type="button" aria-expanded={olderOpen} onClick={() => setOlderOpen(open => !open)} data-older-alerts=""
@@ -529,7 +496,7 @@ export function ReadRows({ rows: { older, issues, notices }, onOpen }: { rows: A
       <span className="min-w-0 flex-1 truncate">Older alerts · {older.length} · over 2 days, not counted</span>
       <span aria-hidden>{olderOpen ? '−' : '+'}</span>
     </button> : null}
-    {olderOpen ? older.map(item => <AccountRow key={item.key} item={item} held={held} now={now} onOpen={onOpen} />) : null}
+    {olderOpen ? older.map(item => <AccountRow key={item.key} item={item} onOpen={onOpen} />) : null}
     {issues.map(issue => <IssueRow key={issue.key} issue={issue} held={held} now={now} onOpen={onOpen} />)}
     {notices.map(notice => <NoticeRow key={notice.id} notice={notice} held={held} now={now} />)}
   </div>;

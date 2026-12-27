@@ -203,7 +203,7 @@ it('opens the Guide section of an exhibit comment linked from the chat when the 
   const anchor: CommentAnchor = { document: { kind: 'guide', revision: 1 }, target: { kind: 'lines', exhibit: 'exhibit:store:v2:src/store.ts', side: 'head', start: 1, end: 1, blobId: null }, quote: 'new parse' };
   const turn: GitSpaceShellProps['turns'][number] = { ...verticalSliceFixture.turns[0]!, user: { id: 'turn-1-user', type: 'message', role: 'user', text: commentsMessage('See this', [{ id: 'cm-000000000001', anchor, note: 'Why here?' }]) } };
   await act(async () => root.render(<GitSpaceShell {...verticalSliceFixture} turns={[turn]} onSend={async () => undefined}
-    renderInspector={(_onClose, initialView, _resource, _openTerminal, guideSection) => <Inspector {...props} initialView={initialView === 'review' ? 'guide' : initialView} guideSection={guideSection} />} />));
+    renderInspector={(_onClose, initialView, _resource, _openTerminal, guideSection) => <Inspector {...props} initialView={initialView === 'review' ? 'guide' : typeof initialView === 'object' ? 'app' : initialView} guideSection={guideSection} />} />));
   await act(async () => container.querySelector<HTMLButtonElement>('[data-sent-comment="cm-000000000001"] button')!.click());
   expect(container.querySelector('[data-section="store:v2"] button[aria-expanded]')?.getAttribute('aria-expanded')).toBe('true');
   expect(container.querySelector('[data-section="store"] button[aria-expanded]')?.getAttribute('aria-expanded')).toBe('false');

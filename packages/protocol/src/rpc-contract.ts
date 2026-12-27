@@ -65,6 +65,7 @@ import {
   SpaceApiOidcTokenGrantCodec,
   SpaceApiViewCodec,
 } from './codemode-unit.js';
+import { WorkspaceDataViewCodec } from './workspace-data.js';
 import { CHATTER_KINDS, CHATTER_LEVELS, ChatterDigestCodec, ChatterFileActionCodec, ChatterHearingsCodec, ChatterPageCodec, ChatterPostCodec, ChatterProjectMuteLineCodec, ChatterTopicActionCodec, ChatterTopicCodec, ChatterTopicLineCodec, ChatterVolumeLineCodec, ChatterVolumesCodec, chatterErrors } from './chatter-contract.js';
 import {
   AppendJournalEntryInputCodec,
@@ -262,7 +263,7 @@ export const ProjectLifecycleViewCodec = wire.object({
   source: wire.nullable(wire.object({ release: wire.nullable(wire.string), branch: wire.nullable(wire.string), commit: wire.nullable(wire.string) })),
   revision: wire.number,
   /** The base branch on the origin (`head` null: absent there); null until first checked. */
-  remote: wire.nullable(wire.object({ head: wire.nullable(wire.string), checkedAt: wire.string, behind: wire.boolean })),
+  remote: wire.nullable(wire.object({ head: wire.nullable(wire.string), checkedAt: wire.string, behind: wire.boolean, copyFrom: wire.optional(wire.string), held: wire.optional(wire.literal(true)) })),
   /** The base branch against an origin that rewrites it; absent while nothing was recorded, and from older servers. */
   rewrite: wire.optional(BaseRewriteCodec),
   /** The project's repositories (`projectRepositories`); absent from older servers. */
@@ -3461,6 +3462,13 @@ export const undoStackChangeContract = gitspaceRpc
   .output(StackRestackCodec)
   .errors(stackChangeErrors)
   .mutation();
+/** The app a workspace opens with for everybody, by its name (`apps/<name>.html` of its drive); null for none. */
+export const openWorkspaceWithContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string, app: wire.nullable(wire.string) }))
+  .output(wire.object({ opensWith: wire.nullable(wire.string) }))
+  .errors({ WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
 /** What a workspace is called; its id and branch stay. */
 export const renameWorkspaceContract = gitspaceRpc
   .procedure()
@@ -3651,6 +3659,22 @@ export const takeBackWorkspaceNoteContract = gitspaceRpc
   .procedure()
   .input(noteInput)
   .output(WorkspaceNoteCodec)
+  .errors(noteErrors)
+  .mutation();
+/** The values a workspace keeps, with who wrote them and when, what each was before, and the newest writes. Membership
+ * in its project. */
+export const listWorkspaceDataContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string }))
+  .output(WorkspaceDataViewCodec)
+  .errors(noteErrors)
+  .query();
+/** Puts back what a value was before it last changed, by somebody who drives the workspace. Refused when it changed
+ * since `revision`, the one they saw. */
+export const putBackWorkspaceDataContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string, name: wire.string, revision: wire.integer({ min: 1 }) }))
+  .output(WorkspaceDataViewCodec)
   .errors(noteErrors)
   .mutation();
 /** What somebody says of a version they looked at: it may go as it is, or something has to change first. */
@@ -4021,6 +4045,15 @@ export const spaceApiTestContract = gitspaceRpc
   .output(SpaceApiDryRunResponseCodec)
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
   .query();
+
+/** A route called from an app of the workspace, as the person who has it open. It never messages the agent or moves the
+ * workspace. `from`: the workspace's values the answer was made from. */
+export const spaceApiCallContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ ...spaceApiTarget, app: wire.string, route: wire.string, method: wire.enum(['GET', 'POST']), body: wire.optional(CodemodeJsonCodec) }))
+  .output(wire.object({ status: wire.integer({ min: 100, max: 599 }), body: CodemodeJsonCodec, from: wire.array(wire.string) }))
+  .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
 
 /** Resets one Space API channel's state and cancels its armed timers. */
 export const spaceApiResetChannelContract = gitspaceRpc
@@ -5262,6 +5295,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     save: spaceApiSaveContract,
     disable: spaceApiDisableContract,
     test: spaceApiTestContract,
+    call: spaceApiCallContract,
     resetChannel: spaceApiResetChannelContract,
     mintOidcToken: spaceApiMintOidcTokenContract,
     rotateOidcKeys: spaceApiRotateOidcKeysContract,
@@ -5370,6 +5404,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     disbandStack: disbandStackContract,
     undoStackChange: undoStackChangeContract,
     rename: renameWorkspaceContract,
+    openWith: openWorkspaceWithContract,
     stackStatus: stackStatusContract,
     saves: { list: listWorkspaceSavesContract, read: readWorkspaceSavesContract },
     handle: {
@@ -5380,6 +5415,7 @@ export const gitspaceContract = gitspaceRpc.contract({
       list: listWorkspaceNotesContract, add: addWorkspaceNoteContract, edit: editWorkspaceNoteContract, delete: deleteWorkspaceNoteContract,
       reply: replyWorkspaceNoteContract, dismiss: dismissWorkspaceNoteContract, include: includeWorkspaceNoteContract, takeBack: takeBackWorkspaceNoteContract,
     },
+    data: { list: listWorkspaceDataContract, putBack: putBackWorkspaceDataContract },
     review: { list: listWorkspaceReviewsContract, get: getWorkspaceReviewContract, since: sinceWorkspaceReviewContract, owners: ownersWorkspaceReviewContract, ask: askWorkspaceReviewContract, mark: markWorkspaceReviewContract },
   },
   terminals: {

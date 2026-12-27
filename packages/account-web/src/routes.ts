@@ -3,13 +3,14 @@ import { SLACK_LINK_PARAM } from '@gitspace/protocol/slack';
 import { z } from 'zod';
 import { SHOW_PARAM, showParam } from './viewer/live-view.js';
 
-const PRODUCT_ROUTES = ['agent', 'board', 'projects', 'people', 'machines', 'browsers', 'usage', 'automations', 'monitoring', 'settings'] as const;
+const PRODUCT_ROUTES = ['agent', 'board', 'inbox', 'projects', 'people', 'machines', 'browsers', 'usage', 'automations', 'monitoring', 'settings'] as const;
 export type ProductRoute = (typeof PRODUCT_ROUTES)[number];
 export type AppView = Exclude<ProductRoute, 'settings'>;
 
 export const PRODUCT_ROUTE_LABELS: Record<ProductRoute, string> = {
   agent: 'Workspace',
   board: 'Board',
+  inbox: 'Inbox',
   projects: 'Projects',
   people: 'People',
   machines: 'Machines',
@@ -20,15 +21,15 @@ export const PRODUCT_ROUTE_LABELS: Record<ProductRoute, string> = {
   settings: 'Settings',
 };
 
-/** A page that leaves the workspace selection behind. The board keeps it: the workspace opens beside it. Settings
- * leaves it too; Back to work returns to the address it was opened from. */
-export function isGlobalView(route: ProductRoute): route is Exclude<ProductRoute, 'agent' | 'board'> {
-  return route !== 'agent' && route !== 'board';
+/** A page that leaves the workspace selection behind. Settings leaves it too; Back to work returns to the address it was opened from. */
+export function isGlobalView(route: ProductRoute): route is Exclude<ProductRoute, 'agent'> {
+  return route !== 'agent';
 }
 
 const PATH_BY_ROUTE: Record<ProductRoute, string> = {
   agent: '/',
   board: '/board',
+  inbox: '/inbox',
   projects: '/projects',
   machines: '/machines',
   people: '/people',
@@ -132,12 +133,14 @@ export const AUTOMATIONS_PROJECT_PARAM = SETTINGS_PROJECT_PARAM;
 export const AUTOMATIONS_RUN_PARAM = 'run';
 /** The person whose page the People page opens; absent, it lists everyone. */
 export const PEOPLE_PERSON_PARAM = 'person';
-/** How the board groups its columns: `state`, `phase` or `project`; absent, the board shows what waits for the viewer. */
+/** How the board groups its columns: `state`, `phase` or `project`; absent, as this browser grouped them last. */
 export const BOARD_GROUP_PARAM = 'group';
 /** The projects the board's Project filter picked, comma-separated; absent, this browser's last pick. */
 export const BOARD_PROJECTS_PARAM = 'projects';
-/** Written while the board had a graph (`graph`); it opens the columns, and the next address drops it. */
+/** Written while the board had a graph (`graph`); the next address drops it. */
 export const BOARD_VIEW_PARAM = 'show';
+/** The Inbox's open line. */
+export const INBOX_LINE_PARAM = 'line';
 
 function trimmedPath(pathname: string): string {
   return pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
@@ -211,6 +214,7 @@ export function setProductRoute(url: URL, route: ProductRoute): URL {
   if (route !== 'automations' && !staysInSettings) url.searchParams.delete(AUTOMATIONS_PROJECT_PARAM);
   if (route !== 'people') url.searchParams.delete(PEOPLE_PERSON_PARAM);
   if (route !== 'board') { url.searchParams.delete(BOARD_GROUP_PARAM); url.searchParams.delete(BOARD_PROJECTS_PARAM); url.searchParams.delete(BOARD_VIEW_PARAM); }
+  if (route !== 'inbox') url.searchParams.delete(INBOX_LINE_PARAM);
   if (isGlobalView(route)) {
     url.searchParams.delete('project');
     url.searchParams.delete('workspace');
@@ -468,14 +472,13 @@ export function withoutWorkspaceLink(url: URL): URL {
   return url;
 }
 
-/** The address of a project's agent view: one of its workspaces, or the project agent's when `workspaceId` is null; with
- * `route` `board`, beside the board. */
-export function inspectionUrl(projectId: string, workspaceId: string | null, route: 'agent' | 'board' = 'agent'): URL {
+/** The address of a project's agent view: one of its workspaces, or the project agent's when `workspaceId` is null; . */
+export function inspectionUrl(projectId: string, workspaceId: string | null): URL {
   const url = withoutWorkspaceLink(new URL(window.location.href));
   url.searchParams.set('project', projectId);
   if (workspaceId) url.searchParams.set('workspace', workspaceId);
   else url.searchParams.delete('workspace');
-  return setProductRoute(url, route);
+  return setProductRoute(url, 'agent');
 }
 
 /** Shows a project's agent view: one of its workspaces, or the project agent's when `workspaceId` is null. */
@@ -490,10 +493,9 @@ export function viewWindowUrl(projectId: string, spaceId: string, shown: Paramet
   return url;
 }
 
-/** The address of a note in a workspace: what it is on opens there, with the note and what was answered beside it. On the
- * board, the workspace opens beside it. */
+/** The address of a note in a workspace: what it is on opens there, with the note and what was answered beside it. */
 export function workspaceNoteUrl(projectId: string, spaceId: string, noteId: string): URL {
-  const url = inspectionUrl(projectId, spaceId === projectId ? null : spaceId, productRouteFromLocation(window.location) === 'board' ? 'board' : 'agent');
+  const url = inspectionUrl(projectId, spaceId === projectId ? null : spaceId);
   url.searchParams.set('note', noteId);
   return url;
 }

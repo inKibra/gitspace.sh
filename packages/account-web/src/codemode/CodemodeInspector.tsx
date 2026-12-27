@@ -134,6 +134,8 @@ function computeSimpleDiff(before: string, after: string): Array<{ kind: 'same' 
 export interface CodemodeInspectorProps {
   code: string;
   allow: CodemodeAllow;
+  /** The workspace whose values it uses, by name; absent for a workspace's own Space API. */
+  workspace?: string | undefined;
   maxModelCalls: number;
   timeoutMs: number;
   explanation?: CodemodeExplanation | null;
@@ -153,6 +155,7 @@ export interface CodemodeInspectorProps {
 export function CodemodeInspector({
   code,
   allow,
+  workspace,
   maxModelCalls,
   timeoutMs,
   explanation,
@@ -190,11 +193,16 @@ export function CodemodeInspector({
     { label: `models: ${allow.models}`, color: allow.models === 'none' ? 'gray' : 'purple' },
     { label: `github: ${allow.github}`, color: allow.github === 'none' ? 'gray' : 'blue' },
     ...(allow.board === 'read' ? [{ label: 'board: read', color: 'blue' as const }] : []),
+    ...(allow.gitspace?.machines === 'read' ? [{ label: 'Reads machines, the team’s and yours', color: 'blue' as const }] : []),
     { label: `workspaces: ${allow.workspaces}`, color: allow.workspaces === 'none' ? 'gray' : 'green' },
     { label: `artifacts: ${allow.artifacts}`, color: allow.artifacts === 'none' ? 'gray' : 'blue' },
     ...(allow.webSearch ? [{ label: 'webSearch', color: 'blue' as const }] : []),
-    ...(allow.webFetch ? [{ label: 'webFetch', color: 'blue' as const }] : []),
+    ...(allow.webFetch ? allow.webFetchHosts?.map((host) => ({ label: `Reaches ${host}`, color: 'blue' as const })) ?? [{ label: 'Reaches any public address', color: 'amber' as const }] : []),
     ...(allow.generateImage ? [{ label: 'generateImage', color: 'purple' as const }] : []),
+    // A badge doesn't wrap, so each host and each value has its own: none is cut off where the card is narrow.
+    ...([['Writes', allow.data?.write], ['Reads', allow.data?.read]] as const).flatMap(([verb, names]) =>
+      (names ?? []).map((name) => ({ label: `${verb} ${name}${workspace === undefined ? '' : ` in ${workspace}`}`, color: verb === 'Writes' ? 'green' as const : 'blue' as const }))),
+    ...Object.entries(allow.data?.show ?? {}).map(([route, names]) => ({ label: `${route} shows ${names.join(', ')}`, color: 'blue' as const })),
     { label: `max ${maxModelCalls} model calls`, color: 'gray' },
     { label: `timeout ${Math.round(timeoutMs / 1000)}s`, color: 'gray' },
   ];
@@ -288,7 +296,7 @@ export function CodemodeInspector({
         </ol>
       </section> : null}
 
-      <section className={`${shape.container} flex min-w-0 flex-col gap-2 border border-border bg-surface-1 p-3 ${explanation?.pseudocode.length ? '' : 'lg:col-span-2'}`}>
+      {code !== '' || diffRows ? <section className={`${shape.container} flex min-w-0 flex-col gap-2 border border-border bg-surface-1 p-3 ${explanation?.pseudocode.length ? '' : 'lg:col-span-2'}`}>
         <div className="flex items-center justify-between gap-2">
           <strong className="text-caption font-semibold uppercase tracking-wide text-muted-foreground">Isolate script</strong>
           {diffRows ? <div className="flex items-center gap-1">
@@ -306,7 +314,7 @@ export function CodemodeInspector({
             <span className="min-w-0 whitespace-pre">{line}</span>
           </div>)}
         </pre>}
-      </section>
+      </section> : null}
     </div>
 
     {channels.length > 0 ? <section className={`${shape.container} flex flex-col gap-2 border border-border bg-surface-1 p-3`}>

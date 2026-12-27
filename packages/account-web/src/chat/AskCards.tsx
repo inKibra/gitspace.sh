@@ -11,7 +11,7 @@ import { MessageBlockDocument } from '../blocks/BlockDocument.js';
 import { CommentMessage } from '../comments/CommentLayer.js';
 import { GitSpaceMarkdown } from '../GitSpaceMarkdown.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
-import { BoardBesideContext } from '../board/beside.js';
+import { LinePartContext } from '../inbox/line-part.js';
 import { LifecycleApprovalCard } from '../LifecycleApprovalCard.js';
 import { WorkspaceNotes } from '../notes-context.js';
 import { CLOSED_REASON, QuestionCardsContext } from '../QuestionCards.js';
@@ -189,7 +189,7 @@ function AskCard({ item, onAnswer, plainPrompt = false, state, onStateChange }: 
     if (onStateChange) onStateChange(patch);
     else setLocal((previous) => ({ ...previous, ...patch }));
   };
-  const besideBoard = useContext(BoardBesideContext) !== null;
+  const inLine = useContext(LinePartContext) !== null;
   const { questionId } = item;
   const question = questionId === undefined ? undefined : cards?.questions.find((entry) => entry.id === questionId);
   // The picks being made give way to the staged answer whenever it changes: staged, replaced (here or in another tab),
@@ -248,9 +248,9 @@ function AskCard({ item, onAnswer, plainPrompt = false, state, onStateChange }: 
   return <div className={`flex min-w-0 flex-col gap-3 ${submitting ? 'pointer-events-none opacity-60' : ''}`} aria-busy={submitting || undefined} data-ask-staged={staged ? '' : undefined}>
     <AskOrigin item={item} waiting answerers={answerers} answeredBy={undefined} ended="pending" />
     <div inert={answerers !== null} className={answerers === null ? 'contents' : 'opacity-60'}>
-    {/* Beside the board J and K go from one workspace to the next, so a question leaves them the keyboard. */}
+    {/* In a line of the Inbox a question doesn't take the keyboard: the composer is under it. */}
     <AskUserQuestions
-      focusFreeText={!besideBoard}
+      focusFreeText={!inLine}
       questions={item.questions.map((question) => ({
         id: question.id,
         title: question.prompt,

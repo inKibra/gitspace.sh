@@ -5,8 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { NeedsYouItem } from '@gitspace/protocol/rpc-contract';
 import { SIGN_IN_API_PATH, SignInPageRequestSchema, type SignInPageRequest } from '@gitspace/protocol-runtime/sign-in';
 import { InboxSourcesContext } from './inbox/data.js';
-import type { InboxSources } from './inbox/model.js';
-import { needsYou } from './inbox/model.js';
+import type { AccountItem, InboxSources } from './inbox/model.js';
+import { AccountRow } from './inbox/rows.js';
 import { SignInCards } from './SignInCards.js';
 
 // The card's signed fetch, answered by each test.
@@ -248,9 +248,6 @@ it('shows what an approved script asks the viewer in this workspace over the com
     const sources: InboxSources = { rows: [], directory: null, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: 'maya', managesStorage: false, waits: null, reviews: [], needsYou: { items: [prompt({}), prompt({ workspaceId: 'ovens' }), prompt({ expiresAt: new Date(Date.now() - 1_000).toISOString() })], notices: [], settings: [], unread: [] }, sponsors: new Map() };
     await act(async () => root.render(<InboxSourcesContext.Provider value={sources}><SignInCards workspaceId="menu" terminal={terminal} /></InboxSourcesContext.Provider>));
   };
-  // Needs you lists both workspaces, also the one the viewer put off.
-  const rows: InboxSources = { rows: [], directory: null, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: 'maya', managesStorage: false, waits: { requests: [], later: [{ workspaceId: 'menu', until: null, since: null, at: new Date().toISOString() }] }, reviews: [], needsYou: { items: [prompt({}), prompt({ workspaceId: 'ovens' })], notices: [], settings: [], unread: [] }, sponsors: new Map() };
-  expect(needsYou(rows, () => false, Date.now())).toEqual(new Set(['menu', 'ovens']));
   await render('main');
   expect(text()).toBe('');
   await render(null);
@@ -259,4 +256,27 @@ it('shows what an approved script asks the viewer in this workspace over the com
   const opened = vi.spyOn(window, 'open').mockReturnValue(null);
   await click('Answer');
   expect(opened.mock.calls).toEqual([['https://riverbend.example/secure-input/made-up/prompt', '_blank', 'noopener']]);
+});
+
+it('in a line of the Inbox a sign-in is its card, answered there, and a script’s question its field', async () => {
+  const signIn: SignIn = { person: { principalId: 'maya', name: 'Maya' }, workspaceId: 'menu', workspace: 'Menu', machine: 'Studio', conversationId: 'main', terminal: null, expiresAt: new Date(Date.now() + 600_000).toISOString(), signsIn: true, ask };
+  const at = new Date().toISOString(), row = { projectId: 'storefront', since: at, updatedAt: at, count: 1 };
+  const sources: InboxSources = { rows: [], directory: null, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: 'maya', managesStorage: false, waits: null, reviews: [], needsYou: { items: [], notices: [], settings: [], unread: [] }, sponsors: new Map() };
+  const line = (item: AccountItem) => act(async () => root.render(<InboxSourcesContext.Provider value={sources}><AccountRow key={item.key} item={item} onOpen={() => {}} /></InboxSourcesContext.Provider>));
+  await line({ key: 'a', kind: 'sign-in', projectId: 'storefront', stale: false, item: { ...row, id: 'a', kind: 'sign-in', signIn } });
+  expect(container.querySelector('[data-sign-in-site]')?.textContent).toBe('dash.cloudflare.example');
+  reply = { status: 200, body: { status: 'ok', value: { outcome: 'declined' } } };
+  await click('Not now');
+  await heard(() => text() === 'Not signed in.');
+  expect(requests).toEqual([{ op: 'decline', id }]);
+  const asked: unknown[] = [];
+  api.handle = async (_input, init) => {
+    asked.push(JSON.parse(String(init?.body)));
+    return Response.json({ status: 'ok', value: { state: 'open', script: 'aws-login', n: 1, workspace: 'Menu', machine: 'Studio', expiresAt: signIn.expiresAt, passkey: false, prompt: { name: 'AWS_CODE', label: 'The code from your phone', kind: 'code', answeredBy: 'holder' }, link: null, unlocks: ['AWS'] } });
+  };
+  const scriptPrompt = { runId: 'run', step: 0, script: 'aws-login', n: 1, prompt: 'AWS_CODE', label: 'The code from your phone', kind: 'code' as const, workspaceId: 'menu', workspace: 'Menu', url: 'https://riverbend.example/secure-input/made-up/prompt', expiresAt: signIn.expiresAt };
+  await line({ key: 'b', kind: 'script-prompt', projectId: 'storefront', stale: false, item: { ...row, id: 'b', kind: 'script-prompt', scriptPrompt } });
+  await heard(() => container.querySelector('input[type=password]') !== null);
+  expect(asked[0]).toEqual({ op: 'promptView', id: 'made-up' });
+  expect(text()).toContain('Then AWS is unlocked for commands in your turns');
 });

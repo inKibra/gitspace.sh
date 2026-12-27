@@ -64,6 +64,15 @@ export async function publicFetch(input: RequestInfo | URL, init?: RequestInit):
   return fetch(request);
 }
 
+/** `publicFetch` that reaches only `hosts`, by exact name, on every hop. */
+export function publicFetchFrom(hosts: readonly string[]): typeof publicFetch {
+  return async (input, init) => {
+    const { hostname } = new URL(input instanceof Request ? input.url : input);
+    if (!hosts.includes(hostname)) throw new Error(`${hostname} is not one of the addresses this script was approved for (${hosts.join(', ')})`);
+    return publicFetch(input, init);
+  };
+}
+
 export interface PublicFile {
   /** The bytes as they arrive. The stream errors past `maxBytes`, when it ends empty, and (with `sha256`) when it ends
    * with another digest, so a writer reading it to the end never finishes such a file. */

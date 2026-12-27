@@ -13,7 +13,7 @@ import { useMachineRefusals } from '../machine-refusals.js';
 import { useMediaPin, useResourceFile } from '../resource-files.js';
 import { ResourceNavigation } from '../ResourceNavigation.js';
 import { ServiceShareControls } from '../ServiceShareControls.js';
-import { SealedPage } from '../viewer/PageStage.js';
+import { SealedPage } from '../viewer/SealedPage.js';
 import { usePlacedHere } from '../viewer/small-marks.js';
 
 type HtmlFrameProps = z.output<typeof gitspaceUiCatalog.components.HtmlFrame.props>;
@@ -91,14 +91,14 @@ export function HtmlFrameView({ src, title, caption, height }: HtmlFrameProps): 
             <Maximize01 width={14} height={14} />
           </Button>
         </figcaption>
-        <div className="w-full overflow-hidden bg-background" style={{ height: height ?? 420 }}>{page}</div>
+        <div className="relative w-full overflow-hidden bg-background" style={{ height: height ?? 420 }}>{page}</div>
         {caption ? <div className="border-t border-border bg-surface-2/50 px-3.5 py-1.5 text-caption text-muted-foreground">{caption}</div> : null}
       </figure>
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent size="lg" className="flex h-[calc(100dvh-2rem)] !max-w-[calc(100vw-2rem)] flex-col gap-3 overflow-hidden p-4">
           <DialogTitle className="pr-10">{title}</DialogTitle>
-          <LightboxComments><div className="min-h-0 flex-1 overflow-hidden bg-background">{open ? page : null}</div></LightboxComments>
+          <LightboxComments><div className="relative min-h-0 flex-1 overflow-hidden bg-background">{open ? page : null}</div></LightboxComments>
         </DialogContent>
       </Dialog>
     </>

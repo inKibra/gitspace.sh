@@ -3,7 +3,7 @@ import { ed25519, x25519 } from '@noble/curves/ed25519.js';
 import { createHash } from 'node:crypto';
 import {
   CONTROL_SOCKET_PROTOCOL, artifactObjectKey, createCredentialAccessRequest, createDeviceBinding, createRelayAuthorization, createSignedControlRequest, credentialProtocolBase64,
-  deviceGrantRecordSchema, signCredentialAuthorityGrant, signDeviceInvite, signRpcRequest, type ControlOperation,
+  deviceGrantRecordSchema, signCredentialAuthorityGrant, signDeviceInvite, signRpcRequest, type ControlOperation, type DeviceCapability,
 } from '@gitspace/protocol';
 import { executionHash, type LifecycleMutation } from '@gitspace/protocol-environment';
 import { RuntimeAttachInputSchema, RuntimeToolDispatchSchema } from '@gitspace/protocol-runtime';
@@ -86,10 +86,11 @@ async function attach(machine: Machine, projectId: string, workspaceId: string, 
   return { projectId, workspaceId, machineId: machine, attachmentId: attachment.attachmentId, generation: attachment.generation };
 }
 
-/** A signed-in browser of `principalId` (null: Maya, the Owner); `post` signs a request with its key. */
-async function browser(label: string, principalId: string | null, accountRole: 'admin' | 'member' = 'member') {
+/** A signed-in browser of `principalId` (null: Maya, the Owner); `post` signs a request with its key. `more`: what it may
+ * do beyond reading and writing. */
+async function browser(label: string, principalId: string | null, accountRole: 'admin' | 'member' = 'member', more: readonly DeviceCapability[] = []) {
   const key = crypto.getRandomValues(new Uint8Array(32)), deviceId = crypto.randomUUID();
-  const invite = signDeviceInvite({ version: 1, userId: env.ACCOUNT_ID, inviteId: crypto.randomUUID(), kind: 'browser', label: null, scope: { kind: 'user' }, capabilities: ['rpc.read', 'rpc.write'], canDelegate: false, issuedAt: Date.now(), expiresAt: Date.now() + 60_000, grantTtlMs: null, enrollUrl: 'https://auth.test' }, tenantRootPrivateKey);
+  const invite = signDeviceInvite({ version: 1, userId: env.ACCOUNT_ID, inviteId: crypto.randomUUID(), kind: 'browser', label: null, scope: { kind: 'user' }, capabilities: ['rpc.read', 'rpc.write', ...more], canDelegate: false, issuedAt: Date.now(), expiresAt: Date.now() + 60_000, grantTtlMs: null, enrollUrl: 'https://auth.test' }, tenantRootPrivateKey);
   const binding = createDeviceBinding({ inviteId: invite.invite.inviteId, deviceId, signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(key)), label, boundAt: Date.now(), signingPrivateKey: key });
   const enrolled = await vault().enrollDevice({ invite, binding });
   if (enrolled.status !== 'ok') throw new Error(enrolled.error.message);
@@ -607,6 +608,48 @@ describe('services', () => {
     const reached = await mayaBrowser.post(`/api/spaces/${TILL}/api/bake`, {});
     expect(reached).not.toMatchObject({ code: 'SPACE_NOT_FOUND' });
     expect(await minaBrowser.post(`/api/spaces/${TIMERS}/api/bake`, {})).toEqual(reached);
+  });
+
+  it('a route wakes the agent, or moves the phase, only for a caller who may do that themselves', async () => {
+    const minaBrowser = await browser('mina-browser', 'p-mina', 'member', ['session.prompt']), id = { projectId: OVEN, workspaceId: TIMERS };
+    const code = `export async function onRequest({ route }) {
+      return { response: { status: 'ok' }, action: route === '/move' ? { kind: 'setPhase', phase: 'review' } : { kind: 'messageWorkspace', instruction: 'Check the timers' } };
+    }`;
+    await space(TIMERS).spaceApiSaveDirect(id, { approvedBy: env.ACCOUNT_ID, draft: { code, description: 'Bakes', routes: ['/bake', '/move'], allow: { models: 'none', workspaces: 'manage-phase-and-wake' } } });
+    const woken: string[] = [];
+    await runInDurableObject(space(TIMERS), (instance) => {
+      Object.defineProperty(instance, 'submitPrompt', { value: async ({ text }: { text: string }) => { woken.push(text); return { accepted: true, cursor: 1, conversationId: 'main' }; } });
+      Object.defineProperty(instance, 'setWorkspacePhase', { value: async (_identity: unknown, phase: string) => { woken.push(phase); } });
+    });
+    /** What the call came to, as the API's own list of calls says it. */
+    const call = async (route: string, as = minaBrowser): Promise<string> => {
+      expect(await as.post(`/api/spaces/${TIMERS}/api${route}`, {})).toMatchObject({ http: 200 });
+      const [receipt] = await space(TIMERS).spaceApiReceipts(id, 1);
+      return receipt?.summary ?? '';
+    };
+    expect(await call('/bake')).toContain('is free: claim it to prompt');
+    await index().claimHandle({ workspaceId: TIMERS, principalId: 'p-ana', via: 'claim' });
+    expect(await call('/bake')).toContain('ask for the handle');
+    expect(await call('/move')).toContain('ask for the handle');
+    expect(woken).toEqual([]);
+    await index().releaseHandle({ workspaceId: TIMERS, principalId: 'p-ana' });
+    await index().claimHandle({ workspaceId: TIMERS, principalId: 'p-mina', via: 'claim' });
+    expect(await call('/bake', await browser('mina-reader', 'p-mina'))).toContain('sends no messages');
+    expect(woken).toEqual([]);
+    expect(await call('/bake')).toBe('HTTP 200 /bake');
+    expect(woken).toEqual([expect.stringContaining('Check the timers')]);
+    // A Contributor runs the script, which may not move the workspace into Review for them; who only looks runs none.
+    await role('p-mina', 'contributor');
+    expect(await call('/move')).toContain("can't");
+    await role('p-mina', 'viewer');
+    expect(await minaBrowser.post(`/api/spaces/${TIMERS}/api/move`, {})).toMatchObject({ http: 403 });
+    expect(woken).toHaveLength(1);
+    // A service the team let in with a token is no person, and does what was approved.
+    const { token } = await space(TIMERS).spaceApiMintOidcToken(id, { issuer: 'https://auth.test', subject: 'till' });
+    const answer = await worker.fetch(new Request(`https://auth.test/api/spaces/${TIMERS}/api/move?channel=till`, { method: 'POST', headers: { authorization: `Bearer ${token}` } }), env);
+    expect(answer.status).toBe(200);
+    await answer.text();
+    expect(woken.at(-1)).toBe('review');
   });
 
   it('someone approves and reaches only the services of their projects, running or offline', async () => {

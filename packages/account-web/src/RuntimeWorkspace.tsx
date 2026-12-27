@@ -24,6 +24,7 @@ import { CommentLayerProvider } from './comments/CommentLayer.js';
 import { CommentsDocumentSchema, type CommentAnchor } from '@gitspace/protocol-runtime/comments';
 import { artifactUploadRpcClient } from './artifact-upload-rpc.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
+import { refusedProject } from './rpc-refusal.js';
 import { runtimeScope, runtimeTurns } from './runtime-shell-adapter.js';
 import { workspaceMachines, workspaceMachinesSummary, workspaceStatus } from './workspace-status.js';
 import { installManaged, launchTargets } from './release.js';
@@ -35,6 +36,9 @@ import { useTakeFree } from './take-free.js';
 import { HandleRequestsMenu, HandleStrip } from './handle-requests.js';
 import { HeldBy, LiveNotesProvider, NoteBar, NotesStrip } from './notes.js';
 import { ReviewStrip } from './ReviewStrip.js';
+import { InspectorWaitsProvider } from './inspector/InspectorWaits.js';
+import { MiniMap } from './inspector/MiniMap.js';
+import type { InspectorSection } from './inspector/mini-map.js';
 import type { ViewRequest } from './viewer/live-view.js';
 import type { WorkspaceTerminalMachine } from './WorkspaceTerminals.js';
 import type { RuntimeSessionCommand, SessionControlView } from '@gitspace/protocol-runtime/session-controls';
@@ -47,7 +51,6 @@ import { useLiveChanges } from './live-notices.js';
 import { useEventRefresh, useProjectChanges } from './SynchronizationProvider.js';
 import { RepositoryAccessCard, useRepositoryBridgeToasts } from './GitHubAccess.js';
 import { useToasts } from './toasts.js';
-import { TookMessageContext } from './board/waits-context.js';
 import { operationActive, OperationStatusLine } from './OperationProgress.js';
 import { copyProjectInAndAttach, startProjectGitHubInstall, updateProjectBase } from './project-origin.js';
 import { useKeptWords } from './useKeptWords.js';
@@ -69,7 +72,7 @@ export interface RuntimeInspectorContext {
   /** Adds `text` to the end of the chat composer's draft for you to finish and send; absent until the draft is loaded. */
   onCompose?: (text: string) => void;
   onSetRelations?: GitSpaceShellProps['onSetWorkspaceRelations'];
-  initialView?: 'environment' | 'browser' | 'goal' | 'review';
+  initialView?: InspectorSection;
   resourceRequest?: ViewRequest;
   /** Open the Review Guide at the section of this guide entity (a block or a comment in the chat asked to). */
   guideSection?: { entity: string; serial: number };
@@ -118,8 +121,9 @@ export function RuntimeWorkspace(props: RuntimeWorkspaceProps) {
   const viewInput = { projectId, workspaceId: workspaceId === projectId ? null : workspaceId };
   const readKey = JSON.stringify([projectId, workspaceId]);
   const inspection = useResultQuery(rpcClient.inspector.view, viewInput);
-  // The project has no such workspace (a link naming the wrong project, or a deleted workspace): nothing else is read.
-  const missing = inspection.state === 'failure' && (rpcErrors.workspaceNotFound.is(inspection.error) || rpcErrors.projectNotFound.is(inspection.error));
+  // The project has no such workspace (a link naming the wrong project, or a deleted workspace), or the person is not in
+  // it: nothing else is read.
+  const missing = inspection.state === 'failure' && (rpcErrors.workspaceNotFound.is(inspection.error) || rpcErrors.projectNotFound.is(inspection.error) || refusedProject(inspection.error));
   useEffect(() => { if (missing) forgetFirstPaintGroup(group); }, [missing, group]);
   const runtime = useWorkspaceRuntime(projectId, workspaceId, !missing, saved.runtime);
   const inspectionValue = useSavedCopy(saved.inspection, useRetainedQueryValue(inspection, readKey));
@@ -169,28 +173,24 @@ export function RuntimeWorkspace(props: RuntimeWorkspaceProps) {
   };
   return <>
     {props.creation}
-    {runtime.snapshot && inspectionValue ? <RuntimeWorkspaceShell {...props} snapshot={runtime.snapshot} inspection={inspectionValue} connected={runtime.connected} reads={reads} refreshInspection={async () => { await inspection.refetch(); }} /> : <EmptyState icon={<ThinkingIndicator />} title="Loading workspace…" description="Reading the cloud conversation and workspace state." />}
+    {runtime.snapshot && inspectionValue ? <RuntimeWorkspaceShell {...props} snapshot={runtime.snapshot} inspection={inspectionValue} inspectionSaved={inspection.state !== 'success'} connected={runtime.connected} reads={reads} refreshInspection={async () => { await inspection.refetch(); }} /> : <EmptyState icon={<ThinkingIndicator />} title="Loading workspace…" description="Reading the cloud conversation and workspace state." />}
   </>;
 }
 
 /** The production shell, fed by accepted runtime snapshots (or this browser's saved copy until one arrives), the
  * workspace's reads, and the existing typed RPC client. */
-export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, refreshInspection, ...props }: RuntimeWorkspaceProps & { snapshot: RuntimeSnapshot; inspection: InspectorView; connected: boolean; reads: WorkspaceReads; refreshInspection(): Promise<void> }) {
+export function RuntimeWorkspaceShell({ snapshot, inspection, inspectionSaved = false, connected, reads, refreshInspection, ...props }: RuntimeWorkspaceProps & { snapshot: RuntimeSnapshot; inspection: InspectorView; /** `inspection` is still this browser's saved copy. */ inspectionSaved?: boolean; connected: boolean; reads: WorkspaceReads; refreshInspection(): Promise<void> }) {
   const conversation = snapshot.conversations.find(item => item.parentId === null);
   const conversationId = conversation?.id;
   // A failed model request leaves an empty reply of its own, and a new prompt is a message: a later failure has a new one.
   const failureId = conversation?.messages.findLast(message => message.role === 'user' || message.role === 'assistant')?.id;
   const session = useCloudSessionControls(snapshot, conversationId);
   const value = session.result?.control;
-  const tookMessage = useContext(TookMessageContext);
   const { take, free } = useTakeFree(snapshot.workspaceId);
   const run: typeof session.run = async (...sent) => {
     const [{ type }] = sent, starts = type === 'prompt' || type === 'resume' || type === 'continue';
     if (starts) await take?.();
-    const result = await session.run(...sent);
-    // What sets the agent going again: the Board opens the next workspace that waits.
-    if (starts) tookMessage(snapshot.workspaceId);
-    return result;
+    return session.run(...sent);
   };
   const inference = useInference();
   const deployment = useResultQuery(rpcClient.deployment.status, {}, { enabled: inspection.project.role === 'gitspace-source' });
@@ -333,8 +333,7 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
       await take?.();
       const response = await rpcClient.runtime.answer({ ...identity, questionId, answer });
       if (response.status === 'error') throw response.error;
-      tookMessage(identity.workspaceId);
-    } }), [snapshot.questions, sessionCommand, identity, tookMessage, take]);
+    } }), [snapshot.questions, sessionCommand, identity, take]);
   const servicesBridge = useMemo<WorkspaceServicesBridge>(() => {
     type ListedMachine = Extract<RuntimeServiceResult, { op: 'list' }>['machines'][number];
     const flatten = (machines: readonly ListedMachine[]): WorkspaceServiceRecord[] =>
@@ -418,6 +417,7 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
     <RequirementAcceptance.Provider value={acceptRequirement}>
     <Writing.Provider value={written}>
     <SpeechProvider projectId={identity.projectId} workspaceId={identity.workspaceId}>
+    <InspectorWaitsProvider place={{ projectId: identity.projectId, workspaceId: identity.workspaceId, phase: scope.workspace.phase }} overview={inspection.overview} archived={scope.workspace.closedAt !== null}>
     {/* No onSend, so a closed composer, until the draft binding exists: text typed before it would be replaced by the workspace draft. A session command in flight only holds the send (sendPending); the box stays editable. */}
     <GitSpaceShell project={{ id: inspection.project.id, name: inspection.project.name, repository: inspection.project.repositoryReference ?? '', connected }} {...scope} mainAgent={{ id: value?.sessionId ?? conversationId ?? 'root', title: conversation?.title ?? 'Workspace agent', state: conversation?.status === 'running' ? 'running' : conversation?.status === 'waiting' ? 'permission-needed' : 'waiting', model: value?.model ?? '', controlsAvailable: true, recovering: !value, failed: conversation?.status === 'failed', errorMessage: conversation?.error ?? null, failureId, retry: conversation?.retry ?? null }} turns={turns} transcript={conversationId ? transcript : undefined} history={conversationId ? { loading: transcript.initialLoading, saved: transcript.saved, error: transcript.error, onRetry: transcript.refresh } : undefined} transport={[]} artifacts={[]} sessionControls={controls} skills={reads.skills} providers={effectiveProviders} draft={draft} sendPending={session.pending} onSend={value && draft ? async (text, streamingBehavior, draft, decisions, comments, answers, notes) => { await run({ type: 'prompt', text, streamingBehavior, draftRevision: draft?.draftRevision, draftText: draft?.text, decisions: decisions?.length ? decisions : undefined, comments: comments?.length ? [...comments] : undefined, answers: answers?.length ? [...answers] : undefined, notes: notes?.length ? [...notes] : undefined }); } : undefined}
       onRetryAgent={async () => { await run({ type: 'resume' }); }} onContinueAgent={async () => { await run({ type: 'continue' }); }} onOpenSettings={props.onOpenSettings} onSelectProject={props.onSelectProject} onSelectWorkspace={props.onSelectWorkspace}
@@ -455,13 +455,15 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
         stop: async (machineId, name) => { const result = await rpcClient.terminals.stop({ spaceId, machineId, name }); if (result.status === 'error') throw result.error; },
       }}
       renderInspector={(onClose, initialView, resourceRequest, openTerminal, guideSection, driveFocus, outsideTranscript) => props.renderInspector({ snapshot, conversationId, sessionId: value?.sessionId ?? conversationId ?? null, controls: value, providers: reads.providers.value, turns, scope: scope.workspace, workspaces: scope.workspaces, onClose, onAskAgent: ask, onCompose: draft ? text => { const current = draft.snapshot ? draft.snapshot().text : draft.text; draft.onChange(/\S$/u.test(current) ? `${current} ${text}` : `${current}${text}`); } : undefined, onSetRelations: relationsEditable ? setRelations : undefined, initialView, resourceRequest, guideSection, driveFocus, outsideTranscript, onOpenTerminal: (machineId, name) => { selectTerminalMachine(machineId); openTerminal(name); } })}
+      renderClosedInspector={(shown, onOpen) => <MiniMap key={identity.workspaceId} shown={shown} snapshot={snapshot} files={inspection.artifacts} live={!inspectionSaved} generation={scope.workspace.generation} onOutdated={refreshInspection} onOpen={onOpen} />}
       chatter={<LiveChatter projectId={inspection.project.id} projectName={inspection.project.name} workspaceId={identity.workspaceId} workspaces={scope.workspaces.filter(workspace => workspace.closedAt === null).map(({ id, name }) => ({ id, name }))} onOpenWorkspace={props.onSelectWorkspace} />}
-      handle={<HandleRequestsMenu projectId={inspection.project.id} projectName={inspection.project.name} workspaceId={identity.workspaceId} workspaceName={scope.workspace.name} />}
+      handle={<HandleRequestsMenu projectId={inspection.project.id} projectName={inspection.project.name} workspaceId={identity.workspaceId} workspaceName={scope.workspace.name} phase={scope.workspace.closedAt === null ? scope.workspace.phase : null} />}
       strip={<><HandleStrip workspaceId={identity.workspaceId} workspaceName={scope.workspace.name} />{scope.workspace.closedAt === null ? <ReviewStrip projectId={identity.projectId} workspaceId={identity.workspaceId} phase={scope.workspace.phase} /> : null}</>}
       notes={<NotesStrip workspaceId={identity.workspaceId} />}
       noteBar={writing ? <NoteBar workspaceId={identity.workspaceId} workspaceName={scope.workspace.name} /> : undefined}
       heldBy={<HeldBy workspaceId={identity.workspaceId} workspaceName={scope.workspace.name} />}
     />
+    </InspectorWaitsProvider>
     </SpeechProvider>
     </Writing.Provider>
     </RequirementAcceptance.Provider>

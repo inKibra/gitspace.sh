@@ -13,6 +13,7 @@ import { changedAreas } from './changed.js';
 import { cellNumber, parseDelimited } from './delimited.js';
 import { fileKind } from './file-kind.js';
 import { requestFromShowParam, SHOW_PARAM, type LiveView } from './live-view.js';
+import { sealed } from './SealedPage.js';
 
 vi.mock('@pierre/trees/react', () => ({
   useFileTree: ({ paths, onSelectionChange }: { paths: string[]; onSelectionChange(paths: string[]): void }) => ({ model: { resetPaths() {}, setGitStatus() {}, open: () => onSelectionChange(paths.slice(0, 1)) } }),
@@ -97,9 +98,51 @@ describe('a page', () => {
     await openFile('menu.html');
     const frame = viewer()?.querySelector('iframe');
     expect(frame?.getAttribute('sandbox')).toBe('allow-scripts');
-    expect(frame?.getAttribute('srcdoc')).toBe(html);
+    expect(frame?.getAttribute('srcdoc')).toBe(sealed(html));
     expect(frame?.hasAttribute('src')).toBe(false);
     expect(frame?.hasAttribute('allow')).toBe(false);
+  });
+
+  it('may put no other site in its frame, and its own text can’t end the frame around it', () => {
+    const around = new DOMParser().parseFromString(sealed('<!DOCTYPE html>\n<p title="a &amp; b">"></iframe><h1>Out</h1>'), 'text/html');
+    expect(around.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content')).toBe('frame-src blob:');
+    expect(around.querySelector('h1')).toBeNull();
+    const page = around.querySelector('iframe');
+    expect(page?.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(page?.getAttribute('srcdoc')).toMatch(/^<!DOCTYPE html><script>/u);
+    expect(page?.getAttribute('srcdoc')?.endsWith('\n<p title="a &amp; b">"></iframe><h1>Out</h1>')).toBe(true);
+  });
+
+  it('says where a link goes and what isn’t shown, and leaves the way there to the person', async () => {
+    const go = vi.fn();
+    vi.stubGlobal('open', go);
+    files = { 'menu.html': { source: html } };
+    await openFile('menu.html');
+    const page = { postMessage() {} };
+    const say = async (message: object, source: unknown = page): Promise<string | null | undefined> => {
+      const event = new MessageEvent('message', { data: { gitspacePage: 1, ...message } });
+      Object.defineProperty(event, 'source', { value: source });
+      await act(async () => { window.dispatchEvent(event); });
+      return viewer()?.querySelector('[role="status"]')?.textContent;
+    };
+    const frame = viewer()?.querySelector('iframe');
+    if (!frame) throw new Error('No page');
+    Object.defineProperty(frame, 'contentWindow', { configurable: true, value: page });
+    expect(await say({ kind: 'link', href: 'https://flour.example/prices' }, {})).toBeUndefined();
+    expect(await say({ kind: 'link', href: 'javascript:alert(1)' })).toBe('“javascript:alert(1)” can’t be opened from inside a page.');
+    expect(await say({ kind: 'link', href: 'prices.html' })).toBe('“prices.html” can’t be opened from inside a page.');
+    expect(await say({ kind: 'inside', site: 'https://maps.example' })).toBe('maps.example isn’t shown in this page.OpenShow it here');
+    // A name that would let in more than itself is never offered.
+    expect(await say({ kind: 'inside', site: 'https://*' })).toBe('* isn’t shown in this page.Open');
+    expect(await say({ kind: 'link', href: 'https://flour.example/prices' })).toBe('This link goes to flour.example.Open');
+    expect(go).not.toHaveBeenCalled();
+    await press([...viewer()?.querySelectorAll('[role="status"] button') ?? []].find((node) => node.textContent === 'Open'));
+    expect(go).toHaveBeenCalledWith('https://flour.example/prices', '_blank', 'noopener,noreferrer');
+    expect(viewer()?.querySelector('[role="status"]')).toBeNull();
+    expect(await say({ kind: 'gone', site: 'https://flour.example' })).toBe('The page left for flour.example, which can’t be shown here.OpenBack to the page');
+    await press([...viewer()?.querySelectorAll('[role="status"] button') ?? []].find((node) => node.textContent === 'Back to the page'));
+    expect(viewer()?.querySelector('iframe')).not.toBe(frame);
+    expect(viewer()?.querySelector('[role="status"]')).toBeNull();
   });
 
   it('shows as on a computer, as on a phone, and as its source', async () => {
@@ -288,7 +331,7 @@ describe('a repository file', () => {
     expect(viewer()?.querySelector('iframe')).toBeNull();
     expect(inBar('Source')?.getAttribute('aria-pressed')).toBe('true');
     await press(inBar('Source'));
-    expect(viewer()?.querySelector('iframe')?.getAttribute('srcdoc')).toBe('<h1>Site</h1>');
+    expect(viewer()?.querySelector('iframe')?.getAttribute('srcdoc')).toBe(sealed('<h1>Site</h1>'));
   });
 
   it('says why it could not be read, in its place, and tries again', async () => {

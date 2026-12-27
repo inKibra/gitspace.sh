@@ -1,9 +1,13 @@
 import { gitspaceContract } from '@gitspace/protocol/rpc-contract';
 import { createRoutedTransport } from '@gitspace/protocol/routed-transport';
+import { partlyRefused, readRpcEnvelope } from '@gitspace/protocol/rpc-envelope';
+import { NOT_IN_PROJECT } from '@gitspace/protocol/teams';
+import { contractDigest, deserialize, serialize } from 'result-rpc';
 import { createBrowserClient } from 'result-rpc/client';
 import { expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { rpcErrorMessage } from './rpc-error-message.js';
-import { readsRefusals, refusalMessage } from './rpc-refusal.js';
+import { readsRefusals, refusalMessage, refusedProject } from './rpc-refusal.js';
 import { refusalOf } from './settings/team-kit.js';
 import { invalidatesRead } from './useRetainedRead.js';
 
@@ -30,6 +34,28 @@ it('tells the person why the server refused a call, in its words, and asks once'
     expect(invalidatesRead(result.error)).toBe(true);
   }
   expect(answer).toHaveBeenCalledTimes(2);
+});
+
+it('refuses one call of a batch and shows the other’s answer', async () => {
+  const handle = { workspaceId: 'window', projectId: 'storefront', holders: [], requests: [] };
+  const answer = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const asked = readRpcEnvelope(String(init?.body), 32), theirs = asked?.items[1];
+    const parted = asked && theirs ? partlyRefused(asked, new Map([[theirs, { code: NOT_IN_PROJECT, message: 'Project does not belong to this team' }]])) : null;
+    if (!parted) throw new Error('Expected a batch of two');
+    const left = deserialize(parted.rest.body), { batch } = z.object({ batch: z.array(z.object({ id: z.string() })) }).parse(left.ok ? left.value : null);
+    const rest = serialize({ v: 1, batch: batch.map(({ id }) => ({ id, status: 200, response: { v: 1, status: 'ok', value: handle } })) });
+    if (!rest.ok) throw new Error('The answer is not serializable');
+    return parted.answer(new Response(rest.value, { headers: { 'content-type': 'application/result-rpc+devalue; sv=1', 'x-result-rpc-contract': contractDigest(gitspaceContract) } }));
+  });
+  const fetch: typeof globalThis.fetch = Object.assign(answer, { preconnect: () => {} });
+  const rpc = createBrowserClient({ contract: gitspaceContract, transport: readsRefusals(createRoutedTransport({ homeUrl: 'https://crumb.test/rpc', fetch })) });
+  const [mine, theirs] = await Promise.all([rpc.workspace.handle.read({ workspaceId: 'window' }), rpc.workspace.handle.read({ workspaceId: 'timers' })]);
+  expect(answer).toHaveBeenCalledOnce();
+  expect(mine).toMatchObject({ status: 'ok', value: handle });
+  if (theirs.status !== 'error') throw new Error('The call was refused');
+  expect(refusalMessage(theirs.error)).toBe('Project does not belong to this team');
+  expect(invalidatesRead(theirs.error)).toBe(true);
+  expect(refusedProject(theirs.error)).toBe(true);
 });
 
 it('leaves an answer that is no refusal as it was', async () => {

@@ -157,12 +157,19 @@ function sorted(items: Item[], sort: Sort): Item[] {
   });
   return [...folders, ...rest];
 }
+/** The pictures, captures, recordings and documents of one drive, the latest first: what somebody would look at, without
+ * the data files. */
+export function newestInDrive(files: readonly DriveFileView[], own: InspectorDrive['own']): Exclude<Item, { kind: 'folder' }>[] {
+  const listed = files.filter((file) => file.scope === own && !file.path.startsWith('.'));
+  return sorted(filterDrive(listed, captureFolders(listed, new Map()), ''), 'added')
+    .flatMap((item) => item.kind === 'folder' || kindOf(item) === 'other' || (item.kind === 'file' && typeOf(item.file) === 'application/json') ? [] : [item]);
+}
 /** The files an item stands for: a capture's whole folder. */
 function filesOf(item: Item): readonly DriveFileView[] {
   return item.kind === 'file' ? [item.file] : item.kind === 'capture' ? item.capture.files : [];
 }
 
-function FileIcon({ item, size = 16 }: { item: Item; size?: number }) {
+export function FileIcon({ item, size = 16 }: { item: Item; size?: number }) {
   const props = { width: size, height: size, strokeWidth: 1.5, className: 'shrink-0 text-muted-foreground' };
   if (item.kind === 'folder') return <Folder {...props} />;
   if (item.kind === 'capture') return <Camera01 {...props} />;

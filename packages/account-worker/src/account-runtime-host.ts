@@ -27,12 +27,14 @@ import { commentExcerpt } from '@gitspace/protocol-runtime/comments';
 import { slackNotifyThreadMilestoneBestEffort } from './slack-app.js';
 import { projectWatchHooks, reconcileProjectWatch } from './project-watch.js';
 import { ASSISTANT_REQUEST_PREFIX, automationOf, automationTurnHooks, reconcileAutomationTurns } from './automation-turns.js';
+import { setupApproval, setupEnded } from './setup-approvals.js';
+import { lastWords } from './last-words.js';
 import { assistantTurnChanged } from './assistant-thread.js';
 import { notifyMachines } from './machine-notices.js';
 import { notifyBrowsers } from './live-notices.js';
 import { othersWords } from './turn-words.js';
 import { workspaceLiveKey } from '@gitspace/protocol/live-notice';
-import { WORKSPACE_PREVIEW_MAX } from '@gitspace/protocol/account-directory';
+import { WORKSPACE_PREVIEW_MAX, type WorkspaceWords } from '@gitspace/protocol/account-directory';
 import { messagePreview } from '@gitspace/protocol/block-markdown';
 import { originAccess, originReadCredentials } from './origin-access.js';
 import { remoteDefaultBranch } from './cloud-project.js';
@@ -210,7 +212,7 @@ export async function createAccountWorkspaceRuntime(
   () => { void schedule(Date.now() + 60_000).catch(() => {}); });
   // The sidebar's preview of the main agent's latest message, made once per message, and the one this instance last sent.
   let preview: { reply: string | null; text: string | null } = { reply: null, text: null };
-  let sentPreview: string | null | undefined;
+  let sentPreview: string | null | undefined, sentWords: WorkspaceWords | null | undefined;
   runtime = await createWorkspaceRuntime({
     ...inference,
     statusOwed: () => status.owed(),
@@ -249,12 +251,13 @@ export async function createAccountWorkspaceRuntime(
       // Sent when the status, what the board shows or the preview changed, or while an earlier send is still owed. Sends
       // run in the background and can arrive out of order (a turn's last message, then its end, a moment apart), so each
       // carries the snapshot's cursor and the account keeps the newest.
-      const previous = readWorkspaceReport(ctx.storage);
-      const reportChanged = JSON.stringify(previous?.waiting ?? null) !== JSON.stringify(report.waiting) || JSON.stringify(previous?.planStep ?? null) !== JSON.stringify(report.planStep) || (previous?.lastReply ?? null) !== report.lastReply || JSON.stringify(previous?.lastReplySource ?? null) !== JSON.stringify(report.lastReplySource) || sentPreview !== preview.text;
+      const previous = readWorkspaceReport(ctx.storage), words = lastWords(ctx.storage, snapshot.conversations.find(({ parentId }) => parentId === null)?.messages ?? []);
+      const reportChanged = JSON.stringify(previous?.waiting ?? null) !== JSON.stringify(report.waiting) || JSON.stringify(previous?.planStep ?? null) !== JSON.stringify(report.planStep) || (previous?.lastReply ?? null) !== report.lastReply || JSON.stringify(previous?.lastReplySource ?? null) !== JSON.stringify(report.lastReplySource) || sentPreview !== preview.text || JSON.stringify(sentWords) !== JSON.stringify(words);
       const statusChanged = storeWorkspaceStatus(ctx.storage, summary);
       if (statusChanged || reportChanged || status.owed()) {
-        status.send({ ...identity, status: summary, preview: preview.text, waiting: report.waiting, planStep: report.planStep, lastReply: report.lastReply, lastReplySource: report.lastReplySource, cursor: snapshot.cursor });
+        status.send({ ...identity, status: summary, preview: preview.text, asked: words, waiting: report.waiting, planStep: report.planStep, lastReply: report.lastReply, lastReplySource: report.lastReplySource, cursor: snapshot.cursor });
         sentPreview = preview.text;
+        sentWords = words;
       }
       // A question the agent itself replaced or withdrew waits no more: its post in Slack says so.
       for (const item of previous?.waiting?.items ?? []) {
@@ -290,6 +293,8 @@ export async function createAccountWorkspaceRuntime(
     },
     turnChanged: (requestId, turn) => { watch.turnChanged(requestId, turn); automationTurns.turnChanged(requestId, turn); },
     automationOf: requestId => automationOf(ctx.storage, requestId),
+    setupApproval: runId => setupApproval(ctx.storage, runId),
+    setupEnded: runId => setupEnded(ctx.storage, runId),
     personPrompted: watch.personPrompted,
     snapshotChanged: machineIds => {
       // The fleet catalog holds the new checkpoint before any machine hears of it: a machine-wide read offering the one

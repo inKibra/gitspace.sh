@@ -185,29 +185,45 @@ async function tree(root: string, ref: string, signal?: AbortSignal): Promise<Ma
   }
   return entries;
 }
-/** The LFS pointers among the repository's `objects`, by the blob that holds each. Every blob small enough to be one is
- * read in one `cat-file --batch`: a git process per blob took 23 minutes on the first scan of a large monorepo's history
- * (2026-11-28), and most of a minute for each cloud version installed over its 10,000 files (2026-12-26). */
+/** The blobs `pointersIn` has read, by id: the pointer each holds, or null for one that holds none. An id names its
+ * contents, in every repository, so what was read stays true. Git doesn't compare the two when it reads, and what is
+ * kept here answers for other projects' repositories: only contents that match their id are kept. At most BLOBS_KNOWN of
+ * them; then it starts over. */
+const blobsRead = new Map<string, GitLfsObject | null>();
+const BLOBS_KNOWN = 200_000;
+/** The LFS pointers among the repository's `objects`, by the blob that holds each. Every one of them must be there; of
+ * the blobs small enough to be a pointer, those not read before are read in one `cat-file --batch`: a git process per
+ * blob took 23 minutes on the first scan of a large monorepo's history (2026-11-28), and most of a minute for each
+ * cloud version installed over its 10,000 files (2026-12-26). */
 async function pointersIn(root: string, objects: readonly string[], signal?: AbortSignal): Promise<Map<string, GitLfsObject>> {
   const result = new Map<string, GitLfsObject>();
   if (!objects.length) return result;
   const metadata = text(await git(root, ['cat-file', '--batch-check=%(objectname) %(objecttype) %(objectsize)'], {}, `${objects.join('\n')}\n`, signal));
-  const small = metadata.trim().split('\n').flatMap(line => {
+  const unread: string[] = [];
+  for (const line of metadata.trim().split('\n')) {
     const [oid, kind, size] = line.split(' ');
     if (kind === 'missing') throw new Error(`Git LFS cat-file: ${oid} is missing`);
-    return oid && kind === 'blob' && Number(size) <= 1024 ? [oid] : [];
-  });
-  if (!small.length) return result;
+    if (!oid || kind !== 'blob' || Number(size) > 1024) continue;
+    const known = blobsRead.get(oid);
+    if (known) result.set(oid, known);
+    else if (known === undefined) unread.push(oid);
+  }
+  if (!unread.length) return result;
+  // More at once than are kept, such as the first scan of a long history, leaves the others known.
+  const keep = unread.length <= BLOBS_KNOWN;
+  if (keep && blobsRead.size + unread.length > BLOBS_KNOWN) blobsRead.clear();
   // `--batch` answers each object as `<oid> <type> <size>\n<content>\n`.
-  const contents = await git(root, ['cat-file', '--batch'], {}, `${small.join('\n')}\n`, signal);
+  const contents = await git(root, ['cat-file', '--batch'], {}, `${unread.join('\n')}\n`, signal);
   const decoder = new TextDecoder();
   for (let at = 0; at < contents.length;) {
     const end = contents.indexOf(10, at);
     if (end < 0) break;
     const [blob = '', , length] = decoder.decode(contents.subarray(at, end)).split(' '), size = Number(length);
     if (!Number.isInteger(size)) { at = end + 1; continue; }
-    const pointer = parseGitLfsPointer(contents.subarray(end + 1, end + 1 + size));
+    const content = contents.subarray(end + 1, end + 1 + size);
+    const pointer = parseGitLfsPointer(content) ?? null;
     if (pointer) result.set(blob, pointer);
+    if (keep && createHash(blob.length === 64 ? 'sha256' : 'sha1').update(`blob ${size}\0`).update(content).digest('hex') === blob) blobsRead.set(blob, pointer);
     at = end + 1 + size + 1;
   }
   return result;

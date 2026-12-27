@@ -5,7 +5,7 @@
 import { gitSpaceIdentity } from '@gitspace/protocol';
 import type { WorkspacePhase } from '@gitspace/protocol-workspace';
 import { SYSTEM_ACTOR, type AuditChange } from '@gitspace/protocol/audit';
-import { AUTOMATION_SHIP_REFUSAL } from '@gitspace/protocol/codemode-unit';
+import { AUTOMATION_SHIP_REFUSAL, type SpaceApiSelfAction } from '@gitspace/protocol/codemode-unit';
 import type { AccountRole, ProjectAction } from '@gitspace/protocol/teams';
 import { RuntimeGitIdentitySchema, type RuntimeToolDispatch, type RuntimeTurnPerson, type RuntimeTurnStarter } from '@gitspace/protocol-runtime';
 import type { WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
@@ -15,6 +15,7 @@ import { accountObject, principalObject } from './account-objects.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority } from './device-authority.js';
 import { handleRefusal, projectRefusal } from './runtime-access.js';
 import { personName, recordRequestWords, requestsEnter, type OtherAuthor } from './turn-words.js';
+import type { SpaceApiAsker } from './space-api.js';
 
 /** Who a prompt or phase move is from. `via`: the MCP client's device label when a person acted through one (Q-A8);
  * `deviceId`: the device that sent it, null for the system. */
@@ -244,6 +245,24 @@ export async function principalRefusal(env: Env, principalId: string, projectId:
 }
 
 export const SHIP_HOLDER_REFUSAL = 'A bot or an automation’s turn moves a workspace into Ship only while a project Lead, an Admin or an Owner holds it';
+
+/** Why the person who calls a workspace's Space API may not have it do `action`, or null: what the route does with the
+ * agent takes what doing it themselves takes, the right to drive for a message, and for a phase move the phase's own and
+ * the handle, or a role that assigns holders. */
+export async function askerRefusal(env: Env, asker: SpaceApiAsker, { projectId, workspaceId }: { projectId: string; workspaceId: string }, action: SpaceApiSelfAction): Promise<string | null> {
+  const { principalId } = asker;
+  if (action.kind === 'setPhase') {
+    if (!asker.administers) return 'This access moves no workspace into another phase';
+    const refused = await phaseRefusal(env, { projectId, phase: action.phase, by: { principalId }, workspaceId });
+    if (refused !== null) return refused;
+    if (await principalRefusal(env, principalId, projectId, 'workspace.assign') === null) return null;
+  } else {
+    if (!asker.prompts) return 'This access sends no messages to agents';
+    const refused = await principalRefusal(env, principalId, projectId, 'workspace.claim');
+    if (refused !== null) return refused;
+  }
+  return handleRefusal(env, env.ACCOUNT_ID, asker, workspaceId);
+}
 
 /** A move of a workspace into `phase`, or the start of one there. `by`: a person or bot, themselves or through the turn
  * they started; `system`, a turn no person started; `automation`, an automation, script or Space API acting without a

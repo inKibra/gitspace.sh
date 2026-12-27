@@ -196,6 +196,18 @@ it('shows a kept workspace again as it was left: the same page, its Inspector op
   expect({ whole: wholeReads('oven'), pages: pages('oven').length }).toEqual(before);
 });
 
+it('opens a workspace with the app chosen for it, once: closed, it stays closed', async () => {
+  await act(async () => { directory.current = listing([workspace('oven'), { ...workspace('till'), opensWith: 'oven-fleet' }]); directory.changed(); });
+  await go('till');
+  const inspector = () => pane('till')?.querySelector('aside[aria-label="Inspector"]') ?? null;
+  await vi.waitFor(() => expect(inspector()).toBeTruthy());
+  expect(pane('oven')?.querySelector('aside[aria-label="Inspector"]')).toBeNull();
+  await act(async () => pane('till')?.querySelector<HTMLButtonElement>('button[aria-label="Open Inspector"]')?.click());
+  expect(inspector()).toBeNull();
+  await act(async () => { directory.current = listing([workspace('oven'), { ...workspace('till'), opensWith: 'scores', revision: 2 }]); directory.changed(); });
+  expect(inspector()).toBeNull();
+});
+
 it('keeps the workspace through Settings and the account’s other pages, quiet under them', async () => {
   await act(async () => pane('oven')?.querySelector<HTMLButtonElement>('button[aria-label="Open Inspector"]')?.click());
   const left = pane('oven');

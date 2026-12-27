@@ -27,6 +27,7 @@
     "./worker-bundle": "./src/worker-bundle.ts",
     "./automations-contract": "./src/automations-contract.ts",
     "./codemode-unit": "./src/codemode-unit.ts",
+    "./workspace-data": "./src/workspace-data.ts",
     "./chatter-contract": "./src/chatter-contract.ts",
     "./mail-contract": "./src/mail-contract.ts",
     "./inspector-contract": "./src/inspector-contract.ts",

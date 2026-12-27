@@ -5,7 +5,7 @@ import type { MachineReport } from './tenant-releases.js';
 import type { AttachmentStore, ArtifactsCodeStore } from '@gitspace/runtime-workspace-do';
 import { z } from 'zod';
 
-export const CheckoutSourceFactsSchema = z.object({ commit: z.string(), remote: z.string() });
+export const CheckoutSourceFactsSchema = z.object({ repository: z.string(), remote: z.string() });
 export type CheckoutSourceFacts = z.infer<typeof CheckoutSourceFactsSchema>;
 
 /** What the fleet catalog holds of one workspace for one machine, written by the workspace: what
@@ -48,8 +48,8 @@ export type RuntimeAttachmentControllerOptions = {
   authorizeMachine(machineId: RuntimeAttachment['machineId']): Promise<void>;
   /** What the machine offers to `needs`: its tools and platform (`machineCapabilities`). */
   capabilities(machineId: RuntimeAttachment['machineId']): Promise<string[]>;
-  /** What the last assignment read learned about a repository's commit's checkout: computed once per commit, not per read. */
-  sourceFacts: { read(repo: WorkspaceRepository): Promise<CheckoutSourceFacts | null>; write(repo: WorkspaceRepository, facts: CheckoutSourceFacts): Promise<void> };
+  /** Where a repository's checkouts come from, asked of Artifacts once and kept until the repository is another or made anew. */
+  sourceFacts: { read(repo: WorkspaceRepository): Promise<CheckoutSourceFacts | null>; write(repo: WorkspaceRepository, facts: CheckoutSourceFacts | null): Promise<void> };
   /** The workspace's repositories (`workspaceRepositories` of its metadata). */
   repositories(): WorkspaceRepository[];
   /** Each repository's checkpoint in the workspace state, by repository id. */
@@ -61,8 +61,8 @@ export type CheckoutSourceServices = Pick<RuntimeAttachmentControllerOptions, 'c
 async function repositoryCheckout(services: CheckoutSourceServices, identity: Pick<RuntimeAttachment, 'projectId' | 'workspaceId'>, list: readonly WorkspaceRepository[], repo: WorkspaceRepository, checkpoint: RuntimeGitCheckpoint): Promise<RuntimeRepositoryCheckout> {
   const repository = artifactsRepositoryOf(list, identity.workspaceId, repo.repoId);
   let facts = await services.sourceFacts.read(repo);
-  if (facts?.commit !== checkpoint.worktreeCommit) {
-    facts = { commit: checkpoint.worktreeCommit, remote: (await services.code.info(repository)).remote };
+  if (facts?.repository !== repository) {
+    facts = { repository, remote: (await services.code.info(repository)).remote };
     await services.sourceFacts.write(repo, facts);
   }
   // The machine looks for submodules itself, in its own checkout: whether there are any, or `.gitattributes`, would take

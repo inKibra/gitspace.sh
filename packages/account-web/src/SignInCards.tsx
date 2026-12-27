@@ -59,7 +59,7 @@ async function openTab(url: Promise<string>): Promise<boolean> {
 function showField(form: HTMLFormElement | null) { form?.scrollIntoView({ block: 'nearest' }); }
 
 /** `onEnd`: the sign-in is over here, with what is left to say about it. */
-function SignInCard({ signIn, ask, onEnd }: { signIn: SignIn; ask: Ask; onEnd(said: string | null): void }) {
+export function SignInCard({ signIn, ask, onEnd }: { signIn: SignIn; ask: Ask; onEnd(said: string | null): void }) {
   const shape = useShape();
   const [address, setAddress] = useState('');
   const [busy, setBusy] = useState(false);

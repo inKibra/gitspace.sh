@@ -130,7 +130,7 @@ describe('workspace notes', () => {
     expect((await call(sam, 'workspace.notes.add', { workspaceId: spaceId, text: 'Hi' })).text).toContain('(Quiet) can\'t post in Chatter');
     expect((await call(sam, 'workspace.notes.reply', { workspaceId: spaceId, noteId: written.noteId, text: 'Hi' })).text).toContain('(Quiet) can\'t post in Chatter');
     for (const [path, input] of [['workspace.notes.add', { workspaceId: spaceId, text: 'Hi' }], ['workspace.notes.list', { workspaceId: spaceId }], ['workspace.notes.reply', { workspaceId: spaceId, noteId: written.noteId, text: 'Hi' }]] as const) {
-      expect((await call(outsider, path, input)).text, path).toContain('workspace-not-found');
+      expect((await call(outsider, path, input)).text, path).toContain('Project does not belong to this team');
     }
     expect((await call(jules, 'workspace.notes.add', { workspaceId: spaceId, text: '   ' })).text).toContain('Write something in the note');
     expect((await call(jules, 'workspace.notes.reply', { workspaceId: spaceId, noteId: written.noteId, text: ' ' })).text).toContain('Write something in the reply');

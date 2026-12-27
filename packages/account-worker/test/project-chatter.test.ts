@@ -233,9 +233,9 @@ describe('chatter RPC', () => {
     const rpc = await device({ kind: 'user' });
     await actAs(rpc.deviceId, 'robin-meadowlark', 'member');
     const refused = await rpc('chatter.watch', { projectId });
-    expect(refused).toMatchObject({ status: 'error', http: 404, text: expect.stringContaining('gitspace/project-not-found') });
+    expect(refused).toMatchObject({ status: 'error', http: 403, text: expect.stringContaining('Project does not belong to this team') });
     expect(JSON.stringify(refused)).not.toContain('Only for members.');
-    expect(await rpc('chatter.post', { projectId, id: 'outside', topic: 'release notes', kind: 'status', text: 'hello' })).toMatchObject({ status: 'error', http: 404, text: expect.stringContaining('gitspace/project-not-found') });
+    expect(await rpc('chatter.post', { projectId, id: 'outside', topic: 'release notes', kind: 'status', text: 'hello' })).toMatchObject({ status: 'error', http: 403, text: expect.stringContaining('Project does not belong to this team') });
     await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).putProjectMember({ projectId, principalId: 'robin-meadowlark', roleId: 'contributor', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
     expect(await rpc('chatter.watch', { projectId })).toMatchObject({ status: 'ok', value: { events: [{ text: 'Only for members.' }] } });
   });

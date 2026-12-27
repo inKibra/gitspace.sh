@@ -54,7 +54,7 @@ it('keeps what each person put off, for nobody else, until they bring it back or
   expect(await rpc(maya, 'needsYou.putOff', { workspaceId: id('menu'), later: monday })).toMatchObject(waits([], [{ workspaceId: id('menu'), ...monday }]));
   expect(await rpc(maya, 'needsYou.putOff', { workspaceId: id('oven'), later: whenChanged })).toMatchObject({ body: { value: { later: [{ workspaceId: id('menu') }, { workspaceId: id('oven'), ...whenChanged }] } } });
   expect(await rpc(theo, 'needsYou.workspaces', {})).toMatchObject(waits([], []));
-  expect(await rpc(stranger, 'needsYou.putOff', { workspaceId: id('menu'), later: monday })).toMatchObject({ body: { status: 'error', error: { _tag: 'gitspace/workspace-not-found' } } });
+  expect(await rpc(stranger, 'needsYou.putOff', { workspaceId: id('menu'), later: monday })).toMatchObject({ status: 403, body: { error: { code: 'NOT_IN_PROJECT' } } });
   expect(await rpc(maya, 'needsYou.putOff', { workspaceId: id('menu'), later: { until: 'some day', since: null } })).toMatchObject({ body: { status: 'error' } });
 
   expect(await rpc(maya, 'needsYou.putOff', { workspaceId: id('menu'), later: null })).toMatchObject({ body: { value: { later: [{ workspaceId: id('oven') }] } } });

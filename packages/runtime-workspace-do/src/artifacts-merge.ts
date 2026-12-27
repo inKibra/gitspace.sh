@@ -350,9 +350,10 @@ export async function planSnapshotMerge(repo: Reader, base: RuntimeGitCheckpoint
   // result as they stand. A fast-forward of thousands of files in a large repository otherwise walked every tree of
   // three versions and rebuilt them.
   if (!options.forcePublication && !leftOut.size && base.worktreeCommit === cloud.worktreeCommit && base.headCommit === cloud.headCommit && base.branch === cloud.branch) {
-    const tracked = await repo.readCommit(machine.trackedWorktreeCommit);
+    // Which of the changes are uncommitted decides which are read for markers: found out while the changes are.
+    uncommitted().catch(() => undefined);
+    const [tracked, changes] = await Promise.all([repo.readCommit(machine.trackedWorktreeCommit), changedSnapshotEntries(repo, base.worktreeTree, machine.worktreeTree)]);
     if (!tracked) throw new Error('Missing tracked merge snapshot');
-    const changes = await changedSnapshotEntries(repo, base.worktreeTree, machine.worktreeTree);
     await eachLimited(changes, READ_CONCURRENCY, async change => updateMarkers(change.path, await machineHasMarkers(change.path, change.after)));
     await settleDeletedCopies(changes);
     for (const path of resolved) conflicts.delete(path);

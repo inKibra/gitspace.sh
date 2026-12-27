@@ -283,7 +283,7 @@ it('opens a drive doc comment linked from the chat in the Inspector at its file'
   const anchor: CommentAnchor = { document: { kind: 'drive', path: url, hash: `sha256:${'1'.repeat(64)}` }, target: { kind: 'block', id: 'drive#deploy' }, quote: 'Timeline: Deploy' };
   const turn: GitSpaceShellProps['turns'][number] = { ...verticalSliceFixture.turns[0]!, user: { id: 'turn-1-user', type: 'message', role: 'user', text: commentsMessage('See this', [{ id: 'cm-000000000001', anchor, note: 'Why so long?' }]) } };
   await act(async () => root.render(<GitSpaceShell {...verticalSliceFixture} turns={[turn]} onSend={async () => undefined}
-    renderInspector={(_onClose, initialView, _resource, _openTerminal, guideSection, driveFocus) => <Inspector {...props} initialView={initialView === 'review' ? 'guide' : initialView} guideSection={guideSection} driveFocus={driveFocus} />} />));
+    renderInspector={(_onClose, initialView, _resource, _openTerminal, guideSection, driveFocus) => <Inspector {...props} initialView={initialView === 'review' ? 'guide' : typeof initialView === 'object' ? 'app' : initialView} guideSection={guideSection} driveFocus={driveFocus} />} />));
   const link = container.querySelector<HTMLButtonElement>('[data-sent-comment="cm-000000000001"] button');
   expect(link?.textContent).toContain('release-plan.md');
   await act(async () => link!.click());

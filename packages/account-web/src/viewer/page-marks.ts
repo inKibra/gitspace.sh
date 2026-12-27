@@ -3,6 +3,7 @@
 // front of its own. A page whose policy blocks that script answers nothing and takes no marks.
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { z } from 'zod';
+import { scriptFirst } from './SealedPage.js';
 
 const IN_PAGE = `(() => {
   document.currentScript.remove();
@@ -47,12 +48,8 @@ const IN_PAGE = `(() => {
   });
 })()`;
 
-/** The page with that script first, behind its document type, which decides how the browser lays it out. */
-export function markable(html: string): string {
-  const script = `<script>${IN_PAGE}</script>`;
-  const type = /^\s*<!doctype[^>]*>/iu.exec(html)?.[0] ?? '';
-  return type + script + html.slice(type.length);
-}
+/** The page with that script first. */
+export function markable(html: string): string { return scriptFirst(html, IN_PAGE); }
 
 const size = z.number().positive().max(1_000_000);
 const offset = z.number().min(-1_000_000).max(1_000_000);

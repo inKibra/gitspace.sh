@@ -11,7 +11,7 @@ import { createRuntimeHarness } from './harness.js';
 import { PlanDoc, QuestionsDoc, StagedCommentsDoc, WorkspaceDoc, type Question } from './documents.js';
 import { createSessionControls } from './session-controls.js';
 import { createAutomationRequests } from './automation-requests.js';
-import { postScriptApproval } from './questions.js';
+import { postQuestion, postScriptApproval } from './questions.js';
 
 const model: Model<Api> = { id: 'questions', name: 'Questions', provider: 'test', api: 'test', baseUrl: 'https://invalid.test', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100_000, maxTokens: 1000 };
 const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
@@ -186,8 +186,10 @@ test('the person answering one question through its card answers it and closes t
     await f.root.waitForIdle(context);
     const [first, second] = await f.posted(2);
     if (!first || !second) throw new Error('The reply did not ask twice');
+    // What the agent proposed beside its questions waits for its own answer, until the person writes instead.
+    await f.harness.commit(tx => postQuestion(tx, { id: 'proposal', conversationId: id, kind: 'approval', prompt: 'Approve the ovens’ Space API?', choices: ['Approve', 'Reject'], tool: { name: 'space_api', args: {} } }), context);
     await f.controls.execute(id, { type: 'answerAsk', id: first.id, answers: [{ id: 'bucket', selectedOptions: ['uploads'], customInput: null }] }, false, 'browser');
-    expect(await f.states()).toEqual({ [first.id]: ['answered', null], [second.id]: ['closed', 'replied'] });
+    expect(await f.states()).toEqual({ [first.id]: ['answered', null], [second.id]: ['closed', 'replied'], proposal: ['open', null] });
     const [, next] = await f.received(2);
     expect(next).toContain(`The user answered your question (question ${first.id}).`);
     await f.root.waitForIdle(context);

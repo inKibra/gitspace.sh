@@ -55,23 +55,25 @@ export function safeServiceReturn(value: string): boolean {
   } catch { return false; }
 }
 export class ServiceSessions {
+  /** By device and hostname. */
   private readonly authorityCache = new Map<string, { until: number; authority: ServiceDeviceAuthority | null }>();
+  /** `authority`: null once the device is out, or its person is not in the project of the service at `hostname`. */
   constructor(private readonly storage: DurableObjectStorage, private readonly accountId: string,
-    private readonly authority: (deviceId: string) => Promise<ServiceDeviceAuthority | null>) {}
-  private async currentAuthority(deviceId: string): Promise<ServiceDeviceAuthority | null> {
+    private readonly authority: (deviceId: string, hostname: string) => Promise<ServiceDeviceAuthority | null>) {}
+  private async currentAuthority(deviceId: string, hostname: string): Promise<ServiceDeviceAuthority | null> {
     if (await this.storage.get(`service-revoked:${deviceId}`)) return null;
-    const now = Date.now();
-    const cached = this.authorityCache.get(deviceId);
+    const now = Date.now(), key = `${deviceId} ${hostname}`;
+    const cached = this.authorityCache.get(key);
     if (cached && cached.until > now) return cached.authority;
-    const authority = await this.authority(deviceId);
+    const authority = await this.authority(deviceId, hostname);
     if (this.authorityCache.size >= 256) this.authorityCache.clear();
     const until = Math.min(now + AUTHORITY_CACHE_MS, authority?.expiresAt ?? Infinity);
-    this.authorityCache.set(deviceId, { until, authority });
+    this.authorityCache.set(key, { until, authority });
     return until > Date.now() ? authority : null;
   }
   async approve(input: { hostname: string; deviceId: string; state: string; returnTo: string }) {
     if (!safeServiceReturn(input.returnTo) || !z.string().uuid().safeParse(input.state).success) throw new Error('Invalid service approval');
-    const authority = await this.currentAuthority(input.deviceId);
+    const authority = await this.currentAuthority(input.deviceId, input.hostname);
     if (!authority) throw new Error('Service browser authority is unavailable');
     const ticket = crypto.randomUUID();
     await this.storage.transaction(async tx => {
@@ -85,7 +87,7 @@ export class ServiceSessions {
   async redeem(ticket: string, hostname: string, state: string | null) {
     const candidate = StoredDeviceSessionSchema.safeParse(await this.storage.get(`service-ticket:${ticket}`));
     if (!candidate.success) return null;
-    const authority = await this.currentAuthority(candidate.data.deviceId);
+    const authority = await this.currentAuthority(candidate.data.deviceId, candidate.data.hostname);
     if (!authority) return null;
     return this.storage.transaction(async tx => {
       const key = `service-ticket:${ticket}`;
@@ -133,7 +135,7 @@ export class ServiceSessions {
     if (!value.success || value.data.accountId !== this.accountId || value.data.hostname !== hostname || value.data.expiresAt <= Date.now()) return null;
     if ('cloud' in value.data) return { sessionId: token, caller: { kind: 'cloud', accountId: this.accountId, ...value.data.cloud }, hostname, expiresAt: value.data.expiresAt };
     const { deviceId } = value.data;
-    const authority = await this.currentAuthority(deviceId);
+    const authority = await this.currentAuthority(deviceId, hostname);
     if (!authority || await this.storage.get(`service-revoked:${deviceId}`) || !await this.storage.get(`service-session:${token}`)) return null;
     return { sessionId: token, caller: { kind: 'device', accountId: this.accountId, deviceId }, hostname, expiresAt: Math.min(value.data.expiresAt, authority.expiresAt ?? Infinity) };
   }
@@ -148,7 +150,7 @@ export class ServiceSessions {
     });
   }
   async revokeDevice(deviceId: string): Promise<string[]> {
-    this.authorityCache.delete(deviceId);
+    this.authorityCache.clear();
     await this.storage.put(`service-revoked:${deviceId}`, true);
     const removed: string[] = [];
     // Scan flat records too: sessions written before device indexes require no migration.
@@ -164,14 +166,14 @@ export class ServiceSessions {
     return removed;
   }
   /** Removes expired sessions and those whose device lost its authority, read afresh: the relay sweeps when the vault
-   * changes a credential and when a session's expiry is due. */
+   * changes a credential, when somebody leaves a project and when a session's expiry is due. */
   async sweep(): Promise<string[]> {
     this.authorityCache.clear();
     const removed: string[] = [];
     for (const prefix of ['service-ticket:', 'service-session:']) {
       for (const [key, raw] of await this.storage.list({ prefix })) {
         const value = StoredSessionSchema.safeParse(raw);
-        if (value.success && value.data.accountId === this.accountId && value.data.expiresAt > Date.now() && ('cloud' in value.data || await this.currentAuthority(value.data.deviceId))) continue;
+        if (value.success && value.data.accountId === this.accountId && value.data.expiresAt > Date.now() && ('cloud' in value.data || await this.currentAuthority(value.data.deviceId, value.data.hostname))) continue;
         await this.storage.delete(value.success ? [key, sessionIndex(key, value.data)] : [key]);
         if (prefix === 'service-session:') removed.push(key.slice(prefix.length));
       }

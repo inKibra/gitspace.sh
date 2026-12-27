@@ -194,7 +194,9 @@ export function SpaceApiPanel({ projectId, spaceId }: SpaceApiPanelProps): React
           </Button>
           <Button variant="ghost" size="compact" type="button" disabled={busy} onClick={handleRotateKeys}>Rotate ES256 keys</Button>
         </div>
-        {minted ? <pre className="max-h-36 overflow-auto rounded bg-surface-2 p-2 font-mono text-[11px] text-foreground">{`curl -X POST ${minted.apiUrl}${active.routes[0] ?? '/status'} \\\n  -H "Authorization: Bearer ${minted.token}" \\\n  -H "Content-Type: application/json" \\\n  -d '{}'`}</pre> : null}
+        {minted ? <pre className="max-h-36 overflow-auto rounded bg-surface-2 p-2 font-mono text-[11px] text-foreground">{active.routes[0] === undefined
+          ? `curl ${minted.apiUrl}${Object.keys(active.allow.data?.show ?? {})[0] ?? ''} \\\n  -H "Authorization: Bearer ${minted.token}"`
+          : `curl -X POST ${minted.apiUrl}${active.routes[0]} \\\n  -H "Authorization: Bearer ${minted.token}" \\\n  -H "Content-Type: application/json" \\\n  -d '{}'`}</pre> : null}
       </div>
 
       <CodemodeInspector

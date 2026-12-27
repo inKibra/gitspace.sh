@@ -12,7 +12,6 @@ import {
   createRelayAuthorization,
   createDeviceBinding,
   signDeviceInvite,
-  signRpcDigestRequest,
   decodeTunnelChunk,
   encodeTunnelChunk,
   tunnelRequestMessageSchema,
@@ -28,6 +27,7 @@ import { SERVICE_ASSERTION_HEADER, verifyServiceAssertion } from '@gitspace/prot
 import { fetchInternalService } from '../src/service-access.js';
 import { dispatchRuntimeMcp } from '../src/account-runtime-host.js';
 import { computer, giveWork } from './machines.js';
+import { actAs } from './principals.js';
 
 const privateKey = Uint8Array.from({ length: 32 }, (_, index) => index + 1);
 const machinePrivateKey = Uint8Array.from({ length: 32 }, (_, index) => 100 + index);
@@ -427,7 +427,6 @@ describe('portable RelayDO', () => {
 
   it('streams a signed 33 MiB upload through the real relay without a buffered DO RPC body', async () => {
     const machine = await openSocket('machine', 'desktop');
-    const device = await enrollServiceBrowser();
     const size = 33 * 1024 * 1024, chunk = new Uint8Array(64 * 1024).fill(37);
     const expected = createHash('sha256');
     for (let offset = 0; offset < size; offset += chunk.byteLength) expected.update(chunk);
@@ -450,38 +449,12 @@ describe('portable RelayDO', () => {
     // The shared fixture uses a 2s header deadline; this throughput proof has its own 30s test deadline.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
-      const response = await relayWorker.fetch(new Request(`https://relay.test${path}`, { method: 'PUT', headers: { 'content-length': String(size), 'x-gitspace-device': signRpcDigestRequest({ ...device, method: 'PUT', path, bodySha256 }) }, body }), env);
+      const response = await relayWorker.fetch(authorizedRequest(`https://relay.test${path}`, { method: 'PUT', headers: { 'content-length': String(size) }, body }), env);
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ bytes: size, digest: bodySha256 });
       expect(streaming).toBe(true);
     } finally { vi.useRealTimers(); machine.close(1000, 'done'); }
   }, 30_000);
-
-  it.each(['digest', 'length'] as const)('cancels a signed upload with a mismatched %s without sending normal EOF', async mismatch => {
-    const machine = await openSocket('machine', 'desktop', true);
-    const device = await enrollServiceBrowser();
-    const chunk = new Uint8Array(64 * 1024).fill(37);
-    const bodySha256 = createHash('sha256').update(mismatch === 'digest' ? new Uint8Array(chunk.byteLength) : chunk).digest('base64');
-    let ended = false, cancelled = false;
-    machine.addEventListener('message', event => {
-      if (typeof event.data !== 'string') return;
-      const message = parseTunnelRequest(event.data);
-      if (message.type === 'tunnel.request.cancel') cancelled = true;
-      if (message.type === 'tunnel.request.end') {
-        ended = true;
-        machine.send(JSON.stringify({ version: RELAY_PROTOCOL_VERSION, type: 'tunnel.response.start', requestId: message.requestId, status: 200, headers: [] }));
-        machine.send(JSON.stringify({ version: RELAY_PROTOCOL_VERSION, type: 'tunnel.response.end', requestId: message.requestId }));
-      }
-    });
-    const path = '/tunnel/desktop/upload';
-    const body = new ReadableStream<Uint8Array>({ pull(controller) { controller.enqueue(chunk); controller.close(); } });
-    try {
-      const response = await relayWorker.fetch(new Request(`https://relay.test${path}`, { method: 'PUT', headers: { 'content-length': String(chunk.byteLength + (mismatch === 'length' ? 1 : 0)), 'x-gitspace-device': signRpcDigestRequest({ ...device, method: 'PUT', path, bodySha256 }) }, body }), env);
-      expect(response.status).toBe(502);
-      expect(ended).toBe(false);
-      await vi.waitFor(() => expect(cancelled).toBe(true));
-    } finally { machine.close(1000, 'done'); }
-  });
 
   it('streams a development HTTP request through the machine socket', async () => {
     const machine = await openSocket('machine', 'desktop');
@@ -655,7 +628,7 @@ describe('portable RelayDO', () => {
     machine.close();
   });
 
-  it.each(['expiry', 'revocation', 'logout'] as const)('closes cookie-authenticated service WebSocket on %s after a successful roundtrip', async reason => {
+  it.each(['expiry', 'revocation', 'logout', 'leaving the project'] as const)('closes cookie-authenticated service WebSocket on %s after a successful roundtrip', async reason => {
     const hostname = `socket--space-a--${env.TENANT_ID}-srv.gssh.dev`;
     await env.HOSTED_ROUTES.getByName(hostname).lease(env.ACCOUNT_ID, 'project-a', { hostname, workspaceId: 'space-a', serviceName: 'socket', source: 'declared', machineId: 'desktop', ingress: 'http://127.0.0.1:3001', portName: 'http', port: 3001, generation: 1, leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(), health: 'healthy', updatedAt: new Date().toISOString() }, 'desktop');
     const machine = await openSocket('machine', 'desktop');
@@ -669,6 +642,15 @@ describe('portable RelayDO', () => {
     const relay = env.RELAY.getByName(env.RELAY_NAME);
     const state = crypto.randomUUID();
     const { deviceId: browserId } = await enrollServiceBrowser();
+    const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+    if (reason === 'leaving the project') {
+      const project = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:project-a`);
+      const created = await project.bootstrap({ id: 'project-a', name: 'Oven Ops', repositoryReference: null, baseBranch: 'main', createdBy: 'human' });
+      await index.put(await project.setProjectLifecycle(created.revision, 'active'));
+      await index.putWorkspaceLocation('space-a', 'project-a');
+      await actAs(browserId, 'mina', 'member');
+      await index.putProjectMember({ projectId: 'project-a', principalId: 'mina', roleId: 'lead', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+    }
     const ticket = await relay.serviceApprove({ hostname, deviceId: browserId, state, returnTo: '/' });
     const session = await relay.serviceRedeem(ticket, hostname, state);
     if (!session) throw new Error('Ticket failed');
@@ -683,6 +665,7 @@ describe('portable RelayDO', () => {
     const closed = new Promise<CloseEvent>(resolve => client.addEventListener('close', resolve, { once: true }));
     if (reason === 'revocation') await env.CREDENTIALS.getByName(env.ACCOUNT_ID).revokeDeviceGrant(browserId);
     else if (reason === 'logout') await exports.default.fetch(new Request(`https://${hostname}/__gitspace/logout`, { method: 'POST', headers: { origin: `https://${hostname}`, cookie: `__Host-gitspace-service=${session.token}` } }));
+    else if (reason === 'leaving the project') await index.leaveHandles({ principalId: 'mina', projectId: 'project-a', leftAt: Date.now(), people: [] });
     else {
       vi.spyOn(Date, 'now').mockReturnValue(Date.now() + SERVICE_SESSION_MS + 1);
       await runDurableObjectAlarm(relay);

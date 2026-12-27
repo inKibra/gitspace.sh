@@ -219,7 +219,9 @@ test('SpaceApiController enforces versionHash approval, bearer tokens, multi-ten
     expect(proposed.enabled).toBe(false);
     expect(proposed.proposal?.versionHash).toBe(await codemodeVersionHash({ ...draft, allow: draft.allow, maxModelCalls: 4, timeoutMs: 10_000 }));
     await expect(api.approve({ versionHash: 'sha256:wrong', approvedBy: 'maya' })).rejects.toThrow('mismatch');
-    await expect(api.propose({ draft: { ...draft, allow: { ...draft.allow, board: 'read' } }, proposedBy: 'workspace:labs-maya-orders', reason: 'Read the board' })).rejects.toThrow('allow.board is an automation\'s');
+    for (const allow of [{ board: 'read' }, { gitspace: { machines: 'read' } }] as const) {
+      await expect(api.propose({ draft: { ...draft, allow: { ...draft.allow, ...allow } }, proposedBy: 'workspace:labs-maya-orders', reason: 'Read more' })).rejects.toThrow('allow.board and allow.gitspace are an automation\'s');
+    }
     const approved = await api.approve({ versionHash: proposed.proposal!.versionHash, approvedBy: 'maya' });
     // 3. ES256 OIDC JWT mint, JWKS verification, audience isolation, jti revocation, and key rotation
     const issuer = 'https://studio.crumbco.example';
@@ -272,7 +274,7 @@ test('SpaceApiController enforces versionHash approval, bearer tokens, multi-ten
     // 5. Due timer fires onTimer and updates riverbend state + records receipt
     const nextAt = api.nextTimerAt();
     expect(nextAt).not.toBeNull();
-    const timerReceipts = await api.fireDueTimers(services, nextAt! + 1);
+    const timerReceipts = await api.fireDueTimers(() => services, nextAt! + 1);
     expect(timerReceipts).toHaveLength(1);
     // 6. jti revocation and key rotation immediately invalidate existing OIDC tokens
     api.revokeOidcJti(grant.jti, grant.expiresAt);
@@ -281,6 +283,39 @@ test('SpaceApiController enforces versionHash approval, bearer tokens, multi-ten
     expect(await api.verifyOidcBearer(`Bearer ${fresh.token}`, { issuer })).not.toBeNull();
     await api.rotateOidcKeys();
     expect(await api.verifyOidcBearer(`Bearer ${fresh.token}`, { issuer })).toBeNull();
+  });
+});
+
+test('a Space API timer whose run fails is tried again, later each time, and goes on by itself once it works', async () => {
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`space-api:${crypto.randomUUID()}`), async (_instance, ctx) => {
+    const api = new SpaceApiController(ctx.storage, env.CODEMODE_LOADER, { projectId: 'riverbend-bakery', workspaceId: 'ovens' });
+    api.initTables();
+    const five = 5 * 60_000;
+    await api.saveDirect({ approvedBy: 'maya', draft: { description: 'Looks after the ovens', routes: ['/start', '/mend'], allow: { models: 'none' }, code: `
+      const again = { key: 'check', delayMs: ${five} };
+      export async function onRequest({ route }, state = {}) { return route === '/start' ? { state: { checks: 0, broken: 'throws' }, timer: again } : { state: { ...state, broken: state.broken === 'throws' ? 'answers nonsense' : null } }; }
+      export async function onTimer(timer, state) {
+        if (state.broken === 'throws') throw new Error('The gateway did not answer');
+        if (state.broken) return { status: 'fine' };
+        return { state: { ...state, checks: state.checks + 1 }, timer: again };
+      }` } });
+    await api.handleRequest({ request: { route: '/start', method: 'POST' }, services: {} });
+    /** Runs the next timer when it is due: what came of it, and how long until the one after. */
+    const next = async (): Promise<[string | undefined, number]> => {
+      const at = api.nextTimerAt() ?? 0;
+      const [receipt] = await api.fireDueTimers(() => ({}), at);
+      return [receipt?.outcome, (api.nextTimerAt() ?? 0) - at];
+    };
+    const [failed, twice] = await next();
+    expect(failed).toBe('failed');
+    expect(Math.round(twice / 60_000)).toBe(10);
+    await api.handleRequest({ request: { route: '/mend', method: 'POST' }, services: {} });
+    expect(await next()).toEqual(['failed', 2 * twice]);
+    expect(await next()).toEqual(['failed', 4 * twice]);
+    expect(await next()).toEqual(['failed', 60 * 60_000]);
+    await api.handleRequest({ request: { route: '/mend', method: 'POST' }, services: {} });
+    expect((await next())[0]).toBe('debounced');
+    expect(api.channels()).toMatchObject([{ state: { checks: 1 }, timers: [{ key: 'check' }] }]);
   });
 });
 

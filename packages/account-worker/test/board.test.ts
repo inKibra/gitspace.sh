@@ -38,7 +38,7 @@ describe('board', () => {
     expect(whole.workspaces.map((row) => row.name).sort()).toEqual(['menu', 'oven']);
     expect((await board(maya, { projectId: riverbend.projectId })).workspaces.map((row) => row.name)).toEqual(['oven']);
     const refused = await rpc(maya, 'board', { projectId: other.projectId });
-    expect(refused.status).toBe(404);
+    expect(refused.status).toBe(403);
     expect(JSON.stringify(refused.body)).not.toContain('secret');
 
     const scoped = await client(['rpc.read'], { kind: 'project', projectId: crumb.projectId });

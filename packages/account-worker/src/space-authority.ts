@@ -46,12 +46,13 @@ import { RuntimeAttachmentReadyInputSchema, RuntimeAssignmentsInputSchema, Runti
 import { RuntimeHeartbeatInputSchema, RuntimeDetachInputSchema } from '@gitspace/protocol-runtime/machine-controls';
 import { CheckoutSourceFactsSchema, RuntimeAttachmentController, checkoutSource, layoutNeeds, machineCapabilities, type CheckoutSourceServices, type MachineWorkspaceAssignments, type RuntimeAttachmentControllerOptions } from './runtime-attachments.js';
 import { confirmMachinePresence, notifyLifecycleHolders, notifyMachines } from './machine-notices.js';
+import { hasSetupApprovals, recordSetupApprovals } from './setup-approvals.js';
 import { SpaceEnvironmentStore, type LostLifecycleHolder } from './space-environment.js';
 import { committedBrowserOrigins } from './committed-browser-origins.js';
 import { adoptWorkspaceMetadata, authorizeWorkspaceRuntime, createWorkspaceMetadataTables, projectAcceptsWrites, readWorkspaceMetadata, readWorkspaceReport, readWorkspaceStatus, writeSourceCheckpoint, writeWorkspaceMetadata, type WorkspaceMetadata } from './workspace-metadata.js';
 import { projectProgress, startFromProject, type ProjectProgress } from './project-watch.js';
 import { ASSISTANT_REQUEST_PREFIX, cancelAutomationTurn, recordAutomation, submitAutomationTurn, submitWatchedTurn } from './automation-turns.js';
-import { appendAuditBestEffort, formatHandleChangeNotice, formatPrompterHeader, lastHumanPrompter, principalRefusal, recordPrompt, startedRunningTurn, SYSTEM_TURN_ACTOR, teamMember, turnStartersSince, type TurnActor } from './turn-starters.js';
+import { appendAuditBestEffort, askerRefusal, formatHandleChangeNotice, formatPrompterHeader, lastHumanPrompter, principalRefusal, recordPrompt, startedRunningTurn, SYSTEM_TURN_ACTOR, teamMember, turnStartersSince, type TurnActor } from './turn-starters.js';
 import { othersWords, turnOff } from './turn-words.js';
 import { handleRefusal } from './runtime-access.js';
 import { claimFreeWorkspaceHandle } from './cloud-workspace-lifecycle.js';
@@ -80,6 +81,8 @@ import { createProjectCodemodeServices, type CodemodeHostServices } from './code
 import type { CodemodeChannelView, CodemodeStepReceipt, SpaceApiDraftInput, SpaceApiView } from '@gitspace/protocol/codemode-unit';
 import type { CodemodeJson } from '@gitspace/protocol/codemode-unit';
 import type { ManagedJwks } from './service-tokens.js';
+import type { WorkspaceDataWriter } from '@gitspace/protocol/workspace-data';
+import { ValueChangeSchema, WorkspaceDataStore } from './workspace-data.js';
 const PortableLfsRetentionSchema = RetainedLfsSnapshotSchema.extend({ publicationId: z.string().optional() });
 /** A legacy LFS retention that keeps failing stays pending (its objects stay retained) and stops retrying here. */
 const PORTABLE_LFS_MAX_ATTEMPTS = 12;
@@ -131,6 +134,8 @@ const RELEASE_RESTART_CHECK_MS = 5_000;
 const ASSIGNMENTS_RETRY_MS = 30_000;
 /** How soon ending an archived workspace's mailbox is tried again. */
 const MAILBOX_RETRY_MS = 60_000;
+/** How long an archive waits to hear which services run on the workspace's machines. */
+const RUNNING_SERVICES_MS = 10_000;
 
 export class SpaceAuthorityDO extends BudgetedDurableObject {
   private readonly changes: LiveChanges;
@@ -186,6 +191,9 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     )`);
     this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS image_recovery_receipts(operation_id TEXT PRIMARY KEY,receipt_json TEXT NOT NULL)');
     this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS portable_lfs_outbox(snapshot_id TEXT PRIMARY KEY,inventory TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0)');
+    // What an archive's Undo brings back (`attachArchivedMachines`). `undone`: it ran, and the service starts when its machine is ready.
+    this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_archived_machines(machine_id TEXT PRIMARY KEY) WITHOUT ROWID');
+    this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_archived_services(machine_id TEXT NOT NULL, name TEXT NOT NULL, undone INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(machine_id,name)) WITHOUT ROWID');
     if (!this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(portable_lfs_outbox)').toArray().some(column => column.name === 'attempts')) this.ctx.storage.sql.exec('ALTER TABLE portable_lfs_outbox ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0');
     this.ctx.storage.sql.exec('DROP TABLE IF EXISTS base_branch_steps');
     // Issues are Chatter topics (docs/CHATTER-DESIGN.md §5.1): the workspace's own QA items are gone.
@@ -333,6 +341,16 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     if (await this.ctx.storage.get('runtime.identity') === undefined) return;
     this.ctx.waitUntil(this.getRuntime(identity).then(runtime => runtime.scriptDecided(input)).catch((error: unknown) => {
       console.error(JSON.stringify({ event: 'script_decision_untold', workspaceId: identity.workspaceId, scriptId: input.scriptId, n: input.n, message: error instanceof Error ? error.message : String(error) }));
+    }));
+  }
+
+  /** What an agent of this workspace proposed was decided on its page (`WorkspaceRuntime.proposalDecided`). Like
+   * `runtimeScriptDecided`, the decision stands whether or not this workspace can take it now. */
+  async runtimeProposalDecided(raw: unknown, input: { card: string; approved: boolean; text: string; starter: RuntimeTurnStarter }): Promise<void> {
+    const identity = RuntimeIdentitySchema.parse(raw);
+    if (await this.ctx.storage.get('runtime.identity') === undefined) return;
+    this.ctx.waitUntil(this.getRuntime(identity).then(runtime => runtime.proposalDecided(input)).catch((error: unknown) => {
+      console.error(JSON.stringify({ event: 'proposal_decision_untold', workspaceId: identity.workspaceId, card: input.card, message: error instanceof Error ? error.message : String(error) }));
     }));
   }
 
@@ -755,7 +773,12 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
         if (!previous) throw new Error('Base branch change has no prepared checkout');
         const refork = async () => {
           step('refork-base');
-          await code.reforkBaseRepository({ workspaceId: identity.workspaceId, source, destination: repository, branch, checkpointRef: target.checkpointRef, commit: head });
+          try { await code.reforkBaseRepository({ workspaceId: identity.workspaceId, source, destination: repository, branch, checkpointRef: target.checkpointRef, commit: head }); }
+          finally {
+            // The repository made anew may be elsewhere: where the base workspace's checkouts come from is asked again.
+            const { repositories: list, sourceFacts } = this.sourceServices(), [first] = list();
+            if (first) await sourceFacts.write(first, null);
+          }
           step('copied');
         };
         if (!await code.readCommit(repository, head) && await code.isDisjoint(source, repository, previousBranchTip)) {
@@ -1031,31 +1054,69 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     return recorded;
   }
 
-  /** This workspace's own record of its archive, with the machines attached to it then, for the archive's Undo
-   * (`attachArchivedMachines`). An archive run again after one cut off adds the machines it still finds. */
-  private writeArchived(current: WorkspaceMetadata, name: string): WorkspaceMetadata {
+  /** This workspace's own record of its archive, with the machines attached to it then and the `services` that ran on
+   * them, for the archive's Undo (`attachArchivedMachines`). An archive run again after one cut off adds what it still
+   * finds. */
+  private writeArchived(current: WorkspaceMetadata, name: string, services: readonly { machineId: string; name: string }[] = []): WorkspaceMetadata {
     if (current.lifecycle !== 'active' && current.lifecycle !== 'failed' && current.lifecycle !== 'archived') throw new Error(`Workspace ${name} is ${current.lifecycle}; retry or delete its creation instead`);
     const { sql } = this.ctx.storage;
-    sql.exec('CREATE TABLE IF NOT EXISTS runtime_archived_machines(machine_id TEXT PRIMARY KEY) WITHOUT ROWID');
-    if (current.lifecycle !== 'archived') sql.exec('DELETE FROM runtime_archived_machines');
+    if (current.lifecycle !== 'archived') { sql.exec('DELETE FROM runtime_archived_machines'); sql.exec('DELETE FROM runtime_archived_services'); }
     for (const { machineId, state } of this.attachmentRows()) if (state !== 'detached') sql.exec('INSERT OR IGNORE INTO runtime_archived_machines(machine_id) VALUES(?)', machineId);
+    for (const service of services) sql.exec('INSERT OR IGNORE INTO runtime_archived_services(machine_id,name) VALUES(?,?)', service.machineId, service.name);
     const archived = writeWorkspaceMetadata(this.ctx.storage, { ...current, lifecycle: 'archived' });
     closeOpenNotes(this.ctx.storage);
     return archived;
   }
 
+  /** The declared services running on this workspace's machines, for its archive's Undo. A machine that does not answer
+   * in `RUNNING_SERVICES_MS` holds the archive no longer, and its services are not started again. */
+  private async runningServices(identity: RuntimeIdentity): Promise<{ machineId: string; name: string }[]> {
+    if (!(await this.storedAttachments()).some(item => item.state !== 'detached')) return [];
+    const listed = runtimeServiceControl(await this.getRuntime(identity), { ...identity, command: { op: 'list' } }).catch((error: unknown) => {
+      console.warn(JSON.stringify({ event: 'archive_services_unread', workspaceId: identity.workspaceId, message: error instanceof Error ? error.message : String(error) }));
+      return null;
+    });
+    const result = await Promise.race([listed, scheduler.wait(RUNNING_SERVICES_MS).then(() => null)]);
+    if (result?.op !== 'list') return [];
+    return result.machines.flatMap(({ machineId, services }) => services.filter(({ source, state }) => source === 'declared' && (state === 'running' || state === 'ready' || state === 'starting' || state === 'restarting')).map(({ name }) => ({ machineId, name })));
+  }
+
   /** An archive's Undo, once this workspace is active: attaches the machines it had when it was archived, by the rules of
-   * any attach (`runtimeCacheAttachmentRequest`). One that is off joins when it is back. One those rules refuse now, or
-   * that was removed, stays out, and holds up neither the others nor the Undo. */
+   * any attach (`runtimeCacheAttachmentRequest`), and has the services that ran on each started once it is ready
+   * (`startArchivedServices`). One that is off joins when it is back. One those rules refuse now, or that was removed,
+   * stays out, and holds up neither the others nor the Undo. */
   async attachArchivedMachines({ projectId, id: workspaceId }: CloudWorkspaceDefinition): Promise<void> {
     const { sql } = this.ctx.storage;
-    // A workspace archived before its archive recorded them has no such table.
-    if (!sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='runtime_archived_machines'").toArray().length) return;
     for (const { machine_id: machineId } of sql.exec<{ machine_id: string }>('SELECT machine_id FROM runtime_archived_machines').toArray()) {
-      try { await this.runtimeCacheAttachmentRequest({ projectId, workspaceId, machineId }, SYSTEM_TURN_ACTOR); }
-      catch (error) { console.warn(JSON.stringify({ event: 'undo_attach_refused', workspaceId, machineId, message: error instanceof Error ? error.message : String(error) })); }
+      // Marked first: a machine can be ready before its attach has answered here. One somebody attached meanwhile is.
+      sql.exec('UPDATE runtime_archived_services SET undone=1 WHERE machine_id=?', machineId);
+      try { this.startArchivedServices((await this.runtimeCacheAttachmentRequest({ projectId, workspaceId, machineId }, SYSTEM_TURN_ACTOR)).attachment); }
+      catch (error) {
+        sql.exec('DELETE FROM runtime_archived_services WHERE machine_id=?', machineId);
+        console.warn(JSON.stringify({ event: 'undo_attach_refused', workspaceId, machineId, message: error instanceof Error ? error.message : String(error) }));
+      }
       sql.exec('DELETE FROM runtime_archived_machines WHERE machine_id=?', machineId);
     }
+  }
+
+  /** Starts, once, the services an archive's Undo is to bring back on the machine of `attachment`, if it is ready. The
+   * main conversation hears of one that does not start. */
+  private startArchivedServices(attachment: RuntimeAttachment): void {
+    if (!isAttachmentReady(attachment)) return;
+    const { projectId, workspaceId, machineId, attachmentId, generation } = attachment;
+    const names = this.ctx.storage.sql.exec<{ name: string }>('DELETE FROM runtime_archived_services WHERE machine_id=? AND undone=1 RETURNING name', machineId).toArray();
+    this.ctx.waitUntil((async () => {
+      // One after another: a service starts those it depends on first, and one already running is left as it is.
+      for (const { name } of names) {
+        try { await this.runtimeServices({ projectId, workspaceId, command: { op: 'start', machineId, attachmentId, generation, name, source: 'declared' } }, SYSTEM_TURN_ACTOR); }
+        catch (error) {
+          const why = error instanceof Error ? error.message : String(error);
+          await (await this.getRuntime({ projectId, workspaceId })).notice(`The service ${name} ran on ${await this.machineLabel(machineId)} before this workspace was archived, and did not start again after the Undo: ${why}`);
+        }
+      }
+    })().catch((error: unknown) => {
+      console.error(JSON.stringify({ event: 'undo_services_failed', workspaceId, machineId, message: error instanceof Error ? error.message : String(error) }));
+    }));
   }
 
   /** Ends an archived workspace's mailbox. A failure keeps no archive waiting: it is tried again from the alarm until it
@@ -1073,7 +1134,9 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   /** Archives this workspace: it turns read-only and stops its runtime before the project records it archived. */
   async archiveWorkspace(definition: CloudWorkspaceDefinition): Promise<CloudWorkspaceDefinition> {
     if (this.storageBreakerStatus().quarantined) return this.archivePaused(definition);
-    const archived = this.writeArchived(await this.worktree(definition), definition.name);
+    const current = await this.worktree(definition);
+    const services = await this.runningServices({ projectId: current.projectId, workspaceId: current.workspaceId });
+    const archived = this.writeArchived(current, definition.name, services);
     await this.stopRuntime({ projectId: archived.projectId, workspaceId: archived.workspaceId });
     await this.endMailbox(archived);
     return this.recordLifecycle(archived, 'archived');
@@ -1242,6 +1305,21 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       if (result.status === 'ok') { runtime.attachments.recordSetupRun(attachment, setupStepOf(result.run, phase)); runtime.publish(); }
     }
   }
+  /** Looks again at which scripts the setup steps parked on this workspace's machines need approved: each is an open
+   * item (`setupApproval`), and one whose scripts are all approved by now, here or for the project, runs. Every report of
+   * a machine with such a step asks this, so an approval another workspace gave is found too. */
+  private async refreshSetupApprovals(identity: { projectId: string; workspaceId: string }, runtime: WorkspaceRuntime): Promise<void> {
+    const steps = runtime.attachments.list().flatMap(item => item.state === 'detached' ? [] : (item.cache?.setup ?? []).flatMap(step => step.state === 'waiting-for-approval' && step.runId !== null
+      ? [{ runId: step.runId, phase: step.phase, machineId: item.machineId, online: isAttachmentOnline(item) }] : []));
+    if (!steps.length && !hasSetupApprovals(this.ctx.storage)) return;
+    try {
+      const { changed, ready } = recordSetupApprovals(this.ctx.storage, steps, await this.getLifecycleState(identity));
+      if (changed) runtime.publish();
+      for (const machineId of ready) await this.runParkedSetup({ ...identity, machineId });
+    } catch (error) {
+      console.error(JSON.stringify({ event: 'setup_approvals_not_read', workspaceId: identity.workspaceId, message: error instanceof Error ? error.message : String(error) }));
+    }
+  }
   private environmentImport: Promise<void> | undefined;
   /** Checks access, then on the first access imports the rows the project object held for this workspace before
    * environments moved into workspace objects (one-time). */
@@ -1375,6 +1453,8 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
         }));
       }
       this.ctx.waitUntil(notifyLifecycleHolders(this.env, identity.workspaceId, state, actor.machineId));
+      // The approval a parked setup waited for lets it run.
+      if (input.op === 'approval' && shows) this.ctx.waitUntil(this.getRuntime(identity).then(runtime => this.refreshSetupApprovals(identity, runtime)));
       return { status: 'ok', state };
     } catch (error) {
       const failure = environmentFailure(error);
@@ -1739,10 +1819,10 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
         if (outcome.status !== 'ok') throw new Error('Automation proposal could not be approved (it may have been superseded)');
         replyText = `Codemode automation "${payload.data.name}" approved and switched on by ${personName}.${note ? ` Note: ${note}` : ''}`;
       } else {
-        await automations.delete({ projectId: payload.data.projectId, automationId: payload.data.automationId });
-        replyText = note
-          ? `Changes requested on codemode automation "${payload.data.name}" by ${personName}: ${note}`
-          : `Codemode automation "${payload.data.name}" proposal was declined by ${personName}.`;
+        const declined = await automations.decline({ projectId: payload.data.projectId, automationId: payload.data.automationId });
+        replyText = !declined ? `Codemode automation "${payload.data.name}" was already decided elsewhere, so ${personName}'s answer here changed nothing.${note ? ` Note: ${note}` : ''}`
+          : note ? `Changes requested on codemode automation "${payload.data.name}" by ${personName}: ${note}`
+            : `Codemode automation "${payload.data.name}" proposal was declined by ${personName}.`;
       }
       this.auditPrompt({ actor: actor.principalId, action: 'approval.codemode_automation', subject: null, viaDevice: actor.deviceId, projectId: input.projectId, workspaceId: input.workspaceId, detail: { automationId: payload.data.automationId, revision: String(payload.data.revision), decision: decision.data.approved ? 'approved' : note ? 'changes_requested' : 'declined' } }, input);
       return runtime.answer(input, { deviceId: actor.deviceId, canApprove: actor.canApprove, starter }, replyText);
@@ -1940,18 +2020,6 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       const runtime = await this.getRuntime(input);
       const clock = save = runtime.saves.begin('machine', startedAt);
       clock.mark('openRuntime');
-      step = 'verify published commits';
-      const code = new ArtifactsCodeStore(this.env.ARTIFACTS);
-      // The commits are verified in the repository the commit names (the first when it names none); a name outside the
-      // workspace's list is refused.
-      const list = workspaceRepositories(readWorkspaceMetadata(this.ctx.storage) ?? {});
-      const repository = artifactsRepositoryOf(list, input.workspaceId, input.repoId ?? list[0]!.repoId);
-      const commits = new Set([input.checkpoint.indexCommit, input.checkpoint.trackedWorktreeCommit, input.checkpoint.worktreeCommit]);
-      if (input.checkpoint.headCommit !== null) commits.add(input.checkpoint.headCommit);
-      await Promise.all([...commits].map(async commit => {
-        if (!await clock.waiting(() => code.readCommit(repository, commit))) throw new Error('Checkpoint commit was not published');
-      }));
-      clock.mark('verify');
       step = 'commit snapshot';
       const result = await runtime.snapshotCommit(input, clock);
       // Before the machine hears back: its next machine-wide read must not offer it the checkpoint this one replaced.
@@ -2168,6 +2236,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     await runtime.cacheReady(input.attachmentId, input.generation, async machineId => (await accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID).getMachine(machineId))?.label ?? machineId);
     runtime.publish();
     await this.publishMachineAssignments();
+    this.startArchivedServices(result.attachment);
     return result;
   }
 
@@ -2185,6 +2254,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       runtime.publish();
       await this.publishMachineAssignments();
     }
+    this.ctx.waitUntil(this.refreshSetupApprovals({ projectId: input.projectId, workspaceId: input.workspaceId }, runtime));
     // What the machine reports going wrong reaches the conversation once, when it first appears.
     const failedSetup = (attachment.cache?.setup ?? []).filter(step => step.state === 'failed' && !previous?.cache?.setup.some(prior => prior.phase === step.phase && prior.state === 'failed' && prior.runId === step.runId));
     const syncProblem = await this.lastingSyncProblem(attachment);
@@ -2522,7 +2592,8 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     return { api, id };
   }
 
-  private spaceApiServices(id: { projectId: string; workspaceId: string }): CodemodeHostServices {
+  /** `writer`: whose name the workspace's values are written in; asked once something is. */
+  private spaceApiServices(id: { projectId: string; workspaceId: string }, writer: () => Promise<WorkspaceDataWriter>): CodemodeHostServices {
     const base = createProjectCodemodeServices(this.env, id.projectId, id.workspaceId);
     const drive = workspaceDrive(this.env, id);
     const githubApp = accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID);
@@ -2535,6 +2606,10 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     };
     return {
       ...base,
+      data: {
+        read: async (names) => JSON.parse(await this.workspaceDataRead(id, names)),
+        write: async (changes) => JSON.parse(await this.workspaceDataWrite(id, JSON.stringify(changes), await writer())),
+      },
       artifacts: {
         read: async (path: string) => {
           const clean = path.replace(/^\/+/u, '');
@@ -2565,12 +2640,48 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     };
   }
 
+  // ── The workspace's data (`workspace-data.ts`) ──
+
+  /** Its values as its page shows them (`WorkspaceDataView`), as JSON: values nest deeper than an object's answer is typed. */
+  async workspaceData(identity: { projectId: string; workspaceId: string }): Promise<string> {
+    await this.runtimeAccess(identity, false);
+    return JSON.stringify(new WorkspaceDataStore(this.ctx.storage).view());
+  }
+
+  /** What each of `names` is, as JSON (`ReadValue` by name). */
+  async workspaceDataRead(identity: { projectId: string; workspaceId: string }, names: readonly string[]): Promise<string> {
+    await this.runtimeAccess(identity, false);
+    return JSON.stringify(new WorkspaceDataStore(this.ctx.storage).read(names));
+  }
+
+  /** Writes `changes` (`ValueChange[]` as JSON) in the name of `by`, unless a value changed since; the answer is a
+   * `WriteOutcome` as JSON. An archived workspace takes none. */
+  async workspaceDataWrite(identity: { projectId: string; workspaceId: string }, changes: string, by: WorkspaceDataWriter): Promise<string> {
+    await this.runtimeAccess(identity, true);
+    const outcome = new WorkspaceDataStore(this.ctx.storage).write(z.array(ValueChangeSchema).parse(JSON.parse(changes)), by);
+    if (outcome.status === 'written') this.dataChanged(identity);
+    return JSON.stringify(outcome);
+  }
+
+  /** Puts back what a value was before it last changed, for a person who saw it at `revision`. */
+  async workspaceDataPutBack(identity: { projectId: string; workspaceId: string }, name: string, revision: number, by: { principalId: string; name: string }): Promise<string> {
+    await this.runtimeAccess(identity, true);
+    const store = new WorkspaceDataStore(this.ctx.storage);
+    store.putBack(name, revision, { kind: 'person', ...by });
+    this.dataChanged(identity);
+    return JSON.stringify(store.view());
+  }
+
+  private dataChanged({ projectId, workspaceId }: { projectId: string; workspaceId: string }): void {
+    this.liveNotify([{ ...workspaceLiveKey(workspaceId, 'data', projectId), version: Date.now() }]);
+  }
+
   private async fireSpaceApiTimers(): Promise<void> {
     const state = this.get();
     const id = state ? { projectId: state.projectId, workspaceId: state.spaceId } : this.cloudRuntime;
     if (!id) return this.scheduleAlarm('space-api', null);
     const { api } = this.spaceApiController(id);
-    await api.fireDueTimers(this.spaceApiServices(id), Date.now());
+    await api.fireDueTimers((key) => this.spaceApiServices(id, async () => ({ kind: 'timer', key })), Date.now());
     await this.scheduleAlarm('space-api', api.nextTimerAt());
   }
 
@@ -2588,6 +2699,8 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   async spaceApiApprove(identity: { projectId: string; workspaceId: string }, input: { versionHash: string; approvedBy: string }): Promise<string> {
     const { api, id } = this.spaceApiController(identity);
     const view = await api.approve(input);
+    // Timers set before it was switched off are due again.
+    await this.scheduleAlarm('space-api', api.nextTimerAt());
     this.liveNotify([{ ...workspaceLiveKey(id.workspaceId, 'space-api', id.projectId), version: Date.now() }]);
     return JSON.stringify(view);
   }
@@ -2595,6 +2708,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   async spaceApiSaveDirect(identity: { projectId: string; workspaceId: string }, input: { draft: SpaceApiDraftInput; approvedBy: string }): Promise<string> {
     const { api, id } = this.spaceApiController(identity);
     const view = await api.saveDirect(input);
+    await this.scheduleAlarm('space-api', api.nextTimerAt());
     this.liveNotify([{ ...workspaceLiveKey(id.workspaceId, 'space-api', id.projectId), version: Date.now() }]);
     return JSON.stringify(view);
   }
@@ -2615,13 +2729,27 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   async spaceApiTest(identity: { projectId: string; workspaceId: string }, inputJson: string): Promise<string> {
     const input = JSON.parse(inputJson) as { draft: SpaceApiDraftInput; request: SpaceApiInvokeRequest; shadowState?: CodemodeJson };
     const { api, id } = this.spaceApiController(identity);
-    return JSON.stringify(await api.testDraft({ ...input, services: this.spaceApiServices(id) }));
+    return JSON.stringify(await api.testDraft({ ...input, services: this.spaceApiServices(id, async () => { throw new Error('A trial run writes nothing'); }) }));
   }
 
   async spaceApiInvoke(identity: { projectId: string; workspaceId: string } | undefined, requestJson: string): Promise<string> {
     const request = JSON.parse(requestJson) as SpaceApiInvokeRequest;
     const { api, id } = this.spaceApiController(identity);
-    const res = await api.handleRequest({ request, services: this.spaceApiServices(id) });
+    const { asker, app } = request;
+    const name = asker === undefined ? null : (await this.peopleNames()).get(asker.principalId) ?? asker.principalId;
+    const caller = request.caller?.kind === 'person' && asker !== undefined ? { ...request.caller, principalId: asker.principalId, name, app: app ?? null } : request.caller;
+    const res = await api.handleRequest({
+      request: { ...request, caller }, services: this.spaceApiServices(id, async () => ({
+        kind: 'route', route: request.route,
+        // A service's subject reads "workspace:<id>:service:till".
+        by: caller?.kind === 'oidc' ? caller.sub.replace(`workspace:${id.workspaceId}:`, '') : name ?? 'somebody',
+      })),
+      // A script may write values, so a person whose role only looks (a Viewer) runs none, in an app or at its address.
+      ...(asker === undefined ? {} : { runs: async () => await principalRefusal(this.env, asker.principalId, id.projectId, 'workspace.claim') === null ? null : 'Your role in this project only looks, so you can\'t use this' }),
+      // Nobody can prove that a person clicked in an app, so its calls start nothing, whoever has it open.
+      ...(app !== undefined ? { refuses: async () => 'A call from an app doesn\'t message the agent or move the workspace' }
+        : asker === undefined ? {} : { refuses: (action) => askerRefusal(this.env, asker, id, action) }),
+    });
     await this.scheduleAlarm('space-api', api.nextTimerAt());
     if (res.action) {
       const callerLabel = request.caller
@@ -2639,7 +2767,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
         const parsedId = RuntimeIdentitySchema.parse({ projectId: id.projectId, workspaceId: id.workspaceId });
         await this.submitPrompt({
           ...parsedId,
-          requestId: `space-api:${res.receipt.id}`,
+          requestId: `space-api:${res.receipt?.id ?? crypto.randomUUID()}`,
           text: framed,
           whenBusy: res.action.when === 'steer' ? 'steer' : 'followUp',
         }, SYSTEM_TURN_ACTOR);

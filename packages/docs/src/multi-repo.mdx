@@ -65,7 +65,7 @@ For a project with one repository you can change its **Repository** (for a fork 
 
 ### Update base
 
-When the project's copy of its base branch is behind origin, the **Origin** row shows **Behind origin** and **Update base**. Update base moves the project's copy forward to origin's head, and a clean, idle base workspace with it; a base workspace with changes or a running agent is left for later, with a notice. **Check origin** reads origin now.
+When the project's copy of its base branch is behind origin, the **Origin** row shows **Behind origin** and **Update base**. Update base moves the project's copy forward to origin's head, and a clean, idle base workspace with it; a base workspace with changes or a running agent is left for later, with a notice. **Check origin** reads origin now. New workspaces start from the project's copy. Comparisons with the base branch don't wait for it: they use origin's newest commits as soon as GitSpace has them, and Files and **Ask for review…** offer Update base while it doesn't.
 
 ### When origin rewrites the base branch
 

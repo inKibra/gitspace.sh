@@ -212,10 +212,9 @@ export function AutomationEditor({ projectId, mayEnable, workspaces, github, mod
     if (incomplete || pending) return;
     setPending('save');
     try {
-      const result = source
-        ? await settle(rpcClient.automations.update({ projectId, automationId: source.id, draft }))
-        : await settle(rpcClient.automations.create({ projectId, draft }));
-      if (proposal && result.proposal) await settle(rpcClient.automations.approve({ projectId, automationId: result.id, revision: result.revision }));
+      await (source
+        ? settle(rpcClient.automations.update({ projectId, automationId: source.id, draft }))
+        : settle(rpcClient.automations.create({ projectId, draft })));
       await onSaved();
     } catch (cause) {
       setFailure(editorFailure(cause, key, 'Save automation'));
@@ -455,6 +454,7 @@ export function AutomationEditor({ projectId, mayEnable, workspaces, github, mod
             <Switch label="Web fetch" checked={codemodeAllow.webFetch} onToggle={() => setCodemodeAllow(c => ({ ...c, webFetch: !c.webFetch }))} />
             <Switch label="Generate image" checked={codemodeAllow.generateImage} onToggle={() => setCodemodeAllow(c => ({ ...c, generateImage: !c.generateImage }))} />
             <Switch label="Read the board" checked={codemodeAllow.board === 'read'} onToggle={() => setCodemodeAllow(({ board, ...others }) => board === 'read' ? others : { ...others, board: 'read' })} />
+            <Switch label="Read machines" checked={codemodeAllow.gitspace !== undefined} onToggle={() => setCodemodeAllow(({ gitspace, ...others }) => gitspace ? others : { ...others, gitspace: { machines: 'read' } })} />
             <label className="flex items-center gap-1.5 text-caption text-muted-foreground">Max LLM calls
               <input type="number" min={0} max={16} value={codemodeMaxCalls} onChange={e => setCodemodeMaxCalls(Math.max(0, Math.min(16, Number(e.target.value) || 0)))} className="w-16 rounded border border-border bg-surface-2 px-2 py-0.5 font-mono text-caption text-foreground" />
             </label>
@@ -467,7 +467,7 @@ export function AutomationEditor({ projectId, mayEnable, workspaces, github, mod
               onChange={event => setCodemodeCode(event.currentTarget.value)}
               className={`${shape.input} w-full min-w-0 resize-y border border-border bg-surface-2 p-2.5 font-mono text-caption text-foreground outline-none focus-visible:ring-1 focus-visible:ring-[color:var(--focus-ring,#6B97FF)]`} />
           </Field>
-          <CodemodeInspector code={codemodeCode} allow={codemodeAllow} maxModelCalls={codemodeMaxCalls} timeoutMs={codemodeTimeoutMs} explanation={codemodeExplanation ?? null} />
+          <CodemodeInspector code={codemodeCode} allow={codemodeAllow} workspace={workspaces.find(({ id }) => id === codemodeAllow.data?.workspaceId)?.name} maxModelCalls={codemodeMaxCalls} timeoutMs={codemodeTimeoutMs} explanation={codemodeExplanation ?? null} />
         </div> : <>
           <Field label="Instruction" error={errors.instruction}>
             <textarea ref={instructionRef} aria-label="Instruction" aria-invalid={errors.instruction !== undefined || undefined} rows={5} value={instruction}

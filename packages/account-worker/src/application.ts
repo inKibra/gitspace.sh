@@ -5562,11 +5562,11 @@ export async function discardTenantLaunch(env: Env, userId: string, launchId: st
 export async function checkCanonicalHead(env: Env, userId: string): Promise<DeploymentStatus> {
   const listed = (await accountObject(env.USER_PROJECTS, userId).list()).find(project => project.role === GITSPACE_SOURCE_PROJECT_ROLE);
   if (!listed) throw new Error('This team has no GitSpace project');
-  await refreshProjectRemote(env, userId, listed.id);
+  const commit = await refreshProjectRemote(env, userId, listed.id);
   const project = await accountObject(env.PROJECT_AUTHORITY, `${userId}:${listed.id}`).getProject();
   if (!project?.repositoryReference) throw new Error('The GitSpace project has no repository');
-  if (!project.remote?.head) throw new Error(`${project.repositoryReference} has no ${project.baseBranch} branch`);
-  await tenantReleases(env, userId).recordCanonicalHead({ repository: project.repositoryReference, branch: project.baseBranch, commit: project.remote.head, checkedAt: project.remote.checkedAt });
+  if (commit === null) throw new Error(`${project.repositoryReference} has no ${project.baseBranch} branch`);
+  await tenantReleases(env, userId).recordCanonicalHead({ repository: project.repositoryReference, branch: project.baseBranch, commit, checkedAt: new Date().toISOString() });
   return readTenantDeployment(env, userId);
 }
 
@@ -6653,45 +6653,6 @@ const worker = {
     if (url.pathname === '/healthz') {
       return Response.json({ ok: true, version: WORKER_STAMP.version }, { headers: { 'cache-control': 'no-store', [WORKER_VERSION_HEADER]: WORKER_STAMP.version } });
     }
-    
-    const sandboxRpc = /^\/__sandbox\/([^/]+)\/([^/]+)\/rpc$/u.exec(url.pathname);
-    if (sandboxRpc) {
-      // Device signatures authorize RPC; this route does not use browser cookies.
-      const cors = {
-        'access-control-allow-origin': '*',
-        'access-control-allow-methods': 'POST, OPTIONS',
-        'access-control-allow-headers': 'content-type, x-gitspace-device, x-gitspace-user',
-        'access-control-expose-headers': 'x-result-rpc-contract',
-        'cache-control': 'private, no-store',
-      };
-      if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
-      if (request.method !== 'POST') return new Response('Method not allowed', { status: 405, headers: cors });
-      const userId = decodeURIComponent(sandboxRpc[1]!);
-      const machineId = decodeURIComponent(sandboxRpc[2]!);
-      if (!/^u-[a-f0-9]{32}$/u.test(userId) || !/^sandbox-[a-z0-9-]{1,64}$/u.test(machineId)) {
-        return Response.json(publicError('INVALID_SANDBOX_ROUTE', 'Sandbox RPC route is invalid'), { status: 400, headers: cors });
-      }
-      const denied = accountAccessResponse(await activeAccount(env, userId));
-      if (denied) return new Response(denied.body, { status: denied.status, headers: { ...Object.fromEntries(denied.headers), ...cors } });
-      if ((await accountObject(env.FLEET_CATALOG, userId).cloudImage(machineId))?.operation?.barrier) {
-        return Response.json(publicError('CLOUD_IMAGE_IN_PROGRESS', 'This cloud machine is checkpointing or recovering'), { status: 503, headers: cors });
-      }
-      const headers = new Headers(request.headers);
-      headers.set('x-gitspace-user-id', userId);
-      headers.delete('host');
-      headers.set('x-gitspace-signed-target', `${url.pathname}${url.search}`);
-      const compute = accountHost(env).compute;
-      if (!compute) return Response.json(publicError('CLOUD_MACHINES_UNAVAILABLE', NO_CLOUD_MACHINES), { status: 503, headers: cors });
-      const response = await compute.fetch(new Request(`https://sandbox.internal/v1/sandboxes/${encodeURIComponent(machineId)}/rpc`, {
-        method: 'POST',
-        headers,
-        body: request.body,
-        signal: request.signal,
-        redirect: 'manual',
-      }));
-      return new Response(response.body, { status: response.status, headers: { ...Object.fromEntries(response.headers), ...cors } });
-    }
-
     if (url.pathname === '/rpc') return accountRpcResponse(request, env);
     if (url.pathname === '/v1/relay/authorize' && request.method === 'POST') {
       try {

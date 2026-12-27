@@ -5,6 +5,7 @@ import { keyByRepository, singletonOf } from '@gitspace/runtime-workspace-do';
 import { RuntimeGitCheckpointSchema, RuntimeIdentitySchema, type RuntimeGitCheckpoint, type RuntimeSnapshot } from '@gitspace/protocol-runtime';
 import { WorkspaceReportSchema, WorkspaceStatusSummarySchema, type WorkspaceReport, type WorkspaceStatusSummary } from '@gitspace/protocol-workspace';
 import { createNotesTables } from './workspace-notes.js';
+import { createSetupApprovalsTable } from './setup-approvals.js';
 import { createReviewTables } from './workspace-review.js';
 
 /** What a workspace object knows about itself: its identity, lifecycle, branch and phase, and the project lifecycle its
@@ -60,6 +61,9 @@ export function createWorkspaceMetadataTables(storage: DurableObjectStorage): vo
   }
   createNotesTables(storage);
   createReviewTables(storage);
+  createSetupApprovalsTable(storage);
+  // What a person last wrote here themselves (last-words.ts).
+  storage.sql.exec('CREATE TABLE IF NOT EXISTS last_words(id INTEGER PRIMARY KEY CHECK (id = 1), principal_id TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL)');
 }
 
 /** A workspace created from another workspace starts each repository the two share from that workspace's whole

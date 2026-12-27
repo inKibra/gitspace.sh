@@ -1262,6 +1262,7 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "idempotentHint": true,
     "openWorldHint": false
   },
+  "workspace.openWith": { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   "workspace.rename": {
     "readOnlyHint": false,
     "destructiveHint": false,
@@ -1289,6 +1290,8 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "workspace.notes.dismiss": { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   "workspace.notes.include": { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   "workspace.notes.takeBack": { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  "workspace.data.list": { readOnlyHint: true, openWorldHint: false },
+  "workspace.data.putBack": { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   "workspace.review.list": { readOnlyHint: true, openWorldHint: false },
   "workspace.review.get": { readOnlyHint: true, openWorldHint: false },
   "workspace.review.since": { readOnlyHint: true, openWorldHint: false },

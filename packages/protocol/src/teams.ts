@@ -770,6 +770,7 @@ export const PROCEDURE_POLICY = {
   'spaceApi.save': enable,
   'spaceApi.disable': enable,
   'spaceApi.test': propose,
+  'spaceApi.call': visible,
   'spaceApi.resetChannel': enable,
   'spaceApi.mintOidcToken': enable,
   'spaceApi.rotateOidcKeys': enable,
@@ -885,6 +886,7 @@ export const PROCEDURE_POLICY = {
   'workspace.disbandStack': workspaceWrite,
   'workspace.undoStackChange': workspaceWrite,
   'workspace.rename': workspaceWrite,
+  'workspace.openWith': drive,
   'workspace.stackStatus': visible,
   // The handle: reading needs membership; claiming a free workspace needs `workspace.claim`. Anyone lets go of their
   // own; letting go for someone else needs `workspace.assign` (Q-H3), which the handler checks.
@@ -910,6 +912,8 @@ export const PROCEDURE_POLICY = {
   'workspace.notes.dismiss': visible,
   'workspace.notes.include': visible,
   'workspace.notes.takeBack': visible,
+  'workspace.data.list': visible,
+  'workspace.data.putBack': drive,
   // Only holders ask (`drive`), and whoever sees the workspace may say what they think of it: whether it counts doesn't
   // come from their role. A bot may not, which the handler checks. The list holds what the caller has a part in.
   'workspace.review.list': personal,
@@ -1181,6 +1185,20 @@ export function procedurePolicyFor(path: GitSpaceProcedurePath, input: unknown, 
 export function teamReaches(path: GitSpaceProcedurePath, input: unknown, accountRole: AccountRole): boolean {
   const team = procedurePolicyFor(path, input).team;
   return team !== undefined && whyAccount(accountRole, team) === null;
+}
+
+/** The code of the refusal of a call that names a project its caller is not in, or a workspace nothing places. */
+export const NOT_IN_PROJECT = 'NOT_IN_PROJECT';
+
+/** One's own lists, which name projects and workspaces: an entry for one that is no longer seen still comes off. */
+const OWN_LISTS: readonly GitSpaceProcedurePath[] = ['people.setStar', 'personal.models.set'];
+
+/** Whether a call that names a project, or a workspace of one, is answered for someone who is not in it: what an account
+ * role decides for every project of the team (an Admin joins one, gives it a team secret, reads its audit log), and one's
+ * own lists. */
+export function answersOutsiders(path: GitSpaceProcedurePath, input: unknown): boolean {
+  const { account, project } = procedurePolicyFor(path, input);
+  return OWN_LISTS.includes(path) || (project === undefined && account !== undefined && account !== 'account.view');
 }
 
 /** The project actions one call needs: the table's, refined by input where the action depends on it. Setting a topic's

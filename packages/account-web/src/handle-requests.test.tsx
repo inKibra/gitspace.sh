@@ -6,14 +6,13 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { HandleContext, type HandleApi } from './handle.js';
 import type * as HandleModule from './handle.js';
-import { TookMessageContext } from './board/waits-context.js';
 import { HandleRequestsMenu, HandleStrip } from './handle-requests.js';
 import { InboxSourcesContext } from './inbox/data.js';
 import type { InboxSources } from './inbox/model.js';
 import { StackToasts } from './sidebar/stack-toast.js';
 import { workspaceStatuses } from './workspace-statuses.js';
 
-const calls = vi.hoisted(() => ({ read: vi.fn(), ask: vi.fn(), decide: vi.fn() })), took = vi.fn();
+const calls = vi.hoisted(() => ({ read: vi.fn(), ask: vi.fn(), decide: vi.fn() }));
 vi.mock('./rpc-client.js', () => ({ rpcClient: { workspace: { handle: calls } } }));
 // The viewer's role comes on the directory; here every caller is a Contributor.
 vi.mock('./handle.js', async (original) => {
@@ -61,7 +60,7 @@ const button = (label: string) => [...document.querySelectorAll<HTMLButtonElemen
 async function render(viewer: string, holders: readonly string[], sponsors: ReadonlyMap<string, string | null> = new Map()): Promise<void> {
   workspaceStatuses.receive({ type: 'status', projectId: 'p-crumb', workspaceId: 'w-review', status: idle, ...(holders.length ? { holders: [...holders] } : {}) });
   await act(() => root.render(<HandleContext.Provider value={handleApi(viewer, sponsors)}><StackToasts>
-    <HandleRequestsMenu projectId="p-crumb" projectName="Crumb" workspaceId="w-review" workspaceName="Review" />
+    <HandleRequestsMenu projectId="p-crumb" projectName="Crumb" workspaceId="w-review" workspaceName="Review" phase="plan" />
   </StackToasts></HandleContext.Provider>));
   await act(() => container.querySelector<HTMLElement>('[aria-label="Handle"]')!.click());
 }
@@ -89,9 +88,9 @@ async function strip(viewer: string, holders: readonly string[], sponsors: Reado
   workspaceStatuses.receive({ type: 'status', projectId: 'p-crumb', workspaceId: 'w-review', status: idle, holders: [...holders] });
   const request = { ...theoAsks, workspaceId: 'w-review', projectId: 'p-crumb', requester: { principalId: 'principal-theo', name: 'Theo Lind' }, expiresAt: new Date(Date.now() + 60_000).toISOString() };
   const sources: InboxSources = { rows: [], directory: null, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer, managesStorage: false, needsYou: { items: [], notices: [], settings: [], unread: [] }, waits: { requests: [request], later: [] }, reviews: [], sponsors };
-  await act(() => root.render(<HandleContext.Provider value={handleApi(viewer, sponsors)}><InboxSourcesContext.Provider value={sources}><TookMessageContext.Provider value={took}><StackToasts>
+  await act(() => root.render(<HandleContext.Provider value={handleApi(viewer, sponsors)}><InboxSourcesContext.Provider value={sources}><StackToasts>
     <HandleStrip workspaceId="w-review" workspaceName="Review" />
-  </StackToasts></TookMessageContext.Provider></InboxSourcesContext.Provider></HandleContext.Provider>));
+  </StackToasts></InboxSourcesContext.Provider></HandleContext.Provider>));
   return container.querySelector('[data-handle-strip]');
 }
 
@@ -106,7 +105,6 @@ it('shows a holder who asks, and sends the answer they pick only on Send', async
   expect(calls.decide).not.toHaveBeenCalled();
   await act(async () => button('Send')!.click());
   expect(calls.decide).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'w-review', requestId: 'r-1', mode: 'add' });
-  expect(took).toHaveBeenCalledExactlyOnceWith('w-review');
   expect(container.querySelector('[data-handle-strip]')).toBeNull();
   expect(document.body.textContent).toContain('You and Theo Lind hold Review together');
 });

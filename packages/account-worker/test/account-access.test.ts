@@ -239,25 +239,6 @@ describe('account lifecycle authorization', () => {
     await a.vault.removeManagedDevice('machine');
     expect((await request(a.signed('settings.get'))).status).toBe(401);
   });
-  it('allows signed RPC preflight while exposing account suspension to the browser', async () => {
-    const a = await account();
-    platformState('suspended');
-    const url = `https://auth.test/__sandbox/${a.userId}/sandbox-browser/rpc`;
-    const origin = `https://${a.handle}.gitspace.sh`;
-    const preflight = await SELF.fetch(url, {
-      method: 'OPTIONS',
-      headers: { origin, 'access-control-request-method': 'POST', 'access-control-request-headers': 'content-type,x-gitspace-device,x-gitspace-user' },
-    });
-    expect(preflight.status).toBe(204);
-    expect(preflight.headers.get('access-control-allow-origin')).toBe('*');
-    expect(preflight.headers.get('access-control-allow-methods')).toContain('POST');
-    expect(preflight.headers.get('access-control-allow-headers')).toContain('x-gitspace-device');
-    const denied = await SELF.fetch(url, { method: 'POST', headers: { origin }, body: '{}' });
-    expect(denied.status).toBe(403);
-    expect(denied.headers.get('access-control-allow-origin')).toBe('*');
-    expect(await denied.json()).toMatchObject({ error: { code: 'ACCOUNT_UNAVAILABLE' } });
-  });
-
   it.each(['suspended', 'quarantined'] as const)('blocks %s tenant access on direct APIs', async status => {
     const a = await account();
     expect((await a.requests()).map(response => response.status)).toEqual([200, 200, 401, 200, 200]);
