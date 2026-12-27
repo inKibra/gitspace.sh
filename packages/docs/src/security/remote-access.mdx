@@ -108,11 +108,11 @@ A new workspace's home folder is empty, or a copy of its [project's home](/envir
 
 | Label | Meaning |
 | --- | --- |
-| Full | The whole sandbox. A Mac tries all of it when its machine starts, and says Full only if every part held. |
+| Full | The whole sandbox. A Mac where it is on tries all of it when its machine starts, and says Full only if every part held. |
 | Partial | Files, logins, keys and sockets are kept apart, and commands can't change or signal what belongs to others. They can still see other programs' command lines, whether a file exists, its extended attributes and where a link leads, and open the same user's other terminals and shared memory. On Ubuntu [one command](#the-whole-sandbox-on-ubuntu) makes it Full. On a Mac, its own check found one of these in reach. |
 | Not enough for several projects | The same as Partial, on a team machine, where any project's work can run. Keep the machine to one project until it says Full. |
 | Not sandboxed | The computer can apply no sandbox. Commands run as the machine's user and can reach every project, login and key on it. |
-| Off | An Owner or Admin turned it off, with the same effect. |
+| Off | An Owner or Admin turned it off, with the same effect. On a Mac, nobody has [turned it on](#what-each-machine-applies) yet. |
 | Commands refused | The computer can't apply the whole sandbox, and an Owner or Admin set the machine to require it. |
 | Commands stopped | The computer could sandbox commands before, or could if GitSpace were started elsewhere, and can't now. It runs none until it can again: restart GitSpace from an ordinary terminal, not from inside another sandbox. An Owner or Admin can turn the sandbox off instead. |
 | Not everything is inside yet | New commands are sandboxed, but programs from before still run outside. GitSpace [is ending them](#when-the-sandbox-starts-to-apply). |
@@ -120,11 +120,13 @@ A new workspace's home folder is empty, or a copy of its [project's home](/envir
 
 Owners and Admins choose **on**, **required** or **off** for a machine in **Settings › Machines**: open the machine, and under **Command sandbox** choose **Change…**. The same panel says what the machine applies now, whether [Docker](#docker-for-each-project) is set up there, and whether copies of a [project's home](/environment#project-home) are instant. A change applies to new commands at once.
 
-- **on** (the default): commands run in as much of the sandbox as the computer can apply.
+- **on** (the default, except on a Mac): commands run in as much of the sandbox as the computer can apply.
 - **required**: commands run only where the computer applies the whole sandbox. Choose it for a team machine whose projects must never share a computer without it.
 - **off**: no sandbox.
 
 On Linux the sandbox uses user, mount and PID namespaces with Landlock, and on macOS Seatbelt.
+
+**On a Mac the sandbox is off until somebody turns it on.** Nobody has tried it on one yet, so there commands can use every project and login on the computer, as before. When an Owner or Admin turns it on, GitSpace tries the whole sandbox first and applies it only if it holds; the panel says which. No logins can be let in on a Mac, so tools such as `aws` then start signed out. `gitspace machine check-sandbox` tries it on that Mac without turning it on.
 
 ### Letting a project use one of your logins
 
@@ -134,9 +136,9 @@ Commands have none of your logins, so `aws`, `wrangler`, `pscale` and `pulumi` s
 
 - Only you can do it, on your own computer, for a project you are alone in: no other person or bot is a member, and the team has no other Owner. What somebody else commits would run with your login as your own agent. What earlier members left in the project's code still does, so look through it first.
 - It ends for good when somebody joins the project, someone else becomes an Owner, or the computer changes hands. Nothing turns it on again by itself.
-- **Take back…** ends the commands, terminals and services of the project's workspaces there. A copy made meanwhile stays valid, so if you have any doubt, renew the login at its provider.
-- It works on Linux and Windows with WSL. On a Mac GitSpace offers no login yet.
-- Commands get the tool's own login files and nothing beside them. They can write only where the tool renews its login; AWS's and Pulumi's settings stay read-only, because they can name programs that would run outside.
+- **Take back…** ends the commands, terminals and services of the project's workspaces there. A copy made meanwhile stays valid, so if you have any doubt, renew the login at its provider. A computer that can't reach GitSpace keeps the login until it does.
+- It works on Linux and Windows with WSL. On a Mac GitSpace can't let a login in yet.
+- Commands get the tool's own login files and nothing beside them. They can write only where the tool renews its login, which AWS and Cloudflare do; AWS's settings stay read-only, because they can name programs that would run outside. For AWS and Cloudflare, a program in this project can also change what the tool finds there, and your own terminal would then use it.
 
 For a project with other members, or on a team machine, add a [project secret](/environment#secrets) and use it in an [approved script](/approvals#approved-scripts). A project connected to GitHub needs no login for `gh`: its commands get a token of their own. For Claude Code, run `claude setup-token` and add the token as the project secret `CLAUDE_CODE_OAUTH_TOKEN`.
 

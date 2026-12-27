@@ -5,8 +5,10 @@ import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 
 import { createServer } from 'node:net';
 import { homedir, release, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { z } from 'zod';
 import { CommandSandbox, configureCommandSandbox, measureCommandSandbox, sandboxLevel, type SandboxLevel, type SandboxMeasurement } from './command-sandbox.js';
-import { daemonClientForProject, closeDaemonClients, stopProjectBrokers } from './client.js';
+import { daemonClientForProject, closeDaemonClients, stopProjectBrokers, workerArguments } from './client.js';
+import { SANDBOX_CHECK_WORKER_ARG } from './protocol.js';
 
 export interface SandboxCheckResult {
   readonly name: string;
@@ -142,6 +144,21 @@ export async function checkCommandSandbox(options: { programs: readonly string[]
     daemon.close();
     await rm(base, { recursive: true, force: true });
   }
+}
+
+const ResultsSchema = z.object({ results: z.array(z.object({ name: z.string(), held: z.boolean(), detail: z.string(), network: z.boolean().optional(), gap: z.boolean().optional() })) });
+/** The check in a process of its own: it sets that process up as a machine's, which would disturb what runs in this one. */
+export async function checkCommandSandboxApart(options: { programs: readonly string[] }): Promise<Pick<SandboxCheck, 'results'>> {
+  const child = Bun.spawn(workerArguments(SANDBOX_CHECK_WORKER_ARG), { env: process.env, stdin: new Blob([JSON.stringify(options)]), stdout: 'pipe', stderr: 'inherit', timeout: 300_000 });
+  const [output, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+  if (code !== 0) throw new Error(`The sandbox check ended with ${child.signalCode ?? code}`);
+  return ResultsSchema.parse(JSON.parse(output));
+}
+/** That process. */
+export async function runSandboxCheckWorker(): Promise<void> {
+  const { results } = await checkCommandSandbox(z.object({ programs: z.array(z.string()) }).parse(await Bun.stdin.json()));
+  await Bun.write(Bun.stdout, JSON.stringify({ results }));
+  process.exit(0);
 }
 
 /** The check as a person reads it, and whether everything held. */
