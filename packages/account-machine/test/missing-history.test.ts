@@ -59,6 +59,19 @@ it('sends what an earlier release left out, and moves nothing the workspace is r
   expect(f.refs().filter(ref => ref.includes('/history/'))).toEqual([`refs/gitspace/spaces/hours/history/${prices} ${prices}`]);
 });
 
+it('sends them though a snapshot in the storage, cut off as well, comes from the same history', async () => {
+  const f = cutOff();
+  f.commit('menu'); const prices = f.commit('prices'), snapshot = git(f.root, 'commit-tree', `${prices}^{tree}`, '-p', prices, '-m', 'snapshot');
+  git(f.root, 'update-ref', 'refs/snapshot', snapshot);
+  writeFileSync(join(f.root, '.git/cut'), `${snapshot}\n`);
+  const done = Bun.spawnSync(['git', 'push', '-q', f.remote, `${snapshot}:refs/gitspace/spaces/cache-1/snapshot`], { cwd: f.root, env: { ...process.env, GIT_SHALLOW_FILE: join(f.root, '.git/cut') } });
+  expect(done.exitCode).toBe(0);
+  f.commit('hours'); const holidays = f.commit('holidays');
+  await f.save(holidays, null);
+  expect(await f.link(holidays)).toBe('sent');
+  expect(f.history()).toEqual({ subjects: ['holidays', 'hours', 'prices', 'menu'], missing: [] });
+});
+
 it('leaves a save made at the same moment as it is', async () => {
   const f = cutOff();
   f.commit('menu'); f.commit('prices'); const hours = f.commit('hours');

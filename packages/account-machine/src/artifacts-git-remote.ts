@@ -467,23 +467,22 @@ export class ArtifactsGitRemote {
     await push(head, true);
   }
 
-  /** Sends commits of `head`'s history that the remote lacks (`missing`), from a branch an earlier release cut off: the
-   * remote holds `head` and counts its history as sent, so the commits it was cut at are the push's boundaries. They
-   * arrive under refs of their own (`refs/gitspace/spaces/<workspace>/history/<commit>`), which nothing else reads or
-   * moves: a save running at the same moment, and the workspace's version, are untouched, and a push cut short leaves no
-   * ref. The refs stay, so that the storage keeps the commits whatever becomes of `head`. `absent`: this checkout lacks
-   * them too. `refused`: more than `HISTORY_COMMITS_MAX` commits, or a file Artifacts cannot store. */
+  /** Sends commits of `head`'s history that the remote lacks (`missing`), from a branch an earlier release cut off. Git
+   * takes the history below every ref of the remote as sent, and it is not: `head` and each private ref (checkpoints,
+   * snapshots) are the push's boundaries, so only what the base branches hold is left out. The commits arrive under refs
+   * of their own (`refs/gitspace/spaces/<workspace>/history/<commit>`), which nothing else reads or moves: a save running
+   * at the same moment, and the workspace's version, are untouched, and a push cut short leaves no ref. The refs stay, so
+   * that the storage keeps the commits whatever becomes of `head`. `absent`: this checkout lacks them too. `refused`:
+   * more than `HISTORY_COMMITS_MAX` commits, or a file Artifacts cannot store. */
   async linkHistory(input: { binding: ArtifactsRepositoryBinding; repositoryPath: string; workspaceId: string; head: string; missing: readonly string[]; watch?: ArtifactsWatch }): Promise<'sent' | 'absent' | 'refused'> {
-    const watch = input.watch ?? {}, missing = new Set(input.missing), root = input.repositoryPath;
-    const held = (await git(root, ['cat-file', '--batch-check=%(objecttype)'], {}, { signal: watch.signal, input: [input.head, ...missing].join('\n') })).split('\n');
-    if (held.some(type => type !== 'commit')) return 'absent';
-    const cut = (await git(root, ['rev-list', '--parents', '--stdin'], {}, { signal: watch.signal, input: [input.head, ...[...missing].map(commit => `^${commit}`), ''].join('\n') })).split('\n')
-      .flatMap(line => { const [commit = '', ...parents] = line.split(' '); return parents.some(parent => missing.has(parent)) ? [commit] : []; });
-    if (!cut[0]) return 'absent';
-    const range = [...missing, ...[...(await this.remoteRefs(input, undefined, watch)).values()].map(tip => `^${tip}`), ''].join('\n');
-    return withShallowBoundary(cut[0], [...cut.slice(1), ...await checkoutBoundaries(root)], async shallow => {
-      if (!await sendable(root, range, HISTORY_COMMITS_MAX, shallow, watch)) return 'refused';
-      for (const commit of missing) {
+    const watch = input.watch ?? {}, root = input.repositoryPath, refs = [...await this.remoteRefs(input, undefined, watch)];
+    const own = refs.flatMap(([ref, commit]) => ref.startsWith('refs/gitspace/') ? [commit] : []);
+    const types = (await git(root, ['cat-file', '--batch-check=%(objecttype)'], {}, { signal: watch.signal, input: [...input.missing, ...own].join('\n') })).split('\n');
+    if (types.slice(0, input.missing.length).some(type => type !== 'commit')) return 'absent';
+    const held = own.filter((_commit, at) => types[input.missing.length + at] === 'commit');
+    return withShallowBoundary(input.head, [...held, ...await checkoutBoundaries(root)], async shallow => {
+      if (!await sendable(root, [...input.missing, ...refs.map(([, commit]) => `^${commit}`), ''].join('\n'), HISTORY_COMMITS_MAX, shallow, watch)) return 'refused';
+      for (const commit of input.missing) {
         await this.transfer(input.binding, pushToArtifacts({ repositoryPath: root, refspec: `${commit}:refs/gitspace/spaces/${input.workspaceId}/history/${commit}`, update: 'force', rewritten: true, shallow, watch, lease: this.pushLease(input.binding, watch) }));
       }
       return 'sent';
