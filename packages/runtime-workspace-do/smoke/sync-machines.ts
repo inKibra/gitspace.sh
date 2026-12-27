@@ -143,6 +143,8 @@ export interface Faults {
   obtained: (() => Promise<void>) | null;
   /** While set, nothing can be fetched. */
   offline: boolean;
+  /** While set, a fetch ends only when it is given up. */
+  stalled: boolean;
   /** While set, this machine may have to update: called each time something waits for that. */
   updating: (() => Promise<void>) | null;
   /** While set, the cloud takes no snapshot, for this reason. */
@@ -204,7 +206,7 @@ export async function machine(root: string, name: string, clouds: readonly Cloud
     await restoreGitIntermediateCheckpoint({ repositoryPath: path, checkpoint: cloud.current, branch: cloud.current.branch });
   }
   const first = folders[0]!;
-  const faults: Faults = { answered: null, loseAnswer: false, obtained: null, offline: false, updating: null, refused: null };
+  const faults: Faults = { answered: null, loseAnswer: false, obtained: null, offline: false, stalled: false, updating: null, refused: null };
   const fetched: string[] = [], problems: string[] = [], own = new Set<string>();
   let attachment = RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', machineId: name, attachmentId: 'attachment', generation: 0, checkout: { kind: 'shared', branch: 'main' }, state: 'attaching', capabilities: [], updatedAt: new Date().toISOString() });
   const source = () => {
@@ -224,6 +226,11 @@ export async function machine(root: string, name: string, clouds: readonly Cloud
   class Remote extends ArtifactsGitRemote {
     override async fetchCheckpoint(input: Parameters<ArtifactsGitRemote['fetchCheckpoint']>[0]): Promise<void> {
       if (faults.offline) throw new Error('The repository did not answer');
+      if (faults.stalled) {
+        const signal = input.watch?.signal, given = Promise.withResolvers<never>();
+        signal?.addEventListener('abort', () => given.reject(signal.reason), { once: true });
+        await given.promise;
+      }
       if (input.commit) fetched.push(input.commit);
       await super.fetchCheckpoint(input);
     }

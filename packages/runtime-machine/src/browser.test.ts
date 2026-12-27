@@ -155,6 +155,26 @@ test('after a restart an unknown outcome blocks a group of a person’s Chrome, 
     expect(await readdir(join(directory, 'fences'))).toEqual(['fence-persons']);
   } finally { await browser.close(); await rm(directory, { recursive: true, force: true }); }
 });
+test('an action in a person’s Chrome whose outcome is unknown still blocks its group after a restart, until their Chrome reconciles it', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'browser-fenced-')), authority = await browserTestAuthority(), relay = new Relay();
+  const options = { directory, enabled: true, relay, verifyAuthorization: authority.verifyAuthorization };
+  const ended = new MachineBrowser(options), next = new MachineBrowser(options);
+  const manage = async (command: { action: 'status' | 'reconcile'; recordId?: string }) => browserText(await next.execute(await authority.dispatch(command, { type: 'manage', ...command }), local, AbortSignal.timeout(5000)));
+  try {
+    const invoke = browserInvoker(ended, authority, local), opened = browserText(await invoke({ action: 'open', source: 'relay', targetId: 'orders' }));
+    const view = browserView(await invoke({ action: 'observe', source: 'relay', targetId: opened.targetId, limit: 1000 }));
+    relay.uncertain = true;
+    await expect(invoke({ action: 'act', source: 'relay', targetId: opened.targetId, ref: view.refs[1]!, operation: 'click' })).rejects.toThrow('lost acknowledgement');
+    // The process ends here, without closing anything.
+    await next.recover();
+    const { records } = await manage({ action: 'status' });
+    expect(records).toMatchObject([{ state: 'fenced' }]);
+    const asked = spyOn(relay, 'authorize');
+    await manage({ action: 'reconcile', recordId: records[0].id });
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect((await manage({ action: 'status' })).records).toMatchObject([{ id: records[0].id, state: 'stopped' }]);
+  } finally { await next.close(); await ended.close(); await rm(directory, { recursive: true, force: true }); }
+});
 test('corrupt recovery record does not reject startup or authorize a process kill', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'browser-recovery-')), authority = await browserTestAuthority();
   const recordId = `browser-${crypto.randomUUID()}.json`;
