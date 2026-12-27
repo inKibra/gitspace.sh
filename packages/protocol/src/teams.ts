@@ -901,6 +901,7 @@ export const PROCEDURE_POLICY = {
   'workspace.rename': workspaceWrite,
   'workspace.openWith': drive,
   'workspace.stackStatus': visible,
+  'workspace.search': personal,
   // The handle: reading needs membership; claiming a free workspace needs `workspace.claim`. Anyone lets go of their
   // own; letting go for someone else needs `workspace.assign` (Q-H3), which the handler checks.
   'workspace.handle.read': visible,

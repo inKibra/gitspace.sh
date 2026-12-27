@@ -63,6 +63,7 @@ import {
   replyToNote, takeBackNote, type Decision,
 } from './workspace-notes.js';
 import { askReview, markReview, readReview, recordHand, type ReviewAsk, type ReviewNow } from './workspace-review.js';
+import { firstMessage, type SearchWords } from './workspace-search.js';
 import type { ReviewDecision, WorkspaceNote } from '@gitspace/protocol/rpc-contract';
 import { notesMessage, type CommentAnchor } from '@gitspace/protocol-runtime/comments';
 import type { AuditChange } from '@gitspace/protocol/audit';
@@ -299,6 +300,11 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
    * publication). Only the one-time seed of the account's status rows reads it; views read those rows. */
   publishedStatus(): WorkspaceStatusSummary | null {
     return readWorkspaceStatus(this.ctx.storage);
+  }
+
+  /** What a search looks for this workspace by, of what its runtime and its review keep, read without opening it. */
+  searchWords(): Pick<SearchWords, 'message' | 'files'> {
+    return { message: firstMessage(this.ctx.storage.sql), files: this.ctx.storage.sql.exec<{ path: string }>('SELECT path FROM review_files WHERE n=(SELECT MAX(n) FROM review_versions) ORDER BY path').toArray().map(({ path }) => path) };
   }
 
   /** The report this workspace's runtime published last, read without opening it; null before its first publication. */

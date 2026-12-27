@@ -656,6 +656,7 @@ export const PROCEDURE_AUDIT = {
   'workspace.rename': setting,
   'workspace.openWith': setting,
   'workspace.stackStatus': null,
+  'workspace.search': null,
   'workspace.handle.read': null,
   'workspace.handle.claim': rpc('handle'),
   'workspace.handle.release': rpc('handle'),

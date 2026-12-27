@@ -573,6 +573,9 @@ interface RunRow extends Record<string, SqlStorageValue> {
   settle_json: string | null;
 }
 
+/** A pull request, issue or branch linked to a workspace, as a search reads it. */
+export type SubjectLink = Pick<AutomationSubject, 'kind' | 'number' | 'title' | 'url'> & { workspaceId: string };
+
 interface LinkRow extends Record<string, SqlStorageValue> {
   subject_key: string;
   subject_json: string;
@@ -928,6 +931,15 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     return this.rows<LinkRow>("SELECT * FROM automation_links WHERE subject_key LIKE 'pr:%' ORDER BY linked_at DESC, subject_key").map(row => {
       const view = linkView(row, repositories);
       return { workspaceId: row.workspace_id, number: view.subject.number ?? 0, ...(view.repository === undefined ? {} : { repository: view.repository }), state: view.pullRequest };
+    });
+  }
+
+  /** Each pull request, issue and branch linked to a workspace, by its title: a search of workspaces finds them by it. */
+  subjectLinks(projectIdInput: string): SubjectLink[] {
+    this.ensureProject(projectIdInput);
+    return this.rows<LinkRow>('SELECT * FROM automation_links ORDER BY linked_at DESC, subject_key').map((row) => {
+      const { kind, number, title, url } = AutomationSubjectSchema.parse(JSON.parse(row.subject_json));
+      return { workspaceId: row.workspace_id, kind, number, title, url };
     });
   }
 

@@ -1,9 +1,11 @@
 // Cmd+K / Ctrl+K: finds workspaces, projects, branches and pull requests at once from what the browser holds, and is the
 // one place to talk to GitSpace: Tab turns the same field to the person's own chat (`CommandChat.tsx`) and back. Search
-// also lists what was said in that chat, below everything else.
+// also lists workspaces found by what their work was about (`workspace.search`), archived ones too, and what was said in
+// that chat, below everything else.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Clock, CornerDownLeft, Folder, MessageChatSquare, SearchMd, Star01, Stars02, XClose } from '@untitledui/icons';
 import { CHAT_QUESTION_MAX, type ChatEntry, type ChatHit, type ChatPlace } from '@gitspace/protocol/assistant-chat';
+import type { WorkspaceFound, WorkspaceFoundIn } from '@gitspace/protocol/workspace-search';
 import type { SidebarProject, SidebarWorkspace } from './AppSidebar.js';
 import { shortTime } from './chat/time.js';
 import { chatClient, useCommandChat, type ChatClient } from './command-chat.js';
@@ -33,6 +35,7 @@ type SearchResult =
   | { kind: 'workspace'; id: string; projectId: string; projectName: string; workspace: SidebarWorkspace; prs: number[]; score: number }
   | { kind: 'project'; id: string; projectId: string; projectName: string; workspaceCount: number; score: number }
   | { kind: 'view'; id: string; label: string; view: AppView | 'settings'; score: number }
+  | { kind: 'found'; id: string; workspace: WorkspaceFound; score: number }
   | { kind: 'said'; id: string; hit: ChatHit; score: number }
   | { kind: 'ask'; id: string; question: string; score: number };
 
@@ -70,10 +73,14 @@ export function matchScore(query: string, fields: readonly string[]): number {
 }
 
 const MODES = [{ which: 'search', label: 'Search' }, { which: 'chat', label: 'Chat' }] as const;
-/** Letters typed before the chat is searched too, how long after the last one, and how many exchanges are listed. */
-const CHAT_SEARCH_MIN = 3;
-const CHAT_SEARCH_DELAY_MS = 200;
+/** Letters typed before GitSpace searches too (a number at once), how long after the last one, and how many exchanges of
+ * the chat and workspaces of its own are listed. */
+const SEARCH_MIN = 3;
+const SEARCH_DELAY_MS = 200;
 const CHAT_HITS_SHOWN = 5;
+const WORKSPACES_SHOWN = 5;
+/** Where a workspace was found, before the words. */
+const FOUND_IN: Record<WorkspaceFoundIn, string> = { goal: 'Goal', message: 'First message', guide: 'Review Guide', pullRequest: 'Pull request', issue: 'Issue', file: 'File' };
 
 export function CommandKModal({
   open,
@@ -94,6 +101,7 @@ export function CommandKModal({
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [mode, setMode] = useState<'search' | 'chat'>('search');
   const [hits, setHits] = useState<{ query: string; found: readonly ChatHit[] }>({ query: '', found: [] });
+  const [context, setContext] = useState<{ query: string; found: readonly WorkspaceFound[] }>({ query: '', found: [] });
   const [found, setFound] = useState<string | null>(null);
   const [clearing, setClearing] = useState(false);
   const chat = useCommandChat(client);
@@ -154,25 +162,32 @@ export function CommandKModal({
       const looksLikeQuestion = trimmed.endsWith('?') || /^(what|why|how|who|when|where|which|did|does|do|is|are|can|should|show|find|list|check|summarize)\b/iu.test(trimmed);
       const askItem: SearchResult = { kind: 'ask', id: 'ask:query', question: trimmed, score: 0 };
       const said = hits.query === trimmed ? hits.found.map((hit): SearchResult => ({ kind: 'said', id: `said:${hit.id}`, hit, score: 0 })) : [];
-      if (limited.length === 0 || looksLikeQuestion) return [askItem, ...limited, ...said];
-      return [...limited, askItem, ...said];
+      const listed = new Set(limited.flatMap((item) => item.kind === 'workspace' ? [item.workspace.id] : []));
+      const more = context.query === trimmed ? context.found.filter(({ workspaceId }) => !listed.has(workspaceId)) : [];
+      const about = more.slice(0, WORKSPACES_SHOWN).map((workspace): SearchResult => ({ kind: 'found', id: `found:${workspace.workspaceId}`, workspace, score: 0 }));
+      // The workspace of the very pull request or issue typed is what was looked for, when the browser held none.
+      if (more[0]?.exact && listed.size === 0) return [...about, ...limited, askItem, ...said];
+      if (limited.length === 0 || looksLikeQuestion) return [askItem, ...limited, ...about, ...said];
+      return [...limited, askItem, ...about, ...said];
     }
     return limited;
-  }, [projects, query, currentProjectId, currentWorkspaceId, isStarred, hits]);
+  }, [projects, query, currentProjectId, currentWorkspaceId, isStarred, hits, context]);
 
   useEffect(() => {
     setSelectedIndex((idx) => (results.length === 0 ? 0 : Math.min(idx, results.length - 1)));
   }, [results.length]);
   useEffect(() => { selectedRef.current?.scrollIntoView({ block: 'nearest' }); }, [selectedIndex]);
 
-  // What was said in the chat comes below what the browser found by itself, a moment later.
+  // What GitSpace finds by what the work was about, and what was said in the chat, come below what the browser found by
+  // itself, a moment later.
   useEffect(() => {
     const wanted = query.trim();
-    if (!open || mode !== 'search' || wanted.length < CHAT_SEARCH_MIN) return;
+    if (!open || mode !== 'search' || (wanted.length < SEARCH_MIN && !/^#?\d+$/u.test(wanted))) return;
     let current = true;
     const timer = setTimeout(() => {
       client.search(wanted).then((said) => { if (current) setHits({ query: wanted, found: said.slice(0, CHAT_HITS_SHOWN) }); }, () => { /* The workspaces are found without it. */ });
-    }, CHAT_SEARCH_DELAY_MS);
+      client.find(wanted).then((workspaces) => { if (current) setContext({ query: wanted, found: workspaces }); }, () => { /* What the browser holds is found without it. */ });
+    }, SEARCH_DELAY_MS);
     return () => { current = false; clearTimeout(timer); };
   }, [open, mode, query, client]);
 
@@ -206,6 +221,9 @@ export function CommandKModal({
     } else if (item.kind === 'view') {
       if (item.view === 'settings') onOpenSettings?.();
       else onNavigateView?.(item.view);
+      onClose();
+    } else if (item.kind === 'found') {
+      onSelectWorkspace(item.workspace.projectId, item.workspace.workspaceId);
       onClose();
     } else if (item.kind === 'said') {
       toChat(item.hit.id);
@@ -362,6 +380,27 @@ export function CommandKModal({
                         <div className="flex min-w-0 items-center gap-2.5">
                           <span className="text-caption text-muted-foreground">Go to</span>
                           <span className="font-medium">{item.label}</span>
+                        </div>
+                        {active ? <CornerDownLeft className="shrink-0 text-muted-foreground" width={13} height={13} /> : null}
+                      </>
+                    ) : item.kind === 'found' ? (
+                      <>
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <MessageChatSquare className="shrink-0 text-muted-foreground" width={15} height={15} strokeWidth={1.5} />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="truncate font-medium">{item.workspace.name}</span>
+                              {item.workspace.archived || item.workspace.phase ? (
+                                <span className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground">
+                                  {item.workspace.archived ? 'Archived' : PHASE_BADGE[item.workspace.phase ?? ''] ?? item.workspace.phase}
+                                </span>
+                              ) : null}
+                              {item.workspace.pullRequests.slice(0, 2).map((pr) => <span key={pr} className="shrink-0 font-mono text-[11px] text-muted-foreground">#{pr}</span>)}
+                            </div>
+                            <div className="truncate text-caption text-muted-foreground">
+                              {item.workspace.projectName} · {item.workspace.found[0] ? `${FOUND_IN[item.workspace.found[0].in]}: ${item.workspace.found[0].text}` : <span className="font-mono">{item.workspace.branch}</span>}
+                            </div>
+                          </div>
                         </div>
                         {active ? <CornerDownLeft className="shrink-0 text-muted-foreground" width={13} height={13} /> : null}
                       </>

@@ -60,6 +60,7 @@ import { ReviewSummarySchema, type ReviewSummary } from './workspace-review.js';
 import type { WorkspaceServiceUrl } from './workspace-service-urls.js';
 import { EMPTY_ENVIRONMENT_SNAPSHOT, EnvironmentImportSchema, EnvironmentImportStateSchema, EnvironmentRevisionSchema, EnvironmentSnapshotSchema, changedSections, proposalStale, rebase, snapshotError, type EnvironmentRevision, type EnvironmentRevisionsView, type EnvironmentSnapshot, type EnvironmentVariants } from '@gitspace/protocol/environment-revisions';
 import type { EnvironmentImportRead } from './environment-import.js';
+import { WorkspaceWordsKept, type SearchWords } from './workspace-search.js';
 
 const LfsRecheckSchema = z.object({ after: z.number(), cursor: z.string() });
 const RemoteHeadsSchema = z.array(z.object({ branch: z.string().min(1).max(512), head: remoteBranchStateSchema.shape.head })).max(1_000);
@@ -580,9 +581,12 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
   private readonly socketDeliveries = new WeakMap<WebSocket, Promise<void>>();
   /** What waits for the board and starts on it: looked at whenever a row of it changes. */
   private readonly watches: BoardWatches;
+  /** What a search of workspaces looks in. */
+  private readonly words: WorkspaceWordsKept;
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.directory = new AccountDirectoryProjection(ctx.storage);
+    this.words = new WorkspaceWordsKept(ctx, env);
     this.watches = new BoardWatches(ctx, env, () => {
       const directory = this.directory.snapshot(this.list());
       const rows = this.statusRows();
@@ -1234,6 +1238,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     const source = JSON.stringify(WorkspaceReportSchema.shape.lastReplySource.parse(row.lastReplySource ?? null));
     const stored = this.ctx.storage.sql.exec<{ summary: string; waiting_json: string | null; plan_step_json: string | null; since: string | null; last_reply: string | null; last_reply_source: string | null; status_cursor: number | null; preview: string | null; asked_json: string | null }>('SELECT summary,waiting_json,plan_step_json,since,last_reply,last_reply_source,status_cursor,preview,asked_json FROM workspace_statuses WHERE workspace_id=?', workspaceId).toArray()[0];
     if (stored?.status_cursor != null && cursor < stored.status_cursor) return;
+    this.words.worked(projectId, workspaceId);
     const shown = stored?.summary === summary && stored.preview === preview && stored.waiting_json === waiting && (stored.plan_step_json ?? 'null') === planStep && (stored.asked_json ?? 'null') === asked;
     if (shown && stored?.last_reply === lastReply && (stored.last_reply_source ?? 'null') === source) {
       this.ctx.storage.sql.exec('UPDATE workspace_statuses SET status_cursor=? WHERE workspace_id=?', cursor, workspaceId);
@@ -1249,6 +1254,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
   /** A workspace's goal as its goal record last reported it (null: it has none): the board's cards show it with the
    * plan step its status sends carry. */
   setWorkspaceGoal(row: { projectId: string; workspaceId: string; goal: WorkspaceGoalHead | null }): void {
+    this.words.changed(row.projectId, row.workspaceId);
     const stored = this.ctx.storage.sql.exec<{ goal_json: string }>('SELECT goal_json FROM workspace_goals WHERE workspace_id=?', row.workspaceId).toArray()[0]?.goal_json ?? null;
     const goal = row.goal === null ? null : JSON.stringify(WorkspaceGoalHeadSchema.parse(row.goal));
     if (stored === goal) return;
@@ -1259,6 +1265,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
 
   /** The title of a workspace's Review Guide, as its newest revision has it: the Inbox names the review by it. */
   setWorkspaceGuide({ projectId, workspaceId, title }: { projectId: string; workspaceId: string; title: string }): void {
+    this.words.changed(projectId, workspaceId);
     if (this.ctx.storage.sql.exec<{ title: string }>('SELECT title FROM workspace_guides WHERE workspace_id=?', workspaceId).toArray()[0]?.title === title) return;
     this.ctx.storage.sql.exec('INSERT OR REPLACE INTO workspace_guides(workspace_id,project_id,title) VALUES(?,?,?)', workspaceId, projectId, title);
     this.sendStatus(workspaceId);
@@ -1598,6 +1605,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     const projectId = this.workspaceProject(workspaceId), json = JSON.stringify(ReviewSummarySchema.parse(review));
     const kept = this.ctx.storage.sql.exec<{ review_json: string }>('SELECT review_json FROM workspace_reviews WHERE workspace_id=?', workspaceId).toArray()[0];
     if (kept?.review_json === json) return;
+    this.words.changed(projectId, workspaceId);
     this.ctx.storage.sql.exec('INSERT OR REPLACE INTO workspace_reviews(workspace_id,project_id,review_json) VALUES(?,?,?)', workspaceId, projectId, json);
     this.sendWaits();
   }
@@ -1732,6 +1740,11 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
   async viewerDirectory(viewer: ProjectViewer): Promise<{ directory: AccountDirectorySnapshot; rows: WorkspaceStatusRow[] }> {
     const view = this.directoryView(viewer);
     return { directory: visibleDirectory(await this.directorySnapshot(), view), rows: this.visibleStatusRows(view) };
+  }
+  /** What a search of `viewer`'s workspaces reads (`searchWorkspaces`): their directory, and each workspace's own words. */
+  async searchDirectory(viewer: ProjectViewer): Promise<{ directory: AccountDirectorySnapshot; words: Record<string, SearchWords> }> {
+    const directory = visibleDirectory(await this.directorySnapshot(), this.directoryView(viewer));
+    return { directory, words: await this.words.of(directory.workspaces.filter((workspace) => workspace.kind === 'worktree' && workspace.lifecycle !== 'deleting')) };
   }
 
   /** Starts a wait on the board (`waitFor`) and holds for its answer. */
@@ -2135,6 +2148,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     this.ctx.storage.sql.exec('DELETE FROM workspace_journals WHERE project_id=?', projectId);
     this.ctx.storage.sql.exec('DELETE FROM workspace_goals WHERE project_id=?', projectId);
     this.ctx.storage.sql.exec('DELETE FROM workspace_guides WHERE project_id=?', projectId);
+    this.words.forget({ projectId });
     this.ctx.storage.sql.exec('DELETE FROM automation_summaries WHERE project_id=?', projectId);
     this.ctx.storage.sql.exec('DELETE FROM board_triggers WHERE project_id=?', projectId);
     this.ctx.storage.sql.exec('DELETE FROM project_members WHERE project_id=?', projectId);
@@ -2168,6 +2182,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     this.ctx.storage.sql.exec('DELETE FROM workspace_journals WHERE workspace_id=?', workspaceId);
     this.ctx.storage.sql.exec('DELETE FROM workspace_goals WHERE workspace_id=?', workspaceId);
     this.ctx.storage.sql.exec('DELETE FROM workspace_guides WHERE workspace_id=?', workspaceId);
+    this.words.forget({ workspaceId });
     this.ctx.storage.sql.exec('DELETE FROM workspace_handles WHERE workspace_id=?', workspaceId);
     this.ctx.storage.sql.exec('DELETE FROM handle_requests WHERE workspace_id=?', workspaceId);
     this.ctx.storage.sql.exec('DELETE FROM handle_seeds WHERE workspace_id=?', workspaceId);

@@ -134,6 +134,7 @@ import { FirstStepsChangeCodec, FirstStepsCodec } from './first-steps.js';
 import { GitHubAppManifestFormCodec, GitHubAppOwnerCodec, GitHubPersonCodec, GitHubProjectAccessCodec, GitHubRemoteReachCodec, GitHubRepositoryReachCodec, GitHubStateCodec } from './github.js';
 import { ChangedRepositoryCodec, CutOffFields, GitHubJoinerCodec, JoinPreviewCodec, JoinRequestCodec, JoinStateCodec, LeftBehindCodec, RepositoryChangePreviewCodec, RoleSourceCodec, TeamNewsCodec, WaitingRepositoryChangeCodec } from './people-contract.js';
 import { ChatEntryCodec, ChatEventCodec, ChatHitCodec, ChatPageCodec, ChatPlaceCodec } from './assistant-chat.js';
+import { WorkspaceFoundCodec } from './workspace-search.js';
 import { NEED_PARTS, SettingsNeedCodec } from './needs-you.js';
 import { SlackAssistantModelSetCodec, SlackAssistantViewSetCodec, SlackChannelSetCodec, SlackCredentialsCodec, SlackLinkOfferCodec, SlackLinksCodec, SlackStateCodec } from './slack.js';
 
@@ -3980,6 +3981,15 @@ export const stackStatusContract = gitspaceRpc
   .output(StackStatusCodec)
   .errors({ WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed })
   .query();
+/** The workspaces that have the context of `query`, archived ones too, best first, among those the caller sees: by goal,
+ * first message, Review Guide, linked pull requests and issues, changed files, name and branch. At most `limit` (10
+ * unless given, 30 at most). */
+export const searchWorkspacesContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ query: wire.string, projectId: wire.optional(wire.string), limit: wire.optional(wire.integer({ min: 1, max: 30 })) }))
+  .output(wire.array(WorkspaceFoundCodec))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
 
 /** How long a workspace's newest saves of its files in the cloud took: the median and the slowest of the last few.
  * `slow`: long enough that commands stop waiting for them. */
@@ -5616,6 +5626,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     rename: renameWorkspaceContract,
     openWith: openWorkspaceWithContract,
     stackStatus: stackStatusContract,
+    search: searchWorkspacesContract,
     saves: { list: listWorkspaceSavesContract, read: readWorkspaceSavesContract },
     handle: {
       read: readWorkspaceHandleContract, claim: claimWorkspaceHandleContract, release: releaseWorkspaceHandleContract, ask: askWorkspaceHandleContract, decide: decideWorkspaceHandleContract,

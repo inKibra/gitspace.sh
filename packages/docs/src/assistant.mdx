@@ -87,7 +87,9 @@ The assistant answers questions about your work in GitSpace: what is waiting on 
 
 Press **⌘K** (Ctrl+K), or the magnifier in the sidebar, and the field finds workspaces, projects, branches and pull requests. **Tab** turns it to your chat with GitSpace, and back. Shift+Enter asks what you typed right away.
 
-It is one chat that goes on. Your questions and the answers stay until you delete them: one at a time, or all of them with **Delete all…**. Scroll up to read back, or go through it with the arrow keys. A search also lists what was said in the chat, below the workspaces.
+It also finds the workspace that has the context, archived ones too: type a few words of what the work was about, and below the names it lists workspaces by their goal, first message, Review Guide, changed files, and the titles of their pull requests and issues. A pull request's or issue's number or GitHub address finds its own workspace. You see only workspaces of your projects. The assistant finds them the same way, and so does an MCP client with `gitspace_workspace_search`.
+
+The chat is one that goes on. Your questions and the answers stay until you delete them: one at a time, or all of them with **Delete all…**. Scroll up to read back, or go through it with the arrow keys. A search also lists what was said in the chat, below the workspaces.
 
 - **Only you can read it.** No Owner or Admin can, and no agent or MCP client that acts as you. It holds about 20 MB, which is several thousand questions; past that the oldest go. If you leave the team, it is kept unread with the other things you stored for yourself, until an Owner or Admin deletes them.
 - **It knows where you are.** A question is about what you have open unless it names something else. The assistant is given the last 20 questions and answers, or 4,000 words of them, and can search the rest of the chat.
