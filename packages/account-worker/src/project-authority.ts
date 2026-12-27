@@ -106,6 +106,8 @@ const directorySocketAttachmentSchema = z.object({
 });
 type DirectorySocketAttachment = z.infer<typeof directorySocketAttachmentSchema>;
 const DIRECTORY_ATTACHMENT_VERSION = 3;
+/** How long a new holder waits for the workspace to note who held it before. */
+const HAND_NOTED_MS = 2_000;
 /** A device's directory socket records the device's last use in the vault at most this often (TEAMS-DESIGN question 22). */
 const LAST_USE_INTERVAL_MS = 5 * 60_000;
 
@@ -821,7 +823,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     const before = new Set(this.memberships(principalId).keys());
     const released = this.ctx.storage.transactionSync(() => this.takeOut(projectId, principalId) ? this.dropHandles(principalId, projectId) : null);
     if (released === null) return null;
-    for (const handle of released) this.sendHolders(handle.workspaceId, { left: [principalId] });
+    for (const handle of released) void this.sendHolders(handle.workspaceId, { left: [principalId] });
     this.sendLeft(principalId, projectId);
     this.resendMemberships(principalId, before);
     this.broadcastDirectory();
@@ -858,7 +860,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       }
     });
     const workspaces = this.leftHandles(principalId, projectId);
-    for (const handle of workspaces) this.sendHolders(handle.workspaceId, { left: [principalId] });
+    for (const handle of workspaces) void this.sendHolders(handle.workspaceId, { left: [principalId] });
     this.sendLeft(principalId, projectId);
     if (projectId !== null) {
       this.resendMemberships(principalId, before);
@@ -935,7 +937,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
    * changes nothing. */
   async releaseHandles(principalIds: readonly string[]): Promise<{ principalId: string; workspaceId: string; projectId: string }[]> {
     const released = this.ctx.storage.transactionSync(() => principalIds.flatMap((principalId) => this.dropHandles(principalId, null).map((handle) => ({ principalId, ...handle }))));
-    for (const [workspaceId, handles] of Map.groupBy(released, (handle) => handle.workspaceId)) this.sendHolders(workspaceId, { left: handles.map((handle) => handle.principalId) });
+    for (const [workspaceId, handles] of Map.groupBy(released, (handle) => handle.workspaceId)) void this.sendHolders(workspaceId, { left: handles.map((handle) => handle.principalId) });
     for (const principalId of principalIds) this.sendLeft(principalId, null);
     await closeShellsOnLetGo(this.env, principalIds.map((principalId) => ({ principalId, workspaceId: null })));
     await this.endLeftShares();
@@ -1179,17 +1181,21 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
   /** A workspace's holders changed: its status row goes to the tabs (`sendStatus`), and a `settings` notice naming it to
    * the machines, whose checkouts of it apply its new first holder's Git profile (`runtime.repository.originAccess`). One
    * that somebody drives is no longer what someone who left was driving. The workspace notes its commits and who held it
-   * until now (without those who `joined`, with those who `left`), so that a review knows whose a file's change is. */
-  private sendHolders(workspaceId: string, { joined = [], left = [] }: { joined?: readonly string[]; left?: readonly string[] }): void {
+   * until now (without those who `joined`, with those who `left`), so that a review knows whose a file's change is; it
+   * settles once that is noted, since what whoever holds it now commits before would count as those people's. A workspace
+   * that doesn't answer holds nobody up for longer than `HAND_NOTED_MS`. */
+  private async sendHolders(workspaceId: string, { joined = [], left = [] }: { joined?: readonly string[]; left?: readonly string[] }): Promise<void> {
     this.ctx.storage.sql.exec('UPDATE left_handles SET settled=1 WHERE workspace_id=? AND settled=0 AND EXISTS (SELECT 1 FROM workspace_handles h WHERE h.workspace_id=left_handles.workspace_id)', workspaceId);
     this.sendStatus(workspaceId);
     this.sendWaits();
     this.watches.changed();
     this.ctx.waitUntil(notifyMachines(this.env, 'all', ['settings'], { workspaceId }));
     const before = [...new Set([...this.handleHolders(workspaceId).map((holder) => holder.principalId).filter((principalId) => !joined.includes(principalId)), ...left])];
-    this.ctx.waitUntil(accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${workspaceId}`).reviewHandMoved(before).catch((error: unknown) => {
+    const noted = accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${workspaceId}`).reviewHandMoved(before).catch((error: unknown) => {
       console.error(JSON.stringify({ event: 'review_hand_failed', workspaceId, message: error instanceof Error ? error.message : String(error) }));
-    }));
+    });
+    this.ctx.waitUntil(noted);
+    await Promise.race([noted, scheduler.wait(HAND_NOTED_MS)]);
   }
 
   /** Who asks for a handle, who is asked, or what somebody put off changed: every page reads its own (`workspaceWaits`). */
@@ -1345,7 +1351,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
   /** Seeds a workspace's holder the first time the handle is enforced on it (Q-H1): `principalId`, its last person to
    * prompt in the seed window, claims it when no one holds it; null leaves it free. A workspace already seeded is left
    * as it is. Answers its holders' ids. */
-  seedHandle(input: { workspaceId: string; principalId: string | null }): string[] {
+  async seedHandle(input: { workspaceId: string; principalId: string | null }): Promise<string[]> {
     const projectId = this.workspaceProject(input.workspaceId);
     const claimed = this.ctx.storage.transactionSync(() => {
       if (this.ctx.storage.sql.exec('INSERT INTO handle_seeds(workspace_id,seeded_at) VALUES(?,?) ON CONFLICT(workspace_id) DO NOTHING', input.workspaceId, Date.now()).rowsWritten === 0) return false;
@@ -1353,19 +1359,21 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       this.ctx.storage.sql.exec("INSERT INTO workspace_handles(workspace_id,project_id,principal_id,since,via,by) VALUES(?,?,?,?,'claim',NULL)", input.workspaceId, projectId, input.principalId, Date.now());
       return true;
     });
-    if (claimed && input.principalId !== null) this.sendHolders(input.workspaceId, { joined: [input.principalId] });
-    return this.handleHolders(input.workspaceId).map((holder) => holder.principalId);
+    const holders = this.handleHolders(input.workspaceId).map((holder) => holder.principalId);
+    if (claimed && input.principalId !== null) await this.sendHolders(input.workspaceId, { joined: [input.principalId] });
+    return holders;
   }
 
   /** Gives `principalId` the handle of a free workspace (`via` `created`: they created it, Q-H2), and sends its status
    * row. A held workspace is left as it is and answered `held` with its holders. The caller has checked the role; free
    * or held is decided in this one step, so two claims never both win. */
-  claimHandle(input: { workspaceId: string; principalId: string; via: 'claim' | 'created' }): { status: 'claimed' | 'held'; handle: WorkspaceHandle } {
+  async claimHandle(input: { workspaceId: string; principalId: string; via: 'claim' | 'created' }): Promise<{ status: 'claimed' | 'held'; handle: WorkspaceHandle }> {
     const projectId = this.workspaceProject(input.workspaceId);
     if (this.handleHolders(input.workspaceId).length > 0) return { status: 'held', handle: this.handleOf(input.workspaceId, projectId) };
     this.ctx.storage.sql.exec('INSERT INTO workspace_handles(workspace_id,project_id,principal_id,since,via,by) VALUES(?,?,?,?,?,NULL)', input.workspaceId, projectId, input.principalId, Date.now(), input.via);
-    this.sendHolders(input.workspaceId, { joined: [input.principalId] });
-    return { status: 'claimed', handle: this.handleOf(input.workspaceId, projectId) };
+    const handle = this.handleOf(input.workspaceId, projectId);
+    await this.sendHolders(input.workspaceId, { joined: [input.principalId] });
+    return { status: 'claimed', handle };
   }
 
   /** `principalId` lets go of a workspace's handle; `released` false when they did not hold it. When no one holds it
@@ -1381,7 +1389,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       return gone;
     });
     if (released) {
-      this.sendHolders(input.workspaceId, { left: [input.principalId] });
+      await this.sendHolders(input.workspaceId, { left: [input.principalId] });
       await closeShellsOnLetGo(this.env, [input]);
     }
     return { released, handle: this.handleOf(input.workspaceId, projectId) };
@@ -1404,7 +1412,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       return { status: 'taken' as const, replaced: holders };
     });
     if (outcome.status === 'taken') {
-      this.sendHolders(input.workspaceId, { joined: [input.principalId], left: outcome.replaced });
+      await this.sendHolders(input.workspaceId, { joined: [input.principalId], left: outcome.replaced });
       await closeShellsOnLetGo(this.env, outcome.replaced.map((principalId) => ({ principalId, workspaceId: input.workspaceId })));
     }
     return { ...outcome, handle: this.handleOf(input.workspaceId, projectId) };
@@ -1413,7 +1421,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
   /** `by` gives `principalId` a workspace's handle alongside any holders (`via` `assign`), and their open request for it
    * closes. `holder` (they hold it already) changes nothing; the caller has checked both roles. Sends the status row
    * when it changed. */
-  assignHandle(input: { workspaceId: string; principalId: string; by: string }): { status: 'assigned' | 'holder'; handle: WorkspaceHandle } {
+  async assignHandle(input: { workspaceId: string; principalId: string; by: string }): Promise<{ status: 'assigned' | 'holder'; handle: WorkspaceHandle }> {
     const projectId = this.workspaceProject(input.workspaceId);
     const status = this.ctx.storage.transactionSync(() => {
       if (this.handleHolders(input.workspaceId).some((holder) => holder.principalId === input.principalId)) return 'holder' as const;
@@ -1422,8 +1430,9 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       this.ctx.storage.sql.exec("UPDATE handle_requests SET state='cancelled',decided_at=? WHERE workspace_id=? AND requester=? AND state='open'", now, input.workspaceId, input.principalId);
       return 'assigned' as const;
     });
-    if (status === 'assigned') this.sendHolders(input.workspaceId, { joined: [input.principalId] });
-    return { status, handle: this.handleOf(input.workspaceId, projectId) };
+    const handle = this.handleOf(input.workspaceId, projectId);
+    if (status === 'assigned') await this.sendHolders(input.workspaceId, { joined: [input.principalId] });
+    return { status, handle };
   }
 
   /** `principalId` asks a workspace's holders for its handle. `free`, `holder` and `already-asked` (they have an open
@@ -1450,8 +1459,8 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
    * and gives it to the asker, `decline` changes no holders. `missing`: no open request by that id in the workspace
    * (decided, expired or cancelled); `not-holder`: `holder` does not hold it. Sends the status row when the holders
    * changed. */
-  decideHandleRequest(input: { workspaceId: string; requestId: string; principalId: string; holder: string; mode: 'add' | 'hand-over' | 'decline' }):
-    { status: 'decided'; requester: string; handle: WorkspaceHandle } | { status: 'missing' | 'not-holder'; handle: WorkspaceHandle } {
+  async decideHandleRequest(input: { workspaceId: string; requestId: string; principalId: string; holder: string; mode: 'add' | 'hand-over' | 'decline' }):
+    Promise<{ status: 'decided'; requester: string; handle: WorkspaceHandle } | { status: 'missing' | 'not-holder'; handle: WorkspaceHandle }> {
     const projectId = this.workspaceProject(input.workspaceId);
     const outcome = this.ctx.storage.transactionSync(() => {
       const request = this.handleRequests(input.workspaceId).find((candidate) => candidate.requestId === input.requestId);
@@ -1467,10 +1476,11 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
         input.mode === 'decline' ? 'declined' : 'accepted', input.mode === 'decline' ? null : input.mode, input.principalId, now, input.requestId);
       return { status: 'decided' as const, requester: request.requester };
     });
+    const handle = this.handleOf(input.workspaceId, projectId);
     if (outcome.status === 'decided') {
-      if (input.mode === 'decline') this.sendWaits(); else this.sendHolders(input.workspaceId, { joined: [outcome.requester], left: input.mode === 'hand-over' ? [input.holder] : [] });
+      if (input.mode === 'decline') this.sendWaits(); else await this.sendHolders(input.workspaceId, { joined: [outcome.requester], left: input.mode === 'hand-over' ? [input.holder] : [] });
     }
-    return { ...outcome, handle: this.handleOf(input.workspaceId, projectId) };
+    return { ...outcome, handle };
   }
 
   /** What waits in `viewer`'s own workspaces beside their status rows (`WorkspaceWaitsCodec`): open requests for the
