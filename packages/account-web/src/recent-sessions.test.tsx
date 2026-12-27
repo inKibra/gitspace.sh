@@ -82,7 +82,10 @@ describe('recent-sessions engine & Starred filter', () => {
     const box = container.querySelector('input');
     // A browser runs what React has pending between two listeners of one event.
     container.querySelector('label')?.addEventListener('click', () => flushSync(() => {}), true);
-    await act(async () => box?.click());
+    await act(async () => {
+      box?.click();
+      await new Promise((resolve) => { setTimeout(resolve, 5); });
+    });
     expect(box?.checked).toBe(true);
     expect(container.textContent).toBe('1 recent');
     await act(async () => root.unmount());

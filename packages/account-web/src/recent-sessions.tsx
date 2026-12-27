@@ -1,4 +1,4 @@
-import { createContext, startTransition, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
 
 export interface RecentSessionEntry {
   readonly key: string;
@@ -124,9 +124,10 @@ export function RecentSessionsProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<RecentSessionsState>(() => loadRecentState());
 
   const engage = useCallback((target: { projectId: string; workspaceId: string }) => {
-    // It is called while an event is still on its way to its box. A transition waits until the event is over; an update
-    // that didn't would redraw the box as it was before the event, and the letters or the tick would be gone.
-    startTransition(() => setState((prev) => {
+    // It is called while an event is still on its way to its box: an update now would redraw the box as it was before
+    // the event, and the letters or the tick would be gone. A transition would wait too, but two pending ones make a new
+    // state at every redraw, which the pane answers with another.
+    setTimeout(() => setState((prev) => {
       const next = recordEngagedSession(prev, target);
       if (next !== prev) saveRecentState(next);
       return next;
