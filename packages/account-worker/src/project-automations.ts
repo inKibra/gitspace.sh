@@ -1387,7 +1387,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
         const previous = await authority.getWorkspace(known.workspace_id);
         if (previous && previous.kind === 'worktree' && previous.lifecycle === 'active') {
           if (!input.replace) {
-            refuse('subject', `${subjectLabel} is already linked to active workspace "${previous.id}" (${previous.name}, phase: ${previous.phase ?? 'plan'}). Reuse that workspace instead, or pass replace: true to move the link to "${workspace.id}" (which notifies "${previous.id}").`);
+            refuse('subject', `${subjectLabel} is already linked to active workspace "${previous.id}" (${previous.name}, phase: ${previous.phase ?? 'plan'}). Reuse that workspace instead${subject.kind === 'pullRequest' ? ' (it also merges the PR when told to)' : ''}, or pass replace: true to move the link to "${workspace.id}" (which notifies "${previous.id}").`);
           }
           displacedWorkspaceId = previous.id;
         }

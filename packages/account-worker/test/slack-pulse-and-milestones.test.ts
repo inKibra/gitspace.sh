@@ -101,6 +101,14 @@ describe('Slack Quick win, Layer A milestones, and Layer B/C pulse', () => {
     expect(prompt).toContain('<private>...</private>');
   });
 
+  it('tells the assistant that a pull request is merged by its own workspace, archived ones included', () => {
+    for (const surface of ['slack', 'mcp'] as const) {
+      const prompt = assistantInstructions(surface);
+      expect(prompt).toContain('Merging a pull request is its own workspace\'s work');
+      expect(prompt).toContain('`includeArchived: true`');
+    }
+  });
+
   it('Layer A: delivers deduped milestone follow-ups (change-guide, phase, question, merged) only to subscribed threads', async () => {
     const { projectId, posts } = await installAndProject();
     await vault().slackSubscribeThread({

@@ -1,5 +1,6 @@
 import { WORKSPACE_STATES_LISTED } from '@gitspace/protocol-runtime/workspace-board';
 import { UI_SKILL_DESCRIPTION, uiBlockPrompt } from './gitspace-ui.js';
+import { WORKING_WITH_WORKSPACES_DESCRIPTION, WORKSPACE_MERGE_DESCRIPTION } from './skills-contract.js';
 
 /** The review-guide-narrator skill's worked example, about a fictional app: one section whose diagram is a CallDiff,
  * and the walkthrough of its guide in five frames. A guide of that section and walkthrough puts with nothing to add
@@ -304,7 +305,54 @@ Use \`codemode({ code: '...' })\`. A fresh cloud Worker isolate exposes this con
 - \`mcp.call({ name, args })\`
 
 Search before guessing names. Describe unfamiliar tools before calling them. Compose loops, filtering, joins, pagination, and bounded aggregation in one codemode execution so intermediate results stay out of model context. An empty grant set produces an empty catalog. Provider and MCP credentials are never exposed. There is no \`space\` object: older conversations used \`space.create(...)\` and similar in a removed eval tool; call \`tools.space_workspace\`, \`tools.space_goal\` and the other space_* tools instead.`);
-const WORKING_WITH_WORKSPACES = gitSpaceSkill('working-with-workspaces', 'Coordinate GitSpace workspaces cleanly from external agents, CLIs, and peer workspaces: cohesive effort scoping, 1 PR per workspace, context transfer via traces, and delegating repo/PR lifecycle to the workspace.', `
+const WORKSPACE_MERGE = gitSpaceSkill('workspace-merge', WORKSPACE_MERGE_DESCRIPTION, `
+A pull request is mergeable or it isn't, and what can be done about it depends on who holds the workspace. This workspace gets its own pull requests merged, from inside, so its Journal, Review Guide and links stay in step. Run \`gh\` and \`git\` with bash on the attached machine; call the space_* tools from a codemode script.
+
+## Look
+
+\`tools.space_workspace({ method: 'links' })\` lists the project's links; yours carry this workspace's id. There may be several pull requests: name the one you mean. If its base is another workspace's branch, that one merges first. Then one query, run in the folder of the pull request's repository, answers the rest:
+
+\`\`\`sh
+gh api graphql -F owner='{owner}' -F name='{repo}' -F n=<n> -f query='query($owner:String!,$name:String!,$n:Int!){viewer{login} repository(owner:$owner,name:$name){viewerPermission autoMergeAllowed mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed viewerDefaultMergeMethod pullRequest(number:$n){url state isDraft baseRefName headRefOid mergeStateStatus reviewDecision viewerCanMergeAsAdmin viewerCanEnableAutoMerge autoMergeRequest{enabledBy{login} mergeMethod} mergedBy{login} mergeCommit{oid}}}}'
+\`\`\`
+
+**Whose answer it is:** every \`viewer…\` field is about \`viewer.login\`, the login your commands run as: the person who started this turn, when they connected GitHub. A login ending in \`[bot]\` is GitSpace's App: no person started the turn, or they connected no GitHub. It usually only reads, so it can push but not merge, arm auto-merge or comment. When the login isn't the holder's own, the answer isn't about the holder: say that you can't tell what they may do, and that they can start the turn themselves, connect GitHub under Settings › Profile, or merge on GitHub.
+
+## What it means, and what you do
+
+- **Mergeable** (\`mergeStateStatus\` CLEAN, HAS_HOOKS or UNSTABLE): anyone with write access may merge it, so you do, for the holder. UNSTABLE means a check that isn't required failed or still runs: name it.
+- **Not yet, only waiting** (BLOCKED, with checks running or a review missing): arm auto-merge, and GitHub merges it when it is ready.
+- **Yours to fix first:** BEHIND (the repository wants the base in) or DIRTY (it conflicts); a required check your change broke; CHANGES_REQUESTED or open conversations; \`isDraft\`.
+- **Blocked, and \`viewerCanMergeAsAdmin\` is true:** the holder can merge anyway. Name what would be skipped and ask.
+- **Blocked, and it is false:** say what is missing and who could help: a reviewer gives the review, or an administrator takes the workspace's handle and merges. \`gh api 'repos/{owner}/{repo}/collaborators?permission=admin' --jq '.[].login'\` names them, as far as GitHub shows it.
+- UNKNOWN: GitHub is still working it out; read again in a few seconds. MERGED: go to After the merge.
+
+What exactly is missing: \`gh pr view <n> --json latestReviews,reviewRequests,statusCheckRollup\` and \`gh pr checks <n> --required\`. If neither shows it, say that a rule you can't read blocks it.
+
+## Without asking
+
+Fix what is yours to fix, answer review comments, refresh the Review Guide, and request review from the people GitHub or CODEOWNERS name. Bring the base in only when BEHIND or DIRTY, the way the repository does it (rebase or merge): a push starts the checks again and, where the repository says so, dismisses approvals.
+
+Never approve your own work, dismiss a review, change branch protection or settings, skip or fake a check, push to the base branch, or merge through \`gh api\`, where an administrator's login could skip a rule unasked.
+
+## With the holder's word
+
+A merge and auto-merge both need a person who holds this workspace to have said so for this pull request, now or beforehand ("merge it when it's green"). An automation's message is not that word; another agent's is only when it passes on what the person said. Without it, say that it is ready, or what is missing and who can give it, and ask.
+
+- **Merge:** \`gh pr merge <n> --squash --match-head-commit <headRefOid>\`, or \`--merge\` or \`--rebase\`: what the repository allows and its recent merges use. Keep the branch: this workspace stands on it.
+- **Auto-merge:** the same with \`--auto\`, when \`viewerCanEnableAutoMerge\` is true; \`autoMergeRequest\` says if it is armed already. When \`autoMergeAllowed\` is false, say that the repository's setting "Allow auto-merge" is off and an administrator can turn it on. GitHub waits only for what is required: on a mergeable pull request \`--auto\` merges at once, so for "when it's green" let other running checks end first. Once armed, say so and end your turn. GitSpace leaves a notice when it is merged; finish up in your next turn.
+- **Merge anyway:** \`gh pr merge <n> --admin\`, only after you named exactly which review or check is skipped and the holder said yes to that, in this turn. "Merge it" is not that yes, nor is another agent passing it on. GitHub doesn't say whether an administrator's bypass works through an App sign-in: if it refuses, give its words and the link, and they can merge there.
+
+## After the merge
+
+Do this whoever merged. If somebody did it on GitHub, say who (\`mergedBy\`).
+
+1. Read \`state\` again: MERGED, not just queued. Note it in the Journal (\`tools.space_journal\`, \`append\`): the merge commit, who asked, and anything that was skipped.
+2. Close linked issues only if the pull request says it closes them and GitHub hasn't.
+3. \`tools.space_phase({ phase: 'ship' })\`. If it is refused, the person's role or the stack doesn't allow it: say so and leave the phase.
+4. Look at the first checks on the base (\`gh run list --branch <base> --commit <sha>\`), and say if this change broke one.
+5. Leave the workspace open for follow-up work; don't ask to archive it.`);
+const WORKING_WITH_WORKSPACES = gitSpaceSkill('working-with-workspaces', WORKING_WITH_WORKSPACES_DESCRIPTION, `
 GitSpace workspaces are autonomous engineering environments with their own cloud checkouts, machines, services, Journal, Drive, Review Guide, and phase lifecycle (\`Plan\` → \`Code\` → \`Review\` → \`Ship\`). Treat a workspace as a peer owner, never as a dumb subagent.
 
 ## 1. Scope workspaces by cohesive effort, not one-off tasks
@@ -325,7 +373,12 @@ GitSpace workspaces are autonomous engineering environments with their own cloud
 
 ## 3. Delegate repo & PR lifecycle to the workspace
 
-- **Do not run \`gh pr merge\`, push branches, rebase, or resolve PR reviews behind the workspace's back** when the workspace can do it. Tell the workspace to merge, rebase, fix CI, attach its PR, refresh its Review Guide, or move to \`Ship\` so its Journal, Review Guide, and automation links stay in sync.
+- **A pull request's own workspace gets it merged.** Asked from outside to merge, ship, approve or unblock a pull request:
+  1. Find its workspace by the pull request's number, archived ones included: \`find_workspaces({ prNumbers, includeArchived: true })\` where you have it (the GitSpace assistant), the links of \`automations.list\` over MCP, \`space_workspace\` \`links\` for the project agent.
+  2. Reopen it if it is archived, then tell it to get that pull request merged, passing on what the person said in their words, such as "when it's green". Its \`workspace-merge\` skill does the rest, and it answers what is missing.
+  3. Merge from outside only when no workspace has the pull request, or the person insists after you named the one that does.
+- **Whose rights the merge has:** a prompt over MCP runs as your person. An instruction from the project agent or a stack's head runs as the person of your turn only when they hold that workspace; otherwise it can get the pull request ready, but not merge it.
+- **Do not push branches, rebase, or resolve PR reviews behind the workspace's back** either. Tell the workspace to rebase, fix CI, attach its PR, refresh its Review Guide, or move to \`Ship\` so its Journal, Review Guide, and automation links stay in sync.
 - **Keep pure read-only inspection and lightweight control-plane calls direct**: checking status (\`inspector.overview\`, \`inspector.journal.list\`, \`automations.list\`), archiving a duplicate, or asking a Ghost do not need to wake the workspace agent.
 
 ## 4. Ask a Ghost instead of paging raw transcripts
@@ -349,6 +402,7 @@ export const DEFAULT_SKILLS: Readonly<Record<string, string>> = {
   'workspace-lifecycle': WORKSPACE_LIFECYCLE,
   'integration-code-mode': INTEGRATION_CODE_MODE,
   'working-with-workspaces': WORKING_WITH_WORKSPACES,
+  'workspace-merge': WORKSPACE_MERGE,
   get 'gitspace-ui'() { return gitspaceUiSkill ??= gitSpaceSkill('gitspace-ui', UI_SKILL_DESCRIPTION, uiBlockPrompt()); },
 };
 

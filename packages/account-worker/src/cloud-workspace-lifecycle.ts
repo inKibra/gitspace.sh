@@ -491,7 +491,7 @@ export async function createCloudWorkspace(env: Env, userId: string, input: Clou
       const action = directWs.lifecycle === 'archived'
         ? `Reopen it with workspace.restore({ workspaceId: "${directWs.id}" }) and continue there`
         : `Reuse workspace "${directWs.id}" (${directWs.name}, phase: ${directWs.phase ?? 'plan'}) instead of creating a duplicate`;
-      throw new Error(`PR #${sourceRef} already has workspace "${directWs.id}" (${directWs.name}, ${directWs.lifecycle}, phase: ${directWs.phase ?? 'plan'}). ${action}. Pass forceDuplicate: true only if you intentionally want a second parallel workspace for the same PR.`);
+      throw new Error(`PR #${sourceRef} already has workspace "${directWs.id}" (${directWs.name}, ${directWs.lifecycle}, phase: ${directWs.phase ?? 'plan'}). ${action}; that workspace also merges the PR when told to. Pass forceDuplicate: true only if you intentionally want a second parallel workspace for the same PR.`);
     }
   }
   const dependsOn = [...new Set(input.dependsOn ?? [])].filter(id => id !== sourceWorkspace?.id);

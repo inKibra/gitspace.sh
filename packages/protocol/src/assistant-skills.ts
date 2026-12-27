@@ -18,10 +18,12 @@ Lead with what needs the asker, newest first, one line each, then what is blocke
 4. An archived workspace is not on the board: \`gitspace_inspector_view\` with \`workspaceId: null\` lists a project's.
 
 Answer in a few lines: what the agent is doing or waiting on, the phase, and anything that needs a person.`),
-  'assistant-pull-request': gitSpaceSkill('assistant-pull-request', 'Say where a pull request stands: its linked workspace, recent automation runs and the workspace\'s branch position.', `
+  'assistant-pull-request': gitSpaceSkill('assistant-pull-request', 'Say where a pull request stands, or get it merged by its workspace: its linked workspace, recent automation runs and the workspace\'s branch position.', `
 1. \`gitspace_automations_list\` with the project id lists the project's linked pull requests, issues and branches, each with its workspace.
 2. \`gitspace_automations_runs\` with the project id shows the recent runs for the pull request's events (opened, reviews, checks) and what each did.
 3. With the linked workspace, \`gitspace_inspector_view\` and \`gitspace_inspector_overview\` give its review counts and Review Guide; \`gitspace_workspace_stack_status\` gives its branch position.
+
+Asked to merge, ship or approve it, or why it can't merge: its own workspace gets it merged, never you with a GitHub tool. Find that workspace by the pull request's number, archived ones included (\`find_workspaces\` with \`prNumbers\` and \`includeArchived: true\` where you have it, else the links of step 1). Prompt it to get the pull request merged, in the asker's own words, after reopening it when it is archived; where you only suggest changes, find both with \`find_changes\` and suggest them. The asker's own GitHub rights decide the merge. Only when no workspace has it, or the asker insists, is it merged from outside: say so, and that they can merge it on GitHub.
 
 Say which workspace owns the pull request and what happened last. Never suggest creating a second workspace for a PR that already has an active or archived workspace: prompt the active workspace directly or reopen the archived one (\`workspace.restore\`). When no workspace is linked, say so; GitSpace does not read the pull request's review state from GitHub here.`),
   'assistant-find-workspace': gitSpaceSkill('assistant-find-workspace', 'Find which workspace is doing something: match the asker\'s words against workspace names, branches and goals.', `
