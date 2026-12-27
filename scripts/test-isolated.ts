@@ -93,9 +93,18 @@ async function runOne(file: string): Promise<void> {
     failed.push(file);
     const err = await new Response(proc.stderr).text();
     console.log(`${tag} \x1b[31mFAIL\x1b[0m ${file}`);
-    // Surface the failing assertions, trimmed.
-    const lines = err.split('\n').filter((l) => /\(fail\)|error:|Expected|Received/i.test(l)).slice(0, 8);
-    for (const l of lines) console.log(`        ${l.trim()}`);
+    // Each failed test, and each error with its whole message, up to its stack: a build's reason stands below the line
+    // that says it failed.
+    const lines: string[] = [];
+    let message = false;
+    for (const line of err.split('\n')) {
+      const test = /^\(fail\)/.test(line);
+      if (/^error:/i.test(line)) message = true;
+      else if (test || /^\s+at /.test(line)) message = false;
+      if (test || (message && line.trim())) lines.push(line.trimEnd());
+    }
+    for (const line of lines.slice(0, 200)) console.log(`        ${line}`);
+    if (lines.length > 200) console.log(`        … ${lines.length - 200} more lines: run this file alone`);
   }
 }
 
