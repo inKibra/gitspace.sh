@@ -2998,6 +2998,11 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     };
   }
 
+  /** The names of the apps connected as `principalId` that work now. */
+  mcpClientNames(principalId: string): string[] {
+    return this.mcpAccessView(principalId).connections.filter(({ active }) => active).map(({ label }) => label);
+  }
+
   private async mcpTokenHash(token: string): Promise<string> {
     return credentialProtocolBase64.encode(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))));
   }

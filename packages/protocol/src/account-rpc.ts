@@ -74,6 +74,8 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'settings.agent.set': 'cloud',
   'settings.steps.get': 'cloud',
   'settings.steps.set': 'cloud',
+  'settings.square.get': 'cloud',
+  'settings.square.set': 'cloud',
   'inference.list': 'cloud',
   'inference.create': 'cloud',
   'inference.update': 'cloud',

@@ -30,7 +30,7 @@ export const pagedStreams: Record<string, true> = {
 export const excluded = (path: string) => path.startsWith('providers.login.') || path.startsWith('personal.providers.login.') || [
   'mcp.composio.authorize', 'mcp.composio.reconnect', 'mcp.connections.signIn', 'terminals.live', 'runtime.browserTrust',
   'github.app.start', 'github.app.rotateKey', 'github.install.start', 'github.request.record', 'github.person.signIn', 'github.person.connect',
-  'slack.credentials.set', 'slack.install', 'slack.link.preview', 'slack.link.confirm', 'settings.steps.get', 'settings.steps.set', 'skills.list', 'skills.update',
+  'slack.credentials.set', 'slack.install', 'slack.link.preview', 'slack.link.confirm', 'settings.steps.get', 'settings.steps.set', 'settings.square.get', 'settings.square.set', 'skills.list', 'skills.update',
   'people.signInLink', 'spaceApi.call',
 ].includes(path);
 /** Without `operator.decide`, a session command that decides as the person is left out of the schema. */

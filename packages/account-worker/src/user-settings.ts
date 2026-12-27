@@ -19,6 +19,8 @@ import {
   type UserSettings,
   type UserSettingsUpdate,
 } from '@gitspace/protocol';
+import type { SquareChange } from '@gitspace/protocol/square';
+import { z } from 'zod';
 import { subscriptionIdentity, subscriptionActive } from './account-access.js';
 import { LiveChanges } from './live-changes.js';
 import { notifyBrowsers } from './live-notices.js';
@@ -118,6 +120,7 @@ export class UserSettingsDO extends BudgetedDurableObject {
         CREATE TABLE IF NOT EXISTS directory_name (id INTEGER PRIMARY KEY CHECK (id = 1), name TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS team_name (id INTEGER PRIMARY KEY CHECK (id = 1), name TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS first_steps (id INTEGER PRIMARY KEY CHECK (id = 1), begun_at TEXT NOT NULL, dismissed_at TEXT, kept_json TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS square (id INTEGER PRIMARY KEY CHECK (id = 1), hidden INTEGER NOT NULL DEFAULT 0, news_at TEXT, done_json TEXT NOT NULL DEFAULT '[]');
       `);
       if (!this.ctx.storage.sql.exec('SELECT id FROM runtime_config WHERE id = 1').toArray().length) {
         const legacy = this.readOmp();
@@ -153,6 +156,25 @@ export class UserSettingsDO extends BudgetedDurableObject {
   }
   dismissFirstSteps(): void {
     this.ctx.storage.sql.exec('UPDATE first_steps SET dismissed_at = ? WHERE id = 1 AND dismissed_at IS NULL', new Date().toISOString());
+  }
+  /** What the person's square remembers. `newsSince`: what's new they saw up to; before any, when they joined, and null
+   * for somebody who was here before first steps. `done`: the steps seen done that nothing undoes. `begun`: they are new
+   * enough to be asked for a first answer and a first workspace. */
+  square(): { hidden: boolean; newsSince: string | null; done: string[]; begun: boolean } {
+    const row = this.ctx.storage.sql.exec<{ hidden: number; news_at: string | null; done_json: string }>('SELECT hidden, news_at, done_json FROM square WHERE id = 1').toArray()[0];
+    const began = this.ctx.storage.sql.exec<{ begun_at: string }>('SELECT begun_at FROM first_steps WHERE id = 1').toArray()[0]?.begun_at ?? null;
+    return { hidden: row?.hidden === 1, newsSince: row?.news_at ?? began, done: z.array(z.string()).parse(JSON.parse(row?.done_json ?? '[]')), begun: began !== null };
+  }
+  /** Closes the square or shows it again. Seen news (`news`) never goes back, and shows a closed square again. */
+  changeSquare(change: SquareChange): void {
+    this.ctx.storage.sql.exec('INSERT OR IGNORE INTO square(id) VALUES (1)');
+    if (change.kind === 'news') this.ctx.storage.sql.exec('UPDATE square SET hidden = 0, news_at = max(coalesce(news_at, ?1), ?1) WHERE id = 1', change.at);
+    else this.ctx.storage.sql.exec('UPDATE square SET hidden = ? WHERE id = 1', change.kind === 'hide' ? 1 : 0);
+  }
+  /** Keeps that `steps` are done, so that what tells is not asked again. */
+  squareDone(steps: readonly string[]): void {
+    this.ctx.storage.sql.exec('INSERT OR IGNORE INTO square(id) VALUES (1)');
+    this.ctx.storage.sql.exec('UPDATE square SET done_json = ? WHERE id = 1', JSON.stringify([...new Set([...this.square().done, ...steps])]));
   }
   get(machineId: string): UserSettings {
     const row = this.ctx.storage.sql.exec<StoredSettingsRow>('SELECT revision, settings_json, updated_at, updated_by FROM user_settings WHERE id = 1').toArray()[0];

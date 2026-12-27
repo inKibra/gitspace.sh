@@ -22,7 +22,7 @@ const session = vi.hoisted(() => {
   const state: { role: AccountRole } = { role: 'admin' };
   return state;
 });
-vi.mock('../SynchronizationProvider.js', () => ({ useViewer: () => ({ principalId: 'robin', accountRole: session.role, owner: { principalId: 'maya', name: 'Maya' } }), useAccountHandle: () => 'meadowlark' }));
+vi.mock('../SynchronizationProvider.js', () => ({ useSynchronizedResource: () => ({ value: null, refetch: async () => undefined }), useViewer: () => ({ principalId: 'robin', accountRole: session.role, owner: { principalId: 'maya', name: 'Maya' } }), useAccountHandle: () => 'meadowlark' }));
 
 const stamp = '2026-11-30T00:00:00.000Z';
 // Robin's own settings; the nav names Robin through the handle, and the account handle is the Owner's (Maya's).

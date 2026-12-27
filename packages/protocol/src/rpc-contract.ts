@@ -130,6 +130,7 @@ import {
 } from './mcp-contract.js';
 import { MachineDiscardConfirmationCodec, MachineDiscardRequiredCodec } from './machine-discard.js';
 import { FirstStepsChangeCodec, FirstStepsCodec } from './first-steps.js';
+import { SquareChangeCodec, SquareCodec } from './square.js';
 import { GitHubAppManifestFormCodec, GitHubAppOwnerCodec, GitHubPersonCodec, GitHubProjectAccessCodec, GitHubRemoteReachCodec, GitHubRepositoryReachCodec, GitHubStateCodec } from './github.js';
 import { CutOffFields, LeftBehindCodec } from './people-contract.js';
 import { NEED_PARTS, SettingsNeedCodec } from './needs-you.js';
@@ -1218,6 +1219,13 @@ export const getFirstStepsContract = gitspaceRpc.procedure().input(wire.object({
 /** Changes the caller's own list and answers it as it is then. */
 export const setFirstStepsContract = gitspaceRpc.procedure().input(FirstStepsChangeCodec)
   .output(wire.nullable(FirstStepsCodec)).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+
+/** The caller's square; a bot has none. */
+export const getSquareContract = gitspaceRpc.procedure().input(wire.object({}))
+  .output(wire.nullable(SquareCodec)).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+/** Changes what the caller's own square remembers: closed, shown again, or what's new seen. */
+export const setSquareContract = gitspaceRpc.procedure().input(SquareChangeCodec)
+  .output(wire.object({})).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
 
 export const getRuntimeSettingsContract = gitspaceRpc
   .procedure()
@@ -5091,6 +5099,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     state: settingsStateContract,
     agent: { get: getAgentPreferencesContract, set: setAgentPreferencesContract },
     steps: { get: getFirstStepsContract, set: setFirstStepsContract },
+    square: { get: getSquareContract, set: setSquareContract },
   },
   inference: {
     list: inferenceListContract, create: inferenceCreateContract, update: inferenceUpdateContract, delete: inferenceDeleteContract, assign: inferenceAssignContract,

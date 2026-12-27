@@ -33,6 +33,7 @@ import { SpaceApiPanel } from './inspector/SpaceApiPanel.js';
 import { ACCOUNT_DIRECTORY_CHANGED, AUTOMATIONS_PROJECT_PARAM, AUTOMATIONS_RUN_PARAM, PEOPLE_PERSON_PARAM, PRODUCT_ROUTE_LABELS, SETTINGS_BOT_PARAM, SETTINGS_ITEM_PARAM, SETTINGS_PART_PARAM, automationsUrl, browserPluginsUrl, canonicalSettingsUrl, isGlobalView, leaveProjectSettings, leaveSettings, navigateProductUrl, peopleUrl, productRouteFromLocation, projectSettingsFromLocation, projectSettingsUrl, scriptApprovalFromPath, selectInspection, setProductRoute, settingsAtMenu, settingsForUrl, settingsPageFromLocation, settingsUrl, type AppView, type ProjectSettingsPageId } from './routes.js';
 import { ScriptApprovalPage } from './scripts/ScriptApprovalCard.js';
 import { PersonalStarsProvider } from './personal-stars.js';
+import { Square } from './square/Square.js';
 import { RecentSessionsProvider, sessionKey, useRecentSessions } from './recent-sessions.js';
 import { ProjectSettingsPage } from './settings/project.js';
 import { ProjectContactsPage } from './settings/mail-contacts.js';
@@ -664,6 +665,8 @@ function AccountFrame({ children }: { children: ReactNode }) {
   ]);
   const viewer = useViewer();
   const directoryProjects = useAccountDirectorySnapshot().value?.projects;
+  // Where the square's New workspace starts one: the project that is open, else the first one they may.
+  const createsIn = [...graphProjects].sort((left, right) => Number(right.id === projectId) - Number(left.id === projectId)).find(({ id }) => directoryProjects?.find((candidate) => candidate.id === id)?.viewerRole?.allowed.includes('workspace.create') ?? viewer?.accountRole === 'owner')?.id ?? null;
   const phasePermissionRefusal = useCallback<PhasePermissionRefusal>((phaseProjectId, projectName, phase) => {
     if (!viewer) return null;
     const sent = directoryProjects?.find((candidate) => candidate.id === phaseProjectId)?.viewerRole;
@@ -707,6 +710,7 @@ function AccountFrame({ children }: { children: ReactNode }) {
         <KeptWorkspaces />
         {fullPage ? null : <>{children}{lfsTransition.dialog}</>}
       </SidebarInset>
+      <Square settingsOpen={fullPage} free={route === 'board' && !projectId} onCreate={createsIn === null ? null : () => openCreateWorkspace({ projectId: createsIn })} />
       <CreateWorkspaceDialog key={newWorkspaceRequest ? `${newWorkspaceRequest.projectId}:${newWorkspaceRequest.phase ?? 'plan'}:${newWorkspaceRequest.sourceKind ?? 'base'}:${newWorkspaceRequest.sourceRef ?? ''}:${newWorkspaceRequest.contextChoice ?? 'none'}` : 'closed'} projectId={newWorkspaceRequest?.projectId ?? null} initialPhase={newWorkspaceRequest?.phase} initialSourceKind={newWorkspaceRequest?.sourceKind} initialSourceRef={newWorkspaceRequest?.sourceRef} initialContextChoice={newWorkspaceRequest?.contextChoice} repositories={projectValues.find((project) => project.id === newWorkspaceRequest?.projectId)?.repositories} workspaces={sidebarProjects.flatMap((project) => project.workspaces.map((workspace) => ({ ...workspace, ...(sidebarWorkspaceSummary(workspace) ?? { holder: { kind: 'unknown' as const } }), phase: workspace.definition?.phase ?? null })))} pending={createPending} error={createError} onOpenChange={(open) => { if (!open && !createPendingRef.current) { setNewWorkspaceRequest(null); setCreateError(null); } }} onSubmit={async (input) => {
         if (createPendingRef.current) return;
         createPendingRef.current = true; setCreatePending(true); setCreateError(null);

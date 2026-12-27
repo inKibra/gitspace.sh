@@ -113,6 +113,11 @@ export class AccountAuditDO extends BudgetedDurableObject {
     return true;
   }
 
+  /** Which of `actions` `actor` ever did, in the year the log keeps. */
+  acted(actor: string, actions: readonly string[]): string[] {
+    return this.ctx.storage.sql.exec<{ action: string }>("SELECT DISTINCT action FROM audit WHERE actor = ? AND outcome = 'done' AND action IN (SELECT value FROM json_each(?))", actor, JSON.stringify(actions)).toArray().map(({ action }) => action);
+  }
+
   /** The rows matching `filter` in `scope`, newest first, after row `cursor`; `cursor` continues when the page is full. */
   list(input: { filter: AuditFilter; scope: AuditScope; cursor: number | null; limit: number }): { rows: AuditLogRow[]; cursor: number | null } {
     const { filter, scope } = input;

@@ -74,6 +74,7 @@
     "./credits": "./src/credits.ts",
     "./board-watch": "./src/board-watch.ts",
     "./first-steps": "./src/first-steps.ts",
+    "./square": "./src/square.ts",
     "./needs-you": "./src/needs-you.ts",
     "./trace-sync": "./src/trace-sync.ts"
   },

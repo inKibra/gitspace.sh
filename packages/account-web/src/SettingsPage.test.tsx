@@ -16,7 +16,7 @@ const session = vi.hoisted(() => {
   const state: { role: AccountRole; team: string | null } = { role: 'owner', team: null };
   return state;
 });
-vi.mock('./SynchronizationProvider.js', () => ({ useViewer: () => ({ principalId: 'robin', accountRole: session.role, owner: { principalId: 'robin', name: 'Robin' }, team: session.team }), useAccountHandle: () => 'meadowlark', useAccountDirectorySnapshot: () => ({ value: undefined }), useSynchronizationOwner: () => ({ channel: () => ({ refresh: async () => undefined }) }) }));
+vi.mock('./SynchronizationProvider.js', () => ({ useSynchronizedResource: () => ({ value: null, refetch: async () => undefined }), useViewer: () => ({ principalId: 'robin', accountRole: session.role, owner: { principalId: 'robin', name: 'Robin' }, team: session.team }), useAccountHandle: () => 'meadowlark', useAccountDirectorySnapshot: () => ({ value: undefined }), useSynchronizationOwner: () => ({ channel: () => ({ refresh: async () => undefined }) }) }));
 
 describe('Settings as a full page', () => {
   const stamp = '2026-11-30T00:00:00.000Z';

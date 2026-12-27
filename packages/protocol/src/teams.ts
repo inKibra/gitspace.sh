@@ -552,6 +552,8 @@ export const PROCEDURE_POLICY = {
   'settings.agent.set': personal,
   'settings.steps.get': personal,
   'settings.steps.set': personal,
+  'settings.square.get': personal,
+  'settings.square.set': personal,
   'inference.list': view,
   'inference.create': inference,
   'inference.update': inference,
