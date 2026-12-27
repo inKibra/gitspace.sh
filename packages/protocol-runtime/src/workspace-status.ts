@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { WorkspaceStatusSummarySchema } from '@gitspace/protocol-workspace';
-import { RuntimeCacheObservationSchema, RuntimeKeptFilesSchema, RuntimeMachineIdSchema, RuntimeWaitingFilesSchema, type RuntimeAttachment } from './base.js';
+import { RuntimeCacheObservationSchema, RuntimeKeptFilesSchema, RuntimeMachineIdSchema, RuntimeOnlyHereFilesSchema, RuntimeWaitingFilesSchema, type RuntimeAttachment } from './base.js';
 
 /** A machine's copy of the workspace that fails to sync, so the two differ until it works again. `since`: when it began
  * failing. `direction`: `sending`, the machine's changes do not reach the cloud; `receiving`, the cloud's do not reach
@@ -40,6 +40,7 @@ export const RuntimeWorkspaceStatusSchema = z.object({
     }),
     kept: RuntimeKeptFilesSchema.nullable().default(null),
     waiting: RuntimeWaitingFilesSchema.nullable().default(null),
+    onlyHere: RuntimeOnlyHereFilesSchema.nullable().default(null),
   })),
 });
 export type RuntimeWorkspaceStatus = z.infer<typeof RuntimeWorkspaceStatusSchema>;

@@ -2,11 +2,12 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spyOn } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import git from 'isomorphic-git';
 import { z } from 'zod';
 import type { ControlOperation } from '@gitspace/protocol';
-import { RuntimeAttachmentSchema, RuntimeGitCheckpointSchema, RuntimeSyncMachineDiscardSchema, RuntimeToolDispatchSchema } from '@gitspace/protocol-runtime';
+import { RuntimeAttachmentSchema, RuntimeGitCheckpointSchema, RuntimeHeartbeatInputSchema, RuntimeSyncMachineDiscardSchema, RuntimeSyncMachineRestoreSchema, RuntimeSyncMachineStatusSchema, RuntimeToolDispatchSchema, type RuntimeCacheObservation } from '@gitspace/protocol-runtime';
 import type { GitLfsStore } from '@gitspace/protocol-workspace';
 import { ArtifactsGitRemote } from '../../account-machine/src/artifacts-git-remote.js';
 import { CloudRuntimeClient } from '../../account-machine/src/cloud-runtime-client.js';
@@ -175,16 +176,26 @@ export interface Machine {
   bash(): Promise<string>;
   /** Sync now. A failure is this machine's to show, and is kept in `problems`. */
   syncNow(): Promise<void>;
-  /** Discard changes: this machine's unsent ones go into a backup, and its files back to the last synced version. Null when
-   * there was nothing to discard. */
-  discard(): Promise<Backup | null>;
-  /** Puts what a backup holds back as unsent changes, and sends them. */
-  restore(backup: Backup): Promise<void>;
+  /** Discard changes: this machine's unsent ones go into a backup, and its files back to the last synced version. No
+   * backup when there was nothing to discard. `leftHere`: the large files it left as they are. */
+  discard(): Promise<{ backup: Backup | null; leftHere?: string[] }>;
+  /** Puts what a backup holds back as unsent changes, and sends them. The paths both changed. */
+  restore(backup: Backup): Promise<string[]>;
   /** The notice that the cloud has another version. */
   refresh(): Promise<void>;
   stop(): Promise<void>;
   start(): Promise<void>;
+  /** The workspace is archived: the machine lets go of its checkout and removes the folder, or keeps it. What it says. */
+  archive(): Promise<string>;
+  /** The machine stops and loses its record of the checkout, whose folder stays, as after an installation anew. */
+  forget(): Promise<void>;
+  /** What the machine says would be lost with its disk. */
+  lost(): Promise<string | null>;
   failure(): string | null;
+  /** What `sync` says of this machine. */
+  status(): Promise<z.infer<typeof RuntimeSyncMachineStatusSchema>>;
+  /** What this machine last told the cloud of its checkout. */
+  reported(): RuntimeCacheObservation | null;
   read(path: string): Promise<string>;
   write(path: string, content: string): Promise<void>;
   /** What the executor's journal says of a repository. */
@@ -209,17 +220,18 @@ export async function machine(root: string, name: string, clouds: readonly Cloud
   const faults: Faults = { answered: null, loseAnswer: false, obtained: null, offline: false, stalled: false, updating: null, refused: null };
   const fetched: string[] = [], problems: string[] = [], own = new Set<string>();
   let attachment = RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', machineId: name, attachmentId: 'attachment', generation: 0, checkout: { kind: 'shared', branch: 'main' }, state: 'attaching', capabilities: [], updatedAt: new Date().toISOString() });
+  let reported: RuntimeCacheObservation | null = null, archived = false;
   const source = () => {
     if (!several) return null;
     const checkouts = folders.map(({ cloud, repoId }) => ({ repoId, ref: VERSIONS, commit: cloud.current?.worktreeCommit, requiresFiltersOrSubmodules: false, remote: REMOTE, origin: null, checkpoint: cloud.current }));
     return { ref: VERSIONS, commit: first.cloud.current?.worktreeCommit, requiresFiltersOrSubmodules: false, remote: REMOTE, origin: null, checkpoint: first.cloud.current, repositories: REPOSITORIES, checkouts };
   };
   class Client extends CloudRuntimeClient {
-    override async call<S extends z.ZodType>(operation: ControlOperation, _payload: Record<string, unknown>, schema: S): Promise<z.output<S>> {
-      if (operation === 'runtime.assignments') return schema.parse({ assignments: [{ grant: { attachment, executionSecret: 'secret' }, source: source(), checkpoint: first.cloud.current }] });
+    override async call<S extends z.ZodType>(operation: ControlOperation, payload: Record<string, unknown>, schema: S): Promise<z.output<S>> {
+      if (operation === 'runtime.assignments') return schema.parse({ assignments: archived ? [] : [{ grant: { attachment, executionSecret: 'secret' }, source: source(), checkpoint: first.cloud.current }] });
       if (operation === 'runtime.attachment.ready') { attachment = { ...attachment, state: 'ready' }; return schema.parse({ attachment }); }
-      if (operation === 'runtime.heartbeat') return schema.parse({ attachment });
-      if (operation === 'runtime.checkouts.retired') return schema.parse({ retired: [] });
+      if (operation === 'runtime.heartbeat') { reported = RuntimeHeartbeatInputSchema.parse(payload).cache ?? null; return schema.parse({ attachment: archived ? { ...attachment, state: 'detached' } : attachment }); }
+      if (operation === 'runtime.checkouts.retired') return schema.parse({ retired: archived ? ['workspace'] : [] });
       throw new Error(`Unexpected operation: ${operation}`);
     }
   }
@@ -248,6 +260,7 @@ export async function machine(root: string, name: string, clouds: readonly Cloud
     cloud: new Client({ baseUrl: 'https://sync-machines.invalid', userId: 'account', machineId: name, signingPrivateKey: new Uint8Array(32) }),
     gitRemote: new Remote({ credentials: async () => ({ remote: REMOTE, plaintext: 'offline', expiresAt: new Date(Date.now() + 3_600_000).toISOString() }) }),
     prepareAttachment: async () => {}, lifecycleRetired: async () => false, originEnvironment: async () => ({}), upToDate: () => faults.updating?.() ?? null,
+    machineName: async () => `${name[0]?.toUpperCase()}${name.slice(1)}'s laptop`,
     operations: { bash: async () => [{ type: 'text', text: 'done' }] },
     lfs: {
       read: async () => { const { obtained } = faults; faults.obtained = null; await obtained?.(); return access; },
@@ -290,16 +303,35 @@ export async function machine(root: string, name: string, clouds: readonly Cloud
     syncNow: async () => { try { await syncMachine({ op: 'capture' }); } catch (error) { problems.push(String(error)); } },
     // A sync follows a discard by itself; the notice's waits for it.
     discard: async () => {
-      const { backup, error } = RuntimeSyncMachineDiscardSchema.parse(await syncMachine({ op: 'discard' }));
+      const { backup, error, leftHere } = RuntimeSyncMachineDiscardSchema.parse(await syncMachine({ op: 'discard' }));
       if (error) throw new Error(error);
       await clock.until(runtime.refreshWorkspace('workspace'), 60_000);
-      return backup;
+      return { backup, leftHere };
     },
-    restore: async backup => { await syncMachine({ op: 'restore', ...backup, baseRef: VERSIONS }); await clock.until(runtime.refreshWorkspace('workspace'), 60_000); },
+    restore: async backup => {
+      const { mergeConflicts } = RuntimeSyncMachineRestoreSchema.parse(await syncMachine({ op: 'restore', ...backup, baseRef: VERSIONS }));
+      await clock.until(runtime.refreshWorkspace('workspace'), 60_000);
+      return mergeConflicts;
+    },
     refresh: () => clock.until(runtime.refreshWorkspace('workspace'), 60_000),
     stop: () => clock.until(runtime.close(), 60_000),
     start: async () => { runtime = await start(); await clock.until(runtime.sync(), 60_000); },
+    archive: async () => {
+      const said = Promise.withResolvers<string>(), hear = (tag: unknown, text: unknown) => { if (tag === '[runtime-retire]') said.resolve(String(text)); };
+      const spies = [spyOn(console, 'warn').mockImplementation(hear), spyOn(console, 'log').mockImplementation(hear), spyOn(console, 'error').mockImplementation(hear)];
+      archived = true;
+      try { await clock.until(runtime.sync(), 60_000); return await clock.until(said.promise, 60_000); } finally { for (const spy of spies) spy.mockRestore(); }
+    },
+    lost: () => runtime.lostWithDisk(),
+    forget: async () => {
+      await clock.until(runtime.close(), 60_000);
+      await rm(join(home, 'runtime'), { recursive: true });
+      for (const { path } of folders) await rm(join(path, '.git', 'gitspace-replica-base.json'));
+      attachment = { ...attachment, state: 'attaching' };
+    },
     failure: () => runtime.journal.attachment('attachment')?.attachment.failure?.message ?? null,
+    status: async () => RuntimeSyncMachineStatusSchema.parse(await syncMachine({ op: 'status' })),
+    reported: () => reported,
     read: path => readFile(join(checkout, path), 'utf8'),
     write: async (path, content) => { await mkdir(join(checkout, path, '..'), { recursive: true }); await writeFile(join(checkout, path), content); },
     journal: (position = 0) => {

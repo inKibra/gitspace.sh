@@ -866,7 +866,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       const result = await onMachine(input, { op: 'discard', on: args.on }, RuntimeSyncMachineDiscardSchema);
       if (result.backup) await recordBackup(code, repository, result.backup, result.machineId, args.reason ?? 'discarded unsent machine changes', result.discarded);
       if (result.error) throw new Error(`Backed up to ${result.backup?.checkpointRef ?? 'nowhere'}, but resetting the machine failed: ${result.error}`);
-      return completed(input, { discarded: result.discarded, backup: result.backup?.checkpointRef ?? null });
+      return completed(input, { discarded: result.discarded, backup: result.backup?.checkpointRef ?? null, ...(result.leftHere?.length ? { leftHere: result.leftHere } : {}) });
     }
     // status and diff: the machine's unsent changes, plus cloud changes the machine has not applied yet.
     const machine = args.method === 'diff'
