@@ -156,12 +156,22 @@ test('without its own pass a program asks nobody', async () => {
   expect((await stat(join(m.root, 'sign-in.key'))).mode & 0o777).toBe(0o600);
 }, 30_000);
 
-test('anything but a web page goes to the system’s own program', async () => {
-  const m = await machine(unexpected);
-  await mkdir(join(m.root, 'system'));
-  await writeFile(join(m.root, 'system', 'open'), '#!/bin/sh\necho "system open: $*"\n', { mode: 0o755 });
-  expect(await m.bash(`PATH="${m.folder}:${m.root}/system:$PATH" open -R 'menu card.pdf'`)).toBe('Exit code: 0\nsystem open: -R menu card.pdf\n');
-  expect(await m.bash('gitspace-browser notes.txt 2>&1')).toBe('Exit code: 1\nGitSpace: gitspace-browser opens web pages only\n');
+test('anything but an https page goes to the system’s own program, as if GitSpace’s were not there', async () => {
+  const m = await machine(unexpected), system = join(m.root, 'system');
+  await mkdir(system);
+  // What a script of the system's does with `BROWSER`: `xdg-open` runs it.
+  for (const name of ['open', 'xdg-open']) await writeFile(join(system, name), `#!/bin/sh\necho "system ${name}: $* (\${BROWSER:-no BROWSER})"\n`, { mode: 0o755 });
+  const bash = (command: string) => m.bash(`PATH="${m.folder}:${system}:/usr/bin:/bin"; ${command} 2>&1`);
+  expect(await bash("open -R 'menu card.pdf'")).toBe('Exit code: 0\nsystem open: -R menu card.pdf (no BROWSER)\n');
+  for (const url of ['http://localhost:3000', 'http://127.0.0.1:5173/?a=b&c', 'mailto:maya@riverbend.example']) {
+    expect(await bash(`open '${url}'`)).toBe(`Exit code: 0\nsystem open: ${url} (no BROWSER)\n`);
+    expect(await bash(`xdg-open '${url}'`)).toBe(`Exit code: 0\nsystem xdg-open: ${url} (no BROWSER)\n`);
+    // A dev server opens `BROWSER` itself, or names it to a Mac's `open` as an app.
+    expect(await bash(`"$BROWSER" '${url}'`)).toBe(`Exit code: 0\nsystem ${process.platform === 'darwin' ? 'open' : 'xdg-open'}: ${url} (no BROWSER)\n`);
+    expect(await bash(`open -a "$BROWSER" '${url}'`)).toBe(`Exit code: 0\nsystem open: ${url} (no BROWSER)\n`);
+  }
+  expect(await bash('BROWSER=firefox open -a Safari http://localhost:3000')).toBe('Exit code: 0\nsystem open: -a Safari http://localhost:3000 (firefox)\n');
+  expect(await m.bash(`PATH="${m.folder}:/bin"; wslview http://localhost:3000 2>&1`)).toBe('Exit code: 1\nGitSpace opens https pages only, and nothing on this computer opens the rest\n');
 }, 30_000);
 
 test('a person’s terminal asks by its name and the device that opened it', async () => {

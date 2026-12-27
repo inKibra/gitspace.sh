@@ -21,13 +21,16 @@ type Pass = z.infer<typeof PassSchema>;
 
 /** The names tools open a browser with; `gitspace-browser` is `BROWSER`. */
 const NAMES = ['gitspace-browser', 'xdg-open', 'open', 'wslview', 'sensible-browser', 'x-www-browser'];
-// A helper asked for anything but a web page (a Mac's `open` for a file) runs the system's program of its name. The pass
-// goes in on stdin, so no process list shows it. `ps` names the program that asked, past openers' own scripts.
+// Asked for anything but an https page (a dev server's `http://localhost:3000`, a Mac's `open` for a file), a helper runs
+// the system's program of its name, and `gitspace-browser` the one that opens links there, as if neither it nor `BROWSER`
+// were set: a tool that found `BROWSER` names it to a Mac's `open` as an app (`-a`), and `xdg-open` runs `BROWSER` in
+// turn. The pass goes in on stdin, so no process list shows it. `ps` names the program that asked, past openers' own
+// scripts.
 const HELPER = `#!/bin/sh
 here=\${0%/*}
 name=\${0##*/}
 url=
-for argument do case $argument in http://*|https://*) url=$argument;; esac; done
+for argument do case $argument in https://*) url=$argument;; esac; done
 if [ -z "$url" ]; then
   others=
   IFS=:
@@ -35,8 +38,20 @@ if [ -z "$url" ]; then
   unset IFS
   PATH=$others
   export PATH
-  command -v "$name" >/dev/null 2>&1 && exec "$name" "$@"
-  echo "GitSpace: $name opens web pages only" >&2
+  case \${BROWSER-} in *gitspace-browser) unset BROWSER;; esac
+  left=$#
+  while [ "$left" -gt 0 ]; do
+    argument=$1
+    shift
+    left=$((left - 1))
+    if [ "$argument" = -a ] && [ "$left" -gt 0 ]; then
+      case $1 in *gitspace-browser) shift; left=$((left - 1)); continue;; esac
+    fi
+    set -- "$@" "$argument"
+  done
+  [ "$name" = gitspace-browser ] && { [ "$(uname)" = Darwin ] && name=open || name='xdg-open wslview sensible-browser x-www-browser'; }
+  for system in $name; do command -v "$system" >/dev/null 2>&1 && exec "$system" "$@"; done
+  echo 'GitSpace opens https pages only, and nothing on this computer opens the rest' >&2
   exit 1
 fi
 asking=$PPID
