@@ -8,14 +8,25 @@ import { TookMessageContext } from './board/waits-context.js';
 import { HandleContext, type HandleApi } from './handle.js';
 import { InboxSourcesContext } from './inbox/data.js';
 import type { InboxSources } from './inbox/model.js';
+import { WorkspaceNotes, type WorkspaceNotesValue } from './notes-context.js';
 import { ReviewNavigation, ReviewStrip } from './ReviewStrip.js';
 import { StackToasts } from './sidebar/stack-toast.js';
 import { SynchronizationOwner } from './synchronization.js';
 import { SynchronizationContext } from './SynchronizationProvider.js';
 import { workspaceStatuses } from './workspace-statuses.js';
 
-const calls = vi.hoisted(() => ({ get: vi.fn(), ask: vi.fn(), mark: vi.fn(), since: vi.fn(), owners: vi.fn(), members: vi.fn() })), took = vi.fn(), look = vi.fn();
-vi.mock('./rpc-client.js', async (original) => ({ ...await original<object>(), rpcClient: { workspace: { review: { get: calls.get, ask: calls.ask, mark: calls.mark, since: calls.since, owners: calls.owners } }, projects: { members: { list: calls.members } } } }));
+const calls = vi.hoisted(() => ({ get: vi.fn(), ask: vi.fn(), mark: vi.fn(), since: vi.fn(), owners: vi.fn(), members: vi.fn(), takeOver: vi.fn() })), took = vi.fn(), look = vi.fn(), include = vi.fn(async () => undefined);
+vi.mock('./rpc-client.js', async (original) => ({ ...await original<object>(), rpcClient: { workspace: { handle: { takeOver: calls.takeOver }, review: { get: calls.get, ask: calls.ask, mark: calls.mark, since: calls.since, owners: calls.owners } }, projects: { members: { list: calls.members } } } }));
+/** What the viewer's role may do, as the directory says it; `changed` sends it anew. */
+const directory = vi.hoisted(() => ({ may: ['workspace.takeover'], changed: (): void => undefined }));
+vi.mock('./account-directory-transport.js', () => ({ accountDirectorySource: async function* (_after: number | null, signal: AbortSignal) {
+  for (let cursor = 1; !signal.aborted; cursor++) {
+    const next = Promise.withResolvers<void>();
+    directory.changed = next.resolve;
+    yield { status: 'ok', value: { type: 'snapshot', resource: 'account-directory', cursor, revision: cursor, previous: null, value: { projects: [{ id: 'storefront', viewerRole: { id: 'role', name: 'Role', allowed: directory.may } }], workspaces: [], machines: [] } } };
+    await next.promise;
+  }
+} }));
 const NO_OWNERS: WorkspaceReviewOwners = { people: [], outside: [], you: 0, byLead: 0, unowned: 0, codeowners: [] };
 vi.mock('./inspector/FilesSurface.js', () => ({ PierreViewer: ({ patch }: { patch: string }) => <pre>{patch}</pre> }));
 
@@ -60,17 +71,17 @@ const strip = (): HTMLElement | null => container.querySelector('[data-review-st
 const button = (label: string): HTMLButtonElement | undefined => [...document.querySelectorAll<HTMLButtonElement>('button')].find((candidate) => candidate.textContent === label);
 const click = (label: string) => act(async () => { const found = button(label); if (!found) throw new Error(`No button ${label}`); found.click(); });
 
-async function show(viewer: string, now: WorkspaceReview, { phase = 'review', waits = [], since = null }: { phase?: WorkspacePhase; waits?: readonly WorkspaceReviewWait[]; since?: string | null } = {}): Promise<void> {
+async function show(viewer: string, now: WorkspaceReview, { phase = 'review', waits = [], since = null, holder = 'maya' }: { phase?: WorkspacePhase; waits?: readonly WorkspaceReviewWait[]; since?: string | null; holder?: string } = {}): Promise<void> {
   if (!calls.owners.getMockImplementation()) calls.owners.mockResolvedValue(ok(NO_OWNERS));
   calls.get.mockResolvedValue(ok(now));
-  workspaceStatuses.receive({ type: 'status', projectId: 'storefront', workspaceId: 'prices', status: idle, holders: ['maya'] });
+  workspaceStatuses.receive({ type: 'status', projectId: 'storefront', workspaceId: 'prices', status: idle, holders: [holder] });
   const sources: InboxSources = {
     rows: [{ projectId: 'storefront', workspaceId: 'prices', status: { ...idle, sync: { ...idle.sync } }, preview: null, waiting: { items: [], more: 0 }, goal: null, since }], directory: null, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer, managesStorage: false,
     needsYou: { items: [], notices: [], settings: [], unread: [] }, waits: null, reviews: waits, sponsors: new Map(),
   };
-  await act(async () => root.render(<SynchronizationContext.Provider value={owner}><HandleContext.Provider value={handleApi(viewer)}><InboxSourcesContext.Provider value={sources}><TookMessageContext.Provider value={took}><ReviewNavigation.Provider value={look}><StackToasts>
+  await act(async () => root.render(<SynchronizationContext.Provider value={owner}><HandleContext.Provider value={handleApi(viewer)}><InboxSourcesContext.Provider value={sources}><TookMessageContext.Provider value={took}><ReviewNavigation.Provider value={look}><WorkspaceNotes.Provider value={{ include } as unknown as WorkspaceNotesValue}><StackToasts>
     <ReviewStrip projectId="storefront" workspaceId="prices" phase={phase} />
-  </StackToasts></ReviewNavigation.Provider></TookMessageContext.Provider></InboxSourcesContext.Provider></HandleContext.Provider></SynchronizationContext.Provider>));
+  </StackToasts></WorkspaceNotes.Provider></ReviewNavigation.Provider></TookMessageContext.Provider></InboxSourcesContext.Provider></HandleContext.Provider></SynchronizationContext.Provider>));
 }
 
 it('lets a holder ask people by name, and says what is not part of it', async () => {
@@ -188,6 +199,29 @@ it('offers LGTM to somebody who changed part of it for the rest, and nothing whe
   await show('theo', review([person('mina')], { you: { ...NEW, ownFiles: 9 } }), { since: '2026-12-01T01:00:00.000Z' });
   expect(strip()?.textContent).toContain('Waits for Mina.');
   expect(button('LGTM…')).toBeUndefined();
+});
+
+it('lets somebody who wants changes take over and make them: their note goes into their message, and nothing is sent', async () => {
+  calls.takeOver.mockResolvedValue(ok(null));
+  calls.members.mockResolvedValue(ok([{ principalId: 'maya', displayName: 'Maya Ito' }, { principalId: 'theo', displayName: 'Theo Lind' }, { principalId: 'mina', displayName: 'Mina Sol' }]));
+  const wants = person('theo', { said: { ...said('changes'), note: 'Round the prices', noteId: 'note-1' } });
+  directory.may = [];
+  await show('theo', review([wants]));
+  expect(strip()?.textContent).toContain('You said it needs changes.');
+  expect(button('Take over and make these changes…')).toBeUndefined();
+  directory.may = ['workspace.takeover'];
+  await act(async () => { directory.changed(); });
+  await click('Take over and make these changes…');
+  expect(strip()?.querySelector('[data-review-take]')?.textContent).toContain('You hold it then, not Maya, who is told. Your note goes into your message. Nothing starts until you send it.');
+  expect(calls.takeOver).not.toHaveBeenCalled();
+  await click('Take over');
+  expect(calls.takeOver).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'prices' });
+  expect(include).toHaveBeenCalledExactlyOnceWith('note-1');
+  // Theo holds it and changed two files: whoever asked him is picked to look at them, he himself never is.
+  await show('theo', review([wants], { changed: 2 }), { since: '2026-12-01T02:00:00.000Z', holder: 'theo' });
+  expect(button('Take over and make these changes…')).toBeUndefined();
+  await click('Ask for review…');
+  expect([...document.querySelectorAll('[role="dialog"] [role="group"] button')].map((each) => [each.textContent, each.getAttribute('aria-pressed')])).toEqual([['Maya Ito', 'true'], ['Mina Sol', 'false']]);
 });
 
 it('stays away where nobody asked and there is nothing to ask for, and says why where nothing is committed', async () => {

@@ -8,7 +8,8 @@ import { REVIEW_NOTE_MAX, type ReviewDecision, type WorkspaceReview, type Worksp
 import type { WorkspacePhase } from '@gitspace/protocol-workspace';
 import { createContext, lazy, Suspense, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { TookMessageContext } from './board/waits-context.js';
-import { useHandle, useHandleHolders } from './handle.js';
+import { useHandle, useHandleHolders, useViewerProjectRole } from './handle.js';
+import { WorkspaceNotes } from './notes-context.js';
 import { filesOf, firstNames, needWords, reviewAsks, reviewStands } from './review-stands.js';
 import { InboxSourcesContext } from './inbox/data.js';
 import { liveState } from './live-notices.js';
@@ -48,12 +49,12 @@ function LiveReview({ projectId, workspaceId, since }: { projectId: string; work
 
 function Strip({ projectId, review, onRead }: { projectId: string; review: WorkspaceReview; onRead(): Promise<void> }) {
   const { workspaceId, version, people, changed, you } = review;
-  const handle = useHandle(), holders = useHandleHolders(workspaceId), toast = useStackToast(), look = useContext(ReviewNavigation), tookMessage = useContext(TookMessageContext);
-  const [panel, setPanel] = useState<ReviewDecision | null>(null), [note, setNote] = useState(''), [sending, setSending] = useState(false), [choosing, setChoosing] = useState(false), [comparing, setComparing] = useState(false);
+  const handle = useHandle(), holders = useHandleHolders(workspaceId), role = useViewerProjectRole(projectId), notes = useContext(WorkspaceNotes), toast = useStackToast(), look = useContext(ReviewNavigation), tookMessage = useContext(TookMessageContext);
+  const [panel, setPanel] = useState<ReviewDecision | null>(null), [note, setNote] = useState(''), [sending, setSending] = useState(false), [choosing, setChoosing] = useState(false), [comparing, setComparing] = useState(false), [taking, setTaking] = useState(false);
   if (!handle) return null;
   const holds = holders.includes(handle.principalId), me = people.find(({ principalId }) => principalId === handle.principalId);
   const others = people.filter((person) => person.principalId !== handle.principalId && person.here);
-  const asked = people.filter(concerned);
+  const asked = people.filter((person) => person.principalId !== handle.principalId && concerned(person));
   const waitsForMe = version !== null && me?.asked === true && me.said === null;
   // Without a version there is nothing to say yet, and only a holder has something to do about it.
   if (version === null && (!holds || changed === 0)) return null;
@@ -77,6 +78,13 @@ function Strip({ projectId, review, onRead }: { projectId: string; review: Works
     setNote('');
     tookMessage(workspaceId);
   };
+  /** The viewer holds the workspace from then on, with what they wanted changed in their own message, unsent. */
+  const takeOver = async (): Promise<void> => {
+    if (!await run(rpcClient.workspace.handle.takeOver({ workspaceId }), 'Take over', 'You took over')) return;
+    setTaking(false);
+    const noteId = me?.said?.noteId;
+    if (noteId) await notes?.include(noteId).catch((failure: unknown) => toast.refused(failure, 'Put your note into your message'));
+  };
   const stands = version === null ? 'Nobody has looked at this yet' : waitsForMe ? reviewAsks(version.askedBy, { toLook: me.toLook, again: me.before !== null })
     : reviewStands(others.map(({ name, said }) => ({ name, said: said?.decision ?? null }))) ?? (me?.said ? null : 'Nobody is asked to look');
   const mine = me?.said ? `You said ${me.said.decision === 'lgtm' ? 'LGTM' : 'it needs changes'}` : null;
@@ -91,7 +99,8 @@ function Strip({ projectId, review, onRead }: { projectId: string; review: Works
         {you.since !== null && you.toLook > 0 ? <Button variant="ghost" size="compact" onClick={() => setComparing(true)}>What changed</Button> : null}
         {look ? <Button variant="ghost" size="compact" onClick={look}>Look at it</Button> : null}
         {mayMark && !holds && me?.said?.decision !== 'changes' ? <Button variant="secondary" size="compact" active={panel === 'changes'} aria-pressed={panel === 'changes'} onClick={() => setPanel(panel === 'changes' ? null : 'changes')}>Needs changes…</Button> : null}
-        {mayMark && me?.said?.decision !== 'lgtm' ? <Button variant={waitsForMe ? 'primary' : 'secondary'} size="compact" active={panel === 'lgtm'} aria-pressed={panel === 'lgtm'} onClick={() => setPanel(panel === 'lgtm' ? null : 'lgtm')}>LGTM…</Button> : null}
+        {mayMark && me?.said?.decision !== 'lgtm' ? <Button variant={waitsForMe ? 'primary' : 'secondary'} size="compact" active={panel === 'lgtm'} aria-pressed={panel === 'lgtm'} onClick={() => { setTaking(false); setPanel(panel === 'lgtm' ? null : 'lgtm'); }}>LGTM…</Button> : null}
+        {me?.said?.decision === 'changes' && !holds && holders.length && role?.allowed.has('workspace.takeover') ? <Button variant="secondary" size="compact" active={taking} aria-pressed={taking} onClick={() => { setPanel(null); setTaking(!taking); }}>Take over and make these changes…</Button> : null}
         {holds && version && asked.length ? <Button variant="ghost" size="compact" onClick={() => setChoosing(true)}>Change who…</Button> : null}
         {holds && version && asked.length && changed ? <Button variant="primary" size="compact" loading={sending} disabled={sending} onClick={() => void ask(asked)}>Ask {firstNames(asked)} again ({filesOf(changed)})</Button> : null}
         {holds && (version ? !asked.length : changed) ? <Button variant="primary" size="compact" onClick={() => setChoosing(true)}>Ask for review…</Button> : null}
@@ -110,6 +119,11 @@ function Strip({ projectId, review, onRead }: { projectId: string; review: Works
         <Button variant="primary" size="compact" type="submit" loading={sending} disabled={sending || panel === 'changes' && !note.trim()}>{panel === 'lgtm' ? 'Send LGTM' : 'Send'}</Button>
       </span>
     </form> : null}
+    {taking && version ? <div data-review-take="" className="flex flex-wrap items-center justify-end gap-2" onKeyDown={(event) => { if (event.key === 'Escape') setTaking(false); }}>
+      <span className="min-w-0 flex-1 basis-52 text-muted-foreground">You hold it then, not {firstNames(holders.map((holder) => ({ name: handle.nameOf(holder) })))}, who {holders.length === 1 ? 'is' : 'are'} told. Your note goes into your message. Nothing starts until you send it.</span>
+      <Button variant="ghost" size="compact" onClick={() => setTaking(false)}>Cancel</Button>
+      <Button autoFocus variant="primary" size="compact" loading={sending} disabled={sending} onClick={() => void takeOver()}>Take over</Button>
+    </div> : null}
     {choosing ? <AskDialog projectId={projectId} review={review} me={handle.principalId} onClose={() => setChoosing(false)} onAsk={ask} /> : null}
     {comparing ? <SinceDialog workspaceId={workspaceId} onClose={() => setComparing(false)} /> : null}
   </section>;
@@ -152,7 +166,11 @@ function SinceDialog({ workspaceId, onClose }: { workspaceId: string; onClose():
 function AskDialog({ projectId, review, me, onClose, onAsk }: { projectId: string; review: WorkspaceReview; me: string; onClose(): void; onAsk(people: readonly { principalId: string; name: string }[]): Promise<boolean> }) {
   const handle = useHandle(), toast = useStackToast();
   const [people, setPeople] = useState<readonly { principalId: string; name: string }[] | null>(null), [owners, setOwners] = useState<WorkspaceReviewOwners | null>(null);
-  const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set(review.people.filter(concerned).map(({ principalId }) => principalId)));
+  // Somebody who took over to make the changes has nobody left to ask: whoever asked them can look at what they changed.
+  const [picked, setPicked] = useState<ReadonlySet<string>>(() => {
+    const before = review.people.filter((person) => person.principalId !== me && concerned(person)).map(({ principalId }) => principalId);
+    return new Set(before.length || !review.version || review.version.askedBy.principalId === me ? before : [review.version.askedBy.principalId]);
+  });
   const [sending, setSending] = useState(false), asked = review.people.some((person) => person.asked);
   useEffect(() => {
     let current = true;
