@@ -336,10 +336,11 @@ export async function createAccountWorkspaceRuntime(
       const branch = branchRef.slice('refs/heads/'.length);
       const sourceCheckpoint = readSourceCheckpoint(ctx.storage, repositoryKey(list, repo));
       const checkpoint = await code.initialCheckpoint(name, identity.workspaceId, branch, sourceCheckpoint);
-      if (checkpoint !== null || current.kind !== 'worktree' || repo.repoId !== list[0]?.repoId) return checkpoint;
-      // If refs/heads/<branch> was absent on a populated worktree fork, self-heal from its checkpointRef
-      // or recorded sourceCommit (and re-seed from the project repository if needed).
-      const definition = await accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`).getWorkspace(identity.workspaceId);
+      if (checkpoint !== null || current.kind !== 'worktree') return checkpoint;
+      // refs/heads/<branch> could not be read on a populated worktree fork: it starts from the checkpointRef its creation
+      // wrote, and the first repository also from its recorded sourceCommit (re-seeded from the project repository if
+      // needed), which is a commit of that one alone.
+      const definition = repo.repoId === list[0]?.repoId ? await accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`).getWorkspace(identity.workspaceId) : null;
       const recovery = { recoverFromCheckpointRef: true, fallbackCommit: definition?.sourceCommit ?? null };
       const recovered = await code.initialCheckpoint(name, identity.workspaceId, branch, sourceCheckpoint, recovery);
       if (recovered !== null) return recovered;

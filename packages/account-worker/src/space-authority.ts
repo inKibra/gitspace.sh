@@ -2053,9 +2053,18 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const runtime = await this.getRuntime(raw);
     return this.attachmentControllerOver({
       attachments: runtime.attachments,
-      // The stored checkpoint; only a workspace that has none yet initializes it (and waits on its retention flush).
-      snapshot: async () => await runtime.cloudFiles.snapshot() ?? runtime.cloudFiles.initializeSnapshot(),
+      // The stored checkpoint; only while a repository has none yet are they initialized (and the retention flush waited
+      // on): one that could not be read before is read again, since a machine can't check out what it isn't sent.
+      snapshot: () => this.repositoriesStarted() ? runtime.cloudFiles.snapshot() : runtime.cloudFiles.initializeSnapshot(),
     });
+  }
+
+  /** Whether the cloud's copy has a checkpoint of every repository of the workspace. */
+  private repositoriesStarted(): boolean {
+    const list = workspaceRepositories(readWorkspaceMetadata(this.ctx.storage) ?? {}), [first] = list;
+    if (!first) return false;
+    const { repositories } = readWorkspaceState(this.ctx.storage, first).state;
+    return list.every(repo => repositories[repo.repoId]);
   }
 
   private attachmentControllerOver(stores: Pick<RuntimeAttachmentControllerOptions, 'attachments' | 'snapshot'>) {
@@ -2220,8 +2229,9 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     if (stored === undefined) return { assignments: [] };
     // An idle workspace answers from its stored attachments and checkpoint. Opening its runtime wakes it, and a wake
     // starts code and history indexing: every machine-wide read woke every workspace the machine holds, and busy ones
-    // took minutes to answer (242 s, 2026-11-27). Only a workspace with no checkpoint yet opens it to initialize one.
-    const checkpoint = this.runtime ? null : await readCurrentCheckpoint(this.ctx.storage);
+    // took minutes to answer (242 s, 2026-11-27). Only a workspace with a repository that has no checkpoint yet opens it
+    // to initialize one.
+    const checkpoint = this.runtime || !this.repositoriesStarted() ? null : await readCurrentCheckpoint(this.ctx.storage);
     let result;
     if (checkpoint) {
       const runtime = RuntimeIdentitySchema.parse(stored);

@@ -2,7 +2,7 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { ed25519, x25519 } from '@noble/curves/ed25519.js';
 import { credentialProtocolBase64, signCredentialAuthorityGrant } from '@gitspace/protocol';
 import { ArtifactsCodeStore, ArtifactsSnapshotError } from '@gitspace/runtime-workspace-do';
-import { RuntimeGitCheckpointSchema, type RuntimeGitCheckpoint } from '@gitspace/protocol-runtime';
+import { RuntimeAssignmentsResultSchema, RuntimeGitCheckpointSchema, type RuntimeGitCheckpoint } from '@gitspace/protocol-runtime';
 import type { WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import { Result } from 'better-result';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -118,4 +118,26 @@ it('assigns a workspace of subfolder repositories only to a machine reporting re
   await runInDurableObject(authority, async instance => {
     await expect(instance.runtimeCacheAttachmentRequest({ projectId, workspaceId, machineId, requestId: 'attach-again' }, { principalId: userId, via: null, deviceId: null })).rejects.toThrow(`Machine ${machineId} does not offer repositories, which this workspace's repository layout needs; update GitSpace on it`);
   });
+});
+
+it('sends a second repository that could not be read at the first try: from where its creation left it, else with the machine\'s next read', async () => {
+  const at = (digit: string) => RuntimeGitCheckpointSchema.parse({
+    checkpointRef: 'refs/gitspace/spaces/cache-policy-workspace/checkpoints', branch: 'main',
+    headCommit: digit.repeat(40), indexCommit: digit.repeat(40), trackedWorktreeCommit: digit.repeat(40), worktreeCommit: digit.repeat(40), indexTree: '9'.repeat(40), worktreeTree: '9'.repeat(40),
+  });
+  vi.spyOn(ArtifactsCodeStore.prototype, 'info').mockResolvedValue({ id: 'repo', name: 'repo', description: null, defaultBranch: 'main', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', lastPushAt: null, source: null, readOnly: false, remote: 'https://artifacts.test/workspace.git' });
+  vi.spyOn(ArtifactsCodeStore.prototype, 'readCommit').mockResolvedValue(null);
+  vi.spyOn(ArtifactsCodeStore.prototype, 'readTree').mockResolvedValue([]);
+  const { projectId, workspaceId, machineId, authority } = await cacheFixture(at('1'), [{ repoId: 'api', path: 'api' }, { repoId: 'web', path: 'web' }], ['repositories']);
+  const sent = async () => RuntimeAssignmentsResultSchema.parse(await authority.runtimeAssignments({ projectId, workspaceId, machineId })).assignments[0]?.source?.checkouts?.map(item => [item.repoId, item.commit]);
+  // Neither its branch nor its checkpoint ref answers.
+  expect(await sent()).toEqual([['api', '1'.repeat(40)]]);
+  // Its branch still doesn't, but the checkpoint ref its creation wrote does.
+  const read = vi.spyOn(ArtifactsCodeStore.prototype, 'initialCheckpoint').mockImplementation(async (_name, _workspaceId, _branch, _source, recovery) => recovery?.recoverFromCheckpointRef ? at('2') : null);
+  expect(await sent()).toEqual([['api', '1'.repeat(40)], ['web', '2'.repeat(40)]]);
+  // The first repository's source commit is no commit of this one.
+  expect(read.mock.calls.every(([, , , , recovery]) => !recovery?.fallbackCommit)).toBe(true);
+  read.mockClear();
+  await sent();
+  expect(read).not.toHaveBeenCalled();
 });
