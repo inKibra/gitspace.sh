@@ -506,13 +506,13 @@ describe('automations on GitHub events', () => {
     const head = commit('7'), review = (state: string, login: string, type = 'User') => ({ state, user: { login, type } });
     const onGitHub = { mergeable: [null, true] as (boolean | null)[], reviews: [review('APPROVED', 'crumb-review[bot]', 'Bot'), review('COMMENTED', 'maya')], open: true };
     network.use(
-      http.get(`${API}/repos/inKibra/pantry/pulls/14`, () => HttpResponse.json({
+      http.get(`${NUMBERED}/pulls/14`, () => HttpResponse.json({
         state: onGitHub.open ? 'open' : 'closed', draft: false, merged: !onGitHub.open, title: 'Search ranking', html_url: 'https://github.com/inKibra/pantry/pull/14', head: { sha: head }, base: { ref: 'main' },
         mergeable: onGitHub.mergeable.length > 1 ? onGitHub.mergeable.shift() : onGitHub.mergeable[0], changed_files: 4, additions: 27, deletions: 2,
       })),
-      http.get(`${API}/repos/inKibra/pantry/pulls/14/reviews`, () => HttpResponse.json(onGitHub.reviews)),
-      http.get(`${API}/repos/inKibra/pantry/commits/${head}/check-runs`, () => HttpResponse.json({ check_runs: [{ status: 'completed', conclusion: 'success' }, { status: 'completed', conclusion: 'skipped' }, { status: 'in_progress', conclusion: null }] })),
-      http.get(`${API}/repos/inKibra/pantry/commits/${head}/status`, () => HttpResponse.json({ statuses: [{ state: 'success' }] })),
+      http.get(`${NUMBERED}/pulls/14/reviews`, () => HttpResponse.json(onGitHub.reviews)),
+      http.get(`${NUMBERED}/commits/${head}/check-runs`, () => HttpResponse.json({ check_runs: [{ status: 'completed', conclusion: 'success' }, { status: 'completed', conclusion: 'skipped' }, { status: 'in_progress', conclusion: null }] })),
+      http.get(`${NUMBERED}/commits/${head}/status`, () => HttpResponse.json({ statuses: [{ state: 'success' }] })),
     );
     const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
     const row = (workspaceId: string) => runInDurableObject(index, (_instance, state) => state.storage.sql.exec<{ json: string }>('SELECT pulls_json AS json FROM workspace_pulls WHERE workspace_id=?', workspaceId).toArray().flatMap(({ json }) => JSON.parse(json)));
