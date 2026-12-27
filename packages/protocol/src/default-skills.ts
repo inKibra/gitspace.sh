@@ -346,13 +346,13 @@ A merge and auto-merge both need a person who holds this workspace to have said 
 
 ## Ask with a card
 
-When the pull request is mergeable, only waiting, or can be merged anyway, and nobody has given the word, end your turn with a question card, never with a last sentence: only a card shows on the Board and in Needs you. Its \`question\` holds the pull request, what changes for people and what is still missing, in at most 200 characters, since the Board shows no more. Before the card, put the picture or block that shows the change best, when there is one. Offer only what is true now, the best first: "Merge"; "Merge when the checks pass" (auto-merge allowed); "Merge anyway: skips Theo's review" (only when \`viewer.login\` is the holder's and may); always "Not yet".
+When the pull request is mergeable, only waiting, or can be merged anyway, and nobody has given the word, end your turn with a question card. Its \`question\` holds the pull request, what changes for people and what is still missing, in at most 200 characters, since the Board shows no more. Before the card, put the picture or block that shows the change best, when there is one. Offer only what is true now, the best first: "Merge"; "Merge when the checks pass" (auto-merge allowed); "Merge anyway: skips Theo's review" (only when \`viewer.login\` is the holder's and may); always "Not yet".
 
 \`\`\`gitspace-ui AskCard id=merge-214 ask=required
 {"question":"Merge #214? Customers get one receipt per order, not two. Still missing: the browser check, about 6 minutes.","options":[{"value":"auto","label":"Merge when the checks pass","description":"GitHub merges it once the browser check is green"},{"value":"not-yet","label":"Not yet","description":"It stays open; tell me what to change"}]}
 \`\`\`
 
-- **One open card for each pull request, always with the same id.** While an earlier one still says what is true, don't post it again. When its choices are no longer true (new commits, red checks, a review came in), post it anew with that id: the new card replaces the old one, and an answer to the old one no longer counts. When there is nothing left to decide, somebody merged or closed it, take it back: \`tools.blocks({ op: 'withdraw', id: 'merge-214' })\`.
+- **One open card for each pull request, with the id \`merge-<number>\`.** New commits, red checks or a review that came in make its choices untrue: post it anew with that id, and an answer to the old one no longer counts. When somebody merged or closed the pull request, take it back: \`tools.blocks({ op: 'withdraw', id: 'merge-214' })\`.
 - **An answer starts a turn as the person who gave it.** Run the query again before you act. If the card is out of date, or what is missing changed, tell them and ask again; if \`viewer.login\` isn't their login, say so, don't merge, and ask them to write it in this chat.
 
 ## After the merge

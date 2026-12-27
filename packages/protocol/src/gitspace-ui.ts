@@ -2245,9 +2245,9 @@ export const UI_REPLY_EXAMPLES: readonly UiReplyExample[] = [
   },
   {
     title: 'Finished work summarised',
-    situation: 'What changed as the ChangeSet `tools.blocks({ op: "changeSet" })` returns and the final test run as a TestReport, then anything the person should check before it ships.',
+    situation: 'What changed as the ChangeSet `tools.blocks({ op: "changeSet" })` returns and the final test run as a TestReport, then what else the person should know. The last paragraph starts with what came out; nothing is left to ask.',
     reply: [
-      'Overdue reminders are done on `overdue-reminders`: each loan is claimed before its email goes out, so a retry never sends twice, and borrowers get one daily digest.',
+      'Each loan is claimed before its email goes out, so a retry never sends twice, and borrowers get one daily digest.',
       shortBlock('ChangeSet', {
         base: 'main', head: 'overdue-reminders',
         files: [
@@ -2264,7 +2264,8 @@ export const UI_REPLY_EXAMPLES: readonly UiReplyExample[] = [
         ],
       }),
       shortBlock('TestReport', { runner: 'bun test', passed: 124, failed: 0, skipped: 0, durationMs: 2630, failures: [], flaky: null, note: null }),
-      'The only change people see is on a loan\'s card in the app: when its last reminder went out. It is ready to merge; deploy after 02:30 UTC, when the reminder run has finished.',
+      'It goes live with tonight\'s deploy at 03:00 UTC, after the reminder run has finished.',
+      'Overdue reminders are done and merged, as you asked. On a loan\'s card in the app people now see when its last reminder went out.',
     ].join('\n\n'),
   },
 ];
@@ -2293,19 +2294,18 @@ export const UI_BLOCK_BRIEF = [
   `When to draw:
 - a flow: Mermaid only for a static one, a few boxes and arrows with nothing to step through. One that moves, or that a change touches, has its own block: FlowMap (how a request or data travels between parts, what a change rewires; steps light the paths in order), StateFlow (state changing as a call travels service to service, played step by step), CallDiff (one request's call stack before and after a change), Sequence (a narrated walkthrough)
 - numbers: Stats (headlines), MetricDelta (before → after), Chart (kind "line" over time)
-- options: Tradeoffs; a schema change: SchemaDiff; events: Timeline
+- options: Tradeoffs (example reply "Options compared, then the person decides"); a schema change: SchemaDiff; events: Timeline
 - a drawing: ${FENCE}svg for what the blocks can't show: layout, geometry, a mockup
 - a place in a screenshot: Image with \`callouts\`, once you looked at the file
 - answering comments: Reply
 Prefer these specific blocks to a Table.
-AskCard ask=required when they say they'll decide ("I'll make the call", "let me pick"), even if they also ask your pick, or you're blocked on their choice: compare, recommend one, end with it (example reply "Options compared, then the person decides"). Asked only for your pick? Recommend and continue.
 Show real data with builders: \`tools.blocks({ op })\`, op diff, excerpt, changeSet, commandRun or testReport, returns a ready fence; paste it, add notes.`,
   `Drawings (${FENCE}svg): the viewBox is in px (1 unit ≈ 1 px); text 13–14, captions 11; at most 760 wide. Colour only with currentColor and var(--foreground), var(--muted-foreground) for secondary text, var(--border), var(--focus-ring) for a highlight, var(--success), var(--warning), var(--destructive), var(--chart-1) to var(--chart-3); var(--muted) and var(--accent) are grey fills, never text. Paint no background: it reads in light and dark. Plan the layout first: panel widths, row heights, and text at about 0.55 × font size per character, so nothing overlaps. One idea per panel: short labels inside, explanation in prose.`,
   `Short form: a fence naming one component holds just its props, as one JSON object:
 ${FENCE}gitspace-ui CallDiff id=cache-path
 {"title":"…","lines":[…]}
 ${FENCE}
-After the component, optionally: id=<id> (once per message); ask invites a response; ask=required (needs an id) makes it a question the workspace shows as Needs you; their pick comes with their next message. No ask tool; nothing waits. Writing in the chat closes the question; a new ask with its id replaces it.`,
+After the component, optionally: id=<id> (once per message); ask invites a response; ask=required (needs an id) makes it a question the workspace shows as Needs you; their pick comes with their next message. No ask tool; nothing waits. Writing in the chat closes the question.`,
   `Props (each JSON is a valid short-form body; "also" names optional fields):
 ${BRIEF_SHAPES.map((shape) => `- ${shape.component}${shape.options === undefined ? '' : ` ${shape.options}`} ${JSON.stringify(shape.props)}${shape.also === undefined ? '' : `; also: ${shape.also}`}`).join('\n')}`,
   'Anything else (layouts, state, actions, other components) and example replies: read skill://gitspace-ui. GitSpace checks every block; an invalid one in your reply gets a fix step (fix_block), and a tool write holding one is refused. A person\'s comments on your message arrive as "Comment on “…”: …" lines with { "comment": { "id" } }; answer each with its own Reply block, then go on.',
