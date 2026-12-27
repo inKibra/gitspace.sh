@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 export const TRACE_SYNC_SCHEMA_VERSION = 1 as const;
-export const TRACE_SYNC_CLIENT_VERSION = '1.0.0';
+export const TRACE_SYNC_CLIENT_VERSION = '1.1.0';
 export const TRACE_SYNC_MANIFEST_PATH = '/v1/trace-sync/manifest.json';
 export const TRACE_SYNC_BUNDLE_PATH = '/v1/trace-sync/bundle.mjs';
 export const TRACE_SYNC_INGEST_PATH = '/v1/trace-sync/ingest';

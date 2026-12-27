@@ -1081,6 +1081,16 @@ export class GitHubAppDO extends BudgetedDurableObject {
     }));
   }
 
+  /** The open pull request of a branch of `projectId`'s repository; null for none. Read through the installation covering
+   * it. */
+  async openPullRequestOf(repository: string, branch: string, projectId: string): Promise<{ number: number; title: string } | null> {
+    const own = await this.ownNumber(repository, projectId);
+    const { token } = await this.installationToken(repository, own, { pull_requests: 'read', metadata: 'read' }, `Finding the pull request of ${repository} ${branch}`);
+    const head = encodeURIComponent(`${repository.slice(0, repository.indexOf('/'))}:${branch}`);
+    const [pull] = await githubRequest(`${addressOf(repository, own)}/pulls?state=open&per_page=1&head=${head}`, { token, schema: z.array(z.object({ number: z.number().int().positive(), title: z.string() })) });
+    return pull ?? null;
+  }
+
   /** An open pull request's review threads. The caller has checked whose pull request it is, here and below. */
   async reviewThreads(repository: string, number: number, projectId: string): Promise<PullRequestThreads> {
     return readReviewThreads(await this.reviewThreadToken(repository, number, projectId, { pull_requests: 'read', metadata: 'read' }), repository, number);
