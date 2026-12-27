@@ -709,6 +709,35 @@ describe('replacement environment host routes', () => {
     expect(served?.pid).not.toBe(first.pid);
   });
 
+  it('answers for a generation that ends during a call as the relay answers for a lost connection, never as a refusal', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gitspace-generation-lost-'));
+    roots.push(root);
+    const environment = new ReplacementEnvironment({
+      id: 'test-generation-lost', root, repositoryRoot: root, rpcPort: 0, webPort: 0,
+      machineId: 'machine-a', controlToken: 'control-token',
+    });
+    environments.push(environment);
+    const candidate = join(root, 'candidates', 'machine-lost');
+    await mkdir(candidate, { recursive: true });
+    await writeFile(join(candidate, 'machine.js'), `
+      const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: (request) => {
+        if (new URL(request.url).pathname !== '/runtime/execute') return Response.json({});
+        process.kill(process.pid, 'SIGKILL');
+        return new Promise(() => {});
+      } });
+      console.log('GitSpace RPC ready at http://127.0.0.1:' + server.port + '/rpc');
+    `);
+    await nativeFixture(candidate);
+    const hash = await hashArtifactPath(candidate);
+    await environment.deploy({ artifacts: [{ entrypoint: 'machine-daemon', path: candidate, hash, dependsOn: [] }], releaseSha: 'lost-1', revision: 'lost-1', dirty: false });
+    const call = () => fetch(`http://127.0.0.1:${environment.options.rpcPort}/runtime/execute`, { method: 'POST', body: '{}' });
+    const lost = await call();
+    expect(lost.status).toBe(502);
+    expect(await lost.json()).toMatchObject({ error: { code: 'TUNNEL_TRANSPORT_FAILED' } });
+    // Until it runs again, a call starts nothing.
+    expect((await call()).status).toBe(503);
+  });
+
   it('hands on a generation\'s compressed body as the encoded bytes it sent', async () => {
     const root = mkdtempSync(join(tmpdir(), 'gitspace-generation-gzip-'));
     roots.push(root);

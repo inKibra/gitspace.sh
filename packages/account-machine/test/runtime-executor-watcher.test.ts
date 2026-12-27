@@ -366,28 +366,29 @@ test('nested and info ignore edits invalidate previously ignored paths', async (
 test('external global ignore content and config path changes invalidate without worktree events', async () => {
   await watcherProof(async ({ root, checkout, clock, event, uploads, runtime }) => {
     const first = join(root, 'first-ignore'), second = join(root, 'second-ignore');
-    await writeFile(first, 'external-hidden\n');
+    await writeFile(first, 'external-hidden\nlater-hidden\n');
     await writeFile(second, 'other-hidden\n');
     await git(checkout, 'config', 'core.excludesFile', first);
     await writeFile(join(checkout, 'external-hidden'), 'external\n');
     await writeFile(join(checkout, 'other-hidden'), 'other\n');
+    await writeFile(join(checkout, 'later-hidden'), 'later\n');
     await event('.git/config');
     await clock.until(runtime.sync()); uploads.length = 0;
     await event('external-hidden');
     expect(clock.remaining(200)).toBeUndefined();
     // No worktree event accompanies a write to this external file.
-    await writeFile(first, '');
+    await writeFile(first, 'later-hidden\n');
     clock.advance(5000);
     await clock.pending(200);
     await clock.until(runtime.sync());
     expect(uploads.at(-1)).toEqual(['external-hidden:external', 'other-hidden:other', 'tracked.txt:base']);
     uploads.length = 0;
-    // A changed config can point to an entirely different external file.
+    // A changed config can point to an entirely different external file. The shared file that one names stays shared.
     await git(checkout, 'config', 'core.excludesFile', second);
     clock.advance(5000);
     await clock.pending(200);
     await clock.until(runtime.sync());
-    expect(uploads.at(-1)).toEqual(['external-hidden:external', 'tracked.txt:base']);
+    expect(uploads.at(-1)).toEqual(['external-hidden:external', 'later-hidden:later', 'other-hidden:other', 'tracked.txt:base']);
   });
 });
 

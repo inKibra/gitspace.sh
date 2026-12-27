@@ -1,5 +1,5 @@
 import { TaggedError } from 'better-result';
-import { RuntimeAttachmentSchema, RuntimeCacheObservationSchema, RuntimeToolDispatchSchema, RuntimeToolResultSchema, type RuntimeAttachInput, type RuntimeAttachment, type RuntimeAttachmentReadyInput, type RuntimeCacheObservation, type RuntimeHeartbeatInput, type RuntimeToolDispatch, type RuntimeToolResult } from '@gitspace/protocol-runtime';
+import { RuntimeAttachmentSchema, RuntimeCacheObservationSchema, RuntimeToolDispatchSchema, RuntimeToolResultSchema, callMayHaveHappened, type RuntimeAttachInput, type RuntimeAttachment, type RuntimeAttachmentReadyInput, type RuntimeCacheObservation, type RuntimeHeartbeatInput, type RuntimeToolDispatch, type RuntimeToolResult } from '@gitspace/protocol-runtime';
 import { z } from 'zod';
 
 /** Online = the machine holds a live relay connection; an offline machine is never dispatched to. */
@@ -251,8 +251,7 @@ export class AttachmentStore {
           if (!mayHaveRun) return failed(dispatch, `GitSpace on machine ${dispatch.machineId} is changing releases and took no calls for too long. This call did not run; make it again later or use another machine`);
           unknown ??= `Machine ${dispatch.machineId} stopped answering during this call`;
         }
-        // An agent reads this, so it says what to do about it.
-        if (unknown !== null) return { requestId: dispatch.requestId, attemptId: dispatch.attemptId, status: 'interrupted', content: [{ type: 'text', text: `${unknown}, so its result is lost. The call may have happened. Check whether it did before you make it again.` }] };
+        if (unknown !== null) return { requestId: dispatch.requestId, attemptId: dispatch.attemptId, status: 'interrupted', content: [{ type: 'text', text: callMayHaveHappened(unknown) }] };
         await delay(RESULT_RETRY_MS, signal);
       }
     } finally { this.running.delete(dispatch.attemptId); }

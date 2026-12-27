@@ -12,12 +12,14 @@ import { workspaceCommandEnvironment } from './command-environment.js';
 import { machineRipgrepPath } from '../../deployment/src/native-runtime.js';
 import { searchRipgrepArguments, searchRipgrepOutput } from '../../protocol-runtime/src/search-ripgrep.js';
 import { materializeSearchSnapshot } from './search-snapshot.js';
+import type { ExecutorCall } from './executor.js';
 
 export type ExecutorContent = z.infer<typeof RuntimeContentSchema>[];
-export type ExecutorOperationHandler = (dispatch: RuntimeToolDispatch, local: LocalAttachment, signal: AbortSignal) => Promise<ExecutorContent>;
+/** `call`: absent for a call that may be made any number of times. */
+export type ExecutorOperationHandler = (dispatch: RuntimeToolDispatch, local: LocalAttachment, signal: AbortSignal, call?: ExecutorCall) => Promise<ExecutorContent>;
 /** `environmentRevision`: the project's current saved Environment revision's command environment
- * (`project.environment.revision`), null while the project has none. */
-export type MachineToolOptions = { journal?: ExecutorJournal; runCommand: RunExecutorCommand; operations?: Record<string, ExecutorOperationHandler>; environmentRevision(projectId: string): Promise<EnvironmentRevisionTerminal | null> };
+ * (`project.environment.revision`), null while the project has none. `call`: what the tool's operation is handed. */
+export type MachineToolOptions = { journal?: ExecutorJournal; runCommand: RunExecutorCommand; operations?: Record<string, ExecutorOperationHandler>; environmentRevision(projectId: string): Promise<EnvironmentRevisionTerminal | null>; call?: ExecutorCall };
 const ProposalSchema = z.object({ changes: z.array(z.object({ path: z.string(), before: z.string(), after: z.string() })) });
 
 /** What the machine's `bash` operation adds to a command: `environment` turns the checkout's command environment (its
@@ -160,7 +162,7 @@ export async function executeMachineTool(dispatch: RuntimeToolDispatch, local: L
     default: {
       const operation = options.operations?.[dispatch.tool];
       if (!operation) throw new Error(`Unsupported machine tool: ${dispatch.tool}`);
-      return operation(dispatch, local, signal);
+      return operation(dispatch, local, signal, options.call);
     }
   }
 }

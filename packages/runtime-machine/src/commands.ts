@@ -8,7 +8,14 @@ import { TOOL_RESULT_MAX_BYTES } from '@gitspace/protocol-runtime';
 /** `project` names the supervisor that owns the process (the checkout root); it defaults to `cwd`. */
 /** `timeoutMs` is the command's own limit: reaching it stops the process tree and returns the output with exit code 124,
  * where the dispatch deadline or cancellation fails the command. */
-export type ExecutorCommand = { application: string; args: string[]; cwd: string; project?: string; attemptId: string; sequence: number; deadlineAt: string; signal: AbortSignal; env?: Record<string, string>; timeoutMs?: number };
+export type ExecutorCommand = { application: string; args: string[]; cwd: string; project?: string; attemptId: string; sequence: number; deadlineAt: string; signal: AbortSignal; env?: Record<string, string>; timeoutMs?: number; call?: CommandStart };
+/** A command that must run at most once: `starting` is told just before its process starts. With `resume` it started
+ * already, so its process is attached to and never started. */
+export interface CommandStart { resume: boolean; starting(): void }
+/** A command ran, or may have, and nothing is left to say how it ended. */
+export class CommandOutcomeUnknown extends Error {
+  constructor() { super('The command started, and its process left no result'); this.name = 'CommandOutcomeUnknown'; }
+}
 export type ExecutorCommandResult = { exitCode: number; output: string };
 export type RunExecutorCommand = (command: ExecutorCommand) => Promise<ExecutorCommandResult>;
 
@@ -45,8 +52,9 @@ async function keptOutput(client: DaemonBrokerClient, name: string, path: string
  * attempt and sequence, so background job control (`bash` `{ op, attemptId }`) can find it, and so a dispatch sent again
  * after a machine restart waits for the process the supervisor kept instead of starting the command twice. Its whole
  * output, to `COMMAND_OUTPUT_MAX_BYTES`, goes to a file in the supervisor's directory, read once it ends and then removed.
- * A kept process that ended and whose file is gone was already read and returned, so the command runs again: the
- * broker's `start` replaces an ended process of the same name. */
+ * A kept process that ended and whose file is gone was already read. A `call`'s command then has no known outcome
+ * (`CommandOutcomeUnknown`), as when its process is gone; any other command runs again: the broker's `start` replaces an
+ * ended process of the same name. */
 export const runSupervisorCommand: RunExecutorCommand = async command => {
   const project = command.project ?? command.cwd;
   const client = await daemonClientForProject(project);
@@ -62,7 +70,11 @@ export const runSupervisorCommand: RunExecutorCommand = async command => {
     const ended = kept?.op === 'describe' && (kept.daemon.state === 'exited' || kept.daemon.state === 'failed');
     const alreadyRead = ended && kept.daemon.keptOutput !== undefined && await readKept(client, name, path, false) === null;
     if (kept?.op !== 'describe' || kept.daemon.owner !== command.attemptId || alreadyRead) {
-      await client.request({ op: 'start', owner: command.attemptId, spec: { name, application: command.application, args: command.args, cwd: command.cwd, inheritEnv: false, env: { ...inheritedCommandEnvironment(), ...await commandSandbox()?.environment(project), ...command.env }, pty: false, restart: 'no', persist: true, detached: false, keepOutput: { path, maxBytes: COMMAND_OUTPUT_MAX_BYTES } } });
+      if (command.call && (command.call.resume || alreadyRead)) throw new CommandOutcomeUnknown();
+      // Before the call counts as started: a workspace whose commands can't be confined is refused here.
+      const boundary = await commandSandbox()?.environment(project);
+      command.call?.starting();
+      await client.request({ op: 'start', owner: command.attemptId, spec: { name, application: command.application, args: command.args, cwd: command.cwd, inheritEnv: false, env: { ...inheritedCommandEnvironment(), ...boundary, ...command.env }, pty: false, restart: 'no', persist: true, detached: false, keepOutput: { path, maxBytes: COMMAND_OUTPUT_MAX_BYTES } } });
     }
     let abortStop: Promise<DaemonResponse> | undefined;
     const abort = () => { abortStop = client.request({ op: 'stop', name, timeoutMs: 5000 }); void abortStop.catch(() => {}); };
