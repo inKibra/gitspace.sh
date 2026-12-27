@@ -1,0 +1,190 @@
+// A tool in a workspace opens a sign-in page: GitSpace's helper takes the link instead of a browser, the account is told
+// whose command it is, and the address that comes back reaches that tool alone. The tool here is a small one of our own.
+import { afterEach, expect, test } from 'bun:test';
+import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { z } from 'zod';
+import { MachineSignInInputSchema, RuntimeAttachmentSchema, RuntimeToolDispatchSchema, signInLink, type MachineSignIn, type MachineSignInInput, type MachineSignInReply } from '@gitspace/protocol-runtime';
+import type { ControlOperation } from '@gitspace/protocol/credential-vault';
+import { configureLinkHelpers } from '@gitspace/runtime-machine';
+import { daemonClientForProject, SupervisorRequestError } from '@gitspace/supervisor';
+import { machineOperationalTools } from '../src/runtime-operations.js';
+import { programName, SignIns, type OpenSignIns } from '../src/sign-in.js';
+import { CommitHooks } from '../src/commit-attribution.js';
+import { WorkspaceHubTerminalCoordinator } from '../src/workspace-hub.js';
+
+/** Opens its page with `$OPENER`, waits for the answer as OAuth tools do, and prints what it got. */
+const TOOL = `const { createServer } = require('node:http');
+const { spawn } = require('node:child_process');
+const server = createServer((request, response) => {
+  const url = new URL(request.url, 'http://localhost');
+  response.writeHead(200, { 'content-type': 'text/html' }).end('<script>alert(1)</script>');
+  console.log('Signed in with ' + url.searchParams.get('code') + ' to ' + url.pathname);
+  server.close();
+});
+server.listen(0, '127.0.0.1', () => {
+  const page = new URL('https://login.example/authorize');
+  page.searchParams.set('redirect_uri', 'http://127.0.0.1:' + server.address().port + '/oauth/callback');
+  page.searchParams.set('state', 'state-1');
+  const [command, ...args] = process.env.OPENER.split(' ');
+  spawn(command === 'BROWSER' ? process.env.BROWSER : command, [...args, page.href], { stdio: 'inherit' }).on('exit', code => { if (code !== 0) { console.log('No browser: open ' + page.href); server.close(); } });
+});
+`;
+const CODE = 'code-worth-a-login/1';
+const unexpected = (): never => { throw new Error('Unexpected dependency access'); };
+const cleanups: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  configureLinkHelpers(null);
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+/** A machine whose account answers `runtime.signIn` with `account`; `bash(command)` runs one as an agent's call does. */
+async function machine(account: (input: MachineSignInInput, signIns: SignIns) => Promise<MachineSignInReply>) {
+  const root = await mkdtemp(join(tmpdir(), 'gitspace-sign-in-test-'));
+  const repo = join(root, 'repo'), folder = join(root, 'browser');
+  await mkdir(join(repo, 'node_modules', '.bin'), { recursive: true });
+  execFileSync('git', ['init', '-q', '-b', 'main', repo], { env: { PATH: process.env.PATH, HOME: root } });
+  await writeFile(join(repo, 'node_modules', '.bin', 'storefront-cli'), TOOL);
+  const attachment = RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', attachmentId: 'cache', machineId: 'machine', generation: 1, checkout: { kind: 'shared', branch: 'main' }, state: 'ready', capabilities: [], updatedAt: new Date().toISOString() });
+  const local = { attachment, rootPath: repo, executionSecret: 'secret', prerequisitesComplete: true };
+  const told: MachineSignInInput[] = [];
+  const open = (): Promise<OpenSignIns> => SignIns.open({
+    folder, keyFile: join(root, 'sign-in.key'), checkouts: () => [local], brokerOf: daemonClientForProject,
+    cloud: { async call<S extends z.ZodType>(operation: ControlOperation, payload: Record<string, unknown>, schema: S): Promise<z.output<S>> {
+      expect(operation).toBe('runtime.signIn');
+      const input = MachineSignInInputSchema.parse(payload);
+      told.push(input);
+      return schema.parse(await account(input, signIns));
+    } },
+  });
+  let signIns: OpenSignIns = await open();
+  configureLinkHelpers(folder);
+  const hooks = await CommitHooks.install(join(root, 'commit-hooks'));
+  const operations = machineOperationalTools({
+    get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision: async () => null, get mcp() { return unexpected(); },
+    get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get github() { return unexpected(); }, get shells() { return unexpected(); }, get scriptSecrets() { return unexpected(); }, get scriptPrompts() { return unexpected(); }, commitHooks: hooks, signIns,
+  });
+  cleanups.push(async () => {
+    await (await daemonClientForProject(repo)).request({ op: 'shutdown' }).catch(() => undefined);
+    await signIns.close();
+    execFileSync('chmod', ['-R', 'u+w', root]);
+    await rm(root, { recursive: true, force: true });
+  });
+  const bash = async (command: string, attemptId: string = crypto.randomUUID()): Promise<string> => {
+    const dispatch = RuntimeToolDispatchSchema.parse({
+      version: 1, projectId: 'project', workspaceId: 'workspace', machineId: 'machine', attachmentId: 'cache', generation: 1, conversationId: 'conversation', conversationKind: 'main',
+      taskId: 't', requestId: attemptId, attemptId, tool: 'bash', args: { command }, deadlineAt: new Date(Date.now() + 30_000).toISOString(), replay: 'unsafe',
+    });
+    const content = await operations.bash?.(dispatch, local, new AbortController().signal) ?? [];
+    return content.map(item => item.type === 'text' ? item.text : '').join('');
+  };
+  const restart = async () => { await signIns.close(); signIns = await open(); };
+  return { root, repo, folder, told, bash, restart, signIns: () => signIns };
+}
+/** What the account asks this machine about `input`'s page. */
+async function ask(signIns: SignIns, input: Extract<MachineSignInInput, { event: 'ask' }>, answered: boolean): Promise<unknown> {
+  const way = signInLink(input.url)?.way;
+  if (way?.kind !== 'address') throw new Error('The link names no way back');
+  const body: MachineSignIn = { projectId: 'project', workspaceId: 'workspace', principalId: 'maya', address: way.address, path: answered ? `${way.address.path}?code=${encodeURIComponent(CODE)}&state=state-1` : null };
+  return (await signIns.serve(new Request('http://machine/runtime/sign-in', { method: 'POST', body: JSON.stringify(body) }))).json();
+}
+const run = (opener: string) => `OPENER='${opener}' '${process.execPath}' node_modules/.bin/storefront-cli login`;
+
+for (const opener of ['BROWSER', 'xdg-open', 'open', 'wslview', 'sensible-browser', 'python3 -m webbrowser']) {
+  test(`a tool that opens its page with ${opener} gets its answer; the agent reads how it went, and never the code`, async () => {
+    const answers: unknown[] = [];
+    const finished = Promise.withResolvers<void>();
+    const m = await machine(async (input, signIns) => {
+      if (input.event === 'ended') { await finished.promise; return { ended: ['Sign-in at login.example: Maya sent the answer'] }; }
+      // Its person opens the card's page, then comes back with the address.
+      void (async () => { answers.push(await ask(signIns, input, false), await ask(signIns, input, true)); finished.resolve(); })();
+      return { asked: true };
+    });
+    const output = await m.bash(run(opener), 'attempt-1');
+    expect(output).toContain('Exit code: 0');
+    expect(output).toContain('Signed in with [redacted] to /oauth/callback');
+    expect(output).toEndWith('\n[Sign-in at login.example: Maya sent the answer]');
+    expect(output).not.toContain(CODE);
+    expect(answers).toEqual([{ outcome: 'waiting' }, { outcome: 'taken', ok: true }]);
+    const lease = { projectId: 'project', workspaceId: 'workspace', machineId: 'machine', attachmentId: 'cache', generation: 1 }, source = { kind: 'command', attemptId: 'attempt-1' };
+    const told: unknown[] = m.told;
+    expect(told).toEqual([
+      { ...lease, event: 'ask', source, url: expect.stringMatching(/^https:\/\/login\.example\/authorize\?redirect_uri=/u), program: opener.startsWith('python3') ? 'webbrowser' : 'storefront-cli' },
+      { ...lease, event: 'ended', source },
+    ]);
+  }, 30_000);
+}
+
+test('a refused page leaves the tool to print its link, and a command that asked nobody says nothing more', async () => {
+  const m = await machine(async () => ({ refused: 'nobody started this, so there is nobody to sign in' }));
+  const output = await m.bash(run('BROWSER'));
+  expect(output).toContain('GitSpace: nobody started this, so there is nobody to sign in');
+  expect(output).toContain('No browser: open https://login.example/authorize');
+  expect(m.told.map(({ event }) => event)).toEqual(['ask']);
+}, 30_000);
+
+test('without its own pass a program asks nobody', async () => {
+  const m = await machine(async () => ({ asked: true }));
+  const pass = m.signIns().pass('workspace', { kind: 'command', attemptId: 'attempt-1' }).GITSPACE_SIGN_IN ?? '';
+  const [body = '', signature = ''] = pass.split('.');
+  const other = Buffer.from(Buffer.from(body, 'base64url').toString().replace('attempt-1', 'attempt-2')).toString('base64url');
+  for (const forged of ['', 'none', `${other}.${signature}`, `${body}.`, body]) {
+    expect(await m.bash(`GITSPACE_SIGN_IN='${forged}' xdg-open https://login.example/ 2>&1`)).toBe('Exit code: 1\nGitSpace: nobody to ask here, so no page was opened\n');
+  }
+  expect(m.told).toEqual([]);
+  // A terminal keeps its pass when GitSpace restarts, and nobody else reads the key.
+  await m.restart();
+  expect(await m.bash(`GITSPACE_SIGN_IN='${pass}' xdg-open https://login.example/ 2>&1`)).toBe('Exit code: 0\n');
+  expect((await stat(join(m.root, 'sign-in.key'))).mode & 0o777).toBe(0o600);
+}, 30_000);
+
+test('anything but a web page goes to the system’s own program', async () => {
+  const m = await machine(unexpected);
+  await mkdir(join(m.root, 'system'));
+  await writeFile(join(m.root, 'system', 'open'), '#!/bin/sh\necho "system open: $*"\n', { mode: 0o755 });
+  expect(await m.bash(`PATH="${m.folder}:${m.root}/system:$PATH" open -R 'menu card.pdf'`)).toBe('Exit code: 0\nsystem open: -R menu card.pdf\n');
+  expect(await m.bash('gitspace-browser notes.txt 2>&1')).toBe('Exit code: 1\nGitSpace: gitspace-browser opens web pages only\n');
+}, 30_000);
+
+test('a person’s terminal asks by its name and the device that opened it', async () => {
+  const asked = Promise.withResolvers<MachineSignInInput>();
+  const m = await machine(async input => { asked.resolve(input); return { asked: true }; });
+  const terminals = new WorkspaceHubTerminalCoordinator('machine', { path: () => m.repo, rootFiles: () => m.repo, projectId: () => 'project', list: () => ['workspace'], use: async () => {}, environmentRevision: async () => null, signedCallers: async () => null }, undefined, undefined, m.signIns());
+  const { name } = await terminals.createShell('workspace', 'maya-laptop');
+  await terminals.send('workspace', name, 'xdg-open https://login.example/device\r');
+  expect(await asked.promise).toMatchObject({ event: 'ask', source: { kind: 'terminal', name, deviceId: 'maya-laptop' }, url: 'https://login.example/device' });
+  await terminals.stop('workspace', name);
+}, 30_000);
+
+test('nothing is sent once nobody waits, or while the workspace runs under an older process', async () => {
+  const m = await machine(unexpected);
+  const input: MachineSignIn = { projectId: 'project', workspaceId: 'workspace', principalId: 'maya', address: { host: '127.0.0.1', port: 1, path: '/oauth/callback' }, path: '/oauth/callback?code=c' };
+  const post = async (signIns: SignIns, body: object) => (await signIns.serve(new Request('http://machine/', { method: 'POST', body: JSON.stringify(body) }))).json();
+  expect(await post(m.signIns(), input)).toEqual({ outcome: 'gone' });
+  expect(await post(m.signIns(), { ...input, workspaceId: 'another' })).toEqual({ outcome: 'gone' });
+  const older = await SignIns.open({
+    folder: join(m.root, 'older'), keyFile: join(m.root, 'older.key'), checkouts: () => [{ attachment: RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', attachmentId: 'cache', machineId: 'machine', generation: 1, checkout: { kind: 'shared', branch: 'main' }, state: 'ready', capabilities: [], updatedAt: new Date().toISOString() }), rootPath: m.repo, executionSecret: 'secret', prerequisitesComplete: true }],
+    cloud: { call: async () => unexpected() },
+    // What `DaemonRequestSchema` answers a request it has no name for.
+    brokerOf: async () => ({ request: async () => { throw new SupervisorRequestError('SUPERVISOR_FAILURE', '[{"code":"invalid_union","path":["op"],"message":"Invalid input"}]'); } }),
+  });
+  expect(await post(older, input)).toEqual({ outcome: 'restart' });
+  await older.close();
+}, 30_000);
+
+test('a program is named as a person knows it', () => {
+  const names = [
+    ['node /work/storefront/node_modules/.bin/wrangler login', 'wrangler'], ['/usr/bin/node --no-warnings /work/node_modules/wrangler/wrangler-dist/cli.js login', 'wrangler'],
+    ['/usr/bin/python3 /usr/local/bin/aws sso login', 'aws'], ['gh auth login', 'gh'], ['node /work/node_modules/@crumb/deploy/bin/run.js', '@crumb/deploy'], ['/bin/bash', 'bash'], ['', null], ['<b>bold</b>', null],
+  ] as const;
+  for (const [line, name] of names) expect([line, programName(line)]).toEqual([line, name]);
+});
+
+test('the helpers and their socket are this user’s alone', async () => {
+  const m = await machine(unexpected);
+  expect((await stat(m.folder)).mode & 0o777).toBe(0o700);
+  expect((await stat(join(m.folder, 'sign-in.sock'))).mode & 0o777).toBe(0o600);
+  expect(await readFile(join(m.folder, 'open'), 'utf8')).toBe(await readFile(join(m.folder, 'gitspace-browser'), 'utf8'));
+});
