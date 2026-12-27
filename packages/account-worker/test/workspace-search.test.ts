@@ -70,7 +70,7 @@ it('finds a workspace by its goal, first message, Review Guide, files and pull r
 
   // A goal changed since is found by its new words.
   await recorded(projectId, menu, (sql) => { goal(sql, 'Spring menu', 'Rhubarb instead'); });
-  await index().setWorkspaceGoal({ projectId, workspaceId: menu, goal: { title: 'Spring menu', emoji: null, met: 0, total: 0 } });
+  await index().setWorkspaceGoal({ projectId, workspaceId: menu, goal: { title: 'Spring menu', emoji: null, met: 0, ready: 0, total: 0 } });
   expect(await search(maya, 'rhubarb')).toMatchObject([{ workspaceId: menu }]);
   expect(await search(maya, 'stollen')).toEqual([]);
 

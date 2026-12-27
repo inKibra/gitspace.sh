@@ -32,7 +32,7 @@ let github: {
 
 const allows = (granted: Record<string, string>, name: string, level: string) => granted[name] === 'write' || granted[name] === level;
 const forbidden = (path: string) => HttpResponse.json({ data: { [path]: null }, errors: [{ type: 'FORBIDDEN', path: [path], message: 'Resource not accessible by integration' }] });
-const permissionsOf = (request: Request) => z.record(z.string(), z.string()).parse(JSON.parse(atob(request.headers.get('authorization')?.replace(/^Bearer token-/u, '') ?? '')));
+const permissionsOf = (request: { headers: { get(name: string): string | null } }) => z.record(z.string(), z.string()).parse(JSON.parse(atob(request.headers.get('authorization')?.replace(/^Bearer token-/u, '') ?? '')));
 const GraphqlRequestSchema = z.object({ query: z.string(), variables: z.object({ number: z.number().optional(), thread: z.string().optional(), after: z.string().nullish(), owner: z.string().optional(), name: z.string().optional() }) });
 const PAGE = 2;
 
