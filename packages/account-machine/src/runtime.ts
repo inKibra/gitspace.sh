@@ -20,6 +20,7 @@ import { createServiceAccessClient } from './service-forward.js';
 import { WorkspaceEnvironmentManager } from './workspace-environment.js';
 import { createServerClock, credentialProtocolBase64, machineLiveNoticeSchema, machineLiveResource, projectRepositories, relayNoticeSchema, type MachineLiveNotice, type RelayNoticeTopic } from '@gitspace/protocol';
 import { checkoutRootOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
+import { MachineHoldsWork } from '@gitspace/protocol/machine-discard';
 import { untilAnswered } from './account-wait.js';
 import { coalesced } from './coalesced.js';
 import { createNoticeRetries, receiveMachineNotices, type MachineNoticeTargets } from './machine-notices.js';
@@ -37,7 +38,7 @@ import { pinnedGitLfs, pinnedRipgrep } from '../../deployment/src/native-build.j
 import { CloudRuntimeClient } from './cloud-runtime-client.js';
 import { z } from 'zod';
 import { MACHINE_SIGN_IN_PATH } from '@gitspace/protocol-runtime/sign-in';
-import { RuntimeDispatchSecretsInputSchema, RuntimeDispatchSecretsSchema, RuntimeMcpHostCallInputSchema, RuntimeMcpHostCallSchema, RuntimeMcpTestCallSchema, RuntimeMcpTestInputSchema, RuntimeScriptUnlockedSchema, RuntimeScriptUnlockInputSchema } from '@gitspace/protocol-runtime/machine-controls';
+import { RuntimeDispatchSecretsInputSchema, RuntimeDispatchSecretsSchema, RuntimeHistoryMissingInputSchema, RuntimeHistoryMissingSchema, RuntimeMcpHostCallInputSchema, RuntimeMcpHostCallSchema, RuntimeMcpTestCallSchema, RuntimeMcpTestInputSchema, RuntimeScriptUnlockedSchema, RuntimeScriptUnlockInputSchema } from '@gitspace/protocol-runtime/machine-controls';
 import { hostMcpCall, testMcpCall } from './local-mcp.js';
 import { ScriptInputInbox, scriptPromptInput, serveScriptInput } from './approved-scripts.js';
 import { createMachineExecutor, type MachineExecutorRuntime, type WorkspaceIdentity } from './runtime-executor.js';
@@ -342,7 +343,8 @@ export async function startMachineRuntime() {
   let preparingReplacement = !startupCommitted;
   let activeRpcRequests = 0;
   let replacementControl: Promise<unknown> = Promise.resolve();
-  /** Stops local work and pushes the machine's changes; the cloud store then holds everything a successor needs. */
+  /** Stops local work and pushes the machine's changes; the cloud store then holds everything a successor needs. Refused
+   * while something is only on this disk. */
   const prepareReplacement = async () => {
     preparingReplacement = true;
     await executorRuntime?.executor.settle(CALLS_SETTLE_MS);
@@ -351,6 +353,8 @@ export async function startMachineRuntime() {
     await projectCopies.stop();
     await serviceManager.dispose();
     await executorRuntime?.sync();
+    const lost = await executorRuntime?.lostWithDisk();
+    if (lost) throw lost;
     return { prepared: true, machineId };
   };
   const cancelReplacement = async () => {
@@ -408,7 +412,7 @@ export async function startMachineRuntime() {
         try { return Response.json(await operation); }
         catch (error) {
           try { await cancelReplacement(); } catch { /* The provider retries cancellation. */ }
-          return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 409 });
+          return Response.json({ error: error instanceof MachineHoldsWork ? { _tag: error._tag, message: error.message, work: error.work } : error instanceof Error ? error.message : String(error) }, { status: 409 });
         }
       }
       if (preparingReplacement) return Response.json({ error: 'Provider replacement preparation is active' }, { status: 409 });
@@ -439,6 +443,7 @@ export async function startMachineRuntime() {
   startup('rpc-server');
   executorRuntime = await createMachineExecutor({
     environmentRoot, managedSpaceRoot, machineId, cloud: cloudRuntime, gitRemote, lfs,
+    machineName: async () => (await authority.listMachineDefinitions()).find(machine => machine.id === machineId)?.label ?? 'this machine',
     environmentRevision: projectId => authority.environmentRevision(projectId),
     browser: { enabled: true, services: {
       serviceHostname: hostname => hostname.endsWith(`--${process.env.GITSPACE_SERVICE_NAMESPACE}-srv.${process.env.GITSPACE_SERVICE_DOMAIN}`),
@@ -464,10 +469,11 @@ export async function startMachineRuntime() {
     },
     storeImage: machineImageStore({ blobs: checkpointBlobs, accountId: controlOptions.userId }),
     originEnvironment: (checkout, target) => gitIdentity.originEnvironment(checkout, target),
+    missingHistory: async ({ attachment: { projectId, workspaceId } }, repoId, head) => (await cloudRuntime.call('runtime.history.missing', RuntimeHistoryMissingInputSchema.parse({ projectId, workspaceId, repoId, head }), RuntimeHistoryMissingSchema)).missing,
     commitSnapshot: async (local, checkpoint, previousWorktreeCommit, signal, repoId) => {
       const accepted = await cloudRuntime.call('runtime.snapshot.commit', RuntimeSnapshotCommitInputSchema.parse({
         projectId: local.attachment.projectId, workspaceId: local.attachment.workspaceId,
-        attachmentId: local.attachment.attachmentId, generation: local.attachment.generation, checkpoint, previousWorktreeCommit, repoId,
+        attachmentId: local.attachment.attachmentId, generation: local.attachment.generation, checkpoint, previousWorktreeCommit, repoId, takesLargeFiles: true,
       }), RuntimeSnapshotCommitResultSchema, signal);
       return accepted.checkpoint;
     },

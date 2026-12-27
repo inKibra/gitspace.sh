@@ -104,6 +104,9 @@ export interface AskUserQuestionsProps
    *  question (an agent writes Markdown) reads at body size instead of as one
    *  bold heading. */
   renderTitle?: (title: string) => ReactNode;
+  /** Whether a freeText question takes the caret when it appears (default).
+   *  Off where the keyboard goes through several of them. */
+  focusFreeText?: boolean;
   /** Pins the flow to one step of the size ladder (default 36px, compact
    *  28px — see /docs/sizes). Omitted, it follows the surrounding
    *  SizeProvider. */
@@ -146,6 +149,7 @@ const AskUserQuestions = forwardRef<HTMLDivElement, AskUserQuestionsProps>(
       onSkip,
       skipLabel = "Skip",
       renderTitle,
+      focusFreeText = true,
       size,
       className,
       ...rest
@@ -348,9 +352,12 @@ const AskUserQuestions = forwardRef<HTMLDivElement, AskUserQuestionsProps>(
     // A freeText question is a single open-ended field, so drop the caret
     // straight into it when the question appears — the user can start typing
     // without a click. Re-runs on qId so each freeText step in a flow gets
-    // focused as it slides in.
+    // focused as it slides in; not when `focusFreeText` changes under a
+    // question that is already there.
+    const focusFreeTextRef = useRef(focusFreeText);
+    focusFreeTextRef.current = focusFreeText;
     useEffect(() => {
-      if (!isFreeText) return;
+      if (!isFreeText || !focusFreeTextRef.current) return;
       // preventScroll so mounting the card (or advancing to the next freeText
       // step) drops the caret in without yanking the viewport to the field.
       otherInputRef.current?.focus({ preventScroll: true });
@@ -582,8 +589,10 @@ const AskUserQuestions = forwardRef<HTMLDivElement, AskUserQuestionsProps>(
         // Only one mounted instance may answer this keypress (see
         // mountedInstances): the one containing focus, or the most recently
         // mounted one when focus sits outside every instance.
+        // An inert one (a view kept mounted behind the one on screen, a
+        // question somebody else answers) takes no key.
         const root = rootRef.current;
-        if (!root) return;
+        if (!root || root.closest("[inert]")) return;
         if (!root.contains(target)) {
           if (mountedInstances.some((el) => el !== root && el.contains(target)))
             return;
@@ -591,8 +600,9 @@ const AskUserQuestions = forwardRef<HTMLDivElement, AskUserQuestionsProps>(
           // holding keyboard scope — see click-to-focus) narrows the pick to
           // the instances inside it; focus on <body> wraps them all, which
           // degenerates to the original most-recently-mounted rule.
-          const wrapped = mountedInstances.filter((el) => target.contains(el));
-          const pool = wrapped.length > 0 ? wrapped : mountedInstances;
+          const live = mountedInstances.filter((el) => !el.closest("[inert]"));
+          const wrapped = live.filter((el) => target.contains(el));
+          const pool = wrapped.length > 0 ? wrapped : live;
           if (pool[pool.length - 1] !== root) return;
         }
         const code = e.key;

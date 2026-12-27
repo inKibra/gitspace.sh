@@ -104,7 +104,10 @@ const CASES: Record<keyof typeof gitspaceUiCatalog.components, { spec: Record<st
     spec: { root: 'card', elements: { card: { type: 'Card', props: { title: 'Again' }, children: ['ref', 'tile'] }, ref: { type: 'BlockRef', props: { id: 'numbers' }, children: [] }, tile: { type: 'Stats', id: 'numbers', props: { tiles: [{ label: 'Hits', value: 9 }] }, children: [] } }, state: {} },
     holds: ['**Again**', '- **Hits:** 9\n\n- **Hits:** 9'],
   },
-  Image: { spec: one('Image', { src: 'drive://workspace/shot.png', alt: 'The board', caption: 'After the fix' }), holds: ['![The board](drive://workspace/shot.png)', '_After the fix_'] },
+  Image: {
+    spec: one('Image', { src: 'drive://workspace/shot.png', alt: 'The board', caption: 'After the fix', callouts: [{ at: { x: 0.1, y: 0.2, w: 0.1, h: 0.05 }, text: 'The new column' }] }),
+    holds: ['![The board](drive://workspace/shot.png)', '- The new column', '_After the fix_'],
+  },
   Video: { spec: one('Video', { src: 'capture:run-1', alt: 'The replay' }), holds: ['[Video: The replay](capture:run-1)'] },
   Callout: {
     spec: one('Callout', { tone: 'warning', title: 'Staging untouched', body: 'Only `dev` changes in this rollout.' }),

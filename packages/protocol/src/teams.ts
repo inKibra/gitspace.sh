@@ -823,7 +823,6 @@ export const PROCEDURE_POLICY = {
   'inspector.guide.removeSection': drive,
   'inspector.guide.moveSection': drive,
   'inspector.guide.markSectionRead': visible,
-  'inspector.guide.setApproval': { project: 'phase.ship' },
   'inspector.guide.diff': visible,
   'inspector.guide.revisions': visible,
   'inspector.guide.get': visible,
@@ -847,6 +846,7 @@ export const PROCEDURE_POLICY = {
   'inspector.artifacts.uploadAbort': drive,
   'inspector.artifacts.readPage': visible,
   'inspector.artifacts.file': visible,
+  'inspector.artifacts.versions': visible,
   'inspector.artifacts.list': visible,
   'inspector.artifacts.copyToProject': drive,
   'inspector.artifacts.delete': drive,
@@ -896,6 +896,9 @@ export const PROCEDURE_POLICY = {
   'workspace.handle.decide': visible,
   'workspace.handle.takeOver': { project: 'workspace.takeover' },
   'workspace.handle.assign': { project: 'workspace.assign' },
+  // The list holds only the workspaces the caller sees, which the handler narrows it to.
+  'workspace.saves.list': view,
+  'workspace.saves.read': visible,
   'workspace.notes.list': visible,
   // Writing a note and replying under one are the comment right (Q-H14); a holder writes no note, which the handler
   // checks. Editing and deleting one's own, dismissing, including and taking back (a holder's) and deleting another's (a
@@ -907,6 +910,14 @@ export const PROCEDURE_POLICY = {
   'workspace.notes.dismiss': visible,
   'workspace.notes.include': visible,
   'workspace.notes.takeBack': visible,
+  // Only holders ask (`drive`), and whoever sees the workspace may say what they think of it: whether it counts doesn't
+  // come from their role. A bot may not, which the handler checks. The list holds what the caller has a part in.
+  'workspace.review.list': personal,
+  'workspace.review.get': visible,
+  'workspace.review.since': visible,
+  'workspace.review.owners': visible,
+  'workspace.review.ask': drive,
+  'workspace.review.mark': visible,
   // Terminals run on a ready machine already attached to the workspace (`runtimeTerminalMachine`): reading is any
   // project member's (`visible`); opening, typing into or stopping one is `terminalDrive`.
   'terminals.events': visible,
@@ -945,9 +956,11 @@ export const PROCEDURE_POLICY = {
   // The board, and a wait on it, hold the projects the caller sees and nothing of any other.
   'board': personal,
   'waitFor': personal,
-  // The handler reads who each Needs-you row is for; notices cleared are the caller's own.
+  // The handler reads who each Needs-you row is for; notices cleared and workspaces put off are the caller's own.
   'needsYou.list': personal,
   'needsYou.clear': personal,
+  'needsYou.workspaces': personal,
+  'needsYou.putOff': personal,
   'people.setAccountRole': { account: 'account.team' },
   'people.remove': { account: 'account.team' },
   // Leads manage members, and Owners and Admins in projects they are in: the handler applies `whyMembers`.

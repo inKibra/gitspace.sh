@@ -30,7 +30,6 @@ import {
   reviewThreadViewSchema,
   rubricJudgmentSchema,
   rubricViewSchema,
-  setGuideApprovalInputSchema,
   setRequirementAcceptanceInputSchema,
   startJournalPhaseInputSchema,
   waiveWorkflowGateInputSchema,
@@ -65,7 +64,6 @@ import {
   type ReviewThreadView,
   type RubricJudgment,
   type RubricView,
-  type SetGuideApprovalInput,
   type SetRequirementAcceptanceInput,
   type StartJournalPhaseInput,
   type WaiveWorkflowGateInput,
@@ -762,31 +760,6 @@ export class SpaceContextDO extends BudgetedDurableObject {
         guide.revision, guide.head_commit, parsed.reviewerId, timestamp, guide.state_version, guide.state_commits,
       );
       this.ctx.storage.sql.exec('INSERT OR IGNORE INTO inspector_guide_section_reads (revision, reviewer_id, section_id, read_at) VALUES (?, ?, ?, ?)', guide.revision, parsed.reviewerId, parsed.sectionId, timestamp);
-      this.bump();
-      return this.readChangeGuide(identity, fold)!;
-    });
-  }
-
-  /** The decision is the reviewer's latest: their rows under other IDs that fold to the same principal (their devices',
-   * written before attribution named principals) give way to it, their reads moving to this row. */
-  async setGuideApproval(input: SetGuideApprovalInput): Promise<ChangeGuideView> {
-    const fold = await attributedPrincipals(this.env);
-    const parsed = setGuideApprovalInputSchema.parse(input);
-    const identity = this.requireIdentity(parsed);
-    return this.ctx.storage.transactionSync(() => {
-      const guide = this.requireGuideVersion(parsed.revision, parsed.headCommit);
-      const timestamp = new Date().toISOString();
-      this.ctx.storage.sql.exec(
-        'INSERT INTO inspector_guide_reviewer_state (revision, head_commit, reviewer_id, decision, note, updated_at, state_version, state_commits) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (revision, reviewer_id) DO UPDATE SET head_commit = excluded.head_commit, decision = excluded.decision, note = excluded.note, updated_at = excluded.updated_at, state_version = excluded.state_version, state_commits = excluded.state_commits',
-        guide.revision, guide.head_commit, parsed.reviewerId, parsed.decision, parsed.note, timestamp, guide.state_version, guide.state_commits,
-      );
-      const principal = fold(parsed.reviewerId);
-      for (const { reviewer_id: other } of this.ctx.storage.sql.exec<GuideReaderRow>('SELECT revision, reviewer_id FROM inspector_guide_reviewer_state WHERE revision = ? AND reviewer_id <> ?', guide.revision, parsed.reviewerId).toArray()) {
-        if (fold(other) !== principal) continue;
-        this.ctx.storage.sql.exec('UPDATE OR IGNORE inspector_guide_section_reads SET reviewer_id = ? WHERE revision = ? AND reviewer_id = ?', parsed.reviewerId, guide.revision, other);
-        this.ctx.storage.sql.exec('DELETE FROM inspector_guide_section_reads WHERE revision = ? AND reviewer_id = ?', guide.revision, other);
-        this.ctx.storage.sql.exec('DELETE FROM inspector_guide_reviewer_state WHERE revision = ? AND reviewer_id = ?', guide.revision, other);
-      }
       this.bump();
       return this.readChangeGuide(identity, fold)!;
     });

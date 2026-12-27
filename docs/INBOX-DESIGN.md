@@ -135,7 +135,7 @@ status row per workspace, and the browser's copy of that row carries only the co
 | **MCP elicitation** | A person's MCP server asks during `mcp_invoke`. `runtime-core/src/mcp-elicitation.ts` posts `kind: 'mcp-elicitation'` and waits 30 s (`MCP_ELICITATION_WINDOW_MS`). If unanswered, the server gets `cancel` and the call resumes once the question is answered (`McpElicitationsDoc`; SIMPLIFICATION 307). A form that looks like it asks for a secret takes only a person's answer in GitSpace | As above | `answerAsk` with the form as JSON, or Decline, Cancel, Done | `McpElicitationCard.tsx` |
 | **Passkey approval** (issue #239) | Does not exist. #239 has two parts. Part 1: an agent's "use passkey for <origin>", answered with the person's passkey step-up. Part 2: `/approve/<id>` for an outside client attempting something its grant lacks. Both say the request "also appears in Needs you". Step-up today: `CredentialVaultDO.consumeStepUp` with a `purpose` and targets (`account-worker/src/passkeys.ts`, `StepUpPrompt.tsx`, `docs/PASSKEYS-DESIGN.md`) | — | A new step-up purpose naming the request id, spent in the same vault transaction as the action | — |
 | **Requirement to accept** | `inspector_goal_requirements` in the workspace's `SpaceContextDO`. Status `review` means evidence is attached and a person must act (`protocol/src/inspector-contract.ts`, `space-context.ts`) | Per workspace only: `inspector.overview` | `inspector.requirement.setAcceptance` (`operator.decide`, browser devices; it journals a decision) | `inspector/GoalSurface.tsx`, `goal/RequirementsSection.tsx` |
-| **Guide to review** | `inspector_guide_revisions` plus `inspector_guide_reviewer_state` (decision per revision and head commit). **There is no "ready for review" signal**: `ChangeGuideView` has no status | Per workspace only | `inspector.guide.setApproval` (`account.admin`; needs every section read) | `inspector/ChangeGuideSurface.tsx` |
+| **Review asked for** | The workspace's own object keeps its versions, who is asked and what they said (`account-worker/src/workspace-review.ts`); the project index keeps one row a workspace (`workspace_reviews`) | `workspace.review.list`, read again on `waits` | `workspace.review.mark` | `ReviewStrip.tsx` |
 | **Agent stopped on an error** | The main conversation is `failed` with `error` (`protocol-runtime/src/base.ts`). `WorkspaceReport.failure` exists, but the directory does not store it | Only `agents.red` in the summary (red dot) | Retry in the workspace | `RuntimeWorkspace.tsx` |
 | **Lifecycle script failed** | `RuntimeCacheObservation.setup[]` with `state: 'failed'`, plus `lifecycle_runs`/`lifecycle_logs` in the workspace object | Machine detail inside the workspace. The summary does not count it | Retry in Environment | `environment/LiveEnvironment.tsx`, `LifecycleLogDialog` |
 | **Sync problem / push refused** | `syncProblem` or `RuntimeAttachment.failure` from the machine heartbeat (`space-authority.ts` `runtimeHeartbeat`). A conversation notice goes out once it has lasted 5 minutes | Only `sync.problems` (a count) and `sync.conflicts` in the summary | In the workspace | `GitSpaceShell.tsx` "sync problem" |
@@ -213,19 +213,23 @@ workspace and has not sent yet show on that row as staged (`gitspace.comments` `
 Today:
 - `routes.ts` has `AppView` = agent, board, projects, inference, plugins, skills, automations, secrets, monitoring.
   `/` is the agent view.
-- The rail's first entry is **Board** (built, SIMPLIFICATION 339), with the orange count of workspaces that need you;
-  then projects … monitoring. Automations carries the failed-runs dot (`failedAutomationRuns`).
+- The rail's first entry is **Board** (built, SIMPLIFICATION 339), with the Inbox's count (§2, Counting); then projects
+  … monitoring. Automations carries the failed-runs dot (`failedAutomationRuns`).
 - The sidebar header's filters are All, Needs you, Running, Review, Ship. Needs you keeps rows whose colour is orange.
   `workspaceStatusColor` (`GitSpaceShell.tsx`) also makes rows orange when the holder is unknown or the status is
   stale, so today Needs you includes "status not confirmed" rows.
 
-**The Board** (built, SIMPLIFICATION 339; `account-web/src/board/`). The Inbox is not a page of its own: it is the
-first column, Needs you, of the board in State grouping. The board is the sidebar widened: dragging its edge past
-520 px reflows the list's groups into columns and releasing opens `/board`; the rail's Board entry and `B` open it too.
-`/board?group=state|phase|project&projects=<ids>&show=graph` holds its grouping, the Project filter and the graph view;
-`project` and `workspace` name the workspace open beside it. Cards lead with the workspace's goal (§9 milestone 8, now
-on the status row); Phase columns take a dragged card under the phase rule, with Undo; the Today strip has the tiles
-from existing data (decision 10 a). Spend, the per-hour chart and project health chips are not built.
+**The Board** (`account-web/src/board/`, SIMPLIFICATION 339 and 669). The Inbox is not a page of its own: it is the
+Board's first view, **Waits for you**, a list beside the open workspace. A workspace is one row (`waits.ts`), with one
+line that says why it is there, and is dealt with in the workspace; rows about no single workspace (`inbox/rows.tsx`)
+are acted on in the list, with Undo. **All work** is the sidebar's groups as columns. `/board` is the list;
+`/board?group=state|phase|project` the columns; `projects=<ids>` narrows both; `project` and `workspace` name the
+workspace open beside them. Dragging the sidebar's edge past 520 px reflows its groups into columns and releasing opens
+them; the rail's Board entry and `B` open the list. Phase columns take a dragged card under the phase rule, with Undo.
+A request for a workspace's handle is a row of that workspace, answered under its header (`HandleStrip`); one missing
+secret is one entry (`secret` in `accountItems`), however many setups it stops. A person puts a workspace off (`later`)
+until a time or until its status row's `since` changes; both come from `needsYou.workspaces`, read again on the live
+notice `waits`.
 
 Changes:
 - **`/inbox`**: a new `AppView` `inbox` with its `PRODUCT_ROUTE_LABELS` label, `PATH_BY_ROUTE` path, `NAV` entry
@@ -420,18 +424,8 @@ row. Archived projects' rows are hidden, as the sidebar hides their counts (SIMP
 
 ## 7. The Today strip
 
-| Tile | Data today | New |
-| --- | --- | --- |
-| Agents working | Sum of `status.agents.green` over the status rows, client-side | — |
-| Waiting on you, longest wait | — | Counted item heads in the status rows, and the oldest counted `since` |
-| Open approvals | Automation `proposed` only | Approval rows |
-| Problems, from alerts | — | Problem rows |
-| Machines online | `directory.machines` (`state === 'online'`), client-side (`LiveApp.tsx`) | — |
-| Spend today of budget | **None at account level.** Cost is per session (`SessionUsageReport.costUsd`, `runtime.session { type: 'usage' }`). `providers.usage` gives subscription windows, not dollars. The credit ledger is operator-only | A per-account daily usage roll-up and a budget setting |
-| Tool calls and turns per hour | **None** (no metrics store) | Hourly counters per account |
-| Project health chips | Derivable from the status rows | From the item heads per project |
-
-Decision 10 covers which of these ship first.
+Built with the first Board (decision 10 a) and removed (SIMPLIFICATION 669): its numbers led nowhere, and what waits is
+listed instead.
 
 ## 8. Ghosts and Chatter
 
@@ -613,7 +607,7 @@ the QA flood SIMPLIFICATION 43 cleaned up.
 waits on a feature not built. Resolve in the alert's own tool waits for a per-provider integration. Until then
 Acknowledge and Resolve are GitSpace's state only, and the row says so.
 
-**10. The Today strip.**
+**10. The Today strip.** Built as a, then removed: c (SIMPLIFICATION 669).
 - a. Only tiles from existing data and the Inbox's counts: agents working, waiting, approvals, problems, machines,
   project health.
 - b. Also spend today against a budget (a per-account daily usage roll-up and a budget setting), and calls and turns

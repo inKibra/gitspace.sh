@@ -67,15 +67,16 @@ test('sync conflicts need a person; machines and sync problems are counted', () 
 test('a workspace with two open questions and an approval reports all three, with who asks and what it waits on', () => {
   const hash = `sha256:${'a'.repeat(64)}`;
   const questions = [
-    { id: 'bucket', conversationId: 'main', kind: 'ask' as const, prompt: 'Which bucket should exports go to?', choices: ['archive', 'hot'], answer: null, askedAt: '2026-11-23T10:00:00.000Z' },
-    { id: 'region', conversationId: 'child', kind: 'ask' as const, prompt: 'Which region?', choices: [], answer: null, askedAt: '2026-11-23T10:01:00.000Z' },
+    { id: 'bucket', conversationId: 'main', kind: 'ask' as const, prompt: 'Which bucket should exports go to?', choices: ['archive', 'hot'], answer: null, askedAt: '2026-11-23T10:00:00.000Z', request: 'automation:run-1' },
+    { id: 'region', conversationId: 'child', kind: 'ask' as const, prompt: 'Which region?', choices: [], answer: null, askedAt: '2026-11-23T10:01:00.000Z', request: 'a-person' },
     { id: 'setup', conversationId: 'main', kind: 'lifecycle-approval' as const, prompt: 'Run materialize', choices: [], answer: null, askedAt: '2026-11-23T10:02:00.000Z',
       lifecycle: { phase: 'workspace/materialize' as const, callId: 'call-1', scripts: [{ hash, kind: 'script' as const, label: 'Materialize', phase: 'workspace/materialize' as const, fileName: 'scripts/materialize.sh', content: 'npm ci', previous: null }] } },
     { id: 'done', conversationId: 'main', kind: 'ask' as const, prompt: 'Answered already', choices: [], answer: 'yes', askedAt: '2026-11-23T09:00:00.000Z' },
   ];
-  const waiting = workspaceWaiting({ rootId: 'main', agents: new Map([['child', 'researcher']]), questions, failure: null, machines: [], attachments: [], conflicts: [] });
+  const automationOf = (requestId: string) => requestId === 'automation:run-1' ? { name: 'Nightly exports', setUpBy: 'maya' } : null;
+  const waiting = workspaceWaiting({ rootId: 'main', agents: new Map([['child', 'researcher']]), questions, automationOf, failure: null, machines: [], attachments: [], conflicts: [] });
   expect(waiting).toEqual({ more: 0, items: [
-    { kind: 'ask', key: 'bucket', since: '2026-11-23T10:00:00.000Z', title: 'Which bucket should exports go to?', characters: 34, conversation: { id: 'main', agent: null }, choices: ['archive', 'hot'] },
+    { kind: 'ask', key: 'bucket', since: '2026-11-23T10:00:00.000Z', title: 'Which bucket should exports go to?', characters: 34, conversation: { id: 'main', agent: null }, choices: ['archive', 'hot'], automation: { name: 'Nightly exports', setUpBy: 'maya' } },
     { kind: 'ask', key: 'region', since: '2026-11-23T10:01:00.000Z', title: 'Which region?', characters: 13, conversation: { id: 'child', agent: 'researcher' }, choices: [] },
     { kind: 'lifecycle-approval', key: 'setup', since: '2026-11-23T10:02:00.000Z', title: 'Run materialize', characters: 15, conversation: { id: 'main', agent: null }, phase: 'workspace/materialize', more: 0,
       scripts: [{ hash, label: 'Materialize', fileName: 'scripts/materialize.sh', phase: 'workspace/materialize' }] },

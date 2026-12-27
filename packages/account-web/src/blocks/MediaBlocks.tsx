@@ -7,19 +7,20 @@ import type { RuntimeBrowserCaptureView } from '@gitspace/protocol-runtime';
 import type { gitspaceUiCatalog } from '@gitspace/protocol/gitspace-ui';
 import { Button, Dialog, DialogContent, DialogTitle, useShape } from '@gitspace/ui';
 import { Maximize01, PauseCircle, PlayCircle } from '@untitledui/icons';
-import { useContext, useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { z } from 'zod';
 import { CAPTURE_THUMBNAIL, FramesPlayer, captureMedia, formatClock } from '../capture/CapturePlayer.js';
 import { QuestionCardsContext, type QuestionCards } from '../QuestionCards.js';
 import { useMediaPin, useResourceFile } from '../resource-files.js';
-import { TranscriptImage, UpdatedSince } from '../resource-media.js';
+import { FileImage, UpdatedSince } from '../resource-media.js';
+import { CalloutList, numbered } from '../viewer/callouts.js';
 import { SequenceFrame } from './BlockDocument.js';
 import { LightboxComments, LightboxPlaceReport, type LightboxPlace } from '../comments/LightboxComments.js';
 
 type ImageProps = z.output<typeof gitspaceUiCatalog.components.Image.props>;
 type VideoProps = z.output<typeof gitspaceUiCatalog.components.Video.props>;
 /** What a source shows: a file URL to play or show, or a capture's screencast frames. */
-export type Media = { kind: 'audio' | 'video' | 'image'; url: string } | { kind: 'frames'; data: string; index: string; lengthMs: number };
+export type Media = { kind: 'audio' | 'video'; url: string } | { kind: 'image'; url: string; version?: string } | { kind: 'frames'; data: string; index: string; lengthMs: number };
 const CAPTURE_PREFIX = 'capture:';
 /** The workspace's captures are read again for each block that shows one: a capture gains files as it records, and a
  * new one may have started since the last read. Blocks that ask while a read is out share it; a file that has not
@@ -79,8 +80,8 @@ export function useMedia(src: string, still: boolean, enabled = true): { media: 
   if (drive.unavailable) return { media: null, error: 'files are not available here' };
   if (!drive.file) return { media: null, error: drive.error };
   const mt = drive.file.mediaType ?? '';
-  const kind = mt.startsWith('image/') ? 'image' : mt.startsWith('audio/') ? 'audio' : 'video';
-  return { media: { kind, url: drive.file.url }, error: null };
+  if (mt.startsWith('image/')) return { media: { kind: 'image', url: drive.file.url, ...(drive.file.version === undefined ? {} : { version: drive.file.version }) }, error: null };
+  return { media: { kind: mt.startsWith('audio/') ? 'audio' : 'video', url: drive.file.url }, error: null };
 }
 
 /** While the media is read, or why it could not be. */
@@ -89,13 +90,22 @@ export function MediaPending({ label, error }: { label: string; error: string | 
   return <span aria-busy="true" aria-label={`Loading ${label}`} className="block h-40 w-64 max-w-full animate-pulse rounded-md bg-surface-2" />;
 }
 
-export function ImageView({ src, alt, caption }: ImageProps) {
+/** `callouts`: what the agent points at in it, its words beside the picture, or under it where that is narrow. */
+export function ImageView({ src, alt, caption, callouts }: ImageProps) {
   const { media, error } = useMedia(src, true);
   const pin = useMediaPin(src);
+  const numbers = useMemo(() => callouts ? numbered(callouts) : null, [callouts]);
+  const [lit, setLit] = useState<number | null>(null);
+  const picture = media?.kind === 'frames' || !media ? <MediaPending label={alt} error={error} />
+    : <FileImage uri={src} version={pin ?? (media.kind === 'image' ? media.version : undefined)} alt={alt} src={media.url} {...(numbers ? { callouts: numbers, lit } : {})} />;
   // An SVG without width and height has no size of its own and would shrink to nothing in the thumbnail's fit-content
-  // frame; a minimum width lets its aspect ratio set the height.
-  return <figure className="flex flex-col gap-1.5 [&_img]:min-w-64">
-    {media && media.kind !== 'frames' ? <TranscriptImage alt={alt} label={`Open ${alt}`} src={media.url} /> : <MediaPending label={alt} error={error} />}
+  // frame; a minimum width lets its aspect ratio set the height. Any other picture has its own shape, which the marks
+  // on it need.
+  return <figure className={`flex flex-col gap-1.5 ${/\.svg$/iu.test(src) ? '[&_img]:min-w-64' : ''} ${numbers ? '@container w-full' : ''}`}>
+    {numbers ? <div className="flex flex-col gap-3 @min-[560px]:flex-row">
+      <div className="min-w-0 @min-[560px]:max-w-[70%]">{picture}</div>
+      <div className="min-w-0 @min-[560px]:max-w-64 @min-[560px]:flex-1"><CalloutList callouts={numbers} onLit={setLit} /></div>
+    </div> : picture}
     <UpdatedSince uri={src} pin={pin} />
     {caption ? <figcaption className="text-caption text-muted-foreground">{caption}</figcaption> : null}
   </figure>;

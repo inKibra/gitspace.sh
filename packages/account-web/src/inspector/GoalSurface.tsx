@@ -5,7 +5,7 @@
 // typed blocks a person comments on, in the margin, at any time; a comment goes to the agent with their next message.
 import { Background, Controls, MarkerType, Position, ReactFlow, type Edge, type Node } from '@xyflow/react';
 import { Badge, Button, Card, CardAction, CardContent, CardDescription, CardFooter, CardGroup, CardHeader, CardTitle, ScrollArea, useShape } from '@gitspace/ui';
-import type { EvidenceReference, InspectorOverview, JournalEntryView, ReviewThreadView, RubricCriterion, RubricView, WorkflowNode, WorkflowView } from '@gitspace/protocol';
+import type { EvidenceReference, InspectorOverview, JournalEntryView, RubricCriterion, RubricView, WorkflowNode, WorkflowView } from '@gitspace/protocol';
 import type { SessionControlView } from '@gitspace/protocol-runtime/session-controls';
 import { ArrowUpRight, Play, Scales02, Terminal, User01, Users01 } from '@untitledui/icons';
 import { Fragment, useContext, useEffect, useMemo, useState, type ReactElement, type ReactNode } from 'react';
@@ -23,7 +23,7 @@ import { GitSpaceMarkdown } from '../GitSpaceMarkdown.js';
 import { QuestionCardsContext, isPlan, waitingPlan } from '../QuestionCards.js';
 import { EmptyState, type AgentScopeView } from '../GitSpaceShell.js';
 import { DecisionsSection } from '../goal/DecisionsSection.js';
-import { EvidenceList } from '../goal/Evidence.js';
+import { EvidenceList, type OpenEvidence } from '../goal/Evidence.js';
 import { PlanSection } from '../goal/PlanSection.js';
 import { RequirementsSection } from '../goal/RequirementsSection.js';
 import type { GoalAutomations } from '../goal/useWorkspaceAutomations.js';
@@ -64,19 +64,17 @@ export interface GoalSurfaceProps {
   /** The conversation's session controls: its plan and todo list. */
   controls?: SessionControlView;
   journalEntries: readonly JournalEntryView[];
-  /** Review threads written before comments replaced them: shown read-only on their plan steps. */
-  threads: readonly ReviewThreadView[];
   /** This browser's device id, which records name as their author. */
   viewerId: string;
   automations?: GoalAutomations;
   onSetAcceptance?(requirementId: string, accepted: boolean): Promise<void>;
-  onOpenEvidence(reference: EvidenceReference): void;
+  onOpenEvidence: OpenEvidence;
   onOpenGuideSection(sectionId: string): void;
   onOpenJournal(): void;
   onOpenProduct(kind: 'workflow' | 'rubric'): void;
 }
 
-export function GoalSurface({ overview, scope, conversationId, controls, journalEntries, threads, viewerId, automations, onSetAcceptance, onOpenEvidence, onOpenGuideSection, onOpenJournal, onOpenProduct }: GoalSurfaceProps): ReactElement {
+export function GoalSurface({ overview, scope, conversationId, controls, journalEntries, viewerId, automations, onSetAcceptance, onOpenEvidence, onOpenGuideSection, onOpenJournal, onOpenProduct }: GoalSurfaceProps): ReactElement {
   const shape = useShape();
   const goal = overview.goal;
   const workspace = scope?.kind === 'workspace' ? scope : null;
@@ -167,7 +165,7 @@ export function GoalSurface({ overview, scope, conversationId, controls, journal
           ) : null}
         </div>
       ) : null}
-      <PlanSection plan={plan} todos={controls?.todos ?? []} requirements={requirements} threads={threads} />
+      <PlanSection plan={plan} todos={controls?.todos ?? []} requirements={requirements} />
     </Part>
     <Part number={4} title="Requirements and evidence" detail="Each points at the evidence that shows it and the guide section that explains it.">
       <RequirementsSection requirements={requirements} guide={overview.changeGuide} viewerId={viewerId} onSetAcceptance={onSetAcceptance} onOpenEvidence={onOpenEvidence} onOpenGuideSection={onOpenGuideSection} />
@@ -217,7 +215,7 @@ export function WorkflowDocument({ workflow }: { workflow: WorkflowView }) {
 }
 
 function JudgeIcon({ kind }: { kind: RubricCriterion['judge']['kind'] }) { return kind === 'human' ? ic(User01) : kind === 'llm' ? ic(Users01) : ic(Terminal); }
-export function RubricDocument({ rubric, onOpenEvidence, onSubmit }: { rubric: RubricView; onOpenEvidence: (reference: EvidenceReference) => void; onSubmit?: InspectorProps['onSubmitHumanJudgment'] }) {
+export function RubricDocument({ rubric, onOpenEvidence, onSubmit }: { rubric: RubricView; onOpenEvidence: OpenEvidence; onSubmit?: InspectorProps['onSubmitHumanJudgment'] }) {
   const shape = useShape();
   const [selectedId, setSelectedId] = useState<string | null>(rubric.criteria[0]?.id ?? null);
   const [summary, setSummary] = useState('');

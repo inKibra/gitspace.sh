@@ -6,6 +6,7 @@ import type { NeedsYouItem } from '@gitspace/protocol/rpc-contract';
 import { SIGN_IN_API_PATH, SignInPageRequestSchema, type SignInPageRequest } from '@gitspace/protocol-runtime/sign-in';
 import { InboxSourcesContext } from './inbox/data.js';
 import type { InboxSources } from './inbox/model.js';
+import { needsYou } from './inbox/model.js';
 import { SignInCards } from './SignInCards.js';
 
 // The card's signed fetch, answered by each test.
@@ -56,7 +57,7 @@ const heard = (done: () => boolean) => vi.waitFor(async () => { await act(async 
 const shown = async (change: Partial<NonNullable<SignIn['ask']>> | null = {}, place: Partial<SignIn> = {}, terminal: string | null = null) => {
   const signIn: SignIn = { person: { principalId: 'maya', name: 'Maya' }, workspaceId: 'menu', workspace: 'Menu', machine: 'Studio', conversationId: 'main', terminal: null, expiresAt: new Date(Date.now() + 600_000).toISOString(), signsIn: true, ask: change === null ? null : { ...ask, ...change }, ...place };
   const item: NeedsYouItem = { id: 'row-1', kind: 'sign-in', projectId: 'storefront', since: new Date().toISOString(), updatedAt: new Date().toISOString(), count: 1, signIn };
-  const sources: InboxSources = { rows: [], directory: null, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: 'maya', managesStorage: false, needsYou: { items: [item], notices: [], settings: [], unread: [] }, sponsors: new Map() };
+  const sources: InboxSources = { rows: [], directory: null, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: 'maya', managesStorage: false, waits: null, reviews: [], needsYou: { items: [item], notices: [], settings: [], unread: [] }, sponsors: new Map() };
   await act(async () => root.render(<InboxSourcesContext.Provider value={sources}><SignInCards workspaceId="menu" terminal={terminal} /></InboxSourcesContext.Provider>));
 };
 const text = () => container.textContent ?? '';
@@ -244,9 +245,12 @@ it('shows what an approved script asks the viewer in this workspace over the com
     runId: 'run', step: 0, script: 'aws-login', n: 1, prompt: 'AWS_CODE', label: 'The code from your phone', kind: 'code', workspaceId: 'menu', workspace: 'Menu', url: 'https://riverbend.example/secure-input/made-up/prompt', expiresAt: new Date(Date.now() + 600_000).toISOString(), ...change,
   } });
   const render = async (terminal: string | null) => {
-    const sources: InboxSources = { rows: [], directory: null, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: 'maya', managesStorage: false, needsYou: { items: [prompt({}), prompt({ workspaceId: 'ovens' }), prompt({ expiresAt: new Date(Date.now() - 1_000).toISOString() })], notices: [], settings: [], unread: [] }, sponsors: new Map() };
+    const sources: InboxSources = { rows: [], directory: null, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: 'maya', managesStorage: false, waits: null, reviews: [], needsYou: { items: [prompt({}), prompt({ workspaceId: 'ovens' }), prompt({ expiresAt: new Date(Date.now() - 1_000).toISOString() })], notices: [], settings: [], unread: [] }, sponsors: new Map() };
     await act(async () => root.render(<InboxSourcesContext.Provider value={sources}><SignInCards workspaceId="menu" terminal={terminal} /></InboxSourcesContext.Provider>));
   };
+  // Needs you lists both workspaces, also the one the viewer put off.
+  const rows: InboxSources = { rows: [], directory: null, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: 'maya', managesStorage: false, waits: { requests: [], later: [{ workspaceId: 'menu', until: null, since: null, at: new Date().toISOString() }] }, reviews: [], needsYou: { items: [prompt({}), prompt({ workspaceId: 'ovens' })], notices: [], settings: [], unread: [] }, sponsors: new Map() };
+  expect(needsYou(rows, () => false, Date.now())).toEqual(new Set(['menu', 'ovens']));
   await render('main');
   expect(text()).toBe('');
   await render(null);

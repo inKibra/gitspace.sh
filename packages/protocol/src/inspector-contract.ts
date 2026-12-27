@@ -664,6 +664,8 @@ export const repositoryTreeEntrySchema = z.object({
   oldPath: repositoryPathSchema.nullable(),
   blobId: gitObjectIdSchema.nullable(),
   size: z.number().int().nonnegative().nullable(),
+  /** In base mode, the branch can't be compared with its base and is compared with where the workspace began. */
+  comparedWith: z.literal('start').optional(),
 }).strict();
 export type RepositoryTreeEntry = z.infer<typeof repositoryTreeEntrySchema>;
 
@@ -805,10 +807,6 @@ export const moveChangeGuideSectionInputSchema = inspectorIdentitySchema.extend(
   expectedRevision: guideSectionRevisionSchema, sectionId: idSchema.describe('The section to move.'), position: guideSectionPositionSchema, createdBy: idSchema.describe('Who wrote this revision.'),
 }).strict();
 export const markGuideSectionReadInputSchema = inspectorIdentitySchema.extend({ revision: revisionSchema.describe('The guide revision read.'), headCommit: gitObjectIdSchema.describe('That revision\'s head commit.'), sectionId: idSchema.describe('The section read.'), reviewerId: idSchema.describe('Who read it.') }).strict();
-export const setGuideApprovalInputSchema = inspectorIdentitySchema.extend({
-  revision: revisionSchema, headCommit: gitObjectIdSchema, reviewerId: idSchema,
-  decision: z.enum(['pending', 'approved', 'changes-requested']), note: z.string().trim().max(8_192).nullable(),
-}).strict();
 /** `headCommit`: the workspace's first repository's HEAD, which anchors without a repository are checked against.
  * `repositories`: every repository's HEAD by repository id; without it every anchor is checked against `headCommit`. */
 export const reviewAnchorContextSchema = z.object({
@@ -838,7 +836,6 @@ export type PutChangeGuideSectionInput = z.infer<typeof putChangeGuideSectionInp
 export type RemoveChangeGuideSectionInput = z.infer<typeof removeChangeGuideSectionInputSchema>;
 export type MoveChangeGuideSectionInput = z.infer<typeof moveChangeGuideSectionInputSchema>;
 export type MarkGuideSectionReadInput = z.infer<typeof markGuideSectionReadInputSchema>;
-export type SetGuideApprovalInput = z.infer<typeof setGuideApprovalInputSchema>;
 export type ReviewAnchorContext = z.infer<typeof reviewAnchorContextSchema>;
 export type RepositoryReadRequest = z.infer<typeof repositoryReadRequestSchema>;
 
@@ -874,7 +871,6 @@ export const PutChangeGuideSectionInputCodec = asWireCodec(putChangeGuideSection
 export const RemoveChangeGuideSectionInputCodec = asWireCodec(removeChangeGuideSectionInputSchema, 'gitspace/remove-change-guide-section-input/v1');
 export const MoveChangeGuideSectionInputCodec = asWireCodec(moveChangeGuideSectionInputSchema, 'gitspace/move-change-guide-section-input/v1');
 export const MarkGuideSectionReadInputCodec = asWireCodec(markGuideSectionReadInputSchema, 'gitspace/mark-guide-section-read-input/v1');
-export const SetGuideApprovalInputCodec = asWireCodec(setGuideApprovalInputSchema, 'gitspace/set-guide-approval-input/v1');
 export const RepositoryReadRequestCodec = asWireCodec(repositoryReadRequestSchema, 'gitspace/repository-read-request/v1');
 
 const targetWorkspace = z.string().min(1).describe('The workspace.');

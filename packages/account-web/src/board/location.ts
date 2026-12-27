@@ -1,29 +1,34 @@
-import { BOARD_GROUP_PARAM, BOARD_PROJECTS_PARAM, BOARD_VIEW_PARAM, navigateProductUrl, setProductRoute } from '../routes.js';
+import { BOARD_GROUP_PARAM, BOARD_PROJECTS_PARAM, BOARD_VIEW_PARAM, navigateProductUrl, setProductRoute, withoutWorkspaceLink } from '../routes.js';
 import { GROUP_BYS, type SidebarGroupBy } from '../sidebar/rows.js';
+import { PHONE_WIDTH } from './beside.js';
 
-/** The board as its URL says it: the grouping and the picked projects (null: the URL names none), and whether it shows
- * the graph. */
-export interface BoardLocation { group: SidebarGroupBy | null; projects: readonly string[] | null; graph: boolean }
+/** The Board's two views: what waits for the person looking, as a list; or every workspace, as columns. */
+export type BoardView = 'waits' | 'all';
 
-/** What the board shows: its grouping, the picked projects (none: all) and the graph or the columns. */
-export interface BoardState { group: SidebarGroupBy; projects: readonly string[]; graph: boolean }
+/** The board as its URL says it: its view, and the grouping and the picked projects (null: the URL names none). A URL
+ * that names a grouping shows the columns. */
+export type BoardLocation = { view: BoardView; group: SidebarGroupBy | null; projects: readonly string[] | null };
+
+/** What the board shows: its view, the columns' grouping and the picked projects (none: all). */
+export type BoardState = { view: BoardView; group: SidebarGroupBy; projects: readonly string[] };
 
 export function readBoardLocation(url: Pick<URL, 'searchParams'>): BoardLocation {
   const params = url.searchParams;
   const projects = params.get(BOARD_PROJECTS_PARAM);
   return {
+    // An address from when the board had a graph names it with `show`; it opens the columns.
+    view: params.has(BOARD_GROUP_PARAM) || params.has(BOARD_VIEW_PARAM) ? 'all' : 'waits',
     group: GROUP_BYS.find((option) => option.id === params.get(BOARD_GROUP_PARAM))?.id ?? null,
     projects: projects === null ? null : projects.split(',').filter(Boolean),
-    graph: params.get(BOARD_VIEW_PARAM) === 'graph',
   };
 }
 
 function withBoard(url: URL, state: BoardState): URL {
-  url.searchParams.set(BOARD_GROUP_PARAM, state.group);
+  if (state.view === 'all') url.searchParams.set(BOARD_GROUP_PARAM, state.group);
+  else url.searchParams.delete(BOARD_GROUP_PARAM);
   if (state.projects.length) url.searchParams.set(BOARD_PROJECTS_PARAM, state.projects.join(','));
   else url.searchParams.delete(BOARD_PROJECTS_PARAM);
-  if (state.graph) url.searchParams.set(BOARD_VIEW_PARAM, 'graph');
-  else url.searchParams.delete(BOARD_VIEW_PARAM);
+  url.searchParams.delete(BOARD_VIEW_PARAM);
   return url;
 }
 
@@ -32,7 +37,7 @@ export function openBoard(state: BoardState): void {
   navigateProductUrl(withBoard(setProductRoute(new URL(window.location.href), 'board'), state));
 }
 
-/** Rewrites the open board's grouping, project pick or view, in place. */
+/** Rewrites the open board's view, grouping or project pick, in place. */
 export function setBoard(state: BoardState): void {
   navigateProductUrl(withBoard(new URL(window.location.href), state), 'replace');
 }
@@ -48,20 +53,43 @@ export function foldBoard(open: { projectId: string; workspaceId: string } | nul
   navigateProductUrl(url);
 }
 
-/** Opens a workspace beside the board. */
-export function openBeside(projectId: string, workspaceId: string): void {
-  const url = new URL(window.location.href);
-  url.searchParams.set('project', projectId);
-  url.searchParams.set('workspace', workspaceId);
-  navigateProductUrl(url);
-}
-
-/** Closes the workspace beside the board: the whole board again. */
-export function closeBeside(): void {
-  const url = new URL(window.location.href);
+function withoutWorkspace(url: URL): URL {
   url.searchParams.delete('project');
   url.searchParams.delete('workspace');
-  navigateProductUrl(url);
+  return withoutWorkspaceLink(url);
+}
+
+/** Opens a workspace beside the board, or a project's own agent (`workspaceId` null): at a question's card, or with its
+ * Environment panel or what there is to review open. */
+export function openBeside(projectId: string, workspaceId: string | null, at: { question: string | null; panel: 'environment' | 'review' | null } | null = null, history: 'push' | 'replace' = 'push'): void {
+  const url = withoutWorkspace(new URL(window.location.href));
+  url.searchParams.set('project', projectId);
+  if (workspaceId !== null) url.searchParams.set('workspace', workspaceId);
+  if (at?.question) url.searchParams.set('question', at.question);
+  if (at?.panel) url.searchParams.set('panel', at.panel);
+  navigateProductUrl(url, history);
+}
+
+/** Closes the workspace beside the board: the columns take the room. On a phone, where the board and the workspace each
+ * fill the page, the view one came from shows again. */
+export function closeBeside(): void {
+  const url = withoutWorkspace(new URL(window.location.href));
+  const { view, projects } = readBoardLocation(url);
+  navigateProductUrl(view === 'all' || window.innerWidth < PHONE_WIDTH ? url : withBoard(url, { view: 'all', group: readGroupBy(), projects: projects ?? readPicked() }));
+}
+
+const GROUP_BY_KEY = 'gitspace.sidebar.groupBy';
+
+/** The grouping this browser last chose for the list and the columns. */
+export function readGroupBy(): SidebarGroupBy {
+  if (typeof window === 'undefined') return 'project';
+  let stored: string | null = null;
+  try { stored = window.localStorage.getItem(GROUP_BY_KEY); } catch { /* private mode */ }
+  return GROUP_BYS.find((option) => option.id === stored)?.id ?? 'project';
+}
+
+export function storeGroupBy(group: SidebarGroupBy): void {
+  try { window.localStorage.setItem(GROUP_BY_KEY, group); } catch { /* private mode */ }
 }
 
 const PICKED_KEY = 'gitspace.sidebar.projects';

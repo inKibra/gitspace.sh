@@ -141,7 +141,7 @@ export const ASSISTANT_DENY: Readonly<Record<string, string>> = {
 export const ASSISTANT_ALLOW: Readonly<Record<string, true>> = Object.fromEntries([
   'machines', 'machine.image.list', 'machine.image.defaults.get', 'machine.profiles.list', 'scripts.list', 'scripts.get', 'scripts.approvers', 'scripts.review', 'scripts.standing', 'scripts.asks',
   'settings.get', 'settings.git.get', 'settings.runtime.get', 'settings.state', 'settings.agent.get',
-  'people.list', 'people.get', 'people.presence', 'people.connections', 'people.notices', 'people.stars', 'people.left.list', 'bots.secretRequests.list', 'board', 'needsYou.list',
+  'people.list', 'people.get', 'people.presence', 'people.connections', 'people.notices', 'people.stars', 'people.left.list', 'bots.secretRequests.list', 'board', 'needsYou.list', 'needsYou.workspaces', 'workspace.review.list', 'workspace.review.get', 'workspace.review.since', 'workspace.review.owners',
   'projects.members.list', 'projectRoles.list', 'team.domains.list', 'invites.list', 'audit.list', 'deployment.status',
   'secrets.list', 'secrets.account.list', 'secrets.rule.get', 'secrets.personal.list', 'secrets.personal.asked', 'secrets.bot.list', 'secrets.asks.list', 'secrets.asks.people', 'secrets.asks.waiting', 'secrets.uses', 'configuration.values.get',
   'inference.list', 'inference.team', 'inference.models', 'providers.list', 'providers.usage', 'providers.serviceUsage', 'providers.models', 'credits.view',
@@ -158,9 +158,9 @@ export const ASSISTANT_ALLOW: Readonly<Record<string, true>> = Object.fromEntrie
   'inspector.view', 'inspector.transcriptPage', 'inspector.availability', 'inspector.overview', 'inspector.journal.list', 'inspector.traces.list',
   'inspector.guide.diff', 'inspector.guide.revisions', 'inspector.guide.get', 'inspector.guide.shares.list', 'inspector.review.list',
   'inspector.repository.treePage', 'inspector.repository.status', 'inspector.repository.diff',
-  'inspector.artifacts.list', 'inspector.artifacts.shares.list',
+  'inspector.artifacts.list', 'inspector.artifacts.versions', 'inspector.artifacts.shares.list',
   'project.list', 'project.remote.checkInterval', 'project.operation',
-  'space.view', 'workspace.stackStatus', 'workspace.handle.read', 'workspace.notes.list',
+  'space.view', 'workspace.stackStatus', 'workspace.handle.read', 'workspace.saves.list', 'workspace.saves.read', 'workspace.notes.list',
   'mail.config', 'mail.contacts.list', 'mail.addresses.list', 'mail.messages.list', 'mail.blocked.list',
 ].map((path) => [path, true]));
 

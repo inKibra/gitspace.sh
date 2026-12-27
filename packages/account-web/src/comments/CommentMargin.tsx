@@ -20,6 +20,8 @@ import { CommentLayer, type CommentNote } from './context.js';
 import { NoteCard } from '../note-card.js';
 import { WorkspaceNotes } from '../notes-context.js';
 import { usePaneActive } from '../pane.js';
+import { formatRelativeTime } from '../relative-time.js';
+import { useWritten } from '../written-words.js';
 
 /** Width of the margin column and its gap from the column; the gap holds the comment icons. */
 const MARGIN_WIDTH = 244;
@@ -75,10 +77,10 @@ function paint(): void {
 /** A margin entry's colour: amber while staged, violet for a workspace note, grey once sent. */
 const STATE_COLOR: Record<CommentNote['state'], 'amber' | 'violet' | 'gray'> = { staged: 'amber', note: 'violet', sent: 'gray' };
 
-/** Who wrote a margin entry: the viewer for a comment, unless it names another writer; the writer of a workspace note. */
-function useAuthor(note: CommentNote, author: string): string {
+/** Who wrote a margin entry: You for the viewer, `author` for a comment that doesn't name its writer. */
+export function useAuthor(note: CommentNote, author: string): string {
   const notes = useContext(WorkspaceNotes);
-  if (note.state !== 'note' || !notes) return note.by ?? author;
+  if (note.state !== 'note' || !notes) return note.by === undefined ? author : note.by === notes?.myName ? 'You' : note.by;
   const writer = notes.notes.find((each) => each.noteId === note.id)?.author;
   return writer === undefined ? author : writer === notes.me ? 'You' : notes.nameOf(writer);
 }
@@ -127,9 +129,10 @@ function CommentCard({ note, author, onHover, onClose }: { note: CommentNote; au
   const shape = useShape();
   const layer = useContext(CommentLayer);
   const who = useAuthor(note, author);
-  const [draft, setDraft] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const sent = note.state === 'sent';
+  const [changed, setDraft] = useWritten(`edit:${note.id}`);
+  const draft = sent ? null : changed;
+  const [error, setError] = useState<string | null>(null);
   const act = (operation: Promise<void>, after: () => void): void => {
     setError(null);
     operation.then(after, (failure: unknown) => setError(failure instanceof Error ? failure.message : String(failure)));
@@ -141,7 +144,10 @@ function CommentCard({ note, author, onHover, onClose }: { note: CommentNote; au
     <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
       <Initial name={who} />
       <span className="min-w-0 flex-1 truncate">{anchorLabel(note.anchor)}</span>
-      {sent ? <Badge size="compact" variant="dot" color="gray"><Lock01 width={10} height={10} />sent</Badge> : <Badge size="compact" variant="dot" color="amber">staged</Badge>}
+      {note.written !== undefined ? <time dateTime={note.written} className="shrink-0">Older · {formatRelativeTime(new Date(note.written))}</time>
+        : !sent ? <Badge size="compact" variant="dot" color="amber">staged</Badge>
+        : note.replies.length ? <Badge size="compact" variant="dot" color="green">answered</Badge>
+        : <Badge size="compact" variant="dot" color="gray"><Lock01 width={10} height={10} />sent</Badge>}
       {!sent && draft === null ? <>
         <button type="button" aria-label="Edit comment" className="rounded p-0.5 hover:bg-surface-2 hover:text-foreground" onClick={() => setDraft(note.note ?? '')}><Edit02 width={12} height={12} /></button>
         <button type="button" aria-label="Remove comment" className="rounded p-0.5 hover:bg-surface-2 hover:text-foreground" onClick={() => { if (layer) act(layer.remove(note.id), onClose); }}><Trash01 width={12} height={12} /></button>
@@ -189,12 +195,15 @@ function Stacked({ group, author, onOpen }: { group: Group; author: string; onOp
   </button>;
 }
 
-/** A block's comments as opened cards (staged ones editable, sent ones locked): the lightbox's comment panel. */
-export function CommentCards({ notes }: { notes: readonly CommentNote[] }) {
+/** Comments as opened cards (staged ones editable, sent ones locked): the lightbox's comment panel, and beside a picture
+ * or page. `active`: the one looked at; `onActive`: a card was pressed. */
+export function CommentCards({ notes, active = null, onActive }: { notes: readonly CommentNote[]; active?: string | null; onActive?(id: string): void }) {
   const layer = useContext(CommentLayer);
   if (!notes.length) return <p className="text-caption text-muted-foreground">No comments on this yet.</p>;
   return <div data-comment-card-list="" className="flex flex-col gap-2">
-    {notes.map((note) => <Card key={note.id} note={note} author={layer?.author ?? 'You'} onHover={() => undefined} onClose={() => undefined} />)}
+    {notes.map((note) => <div key={note.id} onClick={onActive ? () => onActive(note.id) : undefined} className={note.id === active ? 'rounded-lg ring-2 ring-orange-600' : ''}>
+      <Card note={note} author={layer?.author ?? 'You'} onHover={() => undefined} onClose={() => undefined} />
+    </div>)}
   </div>;
 }
 

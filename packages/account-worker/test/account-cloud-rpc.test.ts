@@ -435,11 +435,6 @@ describe('Inspector administrative authority', () => {
     // Stored, not only read back folded: the rows name the principal.
     const context = env.SPACE_CONTEXT.getByName(spaceContextName(env, owner.userId, projectId, spaceId));
     expect(await runInDurableObject(context, (_instance, state) => state.storage.sql.exec<{ reviewer_id: string }>('SELECT DISTINCT reviewer_id FROM inspector_guide_section_reads').toArray())).toEqual([{ reviewer_id: owner.userId }]);
-    expect((await SELF.fetch(ordinary.request(single('inspector.guide.setApproval', { expectedGeneration: 0, input: { ...review, decision: 'approved', note: null } })))).status).toBe(403);
-    // Approving a guide decides as the person: account administration alone does not.
-    expect((await SELF.fetch(administrator.request(single('inspector.guide.setApproval', { expectedGeneration: 0, input: { ...review, decision: 'approved', note: null } })))).status).toBe(403);
-    expect(await invoke(owner, 'inspector.guide.setApproval', { ...review, decision: 'approved', note: null })).toMatchObject({ status: 'ok', value: { reviewerStates: [{ reviewerId: owner.userId, decision: 'approved' }] } });
-    expect(await runInDurableObject(context, (_instance, state) => state.storage.sql.exec<{ reviewer_id: string }>('SELECT reviewer_id FROM inspector_guide_reviewer_state').toArray())).toEqual([{ reviewer_id: owner.userId }]);
   });
 
   it('lets only the person, or a client they let decide as them, accept a requirement, recorded as the principal the deciding device acts as', async () => {
@@ -587,7 +582,7 @@ describe('Review Guide revisions', () => {
     expect(await read('inspector.guide.get', { revision: 7 })).toMatchObject({ status: 'error', error: { _tag: 'gitspace/inspector-state', data: { message: 'Review Guide revision 7 does not exist' } } });
   });
 
-  it('folds the review rows a device wrote before reviews named principals into its principal\'s: one reviewer, keeping their reads and approval until they decide again', async () => {
+  it('folds the review rows a device wrote before reviews named principals into its principal\'s: one reviewer, keeping their reads and what they approved then', async () => {
     const person = await account();
     const { projectId, spaceId } = await inspectorWorkspace(person.userId);
     everyCommitInCloud();
@@ -606,10 +601,6 @@ describe('Review Guide revisions', () => {
       .toMatchObject({ status: 'ok', value: { reviewerStates: [{ reviewerId: person.userId, decision: 'approved', note: 'Looks right', readSectionIds: ['first', 'second'] }] } });
     expect(parse(await (await SELF.fetch(person.request(single('inspector.guide.revisions', { spaceId, expectedGeneration: 0 })))).text()))
       .toMatchObject({ status: 'ok', value: [{ revision: 1, readerIds: [person.userId] }] });
-    // A new decision is the reviewer's latest, even back to pending: the device's row gives way to it.
-    expect(await invoke('inspector.guide.setApproval', { ...identity, revision: 1, headCommit, reviewerId: person.deviceId, decision: 'pending', note: null }))
-      .toMatchObject({ status: 'ok', value: { reviewerStates: [{ reviewerId: person.userId, decision: 'pending', note: null, readSectionIds: ['first', 'second'] }] } });
-    expect(await runInDurableObject(context, (_instance, state) => state.storage.sql.exec<{ reviewer_id: string }>('SELECT reviewer_id FROM inspector_guide_reviewer_state').toArray().map(row => row.reviewer_id))).toEqual([person.userId]);
   });
 
   it('edits one section at a time over RPC, each a new revision, refusing a stale revision', async () => {
@@ -2062,7 +2053,7 @@ describe('workspace environment edits and stack status with no machines', () => 
     await seedCheckpoint(env.SPACE_AUTHORITY.getByName(`${fixture.userId}:${parentId}`), checkpointAt(parentId, 'review', parentHead));
     const child = env.SPACE_AUTHORITY.getByName(`${fixture.userId}:${childId}`);
     await seedCheckpoint(child, checkpointAt(childId, 'child', history.commit(['b'.repeat(40)], childRepository)));
-    const unavailable = { status: 'error', error: { data: { message: 'Stack comparison is unavailable because cloud history is shallow or incomplete' } } };
+    const unavailable = { status: 'error', error: { data: { message: 'How this workspace differs from the one it builds on can’t be shown yet: earlier commits of this branch haven’t reached GitSpace. The computer they were made on sends them by itself once it’s online. If this stays, push the branch and start a new workspace from it.' } } };
     expect(await client.workspace.stackStatus({ workspaceId: childId })).toMatchObject(unavailable);
     walked.mockClear();
     expect(await client.workspace.stackStatus({ workspaceId: childId })).toMatchObject(unavailable);
@@ -2125,7 +2116,7 @@ describe('workspace environment edits and stack status with no machines', () => 
     await seed(childId, 'child', main, 'child-lib', history.commit(['f'.repeat(40)], lib(childId)));
     expect(await client.workspace.stackStatus({ workspaceId: childId })).toMatchObject({ status: 'ok', value: {
       ...position, instruction: "You merge after Parent. Its branch has 1 commit yours doesn't. If you want to build on them: `git rebase parent`. Optional.",
-      repositories: { lib: { mergeBase: null, parentAhead: 0, parentMerged: 'unknown', unavailable: 'Stack comparison is unavailable because cloud history is shallow or incomplete' } },
+      repositories: { lib: { mergeBase: null, parentAhead: 0, parentMerged: 'unknown', unavailable: 'How this workspace differs from the one it builds on can’t be shown yet: earlier commits of this branch haven’t reached GitSpace. The computer they were made on sends them by itself once it’s online. If this stays, push the branch and start a new workspace from it.' } },
     } });
   });
 
@@ -2601,6 +2592,38 @@ describe('the account policy by account role', () => {
     expect((await call(owner, 'storageIncidents.inspect', inspect)).text).not.toContain('ACCOUNT_ROLE_FORBIDDEN');
   });
 
+  it('lists a Member how long saves take in their projects\' workspaces only, the slowest first, and reads one\'s last saves', async () => {
+    const owner = await account();
+    const member = await person('member');
+    const [projectA, projectB, quick, slow, hidden] = ['project-a', 'project-b', 'quick', 'slow', 'hidden'].map((name) => `${name}-${crypto.randomUUID()}`);
+    if (!projectA || !projectB || !quick || !slow || !hidden) throw new Error('No names');
+    const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+    for (const [workspaceId, projectId] of [[quick, projectA], [slow, projectA], [hidden, projectB]] satisfies [string, string][]) await index.putWorkspaceLocation(workspaceId, projectId);
+    await runInDurableObject(index, (_instance, state) => {
+      state.storage.sql.exec("INSERT INTO project_members(project_id,principal_id,role_id,joined_via,added_by,added_at) VALUES(?,?,'contributor','direct',?,?)", projectA, member.principalId, env.ACCOUNT_ID, new Date().toISOString());
+    });
+    const state = env.ACCOUNT_STATE.getByName('account');
+    const speed = { at: new Date().toISOString(), slowestMs: 30_000, saves: 5 };
+    await state.recordSaveSpeed({ ...speed, projectId: projectA, workspaceId: quick, medianMs: 9_000, slow: false });
+    await state.recordSaveSpeed({ ...speed, projectId: projectA, workspaceId: slow, medianMs: 24_000, slow: true });
+    await state.recordSaveSpeed({ ...speed, projectId: projectB, workspaceId: hidden, medianMs: 25_000, slow: true });
+    // A newer report takes the older one's place; one from more than a week ago is gone.
+    await state.recordSaveSpeed({ ...speed, projectId: projectA, workspaceId: quick, medianMs: 1_000, slow: false });
+    await state.recordSaveSpeed({ ...speed, projectId: projectA, workspaceId: `old-${quick}`, medianMs: 1_000, slow: false, at: new Date(Date.now() - 8 * 24 * 60 * 60_000).toISOString() });
+    const mine = new Set([quick, slow, hidden, `old-${quick}`]);
+    const listed = async (caller: { request: (envelope: unknown) => Request }) => z.array(z.object({ workspaceId: z.string(), medianMs: z.number(), slow: z.boolean() })).parse(parse((await call(caller, 'workspace.saves.list')).text).value)
+      .filter((item) => mine.has(item.workspaceId)).map((item) => [item.workspaceId, item.medianMs, item.slow]);
+    expect(await listed(member)).toEqual([[slow, 24_000, true], [quick, 1_000, false]]);
+    expect(await listed(owner)).toEqual([[hidden, 25_000, true], [slow, 24_000, true], [quick, 1_000, false]]);
+
+    const save = { at: '2026-12-27T08:00:00.000Z', by: 'machine', ok: true, totalMs: 900, steps: [{ step: 'verify', ms: 900, artifacts: 700, blocked: 100, others: { 'code search': 300 } }] };
+    const read = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeSaveTimes').mockReturnValue([{ ...save, by: 'machine' }]);
+    expect(parse((await call(member, 'workspace.saves.read', { workspaceId: slow })).text)).toMatchObject({ status: 'ok', value: [save] });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect((await call(member, 'workspace.saves.read', { workspaceId: hidden })).text).not.toContain('totalMs');
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
   it('lets a second Admin change a team plugin and a Lead turn it on in their project, never through anyone\'s own plugins', async () => {
     const owner = await account();
     const { projectId } = await inspectorWorkspace(owner.userId);
@@ -2755,6 +2778,18 @@ describe('project actions by project role', () => {
     expect(await value(engineer, 'skills.create', { scope: 'personal', ...written, id: 'space-goal' })).toMatchObject({ status: 'error', error: { data: { field: 'id', message: 'GitSpace has a skill by this name. Choose another.' } } });
   });
 
+  it('answers a file’s earlier versions only to somebody who may read the file', async () => {
+    const owner = await account(capabilities);
+    const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
+    const [viewer, outsider] = await Promise.all([member([[projectId, 'viewer']]), member([])]);
+    const file = { spaceId, expectedGeneration: 0, url: 'drive://workspace/menu.html' };
+    const versions = { ...file, before: null, limit: 10 };
+    expect((await call(viewer, 'inspector.artifacts.versions', versions)).text).toContain('Artifact does not exist');
+    const refused = await call(outsider, 'inspector.artifacts.file', { ...file, hash: null });
+    expect(refused.text).not.toContain('Artifact does not exist');
+    expect(await call(outsider, 'inspector.artifacts.versions', versions)).toEqual(refused);
+  });
+
   it('lets a Viewer read but not submit or claim, keeps a Designer out of Work, lets an Engineer in, lets a Lead manage, and passes the Owner without a membership', async () => {
     const owner = await account(capabilities);
     const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
@@ -2815,16 +2850,6 @@ describe('project actions by project role', () => {
     const answer = { projectId, workspaceId: spaceId, questionId: 'q-1', answer: { approved: true, note: null } };
     for (const fixture of [designer, engineer, owner]) await call(fixture, 'runtime.answer', answer);
     expect(answered.mock.calls.map(([, actor]) => [actor.canApprove, actor.lifecycleControl])).toEqual([[false, false], [true, true], [true, true]]);
-  });
-
-  it('approves a Review Guide only with a role that may move into Ship (Lead, Admin, Owner — not Engineer or Contributor)', async () => {
-    const owner = await account(capabilities);
-    const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
-    const [contributor, engineer, lead] = await Promise.all(['contributor', 'engineer', 'lead'].map((roleId) => member([[projectId, roleId]])));
-    const approve = { projectId, spaceId, revision: 1, headCommit: 'a'.repeat(40), reviewerId: 'ignored', decision: 'approved', note: null };
-    expect(await call(contributor, 'inspector.guide.setApproval', approve)).toEqual(refusal(`Your project role in ${name(projectId)} (Contributor) can't move into Ship`));
-    expect(await call(engineer, 'inspector.guide.setApproval', approve)).toEqual(refusal(`Your project role in ${name(projectId)} (Engineer) can't move into Ship`));
-    expect((await call(lead, 'inspector.guide.setApproval', approve)).text).not.toContain('PROJECT_ROLE_FORBIDDEN');
   });
 
   it('refuses a session\'s phase move, settings and driving to a role without them, and approves plans in prompts only with Work', async () => {

@@ -120,7 +120,7 @@ reports `script-prompts`, and older machines are refused with an update message.
   are redacted. GitSpace records who answered and when, never the answer.
 - A decline, or 15 minutes without an answer, stops the process and ends the run as failed.
 - **Over MCP**, a task paused on a prompt elicits its page's URL.
-- **A login** (SIMPLIFICATION 661): a version may declare `unlocks` (`{name, variables, until}`). `gitspace unlock NAME`
+- **A login** (SIMPLIFICATION 705): a version may declare `unlocks` (`{name, variables, until}`). `gitspace unlock NAME`
   takes `VARIABLE=value` lines, blacks them out on that machine and gives them to the account, which keeps them for the
   person the run is for as an unlocked secret (`TEAMS-DESIGN.md` › Secrets), until the time `until` names and 12 hours at
   most. That person alone gets the run's prompts, and only a run they answered, or signed in on a page of, unlocks

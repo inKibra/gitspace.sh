@@ -1,4 +1,4 @@
-import { mainQuestion, type WorkspaceReport } from '@gitspace/protocol-workspace';
+import { mainQuestion, WaitingAutomationSchema, type WaitingAutomation, type WorkspaceReport } from '@gitspace/protocol-workspace';
 import type { RuntimeTurn, WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
 import type { RuntimeAutomationInput, RuntimeRequestStatus } from '@gitspace/runtime-core';
 import type { RuntimeIdentity } from './runtime-services.js';
@@ -30,6 +30,21 @@ export async function submitWatchedTurn<T>(storage: DurableObjectStorage, runtim
 /** An automation run's instruction to this workspace, watched (`submitWatchedTurn`). */
 export function submitAutomationTurn(storage: DurableObjectStorage, runtime: WorkspaceRuntime, input: RuntimeAutomationInput): Promise<{ conversationId: string }> {
   return submitWatchedTurn(storage, runtime, input.requestId, () => runtime.automationSubmit(input));
+}
+
+/** A question nobody answered for this long no longer says which automation led to it. */
+const AUTOMATION_KEPT_MS = 90 * 24 * 60 * 60_000;
+/** Keeps which automation the message `requestId` is of (`automationOf`). */
+export function recordAutomation(storage: DurableObjectStorage, requestId: string, automation: WaitingAutomation): void {
+  const now = Date.now();
+  storage.sql.exec('DELETE FROM automation_messages WHERE at<?', now - AUTOMATION_KEPT_MS);
+  storage.sql.exec('INSERT OR REPLACE INTO automation_messages(request_id,automation,at) VALUES(?,?,?)', requestId, JSON.stringify(automation), now);
+}
+/** The automation whose message an input with this request id is; null for any other input. */
+export function automationOf(storage: DurableObjectStorage, requestId: string): WaitingAutomation | null {
+  if (!requestId.startsWith(AUTOMATION_REQUEST_PREFIX)) return null;
+  const row = storage.sql.exec<{ automation: string }>('SELECT automation FROM automation_messages WHERE request_id=?', requestId).toArray()[0];
+  return row ? WaitingAutomationSchema.parse(JSON.parse(row.automation)) : null;
 }
 
 /** A person's cancel of a run: its instruction is withdrawn before it starts, or the workspace agent is stopped. A

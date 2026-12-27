@@ -1,13 +1,14 @@
 // Needs you beyond the workspaces (TEAMS-DESIGN §4, Teams step 12): the vault's `attention` rows and the caller's
 // notices. Who a row is for is read now, against the caller's account role and their role in the row's project, so
 // a new Lead sees the open rows and a demoted Admin stops seeing them. Notices are the caller's own; "Got it" clears
-// them from the Inbox and the People page keeps listing them.
+// them from the Inbox and the People page keeps listing them. Beside them, from the project index alone: who asks for the
+// handle of the caller's workspaces, and which workspaces the caller put off.
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import type { GitSpaceRpcContext } from '@gitspace/protocol';
-import { clearNeedsYouNoticesContract, listNeedsYouContract, type NeedsYouItem, type PersonView, type PrincipalNotice } from '@gitspace/protocol/rpc-contract';
+import { clearNeedsYouNoticesContract, listNeedsYouContract, putOffWorkspaceContract, readWorkspaceWaitsContract, type NeedsYouItem, type PersonView, type PrincipalNotice, type WorkspaceWaits } from '@gitspace/protocol/rpc-contract';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
-import { BLOCKED_SIGNIN_TTL_MS } from '@gitspace/protocol/bots';
+import { BLOCKED_SIGNIN_TTL_MS, botSponsors } from '@gitspace/protocol/bots';
 import { DEFAULT_PROJECT_ROLES } from '@gitspace/protocol/teams';
 import { accountObject } from './account-objects.js';
 import type { ProjectAccess, ProjectViewer } from './project-authority.js';
@@ -138,5 +139,25 @@ export function needsYouCloudProcedures(env: Env, userId: string, viewer: Projec
     catch (error) { return err(errors.OperationFailed({ operation: 'clear notices', message: message(error) })); }
   });
 
-  return { needsYou: { list, clear } };
+  const index = accountObject(env.USER_PROJECTS, userId);
+  /** The caller answers for themself and for the bots they sponsor. */
+  const waits = async (): Promise<WorkspaceWaits> => {
+    const people = await vault.teamPeople(), names = new Map(people.map((person) => [person.principalId, person.displayName ?? person.email ?? person.principalId]));
+    const { requests, later } = await index.workspaceWaits(viewer, [viewer.principalId, ...[...botSponsors(people)].flatMap(([bot, sponsor]) => sponsor === viewer.principalId ? [bot] : [])]);
+    return { requests: requests.map(({ requester, ...request }) => ({ ...request, requester: { principalId: requester, name: names.get(requester) ?? requester } })), later };
+  };
+  const workspaces = server.implement(readWorkspaceWaitsContract).handler(async ({ errors }) => {
+    try { return ok(await waits()); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'read what waits in your workspaces', message: message(error) })); }
+  });
+  const putOff = server.implement(putOffWorkspaceContract).handler(async ({ input, errors }) => {
+    try {
+      const until = input.later?.until == null ? null : Date.parse(input.later.until);
+      if (until !== null && !Number.isFinite(until)) throw new Error(`${input.later?.until} is not a time`);
+      if (!await index.putOffWorkspace(viewer, input.workspaceId, input.later && { until, since: input.later.since })) return err(errors.WorkspaceNotFound({ workspaceId: input.workspaceId }));
+      return ok(await waits());
+    } catch (error) { return err(errors.OperationFailed({ operation: 'put the workspace off', message: message(error) })); }
+  });
+
+  return { needsYou: { list, clear, workspaces, putOff } };
 }

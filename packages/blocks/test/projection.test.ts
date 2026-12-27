@@ -244,6 +244,28 @@ describe('bounded transcript previews', () => {
     expect(transcriptItemSchema.safeParse(image.item).success).toBe(true);
     expect(imageMessage.images![1]).toMatchObject({ data: large });
   });
+
+  it('keeps a message of 300 pictures within its row: the versions that fit, each whole', () => {
+    const version = `sha256:${'0123456789abcdef'.repeat(4)}`;
+    const pins = Object.fromEntries(Array.from({ length: 300 }, (_, index) => [`drive://workspace/shop/${index}.jpg`, version]));
+    const row = rowFor({ id: 'shop', type: 'message', role: 'assistant', text: 'Here they are. '.repeat(2000), pins, at: '2026-12-27T11:18:00.000Z' });
+    expect(row.truncated).toBe(true);
+    expect(transcriptRowSchema.safeParse(row).success).toBe(true);
+    const kept = row.item.type === 'message' ? row.item.pins ?? {} : {};
+    expect(Object.keys(kept).length).toBeGreaterThan(50);
+    expect(new Set(Object.values(kept))).toEqual(new Set([version]));
+    expect(row.item).toMatchObject({ at: '2026-12-27T11:18:00.000Z' });
+  });
+
+  it('keeps a script with many calls and a very large result within its row, its calls still named', () => {
+    const row = rowFor({
+      id: 'script', type: 'tool-call', toolCallId: 'script-call', tool: 'codemode', status: 'done',
+      details: { calls: Array.from({ length: 40 }, (_, index) => ({ tool: `bakery_orders_${'archive_'.repeat(12)}${index}`, args: JSON.stringify({ method: 'list_the_orders_of_one_day_with_their_rows' }), status: 'done', durationMs: 120 })) },
+      result: Array.from({ length: 100 }, (_, index) => ({ id: `result-${index}`, type: 'code', text: 'One order. '.repeat(500) })),
+    });
+    expect(transcriptRowSchema.safeParse(row).success).toBe(true);
+    expect(row.item).toMatchObject({ details: { calls: expect.arrayContaining([expect.objectContaining({ tool: expect.stringContaining('bakery_orders'), status: 'done' })]) } });
+  });
 });
 
 describe('transcript paging boundary schemas', () => {

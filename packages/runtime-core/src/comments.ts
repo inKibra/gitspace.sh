@@ -88,12 +88,12 @@ export async function commentWindow(harness: Harness, storage: Storage, conversa
 /** Stages a comment: on a turn of the comment window (`commentWindow`) of the conversation a turn anchor names, or on
  * the Goal, a Review Guide revision or a drive doc, whose comments never lock. A comment staged in the window stays
  * staged while automated inputs extend it. */
-export async function stageComment(harness: Harness, storage: Storage, conversation: Conversation, anchor: CommentAnchor, note: string, deviceId: string | null): Promise<StagedComment> {
+export async function stageComment(harness: Harness, storage: Storage, conversation: Conversation, { anchor, note, by }: { anchor: CommentAnchor; note: string; by?: string | undefined }, deviceId: string | null): Promise<StagedComment> {
   if (anchor.document.kind === 'turn') {
     if (anchor.document.conversationId !== String(conversation.id)) throw new Error('The comment names another conversation');
     if (!(await commentWindow(harness, storage, conversation.id)).includes(anchor.document.turnId)) throw new Error('Comments go on what the agent wrote since the last message');
   }
-  const comment: StagedComment = { id: `cm-${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`, anchor, note, stagedAt: new Date().toISOString(), deviceId };
+  const comment: StagedComment = { id: `cm-${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`, anchor, note, ...(by === undefined ? {} : { by }), stagedAt: new Date().toISOString(), deviceId };
   await harness.commit(async tx => {
     const staged = await tx.doc(StagedCommentsDoc);
     if (staged.items.length >= STAGED_COMMENTS_MAX) throw new Error(`At most ${STAGED_COMMENTS_MAX} comments wait for a message`);
@@ -206,18 +206,19 @@ export async function addToCommentLookup(tx: Tx, additions: CommentLookupAdditio
 }
 
 /** The lookup's comments on the turns `turnIds` and on every revision of the open documents `documents` (the Goal, the
- * Review Guide, drive docs: only those of the files `drivePaths` names when it is given), and the replies to them, with
- * the comments the replies in those turns answer. */
-export async function commentLookup(harness: Harness, turnIds: readonly string[], documents: readonly OpenDocumentKind[] = [], drivePaths?: readonly string[]): Promise<CommentLookup> {
+ * Review Guide, drive docs, repository files: only those of the files `drivePaths` and `repoPaths` name when they are
+ * given), and the replies to them, with the comments the replies in those turns answer. */
+export async function commentLookup(harness: Harness, turnIds: readonly string[], documents: readonly OpenDocumentKind[] = [], drivePaths?: readonly string[], repoPaths?: readonly string[]): Promise<CommentLookup> {
   const lookup = await harness.snapshot(CommentLookupDoc, BACKGROUND_CONTEXT);
   if (!lookup) return { comments: [], replies: [] };
   const turns = new Set(turnIds);
   const local = new Map(Object.entries(lookup.replies).filter(([row]) => turnIds.some(turn => row.startsWith(`${turn}:`))));
   const answered = new Set([...local.values()].flat());
+  const paths = { drive: drivePaths, repo: repoPaths };
   const comments = Object.entries(lookup.comments).filter(([id, { anchor: { document } }]) => {
     if (answered.has(id)) return true;
     if (document.kind === 'turn') return turns.has(document.turnId);
-    return documents.includes(document.kind) && (document.kind !== 'drive' || drivePaths === undefined || drivePaths.includes(document.path));
+    return documents.includes(document.kind) && (!('path' in document) || paths[document.kind]?.includes(document.path) !== false);
   });
   const ids = new Set(comments.map(([id]) => id));
   return {

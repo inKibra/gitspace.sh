@@ -201,6 +201,7 @@ export function createGitSpaceMcpHandler(options: GitSpaceMcpOptions): { fetch(r
       if (result.status === 'error') throw new OperationFailure(result.error);
       return { result: encode(result.value) };
     } catch (error) {
+      if (controller.signal.aborted) throw new PublicOperationFailure({ _tag: 'client/timeout', message: `The account didn’t answer ${path} within ${timeoutMs / 1000} s. A read can be asked again. A change may have been made: read first.` }, true);
       if (error instanceof OperationFailure) {
         let detail: unknown;
         try { detail = representation.encodeError(error.detail); } catch {

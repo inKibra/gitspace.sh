@@ -7,16 +7,17 @@
 // Markdown form is `guideSectionMarkdown`.
 import type { ChangeGuideSection, ChangeMap, EvidenceReference, GoalRecordView, RepositoryDiffView } from '@gitspace/protocol';
 import { Badge, Button, CheckboxGroup, CheckboxItem, Select, SelectContent, SelectItem, SelectTrigger, badgeColors, useShape } from '@gitspace/ui';
-import { Annotation, ArrowUpRight, Check, ChevronDown, ChevronRight, Link03, MessageChatSquare, MessageSquare01 } from '@untitledui/icons';
-import { useContext, useMemo, useState, type ReactNode } from 'react';
+import { Annotation, ArrowUpRight, Check, ChevronDown, ChevronRight, Link03, MessageChatSquare } from '@untitledui/icons';
+import { useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { ComposerStaging } from '../chat/staging.js';
 import { CommentEntity, EntityThreads, anchorEntity } from '../comments/CommentLayer.js';
-import { DocumentComments } from '../comments/context.js';
+import { CommentLayer, DocumentComments } from '../comments/context.js';
 import { entityQuote, entitySection } from '../comments/document-notes.js';
 import { GitSpaceMarkdown } from '../GitSpaceMarkdown.js';
-import { EVIDENCE_ICON, EvidenceBlock } from '../goal/Evidence.js';
+import { EVIDENCE_ICON, EvidenceBlock, type OpenEvidence } from '../goal/Evidence.js';
 import { ic } from '../inspector/inspector-shared.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
+import { placedNotes } from '../viewer/small-marks.js';
 import { Source } from './Authorship.js';
 import { SectionMap } from './ChangeMap.js';
 import { ExhibitDiff, type GuideReview } from './ExhibitDiff.js';
@@ -50,7 +51,7 @@ export interface GuideWorkspace {
   goal: GoalRecordView | null;
   /** Accepts or reopens a requirement at once; absent where the viewer cannot. */
   onSetAcceptance?(requirementId: string, accepted: boolean): Promise<void>;
-  onOpenEvidence(reference: EvidenceReference): void;
+  onOpenEvidence: OpenEvidence;
   /** The workspace's composer, where follow-ups for the agent wait; null without one. */
   staging: ComposerStaging | null;
   /** Other open workspaces of the project a follow-up may be related to, and how to relate one. */
@@ -62,9 +63,9 @@ function PartHeading({ children, source }: { children: ReactNode; source?: React
 }
 
 /** The evidence a section or the guide cites as Evidence blocks: opened in the Inspector, or listed on a shared guide. */
-export function EvidenceLinks({ evidence, onOpen }: { evidence: readonly EvidenceReference[]; onOpen: ((reference: EvidenceReference) => void) | null }) {
+export function EvidenceLinks({ evidence, onOpen }: { evidence: readonly EvidenceReference[]; onOpen: OpenEvidence | null }) {
   return <ul className="flex flex-wrap gap-1">{evidence.map((reference, index) => <li key={`${reference.kind}:${index}`}>
-    {onOpen ? <EvidenceBlock reference={reference} onOpen={onOpen} />
+    {onOpen ? <EvidenceBlock reference={reference} onOpen={() => onOpen(reference, evidence)} />
       : <span data-block-type="Evidence" className="inline-flex items-center gap-1.5 px-1 text-caption text-muted-foreground">{ic(EVIDENCE_ICON[reference.kind], 14)}{reference.kind === 'command' ? `${reference.label} · exit ${reference.exitCode}` : reference.label}</span>}
   </li>)}</ul>;
 }
@@ -179,20 +180,28 @@ export function GuideSection({ section, index, map, open, onMapNow, onToggle, on
   const number = index + 1;
   const read = workspace?.readIds.has(section.id) ?? false;
   const ranges = section.exhibits.reduce((sum, exhibit) => sum + (exhibit.ranges?.length ?? 0), 0);
-  const paths = new Set(section.exhibits.map((exhibit) => exhibit.path));
-  const threads = workspace?.review.threads.filter((thread) => thread.anchor.kind === 'line' && paths.has(thread.anchor.path)).length ?? 0;
   const entity = `section:${section.id}`;
   const notes = useContext(DocumentComments)?.notes;
   const commented = (notes ?? []).flatMap((note) => { const ref = anchorEntity(note.anchor); return ref !== null && entitySection(ref, [section]) !== undefined ? [ref] : []; });
-  const comments = commented.length;
+  // The comments on its files, read while it is open.
+  const layer = useContext(CommentLayer);
+  const showFile = workspace ? layer?.showFile : undefined;
+  const paths = section.exhibits.map((exhibit) => exhibit.path);
+  useEffect(() => {
+    if (!open || !showFile) return;
+    const stops = paths.map((path) => showFile('repo', path));
+    return () => { for (const stop of stops) stop(); };
+  }, [open, showFile, paths.join('\n')]);
+  const onFiles = workspace ? paths.reduce((sum, path) => sum + placedNotes(layer, 'repo', path).length, 0) : 0;
+  const comments = commented.length + onFiles;
   const kind = SECTION_KIND[section.kind];
   const change = comparison?.changes.get(section.id) ?? null;
   const since = comparison?.onLoadSinceDiff && change === 'changed' ? { revision: comparison.since, onLoad: comparison.onLoadSinceDiff } : null;
-  // Keep raw file diffs collapsed by default (unless a review thread or a comment is on one) so visual diagrams
+  // Keep raw file diffs collapsed by default (unless a comment is on one) so visual diagrams
   // (`CallDiff`, `StateFlow`, `MediaCompare`, etc.) stay primary and async IntersectionObserver diff loads
   // never unexpectedly expand and hijack scroll position while reading inside Main Chat.
   const [diffsToggled, setDiffsToggled] = useState<boolean | null>(null);
-  const diffsOpen = diffsToggled ?? (threads > 0 || commented.some((ref) => ref.startsWith('exhibit:')));
+  const diffsOpen = diffsToggled ?? (onFiles > 0 || commented.some((ref) => ref.startsWith('exhibit:')));
   return <section data-section={section.id} data-block-type="GuideSection" data-map-now={onMapNow || undefined} className="scroll-mt-2 pt-4">
     <CommentEntity entity={entity} label={`section ${number}`} quote={entityQuote(section.title, section.summary ?? section.explanation)}>
     <div className={`flex items-start gap-3 border-t border-border pt-5 ${MEASURE}`}>
@@ -205,7 +214,6 @@ export function GuideSection({ section, index, map, open, onMapNow, onToggle, on
             {comparison && change ? <SectionChangeBadge change={change} since={comparison.since} /> : null}
             <span className="tabular-nums">· {section.exhibits.length} file{section.exhibits.length === 1 ? '' : 's'}</span>
             {ranges ? <span className="tabular-nums">· {ranges} range{ranges === 1 ? '' : 's'}</span> : null}
-            {threads ? <span className="flex items-center gap-1 tabular-nums">· <MessageSquare01 width={12} height={12} />{threads} thread{threads === 1 ? '' : 's'}</span> : null}
             {comments ? <span data-section-comments={comments} className="flex items-center gap-1 tabular-nums">· <Annotation width={12} height={12} />{comments} comment{comments === 1 ? '' : 's'}</span> : null}
             {onMapNow ? <span style={{ color: badgeColors.blue }}>· on the map now</span> : null}
           </span>
@@ -244,10 +252,11 @@ export function GuideSection({ section, index, map, open, onMapNow, onToggle, on
           <ReadersGuide section={section} number={number} />
           {section.exhibits.map((exhibit) => {
             const exhibitEntity = `exhibit:${section.id}:${exhibit.path}`;
+            // Its passages are the Guide's; the file and its lines take the file's own comments (ExhibitDiff.tsx).
             return <div key={exhibit.path} className="flex flex-col gap-2" data-block-type="Exhibit">
-              <CommentEntity entity={exhibitEntity} label={exhibit.path} quote={entityQuote(exhibit.path, exhibit.note)} className="flex flex-col gap-2">
+              <CommentEntity entity={exhibitEntity} className="flex flex-col gap-2">
                 {exhibit.note && !exhibit.ranges?.length ? <div className={`flex items-start gap-1.5 text-caption text-muted-foreground ${MEASURE}`}><span className="mt-1"><Source by="agent" what="this exhibit's note" /></span><div className="min-w-0 flex-1"><GitSpaceMarkdown>{exhibit.note}</GitSpaceMarkdown></div></div> : null}
-                <ExhibitDiff exhibit={exhibit} entity={exhibitEntity} onLoadDiff={onLoadDiff} review={workspace?.review ?? null} since={since} />
+                <ExhibitDiff exhibit={exhibit} onLoadDiff={onLoadDiff} review={workspace?.review ?? null} since={since} />
               </CommentEntity>
               <EntityThreads entity={exhibitEntity} className={MEASURE} />
             </div>;

@@ -3,9 +3,12 @@ import { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+// The viewer loads these with the first file opened; loaded here, a busy computer doesn't take that from a test's time.
+import './inspector/DocumentPane.js';
+import './inspector/MarkdownFileDocument.js';
 import { GitSpaceMarkdown } from './GitSpaceMarkdown.js';
 import { ResourceNavigation } from './ResourceNavigation.js';
-import type { ResourceRequest } from './ResourceNavigation.js';
+import type { ViewRequest } from './viewer/live-view.js';
 import { BlockReferences } from './blocks/references.js';
 import { Inspector } from './inspector/Inspector.js';
 import type { DriveFileView } from './inspector/DriveSurface.js';
@@ -38,7 +41,7 @@ afterEach(async () => {
 });
 
 function Harness({ read, driveFiles }: { read: (uri: string) => Promise<InspectorArtifactContent>; driveFiles?: readonly DriveFileView[] }) {
-  const [request, setRequest] = useState<ResourceRequest>();
+  const [request, setRequest] = useState<ViewRequest>();
   const unavailable = async (): Promise<never> => { throw new Error('Unexpected unrelated action'); };
   return <Toasts><ResourceNavigation.Provider value={setRequest}>
     <GitSpaceMarkdown>{'[Plan](drive://workspace/PLAN.md) [Output](drive://output.txt) [Missing](drive://workspace/missing.txt) [Unsafe](javascript:alert(1))'}</GitSpaceMarkdown>
@@ -60,7 +63,7 @@ function Harness({ read, driveFiles }: { read: (uri: string) => Promise<Inspecto
 async function clickLink(label: string) {
   const link = [...container.querySelectorAll('a')].find((node) => node.textContent === label);
   expect(link).toBeDefined();
-  await act(async () => { link!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })); });
+  await act(async () => { link!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })); await vi.dynamicImportSettled(); });
 }
 
 describe('Markdown resource navigation', () => {
@@ -81,7 +84,7 @@ describe('Markdown resource navigation', () => {
       readResource: async function* ({ sessionId, url }: { sessionId: string | null; url: string }) {
         if (sessionId !== 'session-a') throw new Error('Wrong originating session');
         const text = 'Published tool output';
-        yield { status: 'ok' as const, value: { type: 'metadata' as const, url, text: true, mediaType: 'text/plain', size: text.length } };
+        yield { status: 'ok' as const, value: { type: 'metadata' as const, url, text: true, mediaType: 'text/markdown', size: text.length } };
         yield { status: 'ok' as const, value: { type: 'chunk' as const, base64: btoa(text) } };
       },
     };
@@ -99,10 +102,10 @@ describe('Markdown resource navigation', () => {
   it('does not let a stale resource response replace the latest selection', async () => {
     const pending = Promise.withResolvers<InspectorArtifactContent>();
     const dispose = vi.fn();
-    await act(async () => root.render(<Harness read={(uri) => uri.endsWith('PLAN.md') ? pending.promise : Promise.resolve({ url: uri, source: 'Latest output', mediaType: 'text/plain', previewUrl: '' })} />));
+    await act(async () => root.render(<Harness read={(uri) => uri.endsWith('PLAN.md') ? pending.promise : Promise.resolve({ url: uri, source: 'Latest output', mediaType: 'text/markdown', previewUrl: '' })} />));
     await clickLink('Plan');
     await clickLink('Output');
-    await act(async () => pending.resolve({ url: 'drive://workspace/PLAN.md', source: 'Stale plan', mediaType: 'text/plain', previewUrl: '', dispose }));
+    await act(async () => pending.resolve({ url: 'drive://workspace/PLAN.md', source: 'Stale plan', mediaType: 'text/markdown', previewUrl: '', dispose }));
     expect(dispose).toHaveBeenCalledOnce();
     const inspector = container.querySelector('[aria-label="Workspace Inspector"]');
     expect(inspector?.textContent).toContain('Latest output');
@@ -156,7 +159,7 @@ describe('Markdown resource navigation', () => {
     };
     await act(async () => root.render(
       <BlockReferences.Provider value={targets}>
-        <ResourceNavigation.Provider value={(req) => opened.push(req.uri)}>
+        <ResourceNavigation.Provider value={(req) => { if ('uri' in req) opened.push(req.uri); }}>
           <GitSpaceMarkdown>{'See [PR #784](workspace://ws-784), [project agent](workspace://project), [Other](workspace://proj-b/ws-2), and bare workspace://ws-784.'}</GitSpaceMarkdown>
         </ResourceNavigation.Provider>
       </BlockReferences.Provider>,

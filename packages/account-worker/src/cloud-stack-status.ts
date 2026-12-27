@@ -25,20 +25,30 @@ type HistoryReader = Pick<ArtifactsCodeStore, 'log' | 'readCommit'>;
  * commit read from any repository holding it is the same commit. */
 class CommitHistory {
   private readonly commits = new Map<string, Commit>();
+  private readonly reading = new Map<string, Promise<Commit | null>>();
   constructor(private readonly code: HistoryReader) {}
 
-  async read(hash: string, repositories: readonly string[]): Promise<Commit | null> {
+  read(hash: string, repositories: readonly string[]): Promise<Commit | null> {
+    const known = this.commits.get(hash);
+    if (known) return Promise.resolve(known);
+    let read = this.reading.get(hash);
+    if (!read) {
+      read = this.load(hash, repositories);
+      this.reading.set(hash, read);
+    }
+    return read;
+  }
+
+  private async load(hash: string, repositories: readonly string[]): Promise<Commit | null> {
     for (const repository of repositories) {
-      if (this.commits.has(hash)) break;
       // log on an absent explicit ref can throw; a missing ancestor is not a missing tip.
       const root = await this.code.readCommit(repository, hash);
       if (!root) continue;
       this.commits.set(hash, root);
-      for (const commit of await this.code.log(repository, hash, HISTORY_PAGE)) {
-        this.commits.set(commit.hash, commit);
-      }
+      for (const commit of await this.code.log(repository, hash, HISTORY_PAGE)) this.commits.set(commit.hash, commit);
+      return root;
     }
-    return this.commits.get(hash) ?? null;
+    return null;
   }
 }
 
@@ -86,12 +96,18 @@ export async function walkCloudHistory(code: HistoryReader, lefts: readonly Tip[
     queued.add(hash);
     if (!(next & STALE)) active++;
   };
+  await Promise.all([...lefts, ...rights].map(tip => history.read(tip.head, repositories)));
   for (const left of lefts) await reach(left.head, LEFT, true);
   for (const right of rights) await reach(right.head, RIGHT, true);
+  let oldest = Infinity, apart = false;
   for (let examined = 0; active > 0; examined++) {
+    // The left history is read to its root and the right one is well past it: they share nothing, however long the right
+    // one goes on.
+    if (!bases.length && (queue[0]?.committedAt ?? 0) < oldest - COMMIT_DATE_SLACK_SECONDS && ![...missing, ...queued].some(hash => (flags.get(hash) ?? 0) & LEFT)) { apart = true; break; }
     if (examined >= STACK_WALK_LIMIT) throw new StackHistoryUnavailable(`Stack history exceeds ${STACK_WALK_LIMIT} commits`);
     const commit = queue.shift();
     if (!commit) break;
+    if ((flags.get(commit.hash) ?? 0) & LEFT) oldest = Math.min(oldest, commit.committedAt);
     queued.delete(commit.hash);
     let flag = flags.get(commit.hash) ?? 0;
     if (!(flag & STALE)) {
@@ -102,11 +118,19 @@ export async function walkCloudHistory(code: HistoryReader, lefts: readonly Tip[
         flags.set(commit.hash, flag);
       }
     }
+    // Parents are read together: one after the other, a merged history costs a round trip for every commit.
+    await Promise.all(commit.parents.map(parent => history.read(parent, repositories)));
     for (const parent of commit.parents) await reach(parent, flag);
   }
-  const complete = [...missing].every(hash => (flags.get(hash) ?? 0) & STALE);
+  const open = [...missing].filter(hash => !((flags.get(hash) ?? 0) & STALE)), complete = !open.length;
   const only = (side: number) => complete ? [...flags].filter(([hash, flag]) => !missing.has(hash) && (flag & (LEFT | RIGHT)) === side).length : null;
-  return { complete, bases, leftAhead: only(LEFT), rightAhead: only(RIGHT) };
+  return {
+    complete, bases, leftAhead: only(LEFT), rightAhead: apart ? null : only(RIGHT),
+    /** Ancestors of the left tips that no repository holds and no common commit makes irrelevant. */
+    missing: open.filter(hash => (flags.get(hash) ?? 0) & LEFT),
+    /** The left tips' whole history was read, and `hash` is in it. */
+    holds: (hash: string) => !missing.has(hash) && Boolean((flags.get(hash) ?? 0) & LEFT),
+  };
 }
 
 /** First-parent commits read per page, and at most, when looking for one tip on the other's first-parent chain. */
@@ -258,11 +282,16 @@ export function committedTips(projectId: string, workspace: Pick<CloudWorkspaceD
   return tips;
 }
 
+/** Why commits can't be compared whose history the cloud lacks, and what brings it back: the computer that holds them
+ * sends them (`runtime.history.missing`). Where it can't, a workspace made from the pushed branch has them, and so has
+ * the project's copy then, which the older workspace is read from too. */
+export const EARLIER_COMMITS_ELSEWHERE = 'earlier commits of this branch haven’t reached GitSpace. The computer they were made on sends them by itself once it’s online. If this stays, push the branch and start a new workspace from it.';
+
 /** Compares a stacked workspace (`child`) with its parent and the parent with the base, from the stored comparison
  * `previous` (whose `builtOn` the rewrite check starts from). */
 async function compareStack(code: HistoryReader, child: Tip, parentTip: Tip, base: Tip | null, parent: Pick<CloudWorkspaceDefinition, 'id' | 'branch' | 'sourceCommit'>, baseBranch: string, previous: StackComparison | null): Promise<StackComparison> {
   const stack = await compareCloudHistory(code, parentTip, child);
-  if (!stack.complete) throw new StackHistoryUnavailable('Stack comparison is unavailable because cloud history is shallow or incomplete');
+  if (!stack.complete) throw new StackHistoryUnavailable(`How this workspace differs from the one it builds on can’t be shown yet: ${EARLIER_COMMITS_ELSEWHERE}`);
   let merged: StackStatus['parentMerged'] = 'not-merged';
   if (parentMerges(parent, parentTip.head, baseBranch)) {
     if (!base) merged = 'unknown';

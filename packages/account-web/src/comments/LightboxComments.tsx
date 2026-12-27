@@ -8,7 +8,8 @@ import { commentExcerpt } from '@gitspace/protocol-runtime/comments';
 import { Badge, Button, useShape } from '@gitspace/ui';
 import { Annotation, ChevronDown } from '@untitledui/icons';
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
-import { CommentBlock, CommentEditorHost, CommentScope, SelectionComments, useCommentsAt } from './CommentLayer.js';
+import { Writing, type UnfinishedComment } from '../written-words.js';
+import { CommentBlock, CommentEditorHost, CommentScope, documentOf, SelectionComments, useCommentsAt } from './CommentLayer.js';
 import { CommentCards } from './CommentMargin.js';
 import { CommentLayer } from './context.js';
 
@@ -31,6 +32,9 @@ export function LightboxComments({ children }: { children: ReactNode }) {
   // A video reports its moment several times a second: only a new second (or frame) is a new place.
   const report = useCallback((next: LightboxPlace | null): void => setPlace((current) => current?.label === next?.label ? current : next), []);
   const [host, setHost] = useState<HTMLElement | null>(null);
+  const written = useContext(Writing);
+  const [kept] = useState(() => `comment:${crypto.randomUUID()}`);
+  useEffect(() => written.onPage(kept), [written, kept]);
   const [draft, setDraft] = useState('');
   const [state, setState] = useState<{ saving: boolean; error: string | null }>({ saving: false, error: null });
   // A comment being written stays on the frame or moment showing when it was started, though playback moves on.
@@ -46,12 +50,25 @@ export function LightboxComments({ children }: { children: ReactNode }) {
   if (!layer || !scope || !block || block.asks) return <>{children}</>;
   const at = draft ? pinned : place;
   const label = at ? at.label : block.kind;
+  /** What a comment at `there` is on, and what it quotes. */
+  const placeOf = (there: LightboxPlace | null) => ({
+    target: there ? { ...there.at, block: block.key } : { kind: 'block' as const, id: block.key },
+    quote: there ? `${there.label}${there.quote ? ` · ${there.quote}` : ''}` : block.title ? `${block.kind}: ${block.title}` : block.kind,
+  });
+  // Its words are kept over a reload, and past the lightbox, as any comment's (UnfinishedComments.tsx).
+  const write = (words: string): void => {
+    const there = draft ? pinned : place;
+    if (!draft && words) setPinned(place);
+    setDraft(words);
+    const document = documentOf(layer, scope);
+    if (document) written.write(kept, words ? JSON.stringify({ document, ...placeOf(there), words } satisfies UnfinishedComment) : null);
+  };
   const add = (): void => {
     if (!draft.trim() || state.saving) return;
     setState({ saving: true, error: null });
-    const quote = at?.quote ?? (block.title ? `${block.kind}: ${block.title}` : block.kind);
-    layer.stage(scope, at ? { ...at.at, block: block.key } : { kind: 'block', id: block.key }, at ? `${at.label}${at.quote ? ` · ${at.quote}` : ''}` : quote, draft.trim()).then(() => {
-      setDraft('');
+    const { target, quote } = placeOf(at);
+    layer.stage(scope, target, quote, draft.trim()).then(() => {
+      write('');
       setPinned(null);
       setState({ saving: false, error: null });
     }, (failure: unknown) => setState({ saving: false, error: failure instanceof Error ? failure.message : String(failure) }));
@@ -64,7 +81,7 @@ export function LightboxComments({ children }: { children: ReactNode }) {
       <span className="text-caption text-muted-foreground">{at ? (at.at.kind === 'frame' ? 'On' : 'At') : 'On this'} <span className="font-medium text-foreground">{label}</span></span>
       {at?.quote ? <blockquote className="border-l-2 border-border pl-2 text-caption italic text-muted-foreground">{commentExcerpt(at.quote, 120)}</blockquote> : null}
       {/* FLUID-GAP: multi-line textarea — the registry has no textarea field. */}
-      <textarea aria-label={`Comment on ${label}`} placeholder="Your comment" rows={3} value={draft} onChange={(event) => { const value = event.currentTarget.value; if (!draft && value) setPinned(place); setDraft(value); }}
+      <textarea aria-label={`Comment on ${label}`} placeholder="Your comment" rows={3} value={draft} onChange={(event) => write(event.currentTarget.value)}
         onKeyDown={(event) => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) add(); }}
         className={`${shape.input} w-full resize-y border border-border bg-surface-2 px-2.5 py-1.5 text-body text-foreground`} />
       {state.error ? <p role="alert" className="text-caption text-destructive">{state.error}</p> : null}

@@ -1,16 +1,14 @@
 // The conversation's plan, from the runtime's session-control view: its steps with their status, where the agent's
 // todo list is (on a step, or on a detour of its own), and per step its code, requirements and detail. A step is
-// anchored `step:<id>` in the Goal's document: comments on it go to the agent with the person's next message. Review
-// threads written on steps before comments replaced them show read-only.
+// anchored `step:<id>` in the Goal's document: comments on it go to the agent with the person's next message.
 import { Badge, useShape } from '@gitspace/ui';
-import type { GoalRequirement, ReviewThreadView } from '@gitspace/protocol';
+import type { GoalRequirement } from '@gitspace/protocol';
 import type { SessionControlView } from '@gitspace/protocol-runtime/session-controls';
-import { Check, ChevronRight, MessageSquare01 } from '@untitledui/icons';
+import { Check, ChevronRight } from '@untitledui/icons';
 import { useState, type ReactElement } from 'react';
 import { CommentEntity, EntityThreads } from '../comments/CommentLayer.js';
 import { entityQuote } from '../comments/document-notes.js';
 import { GitSpaceMarkdown } from '../GitSpaceMarkdown.js';
-import { StepThreads } from '../inspector/ReviewThreads.js';
 
 type Plan = NonNullable<SessionControlView['plan']>;
 
@@ -25,11 +23,7 @@ function todoPosition(todos: SessionControlView['todos']): { stepId: string } | 
 
 const STATUS_LABEL: Record<Plan['steps'][number]['status'], string | null> = { completed: 'Done', active: 'In progress', pending: null };
 
-export function PlanSection({ plan, todos, requirements, threads }: {
-  plan: Plan | null; todos: SessionControlView['todos']; requirements: readonly GoalRequirement[];
-  /** Review threads written on plan steps before comments replaced them. */
-  threads: readonly ReviewThreadView[];
-}): ReactElement {
+export function PlanSection({ plan, todos, requirements }: { plan: Plan | null; todos: SessionControlView['todos']; requirements: readonly GoalRequirement[] }): ReactElement {
   const shape = useShape();
   const [open, setOpen] = useState<string | null>(null);
   if (!plan || !plan.steps.length) return <p className="text-body text-muted-foreground">No plan yet. The agent proposes one with its steps; you approve it on its card in the conversation.</p>;
@@ -50,7 +44,6 @@ export function PlanSection({ plan, todos, requirements, threads }: {
     <ol className="flex flex-col">
       {plan.steps.map((step, index) => {
         const expanded = open === step.id;
-        const stepThreads = threads.filter(thread => thread.anchor.kind === 'plan-step' && thread.anchor.stepId === step.id);
         const linked = step.requirementIds.flatMap(id => requirements.filter(requirement => requirement.id === id));
         const label = STATUS_LABEL[step.status];
         const entity = `step:${step.id}`;
@@ -64,14 +57,12 @@ export function PlanSection({ plan, todos, requirements, threads }: {
                 <span className={`text-body ${step.status === 'completed' ? 'text-muted-foreground' : 'text-foreground'}`}>{step.title}</span>
                 {label || index === onStep ? <span className="flex flex-wrap items-center gap-1.5 text-caption text-muted-foreground">{label}{label && index === onStep ? ' · ' : null}{index === onStep ? <span className="text-foreground">todo list is here</span> : null}</span> : null}
               </span>
-              {stepThreads.length ? <span className="flex items-center gap-1 text-caption tabular-nums text-muted-foreground" aria-label={`${stepThreads.length} earlier comment${stepThreads.length === 1 ? '' : 's'}`}><MessageSquare01 width={12} height={12} />{stepThreads.length}</span> : null}
               <ChevronRight width={14} height={14} className={`mt-1 shrink-0 text-muted-foreground transition-transform ${expanded ? 'rotate-90' : ''}`} />
             </button>
             {expanded ? <div className="flex flex-col gap-3 pb-4 pl-11 pr-3">
               {step.where.length ? <ul className="flex flex-col gap-0.5" aria-label="Where">{step.where.map((where, child) => <li key={where} className="flex gap-2 text-caption"><span className="tabular-nums text-muted-foreground">{index + 1}.{child + 1}</span><code className="font-mono text-[11px] text-muted-foreground [overflow-wrap:anywhere]">{where}</code></li>)}</ul> : null}
               {linked.length ? <span className="flex flex-wrap items-center gap-1 text-caption text-muted-foreground">Requirements {linked.map(requirement => <Badge key={requirement.id} size="compact" color="gray">{requirement.title}</Badge>)}</span> : null}
               {step.detail.trim() ? <GitSpaceMarkdown className="text-body">{step.detail}</GitSpaceMarkdown> : null}
-              <StepThreads threads={stepThreads} />
             </div> : null}
           </CommentEntity>
           <EntityThreads entity={entity} className="px-3 pb-2 pl-11" />

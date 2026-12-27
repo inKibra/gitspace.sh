@@ -6,6 +6,7 @@ export * from './cloud-files.js';
 export * from './workspace-state.js';
 export * from './cloud-search-index.js';
 export * from './tool-results.js';
+export { SaveTimes, type SaveClock, type SaveSpeed, type SaveTime } from './save-times.js';
 export { GitDiscoveryError, gitAuthorizationHeaders, readAdvertisedRefs, type GitHttpAuth } from './artifacts-snapshot.js';
 export { snapshotEntries, readSnapshotText, resolveSnapshotConflictText } from './artifacts-merge.js';
 export { readConflict, unsettledConflict } from './conflicts.js';

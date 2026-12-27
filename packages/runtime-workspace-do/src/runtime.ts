@@ -13,7 +13,7 @@ import { DurableObjectSqliteDatabase } from './sqlite.js';
 import { AttachmentStore, isAttachmentOnline, isAttachmentReady, type AttachmentServices } from './attachments.js';
 import { applyInferenceThinking, createSessionControls, SessionControlsDoc, type SessionControlServices } from '@gitspace/runtime-core/session-controls';
 import type { PendingAskAnswer, RuntimeSessionCommand, RuntimeSessionResult } from '@gitspace/protocol-runtime/session-controls';
-import { RuntimeSnapshotCommitInputSchema, type RuntimeBrowsersDocument, type RuntimeProcessExitedInput, type RuntimeSecureInputAnswer, type RuntimeSnapshotCommitInput, type RuntimeSnapshotCommitResult } from '@gitspace/protocol-runtime';
+import { filesLeftOnMachines, filesLeftText, RuntimeSnapshotCommitInputSchema, type RuntimeBrowsersDocument, type RuntimeProcessExitedInput, type RuntimeSecureInputAnswer, type RuntimeSnapshotCommitInput, type RuntimeSnapshotCommitResult } from '@gitspace/protocol-runtime';
 import { createAutomationRequests, PlanDoc, UNANSWERED_INPUT, type RuntimeAutomationInput, type RuntimeRequestStatus } from '@gitspace/runtime-core';
 import type { JsonValue } from '@earendil-works/chord/json';
 import { createSessionHistory } from './session-history.js';
@@ -25,12 +25,13 @@ import { createConflictNotices } from './conflicts.js';
 import { CodeSearchIndex, type CodeSearchSource } from './cloud-search-index.js';
 import { HistorySearchIndex } from './history-search-index.js';
 import { artifactsWorkspaceRepository, type ArtifactsCodeStore } from './artifacts.js';
-import { cutForAgent, type GitLfsConfirmedObject, type GitLfsStore, type TextSource, type WorkspaceReport, type WorkspaceStatusSummary } from '@gitspace/protocol-workspace';
+import { cutForAgent, type GitLfsConfirmedObject, type GitLfsStore, type TextSource, type WaitingAutomation, type WorkspaceReport, type WorkspaceStatusSummary } from '@gitspace/protocol-workspace';
 import type { HistorySearchRequest, HistoryWorkspaceHits, RuntimeTranscriptRange } from '@gitspace/runtime-core/history';
 import type { WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import { readAgentDefinitionFiles, type AgentDefinitionFile } from './agent-definition-files.js';
 import { transcriptResponse, type RuntimeTranscriptFormat, type TranscriptImageUrl } from './transcript.js';
 import { createRunningMarks, megabytes, messageCharacters, type RunningMarks, type RunningStep } from './running-marks.js';
+import { SaveTimes, type SaveSpeed, type SaveSteps } from './save-times.js';
 import { createRequestLoad, estimateMemory } from './memory-estimate.js';
 import { createStorageReads, type StorageReads } from './storage-reads.js';
 import { measureEntries, measureTables, openWakeRecord, type WakeRecord } from './wake-record.js';
@@ -41,7 +42,7 @@ import { agentActivity, agentCounts, conversationStatus, workspacePlanStep, work
 import { createToolResultStore, type WorkspaceToolResults } from './tool-results.js';
 import { createMessageDecisions, type SentDecisions } from './message-decisions.js';
 export type { SentDecisions } from './message-decisions.js';
-export type WorkspaceRuntimeOptions = Omit<RuntimeHarnessOptions, 'storage' | 'unfinished' | 'tools' | 'contextRead'> & { /** The runtime keeps long tool output in its own storage. */ tools: Omit<RuntimeHarnessOptions['tools'], 'results'>; lfs: GitLfsStore; retainLfs(checkpoint: RuntimeSnapshotCommitInput['checkpoint'], publicationId?: string): Promise<void>; code: Pick<ArtifactsCodeStore, 'readFile' | 'writeSnapshot' | 'mergeSnapshot' | 'listSnapshotPaths' | 'changedSnapshotPaths'> & Partial<Pick<ArtifactsCodeStore, 'readCommit'>> & CodeSearchSource; initialCheckpoint?: (repo: WorkspaceRepository) => Promise<RuntimeSnapshotCommitInput['checkpoint'] | null>; /** Markdown for a document file (PDF, Office), or null for any other file. */ documentMarkdown?: (name: string, bytes: Uint8Array<ArrayBuffer>) => Promise<string | null>; /** Reads a `drive://` artifact as UTF-8 text (or null when non-text/missing), for declarative context selection. */ readDrive?: DriveTextReader; /** The workspace's repositories, read at each use; without it the workspace is its one repository at `.`. */ repositories?: () => readonly WorkspaceRepository[]; browser?: RuntimeBrowserService; storage: DurableObjectStorage; identity: Pick<RuntimeSnapshot, 'projectId' | 'workspaceId'>; attachments: AttachmentServices; session: Pick<SessionControlServices, 'catalog' | 'reload' | 'payer'>; /** The workspace's Chrome groups, read from stored rows for `gitspace.browsers` (docs/APERTURE-DESIGN.md §4.2). */ browsers?: () => Promise<RuntimeBrowsersDocument>; waitUntil(promise: Promise<unknown>): void; schedule(timestamp: number): Promise<void>; /** True while the host still owes a status delivery to the account index, so rebuilds with no snapshot diff still flush it. */ statusOwed?(): boolean; /** Called synchronously with each changed snapshot and its status summary right after the storage write that publishes it; `reply`: the main conversation's latest assistant text, whole (the report holds its first 280 characters), null before one. */ published?(snapshot: RuntimeSnapshot, report: WorkspaceReport, reply: string | null): void ; /** The canonical snapshot changed; these attached machines do not hold it yet. */ snapshotChanged?(machineIds: string[]): void; /** A main-conversation input submitted with a request id started its turn (called at once, before the publication that shows it) or that turn ended (called once its reply is read). */ turnChanged?(requestId: string, turn: RuntimeTurn): void; /** A person's prompt (a call carrying their device) is about to enter a conversation. */ personPrompted?(): void; /** A person (`deviceId`) approved or rejected a conversation's proposed plan; called once the answer is stored. */ recordDecision?(decision: PlanDecision & { deviceId: string }): Promise<void>; /** The decisions a person's prompt carried, once the prompt is placed in its conversation; called again (on the next submission change or wake) until it resolves, so it must accept the same message twice. */ recordMessageDecisions?(sent: SentDecisions): Promise<void>; /** A browser-loadable URL for a stored image a transcript row names. */ imageUrl?: TranscriptImageUrl; /** What the host keeps in memory for this runtime, by holder name, for the memory estimate line. */ memoryHolders?(): Promise<Record<string, unknown>>; /** The release this code is, recorded at each open so the next one can tell a code update from a restart. */ version?: string };
+export type WorkspaceRuntimeOptions = Omit<RuntimeHarnessOptions, 'storage' | 'unfinished' | 'tools' | 'contextRead'> & { /** The runtime keeps long tool output in its own storage. */ tools: Omit<RuntimeHarnessOptions['tools'], 'results'>; lfs: GitLfsStore; retainLfs(checkpoint: RuntimeSnapshotCommitInput['checkpoint'], publicationId?: string): Promise<void>; code: Pick<ArtifactsCodeStore, 'readFile' | 'writeSnapshot' | 'mergeSnapshot' | 'listSnapshotPaths' | 'changedSnapshotPaths'> & Partial<Pick<ArtifactsCodeStore, 'readCommit'>> & CodeSearchSource; initialCheckpoint?: (repo: WorkspaceRepository) => Promise<RuntimeSnapshotCommitInput['checkpoint'] | null>; /** Markdown for a document file (PDF, Office), or null for any other file. */ documentMarkdown?: (name: string, bytes: Uint8Array<ArrayBuffer>) => Promise<string | null>; /** Reads a `drive://` artifact as UTF-8 text (or null when non-text/missing), for declarative context selection. */ readDrive?: DriveTextReader; /** The workspace's repositories, read at each use; without it the workspace is its one repository at `.`. */ repositories?: () => readonly WorkspaceRepository[]; browser?: RuntimeBrowserService; storage: DurableObjectStorage; identity: Pick<RuntimeSnapshot, 'projectId' | 'workspaceId'>; attachments: AttachmentServices; session: Pick<SessionControlServices, 'catalog' | 'reload' | 'payer'>; /** The workspace's Chrome groups, read from stored rows for `gitspace.browsers` (docs/APERTURE-DESIGN.md §4.2). */ browsers?: () => Promise<RuntimeBrowsersDocument>; waitUntil(promise: Promise<unknown>): void; schedule(timestamp: number): Promise<void>; /** True while the host still owes a status delivery to the account index, so rebuilds with no snapshot diff still flush it. */ statusOwed?(): boolean; /** Called synchronously with each changed snapshot and its status summary right after the storage write that publishes it; `reply`: the main conversation's latest assistant text, whole (the report holds its first 280 characters), null before one. */ published?(snapshot: RuntimeSnapshot, report: WorkspaceReport, reply: string | null): void ; /** The automation whose message an input with this request id is, null for any other. */ automationOf?(requestId: string): WaitingAutomation | null; /** The canonical snapshot changed; these attached machines do not hold it yet. */ snapshotChanged?(machineIds: string[]): void; /** How long the newest saves took: when they turn slow or quick again, and now and then between. */ savesTold?(speed: SaveSpeed): void; /** The host's own work for this workspace under way now, by name. */ background?(): string[]; /** A main-conversation input submitted with a request id started its turn (called at once, before the publication that shows it) or that turn ended (called once its reply is read). */ turnChanged?(requestId: string, turn: RuntimeTurn): void; /** A person's prompt (a call carrying their device) is about to enter a conversation. */ personPrompted?(): void; /** A person (`deviceId`) approved or rejected a conversation's proposed plan; called once the answer is stored. */ recordDecision?(decision: PlanDecision & { deviceId: string }): Promise<void>; /** The decisions a person's prompt carried, once the prompt is placed in its conversation; called again (on the next submission change or wake) until it resolves, so it must accept the same message twice. */ recordMessageDecisions?(sent: SentDecisions): Promise<void>; /** A browser-loadable URL for a stored image a transcript row names. */ imageUrl?: TranscriptImageUrl; /** What the host keeps in memory for this runtime, by holder name, for the memory estimate line. */ memoryHolders?(): Promise<Record<string, unknown>>; /** The release this code is, recorded at each open so the next one can tell a code update from a restart. */ version?: string };
 /** The main conversation's turn for an input submitted with a request id; `withdrawn`: the input was taken back before
  * it ran (a person's cancel); `asked`: its reply ends asking the person (a required block ask), and `text` is the
  * question. */
@@ -80,6 +81,8 @@ export type WorkspaceRuntime = {
   harness: Harness;
   attachments: AttachmentStore;
   cloudFiles: CloudFileStore;
+  /** How long the workspace's last saves took, step by step. */
+  saves: SaveTimes;
   /** Indexed search of the canonical snapshot; needs no machine. */
   codeSearch: CodeSearchIndex;
   /** Tool outputs longer than the transcript keeps, read as `result://` paths. */
@@ -106,7 +109,8 @@ export type WorkspaceRuntime = {
   asks(conversationId: string | undefined): Promise<boolean>;
   /** The one status summary of this workspace. */
   status(): Promise<RuntimeWorkspaceStatus>;
-  cacheReady(attachmentId: string, generation: number): Promise<void>;
+  /** `labelOf`: a machine's name as people know it. */
+  cacheReady(attachmentId: string, generation: number, labelOf: (machineId: string) => Promise<string>): Promise<void>;
   /** A machine's report that one of the workspace's processes exited; its watch delivers the notice. */
   processExited(daemon: RuntimeProcessExitedInput['daemon']): Promise<void>;
   /** A machine of this workspace reconnected: each process watch checks its machine again, as a machine that restarted
@@ -161,7 +165,8 @@ export type WorkspaceRuntime = {
   /** A human request run once per request id as a tool call of the main conversation: MCP discovery, a sync action,
    * or an environment run dispatched to the cache machine its arguments name. */
   manage(input: { tool: ManagementTool; requestId: string; args: JsonValue }): Promise<RuntimeToolResult>;
-  snapshotCommit(input: RuntimeSnapshotCommitInput): Promise<RuntimeSnapshotCommitResult>;
+  /** `save` times the commit's steps. */
+  snapshotCommit(input: RuntimeSnapshotCommitInput, save?: SaveSteps): Promise<RuntimeSnapshotCommitResult>;
   lfsRoots(): RuntimeSnapshotCommitInput['checkpoint'][];
   reconcileLfsSources(objects: readonly GitLfsConfirmedObject[]): Promise<void>;
   /** An automation run's instruction to the main conversation, submitted once per request id; its turn reports through `turnChanged`. */
@@ -320,7 +325,12 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
       options.waitUntil(notice(text).catch(reporting('notice')));
     },
   });
-  const cloudFiles = new CloudFileStore(options.storage, attachments, code, options.identity.workspaceId, codeChanged, options.lfs, (checkpoint, publicationId) => retention.run(() => options.retainLfs(checkpoint, publicationId)), options.initialCheckpoint, options.documentMarkdown, options.repositories);
+  const saves = new SaveTimes({
+    sql: options.storage.sql, report: speed => { options.savesTold?.(speed); },
+    // A save's own step is among the marks too.
+    others: () => [...marks.running().filter(step => step !== 'sync merge' && step !== 'cloud write'), ...options.background?.() ?? []],
+  });
+  const cloudFiles = new CloudFileStore(options.storage, attachments, code, options.identity.workspaceId, codeChanged, options.lfs, (checkpoint, publicationId) => retention.run(() => options.retainLfs(checkpoint, publicationId)), options.initialCheckpoint, options.documentMarkdown, options.repositories, saves);
   // The index is the first repository's: search results carry its mount and name the repositories it doesn't cover.
   const codeSearch = new CodeSearchIndex({
     storage: options.storage, source: options.code, repository: artifactsWorkspaceRepository(options.identity.workspaceId), repoKey: '', repositories: cloudFiles.repositories,
@@ -586,6 +596,7 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
         sync: { lastSyncAt: item.cache?.lastSyncAt ?? null, unsent: item.cache?.unsent ?? null, unapplied: code !== null && materialized !== null && materialized !== code.worktreeCommit, problem: item.cache?.syncProblem ?? item.failure?.message ?? null, outOfStep: attachmentOutOfStep(item), conflicts },
         kept: item.cache?.kept ?? null,
         waiting: item.cache?.waiting ?? null,
+        onlyHere: item.cache?.onlyHere ?? null,
       };
     });
     return { summary: workspaceStatusSummary(agents, { cloud, machines }), cloud, machines };
@@ -643,6 +654,7 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
     const [agent, controls, plan] = await Promise.all([runtime.root.agent(BACKGROUND_CONTEXT), harness.snapshot(SessionControlsDoc, runtime.root.id, BACKGROUND_CONTEXT), harness.snapshot(PlanDoc, runtime.root.id, BACKGROUND_CONTEXT)]);
     const waiting = workspaceWaiting({
       rootId, agents: new Map(views.flatMap((view): [string, string][] => view.id === rootId ? [] : [[view.id, view.title]])), questions: questions?.items ?? [],
+      automationOf: options.automationOf,
       failure: root?.failure ?? null, machines: status.machines, attachments: attachments.list(), conflicts: status.cloud.conflicts,
     });
     const replied = root?.messages.findLast(message => message.role === 'assistant' && message.content.length > 0);
@@ -777,7 +789,7 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
     return value;
   }
   return {
-    harness, attachments, cloudFiles, codeSearch, toolResults,
+    harness, attachments, cloudFiles, codeSearch, toolResults, saves,
     invokeConversationTool,
     async browserConversation(conversationId) {
       const target = await conversation(conversationId);
@@ -825,7 +837,7 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
       if (imported.imported) { publish(); await line; }
       return imported;
     },
-    async snapshotCommit(raw) {
+    async snapshotCommit(raw, save) {
       const input = RuntimeSnapshotCommitInputSchema.parse(raw);
       const authorize = () => {
         const attachment = attachments.list().find(item => item.attachmentId === input.attachmentId && item.generation === input.generation && item.state !== 'detached');
@@ -834,10 +846,10 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
         return attachment;
       };
       const attachment = authorize();
-      const checkpoint = await cloudFiles.commitMachine(input.checkpoint, input.previousWorktreeCommit, attachment.machineId, authorize, input.repoId);
+      const checkpoint = await cloudFiles.commitMachine(input.checkpoint, input.previousWorktreeCommit, attachment.machineId, authorize, input.repoId, save, input.takesLargeFiles);
       await cloudFiles.flushRetention();
       await options.storage.sync();
-      publish(); await line;
+      publish(); await line; save?.mark('publish');
       return { accepted: true, cursor: snapshot.cursor, checkpoint };
     },
     lfsRoots: () => cloudFiles.lfsRoots(),
@@ -952,7 +964,7 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
       await settleSecureInput(runtime.lifecycle, questionId, requestId, answer, starter);
       publish(); await line;
     },
-    async cacheReady(attachmentId, generation) {
+    async cacheReady(attachmentId, generation, labelOf) {
       const attachment = attachments.list().find(item => item.attachmentId === attachmentId && item.generation === generation && item.state === 'ready');
       if (!attachment) return;
       const waiting = options.storage.sql.exec<{ conversation_id: string; label: string }>('SELECT conversation_id,label FROM runtime_attach_notices WHERE attachment_id=? AND generation=?', attachmentId, generation).toArray();
@@ -961,23 +973,27 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
         try { await runtime.lifecycle.deliver({ conversationId: row.conversation_id, requestId: `machine-ready:${attachmentId}:${generation}`, kind: 'machine-ready', text: `Machine ${row.label} is attached and ready. Retry the calls that were waiting for it.` }); }
         catch (error) { options.onReport(error, 'machine ready'); }
       }
-      if (!attachment.lfsRestored?.length) return;
+      // What stayed on a machine the workspace has left is told once, to whoever has it next.
+      const elsewhere = filesLeftOnMachines(attachments.list()).filter(({ attachment: other }) => other.state === 'detached' && other.machineId !== attachment.machineId);
+      if (!attachment.lfsRestored?.length && !elsewhere.length) return;
+      const said = await Promise.all(elsewhere.map(async ({ attachment: other, left }) => ({ key: `left:${other.attachmentId}`, text: filesLeftText(left, await labelOf(other.machineId)) })));
       await harness.commit(async tx => {
         const seen = await tx.doc(CacheNoticesDoc);
-        const key = `${attachmentId}:${generation}`;
-        if (seen.seen[key]) return;
-        const handoff = attachment.lfsRestored!.filter(item => item.outcome !== 'pointer');
-        const pointers = attachment.lfsRestored!.filter(item => item.outcome === 'pointer');
-        const parts: string[] = [];
+        const key = `${attachmentId}:${generation}`, parts: string[] = [];
+        const handoff = seen.seen[key] ? [] : (attachment.lfsRestored ?? []).filter(item => item.outcome !== 'pointer');
+        const pointers = seen.seen[key] ? [] : (attachment.lfsRestored ?? []).filter(item => item.outcome === 'pointer');
         if (handoff.length > 0) {
-          parts.push(`LFS handoff to ${attachment.machineId}:\n${handoff.map(item => `${item.path}: ${item.outcome === 'committed' ? 'restored committed content' : 'omitted'}`).join('\n')}\nHeld-back local changes remain on the previous machine.`);
+          parts.push(`LFS handoff to ${attachment.machineId}:\n${handoff.map(item => `${item.path}: ${item.outcome === 'committed' ? 'restored committed content' : 'omitted'}`).join('\n')}${said.length ? '' : '\nHeld-back local changes remain on the previous machine.'}`);
         }
         if (pointers.length > 0) {
           parts.push(`LFS warning on ${attachment.machineId}: ${pointers.length} LFS ${pointers.length === 1 ? 'object' : 'objects'} could not be downloaded and ${pointers.length === 1 ? 'was' : 'were'} left as ${pointers.length === 1 ? 'a pointer file' : 'pointer files'}:\n${pointers.map(item => `- ${item.path}`).join('\n')}`);
         }
-        const text = parts.join('\n\n');
-        await tx.appendEntry(runtime.root.id, { kind: 'gitspace.lfs-restored', model: [{ role: 'user', content: text, timestamp: Date.now() }] });
+        const untold = said.filter(item => !seen.seen[item.key]);
+        if (untold.length > 0) parts.push(untold.map(item => item.text).join('\n'));
+        if (!parts.length) return;
+        await tx.appendEntry(runtime.root.id, { kind: 'gitspace.lfs-restored', model: [{ role: 'user', content: parts.join('\n\n'), timestamp: Date.now() }] });
         seen.seen[key] = true;
+        for (const item of untold) seen.seen[item.key] = true;
       }, BACKGROUND_CONTEXT);
       publish(); await line;
     },

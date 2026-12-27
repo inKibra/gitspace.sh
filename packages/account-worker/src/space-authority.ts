@@ -8,7 +8,7 @@ import { notifyBrowsers } from './live-notices.js';
 import { cloudImageDiscardReceiptSchema, type CloudImageDiscardReceipt } from '@gitspace/protocol/cloud-image';
 import { artifactsRepositoryOf, workspaceRepositories, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import { DirectoryPublisher, type DirectoryPublication } from './account-directory.js';
-import { RuntimeApprovalAnswerSchema, RuntimeAttachmentSchema, RuntimeIdentitySchema, RuntimeLifecycleApprovalAnswerSchema, RuntimeProcessExitedInputSchema, RuntimeMachineIdSchema, RuntimeJsonSchema, RuntimeSubmitInputSchema, RuntimeCancelInputSchema, RuntimeAnswerInputSchema, RuntimeWatchInputSchema, RuntimeToolResultRequestSchema, WORKSPACE_TOOL_RESULTS_MAX_BYTES, type RuntimeAttachment, type RuntimeGitCheckpoint, type RuntimeSnapshot, type RuntimeSubmitInput } from '@gitspace/protocol-runtime';
+import { filesLeftOnMachines, RuntimeApprovalAnswerSchema, RuntimeAttachmentSchema, RuntimeIdentitySchema, RuntimeLifecycleApprovalAnswerSchema, RuntimeProcessExitedInputSchema, RuntimeMachineIdSchema, RuntimeJsonSchema, RuntimeSubmitInputSchema, RuntimeCancelInputSchema, RuntimeAnswerInputSchema, RuntimeWatchInputSchema, RuntimeToolResultRequestSchema, WORKSPACE_TOOL_RESULTS_MAX_BYTES, type RuntimeAttachment, type RuntimeGitCheckpoint, type RuntimeOnlyHereFiles, type RuntimeSnapshot, type RuntimeSubmitInput } from '@gitspace/protocol-runtime';
 import { approveExecutionsAsPerson } from './lifecycle-approvals.js';
 import { RuntimeBrowserCommentAuthorSchema, RuntimeBrowserCommentFilterSchema, RuntimeBrowserCommentWriteSchema, RuntimeBrowserHolderSchema, RuntimeBrowsersDocumentSchema, type RuntimeBrowserCommentAuthor, type RuntimeBrowserCommentFilter, type RuntimeBrowserCommentThread, type RuntimeBrowserCommentWrite, type RuntimeBrowserHolder, type RuntimeBrowsersDocumentGroup } from '@gitspace/protocol-runtime';
 import { BROWSER_GROUP_ROWS, retireWorkspaceBrowsers } from './runtime-browser.js';
@@ -20,7 +20,7 @@ import { readCapture } from './browser-capture.js';
 import { workspaceDrive } from './workspace-drive.js';
 import { refreshCloudEnvironment } from './cloud-environment.js';
 import { askMachineProfileDecisions, lifecycleRetired, machineProfileClaimFacts, projectMachineProfiles, recordRunReadiness } from './machine-profiles.js';
-import { ArtifactsCodeStore, AttachmentStore, artifactsProjectRepository, artifactsWorkspaceRepository, createToolResultStore, isAttachmentOnline, isAttachmentReady, isSupportedBranchName, CloudPublicationUncertain, projectCode, readCurrentCheckpoint, readRuntimeLfsRoots, readSavedTranscriptContent, readSavedTranscriptPage, readSavedTranscriptResponse, readWorkspaceState, reconcileRuntimeLfsSources, repositoryKey, type ProjectAnswerOutcome, type ProjectQuestion, type RuntimeAccepted, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
+import { ArtifactsCodeStore, AttachmentStore, artifactsProjectRepository, artifactsWorkspaceRepository, createToolResultStore, isAttachmentOnline, isAttachmentReady, isSupportedBranchName, CloudPublicationUncertain, projectCode, readCurrentCheckpoint, readRuntimeLfsRoots, readSavedTranscriptContent, readSavedTranscriptPage, readSavedTranscriptResponse, readWorkspaceState, reconcileRuntimeLfsSources, repositoryKey, SaveTimes, type ProjectAnswerOutcome, type ProjectQuestion, type RuntimeAccepted, type SaveClock, type SaveTime, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
 import { settleProjectAnswers, type DeliveredAnswer } from './project-answers.js';
 import { acrossRelease } from './release-worker.js';
 import { retireWorkspaceMailbox } from './account-mail-rpc.js';
@@ -50,7 +50,7 @@ import { SpaceEnvironmentStore, type LostLifecycleHolder } from './space-environ
 import { committedBrowserOrigins } from './committed-browser-origins.js';
 import { adoptWorkspaceMetadata, authorizeWorkspaceRuntime, createWorkspaceMetadataTables, projectAcceptsWrites, readWorkspaceMetadata, readWorkspaceReport, readWorkspaceStatus, writeSourceCheckpoint, writeWorkspaceMetadata, type WorkspaceMetadata } from './workspace-metadata.js';
 import { projectProgress, startFromProject, type ProjectProgress } from './project-watch.js';
-import { ASSISTANT_REQUEST_PREFIX, cancelAutomationTurn, submitAutomationTurn, submitWatchedTurn } from './automation-turns.js';
+import { ASSISTANT_REQUEST_PREFIX, cancelAutomationTurn, recordAutomation, submitAutomationTurn, submitWatchedTurn } from './automation-turns.js';
 import { appendAuditBestEffort, formatHandleChangeNotice, formatPrompterHeader, lastHumanPrompter, principalRefusal, recordPrompt, startedRunningTurn, SYSTEM_TURN_ACTOR, teamMember, turnStartersSince, type TurnActor } from './turn-starters.js';
 import { othersWords, turnOff } from './turn-words.js';
 import { handleRefusal } from './runtime-access.js';
@@ -58,18 +58,19 @@ import { claimFreeWorkspaceHandle } from './cloud-workspace-lifecycle.js';
 import { machineWorkRefusal } from './machine-access.js';
 import {
   addNote, closeOpenNotes, deleteNote, dismissNote, editNote, hasLegacyNotes, includeNote, listNotes, markNotesSent, messageNotes, migrateLegacyNotes, newestNoteTurn, readNote,
-  replyToNote, takeBackNote,
+  replyToNote, takeBackNote, type Decision,
 } from './workspace-notes.js';
-import type { WorkspaceNote } from '@gitspace/protocol/rpc-contract';
+import { askReview, markReview, readReview, recordHand, type ReviewAsk, type ReviewNow } from './workspace-review.js';
+import type { ReviewDecision, WorkspaceNote } from '@gitspace/protocol/rpc-contract';
 import { notesMessage, type CommentAnchor } from '@gitspace/protocol-runtime/comments';
 import type { AuditChange } from '@gitspace/protocol/audit';
 import { AUTOMATION_REQUEST_PREFIX } from './project-automations.js';
 import { workspaceTurnReportSchema, type AskAnswerSource, type WorkspaceTurnReport } from '@gitspace/blocks';
 import { z } from 'zod';
 import { projectRepositories, type CloudProjectSummary, type CloudWorkspaceDefinition, type ProjectLifecycle, type WorkspaceLifecycle } from '@gitspace/protocol';
-import { assertPhaseMove, PHASE_LABEL, type GitLfsConfirmedObject, type WorkspacePhase, type WorkspaceReport, type WorkspaceStatusSummary } from '@gitspace/protocol-workspace';
+import { assertPhaseMove, PHASE_LABEL, WaitingAutomationSchema, type GitLfsConfirmedObject, type WorkspacePhase, type WorkspaceReport, type WorkspaceStatusSummary } from '@gitspace/protocol-workspace';
 import { RetainedLfsSnapshotSchema } from './git-lfs-retention.js';
-import { LifecycleRunRequestSchema, LifecycleRunSchema, emptyLifecycleState, environmentFailure, isLifecycleRunActive, lifecyclePhaseRetired, lifecycleRunOutcome, recordedLifecycleBindings, retiredLifecyclePhaseError, type EnvironmentFailure, type LifecycleActor, type LifecycleMutation, type LifecycleRun, type LifecycleRunLog, type LifecycleState } from '@gitspace/protocol-environment';
+import { LifecycleRunRequestSchema, LifecycleRunSchema, emptyLifecycleState, environmentFailure, isLifecycleRunActive, lifecyclePhaseRetired, lifecycleRunOutcome, missingSecret, recordedLifecycleBindings, retiredLifecyclePhaseError, type EnvironmentFailure, type LifecycleActor, type LifecycleMutation, type LifecycleRun, type LifecycleRunLog, type LifecycleState } from '@gitspace/protocol-environment';
 import { forwardPosition } from './cloud-stack-status.js';
 import { cloudRemote, originAccess, originReadCredentials } from './origin-access.js';
 import { BudgetedDurableObject, WORKER_VERSION, type ReleaseRestart } from './storage-quarantine.js';
@@ -394,6 +395,13 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     return writeWorkspaceMetadata(this.ctx.storage, adoptWorkspaceMetadata(readWorkspaceMetadata(this.ctx.storage), workspace, project));
   }
 
+  /** The large files no commit holds on each machine this workspace is used on or last was (`filesLeftOnMachines`), read
+   * without starting the runtime. */
+  async filesLeft(): Promise<Array<{ machineId: string; left: RuntimeOnlyHereFiles }>> {
+    const attachments = this.storageBreakerStatus().quarantined ? this.unguardedStorage(() => this.attachmentRows()) : await this.storedAttachments();
+    return filesLeftOnMachines(attachments).map(({ attachment, left }) => ({ machineId: attachment.machineId, left }));
+  }
+
   async runtimeMachineAttachments(machineId: string): Promise<RuntimeAttachment[]> {
     return (await this.storedAttachments()).filter(item => item.machineId === machineId);
   }
@@ -459,6 +467,13 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
         continue;
       }
       await runtime.machineReconnected();
+      // A secret saved while the machine was away starts nothing there: the setup it stopped is tried now.
+      const stopped = runtime.attachments.list().some(item => item.machineId === machineId && item.state !== 'detached' && item.cache?.setup.some(step => step.state === 'failed' && missingSecret(step.error ?? '') !== null));
+      if (stopped && identity !== undefined) {
+        this.ctx.waitUntil(this.runParkedSetup({ ...RuntimeIdentitySchema.parse(identity), machineId }).catch((error: unknown) => {
+          console.error(JSON.stringify({ event: 'parked_setup_failed', machineId, message: error instanceof Error ? error.message : String(error) }));
+        }));
+      }
       const entry = offline[machineId];
       delete offline[machineId];
       await this.ctx.storage.put('presence.offline', offline);
@@ -1016,12 +1031,31 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     return recorded;
   }
 
-  /** This workspace's own record of its archive. */
+  /** This workspace's own record of its archive, with the machines attached to it then, for the archive's Undo
+   * (`attachArchivedMachines`). An archive run again after one cut off adds the machines it still finds. */
   private writeArchived(current: WorkspaceMetadata, name: string): WorkspaceMetadata {
     if (current.lifecycle !== 'active' && current.lifecycle !== 'failed' && current.lifecycle !== 'archived') throw new Error(`Workspace ${name} is ${current.lifecycle}; retry or delete its creation instead`);
+    const { sql } = this.ctx.storage;
+    sql.exec('CREATE TABLE IF NOT EXISTS runtime_archived_machines(machine_id TEXT PRIMARY KEY) WITHOUT ROWID');
+    if (current.lifecycle !== 'archived') sql.exec('DELETE FROM runtime_archived_machines');
+    for (const { machineId, state } of this.attachmentRows()) if (state !== 'detached') sql.exec('INSERT OR IGNORE INTO runtime_archived_machines(machine_id) VALUES(?)', machineId);
     const archived = writeWorkspaceMetadata(this.ctx.storage, { ...current, lifecycle: 'archived' });
     closeOpenNotes(this.ctx.storage);
     return archived;
+  }
+
+  /** An archive's Undo, once this workspace is active: attaches the machines it had when it was archived, by the rules of
+   * any attach (`runtimeCacheAttachmentRequest`). One that is off joins when it is back. One those rules refuse now, or
+   * that was removed, stays out, and holds up neither the others nor the Undo. */
+  async attachArchivedMachines({ projectId, id: workspaceId }: CloudWorkspaceDefinition): Promise<void> {
+    const { sql } = this.ctx.storage;
+    // A workspace archived before its archive recorded them has no such table.
+    if (!sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='runtime_archived_machines'").toArray().length) return;
+    for (const { machine_id: machineId } of sql.exec<{ machine_id: string }>('SELECT machine_id FROM runtime_archived_machines').toArray()) {
+      try { await this.runtimeCacheAttachmentRequest({ projectId, workspaceId, machineId }, SYSTEM_TURN_ACTOR); }
+      catch (error) { console.warn(JSON.stringify({ event: 'undo_attach_refused', workspaceId, machineId, message: error instanceof Error ? error.message : String(error) })); }
+      sql.exec('DELETE FROM runtime_archived_machines WHERE machine_id=?', machineId);
+    }
   }
 
   /** Ends an archived workspace's mailbox. A failure keeps no archive waiting: it is tried again from the alarm until it
@@ -1183,11 +1217,13 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       ? { code: 'ExecutionFailed', message: result.error.message, context }
       : { code: 'Interrupted', message: text || 'The environment run was interrupted before its machine accepted it', context } };
   }
-  /** Runs again, as the system, the setup steps the attachment of `machineId` parked waiting for approval, once a
-   * decision or approval may let them run (`FleetCatalog.runParkedSetup`): each through the machine's lifecycle tool
-   * (`runtimeEnvironmentRun`) under its step's run id, which the lifecycle ledger runs at most once, and shown on its
-   * step (`AttachmentStore.recordSetupRun`). They run one at a time in setup order: a step whose run is under way leaves
-   * the next to its end (`mutateLifecycleState`), and a step still refused stays waiting while the next one runs. */
+  /** Runs again, as the system, the setup steps the attachment of `machineId` could not start: parked waiting for
+   * approval, once a decision or approval may let them run (`FleetCatalog.runParkedSetup`), or failed for want of a
+   * secret, once one of that name is saved (`UserProjectIndexDO.secretSaved`). Neither ever ran, so each goes through the
+   * machine's lifecycle tool (`runtimeEnvironmentRun`) under its step's run id, which the lifecycle ledger runs at most
+   * once, and shows on its step (`AttachmentStore.recordSetupRun`). They run one at a time in setup order: a step whose
+   * run is under way leaves the next to its end (`mutateLifecycleState`), and a step still refused stays as it is while
+   * the next one runs. */
   async runParkedSetup(raw: unknown): Promise<void> {
     const input = RuntimeIdentitySchema.extend({ machineId: z.string().min(1) }).parse(raw);
     if (await this.ctx.storage.get('runtime.identity') === undefined) return;
@@ -1197,13 +1233,13 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     for (const phase of SETUP_PHASE.options) {
       const step = attachment.cache?.setup.find(item => item.phase === phase);
       if (step?.state === 'running') return;
-      if (step?.state !== 'waiting-for-approval' || step.runId === null) continue;
+      if (step?.runId == null || step.state !== 'waiting-for-approval' && (step.state !== 'failed' || missingSecret(step.error ?? '') === null)) continue;
       await this.ctx.storage.put(parkedSetupKey(step.runId), true);
       const result = await this.runtimeEnvironmentRun({ projectId: input.projectId, workspaceId: input.workspaceId, machineId: input.machineId, principalId: null, request: { runId: step.runId, phase, rerun: true } });
       if (result.status === 'ok' && isLifecycleRunActive(result.run)) return;
       await this.ctx.storage.delete(parkedSetupKey(step.runId));
       // A run the ledger already ended (an earlier approval ran it) shows its outcome.
-      if (result.status === 'ok') runtime.attachments.recordSetupRun(attachment, setupStepOf(result.run, phase));
+      if (result.status === 'ok') { runtime.attachments.recordSetupRun(attachment, setupStepOf(result.run, phase)); runtime.publish(); }
     }
   }
   private environmentImport: Promise<void> | undefined;
@@ -1315,12 +1351,24 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       if (checked.length) this.ctx.waitUntil(recordRunReadiness(this.env, identity.projectId, checked).catch((error: unknown) => {
         console.error(JSON.stringify({ event: 'machine_profile_readiness_failed', workspaceId: identity.workspaceId, message: error instanceof Error ? error.message : String(error) }));
       }));
-      // A setup step the cloud runs again once approved (`runParkedSetup`) shows its run; its end runs the next one.
+      // A setup step the cloud runs again (`runParkedSetup`), or a person does after it failed, shows its run; the end of
+      // one the cloud started runs the next. A runtime that never opened shows no step, and one that can't open now
+      // doesn't undo the run.
+      const shows = await this.ctx.storage.get('runtime.identity') !== undefined;
       for (const run of moved) {
         const phase = SETUP_PHASE.safeParse(run.phase);
-        if (!run.attachment || !phase.success || await this.ctx.storage.get(parkedSetupKey(run.id)) === undefined) continue;
-        (await this.getRuntime(identity)).attachments.recordSetupRun(run.attachment, setupStepOf(run, phase.data));
-        if (isLifecycleRunActive(run)) continue;
+        if (!shows || !run.attachment || !phase.success) continue;
+        const parked = await this.ctx.storage.get(parkedSetupKey(run.id)) !== undefined;
+        try {
+          const runtime = await this.getRuntime(identity);
+          if (parked || runtime.attachments.repeatsFailedSetup(run.attachment, phase.data, run.id)) {
+            runtime.attachments.recordSetupRun(run.attachment, setupStepOf(run, phase.data));
+            runtime.publish();
+          }
+        } catch (error) {
+          console.error(JSON.stringify({ event: 'setup_run_not_shown', workspaceId: identity.workspaceId, runId: run.id, message: error instanceof Error ? error.message : String(error) }));
+        }
+        if (!parked || isLifecycleRunActive(run)) continue;
         await this.ctx.storage.delete(parkedSetupKey(run.id));
         this.ctx.waitUntil(this.runParkedSetup({ ...identity, machineId: run.machineId }).catch((error: unknown) => {
           console.error(JSON.stringify({ event: 'parked_setup_failed', workspaceId: identity.workspaceId, machineId: run.machineId, message: error instanceof Error ? error.message : String(error) }));
@@ -1382,6 +1430,10 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   async runtimeSubmit(raw: unknown, actor: TurnActor = SYSTEM_TURN_ACTOR) {
     return this.submitPrompt(RuntimeSubmitInputSchema.parse(raw), actor);
   }
+  /** Everybody on the account, by the name others read. */
+  private async peopleNames(): Promise<Map<string, string>> {
+    return new Map((await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).teamPeople()).map((person) => [person.principalId, person.displayName ?? person.email ?? person.principalId]));
+  }
   /** Submits `input` as `actor`'s prompt. */
   /** Emits a standalone Handle notice before a user prompt when a different person prompts (or on the first human prompt of a shared handle). */
   private async emitPrompterNotice(runtime: WorkspaceRuntime, identity: RuntimeIdentity, requestId: string, actor: TurnActor): Promise<void> {
@@ -1393,7 +1445,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       notify = holders.length > 1;
     }
     if (!notify) return;
-    const people = new Map((await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).teamPeople().catch(() => [])).map((person) => [person.principalId, person.displayName ?? person.email ?? person.principalId]));
+    const people = await this.peopleNames().catch(() => new Map<string, string>());
     const actorName = people.get(actor.principalId) ?? actor.principalId;
     const previousName = previous === null ? null : (people.get(previous) ?? previous);
     await runtime.notice(formatPrompterHeader(actorName, previousName), `prompter:${requestId}`, 'Handle');
@@ -1460,13 +1512,55 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     let turn = newestNoteTurn(window);
     if (input.anchor !== null) {
       const { document } = input.anchor;
-      if (document.kind !== 'turn') throw new Error('A note goes on what the agent wrote in the chat, not on the Goal, the Review Guide or a drive doc');
-      if (document.conversationId !== window.conversationId || !window.turns.includes(document.turnId)) throw new Error('Notes go on what the agent wrote since the last message');
-      turn = { conversationId: document.conversationId, turnId: document.turnId };
+      // One on a file stays open for as long as the file does, and belongs to the newest turn.
+      if (document.kind === 'goal' || document.kind === 'guide') throw new Error('A note goes on what the agent wrote in the chat or on a file, not on the Goal or the Review Guide');
+      if (document.kind === 'turn') {
+        if (document.conversationId !== window.conversationId || !window.turns.includes(document.turnId)) throw new Error('Notes go on what the agent wrote since the last message');
+        turn = { conversationId: document.conversationId, turnId: document.turnId };
+      }
     }
     const note = addNote(this.ctx.storage, { ...input, turn });
     this.notesChanged(identity);
     return note;
+  }
+  /** Tabs showing this workspace's review read it again. */
+  private reviewChanged(identity: RuntimeIdentity): void {
+    this.changes.mark(`review:${identity.workspaceId}`);
+    this.changes.wake();
+  }
+  /** Each repository's committed HEAD, from stored state only. */
+  private committedHeads(): Record<string, string> {
+    const [first] = workspaceRepositories(readWorkspaceMetadata(this.ctx.storage) ?? {});
+    return first ? Object.fromEntries(Object.entries(readWorkspaceState(this.ctx.storage, first).state.repositories).flatMap(([repoId, { head }]) => head === null ? [] : [[repoId, head]])) : {};
+  }
+  /** The review as it is kept (`workspace-review.ts`), and each repository's HEAD now. */
+  async review(raw: unknown): Promise<ReviewNow> {
+    await this.runtimeAccess(raw, false);
+    await this.runtimeCodeCheckpoint(raw);
+    return { ...readReview(this.ctx.storage), heads: this.committedHeads() };
+  }
+  /** The handle changes hands: what was committed so far is of those who held it until now (`before`). */
+  async reviewHandMoved(before: readonly string[]): Promise<void> {
+    if (await this.hasCloudRuntime()) recordHand(this.ctx.storage, before, this.committedHeads());
+  }
+  async reviewAsk(raw: unknown, input: ReviewAsk): Promise<void> {
+    await this.runtimeAccess(raw, true);
+    askReview(this.ctx.storage, input);
+    this.reviewChanged(RuntimeIdentitySchema.parse(raw));
+  }
+  /** What a person says of version `n`. That it needs changes is also a note for the holders, on the newest turn; both
+   * are kept, or neither. */
+  async reviewMark(raw: unknown, n: number, mark: { principalId: string; via: string | null; decision: ReviewDecision; note: string | null }): Promise<void> {
+    const identity = await this.notesAccess(raw, true), { principalId, via, decision, note } = mark;
+    if (decision === 'changes') {
+      const turn = newestNoteTurn(await (await this.getRuntime(identity)).commentTurns());
+      this.ctx.storage.transactionSync(() => {
+        const { noteId, text } = addNote(this.ctx.storage, { author: principalId, via, text: note ?? '', turn, anchor: null });
+        markReview(this.ctx.storage, n, { principalId, decision, note: text, noteId, via });
+      });
+      this.notesChanged(identity);
+    } else markReview(this.ctx.storage, n, { principalId, decision, note, noteId: null, via });
+    this.reviewChanged(identity);
   }
   async workspaceNoteEdit(raw: unknown, input: { noteId: string; by: string; text: string }): Promise<WorkspaceNote> {
     const identity = await this.notesAccess(raw, true);
@@ -1488,7 +1582,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     return note;
   }
   /** A holder dismisses a note; the caller has checked they hold the handle, and tells its writer. */
-  async workspaceNoteDismiss(raw: unknown, input: { noteId: string; by: string }): Promise<WorkspaceNote> {
+  async workspaceNoteDismiss(raw: unknown, input: Decision): Promise<WorkspaceNote> {
     const identity = await this.notesAccess(raw, true);
     const note = dismissNote(this.ctx.storage, input);
     this.notesChanged(identity);
@@ -1496,7 +1590,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   }
   /** A holder includes a note in their next message, keeping `text` as their edit of it when given, or takes it back
    * (`include` false); the caller has checked they hold the handle. */
-  async workspaceNoteInclude(raw: unknown, input: { noteId: string; by: string; include: boolean; text?: string }): Promise<WorkspaceNote> {
+  async workspaceNoteInclude(raw: unknown, input: Decision & { include: boolean; text?: string }): Promise<WorkspaceNote> {
     const identity = await this.notesAccess(raw, true);
     const note = input.include ? includeNote(this.ctx.storage, input) : takeBackNote(this.ctx.storage, input);
     this.notesChanged(identity);
@@ -1680,16 +1774,20 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     if (input.command.type === 'answerAsk' || input.command.type === 'dismissQuestion') {
       return Response.json(await runtime.session(input.conversationId, input.command, actor.canApprove, deviceId, actor.by?.principalId, await this.answerer(by)));
     }
-    if (input.command.type !== 'prompt') return Response.json(await runtime.session(input.conversationId, input.command, actor.canApprove, deviceId, actor.by?.principalId));
+    if (input.command.type !== 'prompt') {
+      // A staged comment keeps its writer's name: another holder may send it, and everybody reads it later.
+      const command = input.command.type === 'stageComment' ? { ...input.command, by: actor.by ? (await this.peopleNames()).get(actor.by.principalId)?.slice(0, 200) : undefined } : input.command;
+      return Response.json(await runtime.session(input.conversationId, command, actor.canApprove, deviceId, actor.by?.principalId));
+    }
     // A prompt sent with no request id gets one here, which its records and the conversation share. An assistant task's
     // (`assistant:`, assistant-tasks.ts) is watched, so its turn reports to the asker's thread. The notes the sender
-    // included go as "Note from <writer>" lines with the text they send for each, their writers credited with the turn's
-    // commits; once the prompt is taken they are sent.
+    // included go as "Note from <writer>" lines, those on a drive file as comments that name their writer, with the text
+    // they send for each, their writers credited with the turn's commits; once the prompt is taken they are sent.
     const { notes: included = [], ...prompt } = input.command;
     if (included.length) await this.notesMigrated(input);
     const notes = messageNotes(this.ctx.storage, { by: by.principalId, notes: included });
-    const people = notes.length ? new Map((await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).teamPeople()).map((person) => [person.principalId, person.displayName ?? person.email ?? person.principalId])) : new Map<string, string>();
-    const text = notes.length ? notesMessage(prompt.text, notes.map((note, index) => ({ writer: people.get(note.author) ?? note.author, quote: note.anchor?.quote ?? null, text: included[index]?.text ?? note.text }))) : prompt.text;
+    const people = notes.length ? await this.peopleNames() : new Map<string, string>();
+    const text = notes.length ? notesMessage(prompt.text, notes.map((note, index) => ({ noteId: note.noteId, anchor: note.anchor, writer: people.get(note.author) ?? note.author, text: included[index]?.text ?? note.text }))) : prompt.text;
     const requestId = prompt.requestId ?? crypto.randomUUID();
     await this.emitPrompterNotice(runtime, input, requestId, by);
     const alone = prompt.streamingBehavior === 'steer' && await this.ownTurn(runtime, input, by, prompt.answers !== undefined && prompt.answers.length > 0);
@@ -1836,13 +1934,12 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const input = RuntimeSnapshotCommitInputSchema.parse(raw);
     // The failing step is logged with the error: callers see only its message, often the runtime's bare "internal error".
     let step = 'open runtime';
-    // Diagnostic for idle wakes (2026-10-22): remove once diagnosed.
     const startedAt = Date.now();
-    let openedAt: number | null = null;
-    let verifiedAt: number | null = null;
+    let save: SaveClock | undefined, saved = false;
     try {
       const runtime = await this.getRuntime(input);
-      openedAt = Date.now();
+      const clock = save = runtime.saves.begin('machine', startedAt);
+      clock.mark('openRuntime');
       step = 'verify published commits';
       const code = new ArtifactsCodeStore(this.env.ARTIFACTS);
       // The commits are verified in the repository the commit names (the first when it names none); a name outside the
@@ -1852,13 +1949,15 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       const commits = new Set([input.checkpoint.indexCommit, input.checkpoint.trackedWorktreeCommit, input.checkpoint.worktreeCommit]);
       if (input.checkpoint.headCommit !== null) commits.add(input.checkpoint.headCommit);
       await Promise.all([...commits].map(async commit => {
-        if (!await code.readCommit(repository, commit)) throw new Error('Checkpoint commit was not published');
+        if (!await clock.waiting(() => code.readCommit(repository, commit))) throw new Error('Checkpoint commit was not published');
       }));
-      verifiedAt = Date.now();
+      clock.mark('verify');
       step = 'commit snapshot';
-      const result = await runtime.snapshotCommit(input);
+      const result = await runtime.snapshotCommit(input, clock);
       // Before the machine hears back: its next machine-wide read must not offer it the checkpoint this one replaced.
       await this.publishMachineAssignments();
+      clock.mark('assignments');
+      saved = true;
       return result;
     } catch (error) {
       console.error(JSON.stringify({
@@ -1866,15 +1965,11 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
         error: error instanceof Error ? error.message : String(error), stack: error instanceof Error ? error.stack ?? null : null,
       }));
       throw error;
-    } finally {
-      // Diagnostic for idle wakes (2026-10-22): remove once diagnosed.
-      const endedAt = Date.now();
-      if (endedAt - startedAt >= 10_000) console.warn(JSON.stringify({
-        event: 'snapshot_commit_slow', workspaceId: input.workspaceId, attachmentId: input.attachmentId, step, durationMs: endedAt - startedAt,
-        openMs: (openedAt ?? endedAt) - startedAt, verifyMs: openedAt === null ? null : (verifiedAt ?? endedAt) - openedAt, commitMs: verifiedAt === null ? null : endedAt - verifiedAt,
-      }));
-    }
+    } finally { save?.end(saved); }
   }
+
+  /** The times of this workspace's last saves, newest first, read without starting its runtime. */
+  runtimeSaveTimes(): SaveTime[] { return new SaveTimes({ sql: this.ctx.storage.sql, others: () => [] }).list(); }
 
   private async attachmentController(raw: unknown) {
     const runtime = await this.getRuntime(raw);
@@ -2070,7 +2165,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const input = RuntimeAttachmentReadyInputSchema.parse(raw);
     const runtime = await this.getRuntime(input);
     const result = await (await this.attachmentController(input)).ready(input);
-    await runtime.cacheReady(input.attachmentId, input.generation);
+    await runtime.cacheReady(input.attachmentId, input.generation, async machineId => (await accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID).getMachine(machineId))?.label ?? machineId);
     runtime.publish();
     await this.publishMachineAssignments();
     return result;
@@ -2146,11 +2241,13 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
 
   /** An automation run's instruction, submitted once per request id; the turn it starts or steers reports its start and
    * end to the project's automations. `role`, on the first run of a workspace an automation started, becomes its
-   * session's model role. `whenBusy` (steer when absent) is how it meets a running turn. */
+   * session's model role. `whenBusy` (steer when absent) is how it meets a running turn. `automation`: kept for the
+   * questions its turn asks (`automationOf`). */
   async runtimeAutomationSubmit(raw: unknown) {
-    const input = RuntimeIdentitySchema.extend({ requestId: z.string().startsWith(AUTOMATION_REQUEST_PREFIX), text: z.string().min(1), role: z.string().min(1).optional(), whenBusy: z.enum(['steer', 'followUp']).default('steer') }).parse(raw);
+    const input = RuntimeIdentitySchema.extend({ requestId: z.string().startsWith(AUTOMATION_REQUEST_PREFIX), text: z.string().min(1), role: z.string().min(1).optional(), whenBusy: z.enum(['steer', 'followUp']).default('steer'), automation: WaitingAutomationSchema.optional() }).parse(raw);
     await this.runtimeAccess(input, true);
     const runtime = await this.getRuntime(input);
+    if (input.automation) recordAutomation(this.ctx.storage, input.requestId, input.automation);
     const whenBusy = input.whenBusy === 'steer' && await this.agentsWait(runtime, input) ? 'followUp' : input.whenBusy;
     const prompt = { requestId: input.requestId, text: input.text, steer: whenBusy === 'steer', actor: SYSTEM_TURN_ACTOR, projectId: input.projectId, workspaceId: input.workspaceId };
     return (await recordPrompt(this.ctx.storage, runtime, prompt, () => submitAutomationTurn(this.ctx.storage, runtime, { requestId: input.requestId, text: input.text, whenBusy, ...(input.role === undefined ? {} : { role: input.role }) }))).result;

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RepositoryMode, RepositoryTreeEntry } from '@gitspace/protocol';
+import { ClientHttpFailure, ClientNetworkFailure, ClientTimeout } from 'result-rpc';
 import { rpcClient } from './rpc-client.js';
 
 type RepositoryTreeState =
@@ -19,14 +20,21 @@ function mergeEntries(existing: readonly RepositoryTreeEntry[], incoming: readon
   return [...merged.values()].sort((left, right) => left.path.split('/').length - right.path.split('/').length || left.path.localeCompare(right.path) || (left.kind === 'directory' ? -1 : 1));
 }
 
+/** A first read of a large repository can outlast the call, and the next one finds what it read: a call that got no
+ * answer, unlike one the account refused with its reason, is made once more. */
 async function collectTree(
-  spaceId: string, expectedGeneration: number, mode: RepositoryMode, path: string | null, signal: AbortSignal,
+  spaceId: string, expectedGeneration: number, mode: RepositoryMode, path: string | null, signal: AbortSignal, again = true,
 ): Promise<RepositoryTreeEntry[]> {
   const entries: RepositoryTreeEntry[] = [];
-  for await (const chunk of rpcClient.inspector.repository.tree({ spaceId, expectedGeneration, mode, path, shallow: true }, { signal })) {
-    if (signal.aborted) return entries;
-    if (chunk.status === 'error') throw chunk.error;
-    for (const entry of chunk.value) entries.push(entry);
+  try {
+    for await (const chunk of rpcClient.inspector.repository.tree({ spaceId, expectedGeneration, mode, path, shallow: true }, { signal })) {
+      if (signal.aborted) return entries;
+      if (chunk.status === 'error') throw chunk.error;
+      for (const entry of chunk.value) entries.push(entry);
+    }
+  } catch (error) {
+    if (!again || signal.aborted || !(ClientTimeout.is(error) || ClientNetworkFailure.is(error) || (ClientHttpFailure.is(error) && error.data.status >= 500))) throw error;
+    return collectTree(spaceId, expectedGeneration, mode, path, signal, false);
   }
   return entries;
 }

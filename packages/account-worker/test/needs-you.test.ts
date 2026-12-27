@@ -217,6 +217,33 @@ describe('Needs you in Settings', () => {
     expect((await vault.openAttention()).filter(({ subjectKey }) => subjectKey.includes(laptop))).toEqual([]);
   });
 
+  it('gives a cloud machine that can’t go to sleep to who holds the workspace whose work is on it, else to the Owners and Admins', async () => {
+    const projectId = await project(), workspaceId = `menu-${crypto.randomUUID()}`, id = `sandbox-${crypto.randomUUID()}`;
+    const [owner, mina, theo] = await Promise.all([browser(), browser({ name: 'Mina', accountRole: 'member' }), browser({ name: 'Theo', accountRole: 'member' })]);
+    await Promise.all([join(projectId, mina, 'engineer'), join(projectId, theo, 'engineer')]);
+    const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`), index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID), catalog = env.FLEET_CATALOG.getByName(env.ACCOUNT_ID);
+    await authority.putWorkspace({ id: workspaceId, projectId, kind: 'worktree', name: 'Menu', branch: 'menu', phase: null, sourceKind: 'branch', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
+    await expect.poll(async () => (await index.namedWorkspaces([workspaceId])).map(({ name }) => name)).toEqual(['Menu']);
+    await index.claimHandle({ workspaceId, principalId: mina.principalId, via: 'claim' });
+    await catalog.putMachine({ id, label: 'Crumb cloud', kind: 'sandbox', provider: 'cloudflare-sandbox', state: 'online', desiredState: 'online', rpcEndpoint: '/rpc', notes: '', lifecycleRevision: 1, operationId: null, error: null });
+    const what = 'large files in it are in no commit: art/sign.psd';
+    const holds = (work: object[]) => runInDurableObject(catalog, (_instance, state) => { state.storage.sql.exec('INSERT OR REPLACE INTO machine_awake(machine_id,since,work_json,told) VALUES(?,?,?,1)', id, Date.now(), JSON.stringify(work)); });
+    await holds([{ projectId, workspaceId, what }]);
+    const row = async (person: Person) => Settings.parse(await call(person, 'needsYou.list', {})).settings.find(({ item }) => item === id);
+    expect(await row(mina)).toMatchObject({
+      page: 'my-machines', projectIds: [projectId], title: 'Crumb cloud can’t go to sleep', note: `Menu: ${what}`, action: { does: 'workspace' }, more: null,
+      text: 'This work is nowhere else, so the machine keeps running and costs money. Attach Crumb cloud to Menu and commit it or delete it there, or ask an Owner or Admin to destroy the machine and lose it.',
+    });
+    expect([await row(owner), await row(theo)]).toEqual([undefined, undefined]);
+    await index.releaseHandle({ workspaceId, principalId: mina.principalId });
+    expect(await row(mina)).toBeUndefined();
+    expect(await row(owner)).toMatchObject({ page: 'machines', action: { does: 'workspace' }, more: { does: 'destroy' }, text: expect.stringContaining('or destroy the machine and lose it.') });
+    // The workspace is deleted: nothing is left to open.
+    await holds([{ projectId, workspaceId: 'gone', what }]);
+    expect(await row(owner)).toMatchObject({ note: `A deleted workspace: ${what}`, action: { does: 'destroy' }, more: null });
+    await runInDurableObject(catalog, (_instance, state) => { state.storage.sql.exec('DELETE FROM machine_awake WHERE machine_id=?', id); });
+  });
+
   it('asks who signs a plugin in, once a project uses it: a person for their own, an Owner or Admin for the team’s', async () => {
     const projectId = await project();
     const [owner, admin, mina] = await Promise.all([browser(), browser({ name: 'Ada', accountRole: 'admin' }), browser({ name: 'Mina', accountRole: 'member' })]);
@@ -318,7 +345,7 @@ describe('Needs you in Settings', () => {
       { part: 'secrets', read: async () => [row] },
     ], 20);
     expect(read.unread).toEqual(['machines', 'plugins']);
-    expect(read.settings).toEqual([{ ...row, item: null, projectIds: null, since: null, note: null, more: null, ask: null, waitsFor: null }]);
+    expect(read.settings).toEqual([{ ...row, item: null, projectIds: null, since: null, note: null, more: null, ask: null, waitsFor: null, workspace: null }]);
   });
 });
 

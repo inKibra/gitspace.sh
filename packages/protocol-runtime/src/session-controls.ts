@@ -8,7 +8,7 @@ import { RuntimeBrowserStatusSchema, RuntimeBrowserArtifactPageSchema, RuntimeBr
 import { RuntimeBrowserConnectedTabSchema, RuntimeBrowserShareExpirySchema, RuntimeBrowserShareSchema } from './browser-share.js';
 import { RuntimeBrowserCommentAnchorSchema, RuntimeBrowserCommentPageSchema, RuntimeBrowserCommentSourceSchema, RuntimeBrowserCommentStatusSchema, RuntimeBrowserCommentTextSchema, RuntimeBrowserCommentThreadSchema, RuntimeBrowserCommentThreadViewSchema } from './browser-comments.js';
 import { RuntimeBrowserCaptureShareExpirySchema, RuntimeBrowserCaptureShareSchema } from './browser-capture-share.js';
-import { CommentAnchorSchema, CommentIdSchema, CommentLookupSchema, CommentNoteSchema, IncludedNoteSchema, MESSAGE_NOTES_MAX, OPEN_DOCUMENT_KINDS, STAGED_ANSWERS_MAX, STAGED_COMMENTS_MAX, SentAnswerSchema } from './comments.js';
+import { COMMENT_LOOKUP_FILES, CommentAnchorSchema, CommentIdSchema, CommentLookupSchema, CommentNoteSchema, IncludedNoteSchema, MESSAGE_NOTES_MAX, OPEN_DOCUMENT_KINDS, STAGED_ANSWERS_MAX, STAGED_COMMENTS_MAX, SentAnswerSchema } from './comments.js';
 import { PROMPT_ATTACHMENTS_MAX, PromptAttachmentSchema } from './chat-attachments.js';
 export { SessionUsageReportSchema, ServiceUsageSchema, UsageTotalsSchema, type SessionUsageReport, type ServiceUsage, type UsageTotals } from './usage.js';
 import { StoredModelSchema } from './model-providers.js';
@@ -148,15 +148,17 @@ export const RuntimeSessionCommandSchema = z.union([
   z.object({ type: z.literal('run'), requestId: z.string().min(1).max(512) }),
   /** Comments (comments.ts): stage one on what the agent wrote, change a staged one's note, or take one back; the
    * lookup's sent comments on some turns and on every revision of the `documents` named (the Goal, the Review Guide,
-   * drive docs: those of the files `drivePaths` names when it is given), and the replies to them. */
-  z.object({ type: z.literal('stageComment'), anchor: CommentAnchorSchema, note: CommentNoteSchema }),
+   * drive docs, repository files: those of the files `drivePaths` and `repoPaths` name when they are given), and the
+   * replies to them. */
+  /** `by`: its writer's name, which the account sets from who asks, whatever a caller gives. */
+  z.object({ type: z.literal('stageComment'), anchor: CommentAnchorSchema, note: CommentNoteSchema, by: z.string().trim().min(1).max(200).optional() }),
   z.object({ type: z.literal('editComment'), id: CommentIdSchema, note: CommentNoteSchema }),
   z.object({ type: z.literal('unstageComment'), id: CommentIdSchema }),
   /** A person's answer to an open question of the conversation, staged for their next message (replacing one staged
    * for it before), or taken back. */
   z.object({ type: z.literal('stageAnswer'), questionId: z.string().min(1).max(512), answer: RuntimeJsonSchema }),
   z.object({ type: z.literal('unstageAnswer'), questionId: z.string().min(1).max(512) }),
-  z.object({ type: z.literal('commentLookup'), turnIds: z.array(z.string().min(1)).max(256), documents: z.array(z.enum(OPEN_DOCUMENT_KINDS)).max(OPEN_DOCUMENT_KINDS.length).optional(), drivePaths: z.array(z.string().min(1).max(4096)).max(16).optional() }),
+  z.object({ type: z.literal('commentLookup'), turnIds: z.array(z.string().min(1)).max(256), documents: z.array(z.enum(OPEN_DOCUMENT_KINDS)).max(OPEN_DOCUMENT_KINDS.length).optional(), drivePaths: z.array(z.string().min(1).max(4096)).max(COMMENT_LOOKUP_FILES).optional(), repoPaths: z.array(z.string().min(1).max(4096)).max(COMMENT_LOOKUP_FILES).optional() }),
   /** `expectedPhase`, when given, is the phase the person last read: a move over a phase that changed since is refused
    * (Undo takes back only its own move). */
   z.object({ type: z.literal('setWorkspacePhase'), phase: z.enum(['plan', 'code', 'review', 'ship']), expectedPhase: z.enum(['plan', 'code', 'review', 'ship']).optional() }),

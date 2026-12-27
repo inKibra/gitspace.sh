@@ -7,7 +7,7 @@ import { Button } from '@gitspace/ui';
 import { useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { EmptyState } from '../GitSpaceShell.js';
 import { InboxSourcesContext, useNeedsYouRead, useRefreshNeedsYou } from '../inbox/data.js';
-import { navigateProductUrl, settingsForUrl, SETTINGS_DO_PARAM, SETTINGS_ITEM_PARAM, SETTINGS_PAGE_LABELS } from '../routes.js';
+import { inspectionUrl, navigateProductUrl, settingsForUrl, SETTINGS_DO_PARAM, SETTINGS_ITEM_PARAM, SETTINGS_PAGE_LABELS } from '../routes.js';
 import { rpcClient } from '../rpc-client.js';
 import { SettingsCanvas, Term, useAddressParam, useChangeLine, useSettingsProject, type SettingsHeading } from './frame.js';
 import { valueOf } from './page-parts.js';
@@ -44,8 +44,9 @@ export function useNeedsChange(pages: readonly NeedPage[], read: () => void): vo
 /** Whether a row is about `project`: one about no project in particular is about each. */
 export const needIn = ({ projectIds }: SettingsNeed, project: string | null): boolean => project === null || projectIds === null || projectIds.includes(project);
 
-/** The address a row's button opens. `read` opens the row's item and nothing more. */
+/** The address a row's button opens. `read` opens the row's item and nothing more; `workspace` the row's workspace. */
 export function needUrl(need: SettingsNeed, does: string): URL {
+  if (does === 'workspace' && need.workspace !== null) return inspectionUrl(need.workspace.projectId, need.workspace.workspaceId);
   const url = settingsForUrl(need.page, null);
   if (need.item === null) url.searchParams.delete(SETTINGS_ITEM_PARAM);
   else url.searchParams.set(SETTINGS_ITEM_PARAM, need.item);

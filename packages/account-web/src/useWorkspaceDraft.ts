@@ -3,6 +3,7 @@ import type { RuntimeSnapshot } from '@gitspace/protocol-runtime';
 import { WorkspaceDraftSchema, emptyWorkspaceDraft, type WorkspaceDraftSave, type WorkspaceDraftSaveResult } from '@gitspace/protocol-runtime/draft';
 import { currentDevice } from './device-session.js';
 import { WorkspaceDraftController, type WorkspaceDraftBinding, type WorkspaceDraftState } from './workspace-draft.js';
+import { MESSAGES, wordStorage } from './written-words.js';
 
 const EMPTY_STATE: WorkspaceDraftState = { text: '', dirty: false, saving: false, error: null };
 const GET_EMPTY_STATE = () => EMPTY_STATE;
@@ -27,9 +28,7 @@ export function useWorkspaceDraftHandle(snapshot: RuntimeSnapshot, connected: bo
     const pagehide = () => { void controller?.flush(); };
     void currentDevice().then((device) => {
       if (cancelled || !device) return;
-      let storage: Storage | null = null;
-      try { storage = window.localStorage; } catch { /* Cloud sync remains available when browser storage is denied. */ }
-      controller = new WorkspaceDraftController({ deviceId: device.deviceId, key: `gitspace:draft:${JSON.stringify([device.userId, device.deviceId, snapshot.projectId, snapshot.workspaceId])}`, storage, save: input => latest.current.save(input) });
+      controller = new WorkspaceDraftController({ deviceId: device.deviceId, key: `${MESSAGES}${JSON.stringify([device.userId, device.deviceId, snapshot.projectId, snapshot.workspaceId])}`, storage: wordStorage(), save: input => latest.current.save(input) });
       owner.current = { key, controller };
       const active = controller;
       const draft = WorkspaceDraftSchema.safeParse(latest.current.snapshot.documents['gitspace.draft'] ?? emptyWorkspaceDraft());

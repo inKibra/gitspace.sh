@@ -4,6 +4,7 @@ import { streamCursorSchema, streamEventSchema } from '@gitspace/protocol-sync';
 import { cloudProjectOperationSchema, cloudProjectSummarySchema, cloudWorkspaceDefinitionSchema } from './project-authority.js';
 import { WorkspaceGoalSummarySchema, WorkspaceRelationsSchema, WorkspaceStatusSummarySchema, WorkspaceWaitingSchema, type WaitingItem } from '@gitspace/protocol-workspace';
 import { RuntimeMachineOutOfStepSchema } from '@gitspace/protocol-runtime';
+import { missingSecret } from '@gitspace/protocol-environment';
 import { FleetMachineViewCodec, SpacePlacementViewCodec, type SpacePlacementView } from './rpc-contract.js';
 import { DEFAULT_PROJECT_ROLES, isProjectAction, type ProjectAction } from './teams.js';
 import { botQuestionAudience } from './bots.js';
@@ -110,18 +111,21 @@ export interface WaitingReader {
 }
 
 /** Whether an open item is addressed to `reader` at `now` (TEAMS-DESIGN §6, §10, Q-H11, Q-H13, Q12, Q-B5): an approval
- * to every reader (its own rows address it by role); a plan only to those whose role may move it to Work; any other
- * item to its workspace's holders, and on a free workspace to the roles that may assign holders. In a workspace only
- * bots hold, a plan goes to every member whose role may move it to Work, and any other item goes to the bots' sponsors
- * at once and to the project's Leads 30 minutes after it was asked (the bots' MCP sessions have it too). Addressing
- * reads the live holders, so a new holder inherits the open items. */
+ * to every reader (its own rows address it by role); a plan only to those whose role may move it to Work; a setup step
+ * that lacks a secret also to those whose role may save it, whoever holds the workspace; any other item to its
+ * workspace's holders. On a free workspace it goes to the roles that may assign holders, but a question an automation's
+ * message led to, to whoever set the automation up, while they are there. In a workspace only bots hold, a plan goes to
+ * every member whose role may move it to Work, and any other item goes to the bots' sponsors at once and to the
+ * project's Leads 30 minutes after it was asked (the bots' MCP sessions have it too). Addressing reads the live holders,
+ * so a new holder inherits the open items. */
 export function waitingItemAddressed(reader: WaitingReader, row: Pick<WorkspaceStatusRow, 'holders'>, item: WaitingItem, now: number): boolean {
   const allows = (action: ProjectAction) => !reader.role || reader.role.allowed.includes(action);
+  if (item.kind === 'setup-failed' && missingSecret(item.title) !== null && allows('secrets.edit')) return true;
   if (item.kind === 'lifecycle-approval') return true;
   // A script's version is addressed by its own Needs-you row, raised for whoever could approve it.
   if (item.kind === 'script') return false;
   if (item.kind === 'plan' && !allows('phase.code')) return false;
-  if (!row.holders) return allows('workspace.assign');
+  if (!row.holders) return item.kind === 'ask' && item.automation?.setUpBy ? item.automation.setUpBy === reader.principalId : allows('workspace.assign');
   if (row.holders.includes(reader.principalId)) return true;
   if (row.holders.length === 0 || !row.holders.every(holder => reader.sponsors.has(holder))) return false;
   if (item.kind === 'plan') return true;

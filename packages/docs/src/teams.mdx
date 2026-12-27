@@ -95,14 +95,17 @@ The workspace header shows its holders and a **Handle** menu:
 | **Claim the handle** | Hold a free workspace. Needs **Claim a free workspace** in your project role. |
 | **Let go of the handle** | Stop holding it. |
 | **Ask** the holders **for the handle** | Sends them a request with an optional note. Nothing changes until one of them answers. A request no one answers lapses after a day. |
-| **Requests** | For holders: **Decline**, **Hand over** (you let go) or **Add** the asker to hold it with you. |
 | **Take over** | You become the only holder. A running turn continues under the person who started it. The previous holders are told. |
 | **Assign…** | Add a project member as a holder. |
 | **Release** | Let go for someone else. |
 
 Take over, Assign and Release need those permissions in your project role (Lead by default).
 
-Questions from a held workspace's agents go to its holders; a plan goes to holders whose role may move into Work. In a free workspace they go to people whose role may assign the handle. A request for a bot-held workspace goes to the bot's sponsor.
+A holder sees who asks, with the note, on their Board and under the workspace's header. They pick **Decline**, **Hand over** (they let go) or **Add**, to hold it together, then **Send**.
+
+Questions from a held workspace's agents go to its holders; a plan goes to holders whose role may move into Work. In a free workspace they go to people whose role may assign the handle. A question that an automation's message led to goes to whoever set the automation up; if they have left, to people whose role may assign the handle. A request for a bot-held workspace goes to the bot's sponsor.
+
+Sending a message, answering or commenting in a free workspace makes it yours, if your role may claim it; the box you write in says so. If somebody else takes it while you write, what you wrote stays there, with who holds it.
 
 Removing someone from a project or the team releases their handles there.
 
@@ -122,6 +125,38 @@ A holder decides what reaches the agent:
 Writers can edit or delete their own note while it is open. Holders, and people whose role may **Delete others' notes**, can delete any note; those deletions are audited. Archiving the workspace closes its open notes. A note holds up to 4,000 characters; a workspace holds up to 50 open notes.
 
 Holders don't write notes: they message the agent, and comment on its messages, the Goal, the Review Guide and drive documents. See [Comments](/agent-workflow#comment-on-what-agents-write).
+
+## Reviews
+
+A holder asks people to look at the work, and keeps the handle. In **Work** or **Review**, choose **Ask for review…** under the workspace's header, pick people of the project, then **Ask**. It covers what is committed now; the dialog says how many files that is, and how many aren't committed. Asking from Work also moves the workspace into Review, if your role may move it there.
+
+Whoever is asked finds the workspace on their Board under **Review**. It opens with the Review Guide, or with the changed files when there is no guide. Then they choose one of these, and send it:
+
+- **LGTM…**, with a note if they like.
+- **Needs changes…**, with what has to change. It is also a [note](#workspace-notes) in the workspace, so a holder can include it in the next message. No agent starts by itself.
+
+If your role may take over a workspace and you'd rather do it yourself, choose **Take over and make these changes…** once you sent what has to change. You hold the workspace then, whoever held it is told, and your note is in your message box, for you to send. Files you change are yours from then on: ask whoever made the rest to look at them.
+
+The holder's Board says who still has to look, who said LGTM and who wants changes. Once files changed after that, the strip says how many, and the holder can ask the same people again with one click. Nothing asks again by itself.
+
+Being asked again, you look only at what changed: **What changed** shows your files as they differ from the version you last spoke of. Your LGTM stands for the files that read the same, and if all of them do, you aren't asked again. A rebase that changes nothing in them changes nothing here. If you wanted changes, you look again at the next version, whatever changed in it.
+
+Anyone who can open the workspace may say either, asked or not. Bots and agents can't. An LGTM never counts for a file that you changed while you held the handle; you are offered it for the others, and can't be asked when all of them are yours. Changes that weren't committed when the handle changed hands belong to whoever held it when they were committed.
+
+A workspace made from an old branch, or from one that shares no commit with the base, can't be compared with the base branch. You then see what changed since the workspace began, and Files and the strip say so.
+
+### CODEOWNERS
+
+If a repository has a `CODEOWNERS` file, **Ask for review…** picks the people it names, each with how many files they own. An owner looks only at those files. It is read as GitHub reads it: from the base branch, in `.github/`, the root or `docs/`, the first one found, and the last line that matches a file decides. Lines with a mistake are skipped, and the dialog says which. It needs no GitHub.
+
+- One owner's LGTM is enough for a file. The strip under the header says what is still missing, for whom.
+- `@login` is whoever connected that GitHub account under **Settings › Profile**; an email is whoever has it here. A GitHub team such as `@org/team`, and anybody who isn't here, is shown as written: pick somebody. Everybody you ask looks at those files too, and one LGTM of theirs is enough.
+- If only you own a file that you changed yourself, your own LGTM counts for it when your role may move work into Ship. Otherwise a Lead looks at it. GitHub never lets you approve your own pull request.
+- Files nobody owns wait for nobody.
+
+Who owns what is worked out with each version, so a change to `CODEOWNERS` on the base branch counts from the next time you ask.
+
+A review holds nothing up: you can merge without one. GitHub's own rules stay as they are, and an LGTM here isn't an approval on GitHub.
 
 ## Bots
 
@@ -156,11 +191,17 @@ Several settings pages come twice: yours, under **You**, and the team's, under *
 
 ## Needs you
 
-The board's **Needs you** column is your inbox: questions, plans and approvals waiting on you, plus team rows such as a failed automation, a blocked bot, an Environment proposal, a script or machine profile to approve, a script prompt, a [page to sign in on](/agent-workflow#sign-in-from-a-workspace), a bot's request to use a secret, someone who has none of a secret you asked for, or a Slack app that needs updating. Which rows you see depends on your current roles.
+The **Board** opens on **Waits for you**, a list beside the workspace it is about. **Needs you** is your inbox: questions, plans, approvals, stopped agents and requests for the handle, plus team rows such as a failed automation, a blocked bot, an Environment proposal, a script or machine profile to approve, a script prompt, a [page to sign in on](/agent-workflow#sign-in-from-a-workspace), a bot's request to use a secret, someone who has none of a secret you asked for, or a Slack app that needs updating. Which rows you see depends on your current roles. Under it are the workspaces in **Review**, yours and those somebody asks you to look at, those where it is **Your turn** because the agent finished, and those that are **Merged**, which **Archive all** archives together. Work that has waited more than two weeks is folded at the end.
+
+Click a row to answer in the workspace. Once your message is sent and nothing in the workspace waits for you, the next one opens by itself; **Stay**, or going on working, keeps you there. **J** opens the next one and **K** the one before. The order changes only when you open the list again. In a workspace somebody else holds you can read the question, ask for the handle or leave a note.
+
+To put a workspace off, choose the clock on its row: until this afternoon, tomorrow morning, Monday, or until something changes. It leaves your list and its count, and comes back at that time, or earlier when its agent asks or reports something new. Only you see this. What you put off is under **Put off** at the end of the list, with **Bring back**.
+
+When agents can't start because a project's secret is missing, the list asks for it once, however many workspaces wait. Paste it and choose **Save**: they all go on. If your role can't save secrets, it says who can.
 
 What waits for you in Settings is also on **Settings › Needs you**, and over the page it belongs to: a script to approve or that your agent is stuck on, a secret your projects ask you for, a plugin or a subscription to sign in to again, a model provider nobody connected for your work, a Chrome to check, a machine whose image change stopped. The menu counts it on each page. A row goes away when what it is about is dealt with, by you or by anyone else. What you asked somebody for is under **Waiting for others**, in gray, and isn't counted.
 
-Notices, such as a revoked device, a handle request or a dismissed note, show with **Got it** and don't count. An alert older than two days folds into **Older alerts**.
+Notices, such as a revoked device or a dismissed note, are at the end of the list with **Got it** and don't count. An alert older than two days folds into **Older alerts**.
 
 ## Audit log
 

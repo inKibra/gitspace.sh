@@ -7,7 +7,7 @@ import type { CloudImageSelection } from '@gitspace/protocol/cloud-image';
 import type { MachineDiscardConfirmation } from '@gitspace/protocol/machine-discard';
 import { rpcErrors, type PersonConnections, type PersonPresence, type PersonView, type PrincipalNotice } from '@gitspace/protocol/rpc-contract';
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, InputField, InputGroup, RegionShown, ScrollArea, Select, SelectContent, SelectItem, SelectTrigger, SidebarInset, SidebarInsetTopbar, SidebarProvider, ThinkingIndicator, Tooltip } from '@gitspace/ui';
-import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ContextType, type ReactNode } from 'react';
+import { createContext, lazy, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ContextType, type ReactNode } from 'react';
 import { ResultRpcProvider, useResultMutation, useResultQuery } from 'result-rpc/react';
 import { CreateWorkspaceDialog, EmptyState, OpenCreateWorkspaceContext, PageCanvas, PageHeader, type CreateWorkspaceLaunch, type GitSpaceShellProps } from './GitSpaceShell.js';
 import { AccountWorkPages } from './AccountWorkPages.js';
@@ -25,7 +25,7 @@ import { ProjectScriptsSection } from './settings/approved-scripts.js';
 import { InferenceProvider, useInference } from './InferenceContext.js';
 import { LiveEnvironment } from './environment/LiveEnvironment.js';
 import { environmentAccess, ProjectEnvironment } from './environment/ProjectEnvironment.js';
-import { Inspector } from './inspector/index.js';
+import { Inspector, type InspectorProps } from './inspector/index.js';
 import { OpenedTrace } from './inspector/SyncedTraceTranscript.js';
 import type { InspectorDrive } from './inspector/DriveSurface.js';
 import { useWorkspaceIssues } from './inspector/useWorkspaceIssues.js';
@@ -37,7 +37,7 @@ import { RecentSessionsProvider, sessionKey, useRecentSessions } from './recent-
 import { ProjectSettingsPage } from './settings/project.js';
 import { ProjectContactsPage } from './settings/mail-contacts.js';
 import { MailSurface } from './inspector/MailSurface.js';
-import { AccountSidebarContext, AppSidebar, PhasePermissionContext, sidebarWorkspaceSummary, type AppSidebarProps, type PhasePermissionRefusal, type SidebarArchive, type SidebarProject } from './AppSidebar.js';
+import { AccountSidebarContext, AppSidebar, PhasePermissionContext, sidebarWorkspaceSummary, type AppSidebarProps, type PhasePermissionRefusal, type SidebarProject } from './AppSidebar.js';
 import { CommandKModal } from './CommandKModal.js';
 import { HandleProvider, useHandle } from './handle.js';
 import { ChatterVolumesProvider } from './chatter/ChatterVolume.js';
@@ -67,7 +67,8 @@ import { useRetainedRead, useRetainedQueryValue } from './useRetainedRead.js';
 import { machinesUpdating } from './release.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
 import { useRepositoryTree } from './useRepositoryTree.js';
-import type { ResourceRequest } from './ResourceNavigation.js';
+import type { ViewRequest } from './viewer/live-view.js';
+import { canonicalDriveResourceUrl, parseResourceUri } from '@gitspace/protocol/resource-uri';
 import { loadDriveArtifact, loadInspectorResource } from './resource-content.js';
 import { artifactUploadRpcClient } from './artifact-upload-rpc.js';
 import { SynchronizationProvider, useAccountDirectorySnapshot, useAccountSettings, useAccountGitIdentity, useAccountRuntimeConfiguration, useAccountMachines, useAccountCloudImages, useAccountProjects, useEnvironmentSynchronization, useEventRefresh, useProjectChanges, useViewer } from './SynchronizationProvider.js';
@@ -79,6 +80,8 @@ import { accountLiveKey } from '@gitspace/protocol/live-notice';
 import { ProjectGraphsContext, useProjectGraphs } from './sidebar/project-graph.js';
 import { BoardBesideContext } from './board/beside.js';
 import { closeBeside, foldBoard } from './board/location.js';
+import { PhoneBoardBar } from './board/WaitsBar.js';
+import { WaitsProvider } from './board/WaitsProvider.js';
 import { InboxProvider } from './inbox/index.js';
 import { StackToasts } from './sidebar/stack-toast.js';
 import { RuntimeWorkspace, type RuntimeInspectorContext } from './RuntimeWorkspace.js';
@@ -97,7 +100,8 @@ import { PaneContext, type Pane } from './pane.js';
 import { Toasts, useToasts, type Toast } from './toasts.js';
 import { GhostLayer } from './ghost/GhostWindow.js';
 
-
+/** Services, browser tabs and captures in the viewer, loaded with the first one opened (`Inspector` waits for it). */
+const LiveViewPane = lazy(async () => ({ default: (await import('./viewer/LiveViews.js')).LiveViewPane }));
 
 function optionalQueryParameter(name: string): string | null {
   if (typeof window === 'undefined') return null;
@@ -139,8 +143,8 @@ export function LiveInspector({
   onGenerateChangeGuide?: () => Promise<void>;
   runtimeAvailable: boolean;
   onAskAgent?: (text: string) => Promise<void>;
-  initialView?: 'environment' | 'browser' | 'goal';
-  resourceRequest?: ResourceRequest;
+  initialView?: 'environment' | 'browser' | 'goal' | 'review';
+  resourceRequest?: ViewRequest;
   runtimeContext: RuntimeInspectorContext;
 }) {
   const request = { spaceId, expectedGeneration: generation };
@@ -153,6 +157,8 @@ export function LiveInspector({
   const artifactCatalog = useResultQuery(rpcClient.inspector.artifacts.list, request);
   const [secondaryQueries, setSecondaryQueries] = useState({ repository: false, journal: false, threads: false });
   const [repositoryMode, setRepositoryMode] = useState<RepositoryMode>('current');
+  // Without a Review Guide, what there is to review are the files that differ from the base.
+  useEffect(() => { if (initialView === 'review') setRepositoryMode('base'); }, [initialView]);
   // Keyed by what the reads request. The cloud answers them whichever cache is attached (`possessedBy`):
   // a key the requests ignore would block their still-current cached values until reload.
   const readKey = JSON.stringify([projectId, spaceId, generation]);
@@ -179,6 +185,7 @@ export function LiveInspector({
   }, [outsideTranscript?.serial, outsideTranscript?.traceId]);
   const [repositoryFile, setRepositoryFile] = useState<RepositoryFileView | null>(null);
   const [repositoryDiff, setRepositoryDiff] = useState<RepositoryDiffView | null>(null);
+  const [repositoryFailure, setRepositoryFailure] = useState<InspectorProps['repositoryFailure']>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [mailCount, setMailCount] = useState(0);
   const mailViewer = useViewer();
@@ -234,7 +241,7 @@ export function LiveInspector({
   // Inspector's own card, not a "refresh failed" toast.
   useToasts([
     overviewRead.error && overviewRead.value ? { key: `inspector-overview:${rpcErrorMessage(overviewRead.error, 'inspector.overview')}`, tone: 'warning', persistent: true, message: `Inspector overview refresh failed; showing the last accepted state. ${rpcErrorMessage(overviewRead.error, 'inspector.overview')}`, action: { label: 'Retry overview', onClick: () => void overview.refetch() } } : null,
-    threads.state === 'failure' ? { key: `inspector-threads:${rpcErrorMessage(threads.error, 'inspector.review.list')}`, tone: threadsValue ? 'warning' : 'error', persistent: true, message: `Review threads ${threadsValue ? 'refresh failed; showing the last accepted state.' : 'could not load.'} ${rpcErrorMessage(threads.error, 'inspector.review.list')}`, action: { label: 'Retry review threads', onClick: () => void threads.refetch() } } : null,
+    threads.state === 'failure' ? { key: `inspector-threads:${rpcErrorMessage(threads.error, 'inspector.review.list')}`, tone: threadsValue ? 'warning' : 'error', persistent: true, message: `Older comments ${threadsValue ? 'refresh failed; showing the last accepted state.' : 'could not load.'} ${rpcErrorMessage(threads.error, 'inspector.review.list')}`, action: { label: 'Retry older comments', onClick: () => void threads.refetch() } } : null,
     actionError ? { key: `inspector-action:${actionError}`, tone: 'error', message: actionError, onDismiss: () => setActionError(null) } : null,
   ]);
   if (!overviewRead.value) {
@@ -248,7 +255,7 @@ export function LiveInspector({
     repositoryRequest.current?.abort();
     const controller = new AbortController();
     repositoryRequest.current = controller;
-    setActionError(null);
+    setRepositoryFailure(null);
     setRepositoryFile(null);
     setRepositoryDiff(null);
     return { signal: controller.signal, current: () => !controller.signal.aborted && repositoryScope.current === readKey };
@@ -260,7 +267,7 @@ export function LiveInspector({
       if (result.status === 'error') throw result.error;
       if (result.value.spaceId !== spaceId || result.value.generation !== generation || result.value.path !== path || result.value.mode !== mode) throw new Error('Repository file response does not match the requested view.');
       setRepositoryFile(result.value);
-    }).catch((error: unknown) => { if (pending.current()) setActionError(rpcErrorMessage(error, 'inspector.repository.file')); });
+    }).catch((error: unknown) => { if (pending.current()) setRepositoryFailure({ path, mode, why: rpcErrorMessage(error, 'inspector.repository.file') }); });
   };
   const requestRepositoryDiff = (path: string | null, mode: Exclude<RepositoryMode, 'current'>, baseRef?: string): void => {
     const pending = beginRepositoryRead();
@@ -269,7 +276,7 @@ export function LiveInspector({
       if (result.status === 'error') throw result.error;
       if (result.value.spaceId !== spaceId || result.value.generation !== generation || result.value.path !== path || result.value.mode !== mode) throw new Error('Repository diff response does not match the requested view.');
       setRepositoryDiff(result.value);
-    }).catch((error: unknown) => { if (pending.current()) setActionError(rpcErrorMessage(error, 'inspector.repository.diff')); });
+    }).catch((error: unknown) => { if (pending.current()) setRepositoryFailure({ path, mode, why: rpcErrorMessage(error, 'inspector.repository.diff') }); });
   };
   const artifactReferences = artifactValue ? artifactValue.artifacts.map((artifact) => ({
     kind: 'artifact' as const, url: artifact.url, hash: artifact.hash, label: artifact.path,
@@ -282,7 +289,7 @@ export function LiveInspector({
     overview={overviewValue}
     runtimeAvailable={runtimeAvailable}
     waitingScripts={waitingScripts(runtimeContext.snapshot.questions)}
-    initialView={initialView}
+    initialView={initialView === 'review' ? overviewValue.changeGuide ? 'guide' : 'files' : initialView}
     resourceRequest={resourceRequest}
     guideSection={runtimeContext.guideSection}
     driveFocus={runtimeContext.driveFocus}
@@ -301,10 +308,18 @@ export function LiveInspector({
         return response.value.browserArtifact;
       },
     }, { spaceId, projectId, generation, sessionId, runtimeAvailable }, uri, signal, hash)}
+    onRequestVersions={async (uri, before, limit) => {
+      const resource = parseResourceUri(uri);
+      if (resource?.kind !== 'drive') throw new Error('Only a drive keeps versions of its files.');
+      const result = await rpcClient.inspector.artifacts.versions({ spaceId, expectedGeneration: generation, url: canonicalDriveResourceUrl(resource, spaceId === projectId ? 'base' : 'workspace'), before, limit });
+      if (result.status === 'error') throw result.error;
+      return result.value;
+    }}
     scope={scope}
     workspaces={workspaces}
     environment={(openAgentSetup, openBrowser) => <LiveEnvironment projectId={projectId} projectName={scope?.projectName ?? projectId} workspaceName={scope?.name ?? spaceId} spaceId={spaceId} workspace={spaceId !== projectId} onAskAgent={onAskAgent} onOpenAgent={() => selectInspection(projectId, spaceId !== projectId ? spaceId : null)} onOpenAgentSetup={openAgentSetup} browser={browsersActive} onOpenBrowser={openBrowser} runtimeContext={runtimeContext} />}
     browser={openEnvironment => <ScrollArea className="min-h-0 flex-1" viewportClassName="h-full"><RuntimeBrowserTab key={`${runtimeContext.snapshot.projectId}:${runtimeContext.snapshot.workspaceId}`} snapshot={runtimeContext.snapshot} projectName={scope?.projectName ?? projectId} browsers={browsers} machines={(serviceMachineValues ?? []).map(machine => ({ id: machine.id, label: machine.label }))} onOpenEnvironment={openEnvironment} onCompose={runtimeContext.onCompose} /></ScrollArea>}
+    renderLive={(view, frame) => <LiveViewPane view={view} frame={frame} snapshot={runtimeContext.snapshot} browsers={browsers} />}
     browserCount={browsersActive?.open}
     onSelectWorkspace={onSelectWorkspace}
     onSetRelations={onSetRelations}
@@ -316,11 +331,13 @@ export function LiveInspector({
     onRepositoryModeChange={setRepositoryMode}
     repositoryFile={repositoryFile}
     repositoryDiff={repositoryDiff}
+    repositoryFailure={repositoryFailure}
     journalEntries={journalValue ?? []}
     journalTranscript={traceId === null ? undefined : <OpenedTrace projectId={projectId} workspaceId={spaceId} trace={traceId} onBack={() => setOpenTrace(null)} />}
     onOpenJournalTranscript={(id) => setOpenTrace({ readKey, id })}
     journalFocusSerial={journalFocusSerial || undefined}
     artifactReferences={artifactReferences}
+    artifactsLoading={artifactCatalog.state === 'pending' && artifactValue === undefined}
     drive={artifactValue ? {
       files: artifactValue.artifacts,
       own: driveOwn,
@@ -488,8 +505,8 @@ function refreshInspection(): void {
   window.dispatchEvent(new Event(ACCOUNT_DIRECTORY_CHANGED));
 }
 
-/** The account's actions, and the sidebar's archive: reported with what moved in the stacks, with Undo. */
-type AccountWorkActions = Required<ComponentProps<typeof AccountWorkPages>['actions']> & { archiveWithUndo(spaceId: string): Promise<SidebarArchive | null> };
+/** The account's actions, for the Projects page and the sidebar. */
+type AccountWorkActions = Required<ComponentProps<typeof AccountWorkPages>['actions']>;
 /** How often, and how long at most, an archive or its Undo reads its operation again while waiting for it to end. */
 const OPERATION_FOLLOW_MS = 1_000;
 const OPERATION_FOLLOW_LIMIT_MS = 10 * 60_000;
@@ -618,7 +635,7 @@ function AccountFrame({ children }: { children: ReactNode }) {
   return <PersonalStarsProvider><RecentSessionsProvider><PhasePermissionContext.Provider value={phasePermissionRefusal}><ProjectPermissionContext.Provider value={projectAllows}><AccountWorkActionsContext.Provider value={actions}><OpenCreateWorkspaceContext.Provider value={openCreateWorkspace}><AccountSidebarContext.Provider value={setRuntimeSidebar}><AccountDirectoryContext.Provider value={accountDirectory}><ProjectGraphsContext.Provider value={graphs}><BoardBesideContext.Provider value={beside}><HandleProvider><InboxProvider><StackToasts>
     {graphReaders}
     {/* Settings covers the frame, which stays mounted and quiet under it, as a hidden pane does. */}
-    <PaneContext.Provider value={fullPage ? COVERED_FRAME : null}><RegionShown.Provider value={!fullPage}><SidebarProvider className={fullPage ? 'hidden' : 'gitspace-shell'} inert={fullPage} shortcut={fullPage ? null : undefined} persist={false} width="19rem">
+    <PaneContext.Provider value={fullPage ? COVERED_FRAME : null}><RegionShown.Provider value={!fullPage}><WaitsProvider location={location} onBoard={route === 'board'}><SidebarProvider className={fullPage ? 'hidden' : 'gitspace-shell'} inert={fullPage} shortcut={fullPage ? null : undefined} persist={false} width="19rem">
       <ChatterVolumesProvider projectIds={sidebarProjects.map((project) => project.id)}>
       <AppSidebar {...(live ?? globalSidebar)} view={frameView} onView={navigate} selected={(route === 'agent' || route === 'board') && projectId ? { projectId, workspaceId } : null} projects={sidebarProjects} machines={(machineValues ?? []).filter((machine) => machine.state === 'online' && machine.rpcEndpoint !== null).map(({ id, label }) => ({ id, label }))} onSelectProject={(id) => selectInspection(id, null)} onSelectWorkspace={(workspace) => selectInspection(workspace.projectId, workspace.id)} onOpenCommandK={() => setCommandKOpen(true)} onOpenSettings={(page) => navigateProductUrl(settingsUrl(page ?? null))}
         releasePendingSpaceId={releasePendingSpaceId}
@@ -628,7 +645,7 @@ function AccountFrame({ children }: { children: ReactNode }) {
           try { await runSidebarAction(() => actions.onReleaseMachines(spaceId)); }
           finally { setReleasePendingSpaceId(null); }
         }}
-        onArchive={(spaceId) => runSidebarAction(() => actions.archiveWithUndo(spaceId))}
+        onArchive={(spaceId) => runSidebarAction(() => actions.onArchiveWorkspace(spaceId))}
         onRename={(spaceId, name) => runSidebarAction(() => actions.onRenameWorkspace(spaceId, name))}
         onDelete={(spaceId) => runSidebarAction(() => actions.onDeleteWorkspace(spaceId))}
         onRestore={(spaceId) => runSidebarAction(() => actions.onRestoreWorkspace(spaceId))}
@@ -636,8 +653,6 @@ function AccountFrame({ children }: { children: ReactNode }) {
         onOpenProjectSettings={(id) => navigateProductUrl(projectSettingsUrl(id, 'repositories'))}
         onOpenProjectAutomations={(id) => navigateProductUrl(automationsUrl(id))}
         failedAutomationRuns={automationSummaries.reduce((sum, summary) => sum + summary.failedToday, 0)}
-        machineCount={machineValues ? { online: machineValues.filter((machine) => machine.state === 'online').length, total: machineValues.length } : undefined}
-        proposedAutomations={Object.fromEntries(automationSummaries.map((summary) => [summary.projectId, summary.proposed]))}
         onSetRelations={setRelations}
         onSetPhase={setPhase}
         onChangeStack={changeStack}
@@ -647,6 +662,7 @@ function AccountFrame({ children }: { children: ReactNode }) {
       {/* The whole board leaves no room beside it: the page shows only with a workspace open beside the board. */}
       <SidebarInset className={`min-w-0 overflow-hidden ${route === 'board' && !projectId ? 'hidden' : ''}`}>
         {!live ? <SidebarInsetTopbar><nav aria-label="Location" className="min-w-0"><span aria-current="page" className="truncate text-body font-medium">{frameView === 'agent' || frameView === 'board' ? projectValues.find((project) => project.id === projectId)?.name ?? 'Your account' : PRODUCT_ROUTE_LABELS[frameView]}</span></nav></SidebarInsetTopbar> : null}
+        {route === 'board' ? <PhoneBoardBar /> : null}
         <KeptWorkspaces />
         {fullPage ? null : <>{children}{lfsTransition.dialog}</>}
       </SidebarInset>
@@ -658,7 +674,7 @@ function AccountFrame({ children }: { children: ReactNode }) {
         finally { createPendingRef.current = false; setCreatePending(false); }
       }} />
       <GhostLayer onOpenWorkspace={selectInspection} />
-    </SidebarProvider></RegionShown.Provider></PaneContext.Provider>
+    </SidebarProvider></WaitsProvider></RegionShown.Provider></PaneContext.Provider>
     {fullPage ? <div className="gitspace-shell flex">{children}{lfsTransition.dialog}</div> : null}
     <CommandKModal
       open={commandKOpen}
@@ -1255,14 +1271,6 @@ export function useAccountWorkActions(account: NonNullable<ContextType<typeof Ac
     try { return await configurationResult(request); }
     finally { account.refresh(); }
   };
-  /** Queues archiving a workspace once the person agreed to leave it; null when they did not. */
-  const startArchive = async (spaceId: string) => {
-    const canonical = await inspectTarget(spaceId);
-    if (canonical.workspace.lifecycle === 'active' && !await confirmLeaving(canonical)) return null;
-    return mutate(rpcClient.workspace.archive({
-      projectId: canonical.workspace.projectId, spaceId, expectedGeneration: canonical.placement?.generation ?? 0,
-    }));
-  };
   /** Waits for one of a project's operations to end, read again every second, and resolves to what it changed in the
    * stacks once the project's graph shows it; one that failed rejects with its error. */
   const followOperation = async (projectId: string, operationId: string): Promise<StackRestack> => {
@@ -1304,7 +1312,20 @@ export function useAccountWorkActions(account: NonNullable<ContextType<typeof Ac
       const canonical = await inspectTarget(spaceId);
       await mutate(rpcClient.workspace.restore({ spaceId, expectedGeneration: canonical.placement?.generation ?? 0 }));
     },
-    onArchiveWorkspace: async (spaceId) => { await startArchive(spaceId); },
+    // A file no commit holds stays on its computer, which the answer says (`stays`), so nothing is asked.
+    onArchiveWorkspace: async (spaceId) => {
+      const canonical = await inspectTarget(spaceId);
+      const archive = await mutate(rpcClient.workspace.archive({ projectId: canonical.workspace.projectId, spaceId, expectedGeneration: canonical.placement?.generation ?? 0 }));
+      return {
+        stays: archive.stays,
+        done: followOperation(archive.projectId, archive.id),
+        undo: async () => {
+          const archived = await inspectTarget(spaceId);
+          const restore = await mutate(rpcClient.workspace.restore({ spaceId, expectedGeneration: archived.placement?.generation ?? 0, undoArchive: archive.id }));
+          return followOperation(restore.projectId, restore.id);
+        },
+      };
+    },
     onArchiveProject: async (projectId, expectedRevision, proof) => { await mutate((proof ? stepUpRpcClient(proof) : rpcClient).project.archive({ projectId, expectedRevision })); },
     onRestoreProject: async (projectId, expectedRevision) => { await mutate(rpcClient.project.restore({ projectId, expectedRevision })); },
     onSetProjectBaseBranch: async (projectId, expectedRevision, baseBranch, proof) => { await mutate((proof ? stepUpRpcClient(proof) : rpcClient).project.setBaseBranch({ projectId, expectedRevision, baseBranch })); },
@@ -1330,22 +1351,8 @@ export function useAccountWorkActions(account: NonNullable<ContextType<typeof Ac
       await mutate(rpcClient.workspace.setRelations({ workspaceId, dependsOn: [...relations.dependsOn], relatedTo: [...relations.relatedTo], stackedOn: relations.stackedOn }));
     },
     onRenameWorkspace: async (workspaceId, name) => { await mutate(rpcClient.workspace.rename({ workspaceId, name })); },
-  } satisfies ComponentProps<typeof AccountWorkPages>['actions'];
-  return {
-    ...actions,
-    archiveWithUndo: async (spaceId) => {
-      const archive = await startArchive(spaceId);
-      if (!archive) return null;
-      return {
-        done: followOperation(archive.projectId, archive.id),
-        undo: async () => {
-          const canonical = await inspectTarget(spaceId);
-          const restore = await mutate(rpcClient.workspace.restore({ spaceId, expectedGeneration: canonical.placement?.generation ?? 0, undoArchive: archive.id }));
-          return followOperation(restore.projectId, restore.id);
-        },
-      };
-    },
-  };
+  } satisfies AccountWorkActions;
+  return actions;
 }
 
 function AccountWork() {

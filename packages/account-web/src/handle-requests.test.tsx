@@ -6,11 +6,14 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { HandleContext, type HandleApi } from './handle.js';
 import type * as HandleModule from './handle.js';
-import { HandleRequestsMenu } from './handle-requests.js';
+import { TookMessageContext } from './board/waits-context.js';
+import { HandleRequestsMenu, HandleStrip } from './handle-requests.js';
+import { InboxSourcesContext } from './inbox/data.js';
+import type { InboxSources } from './inbox/model.js';
 import { StackToasts } from './sidebar/stack-toast.js';
 import { workspaceStatuses } from './workspace-statuses.js';
 
-const calls = vi.hoisted(() => ({ read: vi.fn(), ask: vi.fn(), decide: vi.fn() }));
+const calls = vi.hoisted(() => ({ read: vi.fn(), ask: vi.fn(), decide: vi.fn() })), took = vi.fn();
 vi.mock('./rpc-client.js', () => ({ rpcClient: { workspace: { handle: calls } } }));
 // The viewer's role comes on the directory; here every caller is a Contributor.
 vi.mock('./handle.js', async (original) => {
@@ -81,18 +84,31 @@ it('asks the holder for the handle with a note, then shows the request as waitin
   expect(document.body.textContent).toContain('You asked · waiting on Rina Okafor');
 });
 
-it('lets a holder add, hand over to, or decline whoever asked', async () => {
-  calls.read.mockResolvedValue(answered(['principal-me'], [theoAsks]));
+/** The strip of w-review for `viewer`, whose sources say Theo asks for its handle. */
+async function strip(viewer: string, holders: readonly string[], sponsors: ReadonlyMap<string, string | null> = new Map()): Promise<HTMLElement | null> {
+  workspaceStatuses.receive({ type: 'status', projectId: 'p-crumb', workspaceId: 'w-review', status: idle, holders: [...holders] });
+  const request = { ...theoAsks, workspaceId: 'w-review', projectId: 'p-crumb', requester: { principalId: 'principal-theo', name: 'Theo Lind' }, expiresAt: new Date(Date.now() + 60_000).toISOString() };
+  const sources: InboxSources = { rows: [], directory: null, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer, managesStorage: false, needsYou: { items: [], notices: [], settings: [], unread: [] }, waits: { requests: [request], later: [] }, reviews: [], sponsors };
+  await act(() => root.render(<HandleContext.Provider value={handleApi(viewer, sponsors)}><InboxSourcesContext.Provider value={sources}><TookMessageContext.Provider value={took}><StackToasts>
+    <HandleStrip workspaceId="w-review" workspaceName="Review" />
+  </StackToasts></TookMessageContext.Provider></InboxSourcesContext.Provider></HandleContext.Provider>));
+  return container.querySelector('[data-handle-strip]');
+}
+
+it('shows a holder who asks, and sends the answer they pick only on Send', async () => {
   calls.decide.mockResolvedValue(answered(['principal-me', 'principal-theo'], []));
-  await render('principal-me', ['principal-me']);
-  await act(async () => item('Requests (1)')!.click());
-  expect(document.body.textContent).toContain('Theo Lind asks for the handle');
-  expect(document.body.textContent).toContain('“I can take the review”');
-  expect(button('Hand over')).toBeDefined();
-  expect(button('Decline')).toBeDefined();
-  await act(async () => button('Add Theo Lind')!.click());
-  expect(calls.decide).toHaveBeenCalledWith({ workspaceId: 'w-review', requestId: 'r-1', mode: 'add' });
-  expect(document.body.textContent).toContain('You gave Theo Lind the handle on Review · you hold it together');
+  const shown = await strip('principal-me', ['principal-me']);
+  expect(shown?.textContent).toContain('Theo Lind asks for the handle. “I can take the review”');
+  await act(() => button('Decline')!.click());
+  expect(shown?.textContent).toContain('You keep it, and Theo Lind is told.');
+  await act(() => button('Add Theo Lind')!.click());
+  expect(shown?.textContent).toContain('You and Theo Lind hold it together.');
+  expect(calls.decide).not.toHaveBeenCalled();
+  await act(async () => button('Send')!.click());
+  expect(calls.decide).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'w-review', requestId: 'r-1', mode: 'add' });
+  expect(took).toHaveBeenCalledExactlyOnceWith('w-review');
+  expect(container.querySelector('[data-handle-strip]')).toBeNull();
+  expect(document.body.textContent).toContain('You and Theo Lind hold Review together');
 });
 
 it('asks a bot holder’s sponsor, who answers in the bot’s place', async () => {
@@ -102,14 +118,10 @@ it('asks a bot holder’s sponsor, who answers in the bot’s place', async () =
   expect(item('Ask Rina Okafor for the handle')).not.toBeNull();
   await act(() => container.querySelector<HTMLElement>('[aria-label="Handle"]')!.click());
 
-  calls.read.mockResolvedValue(answered(['bot-release'], [theoAsks]));
-  calls.decide.mockResolvedValue(answered(['bot-release', 'principal-theo'], []));
-  await render('principal-rina', ['bot-release'], sponsors);
-  await act(async () => item('Requests (1)')!.click());
-  expect(document.body.textContent).toContain('You answer for Release bot, which you sponsor');
-  await act(async () => button('Add Theo Lind')!.click());
-  expect(calls.decide).toHaveBeenCalledWith({ workspaceId: 'w-review', requestId: 'r-1', mode: 'add' });
-  expect(document.body.textContent).toContain('You gave Theo Lind the handle on Review · Theo Lind holds it with Release bot');
+  const shown = await strip('principal-rina', ['bot-release'], sponsors);
+  expect(shown?.textContent).toContain('Theo Lind asks for the handle from Release bot.');
+  await act(() => button('Hand over')!.click());
+  expect(shown?.textContent).toContain('Release bot lets go, and Theo Lind holds it.');
 });
 
 it('offers no Ask on a free workspace', async () => {

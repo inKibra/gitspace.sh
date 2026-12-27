@@ -5,6 +5,7 @@ import { keyByRepository, singletonOf } from '@gitspace/runtime-workspace-do';
 import { RuntimeGitCheckpointSchema, RuntimeIdentitySchema, type RuntimeGitCheckpoint, type RuntimeSnapshot } from '@gitspace/protocol-runtime';
 import { WorkspaceReportSchema, WorkspaceStatusSummarySchema, type WorkspaceReport, type WorkspaceStatusSummary } from '@gitspace/protocol-workspace';
 import { createNotesTables } from './workspace-notes.js';
+import { createReviewTables } from './workspace-review.js';
 
 /** What a workspace object knows about itself: its identity, lifecycle, branch and phase, and the project lifecycle its
  * write policy needs. Runtime access is decided from this record alone; the project authority is read once to seed it. */
@@ -36,6 +37,8 @@ export function createWorkspaceMetadataTables(storage: DurableObjectStorage): vo
   // Automation runs and assistant tasks submitted here whose turn's end has not reached the object they report to
   // (automation-turns.ts).
   storage.sql.exec('CREATE TABLE IF NOT EXISTS workspace_automation_turns(request_id TEXT PRIMARY KEY, started INTEGER NOT NULL DEFAULT 0)');
+  // The automation each run's message here is of, for the questions its turn asks (automation-turns.ts).
+  storage.sql.exec('CREATE TABLE IF NOT EXISTS automation_messages(request_id TEXT PRIMARY KEY, automation TEXT NOT NULL, at INTEGER NOT NULL)');
   // Who started each turn of this workspace and every prompt each turn took, its steers included (turn-starters.ts).
   storage.sql.exec('CREATE TABLE IF NOT EXISTS turn_starters(request_id TEXT PRIMARY KEY, principal_id TEXT NOT NULL, via TEXT, device_id TEXT, at INTEGER NOT NULL)');
   storage.sql.exec('CREATE TABLE IF NOT EXISTS turn_prompts(request_id TEXT PRIMARY KEY, turn_id TEXT NOT NULL, principal_id TEXT NOT NULL, via TEXT, device_id TEXT, at INTEGER NOT NULL)');
@@ -56,6 +59,7 @@ export function createWorkspaceMetadataTables(storage: DurableObjectStorage): vo
     storage.sql.exec('ALTER TABLE turn_prompts DROP COLUMN note_author');
   }
   createNotesTables(storage);
+  createReviewTables(storage);
 }
 
 /** A workspace created from another workspace starts each repository the two share from that workspace's whole

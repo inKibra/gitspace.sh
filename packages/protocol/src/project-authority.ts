@@ -260,6 +260,9 @@ export const cloudProjectOperationSchema = z.object({
   /** What it changed in the stacks: an archive's moves (`archiveRestack`, empty when nothing open was stacked on it), or
    * what an archive's Undo put back and left. Null for other operations, and until it gets that far. */
   restack: StackRestackSchema.nullable().default(null),
+  /** What an archive or a deletion leaves on computers because it is in no commit, and where, as people read it. Null
+   * when nothing, and for other operations. */
+  stays: z.string().max(8_192).nullable().default(null),
   revision: z.number().int().positive(),
   createdBy: z.string().min(1).max(160),
   createdAt: z.string().datetime(),

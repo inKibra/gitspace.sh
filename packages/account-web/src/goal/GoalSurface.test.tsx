@@ -47,7 +47,7 @@ beforeEach(() => {
   container = document.createElement('div'); document.body.append(container); root = createRoot(container);
   props = {
     overview: { projectId: 'project', spaceId: 'space', revision: 1, goal: { projectId: 'project', spaceId: 'space', id: 'goal', revision: 3, title: 'Jobs survive a restart', summary: 'Queued jobs are lost when the worker restarts.', phase: 'code', requirements: [], createdAt: at, updatedAt: at, updatedBy: 'agent' }, workflow: null, rubric: null, journal: { entries: 0, openPhaseRunId: null, recent: [] }, changeGuide: null, review: { total: 0, unresolved: 0 } },
-    conversationId: 'main', journalEntries: [], threads: [], viewerId: 'reviewer',
+    conversationId: 'main', journalEntries: [], viewerId: 'reviewer',
     onOpenEvidence() {}, onOpenGuideSection() {}, onOpenJournal() {}, onOpenProduct() {},
   };
 });
@@ -83,7 +83,7 @@ describe('Goal tab', () => {
 
   it('approves the proposed plan at once, with nothing staged, and says why it could not', async () => {
     const answer = vi.fn(async () => undefined);
-    const cards: QuestionCards = { questions: [{ id: 'plan-1', conversationId: 'main', kind: 'approval', prompt: 'Move the queue to the new store.', choices: ['Approve', 'Reject'], answer: null }], request: unexpected, answer, watch: () => null };
+    const cards: QuestionCards = { questions: [{ id: 'plan-1', conversationId: 'main', kind: 'approval', prompt: 'Move the queue to the new store.', choices: ['Approve', 'Reject'], answer: null }], request: unexpected, answer };
     await act(async () => root.render(<QuestionCardsContext.Provider value={cards}><GoalSurface {...props} /></QuestionCardsContext.Provider>));
     answer.mockRejectedValueOnce(new Error('This plan was already answered'));
     await act(async () => button('Approve plan').click());
@@ -98,7 +98,7 @@ describe('Goal tab', () => {
     const answer = vi.fn(async () => undefined);
     const proposed = (id: string, conversationId: string, prompt: string): RuntimeQuestion => ({ id, conversationId, kind: 'approval', prompt, choices: ['Approve', 'Reject'], answer: null });
     const others = [proposed('plan-before', 'other', 'Rename every tray.'), proposed('plan-main', 'main', 'Move the queue to the new store.'), proposed('plan-after', 'other', 'Rename every oven.')];
-    const cards: QuestionCards = { questions: others, request: unexpected, answer, watch: () => null };
+    const cards: QuestionCards = { questions: others, request: unexpected, answer };
     await act(async () => root.render(<QuestionCardsContext.Provider value={cards}><GoalSurface {...props} /></QuestionCardsContext.Provider>));
     expect(container.textContent).toContain('Move the queue to the new store.');
     expect(container.textContent).not.toContain('Rename every');
@@ -112,7 +112,7 @@ describe('Goal tab', () => {
       requestId, url: `https://acme.gitspace.sh/secure-input/${requestId}`, source: 'cloud', pairingId: null, browser: 'Cloud browser', groupId: '00000000-0000-4000-8000-0000000000a1', targetId: 'tab-a',
       title: 'Sign in', workspace: 'checkout-fix', origin, selector: '#password', kind: 'password', purpose: 'Sign in', expiresAt: at, callId, askedAt: at,
     } });
-    const cards: QuestionCards = { questions: [asked('call-1', 'https://github.com'), { ...asked('call-2', 'https://shop.example'), answer: { outcome: 'expired' } }], request: unexpected, answer: unexpected, watch: () => null };
+    const cards: QuestionCards = { questions: [asked('call-1', 'https://github.com'), { ...asked('call-2', 'https://shop.example'), answer: { outcome: 'expired' } }], request: unexpected, answer: unexpected };
     await act(async () => root.render(<QuestionCardsContext.Provider value={cards}><GoalSurface {...props} /></QuestionCardsContext.Provider>));
     expect(container.textContent).toContain('Needs you: Asks for a secret for https://github.com');
     expect(container.textContent).not.toContain('https://shop.example');
@@ -128,7 +128,7 @@ describe('Goal tab', () => {
       asked('question:form', { ...mcp, host: null, request: { mode: 'form', message: long, requestedSchema: { type: 'object', properties: { team: { type: 'string' } } } } }),
       asked('question:url', { ...mcp, host: 'linear.app', request: { mode: 'url', message: 'Authorize GitSpace', url: 'https://linear.app/oauth/authorize?x=1' } }),
       asked('question:done', { ...mcp, host: null, request: { mode: 'form', message: 'Pick a label', requestedSchema: { type: 'object', properties: {} } } }, { action: 'decline' }),
-    ], request: unexpected, answer: unexpected, watch: () => null };
+    ], request: unexpected, answer: unexpected };
     await act(async () => root.render(<QuestionCardsContext.Provider value={cards}><GoalSurface {...props} /></QuestionCardsContext.Provider>));
     const entries = [...container.querySelectorAll('[data-needs-mcp-elicitation]')].map(entry => entry.textContent);
     expect(entries).toEqual([`Linear asks: ${long.slice(0, 79)}…`, 'Linear asks: Authorize GitSpace (opens linear.app)']);

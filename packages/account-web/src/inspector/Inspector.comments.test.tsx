@@ -9,19 +9,17 @@ import { RuntimeSubagentRecordSchema } from '@gitspace/protocol-runtime';
 
 vi.mock('@pierre/diffs', async (importOriginal) => {
   const actual: object = await importOriginal();
-  /** Stands in for Pierre's viewer: one button that ends a selection on the first old line. */
+  /** Stands in for Pierre's viewer. */
   class FileDiff {
-    button = document.createElement('button');
-    options: { onLineSelectionEnd(range: unknown): void };
-    constructor(options: { onLineSelectionEnd(range: unknown): void }) { this.options = options; }
+    drawn = document.createElement('span');
     hydrate({ fileContainer }: { fileContainer: HTMLElement }) {
-      this.button.textContent = 'Select old line';
-      this.button.onclick = () => this.options.onLineSelectionEnd({ side: 'deletions', start: 1, end: 1 });
-      fileContainer.append(this.button);
+      this.drawn.textContent = 'The diff';
+      fileContainer.append(this.drawn);
     }
     render() { return true; }
     setThemeType() {}
-    cleanUp() { this.button.remove(); }
+    setSelectedLines() {}
+    cleanUp() { this.drawn.remove(); }
   }
   return { ...actual, FileDiff };
 });
@@ -40,7 +38,7 @@ async function render() { await act(async () => root.render(<Toasts><Inspector {
 async function click(label: string) {
   const button = [...container.querySelectorAll('button')].find((node) => node.textContent === label || (node.getAttribute('role') === 'tab' && node.textContent?.includes(label)));
   expect(button).toBeDefined();
-  await act(async () => button!.click());
+  await act(async () => { button!.click(); await vi.dynamicImportSettled(); });
 }
 async function draft(text: string) {
   const textarea = container.querySelector('textarea')!;
@@ -64,45 +62,57 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(() => root.unmount()); container.remove(); if (!animationDescriptor) Reflect.deleteProperty(Element.prototype, 'getAnimations'); vi.unstubAllGlobals(); });
 
-describe('Inspector review threads, retired', () => {
-  const thread: ReviewThreadView = {
-    projectId: 'project', spaceId: 'space', id: 'thread', revision: 2, anchorState: 'current', staleReason: null, decision: 'approved', resolved: true, createdAt: date, updatedAt: date,
-    anchor: { kind: 'line', path: 'file.ts', generation: 7, baseCommit: diff.files[0]!.baseCommit, headCommit: diff.files[0]!.headCommit, blobId: diff.files[0]!.oldBlobId, side: 'base', startLine: 1, endLine: 1 },
-    messages: [{ id: 'first', authorId: 'reviewer', body: 'Keep this context', createdAt: date }, { id: 'second', authorId: 'agent', body: 'Kept.', createdAt: date }],
-  };
+describe('Inspector comments from before comments went with messages', () => {
+  const commits = { generation: 7, baseCommit: diff.files[0]!.baseCommit, headCommit: diff.files[0]!.headCommit };
+  const old = (id: string, anchor: ReviewThreadView['anchor'], body: string, more: Partial<ReviewThreadView> = {}): ReviewThreadView => ({
+    projectId: 'project', spaceId: 'space', id, revision: 1, anchorState: 'stale', staleReason: null, decision: 'pending', resolved: false, createdAt: date, updatedAt: date, anchor, messages: [{ id, authorId: 'reviewer', body, createdAt: date }], ...more,
+  });
+  const threads: ReviewThreadView[] = [
+    old('line', { kind: 'line', path: 'gone.ts', ...commits, blobId: 'c'.repeat(40), side: 'base', startLine: 4, endLine: 6 }, 'Why twice?', { messages: [{ id: 'one', authorId: 'reviewer', body: 'Why twice?', createdAt: date }, { id: 'two', authorId: 'conversation:main', body: 'For the retry.', createdAt: date }] }),
+    old('file', { kind: 'file', path: 'file.ts', generation: 7, commitId: 'b'.repeat(40), blobId: null }, 'Too long'),
+    old('hunk', { kind: 'hunk', path: 'file.ts', ...commits, hunkHeader: '@@ -1 +1 @@' }, 'Undo this'),
+    old('step', { kind: 'plan-step', stepId: 'backfill' }, 'Keep the old column'),
+    old('picture', { kind: 'artifact', url: 'drive://workspace/poster.jpg', hash: `sha256:${'1'.repeat(64)}`, generation: 7 }, 'Too dark'),
+    old('all', { kind: 'workspace' }, 'Split this up'),
+    old('settled', { kind: 'workspace' }, 'Settled long ago', { resolved: true }),
+  ];
+  const list = () => container.querySelector('[aria-label="Older comments"]');
 
-  it('shows an older thread on its guide line read-only, and selecting lines starts no thread', async () => {
-    props = { ...props, threads: [thread] };
+  it('lists every one never settled in Files with what it was on, and opens that', async () => {
+    const openFile = vi.fn();
+    props = { ...props, threads, initialView: 'files', onRequestRepositoryDiff: openFile };
     await render();
-    // The thread's mark on its line shows how many messages it holds.
-    await click('2');
-    expect(container.textContent).toContain('Review thread · read-only');
-    expect(container.textContent).toContain('Keep this context');
-    expect(container.textContent).toContain('Kept.');
-    expect(container.textContent).toContain('Resolved');
-    expect(container.querySelector('textarea')).toBeNull();
-    expect([...container.querySelectorAll('button')].map((node) => node.textContent)).not.toContain('Resolve');
-    await click('Select old line');
-    expect(container.querySelector('textarea')).toBeNull();
-    expect(container.textContent).not.toContain('New review thread');
+    expect(list()?.textContent).toBe('6 older comments never settled');
+    await click('6 older comments never settled');
+    expect([...list()?.querySelectorAll('li') ?? []].map((row) => [row.querySelector('button, span')?.textContent, [...row.querySelectorAll('p')].map((line) => line.textContent)])).toEqual([
+      ['gone.ts · Lines 4–6 before the change', ['Someone · Why twice?', 'Agent · For the retry.']], ['file.ts', ['Someone · Too long']], ['file.ts', ['Someone · Undo this']],
+      ['A step of the plan', ['Someone · Keep the old column']], ['poster.jpg', ['Someone · Too dark']], ['The whole workspace', ['Someone · Split this up']],
+    ]);
+    expect(list()?.querySelector('textarea')).toBeNull();
+    await click('gone.ts · Lines 4–6 before the change');
+    expect(openFile).toHaveBeenCalledWith('gone.ts', 'base');
   });
 
-  it('offers no thread on a line selected in Files, and still shows an older one there read-only', async () => {
-    props = { ...props, threads: [thread], initialView: 'files', repositoryMode: 'base', repositoryEntries: [{ spaceId: 'space', generation: 7, mode: 'base', path: 'file.ts', name: 'file.ts', kind: 'file', status: 'modified', oldPath: null, blobId: null, size: null }], repositoryDiff: diff };
-    await render(); await click('Open file.ts');
-    await click('Select old line');
-    expect(container.querySelector('textarea')).toBeNull();
-    await click('2');
-    expect(container.textContent).toContain('Review thread · read-only');
-    expect(container.querySelector('textarea')).toBeNull();
+  it('says nothing when there are none', async () => {
+    props = { ...props, threads: threads.slice(-1), initialView: 'files' };
+    await render();
+    expect(list()).toBeNull();
+  });
+
+  it('opens the list at one some evidence names, a settled one too', async () => {
+    const evidence = [{ kind: 'review-thread' as const, threadId: 'settled', messageId: null, label: 'What we agreed' }];
+    props = { ...props, threads, initialView: 'goal', overview: { ...props.overview, goal: { projectId: 'project', spaceId: 'space', id: 'goal', revision: 1, title: 'Goal', summary: 'Summary', phase: 'code', createdAt: date, updatedAt: date, updatedBy: 'agent', requirements: [{ id: 'one', title: 'One', description: '', required: true, status: 'review', workflowNodeId: null, criterionId: null, evidence }] } } };
+    await render();
+    await click('What we agreed');
+    expect(list()?.textContent).toContain('Settled long ago');
   });
 
   it('does not render a response for another comparison mode', async () => {
     props = { ...props, initialView: 'files', repositoryMode: 'working', repositoryEntries: [{ spaceId: 'space', generation: 7, mode: 'working', path: 'file.ts', name: 'file.ts', kind: 'file', status: 'modified', oldPath: null, blobId: null, size: null }], repositoryDiff: diff };
     await render(); await click('Open file.ts');
-    expect(container.textContent).not.toContain('Select old line');
+    expect(container.textContent).not.toContain('The diff');
     props = { ...props, repositoryDiff: { ...diff, mode: 'working' } }; await render();
-    expect(container.textContent).toContain('Select old line');
+    expect(container.textContent).toContain('The diff');
   });
 });
 
@@ -138,7 +148,7 @@ describe('Inspector independent reads', () => {
     await click('Retry Files');
     expect(retry).toHaveBeenCalledTimes(1);
     await click('Open file.ts');
-    expect(container.textContent).toContain('Loading repository view');
+    expect(container.querySelector('[aria-label="Loading file.ts…"]')).not.toBeNull();
   });
 });
 

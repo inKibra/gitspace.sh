@@ -14,11 +14,14 @@ body:has(.gitspace-shell) { overflow: hidden; }
 :root {
   --app-safe-area-inset-top: env(safe-area-inset-top, 0px);
   --app-safe-area-inset-bottom: max(0px, calc(env(safe-area-inset-bottom, 0px) - var(--app-viewport-bottom, 0px)));
+  /* On a phone the board's bar is above the workspace's own. */
+  --app-board-bar: 0px;
   /* Below the page's top bar, so a notice covers none of its buttons. */
-  --app-notice-top: calc(var(--app-viewport-top, 0px) + var(--app-safe-area-inset-top) + 3.75rem);
+  --app-notice-top: calc(var(--app-viewport-top, 0px) + var(--app-safe-area-inset-top) + var(--app-board-bar) + 3.75rem);
 }
+@media (max-width: 767px) { :root:has([data-board-bar]) { --app-board-bar: 2.5625rem; } }
 /* Below the open Inspector's tabs too. */
-:root:has([data-workspace-pane]:not(.hidden) .inspector-pane) { --app-notice-top: calc(var(--app-viewport-top, 0px) + var(--app-safe-area-inset-top) + 6.5rem); }
+:root:has([data-workspace-pane]:not(.hidden) .inspector-pane) { --app-notice-top: calc(var(--app-viewport-top, 0px) + var(--app-safe-area-inset-top) + var(--app-board-bar) + 6.5rem); }
 .gitspace-shell {
   box-sizing: border-box;
   width: 100%;
@@ -64,6 +67,9 @@ body:has(.gitspace-shell) { overflow: hidden; }
 /* Full width: the Inspector takes the conversation's place; the conversation stays mounted, hidden. */
 .workspace-content[data-inspector-full] > .conversation-stage, .workspace-content[data-inspector-full] > .inspector-resize-handle { display: none; }
 .workspace-content[data-inspector-full] > .inspector-pane { position: static; flex: 1 1 auto; width: auto; max-width: none; box-shadow: none; }
+/* The whole window: what the viewer shows covers the app, under its dialogs and menus. The pane stays where it is in the
+ * page, so a page or a video in it goes on as it was. */
+.workspace-content[data-viewer-whole] > .inspector-pane { position: fixed; inset: 0; z-index: 45; width: auto; max-width: none; box-shadow: none; padding: var(--app-safe-area-inset-top) env(safe-area-inset-right, 0px) var(--app-safe-area-inset-bottom) env(safe-area-inset-left, 0px); background: var(--background); }
 
 /* ── Resize handles (keyboard-focusable; the visible line reads from Fluid tokens) ── */
 .inspector-resize-handle { position: relative; z-index: 12; width: 7px; flex: 0 0 7px; margin-inline: -3px; cursor: col-resize; touch-action: none; }

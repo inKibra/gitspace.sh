@@ -5,7 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { validateUiSpec } from '@gitspace/protocol/gitspace-ui';
 import { blockMarkdown } from '@gitspace/protocol/block-markdown';
 import { ComposerStagingProvider, useComposerStaging, type ComposerStaging } from '../chat/staging.js';
+import { CommentLayer, type CommentLayerValue } from '../comments/context.js';
 import { ResourceFiles, type ResourceFile } from '../resource-files.js';
+import { ResourceNavigation } from '../ResourceNavigation.js';
+import type { ViewRequest } from '../viewer/live-view.js';
 import { MediaCompareView, MediaGalleryView } from './RichMediaBlocks.js';
 import { HtmlFrameView, ServiceFrameView, WorkspaceServicesContext, type WorkspaceServiceRecord, type WorkspaceServicesBridge } from './InteractiveFrames.js';
 
@@ -209,6 +212,25 @@ describe('new visual document blocks (MediaCompare, MediaGallery, HtmlFrame, Ser
     const serviceIframe = container.querySelector('iframe[title="Order Sandbox"]');
     expect(container.querySelector('[aria-label="Sharing for sim.srv.test"]')).not.toBeNull();
     expect(serviceIframe?.getAttribute('src')).toBe('https://sim.srv.test/demo');
+  });
+
+  it('opens a page of the drive in the viewer, ready to be commented on from Comment, and a repository\'s page over the chat', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('<h1>Sim</h1>', { status: 200 }));
+    const unused = async (): Promise<never> => { throw new Error('Unexpected call'); };
+    const layer: CommentLayerValue = { conversationId: 'main', mode: 'comment', free: false, notes: [], open: new Set(), turnOf: () => undefined, author: 'You', stage: unused, edit: unused, remove: unused, showFile: () => () => undefined };
+    const requests: ViewRequest[] = [];
+    const show = (src: string) => act(async () => root.render(<CommentLayer.Provider value={layer}><ResourceFiles.Provider value={async (uri: string) => fakeFile(uri)}>
+      <ResourceNavigation.Provider value={(request) => { requests.push(request); }}><HtmlFrameView src={src} title="Fault Simulator" /></ResourceNavigation.Provider>
+    </ResourceFiles.Provider></CommentLayer.Provider>));
+    const press = (name: string) => act(async () => [...container.querySelectorAll('button')].find((each) => (each.getAttribute('aria-label') ?? each.textContent) === name)?.click());
+    await show('drive://workspace/sim.html');
+    await press('Open Fault Simulator');
+    await press('Comment');
+    expect(requests).toEqual([{ uri: 'drive://workspace/sim.html', hash: 'v1' }, { uri: 'drive://workspace/sim.html', hash: 'v1', comment: true }]);
+    await show('repo://sim.html');
+    await press('Open Fault Simulator');
+    expect(requests).toHaveLength(2);
+    expect(document.querySelector('[role="dialog"] iframe')?.getAttribute('title')).toBe('Fault Simulator');
   });
 
   it.each([['https://elsewhere.test/login'], ['//elsewhere.test/login']])('ServiceFrame shows the service itself for a path that names another site: %s', async (path) => {

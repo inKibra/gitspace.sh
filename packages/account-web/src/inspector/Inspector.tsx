@@ -2,10 +2,10 @@ import type { ExecutionBlock } from '@gitspace/blocks';
 import type { RuntimeSideAgentBlock } from '../runtime-shell-adapter.js';
 import { scriptApprovalUrl } from '../routes.js';
 import { Badge, Button, TabsSubtle, TabsSubtleItem, TabsSubtlePanel, Tooltip, ThinkingIndicator } from '@gitspace/ui';
-import { browserCaptureFolder, type EvidenceReference, type InspectorOverview, type JournalEntryView, type RepositoryDiffView, type RepositoryFileView, type RepositoryMode, type RepositoryTreeEntry, type ReviewThreadView, type SessionUsageReport, type ServiceView } from '@gitspace/protocol';
+import { browserCaptureFolder, type EvidenceReference, type InspectorOverview, type JournalEntryView, type RepositoryDiffView, type RepositoryFileView, type RepositoryMode, type RepositoryTreeEntry, type ReviewAnchor, type ReviewThreadView, type SessionUsageReport, type ServiceView } from '@gitspace/protocol';
 import type { GitLfsHeldBack } from '@gitspace/protocol-workspace';
-import { AlertCircle, Archive, ArrowLeft, Expand06, File02, FileCode02, Globe01, Minimize02, Tool02, XClose } from '@untitledui/icons';
-import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { AlertCircle, Archive, ArrowLeft, Columns03, Globe01, Tool02, XClose } from '@untitledui/icons';
+import { lazy, Suspense, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { CommentAnchor } from '@gitspace/protocol-runtime/comments';
 import { rpcErrorMessage } from '../rpc-error-message.js';
 import { EmptyState, type AgentScopeView, type WorkspaceView } from '../GitSpaceShell.js';
@@ -13,29 +13,40 @@ import { useToasts, type Toast } from '../toasts.js';
 import { OverviewView, type OverviewViewProps } from './OverviewView.js';
 import { UsageView, type UsageStatus, type InspectorProviderUsageState } from './UsageView.js';
 import { AgentSetupView, type InspectorAgentSetupState } from './AgentSetupView.js';
-import { ArtifactActions, type ArtifactActionsHandlers } from './ArtifactActions.js';
+import type { ArtifactActionsHandlers } from './ArtifactActions.js';
 import type { GuideShareHandlers } from './GuideShare.js';
 import type { GuideDiffTarget, GuideRevisionHandlers } from '../guide/GuideRevisions.js';
 import { useArtifactUploads } from './ArtifactUploads.js';
 import { DriveSurface, type DriveFileView, type InspectorDrive } from './DriveSurface.js';
-import type { ArtifactUploadClient } from './artifact-upload.js';
-import { ResourceNavigation, type ResourceRequest } from '../ResourceNavigation.js';
-import { parseResourceUri } from '@gitspace/protocol/resource-uri';
+import { keepCutout, type ArtifactUploadClient } from './artifact-upload.js';
+import { ResourceNavigation } from '../ResourceNavigation.js';
+import { canonicalDriveResourceUrl, parseResourceUri } from '@gitspace/protocol/resource-uri';
+import { PHONE_WIDTH } from '../board/beside.js';
+import { PartBoundary } from '../on-demand.js';
+import { repoUri } from '../resource-files.js';
+import type { NumberedCallout } from '../viewer/callouts.js';
+import type { LiveView, ViewRequest } from '../viewer/live-view.js';
+import type { ViewFrame } from '../viewer/room.js';
+import type { PageWidth } from '../viewer/ViewerFrame.js';
+import type { RequestVersions } from '../viewer/WhatChanged.js';
 import { IssuesView, openIssueCount, type IssuesViewProps } from './IssuesView.js';
-import { type InspectorArtifactContent, type ArtifactReference, diffIdentities, InspectorLayout, RuntimeAvailability, openWorkspaceFirst, repositoryModes, ic, artifactId, Kicker, Padded } from './inspector-shared.js';
+import { type InspectorArtifactContent, type ArtifactReference, InspectorLayout, RuntimeAvailability, openWorkspaceFirst, ic, artifactId, Padded } from './inspector-shared.js';
 import { GoalSurface, WorkflowDocument, RubricDocument } from './GoalSurface.js';
 import type { GoalAutomations } from '../goal/useWorkspaceAutomations.js';
 import type { SessionControlView } from '@gitspace/protocol-runtime/session-controls';
-import { REPOSITORY_FILE_TYPES, RepositoryBinaryFile, repositoryPatch, PierreViewer, FilesSurface } from './FilesSurface.js';
-import { ThreadPanel } from './ReviewThreads.js';
-import { ArtifactDocument, ResourceDocument } from './ArtifactDocuments.js';
+import { FilesSurface } from './FilesSurface.js';
+import { OlderComments } from './OlderComments.js';
 import { SubagentsSurface } from './SubagentsSurface.js';
 import { ServicesSurface } from './ServicesSurface.js';
 import { ChangeGuideSurface } from './ChangeGuideSurface.js';
 import { JournalSurface } from './JournalSurface.js';
-import { OpenFilesLayout, OpenFilesStrip, closeInStrip, fromRepository, openInStrip, type InspectorOpenDocument, type OpenFiles } from './OpenFiles.js';
+import { HOME_LABEL, OpenFilesLayout, OpenFilesStrip, closeInStrip, homeOf, liveDocument, openInStrip, sharesStrip, stepInStrip, type DocumentHome, type InspectorOpenDocument, type OpenFiles } from './OpenFiles.js';
 import { entitySection } from '../comments/document-notes.js';
 import { usePaneActive, usePaneRoot } from '../pane.js';
+
+const RepositoryPane = lazy(async () => ({ default: (await import('./DocumentPane.js')).RepositoryPane }));
+const DrivePane = lazy(async () => ({ default: (await import('./DocumentPane.js')).DrivePane }));
+const ResourcePane = lazy(async () => ({ default: (await import('./DocumentPane.js')).ResourcePane }));
 
 export type InspectorPermanentView = 'overview' | 'environment' | 'browser' | 'goal' | 'agents' | 'subagents' | 'files' | 'artifacts' | 'services' | 'mail' | 'issues' | 'usage' | 'guide' | 'journal';
 export interface InspectorUsageState {
@@ -73,8 +84,10 @@ export interface InspectorProps {
   onRepositoryModeChange(mode: RepositoryMode): void;
   repositoryFile: RepositoryFileView | null;
   repositoryDiff: RepositoryDiffView | null;
+  /** The file or change asked for last that could not be read, and why. */
+  repositoryFailure?: { path: string | null; mode: RepositoryMode; why: string } | null;
   journalEntries: readonly JournalEntryView[];
-  /** Review threads written before comments replaced them: read-only on their old anchors. */
+  /** Comments from before comments went with messages, on whatever they were written. */
   threads: readonly ReviewThreadView[];
   services: readonly ServiceView[];
   runtimeServices?: ReactNode;
@@ -95,14 +108,20 @@ export interface InspectorProps {
   agentSetup: InspectorAgentSetupState;
   onRequestArtifact(reference: Extract<EvidenceReference, { kind: 'artifact' }>, signal?: AbortSignal): Promise<InspectorArtifactContent>;
   artifactReferences?: readonly Extract<EvidenceReference, { kind: 'artifact' }>[];
-  resourceRequest?: ResourceRequest;
+  /** The drive's list is being read for the first time. */
+  artifactsLoading?: boolean;
+  resourceRequest?: ViewRequest;
+  /** Draws a live view (a service, a browser tab, a capture) in the viewer; absent where none can be shown. */
+  renderLive?(view: LiveView, frame: ViewFrame): ReactNode;
   /** Opens the Review Guide at the section of this guide entity (`section:<id>`, `exhibit:<section id>:<path>`), asked from outside the Inspector (a chat block, a comment); a new serial opens it again. */
   guideSection?: { entity: string; serial: number };
-  /** Opens the drive file a drive doc comment is on, scrolled to its anchor, asked from outside the Inspector (a comment
-   * linked from the chat); a new serial opens it again. */
+  /** Opens the file a comment is on, scrolled to its anchor, asked from outside the Inspector (a comment linked from the
+   * chat); a new serial opens it again. */
   driveFocus?: { anchor: CommentAnchor; serial: number };
   /** Reads a resource a link named; `hash` asks for a drive file's earlier version (the one a ghost read). */
   onRequestResource?(uri: string, signal?: AbortSignal, hash?: string): Promise<InspectorArtifactContent>;
+  /** Asks for the versions a drive file had before the one named, or before its current one. */
+  onRequestVersions?: RequestVersions;
   artifactActions?: ArtifactActionsHandlers;
   /** Present when the viewer may upload files into the drive this space writes. */
   artifactUpload?: ArtifactUploadClient;
@@ -161,10 +180,16 @@ const permanentTabs: ReadonlyArray<{ id: InspectorPermanentView; label: string }
 /** Files and Drive stay mounted once opened, hidden while another tab shows or a file replaces their browser: the
  * tree's open folders, the drive's folder, filter and sort, and both scroll positions survive opening a file. */
 const keptMounted: Partial<Record<InspectorPermanentView, true>> = { files: true, artifacts: true };
-const artifactModes = ['preview', 'source'] as const;
+/** The tabs whose documents open in them. */
+const DOCUMENT_TABS: Partial<Record<InspectorPermanentView, DocumentHome>> = { files: 'files', artifacts: 'artifacts', services: 'services', browser: 'browser' };
 type ProductKind = 'workflow' | 'rubric';
 
 function fileName(path: string): string { return path.split('/').at(-1) ?? path; }
+const repositoryDocument = (path: string): InspectorOpenDocument => ({ id: `file:${path}`, kind: 'file', label: fileName(path), target: path });
+/** A drive file as the drive lists it now, whatever version that becomes. */
+const driveDocument = (reference: ArtifactReference): InspectorOpenDocument => ({ id: `artifact-current:${reference.url}`, kind: 'artifact', label: reference.label, target: `current:${reference.url}` });
+/** The version of a drive file a piece of evidence names. */
+const evidenceDocument = (reference: ArtifactReference): InspectorOpenDocument => ({ id: `artifact:${artifactId(reference)}`, kind: 'artifact', label: reference.label, target: artifactId(reference) });
 function collectEvidence(overview: InspectorOverview, entries: readonly JournalEntryView[]): EvidenceReference[] {
   const evidence: EvidenceReference[] = [];
   for (const requirement of overview.goal?.requirements ?? []) evidence.push(...requirement.evidence);
@@ -201,6 +226,8 @@ export function Inspector(props: InspectorProps) {
   const layout = useContext(InspectorLayout);
   const full = layout?.full ?? false;
   const onFull = layout?.onFull;
+  const room = layout?.room ?? null;
+  const whole = room?.whole ?? false;
   const tabs = useId();
   const [view, setView] = useState<InspectorPermanentView>(props.initialView ?? 'goal');
   const [agentSetupDirty, setAgentSetupDirty] = useState(false);
@@ -208,15 +235,15 @@ export function Inspector(props: InspectorProps) {
   useEffect(() => { if (props.journalFocusSerial) setView('journal'); }, [props.journalFocusSerial]);
   const [opened, setOpened] = useState<ReadonlySet<InspectorPermanentView>>(() => new Set());
   useEffect(() => { if (keptMounted[view]) setOpened((current) => current.has(view) ? current : new Set([...current, view])); }, [view]);
-  const [openFiles, setOpenFiles] = useState<OpenFiles>({ items: [], active: null, viewing: false });
+  const [openFiles, setOpenFiles] = useState<OpenFiles>({ items: [], active: null, viewing: false, run: [] });
   const [product, setProduct] = useState<ProductKind | null>(null);
   const [guideFocus, setGuideFocus] = useState<{ id: string; serial: number } | null>(null);
   const [fileModes, setFileModes] = useState<Record<string, RepositoryMode>>({});
-  const [artifactModeById, setArtifactModeById] = useState<Record<string, 'preview' | 'source'>>({});
+  const [sourceById, setSourceById] = useState<Record<string, boolean>>({});
+  const [pageWidth, setPageWidth] = useState<PageWidth>(() => window.innerWidth < PHONE_WIDTH ? 'phone' : 'computer');
   const [changedOnly, setChangedOnly] = useState(false);
-  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
-  const activeThread = props.threads.find((thread) => thread.id === activeThreadId) ?? null;
-  const setActiveThread = (thread: ReviewThreadView | null): void => setActiveThreadId(thread?.id ?? null);
+  /** The list of comments from before comments went with messages, and the one some evidence names. */
+  const [older, setOlder] = useState<{ open: boolean; named: string | null }>({ open: false, named: null });
   const [artifactContent, setArtifactContent] = useState<Record<string, InspectorArtifactContent>>({});
   const [artifactLoad, setArtifactLoad] = useState<Record<string, 'loading' | 'loaded' | 'error'>>({});
   const [artifactErrors, setArtifactErrors] = useState<Record<string, string>>({});
@@ -224,6 +251,8 @@ export function Inspector(props: InspectorProps) {
   const artifactRequests = useRef(new Map<string, AbortController>());
   const tabStrip = useRef<HTMLDivElement>(null);
   const uploads = useArtifactUploads(props.artifactUpload);
+  const { artifactUpload } = props;
+  const saveCutout = artifactUpload ? (picture: Blob) => keepCutout(artifactUpload, picture) : null;
   // Leaving a space cancels its reads and forgets what they loaded. This runs as the old space's cleanup, before the
   // views of the next space start their reads in the same commit, so it never forgets a read they just started.
   useEffect(() => () => {
@@ -317,19 +346,38 @@ export function Inspector(props: InspectorProps) {
     }
   };
   useEffect(() => { if (activeArtifact) void loadArtifact(activeArtifact); }, [props.overview.spaceId, activeArtifact ? artifactId(activeArtifact) : null]);
-  const closeThread = (): void => setActiveThread(null);
-  const selectSurface = (next: InspectorPermanentView): void => { setView(next); setGuideFocus(null); closeThread(); };
-  /** Opens a document into the strip Files and Drive share; from any other tab, its own tab (Files or Drive) shows it. */
-  const openDocument = (document: InspectorOpenDocument): void => {
-    setOpenFiles((current) => openInStrip(current, document));
-    setView((current) => current === 'files' || current === 'artifacts' ? current : fromRepository(document) ? 'files' : 'artifacts');
-    closeThread();
+  const selectSurface = (next: InspectorPermanentView): void => { setView(next); setGuideFocus(null); };
+  /** Reads the repository file a document shows, as it is now or what changed. */
+  const requestFile = (path: string, mode: RepositoryMode): void => { if (mode === 'current') props.onRequestRepositoryFile(path, mode); else props.onRequestRepositoryDiff(path, mode); };
+  /** The document shown was asked for to be commented on: a new number each time. */
+  const [commenting, setCommenting] = useState<number | null>(null);
+  const asked = useRef(0);
+  /** What the agent points at in open pictures, by document, on the version it was said of. */
+  const [explained, setExplained] = useState<Readonly<Record<string, { hash: string; callouts: readonly NumberedCallout[] } | undefined>>>({});
+  /** Opens a document into its tab; Files and Drive show each other's. `run`: what it was opened among. */
+  const openDocument = (document: InspectorOpenDocument, run?: readonly InspectorOpenDocument[]): void => {
+    setOpenFiles((current) => openInStrip(current, document, run));
+    setView((current) => { const tab = DOCUMENT_TABS[current]; return tab && sharesStrip(document, tab) ? current : homeOf(document); });
+    setCommenting(null);
   };
-  const showDocument = (id: string): void => { setOpenFiles((current) => ({ ...current, active: id, viewing: true })); closeThread(); };
-  const closeDocument = (id: string): void => { setOpenFiles((current) => closeInStrip(current, id)); closeThread(); };
+  /** Shows another of the open documents. Only the last repository file read is held, so one shown again is read again. */
+  const moveTo = (next: OpenFiles): void => {
+    const shown = next.active === openFiles.active ? null : next.items.find((document) => document.id === next.active);
+    setOpenFiles(next);
+    setCommenting(null);
+    if (shown?.kind === 'file') requestFile(shown.target, fileModes[shown.id] ?? 'current');
+  };
+  const showDocument = (id: string): void => moveTo({ ...openFiles, active: id, viewing: true, run: openFiles.run.some((document) => document.id === id) ? openFiles.run : [] });
+  const closeDocument = (id: string): void => moveTo(closeInStrip(openFiles, id));
   const openProduct = (kind: ProductKind): void => { if (kind === 'workflow' ? props.overview.workflow : props.overview.rubric) setProduct(kind); };
   const parentOpenResource = useContext(ResourceNavigation);
-  const openResource = ({ uri, diff, hash }: ResourceRequest): void => {
+  const openExplained = (document: InspectorOpenDocument, { hash, callouts }: { hash?: string; callouts?: readonly NumberedCallout[] }): void => {
+    setExplained((current) => ({ ...current, [document.id]: hash !== undefined && callouts ? { hash, callouts } : undefined }));
+    openDocument(document);
+  };
+  const openResource = (request: ViewRequest): void => {
+    if ('view' in request) { openDocument(liveDocument(request.view), request.run?.map(liveDocument)); return; }
+    const { uri, diff, hash } = request;
     const parsed = parseResourceUri(uri);
     if (parsed?.kind === 'workspace') {
       if (parentOpenResource) parentOpenResource({ uri });
@@ -337,27 +385,55 @@ export function Inspector(props: InspectorProps) {
       return;
     }
     const resource = diff ? parsed : null;
+    // A file the drive lists opens as it does from the drive, unless another version of it is asked for.
+    const listed = parsed?.kind === 'drive' && !parsed.suffix ? artifacts.find((candidate) => candidate.url === canonicalDriveResourceUrl(parsed, props.drive?.own ?? 'workspace')) : undefined;
     // A ChangeSet file opens its diff against the base in Files, where the workspace's runtime serves it.
     if (resource?.kind === 'repo' && runtimeAvailable) openFile(resource.path, 'base');
-    else if (hash !== undefined) openDocument({ id: `resource:${uri}@${hash}`, kind: 'resource', label: `${fileName(uri)} · as read`, target: uri, hash });
-    else openDocument({ id: `resource:${uri}`, kind: 'resource', label: fileName(uri), target: uri });
+    else if (listed && (hash === undefined || hash === listed.hash)) { openExplained(driveDocument(listed), request); void loadArtifact(listed); }
+    else if (hash !== undefined) openExplained({ id: `resource:${uri}@${hash}`, kind: 'resource', label: `${fileName(uri)} · ${hash.replace(/^sha256:/u, '').slice(0, 7)}`, target: uri, hash }, request);
+    else openDocument({ id: `resource:${uri}`, kind: 'resource', label: parsed?.kind === 'repo' && parsed.commit !== null ? `${fileName(parsed.path)} · ${parsed.commit.slice(0, 7)}` : fileName(uri), target: uri });
+    if (request.comment) setCommenting((asked.current += 1));
   };
-  useEffect(() => { if (props.resourceRequest) openResource(props.resourceRequest); }, [props.resourceRequest]);
-  const openFile = (path: string, mode: RepositoryMode): void => { const id = `file:${path}`; setFileModes((current) => ({ ...current, [id]: mode })); openDocument({ id, kind: 'file', label: fileName(path), target: path }); if (mode === 'current') props.onRequestRepositoryFile(path, mode); else props.onRequestRepositoryDiff(path, mode); };
-  const openEvidence = (reference: EvidenceReference): void => {
+  // A drive file asked for as the Inspector opens waits for the drive's list, which says whether it is the current version.
+  const { resourceRequest } = props;
+  const requested = useRef<ViewRequest | null>(null);
+  const listing = props.artifactsLoading === true && resourceRequest !== undefined && 'uri' in resourceRequest && parseResourceUri(resourceRequest.uri)?.kind === 'drive';
+  useEffect(() => {
+    if (!resourceRequest || listing || requested.current === resourceRequest) return;
+    requested.current = resourceRequest;
+    openResource(resourceRequest);
+  }, [resourceRequest, listing]);
+  const openFile = (path: string, mode: RepositoryMode, among: readonly string[] = [path]): void => {
+    const run = among.map(repositoryDocument);
+    setFileModes((current) => ({ ...current, ...Object.fromEntries(run.map(({ id }) => [id, mode])) }));
+    openDocument(repositoryDocument(path), run);
+    requestFile(path, mode);
+  };
+  /** `among`: the list the evidence is in, which next and previous go through. */
+  const openEvidence = (reference: EvidenceReference, among: readonly EvidenceReference[] = [reference]): void => {
+    const run = among.flatMap((entry): InspectorOpenDocument[] => entry.kind === 'artifact' ? [evidenceDocument(entry)] : entry.kind === 'git' && runtimeAvailable ? [repositoryDocument(entry.path)] : []);
     if (reference.kind === 'artifact') {
-      openDocument({ id: `artifact:${artifactId(reference)}`, kind: 'artifact', label: reference.label, target: artifactId(reference) });
+      openDocument(evidenceDocument(reference), run);
       void loadArtifact(reference);
     } else if (reference.kind === 'git') {
-      if (runtimeAvailable) openFile(reference.path, 'current');
+      if (!runtimeAvailable) return;
+      openDocument(repositoryDocument(reference.path), run);
+      setFileModes((current) => ({ ...current, [repositoryDocument(reference.path).id]: 'current' }));
+      requestFile(reference.path, 'current');
     } else if (reference.kind === 'review-thread') {
-      const thread = props.threads.find((candidate) => candidate.id === reference.threadId);
-      if (thread) { setView('guide'); setActiveThread(thread); }
+      setView('files');
+      setOpenFiles((current) => ({ ...current, viewing: false }));
+      setOlder({ open: true, named: reference.threadId });
     }
+  };
+  /** Shows what a comment from before comments was on. */
+  const openOlder = (anchor: ReviewAnchor): void => {
+    if (anchor.kind === 'plan-step') selectSurface('goal');
+    else if (anchor.kind === 'artifact') openResource({ uri: anchor.url, hash: anchor.hash });
+    else if (anchor.kind !== 'workspace') openFile(anchor.path, anchor.kind === 'hunk' || (anchor.kind === 'line' && anchor.side === 'base') ? 'base' : 'current');
   };
   const openGuideSection = (sectionId: string): void => {
     setView('guide');
-    closeThread();
     setGuideFocus((current) => ({ id: sectionId, serial: (current?.serial ?? 0) + 1 }));
   };
   // The section of the entity asked for, found among the latest guide's sections (a section id may itself contain `:`).
@@ -367,20 +443,30 @@ export function Inspector(props: InspectorProps) {
     if (section) openGuideSection(section.id);
     else setView('guide');
   }, [props.guideSection?.serial]);
-  // The drive file a comment is on, as the drive lists it now (once listed); the Drive tab when it lists it no longer.
-  const driveFocused = useRef(0);
+  // The file a comment is on. One of the drive opens as the drive lists it now (once listed), the Drive tab when it lists
+  // it no longer; one of a repository as it is now, or its changes for a line before them, else as the comment saw it.
+  const fileFocused = useRef(0);
   useEffect(() => {
     const focus = props.driveFocus;
-    if (!focus || focus.anchor.document.kind !== 'drive' || driveFocused.current === focus.serial) return;
-    const path = focus.anchor.document.path;
-    const reference = artifacts.find((candidate) => candidate.url === path);
+    if (!focus || fileFocused.current === focus.serial) return;
+    const { document, target } = focus.anchor;
+    if (document.kind === 'repo') {
+      fileFocused.current = focus.serial;
+      const asSeen = { uri: repoUri(document.path, document.commit) };
+      if (!runtimeAvailable || !props.onRequestResource) { openResource(asSeen); return; }
+      if (target.kind === 'lines' && target.side === 'base') { openFile(document.path, 'base'); return; }
+      void props.onRequestResource(repoUri(document.path)).then((content) => { content.dispose?.(); openFile(document.path, 'current'); }, () => openResource(asSeen));
+      return;
+    }
+    if (document.kind !== 'drive') return;
+    const reference = artifacts.find((candidate) => candidate.url === document.path);
     if (!reference && artifacts.length === 0) return;
-    driveFocused.current = focus.serial;
+    fileFocused.current = focus.serial;
     if (!reference) { setView('artifacts'); return; }
-    openDocument({ id: `artifact-current:${reference.url}`, kind: 'artifact', label: reference.label, target: `current:${reference.url}` });
+    openDocument(driveDocument(reference));
     void loadArtifact(reference);
   }, [props.driveFocus?.serial, artifacts]);
-  const chooseMode = (mode: RepositoryMode): void => { if (!activeDocument || activeDocument.kind !== 'file') return; setFileModes((current) => ({ ...current, [activeDocument.id]: mode })); if (mode === 'current') props.onRequestRepositoryFile(activeDocument.target, mode); else props.onRequestRepositoryDiff(activeDocument.target, mode); };
+  const chooseMode = (mode: RepositoryMode): void => { if (activeDocument?.kind !== 'file') return; setFileModes((current) => ({ ...current, [activeDocument.id]: mode })); requestFile(activeDocument.target, mode); };
   const visibleTabs = useMemo(() => permanentTabs.filter((tab) => tab.id !== 'mail' || props.mail !== undefined), [props.mail]);
   const counts: Partial<Record<InspectorPermanentView, number>> = { browser: props.browserCount || undefined, subagents: props.subagents.length, files: props.repositoryEntries.filter((entry) => entry.kind === 'file' && entry.status !== 'clean').length, artifacts: artifacts.length, services: props.runtimeServices === undefined ? props.services.length : undefined, mail: props.mailCount || undefined, issues: props.issues ? openIssueCount(props.issues.issues) : undefined };
   for (const tab of permanentTabs) if (props.sectionErrors?.[tab.id] && !props.sectionErrors[tab.id]!.retained) delete counts[tab.id];
@@ -389,56 +475,73 @@ export function Inspector(props: InspectorProps) {
     if (tab.id === 'agents' || !failure?.retained) return null;
     return { key: `inspector-refresh:${tab.id}:${failure.message}`, tone: 'warning', persistent: true, message: `${tab.label} refresh failed; showing the last accepted state. ${failure.message}`, action: { label: `Retry ${tab.label}`, onClick: failure.retry } };
   }));
-  const threadPanel = activeThread ? <ThreadPanel thread={activeThread} onClose={closeThread} /> : null;
-  let documentBody: ReactNode = null;
-  if (activeDocument?.kind === 'resource') {
-    const resource = parseResourceUri(activeDocument.target);
-    // The drive's current version of the file, so the document reads it again once the path gets new bytes; or the
-    // earlier version asked for, which never changes.
-    const version = activeDocument.hash ?? (resource?.kind === 'drive' ? driveFiles.find((file) => file.scope === (resource.mount ?? props.drive?.own) && file.path === resource.path)?.hash ?? null : null);
-    documentBody = <ResourceDocument key={`${props.overview.spaceId}:${activeDocument.id}`} uri={activeDocument.target} version={version} {...activeDocument.hash === undefined ? {} : { hash: activeDocument.hash }} mode={artifactModeById[activeDocument.id] ?? 'preview'} onRequest={props.onRequestResource} artifactReferences={artifacts} artifactContent={artifactContent} onRequestArtifact={loadArtifact} />;
-  } else if (activeDocument?.kind === 'artifact') {
-    const focus = props.driveFocus?.anchor.document.kind === 'drive' && props.driveFocus.anchor.document.path === activeArtifact?.url ? props.driveFocus : null;
-    documentBody = activeArtifact ? <ArtifactDocument
-      reference={activeArtifact}
-      content={artifactContent[artifactId(activeArtifact)] ?? null}
-      status={artifactLoad[artifactId(activeArtifact)]}
-      error={artifactErrors[artifactId(activeArtifact)]}
-      mode={artifactModeById[artifactId(activeArtifact)] ?? 'preview'}
-      artifactReferences={artifacts}
-      artifactContent={artifactContent}
-      onRequest={loadArtifact}
-      drive={{ readVersion, focus }}
-    /> : <Padded><EmptyState icon={ic(File02, 22)} title="File is no longer available" description="The drive no longer lists this file. Close it, or open another from the drive." /></Padded>;
-  } else if (activeDocument?.kind === 'file' && displayedFile && (displayedFile.binary || REPOSITORY_FILE_TYPES[displayedFile.path.split('.').at(-1)?.toLowerCase() ?? ''])) {
-    documentBody = <RepositoryBinaryFile file={displayedFile} />;
-  } else if (activeDocument?.kind === 'file' && (displayedFile || displayedDiff)) {
-    const currentIdentity = displayedFile ? { generation: displayedFile.generation, baseCommit: displayedFile.commitId, headCommit: displayedFile.headCommit, blobId: displayedFile.blobId } : null;
-    documentBody = <PierreViewer path={activeDocument.target} identities={currentIdentity ? { base: currentIdentity, head: currentIdentity } : diffIdentities(displayedDiff!, activeDocument.target)} patch={displayedFile ? repositoryPatch(displayedFile) : displayedDiff!.patch} threads={props.threads} onSelectThread={setActiveThread} />;
-  } else if (activeDocument) {
-    documentBody = <Padded><EmptyState icon={ic(FileCode02, 22)} title="Loading repository view" description="The selected file mode will render when its generation-pinned response arrives." /></Padded>;
-  }
-  const activeArtifactMode = activeArtifact ? artifactModeById[artifactId(activeArtifact)] ?? 'preview' : activeDocument?.kind === 'resource' ? artifactModeById[activeDocument.id] ?? 'preview' : 'preview';
-  const documentPane = activeDocument ? <div className="flex min-h-0 flex-1 flex-col">
-    <header className="flex items-center justify-between gap-3 px-4 pb-2 pt-3">
-      <div className="flex min-w-0 flex-col"><strong className="truncate text-body font-medium text-foreground">{activeDocument.kind === 'file' ? activeDocument.target : activeDocument.label}</strong><span className="truncate text-caption text-muted-foreground tabular-nums">{activeDocument.kind === 'file' ? `${repositoryModes.find((mode) => mode.id === activeMode)?.label} · generation ${(displayedFile ?? displayedDiff)?.generation ?? '—'}` : activeArtifact ? `${activeArtifact.hash} · generation ${activeArtifact.generation}` : activeDocument.target}</span></div>
-      {!runtimeAvailable && activeDocument.kind === 'artifact' ? <Tooltip content="Open this workspace on a machine before editing artifacts"><span className="shrink-0 text-caption text-muted-foreground">Read-only artifact</span></Tooltip> : null}
-      {activeArtifact && props.artifactActions ? <ArtifactActions selected={[activeArtifact]} actions={props.artifactActions} /> : null}
-    </header>
-    {activeDocument.kind === 'file' ? <div className="flex items-center gap-2 px-4 pb-2"><Kicker>View</Kicker><TabsSubtle size="compact" className="min-w-0 flex-1" selectedIndex={Math.max(0, repositoryModes.findIndex((mode) => mode.id === activeMode))} onSelect={(index) => { const mode = repositoryModes[index]; if (mode) chooseMode(mode.id); }} aria-label="Repository view mode">{repositoryModes.map((mode, index) => <TabsSubtleItem index={index} label={mode.label} key={mode.id} />)}</TabsSubtle></div>
-      : activeArtifact || activeDocument.kind === 'resource' ? <div className="flex items-center gap-2 px-4 pb-2"><Kicker>View</Kicker><TabsSubtle size="compact" selectedIndex={artifactModes.indexOf(activeArtifactMode)} onSelect={(index) => { const mode = artifactModes[index]; if (mode) setArtifactModeById((current) => ({ ...current, [activeArtifact ? artifactId(activeArtifact) : activeDocument.id]: mode })); }} aria-label="Artifact view mode">{artifactModes.map((mode, index) => <TabsSubtleItem index={index} label={mode} key={mode} />)}</TabsSubtle></div> : null}
-    <div className="flex min-h-0 flex-1 flex-col border-t border-border">{documentBody}{threadPanel}</div>
-  </div> : null;
-  /** Files or Drive: the tab's browser beside or under the shared open-file strip. */
-  const fileWorkbench = (id: 'files' | 'artifacts', browser: ReactNode): ReactNode => <OpenFilesLayout
-    full={full}
-    viewing={openFiles.viewing && activeDocument !== null}
-    home={id === 'files' ? 'Files' : 'Drive'}
-    strip={openFiles.items.length ? <OpenFilesStrip state={openFiles} onShow={showDocument} onClose={closeDocument} /> : null}
-    browser={browser}
-    document={view === id ? documentPane : null}
-    onBack={() => { setOpenFiles((current) => ({ ...current, viewing: false })); closeThread(); }}
-  />;
+  const runAt = openFiles.run.findIndex((document) => document.id === openFiles.active);
+  const frame = {
+    projectId: props.overview.projectId,
+    spaceId: props.overview.spaceId,
+    run: runAt < 0 ? null : { at: runAt, of: openFiles.run.length, onStep: (by: 1 | -1) => moveTo(stepInStrip(openFiles, by)) },
+    room,
+    width: pageWidth,
+    onWidth: setPageWidth,
+    source: activeDocument ? sourceById[activeDocument.id] : undefined,
+    onSource: (source: boolean) => { if (activeDocument) setSourceById((current) => ({ ...current, [activeDocument.id]: source })); },
+  };
+  const shownDocument = (document: InspectorOpenDocument): ReactNode => {
+    switch (document.kind) {
+      case 'live': return props.renderLive?.(document.view, frame) ?? null;
+      case 'file': return <RepositoryPane key={document.id} frame={frame} path={document.target} mode={activeMode} onMode={chooseMode} file={displayedFile} diff={displayedDiff} threads={props.threads}
+        failed={props.repositoryFailure?.path === document.target && props.repositoryFailure.mode === activeMode ? { why: props.repositoryFailure.why, again: () => requestFile(document.target, activeMode) } : null}
+        marking={{
+          commenting, focus: props.driveFocus?.anchor.document.kind === 'repo' && props.driveFocus.anchor.document.path === document.target ? props.driveFocus : null,
+          onShowVersion: props.onRequestResource ? (commit) => openResource({ uri: repoUri(document.target, commit) }) : null,
+        }}
+        onRequest={props.onRequestResource} />;
+      case 'artifact': return <DrivePane
+        key={document.id}
+        frame={frame}
+        label={document.label}
+        reference={activeArtifact}
+        content={activeArtifact ? artifactContent[artifactId(activeArtifact)] ?? null : null}
+        status={activeArtifact ? artifactLoad[artifactId(activeArtifact)] : undefined}
+        error={activeArtifact ? artifactErrors[artifactId(activeArtifact)] : undefined}
+        onRequest={(reference) => void loadArtifact(reference)}
+        comments={{ readVersion, focus: props.driveFocus?.anchor.document.kind === 'drive' && props.driveFocus.anchor.document.path === activeArtifact?.url ? props.driveFocus : null }}
+        marking={{
+          saveCutout, commenting, callouts: explained[document.id]?.hash === activeArtifact?.hash ? explained[document.id]?.callouts : undefined,
+          onShowVersion: activeArtifact && props.onRequestResource ? (hash) => openResource({ uri: activeArtifact.url, hash }) : null,
+        }}
+        versions={{ onRequest: props.onRequestResource, onVersions: props.onRequestVersions }}
+        actions={props.artifactActions ?? null}
+      />;
+      case 'resource': {
+        const resource = parseResourceUri(document.target);
+        // The drive's current version of the file, so the document reads it again once the path gets new bytes.
+        const version = resource?.kind === 'drive' ? driveFiles.find((file) => file.scope === (resource.mount ?? props.drive?.own) && file.path === resource.path)?.hash ?? null : null;
+        return <ResourcePane key={`${props.overview.spaceId}:${document.id}`} frame={frame} uri={document.target} version={version} {...document.hash === undefined ? {} : { hash: document.hash }} marking={{ saveCutout, commenting, callouts: explained[document.id]?.callouts }} onRequest={props.onRequestResource} onVersions={props.onRequestVersions} />;
+      }
+    }
+  };
+  const documentPane = activeDocument ? <PartBoundary what="This file"><Suspense fallback={<span className="m-auto p-6"><ThinkingIndicator aria-label={`Loading ${activeDocument.label}…`} /></span>}>{shownDocument(activeDocument)}</Suspense></PartBoundary> : null;
+  const viewTab = DOCUMENT_TABS[view];
+  /** The document shown now: the active one, in a tab it belongs to. */
+  const showing = viewTab !== undefined && activeDocument !== null && sharesStrip(activeDocument, viewTab) && (openFiles.viewing || (full && (viewTab === 'files' || viewTab === 'artifacts')));
+  // The whole window is a document's: without one there is nothing to fill it.
+  useEffect(() => { if (whole && room && !room.alone && !showing) room.onWhole(false); }, [whole, showing]);
+  /** A tab with its documents: its own page beside or under the strip of what is open in it. */
+  const fileWorkbench = (id: DocumentHome, browser: ReactNode): ReactNode => {
+    const items = openFiles.items.filter((document) => sharesStrip(document, id));
+    const own = activeDocument !== null && sharesStrip(activeDocument, id);
+    return <OpenFilesLayout
+      beside={full && (id === 'files' || id === 'artifacts')}
+      whole={whole}
+      viewing={openFiles.viewing && own}
+      home={HOME_LABEL[id]}
+      strip={items.length ? <OpenFilesStrip items={items} active={openFiles.active} onShow={showDocument} onClose={closeDocument} /> : null}
+      browser={browser}
+      document={view === id && own ? documentPane : null}
+      onBack={() => setOpenFiles((current) => ({ ...current, viewing: false }))}
+    />;
+  };
   const goalSurface = (): ReactNode => {
     let record: { title: string; body: ReactNode } | null = null;
     if (product === 'workflow' && props.overview.workflow) record = { title: props.overview.workflow.title, body: <WorkflowDocument workflow={props.overview.workflow} /> };
@@ -449,7 +552,6 @@ export function Inspector(props: InspectorProps) {
       conversationId={props.conversationId}
       controls={props.controls}
       journalEntries={props.journalEntries}
-      threads={props.threads}
       viewerId={props.reviewerId}
       automations={props.goalAutomations}
       onSetAcceptance={props.onSetRequirementAcceptance}
@@ -475,11 +577,12 @@ export function Inspector(props: InspectorProps) {
     switch (id) {
       case 'overview': return props.scope ? <OverviewView scope={props.scope} workspaces={props.workspaces} onSelectWorkspace={props.onSelectWorkspace} onSetRelations={props.onSetRelations} /> : null;
       case 'environment': return props.environment?.(() => selectSurface('agents'), () => selectSurface('browser')) ?? <Padded><EmptyState icon={ic(Tool02, 22)} title="Workspace setup unavailable" description="This machine does not expose the workspace environment contract." /></Padded>;
-      case 'browser': return props.browser?.(() => selectSurface('environment')) ?? <Padded><EmptyState icon={ic(Globe01, 22)} title="Browsers unavailable" description="This view has no workspace browsers to show." /></Padded>;
+      case 'browser': return fileWorkbench('browser', props.browser?.(() => selectSurface('environment')) ?? <Padded><EmptyState icon={ic(Globe01, 22)} title="Browsers unavailable" description="This view has no workspace browsers to show." /></Padded>);
       case 'goal': return goalSurface();
       case 'agents': return null;
       case 'subagents': return <SubagentsSurface subagents={props.subagents} onStop={props.onStopSubagent} renderTranscript={props.renderSubagentTranscript} />;
-      case 'files': return fileWorkbench('files', <FilesSurface entries={props.repositoryEntries.filter((entry) => entry.mode === props.repositoryMode)} heldBack={props.repositoryMode === 'working' ? props.lfsHeldBack ?? [] : []} mode={props.repositoryMode} onModeChange={props.onRepositoryModeChange} changedOnly={changedOnly} setChangedOnly={setChangedOnly} onOpen={(entry) => openFile(entry.path, props.repositoryMode)} onOpenHeldBack={path => openFile(path, 'working')} loading={props.repositoryLoading} onLoadDirectory={props.onLoadRepositoryDirectory} />);
+      case 'files': return fileWorkbench('files', <FilesSurface entries={props.repositoryEntries.filter((entry) => entry.mode === props.repositoryMode)} heldBack={props.repositoryMode === 'working' ? props.lfsHeldBack ?? [] : []} mode={props.repositoryMode} onModeChange={props.onRepositoryModeChange} changedOnly={changedOnly} setChangedOnly={setChangedOnly} onOpen={(entry, among) => openFile(entry.path, props.repositoryMode, among)} onOpenHeldBack={path => openFile(path, 'working')} loading={props.repositoryLoading} onLoadDirectory={props.onLoadRepositoryDirectory}
+        older={<OlderComments threads={props.threads} {...older} onOpenList={(open) => setOlder((current) => ({ ...current, open }))} onOpen={openOlder} />} />);
       case 'artifacts': return fileWorkbench('artifacts', props.drive ? <DriveSurface
         drive={{ ...props.drive, files: driveFiles }}
         references={artifacts}
@@ -488,8 +591,8 @@ export function Inspector(props: InspectorProps) {
         {...(props.artifactActions ? { actions: props.artifactActions } : {})}
         previewUrl={(reference) => artifactContent[artifactId(reference)]?.previewUrl ?? null}
         onRequestPreview={(reference) => void loadArtifact(reference)}
-        onOpen={(reference) => {
-          openDocument({ id: `artifact-current:${reference.url}`, kind: 'artifact', label: reference.label, target: `current:${reference.url}` });
+        onOpen={(reference, among) => {
+          openDocument(driveDocument(reference), among.map(driveDocument));
           void loadArtifact(reference);
         }}
         onDownload={async (reference) => {
@@ -502,17 +605,20 @@ export function Inspector(props: InspectorProps) {
           link.click();
         }}
       /> : <Padded><EmptyState icon={ic(Archive, 22)} title="Drive unavailable" description="This view has no drive to show." /></Padded>);
-      case 'services': return props.runtimeServices ?? <ServicesSurface services={props.services} onOpenTerminal={(name) => props.onOpenServiceTerminal?.(name)} onStart={props.onStartService} onStop={props.onStopService} />;
+      case 'services': return fileWorkbench('services', props.runtimeServices ?? <ServicesSurface services={props.services} onOpenTerminal={(name) => props.onOpenServiceTerminal?.(name)} onStart={props.onStartService} onStop={props.onStopService} />);
       case 'mail': return props.mail ?? null;
       case 'issues': return props.issues ? <IssuesView {...props.issues} /> : <Padded><EmptyState icon={ic(AlertCircle, 22)} title="Issues unavailable" description="This view has no workspace issues to show." /></Padded>;
       case 'usage': return <UsageView sessionId={props.usage.sessionId} report={props.usage.report} status={props.usage.status} error={props.usage.error} onLoad={props.usage.load} onRefresh={props.usage.refresh} providerUsage={props.usage.providerUsage} />;
-      case 'guide': return <><ChangeGuideSurface
+      case 'guide': return <ChangeGuideSurface
         guide={props.overview.changeGuide}
         reviewerId={props.reviewerId}
         review={{
-          threads: props.threads,
           onOpenFile: (path) => openFile(path, 'current'),
-          onSelectThread: setActiveThread,
+          readFile: async (path, commit) => {
+            const read = await props.onRequestResource?.(repoUri(path, commit));
+            read?.dispose?.();
+            return read?.source ?? null;
+          },
         }}
         goal={props.overview.goal}
         onSetAcceptance={props.onSetRequirementAcceptance}
@@ -538,7 +644,7 @@ export function Inspector(props: InspectorProps) {
         shares={props.guideShares}
         revisions={props.guideRevisions}
         focusSection={guideFocus}
-      />{threadPanel}</>;
+      />;
       default: return props.journalTranscript
         ? <div className="flex min-h-0 flex-1 flex-col">{props.journalTranscript}</div>
         : <div className={full ? 'mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col' : 'flex min-h-0 flex-1 flex-col'}><JournalSurface entries={props.journalEntries} guide={props.overview.changeGuide} artifactContent={artifactContent} artifactLoad={artifactLoad} artifactErrors={artifactErrors} onLoadArtifact={loadArtifact} onOpenEvidence={openEvidence} onOpenSection={openGuideSection} onOpenTranscript={props.onOpenJournalTranscript} /></div>;
@@ -560,20 +666,20 @@ export function Inspector(props: InspectorProps) {
       : <TabsSubtlePanel idPrefix={tabs} index={index} selectedIndex={tabIndex} className="flex min-h-0 flex-1 flex-col" key={tab.id}>{content}</TabsSubtlePanel>;
   });
   return <ResourceNavigation.Provider value={openResource}><RuntimeAvailability.Provider value={runtimeAvailable}><div className={`flex h-full min-h-0 flex-col ${full ? 'bg-background' : 'bg-surface-2'}`} aria-label="Workspace Inspector" data-inspector-layout={full ? 'full' : 'side'}>
-    {!runtimeAvailable ? <p className="px-4 pt-3 text-caption text-muted-foreground">Cloud Inspector · Saved records. Live files, processes, terminals, and services are unavailable.</p> : null}
-    {props.waitingScripts?.length ? <WaitingScripts scripts={props.waitingScripts} /> : null}
-    <div ref={tabStrip} className="flex shrink-0 items-center gap-1 px-2 pb-1 pt-2">
+    {!runtimeAvailable && !whole ? <p className="px-4 pt-3 text-caption text-muted-foreground">Cloud Inspector · Saved records. Live files, processes, terminals, and services are unavailable.</p> : null}
+    {props.waitingScripts?.length && !whole ? <WaitingScripts scripts={props.waitingScripts} /> : null}
+    <div ref={tabStrip} className={whole ? 'hidden' : 'flex shrink-0 items-center gap-1 px-2 pb-1 pt-2'}>
       <TabsSubtle idPrefix={tabs} size="compact" className="min-w-0 flex-1 overflow-x-auto" selectedIndex={tabIndex} onSelect={(index) => { const tab = visibleTabs[index]; if (tab) selectSurface(tab.id); }} aria-label="Inspector views">
         {visibleTabs.map((tab, index) => !runtimeAvailable && runtimeViews[tab.id]
           ? <Tooltip content={openWorkspaceFirst} key={tab.id}><span><Button variant="ghost" size="compact" role="tab" aria-selected={false} disabled>{tab.label}</Button></span></Tooltip>
           : <TabsSubtleItem index={index} label={counts[tab.id] === undefined ? tab.label : `${tab.label} · ${counts[tab.id]}`} key={tab.id} />)}
       </TabsSubtle>
       {onFull ? full
-        ? <Button variant="secondary" size="compact" className="shrink-0" onClick={() => onFull(false)}><Minimize02 width={14} height={14} strokeWidth={1.5} />Back to conversation</Button>
-        : <Tooltip content={`Open ${viewLabel} at full width`} side="bottom"><Button variant="ghost" size="icon-compact" className="shrink-0" aria-label="Open at full width" onClick={() => onFull(true)}><Expand06 width={14} height={14} strokeWidth={1.5} /></Button></Tooltip> : null}
+        ? <Button variant="secondary" size="compact" className="shrink-0" onClick={() => onFull(false)}><Columns03 width={14} height={14} strokeWidth={1.5} />Back to conversation</Button>
+        : <Tooltip content={`Open ${viewLabel} at full width`} side="bottom"><Button variant="ghost" size="icon-compact" className="shrink-0" aria-label="Open at full width" onClick={() => onFull(true)}><Columns03 width={14} height={14} strokeWidth={1.5} /></Button></Tooltip> : null}
       {props.onClose && !full ? <Button variant="ghost" size="icon-compact" type="button" aria-label="Close Inspector" onClick={() => { if (!agentSetupDirty || window.confirm('Close Inspector and discard unsaved agent definition edits?')) props.onClose?.(); }}><XClose width={16} height={16} strokeWidth={1.5} /></Button> : null}
     </div>
-    <div className="flex min-h-0 flex-1 flex-col border-t border-border">
+    <div className={`flex min-h-0 flex-1 flex-col ${whole ? '' : 'border-t border-border'}`}>
       <div role="tabpanel" id={`${tabs}-panel-${visibleAgentSetupTabIndex}`} aria-labelledby={`${tabs}-tab-${visibleAgentSetupTabIndex}`} hidden={view !== 'agents'} className={view === 'agents' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
         {runtimeAvailable ? <AgentSetupView key={props.agentSetup.sessionId} state={props.agentSetup} onDirtyChange={setAgentSetupDirty} /> : <Padded><EmptyState title="Live workspace unavailable" description={openWorkspaceFirst} /></Padded>}
       </div>

@@ -191,6 +191,8 @@ export function Composer({ workspace, controls, providers, skills = [], running,
   const [attachments, setAttachments] = useState<File[]>([]);
   const [showHistory, setShowHistory] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  // A message leaves the box only once the workspace is the sender's to drive.
+  const [taking, setTaking] = useState(false);
   // Files already stored by an earlier attempt to send them, so sending again does not store them twice.
   const stored = useRef(new WeakMap<File, { url: string; hash: string }>());
   // One message sends at a time, so they reach the runtime in the order they were sent.
@@ -299,34 +301,41 @@ export function Composer({ workspace, controls, providers, skills = [], running,
   // The composer empties at once for the next message; the sent one shows in the outbox until the transcript has it.
   const submit = (draft: string, draftAttachments: File[]): boolean => {
     const text = draft.trim();
-    if ((!text && !staging?.chips.length) || !onSend || pending || recovering || inferenceUnavailable || sending) return false;
+    if ((!text && !staging?.chips.length) || !onSend || pending || recovering || inferenceUnavailable || sending || taking) return false;
     const rejection = draftAttachments.length && !artifactUpload ? 'Files can only be attached in an open workspace.'
       : draftAttachments.flatMap((file) => { const reason = uploadRejection(file); return reason ? [`${file.name}: ${reason}`] : []; })[0];
     if (rejection) { setSubmitError(rejection); return false; }
     setSubmitError(null);
     setJoined([]);
-    const outgoing = outbox.add({
-      text,
-      shown: staging ? staging.message(text) : text,
-      files: draftAttachments,
-      // A pasted share that ended is not connected.
-      tabs: (sessionCommand ? tabs : []).flatMap((link) => {
-        const chip = shareChips.get(link.text);
-        if (shareEnded(chip) !== null) return [];
-        const preview = chip?.state === 'ready' ? chip.preview : null;
-        return [{ link, host: preview?.page.site ?? 'Shared tab', browser: preview?.browser ?? null }];
-      }),
-      captures: captures.map((id) => ({ id, name: captureViews.get(id)?.capture.name ?? 'Capture' })),
-      draft: workspaceDraft?.capture(),
-    });
-    // The workspace draft empties without a save of its own: the runtime clears the sent draft once it accepts the send.
-    if (workspaceDraft && outgoing.draft) workspaceDraft.accepted(outgoing.draft);
-    else setLocalMessage('');
-    setAttachments([]);
-    setTabs([]);
-    setCaptures([]);
-    void send(outgoing);
-    return true;
+    const captured = workspaceDraft?.capture();
+    const go = (): void => {
+      const outgoing = outbox.add({
+        text,
+        shown: staging ? staging.message(text) : text,
+        files: draftAttachments,
+        // A pasted share that ended is not connected.
+        tabs: (sessionCommand ? tabs : []).flatMap((link) => {
+          const chip = shareChips.get(link.text);
+          if (shareEnded(chip) !== null) return [];
+          const preview = chip?.state === 'ready' ? chip.preview : null;
+          return [{ link, host: preview?.page.site ?? 'Shared tab', browser: preview?.browser ?? null }];
+        }),
+        captures: captures.map((id) => ({ id, name: captureViews.get(id)?.capture.name ?? 'Capture' })),
+        draft: captured,
+      });
+      // The workspace draft empties without a save of its own: the runtime clears the sent draft once it accepts the send.
+      if (workspaceDraft && outgoing.draft) workspaceDraft.accepted(outgoing.draft);
+      else setLocalMessage('');
+      setAttachments([]);
+      setTabs([]);
+      setCaptures([]);
+      void send(outgoing);
+    };
+    if (!staging?.take) { go(); return true; }
+    setTaking(true);
+    void staging.take().then(go, (failure: unknown) => setSubmitError(rpcErrorMessage(failure, 'Send message'))).finally(() => setTaking(false));
+    // Not accepted yet: the box keeps what is in it until `go` empties it.
+    return false;
   };
   outbox.actions.current = {
     // The failed message's text, files, tabs and captures go back into the composer ahead of what was added since.
@@ -428,7 +437,7 @@ export function Composer({ workspace, controls, providers, skills = [], running,
     } : null,
   ]);
 
-  return <div className="pointer-events-none mx-auto flex w-full max-w-xl flex-col gap-2 [&>*]:pointer-events-auto">
+  return <div className="@container pointer-events-none mx-auto flex w-full max-w-xl flex-col gap-2 [&>*]:pointer-events-auto">
     {invalidModel ? <p role="status" className="text-caption text-muted-foreground">{selectedModelName} is no longer available. The next run will use an authorized fallback and record the model change in the conversation.</p> : null}
     {controls && !controls.selectionReadOnly && !controls.value.model && controls.value.models.length > 0 ? <p role="status" className="text-caption text-destructive">No model: the {controls.value.roleLabel ?? 'Main'} role has none in this inference profile. Pick a model before sending.</p> : null}
     {controls ? <PlanSteps controls={controls} /> : null}
@@ -459,7 +468,8 @@ export function Composer({ workspace, controls, providers, skills = [], running,
         <Button variant="ghost" size="icon-compact" aria-label="Remove capture" onClick={() => setCaptures((current) => current.filter((item) => item !== id))}><XClose width={14} height={14} /></Button>
       </li>;
     })}</ul> : null}
-    {staging ? <StagedChips staging={staging} disabled={pending || sending} /> : null}
+    {staging ? <StagedChips staging={staging} disabled={pending || sending || taking} /> : null}
+    {staging?.free ? <p data-take-free="" className="w-fit rounded-md bg-background px-1.5 py-0.5 text-caption text-muted-foreground">Nobody holds this. Sending makes it yours.</p> : null}
     {controls && automationRuns.length ? <ul aria-label="Automation runs waiting" className="flex flex-col gap-1.5">{automationRuns.map(({ index, message: run }) => <AutomationQueueRow key={run.run ?? `followUp:${index}`} message={run} dismissing={run.run !== null && dismissing === run.run}
       onDeliver={() => runControl(controls.onPromoteQueuedMessage(index))}
       onDismiss={() => { if (run.run === null) runControl(controls.onRemoveQueuedMessage('followUp', index)); else dismissRun(run.run); }}
@@ -473,7 +483,7 @@ export function Composer({ workspace, controls, providers, skills = [], running,
       placeholder={recovering ? 'Recovering agent…' : planWaits ? 'Comments or changes…' : staging?.chips.length ? 'Say why, or add context; your choices go with it…' : `Ask the ${workspace.kind === 'project' ? 'project' : 'workspace'} agent…`}
       sendable={!!staging?.chips.length}
       disabled={!onSend || recovering || inferenceUnavailable}
-      busy={pending || sending}
+      busy={pending || sending || taking}
       files={attachments}
       onFilesChange={setAttachments}
       accept={CHAT_ATTACHMENT_ACCEPT}
@@ -487,14 +497,19 @@ export function Composer({ workspace, controls, providers, skills = [], running,
       onQueueSteer={steerQueued}
       onStop={controls ? () => runControl(controls.onStop()) : undefined}
       leftSlot={({ openFilePicker, insertText }) => <>
-        <Button variant="ghost" size="icon-compact" type="button" aria-label="Attach files" onClick={() => openFilePicker()}><Attachment01 width={16} height={16} strokeWidth={1.5} /></Button>
-        {onSend && microphone ? <DictationControl identity={{ projectId: workspace.projectId, workspaceId: workspace.id }} insertText={insertText} disabled={recovering} /> : null}
+        <span className="flex shrink-0 items-center gap-1.5">
+          <Button variant="ghost" size="icon-compact" type="button" aria-label="Attach files" onClick={() => openFilePicker()}><Attachment01 width={16} height={16} strokeWidth={1.5} /></Button>
+          {onSend && microphone ? <DictationControl identity={{ projectId: workspace.projectId, workspaceId: workspace.id }} insertText={insertText} disabled={recovering} /> : null}
+        </span>
         {controls?.selectionReadOnly ? <span className="text-caption text-muted-foreground" title="This child’s admitted selection is read-only">{controls.value.roleLabel ?? controls.value.role ?? 'No role'} · {selectedModelName} · {controls.value.thinking ?? 'auto'}</span> : controls ? <>
-          <ModelCombobox size="compact" variant="borderless" side="top" icon={glyph(CpuChip01)} ariaLabel="Model" value={selectedModelKey}
-            options={[...(invalidModel ? [{ value: selectedModelKey, label: `${selectedModelName} · unavailable` }] : []), ...modelOptions(controls.value.models, (id) => providerName(providers, id), true)]}
-            onValueChange={(value) => { const selected = controls.value.models.find((model) => `${model.provider}/${model.id}` === value); if (selected) runControl(controls.onSetModel(selected.provider, selected.id)); }} />
+          {/* Beside the Inspector the box can be narrow in a wide window: the thinking level goes to the menu, then the model gives way, so that nothing covers Send. */}
+          <span className="flex min-w-0 @max-[259px]:hidden [&>*]:min-w-0!">
+            <ModelCombobox size="compact" variant="borderless" side="top" icon={glyph(CpuChip01)} ariaLabel="Model" value={selectedModelKey}
+              options={[...(invalidModel ? [{ value: selectedModelKey, label: `${selectedModelName} · unavailable` }] : []), ...modelOptions(controls.value.models, (id) => providerName(providers, id), true)]}
+              onValueChange={(value) => { const selected = controls.value.models.find((model) => `${model.provider}/${model.id}` === value); if (selected) runControl(controls.onSetModel(selected.provider, selected.id)); }} />
+          </span>
           <Select size="compact" value={controls.value.thinking ?? 'auto'} onValueChange={(value) => void controls.onSetThinking(value === 'auto' ? null : value)}>
-            <SelectTrigger variant="borderless" aria-label="Thinking level" className="max-md:hidden" />
+            <SelectTrigger variant="borderless" aria-label="Thinking level" className="w-fit min-w-0 shrink-0 @max-[399px]:hidden max-md:hidden" />
             {options(thinkingLevels.map((level) => ({ value: level, label: level })))}
           </Select>
         </> : null}
@@ -508,7 +523,7 @@ export function Composer({ workspace, controls, providers, skills = [], running,
             {workspace.kind === 'workspace' && workspace.phase === 'code' ? <MenuItem index={3} icon={icons.rocket} label="Goal mode" checked={!!controls.value.goal} onSelect={() => void controls.onSetGoal(!controls.value.goal)} /> : null}
             <MenuItem index={4} icon={icons['rotate-ccw']} label="Compact context" onSelect={() => void controls.onCompact()} />
             <MenuItem index={5} icon={icons.clock} label="Session history" disabled={!controls.onReadHistory} onSelect={() => setShowHistory((value) => !value)} />
-            <MenuItem index={6} icon={icons.brain} label={`Thinking: ${controls.value.thinking ?? 'auto'}`} disabled={controls.selectionReadOnly} onSelect={() => { const next = thinkingLevels[(thinkingLevels.indexOf(controls.value.thinking ?? 'auto') + 1) % thinkingLevels.length]; void controls.onSetThinking(next === 'auto' ? null : next); }} closeOnClick={false} className="md:hidden" />
+            <MenuItem index={6} icon={icons.brain} label={`Thinking: ${controls.value.thinking ?? 'auto'}`} disabled={controls.selectionReadOnly} onSelect={() => { const next = thinkingLevels[(thinkingLevels.indexOf(controls.value.thinking ?? 'auto') + 1) % thinkingLevels.length]; void controls.onSetThinking(next === 'auto' ? null : next); }} closeOnClick={false} />
           </DropdownContent>
         </DropdownMenu>
       </> : null}

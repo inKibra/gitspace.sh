@@ -350,13 +350,15 @@ resources a turn uses.
   and an automation needs no handle.
 - **A note is a comment by a non-holder** (docs/BLOCK-DOCUMENTS-DESIGN.md §4). It belongs to the turn it was written on
   and may anchor to a passage, block or item of that turn's agent message, with the same gestures as comments ("+ Note"
-  where a holder sees "Comment"). A note without an anchor goes on the newest turn. Notes don't carry over: the
+  where a holder sees "Comment"), or to a drive file: a place on a picture or page, a passage of a drive doc. One without
+  such an anchor, and one on a file, goes on the newest turn. Notes don't carry over: the
   *current* notes are those of the turns since the last message from a person (the comment window), shown in a strip
   above the composer or the note bar; older turns' notes stay on their turns, in the margin like comments.
 - **Everyone in the project sees every note and its thread.** Anyone in the project who may post replies under a
   note, person to person. The agent sees neither until a holder includes the note.
 - **Holders' actions:** **Include in my message** stages a chip in the holder's composer, prefilled with the note's
-  text; the holder edits it, and the agent gets the edited text as "Note from Jules: …" with the message. The workspace
+  text; the holder edits it, and the agent gets the edited text as "Note from Jules: …" with the message, or, for a note
+  on a drive file, as a comment from Jules, which it answers: Jules gets a notice that leads to the answer. The workspace
   keeps the edit as the holder types, as it keeps staged comments, so it survives a reload. The writer is credited
   (Co-authored-by on the turn's commits). Removing the chip takes the note back. **Dismiss**: the writer sees
   "Dismissed by Maya". **Delete**: recorded in the audit log.
@@ -581,8 +583,8 @@ One model replaces the earlier step-up credentials and workspace credentials. Se
   - **commands once a person unlocks it with a passkey, for 1 minute to 12 hours** (a cleared shell, in the code). An
     Admin can forbid it per secret. Never for bots, which have no passkey. The unlock is its person's in the project: it
     reaches the commands of their turns in each workspace they hold, while every word of the turn is theirs
-    (`turn-words.ts`, SIMPLIFICATION 660). Never on somebody else's own computer for a value that is the person's own;
-    An approved script unlocks a login the same way (SIMPLIFICATION 661); it is always the person's own;
+    (`turn-words.ts`, SIMPLIFICATION 704). Never on somebody else's own computer for a value that is the person's own;
+    An approved script unlocks a login the same way (SIMPLIFICATION 705); it is always the person's own;
   - for a bot's secrets, **"the sponsor approves each use with a passkey"**, through the sponsor's Needs you. Built,
     not deployed (SIMPLIFICATION 477, 482): a bot's own secrets under Settings for <bot> › <bot>'s secrets, managed by
     its sponsor, Owners and Admins; a bot's secret starts as only while holding, only to approved scripts, and takes

@@ -1,10 +1,13 @@
 // @vitest-environment happy-dom
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RuntimeSnapshotSchema } from '@gitspace/protocol-runtime';
 import { RuntimeServiceMachineSchema, RuntimeServiceSchema, type RuntimeService, type RuntimeServiceResult } from '@gitspace/protocol-runtime/services';
+import { ResourceNavigation } from './ResourceNavigation.js';
 import { RuntimeServices } from './RuntimeServices.js';
+import type { LiveView } from './viewer/live-view.js';
+import { LiveViewPane } from './viewer/LiveViews.js';
 const rpc = vi.hoisted(() => ({ services: vi.fn() }));
 vi.mock('./rpc-client.js', () => ({ rpcClient: { runtime: rpc } }));
 let container: HTMLDivElement;
@@ -139,4 +142,48 @@ it('dispatches startAll and stopAll to the chosen machine for declared services'
   rpc.services.mockResolvedValueOnce({ status: 'ok', value: { op: 'stopAll', target: machine, services: machine.services } });
   await act(async () => button('Stop all').click());
   expect(rpc.services).toHaveBeenCalledWith({ projectId: 'project', workspaceId: 'workspace', command: { op: 'stopAll', machineId: 'alpha', attachmentId: 'attachment-alpha', generation: 2 } });
+});
+
+describe('a service in the viewer', () => {
+  const web = (state: RuntimeService['state']) => RuntimeServiceMachineSchema.parse({
+    machineId: 'alpha', attachmentId: 'attachment-alpha', generation: 2, available: true, error: null,
+    services: [{ name: 'web', source: 'declared', terminalName: 'web', state, url: null, machineUrl: 'https://web.example/', ports: [{ name: 'http', url: null, machineUrl: 'https://web.example/', servedBy: null }] }],
+  });
+  function Services() {
+    const [view, setView] = useState<LiveView | null>(null);
+    return <ResourceNavigation.Provider value={(request) => { if ('view' in request) setView(request.view); }}>
+      <RuntimeServices snapshot={snapshot} machines={[]} />
+      {view ? <section aria-label="Viewer"><LiveViewPane view={view} snapshot={snapshot} browsers={{ request: async () => { throw new Error('A service asks no browser'); }, overview: null, error: null, read: async () => undefined }} frame={{ projectId: 'project', spaceId: 'workspace', run: null, room: null, width: 'computer', onWidth: () => undefined }} /></section> : null}
+    </ResourceNavigation.Provider>;
+  }
+  const viewer = () => container.querySelector('[aria-label="Viewer"]');
+
+  it('opens the running page, goes to another of its pages, and never to another site', async () => {
+    rpc.services.mockResolvedValue({ status: 'ok', value: { op: 'list', machines: [web('ready')] } });
+    await act(async () => root.render(<Services />));
+    await act(async () => button('Open').click());
+    expect(viewer()?.querySelector('iframe')?.getAttribute('src')).toBe('https://web.example/');
+    const go = async (path: string): Promise<void> => {
+      const field = viewer()?.querySelector<HTMLInputElement>('input[aria-label="Page of the service"]');
+      await act(async () => { if (field) { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(field, path); field.dispatchEvent(new Event('input', { bubbles: true })); } });
+      await act(async () => field?.form?.requestSubmit());
+    };
+    await go('/orders?day=1');
+    expect(viewer()?.querySelector('iframe')?.getAttribute('src')).toBe('https://web.example/orders?day=1');
+    await go('https://elsewhere.example/');
+    expect(viewer()?.querySelector('iframe')?.getAttribute('src')).toBe('https://web.example/');
+  });
+
+  it('says that it is stopped, starts it, and shows its page once it runs', async () => {
+    rpc.services.mockResolvedValue({ status: 'ok', value: { op: 'list', machines: [web('ready')] } });
+    await act(async () => root.render(<Services />));
+    rpc.services.mockResolvedValue({ status: 'ok', value: { op: 'list', machines: [web('stopped')] } });
+    await act(async () => button('Open').click());
+    expect(viewer()?.textContent).toContain('web is stopped');
+    expect(viewer()?.querySelector('iframe')).toBeNull();
+    rpc.services.mockResolvedValue({ status: 'ok', value: { op: 'list', machines: [web('ready')] } });
+    await act(async () => [...viewer()?.querySelectorAll('button') ?? []].find((item) => item.textContent === 'Start')?.click());
+    expect(rpc.services).toHaveBeenCalledWith({ projectId: 'project', workspaceId: 'workspace', command: { op: 'start', name: 'web', source: 'declared', machineId: 'alpha', attachmentId: 'attachment-alpha', generation: 2 } });
+    expect(viewer()?.querySelector('iframe')?.getAttribute('src')).toBe('https://web.example/');
+  });
 });

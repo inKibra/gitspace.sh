@@ -17,7 +17,7 @@ beforeEach(() => {
 afterEach(async () => { await act(() => root.unmount()); container.remove(); vi.unstubAllGlobals(); });
 
 it('draws the file on first open under StrictMode, which mounts the viewer twice', async () => {
-  await act(async () => root.render(<StrictMode><PierreViewer path="retry.ts" identities={{ base: identity, head: identity }} patch={patch} threads={[]} onSelectThread={() => undefined} /></StrictMode>));
+  await act(async () => root.render(<StrictMode><PierreViewer path="retry.ts" patch={patch} /></StrictMode>));
   // Pierre draws into its container's shadow root.
   await vi.waitFor(() => {
     const drawn = container.querySelector('diffs-container')?.shadowRoot?.textContent ?? '';
@@ -29,7 +29,7 @@ it('draws the file on first open under StrictMode, which mounts the viewer twice
 it('draws the code in the page\'s scheme and switches it in place when the appearance changes', async () => {
   document.documentElement.classList.add('dark');
   try {
-    await act(async () => root.render(<StrictMode><PierreViewer path="retry.ts" identities={{ base: identity, head: identity }} patch={patch} threads={[]} onSelectThread={() => undefined} /></StrictMode>));
+    await act(async () => root.render(<StrictMode><PierreViewer path="retry.ts" patch={patch} /></StrictMode>));
     const host = container.querySelector('diffs-container');
     await vi.waitFor(() => {
       expect(host?.shadowRoot?.textContent ?? '').toContain('retryOnce');

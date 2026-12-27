@@ -15,7 +15,7 @@ The account root key is the authority that enrolls machines and browsers. The `g
 
 A team can be one person or several. Each person has a team role (Owner, Admin or Member) and a project role in each project they belong to, and every action records who did it. See [Teams](/teams).
 
-The sidebar belongs to the team, not to an agent session. Projects and Settings remain available when no agent or machine is running. Closing the last open project or workspace leaves the app open, with access to saved cloud records. The sidebar lists projects and their workspaces, filtered by **All**, **Needs you**, **Running**, **Mine**, **Free**, **Review** or **Ship**, and grouped by project, state or phase. The **Board** shows the same workspaces as cards in columns, by state, phase or project; its **Needs you** column is your inbox.
+The sidebar belongs to the team, not to an agent session. Projects and Settings remain available when no agent or machine is running. Closing the last open project or workspace leaves the app open, with access to saved cloud records. The sidebar lists projects and their workspaces, filtered by **All**, **Needs you**, **Running**, **Mine**, **Free**, **Review** or **Ship**, and grouped by project, state or phase. The **Board** has two views: **Waits for you** lists what waits for you beside the workspace it is about (see [Needs you](/teams#needs-you)), and **All work** shows every workspace as a card in columns, by state, phase or project.
 
 ## Browser device
 
@@ -130,7 +130,7 @@ Each workspace's Inspector has these tabs:
 | **Goal** | Intent and observable requirements, with their evidence. |
 | **Review Guide** | A reviewable explanation of the diff, with a narrated walkthrough. |
 | **Relations** | What the workspace is stacked on, what is stacked on it, and its planning labels. |
-| **Files** | The repository, and comparisons against the base branch. |
+| **Files** | The repository, and comparisons against the base branch, or with where the workspace began when its branch has no commit in common with it. |
 | **Drive** | Files and proof produced by the work, at `drive://` addresses. |
 | **Browser** | The workspace's agent browser and its captures. |
 | **Services** | Running services and previews. |

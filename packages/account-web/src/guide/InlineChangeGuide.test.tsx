@@ -50,7 +50,7 @@ const diff = (path: string): RepositoryDiffView => ({
   patch: `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-old\n+new\n`,
   files: [{ path, oldPath: null, status: 'modified', additions: 1, deletions: 1, binary: false, oldBlobId: base, newBlobId: head, repoId: 'origin', baseCommit: base, headCommit: head }],
 });
-const source: InlineGuideSource = { projectId: 'crumb', spaceId: 'oven', generation: 1, loadDiff: async (path) => diff(path) };
+const source: InlineGuideSource = { projectId: 'crumb', spaceId: 'oven', generation: 1, loadDiff: async (path) => diff(path), readFile: async (_path, commit) => commit === base ? 'old\n' : 'new\n' };
 
 const call = (id: string, block: Partial<ToolCallBlock>): ToolCallBlock => ({ id, type: 'tool-call', toolCallId: id, tool: 'space_guide', status: 'done', endedAt: '2026-12-21T00:00:00.000Z', ...block });
 const script = (id: string, method: string, status = 'completed'): ToolCallBlock => call(id, { tool: 'codemode', details: { calls: [{ tool: 'space_guide', args: JSON.stringify({ method }), status, durationMs: 220 }] } });

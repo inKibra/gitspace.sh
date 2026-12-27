@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { RuntimeSnapshotSchema, type RuntimeKeptFiles, type RuntimeOutOfStep, type RuntimeSnapshot, type RuntimeWaitingFiles } from '@gitspace/protocol-runtime';
+import { RuntimeMachineIdSchema, RuntimeSnapshotSchema, type RuntimeKeptFiles, type RuntimeOnlyHereFiles, type RuntimeOutOfStep, type RuntimeSnapshot, type RuntimeWaitingFiles } from '@gitspace/protocol-runtime';
 import { RuntimeGitCheckpointSchema } from '@gitspace/protocol-runtime/workspace-controls';
 import { browserOriginHash, emptyLifecycleState, executionHash, projectEnvironmentState, type LifecycleState } from '@gitspace/protocol-environment';
 import { emptyWorkspaceStatus } from '@gitspace/protocol-workspace';
@@ -73,7 +73,7 @@ function withSites(view: WorkspaceEnvironmentView, lifecycle: LifecycleState, wo
   return { ...view, bundleJson, lifecycle, browserOriginsRevision: revision, browserSites: projectEnvironmentState({ ...lifecycle, bundleJson }, revision, false).browserSites };
 }
 
-type MachineFixture = { id: string; online?: boolean; ready?: boolean; platform?: string; unsent?: number | null; outOfStep?: RuntimeOutOfStep; kept?: RuntimeKeptFiles; waiting?: RuntimeWaitingFiles };
+type MachineFixture = { id: string; online?: boolean; ready?: boolean; platform?: string; unsent?: number | null; outOfStep?: RuntimeOutOfStep; kept?: RuntimeKeptFiles; waiting?: RuntimeWaitingFiles; onlyHere?: RuntimeOnlyHereFiles };
 function snapshot(machines: MachineFixture[], conflicts: string[] = []): RuntimeSnapshot {
   return RuntimeSnapshotSchema.parse({
     version: 1, projectId: 'project', workspaceId: 'workspace', cursor: 1, conversations: [], tasks: [], questions: [],
@@ -82,7 +82,7 @@ function snapshot(machines: MachineFixture[], conflicts: string[] = []): Runtime
       'gitspace.code': { checkpointRef: 'refs/gitspace/checkpoint', headCommit: commit, branch: 'main', indexCommit: commit, trackedWorktreeCommit: commit, worktreeCommit: commit, indexTree: commit, worktreeTree: commit, trackedWorktreeTree: commit },
       'gitspace.status': {
         summary: emptyWorkspaceStatus, cloud: { version: commit, conflicts },
-        machines: machines.map(machine => ({ machineId: machine.id, attachmentId: `attachment-${machine.id}`, generation: 2, online: machine.online ?? true, ready: machine.ready ?? true, setup: [], sync: { lastSyncAt: stamp, unsent: machine.unsent === undefined ? 2 : machine.unsent, unapplied: false, problem: machine.outOfStep?.message ?? null, outOfStep: machine.outOfStep ?? null, conflicts }, kept: machine.kept ?? null, waiting: machine.waiting ?? null })),
+        machines: machines.map(machine => ({ machineId: machine.id, attachmentId: `attachment-${machine.id}`, generation: 2, online: machine.online ?? true, ready: machine.ready ?? true, setup: [], sync: { lastSyncAt: stamp, unsent: machine.unsent === undefined ? 2 : machine.unsent, unapplied: false, problem: machine.outOfStep?.message ?? null, outOfStep: machine.outOfStep ?? null, conflicts }, kept: machine.kept ?? null, waiting: machine.waiting ?? null, onlyHere: machine.onlyHere ?? null })),
       },
     },
   });
@@ -167,6 +167,26 @@ it('names the files a machine has not sent because the workspace stopped ignorin
   expect(waiting?.textContent).toContain('MacBook Pro has not sent files it was ignoring until someone else changed .gitignore. To send one, run git add -f on it on MacBook Pro; to keep it there, ignore it again.');
   expect([...waiting?.querySelectorAll('li') ?? []].map(item => item.textContent)).toEqual(['settings.env · .gitignore names it, so git add -A on MacBook Pro sends it too', 'cache/']);
   expect(waiting?.textContent).toContain('and 1 more');
+});
+
+it('names the large files that are only on a machine, on its card, also while it is offline', async () => {
+  await render(snapshot([{ id: 'lab', unsent: 0, onlyHere: { files: ['art/sign.psd'], more: 0 } }, { id: 'mbp', online: false, ready: false, onlyHere: { files: ['film/a.psd', 'film/b.psd'], more: 1 } }, { id: 'sandbox' }]));
+  const said = (name: string) => machineCard(name).querySelector('[aria-label="Files only here"]');
+  expect(machineCard('Lab').textContent).toContain('0 unsent changes');
+  expect(said('Lab')?.textContent).toBe('1 large file is only on Lab until it is committed. Everybody else has there what was last committed, or nothing.art/sign.psd');
+  expect(said('MacBook Pro')?.textContent).toBe('3 large files are only on MacBook Pro until they are committed. Everybody else has there what was last committed, or nothing.film/a.psdfilm/b.psdand 1 more');
+  expect(said('Sandbox')).toBeNull();
+});
+
+it('says where the large files are that stayed on a computer the workspace has left, until it is used there again', async () => {
+  const now = snapshot([{ id: 'lab' }]), [lab] = now.attachments;
+  if (!lab) throw new Error('Lab is not attached');
+  const left = (machineId: string, generation: number, state: 'detached' | 'ready', files: string[]) => ({ ...lab, attachmentId: `${machineId}-${generation}`, machineId: RuntimeMachineIdSchema.parse(machineId), generation, state, cache: { state: 'live' as const, platform: 'darwin', lastSyncAt: stamp, setup: [], unsent: 0, syncProblem: null, onlyHere: { files, more: 0, folder: '~/gitspace/spaces/bakery/work' } } });
+  const said = () => document.querySelector('[aria-label="Files on other computers"]')?.textContent ?? null;
+  await render({ ...now, attachments: [left('mbp', 0, 'detached', ['old.psd']), left('mbp', 1, 'detached', ['art/sign.psd']), lab] });
+  expect(said()).toBe('art/sign.psd is in no commit and stays on MacBook Pro, in ~/gitspace/spaces/bakery/work.');
+  await render({ ...now, attachments: [left('mbp', 1, 'detached', ['art/sign.psd']), left('mbp', 3, 'ready', ['art/sign.psd']), lab] });
+  expect(said()).toBeNull();
 });
 
 it('lists the named setup steps with approvals and interactive scripts', async () => {
@@ -431,14 +451,14 @@ it('offers attaching, detaching and settling a conflict only to whoever may, say
   const held = 'Theo holds Work: ask for the handle', minas = 'MacBook Pro is Mina’s own computer: it joins only workspaces Mina holds';
   const shown = (refusals: MachineRefusals) => act(() => root.render(<MachineRefusalsContext.Provider value={() => refusals}><Toasts><LiveEnvironment projectId="project" projectName="Bakery" workspaceName="Work" spaceId="workspace" workspace onOpenAgent={() => {}} runtimeContext={{ snapshot: snapshot([{ id: 'lab' }], ['src/a.ts']), onOpenTerminal: openTerminal }} /></Toasts></MachineRefusalsContext.Provider>));
   const disabled = (text: string) => buttons(text).map(button => button.disabled);
-  await shown({ change: held, start: () => held, letGo: () => held, drive: null, terminal: () => null });
+  await shown({ change: held, start: () => held, letGo: () => held, drive: null, free: false, terminal: () => null });
   expect([disabled('Attach machine'), disabled('Keep cloud'), disabled('Keep machine'), disabled('Sync now')]).toEqual([[true], [true], [true], [false]]);
   expect(document.querySelector('[aria-label="Machines"]')?.textContent).toContain(held);
   await chooseMenuItem('Lab actions', 'Detach');
   expect(document.body.textContent?.split(held)).toHaveLength(3);
   expect(rpc.detach).not.toHaveBeenCalled();
 
-  await shown({ change: null, start: id => id === 'mbp' ? minas : null, letGo: () => null, drive: null, terminal: () => null });
+  await shown({ change: null, start: id => id === 'mbp' ? minas : null, letGo: () => null, drive: null, free: false, terminal: () => null });
   expect([disabled('Attach machine'), disabled('Keep cloud')]).toEqual([[false], [false]]);
   await click('Attach machine');
   const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
@@ -454,7 +474,7 @@ it('turns off running checks and setup, prompting the agent and a terminal for w
   const held = 'Theo holds Work: ask for the handle', role = 'Your team role (Member) can’t manage team machines and browsers';
   const ask = vi.fn(async () => undefined);
   const shown = (refusals: MachineRefusals) => act(() => root.render(<MachineRefusalsContext.Provider value={() => refusals}><Toasts><LiveEnvironment projectId="project" projectName="Bakery" workspaceName="Work" spaceId="workspace" workspace onOpenAgent={() => {}} onAskAgent={ask} runtimeContext={{ snapshot: snapshot([{ id: 'lab' }]), onOpenTerminal: openTerminal }} /></Toasts></MachineRefusalsContext.Provider>));
-  const allowed: MachineRefusals = { change: null, start: () => null, letGo: () => null, drive: null, terminal: () => null };
+  const allowed: MachineRefusals = { change: null, start: () => null, letGo: () => null, drive: null, free: false, terminal: () => null };
   await shown({ ...allowed, drive: held, terminal: () => role });
   expect([...buttons('Run checks'), ...buttons('Run in terminal'), ...buttons('Run')].map(button => button.disabled)).toEqual([true, true, true, true]);
   expect(document.querySelector('[aria-label="Setup"]')?.textContent).toContain(held);

@@ -2,6 +2,7 @@ import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { createDeviceBinding, credentialProtocolBase64, signDeviceInvite, signRpcRequest, type DeviceCapability } from '@gitspace/protocol';
 import { WORKSPACE_NOTES_PER_MINUTE, WORKSPACE_OPEN_NOTES_MAX } from '@gitspace/protocol/rpc-contract';
+import { messageComments, noteCommentId, type CommentAnchor } from '@gitspace/protocol-runtime/comments';
 import { parse, stringify } from 'devalue';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -9,6 +10,7 @@ import { tenantRootPrivateKey } from './setup.js';
 import { actAs } from './principals.js';
 import { CredentialVaultDO } from '../src/application.js';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
+import { giveBackAnsweredNote, takeAnsweredNotes } from '../src/workspace-notes.js';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -190,6 +192,19 @@ describe('workspace notes', () => {
       .toEqual({ kind: 'note.answered', actor: 'Maya', workspace: { name: 'Slot holds' }, excerpt: 'Rename the table', noteId: second.noteId });
   });
 
+  it('a note left in the message of somebody who let go is the next holder\'s to include', async () => {
+    const { projectId, spaceId } = await workspace();
+    const [maya, lead] = await Promise.all([member(projectId, 'designer', 'Maya'), member(projectId, 'lead', 'Lena')]);
+    await claim(maya, spaceId);
+    const written = await note(lead, 'workspace.notes.add', { workspaceId: spaceId, text: 'Keep the sage button' });
+    expect((await call(maya, 'workspace.notes.include', { workspaceId: spaceId, noteId: written.noteId, text: 'Keep the button' })).status).toBe(200);
+    expect((await call(lead, 'workspace.handle.takeOver', { workspaceId: spaceId })).status).toBe(200);
+    // As they wrote it, not as the holder before them changed it.
+    expect((await ok(lead, 'workspace.notes.include', { workspaceId: spaceId, noteId: written.noteId }, z.object({ note: Note, writer: z.string() }))).note)
+      .toMatchObject({ state: 'included', decidedBy: lead.principalId, includedText: null });
+    expect((await call(maya, 'workspace.notes.takeBack', { workspaceId: spaceId, noteId: written.noteId })).text).toContain('That note is not in your message');
+  });
+
   it('a Lead or Owner deletes anyone\'s note, recorded with its writer and an excerpt; no row, no deletion', async () => {
     const { projectId, spaceId } = await workspace();
     const [jules, lead, owner] = await Promise.all([member(projectId, 'viewer', 'Jules'), member(projectId, 'lead', 'Lena'), ownerBrowser()]);
@@ -220,7 +235,7 @@ describe('workspace notes', () => {
     runtime.window = [turn(3)];
     await note(jules, 'workspace.notes.add', { workspaceId: spaceId, text: 'After the message' });
     expect((await call(jules, 'workspace.notes.add', { workspaceId: spaceId, text: 'Late', anchor: anchorOn(turn(1), 'slot holds') })).text).toContain('Notes go on what the agent wrote since the last message');
-    expect((await call(jules, 'workspace.notes.add', { workspaceId: spaceId, text: 'Goal', anchor: { document: { kind: 'goal', revision: 1 }, target: { kind: 'entity', ref: 'requirement:r1' }, quote: 'R1' } })).text).toContain('A note goes on what the agent wrote in the chat');
+    expect((await call(jules, 'workspace.notes.add', { workspaceId: spaceId, text: 'Goal', anchor: { document: { kind: 'goal', revision: 1 }, target: { kind: 'entity', ref: 'requirement:r1' }, quote: 'R1' } })).text).toContain('A note goes on what the agent wrote in the chat or on a file, not on the Goal');
     expect(await notes(jules, spaceId, turn(1))).toEqual([[jules.principalId, 'On the first answer', 'open', null]]);
     expect(await notes(jules, spaceId, turn(2))).toEqual([[jules.principalId, 'Unanchored', 'open', null]]);
     expect(await notes(jules, spaceId, turn(3))).toEqual([[jules.principalId, 'After the message', 'open', null]]);
@@ -252,6 +267,37 @@ describe('workspace notes', () => {
       ]);
     });
     expect((await call(maya, 'workspace.notes.takeBack', { workspaceId: spaceId, noteId: quoted.noteId })).text).toContain('That note is not in your message');
+  });
+
+  it('a holder\'s comment is staged with their name, whatever name comes with it', async () => {
+    const { projectId, spaceId, placement, runtime, identity } = await workspace();
+    const maya = await member(projectId, 'designer', 'Maya');
+    await claim(maya, spaceId);
+    const anchor: CommentAnchor = { document: { kind: 'drive', path: 'drive://workspace/poster.jpg', hash: 'sha256:1' }, target: { kind: 'entity', ref: 'drive' }, quote: 'poster.jpg' };
+    await placement.runtimeSession({ ...identity, command: { type: 'stageComment', anchor, note: 'Why?', by: 'Eli' } }, { canApprove: false, by: { principalId: maya.principalId, via: null, deviceId: maya.deviceId } });
+    expect(runtime.sessions).toEqual([{ type: 'stageComment', anchor, note: 'Why?', by: 'Maya' }]);
+  });
+
+  it('takes a note on a drive file at any time, sends it on as its writer\'s comment, and finds it once when the agent has answered', async () => {
+    const { projectId, spaceId, placement, runtime, identity } = await workspace();
+    const [jules, maya] = await Promise.all([member(projectId, 'viewer', 'Jules'), member(projectId, 'designer', 'Maya')]);
+    await claim(maya, spaceId);
+    const anchor = { document: { kind: 'drive' as const, path: 'drive://workspace/poster.jpg', hash: 'sha256:1' }, target: { kind: 'area' as const, block: 'drive', area: { x: 0.5, y: 0.25, w: 0, h: 0 } }, quote: 'poster.jpg' };
+    const written = await note(jules, 'workspace.notes.add', { workspaceId: spaceId, text: 'The date is hard to read', anchor });
+    expect(written.turn).toEqual({ conversationId: CONVERSATION, turnId: turn(1) });
+    await ok(maya, 'workspace.notes.include', { workspaceId: spaceId, noteId: written.noteId }, z.object({ note: Note, writer: z.string() }));
+    await placement.runtimeSession({ ...identity, command: { type: 'prompt', requestId: 'with-file-note', text: 'See this', notes: [{ noteId: written.noteId, text: 'The date is hard to read' }] } }, { canApprove: false, by: { principalId: maya.principalId, via: null, deviceId: maya.deviceId } });
+    const id = noteCommentId(written.noteId);
+    expect(messageComments(runtime.sessions[0]?.text ?? '')).toEqual([{ id, anchor, note: 'The date is hard to read', by: 'Jules' }]);
+    await runInDurableObject(placement, (_instance, state) => {
+      expect(takeAnsweredNotes(state.storage, new Set(['cm-000000000000']))).toEqual([]);
+      const answered = [{ noteId: written.noteId, author: jules.principalId, text: 'The date is hard to read', sentBy: maya.principalId }];
+      expect(takeAnsweredNotes(state.storage, new Set([id]))).toEqual(answered);
+      expect(takeAnsweredNotes(state.storage, new Set([id]))).toEqual([]);
+      // When its writer could not be told, the next answer finds it again.
+      giveBackAnsweredNote(state.storage, written.noteId);
+      expect(takeAnsweredNotes(state.storage, new Set([id]))).toEqual(answered);
+    });
   });
 
   it('keeps notes through phase moves and handle changes, and archiving closes the open ones', async () => {

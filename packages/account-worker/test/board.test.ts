@@ -107,8 +107,9 @@ describe('board', () => {
     // The same rows need Sam where he is the holder.
     expect((await board(sam, { projectId })).workspaces.filter((row) => row.needsYou).map((row) => row.name)).toEqual(['sams']);
 
+    // Claiming tells the workspace who held it before; reading the board tells and asks none of them anything.
     const called = new Set((await listDurableObjectIds(env.SPACE_AUTHORITY)).map(String));
-    for (const name of ['mayas', 'sams', 'base', 'stacked']) expect(called.has(env.SPACE_AUTHORITY.idFromName(`${env.ACCOUNT_ID}:${id(name)}`).toString()), name).toBe(false);
+    for (const name of ['base', 'stacked']) expect(called.has(env.SPACE_AUTHORITY.idFromName(`${env.ACCOUNT_ID}:${id(name)}`).toString()), name).toBe(false);
   });
 
   it('gives pages of at most 24 KB that together hold every workspace once, every text cut, and counts them all', async () => {

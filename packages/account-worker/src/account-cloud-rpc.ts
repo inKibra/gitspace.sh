@@ -66,6 +66,8 @@ import { boardCloudProcedures } from './account-board-rpc.js';
 import { handleCloudProcedures } from './account-handle-rpc.js';
 import { needsYouCloudProcedures } from './account-needs-you-rpc.js';
 import { notesCloudProcedures } from './account-notes-rpc.js';
+import { reviewCloudProcedures } from './account-review-rpc.js';
+import { saveTimesProcedures } from './save-times-rpc.js';
 import { namedTargets, openBatchAudit, type AuditConfirmation } from './audit-batch.js';
 import { machineWorkRefusal } from './machine-access.js';
 import { openMachineTasks } from './machine-tasks.js';
@@ -657,7 +659,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
     mail: mailCloudProcedures(env, userId, viewer, currentDevice),
     settings: { get: getSettings, update: updateSettings, reserveHandle, git: { get: getGit }, runtime: { get: getRuntime, set: setRuntime }, state: settingsState, agent: { get: getAgentPreferences, set: setAgentPreferences }, steps: firstStepsProcedures(env, userId, viewer, bot) },
     machines, machine: { createSandbox, updateNotes, updateAgentAttach, sleep, resume, destroy, remove, setOwner, image: { list: images, set: setImage, retry: retryImage, cancel: cancelImage, recover: recoverImage, defaults: { get: imageDefault, set: setImageDefault } }, profiles: machineProfileCloudProcedures(env, userId, viewer, through, confirmation) }, project: { list: projects, create: createProject, ensureGitSpace, remote: { refresh: refreshRemote, checkInterval, setCheckInterval, setFollowRewrites, setAutoUpdateBase }, ...lifecycle.project },
-    space: { view: spaceView }, workspace: { setRelations, leaveStack, disbandStack, undoStackChange, rename, stackStatus, handle: handleCloudProcedures(env, userId, viewer), notes: notesCloudProcedures(env, userId, deviceId, viewer), ...lifecycle.workspace }, incidents: { record: recordIncident },
+    space: { view: spaceView }, workspace: { setRelations, leaveStack, disbandStack, undoStackChange, rename, stackStatus, saves: saveTimesProcedures(env, userId, viewer), handle: handleCloudProcedures(env, userId, viewer), notes: notesCloudProcedures(env, userId, deviceId, viewer), review: reviewCloudProcedures(env, userId, deviceId, viewer), ...lifecycle.workspace }, incidents: { record: recordIncident },
     devices: { list: devices, revoke }, deployment: { status: deploymentStatus, checkCanonical: deploymentCheckCanonical, discardLaunch: deploymentDiscardLaunch, backToDefault: deploymentBackToDefault, launchPublished: deploymentLaunchPublished, launchRelease: deploymentLaunchRelease },
     providers: providerCloudProcedures(env, userId, managesEveryone ? null : principalId), credits: creditsCloudProcedures(env),
     personal: { providers: personalProviderCloudProcedures(env, userId, principalId, bot), models: personModelProcedures(env, userId, principalId) },
@@ -832,9 +834,6 @@ async function projectRoleRefusal(env: Env, userId: string, items: readonly { pa
           if (why !== null) return { code: 'PROJECT_ROLE_FORBIDDEN', message: why };
           continue;
         }
-        // Approving a Review Guide takes who may move the work into Ship, never a bot.
-        if (action === 'phase.ship' && caller.bot) return { code: 'PROJECT_ROLE_FORBIDDEN', message: 'A bot can’t approve a Review Guide: a person who may move the workspace into Ship does' };
-        if (action === 'phase.ship' && caller.accountRole === 'admin') continue;
         const why = projectRefusal(held, action);
         if (why !== null) return { code: 'PROJECT_ROLE_FORBIDDEN', message: why };
       }

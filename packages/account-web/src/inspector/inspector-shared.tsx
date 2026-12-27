@@ -1,6 +1,7 @@
 import { Badge, Card, CardDescription, CardHeader, CardTitle, SelectContent, SelectItem, type BadgeProps } from '@gitspace/ui';
-import type { EvidenceReference, RepositoryDiffView, RepositoryMode, ReviewAnchor } from '@gitspace/protocol';
+import type { EvidenceReference, RepositoryDiffView, RepositoryMode } from '@gitspace/protocol';
 import { createContext, type ComponentType, type ReactNode } from 'react';
+import type { ViewerRoom } from '../viewer/room.js';
 
 export interface InspectorArtifactContent {
   url: string;
@@ -19,25 +20,23 @@ export function selectOptions(options: readonly { value: string; label: ReactNod
 export type ArtifactReference = Extract<EvidenceReference, { kind: 'artifact' }>;
 export type LoadStatus = 'loading' | 'loaded' | 'error' | undefined;
 type ToneColor = NonNullable<BadgeProps['color']>;
-type ThreadIdentity = Pick<Extract<ReviewAnchor, { kind: 'line' }>, 'generation' | 'repoId' | 'baseCommit' | 'headCommit' | 'blobId'>;
-export interface ThreadSelection { path: string; side: 'base' | 'head'; startLine: number; endLine: number; identity: ThreadIdentity }
-export type ThreadIdentities = Record<'base' | 'head', ThreadIdentity>;
-/** The identities lines of `path` in `diff` anchor to: the file's own repository's commits, or for a file the diff does
- * not list, the diff's when it selects one repository. Undefined when neither names commits. */
-export function diffIdentities(diff: RepositoryDiffView, path: string): ThreadIdentities | undefined {
+type SideIdentity = Record<'baseCommit' | 'headCommit', string> & { blobId: string | null };
+/** The commits and blobs lines of `path` in `diff` are of: the file's own repository's commits, or for a file the diff
+ * does not list, the diff's when it selects one repository. Undefined when neither names commits. */
+export function diffIdentities(diff: RepositoryDiffView, path: string): Record<'base' | 'head', SideIdentity> | undefined {
   const file = diff.files.find((entry) => entry.path === path);
   if (file) {
-    const context = { generation: diff.generation, repoId: file.repoId, baseCommit: file.baseCommit, headCommit: file.headCommit };
-    return { base: { ...context, blobId: file.oldBlobId }, head: { ...context, blobId: file.newBlobId } };
+    const commits = { baseCommit: file.baseCommit, headCommit: file.headCommit };
+    return { base: { ...commits, blobId: file.oldBlobId }, head: { ...commits, blobId: file.newBlobId } };
   }
   if (diff.baseCommit === null || diff.headCommit === null) return undefined;
-  const context = { generation: diff.generation, baseCommit: diff.baseCommit, headCommit: diff.headCommit, blobId: null };
-  return { base: context, head: context };
+  const unlisted = { baseCommit: diff.baseCommit, headCommit: diff.headCommit, blobId: null };
+  return { base: unlisted, head: unlisted };
 }
 export const RuntimeAvailability = createContext(true);
-/** The pane the Inspector is mounted in: beside the conversation, or at full width in its place. Absent where the
- * Inspector has no conversation to replace. */
-export const InspectorLayout = createContext<{ full: boolean; onFull(full: boolean): void } | null>(null);
+/** The pane the Inspector is mounted in: beside the conversation, or at full width in its place; and the room its viewer
+ * has, up to the whole window. Absent where the Inspector has no conversation to replace. */
+export const InspectorLayout = createContext<{ full: boolean; onFull(full: boolean): void; room: ViewerRoom } | null>(null);
 export const openWorkspaceFirst = 'Open this workspace on a machine first';
 export const repositoryModes: ReadonlyArray<{ id: RepositoryMode; label: string }> = [
   { id: 'current', label: 'Current files' },

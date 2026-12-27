@@ -124,11 +124,14 @@ export function RecentSessionsProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<RecentSessionsState>(() => loadRecentState());
 
   const engage = useCallback((target: { projectId: string; workspaceId: string }) => {
-    setState((prev) => {
+    // It is called while an event is still on its way to its box: an update now would redraw the box as it was before
+    // the event, and the letters or the tick would be gone. A transition would wait too, but two pending ones make a new
+    // state at every redraw, which the pane answers with another.
+    setTimeout(() => setState((prev) => {
       const next = recordEngagedSession(prev, target);
       if (next !== prev) saveRecentState(next);
       return next;
-    });
+    }));
   }, []);
 
   const setLimit = useCallback((limit: RecentLimit) => {

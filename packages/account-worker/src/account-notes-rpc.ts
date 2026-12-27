@@ -15,6 +15,7 @@ import { accountObject } from './account-objects.js';
 import { clientLabel, DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority } from './device-authority.js';
 import type { ProjectViewer } from './project-authority.js';
 import { projectRefusal } from './runtime-access.js';
+import { includedByOther } from './workspace-notes.js';
 
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
 /** Characters of a note an audit row and a dismissal notice keep. */
@@ -110,10 +111,11 @@ export function notesCloudProcedures(env: Env, userId: string, deviceId: string,
     try {
       const { handle, identity, authority, note: before } = await locatedNote(input.workspaceId, input.noteId);
       await holding(handle, 'dismiss');
-      if (before.state === 'included' && before.decidedBy !== viewer.principalId) throw new Error('Another holder included that note in their message');
+      const decision = { noteId: input.noteId, by: viewer.principalId, holders: handle.holders };
+      if (includedByOther(before, decision)) throw new Error('Another holder included that note in their message');
       if (before.state !== 'open' && before.state !== 'included') throw new Error(`That note is no longer open: it was ${before.state}`);
       await audited('note.dismiss', handle, before, {});
-      const note = await authority.workspaceNoteDismiss(identity, { noteId: input.noteId, by: viewer.principalId });
+      const note = await authority.workspaceNoteDismiss(identity, decision);
       if (note.author !== viewer.principalId) {
         await vault.leaveHandleNotices({
           to: [note.author], actor: viewer.principalId,
@@ -129,7 +131,7 @@ export function notesCloudProcedures(env: Env, userId: string, deviceId: string,
     try {
       const { handle, identity, authority } = await located(input.workspaceId);
       await holding(handle, 'include');
-      const note = await authority.workspaceNoteInclude(identity, { noteId: input.noteId, by: viewer.principalId, include: true, ...input.text === undefined ? {} : { text: input.text } });
+      const note = await authority.workspaceNoteInclude(identity, { noteId: input.noteId, by: viewer.principalId, holders: handle.holders, include: true, ...input.text === undefined ? {} : { text: input.text } });
       const writer = (await vault.teamPeople()).find((person) => person.principalId === note.author);
       return ok({ note, writer: writer?.displayName ?? writer?.email ?? note.author });
     } catch (error) { return err(error instanceof NoteWorkspaceMissing ? errors.WorkspaceNotFound({ workspaceId: input.workspaceId }) : errors.OperationFailed({ operation: 'include the note', message: message(error) })); }
@@ -138,7 +140,7 @@ export function notesCloudProcedures(env: Env, userId: string, deviceId: string,
   const takeBack = server.implement(takeBackWorkspaceNoteContract).handler(async ({ input, errors }) => {
     try {
       const { identity, authority } = await located(input.workspaceId);
-      return ok(await authority.workspaceNoteInclude(identity, { noteId: input.noteId, by: viewer.principalId, include: false }));
+      return ok(await authority.workspaceNoteInclude(identity, { noteId: input.noteId, by: viewer.principalId, holders: [], include: false }));
     } catch (error) { return err(error instanceof NoteWorkspaceMissing ? errors.WorkspaceNotFound({ workspaceId: input.workspaceId }) : errors.OperationFailed({ operation: 'take the note back', message: message(error) })); }
   });
 

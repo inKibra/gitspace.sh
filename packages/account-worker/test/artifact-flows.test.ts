@@ -335,6 +335,67 @@ describe('user artifact flows', () => {
     expect(await artifacts.scopeAt('drive://workspace/notes.md', at(45_000))).toMatchObject({ scope: { generation: 0 } });
   });
 
+  it('gives the versions a file had, newest first, each with its time, and none for a file that is gone', async () => {
+    const { client, workspaceId, projectId } = await fixture();
+    const artifacts = new InspectorCloudArtifacts(env, env.ACCOUNT_ID, await readInspectorContext(env, env.ACCOUNT_ID, workspaceId, projectId));
+    const start = Date.now(), at = (offset: number) => new Date(start + offset).toISOString();
+    const url = 'drive://workspace/menu.md';
+    // One second apart, but for two in the same millisecond and one by a writer whose clock is behind. The last writes the
+    // same bytes again, which makes no version.
+    const texts = [['first', 1_000], ['second', 2_000], ['third', 2_000], ['fourth', 1_500], ['fifth', 5_000], ['fifth', 5_500]] as const;
+    const written = [];
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      for (const [text, offset] of texts) {
+        vi.setSystemTime(start + offset);
+        const { artifact } = await artifacts.write(url, { bytes: new TextEncoder().encode(text) });
+        written.push({ hash: artifact.hash, size: text.length, writtenAt: at(offset) });
+        // Writes of other files make no version of this one.
+        await artifacts.write('drive://workspace/other.md', { bytes: new TextEncoder().encode(`beside ${text}`) });
+      }
+      vi.setSystemTime(start + 6_000);
+      await artifacts.delete(['drive://workspace/other.md']);
+    } finally { vi.useRealTimers(); }
+    const [first, second, third, fourth] = written;
+    if (!first || !second || !third || !fourth) throw new Error('Four versions stood before the last');
+    const versions = async (before: { hash: string; writtenAt: string } | null, limit = 10, file = url) => {
+      const read = await client.inspector.artifacts.versions({ spaceId: workspaceId, expectedGeneration: 0, url: file, before, limit });
+      return read.status === 'ok' ? read.value : read.error.message;
+    };
+    expect(await versions(null)).toEqual({ versions: [fourth, third, second, first], more: false });
+    expect(await versions(null, 2)).toEqual({ versions: [fourth, third], more: true });
+    expect(await versions({ hash: third.hash, writtenAt: third.writtenAt }, 2)).toEqual({ versions: [second, first], more: false });
+    expect(await versions({ hash: first.hash, writtenAt: first.writtenAt })).toEqual({ versions: [], more: false });
+    expect(await versions(null, 10, 'drive://workspace/other.md')).toContain('Artifact does not exist');
+    // A file made again under a name that was free starts over.
+    await artifacts.write('drive://workspace/other.md', { bytes: new TextEncoder().encode('again') });
+    expect(await versions(null, 10, 'drive://workspace/other.md')).toEqual({ versions: [], more: false });
+  });
+
+  it('opens the earlier version of a recording stored as it came in, once another took its place', async () => {
+    const { client, workspaceId, projectId, origin } = await fixture();
+    const artifacts = new InspectorCloudArtifacts(env, env.ACCOUNT_ID, await readInspectorContext(env, env.ACCOUNT_ID, workspaceId, projectId));
+    const url = 'drive://workspace/door.webm', size = TENANT_OBJECT_PART_BYTES + 7;
+    const record = async (from: number) => {
+      let sent = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (sent === size) { controller.close(); return; }
+          const bytes = pattern(from + sent, Math.min(1024 * 1024, size - sent));
+          sent += bytes.byteLength;
+          controller.enqueue(bytes);
+        },
+      });
+      return (await artifacts.write(url, { stream, mediaType: 'video/webm' })).artifact;
+    };
+    const first = await record(0);
+    await record(4);
+    const opened = await client.inspector.artifacts.file({ spaceId: workspaceId, expectedGeneration: 0, url, hash: first.hash });
+    if (opened.status === 'error') throw opened.error;
+    const served = await worker.fetch(new Request(new URL(opened.value.url, origin), { headers: { range: 'bytes=0-7' } }), env);
+    expect([served.status, new Uint8Array(await served.arrayBuffer())]).toEqual([206, pattern(0, 8)]);
+  }, 60_000);
+
   it('deletes a drive\'s history with its workspace, and every drive\'s with the project', async () => {
     const { authority, workspaceId, projectId, publish } = await fixture();
     await publish(workspaceId, 1, [{ path: 'a.md', content: 'one' }]);

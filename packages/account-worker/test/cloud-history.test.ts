@@ -32,8 +32,8 @@ describe('cloud history comparisons at shallow boundaries', () => {
       { hash: 'parent', parents: ['base'], committedAt: 2 },
       { hash: 'child', parents: ['base'], committedAt: 3 },
     ]);
-    expect(await compareCloudHistory(code, tip('parent'), tip('child'))).toEqual({ complete: true, bases: ['base'], leftAhead: 1, rightAhead: 1 });
-    expect(await compareCloudHistory(code, tip('base'), tip('parent'))).toEqual({ complete: true, bases: ['base'], leftAhead: 0, rightAhead: 1 });
+    expect(await compareCloudHistory(code, tip('parent'), tip('child'))).toMatchObject({ complete: true, bases: ['base'], missing: [], leftAhead: 1, rightAhead: 1 });
+    expect(await compareCloudHistory(code, tip('base'), tip('parent'))).toMatchObject({ complete: true, bases: ['base'], missing: [], leftAhead: 0, rightAhead: 1 });
   });
 
   it('does not turn a shared missing ancestor into a merge base or prove histories unrelated', async () => {
@@ -41,7 +41,7 @@ describe('cloud history comparisons at shallow boundaries', () => {
       { hash: 'left', parents: ['absent'], committedAt: 2 },
       { hash: 'right', parents: ['absent'], committedAt: 3 },
     ]);
-    expect(await compareCloudHistory(code, tip('left'), tip('right'))).toEqual({ complete: false, bases: [], leftAhead: null, rightAhead: null });
+    expect(await compareCloudHistory(code, tip('left'), tip('right'))).toMatchObject({ complete: false, bases: [], missing: ['absent'], leftAhead: null, rightAhead: null });
     await expect(compareCloudHistory(code, tip('absent'), tip('right'))).rejects.toThrow('missing');
   });
 
@@ -63,7 +63,25 @@ describe('cloud history comparisons at shallow boundaries', () => {
       { hash: 'left', parents: [], committedAt: 1 },
       { hash: 'right', parents: [], committedAt: 2 },
     ]);
-    expect(await compareCloudHistory(code, tip('left'), tip('right'))).toEqual({ complete: true, bases: [], leftAhead: 1, rightAhead: 1 });
+    expect(await compareCloudHistory(code, tip('left'), tip('right'))).toMatchObject({ complete: true, bases: [], missing: [], leftAhead: 1, rightAhead: 1 });
+  });
+
+  it('names the commits a branch lacks, and none that a common commit makes irrelevant', async () => {
+    const code = history([
+      { hash: 'main', parents: ['older'], committedAt: 2 },
+      { hash: 'cut', parents: ['lost', 'main'], committedAt: 5 },
+      { hash: 'head', parents: ['cut'], committedAt: 6 },
+    ]);
+    expect(await compareCloudHistory(code, tip('head'), tip('main'))).toMatchObject({ complete: false, missing: ['lost'] });
+  });
+
+  it('knows a branch with a root of its own without reading the other side to its first commit', async () => {
+    const day = 86_400;
+    const main = Array.from({ length: 9_000 }, (_, at) => ({ hash: `main-${at}`, parents: at ? [`main-${at - 1}`] : [], committedAt: at * day }));
+    const code = history([...main, { hash: 'root', parents: [], committedAt: 8_990 * day }, { hash: 'began', parents: ['root'], committedAt: 8_991 * day }, { hash: 'head', parents: ['began'], committedAt: 8_999 * day }]);
+    const comparison = await compareCloudHistory(code, tip('head'), tip('main-8999'));
+    expect(comparison).toMatchObject({ complete: true, bases: [], missing: [], leftAhead: 3, rightAhead: null });
+    expect([comparison.holds('began'), comparison.holds('main-8999')]).toEqual([true, false]);
   });
 
   it('counts what some tip of one side reaches and no tip of the other does, as a rewritten base branch is counted', async () => {

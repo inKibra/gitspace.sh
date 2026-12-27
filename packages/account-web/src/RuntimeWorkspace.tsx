@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { canonicalDriveResourceUrl, parseResourceUri, resourceMediaType } from '@gitspace/protocol/resource-uri';
 import type { ResourceFile } from './resource-files.js';
 import { APPROVAL_DECISION, APPROVE, REJECT } from '@gitspace/blocks';
@@ -31,23 +31,27 @@ import { CanonicalLaunchDialog, LaunchMachineDialog, LaunchSheet } from './Launc
 import { useRuntimeLaunch } from './useRuntimeLaunch.js';
 import { LiveChatter } from './chatter/LiveChatter.js';
 import { useHandle, useHandleHolders } from './handle.js';
-import { HandleRequestsMenu } from './handle-requests.js';
-import { LiveNotesProvider, NoteBar, NotesStrip } from './notes.js';
-import type { ResourceRequest } from './ResourceNavigation.js';
+import { useTakeFree } from './take-free.js';
+import { HandleRequestsMenu, HandleStrip } from './handle-requests.js';
+import { HeldBy, LiveNotesProvider, NoteBar, NotesStrip } from './notes.js';
+import { ReviewStrip } from './ReviewStrip.js';
+import type { ViewRequest } from './viewer/live-view.js';
 import type { WorkspaceTerminalMachine } from './WorkspaceTerminals.js';
 import type { RuntimeSessionCommand, SessionControlView } from '@gitspace/protocol-runtime/session-controls';
 import { QuestionCardsContext, type QuestionCards } from './QuestionCards.js';
 import { WorkspaceServicesContext, type WorkspaceServiceRecord, type WorkspaceServicesBridge } from './blocks/InteractiveFrames.js';
 import type { RuntimeServiceResult } from '@gitspace/protocol-runtime/services';
 import { InlineGuideContext, type InlineGuideSource } from './guide/InlineChangeGuide.js';
-import { BrowserWatchDialog } from './BrowserWatchDialog.js';
 import { accountLiveKey } from '@gitspace/protocol/live-notice';
 import { useLiveChanges } from './live-notices.js';
 import { useEventRefresh, useProjectChanges } from './SynchronizationProvider.js';
 import { RepositoryAccessCard, useRepositoryBridgeToasts } from './GitHubAccess.js';
 import { useToasts } from './toasts.js';
+import { TookMessageContext } from './board/waits-context.js';
 import { operationActive, OperationStatusLine } from './OperationProgress.js';
 import { copyProjectInAndAttach, startProjectGitHubInstall, updateProjectBase } from './project-origin.js';
+import { useKeptWords } from './useKeptWords.js';
+import { Writing } from './written-words.js';
 
 export interface RuntimeInspectorContext {
   snapshot: RuntimeSnapshot;
@@ -65,8 +69,8 @@ export interface RuntimeInspectorContext {
   /** Adds `text` to the end of the chat composer's draft for you to finish and send; absent until the draft is loaded. */
   onCompose?: (text: string) => void;
   onSetRelations?: GitSpaceShellProps['onSetWorkspaceRelations'];
-  initialView?: 'environment' | 'browser' | 'goal';
-  resourceRequest?: ResourceRequest;
+  initialView?: 'environment' | 'browser' | 'goal' | 'review';
+  resourceRequest?: ViewRequest;
   /** Open the Review Guide at the section of this guide entity (a block or a comment in the chat asked to). */
   guideSection?: { entity: string; serial: number };
   /** Open the drive file a comment is on, scrolled to its anchor (a comment in the chat asked to). */
@@ -178,7 +182,16 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
   const failureId = conversation?.messages.findLast(message => message.role === 'user' || message.role === 'assistant')?.id;
   const session = useCloudSessionControls(snapshot, conversationId);
   const value = session.result?.control;
-  const run = session.run;
+  const tookMessage = useContext(TookMessageContext);
+  const { take, free } = useTakeFree(snapshot.workspaceId);
+  const run: typeof session.run = async (...sent) => {
+    const [{ type }] = sent, starts = type === 'prompt' || type === 'resume' || type === 'continue';
+    if (starts) await take?.();
+    const result = await session.run(...sent);
+    // What sets the agent going again: the Board opens the next workspace that waits.
+    if (starts) tookMessage(snapshot.workspaceId);
+    return result;
+  };
   const inference = useInference();
   const deployment = useResultQuery(rpcClient.deployment.status, {}, { enabled: inspection.project.role === 'gitspace-source' });
   const deploymentValue = useRetainedQueryValue(deployment, inspection.project.id);
@@ -311,12 +324,17 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
     if (response.status === 'error') throw response.error;
     return response.value;
   }, [identity, conversationId]);
-  const questionCards = useMemo<QuestionCards>(() => ({ questions: snapshot.questions, request: sessionCommand,
+  const questionCards = useMemo<QuestionCards>(() => ({ questions: snapshot.questions,
+    request: async command => {
+      if (command.type === 'answerAsk' || command.type === 'dismissQuestion') await take?.();
+      return sessionCommand(command);
+    },
     answer: async (questionId, answer) => {
+      await take?.();
       const response = await rpcClient.runtime.answer({ ...identity, questionId, answer });
       if (response.status === 'error') throw response.error;
-    },
-    watch: (card, onClose) => <BrowserWatchDialog identity={identity} request={sessionCommand} target={{ source: card.source, groupId: card.groupId, targetId: card.targetId, title: card.title, url: card.url, label: card.browser }} focusInChrome={card.source === 'chrome'} takeover onClose={onClose} /> }), [snapshot.questions, sessionCommand, identity]);
+      tookMessage(identity.workspaceId);
+    } }), [snapshot.questions, sessionCommand, identity, tookMessage, take]);
   const servicesBridge = useMemo<WorkspaceServicesBridge>(() => {
     type ListedMachine = Extract<RuntimeServiceResult, { op: 'list' }>['machines'][number];
     const flatten = (machines: readonly ListedMachine[]): WorkspaceServiceRecord[] =>
@@ -356,6 +374,11 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
         reading.catch(() => diffs.delete(key));
         return reading;
       },
+      async readFile(path, commit) {
+        const read = await rpcClient.inspector.repository.file({ spaceId, expectedGeneration: generation, mode: 'current', path, commit });
+        if (read.status === 'error') throw new Error(rpcErrorMessage(read.error, 'inspector.repository.file'));
+        return read.value.binary ? null : read.value.content;
+      },
     };
   }, [snapshot.projectId, spaceId, generation]);
   // The staged answers to the workspace's questions, which wait as chips for the next message, and where the comment
@@ -384,14 +407,16 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
   useRepositoryBridgeToasts(bridged, installApp, () => props.onOpenSettings?.('github'));
   // The session's models count people's own accounts too, so a provider only the viewer connected isn't missing.
   const effectiveProviders = useMemo(() => reads.providers.value && providerAuthViews(reads.providers.value, new Set((value?.models ?? []).map((model) => model.provider))), [reads.providers.value, value?.models]);
+  const written = useKeptWords(identity.projectId, identity.workspaceId);
   return <>
     <QuestionCardsContext.Provider value={questionCards}>
     <WorkspaceServicesContext.Provider value={servicesBridge}>
     <InlineGuideContext.Provider value={inlineGuide}>
     <LiveNotesProvider projectId={inspection.project.id} workspaceId={identity.workspaceId} archived={scope.workspace.closedAt !== null} windowStart={commentsDocument?.window ?? null}>
-    <CommentLayerProvider conversationId={conversationId} document={snapshot.documents['gitspace.comments']} rows={transcript.rows} generation={transcript.generation} request={sessionCommand}>
-    <ComposerStagingProvider answers={stagedAnswers} taken={commentsDocument?.taken}>
+    <CommentLayerProvider conversationId={conversationId} document={snapshot.documents['gitspace.comments']} rows={transcript.rows} generation={transcript.generation} request={sessionCommand} take={take} free={free}>
+    <ComposerStagingProvider answers={stagedAnswers} taken={commentsDocument?.taken} take={take} free={free}>
     <RequirementAcceptance.Provider value={acceptRequirement}>
+    <Writing.Provider value={written}>
     <SpeechProvider projectId={identity.projectId} workspaceId={identity.workspaceId}>
     {/* No onSend, so a closed composer, until the draft binding exists: text typed before it would be replaced by the workspace draft. A session command in flight only holds the send (sendPending); the box stays editable. */}
     <GitSpaceShell project={{ id: inspection.project.id, name: inspection.project.name, repository: inspection.project.repositoryReference ?? '', connected }} {...scope} mainAgent={{ id: value?.sessionId ?? conversationId ?? 'root', title: conversation?.title ?? 'Workspace agent', state: conversation?.status === 'running' ? 'running' : conversation?.status === 'waiting' ? 'permission-needed' : 'waiting', model: value?.model ?? '', controlsAvailable: true, recovering: !value, failed: conversation?.status === 'failed', errorMessage: conversation?.error ?? null, failureId, retry: conversation?.retry ?? null }} turns={turns} transcript={conversationId ? transcript : undefined} history={conversationId ? { loading: transcript.initialLoading, saved: transcript.saved, error: transcript.error, onRetry: transcript.refresh } : undefined} transport={[]} artifacts={[]} sessionControls={controls} skills={reads.skills} providers={effectiveProviders} draft={draft} sendPending={session.pending} onSend={value && draft ? async (text, streamingBehavior, draft, decisions, comments, answers, notes) => { await run({ type: 'prompt', text, streamingBehavior, draftRevision: draft?.draftRevision, draftText: draft?.text, decisions: decisions?.length ? decisions : undefined, comments: comments?.length ? [...comments] : undefined, answers: answers?.length ? [...answers] : undefined, notes: notes?.length ? [...notes] : undefined }); } : undefined}
@@ -432,10 +457,13 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
       renderInspector={(onClose, initialView, resourceRequest, openTerminal, guideSection, driveFocus, outsideTranscript) => props.renderInspector({ snapshot, conversationId, sessionId: value?.sessionId ?? conversationId ?? null, controls: value, providers: reads.providers.value, turns, scope: scope.workspace, workspaces: scope.workspaces, onClose, onAskAgent: ask, onCompose: draft ? text => { const current = draft.snapshot ? draft.snapshot().text : draft.text; draft.onChange(/\S$/u.test(current) ? `${current} ${text}` : `${current}${text}`); } : undefined, onSetRelations: relationsEditable ? setRelations : undefined, initialView, resourceRequest, guideSection, driveFocus, outsideTranscript, onOpenTerminal: (machineId, name) => { selectTerminalMachine(machineId); openTerminal(name); } })}
       chatter={<LiveChatter projectId={inspection.project.id} projectName={inspection.project.name} workspaceId={identity.workspaceId} workspaces={scope.workspaces.filter(workspace => workspace.closedAt === null).map(({ id, name }) => ({ id, name }))} onOpenWorkspace={props.onSelectWorkspace} />}
       handle={<HandleRequestsMenu projectId={inspection.project.id} projectName={inspection.project.name} workspaceId={identity.workspaceId} workspaceName={scope.workspace.name} />}
+      strip={<><HandleStrip workspaceId={identity.workspaceId} workspaceName={scope.workspace.name} />{scope.workspace.closedAt === null ? <ReviewStrip projectId={identity.projectId} workspaceId={identity.workspaceId} phase={scope.workspace.phase} /> : null}</>}
       notes={<NotesStrip workspaceId={identity.workspaceId} />}
       noteBar={writing ? <NoteBar workspaceId={identity.workspaceId} workspaceName={scope.workspace.name} /> : undefined}
+      heldBy={<HeldBy workspaceId={identity.workspaceId} workspaceName={scope.workspace.name} />}
     />
     </SpeechProvider>
+    </Writing.Provider>
     </RequirementAcceptance.Provider>
     </ComposerStagingProvider>
     </CommentLayerProvider>

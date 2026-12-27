@@ -76,6 +76,8 @@ export function useFoundAgain(root: HTMLElement | null, notes: readonly Document
 
 /** The one entity of a drive doc: its passages are within it, its blocks keyed `drive#<element id>`. */
 export const DRIVE_ENTITY = 'drive';
+/** The one entity of a repository file. */
+export const REPO_ENTITY = 'repo';
 
 /** The gitspace-ui blocks of a drive doc's Markdown by their key (`blockKey` of the entity `drive`), each with its spec
  * as JSON. */

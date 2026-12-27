@@ -92,7 +92,6 @@ import {
   RepositoryTreeEntryCodec,
   ReviewThreadViewCodec,
   RubricViewCodec,
-  SetGuideApprovalInputCodec,
   SetRequirementAcceptanceInputCodec,
   StartJournalPhaseInputCodec,
   WaiveWorkflowGateInputCodec,
@@ -288,6 +287,8 @@ export const ProjectOperationViewCodec = wire.object({
   summary: wire.nullable(wire.string),
   /** What it changed in the stacks (an archive and its Undo), or null. */
   restack: wire.nullable(StackRestackCodec),
+  /** What an archive or a deletion leaves on computers because it is in no commit, and where, as people read it, or null. */
+  stays: wire.nullable(wire.string),
   revision: wire.number,
   createdAt: wire.date,
   updatedAt: wire.date,
@@ -2952,6 +2953,31 @@ export const clearNeedsYouNoticesContract = gitspaceRpc
   .output(wire.object({ cleared: wire.integer({ min: 0 }) }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
+/**
+ * What the caller's list of waiting workspaces shows beside the board. `requests`: open requests for the handle of a
+ * workspace they hold, or a bot they sponsor holds, oldest first; one past `expiresAt` has lapsed, which no notice says.
+ * `later`: the workspaces they put off at `at`, each until the time `until` (null: no time) or until its board row's
+ * `since` is no longer this `since`, whichever comes first. Only in projects they see. Read again on the live notice
+ * `waits`; it reads the project index alone, so it is not part of `needsYou.list`.
+ */
+export const WorkspaceWaitsCodec = wire.object({
+  requests: wire.array(wire.object({ requestId: wire.string, workspaceId: wire.string, projectId: wire.string, requester: wire.object({ principalId: wire.string, name: wire.string }), note: wire.string, createdAt: wire.string, expiresAt: wire.string })),
+  later: wire.array(wire.object({ workspaceId: wire.string, until: wire.nullable(wire.string), since: wire.nullable(wire.string), at: wire.string })),
+});
+export type WorkspaceWaits = InputOf<typeof WorkspaceWaitsCodec>;
+export const readWorkspaceWaitsContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(WorkspaceWaitsCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+/** Puts a workspace off in the caller's own list (`WorkspaceWaitsCodec`), or brings it back (`later` null). */
+export const putOffWorkspaceContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string, later: wire.nullable(wire.object({ until: wire.nullable(wire.string), since: wire.nullable(wire.string) })) }))
+  .output(WorkspaceWaitsCodec)
+  .errors({ WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
 /** The kinds of open item a board row waits on (`WaitingItemSchema`). */
 const BOARD_WAITING_KINDS = ['ask', 'plan', 'approval', 'lifecycle-approval', 'script', 'takeover', 'secure-input', 'mcp-elicitation', 'failed', 'setup-failed', 'conflict'] as const satisfies readonly WaitingItem['kind'][];
 /**
@@ -3627,10 +3653,153 @@ export const takeBackWorkspaceNoteContract = gitspaceRpc
   .output(WorkspaceNoteCodec)
   .errors(noteErrors)
   .mutation();
+/** What somebody says of a version they looked at: it may go as it is, or something has to change first. */
+export const ReviewDecisionCodec = wire.enum(['lgtm', 'changes']);
+export type ReviewDecision = InputOf<typeof ReviewDecisionCodec>;
+/** The longest note with a decision: it is a workspace note. */
+export const REVIEW_NOTE_MAX = WORKSPACE_NOTE_MAX;
+/** Files a review names; `fileCount` counts them all. */
+export const REVIEW_FILES_SHOWN = 500;
+/** A repository's CODEOWNERS file. `problem`: why it wasn't read; `skipped`: lines with a mistake, which GitHub skips too. */
+const ReviewOwnersFileCodec = wire.object({ path: wire.string, problem: wire.nullable(wire.string), skipped: wire.array(wire.object({ line: wire.integer({ min: 1 }), text: wire.string, why: wire.string })) });
+/**
+ * A workspace's review. A version is a set of commits, each repository's head against its base, taken when a holder asks;
+ * null before the first. An LGTM of an earlier version stands while every file that person has to look at reads as it did
+ * then; that something has to change ends with the next version, which that person looks at again. `people`: whom the
+ * holder asks now (`asked`), and whoever else has a word that stands. `said`: that word, and the version it was given on;
+ * null for those still to look, of whom `before` says what they last said and on which version. `toLook`: how many files
+ * they still have to look at, those that changed since they last spoke. `ownFiles`: how many of the version's files became
+ * what they are while that person held the handle; what they say doesn't count for those, and they aren't asked about
+ * them. `here`: they can still open the workspace; what somebody who can't said holds nothing up. A `changes` is also the
+ * workspace note `noteId`. `you`: the same of the caller, asked or not, with the first files to look at by name; `since`:
+ * the version they last spoke of, when what they said of it no longer stands. `changed`: files whose change is another
+ * than in the version, or that it doesn't have (without a version: every changed file); null when the commits could not be
+ * compared, `problem` saying why. `uncommitted`: files with changes no commit has, which no version has either.
+ * `needs`: what each line of the base branch's CODEOWNERS files asks for: an LGTM of each of its files by any one of
+ * `people`, who changed none of them, or where only the author owns a file, by themself or a Lead (`byLead`); by anybody
+ * the holder picks when `people` is empty, since the line names only people and teams who are nobody here (`outside`).
+ * It is as the files were when the version was made, and holds nothing up.
+ */
+export const WorkspaceReviewCodec = wire.object({
+  workspaceId: wire.string,
+  version: wire.nullable(wire.object({
+    n: wire.integer({ min: 1 }), at: wire.string, askedBy: NamedPrincipalCodec,
+    repositories: wire.array(wire.object({ repoId: wire.string, path: wire.string, head: wire.string, base: wire.string })),
+    files: wire.array(wire.object({ path: wire.string, status: wire.enum(['added', 'modified', 'deleted']), additions: wire.nullable(wire.integer({ min: 0 })), deletions: wire.nullable(wire.integer({ min: 0 })) })),
+    fileCount: wire.integer({ min: 1 }),
+  })),
+  people: wire.array(wire.object({
+    principalId: wire.string, name: wire.string, asked: wire.boolean, here: wire.boolean, ownFiles: wire.integer({ min: 0 }), toLook: wire.integer({ min: 0 }),
+    said: wire.nullable(wire.object({ decision: ReviewDecisionCodec, version: wire.integer({ min: 1 }), at: wire.string, note: wire.nullable(wire.string), noteId: wire.nullable(wire.string), via: wire.nullable(wire.string) })),
+    before: wire.nullable(wire.object({ decision: ReviewDecisionCodec, version: wire.integer({ min: 1 }) })),
+  })),
+  needs: wire.array(wire.object({
+    line: wire.integer({ min: 1 }), pattern: wire.string, people: wire.array(NamedPrincipalCodec), outside: wire.array(wire.string), byLead: wire.boolean,
+    files: wire.array(wire.string), fileCount: wire.integer({ min: 1 }), state: wire.enum(['waiting', 'lgtm', 'changes']),
+  })),
+  codeowners: wire.array(ReviewOwnersFileCodec),
+  you: wire.object({ ownFiles: wire.integer({ min: 0 }), toLook: wire.integer({ min: 0 }), files: wire.array(wire.string), since: wire.nullable(wire.integer({ min: 1 })) }),
+  changed: wire.nullable(wire.integer({ min: 0 })),
+  uncommitted: wire.integer({ min: 0 }),
+  problem: wire.nullable(wire.string),
+});
+export type WorkspaceReview = InputOf<typeof WorkspaceReviewCodec>;
+const reviewErrors = { WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed };
+export const getWorkspaceReviewContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string }))
+  .output(WorkspaceReviewCodec)
+  .errors(reviewErrors)
+  .query();
+/** What changed in the files the caller still has to look at, from the version they last spoke of to the newest; refused
+ * when there is no such version (`you.since` is null). */
+export const sinceWorkspaceReviewContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string }))
+  .output(RepositoryDiffViewCodec)
+  .errors(reviewErrors)
+  .query();
+/** Who has to look at what is committed now, by the base branch's CODEOWNERS files, before anybody is asked. `people`:
+ * owners who are here, with how many files; the caller isn't among them. `you`: files whose only owner is the caller, who
+ * changed them: their own LGTM counts; `byLead`: files whose only owners changed them and may not say so, any Lead does.
+ * `outside`: owners as written who are nobody here, a team among them, of files that name nobody else. `unowned`: files
+ * no line gives to anybody, where there is such a file. */
+export const WorkspaceReviewOwnersCodec = wire.object({
+  people: wire.array(wire.object({ principalId: wire.string, name: wire.string, fileCount: wire.integer({ min: 1 }) })),
+  outside: wire.array(wire.object({ owner: wire.string, fileCount: wire.integer({ min: 1 }) })),
+  you: wire.integer({ min: 0 }), byLead: wire.integer({ min: 0 }), unowned: wire.integer({ min: 0 }), codeowners: wire.array(ReviewOwnersFileCodec),
+});
+export type WorkspaceReviewOwners = InputOf<typeof WorkspaceReviewOwnersCodec>;
+export const ownersWorkspaceReviewContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string }))
+  .output(WorkspaceReviewOwnersCodec)
+  .errors(reviewErrors)
+  .query();
+/** A holder asks `people` to look at the workspace as it is committed now, in place of whoever was asked before; nobody
+ * (`[]`) takes the request back. New commits make a new version, which everybody asked looks at as far as their files
+ * changed, an owner only at what they own; whoever made all of its changes can't be asked. */
+export const askWorkspaceReviewContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string, people: wire.array(wire.string) }))
+  .output(WorkspaceReviewCodec)
+  .errors(reviewErrors)
+  .mutation();
+/** What the caller says of `version`, in place of what they said of it before; refused once a newer version is out.
+ * `changes` needs a note, which it leaves for the holders as a workspace note. A person says it, never a bot. */
+export const markWorkspaceReviewContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string, version: wire.integer({ min: 1 }), decision: ReviewDecisionCodec, note: wire.nullable(wire.string) }))
+  .output(WorkspaceReviewCodec)
+  .errors(reviewErrors)
+  .mutation();
+/** The reviews the caller has a part in, as their list of waiting workspaces shows them: those they are asked for, and
+ * those of workspaces they hold. `toLook`: how many files that person still has to look at; `again`: they said something
+ * of an earlier version. Read again on the live notice `waits`; it reads the project index alone. */
+export const WorkspaceReviewWaitCodec = wire.object({
+  workspaceId: wire.string, projectId: wire.string, version: wire.integer({ min: 1 }), askedBy: NamedPrincipalCodec, askedAt: wire.string,
+  people: wire.array(wire.object({ principalId: wire.string, name: wire.string, said: wire.nullable(ReviewDecisionCodec), toLook: wire.integer({ min: 0 }), again: wire.boolean })),
+});
+export type WorkspaceReviewWait = InputOf<typeof WorkspaceReviewWaitCodec>;
+export const listWorkspaceReviewsContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(wire.array(WorkspaceReviewWaitCodec))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
 export const stackStatusContract = gitspaceRpc
   .procedure()
   .input(wire.object({ workspaceId: wire.string }))
   .output(StackStatusCodec)
+  .errors({ WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed })
+  .query();
+
+/** How long a workspace's newest saves of its files in the cloud took: the median and the slowest of the last few.
+ * `slow`: long enough that commands stop waiting for them. */
+export const WorkspaceSaveSpeedCodec = wire.object({
+  projectId: wire.string, workspaceId: wire.string, at: wire.string,
+  medianMs: wire.number, slowestMs: wire.number, saves: wire.number, slow: wire.boolean,
+});
+export type WorkspaceSaveSpeed = InputOf<typeof WorkspaceSaveSpeedCodec>;
+/** The workspaces the caller sees whose files were saved in the last seven days, the slowest first. */
+export const listWorkspaceSavesContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(wire.array(WorkspaceSaveSpeedCodec))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+/** One save, by step, in milliseconds. `artifacts`: waiting for Cloudflare Artifacts to answer; `blocked`: the
+ * workspace's one thread was busy; `others`: what else it was doing, each with how long. The three overlap. */
+export const WorkspaceSaveCodec = wire.object({
+  at: wire.string, by: wire.enum(['machine', 'agent']), ok: wire.boolean, totalMs: wire.number,
+  steps: wire.array(wire.object({ step: wire.string, ms: wire.number, artifacts: wire.number, blocked: wire.number, others: wire.record(wire.number) })),
+});
+export type WorkspaceSave = InputOf<typeof WorkspaceSaveCodec>;
+/** A workspace's last saves, newest first: a machine's snapshots and the file tools' writes. */
+export const readWorkspaceSavesContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string }))
+  .output(wire.array(WorkspaceSaveCodec))
   .errors({ WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed })
   .query();
 
@@ -4327,6 +4496,22 @@ export const inspectorArtifactFileContract = gitspaceRpc
   .errors(inspectorReadErrors)
   .query();
 
+/** The versions a drive file had before the one `before` names (its hash and the time it was written), or before its
+ * current one: newest first, `limit` of them, `more` when the drive holds still earlier ones. A file no longer in the
+ * drive has none to ask for. */
+export const inspectorArtifactVersionsContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({
+    spaceId: wire.string, expectedGeneration: wire.optional(wire.integer({ min: 0 })), url: wire.string,
+    before: wire.nullable(wire.object({ hash: wire.string, writtenAt: wire.string })), limit: wire.integer({ min: 1, max: 10 }),
+  }))
+  .output(wire.object({
+    versions: wire.array(wire.object({ hash: wire.string, size: wire.integer({ min: 0 }), writtenAt: wire.nullable(wire.string) })),
+    more: wire.boolean,
+  }))
+  .errors(inspectorReadErrors)
+  .query();
+
 export const inspectorReadResourceContract = gitspaceRpc
   .procedure()
   .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.optional(wire.integer({ min: 0 })), sessionId: wire.nullable(wire.string), url: wire.string }))
@@ -4627,13 +4812,6 @@ export const inspectorMoveChangeGuideSectionContract = gitspaceRpc
 export const inspectorMarkGuideSectionReadContract = gitspaceRpc
   .procedure()
   .input(wire.object({ expectedGeneration: wire.integer({ min: 0 }), input: MarkGuideSectionReadInputCodec }))
-  .output(ChangeGuideViewCodec)
-  .errors(inspectorMutationErrors)
-  .mutation();
-
-export const inspectorSetGuideApprovalContract = gitspaceRpc
-  .procedure()
-  .input(wire.object({ expectedGeneration: wire.integer({ min: 0 }), input: SetGuideApprovalInputCodec }))
   .output(ChangeGuideViewCodec)
   .errors(inspectorMutationErrors)
   .mutation();
@@ -4947,7 +5125,7 @@ export const gitspaceContract = gitspaceRpc.contract({
   bots: { create: createBotContract, update: updateBotContract, reassign: reassignBotContract, secretRequests: { list: listSponsorRequestsContract, decide: decideSponsorRequestContract } },
   board: boardContract,
   waitFor: waitForContract,
-  needsYou: { list: listNeedsYouContract, clear: clearNeedsYouNoticesContract },
+  needsYou: { list: listNeedsYouContract, clear: clearNeedsYouNoticesContract, workspaces: readWorkspaceWaitsContract, putOff: putOffWorkspaceContract },
   projects: { members: { list: listProjectMembersContract, add: addProjectMemberContract, setRole: setProjectMemberRoleContract, remove: removeProjectMemberContract, join: joinProjectContract } },
   projectRoles: { list: listProjectRolesContract, create: createProjectRoleContract, update: updateProjectRoleContract, delete: deleteProjectRoleContract },
   team: { name: { set: setTeamNameContract }, domains: { list: listAllowedDomainsContract, add: addAllowedDomainContract, remove: removeAllowedDomainContract } },
@@ -5136,7 +5314,6 @@ export const gitspaceContract = gitspaceRpc.contract({
       removeSection: inspectorRemoveChangeGuideSectionContract,
       moveSection: inspectorMoveChangeGuideSectionContract,
       markSectionRead: inspectorMarkGuideSectionReadContract,
-      setApproval: inspectorSetGuideApprovalContract,
       diff: inspectorGuideDiffContract,
       revisions: inspectorGuideRevisionsContract,
       get: inspectorGetGuideContract,
@@ -5157,7 +5334,7 @@ export const gitspaceContract = gitspaceRpc.contract({
       read: inspectorReadArtifactContract, write: inspectorWriteArtifactContract, import: inspectorImportArtifactContract,
       uploadBegin: inspectorBeginArtifactUploadContract, uploadChunk: inspectorUploadArtifactChunkContract,
       uploadCommit: inspectorCommitArtifactUploadContract, uploadAbort: inspectorAbortArtifactUploadContract,
-      readPage: inspectorReadArtifactPageContract, file: inspectorArtifactFileContract,
+      readPage: inspectorReadArtifactPageContract, file: inspectorArtifactFileContract, versions: inspectorArtifactVersionsContract,
       list: inspectorListArtifactsContract, copyToProject: inspectorCopyArtifactsContract, delete: inspectorDeleteArtifactsContract,
       shares: { list: inspectorListArtifactSharesContract, create: inspectorCreateArtifactShareContract, revoke: inspectorRevokeArtifactShareContract },
     },
@@ -5194,6 +5371,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     undoStackChange: undoStackChangeContract,
     rename: renameWorkspaceContract,
     stackStatus: stackStatusContract,
+    saves: { list: listWorkspaceSavesContract, read: readWorkspaceSavesContract },
     handle: {
       read: readWorkspaceHandleContract, claim: claimWorkspaceHandleContract, release: releaseWorkspaceHandleContract, ask: askWorkspaceHandleContract, decide: decideWorkspaceHandleContract,
       takeOver: takeOverWorkspaceHandleContract, assign: assignWorkspaceHandleContract,
@@ -5202,6 +5380,7 @@ export const gitspaceContract = gitspaceRpc.contract({
       list: listWorkspaceNotesContract, add: addWorkspaceNoteContract, edit: editWorkspaceNoteContract, delete: deleteWorkspaceNoteContract,
       reply: replyWorkspaceNoteContract, dismiss: dismissWorkspaceNoteContract, include: includeWorkspaceNoteContract, takeBack: takeBackWorkspaceNoteContract,
     },
+    review: { list: listWorkspaceReviewsContract, get: getWorkspaceReviewContract, since: sinceWorkspaceReviewContract, owners: ownersWorkspaceReviewContract, ask: askWorkspaceReviewContract, mark: markWorkspaceReviewContract },
   },
   terminals: {
     events: terminalEventsContract,

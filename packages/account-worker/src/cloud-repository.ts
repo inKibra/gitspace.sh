@@ -10,15 +10,19 @@ import {
 } from '@gitspace/protocol/inspector-contract';
 import type { InspectorCloudContext } from './account-inspector-data.js';
 import { createAccountGitLfsStore } from './git-lfs-store.js';
-import { compareCloudHistory } from './cloud-stack-status.js';
+import { compareCloudHistory, EARLIER_COMMITS_ELSEWHERE } from './cloud-stack-status.js';
 import { gitFilePatch, type PatchSide } from './git-patch.js';
 import { GitObjects, type CachedPatch } from './git-object-cache.js';
+import { CODEOWNERS_MAX_BYTES, CODEOWNERS_PATHS, readCodeOwners, type CodeOwners } from './codeowners.js';
+import type { ReviewChange, ReviewCommits, ReviewOwnersFile } from './workspace-review.js';
 
 /** The same limits the cloud `read` tool enforces. */
 const CLOUD_FILE_READ_LIMIT = 8 * 1024 * 1024;
 const LFS_POINTER_LIMIT = 1024;
 /** File patches one diff request builds at once; the shared content budget still bounds their bytes. */
 const DIFF_CONCURRENCY = 8;
+/** Lines of a CODEOWNERS file that a review names as skipped. */
+const OWNERS_SKIPPED_SHOWN = 20;
 
 type FileEntry = { oid: string; mode: string };
 /** A path in one snapshot: a directory's tree, a file, or nothing. Submodule links are not files the Inspector can show, as on a machine. */
@@ -38,6 +42,8 @@ interface RepositoryCheckout {
   checkpoint: Pick<RuntimeGitCheckpoint, 'conflicts' | 'lfs'>;
   headCommit: string;
   baseCommit: string;
+  /** `baseCommit` is where the workspace began: its branch shares no commit with the base branch. */
+  began: boolean;
   /** The branch base mode compares against; null in every other mode and in a pinned checkout. */
   baseRef: string | null;
   /** Null before the repository's first commit. */
@@ -117,34 +123,18 @@ async function inventory(objects: GitObjects, root: string | null, path: string 
 
 
 /**
- * The merge base of `head` and the tip of `branch`, null when no repository holds the branch. A machine's
- * remote-tracking name (`origin/<name>`) names the same branch. The branch is read from the checkout's repository, else
- * from `others`, and history is walked across them: a workspace repository holds only the branches it pushed. `HEAD`,
- * the origin's default branch, is read from `others` only: a workspace repository's HEAD is its own branch.
+ * The tip of `branch`, and how to compare `head` with it; null when no repository holds the branch. A machine's
+ * remote-tracking name (`origin/<name>`) names the same branch. The branch is read from the project's copy first, else
+ * from the workspace's: a workspace repository keeps the project's default branch as it was when it was forked, and
+ * against that one, work taken in from a newer base would count as the workspace's own. `HEAD`, the origin's default
+ * branch, is read from the project's only: a workspace repository's HEAD is its own branch.
  */
-async function mergeBaseWith(env: Env, objects: GitObjects, others: readonly string[], head: string, branch: string): Promise<string | null> {
-  const name = branch.startsWith('origin/') ? branch.slice('origin/'.length) : branch;
-  const store = new ArtifactsCodeStore(env.ARTIFACTS);
-  const repositories = [objects.repository, ...others];
-  let tip: string | null = null;
-  for (const repository of name === 'HEAD' ? others : repositories) {
-    tip = await store.resolveRef(repository, name);
-    if (tip) break;
-  }
-  if (!tip) return null;
-  const workspace = objects.history();
-  const history = {
-    readCommit: (repository: string, commit: string) => repository === objects.repository ? workspace.readCommit(repository, commit) : store.readCommit(repository, commit),
-    log: (repository: string, commit: string, limit?: number) => repository === objects.repository ? workspace.log(repository, commit, limit) : store.log(repository, commit, limit),
-  };
-  const found = tip;
-  return objects.mergeBase(head, found, async () => {
-    const comparison = await compareCloudHistory(history, { head, repositories }, { head: found, repositories });
-    if (!comparison.complete) throw new Error(`Base comparison with ${branch} is unavailable because cloud history is shallow or incomplete`);
-    const common = comparison.bases[0];
-    if (!common) throw new Error(`No common ancestor with ${branch}`);
-    return common;
-  });
+async function comparedWith(env: Env, objects: GitObjects, project: string, head: string, branch: string) {
+  const name = branch.startsWith('origin/') ? branch.slice('origin/'.length) : branch, store = new ArtifactsCodeStore(env.ARTIFACTS);
+  const tip = await store.resolveRef(project, name) ?? (name === 'HEAD' ? null : await store.resolveRef(objects.repository, name));
+  if (tip === null) return null;
+  const repositories = [objects.repository];
+  return { tip, compare: () => compareCloudHistory(objects.history(), { head, repositories }, { head: tip, repositories }) };
 }
 
 /** `repo`'s base branch in the project (`'HEAD'`: its origin's default branch) and the project-level copy of it
@@ -156,13 +146,46 @@ function projectBaseOf(project: CloudProjectSummary, repo: WorkspaceRepository):
   return { branch: entry.baseBranch, repository: projectCode(project.id, { list: workspaceLayoutOf(available), repoId: repo.repoId }).repository };
 }
 
-/** The merge base of `head` and `branch` in `repo`, read from its workspace copy (`objects`) and its project copy. A
- * branch neither holds is an error naming the repository and the branch. */
-async function repositoryBase(env: Env, project: CloudProjectSummary, repo: WorkspaceRepository, objects: GitObjects, head: string, branch: string): Promise<string> {
-  const found = await mergeBaseWith(env, objects, [projectBaseOf(project, repo).repository], head, branch);
-  if (found !== null) return found;
-  const named = branch === 'HEAD' ? 'The default branch' : `Base branch ${branch}`;
-  throw new Error(`${named} of repository ${repo.repoId} at ${repo.path} is in neither this workspace's nor the project's cloud repository`);
+/** What `head` is compared with in `repo`, read from its workspace copy (`objects`) and its project copy: its merge base
+ * with `branch`, or the commit the workspace began at (`began`) where nothing leads to one: the branch has another root,
+ * or is older than what the cloud keeps of a branch's history (`ARTIFACTS_COPY_DEPTH`), so no computer has the rest
+ * either. A branch neither copy holds is an error naming the repository and the branch. */
+async function repositoryBase(env: Env, source: Pick<InspectorCloudContext, 'project' | 'workspace'>, repo: WorkspaceRepository, objects: GitObjects, head: string, branch: string): Promise<{ commit: string; began: boolean }> {
+  const found = await comparedWith(env, objects, projectBaseOf(source.project, repo).repository, head, branch);
+  if (found === null) {
+    const named = branch === 'HEAD' ? 'The default branch' : `Base branch ${branch}`;
+    throw new Error(`${named} of repository ${repo.repoId} at ${repo.path} is in neither this workspace's nor the project's cloud repository`);
+  }
+  // Kept for these two commits, as nothing that arrives later changes it, unless commits are missing: those can arrive.
+  const unkept: { began?: string } = {};
+  const compared = await objects.mergeBase(head, found.tip, async () => {
+    const comparison = await found.compare(), began = source.workspace.sourceCommit;
+    if (comparison.complete && comparison.bases[0]) return comparison.bases[0];
+    if (began && comparison.holds(began)) {
+      if (!comparison.missing.length) return `began ${began}`;
+      const repositories = [objects.repository];
+      if ((await compareCloudHistory(objects.history(), { head, repositories }, { head: began, repositories })).complete) unkept.began = began;
+    }
+    throw new Error(comparison.missing.length ? `What changed since ${branch} can’t be shown yet: ${EARLIER_COMMITS_ELSEWHERE}` : `This branch shares no commit with ${branch}, so there is nothing to compare it with`);
+  }).catch((error: unknown) => {
+    if (unkept.began === undefined) throw error;
+    return `began ${unkept.began}`;
+  });
+  return { commit: compared.replace('began ', ''), began: compared.startsWith('began ') };
+}
+
+/** The commits of `head`'s history that neither the workspace's copy of repository `repoId` nor the project's holds, so
+ * that what the branch changed can't be told; none where its base is found, or where the branch has no base. */
+export async function missingHistory(env: Env, source: InspectorCloudContext, repoId: string, head: string): Promise<string[]> {
+  const list = workspaceRepositories(source.workspace), repo = list.find(entry => entry.repoId === repoId);
+  if (!repo) throw new Error(`Repository ${repoId} is not in the workspace`);
+  if (source.workspace.kind === 'base') return [];
+  return withObjects(env, [copiesOf(source, list, repo)], async ([held]) => {
+    const objects = held!, base = projectBaseOf(source.project, repo);
+    // A head the cloud has not received yet comes with its own save.
+    const found = await objects.history().readCommit(objects.repository, head) ? await comparedWith(env, objects, base.repository, head, base.branch) : null;
+    return found === null ? [] : (await found.compare()).missing;
+  });
 }
 
 /**
@@ -176,20 +199,41 @@ async function readRepositoryCheckout(
   // A just-initialized scratch workspace has no HEAD yet: its initial index commit stands in for it.
   const headCommit = checkpoint.headCommit ?? checkpoint.indexCommit;
   const branch = mode === 'base' ? baseRef ?? projectBaseOf(source.project, repo).branch : null;
-  const baseCommit = branch !== null && source.workspace.kind !== 'base' && checkpoint.headCommit
-    ? await repositoryBase(env, source.project, repo, objects, checkpoint.headCommit, branch)
-    : headCommit;
+  const { commit: baseCommit, began } = branch !== null && source.workspace.kind !== 'base' && checkpoint.headCommit
+    ? await repositoryBase(env, source, repo, objects, checkpoint.headCommit, branch)
+    : { commit: headCommit, began: false };
   const [head, base] = await Promise.all([
     checkpoint.headCommit === null ? null : objects.commitTree(checkpoint.headCommit),
     mode === 'base' ? objects.commitTree(baseCommit) : null,
   ]);
-  return { repo, objects, checkpoint, headCommit, baseCommit, baseRef: branch, head, index: checkpoint.indexTree, worktree: checkpoint.worktreeTree, base: mode === 'base' ? base : head };
+  return { repo, objects, checkpoint, headCommit, baseCommit, began, baseRef: branch, head, index: checkpoint.indexTree, worktree: checkpoint.worktreeTree, base: mode === 'base' ? base : head };
 }
 
-/** Runs `use` with one Artifacts handle per repository named, all released afterwards. */
-async function withObjects<T>(env: Env, repositories: readonly string[], use: (objects: GitObjects[]) => Promise<T>): Promise<T> {
+/** The workspace's cloud copy of `repo` and the project's. */
+function copiesOf(source: InspectorCloudContext, list: readonly WorkspaceRepository[], repo: WorkspaceRepository): { own: string; project: string } {
+  return { own: artifactsRepositoryOf(list, source.workspace.id, repo.repoId), project: projectBaseOf(source.project, repo).repository };
+}
+
+/** Runs `use` with the objects of each repository named, all handles released afterwards. What a workspace's own copy
+ * lacks is read from the project's: a branch that reached the cloud without its history left its base's files there. */
+async function withObjects<T>(env: Env, repositories: readonly { own: string; project: string }[], use: (objects: GitObjects[]) => Promise<T>): Promise<T> {
   const store = new ArtifactsCodeStore(env.ARTIFACTS);
-  const objects = repositories.map(repository => new GitObjects(store.reader(repository), repository));
+  const objects = repositories.map(({ own, project }) => {
+    const workspace = store.reader(own), base = store.reader(project), inProject = new Set<string>();
+    return new GitObjects({
+      readTree: async oid => await workspace.readTree(oid) ?? base.readTree(oid),
+      readBlob: async (oid, maxBytes) => await workspace.readBlob(oid, maxBytes) ?? base.readBlob(oid, maxBytes),
+      readCommit: async oid => {
+        const held = await workspace.readCommit(oid);
+        if (held) return held;
+        inProject.add(oid);
+        return base.readCommit(oid);
+      },
+      // Asked for the history of a commit it lacks, a repository fails, and the read is tried again for seconds.
+      log: (commit, limit) => (inProject.has(commit) ? base : workspace).log(commit, limit),
+      close: async () => { await Promise.all([workspace.close(), base.close()]); },
+    }, own);
+  });
   try { return await use(objects); }
   finally { await Promise.all(objects.map(handle => handle.close())); }
 }
@@ -202,7 +246,7 @@ export async function withCloudCheckout<T>(
   const identity = RuntimeIdentitySchema.parse({ projectId: source.project.id, workspaceId: source.workspace.id });
   const { repositories } = await accountObject(env.SPACE_AUTHORITY, `${userId}:${source.workspace.id}`).runtimeRepositoryState(identity, list[0]!);
   const held = list.filter(repo => Object.hasOwn(repositories, repo.repoId));
-  return withObjects(env, held.map(repo => cloudRepositoryOf(list, source.workspace.id, repo, repositories)), async objects => read({
+  return withObjects(env, held.map(repo => ({ own: cloudRepositoryOf(list, source.workspace.id, repo, repositories), project: projectBaseOf(source.project, repo).repository })), async objects => read({
     source, list, generation: source.placement?.generation ?? 0,
     repositories: await Promise.all(held.map((repo, index) => readRepositoryCheckout(env, source, mode, baseRef, repo, repositories[repo.repoId]!.checkpoint, objects[index]!))),
   }));
@@ -213,13 +257,13 @@ export async function withPinnedCloudCheckout<T>(env: Env, source: InspectorClou
   const list = workspaceRepositories(source.workspace);
   const pinned = list.filter(repo => Object.hasOwn(commits, repo.repoId));
   if (!pinned.length) throw new Error('No repository of the workspace has pinned commits');
-  return withObjects(env, pinned.map(repo => artifactsRepositoryOf(list, source.workspace.id, repo.repoId)), async objects => read({
+  return withObjects(env, pinned.map(repo => copiesOf(source, list, repo)), async objects => read({
     source, list, generation: source.placement?.generation ?? 0,
     repositories: await Promise.all(pinned.map(async (repo, index) => {
       const { base: baseCommit, head: headCommit } = commits[repo.repoId]!;
       const handle = objects[index]!;
       const [head, base] = await Promise.all([handle.commitTree(headCommit), handle.commitTree(baseCommit)]);
-      return { repo, objects: handle, checkpoint: {}, headCommit, baseCommit, baseRef: null, head, index: head, worktree: head, base };
+      return { repo, objects: handle, checkpoint: {}, headCommit, baseCommit, began: false, baseRef: null, head, index: head, worktree: head, base };
     })),
   }));
 }
@@ -244,6 +288,51 @@ export async function reviewAnchorContextOf(env: Env, userId: string, source: In
     return head ? [[repo.repoId, head]] : [];
   }));
   return { generation: source.placement?.generation ?? 0, headCommit, repositories };
+}
+
+/** `heads` of the workspace's repositories, each with the base it is compared with: its merge base with that
+ * repository's base branch in the project. */
+export async function reviewCommits(env: Env, source: InspectorCloudContext, heads: Readonly<Record<string, string>>): Promise<ReviewCommits> {
+  const list = workspaceRepositories(source.workspace), held = list.filter(repo => Object.hasOwn(heads, repo.repoId));
+  return withObjects(env, held.map(repo => copiesOf(source, list, repo)), async objects => Object.fromEntries(await Promise.all(held.map(async (repo, index) => {
+    const head = heads[repo.repoId]!;
+    const { commit: base, began } = await repositoryBase(env, source, repo, objects[index]!, head, projectBaseOf(source.project, repo).branch);
+    return [repo.repoId, { path: repo.path, head, base, ...(began ? { began } : {}) }] as const;
+  }))));
+}
+
+/** Each repository's CODEOWNERS file at the tip of its base branch in the project, from the project's copy first, which is
+ * the origin's; a repository without one is left out. `owners`: null when it could not be read, `problem` saying why. */
+export async function cloudCodeOwners(env: Env, source: InspectorCloudContext, repoIds: readonly string[]): Promise<(ReviewOwnersFile & { owners: CodeOwners | null })[]> {
+  const list = workspaceRepositories(source.workspace), store = new ArtifactsCodeStore(env.ARTIFACTS);
+  const found = await Promise.all(list.filter(repo => repoIds.includes(repo.repoId)).map(async (repo): Promise<(ReviewOwnersFile & { owners: CodeOwners | null }) | null> => {
+    let path: string = CODEOWNERS_PATHS[0];
+    try {
+      const base = projectBaseOf(source.project, repo), branch = base.branch.startsWith('origin/') ? base.branch.slice('origin/'.length) : base.branch;
+      for (const repository of branch === 'HEAD' ? [base.repository] : [base.repository, artifactsRepositoryOf(list, source.workspace.id, repo.repoId)]) {
+        const tip = await store.resolveRef(repository, branch);
+        if (!tip) continue;
+        const text = await withObjects(env, [{ own: repository, project: repository }], async ([held]) => {
+          const objects = held!, root = await objects.tree(await objects.commitTree(tip));
+          for (path of CODEOWNERS_PATHS) {
+            const [first, second] = path.split('/'), folder = second === undefined ? null : root.find(entry => entry.name === first && entry.type === 'tree');
+            if (folder === undefined) continue;
+            const file = (folder === null ? root : await objects.tree(folder.hash)).find(entry => entry.name === (second ?? first) && entry.type === 'blob');
+            if (!file) continue;
+            const bytes = await objects.blob(file.hash, size => { if (size >= CODEOWNERS_MAX_BYTES) throw new Error('It is 3 MB or more, which GitHub doesn’t read either'); });
+            if (!bytes) throw new Error('Its content is missing from the cloud copy');
+            return new TextDecoder().decode(bytes);
+          }
+          return null;
+        });
+        if (text === null) return null;
+        const owners = readCodeOwners(text);
+        return { repoId: repo.repoId, path: listedPathOf(repo, path), problem: null, skipped: owners.skipped.slice(0, OWNERS_SKIPPED_SHOWN), owners };
+      }
+      return null;
+    } catch (error) { return { repoId: repo.repoId, path: listedPathOf(repo, path), problem: error instanceof Error ? error.message : String(error), skipped: [], owners: null }; }
+  }));
+  return found.filter(one => one !== null);
 }
 
 /**
@@ -283,9 +372,9 @@ export async function guideState(
     return repoId === workspace.firstRepoId || entry.head === null ? [] : [{ repo, head: entry.head }];
   });
   type Recorded = ChangeGuideState['repositories'][string];
-  const bases = await withObjects(env, others.map(({ repo }) => artifactsRepositoryOf(list, source.workspace.id, repo.repoId)), objects => Promise.all(others.map(async ({ repo, head }, index): Promise<[string, Recorded]> => {
+  const bases = await withObjects(env, others.map(({ repo }) => copiesOf(source, list, repo)), objects => Promise.all(others.map(async ({ repo, head }, index): Promise<[string, Recorded]> => {
     const branch = projectBaseOf(source.project, repo).branch;
-    const base = source.workspace.kind === 'base' ? head : await repositoryBase(env, source.project, repo, objects[index]!, head, branch);
+    const base = source.workspace.kind === 'base' ? head : (await repositoryBase(env, source, repo, objects[index]!, head, branch)).commit;
     return [repo.repoId, { head, base, baseRef: branch }];
   })));
   const recorded = new Map(bases);
@@ -509,7 +598,7 @@ async function shallowSelectionEntries(
 
 export async function cloudRepositoryTree(checkout: CloudCheckout, mode: RepositoryMode, path: string | null, shallow = false): Promise<RepositoryTreeEntry[]> {
   const selected = selections(checkout, path);
-  const identity = { spaceId: checkout.source.identity.spaceId, generation: checkout.generation, mode };
+  const identity = { spaceId: checkout.source.identity.spaceId, generation: checkout.generation, mode, ...(checkout.repositories.some(({ began }) => began) ? { comparedWith: 'start' as const } : {}) };
   if (shallow) {
     const changed = await selectedChanges(selected, mode);
     const statusByPath = new Map(changed.map(change => [change.path, change.status]));
@@ -674,21 +763,52 @@ function omittedOversizedPatch(path: string, reason: string): CachedPatch {
 }
 
 /**
+ * Every file whose change `commits` hold, with a fingerprint of the change: a hash of the file's path and patch without
+ * its blob ids and line numbers, so that it stays the same while the change reads the same, wherever it has moved to. A
+ * binary file, and one whose content is past what a request reads, is told by its two blobs instead. A change `known`
+ * holds between the same blobs is taken from there.
+ */
+export async function cloudReviewChanges(env: Env, userId: string, source: InspectorCloudContext, commits: PinnedCommits, known: readonly ReviewChange[]): Promise<ReviewChange[]> {
+  const earlier = new Map(known.map(change => [change.path, change]));
+  return withPinnedCloudCheckout(env, source, commits, async checkout => {
+    const listed = await selectedChanges(checkout.repositories.map(at => ({ at, selected: null })), 'base');
+    const budget: Budget = { remaining: CLOUD_FILE_READ_LIMIT };
+    const found: ReviewChange[] = new Array(listed.length);
+    await forEachLimited(listed, DIFF_CONCURRENCY, async (change, index) => {
+      const { path, at } = change;
+      const before = change.before ? `${change.before.oid} ${change.before.mode}` : null, after = change.after ? `${change.after.oid} ${change.after.mode}` : null;
+      const same = earlier.get(path);
+      if (same?.before === before && same.after === after) { found[index] = same; return; }
+      let patch: CachedPatch | null = null;
+      try { patch = await filePatch(env, userId, source, change, budget, () => new CloudDiffBudgetError()); }
+      catch (error) { if (!(error instanceof CloudDiffBudgetError)) throw error; }
+      const reads = patch === null || patch.binary ? `${before}\n${after}` : patch.patch.split('\n').filter(line => !line.startsWith('index ') && !line.startsWith('@@ ')).join('\n');
+      const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${path}\n${reads}`)));
+      found[index] = {
+        path, repoId: at.repo.repoId, status: !change.before ? 'added' : !change.after ? 'deleted' : 'modified', before, after,
+        additions: patch?.additions ?? null, deletions: patch?.deletions ?? null, fingerprint: [...hash].map(byte => byte.toString(16).padStart(2, '0')).join(''),
+      };
+    });
+    return found;
+  });
+}
+
+/**
  * `git diff --full-index` for the paths `cloudRepositoryStatus` reports changed under `path`, between the same
  * snapshots. Only those paths' blobs are read, and at most 8 MiB of content in total, so one request never
  * holds more than a single cloud file read allows. Files that exceed the 8 MiB budget are omitted with a stub
  * patch instead of failing the entire workspace diff. Each file's patch is cached, so a workspace diff reuses
  * the patches single-file diffs already built and the reverse. Each file carries its own repository's commits; the
- * view's are the selected repository's, null when it selects several.
+ * view's are the selected repository's, null when it selects several. `only`: no other path than these.
  */
-export async function cloudRepositoryDiff(env: Env, userId: string, checkout: CloudCheckout, mode: RepositoryMode, path: string | null): Promise<RepositoryDiffView> {
+export async function cloudRepositoryDiff(env: Env, userId: string, checkout: CloudCheckout, mode: RepositoryMode, path: string | null, only: ReadonlySet<string> | null = null): Promise<RepositoryDiffView> {
   const selected = selections(checkout, path);
   // Held-back LFS edits exist only on the machine that holds them; the cloud worktree still has committed content.
   const { at: lead, selected: located } = selected[0]!;
   if (path !== null && mode !== 'staged' && located !== null && lead.checkpoint.lfs?.heldBack.some(held => held.path === located)) {
     throw new Error(`LFS file ${path} has changes held back on a machine; use that machine to diff it.`);
   }
-  const listed = await selectedChanges(selected, mode);
+  const listed = (await selectedChanges(selected, mode)).filter(change => only === null || only.has(change.path));
   const budget: Budget = { remaining: CLOUD_FILE_READ_LIMIT };
   const patches: CachedPatch[] = new Array(listed.length);
   await forEachLimited(listed, DIFF_CONCURRENCY, async (change, index) => {

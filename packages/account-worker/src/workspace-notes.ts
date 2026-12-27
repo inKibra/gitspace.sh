@@ -1,12 +1,13 @@
 // Notes on a workspace (TEAMS-DESIGN §6): a note is a comment by someone who does not hold the handle. It belongs to the
-// turn it was written on, optionally anchored in that turn's agent message, and carries a person-to-person thread of
-// replies the agent never sees. A holder includes it in their next message (the message carries their edit of it, kept
-// here as they type it so it survives reloads, like the workspace's staged comments),
+// turn it was written on, optionally anchored in that turn's agent message or on a drive file, and carries a
+// person-to-person thread of replies the agent never sees. A holder includes it in their next message (the message
+// carries their edit of it, kept here as they type it so it survives reloads, like the workspace's staged comments; one
+// on a drive file goes as a comment, which the agent answers, and its writer is told when it does),
 // dismisses it, or deletes it; its writer edits or deletes it while it is open; archiving the workspace closes the open
 // ones. They live in the workspace's own object, so they survive phase moves and handle changes and go with the
 // workspace when it is deleted.
-import { CommentAnchorSchema, type CommentAnchor, type IncludedNote } from '@gitspace/protocol-runtime/comments';
-import { WORKSPACE_NOTE_MAX, WORKSPACE_NOTE_REPLIES_MAX, WORKSPACE_NOTES_PER_MINUTE, WORKSPACE_OPEN_NOTES_MAX, type WorkspaceNote, type WorkspaceNoteReply } from '@gitspace/protocol/rpc-contract';
+import { CommentAnchorSchema, noteCommentId, type CommentAnchor, type IncludedNote } from '@gitspace/protocol-runtime/comments';
+import { WORKSPACE_NOTE_MAX, WORKSPACE_NOTE_REPLIES_MAX, WORKSPACE_NOTES_PER_MINUTE, WORKSPACE_OPEN_NOTES_MAX, type WorkspaceHandle, type WorkspaceNote, type WorkspaceNoteReply } from '@gitspace/protocol/rpc-contract';
 
 /** The turn a note was written on: the main conversation and the turn's transcript row id. */
 export interface NoteTurn { readonly conversationId: string; readonly turnId: string }
@@ -37,6 +38,8 @@ export function createNotesTables(storage: DurableObjectStorage): void {
   storage.sql.exec('CREATE INDEX IF NOT EXISTS turn_notes_by_turn ON turn_notes(turn_id, created_at)');
   storage.sql.exec('CREATE TABLE IF NOT EXISTS turn_note_replies(reply_id TEXT PRIMARY KEY, note_id TEXT NOT NULL, author TEXT NOT NULL, via TEXT, text TEXT NOT NULL, created_at INTEGER NOT NULL)');
   storage.sql.exec('CREATE INDEX IF NOT EXISTS turn_note_replies_by_note ON turn_note_replies(note_id, created_at)');
+  // `answered_at`: when the writer was told that the agent answered their note.
+  if (!storage.sql.exec<{ name: string }>('PRAGMA table_info(turn_notes)').toArray().some((column) => column.name === 'answered_at')) storage.sql.exec('ALTER TABLE turn_notes ADD COLUMN answered_at INTEGER');
 }
 
 /** Whether the object still holds notes from before turns and threads (`workspace_notes`). */
@@ -166,27 +169,36 @@ export function replyToNote(storage: DurableObjectStorage, input: { noteId: stri
   return existing(storage, input.noteId);
 }
 
+/** What `by` decides about a note, and who holds the workspace then. */
+export interface Decision { noteId: string; by: string; holders: WorkspaceHandle['holders'] }
+
+/** Whether a note waits in the message of somebody who can still send it; one left in the message of somebody who let
+ * go is anybody's to decide. */
+export function includedByOther(note: WorkspaceNote, { by, holders }: Omit<Decision, 'noteId'>): boolean {
+  return note.state === 'included' && note.decidedBy !== by && holders.some((holder) => holder.principalId === note.decidedBy);
+}
+
 /** A note a holder may decide: open, or included by them; refused when another holder included it. */
-function decidable(storage: DurableObjectStorage, noteId: string, by: string): WorkspaceNote {
-  const note = existing(storage, noteId);
-  if (note.state === 'included' && note.decidedBy !== by) throw new Error('Another holder included that note in their message');
+function decidable(storage: DurableObjectStorage, input: Decision): WorkspaceNote {
+  const note = existing(storage, input.noteId);
+  if (includedByOther(note, input)) throw new Error('Another holder included that note in their message');
   if (note.state !== 'open' && note.state !== 'included') throw new Error(`That note is no longer open: it was ${note.state}`);
   return note;
 }
 
 /** A holder dismisses an open note, or one they included. */
-export function dismissNote(storage: DurableObjectStorage, input: { noteId: string; by: string }): WorkspaceNote {
-  decidable(storage, input.noteId, input.by);
+export function dismissNote(storage: DurableObjectStorage, input: Decision): WorkspaceNote {
+  decidable(storage, input);
   storage.sql.exec("UPDATE turn_notes SET state='dismissed', decided_by=?, decided_at=? WHERE note_id=?", input.by, Date.now(), input.noteId);
   return existing(storage, input.noteId);
 }
 
 /** A holder includes an open note in their next message; including one they included already changes nothing. With
  * `text`, it keeps `text` as their edit of the note (empty while they rewrite it; their send refuses an empty one). */
-export function includeNote(storage: DurableObjectStorage, input: { noteId: string; by: string; text?: string }): WorkspaceNote {
-  const note = decidable(storage, input.noteId, input.by);
+export function includeNote(storage: DurableObjectStorage, input: Decision & { text?: string }): WorkspaceNote {
+  const note = decidable(storage, input);
   if (input.text !== undefined && input.text.length > WORKSPACE_NOTE_MAX) throw new Error(`Keep the note to ${WORKSPACE_NOTE_MAX} characters`);
-  if (note.state === 'included') {
+  if (note.state === 'included' && note.decidedBy === input.by) {
     if (input.text !== undefined) storage.sql.exec('UPDATE turn_notes SET included_text=? WHERE note_id=?', input.text, input.noteId);
   } else storage.sql.exec("UPDATE turn_notes SET state='included', decided_by=?, decided_at=?, included_text=? WHERE note_id=?", input.by, Date.now(), input.text ?? null, input.noteId);
   return existing(storage, input.noteId);
@@ -213,6 +225,20 @@ export function messageNotes(storage: DurableObjectStorage, input: { by: string;
 export function markNotesSent(storage: DurableObjectStorage, input: { noteIds: readonly string[]; requestId: string }): void {
   const at = Date.now();
   for (const noteId of input.noteIds) storage.sql.exec("UPDATE turn_notes SET state='sent', decided_at=?, request_id=? WHERE note_id=? AND state='included'", at, input.requestId, noteId);
+}
+
+/** The sent notes the agent has now answered, `comments` being every comment it answered, each returned once: their
+ * writers are to be told. `sentBy`: the holder who sent it. */
+export function takeAnsweredNotes(storage: DurableObjectStorage, comments: ReadonlySet<string>): { noteId: string; author: string; text: string; sentBy: string }[] {
+  const answered = storage.sql.exec<{ note_id: string; author: string; text: string; decided_by: string }>("SELECT note_id, author, text, decided_by FROM turn_notes WHERE state='sent' AND anchor_json IS NOT NULL AND decided_by IS NOT NULL AND answered_at IS NULL").toArray()
+    .filter((row) => comments.has(noteCommentId(row.note_id)));
+  for (const row of answered) storage.sql.exec('UPDATE turn_notes SET answered_at=? WHERE note_id=?', Date.now(), row.note_id);
+  return answered.map((row) => ({ noteId: row.note_id, author: row.author, text: row.text, sentBy: row.decided_by }));
+}
+
+/** Telling a note's writer failed: the next answer takes the note again. */
+export function giveBackAnsweredNote(storage: DurableObjectStorage, noteId: string): void {
+  storage.sql.exec('UPDATE turn_notes SET answered_at=NULL WHERE note_id=?', noteId);
 }
 
 /** Archiving the workspace closes its open and included notes (Q-H15). */

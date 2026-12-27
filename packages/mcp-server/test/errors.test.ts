@@ -1,4 +1,5 @@
-import { describe, expect, test } from 'bun:test';
+import { once } from 'node:events';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { deviceProtocolBase64, encodeApiKey } from '@gitspace/protocol/device-grant';
 import { createGitSpaceMcpHandler } from '../src/index.js';
@@ -14,8 +15,8 @@ const key = encodeApiKey({
   enrollUrl: 'https://account.test/v1/devices/enroll',
 });
 
-async function toolError(backend: () => Response): Promise<unknown> {
-  const fetchMock: typeof fetch = Object.assign(async () => backend(), { preconnect: fetch.preconnect });
+async function toolError(backend: (signal: AbortSignal) => Response | Promise<Response>): Promise<unknown> {
+  const fetchMock: typeof fetch = Object.assign(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => backend(new Request(input, init).signal), { preconnect: fetch.preconnect });
   const handler = createGitSpaceMcpHandler({ key, capabilities: ['rpc.read'], scope: { kind: 'user' }, fetch: fetchMock });
   const client = new Client({ name: 'gitspace-mcp-errors', version: '1.0.0' });
   await client.connect(new StreamableHTTPClientTransport(new URL('https://account.test/mcp'), {
@@ -45,7 +46,7 @@ describe('MCP tool failure detail', () => {
       const names = tools.map(tool => tool.name);
       expect(names).toContain('gitspace_runtime_snapshot');
       expect(names).toContain('gitspace_runtime_watch');
-      for (const name of ['gitspace_runtime_answer', 'gitspace_session_set_approval', 'gitspace_session_answer_ask', 'gitspace_terminals_live', 'gitspace_inspector_guide_set_approval']) expect(names).not.toContain(name);
+      for (const name of ['gitspace_runtime_answer', 'gitspace_session_set_approval', 'gitspace_session_answer_ask', 'gitspace_terminals_live', 'gitspace_workspace_review_mark']) expect(names).not.toContain(name);
       for (const action of ['status', 'setup', 'start', 'stop', 'test']) {
         const name = `gitspace_browser_relay_${action}`;
         expect(names).not.toContain(name);
@@ -80,7 +81,7 @@ describe('MCP tool failure detail', () => {
     }));
     try {
       const names = (await client.listTools()).tools.map(tool => tool.name);
-      for (const name of ['gitspace_runtime_answer', 'gitspace_inspector_guide_set_approval', 'gitspace_inspector_requirement_set_acceptance', 'gitspace_github_person_set', 'gitspace_storage_incidents_pause']) expect(names).toContain(name);
+      for (const name of ['gitspace_runtime_answer', 'gitspace_workspace_review_mark', 'gitspace_inspector_requirement_set_acceptance', 'gitspace_github_person_set', 'gitspace_storage_incidents_pause']) expect(names).toContain(name);
       for (const name of ['gitspace_terminals_live', 'gitspace_runtime_browser_trust', 'gitspace_providers_login_start', 'gitspace_github_app_start', 'gitspace_github_request_record']) expect(names).not.toContain(name);
       for (const [name, payload] of [
         ['gitspace_runtime_session', { command: { type: 'answerAsk', id: 'q', answers: [] } }],
@@ -136,5 +137,18 @@ describe('MCP tool failure detail', () => {
     const error = await toolError(() => { throw new TypeError('fetch failed'); });
     expect(error).toMatchObject({ error: 'client/network-failure', retryable: true, automaticRetry: false });
     expect(error).not.toHaveProperty('status');
+  });
+
+  test('says that the account did not answer in time, and what that means for a change', async () => {
+    // The call's 30 s pass at once; the transports' own short timers run as they are.
+    const real = globalThis.setTimeout;
+    const clock = spyOn(globalThis, 'setTimeout').mockImplementation(Object.assign((run: () => void, wait?: number) => real(run, wait === 30_000 ? 10 : wait), real));
+    try {
+      const error = await toolError(async (signal) => {
+        if (!signal.aborted) await once(signal, 'abort');
+        throw signal.reason;
+      });
+      expect(error).toMatchObject({ error: { _tag: 'client/timeout', message: 'The account didn’t answer configuration.values.get within 30 s. A read can be asked again. A change may have been made: read first.' }, retryable: true });
+    } finally { clock.mockRestore(); }
   });
 });

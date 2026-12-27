@@ -5,10 +5,10 @@ import { WORKSPACE_NOTE_MAX, type WorkspaceNote } from '@gitspace/protocol/rpc-c
 import { commentExcerpt } from '@gitspace/protocol-runtime/comments';
 import { Pencil01, StickerSquare, Trash01 } from '@untitledui/icons';
 import { useContext, useState } from 'react';
-import { showAnchor } from './comments/CommentLayer.js';
+import { useShowAnchor } from './comments/CommentLayer.js';
 import { WorkspaceNotes, type WorkspaceNotesValue } from './notes-context.js';
-import { usePaneRoot } from './pane.js';
 import { formatRelativeTime } from './relative-time.js';
+import { useWritten } from './written-words.js';
 
 /** A note's and a reply's text box. */
 export const NOTE_BOX = 'w-full resize-none rounded-lg bg-surface-2 px-2 py-1 text-[12px] text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-[color:var(--focus-ring,#6B97FF)]';
@@ -28,9 +28,10 @@ function stateLine(note: WorkspaceNote, notes: WorkspaceNotesValue): string | nu
 export function NoteCard({ note }: { note: WorkspaceNote }) {
   const notes = useContext(WorkspaceNotes);
   const shape = useShape();
-  const root = usePaneRoot();
-  const [editing, setEditing] = useState<string | null>(null);
-  const [reply, setReply] = useState('');
+  const showAnchor = useShowAnchor();
+  const [editing, setEditing] = useWritten(`edit:${note.noteId}`);
+  const [written, setReply] = useWritten(`reply:${note.noteId}`);
+  const reply = written ?? '';
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   if (!notes) return null;
@@ -62,7 +63,7 @@ export function NoteCard({ note }: { note: WorkspaceNote }) {
         <span data-note-state-line="" className="truncate">{line}</span>
       </Badge> : null}
     </span>
-    {anchor?.quote ? <button type="button" data-note-quote="" onClick={() => showAnchor(anchor, root())} className="truncate border-l-2 border-border pl-1.5 text-left text-[11px] italic text-muted-foreground hover:text-foreground">{commentExcerpt(anchor.quote, 90)}</button> : null}
+    {anchor?.quote ? <button type="button" data-note-quote="" onClick={() => showAnchor(anchor)} className="truncate border-l-2 border-border pl-1.5 text-left text-[11px] italic text-muted-foreground hover:text-foreground">{commentExcerpt(anchor.quote, 90)}</button> : null}
     {editing === null ? <p className="whitespace-pre-wrap text-[12.5px] leading-snug text-foreground [overflow-wrap:anywhere]">{note.text}</p> : <span className="flex flex-col gap-1">
       <textarea aria-label="Edit note" value={editing} maxLength={WORKSPACE_NOTE_MAX} rows={3} onChange={(event) => setEditing(event.currentTarget.value)} className={NOTE_BOX} />
       <span className="flex justify-end gap-1">
@@ -75,8 +76,8 @@ export function NoteCard({ note }: { note: WorkspaceNote }) {
         <span className="font-medium">{each.author === notes.me ? 'You' : notes.nameOf(each.author)}</span> · {each.text}
       </li>)}
     </ul> : null}
-    {live && notes.posting ? <form className="flex items-end gap-1 pl-2.5" onSubmit={(event) => { event.preventDefault(); if (reply.trim()) run(notes.reply(note.noteId, reply), () => setReply('')); }}>
-      <textarea aria-label={mine ? 'Reply' : `Reply to ${first}`} value={reply} rows={1} maxLength={WORKSPACE_NOTE_MAX} placeholder={mine ? 'Reply…' : `Reply to ${first}…`} onChange={(event) => setReply(event.currentTarget.value)} className={NOTE_BOX} />
+    {live && notes.posting ? <form className="flex items-end gap-1 pl-2.5" onSubmit={(event) => { event.preventDefault(); if (reply.trim()) run(notes.reply(note.noteId, reply), () => setReply(null)); }}>
+      <textarea aria-label={mine ? 'Reply' : `Reply to ${first}`} value={reply} rows={1} maxLength={WORKSPACE_NOTE_MAX} placeholder={mine ? 'Reply…' : `Reply to ${first}…`} onChange={(event) => setReply(event.currentTarget.value || null)} className={NOTE_BOX} />
       <Button variant="secondary" size="compact" type="submit" disabled={pending || !reply.trim()}>Reply</Button>
     </form> : null}
     {error ? <p role="alert" className="text-caption text-destructive">{error}</p> : null}

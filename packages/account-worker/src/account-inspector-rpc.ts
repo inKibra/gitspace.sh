@@ -1,7 +1,7 @@
 import { accountObject } from './account-objects.js';
 import { acrossRelease } from './release-worker.js';
 import { authorPrincipals } from './device-authority.js';
-import { inspectorArtifactFileContract, inspectorReadArtifactPageContract, inspectorReadResourcePageContract, inspectorRepositoryTreePageContract } from '@gitspace/protocol/rpc-contract';
+import { inspectorArtifactFileContract, inspectorArtifactVersionsContract, inspectorReadArtifactPageContract, inspectorReadResourcePageContract, inspectorRepositoryTreePageContract } from '@gitspace/protocol/rpc-contract';
 import { snapshotPage } from '@gitspace/protocol/snapshot-page';
 import { deviceHasCapability, type VerifiedDevice } from '@gitspace/protocol/device-grant';
 import {
@@ -46,7 +46,6 @@ import {
   inspectorRemoveChangeGuideSectionContract,
   inspectorMoveChangeGuideSectionContract,
   inspectorMarkGuideSectionReadContract,
-  inspectorSetGuideApprovalContract,
   inspectorGuideDiffContract,
   inspectorGuideRevisionsContract,
   inspectorGetGuideContract,
@@ -446,20 +445,6 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
       return err(errors.OperationFailed({ operation: 'Inspector markSectionRead', message: error instanceof Error ? error.message : String(error) }));
     }
   });
-  const setApproval = server.implement(inspectorSetGuideApprovalContract).handler(async ({ input, errors }) => {
-    try {
-      const source = await visibleContext(input.input.spaceId, input.input.projectId, input.expectedGeneration);
-      const value = await source.context.setGuideApproval({ ...input.input, ...source.identity, reviewerId: principalId });
-      await source.authority.appendEvent({ scope: 'workspace', entity: 'change-guide', entityId: source.identity.spaceId, revision: value.revision, operation: 'updated', payload: { spaceId: source.identity.spaceId } });
-      return ok(value);
-    } catch (error) {
-      if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
-      if (error instanceof InspectorGenerationConflict) return err(errors.SpaceGenerationConflict({ spaceId: error.spaceId, expected: error.expected, actual: error.actual }));
-      if (error instanceof InspectorStateError) return err(errors.InspectorState({ resource: 'inspector', message: error.message }));
-      if (error instanceof InspectorConflictError) return err(errors.InspectorConflict({ resource: error.resource, expected: error.expected, actual: error.actual }));
-      return err(errors.OperationFailed({ operation: 'Inspector setApproval', message: error instanceof Error ? error.message : String(error) }));
-    }
-  });
   const readArtifact = server.implement(inspectorReadArtifactContract).stream(async function* ({ input, errors, signal }) {
     try {
       const source = await visibleContext(input.spaceId, undefined, input.expectedGeneration);
@@ -496,6 +481,17 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
       if (error instanceof InspectorGenerationConflict) return err(errors.SpaceGenerationConflict({ spaceId: error.spaceId, expected: error.expected, actual: error.actual }));
       if (error instanceof InspectorStateError) return err(errors.InspectorState({ resource: 'inspector', message: error.message }));
       return err(errors.OperationFailed({ operation: 'Inspector artifact file', message: error instanceof Error ? error.message : 'Unable to open artifact file' }));
+    }
+  });
+  const artifactVersions = server.implement(inspectorArtifactVersionsContract).handler(async ({ input, errors }) => {
+    try {
+      const source = await visibleContext(input.spaceId, undefined, input.expectedGeneration);
+      return ok(await new InspectorCloudArtifacts(env, userId, source).versions(input.url, input.before, input.limit));
+    } catch (error) {
+      if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
+      if (error instanceof InspectorGenerationConflict) return err(errors.SpaceGenerationConflict({ spaceId: error.spaceId, expected: error.expected, actual: error.actual }));
+      if (error instanceof InspectorStateError) return err(errors.InspectorState({ resource: 'inspector', message: error.message }));
+      return err(errors.OperationFailed({ operation: 'Inspector artifact versions', message: error instanceof Error ? error.message : 'Unable to read the file’s earlier versions' }));
     }
   });
   const writeArtifact = server.implement(inspectorWriteArtifactContract).handler(async ({ input, errors }) => {
@@ -910,12 +906,12 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
     journal: { list: journal, startPhase, endPhase, append: appendJournal },
     traces: { bootstrap: bootstrapTraces, list: listTraces, get: getTrace, attach: attachTrace },
     guide: {
-      put: putGuide, putSection: putGuideSection, removeSection: removeGuideSection, moveSection: moveGuideSection, markSectionRead, setApproval, diff: guideDiff, revisions: guideRevisions, get: getGuide,
+      put: putGuide, putSection: putGuideSection, removeSection: removeGuideSection, moveSection: moveGuideSection, markSectionRead, diff: guideDiff, revisions: guideRevisions, get: getGuide,
       shares: { list: listGuideShares, create: createGuideShareHandler, revoke: revokeGuideShare },
     },
     review: { list: threads },
     artifacts: {
-      read: readArtifact, readPage: readArtifactPage, file: artifactFile, write: writeArtifact, import: importArtifact, list: listArtifacts, copyToProject: copyArtifacts, delete: deleteArtifacts, shares: { list: listShares, create: createShare, revoke: revokeShare },
+      read: readArtifact, readPage: readArtifactPage, file: artifactFile, versions: artifactVersions, write: writeArtifact, import: importArtifact, list: listArtifacts, copyToProject: copyArtifacts, delete: deleteArtifacts, shares: { list: listShares, create: createShare, revoke: revokeShare },
       uploadBegin: beginUpload, uploadChunk, uploadCommit: commitUpload, uploadAbort: abortUpload,
     },
     resources: { read: readResource, readPage: readResourcePage },

@@ -190,6 +190,8 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "waitFor": { "readOnlyHint": true, "openWorldHint": false },
   "needsYou.list": { "readOnlyHint": true, "openWorldHint": false },
   "needsYou.clear": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
+  "needsYou.workspaces": { "readOnlyHint": true, "openWorldHint": false },
+  "needsYou.putOff": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
   "projects.members.list": { "readOnlyHint": true, "openWorldHint": false },
   "projects.members.add": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
   "projects.members.setRole": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
@@ -1277,6 +1279,8 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "workspace.handle.decide": { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   "workspace.handle.takeOver": { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   "workspace.handle.assign": { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  "workspace.saves.list": { readOnlyHint: true, openWorldHint: false },
+  "workspace.saves.read": { readOnlyHint: true, openWorldHint: false },
   "workspace.notes.list": { readOnlyHint: true, openWorldHint: false },
   "workspace.notes.add": { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   "workspace.notes.edit": { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -1285,6 +1289,12 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "workspace.notes.dismiss": { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   "workspace.notes.include": { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   "workspace.notes.takeBack": { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  "workspace.review.list": { readOnlyHint: true, openWorldHint: false },
+  "workspace.review.get": { readOnlyHint: true, openWorldHint: false },
+  "workspace.review.since": { readOnlyHint: true, openWorldHint: false },
+  "workspace.review.owners": { readOnlyHint: true, openWorldHint: false },
+  "workspace.review.ask": { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  "workspace.review.mark": { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   "terminals.events": {
     "readOnlyHint": true,
     "openWorldHint": false
@@ -1336,6 +1346,10 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "openWorldHint": false
   },
   "inspector.artifacts.file": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "inspector.artifacts.versions": {
     "readOnlyHint": true,
     "openWorldHint": false
   },
@@ -1463,12 +1477,6 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "readOnlyHint": false,
     "destructiveHint": true,
     "idempotentHint": true,
-    "openWorldHint": false
-  },
-  "inspector.guide.setApproval": {
-    "readOnlyHint": false,
-    "destructiveHint": false,
-    "idempotentHint": false,
     "openWorldHint": false
   },
   "inspector.journal.append": {
