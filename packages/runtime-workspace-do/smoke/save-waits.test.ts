@@ -101,8 +101,7 @@ test('a save of one changed file waits for Artifacts this often, however many fo
     expect(artifacts.waits).toEqual([
       ['open'],
       // Whether the snapshot arrived, what the merge reads first, and the version before.
-      ['commit'],
-      ['folder'], ['folder'], ['file'],
+      ['commit', 'folder'], ['folder'], ['file'],
       ['address', 'token'], ['write: state'], ['write: send'], ['revoke'],
     ]);
   }
