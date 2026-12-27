@@ -431,9 +431,9 @@ const machines = { project: 'workspace.claim', drive: 'machines' } as const sati
 const workspaceWrite = { project: 'workspace.claim' } as const satisfies ProcedurePolicy;
 const resources = { account: 'account.resources' } as const satisfies ProcedurePolicy;
 const inference = { account: 'account.inference' } as const satisfies ProcedurePolicy;
-/** Opening, typing into or stopping a terminal: a holder of the workspace, and on a team machine, or someone else's,
- * an Owner or Admin. A shell runs unsandboxed as the machine's user, which reads the machine's key, the team SSH key and
- * every checkout on it; on their own machine (`ownedMachineOf`) the holder alone (`drive`). */
+/** Opening, typing into or stopping a terminal: whoever holds the workspace (`drive`), who can have its agent run the same
+ * commands there, on a team machine and on their own (`ownedMachineOf`). On someone else's machine an Owner or Admin who
+ * holds it. */
 const terminalDrive = { account: 'account.resources', project: 'workspace.claim', drive: 'agent' } as const satisfies ProcedurePolicy;
 const source = { account: 'account.source' } as const satisfies ProcedurePolicy;
 const settings = { project: 'project.settings' } as const satisfies ProcedurePolicy;
@@ -1097,7 +1097,8 @@ const TEAM_CONNECTION_PROCEDURES: Readonly<Record<string, true>> = {
 } satisfies Partial<Record<GitSpaceProcedurePath, true>>;
 
 /** The procedures that need no account action on the caller's own machine (P5): `machine.*`, and terminals, which still
- * need the workspace's handle (`terminalDrive`); on a team machine, or someone else's, they need the table's. */
+ * need the workspace's handle (`terminalDrive`) and need no account action on a team machine either. On someone else's
+ * machine they need the table's, as `machine.*` does on a team machine too. */
 const MACHINE_OWNER_PROCEDURES: Readonly<Record<string, true>> = {
   'machine.updateNotes': true, 'machine.updateAgentAttach': true, 'machine.sleep': true, 'machine.resume': true, 'machine.destroy': true, 'machine.remove': true,
   'terminals.create': true, 'terminals.send': true, 'terminals.stop': true,
@@ -1129,8 +1130,8 @@ export function seesMachine(viewer: { principalId: string; accountRole: AccountR
  * change to a team connection is Owners' and Admins' (`TEAM_CONNECTION_PROCEDURES`), and a skill list is read and changed
  * by its scope's policy (`SKILL_SCOPE_POLICY`). Turning the caller's own connection on in a project takes only being in it:
  * the handler takes no other connection for that. Listing services and reading their logs, and a sync that only reads or
- * hurries what the machine does by itself, are any member's. A call on the caller's own machine (`ownMachine`: the
- * machine `ownedMachineOf` names is theirs) needs no account action. */
+ * hurries what the machine does by itself, are any member's. A call on the caller's own machine, or a terminal on a team
+ * machine (`ownMachine`: `ownedMachineOf` names it), needs no account action. */
 export function procedurePolicyFor(path: GitSpaceProcedurePath, input: unknown, ownMachine = false): ProcedurePolicy {
   if (path === 'secrets.rule.get' || path === 'secrets.rule.set') {
     const parsed = SecretRuleInput.safeParse(input);
