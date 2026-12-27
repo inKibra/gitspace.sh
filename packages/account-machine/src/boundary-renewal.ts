@@ -2,7 +2,7 @@
 // ends what it started for workspaces before: those programs are outside, and do what a workspace's files or messages tell
 // them. Commands and terminals get a moment first; declared services start again, inside. Until all of it is gone the
 // machine reports what still runs outside instead of its sandbox (`commandSandboxReport`).
-import { brokersBehind, commandSandbox, endBroker, endPrograms, mcpServersBehind, noteEnded, programsLeft, type BoundaryStrength, type BrokerBehind, type ProgramLeft } from '@gitspace/supervisor';
+import { brokersBehind, brokersWithLogins, commandSandbox, endBroker, endPrograms, mcpServersBehind, noteEnded, programsLeft, type BoundaryStrength, type BrokerBehind, type ProgramLeft } from '@gitspace/supervisor';
 import { ATTACHMENT_SERVICE } from './cache-services.js';
 import { coalesced } from './coalesced.js';
 import { allInside, everythingInside, showOutside } from './command-sandbox.js';
@@ -13,6 +13,8 @@ const STARTED_BEFORE = 'This was started before this machine’s sandbox applied
 export const ENDS_SOON = 'This was started before this machine’s sandbox applied to it, so it runs outside. GitSpace ends it once the commands running here are done, within a minute: save your work. A new terminal runs inside.';
 /** What whoever used or waited for a program reads once it is ended. */
 export const ENDED = `${STARTED_BEFORE} GitSpace ended it. Start it again, and it runs inside.`;
+/** The same for a program that had a login its project may no longer use. */
+export const LOGIN_ENDED = 'This ran with a login of this computer that the project may no longer use, so GitSpace ended it. Start it again, and it runs without that login.';
 
 export interface BoundaryRenewalOptions {
   readonly environmentRoot: string;
@@ -54,6 +56,15 @@ export class BoundaryRenewal {
   endNow(): void { this.until = 0; this.wake?.(); }
   stop(): void { this.stopped = true; this.wake?.(); }
 
+  /** Ends at once what runs with a login of the computer's user that its project may no longer use. */
+  async endLogins(): Promise<void> {
+    const sandbox = commandSandbox();
+    if (!sandbox) return;
+    const found = this.byWorkspace(await brokersWithLogins(project => sandbox.options.workspaceOf(project)?.logins ?? []), []);
+    await Promise.all(found.map(entry => this.end(entry, LOGIN_ENDED).catch(failed('login', entry.workspaceId))));
+    await this.startServices([...this.restart.keys()].filter(id => !found.some(({ workspaceId }) => workspaceId === id)).map(workspaceId => ({ workspaceId })));
+  }
+
   private async pass(): Promise<void> {
     const sandbox = commandSandbox(), wanted = sandbox?.strength ?? null;
     if (wanted === null || everythingInside()) return this.startServices([]);
@@ -85,8 +96,12 @@ export class BoundaryRenewal {
   }
 
   private async look(wanted: BoundaryStrength): Promise<Outside[]> {
-    const workspaces = [...new Map(this.options.checkouts().map(({ workspaceId, rootPath }) => [rootPath, { workspaceId, rootPath }])).values()];
-    const [brokers, left] = await Promise.all([brokersBehind(wanted), programsLeft(workspaces, this.options.environmentRoot)]);
+    const [brokers, left] = await Promise.all([brokersBehind(wanted), programsLeft(this.options.checkouts(), this.options.environmentRoot)]);
+    return this.byWorkspace(brokers, left);
+  }
+
+  private byWorkspace(brokers: readonly BrokerBehind[], left: readonly ProgramLeft[]): Outside[] {
+    const workspaces = this.options.checkouts();
     return [...new Set(workspaces.map(({ workspaceId }) => workspaceId))].flatMap((workspaceId): Outside[] => {
       const roots = workspaces.filter(entry => entry.workspaceId === workspaceId).map(({ rootPath }) => rootPath);
       const own = brokers.filter(({ project }) => roots.some(root => project === root || project.startsWith(`${root}/`)));
@@ -98,18 +113,18 @@ export class BoundaryRenewal {
     });
   }
 
-  private async end({ workspaceId, brokers, terminals }: Outside): Promise<void> {
+  private async end({ workspaceId, brokers, terminals }: Outside, why = ENDED): Promise<void> {
     const service = `gitspace:${workspaceId}:service:`, services = this.restart.get(workspaceId) ?? new Map<string, 'start' | 'startAttached'>();
     this.restart.set(workspaceId, services);
     await Promise.all(brokers.map(async broker => {
       const { client } = broker;
       await Promise.all(broker.live.map(async ({ id, name, owner }) => {
-        noteEnded(id, ENDED);
+        noteEnded(id, why);
         const attached = ATTACHMENT_SERVICE.exec(name)?.[1];
         if (owner?.startsWith(service)) services.set(owner.slice(service.length), 'start');
         else if (attached !== undefined && owner?.startsWith('workspace:')) services.set(attached, 'startAttached');
         if (terminals.includes(name)) {
-          await this.options.terminals.keepLast(workspaceId, client, name, ENDED).catch(failed('terminal', workspaceId));
+          await this.options.terminals.keepLast(workspaceId, client, name, why).catch(failed('terminal', workspaceId));
           // A shell keeps its history on this one, and an editor what was not saved, if they get to it.
           await client.request({ op: 'send', name, signal: 'SIGHUP' }).then(() => client.request({ op: 'wait', name, for: 'exit', timeoutMs: 3_000 })).catch(() => null);
         }
@@ -121,7 +136,7 @@ export class BoundaryRenewal {
     await endPrograms((await programsLeft(this.options.checkouts(), this.options.environmentRoot)).filter(program => program.workspaceId === workspaceId));
   }
 
-  private async startServices(outside: readonly Outside[]): Promise<void> {
+  private async startServices(outside: readonly Pick<Outside, 'workspaceId'>[]): Promise<void> {
     for (const [workspaceId, services] of this.restart) {
       if (outside.some(entry => entry.workspaceId === workspaceId)) continue;
       this.restart.delete(workspaceId);

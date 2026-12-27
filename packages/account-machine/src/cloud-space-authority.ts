@@ -1,4 +1,3 @@
-import type { CommandSandboxSetting } from '@gitspace/protocol/deployment';
 import { machineDeploymentStatusSchema, machineExecutionAdmissionSchema, RELEASE_UPDATING, releaseRecordSchema, tenantDesiredSchema, type LaunchProgress, type LauncherStartedInput, type MachineDeploymentStatus, type machineProtocolInputSchema, type MachineExecutionAdmission } from '@gitspace/protocol/deployment';
 import { z } from 'zod';
 import type { ProjectCopyReport } from './project-lifecycle.js';
@@ -33,6 +32,7 @@ import { hashBytes, verifiedBytes, type BlobHash, type DataWorkspace, type Strea
 import type { EffectiveSecretMetadata } from '@gitspace/protocol/rpc-contract';
 import { EnvironmentRevisionTerminalSchema, type EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
 import { ProjectHomeScriptSchema, ProjectHomeStartSchema, type ProjectHomeFinishInput, type ProjectHomeScript, type ProjectHomeStart, type ProjectHomeStartInput } from '@gitspace/protocol/project-home';
+import { machineCommandsAnswerSchema, type MachineCommandsAnswer } from '@gitspace/protocol/machine-logins';
 import { cloudResponseRay, withCloudRequestDiagnostics, type UploadDiagnostics } from './cloud-request-diagnostics.js';
 import { EnvironmentError, EnvironmentFailureSchema, ProjectMachineProfilesSchema, ServiceTokenGrantSchema, SignedCallersSchema, type EnvironmentLifecycleAuthority, type HostedIngressRegistration, type LifecycleMutation, type LifecycleState, type LifecycleRunLog, type ProjectMachineProfile, type ServiceIngressGroup, type ServiceTokenGrant, type ServiceTokenRequest } from '@gitspace/protocol-environment';
 
@@ -456,9 +456,6 @@ export interface FleetMachineDefinition {
   lifecycleRevision: number;
   operationId: string | null;
   error: string | null;
-  commandSandbox?: CommandSandboxSetting;
-  /** When someone last asked for the end of what it started before its sandbox applied. */
-  endEarlierAt?: string;
 }
 
 
@@ -569,6 +566,15 @@ export class CloudSpaceCheckpointAuthority implements EnvironmentLifecycleAuthor
 
   listMachineDefinitions(): Promise<FleetMachineDefinition[]> {
     return this.call('catalog.machine.list', {});
+  }
+
+  /** What people set for the commands on this machine; null from an account on a release that keeps none. */
+  async getMachineCommands(): Promise<MachineCommandsAnswer | null> {
+    try { return machineCommandsAnswerSchema.parse(await this.call('catalog.machine.commands', {})); }
+    catch (error) {
+      if (error instanceof CloudSpaceAuthorityError && error.code === 'BAD_REQUEST') return null;
+      throw error;
+    }
   }
 
   getUserSettings(): Promise<UserSettings> {

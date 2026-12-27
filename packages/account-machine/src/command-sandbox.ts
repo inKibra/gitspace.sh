@@ -4,7 +4,8 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { CONTAINERS_REPORTS, MACHINE_FEATURES, OUTSIDE_NAMED_MAX, commandSandboxFeature, containersFeature, homeCopiesFeature, outsideFeature, parseCommandSandbox, commandSandboxSettingSchema, type CommandSandboxReport, type CommandSandboxSetting } from '@gitspace/protocol/deployment';
-import { BoundaryStrengthSchema, CommandSandbox, checkCommandSandbox, commandSandbox, computerStart, configureCommandSandbox, isBehind, measureCommandSandbox, type BoundaryStrength, type CommandSandboxOptions } from '@gitspace/supervisor';
+import { MACHINE_LOGINS, machineLoginFeature } from '@gitspace/protocol/machine-logins';
+import { BoundaryStrengthSchema, CommandSandbox, checkCommandSandbox, commandSandbox, computerStart, configureCommandSandbox, foundLogins, isBehind, measureCommandSandbox, type BoundaryStrength, type CommandSandboxOptions } from '@gitspace/supervisor';
 import { clonesFiles } from './project-home-files.js';
 
 /** What the machine's process last reported, for the host that started it: the host runs no commands and measures
@@ -173,15 +174,32 @@ export const homeFolders = (environmentRoot: string) => ({ projects: join(enviro
 /** Whether projects here get a Docker of their own (`ContainerEngines.look`): a containers report, or nothing. */
 export const containersReportFile = (environmentRoot: string) => join(environmentRoot, 'containers-report');
 
+/** The logins of the computer's user, by tool, as this machine last found them. */
+const loginsFile = (environmentRoot: string) => join(environmentRoot, 'logins-found');
+/** Looks which logins the computer's user has, for that person to let projects use. On a computer that is nobody's own
+ * there are none to let in, so none is looked for. Returns whether that is news. */
+export async function lookForLogins(personal: boolean): Promise<boolean> {
+  const sandbox = commandSandbox();
+  if (sandbox?.options.loginHome === undefined) return false;
+  const { environmentRoot, loginHome } = sandbox.options;
+  const found = personal ? (await foundLogins(loginHome)).join('\n') : '';
+  if (readText(loginsFile(environmentRoot)) === found) return false;
+  await replaceFile(loginsFile(environmentRoot), found);
+  return true;
+}
+
 /** What this machine reports in `features`: its build's (`MACHINE_FEATURES`), then its command sandbox and, where that
- * applies, whether projects get a Docker of their own and how it copies project homes, tried on their folders each time.
- * The host reports for the machine it started, whose answer (`report`) and state folder it passes. */
+ * applies, whether projects get a Docker of their own, the logins found (`lookForLogins`) and how it copies project
+ * homes, tried on their folders each time. The host reports for the machine it started, whose answer (`report`) and
+ * state folder it passes. */
 export function reportedMachineFeatures(report: CommandSandboxReport = commandSandboxReport(), environmentRoot = commandSandbox()?.options.environmentRoot): string[] {
   const features = [...MACHINE_FEATURES, commandSandboxFeature(report)];
   if (environmentRoot === undefined || !['full', 'partial', 'restricted', 'earlier', 'restart'].includes(report)) return features;
   if (report === 'earlier') features.push(...readText(outsideFile(environmentRoot)).split('\n').filter(Boolean));
   const written = readText(containersReportFile(environmentRoot)), containers = CONTAINERS_REPORTS.find(value => value === written);
   if (containers) features.push(containersFeature(containers));
+  const logins = readText(loginsFile(environmentRoot)).split('\n');
+  features.push(...MACHINE_LOGINS.filter(login => logins.includes(login)).map(machineLoginFeature));
   const { projects, workspaces } = homeFolders(environmentRoot);
   for (const folder of [projects, workspaces]) mkdirSync(folder, { recursive: true, mode: 0o700 });
   return [...features, homeCopiesFeature(clonesFiles(projects, workspaces) ? 'instant' : 'full')];

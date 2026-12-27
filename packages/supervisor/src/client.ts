@@ -10,10 +10,10 @@ import { z } from 'zod';
 import { BoundaryStrengthSchema, CommandSandboxRefusal, commandSandbox } from './command-sandbox.js';
 
 /** A broker's record in its runtime directory, written by whoever starts it. `gitspace`: it runs GitSpace's own work,
- * outside any boundary. `boundary`: the digest of the one it runs inside, `strength` how much that keeps in, and
- * `launcher` the process that holds it. */
+ * outside any boundary. `boundary`: the digest of the one it runs inside, `strength` how much that keeps in,
+ * `launcher` the process that holds it, and `logins` those of the computer's user it was let use. */
 export const BROKER_RECORD = 'broker.json';
-export const BrokerRecordSchema = z.object({ project: z.string(), gitspace: z.boolean().optional(), boundary: z.string().optional(), strength: BoundaryStrengthSchema.optional(), launcher: ProcessIdentitySchema.nullable().optional() });
+export const BrokerRecordSchema = z.object({ project: z.string(), gitspace: z.boolean().optional(), boundary: z.string().optional(), strength: BoundaryStrengthSchema.optional(), launcher: ProcessIdentitySchema.nullable().optional(), logins: z.array(z.string()).optional() });
 export type BrokerRecord = z.infer<typeof BrokerRecordSchema>;
 export const readBrokerRecord = (directory: string): Promise<BrokerRecord | null> =>
   readFile(join(directory, BROKER_RECORD), 'utf8').then(text => BrokerRecordSchema.parse(JSON.parse(text))).catch(() => null);
@@ -137,7 +137,7 @@ const clients = new Map<string, Promise<DaemonBrokerClient>>();
  * workspace's checkout is refused there. */
 export async function daemonClientForProject(projectDirectory: string): Promise<DaemonBrokerClient> {
   const project = resolve(projectDirectory);
-  const boundary = await commandSandbox()?.confine(project, []) ?? null;
+  const boundary = await commandSandbox()?.confine(project, [], { logins: true }) ?? null;
   return acquire(project, boundary?.digest ?? null, false);
 }
 
@@ -228,7 +228,7 @@ async function startConfined(project: string, runtimeDir: string, boundary: stri
   // On macOS the broker makes the socket itself, in a place where it may make nothing else.
   if (!linux) await rm(socket, { force: true });
   const command = await sandbox.confine(project, brokerArguments(), {
-    extra: [{ kind: 'write', path: state }], listen: socket, ...linux ? { lock: join(runtimeDir, 'broker.held') } : {},
+    extra: [{ kind: 'write', path: state }], listen: socket, logins: true, ...linux ? { lock: join(runtimeDir, 'broker.held') } : {},
   });
   const [program, ...args] = command?.argv ?? [];
   if (program === undefined) throw new Error('The command sandbox was turned off while a broker started');
@@ -243,7 +243,7 @@ async function startConfined(project: string, runtimeDir: string, boundary: stri
     const child = spawn(program, args, { cwd: state, detached: true, stdio: ['ignore', 'ignore', output.fd], env });
     const launcher = child.pid === undefined ? null : await processIdentity(child.pid);
     // One that lost the lock to another leaves the other's record.
-    if (child.exitCode === null) await writeFile(join(runtimeDir, BROKER_RECORD), JSON.stringify({ project, boundary, strength: sandbox.strength ?? undefined, launcher } satisfies BrokerRecord), { mode: 0o600 });
+    if (child.exitCode === null) await writeFile(join(runtimeDir, BROKER_RECORD), JSON.stringify({ project, boundary, strength: sandbox.strength ?? undefined, launcher, logins: [...sandbox.workspace(project)?.logins ?? []] } satisfies BrokerRecord), { mode: 0o600 });
     return { child, refusal: async () => (await readFile(log, 'utf8')).trim() || 'GitSpace could not apply this workspace’s sandbox, so the command did not run.' };
   } finally { await output.close(); }
 }

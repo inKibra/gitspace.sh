@@ -25,8 +25,9 @@ export function seatbeltProfile(grants: readonly SandboxGrant[], options: { list
   const lend = grants.filter(grant => grant.kind === 'lend').map(grant => grant.path);
   const read = [...grants.filter(grant => grant.kind === 'read').map(grant => grant.path), ...lend];
   const write = grants.filter(grant => grant.kind === 'write').map(grant => grant.path);
+  const renew = grants.filter(grant => grant.kind === 'renew').map(grant => grant.path);
   const pin = grants.filter(grant => grant.kind === 'pin').map(grant => grant.path);
-  const reach = [...read, ...write];
+  const reach = [...read, ...write, ...renew];
   // Programs ask about each folder above the one they are in.
   const above = new Set<string>();
   for (const path of [...reach, ...MAC_SYSTEM]) for (let folder = dirname(path); !above.has(folder); folder = dirname(folder)) above.add(folder);
@@ -66,6 +67,7 @@ ${[...lend, ...write].map(path => `  ${subpath(path)}`).join('\n')})
 (allow network-bind network-inbound
 ${write.map(path => `  ${subpath(path)}`).join('\n')})
 (deny file-read* file-write* (subpath ${quoted(`${options.home}/Library/Keychains`)}) (subpath "/Library/Keychains/System.keychain"))
+${renew.map(path => `(allow file-write* ${subpath(path)})\n(deny file-write-create (require-all ${subpath(path)} (vnode-type SYMLINK)))\n`).join('')}\
 ${pin.length ? `(deny file-write-unlink\n${pin.map(path => `  (literal ${quoted(path)})`).join('\n')})\n` : ''}${options.listen ? `(allow network-bind network-inbound (literal ${quoted(options.listen)}))
 (allow file-write-create (require-all (literal ${quoted(options.listen)}) (vnode-type SOCKET)))
 (allow file-write-mode file-read* (literal ${quoted(options.listen)}))
