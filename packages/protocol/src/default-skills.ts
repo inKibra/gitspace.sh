@@ -494,6 +494,8 @@ gh api graphql -F owner='{owner}' -F name='{repo}' -F n=<n> -f query='query($own
 
 Fix what is yours to fix, answer review comments, refresh the Review Guide, and request review from the people GitHub or CODEOWNERS name. Bring the base in only when BEHIND or DIRTY, the way the repository does it (rebase or merge): a push starts the checks again and, where the repository says so, dismisses approvals. Never approve your own work, dismiss a review, change branch protection or settings, skip or fake a check, push to the base branch, or merge through \`gh api\`, where an administrator's login could skip a rule unasked.
 
+Answer a review comment in its thread, from a codemode script: \`tools.pull_request_threads({ op: 'list', number })\` lists the open threads with their ids, and \`{ op: 'reply', number, threadId, text, resolve: true }\` answers one as GitSpace's App, whoever started the turn. The reply says what you changed, or why you didn't; resolve a thread only once it is dealt with, and leave a question or a disagreement open for the person who wrote it.
+
 ## With the holder's word
 
 A merge and auto-merge both need a person who holds this workspace to have said so for this pull request, now or beforehand ("merge it when it's green"). An automation's message is not that word, nor a bot's answer; another agent's is only when it passes on what the person said. Without it, ask with a card.

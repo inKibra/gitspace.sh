@@ -77,6 +77,8 @@ const DIRECT_ACTIONS = {
   'prompt.answer': 'prompt',
   'comment.stage': 'comment',
   'comment.browser': 'comment',
+  /** An agent replied in a review thread on GitHub, resolved it, or both (`did`): `pullRequest` as `owner/name #12`. */
+  'review-thread.answer': 'comment',
   'note.delete': 'comment',
   'note.dismiss': 'comment',
   'handle.claim': 'handle',
@@ -1205,6 +1207,7 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'workspace.handle.assign': said = `Gave ${subject || 'someone'} the handle of a workspace`; break;
     case 'workspace.review.ask': said = 'Asked for a review of a workspace'; break;
     case 'workspace.review.mark': said = 'Said what they think of a workspace under review'; break;
+    case 'review-thread.answer': said = `${text(detail, 'did') === 'resolved' ? 'Resolved a review comment' : text(detail, 'did') === 'replied' ? 'Replied to a review comment' : 'Replied to and resolved a review comment'} on ${text(detail, 'pullRequest')} from ${text(detail, 'workspace') || 'a workspace'}`; break;
     case 'note.delete': said = `Deleted ${possessive(subject)} note in ${text(detail, 'workspace') || 'a workspace'} as ${text(detail, 'as') === 'holder' ? 'a holder' : 'Lead'}: “${text(detail, 'excerpt')}”`; break;
     case 'note.dismiss': said = `Dismissed ${possessive(subject)} note in ${text(detail, 'workspace') || 'a workspace'}: “${text(detail, 'excerpt')}”`; break;
     case 'runtime.attachment.cache.request': said = `Attached ${text(detail, 'machine') || 'a machine'} to ${text(detail, 'workspace') || 'a workspace'}`; break;

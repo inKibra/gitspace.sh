@@ -20,6 +20,7 @@ import { GITHUB_JOINING_TABLES, GitHubJoining, JOIN_COOKIE, type InstalledOrgani
 import { CHANGED_REPOSITORIES_TABLE, RepositoryNumbers, type RepositoryIdentity } from './github-repositories.js';
 import { REPOSITORY_CHANGES_TABLES, RepositoryChanges, type WaitsForDeciders } from './github-repository-changes.js';
 import { serviceCookie } from './service-sessions.js';
+import { answerReviewThread, readReviewThreads, type PullRequestThreads, type ReviewThreadAnswer, type ReviewThreadRequest } from './github-review-threads.js';
 import { completeGuideReaderSignIn } from './guide-shares.js';
 import { completeServiceGitHubSignIn } from './service-shares.js';
 import { githubPrivateEmail, holderRepositoryToken, personRepositoryToken } from './github-person.js';
@@ -1064,6 +1065,30 @@ export class GitHubAppDO extends BudgetedDurableObject {
       if (files.length < REPOSITORY_PAGE_SIZE) break;
     }
     return paths;
+  }
+
+  /** An open pull request's review threads. The caller has checked whose pull request it is, here and below. */
+  async reviewThreads(repository: string, number: number, projectId: string): Promise<PullRequestThreads> {
+    return readReviewThreads(await this.reviewThreadToken(repository, number, projectId, { pull_requests: 'read', metadata: 'read' }), repository, number);
+  }
+
+  /** Replies in one of its threads, resolves it, or both. GitHub lets an App resolve a thread only with a token that also
+   * writes contents (undocumented: github.com/orgs/community/discussions/204269), so only resolving asks for that. */
+  async answerReviewThread(repository: string, number: number, projectId: string, request: ReviewThreadRequest): Promise<ReviewThreadAnswer> {
+    const token = await this.reviewThreadToken(repository, number, projectId, { pull_requests: 'write', metadata: 'read', ...(request.resolve ? { contents: 'write' as const } : {}) });
+    return answerReviewThread(token, repository, number, request);
+  }
+
+  private async reviewThreadToken(repository: string, number: number, projectId: string, permissions: Readonly<Record<string, 'read' | 'write'>>): Promise<string> {
+    const own = await this.ownNumber(repository, projectId);
+    try {
+      return (await this.installationToken(repository, own, permissions, `Reaching the review threads of ${repository} #${number}`)).token;
+    } catch (error) {
+      // GitHub mints no token with a permission the installation was not granted.
+      if (!(error instanceof GitHubApiError && error.status === 422)) throw error;
+      const needed = Object.entries(permissions).filter(([name]) => name !== 'metadata').map(([name, level]) => `${name === 'contents' ? 'Contents' : 'Pull requests'}: ${level}`).join(' and ');
+      throw new Error(`The GitSpace App is missing a permission on ${repository}. This needs ${needed}; whoever manages the App on GitHub can grant it. (${error.message})`);
+    }
   }
 
   /** The state, title and link of a pull request of `projectId`'s repository, and its head commit's check runs and commit

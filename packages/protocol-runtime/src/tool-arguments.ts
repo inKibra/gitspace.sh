@@ -130,7 +130,7 @@ export const RuntimeAgentsArgumentsSchema = z.union([
 export function runtimeOperationIsReadOnly(name: string, args: z.infer<typeof RuntimeJsonSchema>): boolean {
   if (['read', 'grep', 'code_search', 'find', 'web_search', 'web_fetch', 'history_search', 'history_read', 'chatter_read', 'ghost_ask', 'ast_grep', 'mcp_discover', 'workspace_status', 'wait', 'blocks', 'decide'].includes(name)) return true;
   if (!args || typeof args !== 'object' || Array.isArray(args)) return false;
-  if (['machines', 'agents', 'bash', 'proc', 'sync_machine'].includes(name)) return ['list', 'status', 'describe', 'logs', 'wait', 'diff'].includes(String(args.op));
+  if (['machines', 'agents', 'bash', 'proc', 'sync_machine', 'pull_request_threads'].includes(name)) return ['list', 'status', 'describe', 'logs', 'wait', 'diff'].includes(String(args.op));
   if (name === 'sync') return ['status', 'diff', 'backups'].includes(String(args.method));
   if (name === 'service') return args.op === 'list' || args.op === 'logs';
   if (name === 'browser') return args.action === 'chromes';
@@ -284,6 +284,18 @@ export const RuntimeSlackPostArgumentsSchema = z.object({
   }
 });
 export type RuntimeSlackPostArguments = z.infer<typeof RuntimeSlackPostArgumentsSchema>;
+const pullRequest = {
+  number: z.number().int().positive().describe('The pull request\'s number; it must be linked to this workspace and open.'),
+  repository: z.string().regex(/^[^/\s]+\/[^/\s]+$/u).max(200).optional().describe('Its repository as owner/name, when this workspace has pull requests with that number in several.'),
+};
+const threadId = z.string().min(1).max(200).describe('The thread\'s id, from list.');
+/** `pull_request_threads`: read, answer and resolve the review threads of this workspace's own pull requests. */
+export const RuntimePullRequestThreadsArgumentsSchema = z.discriminatedUnion('op', [
+  z.strictObject({ op: z.literal('list').describe('List the pull request\'s open review threads: path, line, comments and id.'), ...pullRequest, resolved: z.boolean().optional().describe('true: list the resolved ones too.') }),
+  z.strictObject({ op: z.literal('reply').describe('Reply in a thread, and resolve it with resolve: true.'), ...pullRequest, threadId, text: z.string().trim().min(1).max(10_000).describe('The reply, in Markdown: what you changed, or why not. Everyone who can read the pull request sees it.'), resolve: z.boolean().optional().describe('true: also resolve the thread, once what it asks is dealt with.') }),
+  z.strictObject({ op: z.literal('resolve').describe('Resolve a thread without a reply.'), ...pullRequest, threadId }),
+]);
+export type RuntimePullRequestThreadsArguments = z.infer<typeof RuntimePullRequestThreadsArgumentsSchema>;
 /** `ghost_ask` (docs/GHOSTS-DESIGN.md §5.1): a new ghost of one session of the project (this conversation when both ids
  * are left out; a workspace's main conversation when only `conversationId` is), reading up to entry `until` when given,
  * or with `ghostId` alone a follow-up to a live ghost this conversation started. */
