@@ -10,7 +10,7 @@ import { RuntimeGitCheckpointSchema, RuntimeAssignmentSchema, RuntimeAssignments
 import { z } from 'zod';
 import type { CloudRuntimeClient } from './cloud-runtime-client.js';
 import { Database } from 'bun:sqlite';
-import { IncrementalGitSnapshots, UnchangedSnapshots, createGitIntermediateCheckpoint, gitCheckoutUnsyncedWork, gitRefsBeyond, gitTreeChanges, gitTreePatch, readGitCheckpointInputStamp, readGitWorktreeSnapshot, resetGitWorktree, mergeGitBackupIntoWorktree, deleteGitRef, restoreGitIntermediateCheckpoint, applyGitCacheCheckpoint, gitCheckpointIncludes, readGitCacheBase, saveGitCacheBase } from './git-checkpoint.js';
+import { IncrementalGitSnapshots, UnchangedSnapshots, createGitIntermediateCheckpoint, gitCheckoutUnsyncedWork, gitRefsBeyond, gitTreeChanges, gitTreePatch, readGitCheckpointInputStamp, readGitWorktreeSnapshot, resetGitWorktree, mergeGitBackupIntoWorktree, deleteGitRef, restoreGitIntermediateCheckpoint, applyGitCacheCheckpoint, buildAcceptedVersion, gitCheckpointIncludes, readGitCacheBase, sameGitState, saveGitCacheBase } from './git-checkpoint.js';
 import { GitCheckpointError } from './git-command.js';
 import { waitingFiles, waitingName } from './git-waiting-files.js';
 import type { GitIntermediateCheckpoint, GitTreeChange, KeptGitFile } from './git-checkpoint.js';
@@ -59,6 +59,11 @@ const SYNC_RETRY_MAX_MS = 300_000;
 const SYNC_RETRY_ATTEMPTS = 8;
 /** Checkout states no retry can change; sync waits for the edit (or explicit sync) that repairs them. */
 const PERMANENT_SYNC_FAILURES = [/\bunmerged\b/u, /ref HEAD is not a symbolic ref/u, /HEAD must name a branch/u];
+const lastingSyncFailure = (error: unknown): boolean => artifactsPublicationRejection(error) !== null || PERMANENT_SYNC_FAILURES.some(pattern => pattern.test(message(error)));
+/** How long a command's answer waits to learn which files its failed sync left out, and how many it names. */
+const LEFT_OUT_LOOK_MS = 5_000;
+const LEFT_OUT_NAMED = 3;
+const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 /** How long a released checkout that stayed goes before the machine asks about it again: one kept for work in it unsent,
  * or one whose workspace was still active when no machine-wide read comes first. */
 const RETIRE_RECHECK_MS = 60 * 60_000;
@@ -100,6 +105,9 @@ export async function createMachineExecutor(options: {
   /** Whether the checkout's workspace no longer runs its repository's `.gitspace/lifecycle` scripts
    * (`workspaceLifecycleRetired`). */
   lifecycleRetired(local: LocalAttachment): Promise<boolean>;
+  /** Resolves once the machine runs the release it should, or goes on without it; null when it need not wait. Versions
+   * from elsewhere wait for it, changes made here are sent. */
+  upToDate?(): Promise<void> | null;
   /** How Git reaches remotes other than Artifacts from one repository of a checkout (its origin, its submodules). */
   originEnvironment(checkout: LocalAttachment, target: CheckoutRepository): Promise<Record<string, string>>;
   artifactFsBinary?: string;
@@ -321,14 +329,40 @@ export async function createMachineExecutor(options: {
     watchers.get(local.rootPath)?.close();
     watchers.delete(local.rootPath);
   };
+  /** Installs `checkpoint` over `previous`: a version offered by the cloud when `incoming`, else what the cloud made of
+   * `previous`, a snapshot sent from here. That one is not fetched when it only holds what was sent. */
   const install = async (local: LocalAttachment, previous: GitIntermediateCheckpoint, checkpoint: GitIntermediateCheckpoint, incoming = false, signal?: AbortSignal, target: CheckoutRepository = checkpointRepository(local)) => {
     const { root } = target;
-    await options.gitRemote.fetchCheckpoint({ binding: repositoryBindingOf(local, target.repo), repositoryPath: root, checkpointRef: checkpoint.checkpointRef, commit: checkpoint.worktreeCommit, watch: { signal } });
+    const own = !incoming && sameGitState(previous, checkpoint);
+    // Until this install is recorded, the version the snapshot was taken against is the committed one.
+    if (!own || !await buildAcceptedVersion({ repositoryPath: root, previous: committedOf(keyOf(local.attachment, extraRepoId(local, target))), sent: previous, accepted: checkpoint, signal })) {
+      if (own) console.info(JSON.stringify({ event: 'own_version_fetched', attachmentId: local.attachment.attachmentId, repository: target.repo.repoId, commit: checkpoint.worktreeCommit }));
+      await options.gitRemote.fetchCheckpoint({ binding: repositoryBindingOf(local, target.repo), repositoryPath: root, checkpointRef: checkpoint.checkpointRef, commit: checkpoint.worktreeCommit, watch: { signal } });
+    }
     if (incoming && await gitCheckpointIncludes(root, previous, checkpoint)) return false;
     await applyGitCacheCheckpoint({ repositoryPath: root, previous, checkpoint, lfs: await lfs?.read(local, target), keep: files => recordKept(local, target, files), signal });
     return true;
   };
   const publishMs = options.publishDeadlineMs ?? PUBLISH_DEADLINE_MS;
+  /** Waits while this machine may have to update before it takes what others changed (`upToDate`), or until `sooner`. */
+  const versionsMayCome = async (signal: AbortSignal = stopping.signal, sooner?: Promise<void>): Promise<void> => {
+    const updated = options.upToDate?.();
+    if (!updated) return;
+    const ended = Promise.withResolvers<never>(), end = () => ended.reject(signal.reason);
+    signal.addEventListener('abort', end, { once: true });
+    if (signal.aborted) end();
+    try { await Promise.race([updated, ended.promise, ...sooner ? [sooner] : []]); } finally { signal.removeEventListener('abort', end); }
+  };
+  /** The syncs before and after commands. A command would run on old files, so none waits for an update, nor does an
+   * install it queues behind. */
+  let forCommands = 0, commanded = Promise.withResolvers<void>();
+  const forCommand = async (sync: () => Promise<unknown>): Promise<void> => {
+    forCommands++;
+    commanded.resolve();
+    commanded = Promise.withResolvers<void>();
+    try { await sync(); } finally { forCommands--; }
+  };
+  const installsMayCome = async (signal?: AbortSignal) => { if (forCommands === 0) await versionsMayCome(signal, commanded.promise); };
   /** Sends what changed in one repository of the checkout, the first unless `target` names another. A capture still
    * running when `deadline` ends, `publishMs` without one, is dropped without waiting for it, which stops the git and
    * cloud calls it runs; the snapshot it journaled is sent by the next capture. */
@@ -388,7 +422,12 @@ export async function createMachineExecutor(options: {
           if (accepted.worktreeCommit !== checkpoint.worktreeCommit) {
             // Journaled before the install, so one a stopped process leaves half way is finished (`drainPendingInstall`).
             snapshots.query('UPDATE snapshots SET pending=NULL, pending_install=? WHERE attachment=?').run(JSON.stringify({ from: checkpoint, target: accepted }), key);
-            try { await receive(local, target, accepted, () => install(local, checkpoint, accepted, false, streamSignal, target)); }
+            try {
+              await receive(local, target, accepted, async () => {
+                if (!sameGitState(checkpoint, accepted)) await installsMayCome(streamSignal);
+                return install(local, checkpoint, accepted, false, streamSignal, target);
+              });
+            }
             catch (error) {
               if (!streamSignal.aborted) await sendFrom(target, key, checkpoint);
               throw error;
@@ -469,7 +508,12 @@ export async function createMachineExecutor(options: {
       // of its files is never taken for changes made here.
       const interrupted = pendingInstallOf(key);
       if (interrupted) {
-        try { await receive(local, target, interrupted.target, () => drainPendingInstall(local, key, signal ?? timeoutSignal(publishMs, 'Completing pending snapshot install timed out'), target)); }
+        try {
+          await receive(local, target, interrupted.target, async () => {
+            await installsMayCome(signal);
+            return drainPendingInstall(local, key, signal ?? timeoutSignal(publishMs, 'Completing pending snapshot install timed out'), target);
+          });
+        }
         catch (error) {
           if (stopping.signal.aborted || (unapplied.get(key)?.stamp ?? null) === null) throw error;
           await sendFrom(target, key, interrupted.from);
@@ -542,7 +586,7 @@ export async function createMachineExecutor(options: {
         });
       };
       const failed = (error: unknown): unknown => {
-        if (artifactsPublicationRejection(error) || PERMANENT_SYNC_FAILURES.some(pattern => pattern.test(message(error)))) return error;
+        if (lastingSyncFailure(error)) return error;
         const failures = snapshots.query<{ failures: number }, [string]>('INSERT INTO sync_failures (attachment, failures) VALUES (?, 1) ON CONFLICT (attachment) DO UPDATE SET failures=failures+1 RETURNING failures').get(key)?.failures ?? 1;
         retry.cancel?.();
         retry.cancel = null;
@@ -663,6 +707,7 @@ export async function createMachineExecutor(options: {
     let read = snapshotReads.get(workspaceId);
     if (!read) {
       read = coalesced(async () => {
+        await versionsMayCome();
         for (const local of journal.attachments()) {
           const { attachment } = local;
           if (attachment.workspaceId !== workspaceId || attachment.state !== 'ready' || !checkpointRepositories(local).some(target => committedOf(keyOf(attachment, extraRepoId(local, target))))) continue;
@@ -725,7 +770,6 @@ export async function createMachineExecutor(options: {
         conflicts: chosen.flatMap(item => (committedOf(keyOf(local.attachment, extraRepoId(local, item)))?.conflicts ?? []).map(path => listedPathOf(item.repo, path))),
       }));
     }
-    const emptyTree = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
     const binding = repositoryBindingOf(local, repo);
     /** Git reports paths in the repository; the tool's paths are the workspace's. */
     const inWorkspace = (changes: GitTreeChange[]) => changes.map(change => ({ ...change, path: listedPathOf(repo, change.path) }));
@@ -733,10 +777,10 @@ export async function createMachineExecutor(options: {
       const base = committedOf(key);
       const pending = Boolean(snapshotRow(key)?.pending);
       const current = await readGitWorktreeSnapshot(root, local.attachment.workspaceId, base);
-      const { changes, truncated } = await gitTreeChanges(root, base?.worktreeTree ?? emptyTree, current.worktreeTree, 500);
+      const { changes, truncated } = await gitTreeChanges(root, base?.worktreeTree ?? EMPTY_TREE, current.worktreeTree, 500);
       if (args.op === 'diff') {
         if (args.path !== undefined && located?.repo.repoId !== repo.repoId) throw new Error(`${args.path} is not in repository ${repo.repoId}`);
-        const patch = located ? await gitTreePatch(root, base?.worktreeTree ?? emptyTree, current.worktreeTree, located.repoPath) : null;
+        const patch = located ? await gitTreePatch(root, base?.worktreeTree ?? EMPTY_TREE, current.worktreeTree, located.repoPath) : null;
         return reply(RuntimeSyncMachineDiffSchema.parse({ base: base?.worktreeCommit ?? null, unsent: inWorkspace(changes), unsentTruncated: truncated, patch }));
       }
       saveCache(local, { ...cacheFor(journal.attachment(local.attachment.attachmentId) ?? local), unsent: changes.length });
@@ -798,6 +842,35 @@ export async function createMachineExecutor(options: {
     const retry = retries.get(key);
     if (!stopping.signal.aborted && retry && !retry.waiting()) retry.failed(error);
   };
+  /** The state of each repository, as a tree, whose missing files a command's answer named last. */
+  const told = new Map<string, string>();
+  /** The end of a command's answer when the sync after it failed or took too long: which files the cloud lacks, since a
+   * tool that reads there shows their old contents. Null when it lacks none, or the last answer said so of the same
+   * state. */
+  const leftOut = async (local: LocalAttachment, failures: readonly { target: CheckoutRepository; error: unknown }[]): Promise<string | null> => {
+    const files: string[] = [];
+    let news = false, unknown = false;
+    for (const { target } of failures) {
+      const key = keyOf(local.attachment, extraRepoId(local, target));
+      // What the cloud took is there, also while the version it made of that waits to be installed.
+      const sent = pendingInstallOf(key)?.from ?? committedOf(key);
+      let state: string | null = 'unknown';
+      try {
+        const now = await readGitWorktreeSnapshot(target.root, local.attachment.workspaceId, sent, timeoutSignal(LEFT_OUT_LOOK_MS, 'Looking for unsent files timed out'));
+        const { changes } = await gitTreeChanges(target.root, sent?.worktreeTree ?? EMPTY_TREE, now.worktreeTree, 10_000);
+        files.push(...changes.map(change => listedPathOf(target.repo, change.path)));
+        state = changes.length ? now.worktreeTree : null;
+      } catch { unknown = true; }
+      if (state === null) continue;
+      news ||= told.get(key) !== state;
+      told.set(key, state);
+    }
+    if (!news) return null;
+    const named = files.slice(0, LEFT_OUT_NAMED).join(', '), more = files.length - LEFT_OUT_NAMED;
+    const what = unknown ? 'files it changed may not be in the cloud yet' : `${named}${more > 0 ? ` and ${more} more` : ''} ${files.length === 1 ? 'is' : 'are'} not in the cloud yet`;
+    const lasting = failures.find(({ error }) => lastingSyncFailure(error));
+    return `[GitSpace: the command ran as shown, but ${what}, so read, edit, grep, find and code_search may show an old version until GitSpace has sent it, ${lasting ? `which needs a change first: ${message(lasting.error).replace(/\.$/u, '')}` : 'which happens by itself'}.]`;
+  };
   const executor = new MachineExecutor({
     machineId: options.machineId, journal, runCommand: runSupervisorCommand, environmentRevision: options.environmentRevision,
     ...(options.storeImage ? { storeImage: options.storeImage } : {}),
@@ -818,7 +891,7 @@ export async function createMachineExecutor(options: {
             const target = checkpointRepository(local), key = keyOf(local.attachment);
             const wanted = pendingInstallOf(key)?.target ?? (committedOf(key)?.worktreeCommit === dispatch.snapshot?.worktreeCommit ? undefined : dispatch.snapshot);
             if (wanted && !await stillRefused(target, key, wanted)) {
-              await reconcile(local, dispatch.snapshot, AbortSignal.any([signal, timeoutSignal(15_000, 'Pre-bash sync timed out')]), target, true).catch(fenceFailed(key, '[runtime-bash-presync]'));
+              await forCommand(() => reconcile(local, dispatch.snapshot, AbortSignal.any([signal, timeoutSignal(15_000, 'Pre-bash sync timed out')]), target, true).catch(fenceFailed(key, '[runtime-bash-presync]')));
             }
           }
           const content = await options.operations!.bash!(dispatch, local, signal, call);
@@ -827,10 +900,16 @@ export async function createMachineExecutor(options: {
             // Post-bash capture fence (cloud-machine-sync.qnt Fix 2): flush local bash mutations immediately before
             // returning the tool result so the agent's next cloud write/edit builds on top of them cleanly.
             const deadline = AbortSignal.any([stopping.signal, timeoutSignal(15_000, 'Post-bash sync timed out')]);
-            await Promise.all(checkpointRepositories(local).map(async target => {
+            const failures: { target: CheckoutRepository; error: unknown }[] = [];
+            await forCommand(() => Promise.all(checkpointRepositories(local).map(async target => {
               const key = keyOf(local.attachment, extraRepoId(local, target));
-              await reconcile(local, undefined, deadline, target, true).catch(fenceFailed(key, '[runtime-bash-postsync]'));
-            }));
+              await reconcile(local, undefined, deadline, target, true).then(() => { told.delete(key); }, error => {
+                fenceFailed(key, '[runtime-bash-postsync]')(error);
+                failures.push({ target, error });
+              });
+            })));
+            const note = stopping.signal.aborted ? null : await leftOut(local, failures);
+            if (note) return content.map((item, at) => item.type === 'text' && at === content.length - 1 ? { ...item, text: `${item.text}${item.text.endsWith('\n') ? '' : '\n'}${note}` } : item);
           }
           return content;
         },
@@ -1375,6 +1454,7 @@ export async function createMachineExecutor(options: {
   };
   /** One machine-wide read in flight; notices during it cost exactly one more read, which sees what they announced. */
   const readMachine = coalesced(async () => {
+    await versionsMayCome();
     const held = new Set(journal.attachments().filter(local => local.attachment.state !== 'detached').map(local => local.attachment.workspaceId));
     const result = await readAssignments(null).catch((error: unknown) => {
       if (!stopping.signal.aborted) readFailed(held, message(error));
@@ -1391,6 +1471,7 @@ export async function createMachineExecutor(options: {
     let read = workspaceReads.get(workspace.workspaceId);
     if (!read) {
       read = coalesced(async () => {
+        await versionsMayCome();
         const { assignments } = await readAssignments(workspace).catch((error: unknown) => {
           if (!stopping.signal.aborted) readFailed([workspace.workspaceId], message(error));
           throw error;

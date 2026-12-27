@@ -49,10 +49,12 @@ const result = { requestId: z.string().min(1), attemptId: z.string().min(1), con
 /** `mcpTask`: a cloud MCP call ended while the server's task runs on; the host handed it off and follows it
  * (`mcp-elicitation.ts`). */
 export const RuntimeToolResultSchema = z.discriminatedUnion('status', [z.object({ ...result, status: z.literal('completed'), mcpTask: RuntimeMcpHandoffSchema.optional() }), z.object({ ...result, status: z.literal('failed'), error: z.object({ code: z.string(), message: z.string() }) }), z.object({ ...result, status: z.literal('interrupted') })]);
+/** The end of what an agent reads of a call that may have happened. */
+export const CHECK_BEFORE_REPEATING = 'The call may have happened. Check whether it did before you make it again.';
 /** What an agent reads of a call whose machine lost its result (`interrupted`), said by the workspace or by the machine.
  * `why`: a clause without its full stop. */
 export function callMayHaveHappened(why: string): string {
-  return `${why}, so its result is lost. The call may have happened. Check whether it did before you make it again.`;
+  return `${why}, so its result is lost. ${CHECK_BEFORE_REPEATING}`;
 }
 /** A process control's failure code when the process's machine has no attachment left in its workspace: the control
  * cannot reach the process, which may still run there. */

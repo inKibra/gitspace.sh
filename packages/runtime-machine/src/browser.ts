@@ -36,7 +36,7 @@ type CaptureResult = { endedAt: string; count: number; width: number; height: nu
 type Capture = { projectId: string; workspaceId: string; tab: Tab; directory: string; file: FileHandle; recorder: ScreencastRecorder; unsubscribe(): void; stopping?: Promise<CaptureResult> };
 type Tab = { grant: RuntimeBrowserGrant; scope: string; channel: RuntimeBrowserRelayChannel; targetId: string; sessionId: string; refs: Map<string, number>; document: number; stale: boolean; reason?: string; timer: NodeJS.Timeout; unsubscribe: () => void; closeServices?: () => Promise<void>; servicePolicy?: BrowserServicePolicy; profileKey?: string };
 type Profile = { connection: BrowserConnection; record: ManagedRecord; path: string; tabs: number };
-type Recovery = { id: string; projectId: string; workspaceId: string; state: 'uncertain' | 'fenced' | 'stopped'; reason: string; path: string; record?: ManagedRecord; expiresAt?: string; targetId?: string; groupId?: string };
+type Recovery = { id: string; projectId: string; workspaceId: string; state: 'uncertain' | 'fenced' | 'stopped'; reason: string; path: string; record?: ManagedRecord; expiresAt?: string; targetId?: string; groupId?: string; source?: string };
 export type MachineBrowserOptions = { directory: string; executablePath?: string; relay?: RuntimeBrowserRelay; enabled: boolean; services?: BrowserServiceAccess; grantMilliseconds?: number; verifyAuthorization?: (authorization: RuntimeBrowserAuthorization, dispatch: RuntimeToolDispatch) => Promise<RuntimeBrowserAuthorizationBody> };
 async function durableWrite(path: string, value: unknown) {
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
@@ -150,8 +150,10 @@ export class MachineBrowser {
         const path = join(fences, name);
         try {
           if ((await stat(path)).size > 16_384) continue;
-          const value = z.object({ id: z.string(), projectId: z.string(), workspaceId: z.string(), targetId: z.string(), groupId: z.string(), expiresAt: z.string() }).parse(JSON.parse(await readFile(path, 'utf8')));
-          if (Date.parse(value.expiresAt) <= Date.now()) { await rm(path, { force: true }); continue; }
+          const value = z.object({ id: z.string(), projectId: z.string(), workspaceId: z.string(), targetId: z.string(), groupId: z.string(), expiresAt: z.string(), source: z.string().optional() }).parse(JSON.parse(await readFile(path, 'utf8')));
+          // This machine's own browser ended with the process, its tabs with it, and the call's answer said that it may
+          // have happened: nothing is left to protect. A person's Chrome still has the page.
+          if (value.source !== 'relay' || Date.parse(value.expiresAt) <= Date.now()) { await rm(path, { force: true }); continue; }
           this.records.set(value.id, { ...value, path, state: 'fenced', reason: 'Browser effect outcome requires human reconciliation' });
         } catch { this.records.set(name, { id: name, path, projectId: 'unknown', workspaceId: 'unknown', state: 'uncertain', reason: 'Invalid browser fence record' }); }
       }
@@ -273,7 +275,8 @@ export class MachineBrowser {
         await this.options.relay.authorize(dispatch.browserAuthorization!, signal);
         return [{ type: 'text', text: JSON.stringify(await this.options.relay.tabs(command.groupId, signal)) }];
       }
-      const relayCommand = command.type === 'execute' ? command.grant.body.source === 'relay' : command.type === 'prepare' ? command.args.source === 'relay' : command.action === 'revoke' ? this.groups.get(command.groupId ?? '')?.grant.source === 'relay' : command.action === 'reconcile' && this.records.get(command.recordId ?? '')?.state === 'fenced';
+      const fenced = command.type === 'manage' && command.action === 'reconcile' ? this.records.get(command.recordId ?? '') : undefined;
+      const relayCommand = command.type === 'execute' ? command.grant.body.source === 'relay' : command.type === 'prepare' ? command.args.source === 'relay' : command.action === 'revoke' ? this.groups.get(command.groupId ?? '')?.grant.source === 'relay' : fenced?.state === 'fenced' && fenced.source === 'relay';
       if (relayCommand) {
         if (!this.options.relay) throw new Error('User browser relay unavailable');
         await this.options.relay.authorize(dispatch.browserAuthorization!, signal);
@@ -517,7 +520,7 @@ export class MachineBrowser {
     const effect = ['act', 'navigate', 'evaluate'].includes(args.action);
     const fenceId = `fence-${grant.groupId}`, fencePath = join(this.options.directory, 'fences', fenceId);
     if (effect) {
-      const entry: Recovery = { id: fenceId, groupId: grant.groupId, projectId: dispatch.projectId, workspaceId: dispatch.workspaceId, state: 'fenced', reason: 'Browser operation outcome uncertain', path: fencePath, targetId: tab.targetId, expiresAt: grant.expiresAt };
+      const entry: Recovery = { id: fenceId, groupId: grant.groupId, projectId: dispatch.projectId, workspaceId: dispatch.workspaceId, state: 'fenced', reason: 'Browser operation outcome uncertain', path: fencePath, targetId: tab.targetId, expiresAt: grant.expiresAt, source: grant.source };
       await durableWrite(fencePath, entry); this.records.set(fenceId, entry);
     }
     let uncertain = false;

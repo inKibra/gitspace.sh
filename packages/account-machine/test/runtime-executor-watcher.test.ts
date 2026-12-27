@@ -382,9 +382,11 @@ test('external global ignore content and config path changes invalidate without 
     await clock.until(runtime.sync());
     expect(uploads.at(-1)).toEqual(['external-hidden:external', 'other-hidden:other', 'tracked.txt:base']);
     uploads.length = 0;
-    // A changed config can point to an entirely different external file. The shared file that one names stays shared.
+    // A changed config can point to an entirely different external file: the checkout's own config is reported when it
+    // changes, and only then, or once a minute, is the file's path looked up again. The shared file that one names stays
+    // shared.
     await git(checkout, 'config', 'core.excludesFile', second);
-    clock.advance(5000);
+    await event('.git/config');
     await clock.pending(200);
     await clock.until(runtime.sync());
     expect(uploads.at(-1)).toEqual(['external-hidden:external', 'later-hidden:later', 'other-hidden:other', 'tracked.txt:base']);

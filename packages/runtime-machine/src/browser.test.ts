@@ -1,5 +1,5 @@
 import { test, expect, spyOn } from 'bun:test';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MachineBrowser } from './browser.js';
@@ -141,6 +141,19 @@ test('different workspaces progress independently and uncertain effects retain r
     expect(status.records.some((record: {state:string}) => record.state === 'fenced')).toBe(true);
     gate.resolve(); await pending;
   } finally { gate.resolve(); await browser.close(); await rm(directory, { recursive: true, force: true }); }
+});
+test('after a restart an unknown outcome blocks a group of a person’s Chrome, not one of the machine’s own browser', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'browser-fences-')), authority = await browserTestAuthority();
+  const fence = (groupId: string, source?: string) => writeFile(join(directory, 'fences', `fence-${groupId}`), JSON.stringify({ id: `fence-${groupId}`, projectId: 'project', workspaceId: 'workspace', targetId: 'page', groupId, expiresAt: new Date(Date.now() + 60_000).toISOString(), source }));
+  await mkdir(join(directory, 'fences'));
+  await fence('own', 'headless'); await fence('written-before'); await fence('persons', 'relay');
+  const browser = new MachineBrowser({ directory, enabled: true, executablePath: '/nonexistent/browser-fences-must-not-launch', verifyAuthorization: authority.verifyAuthorization });
+  try {
+    await browser.recover();
+    const status = browserText(await browser.execute(await authority.dispatch({ action: 'status' }, { type: 'manage', action: 'status' }), local, AbortSignal.timeout(1000)));
+    expect(status.records).toMatchObject([{ groupId: 'persons', state: 'fenced' }]);
+    expect(await readdir(join(directory, 'fences'))).toEqual(['fence-persons']);
+  } finally { await browser.close(); await rm(directory, { recursive: true, force: true }); }
 });
 test('corrupt recovery record does not reject startup or authorize a process kill', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'browser-recovery-')), authority = await browserTestAuthority();

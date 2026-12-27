@@ -1,6 +1,7 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { exports } from 'cloudflare:workers';
 import { afterEach, expect, test, vi } from 'vitest';
+import { CHECK_BEFORE_REPEATING, callMayHaveHappened } from '@gitspace/protocol-runtime';
 import { createCloudCodemode } from '../src/runtime-codemode.js';
 import { spaceContextName } from '../src/account-objects.js';
 import { invokeRuntimeSpaceTool } from '../src/runtime-space-tools.js';
@@ -63,7 +64,7 @@ test('unresolved isolate admission never reruns code after owner recovery', asyn
       await Promise.race([ready.promise, executing.then(result => { throw new Error(`Isolate finished before its tool call: ${JSON.stringify(result)}`); })]);
       const recovered = createCloudCodemode(options);
       const blocked = await recovered.execute(input);
-      expect(blocked.status).toBe('interrupted');
+      expect(blocked).toMatchObject({ status: 'interrupted', content: [{ type: 'text', text: callMayHaveHappened('GitSpace restarted during this script') }] });
       expect(calls).toBe(1);
     } finally { release.resolve(null); await executing; }
   });
@@ -88,11 +89,13 @@ test('caught unknown child outcomes remain fenced across recovery', async () => 
   await runInDurableObject(env.SPACE_AUTHORITY.getByName(`codemode-unknown:${crypto.randomUUID()}`), async (_instance, ctx) => {
     const options = { loader: env.CODEMODE_LOADER, storage: ctx.storage, model: noModel, images: exports.ImageReader({ props: { projectId: 'codemode-project', workspaceId: 'codemode-images' } }) };
     let calls = 0;
-    const input: Invocation = { ...invocation('try { await tools.write({path:"effect",content:"unknown"}); } catch {} return "caught";'), codemodeTools: async () => { calls++; return { status: 'interrupted', error: 'Durable outcome unknown' }; } };
+    const orders = callMayHaveHappened('GitSpace on machine till restarted during this call');
+    const input: Invocation = { ...invocation('for (const path of ["effect", "other"]) try { await tools.write({path,content:"unknown"}); } catch {} return "caught";'), codemodeTools: async () => ({ status: 'interrupted', error: calls++ ? 'Durable outcome unknown' : orders }) };
     const result = await createCloudCodemode(options).execute(input);
-    expect(result.status).toBe('interrupted');
+    // The script caught both: the agent still reads of each that it may have happened.
+    expect(result).toMatchObject({ status: 'interrupted', content: [{ type: 'text', text: `write: ${orders}\nwrite: Durable outcome unknown\n${CHECK_BEFORE_REPEATING}` }] });
     expect(await createCloudCodemode(options).execute(input)).toEqual(result);
-    expect(calls).toBe(1);
+    expect(calls).toBe(2);
   });
 });
 
