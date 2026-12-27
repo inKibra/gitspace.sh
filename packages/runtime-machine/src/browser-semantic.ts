@@ -15,7 +15,9 @@ export async function onActivePage<T>(command: () => Promise<T>): Promise<T> {
   for (const until = Date.now() + 2_000;;) {
     try { return await command(); }
     catch (error) { if (Date.now() > until || !(error instanceof Error && error.message.includes('Not attached to an active page'))) throw error; }
-    await Bun.sleep(20);
+    const { promise, resolve } = Promise.withResolvers<void>();
+    setTimeout(resolve, 20);
+    await promise;
   }
 }
 
