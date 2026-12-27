@@ -169,7 +169,7 @@ export function AccountRow({ item, onOpen }: { item: AccountItem; onOpen: OpenWo
   }
   if (item.kind === 'bot-secret') return <BotSecretRow item={item} now={now} onOpen={onOpen} />;
   if (item.kind === 'script-prompt') return <ScriptPrompt id={new URL(item.item.scriptPrompt.url).pathname.split('/')[2] ?? ''} />;
-  if (item.kind === 'sign-in') return <SignInRow signIn={item.item.signIn} />;
+  if (item.kind === 'sign-in') return <SignInRow item={item.item} />;
   if (item.kind === 'machine') {
     const first = item.workspaces[0];
     const waiting = item.workspaces.map(workspace => name.workspace(workspace.workspaceId));
@@ -215,11 +215,12 @@ export function AccountRow({ item, onOpen }: { item: AccountItem; onOpen: OpenWo
   </Held></ColumnCard>;
 }
 
-/** A sign-in's card (`SignInCards.tsx`), and once it is over, how it went. */
-function SignInRow({ signIn }: { signIn: Extract<AccountItem, { kind: 'sign-in' }>['item']['signIn'] }) {
-  const [said, setSaid] = useState<string | null | undefined>(undefined);
-  if (said !== undefined || signIn.ask === null) return <p role="status" className="text-body text-foreground">{said ?? 'Closed.'}</p>;
-  return <SignInCard signIn={signIn} ask={signIn.ask} onEnd={setSaid} />;
+/** A sign-in's card (`SignInCards.tsx`), and once it is over, how it went: a browser on the tool's own computer answers
+ * it without the card. */
+function SignInRow({ item: { id, signIn } }: { item: Extract<AccountItem, { kind: 'sign-in' }>['item'] }) {
+  const [said, setSaid] = useState<string | null | undefined>(undefined), waits = useInboxSources().needsYou.items.some((item) => item.id === id);
+  if (said === undefined && waits && signIn.ask !== null) return <SignInCard signIn={signIn} ask={signIn.ask} onEnd={setSaid} />;
+  return <p role="status" className="text-body text-foreground">{said ?? `Nothing waits for you at ${signIn.ask?.site ?? 'this page'} any more.`}</p>;
 }
 
 /** A project's secret that setup stops for: typed here once, it starts every workspace that waits for it

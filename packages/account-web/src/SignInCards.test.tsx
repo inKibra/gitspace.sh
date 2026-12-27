@@ -261,10 +261,14 @@ it('shows what an approved script asks the viewer in this workspace over the com
 
 it('in a line of the Inbox a sign-in is its card, answered there, and a script’s question its field', async () => {
   const signIn: SignIn = { person: { principalId: 'maya', name: 'Maya' }, workspaceId: 'menu', workspace: 'Menu', machine: 'Studio', conversationId: 'main', terminal: null, expiresAt: new Date(Date.now() + 600_000).toISOString(), signsIn: true, ask };
-  const at = new Date().toISOString(), row = { projectId: 'storefront', since: at, updatedAt: at, count: 1 };
-  const sources: InboxSources = { rows: [], directory: null, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: 'maya', managesStorage: false, waits: null, reviews: [], needsYou: { items: [], notices: [], settings: [], unread: [] }, sponsors: new Map() };
-  const line = (item: AccountItem) => act(async () => root.render(<InboxSourcesContext.Provider value={sources}><AccountRow key={item.key} item={item} onOpen={() => {}} /></InboxSourcesContext.Provider>));
-  await line({ key: 'a', kind: 'sign-in', projectId: 'storefront', stale: false, item: { ...row, id: 'a', kind: 'sign-in', signIn } });
+  const at = new Date().toISOString(), row = { projectId: 'storefront', since: at, updatedAt: at, count: 1 }, wanted = { ...row, id: 'a', kind: 'sign-in' as const, signIn };
+  let waiting: NeedsYouItem[] = [];
+  const line = (item: AccountItem) => act(async () => root.render(<InboxSourcesContext.Provider value={{ rows: [], directory: null, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: 'maya', managesStorage: false, waits: null, reviews: [], needsYou: { items: waiting, notices: [], settings: [], unread: [] }, sponsors: new Map() }}><AccountRow key={item.key} item={item} onOpen={() => {}} /></InboxSourcesContext.Provider>));
+  // Answered by a browser on the tool's own computer, it waits no longer.
+  await line({ key: 'a', kind: 'sign-in', projectId: 'storefront', stale: false, item: wanted });
+  expect(text()).toBe('Nothing waits for you at dash.cloudflare.example any more.');
+  waiting = [wanted];
+  await line({ key: 'a', kind: 'sign-in', projectId: 'storefront', stale: false, item: wanted });
   expect(container.querySelector('[data-sign-in-site]')?.textContent).toBe('dash.cloudflare.example');
   reply = { status: 200, body: { status: 'ok', value: { outcome: 'declined' } } };
   await click('Not now');

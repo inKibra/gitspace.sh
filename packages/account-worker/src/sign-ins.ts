@@ -172,7 +172,7 @@ function howItWent({ detail: { link: { site, way }, opened }, state, end }: Sign
     case 'elsewhere': return `Not signed in at ${site}: another program uses the port the answer goes to`;
     case 'restart': return `Not signed in at ${site}: run the command again`;
     case 'declined': return `Not signed in at ${site}: ${name} declined`;
-    case 'ended': case null: return opened ? `Not signed in at ${site}: ${name} opened the page, and no answer came back before the command ended` : `Not signed in at ${site}: ${name} did not open the page before the command ended`;
+    case 'ended': case null: return opened ? `Sign-in at ${site}: ${name} opened the page. Its answer did not pass through GitSpace, so the command’s own output says whether it worked` : `Not signed in at ${site}: ${name} did not open the page before the command ended`;
   }
 }
 
