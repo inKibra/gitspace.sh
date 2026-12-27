@@ -1,6 +1,6 @@
 import { missingSecret } from '@gitspace/protocol-environment';
-import { questionState, type RuntimeAttachment, type RuntimePlanStep, type RuntimeQuestion, type RuntimeSnapshot, type RuntimeWorkspaceStatus } from '@gitspace/protocol-runtime';
-import { WAITING_ITEMS_MAX, WAITING_TITLE_MAX, type WaitingAutomation, type WaitingItem, type WaitingScript, type WorkspacePlanStep, type WorkspaceStatusColor, type WorkspaceStatusSummary, type WorkspaceWaiting } from '@gitspace/protocol-workspace';
+import { questionState, type RuntimeAttachment, type RuntimePlanStep, type RuntimeQuestion, type RuntimeSnapshot, type RuntimeTodoItem, type RuntimeWorkspaceStatus } from '@gitspace/protocol-runtime';
+import { WAITING_ITEMS_MAX, WAITING_TITLE_MAX, type WaitingAutomation, type WaitingItem, type WaitingScript, type WorkspacePlanStep, type WorkspaceStatusColor, type WorkspaceStatusSummary, type WorkspaceTodo, type WorkspaceWaiting, WORK_WORDS_MAX } from '@gitspace/protocol-workspace';
 
 type Conversation = RuntimeSnapshot['conversations'][number];
 
@@ -133,6 +133,14 @@ export function workspaceWaiting(sources: WaitingSources): WorkspaceWaiting {
   // Items without a time sort last.
   items.sort((left, right) => (left.since ?? '9999').localeCompare(right.since ?? '9999'));
   return { items: items.slice(0, WAITING_ITEMS_MAX), more: Math.max(0, items.length - WAITING_ITEMS_MAX) };
+}
+
+/** A to-do list as the board's cards show it; null when it holds nothing. */
+export function workspaceTodo(items: readonly RuntimeTodoItem[]): WorkspaceTodo | null {
+  if (!items.length) return null;
+  const words = (text: string | undefined): string | null => text === undefined ? null : text.replace(/\s+/gu, ' ').trim().slice(0, WORK_WORDS_MAX);
+  const running = items.filter(item => item.status === 'active');
+  return { done: items.filter(item => item.status === 'completed').length, total: items.length, running: words(running[0]?.text), more: Math.max(0, running.length - 1), next: words(items.find(item => item.status === 'pending')?.text) };
 }
 
 /** The step being worked on of the plan in effect (an approved plan, or the one approved before a pending proposal):

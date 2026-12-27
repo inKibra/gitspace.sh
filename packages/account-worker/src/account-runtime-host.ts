@@ -33,8 +33,9 @@ import { assistantTurnChanged } from './assistant-thread.js';
 import { notifyMachines } from './machine-notices.js';
 import { notifyBrowsers } from './live-notices.js';
 import { workspaceLiveKey } from '@gitspace/protocol/live-notice';
-import { WORKSPACE_PREVIEW_MAX, type WorkspaceWords } from '@gitspace/protocol/account-directory';
-import { messagePreview } from '@gitspace/protocol/block-markdown';
+import { WORKSPACE_PREVIEW_MAX, type WorkspaceWords, type WorkspaceWork } from '@gitspace/protocol/account-directory';
+import { WORK_WORDS_MAX } from '@gitspace/protocol-workspace';
+import { messagePreview, turnOutcome } from '@gitspace/protocol/block-markdown';
 import { originAccess, originReadCredentials } from './origin-access.js';
 import { remoteDefaultBranch } from './cloud-project.js';
 import { createRuntimeImages } from './runtime-images.js';
@@ -209,9 +210,10 @@ export async function createAccountWorkspaceRuntime(
   }, error => console.error('Workspace status was not sent', { workspaceId: identity.workspaceId, error }),
   undefined,
   () => { void schedule(Date.now() + 60_000).catch(() => {}); });
-  // The sidebar's preview of the main agent's latest message, made once per message, and the one this instance last sent.
-  let preview: { reply: string | null; text: string | null } = { reply: null, text: null };
-  let sentPreview: string | null | undefined, sentWords: WorkspaceWords | null | undefined;
+  // The sidebar's preview of the main agent's latest message and what came out by it, made once per message, and what
+  // this instance last sent.
+  let preview: { reply: string | null; text: string | null; outcome: string | null } = { reply: null, text: null, outcome: null };
+  let sentPreview: string | null | undefined, sentWork: string | undefined, sentWords: WorkspaceWords | null | undefined;
   runtime = await createWorkspaceRuntime({
     ...inference,
     statusOwed: () => status.owed(),
@@ -246,16 +248,20 @@ export async function createAccountWorkspaceRuntime(
     },
     published: (snapshot, report, reply) => {
       const summary = report.summary;
-      if (reply !== preview.reply) preview = { reply, text: reply === null ? null : messagePreview(reply, WORKSPACE_PREVIEW_MAX) || null };
+      if (reply !== preview.reply) preview = { reply, text: reply === null ? null : messagePreview(reply, WORKSPACE_PREVIEW_MAX) || null, outcome: reply === null ? null : turnOutcome(reply, WORK_WORDS_MAX) };
+      // A message of a turn under way says what the agent does next, not what came out.
+      const over = snapshot.conversations.find(({ parentId }) => parentId === null)?.status !== 'running';
+      const work: WorkspaceWork = { outcome: over ? preview.outcome : null, repliedAt: report.repliedAt, todo: report.todo }, workSent = JSON.stringify(work);
       // Sent when the status, what the board shows or the preview changed, or while an earlier send is still owed. Sends
       // run in the background and can arrive out of order (a turn's last message, then its end, a moment apart), so each
       // carries the snapshot's cursor and the account keeps the newest.
       const previous = readWorkspaceReport(ctx.storage), words = lastWords(ctx.storage, snapshot.conversations.find(({ parentId }) => parentId === null)?.messages ?? []);
-      const reportChanged = JSON.stringify(previous?.waiting ?? null) !== JSON.stringify(report.waiting) || JSON.stringify(previous?.planStep ?? null) !== JSON.stringify(report.planStep) || (previous?.lastReply ?? null) !== report.lastReply || JSON.stringify(previous?.lastReplySource ?? null) !== JSON.stringify(report.lastReplySource) || sentPreview !== preview.text || JSON.stringify(sentWords) !== JSON.stringify(words);
+      const reportChanged = JSON.stringify(previous?.waiting ?? null) !== JSON.stringify(report.waiting) || JSON.stringify(previous?.planStep ?? null) !== JSON.stringify(report.planStep) || (previous?.lastReply ?? null) !== report.lastReply || JSON.stringify(previous?.lastReplySource ?? null) !== JSON.stringify(report.lastReplySource) || sentPreview !== preview.text || sentWork !== workSent || JSON.stringify(sentWords) !== JSON.stringify(words);
       const statusChanged = storeWorkspaceStatus(ctx.storage, summary);
       if (statusChanged || reportChanged || status.owed()) {
-        status.send({ ...identity, status: summary, preview: preview.text, asked: words, waiting: report.waiting, planStep: report.planStep, lastReply: report.lastReply, lastReplySource: report.lastReplySource, cursor: snapshot.cursor });
+        status.send({ ...identity, status: summary, preview: preview.text, asked: words, work, waiting: report.waiting, planStep: report.planStep, lastReply: report.lastReply, lastReplySource: report.lastReplySource, cursor: snapshot.cursor });
         sentPreview = preview.text;
+        sentWork = workSent;
         sentWords = words;
       }
       // A question the agent itself replaced or withdrew waits no more: its post in Slack says so.

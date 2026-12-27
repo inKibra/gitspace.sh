@@ -598,6 +598,20 @@ function plainProse(markdown: string): string {
     .trim();
 }
 
+/** What came out of a turn, from its last message: the first sentence of its last paragraph of prose, as one line of at
+ * most `max` characters. Every main agent is told to start that paragraph with it. A block, a code sample, a heading, a
+ * list, a table and a line that introduces one (it ends with a colon) are no such paragraph; null when none is left. */
+export function turnOutcome(markdown: string, max: number): string | null {
+  let prose = '';
+  let at = 0;
+  for (const block of extractBlocks(markdown)) { prose += `${markdown.slice(at, block.start)}\n\n`; at = block.end; }
+  prose = (prose + markdown.slice(at)).replace(CODE_FENCE, '\n\n');
+  const paragraph = prose.split(/\n[ \t]*\n/u).findLast((text) => !/^ {0,3}(?:#{1,6}[ \t]|[-*+][ \t]|\d+[.)][ \t]|\||>)/u.test(text.replace(/^\s*\n/u, '')) && !/:\s*$/u.test(plainProse(text)) && plainProse(text) !== '');
+  if (paragraph === undefined) return null;
+  const line = plainProse(paragraph), sentence = /^.+?[.!?](?=\s|$)/u.exec(line)?.[0] ?? line;
+  return sentence.length > max ? `${sentence.slice(0, max - 1).trimEnd()}…` : sentence;
+}
+
 /** A block as its kind and title ("Timeline: Deploy", "Tradeoffs: Where do replies live?"): a gitspace-ui block's root
  * component and its title, question, label or (a Reply's) text; a drawing or a diagram by what it is. */
 function blockSummary(block: UiBlock): string {

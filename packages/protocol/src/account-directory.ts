@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { InputOf } from 'result-rpc';
 import { streamCursorSchema, streamEventSchema } from '@gitspace/protocol-sync';
 import { cloudProjectOperationSchema, cloudProjectSummarySchema, cloudWorkspaceDefinitionSchema } from './project-authority.js';
-import { WorkspaceGoalSummarySchema, WorkspaceRelationsSchema, WorkspaceStatusSummarySchema, WorkspaceWaitingSchema, type WaitingItem } from '@gitspace/protocol-workspace';
+import { WORK_WORDS_MAX, WorkspaceGoalSummarySchema, WorkspaceRelationsSchema, WorkspaceStatusSummarySchema, WorkspaceTodoSchema, WorkspaceWaitingSchema, type WaitingItem } from '@gitspace/protocol-workspace';
 import { RuntimeMachineOutOfStepSchema } from '@gitspace/protocol-runtime';
 import { missingSecret } from '@gitspace/protocol-environment';
 import { FleetMachineViewCodec, SpacePlacementViewCodec, type SpacePlacementView } from './rpc-contract.js';
@@ -84,6 +84,26 @@ export const WORKSPACE_WORDS_MAX = 200;
 /** What a person last wrote in a workspace themselves: who, and their words as one line. */
 export const workspaceWordsSchema = z.object({ by: z.string().min(1), text: z.string().min(1).max(WORKSPACE_WORDS_MAX) });
 export type WorkspaceWords = z.infer<typeof workspaceWordsSchema>;
+/** What a workspace's main agent has done. `outcome`: what came out of its last turn, in one sentence; null while it
+ * works, and where its last message has no such sentence. `repliedAt`: when it wrote its latest message. */
+export const workspaceWorkSchema = z.object({ outcome: z.string().max(WORK_WORDS_MAX).nullable(), repliedAt: z.iso.datetime().nullable(), todo: WorkspaceTodoSchema.nullable() });
+export type WorkspaceWork = z.infer<typeof workspaceWorkSchema>;
+/** The newest picture made in a workspace, on its drive (`isWorkPicture`); `at`: when it was written. */
+export const workspacePictureSchema = z.object({ url: z.string().min(1).max(2_048), hash: z.string().min(1), size: z.number().int().nonnegative(), at: z.iso.datetime() });
+export type WorkspacePicture = z.infer<typeof workspacePictureSchema>;
+/** What GitHub says of an open pull request beside its state. `checks`: the head commit's checks and statuses that count,
+ * skipped and neutral ones left out. `conflicts`: with its base; null while GitHub works that out. `review`: what
+ * people's latest reviews come to; a bot's never counts. */
+export const pullRequestFactsSchema = z.object({
+  checks: z.object({ passed: z.number().int().nonnegative(), total: z.number().int().nonnegative() }), conflicts: z.boolean().nullable(), review: z.enum(['none', 'approved', 'changes']),
+  base: z.string(), files: z.number().int().nonnegative(), added: z.number().int().nonnegative(), removed: z.number().int().nonnegative(),
+});
+export type PullRequestFacts = z.infer<typeof pullRequestFactsSchema>;
+/** Open pull requests a workspace's row carries, the newest link first. */
+export const WORKSPACE_PULLS_MAX = 5;
+/** `repository`: its `owner/name`, present when the project has more than one. */
+export const workspacePullSchema = pullRequestFactsSchema.extend({ number: z.number().int().positive(), repository: z.string().optional(), title: z.string().max(200), draft: z.boolean() });
+export type WorkspacePull = z.infer<typeof workspacePullSchema>;
 /** Characters of a workspace's last-message preview. */
 export const WORKSPACE_PREVIEW_MAX = 160;
 /** One workspace's status row, sent on the directory socket when it changes. `preview`: its main agent's latest message
@@ -98,6 +118,12 @@ export const workspaceStatusRowSchema = z.object({
   /** The title of its Review Guide; null without one, and until the next revision of one written before this. */
   guide: z.string().max(WORKSPACE_WORDS_MAX).nullable().default(null),
   waiting: WorkspaceWaitingSchema.nullable().default(null), goal: WorkspaceGoalSummarySchema.nullable().default(null),
+  /** Null in rows stored or sent before it. */
+  work: workspaceWorkSchema.nullable().default(null),
+  /** Null without one, and until the first one written since rows carry it. */
+  picture: workspacePictureSchema.nullable().default(null),
+  /** The open pull requests linked to it, once read by a release that sends them here; a merged or closed one leaves. */
+  pulls: z.array(workspacePullSchema).max(WORKSPACE_PULLS_MAX).default([]),
   /** When its activity (the status color) or what it waits on last changed; null in rows stored or sent before it. */
   since: z.iso.datetime().nullable().default(null),
   /** The principals holding its handle, oldest first; absent when it is free, and in rows sent before handles. */

@@ -1,4 +1,5 @@
 import { accountObject } from './account-objects.js';
+import { WORKSPACE_PULLS_MAX, workspacePullSchema, type WorkspacePull } from '@gitspace/protocol/account-directory';
 import {
   AUTOMATION_DEFAULT_SETTINGS,
   AUTOMATION_EVENT_ACTIONS,
@@ -572,6 +573,9 @@ interface RunRow extends Record<string, SqlStorageValue> {
   settle_json: string | null;
 }
 
+/** Open pull requests read again after a push, the newest links first. */
+const BASE_READS = 20;
+
 interface LinkRow extends Record<string, SqlStorageValue> {
   subject_key: string;
   subject_json: string;
@@ -582,6 +586,9 @@ interface LinkRow extends Record<string, SqlStorageValue> {
   activity_label: string | null;
   activity_at: number | null;
   pull_request_json: string | null;
+  /** Its `PullRequestFacts`, for its workspace's row (`sendPulls`). Beside its state: a release before them refuses a
+   * state with more in it, and an open tab of one a link with more in it. */
+  facts_json: string | null;
   /** A pull request's or issue's repository when it is not the project's first (lower case `owner/name`); null for
    * the first's, whose keys stay `pr:12` and `issue:7`, and for a branch. */
   repository: string | null;
@@ -752,7 +759,8 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
           activity_label TEXT,
           activity_at INTEGER,
           pull_request_json TEXT,
-          repository TEXT
+          repository TEXT,
+          facts_json TEXT
         );
         CREATE TABLE IF NOT EXISTS automation_watches(
           automation_id TEXT PRIMARY KEY,
@@ -904,6 +912,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     const links = columns('automation_links');
     if (links.length > 0 && !links.includes('pull_request_json')) sql.exec('ALTER TABLE automation_links ADD COLUMN pull_request_json TEXT');
     if (links.length > 0 && !links.includes('repository')) sql.exec('ALTER TABLE automation_links ADD COLUMN repository TEXT');
+    if (links.length > 0 && !links.includes('facts_json')) sql.exec('ALTER TABLE automation_links ADD COLUMN facts_json TEXT');
   }
 
   /** The project's automations, the limits and trust list they run under, its subject links, and the model roles a
@@ -1801,9 +1810,17 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       const updated = { ...stored, title: subject.title || stored.title, url: subject.url ?? stored.url };
       this.ctx.storage.sql.exec('UPDATE automation_links SET subject_json=?, activity_label=?, activity_at=? WHERE subject_key=?', JSON.stringify(updated), activity, now, row.subject_key);
     }
-    // A pull request's state and checks change with its own deliveries and its check suites'.
-    if (event.event !== 'pull_request' && event.event !== 'check_suite') return;
     let read = false;
+    // A push to the branch open pull requests merge into can put them in conflict, and GitHub tells nobody. One whose
+    // facts were never read, linked before they were kept, is read with any push.
+    if (event.event === 'push' && event.branch !== null) {
+      const onto = this.rows<LinkRow>("SELECT * FROM automation_links WHERE subject_key LIKE 'pr:%' AND json_extract(pull_request_json,'$.state') IN ('open','draft') AND (facts_json IS NULL OR json_extract(facts_json,'$.base')=?) AND repository IS ? ORDER BY linked_at DESC LIMIT ?", event.branch, qualifier, BASE_READS);
+      const changed = await Promise.all(onto.map(({ subject_json }) => this.readPullRequest(projectId, event.repository, qualifier, AutomationSubjectSchema.parse(JSON.parse(subject_json)).number ?? 0)));
+      if (changed.includes(true)) await this.changed(projectId);
+      return;
+    }
+    // A pull request's state, checks and reviews change with its own deliveries and its check suites'.
+    if (event.event !== 'pull_request' && event.event !== 'pull_request_review' && event.event !== 'check_suite') return;
     for (const subject of event.subjects) {
       if (subject.kind === 'pullRequest' && subject.number !== null && this.linkRow(automationSubjectKey(subject, qualifier))) read = await this.readPullRequest(projectId, event.repository, qualifier, subject.number) || read;
     }
@@ -1823,9 +1840,10 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       result[Symbol.dispose]();
       const state: PullRequestState = { state: read.state, checks: read.checks, readAt: read.readAt };
       const stored = AutomationSubjectSchema.parse(JSON.parse(row.subject_json));
+      const facts = read.facts === null ? null : JSON.stringify(read.facts);
       const before = row.pull_request_json === null ? null : PullRequestStateSchema.parse(JSON.parse(row.pull_request_json));
-      this.ctx.storage.sql.exec('UPDATE automation_links SET subject_json=?, pull_request_json=? WHERE subject_key=?', JSON.stringify({ ...stored, title: read.title, url: read.url }), JSON.stringify(state), key);
-      return before?.state !== state.state || before.checks !== state.checks || stored.title !== read.title;
+      this.ctx.storage.sql.exec('UPDATE automation_links SET subject_json=?, pull_request_json=?, facts_json=? WHERE subject_key=?', JSON.stringify({ ...stored, title: read.title, url: read.url }), JSON.stringify(state), facts, key);
+      return before?.state !== state.state || before.checks !== state.checks || stored.title !== read.title || row.facts_json !== facts;
     } catch (error) {
       console.error(JSON.stringify({ event: 'pull_request_read_failed', projectId, repository, number, error: errorMessage(error) }));
       return false;
@@ -2374,8 +2392,27 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     else await this.ctx.storage.setAlarm(earliest);
   }
 
+  /** What this instance last told the account of the project's open pull requests. */
+  private sentPulls: string | undefined;
+  /** Sends the account each workspace's open pull requests with what GitHub says of them, all of the project's at once,
+   * so that one unlinked, merged or linked elsewhere leaves its row. A failed send is logged and goes with the next
+   * change. */
+  private async sendPulls(projectId: string): Promise<void> {
+    const repositories = await this.repositories(projectId), pulls: Record<string, WorkspacePull[]> = {};
+    for (const row of this.rows<LinkRow>("SELECT * FROM automation_links WHERE subject_key LIKE 'pr:%' AND facts_json IS NOT NULL AND json_extract(pull_request_json,'$.state') IN ('open','draft') ORDER BY linked_at DESC, subject_key")) {
+      const { subject, repository, pullRequest } = linkView(row, repositories), of = pulls[row.workspace_id] ??= [];
+      if (of.length < WORKSPACE_PULLS_MAX) of.push(workspacePullSchema.parse({ ...JSON.parse(row.facts_json ?? '{}'), number: subject.number, ...(repository === undefined ? {} : { repository }), title: subject.title.slice(0, 200), draft: pullRequest?.state === 'draft' }));
+    }
+    const sent = JSON.stringify(pulls);
+    if (sent === this.sentPulls) return;
+    try {
+      await acrossRelease(() => accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).setProjectPulls({ projectId, pulls }));
+      this.sentPulls = sent;
+    } catch (error) { console.error(JSON.stringify({ event: 'project_pulls_unsent', projectId, error: errorMessage(error) })); }
+  }
+
   /** After every change: the alarm follows the work, the account index gets the project's counts and newest runs (the
-   * overview reads only those), and open tabs refetch. */
+   * overview reads only those) and its open pull requests, and open tabs refetch. */
   private async changed(projectId: string): Promise<void> {
     this.syncWatches();
     await this.syncBoard(projectId);
@@ -2396,6 +2433,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       .map((row): PausedForLeaver => ({ automationId: row.id, name: row.name, principalId: row.paused_for, by: row.paused_for_name ?? row.paused_for }));
     try { await accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).setAutomationSummary({ summary, day, runs, paused }); }
     catch (error) { console.error(JSON.stringify({ event: 'automation_summary_unsent', projectId, error: errorMessage(error) })); }
+    await this.sendPulls(projectId);
     await notifyBrowsers(this.env, [{ ...accountLiveKey('automations'), version: now }]);
   }
 

@@ -234,7 +234,7 @@ describe('the workspace watch of assistant tasks (A9)', () => {
   }
   const runtime: Pick<WorkspaceRuntime, 'turn'> = { turn: async () => null };
   const waiting: WorkspaceReport = {
-    summary: emptyWorkspaceStatus, phase: null, planStep: null, failure: null, lastReply: null, lastReplySource: null, lastActivityAt: null, model: null, code: null,
+    summary: emptyWorkspaceStatus, phase: null, planStep: null, todo: null, repliedAt: null, failure: null, lastReply: null, lastReplySource: null, lastActivityAt: null, model: null, code: null,
     waiting: { items: [{ kind: 'ask', key: 'q-which', since: null, title: 'Which branch?', characters: 13, conversation: { id: 'c-main', agent: null }, choices: ['main', 'next'] }], more: 0 },
   };
 
