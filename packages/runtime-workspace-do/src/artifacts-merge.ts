@@ -195,7 +195,9 @@ export interface LeftOutLargeFiles {
   kept(path: string, oid: string): void;
 }
 
-export async function planSnapshotMerge(repo: Reader, base: RuntimeGitCheckpoint, cloud: RuntimeGitCheckpoint, machine: RuntimeGitCheckpoint, options: Pick<WriteSnapshotInput, 'forcePublication'> & { leftOut?: LeftOutLargeFiles } = {}) {
+/** `uncommittedStays`: the machine does not name the version's large files that no commit holds, so their absence from
+ * its list says nothing. */
+export async function planSnapshotMerge(repo: Reader, base: RuntimeGitCheckpoint, cloud: RuntimeGitCheckpoint, machine: RuntimeGitCheckpoint, options: Pick<WriteSnapshotInput, 'forcePublication'> & { leftOut?: LeftOutLargeFiles; uncommittedStays?: boolean } = {}) {
   const conflicts = new Set(cloud.conflicts ?? []);
   const resolved = new Set<string>(), introduced = new Set<string>();
   const inventories = new Map<string, Promise<Map<string, Entry>>>();
@@ -331,15 +333,15 @@ export async function planSnapshotMerge(repo: Reader, base: RuntimeGitCheckpoint
   // The machine's additions and removals since its base apply to the cloud's entries. A union kept every entry a machine
   // had since resolved (a held-back file it now sends): the cloud then called the publication unchanged and answered its
   // old version, which the machine installed, which rewrote its index and started the next sync (SIMPLIFICATION 142).
-  const lfsEntries = <T>(read: (lfs: NonNullable<RuntimeGitCheckpoint['lfs']>) => readonly T[], key: (entry: T) => string): T[] => {
-    const dropped = new Set((base.lfs ? read(base.lfs) : []).map(key));
+  const lfsEntries = <T>(read: (lfs: NonNullable<RuntimeGitCheckpoint['lfs']>) => readonly T[], key: (entry: T) => string, stays: (entry: T) => boolean = () => false): T[] => {
+    const dropped = new Set((base.lfs ? read(base.lfs) : []).filter(entry => !stays(entry)).map(key));
     const incoming = machine.lfs ? read(machine.lfs) : [];
     for (const entry of incoming) dropped.delete(key(entry));
     const merged = new Map((cloud.lfs ? read(cloud.lfs) : []).filter(entry => !dropped.has(key(entry))).map(entry => [key(entry), entry]));
     for (const entry of incoming) merged.set(key(entry), entry);
     return [...merged.values()];
   };
-  const merged = { ...machine, headCommit: headChanged && cloud.headCommit === base.headCommit ? machine.headCommit : cloud.headCommit, branch: branchChanged && cloud.branch === base.branch ? machine.branch : cloud.branch, ...(cloud.lfs || machine.lfs ? { lfs: { objects: lfsEntries(lfs => lfs.objects, object => object.oid), heldBack: lfsEntries(lfs => lfs.heldBack, entry => entry.path) } } : {}) };
+  const merged = { ...machine, headCommit: headChanged && cloud.headCommit === base.headCommit ? machine.headCommit : cloud.headCommit, branch: branchChanged && cloud.branch === base.branch ? machine.branch : cloud.branch, ...(cloud.lfs || machine.lfs ? { lfs: { objects: lfsEntries(lfs => lfs.objects, object => object.oid, object => options.uncommittedStays === true && object.source === 'r2' && object.uncommitted === true), heldBack: lfsEntries(lfs => lfs.heldBack, entry => entry.path) } } : {}) };
   const leftOut = new Set<string>();
   if (options.leftOut?.held.size) for (const { path, before, after } of await changedSnapshotEntries(repo, base.worktreeTree, machine.worktreeTree)) {
     const { held, sent, given, kept } = options.leftOut, trees = held.get(path);

@@ -1206,6 +1206,7 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "project.setRepository": { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
   "project.repositoryChange": { readOnlyHint: true, openWorldHint: false },
   "project.withdrawRepositoryChange": { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  "project.uncommittedFiles": { readOnlyHint: true, openWorldHint: false },
   "project.updateBase": { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   "project.resetBase": { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   "project.seed": { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },

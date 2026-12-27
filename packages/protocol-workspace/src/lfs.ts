@@ -25,7 +25,8 @@ export const GitLfsRestoredSchema = z.object({
 export type GitLfsRestored = z.infer<typeof GitLfsRestoredSchema>;
 export const GitLfsSnapshotSchema = z.object({
   objects: z.array(z.discriminatedUnion('source', [
-    GitLfsObjectSchema.extend({ source: z.literal('r2') }),
+    /** `uncommitted`: no commit holds it. The cloud keeps it while the workspace's current version has the file. */
+    GitLfsObjectSchema.extend({ source: z.literal('r2'), uncommitted: z.literal(true).optional() }),
     GitLfsObjectSchema.extend({ source: z.literal('origin'), location: GitLfsLocationSchema.optional() }),
   ])),
   heldBack: z.array(GitLfsHeldBackSchema),
@@ -46,6 +47,15 @@ function gitLfsSnapshotKey(snapshot: GitLfsSnapshot | undefined): string | null 
 }
 export const GitLfsProtectionSchema = z.object({ objects: z.array(GitLfsObjectSchema) });
 
+/** What a project's large files that no commit holds may take in the cloud, together. */
+export const UNCOMMITTED_LFS_MAX_BYTES = 10 * 1024 ** 3;
+/** `lfs.keep`: the objects of the large files in a machine's checkout of repository `repoId` that no commit holds and the
+ * workspace's version lacks, in place of those it named before. */
+export const GitLfsKeepInputSchema = z.object({ projectId: z.string().min(1), workspaceId: z.string().min(1).max(256), repoId: z.string().min(1).max(256), objects: z.array(GitLfsObjectSchema).max(1_000) }).strict();
+/** Those the project has room for, and which of them are stored already; the machine uploads the others. */
+export const GitLfsKeptSchema = z.object({ kept: z.array(GitLfsObjectSchema), stored: z.array(GitLfsObjectSchema) });
+export type GitLfsKept = z.infer<typeof GitLfsKeptSchema>;
+
 /** Plaintext interface; implementations encrypt storage and verify oid/size. */
 export type GitLfsStore = {
   has(object: GitLfsObject): Promise<boolean>;
@@ -55,6 +65,10 @@ export type GitLfsStore = {
   get(object: GitLfsObject): Promise<AsyncIterable<Uint8Array> | null>;
 };
 
+/** The pointer Git LFS writes for an object. */
+export function gitLfsPointer(object: GitLfsObject): string {
+  return `version https://git-lfs.github.com/spec/v1\noid sha256:${object.oid}\nsize ${object.size}\n`;
+}
 /** Git LFS pointers are small ASCII blobs, never payloads. */
 export function parseGitLfsPointer(bytes: Uint8Array): GitLfsObject | null {
   if (bytes.byteLength > 1024) return null;

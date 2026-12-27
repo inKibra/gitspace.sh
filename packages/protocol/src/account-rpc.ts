@@ -433,6 +433,7 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'project.setRepository': 'cloud',
   'project.repositoryChange': 'cloud',
   'project.withdrawRepositoryChange': 'cloud',
+  'project.uncommittedFiles': 'cloud',
   'project.updateBase': 'cloud',
   'project.resetBase': 'cloud',
   'project.seed': 'machine',

@@ -75,12 +75,16 @@ export type RuntimeKeptFiles = z.infer<typeof RuntimeKeptFilesSchema>;
  * ends the wait. `named`: the workspace's `.gitignore` names it (`!name`), so a `git add` of everything there takes it. */
 export const RuntimeWaitingFilesSchema = z.object({ files: z.array(z.object({ path: z.string().min(1), named: z.boolean() })).max(KEPT_FILES_MAX), more: z.number().int().nonnegative() });
 export type RuntimeWaitingFiles = z.infer<typeof RuntimeWaitingFilesSchema>;
-/** Large files (Git LFS) made or changed on a machine that no commit holds, by workspace path. They leave it once they
- * are committed: until then everybody else has there what was last committed, or nothing. */
+/** Large files (Git LFS) made or changed on a machine that neither a commit nor the workspace's version holds, by
+ * workspace path: everybody else has there what the version has, or nothing. */
 export const RuntimeOnlyHereFilesSchema = z.object({
   files: z.array(z.string().min(1)).max(KEPT_FILES_MAX), more: z.number().int().nonnegative(),
   /** The workspace's folder there, from `~` when it is in the home folder. Absent from a machine that does not say. */
   folder: z.string().min(1).max(4096).optional(),
+  /** What they wait for: `sending`, the machine to send them, which it does by itself; `full`, room in the project
+   * (`UNCOMMITTED_LFS_MAX_BYTES`); `diverged`, a decision: somebody else changed the same file meanwhile. Absent where
+   * only a commit takes them off the machine. */
+  waits: z.enum(['sending', 'full', 'diverged']).optional(),
 });
 export type RuntimeOnlyHereFiles = z.infer<typeof RuntimeOnlyHereFilesSchema>;
 export const RuntimeCacheObservationSchema = z.object({

@@ -30,7 +30,7 @@ import { createSignedRpcHandler } from './signed-rpc.js';
 import { DeploymentLauncher } from './deployment-launcher.js';
 import { atomicJson } from './machine-update.js';
 import { ReleaseFollower } from './release-follower.js';
-import { createCloudGitLfsPublisher, createCloudGitLfsStore } from './cloud-lfs-store.js';
+import { createCloudGitLfsKeeper, createCloudGitLfsPublisher, createCloudGitLfsStore } from './cloud-lfs-store.js';
 import { CommitHooks } from './commit-attribution.js';
 import type { MachineGitLfsAccess } from './git-lfs.js';
 import { machineToolEnvironment, prepareMachineNativeRuntime } from '../../deployment/src/native-runtime.js';
@@ -213,6 +213,7 @@ export async function startMachineRuntime() {
         releasePublication: () => store.releasePublication(),
       };
     },
+    keeper: ({ attachment: { projectId, workspaceId } }, { repo }) => createCloudGitLfsKeeper({ projectId, workspaceId, repoId: repo.repoId, blobs: checkpointBlobs, controlOptions }),
   };
   // Observed terminal changes go to the host, whose relay connection tells the tabs watching them. One delivery runs at
   // a time; changes during it cost one more, carrying each resource's latest cursor.
@@ -473,7 +474,7 @@ export async function startMachineRuntime() {
     commitSnapshot: async (local, checkpoint, previousWorktreeCommit, signal, repoId) => {
       const accepted = await cloudRuntime.call('runtime.snapshot.commit', RuntimeSnapshotCommitInputSchema.parse({
         projectId: local.attachment.projectId, workspaceId: local.attachment.workspaceId,
-        attachmentId: local.attachment.attachmentId, generation: local.attachment.generation, checkpoint, previousWorktreeCommit, repoId, takesLargeFiles: true,
+        attachmentId: local.attachment.attachmentId, generation: local.attachment.generation, checkpoint, previousWorktreeCommit, repoId, takesLargeFiles: true, namesUncommitted: true,
       }), RuntimeSnapshotCommitResultSchema, signal);
       return accepted.checkpoint;
     },

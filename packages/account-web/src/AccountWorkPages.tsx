@@ -1,4 +1,5 @@
 import { rpcErrorMessage } from './rpc-error-message.js';
+import { formatBytes } from './inspector/artifact-upload.js';
 import { rpcClient } from './rpc-client.js';
 import { Badge, Button, Card, CardContent, CardDescription, CardFooter, CardGroup, CardHeader, CardTitle, InputField, InputGroup, Select, SelectContent, SelectItem, SelectTrigger, Switch, TabsSubtle, TabsSubtleItem, Tooltip } from '@gitspace/ui';
 import { Archive, Fingerprint01, FolderPlus, Plus, RefreshCcw01, Trash01, XClose } from '@untitledui/icons';
@@ -443,6 +444,7 @@ export function ProjectRepositories({ project, operations, onSetBaseBranch, mach
           <ProjectOriginCheckRow project={project} />
           <ProjectAutoUpdateBaseRow project={project} />
           <ProjectFollowRewritesRow project={project} />
+          <ProjectUncommittedFilesRow projectId={project.id} />
         </> : null}
       </div>;
     })}
@@ -545,6 +547,19 @@ function BaseBranchDialog({ project, branch, onSetBaseBranch, onClose, onSwitche
     {change.prompt}
     {change.error ? <FlowError>{change.error}</FlowError> : null}
   </FlowDialog>;
+}
+
+/** What the project's large files that nobody committed take in the cloud; no row while there are none. */
+function ProjectUncommittedFilesRow({ projectId }: { projectId: string }) {
+  const [used, setUsed] = useState<{ bytes: number; maxBytes: number } | null>(null);
+  useEffect(() => {
+    let current = true;
+    void rpcClient.project.uncommittedFiles({ projectId }).then((result) => { if (current && result.status === 'ok') setUsed(result.value); });
+    return () => { current = false; };
+  }, [projectId]);
+  if (!used || used.bytes === 0) return null;
+  return <SettingRow label="Uncommitted large files" hint="The newest state of each large file (Git LFS) that nobody committed, so every computer of the workspace has it. Without room a file stays on its computer until it is committed."
+    value={<span className="tabular-nums">{formatBytes(used.bytes)} of {formatBytes(used.maxBytes)}</span>} />;
 }
 
 const ORIGIN_CHECK_LABEL: Record<OriginCheckInterval, string> = { daily: 'Once a day', 'every-6-hours': 'Every 6 hours', hourly: 'Every hour', manual: 'Only when I ask' };

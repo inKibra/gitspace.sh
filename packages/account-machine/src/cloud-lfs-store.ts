@@ -1,7 +1,8 @@
 import { createSignedControlRequest, sendSigned } from '@gitspace/protocol';
-import { collectBytes, streamBytes, GitLfsObjectSchema, GitLfsProtectionSchema, projectStorageRoot, type GitLfsObject, type GitLfsStore } from '@gitspace/protocol-workspace';
+import { collectBytes, streamBytes, GitLfsKeptSchema, GitLfsObjectSchema, GitLfsProtectionSchema, projectStorageRoot, type GitLfsObject, type GitLfsStore } from '@gitspace/protocol-workspace';
 import { verifiedBytes, type StreamingBlobStore } from './checkpoint-blobs.js';
 import { cloudControlOptions, type SignedCloudRequestOptions } from './cloud-space-authority.js';
+import type { MachineGitLfsKeeper } from './git-lfs.js';
 import { z } from 'zod';
 
 export type CloudGitLfsStoreOptions = {
@@ -95,5 +96,14 @@ export function createCloudGitLfsPublisher(options: CloudGitLfsStoreOptions & { 
       await control('lfs.release', { publicationId }, z.null());
       pinned.clear();
     },
+  };
+}
+
+/** Holds the uncommitted large files of a checkout's repository; what `keep` answered may be uploaded. */
+export function createCloudGitLfsKeeper(options: CloudGitLfsStoreOptions & { workspaceId: string; repoId: string }): MachineGitLfsKeeper {
+  const { control, objectKey } = cloudGitLfs(options);
+  return {
+    keep: objects => control('lfs.keep', { workspaceId: options.workspaceId, repoId: options.repoId, objects: objects.map(({ oid, size }) => ({ oid, size })) }, GitLfsKeptSchema),
+    put: async (object, source) => { await options.blobs.putStream(objectKey(object), source, { hash: `sha256:${object.oid}`, size: object.size }); },
   };
 }

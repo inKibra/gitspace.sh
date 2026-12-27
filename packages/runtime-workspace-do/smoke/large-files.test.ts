@@ -159,10 +159,10 @@ test('a large file nobody committed is named by the command, the sync state and 
 /** What Git says of the large files here: ` M` changed, `M ` staged, `??` new. */
 const inGit = (item: Machine) => run(item.checkout, 'status', '--porcelain', '--untracked-files=all', '--no-renames', '--', 'art');
 
-for (const what of ['new', 'changed', 'staged', 'new and staged', 'changed back to an earlier version'] as const) test(`discarding leaves a large file nobody committed (${what}) as it is and names it, and so does restoring the backup`, async () => {
+for (const what of ['new', 'changed', 'staged', 'new and staged'] as const) test(`discarding leaves a large file nobody committed (${what}) as it is and names it, and so does restoring the backup`, async () => {
   const fresh = what.startsWith('new'), { mina, everywhere, holds } = await shop(fresh ? undefined : 'at first');
   if (!fresh) { await mina.write(SIGN, 'by day'); await commit(mina, 'By day'); await mina.bash(); }
-  const hers = what === 'changed back to an earlier version' ? 'at first' : 'by night, lit';
+  const hers = 'by night, lit';
   await mina.write(SIGN, hers); await mina.write('menu.txt', 'cake\n');
   if (what.endsWith('staged')) await run(mina.checkout, 'add', SIGN);
   const before = await inGit(mina), { backup, leftHere } = await mina.discard();
@@ -172,6 +172,13 @@ for (const what of ['new', 'changed', 'staged', 'new and staged', 'changed back 
   expect([await mina.read('menu.txt'), await holds(mina), await inGit(mina)]).toEqual(['cake\n', hers, before]);
   await mina.bash(); await commit(mina, 'Lit'); await mina.bash();
   expect(await everywhere()).toEqual(all(hers));
+}, 60_000);
+
+test('a large file changed back to a state somebody committed is in the cloud already, so everybody has it at once', async () => {
+  const { mina, everywhere } = await shop('at first');
+  await mina.write(SIGN, 'by day'); await commit(mina, 'By day'); await mina.bash();
+  await mina.write(SIGN, 'at first'); expect(await mina.bash()).toBe('done');
+  expect(await everywhere()).toEqual(all('at first'));
 }, 60_000);
 
 test('a large file renamed and changed, and committed by nobody, stays under its new name; what the backup has of it comes back with it', async () => {

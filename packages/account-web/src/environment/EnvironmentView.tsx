@@ -7,6 +7,7 @@ import { Refusal } from '../AppSidebar.js';
 import { StatusDot } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
 import { OutOfStepNotice } from '../OutOfStep.js';
+import type { RuntimeOnlyHereFiles } from '@gitspace/protocol-runtime';
 import { BROWSER_SITE_LEVEL_LABEL, STEP_LABEL } from './lifecycle.js';
 import type { EnvironmentMachine, EnvironmentScript, EnvironmentStep, EnvironmentViewProps, ScriptRun } from './types.js';
 
@@ -74,6 +75,15 @@ function StepBlock({ step, machineId, busy, refused, onRetire, ...actions }: { s
   </div>;
 }
 
+/** Why large files are only on the machine `name`, and until when. */
+function OnlyHereText({ name, files }: { name: string; files: RuntimeOnlyHereFiles }) {
+  const count = files.files.length + files.more, one = count === 1;
+  const here = `${one ? '1 large file is' : `${count} large files are`} only on ${name}`;
+  if (files.waits === 'sending') return <p>{here} until {one ? 'it is' : 'they are'} sent, which happens by itself. Everybody else has there what was there before, or nothing.</p>;
+  const why = files.waits === 'full' ? ' The project has no more room for large files nobody committed.' : files.waits === 'diverged' ? ' Somebody else changed the same file meanwhile, so one state has to be chosen and committed.' : '';
+  return <p className="text-warning">{here} until {one ? 'it is' : 'they are'} committed.{why} Everybody else has there what {files.waits === 'diverged' ? 'the other made of it' : 'was last committed'}, or nothing.</p>;
+}
+
 function MachineCard({ machine, index, busy, props }: { machine: EnvironmentMachine; index: number; busy: boolean; props: EnvironmentViewProps }) {
   const failed = machine.setup.find(step => step.state === 'failed');
   const running = machine.setup.some(step => step.state === 'running');
@@ -124,7 +134,7 @@ function MachineCard({ machine, index, busy, props }: { machine: EnvironmentMach
           {machine.waiting.more ? <p className="tabular-nums text-muted-foreground">and {machine.waiting.more} more</p> : null}
         </div> : null}
         {machine.onlyHere ? <div role="status" aria-label="Files only here" className="flex flex-col gap-1 break-words text-caption">
-          <p className="text-warning">{machine.onlyHere.files.length + machine.onlyHere.more === 1 ? '1 large file is' : `${machine.onlyHere.files.length + machine.onlyHere.more} large files are`} only on {machine.name} until {machine.onlyHere.files.length + machine.onlyHere.more === 1 ? 'it is' : 'they are'} committed. Everybody else has there what was last committed, or nothing.</p>
+          <OnlyHereText name={machine.name} files={machine.onlyHere} />
           <ul className="flex flex-col gap-1 font-mono">{machine.onlyHere.files.map(file => <li key={file} className="break-all">{file}</li>)}</ul>
           {machine.onlyHere.more ? <p className="tabular-nums text-muted-foreground">and {machine.onlyHere.more} more</p> : null}
         </div> : null}

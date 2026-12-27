@@ -629,6 +629,7 @@ export const PROCEDURE_AUDIT = {
   'project.setRepository': setting,
   'project.repositoryChange': null,
   'project.withdrawRepositoryChange': setting,
+  'project.uncommittedFiles': null,
   'project.updateBase': setting,
   'project.resetBase': setting,
   'project.seed': setting,

@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 import { spyOn } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import git from 'isomorphic-git';
@@ -12,6 +13,8 @@ import type { GitLfsStore } from '@gitspace/protocol-workspace';
 import { ArtifactsGitRemote } from '../../account-machine/src/artifacts-git-remote.js';
 import { CloudRuntimeClient } from '../../account-machine/src/cloud-runtime-client.js';
 import { createGitIntermediateCheckpoint, readGitWorktreeSnapshot, restoreGitIntermediateCheckpoint, type GitIntermediateCheckpoint } from '../../account-machine/src/git-checkpoint.js';
+import type { MachineGitLfsKeeper } from '../../account-machine/src/git-lfs.js';
+import { LARGE_FILE_REST_MS } from '../../account-machine/src/large-file-uploads.js';
 import { createMachineExecutor } from '../../account-machine/src/runtime-executor.js';
 import { ManualWorktreeClock } from '../../account-machine/test/git-worktree-clock.js';
 import { planSnapshotMerge } from '../src/artifacts-merge.js';
@@ -159,6 +162,39 @@ export interface JournalRow {
 }
 export type CheckoutState = Pick<GitIntermediateCheckpoint, 'worktreeTree' | 'indexTree' | 'headCommit' | 'branch'> & Pick<NonNullable<GitIntermediateCheckpoint['lfs']>, 'heldBack'>;
 type Backup = NonNullable<z.infer<typeof RuntimeSyncMachineDiscardSchema>['backup']>;
+/** The cloud's room for large files that nobody committed, over `objects`, its store. */
+export class Room {
+  /** The contents uploaded, in order. */
+  readonly uploads: string[] = [];
+  private answered = Promise.withResolvers<void>();
+  constructor(private readonly objects: Map<string, Uint8Array>, public maxBytes = Infinity) {}
+  /** The next answer, with every upload it asked for done. */
+  next(): Promise<void> { return this.answered.promise; }
+  keeper(): MachineGitLfsKeeper {
+    const missing = new Set<string>();
+    const done = () => { if (missing.size) return; this.answered.resolve(); this.answered = Promise.withResolvers<void>(); };
+    return {
+      keep: async asked => {
+        let used = 0;
+        const kept = asked.filter(({ size }) => { if (used + size > this.maxBytes) return false; used += size; return true; });
+        missing.clear();
+        for (const { oid } of kept) if (!this.objects.has(oid)) missing.add(oid);
+        const stored = kept.filter(({ oid }) => !missing.has(oid));
+        done();
+        return { kept, stored };
+      },
+      put: async (object, source) => {
+        const chunks: Uint8Array<ArrayBuffer>[] = [];
+        for await (const chunk of source) chunks.push(Uint8Array.from(chunk));
+        const bytes = new Uint8Array(await new Blob(chunks).arrayBuffer());
+        this.objects.set(object.oid, bytes);
+        this.uploads.push(new TextDecoder().decode(bytes));
+        missing.delete(object.oid);
+        done();
+      },
+    };
+  }
+}
 /** A machine with the workspace checked out, running the real executor. `position` picks one of its repositories. */
 export interface Machine {
   name: string;
@@ -200,13 +236,17 @@ export interface Machine {
   reported(): RuntimeCacheObservation | null;
   read(path: string): Promise<string>;
   write(path: string, content: string): Promise<void>;
+  /** Time passes until large files that nobody committed have come to rest, or `milliseconds` have, and the cloud has
+   * answered and holds what it took. */
+  rest(milliseconds?: number): Promise<void>;
   /** What the executor's journal says of a repository. */
   journal(position?: number): JournalRow;
   /** The files, index and HEAD as a snapshot would send them now. */
   state(position?: number): Promise<CheckoutState>;
 }
-/** `depth`: how many commits of the history the checkout starts with; all of them when absent. */
-export async function machine(root: string, name: string, clouds: readonly Cloud[], objects: Map<string, Uint8Array> = new Map(), depth?: number): Promise<Machine> {
+/** `depth`: how many commits of the history the checkout starts with; all of them when absent. `room`: the cloud takes
+ * large files that nobody committed. */
+export async function machine(root: string, name: string, clouds: readonly Cloud[], objects: Map<string, Uint8Array> = new Map(), depth?: number, room?: Room): Promise<Machine> {
   const home = join(root, name), checkout = join(home, 'spaces', 'project', 'workspace');
   const several = clouds.length > 1;
   const folders = clouds.map((cloud, position) => ({ cloud, repoId: several ? REPOSITORIES[position]!.repoId : undefined, path: several ? join(checkout, REPOSITORIES[position]!.path) : checkout }));
@@ -267,6 +307,7 @@ export async function machine(root: string, name: string, clouds: readonly Cloud
     lfs: {
       read: async () => { const { obtained } = faults; faults.obtained = null; await obtained?.(); return access; },
       publish: async () => access,
+      ...room ? { keeper: () => room.keeper() } : {},
     },
     commitSnapshot: async (_local, candidate, previous, _signal, repoId) => {
       if (faults.refused) throw faults.refused;
@@ -324,7 +365,7 @@ export async function machine(root: string, name: string, clouds: readonly Cloud
       archived = true;
       try { await clock.until(runtime.sync(), 60_000); return await clock.until(said.promise, 60_000); } finally { for (const spy of spies) spy.mockRestore(); }
     },
-    lost: async () => (await runtime.lostWithDisk())?.message ?? null,
+    lost: async () => (await clock.until(runtime.lostWithDisk(), 60_000))?.message ?? null,
     forget: async () => {
       await clock.until(runtime.close(), 60_000);
       await rm(join(home, 'runtime'), { recursive: true });
@@ -341,6 +382,13 @@ export async function machine(root: string, name: string, clouds: readonly Cloud
     reported: () => reported,
     read: path => readFile(join(checkout, path), 'utf8'),
     write: async (path, content) => { await mkdir(join(checkout, path, '..'), { recursive: true }); await writeFile(join(checkout, path), content); },
+    rest: async (milliseconds = LARGE_FILE_REST_MS) => {
+      if (!room) throw new Error('This cloud takes no large files that nobody committed');
+      const answered = room.next();
+      clock.advance(milliseconds);
+      await clock.until(answered, 60_000);
+      await setImmediate();
+    },
     journal: (position = 0) => {
       const database = new Database(join(home, 'runtime', 'executor', 'snapshots.sqlite'), { readonly: true });
       try {
