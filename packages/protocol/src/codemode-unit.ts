@@ -47,6 +47,12 @@ export const CodemodeDataGrantSchema = z.object({
 }).strict().refine(({ read, write, show }) => read.length + write.length + Object.keys(show ?? {}).length > 0, 'Name the values it reads, writes or shows');
 export type CodemodeDataGrant = z.infer<typeof CodemodeDataGrantSchema>;
 
+/** What a script may read of GitSpace itself, each part named on the card. */
+export const CodemodeGitSpaceGrantSchema = z.object({
+  machines: z.literal('read')
+    .describe('ctx.gitspace.machines() reads GitSpace\'s own computers, the team\'s and those of whoever switched the automation on: [{ id, label, state: "online" | "offline" | "sleeping" | …, measuredAt, cpu: { load1m, cores, percent }, memory: { totalBytes, usedBytes, availableBytes, percent }, disk: { same as memory } }]. measuredAt, cpu, memory and disk are null while a machine reports none, as an offline one.'),
+}).strict();
+
 /** Explicit capability grants reviewed at proposal/approval time and enforced both statically and at runtime. */
 export const CodemodeAllowSchema = z.object({
   models: z.enum(['none', 'judge', 'completion-and-judge']).default('judge')
@@ -69,6 +75,9 @@ export const CodemodeAllowSchema = z.object({
   /** Left out when not granted: `codemodeVersionHash` covers this object, and a grant approved without it keeps its hash. */
   board: z.enum(['none', 'read']).optional()
     .describe('Automations only: ctx.board() reads the project\'s own board rows (projectId, project, workspaceId, name, phase, state, stateText, waitingOn, since). Off unless read.'),
+  /** Left out when not granted, as `board`. */
+  gitspace: CodemodeGitSpaceGrantSchema.optional()
+    .describe('Automations only: what ctx.gitspace reads of GitSpace itself.'),
   /** Left out when not granted, as `board`. */
   data: CodemodeDataGrantSchema.optional()
     .describe('ctx.data: the named values a workspace keeps, which its agent, its apps and its Space API see. ctx.data.get(name) reads one, null when there is none. await ctx.data.update(name, now => next) changes one: fetch first, then update, since the function gets the value as it is at that moment and is called again if somebody wrote in between. update([names], ([a, b]) => [nextA, nextB]) changes several together. ctx.data.set(name, value) writes whatever is there. A null value takes it away. A value is JSON up to 64 KiB, and holds no secrets: every member of the project may see it.'),
@@ -482,6 +491,7 @@ export function analyzeCodemodeScript(code: string, allow: CodemodeAllow): Codem
   checkCtx(/\bctx\s*\.\s*artifacts\s*\.\s*write\b/u, 'ctx.artifacts.write', allow.artifacts === 'read-write', 'allow.artifacts = "read-write"');
   checkCtx(/\bctx\s*\.\s*github\b/u, 'ctx.github', allow.github === 'read', 'allow.github = "read"');
   checkCtx(/\bctx\s*\.\s*board\b/u, 'ctx.board', allow.board === 'read', 'allow.board = "read"');
+  checkCtx(/\bctx\s*\.\s*gitspace\s*\.\s*machines\b/u, 'ctx.gitspace.machines', allow.gitspace?.machines === 'read', 'allow.gitspace.machines = "read"');
   checkCtx(/\bctx\s*\.\s*data\s*\.\s*get\b/u, 'ctx.data.get', allow.data !== undefined, 'the values it reads in allow.data.read');
   checkCtx(/\bctx\s*\.\s*data\s*\.\s*(?:update|set)\b/u, 'ctx.data.update', (allow.data?.write.length ?? 0) > 0, 'the values it writes in allow.data.write');
 

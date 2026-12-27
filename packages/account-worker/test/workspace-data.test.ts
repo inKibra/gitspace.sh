@@ -173,6 +173,39 @@ describe('an automation and a route', () => {
     expect(listed?.action).toMatchObject({ allow: older });
   });
 
+  it('reads the team’s machines and those of whoever switched the check on, and is stored for the releases before', async () => {
+    const { projectId, workspaceId, view, automations } = await bakery(), catalog = env.FLEET_CATALOG.getByName(env.ACCOUNT_ID);
+    const names = { team: `team-${crypto.randomUUID()}`, mayas: `mayas-${crypto.randomUUID()}`, theos: `theos-${crypto.randomUUID()}` };
+    for (const id of Object.values(names)) await catalog.putMachine({ id, label: id, kind: 'physical', provider: 'physical', state: 'offline', desiredState: 'online', rpcEndpoint: null, notes: '', lifecycleRevision: 0, operationId: null, error: null });
+    await catalog.setMachineOwner(names.mayas, maya.principalId);
+    await catalog.setMachineOwner(names.theos, 'p-theo');
+    const bytes = { totalBytes: 100, usedBytes: 81, availableBytes: 19, percent: 81 }, cpu = { load1m: 1, cores: 4, percent: 25 };
+    await catalog.recordMachineTelemetry(names.team, { measuredAt: new Date(midnight).toISOString(), cpu, memory: bytes, disk: bytes });
+    const allow = CodemodeAllowSchema.parse({ models: 'none', gitspace: { machines: 'read' }, data: { workspaceId, write: ['machines'] } });
+    const code = 'export async function onEvent(event, state, ctx) { const seen = await ctx.gitspace.machines(); await ctx.data.update("machines", () => seen); return { state, summary: seen.length + " machines" }; }';
+    const asked = { conversationId: 'c', asked: 'Check my machines', reason: 'Every hour' };
+    const propose = async (name: string) => automationValue(await automations.propose({ projectId, draft: { ...draft(workspaceId), name, enabled: false, action: { kind: 'codemode', code, allow } }, ...asked }));
+    const checks = await propose('Machines'), there = await propose('Approved on rc.164');
+    automationValue(await automations.approve({ projectId, automationId: checks.id, revision: checks.revision, by: maya }));
+    // Nobody starts it and it isn't due: a check that writes values runs once as soon as it is approved, then as planned.
+    await runDurableObjectAlarm(automations);
+    await expect.poll(async () => (await view()).values).toHaveLength(1);
+    const [seen] = (await view()).values, ours = z.array(z.looseObject({ id: z.string() })).parse(seen?.value).filter(({ id }) => Object.values(names).includes(id));
+    expect(ours.map(({ id }) => id).toSorted()).toEqual([names.mayas, names.team].toSorted());
+    expect(ours.find(({ id }) => id === names.team)).toMatchObject({ state: 'offline', cpu, memory: bytes, disk: bytes });
+    expect(ours.find(({ id }) => id === names.mayas)).toMatchObject({ measuredAt: null, cpu: null });
+
+    // rc.164 reads the values' grant beside the action and refuses `gitspace` there; what it approved it had shown without.
+    const beside = await runInDurableObject(automations, (_instance, { storage }) => {
+      storage.sql.exec("UPDATE automations SET proposal_json=NULL, allow_json=json_set(allow_json, '$.proposed', 0) WHERE id=?", there.id);
+      return storage.sql.exec<{ allow_json: string }>('SELECT allow_json FROM automations').toArray().map(({ allow_json }) => z.object({ allow: CodemodeAllowSchema.omit({ gitspace: true }).strict() }).parse(JSON.parse(allow_json)).allow);
+    });
+    expect(beside).toEqual([expect.objectContaining({ data: allow.data }), expect.objectContaining({ data: allow.data })]);
+    const listed = (await automations.list(projectId)).automations;
+    expect(listed.find(({ id }) => id === checks.id)?.action).toMatchObject({ allow: { gitspace: { machines: 'read' } } });
+    expect(listed.find(({ id }) => id === there.id)?.action).not.toHaveProperty('allow.gitspace');
+  });
+
   it('counts a proposal as approved with its whole grant only where the whole grant was shown', async () => {
     const { projectId, workspaceId, automations } = await bakery();
     const asked = { conversationId: 'c', asked: 'Watch the ovens', reason: 'Asked' };

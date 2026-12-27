@@ -193,6 +193,7 @@ export function CodemodeInspector({
     { label: `models: ${allow.models}`, color: allow.models === 'none' ? 'gray' : 'purple' },
     { label: `github: ${allow.github}`, color: allow.github === 'none' ? 'gray' : 'blue' },
     ...(allow.board === 'read' ? [{ label: 'board: read', color: 'blue' as const }] : []),
+    ...(allow.gitspace?.machines === 'read' ? [{ label: 'Reads machines, the team’s and yours', color: 'blue' as const }] : []),
     { label: `workspaces: ${allow.workspaces}`, color: allow.workspaces === 'none' ? 'gray' : 'green' },
     { label: `artifacts: ${allow.artifacts}`, color: allow.artifacts === 'none' ? 'gray' : 'blue' },
     ...(allow.webSearch ? [{ label: 'webSearch', color: 'blue' as const }] : []),

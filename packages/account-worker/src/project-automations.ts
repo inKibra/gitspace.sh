@@ -66,7 +66,7 @@ import { workspaceUrl } from './board-rows.js';
 import type { BoardAutomation, BoardFiring } from './board-watches.js';
 import type { PausedForLeaver } from './project-authority.js';
 import { completedOperation, createCloudWorkspace, restoreCloudWorkspace, retryCloudWorkspaceCreation } from './cloud-workspace-lifecycle.js';
-import { olderAllow } from './older-grants.js';
+import { allowBeforeGitSpace, olderAllow } from './older-grants.js';
 import type { PullRequestCheckSuite, PullRequestSettling } from './github-app.js';
 import { notifyBrowsers } from './live-notices.js';
 import { acrossRelease } from './release-worker.js';
@@ -201,18 +201,30 @@ const ProposalSchema = z.object({
 });
 type StoredProposal = z.infer<typeof ProposalSchema>;
 
-/** How an action is stored: a script whose grant the release before can't read says less of it (`olderAllow`), and its
- * whole grant stands beside it (`grant`). */
-function storedAction(action: AutomationAction): { json: string; grant: string | null } {
+/** How an action is stored: a script whose grant an older release can't read says less of it (`olderAllow`), and beside
+ * it stand the grant as rc.164 reads it (`known`) and, where it reads GitSpace's state, the whole one. */
+function storedAction(action: AutomationAction): { json: string; known: string | null; whole: string | null } {
   const older = action.kind === 'codemode' ? olderAllow(action.allow) : null;
-  if (action.kind !== 'codemode' || older === null) return { json: JSON.stringify(action), grant: null };
-  return { json: JSON.stringify({ ...action, allow: older }), grant: JSON.stringify(action.allow) };
+  if (action.kind !== 'codemode' || older === null) return { json: JSON.stringify(action), known: null, whole: null };
+  const known = allowBeforeGitSpace(action.allow);
+  return { json: JSON.stringify({ ...action, allow: older }), known: known && JSON.stringify(known), whole: action.allow.gitspace ? JSON.stringify(action.allow) : null };
 }
-/** The whole grant kept beside a script's action; null for every other, and for what the release before saved or approved
- * since: whoever did saw the lesser one. */
+const KeptGrantSchema = z.object({ revision: z.number(), proposed: z.number(), allow: CodemodeAllowSchema });
+/** The fullest grant kept beside a script's action that this release reads; null for every other, and for what an older
+ * release saved or approved since: whoever did saw the lesser one. */
 function wholeGrant(row: AutomationRow): CodemodeAllow | null {
-  const kept = row.allow_json === null ? null : z.object({ revision: z.number(), proposed: z.number(), allow: CodemodeAllowSchema }).parse(JSON.parse(row.allow_json));
-  return kept !== null && kept.revision === row.revision && (kept.proposed === 1) === (row.proposal_json !== null) ? kept.allow : null;
+  for (const json of [row.whole_allow_json, row.allow_json]) {
+    const kept = json === null ? null : KeptGrantSchema.safeParse(JSON.parse(json));
+    if (kept?.success && kept.data.revision === row.revision && (kept.data.proposed === 1) === (row.proposal_json !== null)) return kept.data.allow;
+  }
+  return null;
+}
+
+/** When a schedule runs first once it is switched on. A check that writes a workspace's values runs at once: what shows
+ * them would be empty until the first due time. */
+function firstRunAt(cron: string | null, allow: CodemodeAllow | null, now: number): number | null {
+  if (cron === null) return null;
+  return (allow?.data?.write.length ?? 0) > 0 ? now : nextAutomationRunAt(cron, now);
 }
 
 /** What an automation does, for telling whether someone changed it since. */
@@ -496,9 +508,10 @@ interface AutomationRow extends Record<string, SqlStorageValue> {
   change_of: string | null;
   change_base: string | null;
   change_name: string | null;
-  /** The whole grant of a script whose `action_json` says less of it (`storedAction`), with the revision it was saved at
-   * and whether it was a proposal then. */
+  /** What `action_json` leaves out of a script's grant (`storedAction`), each with the revision it was saved at and
+   * whether it was a proposal then: the grant as rc.164 reads it, and the whole one where that release would refuse it. */
   allow_json: string | null;
+  whole_allow_json: string | null;
   /** 1 while its latest ended run failed: Needs you has its row open. */
   failing: number;
 }
@@ -690,7 +703,8 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
           change_of TEXT,
           change_base TEXT,
           change_name TEXT,
-          allow_json TEXT
+          allow_json TEXT,
+          whole_allow_json TEXT
         );
         CREATE TABLE IF NOT EXISTS automation_runs(
           id TEXT PRIMARY KEY,
@@ -823,6 +837,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     if (automations.length > 0 && !automations.includes('paused_for')) sql.exec('ALTER TABLE automations ADD COLUMN paused_for TEXT; ALTER TABLE automations ADD COLUMN paused_for_name TEXT');
     if (automations.length > 0 && !automations.includes('change_of')) sql.exec('ALTER TABLE automations ADD COLUMN change_of TEXT; ALTER TABLE automations ADD COLUMN change_base TEXT; ALTER TABLE automations ADD COLUMN change_name TEXT');
     if (automations.length > 0 && !automations.includes('allow_json')) sql.exec('ALTER TABLE automations ADD COLUMN allow_json TEXT');
+    if (automations.length > 0 && !automations.includes('whole_allow_json')) sql.exec('ALTER TABLE automations ADD COLUMN whole_allow_json TEXT');
     // The release before knows no changes: one it switched on, or whose automation it deleted, is an automation of its own.
     if (automations.length > 0) sql.exec('UPDATE automations SET change_of=NULL, change_base=NULL, change_name=NULL WHERE change_of IS NOT NULL AND (proposal_json IS NULL OR change_of NOT IN (SELECT id FROM automations))');
     const recorded = columns('automation_runs');
@@ -986,8 +1001,8 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
         return this.automationView(projectId, this.requiredAutomation(id));
       }
       if (automation.proposal_json !== null) {
-        this.ctx.storage.sql.exec("UPDATE automations SET proposal_json=NULL, allow_json=json_set(allow_json, '$.proposed', 0), enabled=1, next_run_at=?, updated_at=?, enabled_by=?, enabled_by_name=?, paused_for=NULL, paused_for_name=NULL WHERE id=?",
-          automation.cron === null ? null : nextAutomationRunAt(automation.cron, Date.now()), Date.now(), input.by.principalId, input.by.name, automation.id);
+        this.ctx.storage.sql.exec("UPDATE automations SET proposal_json=NULL, allow_json=json_set(allow_json, '$.proposed', 0), whole_allow_json=json_set(whole_allow_json, '$.proposed', 0), enabled=1, next_run_at=?, updated_at=?, enabled_by=?, enabled_by_name=?, paused_for=NULL, paused_for_name=NULL WHERE id=?",
+          firstRunAt(automation.cron, wholeGrant(automation), Date.now()), Date.now(), input.by.principalId, input.by.name, automation.id);
         await this.changed(projectId);
       }
       return this.automationView(projectId, this.requiredAutomation(automation.id));
@@ -2158,7 +2173,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     const now = Date.now();
     const cron = draft.trigger.kind === 'schedule' ? draft.trigger.cron : null;
     const enabled = input.proposal === null && draft.enabled;
-    const nextRunAt = cron !== null && enabled ? nextAutomationRunAt(cron, now) : null;
+    const nextRunAt = enabled ? firstRunAt(cron, draft.action.kind === 'codemode' ? draft.action.allow : null, now) : null;
     const proposal = input.proposal === null ? null : JSON.stringify(input.proposal);
     const action = storedAction(draft.action);
     const definition = [JSON.stringify(draft.trigger), JSON.stringify(draft.conditions), action.json, draft.phases === undefined ? null : JSON.stringify(draft.phases)];
@@ -2178,7 +2193,8 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
           enabled_by=COALESCE(?, enabled_by), enabled_by_name=COALESCE(?, enabled_by_name), paused_for=NULL, paused_for_name=NULL, change_of=?, change_base=?, change_name=?
         WHERE id=?
       `, name, ...definition, cron, input.targetName, enabled ? 1 : 0, proposal, nextRunAt, now, by?.principalId ?? null, by?.name ?? null, ...change, id);
-      this.ctx.storage.sql.exec("UPDATE automations SET allow_json=CASE WHEN ?1 IS NULL THEN NULL ELSE json_object('revision', revision, 'proposed', proposal_json IS NOT NULL, 'allow', json(?1)) END WHERE id=?2", action.grant, id);
+      const beside = (json: string) => `CASE WHEN ${json} IS NULL THEN NULL ELSE json_object('revision', revision, 'proposed', proposal_json IS NOT NULL, 'allow', json(${json})) END`;
+      this.ctx.storage.sql.exec(`UPDATE automations SET allow_json=${beside('?1')}, whole_allow_json=${beside('?2')} WHERE id=?3`, action.known, action.whole, id);
       return id;
     });
   }
@@ -2717,6 +2733,13 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
         },
       },
       board: async () => acrossRelease(async () => accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).projectBoard(projectId)),
+      // Everybody in the project sees what a script makes of them, so a person's own computers are read only for an
+      // automation that person switched on.
+      machines: async () => {
+        const by = this.rows<{ enabled_by: string | null }>('SELECT enabled_by FROM automations WHERE id=?', automationId)[0]?.enabled_by ?? null;
+        return (await accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID).listMachines()).filter(({ owner, desiredState }) => desiredState !== 'removed' && (owner === undefined || owner === by))
+          .map(({ id, label, state, telemetry }) => ({ id, label, state, measuredAt: telemetry?.measuredAt ?? null, cpu: telemetry?.cpu ?? null, memory: telemetry?.memory ?? null, disk: telemetry?.disk ?? null }));
+      },
     };
   }
 

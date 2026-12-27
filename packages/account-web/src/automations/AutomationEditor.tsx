@@ -454,6 +454,7 @@ export function AutomationEditor({ projectId, mayEnable, workspaces, github, mod
             <Switch label="Web fetch" checked={codemodeAllow.webFetch} onToggle={() => setCodemodeAllow(c => ({ ...c, webFetch: !c.webFetch }))} />
             <Switch label="Generate image" checked={codemodeAllow.generateImage} onToggle={() => setCodemodeAllow(c => ({ ...c, generateImage: !c.generateImage }))} />
             <Switch label="Read the board" checked={codemodeAllow.board === 'read'} onToggle={() => setCodemodeAllow(({ board, ...others }) => board === 'read' ? others : { ...others, board: 'read' })} />
+            <Switch label="Read machines" checked={codemodeAllow.gitspace !== undefined} onToggle={() => setCodemodeAllow(({ gitspace, ...others }) => gitspace ? others : { ...others, gitspace: { machines: 'read' } })} />
             <label className="flex items-center gap-1.5 text-caption text-muted-foreground">Max LLM calls
               <input type="number" min={0} max={16} value={codemodeMaxCalls} onChange={e => setCodemodeMaxCalls(Math.max(0, Math.min(16, Number(e.target.value) || 0)))} className="w-16 rounded border border-border bg-surface-2 px-2 py-0.5 font-mono text-caption text-foreground" />
             </label>

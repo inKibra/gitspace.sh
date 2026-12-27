@@ -482,6 +482,8 @@ export interface CodemodeHostServices {
   };
   /** The project's own board rows (`BoardRow`), as `ctx.board()` reads them. */
   board?(): Promise<unknown>;
+  /** GitSpace's own computers with their load, as `ctx.gitspace.machines()` reads them. */
+  machines?(): Promise<unknown>;
   /** The values of the workspace the grant is for (`WorkspaceDataStore`), written in the name of who runs the script. */
   data?: {
     read(names: readonly string[]): Promise<Record<string, ReadValue>>;
@@ -683,6 +685,14 @@ export async function executeCodemodeUnit(params: ExecuteCodemodeUnitInput): Pro
       });
     }
 
+    machines() {
+      return runCap('ctx.gitspace.machines', 'machines', false, async () => {
+        if (allow.gitspace?.machines !== 'read') throw new Error('ctx.gitspace.machines is not granted by allow.gitspace.machines');
+        if (!params.services.machines) throw new Error('This script has no machines to read');
+        return params.services.machines();
+      });
+    }
+
     board() {
       return runCap('ctx.board', 'project board', false, async () => {
         if (allow.board !== 'read') throw new Error('ctx.board is not granted by allow.board');
@@ -769,6 +779,7 @@ export default class Sandbox extends WorkerEntrypoint {
         listCheckRuns: ref => unwrap(cap.github('listCheckRuns', ref)),
       }),
       board: () => unwrap(cap.board()),
+      gitspace: Object.freeze({ machines: () => unwrap(cap.machines()) }),
       data: Object.freeze({
         get: async name => (await unwrap(cap.dataRead([name])))[name].value,
         set: async (name, value) => { await unwrap(cap.dataWrite([{ name, value: value ?? null, revision: null }])); return value; },

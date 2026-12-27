@@ -179,7 +179,7 @@ function validateSpaceApiDraft(raw: SpaceApiDraftInput): SpaceApiDraft {
   if (!analysis.ok) {
     throw new Error(analysis.violations.map(v => v.message).join(' '));
   }
-  if (draft.allow.board === 'read') throw new Error('allow.board is an automation\'s: a Space API answers whoever may call it, and the board is not theirs');
+  if (draft.allow.board === 'read' || draft.allow.gitspace !== undefined) throw new Error('allow.board and allow.gitspace are an automation\'s: a Space API answers whoever may call it, and neither is theirs');
   if (draft.allow.data?.workspaceId !== undefined) throw new Error('Leave allow.data.workspaceId out: a Space API uses its own workspace\'s values');
   const shown = Object.keys(draft.allow.data?.show ?? {});
   if (draft.routes.length === 0 && shown.length === 0) throw new Error('Name a route: in routes one the script answers, in allow.data.show one that shows values');
