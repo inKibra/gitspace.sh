@@ -53,7 +53,7 @@ import { fetchInternalService, isHostedServiceHostname } from './service-access.
 import { mintServiceToken, sha256Hex } from './service-tokens.js';
 import { changeAgentWorkspace, claimFreeWorkspaceHandle, setCloudWorkspacePhase } from './cloud-workspace-lifecycle.js';
 import { appendAuditBestEffort, connectionUser, phaseRefusal, principalRefusal, turnCommitCredits } from './turn-starters.js';
-import { commandShells, offTold } from './turn-words.js';
+import { commandShells, offTold, sentWith, unlocksEnded } from './turn-words.js';
 import { scriptDeciderIn, syncScriptAttention, tellScriptSubmitter } from './account-scripts-rpc.js';
 import { scopeOfView, scopePhrase, scriptApprovalPage, type ScriptPrompt, type ScriptResolution, type ScriptRunView } from '@gitspace/protocol/approved-scripts';
 import { RuntimeScriptArgumentsSchema, type RuntimeScriptArguments } from '@gitspace/protocol-runtime/tool-arguments';
@@ -622,7 +622,8 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     input.signal?.addEventListener('abort', abort, { once: true });
     if (input.signal?.aborted) abort();
     active.set(input.attemptId, controller);
-    /** What the agent reads after this command's output, once a turn: what its person unlocked is off for it. */
+    /** What the agent reads after this command's output, once a turn: what its person unlocked is off for it. What ended
+     * is said once the command is done (`unlocksEnded`). */
     let shellsOff: { text: string; turnId: string } | null = null;
     try {
       if (!dispatch) {
@@ -644,6 +645,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
         // (`SECRET_SHELL_FEATURE`); the machine asks for the values by the attempt, and the account checks each again then.
         const shells = credits.principal && selected.capabilities.includes(SECRET_SHELL_FEATURE) ? await commandShells(env, ctx.storage, identity, acting, selected.machineId) : { ids: [], off: null };
         if (shells.off !== null && acting.turnId !== null) shellsOff = { text: shells.off, turnId: acting.turnId };
+        if (acting.turnId !== null) sentWith(ctx.storage, acting.turnId, shells.ids);
         // A lifecycle run's scripts use secrets as the person who asked for it, an approved script run's as its person; a
         // machine reads it from `principal`. A process asks its turn's person to sign in (`runtimeAttemptSignIn`).
         const starter = tool === 'proc' ? await actingFor(ctx.storage, input.conversationId) : null;
@@ -655,9 +657,10 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
         throw new Error('Attempt identity was reused for a different operation');
       }
       let result = await options.runtime().attachments.execute(dispatch, controller.signal);
-      if (shellsOff !== null && result.status === 'completed') {
-        result = { ...result, content: [...result.content, { type: 'text', text: shellsOff.text }] };
-        offTold(ctx.storage, shellsOff.turnId);
+      if (dispatch.tool === 'bash' && result.status === 'completed') {
+        const said = shellsOff?.text ?? await unlocksEnded(env, ctx.storage, identity, await actingFor(ctx.storage, input.conversationId), dispatch.shells ?? []);
+        if (said !== null) result = { ...result, content: [...result.content, { type: 'text', text: said }] };
+        if (shellsOff !== null) offTold(ctx.storage, shellsOff.turnId);
       }
       // A machine that stopped answering may still run it, until its deadline.
       if (result.status !== 'interrupted') dispatchEnded(input.attemptId);

@@ -86,14 +86,19 @@ test('a browser unlocks a secret only with a passkey naming what it unlocks, wit
   const user = await secretUser(env, env.ACCOUNT_ID, { principalId: env.ACCOUNT_ID, projectId: f.projectId, workspaceId: 'another-workspace' });
   expect(await f.secrets.shellValues({ projectId: f.projectId, workspaceId: 'another-workspace', ids: [shell?.id ?? ''], user })).toEqual([{ name: 'TOKEN', scope: 'project', value: 'shell-secret-value' }]);
   expect(await f.secrets.shellValues({ projectId: 'another-project', workspaceId: 'another-workspace', ids: [shell?.id ?? ''], user })).toEqual([]);
-  // The same secret is already unlocked.
-  expect(await f.post(f.owner, f.open(10), await f.proof(10))).toMatchObject({ status: 403, json: { error: { message: 'You have TOKEN unlocked in this project already: end that first' } } });
-  expect(await f.post(f.owner, { op: 'drop', projectId: f.projectId, workspaceId: f.workspaceId, id: shell?.id })).toMatchObject({ status: 200, json: { value: { dropped: true } } });
-  expect(await f.post(f.owner, { op: 'drop', projectId: f.projectId, workspaceId: f.workspaceId, id: shell?.id })).toMatchObject({ status: 404 });
+  // Unlocked again, it is renewed: the new time takes the old one's place, and nothing ended.
+  expect((await f.post(f.owner, f.open(15), await f.proof(15))).status).toBe(200);
+  const [renewed, ...others] = await f.secrets.listShells(f.projectId);
+  expect([renewed?.id === shell?.id, others]).toEqual([false, []]);
+  expect(Date.parse(renewed?.expiresAt ?? '') - Date.parse(renewed?.openedAt ?? '')).toBe(15 * 60_000);
+  expect(await f.secrets.endedShells({ projectId: f.projectId, principalId: env.ACCOUNT_ID, ids: [shell?.id ?? '', renewed?.id ?? ''] })).toEqual({ live: [renewed?.id], ended: [] });
+  expect(await f.post(f.owner, { op: 'drop', projectId: f.projectId, workspaceId: f.workspaceId, id: renewed?.id })).toMatchObject({ status: 200, json: { value: { dropped: true } } });
+  expect(await f.post(f.owner, { op: 'drop', projectId: f.projectId, workspaceId: f.workspaceId, id: renewed?.id })).toMatchObject({ status: 404 });
   expect(await f.secrets.listShells(f.projectId)).toEqual([]);
   const rows = (await auditOutbox()).filter((row) => row.action.startsWith('secret.shell.'));
   expect(rows).toEqual([
     { action: 'secret.shell.open', actor: env.ACCOUNT_ID, subject: null, detail: { name: 'TOKEN', scope: 'project', minutes: '10' }, confirmedWith: f.passkey.credentialId },
+    { action: 'secret.shell.open', actor: env.ACCOUNT_ID, subject: null, detail: { name: 'TOKEN', scope: 'project', minutes: '15' }, confirmedWith: f.passkey.credentialId },
     { action: 'secret.shell.drop', actor: env.ACCOUNT_ID, subject: null, detail: { name: 'TOKEN', scope: 'project', reason: 'drop' }, confirmedWith: null },
   ]);
 });

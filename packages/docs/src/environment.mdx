@@ -153,7 +153,9 @@ Known values of 8 characters or more are replaced with `[redacted]` in command o
 
 ### Unlocking a secret
 
-In a workspace you hold, open **Inspector › Environment › Unlocked secrets**, choose **Unlock…**, pick the secrets and for how long, and confirm with your passkey. Until it ends, commands in your turns have the values in their environment, in every workspace of the project you hold and on every team machine. **End now** stops it early.
+In a workspace you hold, open **Inspector › Environment › Unlocked secrets**, choose **Unlock…**, pick the secrets and for how long, and confirm with your passkey. Until it ends, commands in your turns have the values in their environment, in every workspace of the project you hold and on every team machine. **End now** stops it early. **Renew** gives it a new time with your passkey, in place of what is left.
+
+When it ends while a command runs, the agent reads that the command may be half done and should be checked before it is repeated. When it ends between two commands, the agent reads that the next one ran without it.
 
 - **Your words only.** A turn has what you unlocked while every word in it is yours. When a co-holder steers it, or somebody who doesn't hold the workspace answers its question, it is off for the rest of that turn, and the agent is told. Your next message has it again. The same goes for a saved capture that others commented on, when you ask to replay it or name it in a message: their comments are their words.
 - **Agents, automations and other people's comments wait.** While something you unlocked is in the running turn, their messages get a turn of their own when it ends, without your secrets. So does a replay somebody else asks for. GitSpace's own notices still arrive at once.

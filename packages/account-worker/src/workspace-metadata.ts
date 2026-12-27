@@ -45,6 +45,8 @@ export function createWorkspaceMetadataTables(storage: DurableObjectStorage): vo
   // Whose words a request holds when not those of the person it runs as, and who else spoke in each turn (turn-words.ts).
   storage.sql.exec('CREATE TABLE IF NOT EXISTS request_words(request_id TEXT PRIMARY KEY, author TEXT NOT NULL, how TEXT NOT NULL)');
   storage.sql.exec('CREATE TABLE IF NOT EXISTS turn_words(turn_id TEXT NOT NULL, author TEXT NOT NULL, how TEXT NOT NULL, told INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (turn_id, author))');
+  // The unlocks its person had that a turn's commands were sent with, until the turn's agent read that one ended.
+  storage.sql.exec('CREATE TABLE IF NOT EXISTS turn_unlocks(turn_id TEXT NOT NULL, unlock_id TEXT NOT NULL, PRIMARY KEY (turn_id, unlock_id))');
   // The notes a holder's prompt carried and their writers, whom the turn's commits credit (workspace-notes.ts).
   storage.sql.exec('CREATE TABLE IF NOT EXISTS turn_prompt_notes(request_id TEXT NOT NULL, note_id TEXT NOT NULL, author TEXT NOT NULL, PRIMARY KEY (request_id, note_id))');
   // One-time: a prompt sent from a note kept the note and its writer on its own row (`via_note`, `note_author`).

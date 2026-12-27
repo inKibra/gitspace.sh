@@ -34,6 +34,8 @@ const SECRET_COLUMNS = `CASE scope WHEN 'team' THEN '${ACCOUNT_SECRET_SCOPE}' WH
   name, sealed_value, revision, updated_at, updated_by`;
 /** At most this many saved logins are offered for one site and kind, newest first. */
 const SITE_LOGINS_MAX = 20;
+/** How long an unlock that ended keeps its row (`endedShells`): longer than any command runs. */
+const ENDED_KEPT_MS = 86_400_000;
 
 export interface ProjectSecretMetadata {
   projectId: string;
@@ -108,8 +110,9 @@ export interface SecretShell {
   readonly projectId: string;
   readonly principalId: string;
   readonly name: string;
-  /** `script`: a login an approved script unlocked, `name` the login's. */
+  /** `script`: a login the approved script `script` unlocked, `name` the login's. */
   readonly scope: 'team' | 'project' | 'personal' | 'script';
+  readonly script?: string;
   readonly openedAt: string;
   readonly expiresAt: string;
 }
@@ -141,7 +144,7 @@ interface LoginRow extends Record<string, SqlStorageValue> {
 const loginScope = ({ project_id, principal_id }: Pick<LoginRow, 'project_id' | 'principal_id'>): string => `login-of:${principal_id}:${project_id}`;
 function loginOf(row: LoginRow): SecretShell {
   return {
-    id: row.id, projectId: row.project_id, principalId: row.principal_id, name: row.name, scope: 'script',
+    id: row.id, projectId: row.project_id, principalId: row.principal_id, name: row.name, scope: 'script', script: row.script,
     openedAt: new Date(row.opened_at).toISOString(), expiresAt: new Date(row.expires_at).toISOString(),
   };
 }
@@ -423,8 +426,7 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
           n INTEGER NOT NULL,
           sealed_values TEXT NOT NULL,
           opened_at INTEGER NOT NULL,
-          expires_at INTEGER NOT NULL,
-          UNIQUE(project_id, principal_id, name)
+          expires_at INTEGER NOT NULL
         );
       `);
       if (!this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(project_secret_config)').toArray().some((column) => column.name === 'secrets_moved_at')) {
@@ -1069,7 +1071,7 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
   /** Opens a cleared shell in `projectId` for each of `names` for `user`, who asks in its workspace `workspaceId` (the
    * project's id: its project space), for `minutes`, confirmed with `confirmedWith`: they must hold that workspace, and
    * each secret must reach it and its rule must give them a shell that long (`secretRefusal`). One refusal opens none,
-   * naming why; so does a secret already open in a shell of theirs in the project. Ended shells are forgotten here. */
+   * naming why. One of theirs already open in the project is renewed: the new one takes its place. */
   unlock(input: { projectId: string; workspaceId: string; names: readonly string[]; minutes: number; user: SecretUser; confirmedWith: string | null }): SecretShell[] {
     const projectId = validateProjectId(input.projectId);
     const names = [...new Set(input.names.map(validateSecretName))];
@@ -1085,11 +1087,9 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     }
     const now = Date.now();
     return this.ctx.storage.transactionSync(() => {
-      this.ctx.storage.sql.exec('DELETE FROM secret_unlocks WHERE expires_at <= ?', now);
-      const open = this.ctx.storage.sql.exec<{ secret_name: string }>('SELECT secret_name FROM secret_unlocks WHERE project_id = ? AND principal_id = ?', projectId, actor.principalId).toArray();
-      const already = names.find((name) => open.some((shell) => shell.secret_name === name));
-      if (already !== undefined) throw new Error(`You have ${already} unlocked in this project already: end that first`);
-      if (open.length + this.logins(projectId, actor.principalId).length + names.length > RUNTIME_DISPATCH_SHELLS_MAX) throw new Error(`You can keep ${RUNTIME_DISPATCH_SHELLS_MAX} secrets unlocked in a project: end one first`);
+      this.ctx.storage.sql.exec('DELETE FROM secret_unlocks WHERE expires_at <= ? OR (project_id = ? AND principal_id = ? AND expires_at > ? AND secret_name IN (SELECT value FROM json_each(?)))',
+        now - ENDED_KEPT_MS, projectId, actor.principalId, now, JSON.stringify(names));
+      if (this.liveShells(projectId, actor.principalId).length + names.length > RUNTIME_DISPATCH_SHELLS_MAX) throw new Error(`You can keep ${RUNTIME_DISPATCH_SHELLS_MAX} secrets unlocked in a project: end one first`);
       return names.map((name) => {
         const scope = rows.find((candidate) => candidate.row.name === name)?.scope ?? 'project';
         return shellOf(this.ctx.storage.sql.exec<ShellRow>(`
@@ -1114,8 +1114,10 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     });
   }
 
-  /** The ids of the cleared shells `principalId` has open in `projectId` now. */
+  /** The ids of the cleared shells `principalId` has open in `projectId` now. The values of logins that ended go here, which
+   * every command asks. */
   liveShells(projectId: string, principalId: string): string[] {
+    this.ctx.storage.sql.exec("UPDATE script_unlocks SET sealed_values = '' WHERE expires_at <= ? AND sealed_values <> ''", Date.now());
     return this.ctx.storage.sql.exec<{ id: string }>('SELECT id FROM secret_unlocks WHERE project_id = ? AND principal_id = ? AND expires_at > ? ORDER BY opened_at, id', projectId, principalId, Date.now())
       .toArray().map((row) => row.id).concat(this.logins(projectId, principalId).map(({ id }) => id));
   }
@@ -1129,11 +1131,27 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
   /** Ends `principalId`'s open shell `id` in `projectId`; null when they have no such shell open. Only its person drops
    * a shell. */
   dropShell(input: { projectId: string; principalId: string; id: string }): SecretShell | null {
-    const given = [input.id, input.projectId, input.principalId, Date.now()] as const;
-    const row = this.ctx.storage.sql.exec<ShellRow>('DELETE FROM secret_unlocks WHERE id = ? AND project_id = ? AND principal_id = ? AND expires_at > ? RETURNING *', ...given).toArray()[0];
+    // Its row stays for a while, without a login's values: a command that ran with it learns that it ended (`endedShells`).
+    const now = Date.now(), given = [now, input.id, input.projectId, input.principalId, now] as const;
+    const row = this.ctx.storage.sql.exec<ShellRow>('UPDATE secret_unlocks SET expires_at = ? WHERE id = ? AND project_id = ? AND principal_id = ? AND expires_at > ? RETURNING *', ...given).toArray()[0];
     if (row) return shellOf(row);
-    const login = this.ctx.storage.sql.exec<LoginRow>('DELETE FROM script_unlocks WHERE id = ? AND project_id = ? AND principal_id = ? AND expires_at > ? RETURNING *', ...given).toArray()[0];
+    const login = this.ctx.storage.sql.exec<LoginRow>("UPDATE script_unlocks SET expires_at = ?, sealed_values = '' WHERE id = ? AND project_id = ? AND principal_id = ? AND expires_at > ? RETURNING *", ...given).toArray()[0];
     return login ? loginOf(login) : null;
+  }
+
+  /** Of `principalId`'s unlocks `ids` in `projectId`: those open now (`live`), and those that ended by time or by their End
+   * now, each with when and the script that unlocked a login (null: a passkey did). One they unlocked again before its end,
+   * or that ended with their leaving, is in neither. */
+  endedShells(input: { projectId: string; principalId: string; ids: readonly string[] }): { live: string[]; ended: { id: string; name: string; endedAt: string; script: string | null }[] } {
+    const ids = JSON.stringify(input.ids), now = Date.now();
+    const rows = this.ctx.storage.sql.exec<{ id: string; name: string; script: string | null; expires_at: number }>(`
+      SELECT id, secret_name AS name, NULL AS script, expires_at FROM secret_unlocks WHERE project_id = ?1 AND principal_id = ?2 AND id IN (SELECT value FROM json_each(?3))
+      UNION ALL SELECT id, name, script, expires_at FROM script_unlocks WHERE project_id = ?1 AND principal_id = ?2 AND id IN (SELECT value FROM json_each(?3)) ORDER BY expires_at
+    `, input.projectId, input.principalId, ids).toArray();
+    return {
+      live: rows.filter((row) => row.expires_at > now).map((row) => row.id),
+      ended: rows.filter((row) => row.expires_at <= now).map((row) => ({ id: row.id, name: row.name, endedAt: new Date(row.expires_at).toISOString(), script: row.script })),
+    };
   }
 
   /** Ends every shell `principalId` has open in `projectId` (null: in any project), as when they leave it. Answers the
@@ -1232,7 +1250,7 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
       if (!input.signedIn && !this.scripts.answeredIn(run.runId, principalId)) throw new Error(`${name} isn’t unlocked: ${user.name} answered nothing in this run, and only their own answer unlocks it`);
       const now = Date.now(), ends = Math.min(Date.parse(input.expiresAt), now + SHELL_MAX_MINUTES * 60_000);
       if (ends <= now) throw new Error(`${name} has ended already`);
-      this.ctx.storage.sql.exec('DELETE FROM script_unlocks WHERE expires_at <= ? OR (project_id = ? AND principal_id = ? AND name = ?)', now, projectId, principalId, name);
+      this.ctx.storage.sql.exec('DELETE FROM script_unlocks WHERE expires_at <= ? OR (project_id = ? AND principal_id = ? AND name = ? AND expires_at > ?)', now - ENDED_KEPT_MS, projectId, principalId, name, now);
       if (this.liveShells(projectId, principalId).length >= RUNTIME_DISPATCH_SHELLS_MAX) throw new Error(`You can keep ${RUNTIME_DISPATCH_SHELLS_MAX} secrets unlocked in a project: end one first`);
       this.ctx.storage.sql.exec('INSERT INTO script_unlocks(id, project_id, principal_id, name, script_id, script, n, sealed_values, opened_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         id, projectId, principalId, name, run.scriptId, version.name, version.n, sealed, now, ends);

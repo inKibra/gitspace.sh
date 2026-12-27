@@ -75,7 +75,7 @@ export function environmentCloudProcedures(env: Env, userId: string, deviceId: s
       const person = people.find((candidate) => candidate.principalId === shell.principalId);
       return [{
         id: shell.id, principalId: shell.principalId, person: person?.displayName ?? person?.email ?? shell.principalId, name: shell.name, scope: shell.scope, openedAt: shell.openedAt, expiresAt: shell.expiresAt,
-        notHere, off: notHere === null && off?.principalId === shell.principalId ? off.said : null,
+        script: shell.script ?? null, notHere, off: notHere === null && off?.principalId === shell.principalId ? off.said : null,
       }];
     });
   };

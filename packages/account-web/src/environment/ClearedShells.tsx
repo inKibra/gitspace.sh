@@ -39,55 +39,63 @@ async function post(request: SecretShellRequest, proof: string | null = null): P
 
 /**
  * What is unlocked in the workspace (TEAMS-DESIGN §12): each secret, whose unlock it is, until when (with what is left
- * in its last hour), and why it is not here or off in the turn running now, with End now on the viewer's own; and, for
- * the secrets whose rule lets the viewer unlock them (`offers`), a dialog that does with their passkey.
+ * in its last hour), and why it is not here or off in the turn running now, with Renew and End now on the viewer's own;
+ * and, for the secrets whose rule lets the viewer unlock them (`offers`), a dialog that does with their passkey. A login
+ * is renewed by the script that unlocked it, which the viewer's agent runs when asked (`onAskAgent`): it asks the viewer.
  */
-export function ClearedShells({ projectId, workspaceId, viewerId, shells, offers, onChanged }: {
-  projectId: string; workspaceId: string; viewerId: string | null; shells: readonly OpenSecretShell[]; offers: readonly SecretShellOffer[]; onChanged(): void;
+export function ClearedShells({ projectId, workspaceId, viewerId, shells, offers, onAskAgent, onChanged }: {
+  projectId: string; workspaceId: string; viewerId: string | null; shells: readonly OpenSecretShell[]; offers: readonly SecretShellOffer[]; onAskAgent?: (text: string) => Promise<void>; onChanged(): void;
 }) {
-  const [opening, setOpening] = useState(false);
-  const [dropping, setDropping] = useState<string | null>(null);
+  const [opening, setOpening] = useState<{ offers: readonly SecretShellOffer[]; renew: string | null } | null>(null);
+  const [changing, setChanging] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const now = useNow(15_000, shells.length > 0);
   if (shells.length === 0 && offers.length === 0) return null;
   const open = shells.filter(shell => Date.parse(shell.expiresAt) > now);
   const left = offers.filter(offer => !open.some(shell => shell.principalId === viewerId && shell.name === offer.name));
-  const drop = (id: string) => {
-    setDropping(id);
+  const change = (id: string, done: Promise<void>, failure: string) => {
+    setChanging(id);
     setError(null);
-    void post({ op: 'drop', projectId, workspaceId, id }).then(onChanged, (cause: unknown) => setError(stepUpErrorMessage(cause, 'GitSpace could not end it.'))).finally(() => setDropping(null));
+    void done.catch((cause: unknown) => setError(stepUpErrorMessage(cause, failure))).finally(() => setChanging(null));
   };
   return <section aria-label="Unlocked secrets" className="flex flex-col gap-2">
     <div className="flex min-h-10 items-center justify-between gap-2">
       <h3 className="text-caption font-medium text-muted-foreground">Unlocked secrets</h3>
-      {left.length ? <Button variant="ghost" size="compact" leadingIcon={FingerprintIcon} onClick={() => setOpening(true)}>Unlock…</Button> : null}
+      {left.length ? <Button variant="ghost" size="compact" leadingIcon={FingerprintIcon} onClick={() => setOpening({ offers: left, renew: null })}>Unlock…</Button> : null}
     </div>
     <p className="text-caption text-muted-foreground">Commands in your turns get what you unlock, in every workspace of this project you hold. GitSpace blacks it out of their output, but whatever runs in your turns can use it and copy it.</p>
     {open.length ? <CardGroup border="outlined" separated proximityHover={false}>
       {open.map((shell, index) => {
         const mine = shell.principalId === viewerId, ends = new Date(shell.expiresAt), remaining = Math.ceil((ends.getTime() - now) / 60_000);
+        const offer = offers.find(entry => entry.name === shell.name && entry.scope === shell.scope), { script } = shell;
+        const renew = script !== null && onAskAgent ? () => change(`renew:${shell.id}`, onAskAgent(`Run the approved script ${script} to renew ${shell.name}.`), 'GitSpace could not ask the agent.')
+          : offer ? () => setOpening({ offers: [offer], renew: shell.name }) : null;
         return <Card size="compact" index={index} key={shell.id} aria-label={`Unlocked ${shell.name}`}>
           <CardHeader className="py-2.5"><CardTitle><span className="flex min-h-8 items-center gap-2">
             <FingerprintIcon size={16} strokeWidth={1.5} className="shrink-0 text-muted-foreground" />
             <code className="min-w-0 break-all font-mono text-body">{shell.name}</code>
-            {mine ? <Button variant="ghost" size="compact" className="ml-auto shrink-0 whitespace-nowrap" disabled={dropping !== null} loading={dropping === shell.id} onClick={() => drop(shell.id)}>End now</Button> : null}
+            {mine ? <span className="ml-auto flex shrink-0">
+              {renew ? <Button variant="ghost" size="compact" aria-label={`Renew ${shell.name}`} disabled={changing !== null} loading={changing === `renew:${shell.id}`} onClick={renew}>Renew</Button> : null}
+              <Button variant="ghost" size="compact" className="whitespace-nowrap" disabled={changing !== null} loading={changing === shell.id} onClick={() => change(shell.id, post({ op: 'drop', projectId, workspaceId, id: shell.id }).then(onChanged), 'GitSpace could not end it.')}>End now</Button>
+            </span> : null}
           </span></CardTitle>
             <CardDescription className="flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-muted-foreground">
               <Badge className="shrink-0" size="compact" color={shell.notHere !== null || shell.off !== null ? 'gray' : remaining <= SOON_MINUTES ? 'amber' : 'green'}><time dateTime={shell.expiresAt}>until {ends.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</time>{remaining < 60 ? ` · ${lengthText(remaining)} left` : null}</Badge>
               <span>{mine ? 'Yours' : shell.person}{` · ${shell.scope === 'personal' ? 'own value' : shell.scope === 'script' ? 'login from a script' : `${shell.scope} secret`} · only ${mine ? 'your' : 'their'} turns`}</span></CardDescription>
-            {shell.notHere !== null ? <p className="text-caption text-amber-800 dark:text-amber-200">Not here: {shell.notHere}.</p> : null}
-            {shell.off !== null ? <p className="text-caption text-amber-800 dark:text-amber-200">Off in the turn running now: {shell.off}. {mine ? 'Your' : 'Their'} next message has it again.</p> : null}</CardHeader>
+            {shell.notHere !== null ? <p className="text-caption text-warning">Not here: {shell.notHere}.</p> : null}
+            {shell.off !== null ? <p className="text-caption text-warning">Off in the turn running now: {shell.off}. {mine ? 'Your' : 'Their'} next message has it again.</p> : null}</CardHeader>
         </Card>;
       })}
     </CardGroup> : <p className="text-caption text-muted-foreground">Nothing is unlocked here.</p>}
     {error ? <p role="alert" className="text-caption text-destructive">{error}</p> : null}
-    {opening ? <OpenShellDialog projectId={projectId} workspaceId={workspaceId} offers={left} onClose={() => setOpening(false)} onOpened={() => { setOpening(false); onChanged(); }} /> : null}
+    {opening ? <OpenShellDialog projectId={projectId} workspaceId={workspaceId} offers={opening.offers} renew={opening.renew} onClose={() => setOpening(null)} onOpened={() => { setOpening(null); onChanged(); }} /> : null}
   </section>;
 }
 
 /** Choose the secrets and for how long, then confirm with a passkey: the step-up names exactly those
- * (`secretShellStepUp`). The times stay within the shortest rule among the chosen secrets. */
-export function OpenShellDialog({ projectId, workspaceId, offers, onClose, onOpened }: { projectId: string; workspaceId: string; offers: readonly SecretShellOffer[]; onClose(): void; onOpened(): void }) {
+ * (`secretShellStepUp`). The times stay within the shortest rule among the chosen secrets. `renew`: the one it is for is
+ * unlocked already, and the new time takes the place of what is left. */
+export function OpenShellDialog({ projectId, workspaceId, offers, renew = null, onClose, onOpened }: { projectId: string; workspaceId: string; offers: readonly SecretShellOffer[]; renew?: string | null; onClose(): void; onOpened(): void }) {
   const [chosen, setChosen] = useState<readonly string[]>(offers.length === 1 ? offers.map(offer => offer.name) : []);
   const [picked, setPicked] = useState<number | null>(null);
   const [confirming, setConfirming] = useState<StepUpAction | null>(null);
@@ -99,7 +107,7 @@ export function OpenShellDialog({ projectId, workspaceId, offers, onClose, onOpe
   return <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
     <DialogContent size="sm">
       <DialogHeader>
-        <DialogTitle>Unlock secrets</DialogTitle>
+        <DialogTitle>{renew ? `Renew ${renew}` : 'Unlock secrets'}</DialogTitle>
         <DialogDescription>Commands in your turns get them in their environment, in every workspace of this project you hold. Somebody else’s words in a turn switch them off until your next message.</DialogDescription>
       </DialogHeader>
       {confirming ? <>

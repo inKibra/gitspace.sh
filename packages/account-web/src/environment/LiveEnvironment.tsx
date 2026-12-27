@@ -169,7 +169,7 @@ export function LiveEnvironment({ projectId, projectName, workspaceName, spaceId
       busy={busy}
       machinesFooter={heldBack.length ? <p role="alert" className="text-caption text-warning">Uncommitted Git LFS changes are held back on their machine. Commit them before detaching.</p> : null}
       serviceTokens={tokenServices.map(service => <ServiceTokens key={service} spaceId={spaceId} service={service} />)}
-      clearedShells={<ClearedShells projectId={projectId} workspaceId={spaceId} viewerId={viewer?.principalId ?? null} shells={remote.shells} offers={remote.shellOffers} onChanged={() => void query.refetch()} />}
+      clearedShells={<ClearedShells projectId={projectId} workspaceId={spaceId} viewerId={viewer?.principalId ?? null} shells={remote.shells} offers={remote.shellOffers} onAskAgent={onAskAgent} onChanged={() => void query.refetch()} />}
       onProfileChange={profile => mutate(async () => { const result = await rpcClient.environment.setProfile({ spaceId, profile }); if (result.status === 'error') throw result.error; })}
       onConfigure={onAskAgent ? () => mutate(() => onAskAgent(CONFIGURE_ENVIRONMENT_PROMPT)) : undefined}
       onAttach={id => mutate(async () => { const result = await rpcClient.runtime.attachment.cache.request({ ...identity, machineId: RuntimeMachineIdSchema.parse(id) }); if (result.status === 'error') throw result.error; })}

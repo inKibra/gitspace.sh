@@ -70,6 +70,30 @@ export function offTold(storage: DurableObjectStorage, turnId: string): void {
   storage.sql.exec('UPDATE turn_words SET told=1 WHERE turn_id=?', turnId);
 }
 
+/** A command of turn `turnId` was sent with unlocks `ids`. */
+export function sentWith(storage: DurableObjectStorage, turnId: string, ids: readonly string[]): void {
+  for (const id of ids) storage.sql.exec('INSERT OR IGNORE INTO turn_unlocks(turn_id, unlock_id) VALUES (?, ?)', turnId, id);
+}
+
+/** What the agent reads after a command that is done, sent with unlocks `sent`: which of those its turn's commands were
+ * sent with have ended, once each, and how they come back. Null when none did, and once somebody else spoke in the turn,
+ * which has none any more (`commandShells`). */
+export async function unlocksEnded(env: Env, storage: DurableObjectStorage, place: Place, actor: ActingPerson, sent: readonly string[]): Promise<string | null> {
+  const { turnId, principalId } = actor;
+  if (actor.system || turnId === null || otherAuthors(storage, turnId).length > 0) return null;
+  const ids = storage.sql.exec<{ unlock_id: string }>('SELECT unlock_id FROM turn_unlocks WHERE turn_id=?', turnId).toArray().map(row => row.unlock_id);
+  if (ids.length === 0) return null;
+  const { live, ended } = await accountObject(env.PROJECT_SECRETS, env.ACCOUNT_ID).endedShells({ projectId: place.projectId, principalId, ids });
+  for (const id of ids) if (!live.includes(id)) storage.sql.exec('DELETE FROM turn_unlocks WHERE turn_id=? AND unlock_id=?', turnId, id);
+  if (ended.length === 0) return null;
+  const name = await personName(env, principalId);
+  return ended.map(({ id, name: what, endedAt, script }) => {
+    const at = `${endedAt.slice(11, 16)} UTC`;
+    const how = sent.includes(id) ? `[${what} ended at ${at} while this ran. It may be half done: check before you repeat it.` : `[${what} ended at ${at}, so this ran without it.`;
+    return `${how} ${script === null ? `Only ${name} can unlock it again, in this workspace’s Environment tab.` : `The approved script ${script} unlocks it again.`}]`;
+  }).join('\n');
+}
+
 /** Whose turn `conversationId` is in, and who else spoke in it first, for the Environment panel; null when nobody did. */
 export async function turnOff(env: Env, storage: DurableObjectStorage, conversationId: string): Promise<{ principalId: string; said: string } | null> {
   const actor = await actingFor(storage, conversationId);

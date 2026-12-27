@@ -461,7 +461,13 @@ describe('script prompts', () => {
         expect(await unlocking('OTP', answer, { name: 'CLOUDFLARE' })).toBe('aws-login v1 doesn’t say it unlocks CLOUDFLARE');
         expect(await unlocking('OTP', answer, { expiresAt: '2026-01-01T00:00:00.000Z' })).toBe('AWS has ended already');
         expect(await unlocking('OTP', answer, { machineOwner: theo.principalId })).toBe(`AWS would be ${maya.principalId}’s own, so it isn’t unlocked from ${theo.principalId}’s computer`);
-        // She ends it herself, or leaves the project, or the script is stopped.
+        // She ends it herself: its values go at once, and a command that had it can still learn how it comes back.
+        const [own] = await reach(maya);
+        expect(await secrets().dropShell({ projectId: place.projectId, principalId: maya.principalId, id: own?.id ?? '' })).toMatchObject({ name: 'AWS', scope: 'script', script: 'aws-login' });
+        expect(await runInDurableObject(secrets(), (_library, state) => state.storage.sql.exec('SELECT sealed_values FROM script_unlocks WHERE id = ?', own?.id ?? '').one())).toEqual({ sealed_values: '' });
+        expect(await secrets().endedShells({ projectId: place.projectId, principalId: maya.principalId, ids: [own?.id ?? ''] })).toEqual({ live: [], ended: [{ id: own?.id, name: 'AWS', endedAt: expect.any(String), script: 'aws-login' }] });
+        expect(await unlocking('OTP', answer)).toContain('unlocked for ');
+        // It ends when she leaves the project too, or the script is stopped.
         const [last] = await reach(maya);
         const revoke = { scriptId, scope: 'project', projectId: place.projectId, reason: 'Not needed' }, stepUp = procedureStepUp('scripts.revoke', revoke);
         await call(owner, 'scripts.revoke', revoke, stepUp === null ? null : await recoveryProof(owner, stepUp.action));
