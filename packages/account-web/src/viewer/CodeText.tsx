@@ -1,11 +1,9 @@
 // A file's text, or its changes, with colours and line numbers. In a file that takes comments, a click marks a line and a
 // drag some lines, and their comments stand under the last of them.
-import type { ReviewThreadView } from '@gitspace/protocol';
 import { useContext, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
 import { CommentLayer, type CommentNote } from '../comments/context.js';
 import { patchLines } from '../guide/exhibit-segments.js';
 import { PierreViewer, repositoryPatch } from '../inspector/FilesSurface.js';
-import type { ThreadIdentities } from '../inspector/inspector-shared.js';
 import { MarkButton, MarksContext } from './marks.js';
 import type { Side } from './standing.js';
 
@@ -29,15 +27,8 @@ export function CodeText({ name, text }: { name: string; text: string }) {
   return <PatchText name={name} patch={patch} />;
 }
 
-/** `blobs`: a repository file's on each side. `threads`: the older review threads on it. */
-export function PatchText({ name, patch, blobs = NO_BLOBS, ...older }: {
-  name: string;
-  patch: string;
-  blobs?: Partial<Record<Side, string | null>>;
-  identities?: ThreadIdentities;
-  threads?: readonly ReviewThreadView[];
-  onSelectThread?(thread: ReviewThreadView): void;
-}) {
+/** `blobs`: a repository file's on each side. */
+export function PatchText({ name, patch, blobs = NO_BLOBS }: { name: string; patch: string; blobs?: Partial<Record<Side, string | null>> }) {
   const marks = useContext(MarksContext);
   const author = useContext(CommentLayer)?.author ?? 'You';
   const box = useRef<HTMLDivElement>(null);
@@ -83,7 +74,7 @@ export function PatchText({ name, patch, blobs = NO_BLOBS, ...older }: {
       }
       stop();
     } : undefined}>
-    <PierreViewer path={name} patch={patch} {...older} onDrawn={reach} selected={drawing ?? draft ?? (marks?.shown ? lookedAt : null)}
+    <PierreViewer path={name} patch={patch} onDrawn={reach} selected={drawing ?? draft ?? (marks?.shown ? lookedAt : null)}
       notes={[...under.values()].map(({ side, line, notes }) => ({ side, line, node: <span data-lines-end={line} data-side={side} className="flex gap-1 px-2 py-1">{notes.map((note) =>
         <MarkButton key={note.id} note={note} author={author} active={note.id === active} onActive={(id) => marks?.onActive(id)} />)}</span> }))} />
   </div>;

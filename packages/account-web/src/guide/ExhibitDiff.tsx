@@ -2,9 +2,9 @@
 // nears the reader. An exhibit with ranges shows only their lines, each range's note above them; the whole file is a
 // click away. At a glance (the walkthrough), an exhibit without ranges shows its first GLANCE_LINES lines of changes.
 // Compared with an earlier revision, a changed section's exhibit also shows its code since that revision's head. In the
-// workspace, selecting line numbers comments on those lines (a `lines` anchor on the exhibit); review threads written
-// before comments replaced them show on their lines, read-only. A shared guide's diffs are read-only.
-import type { ChangeGuideSection, RepositoryDiffView, ReviewThreadView } from '@gitspace/protocol';
+// workspace, selecting line numbers comments on those lines (a `lines` anchor on the exhibit). A shared guide's diffs
+// are read-only.
+import type { ChangeGuideSection, RepositoryDiffView } from '@gitspace/protocol';
 import { Badge, Button, ThinkingIndicator, Tooltip, badgeColors, useShape } from '@gitspace/ui';
 import { FileCode02 } from '@untitledui/icons';
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
@@ -21,12 +21,9 @@ const LARGE_DIFF_BYTES = 60_000;
  * and note at a 900px-high window. */
 const GLANCE_LINES = 16;
 
-/** A workspace reviewer's actions on a guide's exhibits: opening a file, and the older review threads, read-only. A
- * shared guide's reader has none. */
+/** What a workspace reviewer does with a guide's exhibits: open a file. A shared guide's reader has none of it. */
 export interface GuideReview {
-  threads: readonly ReviewThreadView[];
   onOpenFile(path: string): void;
-  onSelectThread(thread: ReviewThreadView): void;
 }
 
 /** The element the guide scrolls in; diffs start loading 1200px before they reach it. Null: the page itself. */
@@ -35,8 +32,8 @@ export const GuideScrollRoot = createContext<{ current: HTMLElement | null }>({ 
 type Exhibit = ChangeGuideSection['exhibits'][number];
 
 /** A diff; `onSelectLines` comments on the lines selected, absent where they take no comments. */
-function Diff({ path, diff, patch, threads, review, onSelectLines }: { path: string; diff: RepositoryDiffView; patch: string; threads: readonly ReviewThreadView[]; review: GuideReview | null; onSelectLines: ((selection: ThreadSelection) => void) | null }) {
-  return <PierreViewer path={path} identities={diffIdentities(diff, path)} patch={patch} threads={threads} onSelectThread={(thread) => review?.onSelectThread(thread)} onSelectRange={onSelectLines ?? undefined} />;
+function Diff({ path, diff, patch, onSelectLines }: { path: string; diff: RepositoryDiffView; patch: string; onSelectLines: ((selection: ThreadSelection) => void) | null }) {
+  return <PierreViewer path={path} identities={diffIdentities(diff, path)} patch={patch} onSelectRange={onSelectLines ?? undefined} />;
 }
 
 /** The file's changed lines a narrowed diff leaves out, and the button that shows the whole file. */
@@ -46,31 +43,29 @@ function OtherChanges({ count, onWhole }: { count: number; onWhole(): void }) {
   </button>;
 }
 
-function Body({ exhibit, diff, whole, glance, review, onSelectLines, onWhole }: { exhibit: Exhibit; diff: RepositoryDiffView; whole: boolean; glance: boolean; review: GuideReview | null; onSelectLines: ((selection: ThreadSelection) => void) | null; onWhole(): void }) {
+function Body({ exhibit, diff, whole, glance, onSelectLines, onWhole }: { exhibit: Exhibit; diff: RepositoryDiffView; whole: boolean; glance: boolean; onSelectLines: ((selection: ThreadSelection) => void) | null; onWhole(): void }) {
   const [gateOpen, setGateOpen] = useState(false);
   const ranges = exhibit.ranges ?? [];
   const narrowed = useMemo(() => ranges.length ? narrowExhibit(diff.patch, ranges) : null, [diff.patch, ranges]);
   const glanced = useMemo(() => glance && !ranges.length ? firstChanges(diff.patch, GLANCE_LINES) : null, [glance, diff.patch, ranges.length]);
-  const threads = review?.threads ?? [];
   if (glanced && !whole) {
     return <div data-glance-lines="" className="flex flex-col">
-      <Diff path={exhibit.path} diff={diff} patch={glanced.patch} threads={threads} review={review} onSelectLines={onSelectLines} />
+      <Diff path={exhibit.path} diff={diff} patch={glanced.patch} onSelectLines={onSelectLines} />
       {glanced.otherChanges ? <OtherChanges count={glanced.otherChanges} onWhole={onWhole} /> : null}
     </div>;
   }
   if (!narrowed || whole) {
     const bytes = new TextEncoder().encode(diff.patch).byteLength;
     if (bytes > LARGE_DIFF_BYTES && !gateOpen) return <Placeholder><Button variant="secondary" size="compact" type="button" onClick={() => setGateOpen(true)}>Large diff · {(bytes / 1024).toFixed(0)} KB · Click to render</Button></Placeholder>;
-    return <Diff path={exhibit.path} diff={diff} patch={diff.patch} threads={threads} review={review} onSelectLines={onSelectLines} />;
+    return <Diff path={exhibit.path} diff={diff} patch={diff.patch} onSelectLines={onSelectLines} />;
   }
   return <>
-    {narrowed.segments.map(({ range, patch, lines }) => <div key={`${range.start}-${range.end}`} className="flex flex-col border-b border-border last:border-b-0">
+    {narrowed.segments.map(({ range, patch }) => <div key={`${range.start}-${range.end}`} className="flex flex-col border-b border-border last:border-b-0">
       {range.note ? <div data-range-note={`${range.start}-${range.end}`} className="flex items-start gap-1.5 bg-background px-3 pb-1.5 pt-3 text-body">
         <span className="mt-1.5"><Source by="agent" what="this range and its note" /></span>
         <div className="min-w-0 flex-1"><GitSpaceMarkdown>{range.note}</GitSpaceMarkdown></div>
       </div> : null}
-      {patch ? <div data-range-lines={`${range.start}-${range.end}`} className="flex flex-col"><Diff path={exhibit.path} diff={diff} patch={patch}
-        threads={threads.filter((thread) => thread.anchor.kind === 'line' && thread.anchor.path === exhibit.path && lines[thread.anchor.side].has(thread.anchor.startLine))} review={review} onSelectLines={onSelectLines} /></div>
+      {patch ? <div data-range-lines={`${range.start}-${range.end}`} className="flex flex-col"><Diff path={exhibit.path} diff={diff} patch={patch} onSelectLines={onSelectLines} /></div>
         : <p className="px-3 py-2 text-caption text-muted-foreground">Lines {range.start}–{range.end} are not changed in this diff.</p>}
     </div>)}
     {narrowed.otherChanges ? <OtherChanges count={narrowed.otherChanges} onWhole={onWhole} /> : null}
@@ -136,7 +131,7 @@ export function ExhibitDiff({ exhibit, entity = null, onLoadDiff, review, since,
       : !requested ? <Placeholder>The diff loads as it nears the reading position.</Placeholder>
         : error ? <Placeholder><span className="text-destructive">{error}</span></Placeholder>
           : !diff ? <div className="flex min-h-28 items-center justify-center"><ThinkingIndicator aria-label="Loading diff…" /></div>
-            : <Body exhibit={exhibit} diff={diff} whole={whole || fromSince} glance={glance} review={fromSince ? null : review} onWhole={() => setWhole(true)}
+            : <Body exhibit={exhibit} diff={diff} whole={whole || fromSince} glance={glance} onWhole={() => setWhole(true)}
               onSelectLines={entity !== null && scope?.editable && scope.document && !fromSince ? setSelected : null} />}
     {selected && diff && entity !== null && hostRef.current ? <TargetCommentEditor around={hostRef.current} onClose={() => setSelected(null)}
       label={`${exhibit.path} · ${selected.startLine === selected.endLine ? `line ${selected.startLine}` : `lines ${selected.startLine}–${selected.endLine}`}`}

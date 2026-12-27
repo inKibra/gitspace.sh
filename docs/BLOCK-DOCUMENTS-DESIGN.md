@@ -97,8 +97,9 @@ the messages drops the comments with them).
    agent changes the anchored block the thread shows **outdated** next to the change; otherwise it stays with its
    replies, and older threads fold to one line.
 
-Review threads (`inspector_review_*`, `space_review`) are retired: existing threads stay readable, read-only, on their
-old anchors; new comments use this layer.
+Review threads (`inspector_review_*`, `space_review`) are retired: new comments use this layer. Files lists the older
+ones never settled, whatever they were on, and a file shows its own beside its comments, to read only
+(`inspector/OlderComments.tsx`).
 
 **Notes are comments by people who don't hold the workspace** (docs/TEAMS-DESIGN.md §6). They use the same anchors
 (a `turn`, a `drive` or a `repo` document) and the same gestures, labelled "+ Note" on the rows of the comment window, and show in

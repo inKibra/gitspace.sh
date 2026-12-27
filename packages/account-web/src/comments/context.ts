@@ -16,6 +16,8 @@ export interface CommentNote {
   replies: readonly { row: string; text: string | null }[];
   /** The name of who wrote it; absent for a note, and for a comment made before comments kept it. */
   by?: string;
+  /** When it was written, for one from before comments went with messages (inspector/OlderComments.tsx): only read. */
+  written?: string;
 }
 
 /** The part of a document a comment trigger or a selection is in: a chat message or tool call (`row`, its row id, in a

@@ -67,6 +67,7 @@ export interface Marks {
 export const MarksContext = createContext<Marks | null>(null);
 
 const NO_CALLOUTS: readonly NumberedCallout[] = [];
+const NO_NOTES: readonly CommentNote[] = [];
 
 /** What a file's comments need: its version shown, the comment a link opened it for, how a picture's cut-out is kept
  * (answers with its address), and how to open another version of it, a drive file's by its hash and a repository file's
@@ -80,10 +81,12 @@ export interface Marking {
   callouts?: readonly NumberedCallout[] | undefined;
   saveCutout: ((picture: Blob) => Promise<string>) | null;
   onShowVersion: ((hash: string) => void) | null;
+  /** Those from before comments went with messages, shown with the file's. */
+  older?: readonly CommentNote[];
 }
 
 /** The comments on a file; null where it takes none. */
-export function useMarks({ file, focus, commenting = null, callouts = NO_CALLOUTS, saveCutout, onShowVersion }: Marking): Marks | null {
+export function useMarks({ file, focus, commenting = null, callouts = NO_CALLOUTS, saveCutout, onShowVersion, older = NO_NOTES }: Marking): Marks | null {
   const layer = useContext(CommentLayer);
   const onScreen = usePaneActive();
   const repository = file && 'commit' in file ? file : null;
@@ -119,7 +122,7 @@ export function useMarks({ file, focus, commenting = null, callouts = NO_CALLOUT
     setChosen(null);
     setShown(true);
   }, [focus?.serial]);
-  const placed = useMemo(() => placedNotes(layer, kind, path), [layer?.notes, layer?.mode, kind, path]);
+  const placed = useMemo(() => [...placedNotes(layer, kind, path), ...older], [layer?.notes, layer?.mode, kind, path, older]);
   const standing = useStanding(repository, placed);
   const onVersion = useMemo(() => placed.filter(({ anchor: { document } }) => document.kind === 'drive' && document.hash === hash), [placed, hash]);
   const here = repository ? standing.here : onVersion;

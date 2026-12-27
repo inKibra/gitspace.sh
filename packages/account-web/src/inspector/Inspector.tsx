@@ -2,7 +2,7 @@ import type { ExecutionBlock } from '@gitspace/blocks';
 import type { RuntimeSideAgentBlock } from '../runtime-shell-adapter.js';
 import { scriptApprovalUrl } from '../routes.js';
 import { Badge, Button, TabsSubtle, TabsSubtleItem, TabsSubtlePanel, Tooltip, ThinkingIndicator } from '@gitspace/ui';
-import { browserCaptureFolder, type EvidenceReference, type InspectorOverview, type JournalEntryView, type RepositoryDiffView, type RepositoryFileView, type RepositoryMode, type RepositoryTreeEntry, type ReviewThreadView, type SessionUsageReport, type ServiceView } from '@gitspace/protocol';
+import { browserCaptureFolder, type EvidenceReference, type InspectorOverview, type JournalEntryView, type RepositoryDiffView, type RepositoryFileView, type RepositoryMode, type RepositoryTreeEntry, type ReviewAnchor, type ReviewThreadView, type SessionUsageReport, type ServiceView } from '@gitspace/protocol';
 import type { GitLfsHeldBack } from '@gitspace/protocol-workspace';
 import { AlertCircle, Archive, ArrowLeft, Columns03, Globe01, Tool02, XClose } from '@untitledui/icons';
 import { lazy, Suspense, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -35,7 +35,7 @@ import { GoalSurface, WorkflowDocument, RubricDocument } from './GoalSurface.js'
 import type { GoalAutomations } from '../goal/useWorkspaceAutomations.js';
 import type { SessionControlView } from '@gitspace/protocol-runtime/session-controls';
 import { FilesSurface } from './FilesSurface.js';
-import { ThreadPanel } from './ReviewThreads.js';
+import { OlderComments } from './OlderComments.js';
 import { SubagentsSurface } from './SubagentsSurface.js';
 import { ServicesSurface } from './ServicesSurface.js';
 import { ChangeGuideSurface } from './ChangeGuideSurface.js';
@@ -85,7 +85,7 @@ export interface InspectorProps {
   repositoryFile: RepositoryFileView | null;
   repositoryDiff: RepositoryDiffView | null;
   journalEntries: readonly JournalEntryView[];
-  /** Review threads written before comments replaced them: read-only on their old anchors. */
+  /** Comments from before comments went with messages, on whatever they were written. */
   threads: readonly ReviewThreadView[];
   services: readonly ServiceView[];
   runtimeServices?: ReactNode;
@@ -240,9 +240,8 @@ export function Inspector(props: InspectorProps) {
   const [sourceById, setSourceById] = useState<Record<string, boolean>>({});
   const [pageWidth, setPageWidth] = useState<PageWidth>(() => window.innerWidth < PHONE_WIDTH ? 'phone' : 'computer');
   const [changedOnly, setChangedOnly] = useState(false);
-  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
-  const activeThread = props.threads.find((thread) => thread.id === activeThreadId) ?? null;
-  const setActiveThread = (thread: ReviewThreadView | null): void => setActiveThreadId(thread?.id ?? null);
+  /** The list of comments from before comments went with messages, and the one some evidence names. */
+  const [older, setOlder] = useState<{ open: boolean; named: string | null }>({ open: false, named: null });
   const [artifactContent, setArtifactContent] = useState<Record<string, InspectorArtifactContent>>({});
   const [artifactLoad, setArtifactLoad] = useState<Record<string, 'loading' | 'loaded' | 'error'>>({});
   const [artifactErrors, setArtifactErrors] = useState<Record<string, string>>({});
@@ -345,8 +344,7 @@ export function Inspector(props: InspectorProps) {
     }
   };
   useEffect(() => { if (activeArtifact) void loadArtifact(activeArtifact); }, [props.overview.spaceId, activeArtifact ? artifactId(activeArtifact) : null]);
-  const closeThread = (): void => setActiveThread(null);
-  const selectSurface = (next: InspectorPermanentView): void => { setView(next); setGuideFocus(null); closeThread(); };
+  const selectSurface = (next: InspectorPermanentView): void => { setView(next); setGuideFocus(null); };
   /** Reads the repository file a document shows, as it is now or what changed. */
   const requestFile = (path: string, mode: RepositoryMode): void => { if (mode === 'current') props.onRequestRepositoryFile(path, mode); else props.onRequestRepositoryDiff(path, mode); };
   /** The document shown was asked for to be commented on: a new number each time. */
@@ -358,14 +356,12 @@ export function Inspector(props: InspectorProps) {
   const openDocument = (document: InspectorOpenDocument, run?: readonly InspectorOpenDocument[]): void => {
     setOpenFiles((current) => openInStrip(current, document, run));
     setView((current) => { const tab = DOCUMENT_TABS[current]; return tab && sharesStrip(document, tab) ? current : homeOf(document); });
-    closeThread();
     setCommenting(null);
   };
   /** Shows another of the open documents. Only the last repository file read is held, so one shown again is read again. */
   const moveTo = (next: OpenFiles): void => {
     const shown = next.active === openFiles.active ? null : next.items.find((document) => document.id === next.active);
     setOpenFiles(next);
-    closeThread();
     setCommenting(null);
     if (shown?.kind === 'file') requestFile(shown.target, fileModes[shown.id] ?? 'current');
   };
@@ -423,13 +419,19 @@ export function Inspector(props: InspectorProps) {
       setFileModes((current) => ({ ...current, [repositoryDocument(reference.path).id]: 'current' }));
       requestFile(reference.path, 'current');
     } else if (reference.kind === 'review-thread') {
-      const thread = props.threads.find((candidate) => candidate.id === reference.threadId);
-      if (thread) { setView('guide'); setActiveThread(thread); }
+      setView('files');
+      setOpenFiles((current) => ({ ...current, viewing: false }));
+      setOlder({ open: true, named: reference.threadId });
     }
+  };
+  /** Shows what a comment from before comments was on. */
+  const openOlder = (anchor: ReviewAnchor): void => {
+    if (anchor.kind === 'plan-step') selectSurface('goal');
+    else if (anchor.kind === 'artifact') openResource({ uri: anchor.url, hash: anchor.hash });
+    else if (anchor.kind !== 'workspace') openFile(anchor.path, anchor.kind === 'hunk' || (anchor.kind === 'line' && anchor.side === 'base') ? 'base' : 'current');
   };
   const openGuideSection = (sectionId: string): void => {
     setView('guide');
-    closeThread();
     setGuideFocus((current) => ({ id: sectionId, serial: (current?.serial ?? 0) + 1 }));
   };
   // The section of the entity asked for, found among the latest guide's sections (a section id may itself contain `:`).
@@ -471,7 +473,6 @@ export function Inspector(props: InspectorProps) {
     if (tab.id === 'agents' || !failure?.retained) return null;
     return { key: `inspector-refresh:${tab.id}:${failure.message}`, tone: 'warning', persistent: true, message: `${tab.label} refresh failed; showing the last accepted state. ${failure.message}`, action: { label: `Retry ${tab.label}`, onClick: failure.retry } };
   }));
-  const threadPanel = activeThread ? <ThreadPanel thread={activeThread} onClose={closeThread} /> : null;
   const runAt = openFiles.run.findIndex((document) => document.id === openFiles.active);
   const frame = {
     projectId: props.overview.projectId,
@@ -486,7 +487,7 @@ export function Inspector(props: InspectorProps) {
   const shownDocument = (document: InspectorOpenDocument): ReactNode => {
     switch (document.kind) {
       case 'live': return props.renderLive?.(document.view, frame) ?? null;
-      case 'file': return <RepositoryPane key={document.id} frame={frame} path={document.target} mode={activeMode} onMode={chooseMode} file={displayedFile} diff={displayedDiff} threads={props.threads} onSelectThread={setActiveThread}
+      case 'file': return <RepositoryPane key={document.id} frame={frame} path={document.target} mode={activeMode} onMode={chooseMode} file={displayedFile} diff={displayedDiff} threads={props.threads}
         marking={{
           commenting, focus: props.driveFocus?.anchor.document.kind === 'repo' && props.driveFocus.anchor.document.path === document.target ? props.driveFocus : null,
           onShowVersion: props.onRequestResource ? (commit) => openResource({ uri: repoUri(document.target, commit) }) : null,
@@ -517,7 +518,7 @@ export function Inspector(props: InspectorProps) {
       }
     }
   };
-  const documentPane = activeDocument ? <PartBoundary what="This file"><Suspense fallback={<span className="m-auto p-6"><ThinkingIndicator aria-label={`Loading ${activeDocument.label}…`} /></span>}>{shownDocument(activeDocument)}{threadPanel}</Suspense></PartBoundary> : null;
+  const documentPane = activeDocument ? <PartBoundary what="This file"><Suspense fallback={<span className="m-auto p-6"><ThinkingIndicator aria-label={`Loading ${activeDocument.label}…`} /></span>}>{shownDocument(activeDocument)}</Suspense></PartBoundary> : null;
   const viewTab = DOCUMENT_TABS[view];
   /** The document shown now: the active one, in a tab it belongs to. */
   const showing = viewTab !== undefined && activeDocument !== null && sharesStrip(activeDocument, viewTab) && (openFiles.viewing || (full && (viewTab === 'files' || viewTab === 'artifacts')));
@@ -535,7 +536,7 @@ export function Inspector(props: InspectorProps) {
       strip={items.length ? <OpenFilesStrip items={items} active={openFiles.active} onShow={showDocument} onClose={closeDocument} /> : null}
       browser={browser}
       document={view === id && own ? documentPane : null}
-      onBack={() => { setOpenFiles((current) => ({ ...current, viewing: false })); closeThread(); }}
+      onBack={() => setOpenFiles((current) => ({ ...current, viewing: false }))}
     />;
   };
   const goalSurface = (): ReactNode => {
@@ -548,7 +549,6 @@ export function Inspector(props: InspectorProps) {
       conversationId={props.conversationId}
       controls={props.controls}
       journalEntries={props.journalEntries}
-      threads={props.threads}
       viewerId={props.reviewerId}
       automations={props.goalAutomations}
       onSetAcceptance={props.onSetRequirementAcceptance}
@@ -578,7 +578,8 @@ export function Inspector(props: InspectorProps) {
       case 'goal': return goalSurface();
       case 'agents': return null;
       case 'subagents': return <SubagentsSurface subagents={props.subagents} onStop={props.onStopSubagent} renderTranscript={props.renderSubagentTranscript} />;
-      case 'files': return fileWorkbench('files', <FilesSurface entries={props.repositoryEntries.filter((entry) => entry.mode === props.repositoryMode)} heldBack={props.repositoryMode === 'working' ? props.lfsHeldBack ?? [] : []} mode={props.repositoryMode} onModeChange={props.onRepositoryModeChange} changedOnly={changedOnly} setChangedOnly={setChangedOnly} onOpen={(entry, among) => openFile(entry.path, props.repositoryMode, among)} onOpenHeldBack={path => openFile(path, 'working')} loading={props.repositoryLoading} onLoadDirectory={props.onLoadRepositoryDirectory} />);
+      case 'files': return fileWorkbench('files', <FilesSurface entries={props.repositoryEntries.filter((entry) => entry.mode === props.repositoryMode)} heldBack={props.repositoryMode === 'working' ? props.lfsHeldBack ?? [] : []} mode={props.repositoryMode} onModeChange={props.onRepositoryModeChange} changedOnly={changedOnly} setChangedOnly={setChangedOnly} onOpen={(entry, among) => openFile(entry.path, props.repositoryMode, among)} onOpenHeldBack={path => openFile(path, 'working')} loading={props.repositoryLoading} onLoadDirectory={props.onLoadRepositoryDirectory}
+        older={<OlderComments threads={props.threads} {...older} onOpenList={(open) => setOlder((current) => ({ ...current, open }))} onOpen={openOlder} />} />);
       case 'artifacts': return fileWorkbench('artifacts', props.drive ? <DriveSurface
         drive={{ ...props.drive, files: driveFiles }}
         references={artifacts}
@@ -605,14 +606,10 @@ export function Inspector(props: InspectorProps) {
       case 'mail': return props.mail ?? null;
       case 'issues': return props.issues ? <IssuesView {...props.issues} /> : <Padded><EmptyState icon={ic(AlertCircle, 22)} title="Issues unavailable" description="This view has no workspace issues to show." /></Padded>;
       case 'usage': return <UsageView sessionId={props.usage.sessionId} report={props.usage.report} status={props.usage.status} error={props.usage.error} onLoad={props.usage.load} onRefresh={props.usage.refresh} providerUsage={props.usage.providerUsage} />;
-      case 'guide': return <><ChangeGuideSurface
+      case 'guide': return <ChangeGuideSurface
         guide={props.overview.changeGuide}
         reviewerId={props.reviewerId}
-        review={{
-          threads: props.threads,
-          onOpenFile: (path) => openFile(path, 'current'),
-          onSelectThread: setActiveThread,
-        }}
+        review={{ onOpenFile: (path) => openFile(path, 'current') }}
         goal={props.overview.goal}
         onSetAcceptance={props.onSetRequirementAcceptance}
         onOpenEvidence={openEvidence}
@@ -637,7 +634,7 @@ export function Inspector(props: InspectorProps) {
         shares={props.guideShares}
         revisions={props.guideRevisions}
         focusSection={guideFocus}
-      />{threadPanel}</>;
+      />;
       default: return props.journalTranscript
         ? <div className="flex min-h-0 flex-1 flex-col">{props.journalTranscript}</div>
         : <div className={full ? 'mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col' : 'flex min-h-0 flex-1 flex-col'}><JournalSurface entries={props.journalEntries} guide={props.overview.changeGuide} artifactContent={artifactContent} artifactLoad={artifactLoad} artifactErrors={artifactErrors} onLoadArtifact={loadArtifact} onOpenEvidence={openEvidence} onOpenSection={openGuideSection} onOpenTranscript={props.onOpenJournalTranscript} /></div>;

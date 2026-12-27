@@ -4,11 +4,12 @@ import type { RepositoryDiffView, RepositoryFileView, RepositoryMode, ReviewThre
 import { parseResourceUri, resourceMediaType } from '@gitspace/protocol/resource-uri';
 import { Button, Select, SelectTrigger, ThinkingIndicator, useTouchPrimary } from '@gitspace/ui';
 import { AlertCircle, Copy01, Download01, File02, Folder, Share07 } from '@untitledui/icons';
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { EmptyState } from '../GitSpaceShell.js';
 import { parseAt, shortTime } from '../chat/time.js';
 import { glyph } from '../glyph.js';
 import { shownLines } from '../guide/exhibit-segments.js';
+import { WorkspaceNotes } from '../notes-context.js';
 import { repoUri } from '../resource-files.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
 import { viewWindowUrl } from '../routes.js';
@@ -24,6 +25,7 @@ import { COMPARED, useEarlier, WhatChanged, type RequestVersions, type Versions 
 import { useArtifactActions, type ArtifactActionsHandlers } from './ArtifactActions.js';
 import { repositoryPatch } from './FilesSurface.js';
 import { diffIdentities, ic, repositoryModes, selectOptions, type ArtifactReference, type InspectorArtifactContent, type LoadStatus } from './inspector-shared.js';
+import { olderNotes } from './OlderComments.js';
 
 const CopyGlyph = glyph(Copy01);
 const DownloadGlyph = glyph(Download01);
@@ -210,7 +212,7 @@ const AS_CODE: Partial<Record<FileKind, true>> = { page: true, json: true };
 
 /** A repository file: as it is now, or what changed in it. `onRequest` reads the text of a side of its changes, which
  * says where comments on another version stand. */
-export function RepositoryPane({ frame, path, mode, onMode, file, diff, marking, threads, onSelectThread, onRequest }: {
+export function RepositoryPane({ frame, path, mode, onMode, file, diff, marking, threads, onRequest }: {
   frame: PaneFrame;
   path: string;
   mode: RepositoryMode;
@@ -219,8 +221,8 @@ export function RepositoryPane({ frame, path, mode, onMode, file, diff, marking,
   file: RepositoryFileView | null;
   diff: RepositoryDiffView | null;
   marking: Pick<Marking, 'commenting' | 'focus' | 'onShowVersion'>;
+  /** Comments from before comments went with messages; those on this file show beside its own. */
   threads: readonly ReviewThreadView[];
-  onSelectThread(thread: ReviewThreadView): void;
   onRequest: VersionReads['onRequest'];
 }) {
   const mediaType = resourceMediaType(path);
@@ -233,7 +235,8 @@ export function RepositoryPane({ frame, path, mode, onMode, file, diff, marking,
     return () => URL.revokeObjectURL(previewUrl);
   }, [path, file?.content, file?.encoding, file?.binary, mediaType]);
   const uri = repoUri(path);
-  const now = file ? { generation: file.generation, baseCommit: file.commitId, headCommit: file.headCommit, blobId: file.blobId } : null;
+  const nameOf = useContext(WorkspaceNotes)?.nameOf;
+  const older = useMemo(() => olderNotes(threads, path, nameOf), [threads, path, nameOf]);
   const identities = diff ? diffIdentities(diff, path) : undefined;
   const lines = useMemo(() => diff ? shownLines(diff.patch) : null, [diff]);
   const textAt = async (address: string): Promise<string | null> => {
@@ -253,9 +256,9 @@ export function RepositoryPane({ frame, path, mode, onMode, file, diff, marking,
     uri={uri}
     mediaType={mediaType}
     reading={content ? { state: 'ready', content } : { state: 'loading' }}
-    marking={{ ...marking, file: shown, saveCutout: null }}
+    marking={{ ...marking, file: shown, saveCutout: null, older }}
     sourceFirst={AS_CODE}
     controls={<div className="w-44 min-w-0 shrink"><Select value={mode} onValueChange={(value) => { const next = repositoryModes.find((entry) => entry.id === value); if (next) onMode(next.id); }} size="compact"><SelectTrigger aria-label="Repository view mode" />{selectOptions(repositoryModes.map(({ id, label }) => ({ value: id, label })))}</Select></div>}
-    {...(file && now ? { code: () => <PatchText name={path} patch={repositoryPatch(file)} blobs={{ head: file.blobId }} identities={{ base: now, head: now }} threads={threads} onSelectThread={onSelectThread} /> } : {})}
-  >{diff ? <PatchText name={path} patch={diff.patch} {...(shown ? { blobs: shown.blobs } : {})} {...(identities ? { identities } : {})} threads={threads} onSelectThread={onSelectThread} /> : undefined}</FilePane>;
+    {...(file ? { code: () => <PatchText name={path} patch={repositoryPatch(file)} blobs={{ head: file.blobId }} /> } : {})}
+  >{diff ? <PatchText name={path} patch={diff.patch} {...(shown ? { blobs: shown.blobs } : {})} /> : undefined}</FilePane>;
 }

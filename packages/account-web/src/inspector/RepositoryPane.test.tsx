@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // Comments on lines of a repository file, on the file itself and on its changes, as a person makes and finds them.
-import type { RepositoryDiffView, RepositoryFileView, RepositoryMode } from '@gitspace/protocol';
+import type { RepositoryDiffView, RepositoryFileView, RepositoryMode, ReviewThreadView } from '@gitspace/protocol';
 import { keepLines, type CommentTarget } from '@gitspace/protocol-runtime/comments';
 import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -30,17 +30,17 @@ const diff: RepositoryDiffView = {
 const said = (id: string, note: string, target: Omit<Extract<CommentTarget, { kind: 'lines' }>, 'kind' | 'exhibit'>, commit = EARLIER): CommentNote =>
   ({ id, anchor: { document: { kind: 'repo', path: PATH, commit }, target: { kind: 'lines', exhibit: 'repo', ...target }, quote: target.text?.lines ?? '' }, note, state: 'sent', replies: [] });
 
-function Pane({ start, view }: { start: RepositoryMode; view: RepositoryFileView }) {
+function Pane({ start, view, threads }: { start: RepositoryMode; view: RepositoryFileView; threads: readonly ReviewThreadView[] }) {
   const [mode, setMode] = useState(start);
   const [source, setSource] = useState<boolean>();
   return <RepositoryPane frame={{ projectId: 'riverbend', spaceId: 'winter-menu', run: null, room: null, width: 'computer', onWidth: () => undefined, source, onSource: setSource }}
     path={view.path} mode={mode} onMode={(next) => { modes.push(next); setMode(next); }} file={mode === 'current' ? view : null} diff={mode === 'current' ? null : diff}
-    marking={{ focus: null, onShowVersion }} threads={[]} onSelectThread={() => undefined}
+    marking={{ focus: null, onShowVersion }} threads={threads}
     onRequest={async (uri) => ({ url: uri, source: uri.endsWith(`@${BASE}`) ? WAS : NOW, mediaType: null, previewUrl: '' })} />;
 }
-async function show(notes: readonly CommentNote[], mode: RepositoryMode = 'current', view = file()): Promise<void> {
+async function show(notes: readonly CommentNote[], mode: RepositoryMode = 'current', view = file(), threads: readonly ReviewThreadView[] = []): Promise<void> {
   const layer: CommentLayerValue = { conversationId: 'main', mode: 'comment', notes, open: new Set(), turnOf: () => undefined, author: 'Maya', stage, edit: async () => undefined, remove: async () => undefined, showFile: () => () => undefined };
-  await act(async () => root.render(<Toasts><CommentLayer.Provider value={layer}><Pane start={mode} view={view} /></CommentLayer.Provider></Toasts>));
+  await act(async () => root.render(<Toasts><CommentLayer.Provider value={layer}><Pane start={mode} view={view} threads={threads} /></CommentLayer.Provider></Toasts>));
   await act(async () => vi.dynamicImportSettled());
 }
 const button = (name: string) => [...container.querySelectorAll('button')].find((each) => (each.getAttribute('aria-label') ?? each.textContent) === name);
@@ -127,6 +127,20 @@ it('moves a comment with its lines, and says of the others where they are', asyn
   expect(modes).toEqual(['base']);
   await line('const fan = true;');
   expect(under()).toEqual([['Maya: Longer', 'annotation-additions-4'], ['Maya: Why gone?', 'annotation-deletions-2']]);
+}, 20_000);
+
+it('shows one from before comments on its lines while the file is the one it was written on, and else apart', async () => {
+  const old = (id: string, startLine: number, blobId: string, body: string, resolved = false): ReviewThreadView => ({
+    projectId: 'riverbend', spaceId: 'winter-menu', id, revision: 1, anchorState: 'stale', staleReason: null, decision: 'pending', resolved, createdAt: '2025-11-03T09:00:00.000Z', updatedAt: '2025-11-03T09:00:00.000Z',
+    anchor: { kind: 'line', path: PATH, generation: 1, baseCommit: BASE, headCommit: EARLIER, blobId, side: 'head', startLine, endLine: startLine }, messages: [{ id, authorId: 'conversation:main', body, createdAt: '2025-11-03T09:00:00.000Z' }],
+  });
+  await show([], 'current', file(), [old('same', 4, BLOB.head, 'How long?'), old('changed', 1, '9'.repeat(40), 'Too hot'), old('settled', 2, BLOB.head, 'Done', true)]);
+  await line('rest(rye);');
+  expect(under()).toEqual([['Agent: How long?', 'annotation-additions-4']]);
+  expect(section('On an earlier version')?.textContent).toContain('Too hot');
+  expect(container.textContent).not.toContain('Done');
+  expect(container.querySelector('[data-comment-id="same"] time')?.textContent).toMatch(/^Older · /u);
+  expect(button('Remove comment')).toBeUndefined();
 }, 20_000);
 
 it('shows the comments on lines beside a file that is drawn, and opens its source at the one looked at', async () => {

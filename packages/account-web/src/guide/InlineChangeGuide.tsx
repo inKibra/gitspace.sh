@@ -67,7 +67,7 @@ function SharedGuideCopy({ source, writtenAt }: { source: InlineGuideSource; wri
 
   const readIds = reviewerId === null ? new Set<string>() : readSections(guide, reviewerId);
   const workspace: GuideWorkspace = {
-    review: { threads: [], onOpenFile: () => undefined, onSelectThread: () => undefined },
+    review: { onOpenFile: () => undefined },
     readIds,
     onMarkRead: (sectionId) => {
       if (reviewerId === null || readIds.has(sectionId)) return;
