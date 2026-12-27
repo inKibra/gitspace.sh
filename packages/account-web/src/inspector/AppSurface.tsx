@@ -92,7 +92,7 @@ function ageText(age: AppAge, now: number): ReactNode {
   switch (age.trouble?.kind) {
     case 'late': return <><b className="font-semibold">No check since then.</b> The next was due at {shortTime(new Date(age.trouble.due), new Date(now))}.{seen}</>;
     case 'failed': return <><b className="font-semibold">The last check failed</b> at {shortTime(new Date(age.trouble.at), new Date(now))}.{seen}</>;
-    case 'off': return <><b className="font-semibold">The checks are off.</b>{age.trouble.waits ? ' A change to them waits for approval.' : ''}{seen}</>;
+    case 'off': return <><b className="font-semibold">The checks are off.</b>{seen}</>;
     case 'gone': return <><b className="font-semibold">Nothing checks this any more.</b>{seen}</>;
     default: {
       // The account's clock may be ahead of this one.

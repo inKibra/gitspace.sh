@@ -16,8 +16,7 @@ export interface AppAge {
   readonly trouble:
     | { readonly kind: 'late'; readonly due: number }
     | { readonly kind: 'failed'; readonly at: number }
-    /** `waits`: a change to it waits for approval. */
-    | { readonly kind: 'off'; readonly waits: boolean }
+    | { readonly kind: 'off' }
     | { readonly kind: 'gone' }
     | null;
 }
@@ -35,9 +34,11 @@ export function appAge(names: ReadonlySet<string>, data: WorkspaceDataView, auto
   const age = { kind: 'checked' as const, at: oldest.writtenAt, by: oldest.writtenBy, automation };
   if (automations === null) return { ...age, trouble: null };
   if (automation === null) return { ...age, trouble: { kind: 'gone' } };
-  if (!automation.enabled) return { ...age, trouble: { kind: 'off', waits: automation.proposal !== null } };
+  if (!automation.enabled) return { ...age, trouble: { kind: 'off' } };
   const { lastRun, nextRunAt } = automation;
   if (lastRun?.state === 'failed') return { ...age, trouble: { kind: 'failed', at: lastRun.at.getTime() } };
+  // Skipped, as past the project's runs a day, it checked nothing.
+  if (lastRun?.state === 'skipped' && lastRun.at.getTime() > oldest.writtenAt + DUE_GRACE_MS) return { ...age, trouble: { kind: 'late', due: lastRun.at.getTime() } };
   const due = nextRunAt?.getTime() ?? Infinity;
   return { ...age, trouble: now > due + DUE_GRACE_MS ? { kind: 'late', due } : null };
 }

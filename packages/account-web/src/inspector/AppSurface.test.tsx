@@ -92,7 +92,9 @@ it('says how old the values are and what is wrong with the automation behind the
   expect(of({})).toBeNull();
   expect(of({ nextRunAt: new Date(minutes(26)) })).toMatchObject({ kind: 'late' });
   expect(of({ lastRun: { at: new Date(minutes(1)), state: 'failed' } })).toMatchObject({ kind: 'failed' });
-  expect(of({ enabled: false, nextRunAt: null })).toEqual({ kind: 'off', waits: false });
+  const skipped = new Date(minutes(1));
+  expect(of({ lastRun: { at: skipped, state: 'skipped' } })).toEqual({ kind: 'late', due: skipped.getTime() });
+  expect(of({ enabled: false, nextRunAt: null })).toEqual({ kind: 'off' });
   expect(appAge(names, view(value('ovens')), [], now)?.trouble).toEqual({ kind: 'gone' });
   expect(appAge(names, view(value('ovens')), null, now)?.trouble).toBeNull();
   // The oldest check counts, whatever people changed since; without checks, who changed it last.
