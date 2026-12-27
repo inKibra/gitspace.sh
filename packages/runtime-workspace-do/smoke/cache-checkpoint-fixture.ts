@@ -96,7 +96,7 @@ export class CacheCheckpointProof extends SpaceAuthorityDO {
       await runtime.snapshotCommit(publication);
       await runtime.snapshotCommit(publication);
       // A commit naming a repository outside the workspace is refused, through the workspace object too.
-      for (const target of [(commit: unknown) => this.runtimeSnapshotCommit(commit), (commit: unknown) => runtime.snapshotCommit(commit)]) await assert.rejects(target({ ...publication, repoId: 'lib' }), /Repository lib is not in the workspace/u);
+      for (const target of [(commit: typeof publication) => this.runtimeSnapshotCommit(commit), (commit: typeof publication) => runtime.snapshotCommit(commit)]) await assert.rejects(target({ ...publication, repoId: 'lib' }), /Repository lib is not in the workspace/u);
       // The first repository's last retained LFS set is its row under the empty key.
       assert.deepEqual(this.ctx.storage.sql.exec<{ repo: string; singleton: number | null; lfs: string }>('SELECT repo,singleton,lfs FROM runtime_lfs_retention_last').toArray().map(row => [row.repo, row.singleton, JSON.parse(row.lfs).objects.length]), [['', 1, 1]]);
       ledger.retain(`publication:second-machine:${checkpoint.checkpointRef}`, [object]);
