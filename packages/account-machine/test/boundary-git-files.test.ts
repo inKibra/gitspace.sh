@@ -11,7 +11,7 @@ import { gitScratchRoot } from '@gitspace/supervisor';
 import { trickleRemoveTree } from '../src/checkout-gc.js';
 import { applyGitCacheCheckpoint, createGitIntermediateCheckpoint, readGitCacheBase, readGitCheckpointInputStamp, restoreGitIntermediateCheckpoint, saveGitCacheBase, type GitIntermediateCheckpoint } from '../src/git-checkpoint.js';
 import { checkoutGitLfs, gitLfsPointerFiles, gitLfsRestoreReceipt, hydrateGitLfs } from '../src/git-lfs.js';
-import { holdExposedFiles, waitingFiles } from '../src/git-waiting-files.js';
+import { holdExposedFiles, staysOnDisk, waitingFiles } from '../src/git-waiting-files.js';
 import { linuxWorktreeEvents, watchGitWorktree } from '../src/git-worktree-watch.js';
 import { applicable, boundaries, boundaryFixture, git, removeBoundaryFixtures } from './boundary-fixture.js';
 import { ManualWorktreeClock } from './git-worktree-clock.js';
@@ -111,6 +111,7 @@ describe.skipIf(!applicable).each(boundaries)('%s boundary: GitSpace’s Git fil
       expect(evil).toMatch(/^[0-9a-f]{40}$/u);
       expect(await git(checkout, 'ls-tree', '-r', '--name-only', evil)).toContain(`../${outside}/.gitignore`);
       await expect(holdExposedFiles(checkout, [evil])).rejects.toThrow('leads outside');
+      await expect(staysOnDisk(checkout, evil, ['oven.env'])).rejects.toThrow('leads outside');
       expect(existsSync(join(gitScratchRoot(), outside))).toBe(false);
     } finally { await rm(join(gitScratchRoot(), outside), { recursive: true, force: true }); }
   });
@@ -143,6 +144,16 @@ describe.skipIf(!applicable).each(boundaries)('%s boundary: GitSpace’s Git fil
     await unharmed();
     expect(readFileSync(join(checkout, 'menu/rye.txt'), 'utf8')).toBe('sent\n');
     expect(readFileSync(join(checkout, 'menu/rye.txt.gitspace-kept-1'), 'utf8')).toBe('mine\n');
+  });
+
+  test('a folder that became a link to another project’s holds nothing a version left out or lost', async () => {
+    await bash('mkdir menu && echo mine > menu/rye.txt');
+    const version = await capture();
+    await bash(`rm -r menu; ln -s ${join(theirs, 'menu')} menu; echo menu >> .git/info/exclude`);
+    const next = await createGitIntermediateCheckpoint({ repositoryPath: checkout, spaceId: 'storefront', revision: ++revision, version });
+    expect(await git(checkout, 'ls-tree', '-r', '--name-only', next.worktreeCommit)).toBe('.gitignore\nprices.txt\n');
+    expect(await staysOnDisk(checkout, next.worktreeCommit, ['menu/rye.txt'], { held: version })).toEqual({ ignored: [], dropped: [] });
+    await unharmed();
   });
 
   test('an index or a merge base that is a link to another project’s is not read', async () => {

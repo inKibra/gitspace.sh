@@ -79,8 +79,12 @@ export interface ScriptPrompts {
 }
 
 /** `delivered`: every secret value this machine delivered to a command, for `redactKnown`; this run's secrets and
- * prompt answers join it. `prompts`: how the run asks a person. */
-export type ApprovedScriptOptions = Pick<BashCommandOptions, 'runCommand' | 'environmentRevision'> & { readonly secrets: ScriptSecrets; readonly delivered: Set<string>; readonly prompts: ScriptPrompts };
+ * prompt answers join it. `prompts`: how the run asks a person. `pickedUp`: the run's process was started before GitSpace
+ * restarted, and is attached to. */
+export type ApprovedScriptOptions = Pick<BashCommandOptions, 'runCommand' | 'environmentRevision'> & { readonly secrets: ScriptSecrets; readonly delivered: Set<string>; readonly prompts: ScriptPrompts; readonly pickedUp?: boolean };
+
+/** Stands for the output of a run whose prompts' answers can no longer be redacted. */
+const OUTPUT_LEFT_OUT = '[Output left out: GitSpace restarted during this run and no longer knows what a person typed into it]\n';
 
 /** What `gitspace` prints for any command but `prompt` and `prompt-link` inside an approved script (Q-V13). */
 export const SCRIPT_SHIM_REFUSAL = 'gitspace: inside an approved script only `gitspace prompt NAME` and `gitspace prompt-link NAME` work; outside approved scripts, use the gitspace CLI';
@@ -259,14 +263,17 @@ async function checkScriptFiles(args: z.output<typeof RuntimeScriptDispatchArgum
  * checkout's plus the typed inputs, the run's secrets, the run's `gitspace` command first on `PATH` and its socket
  * (`GITSPACE_SCRIPT_PROMPT_SOCKET`). A prompt declined, not answered in time or refused by the account stops the run,
  * which fails with why.
- * Answers "Ran <name> v<n> #<hash>", the exit code and the output with every delivered value redacted. */
+ * Answers "Ran <name> v<n> #<hash>", the exit code and the output with every delivered value redacted. A run picked up
+ * after a restart answers the same once its process ends, without the output if a person was asked: their answers are
+ * known only to the process that asked. */
 export async function runApprovedScript(dispatch: RuntimeToolDispatch, local: LocalAttachment, signal: AbortSignal, options: ApprovedScriptOptions): Promise<ExecutorContent> {
   const args = RuntimeScriptDispatchArgumentsSchema.parse(dispatch.args);
   const short = args.contentHash.slice('sha256:'.length, 'sha256:'.length + 7);
   if (await scriptContentHash(args.body) !== args.contentHash) {
     throw new Error(`${args.name} v${args.n} did not run: its body is not the approved version's (#${short})`);
   }
-  await checkScriptFiles(args, local.rootPath);
+  // It was checked when it started, and may have changed those files itself since.
+  if (!options.pickedUp) await checkScriptFiles(args, local.rootPath);
   const secrets = await options.secrets(local.attachment, dispatch.attemptId);
   for (const value of Object.values(secrets)) options.delivered.add(value);
   // Where commands are confined, a folder the workspace reads and can't change: what runs is what was approved.
@@ -291,12 +298,12 @@ export async function runApprovedScript(dispatch: RuntimeToolDispatch, local: Lo
     });
     let content: ExecutorContent;
     try {
-      await checkScriptFiles(args, local.rootPath);
+      if (!options.pickedUp) await checkScriptFiles(args, local.rootPath);
       content = await runCheckoutBash(dispatch, local, AbortSignal.any([signal, stopped.signal]), { args: ['--noprofile', '--norc', file], cwd: args.cwd, timeoutMs: undefined }, {
         runCommand: options.runCommand, environmentRevision: options.environmentRevision,
         // Git in the script pushes as the person it runs as, on a team machine, while they hold the workspace.
         environment: async checkout => ({ ...checkout, ...args.inputs, ...secrets, PATH: `${bin}:${checkout.PATH ?? ''}`, GITSPACE_SCRIPT_PROMPT_SOCKET: socketPath, ...dispatch.principal ? gitPersonEnvironment({ principalId: dispatch.principal.principalId }) : {} }),
-        redact: output => redactKnown(output, options.delivered),
+        redact: output => options.pickedUp && args.prompts?.length ? OUTPUT_LEFT_OUT : redactKnown(output, options.delivered),
       });
     } catch (error) {
       if (stopReason !== null) throw new Error(`${args.name} v${args.n} stopped: ${stopReason}`);

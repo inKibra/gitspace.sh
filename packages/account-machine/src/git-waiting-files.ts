@@ -81,6 +81,20 @@ async function judge(repositoryPath: string, paths: readonly string[], waiting: 
   return verdicts;
 }
 
+/** Runs `read` with `tree`, a folder in `scratch` that holds only the ignore files of `commit`, for Git to judge paths in
+ * by that commit's rules. Their names come from the repository: one that leads out of `tree` is refused. */
+async function byRulesOf<T>(repositoryPath: string, commit: string, signal: AbortSignal | undefined, read: (scratch: GitScratch, tree: ContainedFiles) => Promise<T>): Promise<T> {
+  const scratch = await GitScratch.make('ignore');
+  try {
+    await scratch.files.makeFolder('tree');
+    const tree = new ContainedFiles(scratch.path('tree'));
+    for (const [path, oid] of await ignoreFilesOf(repositoryPath, commit, signal)) {
+      await tree.write(path, (await runGit(repositoryPath, ['cat-file', 'blob', oid], { raw: true, signal })).stdout);
+    }
+    return await read(scratch, tree);
+  } finally { await scratch.remove(); }
+}
+
 /** Of what the checkout ignores now, and of `waiting`, what the ignore files of `commit` do not ignore. */
 async function exposedBy(repositoryPath: string, commit: string, waiting: readonly string[], signal?: AbortSignal): Promise<string[]> {
   const ignored = (await runGit(repositoryPath, ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory'], { raw: true, signal })).stdout.split('\0').filter(Boolean);
@@ -90,16 +104,93 @@ async function exposedBy(repositoryPath: string, commit: string, waiting: readon
   const paths = [...new Set([...waiting, ...ignored.filter(path => !path.endsWith('/') || whole.has(path))])];
   if (!paths.length) return [];
   const gitDirectory = await gitFolder(repositoryPath);
-  // A folder holding only that commit's ignore files, for Git to judge the paths in. The names come from the repository.
-  const scratch = await GitScratch.make('ignore');
-  try {
-    for (const [path, oid] of await ignoreFilesOf(repositoryPath, commit, signal)) {
-      await scratch.files.write(path, (await runGit(repositoryPath, ['cat-file', 'blob', oid], { raw: true, signal })).stdout);
-    }
-    for (const path of paths) if (path.endsWith('/')) await scratch.files.makeFolder(path);
-    const verdicts = await judge(repositoryPath, paths, waiting, { cwd: scratch.folder, env: { GIT_DIR: gitDirectory, GIT_WORK_TREE: scratch.folder }, scratch, signal });
+  return byRulesOf(repositoryPath, commit, signal, async (scratch, tree) => {
+    for (const path of paths) if (path.endsWith('/')) await tree.makeFolder(path);
+    const verdicts = await judge(repositoryPath, paths, waiting, { cwd: tree.root, env: { GIT_DIR: gitDirectory, GIT_WORK_TREE: tree.root }, scratch, signal });
     return paths.filter(path => verdicts.get(path) !== 'ignored');
+  });
+}
+
+/** Which of `paths` the `.gitignore` files in the folder `tree` ignore. A person's settings (`info/exclude`,
+ * `core.excludesFile`) are not asked: they say what one computer keeps to itself, not what the workspace no longer
+ * shares. Git would ask them for a folder before it reads the `.gitignore` for a file in it, so it judges with an empty
+ * Git folder, made in `scratch`, which has none; only whether names differ by case is this repository's. */
+async function ignoredByRepository(repositoryPath: string, scratch: GitScratch, tree: string, paths: readonly string[], signal?: AbortSignal): Promise<string[]> {
+  const ignoreCase = (await runGit(repositoryPath, ['config', '--type=bool', '--get', 'core.ignoreCase'], { allowMissingRef: true, signal })).stdout || 'false';
+  for (const name of ['objects', 'refs']) await scratch.files.makeFolder(`empty.git/${name}`);
+  await scratch.files.write('empty.git/HEAD', 'ref: refs/heads/main\n');
+  await scratch.files.write('empty.git/config', `[core]\n\tbare = false\n\texcludesFile = /dev/null\n\tignoreCase = ${ignoreCase}\n`);
+  return (await checkIgnore(repositoryPath, paths, { args: ['--no-index'], cwd: tree, env: { GIT_DIR: scratch.path('empty.git'), GIT_WORK_TREE: tree }, scratch, signal })).filter(Boolean);
+}
+
+/** Of `missing`, which a version has and a capture did not find among what this checkout sends, what nobody deleted: it
+ * is still here, and only a setting of this computer hides it. What the repository's own `.gitignore` ignores leaves the
+ * version, as something no longer shared. */
+export async function hiddenHere(repositoryPath: string, missing: readonly string[], signal?: AbortSignal): Promise<string[]> {
+  const here = await present(repositoryPath, missing);
+  if (!here.length) return [];
+  const scratch = await GitScratch.make('rules');
+  try {
+    const left = new Set(await ignoredByRepository(repositoryPath, scratch, repositoryPath, here, signal));
+    return here.filter(path => !left.has(path));
   } finally { await scratch.remove(); }
+}
+
+/** The version a checkout holds before an install. */
+interface Held { worktreeCommit: string; indexTree: string }
+/** How far back the version that took a file out is looked for. */
+const VERSIONS_SEARCHED = 1000;
+
+/** Of `gone`, which the version `commit` no longer has, what stays on this disk because nobody deleted it. `ignored`: the
+ * version's own `.gitignore` ignores it. `dropped`: a version since `held` stopped sharing it that way, though the last
+ * one no longer ignores it. A file standing where the version has something else does not stay. */
+export async function staysOnDisk(repositoryPath: string, commit: string, gone: readonly string[], options: { held?: Held; signal?: AbortSignal } = {}): Promise<{ ignored: string[]; dropped: string[] }> {
+  const { held, signal } = options, here = await present(repositoryPath, gone);
+  if (!here.length) return { ignored: [], dropped: [] };
+  const ignored = new Set(await byRulesOf(repositoryPath, commit, signal, (scratch, tree) => ignoredByRepository(repositoryPath, scratch, tree.root, here, signal)));
+  const rest = here.filter(path => !ignored.has(path)), dropped = held && rest.length ? await droppedSince(repositoryPath, held, commit, rest, signal) : [];
+  if (!ignored.size && !dropped.length) return { ignored: [], dropped };
+  const names = new Set(await filesOf(repositoryPath, commit, signal)), folders = new Set<string>();
+  for (const name of names) for (let slash = name.indexOf('/'); slash !== -1; slash = name.indexOf('/', slash + 1)) folders.add(name.slice(0, slash));
+  const free = (path: string) => {
+    if (folders.has(path)) return false;
+    for (let slash = path.indexOf('/'); slash !== -1; slash = path.indexOf('/', slash + 1)) if (names.has(path.slice(0, slash))) return false;
+    return true;
+  };
+  return { ignored: [...ignored].filter(free), dropped: dropped.filter(free) };
+}
+
+/** Of `gone`, what left the versions between `held` and `commit` without being deleted: the first version without it, or
+ * the snapshot that version was made of, ignored it. A version's first parent is the version before it and, of three or
+ * more, its last the snapshot. The commit of a base-branch update has no versions in its history, so nothing there says
+ * how a file left: one `held` had in Git's index was the base branch's to delete, any other stays. */
+async function droppedSince(repositoryPath: string, held: Held, commit: string, gone: readonly string[], signal?: AbortSignal): Promise<string[]> {
+  const versions = new Map<string, string[]>(), left = new Set(gone), dropped: string[] = [];
+  for (const line of (await runGit(repositoryPath, ['rev-list', '--first-parent', '--parents', `--max-count=${VERSIONS_SEARCHED}`, commit, '--not', held.worktreeCommit], { signal })).stdout.split('\n')) {
+    const [version, ...parents] = line.split(' ');
+    if (version && parents.length) versions.set(version, parents);
+  }
+  const input = [...versions].map(([version, [before]]) => `${version} ${before}\n`).join('');
+  const changes = input ? (await runGit(repositoryPath, ['diff-tree', '--stdin', '-r', '-z', '--name-only', '--no-renames', '--diff-filter=D'], { input, raw: true, signal })).stdout.split('\0') : [];
+  const takenBy = new Map<string, string[]>();
+  let version = '';
+  for (const field of changes) {
+    if (versions.has(field)) version = field;
+    // Newest first: the last version to take a file out is the one that did.
+    else if (left.delete(field)) takenBy.set(version, [...takenBy.get(version) ?? [], field]);
+  }
+  for (const [taker, paths] of takenBy) {
+    const parents = versions.get(taker) ?? [], ignored = new Set<string>();
+    for (const rules of [taker, ...parents.length > 2 ? parents.slice(-1) : []]) {
+      for (const path of await byRulesOf(repositoryPath, rules, signal, (scratch, tree) => ignoredByRepository(repositoryPath, scratch, tree.root, paths, signal))) ignored.add(path);
+    }
+    dropped.push(...ignored);
+  }
+  if (left.size) {
+    const tracked = new Set(await filesOf(repositoryPath, held.indexTree, signal));
+    dropped.push(...[...left].filter(path => !tracked.has(path)));
+  }
+  return dropped;
 }
 
 async function filesOf(repositoryPath: string, commit: string, signal?: AbortSignal): Promise<string[]> {
@@ -173,13 +264,14 @@ export async function settleWaitingFiles(repositoryPath: string, own?: readonly 
 
 /**
  * Called before the files of `commits` are written over the checkout's, in that order: what the checkout ignores and one
- * of them does not waits from now on. `done` follows the last one written, and `undo` a write that failed, after which
- * what the checkout still ignores needs no wait. A process stopped between them leaves the files waiting.
+ * of them does not waits from now on, and so does `also`. `done` follows the last one written, and `undo` a write that
+ * failed, after which what the checkout still ignores needs no wait. A process stopped between them leaves the files
+ * waiting.
  */
-export async function holdExposedFiles(repositoryPath: string, commits: readonly string[], signal?: AbortSignal): Promise<{ done(): Promise<void>; undo(): Promise<void> }> {
+export async function holdExposedFiles(repositoryPath: string, commits: readonly string[], signal?: AbortSignal, also: readonly string[] = []): Promise<{ done(): Promise<void>; undo(): Promise<void> }> {
   const before = await readWaiting(repositoryPath);
   const now = await rulesOnDisk(repositoryPath, signal);
-  const exposed = new Set(before?.files);
+  const exposed = new Set([...before?.files ?? [], ...also]);
   for (const commit of commits) {
     if (rulesOf(await ignoreFilesOf(repositoryPath, commit, signal)) === now) continue;
     for (const path of await exposedBy(repositoryPath, commit, before?.files ?? [], signal)) exposed.add(path);
@@ -190,7 +282,15 @@ export async function holdExposedFiles(repositoryPath: string, commits: readonly
   const files = [...exposed].filter(path => !isWaiting(path.replace(/\/$/u, ''), folders));
   const names = await Promise.all(commits.map(commit => filesOf(repositoryPath, commit, signal)));
   await saveWaiting(repositoryPath, { files, versionFiles: [...new Set([...(before?.versionFiles ?? []), ...inFolders(names.flat(), files)])] });
-  return { undo: () => settleWaitingFiles(repositoryPath), done: () => settleWaitingFiles(repositoryPath, names.at(-1), signal) };
+  const undo = async () => {
+    const waiting = await readWaiting(repositoryPath), waited = new Set(before?.files), extra = new Set(also.filter(path => !waited.has(path)));
+    if (waiting && extra.size) {
+      const rest = waiting.files.filter(path => !extra.has(path));
+      await saveWaiting(repositoryPath, rest.length ? { ...waiting, files: rest } : null);
+    }
+    await settleWaitingFiles(repositoryPath);
+  };
+  return { undo, done: () => settleWaitingFiles(repositoryPath, names.at(-1), signal) };
 }
 
 /** How many characters of patterns a command line is given: it has a limit, and Git answers the same without them. */
