@@ -228,8 +228,9 @@ async function pointerFiles(root: string, entries: ReadonlyArray<readonly [strin
 
 /** `committed` is the snapshot this capture follows. An object it already placed keeps that place: objects are
  * content-addressed and do not move, and asking again costs an origin grant, a GitHub token and a store check on every
- * capture. Only objects it does not list are confirmed at the origin or stored. */
-export async function captureGitLfs(root: string, head: string | null, authorityIndex: string, access?: MachineGitLfsPublication, committed?: GitLfsSnapshot, signal?: AbortSignal) {
+ * capture. Only objects it does not list are confirmed at the origin or stored. `version` is the version the capture
+ * follows: a large file it has that HEAD lacks, or has differently, is known by its pointer there. */
+export async function captureGitLfs(root: string, head: string | null, authorityIndex: string, access?: MachineGitLfsPublication, committed?: GitLfsSnapshot, signal?: AbortSignal, version?: { worktreeTree: string; headCommit: string | null }) {
   const run = (at: string, args: string[], env?: Record<string, string>, input?: string | Uint8Array) => git(at, args, env, input, signal);
   const snapshot: GitLfsSnapshot = { objects: [], heldBack: [] };
   const headEntries = head ? await tree(root, head, signal) : new Map<string, Entry>();
@@ -269,6 +270,7 @@ export async function captureGitLfs(root: string, head: string | null, authority
   const objectDirectory = resolve(root, text(await run(root, ['rev-parse', '--git-path', 'objects'])).trim());
   const authorityEnv = { GIT_INDEX_FILE: authorityIndex, GIT_DIR: authorityGit, GIT_OBJECT_DIRECTORY: objectDirectory, GIT_WORK_TREE: root, GIT_ATTR_NOSYSTEM: '1' };
   await run(root, head ? ['read-tree', head] : ['read-tree', '--empty'], authorityEnv);
+  let versionEntries: ReadonlyMap<string, Entry> | undefined;
   return {
     snapshot,
     async sanitize(index: string, kind: 'staged' | 'modified' | 'added'): Promise<void> {
@@ -279,11 +281,15 @@ export async function captureGitLfs(root: string, head: string | null, authority
       const tracked = new Set<string>();
       for (let i = 0; i + 2 < attrs.length; i += 3) if (attrs[i + 2] === 'lfs' && attrs[i]) tracked.add(attrs[i]!);
       for (const path of paths) {
-        const entry = current.get(path); const original = headEntries.get(path);
-        if (!entry || entry.oid === original?.oid) continue;
-        const oldBytes = original && Number(text(await run(root, ['cat-file', '-s', original.oid]))) <= 1024 ? await run(root, ['cat-file', 'blob', original.oid]) : null;
-        const oldPointer = oldBytes ? parseGitLfsPointer(oldBytes) : null;
-        if (!tracked.has(path) && !oldPointer) {
+        const entry = current.get(path), inHead = headEntries.get(path);
+        if (!entry || entry.oid === inHead?.oid) continue;
+        versionEntries ??= version ? await tree(root, version.worktreeTree, signal) : new Map<string, Entry>();
+        const inVersion = kind === 'staged' ? undefined : versionEntries.get(path);
+        if (entry.oid === inVersion?.oid) continue;
+        // What stood here before: the version's file, unless HEAD has moved on since.
+        const before = (version?.headCommit === head ? [inVersion, inHead] : [inHead, inVersion]).filter(known => known !== undefined);
+        const pointers = await Promise.all(before.map(async known => Number(text(await run(root, ['cat-file', '-s', known.oid]))) <= 1024 ? parseGitLfsPointer(await run(root, ['cat-file', 'blob', known.oid])) : null));
+        if (!tracked.has(path) && !pointers.some(known => known !== null)) {
           // A working attribute edit may already have run a clean filter in the real index.
           // Recover that ordinary staged content without granting the edited attributes authority.
           if (kind === 'staged' && Number(text(await run(root, ['cat-file', '-s', entry.oid]))) <= 1024) {
@@ -308,7 +314,12 @@ export async function captureGitLfs(root: string, head: string | null, authority
             snapshot.objects.push(object);
           }
         }
-        const unchangedPayload = oldPointer && size === oldPointer.size && await blobMatches(root, entry.oid, oldPointer, signal);
+        let original = before[0], oldPointer = pointers[0] ?? null, unchangedPayload = false;
+        for (const [at, known] of pointers.entries()) {
+          if (!known || size !== known.size || !await blobMatches(root, entry.oid, known, signal)) continue;
+          original = before[at]; oldPointer = known; unchangedPayload = true;
+          break;
+        }
         let replacement = original;
         if (kind !== 'staged' && pointer && available.has(pointer.oid)) replacement = entry;
         if (!unchangedPayload && replacement?.oid !== entry.oid && !held.has(path)) held.set(path, { path, kind: kind === 'staged' ? 'staged' : original ? 'modified' : 'added' });

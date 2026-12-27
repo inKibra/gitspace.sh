@@ -9,7 +9,7 @@ import { gitWorktreeClock, gitWorktreeDelay, type GitWorktreeClock } from './git
 import { artifactsPublicationRejection } from './artifacts-git-remote.js';
 import { hardenedGitEnvironment } from './git-hardening.js';
 import { checkIgnore, GitCheckpointError, runGit } from './git-command.js';
-import { holdExposedFiles, settleWaitingFiles, waitingFiles, waitingListing } from './git-waiting-files.js';
+import { hiddenHere, holdExposedFiles, settleWaitingFiles, staysOnDisk, waitingFiles, waitingListing } from './git-waiting-files.js';
 
 export type GitIntermediateCheckpoint = z.infer<typeof RuntimeGitCheckpointSchema>;
 
@@ -65,7 +65,9 @@ const KEPT = '.gitspace-kept-';
  * any the repository has. */
 const withoutKept = `--exclude=*${KEPT}*`;
 
-export async function readGitCheckpointInputStamp(repositoryPath: string): Promise<string> {
+/** `versionOnly`: paths the last version has and Git's index here lacks. One that a person's own Git settings hide is
+ * listed by neither command, and is still part of what a capture sends. */
+export async function readGitCheckpointInputStamp(repositoryPath: string, versionOnly: readonly string[] = []): Promise<string> {
   const waiting = await waitingListing(repositoryPath);
   const [tracked, untracked] = await Promise.all([
     runGit(repositoryPath, [...rawFilters, 'ls-files', '--modified', '--deleted', '-z'], { raw: true }),
@@ -75,6 +77,7 @@ export async function readGitCheckpointInputStamp(repositoryPath: string): Promi
     ...tracked.stdout.split('\0').filter(Boolean),
     ...untracked.stdout.split('\0').filter(path => path && !waiting.holds(path)),
     ...waiting.include,
+    ...versionOnly,
   ])].sort();
   const index = (await runGit(repositoryPath, ['rev-parse', '--git-path', 'index'])).stdout;
   const stamps = await Promise.all([...paths, index].map(async path => {
@@ -110,17 +113,19 @@ export async function createGitIntermediateCheckpoint(input: {
   lfs?: MachineGitLfsPublication;
   /** The LFS objects of the snapshot this capture follows; objects it placed are not confirmed or stored again. */
   committedLfs?: GitIntermediateCheckpoint['lfs'];
+  /** The version this capture follows. A file it has stays in the snapshot while it is on this disk (`hiddenHere`). */
+  version?: Pick<GitIntermediateCheckpoint, 'worktreeTree' | 'headCommit'> | null;
   /** Aborting kills the git processes the capture runs. */
   signal?: AbortSignal;
 }): Promise<GitIntermediateCheckpoint> {
-  const { signal } = input;
+  const { signal, version } = input;
   const { branch, headCommit } = await readGitCheckpointHead(input.repositoryPath, signal);
   const checkpointRef = input.checkpointRef ?? spaceGitCheckpointRef(input.captureId ?? input.spaceId, input.revision);
   const temporary = await mkdtemp(join(tmpdir(), 'gitspace-checkpoint-'));
   const temporaryIndex = join(temporary, 'index');
   const indexEnvironment = { GIT_INDEX_FILE: temporaryIndex };
   try {
-    const lfs = await captureGitLfs(input.repositoryPath, headCommit, join(temporary, 'authority-index'), input.lfs, input.committedLfs, signal);
+    const lfs = await captureGitLfs(input.repositoryPath, headCommit, join(temporary, 'authority-index'), input.lfs, input.committedLfs, signal, version ?? undefined);
     const realIndex = (await runGit(input.repositoryPath, ['rev-parse', '--git-path', 'index'], { signal })).stdout;
     try {
       const index = resolve(input.repositoryPath, realIndex);
@@ -171,8 +176,13 @@ export async function createGitIntermediateCheckpoint(input: {
       return kept;
     };
     // By name and over stdin: `:` starts a pathspec's magic, and thousands of names do not fit a command line.
-    const add = (paths: readonly string[], ...args: string[]) => runGit(input.repositoryPath, [...rawFilters, 'add', ...args, '--pathspec-from-file=-', '--pathspec-file-nul'], { env: { ...indexEnvironment, GIT_LITERAL_PATHSPECS: '1' }, input: paths.map(path => `${path}\0`).join(''), signal });
-    const toAdd = await existingPaths(portablePaths);
+    const add = (paths: readonly string[], ...args: string[]) => runGit(input.repositoryPath, [...rawFilters, 'add', '--sparse', ...args, '--pathspec-from-file=-', '--pathspec-file-nul'], { env: { ...indexEnvironment, GIT_LITERAL_PATHSPECS: '1' }, input: paths.map(path => `${path}\0`).join(''), signal });
+    // A repository inside this one is listed as its folder, and would be added as a link to a commit nobody else has.
+    // Where the version has files in that folder, they go on being files.
+    const nested = version ? discovered.filter(path => path.endsWith('/')) : [];
+    const inNested = nested.length && version ? (await runGit(input.repositoryPath, ['--literal-pathspecs', 'ls-tree', '-r', '-z', '--name-only', version.worktreeTree, '--', ...nested], { raw: true, signal })).stdout.split('\0').filter(Boolean) : [];
+    const shared = new Set(nested.filter(folder => inNested.some(name => name.startsWith(folder))).map(folder => portablePath(input.repositoryPath, folder)));
+    const toAdd = await existingPaths(portablePaths.filter(path => !shared.has(path)));
     if (toAdd.length > 0) {
       try {
         await add(toAdd);
@@ -185,6 +195,23 @@ export async function createGitIntermediateCheckpoint(input: {
     // Git ignores the folder these are in here (`info/exclude`), though they are the workspace's own.
     const ofVersion = await existingPaths(waiting?.include ?? []);
     if (ofVersion.length) await add(ofVersion, '--force');
+    if (version) {
+      const missing = new Map<string, string>(), fields = (await runGit(input.repositoryPath, ['diff-index', '--cached', '--raw', '--no-abbrev', '--no-renames', '--diff-filter=D', '-z', version.worktreeTree], { env: indexEnvironment, raw: true, signal })).stdout.split('\0');
+      for (let index = 0; index + 1 < fields.length; index += 2) {
+        // `:<old mode> 000000 <old oid> …`, then the path.
+        const [mode = '', , oid = ''] = (fields[index] ?? '').split(' ');
+        missing.set(fields[index + 1] ?? '', `${mode.slice(1)} ${oid}`);
+      }
+      const links: string[] = [], files: string[] = [];
+      for (const path of await hiddenHere(input.repositoryPath, [...missing.keys()], signal)) {
+        // A folder where the version has a file is a person's change; where it has a repository, that repository.
+        const link = missing.get(path)?.startsWith('160000') ?? false, folder = (await lstat(resolve(input.repositoryPath, path))).isDirectory();
+        if (link && folder) links.push(`${missing.get(path)}\t${path}\0`);
+        else if (!link && !folder) files.push(`${path}\0`);
+      }
+      if (links.length) await runGit(input.repositoryPath, ['update-index', '-z', '--index-info'], { env: indexEnvironment, input: links.join(''), signal });
+      if (files.length) await runGit(input.repositoryPath, [...rawFilters, 'update-index', '--add', '--replace', '-z', '--stdin'], { env: indexEnvironment, input: files.join(''), signal });
+    }
     await lfs.sanitize(temporaryIndex, 'added');
     const worktreeTree = (await runGit(input.repositoryPath, ['write-tree'], { env: indexEnvironment, signal })).stdout;
     const worktreeCommit = await commitTree(
@@ -252,18 +279,26 @@ export async function restoreGitIntermediateCheckpoint(input: {
   const holding = await holdExposedFiles(input.repositoryPath, headCommit === null ? [worktreeCommit] : [headCommit, worktreeCommit], signal);
   const branchRef = `refs/heads/${input.branch}`;
   await runGit(input.repositoryPath, ['symbolic-ref', 'HEAD', branchRef], { signal });
-  if (input.checkpoint.headCommit === null) {
-    await runGit(input.repositoryPath, ['update-ref', '-d', branchRef], { signal });
-  } else {
-    await runGit(input.repositoryPath, ['update-ref', branchRef, input.checkpoint.headCommit], { signal });
-    await runGit(input.repositoryPath, ['reset', '--hard', input.checkpoint.headCommit], { env: { GIT_LFS_SKIP_SMUDGE: '1' }, signal });
-  }
-  await runGit(input.repositoryPath, ['read-tree', '--reset', '-u', input.checkpoint.worktreeCommit], { env: { GIT_LFS_SKIP_SMUDGE: '1' }, signal });
+  await runGit(input.repositoryPath, headCommit === null ? ['update-ref', '-d', branchRef] : ['update-ref', branchRef, headCommit], { signal });
+  await forgetIgnored(input.repositoryPath, worktreeCommit, signal);
+  // Straight to the version's files: going through HEAD's would write them over a local file that HEAD has and the
+  // version no longer shares.
+  await runGit(input.repositoryPath, ['read-tree', '--reset', '-u', worktreeCommit], { env: { GIT_LFS_SKIP_SMUDGE: '1' }, signal });
+  // Ends a merge, a cherry-pick or a revert that was under way.
+  if (headCommit !== null) await runGit(input.repositoryPath, ['reset', '--quiet', '--no-refresh', headCommit], { signal });
   await runGit(input.repositoryPath, ['read-tree', input.checkpoint.indexCommit], { signal });
   const leftAsPointers = await checkoutGitLfs(input.repositoryPath, input.checkpoint.worktreeCommit, undefined, signal);
   await gitLfsRestoreReceipt(input.repositoryPath, await restoredGitLfsPaths(input.repositoryPath, input.checkpoint.worktreeCommit, input.checkpoint.lfs, signal, leftAsPointers));
   await saveGitCacheBase(input.repositoryPath, await completeGitCheckpoint(input.repositoryPath, input.checkpoint, signal));
   await holding.done();
+}
+
+/** Has Git forget what its index holds and stays on this disk without `commit` (`staysOnDisk`), so that writing `commit`'s
+ * files leaves it. */
+async function forgetIgnored(repositoryPath: string, commit: string, signal?: AbortSignal): Promise<void> {
+  const gone = (await runGit(repositoryPath, ['diff-index', '--cached', '--name-only', '--no-renames', '--diff-filter=A', '-z', commit], { raw: true, signal })).stdout.split('\0').filter(Boolean);
+  const { ignored } = await staysOnDisk(repositoryPath, commit, gone, { signal });
+  if (ignored.length) await runGit(repositoryPath, ['update-index', '--force-remove', '-z', '--stdin'], { input: ignored.map(path => `${path}\0`).join(''), signal });
 }
 
 export interface GitTreeChange { status: string; path: string }
@@ -351,33 +386,40 @@ export async function gitCheckoutUnsyncedWork(input: {
   return null;
 }
 
-/** The working copy exactly as a snapshot would send it, without publishing anything. `committedLfs`, the last synced
- * snapshot's LFS objects, are taken as placed; any other LFS object in the history needs the store, which this has not. */
-export async function readGitWorktreeSnapshot(repositoryPath: string, spaceId: string, committedLfs?: GitIntermediateCheckpoint['lfs']): Promise<GitIntermediateCheckpoint> {
-  const scratch = await createGitIntermediateCheckpoint({ repositoryPath, spaceId, captureId: `status-${crypto.randomUUID()}`, revision: Date.now(), committedLfs });
+/** The working copy exactly as a snapshot following `committed` would send it, without publishing anything. The LFS
+ * objects of `committed`, the last synced snapshot, are taken as placed; any other LFS object in the history needs the
+ * store, which this has not. */
+export async function readGitWorktreeSnapshot(repositoryPath: string, spaceId: string, committed?: GitIntermediateCheckpoint | null): Promise<GitIntermediateCheckpoint> {
+  const scratch = await createGitIntermediateCheckpoint({ repositoryPath, spaceId, captureId: `status-${crypto.randomUUID()}`, revision: Date.now(), committedLfs: committed?.lfs, version: committed });
   await runGit(repositoryPath, ['update-ref', '-d', scratch.checkpointRef]);
   return scratch;
 }
 
-/** Resets the working copy, index, HEAD and branch to `base`. Files `current` added are removed too;
- * ignored files are never touched. */
-export async function resetGitWorktree(input: { repositoryPath: string; current: GitIntermediateCheckpoint; base: GitIntermediateCheckpoint; lfs?: MachineGitLfs }): Promise<void> {
+/** Resets the working copy, index, HEAD and branch to `base`. Files `current` added are removed too; one that `base`
+ * ignores is never removed, and one ignored now is kept beside what `base` has there (`keep`), as in an install. */
+export async function resetGitWorktree(input: { repositoryPath: string; current: GitIntermediateCheckpoint; base: GitIntermediateCheckpoint; lfs?: MachineGitLfs; keep?: KeepsGitFiles }): Promise<void> {
+  const { moves } = await ignoredInTheWay(input.repositoryPath, input.current.worktreeTree, input.base.worktreeTree, []);
+  await moveAside(input.repositoryPath, moves, input.keep);
   // Track everything the snapshot holds, so the reset below removes what the base lacks.
   await runGit(input.repositoryPath, ['read-tree', input.current.worktreeCommit]);
   await restoreGitIntermediateCheckpoint({ repositoryPath: input.repositoryPath, checkpoint: input.base, branch: input.base.branch, lfs: input.lfs });
 }
 
 /** Re-applies the changes `backup` made since `base` onto the current files, as unsent changes. HEAD, the branch
- * and the index stay where they are. Overlapping edits are left as Git conflict markers and returned. */
-export async function mergeGitBackupIntoWorktree(input: { repositoryPath: string; current: GitIntermediateCheckpoint; base: string; backup: string }): Promise<{ changes: GitTreeChange[]; conflicts: string[] }> {
+ * and the index stay where they are. Overlapping edits are left as Git conflict markers and returned. An ignored file
+ * where the backup has one is kept beside it (`keep`). */
+export async function mergeGitBackupIntoWorktree(input: { repositoryPath: string; current: GitIntermediateCheckpoint; base: string; backup: string; keep?: KeepsGitFiles }): Promise<{ changes: GitTreeChange[]; conflicts: string[] }> {
   // Exit 1 means the merge has conflicts; the tree is still written, with markers.
   const fields = (await runGit(input.repositoryPath, ['merge-tree', '--write-tree', '-z', '--name-only', `--merge-base=${input.base}`, input.current.worktreeCommit, input.backup], { raw: true, allowMissingRef: true })).stdout.split('\0');
   const tree = fields[0]!;
   const end = fields.indexOf('', 1);
   const conflicts = [...new Set(fields.slice(1, end === -1 ? fields.length : end))];
   const { changes } = await gitTreeChanges(input.repositoryPath, input.current.worktreeTree, tree, 10_000);
+  const { moves } = await ignoredInTheWay(input.repositoryPath, input.current.worktreeTree, tree, []);
+  await moveAside(input.repositoryPath, moves, input.keep);
   // Track everything the snapshot holds, so files the backup deleted are removed too.
   await runGit(input.repositoryPath, ['read-tree', input.current.worktreeCommit]);
+  await forgetIgnored(input.repositoryPath, tree);
   await runGit(input.repositoryPath, ['read-tree', '--reset', '-u', tree], { env: { GIT_LFS_SKIP_SMUDGE: '1' } });
   await runGit(input.repositoryPath, ['read-tree', input.current.indexTree]);
   await checkoutGitLfs(input.repositoryPath, tree);
@@ -387,6 +429,8 @@ export async function mergeGitBackupIntoWorktree(input: { repositoryPath: string
 /** An ignored local file or folder moved aside for what the cloud's version has at its path: repository paths of where
  * it was and where it is. */
 export interface KeptGitFile { path: string; kept: string }
+/** Hears what is about to be moved aside, before any of it moves, so a process that stops part way has recorded it. */
+type KeepsGitFiles = (files: readonly KeptGitFile[]) => Promise<void>;
 type AddedEntry = { path: string; mode: string; oid: string };
 
 async function standingAt(path: string): Promise<'nothing' | 'folder' | 'file'> {
@@ -488,12 +532,13 @@ async function ignoredInTheWay(repositoryPath: string, before: string, after: st
   return { moves, same };
 }
 
-/** `tree` with `entries` added. */
-async function treeWithEntries(repositoryPath: string, tree: string, entries: readonly AddedEntry[], signal?: AbortSignal): Promise<string> {
+/** `tree` with `entries` added, and without the files of `leaving`. */
+async function treeWithEntries(repositoryPath: string, tree: string, entries: readonly AddedEntry[], leaving: readonly string[], signal?: AbortSignal): Promise<string> {
   const temporary = await mkdtemp(join(tmpdir(), 'gitspace-same-'));
   const env = { GIT_INDEX_FILE: join(temporary, 'index') };
   try {
     await runGit(repositoryPath, ['read-tree', tree], { env, signal });
+    if (leaving.length) await runGit(repositoryPath, ['update-index', '--force-remove', '-z', '--stdin'], { env, input: leaving.map(path => `${path}\0`).join(''), signal });
     await runGit(repositoryPath, ['update-index', '-z', '--index-info'], { env, input: entries.map(entry => `${entry.mode} ${entry.oid}\t${entry.path}\0`).join(''), signal });
     return (await runGit(repositoryPath, ['write-tree'], { env, signal })).stdout;
   } finally { await rm(temporary, { recursive: true, force: true }); }
@@ -511,17 +556,29 @@ async function ignoreKeptFiles(repositoryPath: string, signal?: AbortSignal): Pr
   if (!rules.split('\n').includes(pattern)) await appendFile(path, `${rules === '' || rules.endsWith('\n') ? '' : '\n'}# Ignored files GitSpace moved aside for files of the same name in the workspace.\n${pattern}\n`);
 }
 
+/** Moves files aside, adding each to `moved` once it is there. */
+async function moveAside(repositoryPath: string, moves: readonly KeptGitFile[], keep?: KeepsGitFiles, moved: KeptGitFile[] = [], signal?: AbortSignal): Promise<void> {
+  if (!moves.length) return;
+  await ignoreKeptFiles(repositoryPath, signal);
+  await keep?.(moves);
+  for (const move of moves) {
+    await mkdir(dirname(join(repositoryPath, move.kept)), { recursive: true });
+    await rename(join(repositoryPath, move.path), join(repositoryPath, move.kept));
+    moved.push(move);
+  }
+}
+
 /** Apply only the portable delta. Git checks preimages before writing, so concurrent
  * human edits reject reconciliation rather than being reset out of the checkout. An ignored local file or folder where
  * the version adds a path is kept beside it, under a name of its own (`KEPT`); a refused version puts it back. A file the
- * version stops ignoring waits for a person (`holdExposedFiles`). */
+ * version stops ignoring waits for a person (`holdExposedFiles`). One the version no longer has because it, or a version
+ * since `previous`, ignored it was deleted by nobody: it stays on this disk (`staysOnDisk`). */
 export async function applyGitCacheCheckpoint(input: {
   repositoryPath: string;
   previous: GitIntermediateCheckpoint;
   checkpoint: GitIntermediateCheckpoint;
   lfs?: MachineGitLfs;
-  /** Hears what is about to be moved aside, before any of it moves, so a process that stops part way has recorded it. */
-  keep?(files: readonly KeptGitFile[]): Promise<void>;
+  keep?: KeepsGitFiles;
   /** Aborting kills the git processes the apply runs. */
   signal?: AbortSignal;
 }): Promise<void> {
@@ -533,29 +590,24 @@ export async function applyGitCacheCheckpoint(input: {
     gitLfsWorktreeTree(repositoryPath, previous.worktreeCommit, checkpoint.worktreeCommit, protectedPaths, true, signal),
     gitLfsWorktreeTree(repositoryPath, checkpoint.worktreeCommit, previous.worktreeCommit, protectedPaths, false, signal),
   ]);
-  const holding = await holdExposedFiles(repositoryPath, [checkpoint.worktreeCommit], signal);
+  const gone = (await runGit(repositoryPath, ['diff-tree', '-r', '-z', '--name-only', '--no-renames', '--diff-filter=D', beforeTree, afterTree], { raw: true, signal })).stdout.split('\0').filter(path => path && !protectedPaths.includes(path));
+  const stays = await staysOnDisk(repositoryPath, checkpoint.worktreeCommit, gone, { held: previous, signal });
+  const holding = await holdExposedFiles(repositoryPath, [checkpoint.worktreeCommit], signal, stays.dropped);
   const temporary = await mkdtemp(join(tmpdir(), 'gitspace-delta-'));
   let same: AddedEntry[];
   try {
     const inTheWay = await ignoredInTheWay(repositoryPath, beforeTree, afterTree, protectedPaths, signal);
     const { moves } = inTheWay;
     same = inTheWay.same;
-    const presentTree = same.length ? await treeWithEntries(repositoryPath, beforeTree, same, signal) : beforeTree;
+    const leaving = [...stays.ignored, ...stays.dropped];
+    const presentTree = same.length || leaving.length ? await treeWithEntries(repositoryPath, beforeTree, same, leaving, signal) : beforeTree;
     // A file, never a string: decoding the patch as text would change the bytes of a file that is not UTF-8. `diff-tree`
     // reads none of the settings a person may have for `git diff` (no prefixes, colours, a diff command of their own).
     const patch = join(temporary, 'patch');
     await runGit(repositoryPath, ['diff-tree', '-r', '-p', '--binary', '--no-ext-diff', '--no-textconv', `--output=${patch}`, presentTree, afterTree, '--', '.', ...protectedPaths.map(path => `:(exclude,literal)${path}`)], { signal });
-    if (moves.length) {
-      await ignoreKeptFiles(repositoryPath, signal);
-      await input.keep?.(moves);
-    }
     const moved: KeptGitFile[] = [];
     try {
-      for (const move of moves) {
-        await mkdir(dirname(join(repositoryPath, move.kept)), { recursive: true });
-        await rename(join(repositoryPath, move.path), join(repositoryPath, move.kept));
-        moved.push(move);
-      }
+      await moveAside(repositoryPath, moves, input.keep, moved, signal);
       if ((await lstat(patch)).size) {
         try { await runGit(repositoryPath, [...rawFilters, 'apply', '--binary', '--whitespace=nowarn', patch], { signal }); }
         catch (error) {
@@ -649,6 +701,7 @@ export class IncrementalGitSnapshots {
   /** The held-back files this checkout last reported (`gitLfsHeldHere`), once read. */
   private heldHere: readonly GitLfsHeldBack[] | undefined;
   private readonly unchangedSnapshots: UnchangedSnapshots;
+  private versionOnly: { worktreeCommit: string; paths: readonly string[] } | undefined;
 
   constructor(private readonly options: {
     repositoryPath: string;
@@ -687,6 +740,15 @@ export class IncrementalGitSnapshots {
     await this.pending;
   }
 
+  /** The files of `committed` that its index lacks. */
+  private async onlyInVersion(committed: GitIntermediateCheckpoint): Promise<readonly string[]> {
+    if (this.versionOnly?.worktreeCommit !== committed.worktreeCommit) {
+      const { stdout } = await runGit(this.options.repositoryPath, ['diff-tree', '-r', '-z', '--name-only', '--no-renames', '--diff-filter=A', committed.indexTree, committed.worktreeTree], { raw: true });
+      this.versionOnly = { worktreeCommit: committed.worktreeCommit, paths: stdout.split('\0').filter(Boolean) };
+    }
+    return this.versionOnly.paths;
+  }
+
   private async captureNext(immediate = false): Promise<GitIntermediateCheckpoint> {
     const committed = await this.options.loadCommitted();
     const base = committed?.worktreeCommit ?? null;
@@ -710,12 +772,13 @@ export class IncrementalGitSnapshots {
       await settleWaitingFiles(this.options.repositoryPath, undefined, this.options.signal);
       for (;;) {
         this.options.signal?.throwIfAborted();
-        let stable = await readGitCheckpointInputStamp(this.options.repositoryPath);
+        const versionOnly = committed ? await this.onlyInVersion(committed) : [];
+        let stable = await readGitCheckpointInputStamp(this.options.repositoryPath, versionOnly);
         if (committed && this.unchanged?.worktreeCommit === committed.worktreeCommit && this.unchanged.stamp === stable) return committed;
         if (this.options.settleWindowMs !== undefined && !immediate) {
           for (let rounds = 1; ; rounds++) {
             await gitWorktreeDelay(this.options.clock ?? gitWorktreeClock, this.options.settleWindowMs, this.options.signal);
-            const next = await readGitCheckpointInputStamp(this.options.repositoryPath);
+            const next = await readGitCheckpointInputStamp(this.options.repositoryPath, versionOnly);
             if (next === stable) break;
             // Each unsettled window reads git again: say what keeps changing.
             if (rounds === 1 || rounds % 30 === 0) console.info(JSON.stringify({ event: 'worktree_unsettled', repository: this.options.repositoryPath, rounds, changed: changedStampPaths(stable, next) }));
@@ -726,7 +789,7 @@ export class IncrementalGitSnapshots {
         const publicationId = spaceGitSnapshotRef(this.options.captureId ?? this.options.spaceId);
         const lfs = await this.options.lfs?.(publicationId);
         // Allocation and storage preparation can yield after the settle check.
-        if (stable !== await readGitCheckpointInputStamp(this.options.repositoryPath)) {
+        if (stable !== await readGitCheckpointInputStamp(this.options.repositoryPath, versionOnly)) {
           await lfs?.releasePublication?.();
           continue;
         }
@@ -738,9 +801,10 @@ export class IncrementalGitSnapshots {
           checkpointRef: publicationId,
           lfs,
           committedLfs: committed?.lfs,
+          version: committed,
           signal: this.options.signal,
         });
-        if (stable !== await readGitCheckpointInputStamp(this.options.repositoryPath)) {
+        if (stable !== await readGitCheckpointInputStamp(this.options.repositoryPath, versionOnly)) {
           // Never journal, upload, or admit a candidate captured across a write.
           await runGit(this.options.repositoryPath, ['update-ref', '-d', checkpoint.checkpointRef, checkpoint.worktreeCommit], { allowMissingRef: true });
           await lfs?.releasePublication?.();

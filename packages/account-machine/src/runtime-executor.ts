@@ -531,8 +531,10 @@ export async function createMachineExecutor(options: {
       let cancel: (() => void) | undefined;
       const retry: { cancel: (() => void) | null; held: boolean } = { cancel: null, held: false };
       const attempt = () => {
+        // The journal closes once this process stops; a retry can still be due.
+        if (stopping.signal.aborted) return;
         const current = journal.attachment(local.attachment.attachmentId);
-        if (stopping.signal.aborted || current?.attachment.state !== 'ready') return;
+        if (current?.attachment.state !== 'ready') return;
         void reconcile(current, 'newest', undefined, target).catch(error => {
           if (artifactsPublicationRejection(error) || stopping.signal.aborted) return;
           if (!(error instanceof RecordedSyncFailure)) console.error('[runtime-cache]', message(error));
@@ -730,7 +732,7 @@ export async function createMachineExecutor(options: {
     if (args.op === 'status' || args.op === 'diff') {
       const base = committedOf(key);
       const pending = Boolean(snapshotRow(key)?.pending);
-      const current = await readGitWorktreeSnapshot(root, local.attachment.workspaceId, base?.lfs);
+      const current = await readGitWorktreeSnapshot(root, local.attachment.workspaceId, base);
       const { changes, truncated } = await gitTreeChanges(root, base?.worktreeTree ?? emptyTree, current.worktreeTree, 500);
       if (args.op === 'diff') {
         if (args.path !== undefined && located?.repo.repoId !== repo.repoId) throw new Error(`${args.path} is not in repository ${repo.repoId}`);
@@ -747,8 +749,8 @@ export async function createMachineExecutor(options: {
       try {
         await options.gitRemote.fetchCheckpoint({ binding, repositoryPath: root, checkpointRef: args.checkpointRef, commit: args.commit });
         await options.gitRemote.fetchCheckpoint({ binding, repositoryPath: root, checkpointRef: args.baseRef, commit: args.base });
-        const current = await readGitWorktreeSnapshot(root, local.attachment.workspaceId, base?.lfs);
-        const merged = await mergeGitBackupIntoWorktree({ repositoryPath: root, current, base: args.base, backup: args.commit });
+        const current = await readGitWorktreeSnapshot(root, local.attachment.workspaceId, base);
+        const merged = await mergeGitBackupIntoWorktree({ repositoryPath: root, current, base: args.base, backup: args.commit, keep: files => recordKept(local, target, files) });
         const accepted = await capture(local, undefined, target);
         return reply(RuntimeSyncMachineRestoreSchema.parse({ restored: inWorkspace(merged.changes), mergeConflicts: merged.conflicts.map(path => listedPathOf(repo, path)), version: accepted?.worktreeCommit ?? null, conflicts: (accepted?.conflicts ?? []).map(path => listedPathOf(repo, path)) }));
       } finally { resumeFollowing(local); }
@@ -762,7 +764,7 @@ export async function createMachineExecutor(options: {
     // A published backup keeps its LFS pin; the cloud releases it when the backup is pruned.
     let published = false;
     try {
-      const snapshot = await createGitIntermediateCheckpoint({ repositoryPath: root, spaceId: local.attachment.workspaceId, revision: Date.now(), checkpointRef, lfs: publication });
+      const snapshot = await createGitIntermediateCheckpoint({ repositoryPath: root, spaceId: local.attachment.workspaceId, revision: Date.now(), checkpointRef, lfs: publication, version: base });
       const { changes } = await gitTreeChanges(root, base.worktreeTree, snapshot.worktreeTree, 10_000);
       if (!changes.length && snapshot.headCommit === base.headCommit) {
         await deleteGitRef(root, checkpointRef);
@@ -773,7 +775,7 @@ export async function createMachineExecutor(options: {
       published = true;
       const backup = { checkpointRef, commit: snapshot.worktreeCommit, base: base.worktreeCommit };
       try {
-        await resetGitWorktree({ repositoryPath: root, current: snapshot, base, lfs: await lfs?.read(local, target) });
+        await resetGitWorktree({ repositoryPath: root, current: snapshot, base, lfs: await lfs?.read(local, target), keep: files => recordKept(local, target, files) });
       } catch (error) {
         // The backup exists in the cloud either way; report it so it is recorded.
         return reply(RuntimeSyncMachineDiscardSchema.parse({ discarded: [], backup, machineId: options.machineId, error: message(error) }));
@@ -987,7 +989,7 @@ export async function createMachineExecutor(options: {
       if (snapshotRow(key)?.pending) return `${named(target)}a capture of it was never confirmed`;
       const base = committedOf(key);
       if (!base) return `${named(target)}nothing in it ever synced`;
-      const current = await readGitWorktreeSnapshot(target.root, local.attachment.workspaceId, base.lfs);
+      const current = await readGitWorktreeSnapshot(target.root, local.attachment.workspaceId, base);
       if (current.headCommit !== base.headCommit || current.branch !== base.branch) return `${named(target)}its HEAD differs from its last synced version`;
       if (current.indexTree !== base.indexTree || current.worktreeTree !== base.worktreeTree) return `${named(target)}it has changes that never synced`;
       const refs = await gitRefsBeyond(target.root, base.headCommit);

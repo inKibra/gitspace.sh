@@ -6,7 +6,7 @@ import { Database } from 'bun:sqlite';
 import git from 'isomorphic-git';
 import { z } from 'zod';
 import type { ControlOperation } from '@gitspace/protocol';
-import { RuntimeAttachmentSchema, RuntimeGitCheckpointSchema, RuntimeToolDispatchSchema } from '@gitspace/protocol-runtime';
+import { RuntimeAttachmentSchema, RuntimeGitCheckpointSchema, RuntimeSyncMachineDiscardSchema, RuntimeToolDispatchSchema } from '@gitspace/protocol-runtime';
 import type { GitLfsStore } from '@gitspace/protocol-workspace';
 import { ArtifactsGitRemote } from '../../account-machine/src/artifacts-git-remote.js';
 import { CloudRuntimeClient } from '../../account-machine/src/cloud-runtime-client.js';
@@ -150,6 +150,7 @@ export interface JournalRow {
   pendingInstall: { from: GitIntermediateCheckpoint; target: GitIntermediateCheckpoint } | null;
 }
 export type CheckoutState = Pick<GitIntermediateCheckpoint, 'worktreeTree' | 'indexTree' | 'headCommit' | 'branch'> & Pick<NonNullable<GitIntermediateCheckpoint['lfs']>, 'heldBack'>;
+type Backup = NonNullable<z.infer<typeof RuntimeSyncMachineDiscardSchema>['backup']>;
 /** A machine with the workspace checked out, running the real executor. `position` picks one of its repositories. */
 export interface Machine {
   name: string;
@@ -166,6 +167,11 @@ export interface Machine {
   bash(): Promise<void>;
   /** Sync now. A failure is this machine's to show, and is kept in `problems`. */
   syncNow(): Promise<void>;
+  /** Discard changes: this machine's unsent ones go into a backup, and its files back to the last synced version. Null when
+   * there was nothing to discard. */
+  discard(): Promise<Backup | null>;
+  /** Puts what a backup holds back as unsent changes, and sends them. */
+  restore(backup: Backup): Promise<void>;
   /** The notice that the cloud has another version. */
   refresh(): Promise<void>;
   stop(): Promise<void>;
@@ -256,11 +262,26 @@ export async function machine(root: string, name: string, clouds: readonly Cloud
     });
     return clock.until(runtime.executor.execute(dispatch, new AbortController().signal), 60_000);
   };
+  /** What the machine answers, as JSON; a failed answer throws. */
+  const syncMachine = async (args: Record<string, string>): Promise<unknown> => {
+    const result = await execute('sync_machine', args), [content] = result.content;
+    if (result.status === 'failed') throw new Error(result.error.message);
+    if (content?.type !== 'text') throw new Error('The machine answered with no text');
+    return JSON.parse(content.text);
+  };
   return {
     name, checkout, faults, fetched, problems, own,
     folders: folders.map(folder => folder.path),
     bash: async () => { await execute('bash', { command: 'true' }); },
-    syncNow: async () => { try { await execute('sync_machine', { op: 'capture' }); } catch (error) { problems.push(String(error)); } },
+    syncNow: async () => { try { await syncMachine({ op: 'capture' }); } catch (error) { problems.push(String(error)); } },
+    // A sync follows a discard by itself; the notice's waits for it.
+    discard: async () => {
+      const { backup, error } = RuntimeSyncMachineDiscardSchema.parse(await syncMachine({ op: 'discard' }));
+      if (error) throw new Error(error);
+      await clock.until(runtime.refreshWorkspace('workspace'), 60_000);
+      return backup;
+    },
+    restore: async backup => { await syncMachine({ op: 'restore', ...backup, baseRef: VERSIONS }); await clock.until(runtime.refreshWorkspace('workspace'), 60_000); },
     refresh: () => clock.until(runtime.refreshWorkspace('workspace'), 60_000),
     stop: () => clock.until(runtime.close(), 60_000),
     start: async () => { runtime = await start(); await clock.until(runtime.sync(), 60_000); },
@@ -305,7 +326,7 @@ export async function workspace(files: Record<string, string>, options: { clouds
 let revision = 0;
 /** A snapshot of `repositoryPath`, sent to `cloud` as a machine sends it. `lfs` replaces the lists it would send. */
 export async function send(repositoryPath: string, cloud: Cloud, previous: GitIntermediateCheckpoint | null, lfs?: GitIntermediateCheckpoint['lfs']) {
-  const captured = await createGitIntermediateCheckpoint({ repositoryPath, spaceId: 'workspace', captureId: 'machine', revision: ++revision, checkpointRef: 'refs/gitspace/spaces/machine/snapshot', committedLfs: previous?.lfs });
+  const captured = await createGitIntermediateCheckpoint({ repositoryPath, spaceId: 'workspace', captureId: 'machine', revision: ++revision, checkpointRef: 'refs/gitspace/spaces/machine/snapshot', committedLfs: previous?.lfs, version: previous });
   const sent = lfs ? { ...captured, lfs } : captured;
   await run(repositoryPath, 'push', '-q', '-f', '--no-verify', cloud.dir, `${sent.checkpointRef}:${sent.checkpointRef}`);
   return { sent, accepted: await cloud.commit(sent, previous?.worktreeCommit ?? null) };
