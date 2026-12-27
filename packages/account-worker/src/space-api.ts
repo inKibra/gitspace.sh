@@ -30,6 +30,7 @@ import {
 } from '@gitspace/protocol/codemode-unit';
 import type { AccountRole } from '@gitspace/protocol/teams';
 import { CodemodeStateStore, executeCodemodeUnit, type CodemodeHostServices } from './codemode-host.js';
+import { olderAllow } from './older-grants.js';
 import { createManagedKey, ManagedKeySchema, verifyingKeys, type ManagedJwks, type ManagedKey } from './service-tokens.js';
 
 const SPACE_API_UNIT_ID = 'space-api';
@@ -48,6 +49,8 @@ type SpaceApiMetaRow = {
   version_hash: string | null;
   active_json: string | null;
   proposal_json: string | null;
+  active_whole_json: string | null;
+  proposal_whole_json: string | null;
   approved_by: string | null;
   approved_at: number | null;
   updated_at: number;
@@ -186,6 +189,19 @@ function validateSpaceApiDraft(raw: SpaceApiDraftInput): SpaceApiDraft {
   return draft;
 }
 
+/** `draft` as rc.161 and older read it (`olderAllow`), or null when they read it as it is. They want a script and a route
+ * of its own, so where every route only shows values, those routes answer that they don't know them. */
+function olderDraft(draft: SpaceApiDraft): SpaceApiDraft | null {
+  const allow = olderAllow(draft.allow);
+  if (allow === null) return null;
+  if (draft.routes.length > 0) return { ...draft, allow };
+  return { ...draft, allow, routes: Object.keys(draft.allow.data?.show ?? {}), code: 'export async function onRequest() {\n  throw new Error(\'This route shows values, which this release of GitSpace doesn’t know\');\n}' };
+}
+/** What is served, whole, with the revision it was approved at; and what waits, whole, by when it was proposed. The
+ * release before knows neither, so what it approves or saves isn't taken for these. */
+const WholeActiveSchema = z.object({ revision: z.number(), draft: SpaceApiDraftSchema });
+const WholeProposalSchema = z.object({ proposedAt: z.number(), draft: SpaceApiDraftSchema });
+
 /** The values the draft shows at `route`, by name; null when it shows none there. */
 function shownRoute({ allow }: SpaceApiDraft, route: string): readonly string[] | null {
   const show = allow.data?.show ?? {}, match = matchSpaceApiRoute(Object.keys(show), route);
@@ -251,6 +267,10 @@ export class SpaceApiController {
       );
       CREATE INDEX IF NOT EXISTS space_api_revoked_jti_exp ON space_api_revoked_jti(expires_at);
     `);
+    // An API stored before drafts were kept whole beside what the release before reads (`olderDraft`) lacks both columns.
+    if (this.storage.sql.exec("SELECT 1 FROM pragma_table_info('space_api_config') WHERE name='active_whole_json'").toArray().length === 0) {
+      this.storage.sql.exec('ALTER TABLE space_api_config ADD COLUMN active_whole_json TEXT; ALTER TABLE space_api_config ADD COLUMN proposal_whole_json TEXT');
+    }
   }
 
   private metaRow(): SpaceApiMetaRow | null {
@@ -287,14 +307,17 @@ export class SpaceApiController {
         updatedAt: 0,
       };
     }
+    const active = row.active_whole_json === null ? null : WholeActiveSchema.parse(JSON.parse(row.active_whole_json));
+    const waiting = row.proposal_whole_json === null ? null : WholeProposalSchema.parse(JSON.parse(row.proposal_whole_json));
+    const proposal = row.proposal_json === null ? null : SpaceApiProposalSchema.parse(JSON.parse(row.proposal_json));
     return {
       workspaceId: row.workspace_id,
       projectId: row.project_id,
       revision: row.revision,
       enabled: row.enabled === 1,
       versionHash: row.version_hash,
-      active: row.active_json === null ? null : SpaceApiDraftSchema.parse(JSON.parse(row.active_json)),
-      proposal: row.proposal_json === null ? null : SpaceApiProposalSchema.parse(JSON.parse(row.proposal_json)),
+      active: row.active_json === null ? null : active?.revision === row.revision ? active.draft : SpaceApiDraftSchema.parse(JSON.parse(row.active_json)),
+      proposal: proposal !== null && waiting?.proposedAt === proposal.proposedAt ? { ...proposal, draft: waiting.draft } : proposal,
       approvedBy: row.approved_by,
       approvedAt: row.approved_at,
       channels,
@@ -315,9 +338,11 @@ export class SpaceApiController {
       reason: input.reason.slice(0, 1_000),
       proposedAt: now,
     };
+    const older = olderDraft(draft);
     this.storage.sql.exec(
-      'UPDATE space_api_config SET proposal_json=?, updated_at=? WHERE id=1',
-      JSON.stringify(proposal),
+      'UPDATE space_api_config SET proposal_json=?, proposal_whole_json=?, updated_at=? WHERE id=1',
+      JSON.stringify({ ...proposal, draft: older ?? draft }),
+      older === null ? null : JSON.stringify({ proposedAt: now, draft }),
       now,
     );
     return this.view();
@@ -326,24 +351,12 @@ export class SpaceApiController {
   /** Person approves the pending proposal (matching `versionHash` so approval covers exact reviewed code + grants). */
   async approve(input: { versionHash: string; approvedBy: string }): Promise<SpaceApiView> {
     const now = Date.now();
-    const row = this.metaRow();
-    if (!row || row.proposal_json === null) throw new Error('No pending space_api proposal to approve');
-    const proposal = SpaceApiProposalSchema.parse(JSON.parse(row.proposal_json));
+    const { proposal } = this.view();
+    if (proposal === null) throw new Error('No pending space_api proposal to approve');
     if (proposal.versionHash !== input.versionHash) {
       throw new Error(`Proposal versionHash mismatch: expected ${proposal.versionHash}, received ${input.versionHash}`);
     }
-    this.storage.sql.exec(
-      `UPDATE space_api_config
-         SET revision = revision + 1, enabled = ?, version_hash = ?, active_json = ?, proposal_json = NULL,
-             approved_by = ?, approved_at = ?, updated_at = ?
-       WHERE id = 1`,
-      proposal.draft.enabled ? 1 : 0,
-      proposal.versionHash,
-      JSON.stringify(proposal.draft),
-      input.approvedBy,
-      now,
-      now,
-    );
+    this.activate(proposal.draft, proposal.versionHash, input.approvedBy, now);
     return this.view();
   }
 
@@ -352,20 +365,26 @@ export class SpaceApiController {
     const now = Date.now();
     this.ensureMeta(now);
     const draft = validateSpaceApiDraft(input.draft);
-    const versionHash = await codemodeVersionHash(draft);
+    this.activate(draft, await codemodeVersionHash(draft), input.approvedBy, now);
+    return this.view();
+  }
+
+  /** Serves `draft` from now on, as `approvedBy` approved it under `versionHash`; what waited is over. */
+  private activate(draft: SpaceApiDraft, versionHash: string, approvedBy: string, now: number): void {
+    const older = olderDraft(draft);
     this.storage.sql.exec(
       `UPDATE space_api_config
-         SET revision = revision + 1, enabled = ?, version_hash = ?, active_json = ?, proposal_json = NULL,
-             approved_by = ?, approved_at = ?, updated_at = ?
+         SET revision = revision + 1, enabled = ?1, version_hash = ?2, active_json = ?3, proposal_json = NULL, proposal_whole_json = NULL,
+             active_whole_json = CASE WHEN ?4 IS NULL THEN NULL ELSE json_object('revision', revision + 1, 'draft', json(?4)) END,
+             approved_by = ?5, approved_at = ?6, updated_at = ?6
        WHERE id = 1`,
       draft.enabled ? 1 : 0,
       versionHash,
-      JSON.stringify(draft),
-      input.approvedBy,
-      now,
+      JSON.stringify(older ?? draft),
+      older === null ? null : JSON.stringify(draft),
+      approvedBy,
       now,
     );
-    return this.view();
   }
 
   declineProposal(): SpaceApiView {

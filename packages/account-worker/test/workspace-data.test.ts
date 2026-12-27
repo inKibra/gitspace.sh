@@ -3,11 +3,12 @@
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AutomationDraftInput } from '@gitspace/protocol/automations-contract';
-import { CodemodeAllowSchema } from '@gitspace/protocol/codemode-unit';
+import { CodemodeAllowSchema, SpaceApiDraftSchema } from '@gitspace/protocol/codemode-unit';
 import { z } from 'zod';
 import { WorkspaceDataViewSchema, WORKSPACE_DATA_VALUES_MAX, WORKSPACE_DATA_WRITES_KEPT, type WorkspaceDataWriter } from '@gitspace/protocol/workspace-data';
 import { executeCodemodeUnit } from '../src/codemode-host.js';
 import { automationValue } from '../src/project-automations.js';
+import { SpaceApiController } from '../src/space-api.js';
 import { dataForAgent, WorkspaceDataStore } from '../src/workspace-data.js';
 
 const MINUTE = 60_000, DAY = 24 * 60 * MINUTE;
@@ -161,7 +162,7 @@ describe('an automation and a route', () => {
     const allow = CodemodeAllowSchema.parse({ ...action.allow, webFetch: true, webFetchHosts: ['ovens.example.com'] });
     const created = automationValue(await automations.create({ projectId, draft: { ...rest, action: { ...action, allow } }, by: maya }));
     expect(created.action).toMatchObject({ allow });
-    // What rc.160 and older read: a grant without what they refuse, which fetches nothing, since they would reach any host.
+    // What rc.161 and older read: a grant without what they refuse, which fetches nothing, since they would reach any host.
     const older = await runInDurableObject(automations, (_instance, { storage }) => z.object({ allow: z.record(z.string(), z.unknown()) }).parse(JSON.parse(storage.sql.exec<{ action_json: string }>('SELECT action_json FROM automations').one().action_json)).allow);
     expect(older).toMatchObject({ models: 'none', webFetch: false });
     expect(older).not.toHaveProperty('data');
@@ -171,6 +172,43 @@ describe('an automation and a route', () => {
     const [listed] = (await automations.list(projectId)).automations;
     expect(listed?.action).toMatchObject({ allow: older });
   });
+
+  it('counts a proposal as approved with its whole grant only where the whole grant was shown', async () => {
+    const { projectId, workspaceId, automations } = await bakery();
+    const asked = { conversationId: 'c', asked: 'Watch the ovens', reason: 'Asked' };
+    const [here, there] = await Promise.all(['Here', 'There'].map(async (name) => automationValue(await automations.propose({ projectId, draft: { ...draft(workspaceId), name, enabled: false }, ...asked }))));
+    if (!here || !there) throw new Error('Nothing was proposed');
+    expect(automationValue(await automations.approve({ projectId, automationId: here.id, revision: here.revision, by: maya })).action).toMatchObject({ allow: { data: { write: ['ovens'] } } });
+    // rc.161 and older show and approve the lesser one.
+    await runInDurableObject(automations, (_instance, { storage }) => { storage.sql.exec('UPDATE automations SET proposal_json=NULL, enabled=1 WHERE id=?', there.id); });
+    const approved = (await automations.list(projectId)).automations.find(({ id }) => id === there.id);
+    expect(approved).toMatchObject({ enabled: true, proposal: null });
+    expect(approved?.action).not.toHaveProperty('allow.data');
+  });
+
+  it('stores a Space API so that the release before reads its page, and takes nothing that one saved or approved for more', () => runInDurableObject(env.SPACE_AUTHORITY.getByName(`older-api:${crypto.randomUUID()}`), async (_instance, { storage }) => {
+    const api = new SpaceApiController(storage, env.CODEMODE_LOADER, { projectId: 'riverbend', workspaceId: 'ovens' });
+    api.initTables();
+    // What rc.161 and older ask of a draft beyond this release's schema.
+    const Older = SpaceApiDraftSchema.extend({ routes: z.array(z.string()).min(1), code: z.string().min(1), allow: CodemodeAllowSchema.omit({ data: true, webFetchHosts: true }).strict() });
+    const row = () => storage.sql.exec<{ active_json: string | null; proposal_json: string | null }>('SELECT active_json, proposal_json FROM space_api_config').one();
+    const shows = { description: 'The ovens', allow: { models: 'none' as const, data: { show: { '/ovens': ['ovens'] } } } };
+    await api.saveDirect({ approvedBy: 'maya', draft: shows });
+    expect(api.view().active).toMatchObject({ routes: [], code: '', allow: { data: { show: { '/ovens': ['ovens'] } } } });
+    const served = Older.parse(JSON.parse(row().active_json ?? ''));
+    expect(served).toMatchObject({ routes: ['/ovens'], code: expect.stringContaining('doesn’t know') });
+
+    const { proposal } = await api.propose({ draft: { ...shows, description: 'The ovens, tonight' }, proposedBy: 'workspace:ovens', reason: 'Asked' });
+    expect(proposal).toMatchObject({ draft: { routes: [], allow: { data: { show: { '/ovens': ['ovens'] } } } } });
+    const waiting = Older.parse(z.object({ draft: z.unknown() }).parse(JSON.parse(row().proposal_json ?? '')).draft);
+    // Approved there, the lesser one was approved.
+    storage.sql.exec('UPDATE space_api_config SET revision=revision+1, active_json=?, proposal_json=NULL', JSON.stringify(waiting));
+    expect(api.view()).toMatchObject({ proposal: null, active: { description: 'The ovens, tonight', routes: ['/ovens'] } });
+    expect(api.view().active).not.toHaveProperty('allow.data');
+    // Approved here, the whole one is.
+    const again = await api.propose({ draft: shows, proposedBy: 'workspace:ovens', reason: 'Asked' });
+    expect(await api.approve({ versionHash: again.proposal?.versionHash ?? '', approvedBy: 'maya' })).toMatchObject({ proposal: null, active: { routes: [], allow: { data: { show: { '/ovens': ['ovens'] } } } } });
+  }));
 
   it('lets a route write its own workspace’s values in the name of who called, and a trial run none', async () => {
     const { id, space, view } = await bakery();
