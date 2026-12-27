@@ -4,6 +4,7 @@ import type { ChangeGuideSection, EvidenceReference } from '@gitspace/protocol';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ResourceNavigation } from '../ResourceNavigation.js';
 import { ResourceFiles, type ResourceFile } from '../resource-files.js';
 import { guidePictures } from './guide-pictures.js';
 import { GuidePictures } from './GuidePictures.js';
@@ -67,8 +68,8 @@ describe('the pictures at a glance', () => {
   it('opens one large, goes on to the next, and leads to its section', async () => {
     const sections = [section('pay', 'Pay by card', { diagram: compare('pay', 'Paying') }), section('van', 'The van', { evidence: [capture('van.png', 'A van', 3)] })];
     const read = vi.fn(async (uri: string, version: string | null): Promise<ResourceFile> => ({ url: `https://files.example/${uri.split('/').at(-1)}?${version ?? 'now'}`, downloadUrl: '', size: 1, mediaType: 'image/png', expiresAt: '2099-01-01T00:00:00.000Z' }));
-    const onOpenSection = vi.fn();
-    await act(async () => root.render(<ResourceFiles.Provider value={read}><GuidePictures items={guidePictures({ sections })} sections={sections} onOpenSection={onOpenSection} /></ResourceFiles.Provider>));
+    const onOpenSection = vi.fn(), openResource = vi.fn();
+    await act(async () => root.render(<ResourceNavigation.Provider value={openResource}><ResourceFiles.Provider value={read}><GuidePictures items={guidePictures({ sections })} sections={sections} onOpenSection={onOpenSection} /></ResourceFiles.Provider></ResourceNavigation.Provider>));
     expect([...container.querySelectorAll('li')].map((item) => item.textContent)).toEqual(['BeforeAfterPaying1. Pay by card', 'A van2. The van']);
     // The version the guide names, where it names one.
     expect([...container.querySelectorAll('img')].map((image) => image.getAttribute('src'))).toEqual(['https://files.example/pay-1.png?now', 'https://files.example/pay-2.png?now', `https://files.example/van.png?${hash(3)}`]);
@@ -81,6 +82,11 @@ describe('the pictures at a glance', () => {
     expect(dialog()?.textContent).toContain('1 of 2');
     await press('1. Pay by card');
     expect(onOpenSection).toHaveBeenCalledExactlyOnceWith('pay');
+
+    // The large picture opens in the viewer, at the version shown, where it takes comments.
+    await press('Open A van');
+    await press('Open A van to comment');
+    expect(openResource).toHaveBeenCalledExactlyOnceWith({ uri: 'drive://workspace/van.png', hash: hash(3) });
   });
 
   it('shows twelve, and the rest when asked', async () => {

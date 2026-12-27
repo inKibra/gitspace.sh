@@ -236,6 +236,8 @@ Anyone with the link can download the file without signing in. Do not share secr
 
 The **Review Guide** turns the current diff, goal, journal, and evidence into a review path. It should explain the behavior, important code paths, tradeoffs, and proof. It is not a generated file list. Agents write it with the `review-guide-narrator` skill, with a diagram for most sections and a narrated walkthrough. A guide without a walkthrough plays one built from its sections.
 
+At its top are the pictures of the change, small and in the guide's order: each before beside its after, with the section it belongs to. Choose one to see it large, go on to the next, or go to its section. Choose the large picture to comment on it. They come from what the guide already shows; a guide without pictures has no such part, and neither has a shared one.
+
 **Share** on the Review Guide creates a link to it, with an optional expiry. A link to a guide of public repositories is public; otherwise the reader signs in with GitHub and must be able to read every repository it shows. Shares carry the walkthrough, not comments.
 
 To have people look at the change and say LGTM or what has to change, see [Reviews](/teams#reviews).
