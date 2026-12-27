@@ -768,7 +768,7 @@ const components = {
       caption: z.string().max(300).nullish(),
       height: z.number().int().min(160).max(960).nullish(),
     }),
-    description: 'An interactive HTML document artifact from drive:// or repo:// rendered in a sandboxed iframe that opens large. People comment on places of a drive:// page. It can load scripts, fonts and pictures from other sites, but not show another site in a frame, such as a map.',
+    description: 'An interactive HTML document artifact from drive:// or repo:// rendered in a sandboxed iframe that opens large. People comment on places of a drive:// page. It can load scripts, fonts and pictures from other sites; another site in a frame, such as a map, shows only once the person allows it.',
   },
   ServiceFrame: {
     props: z.strictObject({

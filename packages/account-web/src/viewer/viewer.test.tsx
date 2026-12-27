@@ -131,7 +131,9 @@ describe('a page', () => {
     expect(await say({ kind: 'link', href: 'https://flour.example/prices' }, {})).toBeUndefined();
     expect(await say({ kind: 'link', href: 'javascript:alert(1)' })).toBe('“javascript:alert(1)” can’t be opened from inside a page.');
     expect(await say({ kind: 'link', href: 'prices.html' })).toBe('“prices.html” can’t be opened from inside a page.');
-    expect(await say({ kind: 'inside', site: 'https://maps.example' })).toBe('maps.example isn’t shown: a page here can’t hold another site.Open');
+    expect(await say({ kind: 'inside', site: 'https://maps.example' })).toBe('maps.example isn’t shown in this page.OpenShow it here');
+    // A name that would let in more than itself is never offered.
+    expect(await say({ kind: 'inside', site: 'https://*' })).toBe('* isn’t shown in this page.Open');
     expect(await say({ kind: 'link', href: 'https://flour.example/prices' })).toBe('This link goes to flour.example.Open');
     expect(go).not.toHaveBeenCalled();
     await press([...viewer()?.querySelectorAll('[role="status"] button') ?? []].find((node) => node.textContent === 'Open'));

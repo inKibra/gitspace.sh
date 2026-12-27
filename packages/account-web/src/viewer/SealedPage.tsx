@@ -40,10 +40,11 @@ export function scriptFirst(html: string, script: string): string {
   return `${type}<script>${script}</script>${html.slice(type.length)}`;
 }
 
-/** Our frame's document around the page `html`. Its colours are those of the app, as the page's own frame had them. */
-export function sealed(html: string): string {
+/** Our frame's document around the page `html`, which may show `sites` in it. Its colours are those of the app, as the
+ * page's own frame had them. */
+export function sealed(html: string, sites: readonly string[] = NO_SITES): string {
   const page = scriptFirst(html, IN_PAGE).replaceAll('&', '&amp;').replaceAll('"', '&quot;');
-  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="frame-src blob:"><meta name="color-scheme" content="light dark"><style>html,body,iframe{display:block;width:100%;height:100%;margin:0;border:0}</style><iframe title="Page" sandbox="allow-scripts" srcdoc="${page}"></iframe><script>${AROUND}</script>`;
+  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${['frame-src blob:', ...sites].join(' ')}"><meta name="color-scheme" content="light dark"><style>html,body,iframe{display:block;width:100%;height:100%;margin:0;border:0}</style><iframe title="Page" sandbox="allow-scripts" srcdoc="${page}"></iframe><script>${AROUND}</script>`;
 }
 
 const PageMessageSchema = z.discriminatedUnion('kind', [
@@ -54,20 +55,25 @@ type PageMessage = z.infer<typeof PageMessageSchema>;
 
 /** What a link may open: a web address, an email or a telephone number. */
 const OPENS: Readonly<Record<string, true>> = { 'https:': true, 'http:': true, 'mailto:': true, 'tel:': true };
+/** A site whose address says no more in a policy than itself: a host may hold `*` or `;`. */
+const PLAIN_SITE = /^https?:\/\/[a-z0-9.-]+(?::\d+)?$/u;
+const NO_SITES: readonly string[] = [];
 
-/** What the page couldn't do, in its place, and the way there: the person goes, not the page. */
-function Refused({ message, onBack, onClose }: { message: PageMessage; onBack(): void; onClose(): void }) {
+/** What the page couldn't do, in its place, and the way there: the person goes, not the page. `onShow` lets the page show
+ * a site in it. */
+function Refused({ message, onShow, onBack, onClose }: { message: PageMessage; onShow(site: string): void; onBack(): void; onClose(): void }) {
   const to = message.kind === 'link' ? message.href : message.site;
   // `//site/path` is a web address without its scheme.
   const url = URL.parse(to.startsWith('//') ? `https:${to}` : to);
   const target = url !== null && OPENS[url.protocol] ? url : null;
   const name = target === null ? null : target.host || target.pathname;
   const text = message.kind === 'gone' ? `The page left for ${name ?? 'another one'}, which can’t be shown here.`
-    : message.kind === 'inside' ? `${name ?? 'Another page'} isn’t shown: a page here can’t hold another site.`
+    : message.kind === 'inside' ? `${name ?? 'Another page'} isn’t shown in this page.`
       : name === null ? `“${to}” can’t be opened from inside a page.` : `This link goes to ${name}.`;
   return <div role="status" className="absolute inset-x-2 bottom-2 z-10 mx-auto flex w-fit max-w-[calc(100%-1rem)] flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-border bg-card py-1.5 pl-3 pr-1.5 text-[12.5px] text-foreground shadow-surface-3">
     <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{text}</span>
     {target ? <Button variant="secondary" size="compact" type="button" onClick={() => { window.open(target.href, '_blank', 'noopener,noreferrer'); onClose(); }}>Open</Button> : null}
+    {message.kind === 'inside' && target && PLAIN_SITE.test(target.origin) ? <Button variant="secondary" size="compact" type="button" onClick={() => onShow(target.origin)}>Show it here</Button> : null}
     {message.kind === 'gone' ? <Button variant="secondary" size="compact" type="button" onClick={onBack}>Back to the page</Button>
       : <Button variant="ghost" size="icon-compact" type="button" aria-label="Close" onClick={onClose}><XClose width={14} height={14} strokeWidth={1.5} /></Button>}
   </div>;
@@ -78,7 +84,10 @@ function Refused({ message, onBack, onClose }: { message: PageMessage; onBack():
 export function SealedPage({ html, title, style, className = '', frame }: { html: string; title: string; style?: CSSProperties; className?: string; frame?: RefObject<HTMLIFrameElement | null> }) {
   const own = useRef<HTMLIFrameElement>(null);
   const shown = frame ?? own;
-  const document = useMemo(() => sealed(html), [html]);
+  /** The sites the person let this page show, until its text changes. */
+  const [allowed, setAllowed] = useState<{ html: string; sites: readonly string[] }>({ html, sites: NO_SITES });
+  const sites = allowed.html === html ? allowed.sites : NO_SITES;
+  const document = useMemo(() => sealed(html, sites), [html, sites]);
   const [refused, setRefused] = useState<PageMessage | null>(null);
   /** How often the page was started again after it left. */
   const [started, setStarted] = useState(0);
@@ -94,6 +103,6 @@ export function SealedPage({ html, title, style, className = '', frame }: { html
   }, [shown, document, started]);
   return <>
     <iframe key={started} ref={shown} title={title} sandbox="allow-scripts" srcDoc={document} style={style} className={`block border-0 ${className}`} />
-    {refused ? <Refused message={refused} onBack={() => setStarted((count) => count + 1)} onClose={() => setRefused(null)} /> : null}
+    {refused ? <Refused message={refused} onShow={(site) => setAllowed({ html, sites: [...sites, site] })} onBack={() => setStarted((count) => count + 1)} onClose={() => setRefused(null)} /> : null}
   </>;
 }
