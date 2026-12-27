@@ -612,10 +612,13 @@ describe('cloud workspace lifecycle with no machines', () => {
     const again = await client.project.setRepository({ projectId: project.id, expectedRevision: moved.value.revision, repositoryUrl: 'https://github.com/example/moved.git' });
     if (again.status === 'error') throw again.error;
     expect(discard).toHaveBeenCalledTimes(1);
+    await runInDurableObject(space, (_instance, state) => state.storage.put('assignment.source', { repository: `workspace-${project.id}`, remote: 'https://artifacts.example.com/before.git' }));
     expect(await run(client.project.setBaseBranch({ projectId: project.id, expectedRevision: again.value.revision, baseBranch: 'trunk' }))).toMatchObject({ state: 'succeeded' });
     expect(await space.runtimeRepositoryCheckpoint(identity)).toMatchObject({ branch: 'trunk', headCommit: commit('2') });
     // The base checkout shares no history with the new origin, so its repository is forked again rather than pushed to.
     expect(artifacts.refork).toHaveBeenCalledWith({ workspaceId: project.id, source: `project-${project.id}`, destination: `workspace-${project.id}`, branch: 'trunk', checkpointRef: `refs/gitspace/spaces/${project.id}/checkpoints`, commit: commit('2') });
+    // Where its checkouts come from is no longer taken from the repository it was before.
+    expect(await runInDurableObject(space, (_instance, state) => state.storage.get('assignment.source'))).toBeNull();
     expect(imports.mock.calls.map(([, source]) => source)).toContainEqual({ url: 'https://github.com/example/moved.git', branch: 'trunk' });
     expect(await authority.getProject()).toMatchObject({ repositoryReference: 'https://github.com/example/moved.git', baseBranch: 'trunk' });
   });

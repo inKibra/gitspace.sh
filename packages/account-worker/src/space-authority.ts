@@ -733,7 +733,12 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
         if (!previous) throw new Error('Base branch change has no prepared checkout');
         const refork = async () => {
           step('refork-base');
-          await code.reforkBaseRepository({ workspaceId: identity.workspaceId, source, destination: repository, branch, checkpointRef: target.checkpointRef, commit: head });
+          try { await code.reforkBaseRepository({ workspaceId: identity.workspaceId, source, destination: repository, branch, checkpointRef: target.checkpointRef, commit: head }); }
+          finally {
+            // The repository made anew may be elsewhere: where the base workspace's checkouts come from is asked again.
+            const { repositories: list, sourceFacts } = this.sourceServices(), [first] = list();
+            if (first) await sourceFacts.write(first, null);
+          }
           step('copied');
         };
         if (!await code.readCommit(repository, head) && await code.isDisjoint(source, repository, previousBranchTip)) {
