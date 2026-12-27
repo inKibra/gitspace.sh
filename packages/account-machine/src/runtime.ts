@@ -257,6 +257,8 @@ export async function startMachineRuntime() {
     for (const local of machineCheckouts()) if (local.attachment.state === 'ready') await rehydrateRoutes(local);
   };
   let startupCommitted = !process.env.GITSPACE_UPDATE_OWNER;
+  // This process was not started by an update, so the machine may have been off when a release came.
+  if (startupCommitted) releases.updateFirst();
   // Pinned at enrollment, never fetched from the worker: every device grant is
   // verified against this key locally, so the control plane cannot mint callers.
   const devices = new DeviceRegistry({
@@ -270,6 +272,7 @@ export async function startMachineRuntime() {
   const settled = async (topic: RelayNoticeTopic, read: Promise<void>, workspace: WorkspaceIdentity | null = null) => { await read; noticeRetries.settled(topic, workspace); };
   const noticeTargets: MachineNoticeTargets = {
     projectOf: workspaceId => executorRuntime?.journal.attachments().find(local => local.attachment.workspaceId === workspaceId)?.attachment.projectId ?? null,
+    connected: () => releases.updateFirst(),
     assignments: workspace => settled('assignments', (async () => { await executorRuntime?.sync(workspace ?? undefined); })(), workspace),
     snapshot: async (workspaceId) => { await executorRuntime?.refreshWorkspace(workspaceId); },
     release: () => settled('release', releases.nudge()),
@@ -446,6 +449,7 @@ export async function startMachineRuntime() {
     },
     // The services an earlier attachment of the workspace left running here get their URLs back.
     attached: local => { if (!preparingReplacement) void rehydrateRoutes(local); },
+    upToDate: () => releases.upToDate(),
     lifecycleRetired: local => environments.lifecycleRetired(local.attachment.projectId, local.attachment.workspaceId),
     ...(process.env.GITSPACE_ARTIFACTFS_BINARY ? { artifactFsBinary: process.env.GITSPACE_ARTIFACTFS_BINARY } : {}),
     operations: {

@@ -23,7 +23,7 @@ const signedFetch = createDeviceSignedFetch(loadDevice, code => { throw new Devi
 const AnswerSchema = z.union([z.object({ status: z.literal('ok'), value: SignInPageReplySchema }), z.object({ status: z.literal('error'), error: z.object({ code: z.string().optional(), message: z.string() }) })]);
 /** A refusal that ends the sign-in, so its card says so after its row is gone. */
 class SignInOver extends Error {}
-const KEEPS_WAITING: Readonly<Record<string, true>> = { SIGN_IN_WRONG_ADDRESS: true, SIGN_IN_UNREACHABLE: true };
+const KEEPS_WAITING: Readonly<Record<string, true>> = { SIGN_IN_WRONG_ADDRESS: true, SIGN_IN_UNREACHABLE: true, SIGN_IN_NOT_HELD: true };
 
 async function post(request: SignInPageRequest): Promise<SignInPageReply> {
   const response = await signedFetch(SIGN_IN_API_PATH, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(request) });

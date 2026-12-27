@@ -5,7 +5,7 @@
 // required ask in a stored chat message is a workspace question: the block's own choice stages an answer to it, which
 // the person's next message carries. A block of a stored chat message takes comments (comments/CommentLayer.tsx) on
 // itself, its items and text selected in it, unless it asks a question.
-import { askAnswerParts, questionState, type RuntimeQuestion } from '@gitspace/protocol-runtime';
+import { askAnswerParts, questionClosedAs, questionState, type RuntimeQuestion } from '@gitspace/protocol-runtime';
 import { blockFunctions, blockMarkdown } from '@gitspace/protocol/block-markdown';
 import { blockAskQuestionId, fenceSpec, gitspaceUiCatalog, parseBlockRef, validateUiSpec } from '@gitspace/protocol/gitspace-ui';
 import { Badge } from '@gitspace/ui';
@@ -95,9 +95,9 @@ function DrawnBlock({ spec, refs }: { spec: Spec; refs: readonly string[] }) {
   const stagesAnswer = asked !== null && staging !== null && questionState(asked.question) === 'open';
   const stagedAnswer = asked ? staging?.answers.find((answer) => answer.questionId === asked.question.id) : undefined;
   const staged = stagedAnswer ? askAnswerParts(stagedAnswer.answer).map((part) => part.selectedOptions[0] ?? part.customInput).find((label) => label) ?? null : null;
-  // Once its question closed unanswered (the person replied in chat, dismissed it, stopped the conversation), the block
-  // is locked: it says why, and none of its choices takes an answer or stages one.
-  const closed = asked?.question.closed ? CLOSED_REASON[asked.question.closed.reason] : null;
+  // Once its question closed unanswered (the person replied in chat, dismissed it, stopped the conversation, or the agent
+  // replaced or withdrew it), the block is locked: it says why, and none of its choices takes an answer or stages one.
+  const closed = asked?.question.closed ? CLOSED_REASON[questionClosedAs(asked.question.closed)] : null;
   const actions = useMemo((): BlockActions | null => {
     if (!stagesAnswer || !asked || !staging) return surface;
     const pick = (label: string): Promise<void> => staging.stageAnswer(asked.question.id, [{ id: asked.ask.id, selectedOptions: [label], customInput: null }]);
@@ -171,7 +171,7 @@ function AskMarkers({ asks, asked }: { asks: readonly BlockAsk[]; asked: AskQues
     const stored = question ? questionState(question) : local;
     const state = stored === 'open' && question && stagedAnswer !== null ? 'staged' : stored;
     if (state === 'answered' || answered) return null;
-    if (question?.closed) return <div key={index} data-block-ask="closed" className="flex flex-wrap items-center gap-2 px-1"><Badge size="compact" variant="dot" color="gray">{CLOSED_REASON[question.closed.reason]}</Badge></div>;
+    if (question?.closed) return <div key={index} data-block-ask="closed" className="flex flex-wrap items-center gap-2 px-1"><Badge size="compact" variant="dot" color="gray">{CLOSED_REASON[questionClosedAs(question.closed)]}</Badge></div>;
     return <div key={index} data-block-ask={state} className="flex flex-wrap items-center gap-2 px-1">
       <Badge size="compact" variant="dot" color={state === 'open' ? 'orange' : 'amber'}>{state === 'open' ? 'Needs your answer' : 'Answer in your message · send it to finish'}</Badge>
       {ask.prompt && state === 'open' ? <span className="text-caption text-foreground">{ask.prompt}</span> : null}

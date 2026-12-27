@@ -118,7 +118,8 @@ export const SLACK_TABLES = `
 `;
 /** Creates the Slack tables, and adds the columns an older vault's slack_app lacks: `scopes_json`, the scopes the
  * install granted (null until read), `bot_user_id`, the bot's own Slack user, and `assistant_view`, whether an Admin
- * turned on Slack's Agents & AI Apps surface (off until they do). */
+ * turned on Slack's Agents & AI Apps surface (off until they do); and slack_thread_notices's `message_ts`, the post of a
+ * question that still waits (null for any other notice). */
 export function migrateSlackTables(sql: SqlStorage): void {
   sql.exec(SLACK_TABLES);
   const columns = sql.exec<{ name: string }>('PRAGMA table_info(slack_app)').toArray().map((column) => column.name);
@@ -128,6 +129,8 @@ export function migrateSlackTables(sql: SqlStorage): void {
   if (!columns.includes('assistant_model')) sql.exec('ALTER TABLE slack_app ADD COLUMN assistant_model TEXT');
   const channelColumns = sql.exec<{ name: string }>('PRAGMA table_info(slack_channels)').toArray().map((column) => column.name);
   if (!channelColumns.includes('description')) sql.exec("ALTER TABLE slack_channels ADD COLUMN description TEXT NOT NULL DEFAULT ''");
+  const noticeColumns = sql.exec<{ name: string }>('PRAGMA table_info(slack_thread_notices)').toArray().map((column) => column.name);
+  if (!noticeColumns.includes('message_ts')) sql.exec('ALTER TABLE slack_thread_notices ADD COLUMN message_ts TEXT');
   // One-time cleanup: prune PR thread subscriptions polluted by earlier whole-channel history scraping
   // (any single thread subscribed to >= 3 distinct PR numbers).
   const pruned = sql.exec<{ dedup_key: string }>("SELECT dedup_key FROM slack_thread_notices WHERE dedup_key = 'migration:prune-polluted-pr-subs-v1'").toArray();
@@ -215,7 +218,9 @@ export type SlackThreadMilestone =
   | { kind: 'change-guide'; projectId: string; workspaceId: string; workspaceName: string; revision: number; title: string }
   | { kind: 'phase'; projectId: string; workspaceId: string; workspaceName: string; to: WorkspacePhase }
   | { kind: 'merged'; projectId: string; repository: string; number: number }
-  | { kind: 'question'; projectId: string; workspaceId: string; workspaceName: string; itemId: string; question: string };
+  | { kind: 'question'; projectId: string; workspaceId: string; workspaceName: string; itemId: string; question: string }
+  /** The agent replaced or withdrew a question posted before: its post is rewritten to say so. */
+  | { kind: 'question-closed'; projectId: string; workspaceId: string; workspaceName: string; itemId: string; question: string; as: 'replaced' | 'withdrawn' };
 export interface DueSlackPulseThread {
   channelId: string;
   threadTs: string;
@@ -954,6 +959,24 @@ export class SlackApp {
     }
   }
 
+  /** Rewrites the posts of the question under `baseKey` in `subs` as `text`, once each. */
+  private async closeQuestionNotices(token: string, subs: readonly { channel_id: string; thread_ts: string }[], baseKey: string, text: string): Promise<number> {
+    let rewritten = 0;
+    for (const sub of subs) {
+      const dedupKey = `${sub.channel_id}:${sub.thread_ts}:${baseKey}`;
+      const ts = this.vault.sql.exec<{ message_ts: string | null }>('SELECT message_ts FROM slack_thread_notices WHERE dedup_key = ?', dedupKey).toArray()[0]?.message_ts;
+      if (!ts) continue;
+      this.vault.sql.exec('UPDATE slack_thread_notices SET message_ts = NULL WHERE dedup_key = ?', dedupKey);
+      try {
+        await slackCall('chat.update', `Bearer ${token}`, { channel: sub.channel_id, ts, text }, AnswerSchema);
+        rewritten++;
+      } catch (error) {
+        console.error(JSON.stringify({ event: 'slack_thread_milestone_failed', channel: sub.channel_id, kind: 'question-closed', message: error instanceof Error ? error.message : String(error) }));
+      }
+    }
+    return rewritten;
+  }
+
   /** Layer A: posts one deduped milestone follow-up into every active Slack thread subscribed to the workspace or PR. */
   async notifyThreadMilestone(milestone: SlackThreadMilestone): Promise<number> {
     const now = Date.now();
@@ -990,14 +1013,20 @@ export class SlackApp {
         baseKey = `question:${milestone.workspaceId}:${milestone.itemId}`;
         text = `${wsLink(milestone.projectId, milestone.workspaceId, milestone.workspaceName)} has a question for you: “${escaped(milestone.question.slice(0, 300))}”`;
         break;
+      case 'question-closed':
+        baseKey = `question:${milestone.workspaceId}:${milestone.itemId}`;
+        text = `${wsLink(milestone.projectId, milestone.workspaceId, milestone.workspaceName)} ${milestone.as === 'replaced' ? 'replaced this question with a newer one' : 'withdrew this question'}, so it needs no answer: “${escaped(milestone.question.slice(0, 300))}”`;
+        break;
     }
+    if (milestone.kind === 'question-closed') return this.closeQuestionNotices(token, subs, baseKey, text);
     let posted = 0;
     for (const sub of subs) {
       const dedupKey = `${sub.channel_id}:${sub.thread_ts}:${baseKey}`;
       if (this.vault.sql.exec('SELECT 1 FROM slack_thread_notices WHERE dedup_key = ?', dedupKey).toArray().length > 0) continue;
       this.vault.sql.exec('INSERT OR REPLACE INTO slack_thread_notices(dedup_key, at) VALUES (?, ?)', dedupKey, now);
       try {
-        await slackCall('chat.postMessage', `Bearer ${token}`, { channel: sub.channel_id, thread_ts: sub.thread_ts, text, unfurl_links: 'false' }, AnswerSchema);
+        const { ts } = await slackCall('chat.postMessage', `Bearer ${token}`, { channel: sub.channel_id, thread_ts: sub.thread_ts, text, unfurl_links: 'false' }, AnswerSchema.extend({ ts: z.string().optional() }));
+        if (milestone.kind === 'question' && ts !== undefined) this.vault.sql.exec('UPDATE slack_thread_notices SET message_ts = ? WHERE dedup_key = ?', ts, dedupKey);
         posted++;
       } catch (error) {
         console.error(JSON.stringify({ event: 'slack_thread_milestone_failed', channel: sub.channel_id, kind: milestone.kind, message: error instanceof Error ? error.message : String(error) }));

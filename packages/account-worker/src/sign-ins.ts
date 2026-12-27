@@ -18,6 +18,7 @@ import { dispatchMachineSignIn } from './account-runtime-host.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, deviceAuthority, withDeviceAuthority } from './device-authority.js';
 import { refusedThere, type AdmittedMachine } from './machine-access.js';
 import { acrossRelease } from './release-worker.js';
+import { holdsWorkspace } from './turn-starters.js';
 
 /** A sign-in as its Needs-you row keeps it, for `principalId` alone. `command` and `why`: what an agent ran, and its own
  * words just before; both null for a terminal. `opened`: its person opened the page. */
@@ -142,9 +143,8 @@ export async function machineSignIn(env: Env, machine: AskingMachine, input: Mac
   const asked = await askedOf(env, machine, input);
   if ('refused' in asked) return asked;
   const [people, place] = await Promise.all([vault.teamPeople(), accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${input.projectId}`).getWorkspace(input.workspaceId)]);
-  const person = people.find(entry => entry.principalId === asked.principalId);
-  if (person?.kind === 'bot') return { refused: 'a bot started this, and a bot can’t sign in' };
-  if (!person || person.status !== 'active' || (await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).projectAccess({ principalId: person.principalId, accountRole: person.accountRole }, input.projectId)).status !== 'member') return { refused: 'whoever started this is not in the project any more' };
+  if (people.find(entry => entry.principalId === asked.principalId)?.kind === 'bot') return { refused: 'a bot started this, and a bot can’t sign in' };
+  if (!await holdsWorkspace(env, input, asked.principalId)) return { refused: input.source.kind === 'terminal' ? 'whoever opened this terminal doesn’t hold the workspace now; open a new one' : 'whoever started this doesn’t hold the workspace now' };
   const refused = await vault.signInAsk({
     projectId: input.projectId,
     detail: {
@@ -228,6 +228,8 @@ export async function serveSignIn(request: Request, env: Env): Promise<Response>
     if (await vault.signInEnd(detail.id, principalId, closed ? 'ended' : 'declined') && !closed) await audit('sign-in.decline');
     return success({ outcome: 'declined' });
   }
+  // Nobody's account enters a workspace they don't hold: the handle may have gone to somebody else since.
+  if (!await holdsWorkspace(env, { projectId, workspaceId: detail.workspaceId }, principalId)) return failure(403, 'SIGN_IN_NOT_HELD', `You don’t hold ${detail.workspace} now, so your account can’t be used there. Take the handle first.`);
   /** Asks the machine whether the program waits, or to hand it `answer`; null when it never got the question. */
   const machine = async (answer: { path: string; form: string | null } | null): Promise<MachineSignInOutcome | null> => {
     if (link.way.kind === 'none') throw new Error('This sign-in has no way back');

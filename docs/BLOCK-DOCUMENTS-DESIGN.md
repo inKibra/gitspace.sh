@@ -49,7 +49,8 @@ type CommentAnchor = {
     | { kind: 'text'; within: string | null; exact: string; prefix: string; suffix: string } // selection or paragraph
     | { kind: 'lines'; exhibit: string; side: 'base' | 'head'; start: number; end: number; blobId: string | null }
     | { kind: 'time'; block: string; seconds: number }                 // video or Sequence frame start
-    | { kind: 'frame'; block: string; index: number };
+    | { kind: 'frame'; block: string; index: number }
+    | { kind: 'area'; block: string; area: { x: number; y: number; w: number; h: number }; page?: number; seconds?: number; layout?: number; cutout?: string };
   quote: string;                                                       // what the person saw, ≤ 280 characters
 };
 ```
@@ -61,6 +62,11 @@ type CommentAnchor = {
 - A comment on a Guide revision carries forward to the next revision when its section's `contentHash` is unchanged;
   otherwise it stays on its revision, shown as outdated on the new one with a link to the old.
 - `lines` replaces review threads' `line` and `hunk` anchors for exhibits.
+- `area` is a place on a picture or page, in parts of its width and height from the top left; a point has `w` and `h` 0.
+  On a drive file its `block` is `drive`, and it belongs to the version `hash` names. `layout`: the width a web page was
+  laid out at. `cutout`: a JPEG in the drive of what is around it, for the agent.
+- A reader leaves out a staged comment whose place it doesn't know, and keeps the others. A new kind of place is read one
+  release before anything writes it, so going back a release loses nothing.
 
 ## 4. Lifecycle (comments live in the transcript)
 

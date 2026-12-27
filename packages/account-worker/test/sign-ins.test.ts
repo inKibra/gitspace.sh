@@ -112,6 +112,11 @@ const idOf = async (who: Browser): Promise<string> => (await who.rows())[0]?.sig
 const storageText = (stub: DurableObjectStub) => runInDurableObject(stub, (_instance, state) => state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB '_cf_*'").toArray()
   .map(({ name }) => JSON.stringify(state.storage.sql.exec(`SELECT * FROM "${name}"`).toArray())).join('\n'));
 
+/** Hands the workspace to `principalId`, from whoever holds it. */
+async function held(principalId: string): Promise<void> {
+  for (const holder of [env.ACCOUNT_ID, 'p-theo']) await index().releaseHandle({ workspaceId: WORKSPACE, principalId: holder });
+  await index().claimHandle({ workspaceId: WORKSPACE, principalId, via: 'claim' });
+}
 let maya: Browser, theo: Browser, sam: Browser;
 beforeEach(async () => {
   const repository = { id: 'repo', name: 'repo', description: null, defaultBranch: 'main', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', lastPushAt: null, source: null, readOnly: false, remote: 'https://artifacts.test/repo.git' };
@@ -130,6 +135,7 @@ beforeEach(async () => {
   await authority.putWorkspace({ id: WORKSPACE, projectId: PROJECT, kind: 'worktree', name: 'Menu', branch: 'main', phase: null, sourceKind: 'branch', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
   await index().putWorkspaceLocation(WORKSPACE, PROJECT);
   await index().putProjectMember({ projectId: PROJECT, principalId: 'p-theo', roleId: 'engineer', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+  await held('p-theo');
   await listComputers([MACHINE]);
   const place = { projectId: PROJECT, workspaceId: WORKSPACE };
   await space().runtimeSnapshot(place);
@@ -200,11 +206,25 @@ describe('signing in from a workspace', () => {
     expect(await theo.post({ op: 'decline', id })).toMatchObject({ status: 200 });
     expect(await theo.rows()).toEqual([]);
     expect((await auditOutbox()).filter(({ action }) => action.startsWith('sign-in.'))).toEqual([]);
-    expect(await tell({ event: 'ask', source: { kind: 'terminal', name: 'shell-2', deviceId: sam.deviceId } })).toEqual({ refused: 'whoever started this is not in the project any more' });
+    expect(await tell({ event: 'ask', source: { kind: 'terminal', name: 'shell-2', deviceId: sam.deviceId } })).toEqual({ refused: 'whoever opened this terminal doesn’t hold the workspace now; open a new one' });
     expect(await tell({ event: 'ask', source: { kind: 'terminal', name: 'shell-3', deviceId: 'unknown' } })).toEqual({ refused: 'nobody started this, so there is nobody to sign in' });
     // Someone's own computer names no other person's device.
     await env.FLEET_CATALOG.getByName(env.ACCOUNT_ID).setMachineOwner(MACHINE, env.ACCOUNT_ID);
     expect(await tell({ event: 'ask', source: { kind: 'terminal', name: 'shell-4', deviceId: theo.deviceId } })).toEqual({ refused: 'nobody started this, so there is nobody to sign in' });
+  }, 60_000);
+
+  it('takes nobody’s account into a workspace somebody else holds, neither when it asks nor after the handle went on', async () => {
+    const relay = await connected(waits);
+    await tell({ event: 'ask', source: await sent('attempt-1', 'p-theo') });
+    const id = await idOf(theo);
+    await held(env.ACCOUNT_ID);
+    for (const op of [{ op: 'open', id }, { op: 'answer', id, address: BACK }]) expect(await theo.post(op)).toMatchObject({ status: 403, error: { code: 'SIGN_IN_NOT_HELD' } });
+    expect(relay.asked).toEqual([]);
+    expect(await tell({ event: 'ask', source: await sent('attempt-2', 'p-theo') })).toEqual({ refused: 'whoever started this doesn’t hold the workspace now' });
+    // Taken back while the card waits, it goes on.
+    await held('p-theo');
+    expect(await theo.post({ op: 'open', id })).toMatchObject({ status: 200 });
+    expect(await theo.post({ op: 'answer', id, address: BACK })).toMatchObject({ status: 200, value: { outcome: 'sent' } });
   }, 60_000);
 
   it('asks nobody for a turn nobody or a bot started, for a command that is over, or for a page that isn’t https', async () => {
@@ -299,6 +319,7 @@ describe('signing in from a workspace', () => {
   }, 60_000);
 
   it('takes nothing from an API client, another site, or a browser with no signature', async () => {
+    await held(env.ACCOUNT_ID);
     await tell({ event: 'ask', source: await sent('attempt-1', null, { principal: { principalId: env.ACCOUNT_ID, git: null } }) });
     const id = await idOf(maya), client = await browser(null, 'client');
     invalidateDeviceAuthority();

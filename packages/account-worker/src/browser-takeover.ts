@@ -1,6 +1,7 @@
+import { z } from 'zod';
 import { takeoverAsked } from '@gitspace/runtime-core';
 import type { WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
-import type { RuntimeBrowserHolder } from '@gitspace/protocol-runtime';
+import type { RuntimeBrowserHolder, RuntimeTurnStarter } from '@gitspace/protocol-runtime';
 
 /** Take over as the workspace sees it (docs/APERTURE-DESIGN.md §7.2): one holder per tab, the agent or you. While you
  * hold a tab none of the agent's commands reach it; a single step waits for you to hand it back, within its own
@@ -13,6 +14,8 @@ const handbacks = new Map<string, Set<() => void>>();
 const handbackKey = (workspaceId: string, target: BrowserTabTarget) => JSON.stringify([workspaceId, target.groupId, target.targetId]);
 /** Where the workspace notes that the agent was told you took a tab (the hold's `since`), so it hears the handback too. */
 const toldKey = (target: BrowserTabTarget) => `runtime.browser.told:${target.groupId}:${target.targetId}`;
+/** Where the workspace notes who pressed Resume agent on a tab in GitSpace (their principal) until the tab is back. */
+export const resumedKey = (target: BrowserTabTarget) => `runtime.browser.resumed:${target.groupId}:${target.targetId}`;
 
 /** Resolves when you hand the tab back, at once when `held` says you do not hold it, and rejects with the signal's
  * reason when it aborts. Nothing polls: `handedBack` wakes it. `held` is asked after the wait is in place, so a handback
@@ -41,7 +44,9 @@ export type BrowserHolderSource = { source: 'chrome' | 'cloud'; pairingId: strin
  * A group's tabs you hold changed from `before` to `after`. Whatever waits for a tab that came back continues. The
  * main conversation hears `browser-taken` when you took a tab the agent was acting on (`acting`) or one its open
  * ask_takeover card names, and `browser-handback` for a tab it heard was taken, or one such a card names; its refs on
- * that tab no longer apply. `note` says why a tab came back without your Resume agent.
+ * that tab no longer apply. `note` says why a tab came back without your Resume agent. Handing a tab back answers the
+ * card that asked for it, as whoever pressed Resume agent in GitSpace (`resumedKey`), else as the Chrome's `owner`, who
+ * pressed it there; a tab that came back by itself, or on a team Chrome, was handed back by nobody.
  */
 export async function holdersChanged(input: {
   storage: { get(key: string): Promise<unknown>; put(key: string, value: unknown): Promise<void>; delete(key: string): Promise<boolean> };
@@ -52,6 +57,7 @@ export async function holdersChanged(input: {
   after: readonly RuntimeBrowserHolder[];
   acting(targetId: string): boolean;
   page(targetId: string): { url: string; title: string } | undefined;
+  owner: string | null;
   note?: string;
 }): Promise<void> {
   const { browser } = input, groupId = browser.groupId;
@@ -68,6 +74,7 @@ export async function holdersChanged(input: {
   const payload = (holder: RuntimeBrowserHolder, at: string) => ({ groupId, targetId: holder.targetId, source: browser.source, pairingId: browser.pairingId, at, by: holder.by });
   for (const holder of taken) {
     const target = { groupId, targetId: holder.targetId };
+    await input.storage.delete(resumedKey(target));
     if (!input.acting(holder.targetId) && !await takeoverAsked(runtime.harness, target)) continue;
     await input.storage.put(toldKey(target), holder.since);
     await runtime.browserEvent({ kind: 'browser-taken', requestId: `browser-taken:${groupId}:${holder.targetId}:${holder.since}`, sender, payload: payload(holder, holder.since),
@@ -78,8 +85,12 @@ export async function holdersChanged(input: {
     const target = { groupId, targetId: holder.targetId };
     const told = await input.storage.get(toldKey(target)) === holder.since;
     if (told) await input.storage.delete(toldKey(target));
+    const resumed = z.string().optional().parse(await input.storage.get(resumedKey(target)));
+    if (resumed !== undefined) await input.storage.delete(resumedKey(target));
     if (!told && !await takeoverAsked(runtime.harness, target)) continue;
-    await runtime.browserEvent({ kind: 'browser-handback', requestId: `browser-handback:${groupId}:${holder.targetId}:${at}`, sender, payload: payload(holder, at),
+    const principalId = input.note ? null : resumed ?? input.owner;
+    const starter: RuntimeTurnStarter | null = principalId === null ? null : { principalId, via: null, deviceId: null };
+    await runtime.browserEvent({ kind: 'browser-handback', requestId: `browser-handback:${groupId}:${holder.targetId}:${at}`, sender, payload: payload(holder, at), starter,
       text: input.note ? `The user's hold on ${named(holder.targetId)} ended: ${input.note}` : `The user handed ${named(holder.targetId)} back to you. They may have changed the page, and your earlier refs and observations of it no longer apply: observe it again before acting.` });
   }
 }

@@ -4,7 +4,7 @@ import type { RuntimeSessionResult } from '@gitspace/protocol-runtime/session-co
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CommentLayerProvider, CommentMessage, gutterSlot, openRows } from './CommentLayer.js';
+import { CommentLayerProvider, CommentMessage, gutterSlot, openRows, SentComments } from './CommentLayer.js';
 
 function row(turnId: string, item: TranscriptItem, ordinal: number): TranscriptRow {
   return { id: item.id, ordinal, turnId, turnStatus: 'done', item, truncated: false, contentBytes: 0 };
@@ -85,6 +85,16 @@ describe('the chat after a notice', () => {
     await select('a:answer');
     expect(container.querySelector('[aria-label="Comment on the selection"]')).toBeNull();
     expect(container.querySelector('[role="status"]')?.textContent).toBe('Comments go on what the agent wrote since the last message');
+  });
+
+  it('shows a comment on a place of a picture in the message that carried it, by its file, its place and its quote', async () => {
+    await act(async () => root.render(<SentComments comments={[{
+      id: 'cm-0123456789ab', note: 'Make this shorter', by: 'Ines',
+      anchor: { document: { kind: 'drive', path: 'drive://workspace/pages/menu.html', hash: 'sha256:1' }, target: { kind: 'area', block: 'drive', area: { x: 0.29, y: 0.16, w: 0, h: 0 } }, quote: 'Winter loaves are here' },
+    }]} />));
+    expect(container.querySelector('[data-sent-comment] button')?.textContent).toBe('From Ines · menu.html · Place');
+    expect(container.querySelector('blockquote')?.textContent).toBe('Winter loaves are here');
+    expect(container.textContent).toContain('Make this shorter');
   });
 });
 

@@ -79,6 +79,8 @@ interface MachineCandidate { path: string; hash: ExecutableArtifactManifest['tre
 const UNANSWERED_UPDATES = 3;
 /** The wait before a pass the account did not answer is repeated; twice as long each time, a minute at most. */
 const AGAIN_MS = 2_000;
+/** How long versions of workspaces wait for this machine's own update. */
+const UPDATE_FIRST_MS = 2 * 60_000;
 
 /** Work that runs for minutes or hours and that stopping this machine process would cut short: a project copy, a
  * checkout being attached. */
@@ -105,14 +107,25 @@ export class ReleaseFollower {
   private hold: { sha: string | null; since: string; expired: boolean; cancel: () => void } | null = null;
   private cancelAgain = () => {};
   private againInMs = AGAIN_MS;
+  /** While it stands, whether this machine should run another release is being found out, or that release taken. */
+  private first: { over: PromiseWithResolvers<void>; cancel: () => void } | null = null;
+  /** The pass gave the host an update, which stops this process or is reported as failed by a later pass. */
+  private handedOver = false;
   private readonly pass = coalesced(async () => {
     this.cancelAgain();
+    // A connection made during this pass waits for the next one: this one's status can be older.
+    const { first } = this;
+    this.handedOver = false;
     try {
       await this.converge();
       this.againInMs = AGAIN_MS;
+      if (this.first === first && !this.handedOver) this.goOn();
     } catch (error) {
       this.options.onError?.(error);
-      if (this.stopped || !accountUnanswered(error)) return;
+      if (this.stopped || !accountUnanswered(error)) {
+        this.goOn();
+        return;
+      }
       this.cancelAgain = (this.options.clock ?? gitWorktreeClock).schedule(this.againInMs, () => { void this.nudge(); });
       this.againInMs = Math.min(this.againInMs * 2, 60_000);
     }
@@ -131,11 +144,33 @@ export class ReleaseFollower {
     this.stopped = true;
     this.cancelAgain();
     this.endHold();
+    this.first?.cancel();
   }
 
   /** One convergence pass now, or one more after the pass in flight, which may have read an older status. */
   nudge(): Promise<void> {
     return this.pass();
+  }
+
+  /** This machine may have slept through a release: versions of workspaces wait (`upToDate`) until a pass finds nothing
+   * to update, or that the update failed or waits for running work, or `UPDATE_FIRST_MS` are over. */
+  updateFirst(): void {
+    if (this.first || this.stopped) return;
+    this.first = { over: Promise.withResolvers<void>(), cancel: (this.options.clock ?? gitWorktreeClock).schedule(UPDATE_FIRST_MS, () => this.goOn()) };
+  }
+
+  /** Resolves once this machine installs versions of workspaces by the rules of the release it should run; null when it
+   * does. */
+  upToDate(): Promise<void> | null {
+    return this.first?.over.promise ?? null;
+  }
+
+  /** Not once this machine stops: its last seconds are no time to install what an update was awaited for. */
+  private goOn(): void {
+    if (this.stopped) return;
+    this.first?.cancel();
+    this.first?.over.resolve();
+    this.first = null;
   }
 
   private async converge(): Promise<void> {
@@ -145,7 +180,10 @@ export class ReleaseFollower {
     const status = await this.options.authority.deploymentStatus();
     // The child becomes healthy before its complete host is committed. It must not
     // report success or request another update in that window.
-    if (await machineUpdatePending(this.options.environmentRoot)) return;
+    if (await machineUpdatePending(this.options.environmentRoot)) {
+      this.handedOver = true;
+      return;
+    }
     // A failure the release record already shows for this machine was reported by an earlier start; say it once. One
     // from before the release's latest launch to machines belongs to an earlier launch, which asked to try again.
     const recorded = (sha: string) => status.releases.find((release) => release.sha === sha)?.status.machines[this.options.machineId] === 'failed';
@@ -497,6 +535,7 @@ export class ReleaseFollower {
     } catch (error) {
       // A machine swap retires this process mid-request; the successor reports the outcome.
       console.log(`[gitspace-deploy] host did not answer the ${input.entrypoint} launch: ${error instanceof Error ? error.message : String(error)}`);
+      if (target === 'machine') this.handedOver = true;
       return;
     }
     const outcome = environmentLaunchResponseSchema.safeParse(await response.json());
@@ -504,7 +543,7 @@ export class ReleaseFollower {
     if (outcome.data.status === 'failed') {
       if (target === 'machine') await this.reportFailure(sha, target, outcome.data.error ?? 'Host rolled the release back');
       else throw new Error(`Frontend release ${sha} failed: ${outcome.data.error ?? 'unknown'}`);
-    }
+    } else if (target === 'machine') this.handedOver = true;
   }
 
   private async reportFailure(sha: string, target: 'machine', error: string): Promise<void> {

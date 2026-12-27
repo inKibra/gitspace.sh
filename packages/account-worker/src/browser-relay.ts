@@ -100,7 +100,7 @@ const CaptureStopped = z.object({ count: z.number().int().nonnegative(), width: 
 export type BrowserRelayDrive = CaptureDrive & BrowserUploadDrive & Pick<WorkspaceDrive, 'address'>;
 /** Where a workspace's groups are kept for its `gitspace.browsers` document, and its comment threads. */
 export type BrowserWorkspaces = { getByName(name: string): {
-  browserGroupReported(identity: { projectId: string; workspaceId: string }, group: RuntimeBrowsersDocumentGroup): Promise<void>;
+  browserGroupReported(identity: { projectId: string; workspaceId: string }, group: RuntimeBrowsersDocumentGroup, owner: string | null): Promise<void>;
   browserCommentWrite(identity: { projectId: string; workspaceId: string }, write: RuntimeBrowserCommentWrite, by: RuntimeBrowserCommentAuthor, scope?: CommentScope): Promise<RuntimeBrowserCommentThread>;
   browserComments(identity: { projectId: string; workspaceId: string }, filter: RuntimeBrowserCommentFilter): Promise<RuntimeBrowserCommentThread[]>;
   captureReplayAsked(identity: { projectId: string; workspaceId: string }, request: { captureId: string; pairingId: string; browser: string }): Promise<void>;
@@ -1083,7 +1083,7 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
     await this.env.SPACE_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${grant.workspaceId}`).browserGroupReported({ projectId: grant.projectId, workspaceId: grant.workspaceId }, {
       pairingId, browser: chromeName(pairing), groupId: grant.groupId, groupName: grant.groupName, origins: grant.origins, expiresAt: grant.expiresAt, reportedAt: new Date().toISOString(),
       tabs: report.tabs.map(tab => ({ ...tab, usable: usable(tab.url, tab.site) })), running: report.running, color: report.color ?? null, agents: report.agents ?? [], held: report.held ?? [],
-    });
+    }, pairing.ownerPrincipal);
   }
   /** An archived or deleted workspace's groups lose their authority now; each Chrome closes the agent's tabs and lets
    * yours go now or when it next connects. */

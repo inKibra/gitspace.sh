@@ -1,6 +1,6 @@
 import type { Harness } from '@earendil-works/pi-durable';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { questionState, type RuntimeSecureInputAnswer } from '@gitspace/protocol-runtime';
+import { questionState, type RuntimeSecureInputAnswer, type RuntimeTurnStarter } from '@gitspace/protocol-runtime';
 import { QuestionsDoc } from './documents.js';
 import type { ConversationLifecycle } from './conversation-lifecycle.js';
 
@@ -10,10 +10,11 @@ import type { ConversationLifecycle } from './conversation-lifecycle.js';
  * (`expireSecureInputs`). Either way the asking conversation hears the outcome as its next input, never the value.
  */
 
-/** Answers the open secure-input question `questionId` whose request is `requestId` with `answer`. Throws when it is not
- * open (answered, declined on its card, closed) or names another request. */
-export async function settleSecureInput(lifecycle: Pick<ConversationLifecycle, 'closeQuestion'>, questionId: string, requestId: string, answer: RuntimeSecureInputAnswer): Promise<void> {
-  await lifecycle.closeQuestion(questionId, async question => {
+/** Answers the open secure-input question `questionId` whose request is `requestId` with `answer`, given by `starter`
+ * (null: nobody, it expired). Throws when it is not open (answered, declined on its card, closed) or names another
+ * request. */
+export async function settleSecureInput(lifecycle: Pick<ConversationLifecycle, 'closeQuestion'>, questionId: string, requestId: string, answer: RuntimeSecureInputAnswer, starter: RuntimeTurnStarter | null): Promise<void> {
+  await lifecycle.closeQuestion(questionId, starter, async question => {
     if (question.kind !== 'secure-input' || question.secureInput?.requestId !== requestId) throw new Error(`Question ${questionId} is not that secure-input request`);
     return { closure: { answer }, value: undefined };
   });
@@ -35,7 +36,7 @@ export async function expireSecureInputs(harness: Pick<Harness, 'snapshot'>, lif
     if (question.kind !== 'secure-input' || !request || questionState(question) !== 'open') continue;
     const expiresAt = Date.parse(request.expiresAt);
     if (expiresAt > now) { next = next === null ? expiresAt : Math.min(next, expiresAt); continue; }
-    await settleSecureInput(lifecycle, question.id, request.requestId, { outcome: 'expired' })
+    await settleSecureInput(lifecycle, question.id, request.requestId, { outcome: 'expired' }, null)
       .catch((error: unknown) => console.warn(JSON.stringify({ event: 'secure_input_expiry_skipped', questionId: question.id, error: error instanceof Error ? error.message : String(error) })));
   }
   return next;
