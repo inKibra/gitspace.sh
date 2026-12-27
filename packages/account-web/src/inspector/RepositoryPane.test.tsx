@@ -129,6 +129,20 @@ it('moves a comment with its lines, and says of the others where they are', asyn
   expect(under()).toEqual([['Maya: Longer', 'annotation-additions-4'], ['Maya: Why gone?', 'annotation-deletions-2']]);
 }, 20_000);
 
+it('keeps a comment on what is left of its lines and says so, and never on another line that reads the same', async () => {
+  const before = 'const oven = 230;\nbake(rye);\ncool(rye);\nrest(rye);\n';
+  const other = { blobId: '9'.repeat(40), side: 'head' } as const;
+  await show([
+    said('cm-000000000001', 'All three?', { ...other, start: 2, end: 4, text: keepLines(before, 2, 4) }),
+    // Written while nothing was committed: the one it was on is gone, and one further up reads the same.
+    said('cm-000000000002', 'Again?', { ...other, start: 9, end: 9, text: { above: 'wait(20);', lines: 'bake(rye);', below: '}' } }, HEAD),
+  ]);
+  await line('rest(rye);');
+  expect(under()).toEqual([['Maya: All three?', 'annotation-additions-4']]);
+  expect(container.querySelector('[data-comment-id="cm-000000000001"]')?.textContent).toContain('Part of it changed');
+  expect(section('On an earlier version')?.textContent).toContain('Again?');
+}, 20_000);
+
 it('shows one from before comments on its lines while the file is the one it was written on, and else apart', async () => {
   const old = (id: string, startLine: number, blobId: string, body: string, resolved = false): ReviewThreadView => ({
     projectId: 'riverbend', spaceId: 'winter-menu', id, revision: 1, anchorState: 'stale', staleReason: null, decision: 'pending', resolved, createdAt: '2025-11-03T09:00:00.000Z', updatedAt: '2025-11-03T09:00:00.000Z',

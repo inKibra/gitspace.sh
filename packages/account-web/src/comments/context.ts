@@ -18,6 +18,8 @@ export interface CommentNote {
   by?: string;
   /** When it was written, for one from before comments went with messages (inspector/OlderComments.tsx): only read. */
   written?: string;
+  /** Of the lines it is on, those where it stands are what is left; the others changed. */
+  part?: true;
 }
 
 /** The part of a document a comment trigger or a selection is in: a chat message or tool call (`row`, its row id, in a
