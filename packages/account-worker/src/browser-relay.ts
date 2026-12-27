@@ -679,12 +679,19 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
       await this.ctx.storage.put('browser.relay.cloud', sessions);
     });
   }
+  /** The cloud browser sessions whose browser is open now, by object name. */
+  async openCloudSessions(): Promise<string[]> {
+    const now = Date.now();
+    return Object.entries(CloudSessions.parse(await this.ctx.storage.get('browser.relay.cloud') ?? {})).flatMap(([name, at]) => now - at < CLOUD_OPEN_MS ? [name] : []);
+  }
+  /** Closes the watches of paired Chromes' tabs whose viewer may no longer watch. */
+  checkViewers(): Promise<void> { return this.watches.checkViewers(); }
   /** The pairings `viewer` sees as Settings › Browsers shows them (`browserVisible`), each with whose it is, what they
    * may do with it and whether it is their default Chrome, and how many workspaces have their cloud browser open. */
   async status(viewer: BrowserViewer) {
     const registry = await this.registry(), now = Date.now();
     const seen = registry.pairings.filter(pairing => browserVisible({ owner: pairing.ownerPrincipal }, viewer)), owners = await this.owners(seen), mine = await this.personDefault(viewer.principalId, seen);
-    const cloudWorkspaces = Object.values(CloudSessions.parse(await this.ctx.storage.get('browser.relay.cloud') ?? {})).filter(at => now - at < CLOUD_OPEN_MS).length;
+    const cloudWorkspaces = (await this.openCloudSessions()).length;
     return RuntimeAccountBrowserRelayStatusSchema.parse({ cloudWorkspaces, teamManager: teamBrowserManager(viewer.accountRole), pairings: await Promise.all(seen.map(async pairing => {
       // An unconfirmed pairing reports nothing its extension said: its hello could claim anything.
       const confirmed = pairing.state === 'confirmed', chrome = owners.chrome(pairing);

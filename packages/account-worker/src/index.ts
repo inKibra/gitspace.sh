@@ -628,10 +628,13 @@ export class UserRelayDO extends BudgetedDurableObject {
     await Promise.all(machines.map(socket => this.authorizeSocket(socket)));
     await this.serviceAccessChanged();
   }
-  /** Ends the service sessions whose person may no longer open that service, with what is open on them. */
+  /** Someone left a project: ends the service sessions whose person may no longer open that service, with what is open on
+   * them, and the watches of browser tabs whose viewer may no longer watch. */
   async serviceAccessChanged(): Promise<void> {
     await this.closeServiceSessions(await this.serviceSessions.sweep());
     await this.scheduleAlarm();
+    const cloud = await this.browserRelay.openCloudSessions();
+    await Promise.all([this.browserRelay.checkViewers(), ...cloud.map(name => acrossRelease(() => this.env.BROWSER_SESSION.getByName(name).checkViewers()))]);
   }
 
   /** One notice to each named machine's notice-capable sockets. It carries no state, so a machine that misses one

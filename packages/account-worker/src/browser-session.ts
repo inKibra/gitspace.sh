@@ -256,6 +256,9 @@ export class BrowserSessionDO extends BudgetedDurableObject {
     return [...this.held.values()];
   }
 
+  /** Closes the watches of this browser's tabs whose viewer may no longer watch. */
+  checkViewers(): Promise<void> { return this.watch.checkViewers(); }
+
   /** A tab's holder changed: the agent's refs on it no longer apply. */
   private holderChanged(targetId: string): void {
     this.runtime?.invalidate(targetId);
