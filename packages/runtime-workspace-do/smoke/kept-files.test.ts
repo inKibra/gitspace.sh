@@ -23,7 +23,7 @@ async function shop(files: Record<string, string> = {}, clouds = 1) {
   const store = new Map([[front.oid, front.bytes]]);
   const mina = await machine(space.root, 'mina', space.clouds, store), theo = await machine(space.root, 'theo', space.clouds, store);
   cleanups.push(async () => { for (const item of [mina, theo]) await item.stop().catch(() => undefined); await space.close(); });
-  return { ...space, mina, theo };
+  return { ...space, mina, theo, store };
 }
 async function settle(...machines: Machine[]): Promise<void> {
   for (let round = 0; round < 3; round++) for (const item of machines) { await item.refresh(); await item.syncNow(); }
@@ -218,6 +218,32 @@ test('an install that stopped after removing a file the version changes does not
   // Git can't tell this from a deletion here, so both sides are shown as a conflict, with her text in it.
   expect(cloud.current?.conflicts).toEqual(['menu.txt']);
   for (const text of [await cloud.read('menu.txt'), await mina.read('menu.txt'), await theo.read('menu.txt')]) expect(text).toContain('rolls\n');
+}, 60_000);
+
+test('a large file only half done takes nobody the newest one there is: the version\'s, or a commit\'s made since', async () => {
+  const { cloud, mina, theo, store } = await shop({ ...LARGE, 'sign.jpg': front.pointer });
+  // The cloud has these contents from elsewhere, so her pointer alone reaches everybody, uncommitted.
+  const night = largeFile('the shop front, by night'), evening = largeFile('the shop front, evening');
+  store.set(night.oid, night.bytes);
+  await mina.write('sign.jpg', night.pointer); await mina.bash(); await theo.refresh();
+  expect([await cloud.read('sign.jpg'), await theo.read('sign.jpg')]).toEqual([night.pointer, 'the shop front, by night']);
+  // Contents nobody uploaded stay on his disk; for everybody else the file stays as it was.
+  await theo.write('sign.jpg', 'a sketch'); await theo.bash(); await mina.refresh();
+  expect([await cloud.read('sign.jpg'), await theo.read('sign.jpg')]).toEqual([night.pointer, 'a sketch']);
+  await theo.write('sign.jpg', 'the shop front, evening'); await run(theo.checkout, 'commit', '-qam', 'Evening');
+  await theo.write('sign.jpg', 'another sketch'); await theo.bash();
+  expect([await cloud.read('sign.jpg'), await theo.read('sign.jpg')]).toEqual([evening.pointer, 'another sketch']);
+}, 60_000);
+
+test('a file shared before its kind became a large one stays in the version and on every disk', async () => {
+  const { cloud, mina, theo } = await shop();
+  await mina.write('oven.jpg', 'a small photo'); await run(mina.checkout, 'add', 'oven.jpg'); await mina.bash(); await theo.refresh();
+  expect([await cloud.read('oven.jpg'), await theo.read('oven.jpg')]).toEqual(['a small photo', 'a small photo']);
+  await mina.write('.gitattributes', LARGE['.gitattributes']); await run(mina.checkout, 'add', '.gitattributes');
+  await run(mina.checkout, 'commit', '-qm', 'Large files', '--', '.gitattributes');
+  await mina.bash(); await settle(theo, mina);
+  expect(await inVersion(cloud)).toContain('oven.jpg');
+  for (const item of [mina, theo]) expect(await item.read('oven.jpg')).toBe('a small photo');
 }, 60_000);
 
 /** Random histories: two people and the cloud write, delete, ignore, hide, stage and discard, with lost answers and

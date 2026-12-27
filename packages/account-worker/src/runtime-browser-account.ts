@@ -164,7 +164,7 @@ export function createAccountBrowserAuthority(options: RuntimeBrowserAuthorityOp
         await holdersChanged({ storage, workspaceId: identity.workspaceId, runtime: async () => options.runtime(), browser: { source: 'cloud', pairingId: null, groupId: command.groupId, name: 'Cloud browser' },
           // Only agents open the cloud browser's tabs, so the agent hears of every one you take and hand back, acting there
           // now or not: its next command on the tab would otherwise wait unexplained.
-          before: change.before, after: change.after, acting: () => true, page: () => change.page ?? undefined });
+          before: change.before, after: change.after, acting: () => true, page: () => change.page ?? undefined, owner: null });
         return;
       }
       if (command.action !== 'closeTab' || !command.targetId) throw new Error('Only your Chrome’s group can be stopped or focused from here');

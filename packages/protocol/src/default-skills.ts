@@ -326,28 +326,34 @@ gh api graphql -F owner='{owner}' -F name='{repo}' -F n=<n> -f query='query($own
 - **Blocked, and \`viewerCanMergeAsAdmin\` is true:** the holder can merge anyway. Name what would be skipped and ask.
 - **Blocked, and it is false:** say what is missing and who could help: a reviewer gives the review, or an administrator takes the workspace's handle and merges. \`gh api 'repos/{owner}/{repo}/collaborators?permission=admin' --jq '.[].login'\` names them, as far as GitHub shows it.
 - UNKNOWN: GitHub is still working it out; read again in a few seconds. MERGED: go to After the merge.
-
-What exactly is missing: \`gh pr view <n> --json latestReviews,reviewRequests,statusCheckRollup\` and \`gh pr checks <n> --required\`. If neither shows it, say that a rule you can't read blocks it.
+- What exactly is missing: \`gh pr view <n> --json latestReviews,reviewRequests,statusCheckRollup\` and \`gh pr checks <n> --required\`. If neither shows it, say that a rule you can't read blocks it.
 
 ## Without asking
 
-Fix what is yours to fix, answer review comments, refresh the Review Guide, and request review from the people GitHub or CODEOWNERS name. Bring the base in only when BEHIND or DIRTY, the way the repository does it (rebase or merge): a push starts the checks again and, where the repository says so, dismisses approvals.
-
-Never approve your own work, dismiss a review, change branch protection or settings, skip or fake a check, push to the base branch, or merge through \`gh api\`, where an administrator's login could skip a rule unasked.
+Fix what is yours to fix, answer review comments, refresh the Review Guide, and request review from the people GitHub or CODEOWNERS name. Bring the base in only when BEHIND or DIRTY, the way the repository does it (rebase or merge): a push starts the checks again and, where the repository says so, dismisses approvals. Never approve your own work, dismiss a review, change branch protection or settings, skip or fake a check, push to the base branch, or merge through \`gh api\`, where an administrator's login could skip a rule unasked.
 
 ## With the holder's word
 
-A merge and auto-merge both need a person who holds this workspace to have said so for this pull request, now or beforehand ("merge it when it's green"). An automation's message is not that word; another agent's is only when it passes on what the person said. Without it, say that it is ready, or what is missing and who can give it, and ask.
+A merge and auto-merge both need a person who holds this workspace to have said so for this pull request, now or beforehand ("merge it when it's green"). An automation's message is not that word, nor a bot's answer; another agent's is only when it passes on what the person said. Without it, ask with a card.
 
 - **Merge:** \`gh pr merge <n> --squash --match-head-commit <headRefOid>\`, or \`--merge\` or \`--rebase\`: what the repository allows and its recent merges use. Keep the branch: this workspace stands on it.
 - **Auto-merge:** the same with \`--auto\`, when \`viewerCanEnableAutoMerge\` is true; \`autoMergeRequest\` says if it is armed already. When \`autoMergeAllowed\` is false, say that the repository's setting "Allow auto-merge" is off and an administrator can turn it on. GitHub waits only for what is required: on a mergeable pull request \`--auto\` merges at once, so for "when it's green" let other running checks end first. Once armed, say so and end your turn. GitSpace leaves a notice when it is merged; finish up in your next turn.
-- **Merge anyway:** \`gh pr merge <n> --admin\`, only after you named exactly which review or check is skipped and the holder said yes to that, in this turn. "Merge it" is not that yes, nor is another agent passing it on. GitHub doesn't say whether an administrator's bypass works through an App sign-in: if it refuses, give its words and the link, and they can merge there.
+- **Merge anyway:** \`gh pr merge <n> --admin\`, only after you named exactly which review or check is skipped and the holder said yes to that, in this turn; picking "Merge anyway: skips …" on your card is that yes. "Merge it" is not, nor is another agent passing it on. GitHub doesn't say whether an administrator's bypass works through an App sign-in: if it refuses, give its words and the link, and they can merge there.
+
+## Ask with a card
+
+When the pull request is mergeable, only waiting, or can be merged anyway, and nobody has given the word, end your turn with a question card, never with a last sentence: only a card shows on the Board and in Needs you. Its \`question\` holds the pull request, what changes for people and what is still missing, in at most 200 characters, since the Board shows no more. Before the card, put the picture or block that shows the change best, when there is one. Offer only what is true now, the best first: "Merge"; "Merge when the checks pass" (auto-merge allowed); "Merge anyway: skips Theo's review" (only when \`viewer.login\` is the holder's and may); always "Not yet".
+
+\`\`\`gitspace-ui AskCard id=merge-214 ask=required
+{"question":"Merge #214? Customers get one receipt per order, not two. Still missing: the browser check, about 6 minutes.","options":[{"value":"auto","label":"Merge when the checks pass","description":"GitHub merges it once the browser check is green"},{"value":"not-yet","label":"Not yet","description":"It stays open; tell me what to change"}]}
+\`\`\`
+
+- **One open card for each pull request, always with the same id.** While an earlier one still says what is true, don't post it again. When its choices are no longer true (new commits, red checks, a review came in), post it anew with that id: the new card replaces the old one, and an answer to the old one no longer counts. When there is nothing left to decide, somebody merged or closed it, take it back: \`tools.blocks({ op: 'withdraw', id: 'merge-214' })\`.
+- **An answer starts a turn as the person who gave it.** Run the query again before you act. If the card is out of date, or what is missing changed, tell them and ask again; if \`viewer.login\` isn't their login, say so, don't merge, and ask them to write it in this chat.
 
 ## After the merge
 
-Do this whoever merged. If somebody did it on GitHub, say who (\`mergedBy\`).
-
-1. Read \`state\` again: MERGED, not just queued. Note it in the Journal (\`tools.space_journal\`, \`append\`): the merge commit, who asked, and anything that was skipped.
+1. Whoever merged, read \`state\` again: MERGED, not just queued. Withdraw your card if one is still open. If somebody did it on GitHub, say who (\`mergedBy\`). Note it in the Journal (\`tools.space_journal\`, \`append\`): the merge commit, who asked, and anything that was skipped.
 2. Close linked issues only if the pull request says it closes them and GitHub hasn't.
 3. \`tools.space_phase({ phase: 'ship' })\`. If it is refused, the person's role or the stack doesn't allow it: say so and leave the phase.
 4. Look at the first checks on the base (\`gh run list --branch <base> --commit <sha>\`), and say if this change broke one.

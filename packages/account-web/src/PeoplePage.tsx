@@ -144,6 +144,7 @@ export function noticeTitle(notice: PrincipalNotice): string {
     case 'handle.assigned': return `${notice.actor} gave you the handle of ${notice.workspace.name}`;
     case 'handle.released': return `${notice.actor} let go of your handle of ${notice.workspace.name}`;
     case 'note.dismissed': return `Dismissed by ${notice.actor}: your note in ${notice.workspace.name}, “${notice.excerpt}”`;
+    case 'note.answered': return `The agent in ${notice.workspace.name} answered your note: “${notice.excerpt}”`;
     case 'bot.sponsored': return `${notice.actor} made you the sponsor of ${notice.bot.name} (${notice.bot.handle}): your name goes on what it does`;
     case 'machine-profile.declined': return `${notice.actor} declined your proposed machine profile ${notice.profile.name}: “${notice.profile.reason}”`;
     case 'chromes.unpaired': return `GitSpace unpaired ${notice.count === 1 ? 'the 1 paired Chrome' : `all ${notice.count} paired Chromes`}: each Chrome is now someone’s own, or the team’s, so it is paired again by its person in Settings › Browsers (Owners and Admins pair team Chromes)`;

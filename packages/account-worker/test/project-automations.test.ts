@@ -93,7 +93,7 @@ describe('ProjectAutomationsDO', () => {
     const approve = (automationsRefusal: string | null) => runInDurableObject(env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`), async (instance: SpaceAuthorityDO) => {
       const card = { id: 'card', conversationId: 'c-main', kind: 'approval', prompt: 'Heartbeat', choices: ['Approve', 'Reject'], answer: null, tool: { name: 'space_automations', args: { projectId, automationId: proposed.id, revision: proposed.revision, name: proposed.name } } };
       Object.defineProperty(instance, 'getRuntime', { configurable: true, value: async () => ({ snapshot: async () => ({ questions: [card] }), answer: async () => ({}) }) });
-      return instance.runtimeAnswer({ projectId, workspaceId: projectId, questionId: 'card', answer: { approved: true, note: null } }, { deviceId: 'device-eli', principalId: 'p-eli', kind: 'browser', canApprove: true, lifecycleControl: true, automationsRefusal }).then(() => 'approved', (error: Error) => error.message);
+      return instance.runtimeAnswer({ projectId, workspaceId: projectId, questionId: 'card', answer: { approved: true, note: null } }, { deviceId: 'device-eli', principalId: 'p-eli', via: null, kind: 'browser', canApprove: true, lifecycleControl: true, automationsRefusal }).then(() => 'approved', (error: Error) => error.message);
     });
     const refusal = 'Your project role in Crumb (Engineer) can\'t enable automations';
     expect(await approve(refusal)).toBe(refusal);

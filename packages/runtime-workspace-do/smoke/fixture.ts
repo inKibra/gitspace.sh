@@ -207,7 +207,7 @@ export class RuntimeSmoke extends DurableObject<unknown> {
       }
       if (url.pathname === '/answer') {
         const input = RuntimeAnswerInputSchema.parse(await request.json());
-        return Response.json(await runtime.answer(input, { deviceId: 'fixture-browser', canApprove: true, person: true }));
+        return Response.json(await runtime.answer(input, { deviceId: 'fixture-browser', canApprove: true, starter: { principalId: 'fixture-person', via: null, deviceId: 'fixture-browser' } }));
       }
       if (url.pathname === '/scoped-stop-seed') {
         const root = await runtime.harness.root(BACKGROUND_CONTEXT);

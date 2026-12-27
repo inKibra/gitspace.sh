@@ -1,17 +1,19 @@
 // Who started each turn of a workspace and every prompt it took (TEAMS-DESIGN §4, §6): a person's prompt starts a turn
 // or, as a steer, joins the running one. An agent acts as its turn's starter (`acting-person.ts`); a turn with no
 // starter (an automation's, the project agent's, a machine's, or one taken before starters were recorded) is the system's.
+// Nobody starts a turn in a workspace they do not hold: somebody else's answer goes on as whoever's turn asked.
 import { gitSpaceIdentity } from '@gitspace/protocol';
 import type { WorkspacePhase } from '@gitspace/protocol-workspace';
 import { SYSTEM_ACTOR, type AuditChange } from '@gitspace/protocol/audit';
 import { AUTOMATION_SHIP_REFUSAL } from '@gitspace/protocol/codemode-unit';
 import type { AccountRole, ProjectAction } from '@gitspace/protocol/teams';
-import { RuntimeGitIdentitySchema, type RuntimeToolDispatch, type RuntimeTurnPerson } from '@gitspace/protocol-runtime';
+import { RuntimeGitIdentitySchema, type RuntimeToolDispatch, type RuntimeTurnPerson, type RuntimeTurnStarter } from '@gitspace/protocol-runtime';
 import type { WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
-import { workspaceHolders, type ActingPerson } from './acting-person.js';
+import { z } from 'zod';
+import { actingFor, discoveryAskerKey, promptActor, workspaceHolders, type ActingPerson, type AdmissionActor } from './acting-person.js';
 import { accountObject, principalObject } from './account-objects.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority } from './device-authority.js';
-import { projectRefusal } from './runtime-access.js';
+import { handleRefusal, projectRefusal } from './runtime-access.js';
 
 /** Who a prompt or phase move is from. `via`: the MCP client's device label when a person acted through one (Q-A8);
  * `deviceId`: the device that sent it, null for the system. */
@@ -36,6 +38,87 @@ async function runningStarter(storage: DurableObjectStorage, runtime: Pick<Works
     if ((await runtime.turn(row.request_id))?.state === 'running') return row.request_id;
   }
   return null;
+}
+
+/** Whether `principalId` started the turn the runtime is running, as recorded; false for one nobody's prompt or answer
+ * started, and when none runs. */
+export async function startedRunningTurn(storage: DurableObjectStorage, runtime: Pick<WorkspaceRuntime, 'turn'>, principalId: string): Promise<boolean> {
+  const running = await runningStarter(storage, runtime);
+  return running !== null && storage.sql.exec('SELECT 1 FROM turn_starters WHERE request_id=? AND principal_id=?', running, principalId).toArray().length > 0;
+}
+
+/** Whether `principalId` holds the workspace as driving its agent takes it (`handleRefusal`): on the team, in the project
+ * with a role that holds workspaces, and holding this one. A team with one active person has no handles, so they do. */
+async function holdsWorkspace(env: Env, place: Place, principalId: string): Promise<boolean> {
+  if (await principalRefusal(env, principalId, place.projectId, 'workspace.claim') !== null) return false;
+  const member = await teamMember(env, principalId);
+  return member !== null && await handleRefusal(env, env.ACCOUNT_ID, { principalId, accountRole: member.accountRole }, place.workspaceId) === null;
+}
+interface Place { readonly projectId: string; readonly workspaceId: string }
+
+/** Who goes on with `starter`'s answer to a question of `conversationId` (null: nobody's answer): they do while they hold
+ * the workspace; else the person whose turn asked, while that one holds it; else the system. */
+async function answerActor(env: Env, storage: DurableObjectStorage, place: Place, conversationId: string, starter: RuntimeTurnStarter | null): Promise<TurnActor> {
+  if (starter === null) return SYSTEM_TURN_ACTOR;
+  if (await holdsWorkspace(env, place, starter.principalId)) return { principalId: starter.principalId, via: starter.via, deviceId: starter.deviceId };
+  const asker = starter.askedAt === undefined ? undefined : storage.sql.exec<{ principal_id: string; via: string | null; device_id: string | null }>(
+    'SELECT principal_id, via, device_id FROM conversation_turns WHERE conversation_id=? AND at<=? ORDER BY at DESC, rowid DESC LIMIT 1', conversationId, Date.parse(starter.askedAt),
+  ).toArray()[0];
+  if (asker === undefined || asker.principal_id === SYSTEM_ACTOR || !await holdsWorkspace(env, place, asker.principal_id)) return SYSTEM_TURN_ACTOR;
+  return { principalId: asker.principal_id, via: asker.via, deviceId: asker.device_id };
+}
+
+/** Whose plugin connections a call uses: those of who goes on with `starter`'s answer to its server (`answerActor`);
+ * else of who asked for it through the account (`discoveryAskerKey`), else of the person `conversationId` acts as. */
+export async function connectionUser(env: Env, storage: DurableObjectStorage, place: Place, call: { requestId: string; conversationId: string; starter?: RuntimeTurnStarter | null }): Promise<ActingPerson> {
+  if (call.starter !== undefined) {
+    const actor = await answerActor(env, storage, place, call.conversationId, call.starter);
+    return { ...actor, turnId: null, system: actor.principalId === SYSTEM_ACTOR };
+  }
+  const asked = z.string().optional().parse(await storage.get<unknown>(discoveryAskerKey(call.requestId)));
+  return asked === undefined ? actingFor(storage, call.conversationId) : { principalId: asked, via: null, deviceId: null, turnId: null, system: false };
+}
+
+/** Who a workspace's requests run as. */
+export interface TurnActors {
+  /** The actor of prompt `requestId` (`promptActor`), null for a request no prompt made. A request that is an answer
+   * names who gave it (`starter`, null: nobody did): the turn it starts is first recorded as `answerActor`'s, and the
+   * answer written to the audit log as theirs, once. `spokenBy`: their name, when the turn is not theirs. */
+  admitted(input: { conversationId: string; requestId: string; starter?: RuntimeTurnStarter | null }): Promise<{ actor: AdmissionActor; spokenBy?: string } | null>;
+  /** The turn of request `requestId`, admitted as `actor`, starts now: records whom it runs as and answers them. One that
+   * its own prompt or answer starts runs as nobody when that person stopped holding the workspace since. */
+  started(conversationId: string, requestId: string, actor: AdmissionActor | undefined): Promise<AdmissionActor | undefined>;
+}
+
+/** The turns of workspace `identity`; `waitUntil` keeps an answer's audit row going. */
+export function turnActors(env: Env, storage: DurableObjectStorage, identity: Place, waitUntil: (audit: Promise<void>) => void): TurnActors {
+  return {
+    async admitted({ conversationId, requestId, starter }) {
+      if (starter !== undefined && promptActor(storage, requestId) === null) {
+        const { principalId, via, deviceId } = await answerActor(env, storage, identity, conversationId, starter), at = Date.now();
+        storage.sql.exec('INSERT INTO turn_starters(request_id, principal_id, via, device_id, at) VALUES (?, ?, ?, ?, ?)', requestId, principalId, via, deviceId, at);
+        storage.sql.exec('INSERT INTO turn_prompts(request_id, turn_id, principal_id, via, device_id, at) VALUES (?, ?, ?, ?, ?, ?)', requestId, requestId, principalId, via, deviceId, at);
+        if (starter !== null) waitUntil((async () => {
+          const workspace = await accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`).getWorkspace(identity.workspaceId).then(found => found?.name ?? null, () => null);
+          await appendAuditBestEffort(env, { actor: starter.principalId, action: 'prompt.answer', subject: null, via: starter.via, viaDevice: starter.deviceId, projectId: identity.projectId, workspaceId: identity.workspaceId, detail: { turn: requestId, workspace } });
+        })());
+      }
+      const actor = promptActor(storage, requestId);
+      if (actor === null || !starter || actor.principalId === starter.principalId) return actor && { actor };
+      const person = (await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).teamPeople()).find(found => found.principalId === starter.principalId);
+      return { actor, spokenBy: person?.displayName ?? person?.email ?? starter.principalId };
+    },
+    async started(conversationId, requestId, actor) {
+      let runs = actor;
+      if (actor?.turnId === requestId && actor.principalId !== SYSTEM_ACTOR && !await holdsWorkspace(env, identity, actor.principalId)) {
+        runs = { ...SYSTEM_TURN_ACTOR, turnId: requestId };
+        storage.sql.exec('UPDATE turn_starters SET principal_id=?, via=NULL, device_id=NULL WHERE request_id=?', SYSTEM_ACTOR, requestId);
+      }
+      const { principalId, via, deviceId } = runs ?? SYSTEM_TURN_ACTOR;
+      storage.sql.exec('INSERT INTO conversation_turns(conversation_id, at, principal_id, via, device_id) VALUES (?, ?, ?, ?, ?)', conversationId, Date.now(), principalId, via, deviceId);
+      return runs;
+    },
+  };
 }
 
 /**
@@ -132,7 +215,7 @@ export async function personGitIdentity(env: Env, principalId: string, fallback:
 }
 
 /** What `principalId` is on the team; null once they left it. */
-async function teamMember(env: Env, principalId: string): Promise<{ kind: 'person' | 'bot'; accountRole: AccountRole } | null> {
+export async function teamMember(env: Env, principalId: string): Promise<{ kind: 'person' | 'bot'; accountRole: AccountRole } | null> {
   if (principalId === env.ACCOUNT_ID) return { kind: 'person', accountRole: 'owner' };
   const view = await deviceAuthority(env).current();
   if (!view) throw new Error(DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE);
@@ -189,7 +272,7 @@ async function shipHolderRefusal(env: Env, { projectId, workspaceId }: PhaseMove
   return SHIP_HOLDER_REFUSAL;
 }
 
-/** Appends a prompt's or phase move's row, best effort (Q-A6): a failed append is tried again, and a last failure is
+/** Appends a prompt's, answer's or phase move's row, best effort (Q-A6): a failed append is tried again, and a last failure is
  * logged, never thrown, since the change it records has already happened. */
 export async function appendAuditBestEffort(env: Env, change: AuditChange): Promise<void> {
   for (let attempt = 1; ; attempt++) {

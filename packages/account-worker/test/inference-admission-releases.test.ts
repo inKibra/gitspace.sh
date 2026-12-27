@@ -8,6 +8,7 @@ import { z } from 'zod';
 import type { AdmissionActor } from '../src/acting-person.js';
 import { CredentialVaultDO } from '../src/application.js';
 import { createCloudRuntimeInference } from '../src/runtime-inference.js';
+import { noTurns } from './admissions.js';
 
 const stamp = '2026-11-01T08:00:00.000Z';
 const identity = RuntimeIdentitySchema.parse({ projectId: 'oven-ops', workspaceId: 'belt-alarms' });
@@ -33,7 +34,7 @@ function vaultAnswers(input: { accounts: CredentialAccount[]; settings: Inferenc
 const attempts: InferenceAttempt[] = [];
 const run: AttemptRunner = async function* (attempt) { attempts.push(attempt); throw new Error('sent'); };
 const open = (ctx: DurableObjectState, retrying: string[] = [], actor: (requestId: string) => AdmissionActor | null = () => null) =>
-  createCloudRuntimeInference(ctx, env, identity, retrying, run, actor, { hold: async () => {}, flush: async () => {} });
+  createCloudRuntimeInference(ctx, env, identity, retrying, run, { ...noTurns, admitted: async ({ requestId }) => { const found = actor(requestId); return found && { actor: found }; } }, { hold: async () => {}, flush: async () => {} });
 const inWorkspace = (act: (ctx: DurableObjectState) => Promise<void>) => runInDurableObject(env.SPACE_AUTHORITY.getByName(`inference-releases:${crypto.randomUUID()}`), (_instance, ctx) => act(ctx));
 /** What pi calls of a workspace's inference. */
 type Runtime = { models: Models; bindInferenceConversation(conversationId: string, signal: AbortSignal, submissionIds: readonly string[], requestIds: readonly string[], serving: { fastMode: boolean }): Promise<void> };

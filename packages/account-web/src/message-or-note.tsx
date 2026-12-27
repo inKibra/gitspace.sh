@@ -13,5 +13,5 @@ export function MessageOrNote({ noteBar, heldBy, draft, children }: { noteBar?: 
   const [writing, setWriting] = useState(!noteBar);
   useEffect(() => { if (!noteBar) setWriting(true); else if (!written) setWriting(false); }, [noteBar, written]);
   // The box keeps its place in the tree, and with it its files.
-  return noteBar && !(writing && written) ? noteBar : <>{noteBar ? heldBy : null}{children}</>;
+  return noteBar && !(writing && written) ? noteBar : <>{noteBar ? <div className="mb-1">{heldBy}</div> : null}{children}</>;
 }

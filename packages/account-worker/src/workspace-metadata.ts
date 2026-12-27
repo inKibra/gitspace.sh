@@ -41,6 +41,9 @@ export function createWorkspaceMetadataTables(storage: DurableObjectStorage): vo
   // Who started each turn of this workspace and every prompt each turn took, its steers included (turn-starters.ts).
   storage.sql.exec('CREATE TABLE IF NOT EXISTS turn_starters(request_id TEXT PRIMARY KEY, principal_id TEXT NOT NULL, via TEXT, device_id TEXT, at INTEGER NOT NULL)');
   storage.sql.exec('CREATE TABLE IF NOT EXISTS turn_prompts(request_id TEXT PRIMARY KEY, turn_id TEXT NOT NULL, principal_id TEXT NOT NULL, via TEXT, device_id TEXT, at INTEGER NOT NULL)');
+  // Who each conversation's turns ran as, from when: whose turn asked a question, by when it was asked (turn-starters.ts).
+  storage.sql.exec('CREATE TABLE IF NOT EXISTS conversation_turns(conversation_id TEXT NOT NULL, at INTEGER NOT NULL, principal_id TEXT NOT NULL, via TEXT, device_id TEXT)');
+  storage.sql.exec('CREATE INDEX IF NOT EXISTS conversation_turns_at ON conversation_turns(conversation_id, at)');
   // The notes a holder's prompt carried and their writers, whom the turn's commits credit (workspace-notes.ts).
   storage.sql.exec('CREATE TABLE IF NOT EXISTS turn_prompt_notes(request_id TEXT NOT NULL, note_id TEXT NOT NULL, author TEXT NOT NULL, PRIMARY KEY (request_id, note_id))');
   // One-time: a prompt sent from a note kept the note and its writer on its own row (`via_note`, `note_author`).

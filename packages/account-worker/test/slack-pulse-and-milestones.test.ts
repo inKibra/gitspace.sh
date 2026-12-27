@@ -151,6 +151,31 @@ describe('Slack Quick win, Layer A milestones, and Layer B/C pulse', () => {
     expect(posts[3]?.text).toContain('crumbco/riverbend-bakery#859');
   });
 
+  it('Layer A: rewrites the post of a question its agent replaced or withdrew, once, and leaves every other post', async () => {
+    const { projectId, posts } = await installAndProject();
+    const updates: Array<{ channel: string; ts: string; text: string }> = [];
+    network.use(http.post(`${API}/chat.update`, async ({ request }) => {
+      const form = await request.formData();
+      updates.push({ channel: String(form.get('channel')), ts: String(form.get('ts')), text: String(form.get('text')) });
+      return HttpResponse.json({ ok: true });
+    }));
+    await vault().slackSubscribeThread({ channelId: 'C0ENG', threadTs: '1700000001.000100', projectId, workspaceIds: ['ws-214'], prNumbers: [] });
+    const asked = { projectId, workspaceId: 'ws-214', workspaceName: 'Oven timers', question: 'Merge #214?' };
+    const closed = (itemId: string, as: 'replaced' | 'withdrawn') => vault().slackNotifyThreadMilestone({ kind: 'question-closed', ...asked, itemId, as });
+    expect(await vault().slackNotifyThreadMilestone({ kind: 'question', ...asked, itemId: 'first' })).toBe(1);
+    expect(await closed('first', 'replaced')).toBe(1);
+    expect(await closed('first', 'replaced')).toBe(0);
+    // One never posted here has nothing to rewrite.
+    expect(await closed('unseen', 'withdrawn')).toBe(0);
+    expect(await vault().slackNotifyThreadMilestone({ kind: 'question', ...asked, itemId: 'second' })).toBe(1);
+    expect(await closed('second', 'withdrawn')).toBe(1);
+    expect(updates).toEqual([
+      { channel: 'C0ENG', ts: '99.1', text: expect.stringMatching(/Oven timers> replaced this question with a newer one, so it needs no answer: “Merge #214\?”$/u) },
+      { channel: 'C0ENG', ts: '99.2', text: expect.stringMatching(/Oven timers> withdrew this question, so it needs no answer: “Merge #214\?”$/u) },
+    ]);
+    expect(posts).toHaveLength(2);
+  });
+
   it('Layer B/C: ignores non-opted-in channels, queues opted-in channel activity with settle cap, and records linked-user decisions to Project Chatter', async () => {
     const replies = [
       { ts: '1700000100.000100', user: 'U0MAYA', text: 'Let us hold #859 until #860 lands on staging.' },

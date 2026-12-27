@@ -3,6 +3,7 @@ import type { InferenceProfile } from '@gitspace/protocol/inference';
 import { RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
 import type { AttemptRunner } from '@gitspace/runtime-core/inference';
 import { createCloudRuntimeInference } from '../src/runtime-inference.js';
+import { noTurns } from './admissions.js';
 
 const stamp = '2026-01-01T00:00:00.000Z';
 afterEach(() => { vi.restoreAllMocks(); });
@@ -45,7 +46,7 @@ it("generates images with the profile's Images service: a FLUX model on Workers 
   });
   const attempts: AttemptRunner = async function* () { throw new Error('Images are not chat attempts'); };
   const environment = { ACCOUNT_ID: 'account', CREDENTIALS: { idFromName: (name: string) => name, get: () => vault }, AI: { run } } as unknown as Env;
-  const runtime = await createCloudRuntimeInference(state, environment, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], attempts, () => null, { hold: async () => {}, flush: async () => {} });
+  const runtime = await createCloudRuntimeInference(state, environment, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], attempts, noTurns, { hold: async () => {}, flush: async () => {} });
   const chat = (await runtime.session.catalog()).models[0]!;
   const admitted = async (revision: number, images: string) => {
     profile = { ...profile, revision, settings: { 'modelRoles.default': `openrouter/${chat.id}`, images } };

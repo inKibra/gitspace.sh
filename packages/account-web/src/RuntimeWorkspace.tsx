@@ -407,7 +407,7 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
     <InlineGuideContext.Provider value={inlineGuide}>
     <LiveNotesProvider projectId={inspection.project.id} workspaceId={identity.workspaceId} archived={scope.workspace.closedAt !== null} windowStart={commentsDocument?.window ?? null}>
     <CommentLayerProvider conversationId={conversationId} document={snapshot.documents['gitspace.comments']} rows={transcript.rows} generation={transcript.generation} request={sessionCommand}>
-    <ComposerStagingProvider answers={stagedAnswers} take={take} free={free}>
+    <ComposerStagingProvider answers={stagedAnswers} taken={commentsDocument?.taken} take={take} free={free}>
     <RequirementAcceptance.Provider value={acceptRequirement}>
     <SpeechProvider projectId={identity.projectId} workspaceId={identity.workspaceId}>
     {/* No onSend, so a closed composer, until the draft binding exists: text typed before it would be replaced by the workspace draft. A session command in flight only holds the send (sendPending); the box stays editable. */}

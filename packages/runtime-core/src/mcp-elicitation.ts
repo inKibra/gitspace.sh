@@ -2,10 +2,11 @@ import { defineTask, type DocumentObserver, type Harness, type Task, type Tx } f
 import { awaitWithContext, BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
 import { MCP_ELICITATION_CHOICES, MCP_ELICITATION_REPLAY_MS, MCP_ELICITATION_TTL_MS, MCP_TASK_FOLLOW_MS, RuntimeMcpElicitationAnswerSchema, RuntimeMcpElicitationContentSchema, RuntimeMcpElicitResultSchema, mcpElicitationIssues, mcpElicitationLooksSecret, questionState, sameMcpElicitation, type RuntimeMcpElicit, type RuntimeMcpElicitationAnswer, type RuntimeMcpElicitationQuestion, type RuntimeMcpElicitationSource, type RuntimeMcpElicitResult, type RuntimeMcpHandoff, type RuntimeToolResult } from '@gitspace/protocol-runtime';
+import type { RuntimeTurnStarter } from '@gitspace/protocol-runtime';
 import type { PendingAskAnswer } from '@gitspace/protocol-runtime/session-controls';
 import { askAnswererName, type AskAnswerer } from '@gitspace/blocks';
 import { McpElicitationsDoc, QuestionsDoc, type McpCall, type McpReplay, type Question } from './documents.js';
-import { postQuestion, type QuestionClosure } from './questions.js';
+import { answering, postQuestion, type QuestionClosure } from './questions.js';
 import type { ConversationEvent, ConversationLifecycle } from './conversation-lifecycle.js';
 import type { ToolServices } from './tools.js';
 
@@ -93,6 +94,7 @@ async function waitOrContinue(tx: Tx, id: string, task: McpCallTask, follow: boo
     if (!asked?.result || !question?.mcpElicitation) continue;
     call.replay.push({ request: question.mcpElicitation.request, inputId: asked.inputId, result: asked.result });
     if (question.mcpElicitation.secretLooking) call.secrets.push(...answerStrings(asked.result));
+    if (asked.starter !== undefined) call.starter = asked.starter;
     call.waits = call.waits.filter(item => item !== questionId);
     delete doc.asked[questionId];
   }
@@ -101,11 +103,14 @@ async function waitOrContinue(tx: Tx, id: string, task: McpCallTask, follow: boo
   await tx.createTask(task, { call: id, after: follow ? Date.now() + MCP_TASK_FOLLOW_MS : null }, { ownership: { kind: 'conversation' }, background: true });
 }
 
-/** Question `questionId` was answered (in `tx`): a paused call waiting on it takes the answer, and continues once it
- * waits on nothing more. A live call's waiter takes it itself. */
-export async function continueMcpCall(tx: Tx, questionId: string, task: McpCallTask): Promise<void> {
+/** Question `questionId` was answered by `starter` (null: nobody, it expired), in `tx`: a paused call waiting on it takes
+ * the answer, and continues once it waits on nothing more. A live call's waiter takes it itself. */
+export async function continueMcpCall(tx: Tx, questionId: string, starter: RuntimeTurnStarter | null, task: McpCallTask): Promise<void> {
   const asked = (await tx.doc(McpElicitationsDoc)).asked[questionId];
-  if (asked?.state === 'paused' && asked.call) await waitOrContinue(tx, asked.call, task, false);
+  if (!asked) return;
+  const question = (await tx.doc(QuestionsDoc)).items.find(item => item.id === questionId);
+  asked.starter = question ? answering(question, starter) : starter;
+  if (asked.state === 'paused' && asked.call) await waitOrContinue(tx, asked.call, task, false);
 }
 
 /** Writes through a tool call's or a task's commit. */
@@ -203,7 +208,7 @@ export async function recordMcpCall(tx: Tx, task: McpCallTask, input: { id: stri
     return null;
   }
   const previous = doc.calls[id];
-  doc.calls[id] = { conversationId: input.conversationId, callId: input.callId, at: previous?.at ?? new Date().toISOString(), event: previous?.event ?? id, connectionId: input.connectionId, connection: input.connection, tool: input.tool, args: input.args, task: input.handoff?.reference ?? null, waits: [...input.paused], replay: [...input.answered], secrets: [...input.secrets], state: 'waiting' };
+  doc.calls[id] = { conversationId: input.conversationId, callId: input.callId, at: previous?.at ?? new Date().toISOString(), event: previous?.event ?? id, connectionId: input.connectionId, connection: input.connection, tool: input.tool, args: input.args, task: input.handoff?.reference ?? null, waits: [...input.paused], replay: [...input.answered], secrets: [...input.secrets], state: 'waiting', ...previous?.starter === undefined ? {} : { starter: previous.starter } };
   for (const questionId of input.paused) {
     const asked = doc.asked[questionId];
     if (asked) asked.call = id;
@@ -244,7 +249,7 @@ export function createMcpCallTask(services: { invoke: ToolServices['invoke']; de
         const store: McpElicitationStore = { commit: change => runtime.commit(async tx => { await change(tx); return undefined; }, context), observer: runtime, context };
         const session = mcpElicitations({ store, conversationId: call.conversationId, callId: call.callId, connectionId: call.connectionId, tool: call.tool, child: null, replay: call.replay, secrets: call.secrets, windowMs: services.windowMs, wakeAt: services.wakeAt });
         const attempt = `${id}:${String(runtime.taskId)}:${Date.now()}`;
-        const result = await services.invoke({ tool: 'mcp_invoke', args: call.args, conversationId: call.conversationId, taskId: String(runtime.taskId), requestId: attempt, attemptId: attempt, replay: 'unsafe', signal: runtime.signal, mcpElicit: session.elicit, ...call.task ? { mcpTask: call.task } : {} });
+        const result = await services.invoke({ tool: 'mcp_invoke', args: call.args, conversationId: call.conversationId, taskId: String(runtime.taskId), requestId: attempt, attemptId: attempt, replay: 'unsafe', signal: runtime.signal, mcpElicit: session.elicit, ...call.task ? { mcpTask: call.task } : {}, ...call.starter === undefined ? {} : { starter: call.starter } });
         const handoff = result.status === 'completed' ? result.mcpTask ?? null : null;
         if (handoff || session.state.paused.length > 0) {
           await runtime.commit(async tx => {
@@ -264,7 +269,7 @@ export function createMcpCallTask(services: { invoke: ToolServices['invoke']; de
       async deliver(running, runtime, context) {
         const id = running.input.call;
         const call = (await runtime.snapshot(McpElicitationsDoc, context))?.calls[id];
-        if (call?.result !== undefined) await services.deliver({ conversationId: call.conversationId, requestId: call.event, kind: 'mcp-result', sender: { id: `mcp:${call.connectionId}`, name: `${call.connection} (MCP server)` }, text: call.result });
+        if (call?.result !== undefined) await services.deliver({ conversationId: call.conversationId, requestId: call.event, kind: 'mcp-result', sender: { id: `mcp:${call.connectionId}`, name: `${call.connection} (MCP server)` }, text: call.result, ...call.starter === undefined ? {} : { starter: call.starter } });
         await runtime.commit(async tx => {
           const doc = await tx.doc(McpElicitationsDoc);
           const current = doc.calls[id];
@@ -294,7 +299,7 @@ export async function expireMcpElicitations(harness: Pick<Harness, 'snapshot'>, 
     if (question.kind !== 'mcp-elicitation' || !card || questionState(question) !== 'open') continue;
     const expiresAt = Date.parse(card.expiresAt);
     if (expiresAt > now) { next = next === null ? expiresAt : Math.min(next, expiresAt); continue; }
-    await lifecycle.closeQuestion(question.id, async (asked, tx) => ({ closure: await answerMcpElicitation(tx, asked, { action: 'cancel' }, { by: 'expiry' }), value: undefined }))
+    await lifecycle.closeQuestion(question.id, null, async (asked, tx) => ({ closure: await answerMcpElicitation(tx, asked, { action: 'cancel' }, { by: 'expiry' }), value: undefined }))
       .catch((error: unknown) => console.warn(JSON.stringify({ event: 'mcp_elicitation_expiry_skipped', questionId: question.id, error: error instanceof Error ? error.message : String(error) })));
   }
   return next;

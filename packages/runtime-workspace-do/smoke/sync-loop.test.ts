@@ -56,6 +56,54 @@ async function quiet(cloud: Cloud, machines: readonly Machine[]): Promise<number
 const listed = (cloud: Cloud) => (cloud.current?.lfs?.objects ?? []).map(({ oid }): string => oid).sort();
 const heldBack = (cloud: Cloud) => cloud.current?.lfs?.heldBack ?? [];
 
+test('a machine that may have to update sends its changes and installs nobody else\'s until it has; a command does not wait', async () => {
+  const { cloud, mina, theo } = await shop();
+  /** From now on Mina's machine may have to update; `asked` resolves once something waits for that. */
+  const behind = () => {
+    const asked = Promise.withResolvers<void>(), never = Promise.withResolvers<void>();
+    mina.faults.updating = () => { asked.resolve(); return never.promise; };
+    return asked.promise;
+  };
+  await theo.write('prices.txt', 'two\n');
+  await theo.bash();
+  const reading = behind(), refreshed = mina.refresh().catch(() => undefined);
+  await reading;
+  /** Her own change goes out, comes back with his in it, and waits. */
+  const sendsAndWaits = async (menu: string) => {
+    await mina.write('menu.txt', menu);
+    const sent = Promise.withResolvers<void>();
+    mina.faults.answered = async () => { sent.resolve(behind()); };
+    const synced = mina.syncNow();
+    await sent.promise;
+    expect([await cloud.read('menu.txt'), await cloud.read('prices.txt')]).toEqual([menu, await theo.read('prices.txt')]);
+    expect(mina.journal().pendingInstall).not.toBeNull();
+    return { synced };
+  };
+  const { synced: stopped } = await sendsAndWaits('rolls\n');
+  // The update stops the process.
+  await mina.stop();
+  await Promise.all([refreshed, stopped]);
+  expect(await mina.read('prices.txt')).toBe('one\n');
+  mina.faults.updating = null;
+  await mina.start();
+  await quiet(cloud, [mina, theo]);
+  for (const item of [mina, theo]) expect([await item.read('menu.txt'), await item.read('prices.txt')]).toEqual(['rolls\n', 'two\n']);
+  // A command would run on old files: it doesn't wait, and what waits goes on for it.
+  await theo.write('prices.txt', 'three\n');
+  await theo.bash();
+  const { synced } = await sendsAndWaits('buns\n');
+  await mina.bash();
+  await synced;
+  expect([await mina.read('menu.txt'), await mina.read('prices.txt')]).toEqual(['buns\n', 'three\n']);
+  // Nor does what the command itself sends first.
+  await theo.refresh();
+  await theo.write('prices.txt', 'four\n');
+  await theo.bash();
+  await mina.write('menu.txt', 'scones\n');
+  await mina.bash();
+  expect([await mina.read('menu.txt'), await mina.read('prices.txt')]).toEqual(['scones\n', 'four\n']);
+}, 60_000);
+
 test('two machines whose checkouts reach back differently far go quiet, and an edit on either still reaches both', async () => {
   const { cloud, mina, theo } = await shop({}, { 'front.jpg': spring.pointer });
   for (const [editor, other, text] of [[mina, theo, 'buns\n'], [theo, mina, 'cakes\n']] as const) {
