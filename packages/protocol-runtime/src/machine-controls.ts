@@ -47,6 +47,11 @@ export const RuntimeGitHubTokenInputSchema = RuntimeOriginAccessInputSchema.exte
  * (`RuntimeDispatchSecretsSchema`) maps each secret's name to its value. */
 export const RuntimeDispatchSecretsInputSchema = RuntimeAttachmentLeaseSchema.extend({ attemptId: z.string().min(1) });
 export const RuntimeDispatchSecretsSchema = z.record(z.string().regex(/^[A-Z][A-Z0-9_]{0,127}$/u), z.string());
+/** What a terminal's person has unlocked (`runtime.terminal.secrets`), for one that device `deviceId` opens or opened on
+ * this checkout: whether they hold the workspace, and by variable the values that reach a command of theirs here. */
+export const RuntimeTerminalSecretsInputSchema = RuntimeAttachmentLeaseSchema.extend({ deviceId: z.string().min(1).max(256) });
+export const RuntimeTerminalSecretsSchema = z.strictObject({ holds: z.boolean(), values: RuntimeDispatchSecretsSchema });
+export type RuntimeTerminalSecrets = z.infer<typeof RuntimeTerminalSecretsSchema>;
 /** An approved script run's prompt (`runtime.script.prompt`, ENVIRONMENT-DESIGN §5), by the attempt its `script`
  * dispatch was sent as: step `step` of the run asks `name` (`ask`, with a link prompt's page and the `token` the
  * account's answer must carry back), or that step ended on the machine: nobody answered in time (`expired`) or a link

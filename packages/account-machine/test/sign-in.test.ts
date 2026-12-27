@@ -220,6 +220,32 @@ test('a person’s terminal asks by its name and the device that opened it', asy
   await terminals.stop('workspace', name);
 }, 30_000);
 
+test('a person’s terminal starts with what they unlocked, and ends once they hold the workspace no longer', async () => {
+  const m = await machine(unexpected);
+  let answer = { holds: true, values: { AWS_SESSION_TOKEN: 'made-up-session' } };
+  const checkouts = { path: () => m.repo, rootFiles: () => m.repo, projectId: () => 'project', list: () => ['workspace'], use: async () => {}, environmentRevision: async () => null, signedCallers: async () => null };
+  const hub = () => new WorkspaceHubTerminalCoordinator('machine', checkouts, undefined, undefined, undefined, async () => answer);
+  const terminals = hub(), names = async () => (await terminals.list('workspace')).map(({ name }) => name).sort();
+  const { name } = await terminals.createShell('workspace', 'maya-laptop'), seen = join(m.root, 'seen');
+  await terminals.send('workspace', name, `printf %s "$AWS_SESSION_TOKEN" > '${seen}.next' && mv '${seen}.next' '${seen}'\r`);
+  while (!await stat(seen).catch(() => null)) await Bun.sleep(50);
+  expect(await readFile(seen, 'utf8')).toBe('made-up-session');
+  answer = { holds: true, values: { AWS_SESSION_TOKEN: '' } };
+  const plain = (await new WorkspaceHubTerminalCoordinator('machine', checkouts).createShell('workspace', 'maya-laptop')).name;
+  // Somebody joined her: she still holds it.
+  await terminals.handleMoved('workspace');
+  expect(await names()).toEqual([name, plain].sort());
+  answer = { ...answer, holds: false };
+  await terminals.handleMoved('workspace');
+  expect(await names()).toEqual([plain]);
+  // After GitSpace restarted here nobody knows whose it was, so it ends when the handle moves.
+  answer = { holds: true, values: { AWS_SESSION_TOKEN: 'made-up-session' } };
+  await terminals.createShell('workspace', 'maya-laptop');
+  await hub().handleMoved('workspace');
+  expect(await names()).toEqual([plain]);
+  await terminals.stop('workspace', plain);
+}, 30_000);
+
 test('nothing is sent once nobody waits, or while the workspace runs under an older process', async () => {
   const m = await machine(unexpected);
   const input: MachineSignIn = { projectId: 'project', workspaceId: 'workspace', principalId: 'maya', address: { host: '127.0.0.1', port: 1, path: '/oauth/callback' }, path: '/oauth/callback?code=c', form: null };

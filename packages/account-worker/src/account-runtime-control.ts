@@ -5,9 +5,9 @@ import { MachineSignInInputSchema, RuntimeIdentitySchema, RuntimeMachineIdSchema
 import { RuntimeSessionInputSchema, RuntimeSessionResultSchema } from '@gitspace/protocol-runtime/session-controls';
 import { RuntimeAssignmentsInputSchema, RuntimeAttachmentReadyInputSchema, RuntimeCacheAttachmentRequestInputSchema, RuntimeRetiredCheckoutsInputSchema } from '@gitspace/protocol-runtime/attachment-controls';
 import { RuntimeSnapshotCommitInputSchema } from '@gitspace/protocol-runtime/workspace-controls';
-import { RuntimeDispatchSecretsInputSchema, RuntimeGitHubTokenInputSchema, RuntimeHistoryMissingInputSchema, RuntimeMcpHostCallInputSchema, RuntimeMcpTestInputSchema, RuntimeOriginAccessInputSchema, RuntimeRepositoryCredentialsInputSchema, RuntimeScriptPromptInputSchema, RuntimeScriptUnlockInputSchema, type RuntimeHistoryMissingSchema, type RuntimeRepositoryCredentialsInput } from '@gitspace/protocol-runtime/machine-controls';
+import { RuntimeDispatchSecretsInputSchema, RuntimeGitHubTokenInputSchema, RuntimeHistoryMissingInputSchema, RuntimeMcpHostCallInputSchema, RuntimeMcpTestInputSchema, RuntimeOriginAccessInputSchema, RuntimeRepositoryCredentialsInputSchema, RuntimeScriptPromptInputSchema, RuntimeScriptUnlockInputSchema, RuntimeTerminalSecretsInputSchema, type RuntimeTerminalSecrets, type RuntimeHistoryMissingSchema, type RuntimeRepositoryCredentialsInput } from '@gitspace/protocol-runtime/machine-controls';
 import { askScriptPrompt, endScriptPromptStep } from './script-prompts.js';
-import { machineSignIn } from './sign-ins.js';
+import { machineSignIn, terminalPerson } from './sign-ins.js';
 import { GitHubRepositoryNameSchema, githubRepositoryOf, type GitHubAttemptToken, type GitHubRepositoryToken, type MachineOriginAccess } from '@gitspace/protocol/github';
 import { projectRepositories } from '@gitspace/protocol';
 import { ArtifactsCodeStore, ArtifactsNotFoundSchema, projectCode } from '@gitspace/runtime-workspace-do';
@@ -19,9 +19,9 @@ import { ensureProjectCodeRepository, ensureRuntimeCodeRepository } from './acco
 import { originAccess } from './origin-access.js';
 import { recordMachineDivergence, updateCloudProjectBase } from './cloud-workspace-lifecycle.js';
 import { acrossRelease, onEitherRelease } from './release-worker.js';
-import { deliverScriptRunSecrets, deliverShellSecrets, unlockFromScript } from './secret-delivery.js';
+import { deliverScriptRunSecrets, deliverShellSecrets, shellsReaching, unlockFromScript } from './secret-delivery.js';
 import { workspaceHolders } from './acting-person.js';
-import { personGitIdentity, SYSTEM_TURN_ACTOR } from './turn-starters.js';
+import { holdsWorkspace, personGitIdentity, SYSTEM_TURN_ACTOR } from './turn-starters.js';
 import { deviceAuthority } from './device-authority.js';
 import { MachineRefusal, machineWorkRefusal, refusedThere, type AdmittedMachine } from './machine-access.js';
 
@@ -299,6 +299,21 @@ async function dispatchMachineControl(env: Env, request: SignedControlRequest, {
     const { name, values, expiresAt, ...lease } = input;
     const sent = await acrossRelease(() => access.authority.runtimeAttemptScript(lease)).catch(refusedThere);
     return unlockFromScript(env, userId, { runId: sent.runId, principalId: sent.principalId, machineId: machine, machineOwner: owner?.principalId ?? null, projectId: input.projectId, workspaceId: input.workspaceId, attemptId: input.attemptId, name, values, expiresAt }).catch(refusedThere);
+  }
+  if (operation === 'runtime.terminal.secrets') {
+    // What the person who opens a terminal on this machine's current checkout has unlocked, as their commands get it, while
+    // they hold the workspace.
+    const input = RuntimeTerminalSecretsInputSchema.parse(payload);
+    if (input.machineId !== machine) throw new MachineRefusal('These unlocked secrets are for another machine');
+    const access = await requireWorkspaceAccess(env, userId, input, false);
+    const attachment = (await access.authority.runtimeAttachmentRecords(input))
+      .find(item => item.attachmentId === input.attachmentId && item.machineId === machine && item.generation === input.generation);
+    if (!attachment || attachment.state === 'detached') throw new MachineRefusal('Unlocked secrets reach only a current assigned checkout');
+    const at = { projectId: input.projectId, workspaceId: input.workspaceId }, principalId = await terminalPerson(env, { owner }, input.deviceId);
+    if (principalId === null || !await holdsWorkspace(env, at, principalId)) return { holds: false, values: {} } satisfies RuntimeTerminalSecrets;
+    const ids = (await shellsReaching(env, { principalId, ...at, machineId: machine })).flatMap(({ id, refused }) => refused === null ? [id] : []);
+    const values = ids.length === 0 ? {} : await deliverShellSecrets(env, userId, { principalId, machineId: machine, machineOwner: owner?.principalId ?? null, ...at, ids, attemptId: 'terminal' }).catch(refusedThere);
+    return { holds: true, values } satisfies RuntimeTerminalSecrets;
   }
   if (operation === 'runtime.script.prompt') {
     // An approved script run's prompt (ENVIRONMENT-DESIGN §5): only from a `script` dispatch this workspace sent this

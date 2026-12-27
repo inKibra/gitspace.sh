@@ -10,6 +10,7 @@ import { redactKnown } from '@gitspace/protocol/redact';
 import { DEFAULT_LIFECYCLE_TIMEOUT_MS, LifecycleLogReader, type LifecycleRun, type LifecycleRunPhase, type ServiceIngressGroup } from '@gitspace/protocol-environment';
 import { workspaceCommandEnvironment } from '@gitspace/runtime-machine';
 import { gitPersonEnvironment } from './github-credential-helper.js';
+import type { RuntimeTerminalSecrets } from '@gitspace/protocol-runtime/machine-controls';
 import type { SignIns } from './sign-in.js';
 import type { EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
 import {
@@ -132,6 +133,9 @@ function displayCommand(spec: DaemonSpec): string {
   return [spec.application, ...spec.args].join(' ');
 }
 
+/** Set in a terminal that started with something its person unlocked. */
+const UNLOCKED_ENV = 'GITSPACE_UNLOCKED';
+
 export class WorkspaceHubTerminalCoordinator {
   private readonly terminalJournal = new TerminalSnapshotJournal((resource, cursor) => {
     const observer = this.terminalObservers.get(resource);
@@ -141,13 +145,17 @@ export class WorkspaceHubTerminalCoordinator {
   private readonly protectedObservers = new Map<string, ProtectedObserver>();
   private protectedRevision = 0;
   private readonly protectedSockets = new Map<string, string>();
-  /** `signIns`: how a program in a person's terminal asks them to sign in; without it, none does. */
+  /** The device that opened each terminal with something unlocked in it, by the terminal's name. */
+  private readonly unlockedBy = new Map<string, string>();
+  /** `signIns`: how a program in a person's terminal asks them to sign in; without it, none does.
+   * `unlocked`: what the person who opens a terminal has unlocked, and whether they hold the workspace. */
   constructor(
     private readonly machineId: string,
     private readonly checkouts: WorkspaceCheckouts,
     private readonly clientForProject: HubClientFactory = daemonClientForProject,
     private readonly notify?: TerminalLiveNotify,
     private readonly signIns?: Pick<SignIns, 'pass'>,
+    private readonly unlocked?: (spaceId: string, deviceId: string) => Promise<RuntimeTerminalSecrets>,
   ) {}
 
   async list(spaceId: string): Promise<WorkspaceTerminalView[]> {
@@ -273,7 +281,8 @@ export class WorkspaceHubTerminalCoordinator {
   /** A user shell in the space's ready checkout on this machine, with the workspace's command environment
    * (`workspaceCommandEnvironment`) over the rest of the machine's, which its supervisor adds: it is the person's own
    * interactive shell, where their tools (`SSH_AUTH_SOCK`) belong. `deviceId`: the browser or client that opened it,
-   * whose person git in it pushes as on a team machine (`gitPersonEnvironment`); null from a caller that names none. */
+   * whose person git in it pushes as on a team machine (`gitPersonEnvironment`); null from a caller that names none.
+   * It starts with what they have unlocked (`unlocked`), and without it where that can't be read. */
   async createShell(spaceId: string, deviceId: string | null): Promise<WorkspaceTerminalView> {
     await this.checkouts.use(spaceId);
     const scope = await this.scope(spaceId);
@@ -283,6 +292,11 @@ export class WorkspaceHubTerminalCoordinator {
     const shell = process.env.SHELL || (process.platform === 'win32' ? process.env.COMSPEC : undefined) || '/bin/bash';
     const revision = projectId === null ? null : await this.checkouts.environmentRevision(projectId);
     const name = `gitspace-${spaceId.slice(0, 8)}-${crypto.randomUUID().slice(0, 8)}`;
+    const { values } = deviceId === null || !this.unlocked ? { values: {} } : await this.unlocked(spaceId, deviceId).catch((error: unknown) => {
+      console.error(JSON.stringify({ event: 'terminal_unlocked_unread', workspaceId: spaceId, message: error instanceof Error ? error.message : String(error) }));
+      return { values: {} };
+    });
+    if (deviceId !== null && Object.keys(values).length > 0) this.unlockedBy.set(name, deviceId);
     const spec: DaemonStartSpec = {
       name,
       application: shell,
@@ -290,6 +304,7 @@ export class WorkspaceHubTerminalCoordinator {
       env: {
         ...await workspaceCommandEnvironment({ roots: { workspace: scope.space.rootPath, firstRepository: rootFiles }, revision, projectId, workspaceId: spaceId }),
         ...deviceId === null ? {} : { ...gitPersonEnvironment({ deviceId }), ...this.signIns?.pass(spaceId, { kind: 'terminal', name, deviceId }) },
+        ...Object.keys(values).length === 0 ? {} : { ...values, [UNLOCKED_ENV]: '1' },
       },
       cwd: scope.space.rootPath,
       pty: true,
@@ -301,6 +316,24 @@ export class WorkspaceHubTerminalCoordinator {
     if (started.op !== 'start') throw new Error('Supervisor returned an invalid start response');
     const { env, ...configuration } = spec;
     return this.view(spaceId, started.daemon, { ...configuration, envNames: Object.keys(env) });
+  }
+
+  /** Who holds the space changed: ends its terminals that started with something unlocked by a person who doesn't hold it
+   * any more, or by one an earlier machine process knew. */
+  async handleMoved(spaceId: string): Promise<void> {
+    if (!this.unlocked || !this.checkouts.path(spaceId)) return;
+    const { client } = await this.scope(spaceId), listed = await client.request({ op: 'list' });
+    if (listed.op !== 'list') return;
+    // Together: a shell takes seconds to end.
+    await Promise.all(listed.daemons.map(async ({ name, owner, state }) => {
+      if (terminalKind(spaceId, owner) !== 'user' || state === 'exited' || state === 'failed') return;
+      const described = await client.request({ op: 'describe', name });
+      if (described.op !== 'describe' || !described.spec.envNames.includes(UNLOCKED_ENV)) return;
+      const deviceId = this.unlockedBy.get(name);
+      if (deviceId !== undefined && (await this.unlocked?.(spaceId, deviceId))?.holds) return;
+      await client.request({ op: 'stop', name, timeoutMs: 5_000 });
+      this.unlockedBy.delete(name);
+    }));
   }
 
   async startService(

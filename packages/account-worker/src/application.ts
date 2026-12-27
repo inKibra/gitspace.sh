@@ -7191,10 +7191,10 @@ const worker = {
         const body = signedControlRequestSchema.parse(await readBoundedJson(request));
         signedControl = body;
         recordSyncRequestParsed(diagnostics, body);
-        // A cleared shell's values (`runtime.dispatch.secrets`) and a script run's (`runtime.script.secrets`) are plaintext
-        // A cleared shell's values (`runtime.dispatch.secrets`), a script run's (`runtime.script.secrets`) and a login it
-        // unlocks (`runtime.script.unlock`) are plaintext secrets, as a materialize is.
-        const capability = body.operation === 'secrets.materialize' || body.operation === 'runtime.dispatch.secrets' || body.operation === 'runtime.script.secrets' || body.operation === 'runtime.script.unlock' ? 'credential.access'
+        // A cleared shell's values (`runtime.dispatch.secrets`, `runtime.terminal.secrets`), a script run's
+        // (`runtime.script.secrets`) and a login it unlocks (`runtime.script.unlock`) are plaintext secrets, as a
+        // materialize is.
+        const capability = body.operation === 'secrets.materialize' || body.operation === 'runtime.dispatch.secrets' || body.operation === 'runtime.script.secrets' || body.operation === 'runtime.script.unlock' || body.operation === 'runtime.terminal.secrets' ? 'credential.access'
           : body.operation.startsWith('runtime.repository.') || body.operation.startsWith('settings.') ? 'storage.access'
           : body.operation.startsWith('runtime.')
             || body.operation.startsWith('catalog.')
