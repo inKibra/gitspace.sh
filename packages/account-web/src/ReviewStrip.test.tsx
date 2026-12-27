@@ -18,7 +18,7 @@ import { workspaceStatuses } from './workspace-statuses.js';
 const calls = vi.hoisted(() => ({ get: vi.fn(), ask: vi.fn(), mark: vi.fn(), since: vi.fn(), owners: vi.fn(), members: vi.fn(), takeOver: vi.fn() })), took = vi.fn(), look = vi.fn(), include = vi.fn(async () => undefined);
 vi.mock('./rpc-client.js', async (original) => ({ ...await original<object>(), rpcClient: { workspace: { handle: { takeOver: calls.takeOver }, review: { get: calls.get, ask: calls.ask, mark: calls.mark, since: calls.since, owners: calls.owners } }, projects: { members: { list: calls.members } } } }));
 /** What the viewer's role may do, as the directory says it; `changed` sends it anew. */
-const directory = vi.hoisted(() => ({ may: ['workspace.takeover'], changed: (): void => undefined }));
+const directory = vi.hoisted(() => ({ may: ['workspace.takeover', 'phase.review'], changed: (): void => undefined }));
 vi.mock('./account-directory-transport.js', () => ({ accountDirectorySource: async function* (_after: number | null, signal: AbortSignal) {
   for (let cursor = 1; !signal.aborted; cursor++) {
     const next = Promise.withResolvers<void>();
@@ -125,13 +125,14 @@ it('names what CODEOWNERS still wants, and an owner’s own files', async () => 
     you: { ...NEW, toLook: 4, files: ['menu.ts', 'oven.ts', 'hours.md', 'till.ts'] },
     needs: [need('*.ts', { people: [theo, mina], fileCount: 3 }), need('/done/', { people: [mina], state: 'lgtm' }), need('/oven/', { byLead: true, people: [theo] }), need('/till/', { outside: ['@riverbend/till'] }), need('/a/', { people: [mina] }), need('/b/', { people: [mina] })],
   }));
-  expect(strip()?.querySelector('[data-review-needs]')?.textContent).toBe('CODEOWNERS still wants Theo or Mina for *.ts (3 files); a Lead for /oven/ (1 file); somebody for @riverbend/till, /till/ (1 file); and 2 more.');
+  expect(strip()?.querySelector('[data-review-needs]')?.textContent).toBe('CODEOWNERS still wants you or Mina for *.ts (3 files); a Lead for /oven/ (1 file); somebody for @riverbend/till, /till/ (1 file); and 2 more.');
   expect(strip()?.querySelector('[data-review-files]')?.textContent).toBe('menu.ts, oven.ts, hours.md and 1 more');
 });
 
 it('says LGTM only on Send, then goes on to what waits next', async () => {
   calls.mark.mockResolvedValue(ok(null));
-  await show('theo', review([person('theo')]), { phase: 'code', waits: [{ workspaceId: 'prices', projectId: 'storefront', version: 1, askedBy: { principalId: 'maya', name: 'Maya Ito' }, askedAt: '2026-12-01T00:00:00.000Z', people: [{ principalId: 'theo', name: 'Theo Lind', said: null, toLook: 9, again: false }] }] });
+  await show('theo', review([person('theo')], { uncommitted: 1 }), { phase: 'code', waits: [{ workspaceId: 'prices', projectId: 'storefront', version: 1, askedBy: { principalId: 'maya', name: 'Maya Ito' }, askedAt: '2026-12-01T00:00:00.000Z', people: [{ principalId: 'theo', name: 'Theo Lind', said: null, toLook: 9, again: false }] }] });
+  expect(strip()?.textContent).toContain('1 file isn’t committed, and no part of it.');
   expect(strip()?.textContent).toContain('Maya asks you to look at 9 files.');
   await click('Look at it');
   expect(look).toHaveBeenCalledOnce();
@@ -209,7 +210,7 @@ it('lets somebody who wants changes take over and make them: their note goes int
   await show('theo', review([wants]));
   expect(strip()?.textContent).toContain('You said it needs changes.');
   expect(button('Take over and make these changes…')).toBeUndefined();
-  directory.may = ['workspace.takeover'];
+  directory.may = ['workspace.takeover', 'phase.review'];
   await act(async () => { directory.changed(); });
   await click('Take over and make these changes…');
   expect(strip()?.querySelector('[data-review-take]')?.textContent).toContain('You hold it then, not Maya, who is told. Your note goes into your message. Nothing starts until you send it.');
@@ -233,7 +234,18 @@ it('stays away where nobody asked and there is nothing to ask for, and says why 
   expect(strip()?.textContent).toContain('Nobody has looked at this yet. Nothing is committed here yet.');
   expect(button('Ask for review…')).toBeUndefined();
   calls.get.mockClear();
-  await show('maya', review([]), { phase: 'code' });
+  await show('mina', review([]), { phase: 'code' });
   expect(calls.get).not.toHaveBeenCalled();
   expect(strip()).toBeNull();
+});
+
+it('lets a holder ask from Work, and says that it moves into Review where their role may move it', async () => {
+  calls.members.mockResolvedValue(ok([{ principalId: 'theo', displayName: 'Theo Lind' }]));
+  await show('maya', review([], { version: null, changed: 2 }), { phase: 'code' });
+  await click('Ask for review…');
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('2 files changed. You keep the handle, and the workspace moves into Review.');
+  directory.may = [];
+  await act(async () => { directory.changed(); });
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('2 files changed. You keep the handle.');
+  directory.may = ['workspace.takeover', 'phase.review'];
 });

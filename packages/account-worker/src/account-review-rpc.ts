@@ -10,11 +10,14 @@ import {
 } from '@gitspace/protocol/rpc-contract';
 import { locate, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import { readInspectorContext, type InspectorCloudContext } from './account-inspector-data.js';
+import { RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
 import { accountObject } from './account-objects.js';
 import { cloudCodeOwners, cloudRepositoryDiff, cloudRepositoryStatus, cloudReviewChanges, reviewCommits, withCloudCheckout, withPinnedCloudCheckout } from './cloud-repository.js';
 import { clientLabel, DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority } from './device-authority.js';
 import type { ProjectViewer } from './project-authority.js';
 import { projectRefusal } from './runtime-access.js';
+import { setCloudWorkspacePhase } from './cloud-workspace-lifecycle.js';
+import { phaseRefusal } from './turn-starters.js';
 import { fileOwners, heldFiles, reviewNeeds, reviewStanding, reviewSummary, type ReviewAsk, type ReviewChange, type ReviewFile, type ReviewNow, type ReviewOwnersFile, type ReviewPoint, type ReviewTeam } from './workspace-review.js';
 import type { SpaceAuthorityDO } from './space-authority.js';
 
@@ -166,6 +169,10 @@ export function reviewCloudProcedures(env: Env, userId: string, deviceId: string
         const author = people.find((principalId) => files.every((file) => file.heldBy.includes(principalId) && !fileOwners(file, team)?.people.includes(principalId)));
         if (author !== undefined) throw new Error(`${nameOf(author)} made all of these changes: ask somebody else`);
         await place.authority.reviewAsk(place.identity, { ...asks, version: next });
+        // Asked from Work, it goes into Review where the asker's role may move it there. One stacked on a workspace still
+        // in Work stays (no workspace is ahead of its parent), and people are asked all the same.
+        const move = { projectId: place.projectId, phase: 'review', by: { principalId: viewer.principalId }, workspaceId: input.workspaceId } as const;
+        if (place.source.workspace.phase === 'code' && await phaseRefusal(env, move) === null) await setCloudWorkspacePhase(env, userId, RuntimeIdentitySchema.parse(place.identity), 'review', 'code', { principalId: viewer.principalId, via: await via(), deviceId, requestId: null }).catch(() => undefined);
       }
       return ok(await view(place));
     } catch (error) { return err(error instanceof ReviewWorkspaceMissing ? errors.WorkspaceNotFound({ workspaceId: input.workspaceId }) : errors.OperationFailed({ operation: 'ask for a review', message: message(error) })); }

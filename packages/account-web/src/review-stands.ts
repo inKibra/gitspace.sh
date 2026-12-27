@@ -16,9 +16,9 @@ export function reviewAsks(by: { name: string }, { toLook, again }: { toLook: nu
   return !again ? `${who} asks you to look at ${filesOf(toLook)}` : toLook ? `${who} asks you again: ${filesOf(toLook)} changed` : `${who} asks you to look again`;
 }
 
-/** Whose LGTM a line of CODEOWNERS wants, and for what: "Mina or Ines for *.css (2 files)". */
-export function needWords({ people, outside, byLead, pattern, fileCount }: WorkspaceReview['needs'][number]): string {
-  const who = byLead ? 'a Lead' : people.length ? people.map((person) => firstNames([person])).join(' or ') : `somebody for ${outside.join(' or ')}`;
+/** Whose LGTM a line of CODEOWNERS wants, and for what: "you or Ines for *.css (2 files)" to `me`. */
+export function needWords({ people, outside, byLead, pattern, fileCount }: WorkspaceReview['needs'][number], me: string): string {
+  const who = byLead ? 'a Lead' : people.length ? people.map((person) => person.principalId === me ? 'you' : firstNames([person])).join(' or ') : `somebody for ${outside.join(' or ')}`;
   return `${who}${byLead || people.length ? ' for' : ','} ${pattern} (${filesOf(fileCount)})`;
 }
 

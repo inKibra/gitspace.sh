@@ -25,16 +25,16 @@ const PierreViewer = lazy(async () => ({ default: (await import('./inspector/Fil
 /** How many of what CODEOWNERS still wants, and of one's files, the strip names. */
 const NEEDS_SHOWN = 3, FILES_NAMED = 3;
 
-/** Shown in Review, and wherever the viewer has a part in a review. */
+/** Shown in Review, wherever the viewer has a part in a review, and in Work to its holders, who ask from there. */
 export function ReviewStrip({ projectId, workspaceId, phase }: { projectId: string; workspaceId: string; phase: WorkspacePhase | null }) {
-  const sources = useContext(InboxSourcesContext);
+  const sources = useContext(InboxSourcesContext), handle = useHandle(), holders = useHandleHolders(workspaceId), inWork = phase === 'code';
   const row = sources?.rows.find((status) => status.workspaceId === workspaceId);
-  if (phase !== 'review' && (phase === 'ship' || !sources?.reviews.some((review) => review.workspaceId === workspaceId))) return null;
-  return <LiveReview key={workspaceId} projectId={projectId} workspaceId={workspaceId} since={row?.since ?? null} />;
+  if (phase !== 'review' && !(inWork && handle && holders.includes(handle.principalId)) && (phase === 'ship' || !sources?.reviews.some((review) => review.workspaceId === workspaceId))) return null;
+  return <LiveReview key={workspaceId} projectId={projectId} workspaceId={workspaceId} since={row?.since ?? null} inWork={inWork} />;
 }
 
 /** `since`: when the agent last began or ended a turn; what is committed may be another then. */
-function LiveReview({ projectId, workspaceId, since }: { projectId: string; workspaceId: string; since: string | null }) {
+function LiveReview({ projectId, workspaceId, since, inWork }: { projectId: string; workspaceId: string; since: string | null; inWork: boolean }) {
   const resource = `review:${workspaceId}`, owner = useSynchronizationOwner();
   const source = useMemo(() => liveState(resource, [workspaceLiveKey(workspaceId, 'review', projectId)], (signal) => rpcClient.workspace.review.get({ workspaceId }, { signal })), [resource, workspaceId, projectId]);
   const review = useSynchronizedResource(resource, source).value;
@@ -44,10 +44,10 @@ function LiveReview({ projectId, workspaceId, since }: { projectId: string; work
     read.current = since;
     void owner.channel(resource, source).refresh();
   }, [since, owner, resource, source]);
-  return review ? <Strip projectId={projectId} review={review} onRead={() => owner.channel(resource, source).refresh()} /> : null;
+  return review ? <Strip projectId={projectId} review={review} inWork={inWork} onRead={() => owner.channel(resource, source).refresh()} /> : null;
 }
 
-function Strip({ projectId, review, onRead }: { projectId: string; review: WorkspaceReview; onRead(): Promise<void> }) {
+function Strip({ projectId, review, inWork, onRead }: { projectId: string; review: WorkspaceReview; inWork: boolean; onRead(): Promise<void> }) {
   const { workspaceId, version, people, changed, you } = review;
   const handle = useHandle(), holders = useHandleHolders(workspaceId), role = useViewerProjectRole(projectId), notes = useContext(WorkspaceNotes), toast = useStackToast(), look = useContext(ReviewNavigation), tookMessage = useContext(TookMessageContext);
   const [panel, setPanel] = useState<ReviewDecision | null>(null), [note, setNote] = useState(''), [sending, setSending] = useState(false), [choosing, setChoosing] = useState(false), [comparing, setComparing] = useState(false), [taking, setTaking] = useState(false);
@@ -94,6 +94,7 @@ function Strip({ projectId, review, onRead }: { projectId: string; review: Works
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
       <p className="min-w-0 flex-1 basis-60 text-foreground [overflow-wrap:anywhere]"><span className="font-medium">{[mine, stands].filter(Boolean).join('. ')}.</span>
         {version && changed ? <span className="text-muted-foreground"> {filesOf(changed)} changed since.</span> : null}
+        {waitsForMe && review.uncommitted ? <span className="text-muted-foreground"> {filesOf(review.uncommitted)} {review.uncommitted === 1 ? 'isn’t' : 'aren’t'} committed, and no part of it.</span> : null}
         {holds && review.problem ? <span className="text-muted-foreground"> {review.problem}{/[.!?]$/u.test(review.problem) ? '' : '.'}</span> : null}</p>
       <span className="flex shrink-0 flex-wrap items-center gap-1">
         {you.since !== null && you.toLook > 0 ? <Button variant="ghost" size="compact" onClick={() => setComparing(true)}>What changed</Button> : null}
@@ -103,10 +104,10 @@ function Strip({ projectId, review, onRead }: { projectId: string; review: Works
         {me?.said?.decision === 'changes' && !holds && holders.length && role?.allowed.has('workspace.takeover') ? <Button variant="secondary" size="compact" active={taking} aria-pressed={taking} onClick={() => { setPanel(null); setTaking(!taking); }}>Take over and make these changes…</Button> : null}
         {holds && version && asked.length ? <Button variant="ghost" size="compact" onClick={() => setChoosing(true)}>Change who…</Button> : null}
         {holds && version && asked.length && changed ? <Button variant="primary" size="compact" loading={sending} disabled={sending} onClick={() => void ask(asked)}>Ask {firstNames(asked)} again ({filesOf(changed)})</Button> : null}
-        {holds && (version ? !asked.length : changed) ? <Button variant="primary" size="compact" onClick={() => setChoosing(true)}>Ask for review…</Button> : null}
+        {holds && (version ? !asked.length : changed) ? <Button variant={changed ? 'primary' : 'secondary'} size="compact" onClick={() => setChoosing(true)}>Ask for review…</Button> : null}
       </span>
     </div>
-    {version && missing.length ? <p data-review-needs="" className="text-muted-foreground [overflow-wrap:anywhere]">CODEOWNERS still wants {missing.slice(0, NEEDS_SHOWN).map(needWords).join('; ')}{missing.length > NEEDS_SHOWN ? `; and ${missing.length - NEEDS_SHOWN} more` : ''}.</p> : null}
+    {version && missing.length ? <p data-review-needs="" className="text-muted-foreground [overflow-wrap:anywhere]">CODEOWNERS still wants {missing.slice(0, NEEDS_SHOWN).map((need) => needWords(need, handle.principalId)).join('; ')}{missing.length > NEEDS_SHOWN ? `; and ${missing.length - NEEDS_SHOWN} more` : ''}.</p> : null}
     {version && waitsForMe && you.files.length && you.toLook < version.fileCount ? <p data-review-files="" className="font-mono text-caption text-muted-foreground [overflow-wrap:anywhere]">{you.files.slice(0, FILES_NAMED).join(', ')}{you.toLook > FILES_NAMED ? ` and ${you.toLook - FILES_NAMED} more` : ''}</p> : null}
     {others.map(({ principalId, name, said }) => said?.note ? <p key={principalId} data-review-said="" className="line-clamp-3 text-muted-foreground [overflow-wrap:anywhere]">{firstNames([{ name }])}: “{said.note}”</p> : null)}
     {panel && version ? <form data-review-mark={panel} className="flex flex-col gap-2" onKeyDown={(event) => { if (event.key === 'Escape') setPanel(null); }} onSubmit={(event) => { event.preventDefault(); void send(panel); }}>
@@ -124,7 +125,7 @@ function Strip({ projectId, review, onRead }: { projectId: string; review: Works
       <Button variant="ghost" size="compact" onClick={() => setTaking(false)}>Cancel</Button>
       <Button autoFocus variant="primary" size="compact" loading={sending} disabled={sending} onClick={() => void takeOver()}>Take over</Button>
     </div> : null}
-    {choosing ? <AskDialog projectId={projectId} review={review} me={handle.principalId} onClose={() => setChoosing(false)} onAsk={ask} /> : null}
+    {choosing ? <AskDialog projectId={projectId} review={review} me={handle.principalId} moves={inWork && role?.allowed.has('phase.review') === true} onClose={() => setChoosing(false)} onAsk={ask} /> : null}
     {comparing ? <SinceDialog workspaceId={workspaceId} onClose={() => setComparing(false)} /> : null}
   </section>;
 }
@@ -162,8 +163,8 @@ function SinceDialog({ workspaceId, onClose }: { workspaceId: string; onClose():
   </DialogContent></Dialog>;
 }
 
-/** Whom to ask: the people of the project, those asked now already picked. */
-function AskDialog({ projectId, review, me, onClose, onAsk }: { projectId: string; review: WorkspaceReview; me: string; onClose(): void; onAsk(people: readonly { principalId: string; name: string }[]): Promise<boolean> }) {
+/** Whom to ask: the people of the project, those asked now already picked. `moves`: asking takes it out of Work. */
+function AskDialog({ projectId, review, me, moves, onClose, onAsk }: { projectId: string; review: WorkspaceReview; me: string; moves: boolean; onClose(): void; onAsk(people: readonly { principalId: string; name: string }[]): Promise<boolean> }) {
   const handle = useHandle(), toast = useStackToast();
   const [people, setPeople] = useState<readonly { principalId: string; name: string }[] | null>(null), [owners, setOwners] = useState<WorkspaceReviewOwners | null>(null);
   // Somebody who took over to make the changes has nobody left to ask: whoever asked them can look at what they changed.
@@ -192,7 +193,7 @@ function AskDialog({ projectId, review, me, onClose, onAsk }: { projectId: strin
   return <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}><DialogContent>
     <DialogHeader>
       <DialogTitle>Ask for a review</DialogTitle>
-      <DialogDescription>{filesOf(files)} changed{review.version && review.changed ? ' since the last time' : ''}. You keep the handle.{review.uncommitted ? ` ${filesOf(review.uncommitted)} ${review.uncommitted === 1 ? 'isn’t' : 'aren’t'} committed and won’t be part of it.` : ''}</DialogDescription>
+      <DialogDescription>{filesOf(files)} changed{review.version && review.changed ? ' since the last time' : ''}. You keep the handle{moves ? ', and the workspace moves into Review' : ''}.{review.uncommitted ? ` ${filesOf(review.uncommitted)} ${review.uncommitted === 1 ? 'isn’t' : 'aren’t'} committed and won’t be part of it.` : ''}</DialogDescription>
     </DialogHeader>
     {people === null ? <p className="text-caption text-muted-foreground">Reading who is in the project…</p> : people.length === 0 ? <p className="text-caption text-muted-foreground">Nobody else is in this project.</p>
       : <div role="group" aria-label="People" className="flex flex-wrap gap-1.5">{people.map(({ principalId, name }) => <Button key={principalId} variant={picked.has(principalId) ? 'primary' : 'secondary'} size="compact" aria-pressed={picked.has(principalId)}
