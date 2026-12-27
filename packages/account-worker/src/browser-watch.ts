@@ -44,8 +44,8 @@ const WATCH_VIEWERS = 8;
 const FRAME_MAX = 1280;
 /** A pointer move reaches the tab at most this often per socket; presses, keys and touches always do. */
 const MOVE_MS = 16;
-/** How often a socket's device is checked again while it sends input: a revoked device's socket closes. */
-const DEVICE_CHECK_MS = 60_000;
+/** How often a socket's viewer is checked again while it watches or sends input (`browserViewerActive`). */
+const VIEWER_CHECK_MS = 60_000;
 const MESSAGE_MAX = 4096;
 const Size = z.object({ width: z.number().int().positive(), height: z.number().int().positive() });
 type Size = z.infer<typeof Size>;
@@ -110,29 +110,43 @@ function checkedViewer(request: Request): WatchViewer | null {
   if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') return null;
   try { return WatchViewer.parse(JSON.parse(request.headers.get(BROWSER_WATCH_VIEWER_HEADER) ?? 'null')); } catch { return null; }
 }
-/** Whether a device's grant still verifies; true while the device authority cannot say, so an outage closes nothing. */
-export async function browserWatchDeviceActive(env: Env, deviceId: string): Promise<boolean> {
+/** Whether a viewer's device still verifies and its person is still in the project; true while the account cannot say,
+ * so an outage closes nothing. `projectId`: absent for a socket that did not record it, whose device alone is checked. */
+export async function browserViewerActive(env: Env, deviceId: string, projectId: string | undefined): Promise<boolean> {
   const view = await deviceAuthority(env).current().catch(() => null);
-  return !view || view.device(deviceId, Date.now()) !== null;
+  if (!view) return true;
+  if (view.device(deviceId, Date.now()) === null) return false;
+  const viewer = view.devicePrincipal(deviceId);
+  if (projectId === undefined || viewer === null || viewer.accountRole === 'owner') return true;
+  const access = await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).projectAccess(viewer, projectId).catch(() => null);
+  return access?.status !== 'refused';
 }
-/** A socket's device, checked again now and then while it watches or sends input: a socket whose device no longer
- * verifies (revoked, expired) closes. */
-class DeviceChecks {
-  private readonly checked = new Map<string, number>();
-  constructor(private readonly ctx: DurableObjectState, private readonly active: (deviceId: string) => Promise<boolean>) {}
-  /** Called with each frame and input: the first starts the clock; one `DEVICE_CHECK_MS` later the device is checked
-   * in the background, so nothing waits on it. */
-  due(socket: WebSocket, socketId: string, deviceId: string): void {
-    const now = Date.now(), last = this.checked.get(socketId);
-    if (last !== undefined && now - last < DEVICE_CHECK_MS) return;
-    this.checked.set(socketId, now);
-    if (last === undefined) return;
-    this.ctx.waitUntil(this.active(deviceId).then(active => { if (!active) closeOpenSocket(socket, 1008, 'Device authorization expired'); }, () => {}));
+/** The viewers of one object's watches: a socket whose device no longer verifies (revoked, expired), or whose person left
+ * the project, closes. Someone leaving a project has them all checked at once (`UserRelayDO.serviceAccessChanged`). */
+class ViewerChecks {
+  private waiting = false;
+  constructor(private readonly viewers: () => readonly { socket: WebSocket; state: { deviceId: string; projectId?: string } }[], private readonly active: BrowserWatchHost['viewerActive']) {}
+  async check(): Promise<void> {
+    await Promise.all(this.viewers().map(async ({ socket, state }) => {
+      if (!await this.active(state.deviceId, state.projectId)) closeOpenSocket(socket, 1008, 'Watch authorization expired');
+    }));
   }
-  forget(socketId: string): void { this.checked.delete(socketId); }
+  /** Checks them again every `VIEWER_CHECK_MS` while there are any. Called as one arrives and with each frame and input,
+   * so an object that started anew goes on. */
+  keep(): void {
+    if (this.waiting) return;
+    this.waiting = true;
+    setTimeout(() => {
+      this.waiting = false;
+      if (this.viewers().length === 0) return;
+      this.keep();
+      void this.check().catch(() => {});
+    }, VIEWER_CHECK_MS);
+  }
 }
 
-const RelaySocket = z.object({ socketId: z.string().uuid(), watchId: z.string().uuid(), deviceId: z.string(), control: z.boolean(), pairingId: z.string().uuid(), groupId: z.string().uuid(), targetId: z.string(), size: Size.nullable() });
+/** `projectId`: absent on sockets opened by a release that did not record it. */
+const RelaySocket = z.object({ socketId: z.string().uuid(), watchId: z.string().uuid(), deviceId: z.string(), projectId: z.string().optional(), control: z.boolean(), pairingId: z.string().uuid(), groupId: z.string().uuid(), targetId: z.string(), size: Size.nullable() });
 type RelaySocket = z.infer<typeof RelaySocket>;
 const Watched = z.object({ url: z.string(), title: z.string(), width: z.number().positive(), height: z.number().positive() });
 const HELD = 'browser.watch.held:';
@@ -145,8 +159,8 @@ export type BrowserWatchHost = {
   request(pairingId: string, command: Record<string, unknown>): Promise<unknown>;
   /** A workspace group neither revoked nor expired, with the Chrome it is on. */
   group(groupId: string): Promise<{ projectId: string; workspaceId: string; pairingId: string } | undefined>;
-  /** Whether a viewer's device still verifies (`browserWatchDeviceActive`). */
-  deviceActive(deviceId: string): Promise<boolean>;
+  /** Whether a viewer may go on watching (`browserViewerActive`). */
+  viewerActive(deviceId: string, projectId: string | undefined): Promise<boolean>;
 };
 
 /** Watches of your Chrome's tabs, in the relay object: viewer sockets, the tabs' holders as the extension reports them,
@@ -157,8 +171,9 @@ export class BrowserWatches {
   /** The tabs you hold in each group, as its Chrome last reported them (also in storage, for after hibernation). */
   private readonly held = new Map<string, RuntimeBrowserHolder[]>();
   private readonly moves = new Map<string, number>();
-  private readonly devices: DeviceChecks;
-  constructor(private readonly ctx: DurableObjectState, private readonly host: BrowserWatchHost) { this.devices = new DeviceChecks(ctx, deviceId => host.deviceActive(deviceId)); }
+  private readonly viewers: ViewerChecks;
+  constructor(private readonly ctx: DurableObjectState, private readonly host: BrowserWatchHost) { this.viewers = new ViewerChecks(() => this.sockets(), (deviceId, projectId) => host.viewerActive(deviceId, projectId)); }
+  checkViewers(): Promise<void> { return this.viewers.check(); }
 
   owns(socket: WebSocket) { return this.ctx.getTags(socket).includes(WATCH_TAG); }
   /** Whether frames and events under this id are a watch's (else they are a share's). */
@@ -173,9 +188,10 @@ export class BrowserWatches {
     const tab = this.sockets().filter(({ state }) => state.pairingId === group.pairingId && state.targetId === query.targetId);
     if (tab.length >= WATCH_VIEWERS) return new Response('Too many viewers of this tab', { status: 429 });
     const [client, socket] = Object.values(new WebSocketPair());
-    const state: RelaySocket = { socketId: crypto.randomUUID(), watchId: tab[0]?.state.watchId ?? crypto.randomUUID(), deviceId: viewer.deviceId, control: viewer.control, pairingId: group.pairingId, groupId: query.groupId, targetId: query.targetId, size: null };
+    const state: RelaySocket = { socketId: crypto.randomUUID(), watchId: tab[0]?.state.watchId ?? crypto.randomUUID(), deviceId: viewer.deviceId, projectId: query.projectId, control: viewer.control, pairingId: group.pairingId, groupId: query.groupId, targetId: query.targetId, size: null };
     socket.serializeAttachment(state);
     this.ctx.acceptWebSocket(socket, [WATCH_TAG, `${WATCH_TAG}:${state.watchId}`]);
+    this.viewers.keep();
     send(socket, { type: 'presence', online: this.host.online(group.pairingId) });
     send(socket, this.control(state, await this.holders(state.groupId)));
     // The tab streams once the upgrade is answered.
@@ -197,7 +213,7 @@ export class BrowserWatches {
     const holder = (this.held.get(state.groupId) ?? await this.holders(state.groupId)).find(held => held.targetId === state.targetId);
     if (!drives(state, holder)) return send(socket, { type: 'error', message: state.control ? TAKE_OVER_FIRST : NO_CONTROL });
     if (!this.host.online(state.pairingId)) return send(socket, { type: 'error', message: 'This Chrome is offline' });
-    this.devices.due(socket, state.socketId, state.deviceId);
+    this.viewers.keep();
     this.input(socket, state, message);
   }
 
@@ -211,14 +227,14 @@ export class BrowserWatches {
     const state = RelaySocket.safeParse(socket.deserializeAttachment());
     if (!state.success) return;
     this.moves.delete(state.data.socketId);
-    this.devices.forget(state.data.socketId);
     await this.watch(state.data.watchId, socket);
   }
 
   /** A frame from the Chrome, for the watch's viewers on that Chrome. */
   frame(pairingId: string, frame: { shareId: string; data: string; width: number; height: number }): void {
     const text = JSON.stringify({ type: 'frame', data: frame.data, width: frame.width, height: frame.height } satisfies RuntimeBrowserWatchServerMessage);
-    for (const { socket, state } of this.sockets(frame.shareId)) if (state.pairingId === pairingId) { socket.send(text); this.devices.due(socket, state.socketId, state.deviceId); }
+    for (const { socket, state } of this.sockets(frame.shareId)) if (state.pairingId === pairingId) socket.send(text);
+    this.viewers.keep();
   }
 
   /** The watched tab closed (`share` `closed`) or its page changed. */
@@ -306,7 +322,8 @@ export class BrowserWatches {
   }
 }
 
-const CloudSocket = z.object({ socketId: z.string().uuid(), deviceId: z.string(), control: z.boolean(), targetId: z.string(), size: Size.nullable() });
+/** `projectId`: as `RelaySocket`'s. */
+const CloudSocket = z.object({ socketId: z.string().uuid(), deviceId: z.string(), projectId: z.string().optional(), control: z.boolean(), targetId: z.string(), size: Size.nullable() });
 type CloudSocket = z.infer<typeof CloudSocket>;
 /** A cloud tab's screencast for its viewers, on a client of its own: the newest frame waits for its turn
  * (`CLOUD_FRAME_MS`), and the tab's viewport turns input positions into pixels. */
@@ -326,8 +343,7 @@ export type CloudWatchHost = {
   holder(targetId: string): RuntimeBrowserHolder | undefined;
   /** Your input uses the browser: it does not close as idle meanwhile. Watching alone does not count. */
   used(): void;
-  /** Whether a viewer's device still verifies (`browserWatchDeviceActive`). */
-  deviceActive(deviceId: string): Promise<boolean>;
+  viewerActive: BrowserWatchHost['viewerActive'];
 };
 
 /** Watches of the cloud browser's tabs, in its session object. */
@@ -336,9 +352,10 @@ export class CloudWatch {
   /** Changes to a tab's screencast run one at a time. */
   private readonly changes = new Map<string, Promise<void>>();
   private readonly moves = new Map<string, number>();
-  private readonly devices: DeviceChecks;
+  private readonly viewers: ViewerChecks;
   private usedAt = 0;
-  constructor(private readonly ctx: DurableObjectState, private readonly host: CloudWatchHost) { this.devices = new DeviceChecks(ctx, deviceId => host.deviceActive(deviceId)); }
+  constructor(private readonly ctx: DurableObjectState, private readonly host: CloudWatchHost) { this.viewers = new ViewerChecks(() => this.sockets(), (deviceId, projectId) => host.viewerActive(deviceId, projectId)); }
+  checkViewers(): Promise<void> { return this.viewers.check(); }
 
   owns(socket: WebSocket) { return this.ctx.getTags(socket).includes(WATCH_TAG); }
 
@@ -347,12 +364,13 @@ export class CloudWatch {
   async accept(request: Request): Promise<Response> {
     const viewer = checkedViewer(request);
     if (!viewer || viewer.query.source !== 'cloud') return new Response('Unknown watch', { status: 400 });
-    const { targetId } = viewer.query;
+    const { projectId, targetId } = viewer.query;
     if (this.sockets(targetId).length >= WATCH_VIEWERS) return new Response('Too many viewers of this tab', { status: 429 });
     const [client, socket] = Object.values(new WebSocketPair());
-    const state: CloudSocket = { socketId: crypto.randomUUID(), deviceId: viewer.deviceId, control: viewer.control, targetId, size: null };
+    const state: CloudSocket = { socketId: crypto.randomUUID(), deviceId: viewer.deviceId, projectId, control: viewer.control, targetId, size: null };
     socket.serializeAttachment(state);
     this.ctx.acceptWebSocket(socket, [WATCH_TAG, `${WATCH_TAG}:${targetId}`]);
+    this.viewers.keep();
     send(socket, this.control(state));
     this.ctx.waitUntil(this.watch(targetId));
     return new Response(null, { status: 101, webSocket: client, headers: { 'sec-websocket-protocol': viewer.protocol } });
@@ -370,7 +388,7 @@ export class CloudWatch {
     if (!drives(state, this.host.holder(state.targetId))) return send(socket, { type: 'error', message: state.control ? TAKE_OVER_FIRST : NO_CONTROL });
     const cast = this.casts.get(state.targetId);
     if (!cast?.sessionId || !cast.viewport) return send(socket, { type: 'error', message: 'The tab is not showing yet' });
-    this.devices.due(socket, state.socketId, state.deviceId);
+    this.viewers.keep();
     if (Date.now() - this.usedAt >= USED_MS) { this.usedAt = Date.now(); this.host.used(); }
     const command = remoteInputCommand(message, cast.viewport);
     cast.client.send(command.method, command.params, cast.sessionId).catch((error: unknown) => send(socket, { type: 'error', message: `Your input did not reach the tab: ${described(error)}`.slice(0, 1024) }));
@@ -380,7 +398,6 @@ export class CloudWatch {
     const state = CloudSocket.safeParse(socket.deserializeAttachment());
     if (!state.success) return;
     this.moves.delete(state.data.socketId);
-    this.devices.forget(state.data.socketId);
     await this.watch(state.data.targetId, socket);
   }
 
@@ -474,7 +491,8 @@ export class CloudWatch {
     const size = data.length <= 1_500_000 ? jpegSize(browserUnbase64(data.slice(0, 4096))) : null;
     if (size) {
       const text = JSON.stringify({ type: 'frame', data, width: size.width, height: size.height } satisfies RuntimeBrowserWatchServerMessage);
-      for (const { socket, state } of this.sockets(targetId)) { socket.send(text); this.devices.due(socket, state.socketId, state.deviceId); }
+      for (const { socket } of this.sockets(targetId)) socket.send(text);
+      this.viewers.keep();
     }
     cast.waiting = true;
     setTimeout(() => this.sendFrame(targetId, cast), CLOUD_FRAME_MS);

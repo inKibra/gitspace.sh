@@ -135,7 +135,7 @@ export function AutomationCard({ automation, exceptions, index, project, bot, bu
         {automation.isDefault ? <Badge size="compact" color="gray">Default</Badge> : null}
       </span></CardTitle>
       <CardDescription><span className="flex flex-wrap items-center gap-1.5">
-        {proposal ? <><Badge size="compact" color="amber">Proposed</Badge><span>by the project agent · {formatRelativeTime(proposal.proposedAt, now)}</span></>
+        {proposal ? <><Badge size="compact" color="amber">{automation.changes ? 'Proposed change' : 'Proposed'}</Badge><span>by the project agent · {formatRelativeTime(proposal.proposedAt, now)}{automation.changes ? ` · ${automation.changes.name} goes on as it is until then` : ''}</span></>
           : automation.lastRun ? <><span>Last run {formatRelativeTime(automation.lastRun.at, now)}</span><RunBadge state={automation.lastRun.state} /></> : <span>No runs yet</span>}
         {!proposal && automation.enabledBy ? <span>· Enabled by {automation.enabledBy.name}</span> : null}
       </span></CardDescription>
@@ -181,7 +181,7 @@ export function AutomationCard({ automation, exceptions, index, project, bot, bu
         <TestResults results={proposal.tested} />
       </div> : null}
       <div className="flex flex-wrap gap-2">
-        <Button variant="primary" size="compact" type="button" disabled={busy} onClick={() => handlers.approve(automation)}>Switch on</Button>
+        <Button variant="primary" size="compact" type="button" disabled={busy} onClick={() => handlers.approve(automation)}>{automation.changes ? 'Use this version' : 'Switch on'}</Button>
         <Button variant="secondary" size="compact" type="button" disabled={busy} onClick={() => handlers.edit(automation)}>Edit first</Button>
         <Button variant="ghost" size="compact" type="button" onClick={() => handlers.openConversation(automation)}>Open conversation</Button>
         <Button variant="ghost" size="compact" type="button" disabled={busy} onClick={() => handlers.dismiss(automation)}>Dismiss</Button>

@@ -2278,7 +2278,7 @@ describe('the account policy by account role', () => {
     }
     // Past the policy, machine work meets its routing checks.
     expect(await call(owner, 'deployment.launch', launch)).toMatchObject({ status: 400, text: expect.stringContaining('LAUNCH_MACHINE_REQUIRED') });
-    expect(await call(member, 'terminals.list', { spaceId: 'any-workspace' })).toMatchObject({ status: 400, text: expect.stringContaining('TERMINAL_MACHINE_REQUIRED') });
+    expect(await call(owner, 'terminals.list', { spaceId: 'any-workspace' })).toMatchObject({ status: 400, text: expect.stringContaining('TERMINAL_MACHINE_REQUIRED') });
     // Account pages stay readable to a Member.
     expect(parse((await call(member, 'machines')).text)).toMatchObject({ status: 'ok' });
     // The Admin's and the Owner's inference profile writes ran; the Member's did not.
@@ -2286,10 +2286,12 @@ describe('the account policy by account role', () => {
   });
 
   it('lets a Member manage their own machine and refuses them a team machine or someone else\'s; Owners and Admins give machines', async () => {
-    await account();
+    const { userId } = await account();
+    const { projectId, spaceId } = await inspectorWorkspace(userId);
     const admin = await person('admin');
     const member = await person('member');
     const other = await person('member');
+    await env.USER_PROJECTS.getByName(userId).putProjectMember({ projectId, principalId: member.principalId, roleId: 'engineer', joinedVia: 'direct', addedBy: userId });
     const catalog = env.FLEET_CATALOG.getByName(env.ACCOUNT_ID);
     const [own, team, theirs] = ['own', 'team', 'theirs'].map((name) => `${name}-${crypto.randomUUID()}`);
     for (const [id, owner] of [[own, member.principalId], [team, undefined], [theirs, other.principalId]] as const) {
@@ -2317,7 +2319,7 @@ describe('the account policy by account role', () => {
       expect((await catalog.machineCommands(team)).endEarlierAt).toEqual(expect.any(String));
       // Whoever holds a workspace opens, types into and stops terminals on their own machine and on a team machine; on
       // someone else's, an Owner or Admin who holds it.
-      const terminal = (machineId: string) => ({ spaceId: `space-${crypto.randomUUID()}`, machineId });
+      const terminal = (machineId: string) => ({ spaceId, machineId });
       for (const machineId of [own, team, theirs]) {
         for (const [path, input] of [['terminals.create', terminal(machineId)], ['terminals.send', { ...terminal(machineId), name: 'shell', data: 'ls\r' }], ['terminals.stop', { ...terminal(machineId), name: 'shell' }]] as const) {
           if (machineId === theirs) expect(await call(member, path, input), path).toEqual(forbidden);
@@ -2604,8 +2606,9 @@ describe('the account policy by account role', () => {
   it('lists a Member how long saves take in their projects\' workspaces only, the slowest first, and reads one\'s last saves', async () => {
     const owner = await account();
     const member = await person('member');
-    const [projectA, projectB, quick, slow, hidden] = ['project-a', 'project-b', 'quick', 'slow', 'hidden'].map((name) => `${name}-${crypto.randomUUID()}`);
-    if (!projectA || !projectB || !quick || !slow || !hidden) throw new Error('No names');
+    const [projectA, projectB] = [(await inspectorWorkspace(owner.userId)).projectId, (await inspectorWorkspace(owner.userId)).projectId];
+    const [quick, slow, hidden] = ['quick', 'slow', 'hidden'].map((name) => `${name}-${crypto.randomUUID()}`);
+    if (!quick || !slow || !hidden) throw new Error('No names');
     const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
     for (const [workspaceId, projectId] of [[quick, projectA], [slow, projectA], [hidden, projectB]] satisfies [string, string][]) await index.putWorkspaceLocation(workspaceId, projectId);
     await runInDurableObject(index, (_instance, state) => {
@@ -2753,7 +2756,7 @@ describe('project actions by project role', () => {
     expect(await value(viewer, 'mcp.grants.put', put('team-tracker', 'personal'))).toMatchObject({ status: 'error', error: { _tag: 'gitspace/mcp-not-found' } });
     const refused = refusal(`Your project role in ${name(projectId)} (Viewer) can't turn the team’s plugins and skills on or off`);
     for (const input of [put('team-tracker', 'team'), put('team-tracker')]) expect(await call(viewer, 'mcp.grants.put', input)).toEqual(refused);
-    expect(await value(outsider, 'mcp.grants.put', put('own-tracker', 'personal'))).toMatchObject({ status: 'error' });
+    expect(await call(outsider, 'mcp.grants.put', put('own-tracker', 'personal'))).toMatchObject({ status: 403, text: expect.stringContaining('NOT_IN_PROJECT') });
     expect(await value(lead, 'mcp.grants.put', put('team-tracker', 'team'))).toMatchObject({ status: 'ok' });
     // Whose own plugins are on is told to nobody else.
     expect(z.object({ value: z.array(z.object({ connectionId: z.string() })) }).parse(await value(lead, 'mcp.grants.list', { projectId })).value.map(({ connectionId }) => connectionId)).toEqual(['team-tracker']);
@@ -2777,7 +2780,7 @@ describe('project actions by project role', () => {
 
     const assign = (project: string) => ({ projectId: project, id, expectedRevision: 1, place: both });
     expect(await call(engineer, 'skills.assign', assign(projectId))).toEqual(refusal(`Your project role in ${name(projectId)} (Engineer) can't turn the team’s plugins and skills on or off`));
-    expect(await value(lead, 'skills.assign', assign(elsewhere))).toMatchObject({ status: 'error' });
+    expect(await call(lead, 'skills.assign', assign(elsewhere))).toMatchObject({ status: 403, text: expect.stringContaining('NOT_IN_PROJECT') });
     expect(await value(lead, 'skills.assign', assign(projectId))).toMatchObject({ status: 'ok', value: { standard: off, assignments: [{ projectId, ...both }], revision: 2 } });
 
     // The same name in a person's own list is theirs, and nobody else's list shows it.
@@ -4138,7 +4141,7 @@ describe('the workspace handle', () => {
     expect(await holders(engineer, 'workspace.handle.claim', spaceId)).toEqual([engineer.principalId]);
     // Someone outside the project does not see the workspace at all.
     for (const path of ['workspace.handle.read', 'workspace.handle.claim', 'workspace.handle.release']) {
-      expect((await call(outsider, path, { workspaceId: spaceId })).text, path).toContain('workspace-not-found');
+      expect(await call(outsider, path, { workspaceId: spaceId }), path).toMatchObject({ status: 403, text: expect.stringContaining('Project does not belong to this team') });
     }
     // One row per change, none for a refused call.
     expect(await auditRows(spaceId)).toEqual([
@@ -4226,7 +4229,7 @@ describe('the workspace handle', () => {
       const { projectId, spaceId, designer, engineer, viewer, outsider } = fixture;
       const requestId = await asked(fixture);
       expect((await call(engineer, 'workspace.handle.ask', { workspaceId: spaceId })).text).toContain(`You asked already: waiting on ${designer.principalId}`);
-      expect((await call(outsider, 'workspace.handle.ask', { workspaceId: spaceId })).text).toContain('workspace-not-found');
+      expect((await call(outsider, 'workspace.handle.ask', { workspaceId: spaceId })).text).toContain('Project does not belong to this team');
       expect((await call(designer, 'workspace.handle.ask', { workspaceId: spaceId })).text).toContain('You already hold Review');
       expect((await call(viewer, 'workspace.handle.decide', { workspaceId: spaceId, requestId, mode: 'add' })).text).toContain('You don’t hold Review: only its holders, or a bot holder’s sponsor, answer requests');
       expect(await handle(designer, 'workspace.handle.decide', { workspaceId: spaceId, requestId, mode: 'add' })).toEqual({ holders: [designer.principalId, engineer.principalId], requests: [] });

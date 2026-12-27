@@ -28,7 +28,7 @@ import { inferenceListContract, inferenceCreateContract, inferenceUpdateContract
 import { ghostAskContract, stackStatusContract } from '@gitspace/protocol/rpc-contract';
 import { contractDigest, err, ok } from 'result-rpc';
 import { createFetchHandler, serverRpc } from 'result-rpc/server';
-import { readRpcEnvelope, type RpcEnvelope } from '@gitspace/protocol/rpc-envelope';
+import { partlyRefused, readRpcEnvelope, type RpcEnvelope, type RpcEnvelopeCall, type RpcRefusal } from '@gitspace/protocol/rpc-envelope';
 import { ComposioPluginGateway } from './composio-plugins.js';
 import type { FleetMachineDefinition } from './fleet-catalog.js';
 import { controlFleetMachine, removePairedMachine, provisionManagedSandbox, readTenantDeployment, backToDefault, launchHeldRelease, launchPublishedRelease, checkCanonicalHead, discardTenantLaunch, type CredentialVaultResult } from './application.js';
@@ -55,8 +55,8 @@ import { createCloudProject, projectOperationView, readCloudSpaceView } from './
 import { readCloudStackStatus } from './cloud-stack-status.js';
 import { refreshProjectRemote } from './project-remote.js';
 import { workspaceLifecycleCloudProcedures } from './account-workspace-rpc.js';
-import type { ProjectViewer } from './project-authority.js';
-import { BOT_ACT_PARAM, accountChangeNeedsStepUp, isBotManagedProcedure, isGitSpaceProcedurePath, lastOwnerRefusal, letsGoOf, ownedMachineOf, procedurePolicyFor, procedureStepUp, projectActionsFor, seesMachine, teamReaches, whyAccount, whyChangeAccountRole, whyRevokeCredential, type AccountRole, type ProcedurePolicy, type ProcedureStepUp } from '@gitspace/protocol/teams';
+import type { ProjectAccess, ProjectViewer } from './project-authority.js';
+import { BOT_ACT_PARAM, NOT_IN_PROJECT, accountChangeNeedsStepUp, answersOutsiders, isBotManagedProcedure, isGitSpaceProcedurePath, lastOwnerRefusal, letsGoOf, ownedMachineOf, procedurePolicyFor, procedureStepUp, projectActionsFor, seesMachine, teamReaches, whyAccount, whyChangeAccountRole, whyRevokeCredential, type AccountRole, type ProcedurePolicy, type ProcedureStepUp } from '@gitspace/protocol/teams';
 import { botAccountRoleRefusal, whyManageBot } from '@gitspace/protocol/bots';
 import { handleRefusal, projectRefusal } from './runtime-access.js';
 import { aiOffers } from './ai-offer.js';
@@ -746,13 +746,51 @@ function actingCaller(view: Pick<DeviceVerifier, 'registry'>, admitted: { device
   if (why !== null) return { status: 'error', error: { code: 'ACCOUNT_ROLE_FORBIDDEN', message: why }, miss: false };
   return { status: 'ok', value: { device: admitted.device, principalId: bot.principalId, accountRole: 'member', bot: true, via: `${signer?.displayName ?? admitted.principalId} for ${name}` } };
 }
-interface Refusal { code: string; message: string }
+
+/** Where a batch's calls are, for a caller who is no Owner: the projects each call names, by `projectId` or by a workspace
+ * id (`workspaceId`, `spaceId`; a base workspace's id is its project's), and what the caller may do in each. A workspace
+ * nothing places (a deleted one) says nothing beside a project named with it, and alone is in no project. Each distinct
+ * workspace and project is read once. */
+interface CallPlaces { projects: ReadonlyMap<RpcEnvelopeCall, ReadonlySet<string>>; access: ReadonlyMap<string, ProjectAccess> }
+
+async function callPlaces(env: Env, userId: string, items: readonly RpcEnvelopeCall[], caller: Pick<Caller, 'principalId' | 'accountRole'>): Promise<CallPlaces> {
+  const named = items.map((item) => ({ item, ...namedTargets(item.input) })).filter(({ projects, workspaces }) => projects.length + workspaces.length > 0);
+  if (caller.accountRole === 'owner' || named.length === 0) return { projects: new Map(), access: new Map() };
+  const index = accountObject(env.USER_PROJECTS, userId), viewer: ProjectViewer = { principalId: caller.principalId, accountRole: caller.accountRole };
+  const located = new Map(await Promise.all([...new Set(named.flatMap((call) => call.workspaces))].map(async (id) => [id, await index.locateWorkspace(id, { principalId: userId, accountRole: 'owner' })] as const)));
+  const projects = new Map(named.map((call) => [call.item, new Set([...call.projects, ...call.workspaces.flatMap((id) => located.get(id) ?? (call.projects.length === 0 ? id : []))])]));
+  const access = new Map(await Promise.all([...new Set([...projects.values()].flatMap((ids) => [...ids]))].map(async (id) => [id, await index.projectAccess(viewer, id)] as const)));
+  return { projects, access };
+}
+
+/** The calls that name a project their caller is not in, each refused. Let through: what is answered for someone outside
+ * (`answersOutsiders`), a call the caller's account role passes in every project (`teamReaches`: an Admin with a
+ * project's Instructions), and the owner of a computer letting go of a workspace on it (`letsGoOf`). */
+async function outsideCalls(env: Env, userId: string, items: readonly RpcEnvelopeCall[], caller: Pick<Caller, 'principalId' | 'accountRole'>, places: CallPlaces): Promise<ReadonlyMap<RpcEnvelopeCall, RpcRefusal>> {
+  const refused = new Map<RpcEnvelopeCall, RpcRefusal>();
+  for (const item of items) {
+    const why = [...places.projects.get(item) ?? []].map((id) => places.access.get(id)).find((access) => access?.status === 'refused');
+    if (why?.status !== 'refused' || !isGitSpaceProcedurePath(item.path) || answersOutsiders(item.path, item.input) || teamReaches(item.path, item.input, caller.accountRole)) continue;
+    const machineId = letsGoOf(item.path, item.input);
+    if (machineId !== null && (await accountObject(env.FLEET_CATALOG, userId).getMachine(machineId))?.owner === caller.principalId) continue;
+    refused.set(item, { code: NOT_IN_PROJECT, message: why.reason });
+  }
+  return refused;
+}
+
+/** Why a batch is not answered: a call in a project its caller is not in (`outsideCalls`), or what the caller's roles do
+ * not allow (`callerRefusal`). */
+export async function procedurePolicyRefusal(env: Env, userId: string, items: readonly RpcEnvelopeCall[], caller: Caller): Promise<RpcRefusal | null> {
+  const places = await callPlaces(env, userId, items, caller);
+  const [outside] = (await outsideCalls(env, userId, items, caller, places)).values();
+  return outside ?? callerRefusal(env, userId, items, caller, places);
+}
 
 /** The procedure policy for one batch, before any item is answered or forwarded to a machine: the account action each
  * procedure needs from the caller's account role (TEAMS-DESIGN §3), the administrative capability it needs from the
  * device, then its project actions. A call the role refuses on a machine the caller owns (`ownedMachineOf`), or a
  * terminal on a team machine, is read again as the machine's owner's. One refusal refuses the whole batch. */
-export async function procedurePolicyRefusal(env: Env, userId: string, items: readonly { path: string; input: unknown }[], caller: Caller): Promise<Refusal | null> {
+async function callerRefusal(env: Env, userId: string, items: readonly RpcEnvelopeCall[], caller: Caller, places: CallPlaces): Promise<RpcRefusal | null> {
   for (const { path, input } of items) {
     let why: string | null = null;
     if (isGitSpaceProcedurePath(path)) {
@@ -769,18 +807,15 @@ export async function procedurePolicyRefusal(env: Env, userId: string, items: re
     const administration = requiredAdministrativeCapability(path, input);
     if (administration !== null && !deviceCanAdminister(caller.device, administration)) return { code: 'RPC_FORBIDDEN', message: `${path} requires team-scoped ${administration}` };
   }
-  return projectPolicyRefusal(env, userId, items, caller);
+  return projectPolicyRefusal(env, userId, items, caller, places);
 }
 
-/** The project half of the policy: each call's project actions (`projectActionsFor`) in every project its input names,
- * by `projectId` or by a workspace id (`workspaceId`, `spaceId`) the index places; a base workspace's id is its
- * project's. The batch reads each distinct workspace's project and each distinct project's role once. An Owner leads
- * every project and is not role-checked, nor is a call whose policy the caller's account role passes in every project
- * (`teamReaches`: an Admin with a project's Instructions). A project the caller is not in passes here: each handler
- * refuses a project its caller does not see, in its own words. Then a call that drives a workspace's agent or changes
- * what machines do in it (`drive`) needs its handle, an Owner's included (`handleRefusal`). None of it holds back the
- * owner of a computer who lets go of a workspace on it (`letsGoOf`). */
-async function projectPolicyRefusal(env: Env, userId: string, calls: readonly { path: string; input: unknown }[], caller: Caller): Promise<Refusal | null> {
+/** The project half of the policy: each call's project actions (`projectActionsFor`) in every project it names. An Owner
+ * leads every project and is not role-checked, nor is a call whose policy the caller's account role passes in every
+ * project (`teamReaches`). Then a call that drives a workspace's agent or changes what machines do in it (`drive`) needs
+ * its handle, an Owner's included (`handleRefusal`). None of it holds back the owner of a computer who lets go of a
+ * workspace on it (`letsGoOf`). */
+async function projectPolicyRefusal(env: Env, userId: string, calls: readonly RpcEnvelopeCall[], caller: Caller, places: CallPlaces): Promise<RpcRefusal | null> {
   const viewer: ProjectViewer = { principalId: caller.principalId, accountRole: caller.accountRole };
   const items: typeof calls[number][] = [];
   for (const call of calls) {
@@ -788,7 +823,7 @@ async function projectPolicyRefusal(env: Env, userId: string, calls: readonly { 
     if (machineId === null || (await accountObject(env.FLEET_CATALOG, userId).getMachine(machineId))?.owner !== caller.principalId) items.push(call);
   }
   if (caller.accountRole !== 'owner') {
-    const refused = await projectRoleRefusal(env, userId, items, caller);
+    const refused = await projectRoleRefusal(env, items, caller, places);
     if (refused !== null) return refused;
   }
   const kinds: readonly NonNullable<ProcedurePolicy['drive']>[] = ['agent', 'machines'];
@@ -802,24 +837,14 @@ async function projectPolicyRefusal(env: Env, userId: string, calls: readonly { 
   return null;
 }
 
-async function projectRoleRefusal(env: Env, userId: string, items: readonly { path: string; input: unknown }[], caller: Pick<Caller, 'principalId' | 'accountRole' | 'bot'>): Promise<Refusal | null> {
-  const viewer: ProjectViewer = { principalId: caller.principalId, accountRole: caller.accountRole };
-  const calls = items.flatMap((item) => {
-    if (!isGitSpaceProcedurePath(item.path) || teamReaches(item.path, item.input, viewer.accountRole)) return [];
-    const actions = projectActionsFor(item.path, item.input);
-    if (actions.length === 0) return [];
-    return [{ path: item.path, actions, ...namedTargets(item.input) }];
-  });
-  if (calls.length === 0) return null;
-  const index = accountObject(env.USER_PROJECTS, userId);
-  const located = new Map(await Promise.all([...new Set(calls.flatMap((call) => call.workspaces))].map(async (id) => [id, await index.locateWorkspace(id, viewer) ?? id] as const)));
-  const projectsOf = calls.map((call) => new Set([...call.projects, ...call.workspaces.map((id) => located.get(id) ?? id)]));
-  const access = new Map(await Promise.all([...new Set(projectsOf.flatMap((projects) => [...projects]))].map(async (id) => [id, await index.projectAccess(viewer, id)] as const)));
-  for (const [position, call] of calls.entries()) {
-    for (const projectId of projectsOf[position] ?? []) {
-      const held = access.get(projectId);
+async function projectRoleRefusal(env: Env, items: readonly RpcEnvelopeCall[], caller: Pick<Caller, 'principalId' | 'accountRole' | 'bot'>, places: CallPlaces): Promise<RpcRefusal | null> {
+  for (const call of items) {
+    if (!isGitSpaceProcedurePath(call.path) || teamReaches(call.path, call.input, caller.accountRole)) continue;
+    const actions = projectActionsFor(call.path, call.input);
+    for (const projectId of places.projects.get(call) ?? []) {
+      const held = places.access.get(projectId);
       if (held?.status !== 'member') continue;
-      for (const action of call.actions) {
+      for (const action of actions) {
         if (call.path === 'workspace.create' && action.startsWith('phase.')) {
           const phase = WorkspacePhaseSchema.parse(action.slice('phase.'.length));
           const why = await phaseRefusal(env, { projectId, phase, by: { principalId: caller.principalId }, workspaceId: null });
@@ -839,7 +864,7 @@ const launchTargetsSchema = z.object({ targets: z.array(releaseTargetSchema) });
 
 /** A direct install upgrades only by deploying (`host.ts`): Back to default, a published launch and a launch with Worker
  * or frontend targets are refused before anything runs or is forwarded to a machine. A machine-only launch passes. */
-function installLaunchRefusal(env: Env, items: readonly { path: string; input: unknown }[]): Refusal | null {
+function installLaunchRefusal(env: Env, items: readonly { path: string; input: unknown }[]): RpcRefusal | null {
   const host = accountHost(env);
   for (const { path, input } of items) {
     const targets = path === 'deployment.backToDefault' || path === 'deployment.launchPublished' ? ALL_TARGETS
@@ -851,7 +876,7 @@ function installLaunchRefusal(env: Env, items: readonly { path: string; input: u
 
 /** One launch runs at a time: of two at once the platform swaps one Worker, and the computers would follow the other.
  * Asked here, before a computer builds for minutes; `TenantReleasesDO.launch` holds to it. */
-async function launchRunningRefusal(env: Env, userId: string, items: readonly { path: string }[]): Promise<Refusal | null> {
+async function launchRunningRefusal(env: Env, userId: string, items: readonly { path: string }[]): Promise<RpcRefusal | null> {
   if (!items.some(({ path }) => path === 'deployment.launch' || path === 'deployment.backToDefault' || path === 'deployment.launchPublished')) return null;
   const running = await onEitherRelease<boolean>(() => accountObject(env.TENANT_RELEASES, userId).launchRunning(), () => false);
   return running ? { code: 'LAUNCH_RUNNING', message: LAUNCH_RUNNING } : null;
@@ -998,29 +1023,28 @@ export async function handleAccountCloudRpc(request: Request, env: Env, userId: 
     await Promise.all([copy.body?.cancel(), request.body?.cancel()]);
     return { kind: 'response', response: transportError(413, 'RPC_REQUEST_TOO_LARGE', 'RPC request exceeds the account limit') };
   }
-  const envelope = readRpcEnvelope(new TextDecoder().decode(body), MAX_BATCH_ITEMS);
-  if (!envelope) return { kind: 'response', response: transportError(400, 'RPC_ENVELOPE_INVALID', 'RPC request envelope is invalid') };
-  const { items } = envelope;
-  const procedures = [...new Set(items.map((item) => item.path))];
+  const asked = readRpcEnvelope(new TextDecoder().decode(body), MAX_BATCH_ITEMS);
+  if (!asked) return { kind: 'response', response: transportError(400, 'RPC_ENVELOPE_INVALID', 'RPC request envelope is invalid') };
+  const procedures = [...new Set(asked.items.map((item) => item.path))];
   const reject = (status: number, code: string, text: string): AccountRpcRoute => ({ kind: 'response', response: transportError(status, code, text), procedures });
-  for (const item of items) {
+  for (const item of asked.items) {
     if (!accountRpcAuthority(item.path)) return reject(404, 'RPC_PROCEDURE_UNKNOWN', `Unknown procedure ${item.path}`);
   }
   // The machine checks the capabilities and scope of the work it runs; the cloud admits the device and its person
   // first, so the procedure policy covers machine work too.
-  const machineRouted = items.some((item) => accountRpcAuthority(item.path) === 'machine');
+  const machineRouted = asked.items.some((item) => accountRpcAuthority(item.path) === 'machine');
   let capabilities: DeviceCapability[] = [];
   if (!machineRouted) {
     // A CPU-limit kill leaves no later log line; joining this line by request ID names the batch.
-    console.log(JSON.stringify({ event: 'rpc_start', procedures, items: items.length, requestBytes: body.byteLength }));
-    const needed = requiredCapabilities(items);
+    console.log(JSON.stringify({ event: 'rpc_start', procedures, items: asked.items.length, requestBytes: body.byteLength }));
+    const needed = requiredCapabilities(asked.items);
     if ('unknown' in needed) return reject(404, 'RPC_PROCEDURE_UNKNOWN', `Unknown procedure ${needed.unknown}`);
     capabilities = needed.capabilities;
   }
   const url = new URL(request.url);
   // Runtime and Chatter routing perform canonical project/workspace scope checks after this signature admission; a
   // `scopedProcedure` is admitted for a project-scoped device here, and its targets are checked once the caller is known.
-  const accountScope = !machineRouted && !items.every(item => item.path.startsWith('runtime.') || item.path.startsWith('chatter.') || scopedProcedure(item.path));
+  const accountScope = !machineRouted && !asked.items.every(item => item.path.startsWith('runtime.') || item.path.startsWith('chatter.') || scopedProcedure(item.path));
   const authorized = await withDeviceAuthority(env, (view, now) => view.authorizeRequest({
     header: request.headers.get(RPC_DEVICE_HEADER), method: 'POST', target: `${url.pathname}${url.search}`, body, capabilities, accountScope,
   }, now));
@@ -1036,10 +1060,17 @@ export async function handleAccountCloudRpc(request: Request, env: Env, userId: 
   if (acting.status === 'error') return reject(acting.error.code === DEVICE_AUTHORITY_UNAVAILABLE ? 503 : 403, acting.error.code, acting.error.message);
   const caller = acting.value;
   if (!machineRouted && caller.device.scope.kind !== 'user') {
-    const outside = await scopedDeviceRefusal(env, userId, caller.device.scope, { principalId: caller.principalId, accountRole: caller.accountRole }, items);
+    const outside = await scopedDeviceRefusal(env, userId, caller.device.scope, { principalId: caller.principalId, accountRole: caller.accountRole }, asked.items);
     if (outside !== null) return reject(403, 'RPC_FORBIDDEN', outside);
   }
-  const refused = await procedurePolicyRefusal(env, userId, items, caller);
+  const places = await callPlaces(env, userId, asked.items, caller);
+  const outsiders = await outsideCalls(env, userId, asked.items, caller, places);
+  const [outside] = outsiders.values();
+  // The other calls of such a batch are answered as if they had come alone. Calls for a machine all name one.
+  const parted = outside === undefined || machineRouted ? null : partlyRefused(asked, outsiders);
+  if (outside !== undefined && parted === null) return reject(403, outside.code, outside.message);
+  const envelope = parted?.rest ?? asked, { items } = envelope;
+  const refused = await callerRefusal(env, userId, items, caller, places);
   if (refused) return reject(403, refused.code, refused.message);
   const managed = installLaunchRefusal(env, items);
   if (managed) return reject(409, managed.code, managed.message);
@@ -1064,7 +1095,7 @@ export async function handleAccountCloudRpc(request: Request, env: Env, userId: 
   const answer = async (machine: FleetMachineDefinition | null): Promise<AccountRpcRoute> => {
     if (!machine) {
       const response = await answerInCloud(env, userId, request, envelope, caller, confirmedWith);
-      return response ? { kind: 'response', response, procedures, target: 'cloud' } : reject(503, 'AUDIT_UNAVAILABLE', AUDIT_UNAVAILABLE);
+      return response ? { kind: 'response', response: await parted?.answer(response) ?? response, procedures, target: 'cloud' } : reject(503, 'AUDIT_UNAVAILABLE', AUDIT_UNAVAILABLE);
     }
     const audit = await openBatchAudit(env, userId, items, caller, null);
     if (!audit) return reject(503, 'AUDIT_UNAVAILABLE', AUDIT_UNAVAILABLE);
@@ -1079,9 +1110,6 @@ export async function handleAccountCloudRpc(request: Request, env: Env, userId: 
     if (target?.kind !== 'terminal') return reject(400, 'TERMINAL_MACHINE_REQUIRED', 'Terminal operations must name the machine that runs the terminal');
     if (targets.some((other) => other?.kind !== 'terminal' || other.spaceId !== target.spaceId || other.machineId !== target.machineId)) {
       return reject(400, 'RPC_MIXED_TERMINAL_BATCH', 'Terminal operations for different workspaces or machines require separate signed batches');
-    }
-    if (caller.accountRole !== 'owner' && !await accountObject(env.USER_PROJECTS, userId).locateWorkspace(target.spaceId, { principalId: caller.principalId, accountRole: caller.accountRole })) {
-      return reject(403, 'RPC_FORBIDDEN', 'You do not have access to this workspace');
     }
     const authority = accountObject(env.SPACE_AUTHORITY, `${userId}:${target.spaceId}`);
     if (!await authority.runtimeTerminalMachine(target.machineId)) {

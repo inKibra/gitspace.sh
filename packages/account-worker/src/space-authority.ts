@@ -1767,10 +1767,10 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
         if (outcome.status !== 'ok') throw new Error('Automation proposal could not be approved (it may have been superseded)');
         replyText = `Codemode automation "${payload.data.name}" approved and switched on by ${personName}.${note ? ` Note: ${note}` : ''}`;
       } else {
-        await automations.delete({ projectId: payload.data.projectId, automationId: payload.data.automationId });
-        replyText = note
-          ? `Changes requested on codemode automation "${payload.data.name}" by ${personName}: ${note}`
-          : `Codemode automation "${payload.data.name}" proposal was declined by ${personName}.`;
+        const declined = await automations.decline({ projectId: payload.data.projectId, automationId: payload.data.automationId });
+        replyText = !declined ? `Codemode automation "${payload.data.name}" was already decided elsewhere, so ${personName}'s answer here changed nothing.${note ? ` Note: ${note}` : ''}`
+          : note ? `Changes requested on codemode automation "${payload.data.name}" by ${personName}: ${note}`
+            : `Codemode automation "${payload.data.name}" proposal was declined by ${personName}.`;
       }
       this.auditPrompt({ actor: actor.principalId, action: 'approval.codemode_automation', subject: null, viaDevice: actor.deviceId, projectId: input.projectId, workspaceId: input.workspaceId, detail: { automationId: payload.data.automationId, revision: String(payload.data.revision), decision: decision.data.approved ? 'approved' : note ? 'changes_requested' : 'declined' } }, input);
       return runtime.answer(input, { deviceId: actor.deviceId, canApprove: actor.canApprove, starter }, replyText);

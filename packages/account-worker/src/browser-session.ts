@@ -18,7 +18,7 @@ import { CloudCaptures } from './browser-capture.js';
 import { CloudDownloads, StepDownloads, type ScriptDownload, type ScriptDownloads } from './browser-downloads.js';
 import { ScriptRunFiles, type ScriptUploadFiles } from './browser-script-files.js';
 import { workspaceDrive } from './workspace-drive.js';
-import { BROWSER_WATCH_INTERNAL_PATH, browserWatchDeviceActive, CloudWatch } from './browser-watch.js';
+import { BROWSER_WATCH_INTERNAL_PATH, browserViewerActive, CloudWatch } from './browser-watch.js';
 
 /** A cloud browser nobody has used for this long closes; Browser Run would end it after ten idle minutes anyway. */
 const IDLE_CLOSE_MS = 5 * 60_000;
@@ -138,7 +138,7 @@ export class BrowserSessionDO extends BudgetedDurableObject {
     browser: () => this.browser,
     holder: targetId => this.held.get(targetId),
     used: () => { if (this.browser) this.ctx.waitUntil(this.used()); },
-    deviceActive: deviceId => browserWatchDeviceActive(this.env, deviceId),
+    viewerActive: (deviceId, projectId) => browserViewerActive(this.env, deviceId, projectId),
   });
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -255,6 +255,9 @@ export class BrowserSessionDO extends BudgetedDurableObject {
   holders(): RuntimeBrowserHolder[] {
     return [...this.held.values()];
   }
+
+  /** Closes the watches of this browser's tabs whose viewer may no longer watch. */
+  checkViewers(): Promise<void> { return this.watch.checkViewers(); }
 
   /** A tab's holder changed: the agent's refs on it no longer apply. */
   private holderChanged(targetId: string): void {

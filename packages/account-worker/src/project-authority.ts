@@ -875,6 +875,9 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     if (projectId !== null) {
       this.resendMemberships(principalId, before);
       this.broadcastDirectory();
+      // A service they have open there ends; should this fail, its next request or message is checked again.
+      await acrossRelease(() => this.env.RELAY.getByName(this.env.RELAY_NAME).serviceAccessChanged())
+        .catch((error: unknown) => console.error(JSON.stringify({ event: 'service_sessions_end_failed', projectId, message: error instanceof Error ? error.message : String(error) })));
     }
     await closeShellsOnLetGo(this.env, projectId === null ? [{ principalId, workspaceId: null }] : workspaces.map((handle) => ({ principalId, workspaceId: handle.workspaceId })));
     return workspaces;

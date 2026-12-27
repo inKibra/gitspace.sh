@@ -225,7 +225,7 @@ describe('environment revisions', () => {
     const workspaceId = `space-${crypto.randomUUID()}`;
     await authority.putWorkspace({ id: workspaceId, projectId, kind: 'worktree', name: 'Review', branch: 'review', phase: 'review', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
     await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).putWorkspaceLocation(workspaceId, projectId);
-    expect((await call(admin, 'workspace.handle.claim', { workspaceId })).text).toContain('workspace-not-found');
+    expect((await call(admin, 'workspace.handle.claim', { workspaceId })).text).toContain(`You’re not a member of ${name}: join it first`);
 
     await env.CREDENTIALS.getByName(env.ACCOUNT_ID).forwardAudit();
     const page = await env.AUDIT_LOG.getByName(env.ACCOUNT_ID).list({ filter: { from }, scope: { kind: 'all' }, cursor: null, limit: 1_000 });

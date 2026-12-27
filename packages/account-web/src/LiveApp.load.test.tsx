@@ -6,6 +6,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { InspectorView } from '@gitspace/protocol';
 import { InspectorViewCodec } from '@gitspace/protocol/rpc-contract';
+import { refusalReply } from '@gitspace/protocol/rpc-envelope';
+import { NOT_IN_PROJECT } from '@gitspace/protocol/teams';
 import { cloudProjectSummarySchema, cloudWorkspaceDefinitionSchema } from '@gitspace/protocol/project-authority';
 import { RuntimeSnapshotSchema } from '@gitspace/protocol-runtime';
 import type * as Device from './device.js';
@@ -153,9 +155,13 @@ it('paints the saved transcript on a reload before any request answers', async (
   expect(transcriptPages()[0]?.input).toMatchObject({ conversationId: 'main' });
 });
 
-it('ends the loading state with a way out when the workspace is not in the linked project', async () => {
+it.each(['is not in the linked project', 'is in a project the person is not in'])('ends the loading state with a way out when the workspace %s', async (what) => {
   // The page's own module graph defines the tagged errors it recognises: each page load evaluates it afresh.
-  rpc.answers.set('inspector.view', async () => ({ status: 'error', error: (await import('@gitspace/protocol/rpc-contract')).rpcErrors.workspaceNotFound({ workspaceId: workspace.id }) }));
+  rpc.answers.set('inspector.view', async () => {
+    if (what === 'is not in the linked project') return { status: 'error', error: (await import('@gitspace/protocol/rpc-contract')).rpcErrors.workspaceNotFound({ workspaceId: workspace.id }) };
+    const { ServerBadRequest } = await import('result-rpc');
+    return { status: 'error', error: ServerBadRequest(refusalReply({ code: NOT_IN_PROJECT, message: 'Project does not belong to this team' }).error.data) };
+  });
   rpc.answers.set('runtime.watch', async () => ({ status: 'error', error: new Error('Workspace does not belong to the requested project') }));
   await load();
   await vi.waitFor(() => expect(container.textContent).toContain('Workspace not found'), { timeout: PAGE_LOAD_MS });

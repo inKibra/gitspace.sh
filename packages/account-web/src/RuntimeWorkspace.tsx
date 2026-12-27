@@ -24,6 +24,7 @@ import { CommentLayerProvider } from './comments/CommentLayer.js';
 import { CommentsDocumentSchema, type CommentAnchor } from '@gitspace/protocol-runtime/comments';
 import { artifactUploadRpcClient } from './artifact-upload-rpc.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
+import { refusedProject } from './rpc-refusal.js';
 import { runtimeScope, runtimeTurns } from './runtime-shell-adapter.js';
 import { workspaceMachines, workspaceMachinesSummary, workspaceStatus } from './workspace-status.js';
 import { installManaged, launchTargets } from './release.js';
@@ -118,8 +119,9 @@ export function RuntimeWorkspace(props: RuntimeWorkspaceProps) {
   const viewInput = { projectId, workspaceId: workspaceId === projectId ? null : workspaceId };
   const readKey = JSON.stringify([projectId, workspaceId]);
   const inspection = useResultQuery(rpcClient.inspector.view, viewInput);
-  // The project has no such workspace (a link naming the wrong project, or a deleted workspace): nothing else is read.
-  const missing = inspection.state === 'failure' && (rpcErrors.workspaceNotFound.is(inspection.error) || rpcErrors.projectNotFound.is(inspection.error));
+  // The project has no such workspace (a link naming the wrong project, or a deleted workspace), or the person is not in
+  // it: nothing else is read.
+  const missing = inspection.state === 'failure' && (rpcErrors.workspaceNotFound.is(inspection.error) || rpcErrors.projectNotFound.is(inspection.error) || refusedProject(inspection.error));
   useEffect(() => { if (missing) forgetFirstPaintGroup(group); }, [missing, group]);
   const runtime = useWorkspaceRuntime(projectId, workspaceId, !missing, saved.runtime);
   const inspectionValue = useSavedCopy(saved.inspection, useRetainedQueryValue(inspection, readKey));

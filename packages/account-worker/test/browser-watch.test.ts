@@ -9,7 +9,7 @@ import {
   type RuntimeAccountBrowserPlacement, type RuntimeBrowserHolder, type RuntimeBrowserRemoteInput, type RuntimeBrowserWatchServerMessage,
 } from '@gitspace/protocol-runtime';
 import { BrowserSessionDO } from '../src/browser-session.js';
-import { BROWSER_WATCH_INTERNAL_PATH, BROWSER_WATCH_VIEWER_HEADER } from '../src/browser-watch.js';
+import { BROWSER_WATCH_INTERNAL_PATH, BROWSER_WATCH_VIEWER_HEADER, browserViewerActive } from '../src/browser-watch.js';
 import { UserRelayDO } from '../src/index.js';
 import { tenantRootPrivateKey } from './setup.js';
 import { actAs } from './principals.js';
@@ -240,6 +240,46 @@ function step(projectId: string, workspaceId: string) {
   const authority = { body: { accountId: env.ACCOUNT_ID, projectId, workspaceId, publicKey: 'AA==', issuedAt: new Date().toISOString(), expiresAt }, signature: 'AA==' };
   return RuntimeAccountBrowserAuthorizationSchema.parse({ body: { scope: { projectId, workspaceId, placement, conversationId: 'conversation', conversationKind: 'main', taskId: 'task', requestId: 'request', attemptId: crypto.randomUUID() }, issuedAt: new Date().toISOString(), expiresAt, dispatch: { version: 1, tool: 'browser', deadlineAt: expiresAt, replay: 'unsafe' }, command: { type: 'execute', args: { action: 'open', source: 'headless', url: page.url }, grant: { body: { projectId, workspaceId, placement, groupId: crypto.randomUUID(), groupName: 'Workspace', source: 'headless', stepsOnly: [], origins: [], expiresAt }, signature: 'AA==', authority } } }, signature: 'AA==', authority });
 }
+
+// The second: an account that could not tell the browser leaves it to the browser's own clock.
+test.each(['at once, told by the project', 'within a minute, unasked'] as const)('someone who left the project stops watching a still tab %s, and someone still in it may watch on', async how => {
+  const { projectId, workspaceId } = await workspace();
+  const project = await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`).getProject();
+  if (!project) throw new Error('Project is missing');
+  const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+  await index.put(project);
+  const mina = await device('Mina'), theo = await device('Theo');
+  for (const [signer, principalId] of [[mina, `mina-${projectId}`], [theo, `theo-${projectId}`]] as const) {
+    await actAs(signer.deviceId, principalId, 'member');
+    await index.putProjectMember({ projectId, principalId, roleId: 'viewer', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+  }
+  await runInDurableObject(env.BROWSER_SESSION.getByName(`${env.ACCOUNT_ID}:${projectId}:${workspaceId}`), async (_instance, state) => {
+    const run = browserRun();
+    const session = new BrowserSessionDO(state, { ...env, BROWSER: run.BROWSER });
+    await session.execute(step(projectId, workspaceId));
+    const relay = env.RELAY.getByName(env.RELAY_NAME);
+    await vi.waitFor(async () => expect((await relay.browserRelayStatus(OWNER_VIEWER)).cloudWorkspaces).toBeGreaterThan(0));
+    if (how === 'within a minute, unasked') vi.useFakeTimers({ toFake: ['setTimeout'] });
+    const accept = async ({ deviceId }: Device) => {
+      const response = await session.fetch(new Request(`https://browser-session${BROWSER_WATCH_INTERNAL_PATH}`, { headers: { upgrade: 'websocket', [BROWSER_WATCH_VIEWER_HEADER]: JSON.stringify({ deviceId, control: false, protocol: `${DEVICE_SOCKET_PROTOCOL}proof`, query: { source: 'cloud', projectId, workspaceId, targetId: 'cloud-tab' } }) } }));
+      if (!response.webSocket) throw new Error(`No watch socket (${response.status})`);
+      return viewer(response.webSocket);
+    };
+    const left = await accept(mina);
+    await accept(theo);
+    const closed = Promise.withResolvers<CloseEvent>();
+    left.socket.addEventListener('close', closed.resolve, { once: true });
+    const members = env.USER_PROJECTS.getByName(env.ACCOUNT_ID), principalId = `mina-${projectId}`;
+    if (how === 'at once, told by the project') await members.leaveHandles({ principalId, projectId, leftAt: Date.now(), people: [] });
+    else {
+      await members.removeProjectMember(projectId, principalId);
+      vi.advanceTimersByTime(60_000);
+    }
+    expect((await closed.promise).code).toBe(1008);
+    // This object's own instance has no browser and clears up after a closed socket, so who stays is asked for here.
+    expect(await browserViewerActive(env, theo.deviceId, projectId)).toBe(true);
+  });
+});
 
 test('a cloud tab in the Watch dialog: its own screencast for the viewers, your input only while you hold the tab from that device and counted as use, and watching alone never keeps the browser open', async () => {
   const { projectId, workspaceId } = await workspace();

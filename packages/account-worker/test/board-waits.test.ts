@@ -149,7 +149,8 @@ describe('waitFor', () => {
     const secret = await workspaces(other.projectId, ['secret-recipe']);
     for (const input of [{ projectId: other.projectId }, { workspaceIds: [secret('secret-recipe')] }]) {
       const refused = await rpc(maya, 'waitFor', { ...input, until: { kind: 'change' }, callSeconds: 0 });
-      expect(refused.status).toBe(404);
+      // A project named is refused before the wait begins; a list of workspaces is the wait's to read.
+      expect(refused.status).toBe('projectId' in input ? 403 : 404);
       expect(JSON.stringify(refused.body)).not.toContain('Riverbend');
     }
     const everything = await begin(maya, { until: { kind: 'change' } });

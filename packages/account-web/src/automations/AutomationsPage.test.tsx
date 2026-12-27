@@ -141,6 +141,13 @@ it('switches a proposal on at the revision the card shows', async () => {
   expect(rpc.approve).toHaveBeenCalledExactlyOnceWith({ projectId: 'project', automationId: 'audit', revision: 3 });
 });
 
+it('says that the approved automation goes on while a change to it waits', async () => {
+  await renderProject([{ ...proposed, changes: { automationId: 'live', name: 'Nightly audit' } }]);
+  expect(container.textContent).toContain('Proposed change');
+  expect(container.textContent).toContain('Nightly audit goes on as it is until then');
+  expect(button('Use this version')).toBeTruthy();
+});
+
 it('names who enabled an automation on its card, and no one when that was not recorded', async () => {
   await renderProject([review, linked]);
   expect(container.textContent).toContain('Enabled by Maya');

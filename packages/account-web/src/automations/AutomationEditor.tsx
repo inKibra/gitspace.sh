@@ -212,10 +212,9 @@ export function AutomationEditor({ projectId, mayEnable, workspaces, github, mod
     if (incomplete || pending) return;
     setPending('save');
     try {
-      const result = source
-        ? await settle(rpcClient.automations.update({ projectId, automationId: source.id, draft }))
-        : await settle(rpcClient.automations.create({ projectId, draft }));
-      if (proposal && result.proposal) await settle(rpcClient.automations.approve({ projectId, automationId: result.id, revision: result.revision }));
+      await (source
+        ? settle(rpcClient.automations.update({ projectId, automationId: source.id, draft }))
+        : settle(rpcClient.automations.create({ projectId, draft })));
       await onSaved();
     } catch (cause) {
       setFailure(editorFailure(cause, key, 'Save automation'));
