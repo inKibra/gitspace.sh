@@ -151,7 +151,7 @@ test('a new branch, a discard and a restore leave what a computer hides or the r
   // Nothing of this has synced: the rule goes back, and the file he rebuilt under it is kept beside the version's.
   theo.faults.offline = true;
   await theo.write('.gitignore', `${RULES}dist/\n`); await theo.write('dist/app.js', 'rebuilt\n'); await theo.write('new.txt', 'new\n'); await theo.write('plan.md', 'plan\n');
-  const backup = await theo.discard(); theo.faults.offline = false;
+  const { backup } = await theo.discard(); theo.faults.offline = false;
   expect([await theo.read('oven.log'), await theo.read('dist/app.js'), await theo.read('dist/app.js.gitspace-kept-1'), await onDisk(theo.checkout, 'new.txt')]).toEqual(['hot\n', 'app\n', 'rebuilt\n', null]);
   if (!backup) throw new Error('Nothing was backed up');
   // Restore: his own hidden file stands where the backup has one, and the backup's rule ignores what is shared now.

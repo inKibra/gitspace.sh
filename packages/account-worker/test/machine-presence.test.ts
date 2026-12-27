@@ -557,4 +557,21 @@ describe('machine notices', () => {
     await report(undefined);
     await eventually(async () => (await machineStatus(workspace))?.waiting === null);
   });
+
+  it('lists the large files that are only on a machine in the workspace status, without a word in the conversation', async () => {
+    const workspace = await attachedWorkspace('only-here-files');
+    const [attachment] = await space(workspace.workspaceId).runtimeAttachmentRecords(workspace);
+    const onlyHere = { files: ['art/sign.psd'], more: 2 };
+    const report = (files: typeof onlyHere | undefined) => space(workspace.workspaceId).runtimeHeartbeat({
+      ...workspace, machineId, attachmentId: attachment!.attachmentId, generation: attachment!.generation,
+      executionObservation: { activeExecutions: 0, observedAt: new Date().toISOString(), materializedCommit: null },
+      cache: { state: 'live', platform: 'linux', lastSyncAt: null, unsent: 0, syncProblem: null, setup: [], onlyHere: files },
+    });
+    await report(onlyHere);
+    await eventually(async () => (await machineStatus(workspace))?.onlyHere !== null);
+    expect(await machineStatus(workspace)).toMatchObject({ onlyHere, sync: { unsent: 0, problem: null } });
+    expect(await notices(workspace.workspaceId)).toEqual([]);
+    await report(undefined);
+    await eventually(async () => (await machineStatus(workspace))?.onlyHere === null);
+  });
 });
