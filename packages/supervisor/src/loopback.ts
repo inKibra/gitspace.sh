@@ -114,10 +114,11 @@ async function open(family: Family, port: number): Promise<Socket | null> {
 function ask(socket: Socket, request: LoopbackRequest, path: string): Promise<number | null> {
   const { promise, resolve } = Promise.withResolvers<number | null>();
   let head = '';
+  const text = new TextDecoder('latin1');
   socket.setTimeout(ANSWER_MS, () => socket.destroy());
-  socket.on('data', (data: Buffer) => {
+  socket.on('data', (data: Uint8Array) => {
     if (head.length > HEAD_MAX) return;
-    head += data.toString('latin1').slice(0, HEAD_MAX + 1);
+    head += text.decode(data).slice(0, HEAD_MAX + 1);
     const status = /^HTTP\/1\.[01] (\d{3})/u.exec(head)?.[1];
     if (status !== undefined) resolve(Number(status));
   });
