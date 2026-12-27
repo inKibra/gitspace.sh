@@ -125,13 +125,13 @@ test('a send carries its staged comments as data, the agent\'s Reply links to it
     const reply = await f.newestReply();
     const row = piMessageRowId(f.conversationId, Number(first.split(':turn:')[1]) / PI_ENTRY_ORDINALS, reply, 0, 0);
     const anchor = anchorOn(f.conversationId, first, row);
-    await f.controls.execute(f.conversationId, { type: 'stageComment', anchor, note: 'Why not D1?' });
+    await f.controls.execute(f.conversationId, { type: 'stageComment', anchor, note: 'Why not D1?', by: 'Maya' });
     const [comment] = await f.staged();
     if (!comment) throw new Error('Nothing staged');
     const second = await f.send('Thanks.', [comment.id]);
     const request = lastText(f.requests.at(-1) ?? []);
-    expect(request).toContain('Thanks.\n\nComment on “Use KV.”: Why not D1?\n~~~json');
-    expect(messageComments(request)).toEqual([{ id: comment.id, note: 'Why not D1?', anchor }]);
+    expect(request).toContain('Thanks.\n\nComment on “Use KV.”, from Maya: Why not D1?\n~~~json');
+    expect(messageComments(request)).toEqual([{ id: comment.id, note: 'Why not D1?', by: 'Maya', anchor }]);
     expect(await f.staged()).toEqual([]);
     // A person's new message closes the window the commented turn was in: it takes no new comments.
     await expect(f.controls.execute(f.conversationId, { type: 'stageComment', anchor, note: 'One more' })).rejects.toThrow('Comments go on what the agent wrote since the last message');

@@ -75,10 +75,10 @@ function paint(): void {
 /** A margin entry's colour: amber while staged, violet for a workspace note, grey once sent. */
 const STATE_COLOR: Record<CommentNote['state'], 'amber' | 'violet' | 'gray'> = { staged: 'amber', note: 'violet', sent: 'gray' };
 
-/** Who wrote a margin entry: the viewer for a comment, unless it names another writer; the writer of a workspace note. */
+/** Who wrote a margin entry: You for the viewer, `author` for a comment that doesn't name its writer. */
 export function useAuthor(note: CommentNote, author: string): string {
   const notes = useContext(WorkspaceNotes);
-  if (note.state !== 'note' || !notes) return note.by ?? author;
+  if (note.state !== 'note' || !notes) return note.by === undefined ? author : note.by === notes?.myName ? 'You' : note.by;
   const writer = notes.notes.find((each) => each.noteId === note.id)?.author;
   return writer === undefined ? author : writer === notes.me ? 'You' : notes.nameOf(writer);
 }

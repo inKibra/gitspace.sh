@@ -289,6 +289,11 @@ it('says that the agent answered a note of the viewer’s, uncounted, and Show l
   expect(inboxCount(value, null, () => false, NOW)).toBe(0);
   act(() => button('Show').click());
   expect(Object.fromEntries(new URLSearchParams(window.location.search))).toMatchObject({ project: 'crumb', workspace: 'menu', note: 'note-1' });
+  // On the board the workspace opens beside it, and the board stays as it was.
+  window.history.replaceState(null, '', '/board?group=phase&note=old');
+  act(() => button('Show').click());
+  expect(window.location.pathname).toBe('/board');
+  expect(Object.fromEntries(new URLSearchParams(window.location.search))).toEqual({ group: 'phase', project: 'crumb', workspace: 'menu', note: 'note-1' });
   window.history.replaceState(null, '', '/');
 });
 

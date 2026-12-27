@@ -2,7 +2,7 @@ import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { createDeviceBinding, credentialProtocolBase64, signDeviceInvite, signRpcRequest, type DeviceCapability } from '@gitspace/protocol';
 import { WORKSPACE_NOTES_PER_MINUTE, WORKSPACE_OPEN_NOTES_MAX } from '@gitspace/protocol/rpc-contract';
-import { messageComments, noteCommentId } from '@gitspace/protocol-runtime/comments';
+import { messageComments, noteCommentId, type CommentAnchor } from '@gitspace/protocol-runtime/comments';
 import { parse, stringify } from 'devalue';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -254,6 +254,15 @@ describe('workspace notes', () => {
       ]);
     });
     expect((await call(maya, 'workspace.notes.takeBack', { workspaceId: spaceId, noteId: quoted.noteId })).text).toContain('That note is not in your message');
+  });
+
+  it('a holder\'s comment is staged with their name, whatever name comes with it', async () => {
+    const { projectId, spaceId, placement, runtime, identity } = await workspace();
+    const maya = await member(projectId, 'designer', 'Maya');
+    await claim(maya, spaceId);
+    const anchor: CommentAnchor = { document: { kind: 'drive', path: 'drive://workspace/poster.jpg', hash: 'sha256:1' }, target: { kind: 'entity', ref: 'drive' }, quote: 'poster.jpg' };
+    await placement.runtimeSession({ ...identity, command: { type: 'stageComment', anchor, note: 'Why?', by: 'Eli' } }, { canApprove: false, by: { principalId: maya.principalId, via: null, deviceId: maya.deviceId } });
+    expect(runtime.sessions).toEqual([{ type: 'stageComment', anchor, note: 'Why?', by: 'Maya' }]);
   });
 
   it('takes a note on a drive file at any time, sends it on as its writer\'s comment, and finds it once when the agent has answered', async () => {

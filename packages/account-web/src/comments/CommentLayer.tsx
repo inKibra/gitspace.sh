@@ -85,9 +85,9 @@ export function CommentLayerProvider({ conversationId, document, rows, generatio
   children: ReactNode;
 }) {
   const workspaceNotes = useContext(WorkspaceNotes);
-  // Comments are the holders': the viewer's own, unless others hold the workspace.
-  const holder = workspaceNotes?.writing ? workspaceNotes.holders : [];
-  const author = holder.length === 0 ? 'You' : holder.map((principalId) => workspaceNotes?.nameOf(principalId)).join(' or ');
+  // A comment without its writer's name was made before comments kept it: the viewer's own, unless others hold the
+  // workspace, who alone can have made it.
+  const author = workspaceNotes?.writing ? 'A holder' : 'You';
   const parsed = useMemo(() => CommentsDocumentSchema.safeParse(document ?? { staged: [], lookupRevision: 0 }), [document]);
   const staged = parsed.success ? parsed.data.staged : null;
   const revision = parsed.success ? parsed.data.lookupRevision : 0;
@@ -156,7 +156,7 @@ export function CommentLayerProvider({ conversationId, document, rows, generatio
     });
     const sentIds = new Set(sent.map((note) => note.id));
     const waiting = (staged ?? []).filter(({ id, anchor: { document } }) => (document.kind !== 'turn' || document.conversationId === conversationId) && !sentIds.has(id))
-      .map((comment): CommentNote => ({ id: comment.id, anchor: comment.anchor, note: comment.note, state: 'staged', replies: [] }));
+      .map((comment): CommentNote => ({ id: comment.id, anchor: comment.anchor, note: comment.note, state: 'staged', replies: [], ...(comment.by === undefined ? {} : { by: comment.by }) }));
     // Workspace notes go in the margin like comments: on their anchors, and one without an anchor on an older turn on
     // that turn's last agent message (the current turn's are in the notes strip).
     const noted = (workspaceNotes?.notes ?? []).flatMap((note): CommentNote[] => {
@@ -816,17 +816,18 @@ export function CommentMessage({ row, children }: { row: string; children: React
   </div></CommentScope.Provider>;
 }
 
-/** The comments a sent message carried: each quote and note, linking back to what it is about (a drive doc's named by
- * its file). */
+/** The comments a sent message carried: each quote and note, and who else wrote it, linking back to what it is about (a
+ * drive doc's named by its file). */
 export function SentComments({ comments }: { comments: readonly SentComment[] }) {
   const shape = useShape();
   const show = useShowAnchor();
+  const myName = useContext(WorkspaceNotes)?.myName;
   if (comments.length === 0) return null;
   return <ul aria-label="Comments in this message" className="mt-1 flex flex-col gap-1.5">
     {comments.map(({ id, anchor, note, by }) => <li key={id} data-sent-comment={id} className={`${shape.container} flex min-w-0 flex-col gap-1 bg-background/60 px-2.5 py-1.5 text-left`}>
       <button type="button" className="flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground" onClick={() => show(anchor)}>
         <Annotation width={12} height={12} className="shrink-0" />
-        <span className="min-w-0 truncate">{by === undefined ? '' : `From ${by} · `}{anchor.document.kind === 'drive' ? `${driveFileName(anchor.document.path)} · ` : ''}{anchorLabel(anchor)}</span>
+        <span className="min-w-0 truncate">{by === undefined || by === myName ? '' : `From ${by} · `}{anchor.document.kind === 'drive' ? `${driveFileName(anchor.document.path)} · ` : ''}{anchorLabel(anchor)}</span>
         <ArrowUpRight width={11} height={11} className="shrink-0" />
       </button>
       {anchor.quote ? <blockquote className="border-l-2 border-border pl-2 text-caption italic text-muted-foreground [overflow-wrap:anywhere]">{commentExcerpt(anchor.quote, 140)}</blockquote> : null}
@@ -840,12 +841,15 @@ export function ReplyView({ comment, quote, text }: { comment: string; quote: st
   const shape = useShape();
   const layer = useContext(CommentLayer);
   const show = useShowAnchor();
+  const myName = useContext(WorkspaceNotes)?.myName;
   const answered = layer?.notes.find((note) => note.id === comment);
   const quoted = quote ?? answered?.anchor.quote ?? null;
+  const by = answered?.by ?? layer?.author;
+  const whose = by === undefined || by === 'You' || by === myName ? 'your comment' : by === 'A holder' ? 'a holder’s comment' : `${by}’s comment`;
   return <div data-comment-reply={comment} className={`${shape.container} flex min-w-0 flex-col gap-1.5 border border-border border-l-2 bg-surface-1 px-3 py-2`} style={{ borderLeftColor: 'var(--muted-foreground)' }}>
     <button type="button" disabled={!answered} className="flex min-w-0 items-center gap-1 text-left text-caption text-muted-foreground enabled:hover:text-foreground" onClick={() => { if (answered) show(answered.anchor); }}>
       <Annotation width={13} height={13} className="shrink-0" />
-      <span className="min-w-0 truncate">Reply to your comment{answered?.note ? `: “${commentExcerpt(answered.note, 80)}”` : ''}</span>
+      <span className="min-w-0 truncate">Reply to {whose}{answered?.note ? `: “${commentExcerpt(answered.note, 80)}”` : ''}</span>
       {answered ? <ArrowUpRight width={11} height={11} className="shrink-0" /> : null}
     </button>
     {quoted ? <blockquote className="border-l-2 border-border pl-2 text-caption italic text-muted-foreground [overflow-wrap:anywhere]">{commentExcerpt(quoted, 140)}</blockquote> : null}

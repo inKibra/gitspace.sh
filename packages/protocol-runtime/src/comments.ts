@@ -76,8 +76,8 @@ export type CommentTarget = z.infer<typeof CommentTargetSchema>;
 
 export const CommentNoteSchema = z.string().trim().min(1).max(COMMENT_NOTE_MAX);
 
-/** A comment as a message carries it. `by`: the name of who wrote it, when that isn't the message's sender (somebody's
- * note that a holder sent on). */
+/** A comment as a message carries it. `by`: the name of who wrote it, a holder or somebody whose note a holder sent on;
+ * absent on one made before comments kept it. */
 export const SentCommentSchema = z.object({ id: CommentIdSchema, anchor: CommentAnchorSchema, note: CommentNoteSchema, by: z.string().trim().min(1).max(200).optional() }).strict();
 export type SentComment = z.infer<typeof SentCommentSchema>;
 

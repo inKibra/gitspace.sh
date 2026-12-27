@@ -462,14 +462,15 @@ export function leaveProjectSettings(projectId: string): void {
  * or one thing alone in a window of its own. */
 const WORKSPACE_LINK_PARAMS = ['entry', 'question', 'note', 'panel', 'capture', SHOW_PARAM];
 
-/** The address of a project's agent view: one of its workspaces, or the project agent's when `workspaceId` is null. */
-function inspectionUrl(projectId: string, workspaceId: string | null): URL {
+/** The address of a project's agent view: one of its workspaces, or the project agent's when `workspaceId` is null; with
+ * `route` `board`, beside the board. */
+function inspectionUrl(projectId: string, workspaceId: string | null, route: 'agent' | 'board' = 'agent'): URL {
   const url = new URL(window.location.href);
   for (const name of WORKSPACE_LINK_PARAMS) url.searchParams.delete(name);
   url.searchParams.set('project', projectId);
   if (workspaceId) url.searchParams.set('workspace', workspaceId);
   else url.searchParams.delete('workspace');
-  return setProductRoute(url, 'agent');
+  return setProductRoute(url, route);
 }
 
 /** Shows a project's agent view: one of its workspaces, or the project agent's when `workspaceId` is null. */
@@ -484,9 +485,10 @@ export function viewWindowUrl(projectId: string, spaceId: string, shown: Paramet
   return url;
 }
 
-/** The address of a note in a workspace: what it is on opens there, with the note and what was answered beside it. */
+/** The address of a note in a workspace: what it is on opens there, with the note and what was answered beside it. On the
+ * board, the workspace opens beside it. */
 export function workspaceNoteUrl(projectId: string, spaceId: string, noteId: string): URL {
-  const url = inspectionUrl(projectId, spaceId === projectId ? null : spaceId);
+  const url = inspectionUrl(projectId, spaceId === projectId ? null : spaceId, productRouteFromLocation(window.location) === 'board' ? 'board' : 'agent');
   url.searchParams.set('note', noteId);
   return url;
 }

@@ -145,7 +145,7 @@ export function ComposerStagingProvider({ children, answers = NO_ANSWERS }: { ch
   const draft = useRef<ComposerDraft | null>(null);
   // The workspace's staged comments, as the send names them.
   const layer = useContext(CommentLayer);
-  const comments = useMemo(() => (layer?.notes ?? []).flatMap((note): SentComment[] => note.state === 'staged' && note.note !== null ? [{ id: note.id, anchor: note.anchor, note: note.note }] : []), [layer?.notes]);
+  const comments = useMemo(() => (layer?.notes ?? []).flatMap((note): SentComment[] => note.state === 'staged' && note.note !== null ? [{ id: note.id, anchor: note.anchor, note: note.note, ...(note.by === undefined ? {} : { by: note.by }) }] : []), [layer?.notes]);
   const latestComments = useRef(comments);
   latestComments.current = comments;
   const remove = layer?.remove;

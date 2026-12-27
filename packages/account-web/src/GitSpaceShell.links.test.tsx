@@ -83,7 +83,7 @@ it('a link naming a note on a picture opens the picture at the note, once the no
   const anchor: CommentAnchor = { document: { kind: 'drive', path: 'drive://workspace/poster.jpg', hash: 'sha256:1' }, target: { kind: 'area', block: 'drive', area: { x: 0.5, y: 0.5, w: 0, h: 0 } }, quote: 'poster.jpg' };
   const note: WorkspaceNote = { noteId: 'note-1', author: 'mina', via: null, text: 'Larger date', turn: null, anchor, createdAt: '2026-12-27T10:00:00.000Z', editedAt: null, state: 'sent', decidedBy: 'maya', decidedAt: null, includedText: null, replies: [] };
   const notes = (all: readonly WorkspaceNote[]): WorkspaceNotesValue => ({
-    notes: all, me: 'mina', holders: ['maya'], holding: false, writing: true, posting: true, lead: false, archived: false, nameOf: (id) => id, current: () => false, included: [],
+    notes: all, me: 'mina', holders: ['maya'], holding: false, writing: true, posting: true, lead: false, archived: false, nameOf: (id) => id, myName: 'Mina', current: () => false, included: [],
     add: rejects, edit: rejects, remove: rejects, reply: rejects, dismiss: rejects, include: rejects, takeBack: rejects, setIncludedText: () => undefined, flushEdits: rejects,
   });
   const renderInspector = vi.fn<NonNullable<GitSpaceShellProps['renderInspector']>>(() => <p>Inspector</p>);

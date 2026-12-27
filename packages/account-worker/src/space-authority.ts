@@ -1375,6 +1375,10 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   async runtimeSubmit(raw: unknown, actor: TurnActor = SYSTEM_TURN_ACTOR) {
     return this.submitPrompt(RuntimeSubmitInputSchema.parse(raw), actor);
   }
+  /** Everybody on the account, by the name others read. */
+  private async peopleNames(): Promise<Map<string, string>> {
+    return new Map((await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).teamPeople()).map((person) => [person.principalId, person.displayName ?? person.email ?? person.principalId]));
+  }
   /** Submits `input` as `actor`'s prompt. */
   /** Emits a standalone Handle notice before a user prompt when a different person prompts (or on the first human prompt of a shared handle). */
   private async emitPrompterNotice(runtime: WorkspaceRuntime, identity: RuntimeIdentity, requestId: string, actor: TurnActor): Promise<void> {
@@ -1386,7 +1390,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       notify = holders.length > 1;
     }
     if (!notify) return;
-    const people = new Map((await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).teamPeople().catch(() => [])).map((person) => [person.principalId, person.displayName ?? person.email ?? person.principalId]));
+    const people = await this.peopleNames().catch(() => new Map<string, string>());
     const actorName = people.get(actor.principalId) ?? actor.principalId;
     const previousName = previous === null ? null : (people.get(previous) ?? previous);
     await runtime.notice(formatPrompterHeader(actorName, previousName), `prompter:${requestId}`, 'Handle');
@@ -1630,7 +1634,11 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const input = RuntimeSessionInputSchema.parse(raw), runtime = await this.getRuntime(input), by = actor.by ?? SYSTEM_TURN_ACTOR;
     const deviceId = by.deviceId ?? undefined;
     if (actor.by && input.command.type === 'setWorkspacePhase') await this.setWorkspacePhase(input, input.command.phase, input.command.expectedPhase, actor.by);
-    if (input.command.type !== 'prompt') return Response.json(await runtime.session(input.conversationId, input.command, actor.canApprove, deviceId, actor.by?.principalId));
+    if (input.command.type !== 'prompt') {
+      // A staged comment keeps its writer's name: another holder may send it, and everybody reads it later.
+      const command = input.command.type === 'stageComment' ? { ...input.command, by: actor.by ? (await this.peopleNames()).get(actor.by.principalId)?.slice(0, 200) : undefined } : input.command;
+      return Response.json(await runtime.session(input.conversationId, command, actor.canApprove, deviceId, actor.by?.principalId));
+    }
     // A prompt sent with no request id gets one here, which its records and the conversation share. An assistant task's
     // (`assistant:`, assistant-tasks.ts) is watched, so its turn reports to the asker's thread. The notes the sender
     // included go as "Note from <writer>" lines, those on a drive file as comments that name their writer, with the text
@@ -1638,7 +1646,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const { notes: included = [], ...prompt } = input.command;
     if (included.length) await this.notesMigrated(input);
     const notes = messageNotes(this.ctx.storage, { by: by.principalId, notes: included });
-    const people = notes.length ? new Map((await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).teamPeople()).map((person) => [person.principalId, person.displayName ?? person.email ?? person.principalId])) : new Map<string, string>();
+    const people = notes.length ? await this.peopleNames() : new Map<string, string>();
     const text = notes.length ? notesMessage(prompt.text, notes.map((note, index) => ({ noteId: note.noteId, anchor: note.anchor, writer: people.get(note.author) ?? note.author, text: included[index]?.text ?? note.text }))) : prompt.text;
     const requestId = prompt.requestId ?? crypto.randomUUID();
     await this.emitPrompterNotice(runtime, input, requestId, by);
