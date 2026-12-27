@@ -23,12 +23,15 @@ import {
 import { accountObject } from './account-objects.js';
 import type { ProfileModels } from '@gitspace/runtime-core/inference';
 import type { InferenceProfile } from '@gitspace/protocol/inference';
+import { ValueChangeSchema, type ReadValue, type ValueChange, type WriteOutcome } from './workspace-data.js';
 
 const MAX_OUTPUT_BYTES = 65_536;
 const MAX_ARGUMENT_BYTES = 256 * 1024;
 const MAX_CAPABILITY_CALLS = 64;
 const KEPT_RECEIPTS_PER_UNIT = 50;
 const MAX_IDLE_CHANNELS_PER_UNIT = 30;
+/** How often `ctx.data.update` asks its function again while others write the same value. */
+const DATA_UPDATE_TRIES = 8;
 type StateRow = {
   unit_id: string;
   channel: string;
@@ -478,6 +481,11 @@ export interface CodemodeHostServices {
   };
   /** The project's own board rows (`BoardRow`), as `ctx.board()` reads them. */
   board?(): Promise<unknown>;
+  /** The values of the workspace the grant is for (`WorkspaceDataStore`), written in the name of who runs the script. */
+  data?: {
+    read(names: readonly string[]): Promise<Record<string, ReadValue>>;
+    write(changes: readonly ValueChange[]): Promise<WriteOutcome>;
+  };
 }
 
 export interface ExecuteCodemodeUnitInput {
@@ -679,7 +687,37 @@ export async function executeCodemodeUnit(params: ExecuteCodemodeUnitInput): Pro
         return params.services.board();
       });
     }
+
+    dataRead(names: unknown) {
+      const list = z.array(z.string()).min(1).max(32).parse(names);
+      return runCap('ctx.data.get', list.join(', '), false, async () => {
+        const read = await dataService(list, false).read(list);
+        return Object.fromEntries(list.map((name) => [name, tried.get(name) ?? read[name]]));
+      });
+    }
+
+    dataWrite(changes: unknown) {
+      const list = z.array(ValueChangeSchema).min(1).max(32).parse(changes);
+      const names = list.map(({ name }) => name);
+      return runCap('ctx.data.update', names.join(', '), false, async () => {
+        const service = dataService(names, true);
+        if (!params.meta.dryRun) return service.write(list);
+        for (const { name, value, revision } of list) tried.set(name, { value, revision: (revision ?? 0) + 1 });
+        return { status: 'written' } satisfies WriteOutcome;
+      });
+    }
   }
+
+  /** What a trial run would have written, which it reads back. */
+  const tried = new Map<string, ReadValue>();
+  /** The workspace's values, once the grant names each of `names`. */
+  const dataService = (names: readonly string[], write: boolean): NonNullable<CodemodeHostServices['data']> => {
+    const granted = write ? allow.data?.write ?? [] : [...allow.data?.read ?? [], ...allow.data?.write ?? []];
+    const missing = names.filter((name) => !granted.includes(name));
+    if (missing.length > 0) throw new Error(`${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} not in allow.data.${write ? 'write' : 'read'}`);
+    if (!params.services.data) throw new Error('This script has no workspace whose values it could use');
+    return params.services.data;
+  };
 
   const hostCaps = new HostCapabilities();
 
@@ -726,6 +764,25 @@ export default class Sandbox extends WorkerEntrypoint {
         listCheckRuns: ref => unwrap(cap.github('listCheckRuns', ref)),
       }),
       board: () => unwrap(cap.board()),
+      data: Object.freeze({
+        get: async name => (await unwrap(cap.dataRead([name])))[name].value,
+        set: async (name, value) => { await unwrap(cap.dataWrite([{ name, value: value ?? null, revision: null }])); return value; },
+        update: async (which, change) => {
+          const several = Array.isArray(which), names = several ? which : [which];
+          let now = await unwrap(cap.dataRead(names));
+          for (let tries = 0; tries < ${DATA_UPDATE_TRIES}; tries++) {
+            const given = names.map(name => now[name].value);
+            // A function that changes what it was given and returns nothing means that.
+            const returned = await change(several ? given : given[0]);
+            const next = returned === undefined ? given : several ? returned : [returned];
+            if (!Array.isArray(next) || next.length !== names.length) throw new Error('ctx.data.update: return one value for each name, in their order');
+            const outcome = await unwrap(cap.dataWrite(names.map((name, at) => ({ name, value: next[at] ?? null, revision: now[name].revision }))));
+            if (outcome.status === 'written') return several ? next : next[0];
+            now = outcome.now;
+          }
+          throw new Error('ctx.data.update: ' + names.join(', ') + ' kept changing meanwhile');
+        },
+      }),
     });
     const fn = typeof mod[entry] === 'function' ? mod[entry] : typeof mod.default === 'function' ? mod.default : null;
     if (!fn) {

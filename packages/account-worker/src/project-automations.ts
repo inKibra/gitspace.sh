@@ -87,6 +87,7 @@ import {
   type CodemodeHostServices,
   type DueCodemodeTimer,
 } from './codemode-host.js';
+import type { ValueChange } from './workspace-data.js';
 
 const DAY_MS = 24 * 60 * 60_000;
 /** Runs kept per automation; older ended ones are deleted as new ones are recorded. */
@@ -2193,7 +2194,14 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
         if (workspace.lifecycle !== 'active') refuse('action.workspaceId', `Workspace ${workspace.name} is ${workspace.lifecycle}; choose an active workspace`);
         return workspace.name;
       }
-      case 'codemode': return 'codemode reducer';
+      case 'codemode': {
+        const { data } = action.allow;
+        if (data === undefined) return 'codemode reducer';
+        if (data.workspaceId === undefined) refuse('action.allow', 'Name the workspace whose values it uses in allow.data.workspaceId');
+        const workspace = await accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).getWorkspace(data.workspaceId);
+        if (!workspace) refuse('action.allow', `Workspace ${data.workspaceId} is not a workspace of this project`);
+        return 'codemode reducer';
+      }
     }
   }
 
@@ -2611,13 +2619,28 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     return this.codemodeState.listReceipts(automation.id, 1)[0] ?? null;
   }
 
-  /** Builds read-only GitHub + project-profile inference services scoped to one codemode automation step. */
-  private buildCodemodeServices(projectId: string, automationId: string, event: AutomationEvent | null, linked: LinkedTarget | null): CodemodeHostServices {
+  /** Why a script can't use the workspace's values it was granted, as the plan its run ends with; null when it can. */
+  private async withoutData(projectId: string, workspaceId: string | undefined): Promise<RunPlan | null> {
+    if (workspaceId === undefined) return null;
+    const workspace = await accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).getWorkspace(workspaceId);
+    if (!workspace || workspace.lifecycle === 'deleting') return failedPlan('Failed: the workspace whose values it uses is gone');
+    return workspace.lifecycle === 'archived' || workspace.lifecycle === 'archiving' ? failedPlan(`Skipped: ${workspace.name} is archived`, 'skipped') : null;
+  }
+
+  /** Builds what one step of a script may use: read-only GitHub, the project's inference profile, its folder of the drive
+   * and the values of the workspace its grant names. */
+  private buildCodemodeServices(projectId: string, automation: Automation, event: AutomationEvent | null, linked: LinkedTarget | null): CodemodeHostServices {
+    const automationId = automation.id, from = automation.action.kind === 'codemode' ? automation.action.allow.data?.workspaceId : undefined;
     const base = createProjectCodemodeServices(this.env, projectId, linked?.workspaceId ?? null);
     const githubApp = accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID);
     const driveTarget = { projectId, workspaceId: linked?.workspaceId ?? projectId };
     return {
       ...base,
+      ...(from === undefined ? {} : { data: {
+        read: async (names: readonly string[]) => JSON.parse(await accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${from}`).workspaceDataRead({ projectId, workspaceId: from }, names)),
+        write: async (changes: readonly ValueChange[]) => JSON.parse(await accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${from}`).workspaceDataWrite(
+          { projectId, workspaceId: from }, JSON.stringify(changes), { kind: 'automation', automationId, name: automation.name })),
+      } }),
       artifacts: {
         read: async (path: string) => {
           const { workspaceDrive } = await import('./workspace-drive.js');
@@ -2694,7 +2717,9 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     const actionConfig = automation.action;
     const unitId = automation.id || 'dry-run';
     const priorState = automation.id ? this.codemodeState.getState(automation.id, defaultChannel) : {};
-    const services = this.buildCodemodeServices(projectId, automation.id, event, linked);
+    const closed = await this.withoutData(projectId, actionConfig.allow.data?.workspaceId);
+    if (closed !== null) return { ...closed, checks, timeline };
+    const services = this.buildCodemodeServices(projectId, automation, event, linked);
     const entry = trigger === 'timer' ? 'onTimer' : 'onEvent';
     const result = await executeCodemodeUnit({
       loader: this.env.CODEMODE_LOADER,
@@ -2750,7 +2775,8 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     const directives = [...(step.timer ? [step.timer] : []), ...(step.timers ?? [])];
     // An event's or the board's script decides whether to act on it. One on a clock, or run by a person, that keeps data
     // and gives no reason for doing nothing did what it is for: it checked.
-    const kept = trigger !== 'github' && trigger !== 'board' && step.state !== undefined && step.reason === undefined;
+    const wrote = step.state !== undefined || result.calls.some(({ capability, ok }) => ok && capability === 'ctx.data.update');
+    const kept = trigger !== 'github' && trigger !== 'board' && wrote && step.reason === undefined;
     const summary = step.summary ?? step.reason ?? (step.action ? `Codemode returned ${step.action.kind}` : directives.some(d => 'delayMs' in d) ? 'Debounced by codemode timer' : kept ? 'Kept its data' : 'Skipped by codemode');
 
     let stateChanged = false;
@@ -2927,6 +2953,12 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       bodyText: input.bodyText,
       authKind: input.authKind,
     };
+    const closed = automation.action.kind === 'codemode' ? await this.withoutData(projectId, automation.action.allow.data?.workspaceId) : null;
+    if (closed !== null) {
+      this.ctx.storage.transactionSync(() => this.recordRun(automation, firing, closed, now));
+      await this.changed(projectId);
+      return JSON.stringify({ ok: false, status: 409, summary: closed.ended?.outcome });
+    }
 
     let plan: RunPlan;
     let syncStatus = 200;
@@ -2935,7 +2967,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     if (automation.action.kind === 'codemode') {
       const actionConfig = automation.action;
       const priorState = this.codemodeState.getState(automation.id, input.channel);
-      const services = this.buildCodemodeServices(projectId, automation.id, null, null);
+      const services = this.buildCodemodeServices(projectId, automation, null, null);
       const result = await executeCodemodeUnit({
         loader: this.env.CODEMODE_LOADER,
         manifest: {
@@ -2989,7 +3021,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
           syncResponse = step.response;
           const targetChannel = step.channel ?? input.channel;
           const directives = [...(step.timer ? [step.timer] : []), ...(step.timers ?? [])];
-          const kept = step.state !== undefined && step.reason === undefined;
+          const kept = (step.state !== undefined || result.calls.some(({ capability, ok }) => ok && capability === 'ctx.data.update')) && step.reason === undefined;
           let summary = step.summary ?? step.reason ?? (step.action ? `Webhook codemode returned ${step.action.kind}` : directives.length > 0 ? 'Debounced by codemode timer' : kept ? 'Kept its data' : 'Handled webhook');
           let stateChanged = false;
           let timerKey: string | null = null;

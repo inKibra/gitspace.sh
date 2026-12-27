@@ -34,6 +34,7 @@ const AutomationCardArgsSchema = z.object({
   name: z.string(),
   reason: z.string().optional(),
   asked: z.string().optional(),
+  writesIn: z.string().optional(),
   action: z.object({
     kind: z.literal('codemode'),
     code: z.string(),
@@ -132,6 +133,7 @@ export function CodemodeApprovalCard({ question, cards }: { question: RuntimeQue
         code={code}
         previousCode={previousCode}
         allow={allow}
+        workspace={autoData?.writesIn}
         maxModelCalls={maxModelCalls}
         timeoutMs={timeoutMs}
         explanation={explanation}

@@ -77,6 +77,8 @@ import { createProjectCodemodeServices, type CodemodeHostServices } from './code
 import type { CodemodeChannelView, CodemodeStepReceipt, SpaceApiDraftInput, SpaceApiView } from '@gitspace/protocol/codemode-unit';
 import type { CodemodeJson } from '@gitspace/protocol/codemode-unit';
 import type { ManagedJwks } from './service-tokens.js';
+import type { WorkspaceDataWriter } from '@gitspace/protocol/workspace-data';
+import { ValueChangeSchema, WorkspaceDataStore } from './workspace-data.js';
 const PortableLfsRetentionSchema = RetainedLfsSnapshotSchema.extend({ publicationId: z.string().optional() });
 /** A legacy LFS retention that keeps failing stays pending (its objects stay retained) and stops retrying here. */
 const PORTABLE_LFS_MAX_ATTEMPTS = 12;
@@ -2522,7 +2524,8 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     return { api, id };
   }
 
-  private spaceApiServices(id: { projectId: string; workspaceId: string }): CodemodeHostServices {
+  /** `writer`: whose name the workspace's values are written in; asked once something is. */
+  private spaceApiServices(id: { projectId: string; workspaceId: string }, writer: () => Promise<WorkspaceDataWriter>): CodemodeHostServices {
     const base = createProjectCodemodeServices(this.env, id.projectId, id.workspaceId);
     const drive = workspaceDrive(this.env, id);
     const githubApp = accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID);
@@ -2535,6 +2538,10 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     };
     return {
       ...base,
+      data: {
+        read: async (names) => JSON.parse(await this.workspaceDataRead(id, names)),
+        write: async (changes) => JSON.parse(await this.workspaceDataWrite(id, JSON.stringify(changes), await writer())),
+      },
       artifacts: {
         read: async (path: string) => {
           const clean = path.replace(/^\/+/u, '');
@@ -2565,12 +2572,48 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     };
   }
 
+  // ── The workspace's data (`workspace-data.ts`) ──
+
+  /** Its values as its page shows them (`WorkspaceDataView`), as JSON: values nest deeper than an object's answer is typed. */
+  async workspaceData(identity: { projectId: string; workspaceId: string }): Promise<string> {
+    await this.runtimeAccess(identity, false);
+    return JSON.stringify(new WorkspaceDataStore(this.ctx.storage).view());
+  }
+
+  /** What each of `names` is, as JSON (`ReadValue` by name). */
+  async workspaceDataRead(identity: { projectId: string; workspaceId: string }, names: readonly string[]): Promise<string> {
+    await this.runtimeAccess(identity, false);
+    return JSON.stringify(new WorkspaceDataStore(this.ctx.storage).read(names));
+  }
+
+  /** Writes `changes` (`ValueChange[]` as JSON) in the name of `by`, unless a value changed since; the answer is a
+   * `WriteOutcome` as JSON. An archived workspace takes none. */
+  async workspaceDataWrite(identity: { projectId: string; workspaceId: string }, changes: string, by: WorkspaceDataWriter): Promise<string> {
+    await this.runtimeAccess(identity, true);
+    const outcome = new WorkspaceDataStore(this.ctx.storage).write(z.array(ValueChangeSchema).parse(JSON.parse(changes)), by);
+    if (outcome.status === 'written') this.dataChanged(identity);
+    return JSON.stringify(outcome);
+  }
+
+  /** Puts back what a value was before it last changed, for a person who saw it at `revision`. */
+  async workspaceDataPutBack(identity: { projectId: string; workspaceId: string }, name: string, revision: number, by: { principalId: string; name: string }): Promise<string> {
+    await this.runtimeAccess(identity, true);
+    const store = new WorkspaceDataStore(this.ctx.storage);
+    store.putBack(name, revision, { kind: 'person', ...by });
+    this.dataChanged(identity);
+    return JSON.stringify(store.view());
+  }
+
+  private dataChanged({ projectId, workspaceId }: { projectId: string; workspaceId: string }): void {
+    this.liveNotify([{ ...workspaceLiveKey(workspaceId, 'data', projectId), version: Date.now() }]);
+  }
+
   private async fireSpaceApiTimers(): Promise<void> {
     const state = this.get();
     const id = state ? { projectId: state.projectId, workspaceId: state.spaceId } : this.cloudRuntime;
     if (!id) return this.scheduleAlarm('space-api', null);
     const { api } = this.spaceApiController(id);
-    await api.fireDueTimers(this.spaceApiServices(id), Date.now());
+    await api.fireDueTimers((key) => this.spaceApiServices(id, async () => ({ kind: 'timer', key })), Date.now());
     await this.scheduleAlarm('space-api', api.nextTimerAt());
   }
 
@@ -2618,15 +2661,20 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   async spaceApiTest(identity: { projectId: string; workspaceId: string }, inputJson: string): Promise<string> {
     const input = JSON.parse(inputJson) as { draft: SpaceApiDraftInput; request: SpaceApiInvokeRequest; shadowState?: CodemodeJson };
     const { api, id } = this.spaceApiController(identity);
-    return JSON.stringify(await api.testDraft({ ...input, services: this.spaceApiServices(id) }));
+    return JSON.stringify(await api.testDraft({ ...input, services: this.spaceApiServices(id, async () => { throw new Error('A trial run writes nothing'); }) }));
   }
 
   async spaceApiInvoke(identity: { projectId: string; workspaceId: string } | undefined, requestJson: string): Promise<string> {
     const request = JSON.parse(requestJson) as SpaceApiInvokeRequest;
     const { api, id } = this.spaceApiController(identity);
     const { asker } = request;
+    const { caller } = request;
     const res = await api.handleRequest({
-      request, services: this.spaceApiServices(id),
+      request, services: this.spaceApiServices(id, async () => ({
+        kind: 'route', route: request.route,
+        // A service's subject reads "workspace:<id>:service:till".
+        by: caller?.kind === 'oidc' ? caller.sub.replace(`workspace:${id.workspaceId}:`, '') : asker === undefined ? 'somebody' : (await this.peopleNames()).get(asker.principalId) ?? asker.principalId,
+      })),
       ...(asker === undefined ? {} : { refuses: (action) => askerRefusal(this.env, asker, id, action) }),
     });
     await this.scheduleAlarm('space-api', api.nextTimerAt());

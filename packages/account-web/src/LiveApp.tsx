@@ -37,9 +37,10 @@ import { RecentSessionsProvider, sessionKey, useRecentSessions } from './recent-
 import { ProjectSettingsPage } from './settings/project.js';
 import { ProjectContactsPage } from './settings/mail-contacts.js';
 import { MailSurface } from './inspector/MailSurface.js';
+import { DataSurface } from './inspector/DataSurface.js';
 import { AccountSidebarContext, AppSidebar, PhasePermissionContext, sidebarWorkspaceSummary, type AppSidebarProps, type PhasePermissionRefusal, type SidebarProject } from './AppSidebar.js';
 import { CommandKModal } from './CommandKModal.js';
-import { HandleProvider, useHandle } from './handle.js';
+import { HandleProvider, useHandle, useHandleHolders } from './handle.js';
 import { ChatterVolumesProvider } from './chatter/ChatterVolume.js';
 import type { StackRestack } from '@gitspace/protocol-workspace';
 import { accountHandleFromUrl, browserInvitationStatus, canConnectBrowser, cancelBrowserInvitation, createBrowserInvitation, enrollmentTokenForLocation, joinTokenFromLocation, prepareBrowserInvitation, recoverAccountBrowser } from './browser-enrollment.js';
@@ -77,7 +78,7 @@ import { liveNotices, useLiveChanges } from './live-notices.js';
 import { PeoplePage, PersonPage, type PersonProjectRole, type PlaceName } from './PeoplePage.js';
 import { RevokeCredentialDialog, type RevokeTarget } from './settings/team-flows.js';
 import { refusalOf } from './settings/team-kit.js';
-import { accountLiveKey } from '@gitspace/protocol/live-notice';
+import { accountLiveKey, workspaceLiveKey } from '@gitspace/protocol/live-notice';
 import { ProjectGraphsContext, useProjectGraphs } from './sidebar/project-graph.js';
 import { BoardBesideContext } from './board/beside.js';
 import { closeBeside, foldBoard } from './board/location.js';
@@ -190,6 +191,12 @@ export function LiveInspector({
   const [repositoryFailure, setRepositoryFailure] = useState<InspectorProps['repositoryFailure']>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [mailCount, setMailCount] = useState(0);
+  // The values the workspace keeps; who holds it, or anybody of its project while nobody does, may put one back.
+  const data = useResultQuery(rpcClient.workspace.data.list, { workspaceId: spaceId });
+  useEventRefresh(useLiveChanges(workspaceLiveKey(spaceId, 'data', projectId)), () => data.refetch());
+  const dataValue = useRetainedQueryValue(data, readKey);
+  const handle = useHandle(), holders = useHandleHolders(spaceId);
+  const drives = handle !== null && !scope?.closedAt && (holders.length === 0 || holders.includes(handle.principalId));
   const mailViewer = useViewer();
   const mailDirectory = useAccountDirectorySnapshot().value;
   const mailProjectRole = mailDirectory?.projects.find((candidate) => candidate.id === projectId)?.viewerRole;
@@ -422,6 +429,11 @@ export function LiveInspector({
     runtimeServices={<ScrollArea className="min-h-0 flex-1" viewportClassName="h-full"><RuntimeServices snapshot={runtimeContext.snapshot} machines={(serviceMachineValues ?? []).map(machine => ({ id: machine.id, label: machine.label }))} /><SpaceApiPanel projectId={projectId} spaceId={spaceId} /></ScrollArea>}
     mail={<MailSurface projectId={projectId} workspaceId={spaceId} canEditContacts={canEditMailContacts} onOpenProjectContacts={() => navigateProductUrl(projectSettingsUrl(projectId, 'contacts'))} onCountChange={setMailCount} />}
     mailCount={mailCount}
+    data={dataValue?.values.length ? <DataSurface data={dataValue} onPutBack={drives ? async (name, revision) => {
+      const result = await rpcClient.workspace.data.putBack({ workspaceId: spaceId, name, revision });
+      if (result.status === 'error') throw result.error;
+      await data.refetch();
+    } : undefined} /> : undefined}
     issues={{ issues: workspaceIssues.issues, error: workspaceIssues.error, onAct: workspaceIssues.act, onFile: workspaceIssues.file }}
     subagents={runtimeInspector.subagents}
     onStopSubagent={async conversationId => {

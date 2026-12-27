@@ -65,6 +65,7 @@ import {
   SpaceApiOidcTokenGrantCodec,
   SpaceApiViewCodec,
 } from './codemode-unit.js';
+import { WorkspaceDataViewCodec } from './workspace-data.js';
 import { CHATTER_KINDS, CHATTER_LEVELS, ChatterDigestCodec, ChatterFileActionCodec, ChatterHearingsCodec, ChatterPageCodec, ChatterPostCodec, ChatterProjectMuteLineCodec, ChatterTopicActionCodec, ChatterTopicCodec, ChatterTopicLineCodec, ChatterVolumeLineCodec, ChatterVolumesCodec, chatterErrors } from './chatter-contract.js';
 import {
   AppendJournalEntryInputCodec,
@@ -3632,6 +3633,22 @@ export const takeBackWorkspaceNoteContract = gitspaceRpc
   .output(WorkspaceNoteCodec)
   .errors(noteErrors)
   .mutation();
+/** The values a workspace keeps, with who wrote them and when, what each was before, and the newest writes. Membership
+ * in its project. */
+export const listWorkspaceDataContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string }))
+  .output(WorkspaceDataViewCodec)
+  .errors(noteErrors)
+  .query();
+/** Puts back what a value was before it last changed, by somebody who drives the workspace. Refused when it changed
+ * since `revision`, the one they saw. */
+export const putBackWorkspaceDataContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string, name: wire.string, revision: wire.integer({ min: 1 }) }))
+  .output(WorkspaceDataViewCodec)
+  .errors(noteErrors)
+  .mutation();
 /** What somebody says of a version they looked at: it may go as it is, or something has to change first. */
 export const ReviewDecisionCodec = wire.enum(['lgtm', 'changes']);
 export type ReviewDecision = InputOf<typeof ReviewDecisionCodec>;
@@ -5359,6 +5376,7 @@ export const gitspaceContract = gitspaceRpc.contract({
       list: listWorkspaceNotesContract, add: addWorkspaceNoteContract, edit: editWorkspaceNoteContract, delete: deleteWorkspaceNoteContract,
       reply: replyWorkspaceNoteContract, dismiss: dismissWorkspaceNoteContract, include: includeWorkspaceNoteContract, takeBack: takeBackWorkspaceNoteContract,
     },
+    data: { list: listWorkspaceDataContract, putBack: putBackWorkspaceDataContract },
     review: { list: listWorkspaceReviewsContract, get: getWorkspaceReviewContract, since: sinceWorkspaceReviewContract, owners: ownersWorkspaceReviewContract, ask: askWorkspaceReviewContract, mark: markWorkspaceReviewContract },
   },
   terminals: {

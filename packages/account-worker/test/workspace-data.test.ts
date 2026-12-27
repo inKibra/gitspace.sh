@@ -1,0 +1,170 @@
+// The values a workspace keeps: who wrote them, two writers at once, and what an automation, a route of the Space API and
+// the agent may do with them.
+import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AutomationDraftInput } from '@gitspace/protocol/automations-contract';
+import { CodemodeAllowSchema } from '@gitspace/protocol/codemode-unit';
+import { WorkspaceDataViewSchema, WORKSPACE_DATA_VALUES_MAX, WORKSPACE_DATA_WRITES_KEPT, type WorkspaceDataWriter } from '@gitspace/protocol/workspace-data';
+import { executeCodemodeUnit } from '../src/codemode-host.js';
+import { automationValue } from '../src/project-automations.js';
+import { dataForAgent, WorkspaceDataStore } from '../src/workspace-data.js';
+
+const MINUTE = 60_000, DAY = 24 * 60 * MINUTE;
+/** A UTC midnight days ahead: the alarms these tests set never come due on the real clock. */
+const midnight = Math.ceil(Date.now() / DAY) * DAY + 3 * DAY;
+const maya = { principalId: 'p-maya', name: 'Maya' };
+const checks: WorkspaceDataWriter = { kind: 'automation', automationId: 'a-1', name: 'Oven checks' };
+const byMaya: WorkspaceDataWriter = { kind: 'person', ...maya };
+
+/** Runs `use` on the store of a workspace of its own. */
+const store = <T>(use: (data: WorkspaceDataStore) => T | Promise<T>): Promise<T> =>
+  runInDurableObject(env.SPACE_AUTHORITY.getByName(`data:${crypto.randomUUID()}`), (_instance, ctx) => use(new WorkspaceDataStore(ctx.storage)));
+
+/** A project with a workspace, Ovens, as the account knows it. */
+async function bakery() {
+  const projectId = `project-${crypto.randomUUID()}`, workspaceId = `space-${crypto.randomUUID()}`;
+  const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`);
+  const created = await authority.bootstrap({ id: projectId, name: `Riverbend ${projectId}`, repositoryReference: null, baseBranch: 'main', createdBy: 'human' });
+  await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).put(await authority.setProjectLifecycle(created.revision, 'active'));
+  for (const [id, kind] of [[projectId, 'base'], [workspaceId, 'worktree']] as const) {
+    await authority.putWorkspace({ id, projectId, kind, name: kind === 'base' ? 'Project' : 'Ovens', branch: kind === 'base' ? 'main' : 'ovens', phase: kind === 'base' ? null : 'code', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
+    await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).putWorkspaceLocation(id, projectId);
+  }
+  const space = env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${workspaceId}`), id = { projectId, workspaceId };
+  const view = async () => WorkspaceDataViewSchema.parse(JSON.parse(await space.workspaceData(id)));
+  return { projectId, workspaceId, id, authority, space, view, automations: env.PROJECT_AUTOMATIONS.getByName(`${env.ACCOUNT_ID}:${projectId}`) };
+}
+
+describe('the store', () => {
+  it('keeps who wrote a value and when, when it last changed, and what it was before', () => store((data) => {
+    data.write([{ name: 'ovens', value: { four: 229 }, revision: 0 }], checks, 1_000);
+    data.write([{ name: 'ovens', value: { four: 164 }, revision: 1 }], checks, 2_000);
+    data.write([{ name: 'ovens', value: { four: 164 }, revision: 2 }], byMaya, 3_000);
+    expect(data.view()).toMatchObject({
+      values: [{ name: 'ovens', value: { four: 164 }, revision: 3, writtenAt: 3_000, writtenBy: byMaya, changedAt: 2_000, changedBy: checks, before: { value: { four: 229 }, at: 1_000, by: checks } }],
+      writes: [{ at: 3_000, did: 'same' }, { at: 2_000, did: 'changed' }, { at: 1_000, did: 'changed' }],
+    });
+    data.putBack('ovens', 3, byMaya);
+    expect(data.view().values).toMatchObject([{ value: { four: 229 }, changedBy: byMaya, before: { value: { four: 164 } } }]);
+    expect(() => data.putBack('ovens', 3, byMaya)).toThrow('ovens changed since you opened it');
+    data.write([{ name: 'ovens', value: null, revision: null }], checks);
+    expect(data.view()).toMatchObject({ values: [], bytes: 0 });
+    expect(data.view().writes[0]).toMatchObject({ did: 'removed' });
+  }));
+
+  it('writes nothing over what somebody wrote meanwhile, and several values together or not at all', () => store((data) => {
+    data.write([{ name: 'ovens', value: 1, revision: 0 }, { name: 'tonight', value: 5, revision: 0 }], checks);
+    data.write([{ name: 'tonight', value: 6, revision: 1 }], byMaya);
+    expect(data.write([{ name: 'ovens', value: 2, revision: 1 }, { name: 'tonight', value: 7, revision: 1 }], checks)).toEqual({
+      status: 'moved', now: { ovens: { value: 1, revision: 1 }, tonight: { value: 6, revision: 2 } },
+    });
+    expect(data.read(['ovens', 'tonight', 'none'])).toEqual({ ovens: { value: 1, revision: 1 }, tonight: { value: 6, revision: 2 }, none: { value: null, revision: 0 } });
+  }));
+
+  it('refuses what is too large or one too many, and remembers the newest writes', () => store((data) => {
+    expect(() => data.write([{ name: 'ovens', value: 'x'.repeat(65 * 1024), revision: 0 }], checks)).toThrow('ovens would take 66 KiB: a value takes 64 KiB at most');
+    for (let n = 0; n < WORKSPACE_DATA_VALUES_MAX; n++) data.write([{ name: `v${n}`, value: n, revision: 0 }], checks);
+    expect(() => data.write([{ name: 'more', value: 1, revision: 0 }], checks)).toThrow('holds 100 values at most');
+    expect(data.view().values).toHaveLength(WORKSPACE_DATA_VALUES_MAX);
+    expect(data.view().writes).toHaveLength(WORKSPACE_DATA_WRITES_KEPT);
+    expect(() => { for (let n = 0; n < 17; n++) data.write([{ name: `v${n}`, value: 'x'.repeat(63 * 1024), revision: null }], checks); }).toThrow('take 1024 KiB together at most');
+  }));
+
+  it('tells an agent which values there are without them, and gives those it asks for', () => store((data) => {
+    data.write([{ name: 'ovens', value: { four: 164 }, revision: 0 }], { kind: 'agent', name: null, person: 'Maya' }, 0);
+    const listed = dataForAgent(data.view(), null);
+    expect(listed).toMatchObject({ values: [{ name: 'ovens', revision: 1, bytes: 12, writtenAt: '1970-01-01T00:00:00.000Z', writtenBy: 'Agent, for Maya' }], writes: [{ name: 'ovens', did: 'changed' }] });
+    expect(JSON.stringify(listed)).not.toContain('164');
+    expect(dataForAgent(data.view(), ['ovens', 'vans'])).toMatchObject({ values: [{ name: 'ovens', value: { four: 164 }, before: null }], missing: ['vans'] });
+  }));
+});
+
+describe('a script', () => {
+  /** Runs `code` on a store of its own, writing as the oven checks; `meanwhile` happens before its first write. */
+  const run = (code: string, options: { dryRun?: boolean; meanwhile?: (data: WorkspaceDataStore) => void; fetched?: () => void } = {}) => store(async (data) => {
+    let { meanwhile } = options;
+    data.write([{ name: 'ovens', value: { one: 230 }, revision: 0 }, { name: 'secretly', value: 1, revision: 0 }], byMaya);
+    const result = await executeCodemodeUnit({
+      loader: env.CODEMODE_LOADER, entry: 'onEvent', input: {}, state: undefined, meta: { projectId: 'p', unitId: 'u', channel: 'default', ...(options.dryRun ? { dryRun: true } : {}) },
+      manifest: { code, allow: CodemodeAllowSchema.parse({ models: 'none', webFetch: true, data: { read: ['tonight'], write: ['ovens'] } }), maxModelCalls: 1, timeoutMs: 10_000 },
+      services: {
+        webFetch: async () => { options.fetched?.(); return { degrees: 164 }; },
+        data: {
+          read: async (names) => data.read(names),
+          write: async (changes) => { meanwhile?.(data); meanwhile = undefined; return data.write(changes, checks); },
+        },
+      },
+    });
+    return { result, ovens: data.read(['ovens']).ovens?.value };
+  });
+  const CHECK = `export async function onEvent(event, state, ctx) {
+    const { degrees } = await ctx.webFetch({ url: 'https://ovens.example/4' });
+    let asked = 0;
+    await ctx.data.update('ovens', (ovens) => { asked += 1; return { ...ovens, four: degrees }; });
+    return { asked };
+  }`;
+
+  it('loses nobody’s change: its function gets what is there now, and what it fetched is not fetched again', async () => {
+    const fetched = vi.fn();
+    const { result, ovens } = await run(CHECK, { fetched, meanwhile: (data) => data.write([{ name: 'ovens', value: { one: 230, two: 229 }, revision: null }], byMaya) });
+    expect(result).toMatchObject({ ok: true, value: { asked: 2 } });
+    expect(ovens).toEqual({ one: 230, two: 229, four: 164 });
+    expect(fetched).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads and writes only the values it was granted, and in a trial run reads back what it would have written', async () => {
+    expect((await run('export async function onEvent(e, s, ctx) { return { it: await ctx.data.get("secretly") }; }')).result).toMatchObject({ ok: false, error: 'secretly is not in allow.data.read' });
+    expect((await run('export async function onEvent(e, s, ctx) { await ctx.data.set("tonight", 7); }')).result).toMatchObject({ ok: false, error: 'tonight is not in allow.data.write' });
+    // Changing what it was given, and returning nothing, is a change too.
+    const tried = await run('export async function onEvent(e, s, ctx) { await ctx.data.update("ovens", (ovens) => { ovens.four = 1; }); return { it: await ctx.data.get("ovens") }; }', { dryRun: true });
+    expect(tried).toMatchObject({ result: { ok: true, value: { it: { one: 230, four: 1 } } }, ovens: { one: 230 } });
+  });
+});
+
+describe('an automation and a route', () => {
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(midnight); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  const draft = (workspaceId: string | undefined): AutomationDraftInput => ({
+    name: 'Oven checks', trigger: { kind: 'schedule', cron: '*/5 * * * *' }, conditions: [], enabled: true,
+    action: { kind: 'codemode', allow: CodemodeAllowSchema.parse({ models: 'none', data: { ...(workspaceId === undefined ? {} : { workspaceId }), write: ['ovens'] } }), code: `export async function onEvent(event, state, ctx) {
+      const { checks } = await ctx.data.update('ovens', (now) => ({ checks: (now?.checks ?? 0) + 1 }));
+      return { summary: checks + ' checks' };
+    }` },
+  });
+
+  it('writes the one workspace it names, on its schedule, and stops while that is archived', async () => {
+    const { projectId, workspaceId, id, authority, space, view, automations } = await bakery(), other = await bakery();
+    for (const wrong of [undefined, other.workspaceId]) expect(await automations.create({ projectId, draft: draft(wrong), by: maya })).toMatchObject({ status: 'error', failure: { kind: 'invalid', field: 'action.allow' } });
+    const created = automationValue(await automations.create({ projectId, draft: draft(workspaceId), by: maya }));
+    const pass = async (minutes: number) => {
+      vi.setSystemTime(midnight + minutes * MINUTE);
+      await runDurableObjectAlarm(automations);
+      return automationValue(await automations.runs({ projectId, limit: 1 }))[0];
+    };
+    await pass(5);
+    expect(await pass(10)).toMatchObject({ state: 'finished', outcome: 'Checked: 2 checks' });
+    expect(await view()).toMatchObject({ values: [{ name: 'ovens', value: { checks: 2 }, writtenAt: midnight + 10 * MINUTE, writtenBy: { kind: 'automation', automationId: created.id, name: 'Oven checks' }, before: { value: { checks: 1 } } }] });
+    // Nobody of another project reaches it, whatever they say it belongs to.
+    await expect(space.workspaceDataRead({ projectId: other.projectId, workspaceId }, ['ovens'])).rejects.toThrow('does not belong');
+    await space.workspaceDataWrite(id, JSON.stringify([{ name: 'ovens', value: { checks: 9 }, revision: null }]), byMaya);
+    await authority.commitWorkspaceLifecycle(workspaceId, 'archived');
+    expect(await pass(15)).toMatchObject({ state: 'skipped', outcome: 'Skipped: Ovens is archived' });
+    expect((await view()).values).toMatchObject([{ value: { checks: 9 } }]);
+  });
+
+  it('lets a route write its own workspace’s values in the name of who called, and a trial run none', async () => {
+    const { id, space, view } = await bakery();
+    const api = { description: 'Scores', routes: ['/score'], allow: { models: 'none' as const, data: { write: ['scores'] } }, code: `export async function onRequest({ body }, state, ctx) {
+      return { response: await ctx.data.update('scores', (now) => ({ ...now, [body.loaf]: body.score })) };
+    }` };
+    await expect(space.spaceApiSaveDirect(id, { approvedBy: 'maya', draft: { ...api, allow: { ...api.allow, data: { ...api.allow.data, workspaceId: 'other' } } } })).rejects.toThrow('Leave allow.data.workspaceId out');
+    const request = { route: '/score', method: 'POST', body: { loaf: 'rye', score: 5 } };
+    expect(JSON.parse(await space.spaceApiTest(id, JSON.stringify({ draft: api, request })))).toMatchObject({ ok: true, response: { rye: 5 } });
+    expect((await view()).values).toEqual([]);
+    await space.spaceApiSaveDirect(id, { approvedBy: 'maya', draft: api });
+    const caller = { kind: 'oidc', jti: 'j', sub: `workspace:${id.workspaceId}:service:till`, iss: 'i', aud: 'a', ...id, scopes: [], exp: 1 };
+    expect(JSON.parse(await space.spaceApiInvoke(id, JSON.stringify({ ...request, caller })))).toMatchObject({ status: 200, body: { rye: 5 } });
+    expect((await view()).values).toMatchObject([{ name: 'scores', value: { rye: 5 }, writtenBy: { kind: 'route', route: '/score', by: 'service:till' } }]);
+  });
+});

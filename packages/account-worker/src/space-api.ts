@@ -171,6 +171,7 @@ function validateSpaceApiDraft(raw: SpaceApiDraftInput): SpaceApiDraft {
     throw new Error(analysis.violations.map(v => v.message).join(' '));
   }
   if (draft.allow.board === 'read') throw new Error('allow.board is an automation\'s: a Space API answers whoever may call it, and the board is not theirs');
+  if (draft.allow.data?.workspaceId !== undefined) throw new Error('Leave allow.data.workspaceId out: a Space API uses its own workspace\'s values');
   return draft;
 }
 
@@ -787,8 +788,9 @@ export class SpaceApiController {
     this.store.recordHumanInteraction(SPACE_API_UNIT_ID, channel);
   }
 
-  /** Fires any due timers armed by `onRequest` / `onTimer` on this workspace's Space API. */
-  async fireDueTimers(services: CodemodeHostServices, now = Date.now()): Promise<CodemodeStepReceipt[]> {
+  /** Fires any due timers armed by `onRequest` / `onTimer` on this workspace's Space API. `servicesOf`: what the run of the
+   * timer with that key may use. */
+  async fireDueTimers(servicesOf: (key: string) => CodemodeHostServices, now = Date.now()): Promise<CodemodeStepReceipt[]> {
     const current = this.view();
     if (!current.enabled || !current.active) return [];
     const due = this.store.dueTimers(now, SPACE_API_UNIT_ID);
@@ -810,7 +812,7 @@ export class SpaceApiController {
           unitId: SPACE_API_UNIT_ID,
           channel: timer.channel,
         },
-        services,
+        services: servicesOf(timer.key),
       });
       const finishedAt = Date.now();
       const parsed = run.ok ? CodemodeApiStepResultSchema.safeParse(run.value ?? {}) : null;

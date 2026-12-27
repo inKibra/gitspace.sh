@@ -272,7 +272,7 @@ test('SpaceApiController enforces versionHash approval, bearer tokens, multi-ten
     // 5. Due timer fires onTimer and updates riverbend state + records receipt
     const nextAt = api.nextTimerAt();
     expect(nextAt).not.toBeNull();
-    const timerReceipts = await api.fireDueTimers(services, nextAt! + 1);
+    const timerReceipts = await api.fireDueTimers(() => services, nextAt! + 1);
     expect(timerReceipts).toHaveLength(1);
     // 6. jti revocation and key rotation immediately invalidate existing OIDC tokens
     api.revokeOidcJti(grant.jti, grant.expiresAt);
@@ -301,7 +301,7 @@ test('a Space API timer whose run fails is tried again, later each time, and goe
     /** Runs the next timer when it is due: what came of it, and how long until the one after. */
     const next = async (): Promise<[string | undefined, number]> => {
       const at = api.nextTimerAt() ?? 0;
-      const [receipt] = await api.fireDueTimers({}, at);
+      const [receipt] = await api.fireDueTimers(() => ({}), at);
       return [receipt?.outcome, (api.nextTimerAt() ?? 0) - at];
     };
     const [failed, twice] = await next();

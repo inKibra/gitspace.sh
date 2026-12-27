@@ -198,6 +198,8 @@ const TARGETED: Readonly<Record<string, (input: unknown) => ScopedTargets | null
   'workspace.notes.dismiss': workspaceTarget,
   'workspace.notes.include': workspaceTarget,
   'workspace.notes.takeBack': workspaceTarget,
+  'workspace.data.list': workspaceTarget,
+  'workspace.data.putBack': workspaceTarget,
   // A workspace's review: reading it, asking for one as a holder, and saying what one thinks, which a bot may not
   // (`account-review-rpc.ts`).
   'workspace.review.get': workspaceTarget,

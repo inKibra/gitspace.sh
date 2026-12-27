@@ -30,7 +30,7 @@ import type { ViewFrame } from '../viewer/room.js';
 import type { PageWidth } from '../viewer/ViewerFrame.js';
 import type { RequestVersions } from '../viewer/WhatChanged.js';
 import { IssuesView, openIssueCount, type IssuesViewProps } from './IssuesView.js';
-import { type InspectorArtifactContent, type ArtifactReference, InspectorLayout, RuntimeAvailability, openWorkspaceFirst, ic, artifactId, Padded } from './inspector-shared.js';
+import { type InspectorArtifactContent, type ArtifactReference, InspectorLayout, RuntimeAvailability, openWorkspaceFirst, ic, artifactId, Padded, Placeholder } from './inspector-shared.js';
 import { GoalSurface, WorkflowDocument, RubricDocument } from './GoalSurface.js';
 import type { GoalAutomations } from '../goal/useWorkspaceAutomations.js';
 import type { SessionControlView } from '@gitspace/protocol-runtime/session-controls';
@@ -49,7 +49,7 @@ const RepositoryPane = lazy(async () => ({ default: (await import('./DocumentPan
 const DrivePane = lazy(async () => ({ default: (await import('./DocumentPane.js')).DrivePane }));
 const ResourcePane = lazy(async () => ({ default: (await import('./DocumentPane.js')).ResourcePane }));
 
-export type InspectorPermanentView = 'overview' | 'environment' | 'browser' | 'goal' | 'agents' | 'subagents' | 'files' | 'artifacts' | 'services' | 'mail' | 'issues' | 'usage' | 'guide' | 'journal';
+export type InspectorPermanentView = 'overview' | 'environment' | 'browser' | 'goal' | 'agents' | 'subagents' | 'files' | 'artifacts' | 'data' | 'services' | 'mail' | 'issues' | 'usage' | 'guide' | 'journal';
 export interface InspectorUsageState {
   sessionId: string | null;
   report: SessionUsageReport | null;
@@ -97,6 +97,8 @@ export interface InspectorProps {
   /** Optional Workspace Mail surface and badge count. */
   mail?: ReactNode;
   mailCount?: number;
+  /** The values this workspace keeps; absent while it has none, and so is the tab. */
+  data?: ReactNode;
   /** Optional synced commit/note transcript viewer shown inside the Journal tab (keeping the Inspector tab bar mounted). */
   journalTranscript?: ReactNode;
   onOpenJournalTranscript?(transcriptId: string): void;
@@ -170,6 +172,7 @@ const permanentTabs: ReadonlyArray<{ id: InspectorPermanentView; label: string }
   { id: 'overview', label: 'Relations' },
   { id: 'files', label: 'Files' },
   { id: 'artifacts', label: 'Drive' },
+  { id: 'data', label: 'Data' },
   { id: 'browser', label: 'Browser' },
   { id: 'services', label: 'Services' },
   { id: 'mail', label: 'Mail' },
@@ -470,7 +473,7 @@ export function Inspector(props: InspectorProps) {
     void loadArtifact(reference);
   }, [props.driveFocus?.serial, artifacts]);
   const chooseMode = (mode: RepositoryMode): void => { if (activeDocument?.kind !== 'file') return; setFileModes((current) => ({ ...current, [activeDocument.id]: mode })); requestFile(activeDocument.target, mode); };
-  const visibleTabs = useMemo(() => permanentTabs.filter((tab) => tab.id !== 'mail' || props.mail !== undefined), [props.mail]);
+  const visibleTabs = useMemo(() => permanentTabs.filter((tab) => (tab.id !== 'mail' || props.mail !== undefined) && (tab.id !== 'data' || props.data !== undefined)), [props.mail, props.data]);
   const counts: Partial<Record<InspectorPermanentView, number>> = { browser: props.browserCount || undefined, subagents: props.subagents.length, files: props.repositoryEntries.filter((entry) => entry.kind === 'file' && entry.status !== 'clean').length, artifacts: artifacts.length, services: props.runtimeServices === undefined ? props.services.length : undefined, mail: props.mailCount || undefined, issues: props.issues ? openIssueCount(props.issues.issues) : undefined };
   for (const tab of permanentTabs) if (props.sectionErrors?.[tab.id] && !props.sectionErrors[tab.id]!.retained) delete counts[tab.id];
   useToasts(props.loading || props.error ? [] : permanentTabs.map((tab): Toast | null => {
@@ -611,6 +614,7 @@ export function Inspector(props: InspectorProps) {
       /> : <Padded><EmptyState icon={ic(Archive, 22)} title="Drive unavailable" description="This view has no drive to show." /></Padded>);
       case 'services': return fileWorkbench('services', props.runtimeServices ?? <ServicesSurface services={props.services} onOpenTerminal={(name) => props.onOpenServiceTerminal?.(name)} onStart={props.onStartService} onStop={props.onStopService} />);
       case 'mail': return props.mail ?? null;
+      case 'data': return props.data ?? <Placeholder>No values are left.</Placeholder>;
       case 'issues': return props.issues ? <IssuesView {...props.issues} /> : <Padded><EmptyState icon={ic(AlertCircle, 22)} title="Issues unavailable" description="This view has no workspace issues to show." /></Padded>;
       case 'usage': return <UsageView sessionId={props.usage.sessionId} report={props.usage.report} status={props.usage.status} error={props.usage.error} onLoad={props.usage.load} onRefresh={props.usage.refresh} providerUsage={props.usage.providerUsage} />;
       case 'guide': return <>{props.scope?.kind === 'workspace' && !props.scope.closedAt ? <AskForReviewLine projectId={props.scope.projectId} workspaceId={props.scope.id} phase={props.scope.phase} /> : null}<ChangeGuideSurface

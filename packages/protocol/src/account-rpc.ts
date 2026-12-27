@@ -449,6 +449,8 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'workspace.notes.dismiss': 'cloud',
   'workspace.notes.include': 'cloud',
   'workspace.notes.takeBack': 'cloud',
+  'workspace.data.list': 'cloud',
+  'workspace.data.putBack': 'cloud',
   'workspace.review.list': 'cloud',
   'workspace.review.get': 'cloud',
   'workspace.review.since': 'cloud',

@@ -910,6 +910,8 @@ export const PROCEDURE_POLICY = {
   'workspace.notes.dismiss': visible,
   'workspace.notes.include': visible,
   'workspace.notes.takeBack': visible,
+  'workspace.data.list': visible,
+  'workspace.data.putBack': drive,
   // Only holders ask (`drive`), and whoever sees the workspace may say what they think of it: whether it counts doesn't
   // come from their role. A bot may not, which the handler checks. The list holds what the caller has a part in.
   'workspace.review.list': personal,

@@ -26,6 +26,7 @@ vi.mock('./rpc-client.js', () => ({
   homeRpcUrl: '/rpc',
   rpcClient: {
     inspector: { overview: 'overview', artifacts: { list: 'artifacts' }, journal: { list: 'journal' }, traces: { list: 'traces', get: 'trace' }, review: { list: 'threads' }, guide: { markSectionRead } },
+    workspace: { data: { list: 'data' } },
     automations: { list: 'automations', exceptions: { list: 'automation-exceptions' } },
     environment: { get: 'environment' },
     runtime: { snapshot: 'snapshot', session: runtimeSession },

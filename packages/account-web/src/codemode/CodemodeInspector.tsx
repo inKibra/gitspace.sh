@@ -134,6 +134,8 @@ function computeSimpleDiff(before: string, after: string): Array<{ kind: 'same' 
 export interface CodemodeInspectorProps {
   code: string;
   allow: CodemodeAllow;
+  /** The workspace whose values it uses, by name; absent for a workspace's own Space API. */
+  workspace?: string | undefined;
   maxModelCalls: number;
   timeoutMs: number;
   explanation?: CodemodeExplanation | null;
@@ -153,6 +155,7 @@ export interface CodemodeInspectorProps {
 export function CodemodeInspector({
   code,
   allow,
+  workspace,
   maxModelCalls,
   timeoutMs,
   explanation,
@@ -195,6 +198,8 @@ export function CodemodeInspector({
     ...(allow.webSearch ? [{ label: 'webSearch', color: 'blue' as const }] : []),
     ...(allow.webFetch ? [{ label: 'webFetch', color: 'blue' as const }] : []),
     ...(allow.generateImage ? [{ label: 'generateImage', color: 'purple' as const }] : []),
+    ...([['Writes', allow.data?.write], ['Reads', allow.data?.read]] as const).flatMap(([verb, names]) =>
+      names?.length ? [{ label: `${verb} ${names.join(', ')}${workspace === undefined ? '' : ` in ${workspace}`}`, color: verb === 'Writes' ? 'green' as const : 'blue' as const }] : []),
     { label: `max ${maxModelCalls} model calls`, color: 'gray' },
     { label: `timeout ${Math.round(timeoutMs / 1000)}s`, color: 'gray' },
   ];

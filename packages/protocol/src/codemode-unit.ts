@@ -33,6 +33,16 @@ export const CODEMODE_MAX_TIMEOUT_MS = 120_000;
 
 export const CODEMODE_MODES = ['plan', 'code', 'review', 'ship'] as const;
 
+/** The name of a value a workspace keeps (`workspace-data.ts`). */
+export const WorkspaceDataNameSchema = z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/u, 'A value\'s name starts with a letter and has letters, digits, - and _, 64 at most');
+/** Which values of which workspace a script reads and writes. It may read what it writes. */
+export const CodemodeDataGrantSchema = z.object({
+  workspaceId: z.string().min(1).max(160).optional().describe('An automation names the one workspace whose values it uses. A Space API leaves it out: it uses its own workspace\'s.'),
+  read: z.array(WorkspaceDataNameSchema).max(32).default([]).describe('Values it only reads.'),
+  write: z.array(WorkspaceDataNameSchema).max(32).default([]).describe('Values it changes, and may read.'),
+}).strict().refine(({ read, write }) => read.length + write.length > 0, 'Name the values it reads or writes');
+export type CodemodeDataGrant = z.infer<typeof CodemodeDataGrantSchema>;
+
 /** Explicit capability grants reviewed at proposal/approval time and enforced both statically and at runtime. */
 export const CodemodeAllowSchema = z.object({
   models: z.enum(['none', 'judge', 'completion-and-judge']).default('judge')
@@ -52,6 +62,9 @@ export const CodemodeAllowSchema = z.object({
   /** Left out when not granted: `codemodeVersionHash` covers this object, and a grant approved without it keeps its hash. */
   board: z.enum(['none', 'read']).optional()
     .describe('Automations only: ctx.board() reads the project\'s own board rows (projectId, project, workspaceId, name, phase, state, stateText, waitingOn, since). Off unless read.'),
+  /** Left out when not granted, as `board`. */
+  data: CodemodeDataGrantSchema.optional()
+    .describe('ctx.data: the named values a workspace keeps, which its agent, its apps and its Space API see. ctx.data.get(name) reads one, null when there is none. await ctx.data.update(name, now => next) changes one: fetch first, then update, since the function gets the value as it is at that moment and is called again if somebody wrote in between. update([names], ([a, b]) => [nextA, nextB]) changes several together. ctx.data.set(name, value) writes whatever is there. A null value takes it away. A value is JSON up to 64 KiB, and holds no secrets: every member of the project may see it.'),
 }).strict();
 export type CodemodeAllow = z.infer<typeof CodemodeAllowSchema>;
 export type CodemodeAllowInput = z.input<typeof CodemodeAllowSchema>;
@@ -460,6 +473,8 @@ export function analyzeCodemodeScript(code: string, allow: CodemodeAllow): Codem
   checkCtx(/\bctx\s*\.\s*artifacts\s*\.\s*write\b/u, 'ctx.artifacts.write', allow.artifacts === 'read-write', 'allow.artifacts = "read-write"');
   checkCtx(/\bctx\s*\.\s*github\b/u, 'ctx.github', allow.github === 'read', 'allow.github = "read"');
   checkCtx(/\bctx\s*\.\s*board\b/u, 'ctx.board', allow.board === 'read', 'allow.board = "read"');
+  checkCtx(/\bctx\s*\.\s*data\s*\.\s*get\b/u, 'ctx.data.get', allow.data !== undefined, 'the values it reads in allow.data.read');
+  checkCtx(/\bctx\s*\.\s*data\s*\.\s*(?:update|set)\b/u, 'ctx.data.update', (allow.data?.write.length ?? 0) > 0, 'the values it writes in allow.data.write');
 
   return {
     ok: violations.length === 0,

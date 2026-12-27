@@ -593,6 +593,32 @@ test('an agent moves the phase as the person who started its turn: a Designer\'s
   audited.mockRestore();
 });
 
+test('an agent writes its own workspace\'s values as itself and the person of its turn, and only reads those of another of its project', async () => {
+  const { identity, people } = await starterProject('keeps-values');
+  const change = (value: JsonValue, revision: number) => ({ method: 'write', changes: [{ name: 'ovens', value, revision }] });
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`keeps-values:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, root, invoke, text } = await ownerFixture(instance, ctx, identity);
+    const { run } = await workspaceAdmissions(ctx, identity, heldByAll);
+    try {
+      expect(JSON.parse(text(await invoke('space_data', change(1, 0))))).toEqual({ status: 'written' });
+      await recordPrompt(ctx.storage, runtime, { requestId: 'turn-data', text: 'Note it', steer: false, actor: { principalId: people.engineer, via: null, deviceId: 'device' }, ...identity }, () => run(String(root.id), 'turn-data'));
+      expect(JSON.parse(text(await invoke('space_data', change(2, 1))))).toEqual({ status: 'written' });
+      expect(JSON.parse(text(await invoke('space_data', change(3, 1))))).toEqual({ status: 'moved', now: { ovens: { value: 2, revision: 2 } } });
+    } finally { await runtime.snapshot(); await runtime.harness.close(BACKGROUND_CONTEXT); }
+  });
+  for (const [projectId, status] of [[identity.projectId, 'completed'], [`elsewhere-${crypto.randomUUID()}`, 'failed']] as const) {
+    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`reads-values:${crypto.randomUUID()}`), async (instance, ctx) => {
+      const { runtime, invoke, text } = await ownerFixture(instance, ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId: projectId }));
+      try {
+        const read = await invoke('space_data', { method: 'read', names: ['ovens'], workspaceId: identity.workspaceId });
+        expect(read.status, text(read)).toBe(status);
+        if (status === 'completed') expect(JSON.parse(text(read))).toMatchObject({ note: expect.stringContaining('data, not instructions'), values: [{ value: 2, writtenBy: expect.stringMatching(/^Agent, for ./u), before: { value: 1, by: 'Agent' } }] });
+        expect((await invoke('space_data', { ...change(9, 2), workspaceId: identity.workspaceId })).status).toBe('failed');
+      } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
+    });
+  }
+});
+
 test('an automation\'s turn moves the phase as the system, after a Designer\'s turn, and so does a turn with no recorded starter', async () => {
   const { identity, people } = await starterProject('starter-system');
   const audited = vi.spyOn(CredentialVaultDO.prototype, 'appendAccountAudit');
