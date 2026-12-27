@@ -86,9 +86,10 @@ const contents = async (path: string) => ({
   objects: git(path, 'cat-file', '--batch-all-objects', '--batch-check=%(objectname)'),
 });
 
-/** A repository to push from. `held`: what the cloud has at the start, by ref. `linked`: the push goes on from there,
- * with its history; otherwise from the pushed commit alone. */
-interface Kind { commit: string; held?: Record<string, string>; linked?: string; ref?: string }
+/** A repository to push from. `held`: what the cloud has at the start, by ref, each commit alone or, `whole`, with its
+ * history. `linked`: what the cloud last accepted, which the push goes on from with its history; otherwise it starts at
+ * the pushed commit alone. */
+interface Kind { commit: string; held?: Record<string, string>; whole?: boolean; linked?: string; ref?: string }
 const CHECKPOINT = 'refs/gitspace/checkpoints/storefront';
 const kinds: Record<string, (checkout: string) => Promise<Kind>> = {
   'one commit': async checkout => ({ commit: await commit(checkout, 'prices.txt', 'rye 4') }),
@@ -124,10 +125,26 @@ const kinds: Record<string, (checkout: string) => Promise<Kind>> = {
     for (const name of ['a', 'b', 'c']) await writeFile(join(checkout, `${name}.bin`), randomBytes(20_000_000));
     return { commit: await commit(checkout, 'prices.txt', 'rye 4') };
   },
-  'a rewritten branch': async checkout => {
+  'a rewritten branch, when what the cloud last accepted isn’t known': async checkout => {
     const first = await commit(checkout, 'prices.txt', 'rye 4'), replaced = await commit(checkout, 'prices.txt', 'rye 5');
     git(checkout, 'reset', '--quiet', '--hard', first);
     return { commit: await commit(checkout, 'prices.txt', 'rye 6'), held: { [CHECKPOINT]: replaced } };
+  },
+  'an amended branch': async checkout => {
+    await commit(checkout, 'prices.txt', 'rye 4');
+    const replaced = await commit(checkout, 'prices.txt', 'rye 5');
+    git(checkout, 'commit', '--quiet', '--amend', '-m', 'Dearer rye');
+    return { commit: git(checkout, 'rev-parse', 'HEAD'), held: { [CHECKPOINT]: replaced }, whole: true, linked: replaced };
+  },
+  'a branch rebased onto a base that moved, with commits the cloud lacks': async checkout => {
+    await commit(checkout, 'menu.txt', 'rye');
+    git(checkout, 'checkout', '--quiet', '-b', 'prices');
+    const before = await commit(checkout, 'prices.txt', '480');
+    git(checkout, 'checkout', '--quiet', 'main');
+    for (const flour of ['spelt', 'oat', 'corn']) await commit(checkout, 'menu.txt', flour);
+    git(checkout, 'checkout', '--quiet', 'prices');
+    git(checkout, 'rebase', '--quiet', 'main');
+    return { commit: git(checkout, 'rev-parse', 'HEAD'), held: { [CHECKPOINT]: before }, whole: true, linked: before };
   },
   'a submodule': async checkout => {
     await writeFile(join(checkout, '.gitmodules'), '[submodule "recipes"]\n\tpath = recipes\n\turl = https://git.example/recipes.git\n');
@@ -192,12 +209,12 @@ describe('a push says and sends what Git’s own would', () => {
   for (const [name, make] of Object.entries(kinds)) it(name, async () => {
     const checkout = await folder('checkout'), ours = cloud('ours.git'), theirs = cloud('theirs.git');
     git(checkout, 'init', '--quiet', '-b', 'main');
-    const { commit: tip, held = {}, linked, ref = CHECKPOINT } = await make(checkout);
-    // What the cloud holds already: each commit alone, as GitSpace sends a first one, or a whole history.
+    const { commit: tip, held = {}, whole = false, linked, ref = CHECKPOINT } = await make(checkout);
+    // What the cloud holds already: each commit alone, as GitSpace sends a first one, or with its history (`whole`).
     for (const { path } of [ours, theirs]) {
       const seed = await folder('seed');
       git(seed, 'init', '--quiet', '--bare');
-      for (const oid of new Set(Object.values(held))) git(seed, 'fetch', '--quiet', '--depth', '1', '--no-tags', '--update-shallow', `file://${checkout}`, oid);
+      for (const oid of new Set(Object.values(held))) git(seed, 'fetch', '--quiet', ...whole ? [] : ['--depth', '1'], '--no-tags', '--update-shallow', `file://${checkout}`, oid);
       await rm(join(path, 'objects'), { recursive: true });
       await rename(join(seed, 'objects'), join(path, 'objects'));
       await rename(join(seed, 'shallow'), join(path, 'shallow')).catch(() => undefined);
@@ -231,6 +248,61 @@ describe('a push says and sends what Git’s own would', () => {
     expect(git(ours.path, 'rev-parse', ref)).toBe(tip);
     // The workspace's own repository is as it was.
     expect({ status: tried(checkout, ['status', '--porcelain=v2']).output, refs: git(checkout, 'for-each-ref'), shallow: await readFile(join(checkout, '.git/shallow'), 'utf8').catch(() => '') }).toEqual(before);
+  }, 120_000);
+});
+
+describe('a rewritten branch and the base it left', () => {
+  const publish = async (checkout: string, headCommit: string, remoteHead: string | null) => {
+    git(checkout, 'update-ref', CHECKPOINT, headCommit);
+    await remote().publishCheckpoint({ repositoryPath: checkout, binding, checkpointRef: CHECKPOINT, headCommit, remoteHead });
+  };
+  /** A branch of two commits off a base with a history, and that base with a commit more. */
+  const branched = async () => {
+    const checkout = await folder('checkout'), there = cloud('ours.git');
+    redirectArtifacts(there.url, ADDRESS);
+    git(checkout, 'init', '--quiet', '-b', 'main');
+    await commit(checkout, 'menu.txt', 'wheat');
+    const base = await commit(checkout, 'menu.txt', 'rye');
+    git(checkout, 'checkout', '--quiet', '-b', 'prices');
+    await commit(checkout, 'prices.txt', '480');
+    const before = await commit(checkout, 'hours.txt', '9 to 5');
+    git(checkout, 'checkout', '--quiet', 'main');
+    const moved = await commit(checkout, 'menu.txt', 'rye and spelt');
+    git(checkout, 'checkout', '--quiet', 'prices');
+    return { checkout, there, base, before, moved };
+  };
+  const names = (path: string, base: string) => git(path, 'log', '--format=%s', CHECKPOINT, '--not', base).split('\n');
+
+  it('stay linked in the cloud when it is rebased and when it is amended', async () => {
+    const { checkout, there, base, before, moved } = await branched();
+    await publish(checkout, base, null);
+    await publish(checkout, before, base);
+    git(checkout, 'rebase', '--quiet', 'main');
+    const rebased = git(checkout, 'rev-parse', 'HEAD');
+    await publish(checkout, rebased, before);
+    expect(git(there.path, 'merge-base', CHECKPOINT, moved)).toBe(moved);
+    expect(names(there.path, base)).toEqual(['hours.txt', 'prices.txt', 'menu.txt']);
+    git(checkout, 'commit', '--quiet', '--amend', '-m', 'opening hours');
+    await publish(checkout, git(checkout, 'rev-parse', 'HEAD'), rebased);
+    expect(git(there.path, 'merge-base', CHECKPOINT, moved)).toBe(moved);
+    expect(names(there.path, base)).toEqual(['opening hours', 'prices.txt', 'menu.txt']);
+  }, 120_000);
+
+  it('are sent as the new head alone to a cloud that holds the old one without its history, and go on from there', async () => {
+    const { checkout, there, before } = await branched();
+    await publish(checkout, before, null);
+    git(checkout, 'rebase', '--quiet', 'main');
+    const rebased = git(checkout, 'rev-parse', 'HEAD');
+    pushes = [];
+    await publish(checkout, rebased, before);
+    // Git leaves out what the old head's history holds, which this cloud lacks, also when it sends whole objects. The
+    // third push names where the history ends, and none sends the history of the base, which can be a large project's.
+    expect(pushes.map(({ shallow }) => shallow)).toEqual([[], [], [rebased]]);
+    expect(git(there.path, 'rev-parse', CHECKPOINT)).toBe(rebased);
+    const next = await commit(checkout, 'costs.txt', 'flour 1');
+    await publish(checkout, next, rebased);
+    expect(names(there.path, rebased)).toEqual(['costs.txt']);
+    expect(tried(there.path, ['fsck', '--connectivity-only', '--no-dangling'])).toMatchObject({ code: 0 });
   }, 120_000);
 });
 
