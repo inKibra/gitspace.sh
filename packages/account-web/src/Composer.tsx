@@ -469,7 +469,7 @@ export function Composer({ workspace, controls, providers, skills = [], running,
       </li>;
     })}</ul> : null}
     {staging ? <StagedChips staging={staging} disabled={pending || sending || taking} /> : null}
-    {staging?.free ? <p data-take-free="" className="text-caption text-muted-foreground">Nobody holds this. Sending makes it yours.</p> : null}
+    {staging?.free ? <p data-take-free="" className="w-fit rounded-md bg-background px-1.5 py-0.5 text-caption text-muted-foreground">Nobody holds this. Sending makes it yours.</p> : null}
     {controls && automationRuns.length ? <ul aria-label="Automation runs waiting" className="flex flex-col gap-1.5">{automationRuns.map(({ index, message: run }) => <AutomationQueueRow key={run.run ?? `followUp:${index}`} message={run} dismissing={run.run !== null && dismissing === run.run}
       onDeliver={() => runControl(controls.onPromoteQueuedMessage(index))}
       onDismiss={() => { if (run.run === null) runControl(controls.onRemoveQueuedMessage('followUp', index)); else dismissRun(run.run); }}
