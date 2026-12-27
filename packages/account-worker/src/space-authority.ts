@@ -19,7 +19,7 @@ import { readCapture } from './browser-capture.js';
 import { workspaceDrive } from './workspace-drive.js';
 import { refreshCloudEnvironment } from './cloud-environment.js';
 import { askMachineProfileDecisions, lifecycleRetired, machineProfileClaimFacts, projectMachineProfiles, recordRunReadiness } from './machine-profiles.js';
-import { ArtifactsCodeStore, AttachmentStore, artifactsProjectRepository, artifactsWorkspaceRepository, createToolResultStore, isAttachmentOnline, isAttachmentReady, isSupportedBranchName, CloudPublicationUncertain, projectCode, readCurrentCheckpoint, readRuntimeLfsRoots, readSavedTranscriptContent, readSavedTranscriptPage, readSavedTranscriptResponse, readWorkspaceState, reconcileRuntimeLfsSources, repositoryKey, type ProjectAnswerOutcome, type ProjectQuestion, type RuntimeAccepted, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
+import { ArtifactsCodeStore, AttachmentStore, artifactsProjectRepository, artifactsWorkspaceRepository, createToolResultStore, isAttachmentOnline, isAttachmentReady, isSupportedBranchName, CloudPublicationUncertain, projectCode, readCurrentCheckpoint, readRuntimeLfsRoots, readSavedTranscriptContent, readSavedTranscriptPage, readSavedTranscriptResponse, readWorkspaceState, reconcileRuntimeLfsSources, repositoryKey, SaveTimes, type ProjectAnswerOutcome, type ProjectQuestion, type RuntimeAccepted, type SaveClock, type SaveTime, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
 import { settleProjectAnswers } from './project-answers.js';
 import { acrossRelease } from './release-worker.js';
 import { retireWorkspaceMailbox } from './account-mail-rpc.js';
@@ -1766,13 +1766,12 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const input = RuntimeSnapshotCommitInputSchema.parse(raw);
     // The failing step is logged with the error: callers see only its message, often the runtime's bare "internal error".
     let step = 'open runtime';
-    // Diagnostic for idle wakes (2026-10-22): remove once diagnosed.
     const startedAt = Date.now();
-    let openedAt: number | null = null;
-    let verifiedAt: number | null = null;
+    let save: SaveClock | undefined, saved = false;
     try {
       const runtime = await this.getRuntime(input);
-      openedAt = Date.now();
+      const clock = save = runtime.saves.begin('machine', startedAt);
+      clock.mark('openRuntime');
       step = 'verify published commits';
       const code = new ArtifactsCodeStore(this.env.ARTIFACTS);
       // The commits are verified in the repository the commit names (the first when it names none); a name outside the
@@ -1782,13 +1781,15 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       const commits = new Set([input.checkpoint.indexCommit, input.checkpoint.trackedWorktreeCommit, input.checkpoint.worktreeCommit]);
       if (input.checkpoint.headCommit !== null) commits.add(input.checkpoint.headCommit);
       await Promise.all([...commits].map(async commit => {
-        if (!await code.readCommit(repository, commit)) throw new Error('Checkpoint commit was not published');
+        if (!await clock.waiting(() => code.readCommit(repository, commit))) throw new Error('Checkpoint commit was not published');
       }));
-      verifiedAt = Date.now();
+      clock.mark('verify');
       step = 'commit snapshot';
-      const result = await runtime.snapshotCommit(input);
+      const result = await runtime.snapshotCommit(input, clock);
       // Before the machine hears back: its next machine-wide read must not offer it the checkpoint this one replaced.
       await this.publishMachineAssignments();
+      clock.mark('assignments');
+      saved = true;
       return result;
     } catch (error) {
       console.error(JSON.stringify({
@@ -1796,15 +1797,11 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
         error: error instanceof Error ? error.message : String(error), stack: error instanceof Error ? error.stack ?? null : null,
       }));
       throw error;
-    } finally {
-      // Diagnostic for idle wakes (2026-10-22): remove once diagnosed.
-      const endedAt = Date.now();
-      if (endedAt - startedAt >= 10_000) console.warn(JSON.stringify({
-        event: 'snapshot_commit_slow', workspaceId: input.workspaceId, attachmentId: input.attachmentId, step, durationMs: endedAt - startedAt,
-        openMs: (openedAt ?? endedAt) - startedAt, verifyMs: openedAt === null ? null : (verifiedAt ?? endedAt) - openedAt, commitMs: verifiedAt === null ? null : endedAt - verifiedAt,
-      }));
-    }
+    } finally { save?.end(saved); }
   }
+
+  /** The times of this workspace's last saves, newest first, read without starting its runtime. */
+  runtimeSaveTimes(): SaveTime[] { return new SaveTimes({ sql: this.ctx.storage.sql, others: () => [] }).list(); }
 
   private async attachmentController(raw: unknown) {
     const runtime = await this.getRuntime(raw);

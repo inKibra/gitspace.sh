@@ -339,6 +339,24 @@ describe('machine-wide assignments', () => {
     expect(assignments.map(item => [item.checkpoint?.worktreeCommit, item.source?.commit, item.source?.ref])).toEqual([[next.worktreeCommit, next.worktreeCommit, next.checkpointRef]]);
   });
 
+  it('time a machine\'s save from its arrival to its answer, a refused one too, and tell the team how long saves take', async () => {
+    const workspaceId = 'timed-a', attachment = await cachedWorkspace(workspaceId);
+    const next = RuntimeGitCheckpointSchema.parse({ ...checkpoint, checkpointRef: 'refs/gitspace/spaces/presence/native/3', headCommit: '4'.repeat(40), indexCommit: '4'.repeat(40), trackedWorktreeCommit: '4'.repeat(40), worktreeCommit: '4'.repeat(40) });
+    vi.spyOn(ArtifactsCodeStore.prototype, 'mergeSnapshot').mockResolvedValue(Result.ok(next));
+    const input = { projectId, workspaceId, attachmentId: attachment.attachmentId, generation: attachment.generation, checkpoint: next, previousWorktreeCommit: checkpoint.worktreeCommit };
+    await space(workspaceId).runtimeSnapshotCommit(input);
+    await runInDurableObject(space(workspaceId), async (instance: SpaceAuthorityDO) => {
+      await expect(instance.runtimeSnapshotCommit({ ...input, generation: attachment.generation + 1 })).rejects.toThrow('authorized cache');
+    });
+    const [refused, saved] = await space(workspaceId).runtimeSaveTimes();
+    expect(refused).toMatchObject({ by: 'machine', ok: false });
+    expect(saved).toMatchObject({ by: 'machine', ok: true });
+    expect(saved?.steps.map(step => step.step)).toEqual(['openRuntime', 'verify', 'queue', 'pendingSync', 'commitSync', 'retention', 'publish', 'assignments']);
+    expect(saved?.steps.reduce((sum, step) => sum + step.ms, 0)).toBeLessThanOrEqual(saved?.totalMs ?? 0);
+    // The report is background work of the save.
+    await eventually(async () => (await env.ACCOUNT_STATE.getByName('account').listSaveSpeeds()).some(speed => speed.workspaceId === workspaceId && speed.projectId === projectId && !speed.slow));
+  });
+
   it('stop listing an attachment the workspace\'s agent detached with the machines tool', async () => {
     const kept = await cachedWorkspace('kept-a');
     const detached = await cachedWorkspace('tool-detached-b');

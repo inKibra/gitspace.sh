@@ -613,6 +613,8 @@ export const PROCEDURE_AUDIT = {
   'workspace.handle.decide': rpc('handle'),
   'workspace.handle.takeOver': rpc('handle'),
   'workspace.handle.assign': rpc('handle'),
+  'workspace.saves.list': null,
+  'workspace.saves.read': null,
   'workspace.notes.list': null,
   'workspace.notes.add': unrecorded('A note names its writer; the log keeps deletions of someone else’s and dismissals (Q-A4)'),
   'workspace.notes.edit': unrecorded('The writer’s own open note, which names them'),

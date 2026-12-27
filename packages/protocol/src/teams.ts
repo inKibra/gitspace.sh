@@ -896,6 +896,9 @@ export const PROCEDURE_POLICY = {
   'workspace.handle.decide': visible,
   'workspace.handle.takeOver': { project: 'workspace.takeover' },
   'workspace.handle.assign': { project: 'workspace.assign' },
+  // The list holds only the workspaces the caller sees, which the handler narrows it to.
+  'workspace.saves.list': view,
+  'workspace.saves.read': visible,
   'workspace.notes.list': visible,
   // Writing a note and replying under one are the comment right (Q-H14); a holder writes no note, which the handler
   // checks. Editing and deleting one's own, dismissing, including and taking back (a holder's) and deleting another's (a

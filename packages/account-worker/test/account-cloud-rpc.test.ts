@@ -2599,6 +2599,38 @@ describe('the account policy by account role', () => {
     expect((await call(owner, 'storageIncidents.inspect', inspect)).text).not.toContain('ACCOUNT_ROLE_FORBIDDEN');
   });
 
+  it('lists a Member how long saves take in their projects\' workspaces only, the slowest first, and reads one\'s last saves', async () => {
+    const owner = await account();
+    const member = await person('member');
+    const [projectA, projectB, quick, slow, hidden] = ['project-a', 'project-b', 'quick', 'slow', 'hidden'].map((name) => `${name}-${crypto.randomUUID()}`);
+    if (!projectA || !projectB || !quick || !slow || !hidden) throw new Error('No names');
+    const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+    for (const [workspaceId, projectId] of [[quick, projectA], [slow, projectA], [hidden, projectB]] satisfies [string, string][]) await index.putWorkspaceLocation(workspaceId, projectId);
+    await runInDurableObject(index, (_instance, state) => {
+      state.storage.sql.exec("INSERT INTO project_members(project_id,principal_id,role_id,joined_via,added_by,added_at) VALUES(?,?,'contributor','direct',?,?)", projectA, member.principalId, env.ACCOUNT_ID, new Date().toISOString());
+    });
+    const state = env.ACCOUNT_STATE.getByName('account');
+    const speed = { at: new Date().toISOString(), slowestMs: 30_000, saves: 5 };
+    await state.recordSaveSpeed({ ...speed, projectId: projectA, workspaceId: quick, medianMs: 9_000, slow: false });
+    await state.recordSaveSpeed({ ...speed, projectId: projectA, workspaceId: slow, medianMs: 24_000, slow: true });
+    await state.recordSaveSpeed({ ...speed, projectId: projectB, workspaceId: hidden, medianMs: 25_000, slow: true });
+    // A newer report takes the older one's place; one from more than a week ago is gone.
+    await state.recordSaveSpeed({ ...speed, projectId: projectA, workspaceId: quick, medianMs: 1_000, slow: false });
+    await state.recordSaveSpeed({ ...speed, projectId: projectA, workspaceId: `old-${quick}`, medianMs: 1_000, slow: false, at: new Date(Date.now() - 8 * 24 * 60 * 60_000).toISOString() });
+    const mine = new Set([quick, slow, hidden, `old-${quick}`]);
+    const listed = async (caller: { request: (envelope: unknown) => Request }) => z.array(z.object({ workspaceId: z.string(), medianMs: z.number(), slow: z.boolean() })).parse(parse((await call(caller, 'workspace.saves.list')).text).value)
+      .filter((item) => mine.has(item.workspaceId)).map((item) => [item.workspaceId, item.medianMs, item.slow]);
+    expect(await listed(member)).toEqual([[slow, 24_000, true], [quick, 1_000, false]]);
+    expect(await listed(owner)).toEqual([[hidden, 25_000, true], [slow, 24_000, true], [quick, 1_000, false]]);
+
+    const save = { at: '2026-12-27T08:00:00.000Z', by: 'machine', ok: true, totalMs: 900, steps: [{ step: 'verify', ms: 900, artifacts: 700, blocked: 100, others: { 'code search': 300 } }] };
+    const read = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeSaveTimes').mockReturnValue([{ ...save, by: 'machine' }]);
+    expect(parse((await call(member, 'workspace.saves.read', { workspaceId: slow })).text)).toMatchObject({ status: 'ok', value: [save] });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect((await call(member, 'workspace.saves.read', { workspaceId: hidden })).text).not.toContain('totalMs');
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
   it('lets a second Admin change a team plugin and a Lead turn it on in their project, never through anyone\'s own plugins', async () => {
     const owner = await account();
     const { projectId } = await inspectorWorkspace(owner.userId);
