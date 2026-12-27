@@ -5,7 +5,7 @@ import { RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
 import { createAttemptRunner } from '@gitspace/runtime-core/inference';
 import { CredentialVaultDO } from '../src/application.js';
 import { createCloudRuntimeInference } from '../src/runtime-inference.js';
-import { promptActor } from '../src/acting-person.js';
+import { turnActors } from '../src/turn-starters.js';
 
 const stamp = '2026-01-01T00:00:00.000Z';
 
@@ -22,7 +22,7 @@ export async function workspaceAdmissions(ctx: DurableObjectState, identity: { p
   vi.spyOn(CredentialVaultDO.prototype, 'cloudInferenceCatalog').mockImplementation(() => ({ profile, ...held(), assignmentRevision: 1, catalogJson: null, accounts: [{ id: 'key', provider: 'openai', type: 'api_key', revision: 1, expiresAt: null, identity: null }] }));
   vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json([], { headers: { etag: 'catalog-1' } }));
   // No admission here sends a GitSpace request, so none holds a settle.
-  const open = () => createCloudRuntimeInference(ctx, env, RuntimeIdentitySchema.parse(identity), [], createAttemptRunner(), requestId => promptActor(ctx.storage, requestId), { hold: async () => {}, flush: async () => {} });
+  const open = () => createCloudRuntimeInference(ctx, env, RuntimeIdentitySchema.parse(identity), [], createAttemptRunner(), turnActors(env, ctx.storage, identity, audit => ctx.waitUntil(audit)), { hold: async () => {}, flush: async () => {} });
   const inference = await open();
   const model = (await inference.session.catalog()).models[0];
   if (!model) throw new Error('The fixture catalog lists no model');

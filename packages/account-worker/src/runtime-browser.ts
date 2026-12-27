@@ -12,7 +12,7 @@ import { isAttachmentReady, type WorkspaceRuntime } from '@gitspace/runtime-work
 import type { FleetMachineDefinition } from '@gitspace/protocol/account-directory';
 import type { AccountStateDO } from './account-state.js';
 import { createAccountBrowserAuthority } from './runtime-browser-account.js';
-import { waitForHandback, type BrowserTabTarget } from './browser-takeover.js';
+import { resumedKey, waitForHandback, type BrowserTabTarget } from './browser-takeover.js';
 import type { BrowserHoldChange } from './browser-session.js';
 import { CAPTURE_FILES, captureFolder, captureName, captureView, captureViews, readCapture, writeCapture, type CaptureDrive, type CaptureFile } from './browser-capture.js';
 import { browserRunSummary, logBrowserRun, recentBrowserRuns, viewNames, type BrowserRunEnd, type BrowserRunRow } from './browser-runs.js';
@@ -676,7 +676,12 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
         const refusal = await env.RELAY.getByName(env.RELAY_NAME).browserRelayOwnerRefusal({ groupId: command.groupId }, by);
         if (refusal) throw new Error(refusal);
       }
-      await account.control(conversationId, { ...command, groupId: command.groupId });
+      const resumed = command.action === 'resume' && command.targetId ? resumedKey({ groupId: command.groupId, targetId: command.targetId }) : null;
+      if (resumed !== null) await storage.put(resumed, by);
+      try { await account.control(conversationId, { ...command, groupId: command.groupId }); } catch (error) {
+        if (resumed !== null) await storage.delete(resumed);
+        throw error;
+      }
       return null;
     }
     // Show on page: your Chrome's extension brings the tab forward with comment mode on and the thread open.

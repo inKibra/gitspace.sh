@@ -4,7 +4,7 @@ import type { RuntimeHarnessOptions } from './harness.js';
 import { applyInferenceThinking, SessionControlsDoc } from './session-controls.js';
 import { AgentDefinitionContextDoc, MAX_RUNNING_SUBAGENTS, SubagentRunQueueDoc, type QueuedSubagentRun } from './subagent-state.js';
 import { z } from 'zod';
-import { RuntimeJsonSchema, WAIT_MAX_MS, questionState } from '@gitspace/protocol-runtime';
+import { RuntimeJsonSchema, RuntimeTurnStarterSchema, WAIT_MAX_MS, questionState, type RuntimeTurnStarter } from '@gitspace/protocol-runtime';
 import { QuestionsDoc, boundedReplay, type Question } from './documents.js';
 import { formatConversationEvents } from '@gitspace/blocks';
 import { noteTakeoverEvent } from './takeover.js';
@@ -17,9 +17,14 @@ import { DurableJobsDoc } from './jobs.js';
  * `page-comment`: a person commented on a page or replied in one of the workspace's comment threads (§9).
  * `question`: a question the conversation asked was answered or dismissed (`questions.ts`).
  * `mcp-result`: an MCP call GitSpace continued after the agent's turn (its server's questions answered, or its task
- * followed) finished (`mcp-elicitation.ts`). */
-export const ConversationEventSchema = z.object({ conversationId: z.string(), requestId: z.string(), kind: z.enum(['agent-message', 'command-completed', 'process-exited', 'machine-ready', 'workspace', 'browser-taken', 'browser-handback', 'capture-replay', 'page-comment', 'question', 'mcp-result']), sender: z.object({ id: z.string(), name: z.string() }).optional(), text: z.string(), payload: RuntimeJsonSchema.optional() });
+ * followed) finished (`mcp-elicitation.ts`).
+ * `starter`: who gave the answer the event tells of, null when nobody did (it expired). Such an event starts a turn of
+ * its own that runs as them, and never joins another's. */
+export const ConversationEventSchema = z.object({ conversationId: z.string(), requestId: z.string(), kind: z.enum(['agent-message', 'command-completed', 'process-exited', 'machine-ready', 'workspace', 'browser-taken', 'browser-handback', 'capture-replay', 'page-comment', 'question', 'mcp-result']), sender: z.object({ id: z.string(), name: z.string() }).optional(), text: z.string(), payload: RuntimeJsonSchema.optional(), starter: RuntimeTurnStarterSchema.nullable().optional() });
 export type ConversationEvent = z.infer<typeof ConversationEventSchema>;
+/** Who the turn `event` starts runs as; undefined for an event that is nobody's answer, which goes on as the turn before
+ * it. An answer stored without its giver runs as nobody. */
+const starterOf = (event: ConversationEvent): RuntimeTurnStarter | null | undefined => event.kind === 'question' ? event.starter ?? null : event.starter;
 /** How the transcript labels each delivered event. */
 const EVENT_SOURCE: Record<ConversationEvent['kind'], (event: ConversationEvent) => string> = {
   'agent-message': event => event.sender ? `${event.sender.name} (${event.sender.id})` : 'Agent',
@@ -91,12 +96,12 @@ export type ConversationLifecycle = {
   startSubagent(conversationId: string, input: NonNullable<QueuedSubagentRun['input']>, prepare: () => Promise<void>): Promise<{ kind: 'submitted'; submissionId: string } | { kind: 'queued' }>;
   userInput<T>(conversationId: string, operation: () => Promise<T>): Promise<T>;
   /**
-   * Closes the open question `questionId`: `settle` decides how (`QuestionClosure`) and may write more in the same commit
-   * (a plan's approval), which also records the event the asking conversation hears; then that event starts its next
-   * turn, or waits for the current one to end. A question that is not open is refused (`questionRefusal`), as is an
-   * unknown one.
+   * Closes the open question `questionId`, as `starter` (null: nobody, it expired): `settle` decides how
+   * (`QuestionClosure`) and may write more in the same commit (a plan's approval), which also records the event the
+   * asking conversation hears; then that event starts its next turn, which runs as `starter`, or waits for the current one
+   * to end. A question that is not open is refused (`questionRefusal`), as is an unknown one.
    */
-  closeQuestion<T>(questionId: string, settle: (question: Question, tx: Tx, conversationId: ConversationId) => Promise<{ closure: QuestionClosure; value: T }>): Promise<T>;
+  closeQuestion<T>(questionId: string, starter: RuntimeTurnStarter | null, settle: (question: Question, tx: Tx, conversationId: ConversationId) => Promise<{ closure: QuestionClosure; value: T }>): Promise<T>;
   /** Admits inference for a run the runtime starts itself (a block fix step) with the conversation's selected model,
    * and applies that model and its effort. */
   admit(conversationId: ConversationId, requestId: string): Promise<void>;
@@ -143,11 +148,12 @@ export function createConversationLifecycle(options: ConversationLifecycleOption
     for (const record of await conversations()) if ((await harness.snapshot(AgentDefinitionContextDoc, record.id, context))?.child && await busy(record.id)) running.push(record.id);
     return running;
   }
-  /** Admits inference for a run the lifecycle starts and applies its model and effort. */
-  async function admit(conversation: Conversation, requestId: string) {
+  /** Admits inference for a run the lifecycle starts, as `starter` when an answer starts it, and applies its model and
+   * effort. */
+  async function admit(conversation: Conversation, requestId: string, starter?: RuntimeTurnStarter | null) {
     const child = (await harness.snapshot(AgentDefinitionContextDoc, conversation.id, context))?.child;
     const selection = child?.model ? { kind: 'explicit' as const, ...child.model } : (await harness.snapshot(SessionControlsDoc, conversation.id, context))?.selection ?? { kind: 'default' as const };
-    const model = await options.admitInference({ conversationId: String(conversation.id), requestId, selection });
+    const model = await options.admitInference({ conversationId: String(conversation.id), requestId, selection, ...(starter === undefined ? {} : { starter }) });
     await options.configureModel(conversation.id, model);
     await applyInferenceThinking(conversation, model);
   }
@@ -231,17 +237,23 @@ export function createConversationLifecycle(options: ConversationLifecycleOption
     }
     // An event reaches the conversation once: as input here, or through a wait that returned it, never both; either way
     // it leaves the document, and only its request id stays.
-    // Whatever is pending when the conversation is idle goes in as one message, so events that piled up cost one turn.
-    const pending = (state?.events ?? []).filter(item => !isHandled(item)).map(item => item.event);
-    if (pending.length === 0) return;
+    // What piled up while the conversation was busy goes in as one message, so it costs one turn. An answer goes in
+    // alone, in its place: its turn runs as whoever gave it, and what is left waits for that turn to end.
+    const waiting = (state?.events ?? []).filter(item => !isHandled(item)).map(item => item.event);
+    const [first] = waiting;
+    if (!first) return;
     if (await busy(conversation.id)) { watch(conversation.id); return; }
     if (subagent && await held(conversation.id)) return;
+    const starter = starterOf(first);
+    const next = waiting.findIndex(event => starterOf(event) !== undefined);
+    const pending = starter !== undefined ? [first] : next < 0 ? waiting : waiting.slice(0, next);
     const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(pending.map(event => event.requestId).join('\n'))));
-    const requestId = pending.length === 1 ? pending[0]!.requestId : `events:${[...digest.slice(0, 16)].map(byte => byte.toString(16).padStart(2, '0')).join('')}`;
-    await admit(conversation, requestId);
+    const requestId = pending.length === 1 ? first.requestId : `events:${[...digest.slice(0, 16)].map(byte => byte.toString(16).padStart(2, '0')).join('')}`;
+    await admit(conversation, requestId, starter);
     const content = formatConversationEvents(pending.map(event => ({ kind: event.kind, source: EVENT_SOURCE[event.kind](event), text: event.text })));
     await conversation.submit({ type: 'input', requestId, content, whenBusy: 'followUp' }, context);
     await conversation.commit(async tx => handleEvents(await tx.doc(ConversationLifecycleDoc, conversation.id), new Set(pending.map(event => event.requestId))), context);
+    if (pending.length < waiting.length) watch(conversation.id);
   }
   /** Flushes one conversation; its failure (its admission) is reported, so it keeps no other conversation waiting. */
   async function deliverPending(id: string) {
@@ -253,8 +265,10 @@ export function createConversationLifecycle(options: ConversationLifecycleOption
     const state = await tx.doc(ConversationLifecycleDoc, id);
     handleEvents(state, new Set());
     if (state.events.some(item => item.event.requestId === event.requestId) || state.handled?.includes(event.requestId)) return;
-    state.events.push({ event });
-    await noteTakeoverEvent(tx, event);
+    // Handing a tab back answers a card only when one asked for it.
+    const { starter, ...rest } = event;
+    const answers = await noteTakeoverEvent(tx, event) || event.kind !== 'browser-handback';
+    state.events.push({ event: starter === undefined || !answers ? rest : event });
     await tx.appendEntry(id, { kind: `gitspace.${event.kind}`, data: { requestId: event.requestId, text: event.text, ...(event.sender ? { sender: event.sender } : {}), ...(event.payload === undefined ? {} : { payload: event.payload }) } });
   }
   async function record(event: ConversationEvent) {
@@ -380,6 +394,17 @@ export function createConversationLifecycle(options: ConversationLifecycleOption
       // set `dirty = true` so the loop re-checks immediately instead of dropping the notification.
       let checking = false;
       let dirty = false;
+      /** Takes the next event of this turn. An answer is not one: it starts a turn of its own once this one ends, and
+       * ends the wait as a message does. */
+      const take = () => conversation.commit(async tx => {
+        const state = await tx.doc(ConversationLifecycleDoc, conversation.id);
+        if (state.stopped) return { kind: 'stopped' as const };
+        const events = state.events.filter(item => !isHandled(item));
+        const pending = events.find(item => starterOf(item.event) === undefined);
+        if (!pending) return events.length > 0 ? { kind: 'message' as const } : null;
+        handleEvents(state, new Set([pending.event.requestId]));
+        return ConversationEventSchema.parse(pending.event);
+      }, context);
       const check = async () => {
         if (settled) return;
         if (checking) { dirty = true; return; }
@@ -387,25 +412,12 @@ export function createConversationLifecycle(options: ConversationLifecycleOption
         try {
           do {
             dirty = false;
-            const next = await conversation.commit(async tx => {
-              const state = await tx.doc(ConversationLifecycleDoc, conversation.id);
-              if (state.stopped) return { kind: 'stopped' as const };
-              const pending = state.events.find(item => !isHandled(item));
-              handleEvents(state, new Set(pending ? [pending.event.requestId] : []));
-              return pending ? ConversationEventSchema.parse(pending.event) : null;
-            }, context);
+            const next = await take();
             if (next) { resolveOnce(next); return; }
             if (inbox?.value?.items.some(item => item.mode !== 'write')) { resolveOnce({ kind: 'message' }); return; }
             if (returnWhenIdle && !(await hasActiveWork()) && !dirty) {
               // Re-check lifecycle doc once after confirming idle so a concurrent delivery wins over `idle`.
-              const finalEvent = await conversation.commit(async tx => {
-                const state = await tx.doc(ConversationLifecycleDoc, conversation.id);
-                if (state.stopped) return { kind: 'stopped' as const };
-                const pending = state.events.find(item => !isHandled(item));
-                handleEvents(state, new Set(pending ? [pending.event.requestId] : []));
-                return pending ? ConversationEventSchema.parse(pending.event) : null;
-              }, context);
-              resolveOnce(finalEvent ?? { kind: 'idle' });
+              resolveOnce(await take() ?? { kind: 'idle' });
               return;
             }
           } while (dirty && !settled);
@@ -454,7 +466,7 @@ export function createConversationLifecycle(options: ConversationLifecycleOption
       } finally { pendingStops.delete(settled.promise); settled.resolve(); }
     },
     async resume(id) { await userInput(id, async () => {}); },
-    async closeQuestion(questionId, settle) {
+    async closeQuestion(questionId, starter, settle) {
       return serialized(async () => {
         const asked = (await harness.snapshot(QuestionsDoc, context))?.items.find(item => item.id === questionId);
         if (!asked) throw new Error(`Question ${questionId} is not one this workspace's agents asked`);
@@ -469,8 +481,8 @@ export function createConversationLifecycle(options: ConversationLifecycleOption
           if (question.kind === 'mcp-elicitation' && !('dismissed' in settled.closure)) {
             if (!options.mcpCallTask) throw new Error('This workspace cannot continue MCP calls');
             await answerQuestion(tx, question, settled.closure);
-            await continueMcpCall(tx, question.id, options.mcpCallTask);
-          } else await recordEvent(tx, conversation.id, await settleQuestion(tx, conversation.id, question, settled.closure));
+            await continueMcpCall(tx, question.id, starter, options.mcpCallTask);
+          } else await recordEvent(tx, conversation.id, await settleQuestion(tx, conversation.id, question, settled.closure, starter));
           return settled.value;
         }, context);
         // The answer is recorded with its event: a turn that cannot start now (its admission fails) is reported, and

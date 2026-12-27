@@ -15,12 +15,13 @@ export async function takeoverAsked(harness: Pick<Harness, 'snapshot'>, target: 
 }
 /** The open ask_takeover cards on the tab an event names follow it, in the transaction that delivers the event:
  * `browser-taken` makes you their holder, `browser-handback` answers them as handed back (the event itself is what the
- * agent hears). */
-export async function noteTakeoverEvent(tx: Tx, event: ConversationEvent): Promise<void> {
-  if (event.kind !== 'browser-taken' && event.kind !== 'browser-handback') return;
+ * agent hears). True when it answered one. */
+export async function noteTakeoverEvent(tx: Tx, event: ConversationEvent): Promise<boolean> {
+  if (event.kind !== 'browser-taken' && event.kind !== 'browser-handback') return false;
   const target = TakeoverEventTarget.safeParse(event.payload);
-  if (!target.success) return;
+  if (!target.success) return false;
   const questions = await tx.doc(QuestionsDoc);
+  let answered = false;
   for (const question of questions.items) {
     const card = question.takeover;
     if (question.kind !== 'takeover' || questionState(question) !== 'open' || card?.groupId !== target.data.groupId || card.targetId !== target.data.targetId) continue;
@@ -28,5 +29,7 @@ export async function noteTakeoverEvent(tx: Tx, event: ConversationEvent): Promi
     card.holder = 'agent';
     question.answer = TAKEOVER_ANSWERS.handedBack;
     question.answeredAt = new Date().toISOString();
+    answered = true;
   }
+  return answered;
 }

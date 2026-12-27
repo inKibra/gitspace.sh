@@ -91,7 +91,7 @@ export function runtimeCloudProcedures(env: Env, userId: string, deviceId: strin
       const { authority, device, refusal } = await requireRuntimeAccess(env, userId, deviceId, viewer, input, 'session.prompt', currentDevice);
       // Approving a proposed plan moves the workspace into Work; approving a lifecycle run is an environment approval.
       return ok(await authority.runtimeAnswer(input, {
-        deviceId, principalId, kind: device.kind,
+        deviceId, principalId, via: clientLabel(device), kind: device.kind,
         canApprove: deviceHasCapability(device, 'operator.decide') && deviceCanAdminister(device, 'account.admin') && refusal('phase.code') === null,
         lifecycleControl: deviceCanAdminister(device, 'lifecycle.control') && refusal('environment.approve') === null,
         automationsRefusal: refusal('automations.enable'),

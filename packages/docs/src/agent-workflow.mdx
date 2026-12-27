@@ -25,7 +25,7 @@ An agent attaches a machine itself when it first needs one, with its `machines` 
 
 Structured agent questions appear as native interactions. Answer the decision directly without searching terminal output for a prompt.
 
-In a team with several people, only a workspace's holders prompt its agent and answer its questions; others leave notes. See [The handle](/teams#the-handle).
+In a team with several people, only a workspace's holders prompt its agent and answer its questions; others leave notes. See [The handle](/teams#the-handle). An answer runs as whoever gave it, from the browser or an MCP client: the agent goes on in a turn with your role, your GitHub and your secrets. If someone else's turn is still running, your answer waits for it to end.
 
 Agents don't ask before each tool call. People decide plans, [approved scripts](/approvals), lifecycle scripts, browser sites, and secret entry; an agent can't grant any of these to itself. Project browser approval and allowed-domain restrictions apply to signed-in Chrome access.
 
@@ -158,7 +158,7 @@ The project agent can also look after the workspaces it starts, and a [stack's h
 
 - `space_workspace` method `start`, with a `workspaceId` and an `instruction`, sends that workspace's agent an instruction, so workspaces start working without you opening each. `when: 'steer'` (the default) reaches a running turn at its next tool call, or starts one; `when: 'queue'` runs it after the current turn. The turn's report, when it finishes, fails or asks something, comes back to the sender. The started agent attaches its own machine when it needs one, and a workspace in Plan still proposes its plan for your approval.
 - Method `questions` lists the questions a workspace's agents are waiting on, from the main agent and its subagents, and why any of them can't be answered for you.
-- Method `answer` proposes answers to plain questions. One approval card in the sender's conversation lists them and says who answers; nothing is sent until you approve it. The asking agent then continues as it would after your answer, is told who answered, and its card shows who answered for you. Plan approvals, lifecycle approvals and take-over requests are always yours.
+- Method `answer` proposes answers to plain questions. One approval card in the sender's conversation lists them and says who answers; nothing is sent until you approve it. The asking agent then continues as you, as it would after your own answer, is told who answered, and its card shows who answered for you. Where you couldn't answer yourself, because somebody else holds the workspace, nothing is sent either. Plan approvals, lifecycle approvals and take-over requests are always yours.
 
 A workspace's own agent, unless it heads a stack, can't use `start`, `questions` or `answer`.
 

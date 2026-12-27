@@ -2,7 +2,7 @@ import { AssistantEntry, type ConversationId, type Cursor, type EntryRecord, typ
 import type { JsonValue } from '@earendil-works/chord/json';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { z } from 'zod';
-import { RuntimeApprovalAnswerSchema, RuntimeLifecycleApprovalAnswerSchema, RuntimeSecureInputAnswerSchema, RuntimeTakeoverQuestionSchema, TAKEOVER_ANSWERS, askAnswerParts, questionState, scriptQuestionId, type RuntimeQuestionClosed, type RuntimeScriptApprovalQuestion } from '@gitspace/protocol-runtime';
+import { RuntimeApprovalAnswerSchema, RuntimeLifecycleApprovalAnswerSchema, RuntimeSecureInputAnswerSchema, RuntimeTakeoverQuestionSchema, TAKEOVER_ANSWERS, askAnswerParts, questionState, scriptQuestionId, type RuntimeQuestionClosed, type RuntimeScriptApprovalQuestion, type RuntimeTurnStarter } from '@gitspace/protocol-runtime';
 import type { SentAnswer } from '@gitspace/protocol-runtime/comments';
 import { PendingAskAnswerSchema } from '@gitspace/protocol-runtime/session-controls';
 import { askAnswererName, openerAt, piMessageRowId, type AskAnswerer } from '@gitspace/blocks';
@@ -133,13 +133,14 @@ function lifecycleSubject(question: Question): { names: string; phase: string } 
   return { names: card.scripts.map(script => script.fileName ?? script.label).join(', '), phase: card.phase === 'checks' ? 'the environment checks' : card.phase };
 }
 
-/** What the asking conversation hears when `question` is answered with `answer`. */
-function answerText(question: Question, answer: JsonValue, answeredBy: AskAnswerer | undefined): string {
+/** What the asking conversation hears when `question` is answered with `answer`; `bot`: a bot gave it, not a person. */
+function answerText(question: Question, answer: JsonValue, answeredBy: AskAnswerer | undefined, bot: boolean): string {
   const asked = `Question: ${shownPrompt(question.prompt)}`;
   if (question.kind === 'ask') {
     const parts = askAnswerParts(answer).map(part => [...part.selectedOptions, ...part.customInput?.trim() ? [part.customInput.trim()] : []].join('; ')).filter(Boolean);
     const by = answeredBy?.by === 'stack-head' ? `${answeredBy.name}, the head of your stack,` : 'The project agent';
-    const who = !answeredBy ? `The user answered your question (question ${question.id}).`
+    const who = bot ? `A bot answered your question (question ${question.id}). It is not a person's yes: what only a person may decide, such as merging past a rule, still waits for one.`
+      : !answeredBy ? `The user answered your question (question ${question.id}).`
       : answeredBy.by === 'mcp-client' ? `The user answered your question (question ${question.id}) through an MCP client.`
       : `${by} answered your question (question ${question.id}) for ${answeredBy.for ?? 'the user'}, who approved its answer; the user did not write it themself.`;
     return `${who}\n${asked}\nAnswer: ${parts.length > 0 ? parts.join('\n') : JSON.stringify(answer)}`;
@@ -189,9 +190,10 @@ export async function answerQuestion(tx: Tx, question: Question, closure: Exclud
   await dropStagedAnswers(tx, [question.id]);
 }
 
-/** Closes `question`, which is open, as `closure` in `tx`, and returns the event its conversation (`conversationId`)
- * hears next. A dismissed proposal is withdrawn (`withdrawPlan`); an answered one's plan is the caller's (`answerPlan`). */
-export async function settleQuestion(tx: Tx, conversationId: ConversationId, question: Question, closure: QuestionClosure): Promise<ConversationEvent> {
+/** Closes `question`, which is open, as `closure`, given by `starter` (null: nobody), in `tx`, and returns the event its
+ * conversation (`conversationId`) hears next. A dismissed proposal is withdrawn (`withdrawPlan`); an answered one's plan
+ * is the caller's (`answerPlan`). */
+export async function settleQuestion(tx: Tx, conversationId: ConversationId, question: Question, closure: QuestionClosure, starter: RuntimeTurnStarter | null): Promise<ConversationEvent> {
   let text: string;
   if ('dismissed' in closure) {
     question.closed = { reason: 'dismissed', at: new Date().toISOString() };
@@ -200,14 +202,14 @@ export async function settleQuestion(tx: Tx, conversationId: ConversationId, que
     await dropStagedAnswers(tx, [question.id]);
   } else {
     await answerQuestion(tx, question, closure);
-    text = closure.text ?? answerText(question, closure.answer, closure.answeredBy);
+    text = closure.text ?? answerText(question, closure.answer, closure.answeredBy, starter?.bot === true);
   }
   const answerer = question.answeredBy;
   const sender = !answerer ? { id: 'user', name: 'The user' }
     : answerer.by === 'project-agent' ? { id: 'project-agent', name: `Project agent for ${answerer.for ?? 'the user'}` }
     : answerer.by === 'mcp-client' ? { id: 'user', name: 'The user (through an MCP client)' }
     : { id: answerer.workspaceId, name: `${askAnswererName(answerer)} for ${answerer.for ?? 'the user'}` };
-  return { conversationId: question.conversationId, requestId: `question-closed:${question.id}`, kind: 'question', sender, text,
+  return { conversationId: question.conversationId, requestId: `question-closed:${question.id}`, kind: 'question', sender, text, starter,
     payload: { questionId: question.id, kind: question.kind, state: questionState(question), answer: question.answer, ...(question.answeredBy ? { answeredBy: question.answeredBy } : {}), ...(question.closed ? { closed: question.closed } : {}) } };
 }
 
@@ -228,16 +230,16 @@ export async function closeConversationQuestions(tx: Tx, conversations: Readonly
 }
 
 /**
- * The person's own input to conversation `conversationId` (their message, with the answers it carries to questions
- * `answered`) is their reply to everything it asked: its other open questions close as `replied` in `tx`, the commit
- * that takes the input. The conversation hears that input, not an event per question. Closing approves and runs
- * nothing: a proposed plan stays proposed and unapproved for the agent to revise or propose again, and a lifecycle
- * approval or take-over card is declined. A take-over card whose tab the person holds stays open: their handback ends
- * it. The conversation's newest entry is recorded (`BlockAsksDoc.replied`): a block ask in a reply up to it whose
- * question is not posted yet is posted closed (`postBlockAsks`). Reads before it writes, so it runs before the input
+ * The person's own input to conversation `conversationId` (their message `message`, by its request id, with the answers it
+ * carries to questions `answered`) is their reply to everything it asked: its other open questions close as `replied` in
+ * `tx`, the commit that takes the input. The conversation hears that input, not an event per question. Closing approves
+ * and runs nothing: a proposed plan stays proposed and unapproved for the agent to revise or propose again, and a
+ * lifecycle approval or take-over card is declined. A take-over card whose tab the person holds stays open: their
+ * handback ends it. The conversation's newest entry is recorded (`BlockAsksDoc.replied`): a block ask in a reply up to it
+ * whose question is not posted yet is posted closed (`postBlockAsks`). Reads before it writes, so it runs before the input
  * is admitted in `tx`.
  */
-export async function closeRepliedQuestions(tx: Tx, conversationId: ConversationId, answered: readonly string[] = []): Promise<void> {
+export async function closeRepliedQuestions(tx: Tx, conversationId: ConversationId, answered: readonly string[] = [], message?: string): Promise<void> {
   const latest = await tx.latestEntryId(conversationId);
   const asks = await tx.doc(BlockAsksDoc);
   const at = new Date().toISOString();
@@ -247,6 +249,7 @@ export async function closeRepliedQuestions(tx: Tx, conversationId: Conversation
     // its approval card, whatever is said in the chat.
     if (question.conversationId !== String(conversationId) || answered.includes(question.id) || questionState(question) !== 'open' || question.takeover?.holder === 'you' || question.kind === 'script-approval') continue;
     question.closed = { reason: 'replied', at };
+    if (message !== undefined) question.message = message;
     closed.push(question.id);
   }
   if (latest !== undefined) asks.replied = { ...asks.replied, [String(conversationId)]: Number(latest) };
@@ -315,7 +318,7 @@ export function messageAnswer(question: Question, answer: unknown, canApprove: b
  * code. The answers leave the staged answers. The conversation hears them in the message, not as events. Returns each
  * answer with its question's prompt, for the message, the plan decisions, and whether a plan was approved.
  */
-export async function answerFromMessage(tx: Tx, conversationId: ConversationId, sent: readonly SentAnswer[], canApprove: boolean): Promise<{ answers: { prompt: string; sent: SentAnswer }[]; decisions: PlanDecision[]; approved: boolean }> {
+export async function answerFromMessage(tx: Tx, conversationId: ConversationId, sent: readonly SentAnswer[], canApprove: boolean, message: string): Promise<{ answers: { prompt: string; sent: SentAnswer }[]; decisions: PlanDecision[]; approved: boolean }> {
   const staged = await tx.doc(StagedCommentsDoc);
   const questions = (await tx.doc(QuestionsDoc)).items;
   const at = new Date().toISOString();
@@ -331,6 +334,7 @@ export async function answerFromMessage(tx: Tx, conversationId: ConversationId, 
     const answer = messageAnswer(question, given, canApprove);
     question.answer = answer;
     question.answeredAt = at;
+    question.message = message;
     answers.push({ prompt: question.prompt, sent: { questionId, answer } });
     const approval = RuntimeApprovalAnswerSchema.safeParse(answer);
     if (question.kind !== 'approval' || !approval.success) continue;

@@ -7,7 +7,7 @@ import { appendNotice, CacheNoticesDoc } from './notices.js';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { diffRevisions, type Op } from '@earendil-works/chord/delta';
 import { createRuntimeHarness, createConversationTools, AgentDefinitionContextDoc, BlockAsksDoc, BlockCorrectionsDoc, BlockFixEntry, CommentLookupDoc, MediaPinsDoc, StagedCommentsDoc, SubagentRunQueueDoc, commentWindow, correctedReply, type SubagentMetadata, ProcessExitsDoc, QuestionsDoc, WorkspaceDoc, answerMcpElicitation, answerPlan, closeRepliedQuestions, expireMcpElicitations, expireSecureInputs, mcpElicitationResult, questionRefusal, recordMachineReconnection, recordProcessExit, replyQuestion, secureInputOpen, settleSecureInput, exportCloneContext, buildSelectedContext, importWorkspaceContext, type DriveTextReader, type ExportedWorkspaceContext, type PlanDecision, type QuestionClosure, type ToolServices, type RuntimeHarnessOptions } from '@gitspace/runtime-core';
-import { RuntimeApprovalAnswerSchema, RuntimeJsonSchema, RuntimeLifecycleApprovalAnswerSchema, RuntimeSnapshotSchema, RuntimeWatchEventSchema, RuntimeToolResultSchema, WORKSPACE_TOOL_RESULTS_MAX_BYTES, attachmentOutOfStep, questionState, receiptDigest, scriptQuestionId, type RuntimeMcpElicitationForm, type RuntimeToolResult, type RuntimeSnapshot, type RuntimeWatchEvent, type RuntimeSubmitInput, type RuntimeCancelInput, type RuntimeAnswerInput, type RuntimeGitCheckpoint, type RuntimeWorkspaceStatus, type WorkspaceContextHandoff } from '@gitspace/protocol-runtime';
+import { RuntimeApprovalAnswerSchema, RuntimeJsonSchema, RuntimeLifecycleApprovalAnswerSchema, RuntimeSnapshotSchema, RuntimeWatchEventSchema, RuntimeToolResultSchema, WORKSPACE_TOOL_RESULTS_MAX_BYTES, attachmentOutOfStep, questionState, receiptDigest, scriptQuestionId, type RuntimeMcpElicitationForm, type RuntimeToolResult, type RuntimeSnapshot, type RuntimeWatchEvent, type RuntimeSubmitInput, type RuntimeCancelInput, type RuntimeAnswerInput, type RuntimeGitCheckpoint, type RuntimeTurnStarter, type RuntimeWorkspaceStatus, type WorkspaceContextHandoff } from '@gitspace/protocol-runtime';
 import type { CommentsDocument } from '@gitspace/protocol-runtime/comments';
 import { DurableObjectSqliteDatabase } from './sqlite.js';
 import { AttachmentStore, isAttachmentOnline, isAttachmentReady, type AttachmentServices } from './attachments.js';
@@ -90,17 +90,20 @@ export type WorkspaceRuntime = {
   submit(input: RuntimeSubmitInput, deviceId?: string): Promise<RuntimeAccepted>;
   saveDraft(input: WorkspaceDraftSave, deviceId: string): Promise<WorkspaceDraftSaveResult>;
   cancel(input: RuntimeCancelInput): Promise<RuntimeAccepted>;
-  /** An answer to an open question; the asking conversation hears it as its next input (`text`, when given, is what it
-   * hears instead of the answer's own description). A person's answer (`person`, false for a machine's) also closes the
-   * conversation's other open questions as replied. A question that is not open refuses it, except a retry of the
-   * answer it already has. */
-  answer(input: RuntimeAnswerInput, actor: { deviceId: string; canApprove: boolean; person: boolean }, text?: string): Promise<RuntimeAccepted>;
+  /** An answer to an open question by `actor.starter` (null: a machine, which is nobody); the asking conversation hears it
+   * as its next input, in a turn that runs as them (`text`, when given, is what it hears instead of the answer's own
+   * description). Somebody's answer also closes the conversation's other open questions as replied. A question that is
+   * not open refuses it, except a retry of the answer it already has. */
+  answer(input: RuntimeAnswerInput, actor: { deviceId: string; canApprove: boolean; starter: RuntimeTurnStarter | null }, text?: string): Promise<RuntimeAccepted>;
   /** Runtime events newer than `after`, bounded: a snapshot for null, nothing when current, otherwise the retained
    * deltas after it, or a reset when it is ahead, expired or further behind than one read returns. */
   events(after: number | null): Promise<RuntimeWatchEvent[]>;
   wake(): Promise<void>;
-  /** `deviceId` and `by`: the device and principal of the person who sent the command, when a person sent it. */
-  session(conversationId: string | undefined, command: RuntimeSessionCommand, canApprove?: boolean, deviceId?: string, by?: string): Promise<RuntimeSessionResult>;
+  /** `deviceId` and `by`: the device and principal of the person who sent the command, when a person sent it; `starter`:
+   * who the turn an answer in it starts runs as, nobody without one. */
+  session(conversationId: string | undefined, command: RuntimeSessionCommand, canApprove?: boolean, deviceId?: string, by?: string, starter?: RuntimeTurnStarter | null): Promise<RuntimeSessionResult>;
+  /** Whether a person's message to the conversation (the main one without an id) replies to a question it has open. */
+  asks(conversationId: string | undefined): Promise<boolean>;
   /** The one status summary of this workspace. */
   status(): Promise<RuntimeWorkspaceStatus>;
   cacheReady(attachmentId: string, generation: number): Promise<void>;
@@ -131,23 +134,25 @@ export type WorkspaceRuntime = {
   /** The questions open in this workspace, main and subagents, as the project agent or its stack's head reads them. */
   projectQuestions(): Promise<ProjectQuestion[]>;
   /** The project agent or this workspace's stack head (`by`) answers a plain ask in the person's place, with that
-   * person's approval (`for`, their name): the question records both, and the asking conversation's next input says who
-   * answered. A question no longer open is not delivered (a retry of this same answer is); approvals, take-over requests
-   * and answers that do not fit are refused. */
-  projectAnswer(input: { questionId: string; answers: readonly PendingAskAnswer[]; for: string; by: AskAnswerSource }): Promise<ProjectAnswerOutcome>;
-  /** Version `n` of approved script `scriptId`, which a conversation here submitted, was decided (`outcome`): its open
-   * question closes and that conversation hears `text` as its next input, starting a turn when it is idle. A version
-   * with no open question here changes nothing. */
-  scriptDecided(input: { scriptId: string; n: number; outcome: string; text: string }): Promise<void>;
+   * person's approval (`for`, their name; `starter`, as whom the turn it starts runs): the question records both, and the
+   * asking conversation's next input says who answered. A question no longer open is not delivered (a retry of this same
+   * answer is); approvals, take-over requests and answers that do not fit are refused. */
+  projectAnswer(input: { questionId: string; answers: readonly PendingAskAnswer[]; for: string; by: AskAnswerSource; starter: RuntimeTurnStarter }): Promise<ProjectAnswerOutcome>;
+  /** Version `n` of approved script `scriptId`, which a conversation here submitted, was decided (`outcome`) by `starter`
+   * (null when nobody decided it, such as one replaced elsewhere): its open question closes and that conversation hears
+   * `text` as its next input, starting a turn as them when it is idle. A version with no open question here changes
+   * nothing. */
+  scriptDecided(input: { scriptId: string; n: number; outcome: string; text: string; starter: RuntimeTurnStarter | null }): Promise<void>;
   /** You took a tab the agent was using, or handed one back (docs/APERTURE-DESIGN.md §7.2), or asked for a capture's
    * steps to be replayed (§11); a person commented on a page or replied in a comment thread (§9): an event for the
-   * main conversation, which starts a turn when it is idle (after the current one when it is busy). */
-  browserEvent(event: { kind: 'browser-taken' | 'browser-handback' | 'capture-replay' | 'page-comment'; requestId: string; sender: { id: string; name: string }; text: string; payload: JsonValue }): Promise<void>;
+   * main conversation, which starts a turn when it is idle (after the current one when it is busy). `starter`: who handed
+   * a tab back (null: its hold ended by itself), as whom the turn runs when a take-over card asked for it. */
+  browserEvent(event: { kind: 'browser-taken' | 'browser-handback' | 'capture-replay' | 'page-comment'; requestId: string; sender: { id: string; name: string }; text: string; payload: JsonValue; starter?: RuntimeTurnStarter | null }): Promise<void>;
   /** Secure input (docs/APERTURE-DESIGN.md §10.1): `secureInputOpen` says whether question `questionId` still waits
    * for request `requestId` (a page fills a value only while it does); `secureInputSettled` answers it with what the
-   * fill did, which its conversation hears as its next input. */
+   * fill did, given by `starter`, which its conversation hears as its next input. */
   secureInputOpen(questionId: string, requestId: string): Promise<boolean>;
-  secureInputSettled(questionId: string, requestId: string, answer: RuntimeSecureInputAnswer): Promise<void>;
+  secureInputSettled(questionId: string, requestId: string, answer: RuntimeSecureInputAnswer, starter: RuntimeTurnStarter | null): Promise<void>;
   invokeConversationTool: ToolServices['invoke'];
   /** A human request run once per request id as a tool call of the main conversation: MCP discovery, a sync action,
    * or an environment run dispatched to the cache machine its arguments name. */
@@ -833,14 +838,18 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
     },
     lfsRoots: () => cloudFiles.lfsRoots(),
     reconcileLfsSources: objects => cloudFiles.reconcileLfsSources(objects),
-    async session(conversationId, command, canApprove = false, deviceId, by) {
+    async session(conversationId, command, canApprove = false, deviceId, by, starter = null) {
       if (deviceId !== undefined && command.type === 'prompt') options.personPrompted?.();
       const clearsDraft = deviceId !== undefined && command.type === 'prompt' && command.draftRevision !== undefined && (conversationId === undefined || conversationId === String(runtime.root.id));
       const wakesTasks = ['prompt', 'answerAsk', 'compact', 'promoteQueuedMessage', 'resume', 'continue'].includes(command.type);
-      const result = await controls.execute(conversationId, command, canApprove, deviceId, by);
+      const result = await controls.execute(conversationId, command, canApprove, deviceId, by, starter);
       if (clearsDraft && command.type === 'prompt' && command.draftRevision !== undefined) { await drafts.clear(command.draftRevision, deviceId, command.draftText); publish(); await line; }
       if (wakesTasks) harness.resume();
       return result;
+    },
+    async asks(conversationId) {
+      const id = String((await conversation(conversationId)).id);
+      return ((await harness.snapshot(QuestionsDoc, BACKGROUND_CONTEXT))?.items ?? []).some(question => question.conversationId === id && question.kind !== 'script-approval' && questionState(question) === 'open');
     },
     notice,
     async turn(requestId) {
@@ -899,7 +908,7 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
         return { delivered: false, reason: questionRefusal(current) };
       }
       const at = new Date().toISOString();
-      await runtime.lifecycle.closeQuestion(input.questionId, async (question, tx) => {
+      await runtime.lifecycle.closeQuestion(input.questionId, input.starter, async (question, tx) => {
         const kind = projectQuestionKind(question);
         const answeredBy = { ...input.by, at, for: input.for };
         // `mcpElicitationResult` refuses what an agent may not answer: a link, or a form that looks like it asks for a secret.
@@ -919,7 +928,7 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
       const questionId = scriptQuestionId(input.scriptId, input.n);
       const asked = (await harness.snapshot(QuestionsDoc, BACKGROUND_CONTEXT))?.items.find(item => item.id === questionId);
       if (!asked || questionState(asked) !== 'open') return;
-      await runtime.lifecycle.closeQuestion(questionId, async () => ({ closure: { answer: input.outcome, text: input.text }, value: undefined }));
+      await runtime.lifecycle.closeQuestion(questionId, input.starter, async () => ({ closure: { answer: input.outcome, text: input.text }, value: undefined }));
       publish(); await line;
     },
     noticeWhenReady(input) {
@@ -930,8 +939,8 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
       publish(); await line;
     },
     secureInputOpen: (questionId, requestId) => secureInputOpen(harness, questionId, requestId),
-    async secureInputSettled(questionId, requestId, answer) {
-      await settleSecureInput(runtime.lifecycle, questionId, requestId, answer);
+    async secureInputSettled(questionId, requestId, answer, starter) {
+      await settleSecureInput(runtime.lifecycle, questionId, requestId, answer, starter);
       publish(); await line;
     },
     async cacheReady(attachmentId, generation) {
@@ -1001,7 +1010,7 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
         // takes it, once: a retry of a message already taken closes none. An input with no device (the project agent's
         // instruction, a machine's) closes none.
         await target.commit(async tx => {
-          if (deviceId !== undefined && placed === undefined) await closeRepliedQuestions(tx, target.id);
+          if (deviceId !== undefined && placed === undefined) await closeRepliedQuestions(tx, target.id, [], input.requestId);
           await target.submit(tx, { type: 'input', content: input.text, requestId: input.requestId, whenBusy: input.whenBusy ?? 'followUp' });
         }, BACKGROUND_CONTEXT);
       });
@@ -1010,11 +1019,11 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
       return { accepted: true as const, cursor: snapshot.cursor, conversationId: String(target.id), historyFrom };
     },
     async cancel(input: RuntimeCancelInput) { await runtime.lifecycle.stop(String((await conversation(input.conversationId)).id)); await line; return { accepted: true as const, cursor: snapshot.cursor }; },
-    async answer(input: RuntimeAnswerInput, actor: { deviceId: string; canApprove: boolean; person: boolean }, text?: string) {
+    async answer(input: RuntimeAnswerInput, actor: { deviceId: string; canApprove: boolean; starter: RuntimeTurnStarter | null }, text?: string) {
       const current = (await harness.snapshot(QuestionsDoc, BACKGROUND_CONTEXT))?.items.find(item => item.id === input.questionId);
       // A retried answer the question already has is accepted again; any other answer to a closed question is refused.
       if (current?.answer !== null && current?.answer !== undefined && JSON.stringify(current.answer) === JSON.stringify(input.answer)) { await line; return { accepted: true as const, cursor: snapshot.cursor }; }
-      const decision = await runtime.lifecycle.closeQuestion(input.questionId, async (question, tx, conversationId): Promise<{ closure: QuestionClosure; value: PlanDecision | null }> => {
+      const decision = await runtime.lifecycle.closeQuestion(input.questionId, actor.starter, async (question, tx, conversationId): Promise<{ closure: QuestionClosure; value: PlanDecision | null }> => {
         if (question.kind === 'takeover') throw new Error('A take-over request is answered on its card: Not now, or Take over and then Resume agent');
         if (question.kind === 'secure-input') throw new Error('A secure-input request is answered on its secure-input page, or declined on its card');
         if (question.kind === 'script-approval') throw new Error('A script is approved, declined or sent back on its approval card');
@@ -1028,8 +1037,8 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
         }
         const approval = question.kind === 'approval' ? RuntimeApprovalAnswerSchema.safeParse(input.answer) : null;
         if (approval && !approval.success) throw new Error('An approval answer is { approved, note }');
-        // A person's answer also replies to the conversation's other open questions.
-        if (actor.person) await closeRepliedQuestions(tx, conversationId, [question.id]);
+        // Somebody's answer also replies to the conversation's other open questions.
+        if (actor.starter) await closeRepliedQuestions(tx, conversationId, [question.id]);
         const closure = { answer: input.answer, ...(text === undefined ? {} : { text }) };
         if (!approval?.data) return { closure, value: null };
         const settled = await answerPlan(tx, conversationId, input.questionId, approval.data);

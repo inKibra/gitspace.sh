@@ -6,9 +6,9 @@ import type { WorkspacePhase } from '@gitspace/protocol-workspace';
 import { SYSTEM_ACTOR, type AuditChange } from '@gitspace/protocol/audit';
 import { AUTOMATION_SHIP_REFUSAL } from '@gitspace/protocol/codemode-unit';
 import type { AccountRole, ProjectAction } from '@gitspace/protocol/teams';
-import { RuntimeGitIdentitySchema, type RuntimeToolDispatch, type RuntimeTurnPerson } from '@gitspace/protocol-runtime';
+import { RuntimeGitIdentitySchema, type RuntimeToolDispatch, type RuntimeTurnPerson, type RuntimeTurnStarter } from '@gitspace/protocol-runtime';
 import type { WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
-import { workspaceHolders, type ActingPerson } from './acting-person.js';
+import { promptActor, workspaceHolders, type ActingPerson, type AdmissionActor } from './acting-person.js';
 import { accountObject, principalObject } from './account-objects.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority } from './device-authority.js';
 import { projectRefusal } from './runtime-access.js';
@@ -36,6 +36,31 @@ async function runningStarter(storage: DurableObjectStorage, runtime: Pick<Works
     if ((await runtime.turn(row.request_id))?.state === 'running') return row.request_id;
   }
   return null;
+}
+
+/** Whether `principalId` started the turn the runtime is running, as recorded; false for one nobody's prompt or answer
+ * started, and when none runs. */
+export async function startedRunningTurn(storage: DurableObjectStorage, runtime: Pick<WorkspaceRuntime, 'turn'>, principalId: string): Promise<boolean> {
+  const running = await runningStarter(storage, runtime);
+  return running !== null && storage.sql.exec('SELECT 1 FROM turn_starters WHERE request_id=? AND principal_id=?', running, principalId).toArray().length > 0;
+}
+
+/** Who the requests of workspace `identity` run as (`promptActor`). A request that is an answer names who gave it
+ * (`starter`, null: nobody did): the turn it starts is first recorded as theirs, or as the system's, and written to the
+ * audit log (`waitUntil`) as theirs, once. */
+export function turnActors(env: Env, storage: DurableObjectStorage, identity: { projectId: string; workspaceId: string }, waitUntil: (audit: Promise<void>) => void) {
+  return (requestId: string, starter?: RuntimeTurnStarter | null): AdmissionActor | null => {
+    if (starter !== undefined && storage.sql.exec('SELECT 1 FROM turn_prompts WHERE request_id=?', requestId).toArray().length === 0) {
+      const { principalId, via, deviceId } = starter ?? SYSTEM_TURN_ACTOR, at = Date.now();
+      storage.sql.exec('INSERT INTO turn_starters(request_id, principal_id, via, device_id, at) VALUES (?, ?, ?, ?, ?)', requestId, principalId, via, deviceId, at);
+      storage.sql.exec('INSERT INTO turn_prompts(request_id, turn_id, principal_id, via, device_id, at) VALUES (?, ?, ?, ?, ?, ?)', requestId, requestId, principalId, via, deviceId, at);
+      if (starter !== null) waitUntil((async () => {
+        const workspace = await accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`).getWorkspace(identity.workspaceId).then(found => found?.name ?? null, () => null);
+        await appendAuditBestEffort(env, { actor: principalId, action: 'prompt.answer', subject: null, via, viaDevice: deviceId, projectId: identity.projectId, workspaceId: identity.workspaceId, detail: { turn: requestId, workspace } });
+      })());
+    }
+    return promptActor(storage, requestId);
+  };
 }
 
 /**
@@ -132,7 +157,7 @@ export async function personGitIdentity(env: Env, principalId: string, fallback:
 }
 
 /** What `principalId` is on the team; null once they left it. */
-async function teamMember(env: Env, principalId: string): Promise<{ kind: 'person' | 'bot'; accountRole: AccountRole } | null> {
+export async function teamMember(env: Env, principalId: string): Promise<{ kind: 'person' | 'bot'; accountRole: AccountRole } | null> {
   if (principalId === env.ACCOUNT_ID) return { kind: 'person', accountRole: 'owner' };
   const view = await deviceAuthority(env).current();
   if (!view) throw new Error(DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE);
@@ -189,7 +214,7 @@ async function shipHolderRefusal(env: Env, { projectId, workspaceId }: PhaseMove
   return SHIP_HOLDER_REFUSAL;
 }
 
-/** Appends a prompt's or phase move's row, best effort (Q-A6): a failed append is tried again, and a last failure is
+/** Appends a prompt's, answer's or phase move's row, best effort (Q-A6): a failed append is tried again, and a last failure is
  * logged, never thrown, since the change it records has already happened. */
 export async function appendAuditBestEffort(env: Env, change: AuditChange): Promise<void> {
   for (let attempt = 1; ; attempt++) {

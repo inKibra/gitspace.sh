@@ -11,7 +11,7 @@ import type { SessionUsageReport } from '@gitspace/protocol-runtime/session-cont
 import { RuntimeBrowserStatusSchema, RuntimeBrowserArtifactPageSchema, RuntimeBrowserOverviewSchema, RuntimeBrowserPreviewSchema, RuntimeBrowserCaptureViewSchema, RuntimeBrowserShareSchema, RuntimeBrowserConnectedTabSchema, type RuntimeBrowserManagement, type RuntimeBrowserStatus, type RuntimeBrowserArtifactPage, type RuntimeBrowserOverview, type RuntimeBrowserPreview, type RuntimeBrowserCaptureView, type RuntimeBrowserShare, type RuntimeBrowserConnectedTab } from '@gitspace/protocol-runtime';
 import { RuntimeBrowserCommentThreadSchema, RuntimeBrowserCommentThreadViewSchema, type RuntimeBrowserCommentThread, type RuntimeBrowserCommentThreadView, type RuntimeBrowserCommentWrite } from '@gitspace/protocol-runtime';
 import { isSubagentTool, questionState, SECURE_INPUT_CHOICES, TAKEOVER_ANSWERS, TAKEOVER_CHOICES } from '@gitspace/protocol-runtime';
-import { RuntimeBrowserCaptureShareSchema, type RuntimeBrowserCaptureShare } from '@gitspace/protocol-runtime';
+import { RuntimeBrowserCaptureShareSchema, type RuntimeBrowserCaptureShare, type RuntimeTurnStarter } from '@gitspace/protocol-runtime';
 import { BUILT_IN_AGENT_DEFINITIONS } from './builtin-agents.js';
 import type { ConversationLifecycle } from './conversation-lifecycle.js';
 import { answerFromMessage, closeConversationQuestions, closeRepliedQuestions, type QuestionClosure } from './questions.js';
@@ -243,8 +243,9 @@ export function createSessionControls(services: SessionControlServices) {
     return { sessionId: String(target.id), ...(catalog.inference ? { inference: catalog.inference } : {}), role: child?.role ?? state.role ?? intended?.id ?? null, roleLabel: child ? child.role : catalog.roles.find(role => role.id === (state.role ?? intended?.id))?.label ?? null, roles: catalog.roles.map(role => ({ ...role, current: role.id === state.role })), provider: currentModel?.provider ?? names[0] ?? intended?.provider ?? null, models: catalog.models, model: running?.modelId ?? intended?.model ?? null, thinking: child ? child.thinking : intended ? (state.thinkingSelection?.source === 'conversation' ? state.thinkingSelection.thinking : intended.thinking) ?? null : agent.thinkingLevel, fastMode: state.fastMode, planMode: !child && workspace?.phase === 'plan', context, cost, todos: todos ? [{ name: 'Workspace', tasks: todos.items.map(item => ({ content: item.text, status: item.status === 'active' ? 'in_progress' : item.status, blocker: null, ...(item.planStep ? { planStep: item.planStep } : {}) })) }] : [], queue: { steering: queueText('steer'), followUp: queueText('followUp') }, historyAnchorId: history.anchorId, history: boundSessionControl({ history: history.prompts }).history, goal, pendingAsk: pending ? { id: pending.id, source: 'ask-tool', links: [], questions: [{ id: pending.id, question: pending.prompt, header: null, options: pending.choices.map(label => ({ label, description: null, preview: null })), multi: false, recommended: null, written: true }] } : null, plan: planView, ...(payer === undefined ? {} : { payer }) };
   }
   /** `deviceId`: the signed-in device that sent the command, when a person sent it; Take over records it as the tab's
-   * holder. `by`: that person's principal; a comment they write names them. */
-  async function execute(id: string | undefined, command: RuntimeSessionCommand, canApprove = false, deviceId?: string, by?: string): Promise<RuntimeSessionResult> {
+   * holder. `by`: that person's principal; a comment they write names them. `starter`: who the turn an answer starts runs
+   * as; without one it runs as nobody. */
+  async function execute(id: string | undefined, command: RuntimeSessionCommand, canApprove = false, deviceId?: string, by?: string, starter: RuntimeTurnStarter | null = null): Promise<RuntimeSessionResult> {
     let target = await conversation(id);
     const child = (await harness.snapshot(AgentDefinitionContextDoc, target.id, ctx))?.child;
     if (child && !['control', 'agentSetup', 'historyAnchorId', 'historyPage', 'transcriptPage', 'transcriptContent', 'usage', 'stop', 'commentLookup'].includes(command.type)) {
@@ -372,8 +373,8 @@ export function createSessionControls(services: SessionControlServices) {
           // A prompt sent again with a request id the conversation already took finds it there and adds nothing.
           const submitted = await target.commit(async tx => {
             if (command.requestId !== undefined && await tx.submissionByRequest(target.id, command.requestId)) return false;
-            if (deviceId !== undefined) await closeRepliedQuestions(tx, target.id, answered);
-            const taken = command.answers?.length ? await answerFromMessage(tx, target.id, command.answers, canApprove) : { answers: [], decisions: [], approved: false };
+            if (deviceId !== undefined) await closeRepliedQuestions(tx, target.id, answered, requestId);
+            const taken = command.answers?.length ? await answerFromMessage(tx, target.id, command.answers, canApprove, requestId) : { answers: [], decisions: [], approved: false };
             decisions = taken.decisions;
             approved = taken.approved;
             const content = commentsMessage(answersMessage(command.text, taken.answers), comments);
@@ -446,11 +447,14 @@ export function createSessionControls(services: SessionControlServices) {
           const inbox = await tx.doc(InboxDoc, target.id);
           const selected = inbox.items.filter(item => item.mode === 'followUp')[index];
           if (!selected || selected.mode !== 'followUp') throw new Error('Queued message not found');
+          // Steered in, an answer would act with the rights of whoever started the running turn, not its sender's.
+          const message = (await tx.submission(selected.id))?.requestId;
+          if (message !== undefined && (await tx.doc(QuestionsDoc)).items.some(question => question.message === message)) throw new Error('This message answers a question, so it gets a turn of its own, as you, when this one ends. Stop this turn to have it sooner.');
           selected.mode = 'steer';
         }, ctx));
         break;
       }
-      case 'answerAsk': await services.lifecycle.closeQuestion(command.id, async (question, tx, conversationId) => {
+      case 'answerAsk': await services.lifecycle.closeQuestion(command.id, starter, async (question, tx, conversationId) => {
         if (question.conversationId !== String(target.id)) throw new Error(`Question ${command.id} belongs to another conversation`);
         // An MCP server's question is answered to its server (`mcp-elicitation.ts`): by a person on a signed-in device,
         // or an MCP client they use; it replies to nothing else the conversation asked.
@@ -467,7 +471,7 @@ export function createSessionControls(services: SessionControlServices) {
         return { closure, value: undefined };
       }); break;
       // Dismissing an MCP server's question cancels its request: the server gets `cancel`.
-      case 'dismissQuestion': await services.lifecycle.closeQuestion(command.id, async (question, tx) => {
+      case 'dismissQuestion': await services.lifecycle.closeQuestion(command.id, starter, async (question, tx) => {
         if (question.conversationId !== String(target.id)) throw new Error(`Question ${command.id} belongs to another conversation`);
         if (question.takeover?.holder === 'you') throw new Error('You hold this tab: hand it back with Resume agent');
         if (question.kind === 'mcp-elicitation') return { closure: await answerMcpElicitation(tx, question, { action: 'cancel' }, { by: 'person' }), value: undefined };

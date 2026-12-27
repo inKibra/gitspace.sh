@@ -15,7 +15,7 @@ import { createRetainedRulesExtension, type RetainedRuleServices } from './retai
 import { createJobTask, createProcessExitTask, type JobServices } from './jobs.js';
 import { createMcpCallTask } from './mcp-elicitation.js';
 import { RuntimeBrowserArgumentsSchema, RuntimeBrowserChromesArgumentsSchema, RuntimeBrowserCommentsArgumentsSchema, RuntimeChildAgentsArgumentsSchema, type RuntimeSnapshot } from '@gitspace/protocol-runtime';
-import { MCP_ELICITATION_WINDOW_MS } from '@gitspace/protocol-runtime';
+import { MCP_ELICITATION_WINDOW_MS, type RuntimeTurnStarter } from '@gitspace/protocol-runtime';
 import { RuntimeBrowserCapturesArgumentsSchema, RuntimeBrowserCaptureArgumentsSchema, RuntimeBrowserReplayArgumentsSchema } from '@gitspace/protocol-runtime';
 import type { ModelSelectionIntent } from '@gitspace/protocol-runtime/session-controls';
 import { z } from 'zod';
@@ -60,7 +60,9 @@ export type RuntimeHarnessOptions = {
   onReport(error: unknown, source: string): void;
   /** When pi next needs this session to run, for a sleeping task (`at`); the host arms its own wake, pi keeps no timer. */
   onWake?(wake: Wake): void;
-  admitInference(input: { conversationId: string; requestId: string; parentConversationId?: string; selection?: ModelSelectionIntent }): Promise<InferenceModelAdmission>;
+  /** `starter`: who gave the answer that starts this request's turn, null when nobody did; absent, the host knows its
+   * starter by the request, else the request goes on as the conversation's turn. */
+  admitInference(input: { conversationId: string; requestId: string; parentConversationId?: string; selection?: ModelSelectionIntent; starter?: RuntimeTurnStarter | null }): Promise<InferenceModelAdmission>;
   bindInferenceConversation(conversationId: string, signal: AbortSignal, submissionIds: readonly string[], requestIds: readonly string[], flags: { fastMode: boolean }): Promise<void>;
   /**
    * Fails the model request made under `signal` with `reason`. A hook cannot stop a request by throwing: pi reports the

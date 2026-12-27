@@ -6,7 +6,7 @@ import { DEFAULT_SEARCH_SELECTOR, SERVICE_OFF, applyInferenceSettings, defaultSe
 import { BUILT_IN_ROLE_NOTES, allowsModel, personalKinds, roleLabel, upgradedSettings } from '@gitspace/protocol/inference-profiles';
 import { companyProvider, providersNamed, storedModel } from '@gitspace/protocol-runtime/model-providers';
 import { connectedProviders, heldProfile, projectInference, vaultAccess, type RunProfile } from './vault-inference.js';
-import { RuntimeGenerateImageArgumentsSchema, RuntimeJsonSchema, RuntimeWebSearchArgumentsSchema, type RuntimeSnapshot, type RuntimeToolResult, type ServiceUsage } from '@gitspace/protocol-runtime';
+import { RuntimeGenerateImageArgumentsSchema, RuntimeJsonSchema, RuntimeWebSearchArgumentsSchema, type RuntimeSnapshot, type RuntimeToolResult, type RuntimeTurnStarter, type ServiceUsage } from '@gitspace/protocol-runtime';
 import { ModelSelectionIntentSchema, type ModelSelectionIntent, type SessionControlView } from '@gitspace/protocol-runtime/session-controls';
 import {
   createVaultModels, createRunModelsRouter, createRequestGate,
@@ -56,9 +56,10 @@ const MODEL_SEARCH_TIMEOUT_MS = 120_000;
 /** The agent tool each Service runs, by its setting: `SERVICE_OFF` there and the profile's conversations are not offered it. */
 const SERVICE_TOOLS: Readonly<Record<string, string>> = { search: 'web_search', images: 'generate_image' };
 /** An admission as it is kept: in the form a former release reads, so a turn a rollback interrupts goes on there, with
- * what this release holds beside it (`held`: `at` when the request may use its model at several providers). `actor`: who the request runs as (`acting-person.ts`); an admission with
- * none runs as the system. */
-const admissionSchema = z.object({ requestId: z.string(), conversationId: z.string(), profile: inferenceProfileSchema, assignmentRevision: z.number().int().nonnegative().nullable(), selection: ModelSelectionIntentSchema, model: StoredPiModelSchema, thinking: modelRoleThinkingSchema.optional(), role: z.string().optional(), actor: AdmissionActorSchema.optional(), held: z.object({ settings: inferenceSettingsSchema, roleNotes: z.record(z.string(), z.string()), provider: z.string(), at: z.array(StoredPiModelSchema).optional() }).optional() });
+ * what this release holds beside it (`held`: `at` when the request may use its model at several providers). `actor`: who
+ * the request runs as (`acting-person.ts`); an admission with none runs as the system. `steered`: a message that joined
+ * the turn running when it was sent. */
+const admissionSchema = z.object({ requestId: z.string(), conversationId: z.string(), profile: inferenceProfileSchema, assignmentRevision: z.number().int().nonnegative().nullable(), selection: ModelSelectionIntentSchema, model: StoredPiModelSchema, thinking: modelRoleThinkingSchema.optional(), role: z.string().optional(), actor: AdmissionActorSchema.optional(), steered: z.literal(true).optional(), held: z.object({ settings: inferenceSettingsSchema, roleNotes: z.record(z.string(), z.string()), provider: z.string(), at: z.array(StoredPiModelSchema).optional() }).optional() });
 /** `model` is at the provider it starts at, `at` that model at each provider the request may use (`RunnableModel`);
  * `former` is the profile as a former release reads it. */
 type Admission = Omit<z.infer<typeof admissionSchema>, 'profile' | 'held' | 'model'> & { profile: RunProfile; former: InferenceProfile; model: AnyModel; at: readonly AnyModel[] };
@@ -73,10 +74,11 @@ const PayerSchema = z.object({ provider: z.string(), principalId: z.string().nul
 
 /** Only the Workspace DO calls this factory; no bearer or refresh token enters runtime state. `retrying` names the
  * conversations whose generation or compaction a reset interrupted and pi retries when the runtime opens.
- * `promptActor`: the actor of a recorded prompt by its request id, null for a request no prompt made. `creditSettles`
+ * `promptActor`: the actor of a recorded prompt by its request id, null for a request no prompt made; with `starter`, the
+ * request is an answer they gave (null: nobody), which it records first. `creditSettles`
  * keeps this workspace's GitSpace settles the platform has not taken; they are sent again as it opens, at each
  * admission and by its alarm. */
-export async function createCloudRuntimeInference(ctx: DurableObjectState, env: Env, identity: Pick<RuntimeSnapshot, 'projectId' | 'workspaceId'>, retrying: readonly string[], run: AttemptRunner, promptActor: (requestId: string) => AdmissionActor | null, creditSettles: Pick<CreditSettleOutbox, 'hold' | 'flush'>) {
+export async function createCloudRuntimeInference(ctx: DurableObjectState, env: Env, identity: Pick<RuntimeSnapshot, 'projectId' | 'workspaceId'>, retrying: readonly string[], run: AttemptRunner, promptActor: (requestId: string, starter?: RuntimeTurnStarter | null) => AdmissionActor | null, creditSettles: Pick<CreditSettleOutbox, 'hold' | 'flush'>) {
   // A stub per call: this outlives any one, and one that saw an error stays broken.
   const vault = () => accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
   const meter = creditMeter(env, identity.workspaceId, (request, holdExpiresAt) => creditSettles.hold(request, holdExpiresAt));
@@ -223,11 +225,15 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
   }
   async function bindInferenceConversation(conversationId: string, signal: AbortSignal, _submissionIds: readonly string[], requestIds: readonly string[], serving: { fastMode: boolean }): Promise<void> {
     signal.throwIfAborted();
-    const admittedRequests: Admission[] = [];
+    const requests: Admission[] = [];
     for (const requestId of requestIds) {
       const stored = await ctx.storage.get<unknown>(key('admission', conversationId, requestId));
-      admittedRequests.push(await readAdmission(stored));
+      requests.push(await readAdmission(stored));
     }
+    // The run is its first request's. A message steered into a turn that ended before taking it can come first in the
+    // next one: that turn is whose own message or answer it holds, never the ended turn's.
+    const own = requests[0]?.steered ? requests.filter(request => !request.steered) : [];
+    const admittedRequests = own.length > 0 ? own : requests;
     const admission = admittedRequests[0] ?? await active(conversationId);
     if (admittedRequests.some(candidate => candidate.profile.id !== admission.profile.id || candidate.profile.revision !== admission.profile.revision || candidate.model.id !== admission.model.id || !candidate.at.some(({ provider }) => admission.at.some(own => own.provider === provider)))) throw new Error('Queued messages span different inference admissions; submit them as separate runs');
     const { id, entry } = retain(conversationId, admission, serving.fastMode);
@@ -256,7 +262,7 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
       const settled = await Promise.allSettled(catalogs.values());
       return { inferenceCatalogs: settled.flatMap(result => result.status === 'fulfilled' ? [result.value.getAllModels()] : []) };
     },
-    async admitInference(input: { conversationId: string; requestId: string; parentConversationId?: string; selection?: ModelSelectionIntent }) {
+    async admitInference(input: { conversationId: string; requestId: string; parentConversationId?: string; selection?: ModelSelectionIntent; starter?: RuntimeTurnStarter | null }) {
       resend();
       const admissionKey = key('admission', input.conversationId, input.requestId);
       const existing = await ctx.storage.get<unknown>(admissionKey);
@@ -264,10 +270,11 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
       if (existing !== undefined) admission = await readAdmission(existing);
       else {
         const inherited = input.parentConversationId ? await active(input.parentConversationId) : null;
-        // A prompt runs as its turn's starter, a child as its parent; any other request (a compaction, a continue)
-        // belongs to the turn its conversation is running.
+        // A prompt runs as its turn's starter, an answer as whoever gave it, a child as its parent; any other request (a
+        // compaction, a continue) belongs to the turn its conversation is running.
         const current = inherited === null ? await ctx.storage.get<unknown>(key('active', input.conversationId)) : undefined;
-        const actor = promptActor(input.requestId) ?? inherited?.actor ?? (current === undefined ? undefined : admissionSchema.parse(current).actor);
+        const prompted = promptActor(input.requestId, input.starter);
+        const actor = prompted ?? inherited?.actor ?? (current === undefined ? undefined : admissionSchema.parse(current).actor);
         const starter = actor === undefined || actor.principalId === SYSTEM_ACTOR ? null : actor.principalId;
         const resolved = inherited ?? await projectInference(vault(), identity.projectId, { principalId: starter });
         const selection = input.selection ?? inherited?.selection ?? { kind: 'default' };
@@ -289,7 +296,7 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
         const chosen = inherited && !input.selection ? { model: inherited.model, at: inherited.at, thinking: inherited.thinking, role: inherited.role }
           : withinRoleLimit(resolved.profile.settings, selection.kind === 'default' || (selection.kind === 'role' && selection.role === 'default') ? { ...await resolveAvailableProfileModel(resolved.profile.settings, admissionModels), role: 'default' }
             : await resolveModelSelection(resolved.profile.settings, admissionModels, selection));
-        admission = { requestId: input.requestId, conversationId: input.conversationId, profile: resolved.profile, former: resolved.former, assignmentRevision: resolved.assignmentRevision, selection, ...chosen, ...(actor === undefined ? {} : { actor }) };
+        admission = { requestId: input.requestId, conversationId: input.conversationId, profile: resolved.profile, former: resolved.former, assignmentRevision: resolved.assignmentRevision, selection, ...chosen, ...(actor === undefined ? {} : { actor }), ...(prompted !== null && prompted.turnId !== input.requestId ? { steered: true as const } : {}) };
         await ctx.storage.put(admissionKey, keptAdmission(admission));
       }
       await admit(input.conversationId, admission);

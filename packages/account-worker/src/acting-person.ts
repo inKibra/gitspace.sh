@@ -1,10 +1,12 @@
 // The person a turn runs as (TEAMS-DESIGN §6, §7): the starter of the turn a conversation's model request belongs to,
 // kept on that request's inference admission (`runtime-inference.ts`). A prompt's admission takes its turn's starter
-// from the turn records (`turn-starters.ts`), which a steer joins; a child conversation's takes its parent's. A
-// request no person started (an automation's, the project agent's, a machine's, or one admitted before admissions
-// kept their actor) runs as the system.
+// from the turn records (`turn-starters.ts`), which a steer joins; an answer's takes whoever gave it, recorded there as
+// the starter of the turn it starts; a child conversation's takes its parent's. A request no person started (an
+// automation's, the project agent's, a machine's, an expired question's, or one admitted before admissions kept their
+// actor) runs as the system.
 import { z } from 'zod';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
+import type { RuntimeTurnStarter } from '@gitspace/protocol-runtime';
 import { accountObject, principalObject } from './account-objects.js';
 
 /** Who an admission runs as: `turnId` is the request id of the turn they started. */
@@ -40,11 +42,12 @@ export async function lifecycleRequester(storage: DurableObjectStorage, requestI
 /** The key that keeps who asked, through the account, which tools a plugin has (`mcp.discover`), a management request with
  * id `requestId`, while it is dispatched. */
 export const discoveryAskerKey = (requestId: string) => `mcp-discovery-asker:${requestId}`;
-/** Whose plugin connections a call uses: who asked for it through the account (`discoveryAskerKey`), else the person
- * `conversationId` acts as. */
-export async function connectionUser(storage: DurableObjectStorage, requestId: string, conversationId: string): Promise<ActingPerson> {
-  const asked = z.string().optional().parse(await storage.get<unknown>(discoveryAskerKey(requestId)));
-  return asked === undefined ? actingFor(storage, conversationId) : { principalId: asked, via: null, deviceId: null, turnId: null, system: false };
+/** Whose plugin connections a call uses: `starter`'s, when it goes on with their answer to its server (null: nobody's);
+ * else who asked for it through the account (`discoveryAskerKey`), else the person `conversationId` acts as. */
+export async function connectionUser(storage: DurableObjectStorage, call: { requestId: string; conversationId: string; starter?: RuntimeTurnStarter | null }): Promise<ActingPerson> {
+  if (call.starter !== undefined) return { ...(call.starter ?? { principalId: SYSTEM_ACTOR, via: null, deviceId: null }), turnId: null, system: call.starter === null };
+  const asked = z.string().optional().parse(await storage.get<unknown>(discoveryAskerKey(call.requestId)));
+  return asked === undefined ? actingFor(storage, call.conversationId) : { principalId: asked, via: null, deviceId: null, turnId: null, system: false };
 }
 
 /** The actor of the prompt `requestId`: the starter of the turn it started or, as a steer, joined; null when no prompt

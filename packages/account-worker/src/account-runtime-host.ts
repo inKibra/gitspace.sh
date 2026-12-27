@@ -13,7 +13,6 @@ import { runtimeFailureReporter } from './runtime-failures.js';
 import { workspaceBrowsersDocument } from './runtime-browser.js';
 import { createCloudRuntimeInference, historyJudgment } from './runtime-inference.js';
 import type { CreditSettleOutbox } from './gitspace-credits.js';
-import { promptActor } from './acting-person.js';
 import { z } from 'zod';
 import { parseRuntimeSettings, projectRepositories, RUNTIME_SETTING_DEFAULTS, type CloudProjectSummary } from '@gitspace/protocol';
 import { createRuntimeRuleServices } from './runtime-instructions.js';
@@ -38,7 +37,7 @@ import { createRuntimeImages } from './runtime-images.js';
 import { inferenceWorkerRunner } from './inference-runner.js';
 import { journalMessageDecisions } from './message-decisions.js';
 import { WORKER_VERSION } from './storage-quarantine.js';
-import type { TurnActor } from './turn-starters.js';
+import { turnActors, type TurnActor } from './turn-starters.js';
 import { artifactsRepositoryOf, workspaceLayoutOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 
 /** A project-level repository every workspace's copy of that repository forks (`projectCode`): a scratch repository
@@ -124,7 +123,7 @@ export async function createAccountWorkspaceRuntime(
   const tasksTable = ctx.storage.sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='tasks'").toArray().length > 0;
   const retrying = tasksTable ? ctx.storage.sql.exec<{ conversation_id: number }>("SELECT DISTINCT conversation_id FROM tasks WHERE status != 'terminal' AND background = 0").toArray().map(row => String(row.conversation_id)) : [];
   const images = await createRuntimeImages(env, identity);
-  const inference = await createCloudRuntimeInference(ctx, env, identity, retrying, inferenceWorkerRunner(ctx, env, identity), requestId => promptActor(ctx.storage, requestId), creditSettles);
+  const inference = await createCloudRuntimeInference(ctx, env, identity, retrying, inferenceWorkerRunner(ctx, env, identity), turnActors(env, ctx.storage, identity, audit => waitUntil('answer audit', audit)), creditSettles);
   // Runtime configuration is a team resource: the account's, whoever a turn or session acts as.
   const configuration = await accountObject(env.USER_SETTINGS, env.ACCOUNT_ID).getRuntime();
   const settings = { ...RUNTIME_SETTING_DEFAULTS, ...parseRuntimeSettings(JSON.parse(configuration.content || '{}')) };

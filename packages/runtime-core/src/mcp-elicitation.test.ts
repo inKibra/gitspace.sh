@@ -2,7 +2,7 @@ import { expect, test } from 'vitest';
 import { MemoryStorage } from '@earendil-works/pi-durable';
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
 import { createAssistantMessageEventStream, createModels, type Api, type AssistantMessage, type Model } from '@earendil-works/pi-ai';
-import { RuntimeIdentitySchema, type RuntimeMcpElicitationRequest, type RuntimeMcpElicitResult, type RuntimeToolResult } from '@gitspace/protocol-runtime';
+import { RuntimeIdentitySchema, type RuntimeMcpElicitationRequest, type RuntimeMcpElicitResult, type RuntimeToolResult, type RuntimeTurnStarter } from '@gitspace/protocol-runtime';
 import { createRuntimeHarness } from './harness.js';
 import { McpElicitationsDoc, QuestionsDoc } from './documents.js';
 import { createSessionControls } from './session-controls.js';
@@ -14,14 +14,17 @@ const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0
 const unused = async (): Promise<never> => { throw new Error('Unexpected service'); };
 const FORM: RuntimeMcpElicitationRequest = { mode: 'form', message: 'Where to deploy?', requestedSchema: { type: 'object', properties: { region: { type: 'string', enum: ['eu', 'us'] } }, required: ['region'] } };
 const SECRET: RuntimeMcpElicitationRequest = { mode: 'form', message: 'Sign in to deploy', requestedSchema: { type: 'object', properties: { apiKey: { type: 'string', title: 'API key' } }, required: ['apiKey'] } };
+const THEO: RuntimeTurnStarter = { principalId: 'theo', via: null, deviceId: 'theo-phone' };
 
 /**
  * A workspace whose model runs one codemode script calling the `deploy` tool of MCP connection `deployer` and then
  * answers "Done."; the fake server asks `request` once per call and answers with what it received, echoing it. Every
- * model request and every answer the server got are recorded. `windowMs`: how long a call waits on a question.
+ * model request and every answer the server got are recorded, with whose connections each call used (`ranAs`) and as whom
+ * the runtime started turns itself (`admittedAs`). `windowMs`: how long a call waits on a question.
  */
 async function open(request: RuntimeMcpElicitationRequest, windowMs: number) {
   const requests: string[] = [];
+  const ranAs: (RuntimeTurnStarter | null | undefined)[] = [], admittedAs: (RuntimeTurnStarter | null | undefined)[] = [];
   const received: (RuntimeMcpElicitResult | null)[] = [];
   let arrived = Promise.withResolvers<void>();
   const models = Object.assign(createModels(), { getModel: () => model, streamSimple(_model: Model<Api>, input: { messages: unknown[] }) {
@@ -41,6 +44,7 @@ async function open(request: RuntimeMcpElicitationRequest, windowMs: number) {
       return completed(input, JSON.stringify(outcome));
     }
     if (input.tool !== 'mcp_invoke' || !input.mcpElicit) throw new Error(`Unexpected tool ${input.tool}`);
+    ranAs.push(input.starter);
     const answer = await input.mcpElicit({ request, source: { connection: 'Deployer', server: 'deployer 1.0.0', workspace: 'Workspace' }, scope: 'request', taskId: null, inputId: null });
     received.push(answer);
     return completed(input, `deploy got ${JSON.stringify(answer ?? { action: 'cancel' })}`);
@@ -50,7 +54,7 @@ async function open(request: RuntimeMcpElicitationRequest, windowMs: number) {
     tools: { images: { store: async image => image, load: async image => image }, invoke, prepareBrowser: unused, takeoverTab: unused, lifecycleApproval: async () => null, instructions: async () => '', preflight: async () => {}, results: { put: unused, text: unused }, mcpElicitationWindowMs: windowMs },
     operations: { execute: unused, reconcile: async () => null, cancel: unused, jobScope: () => ({ projectId: 'project', workspaceId: 'workspace' }), controlJob: unused, observeProcess: unused, stopProcess: unused, async wakeAt() {} },
     retainedRules: { loadRules: async () => [] }, editTool: () => 'edit',
-    onReport: () => {}, admitInference: async () => ({ provider: 'test', modelId: model.id }), bindInferenceConversation: async () => {},
+    onReport: () => {}, admitInference: async input => { admittedAs.push(input.starter); return { provider: 'test', modelId: model.id }; }, bindInferenceConversation: async () => {},
     refuseRequest: unused, unfinished: { begin: () => 0, end: () => {} },
   });
   const controls = createSessionControls({ ...runtime, admitInference: unused, reload: async () => {}, catalog: async () => ({ models: [], roles: [] }),
@@ -70,8 +74,8 @@ async function open(request: RuntimeMcpElicitationRequest, windowMs: number) {
     } finally { await watch.stop(); }
   }
   async function received2(count: number) { while (requests.length < count) await arrived.promise; return requests; }
-  const answer = (questionId: string, selectedOptions: string[], customInput: string | null, answeredBy?: 'mcp-client') => controls.execute(id, { type: 'answerAsk', id: questionId, answers: [{ id: questionId, selectedOptions, customInput }], ...answeredBy ? { answeredBy } : {} }, false, 'device');
-  return { ...runtime, controls, requests, received, id, question, answer, waitRequests: received2 };
+  const answer = (questionId: string, selectedOptions: string[], customInput: string | null, answeredBy?: 'mcp-client', starter?: RuntimeTurnStarter) => controls.execute(id, { type: 'answerAsk', id: questionId, answers: [{ id: questionId, selectedOptions, customInput }], ...answeredBy ? { answeredBy } : {} }, false, 'device', undefined, starter);
+  return { ...runtime, controls, requests, received, ranAs, admittedAs, id, question, answer, waitRequests: received2 };
 }
 
 test('a question nobody answers in time pauses the call and ends the turn; answered, the host calls again and replays the answer, and the result is the agent\'s next input', async () => {
@@ -87,7 +91,7 @@ test('a question nobody answers in time pauses the call and ends the turn; answe
     expect((await runOf(f.harness, f.storage, f.root, 'deploy', context)).state).toBe('waiting');
     // An answer that does not fit the server's form is refused; nothing reaches the server.
     await expect(f.answer(asked.id, [], JSON.stringify({ region: 'mars' }))).rejects.toThrow('does not fit Deployer\'s form: region is one of eu, us');
-    await f.answer(asked.id, [], JSON.stringify({ region: 'eu' }));
+    await f.answer(asked.id, [], JSON.stringify({ region: 'eu' }), undefined, THEO);
     const [, after] = await f.waitRequests(2);
     expect(f.received).toEqual([null, { action: 'accept', content: { region: 'eu' } }]);
     expect(after).toContain('Deployer\'s deploy finished after GitSpace continued it');
@@ -95,6 +99,9 @@ test('a question nobody answers in time pauses the call and ends the turn; answe
     await f.root.waitForIdle(context);
     expect(await runOf(f.harness, f.storage, f.root, 'deploy', context)).toMatchObject({ state: 'finished', text: 'Done.' });
     expect(Object.values((await f.harness.snapshot(McpElicitationsDoc, context))?.calls ?? {}).map(call => call.state)).not.toContain('waiting');
+    // The first call was the turn's own; the one the answer continued, and the turn its result started, are its giver's.
+    expect(f.ranAs).toEqual([undefined, THEO]);
+    expect(f.admittedAs).toEqual([THEO]);
   } finally { await f.harness.close(context); }
 });
 

@@ -15,6 +15,10 @@ export const RuntimeMachineIdSchema = z.string().min(1).brand<'MachineId'>();
 export const RuntimeJsonSchema = z.json();
 const identity = { projectId: RuntimeProjectIdSchema, workspaceId: RuntimeWorkspaceIdSchema };
 export const RuntimeIdentitySchema = z.object(identity);
+/** Who starts a turn, by a message or an answer, and whose rights it then has: a person or a bot by their principal, `via`
+ * the MCP client they used, and the device they sent it from. */
+export const RuntimeTurnStarterSchema = z.object({ principalId: z.string().min(1), via: z.string().nullable(), deviceId: z.string().nullable(), bot: z.boolean().optional() });
+export type RuntimeTurnStarter = z.infer<typeof RuntimeTurnStarterSchema>;
 export const RuntimeContentSchema = z.discriminatedUnion('type', [z.object({ type: z.literal('text'), text: z.string() }), z.object({ type: z.literal('image'), data: z.string(), mimeType: z.string() })]);
 /** A personal Git identity (`settings.git`) a commit names; `<`, `>` and line breaks would break its ident line or trailer. */
 export const RuntimeGitIdentitySchema = z.strictObject({ name: z.string().regex(/^[^<>\r\n\0]{1,160}$/u), email: z.string().regex(/^[^<>\s\0]{1,254}$/u) });

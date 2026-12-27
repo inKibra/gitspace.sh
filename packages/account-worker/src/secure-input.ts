@@ -5,10 +5,15 @@ import { STEP_UP_HEADER } from '@gitspace/protocol/device-grant';
 import { withDeviceAuthority, DEVICE_AUTHORITY_UNAVAILABLE } from './device-authority.js';
 import { stepUpConfirmation } from './passkeys.js';
 import { runtimeBrowserSigning, type RuntimeBrowserKeyStorage, type RuntimeBrowserSigningEnvironment } from './runtime-browser.js';
-import type { ActingPerson } from './acting-person.js';
+import { workspaceHolders, type ActingPerson } from './acting-person.js';
 import { acrossRelease } from './release-worker.js';
+import { handleRefusal } from './runtime-access.js';
 import { recordUses, secretUser } from './secret-delivery.js';
 import { serveScriptPrompt } from './script-prompts.js';
+import { teamMember } from './turn-starters.js';
+import { waitingItemAddressed } from '@gitspace/protocol/account-directory';
+import { botSponsors } from '@gitspace/protocol/bots';
+import type { WaitingItem } from '@gitspace/protocol-workspace';
 
 /**
  * Secure input on the account's side (docs/APERTURE-DESIGN.md §10.1). The agent's ask_secure_input records a request in
@@ -143,14 +148,34 @@ const REFUSED: Record<'unknown' | 'expired' | 'used' | 'closed', { status: numbe
   closed: { status: 410, code: 'SECURE_INPUT_CLOSED', message: 'This request is no longer open: it was declined, or its conversation moved on' },
 };
 
+/** Why `principalId` may not answer request `record`, or null: it takes someone in its project who may drive the
+ * workspace's agent (`handleRefusal`), or whom its question waits on there (`waitingItemAddressed`): the sponsor of a bot
+ * holding it and, after a while, the project's Leads; those who assign holders while it is free. Declining is an answer
+ * too. */
+async function answerRefusal(env: Env, principalId: string, record: SecureInputRecord): Promise<string | null> {
+  const member = await teamMember(env, principalId);
+  if (member === null) return 'You are not on this team';
+  const viewer = { principalId, accountRole: member.accountRole };
+  // An Owner leads every project (`requireVisibleWorkspace`).
+  const access = viewer.accountRole === 'owner' ? null : await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).projectAccess(viewer, record.projectId);
+  if (access?.status === 'refused') return access.reason;
+  const refused = await handleRefusal(env, env.ACCOUNT_ID, viewer, record.workspaceId);
+  if (refused === null) return null;
+  const [holders, people] = await Promise.all([workspaceHolders(env, record.workspaceId), accountObject(env.CREDENTIALS, env.ACCOUNT_ID).teamPeople()]);
+  const { purpose, askedAt } = record.request;
+  const asked: WaitingItem = { kind: 'secure-input', key: record.questionId, title: purpose, characters: purpose.length, since: askedAt, conversation: { id: record.conversationId, agent: null } };
+  return waitingItemAddressed({ principalId, role: access?.role, sponsors: botSponsors(people) }, holders.length === 0 ? {} : { holders }, asked, Date.now()) ? null : refused;
+}
+
 /**
  * `POST /api/secure-input` from the secure-input page (`RuntimeSecureInputPageRequestSchema`), signed by a signed-in
  * GitSpace browser of this account on the account's origin, with a passkey step-up to open or answer
- * (`secureInputAuthorized`). `view` shows the request, with the asks its value can be saved as; `submit`
- * (a typed value, saved in the vault for the origin when `save`, and as the person's own value for an ask of the
- * workspace's project when `saveAs`), `useSaved` (a value saved for that origin and kind) and `decline` answer it,
- * once: a used, expired or closed request takes no answer, and a leaked link alone reads nothing. Every answer is
- * audited; no answer, error or log carries the value. A script prompt's request is served by `serveScriptPrompt`.
+ * (`secureInputAuthorized`), by someone who may answer in its workspace (`answerRefusal`). `view` shows the request, with
+ * the asks its value can be saved as; `submit` (a typed value, saved in the vault for the origin when `save`, and as the
+ * person's own value for an ask of the workspace's project when `saveAs`), `useSaved` (a value saved for that origin and
+ * kind) and `decline` answer it, once: a used, expired or closed request takes no answer, and a leaked link alone reads
+ * nothing. The turn the answer starts runs as that person. Every answer is audited; no answer, error or log carries the
+ * value. A script prompt's request is served by `serveScriptPrompt`.
  */
 export async function serveSecureInput(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'POST' || request.headers.get('origin') !== new URL(env.ACCOUNT_URL).origin) return failure(403, 'ORIGIN_REJECTED', 'Account origin required');
@@ -168,6 +193,9 @@ export async function serveSecureInput(request: Request, env: Env): Promise<Resp
   if (page.op === 'promptView' || page.op === 'answer') return failure(400, 'SECURE_INPUT_KIND', 'This request is not a script’s prompt');
   const record = await vault.secureInputRequest(page.id);
   if (!record) return failure(REFUSED.unknown.status, REFUSED.unknown.code, REFUSED.unknown.message);
+  const barred = await answerRefusal(env, signedIn.principalId, record);
+  if (barred !== null) return failure(403, 'SECURE_INPUT_NOT_YOURS', barred);
+  const by = { principalId: signedIn.principalId, via: null, deviceId: signedIn.deviceId };
   const identity = { projectId: record.projectId, workspaceId: record.workspaceId };
   const space = accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${record.workspaceId}`);
   const expired = Date.parse(record.request.expiresAt) <= Date.now();
@@ -195,7 +223,7 @@ export async function serveSecureInput(request: Request, env: Env): Promise<Resp
     const refused = await claim();
     if (refused) return refused;
     const reason = 'The person declined it on the secure-input page';
-    await space.secureInputDeclined(identity, record, reason);
+    await space.secureInputDeclined(identity, record, reason, by);
     await vault.auditSiteCredential({ ...audit, event: 'declined', credentialId: null, detail: null });
     return success({ outcome: 'declined', reason });
   }
@@ -205,7 +233,7 @@ export async function serveSecureInput(request: Request, env: Env): Promise<Resp
   if (saveAs !== null && !(await autofillAsks()).some((ask) => ask.name === saveAs)) return failure(400, 'SECURE_INPUT_SAVE_AS_UNKNOWN', `The project doesn’t ask you for ${saveAs} with browser autofill on ${new URL(asked.origin).host}`);
   const refused = await claim();
   if (refused) return refused;
-  const filled = await space.secureInputFill(identity, record, value);
+  const filled = await space.secureInputFill(identity, record, value, by);
   const credentialId = page.op === 'useSaved' ? page.credentialId : null;
   if ('refused' in filled) {
     await vault.auditSiteCredential({ ...audit, event: 'refused', credentialId, detail: filled.refused });

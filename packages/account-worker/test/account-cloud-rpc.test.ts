@@ -347,7 +347,7 @@ describe('cloud lifecycle inspection and explicit authorization', () => {
       await runtime.wake();
       await runtime.harness.close(BACKGROUND_CONTEXT);
     });
-    const answer = async (questionId: string, choice: RuntimeLifecycleApprovalAnswer, lifecycleControl: boolean) => { await placement.runtimeAnswer({ ...identity, questionId, answer: choice }, { deviceId: fixture.deviceId, principalId: fixture.userId, kind: 'browser', canApprove: lifecycleControl, lifecycleControl, automationsRefusal: null }); };
+    const answer = async (questionId: string, choice: RuntimeLifecycleApprovalAnswer, lifecycleControl: boolean) => { await placement.runtimeAnswer({ ...identity, questionId, answer: choice }, { deviceId: fixture.deviceId, principalId: fixture.userId, via: null, kind: 'browser', canApprove: lifecycleControl, lifecycleControl, automationsRefusal: null }); };
     const questions = async () => RuntimeSnapshotSchema.parse(await (await placement.runtimeSnapshot(identity)).json()).questions;
     const audited = vi.spyOn(CredentialVaultDO.prototype, 'appendAccountAudit');
     await answer('declined', 'not-now', false);
@@ -358,7 +358,7 @@ describe('cloud lifecycle inspection and explicit authorization', () => {
     expect((await placement.getLifecycleState(identity)).approvals).toMatchObject([{ scope, executionHash: hash, approvedBy: fixture.userId }]);
     expect((await questions()).map(question => question.answer)).toEqual(['not-now', scope, null]);
     // The approver of a lifecycle run and the person who decides a plan are each recorded; declining a run is not.
-    await placement.runtimeAnswer({ ...identity, questionId: 'plan', answer: { approved: false, note: 'Pin the lockfile first.' } }, { deviceId: fixture.deviceId, principalId: fixture.userId, kind: 'browser', canApprove: true, lifecycleControl: true, automationsRefusal: null });
+    await placement.runtimeAnswer({ ...identity, questionId: 'plan', answer: { approved: false, note: 'Pin the lockfile first.' } }, { deviceId: fixture.deviceId, principalId: fixture.userId, via: null, kind: 'browser', canApprove: true, lifecycleControl: true, automationsRefusal: null });
     await vi.waitFor(() => expect(audited.mock.calls.map(([change]) => change).filter(change => change.action.startsWith('approval.')).map(change => [change.action, change.actor, change.detail])).toEqual([
       ['approval.lifecycle', fixture.userId, { executions: [hash], scope, workspace: expect.any(String) }],
       ['approval.plan', fixture.userId, { question: 'plan', decision: 'rejected', workspace: expect.any(String) }],

@@ -20,10 +20,10 @@ import { workspaceDrive } from './workspace-drive.js';
 import { refreshCloudEnvironment } from './cloud-environment.js';
 import { askMachineProfileDecisions, lifecycleRetired, machineProfileClaimFacts, projectMachineProfiles, recordRunReadiness } from './machine-profiles.js';
 import { ArtifactsCodeStore, AttachmentStore, artifactsProjectRepository, artifactsWorkspaceRepository, createToolResultStore, isAttachmentOnline, isAttachmentReady, isSupportedBranchName, CloudPublicationUncertain, projectCode, readCurrentCheckpoint, readRuntimeLfsRoots, readSavedTranscriptContent, readSavedTranscriptPage, readSavedTranscriptResponse, readWorkspaceState, reconcileRuntimeLfsSources, repositoryKey, type ProjectAnswerOutcome, type ProjectQuestion, type RuntimeAccepted, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
-import { settleProjectAnswers } from './project-answers.js';
+import { settleProjectAnswers, type DeliveredAnswer } from './project-answers.js';
 import { acrossRelease } from './release-worker.js';
 import { retireWorkspaceMailbox } from './account-mail-rpc.js';
-import { attachmentOutOfStep, questionState, RuntimeCacheObservationSchema, RuntimeScriptDispatchArgumentsSchema, type BrowserSitesSource, type RuntimeSecureFillResult, type WorkspaceState, type WorkspaceStatePin } from '@gitspace/protocol-runtime';
+import { attachmentOutOfStep, questionState, RuntimeCacheObservationSchema, RuntimeScriptDispatchArgumentsSchema, type BrowserSitesSource, type RuntimeSecureFillResult, type RuntimeTurnStarter, type WorkspaceState, type WorkspaceStatePin } from '@gitspace/protocol-runtime';
 import { approvedBrowserSites, browserOriginHash, browserOriginMatches } from '@gitspace/protocol-environment';
 import { secureFillTab, type SecureInputRecord } from './secure-input.js';
 import { createAccountWorkspaceRuntime, dispatchRuntimeAttachment, ensureProjectCodeRepository } from './account-runtime-host.js';
@@ -49,7 +49,9 @@ import { committedBrowserOrigins } from './committed-browser-origins.js';
 import { adoptWorkspaceMetadata, authorizeWorkspaceRuntime, createWorkspaceMetadataTables, projectAcceptsWrites, readWorkspaceMetadata, readWorkspaceReport, readWorkspaceStatus, writeSourceCheckpoint, writeWorkspaceMetadata, type WorkspaceMetadata } from './workspace-metadata.js';
 import { projectProgress, startFromProject, type ProjectProgress } from './project-watch.js';
 import { ASSISTANT_REQUEST_PREFIX, cancelAutomationTurn, submitAutomationTurn, submitWatchedTurn } from './automation-turns.js';
-import { appendAuditBestEffort, formatHandleChangeNotice, formatPrompterHeader, lastHumanPrompter, recordPrompt, SYSTEM_TURN_ACTOR, turnStartersSince, type TurnActor } from './turn-starters.js';
+import { appendAuditBestEffort, formatHandleChangeNotice, formatPrompterHeader, lastHumanPrompter, principalRefusal, recordPrompt, startedRunningTurn, SYSTEM_TURN_ACTOR, teamMember, turnStartersSince, type TurnActor } from './turn-starters.js';
+import { handleRefusal } from './runtime-access.js';
+import { claimFreeWorkspaceHandle } from './cloud-workspace-lifecycle.js';
 import { machineWorkRefusal } from './machine-access.js';
 import {
   addNote, closeOpenNotes, deleteNote, dismissNote, editNote, hasLegacyNotes, includeNote, listNotes, markNotesSent, messageNotes, migrateLegacyNotes, newestNoteTurn, readNote,
@@ -311,15 +313,16 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   }
 
   /** The answer of the project agent or of this workspace's stack head (`by`) to a plain ask here, which `for` (the
-   * person) approved: recorded as that agent's answer, not a person's, and delivered only while the question is open. */
-  async projectAnswer(raw: unknown, input: { questionId: string; answers: PendingAskAnswer[]; for: string; by: AskAnswerSource }): Promise<ProjectAnswerOutcome> {
+   * person, `starter`) approved: recorded as that agent's answer, not a person's, delivered only while the question is
+   * open, and gone on with in a turn of that person. */
+  async projectAnswer(raw: unknown, input: DeliveredAnswer & { starter: RuntimeTurnStarter }): Promise<ProjectAnswerOutcome> {
     return (await this.getRuntime(RuntimeIdentitySchema.parse(raw))).projectAnswer(input);
   }
 
-  /** A version of an approved script that a conversation of this workspace submitted stopped waiting
-   * (`WorkspaceRuntime.scriptDecided`). The caller's decision does not wait for this workspace to open: a workspace
-   * that cannot take it is logged, and its conversation reads the decision with its next request. */
-  async runtimeScriptDecided(raw: unknown, input: { scriptId: string; n: number; outcome: string; text: string }): Promise<void> {
+  /** A version of an approved script that a conversation of this workspace submitted stopped waiting, decided by
+   * `starter` (`WorkspaceRuntime.scriptDecided`). The caller's decision does not wait for this workspace to open: a
+   * workspace that cannot take it is logged, and its conversation reads the decision with its next request. */
+  async runtimeScriptDecided(raw: unknown, input: { scriptId: string; n: number; outcome: string; text: string; starter: RuntimeTurnStarter | null }): Promise<void> {
     const identity = RuntimeIdentitySchema.parse(raw);
     // A workspace whose runtime never opened here has no conversation that submitted anything.
     if (await this.ctx.storage.get('runtime.identity') === undefined) return;
@@ -849,8 +852,8 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
    * runtime republishes; one asleep reads the row when it next opens. Tabs showing the Browser tab hear of it
    * (`browsers`): reports come when the group's tabs change, at once when you take a tab or hand it back, and, while
    * agents act there, every few seconds. A change of the tabs you hold reaches what waits for them and the agent
-   * (`holdersChanged`). */
-  async browserGroupReported(raw: unknown, group: RuntimeBrowsersDocumentGroup): Promise<void> {
+   * (`holdersChanged`). `owner`: the person whose Chrome it is, null for the team's. */
+  async browserGroupReported(raw: unknown, group: RuntimeBrowsersDocumentGroup, owner: string | null): Promise<void> {
     const identity = RuntimeIdentitySchema.parse(raw);
     const current = await this.metadata(identity);
     if (current.lifecycle !== 'active' || await this.ctx.storage.get(`runtime.browser.revoked:${group.groupId}`)) return;
@@ -864,7 +867,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const agents = [...(prior.success ? prior.data.agents : []), ...row.agents];
     const tabs = [...row.tabs, ...(prior.success ? prior.data.tabs : [])];
     await holdersChanged({ storage: this.ctx.storage, workspaceId: identity.workspaceId, runtime: () => this.getRuntime(identity), browser: { source: 'chrome', pairingId: row.pairingId, groupId: row.groupId, name: `Chrome "${row.browser}"` },
-      before: prior.success ? prior.data.held : [], after: row.held, acting: targetId => agents.some(agent => (agent.targetId ?? targetId) === targetId), page: targetId => tabs.find(tab => tab.targetId === targetId) });
+      before: prior.success ? prior.data.held : [], after: row.held, acting: targetId => agents.some(agent => (agent.targetId ?? targetId) === targetId), page: targetId => tabs.find(tab => tab.targetId === targetId), owner });
   }
 
   /** The workspace's cloud browser closed while you held some of its tabs (`BrowserSessionDO`: idle, its connection
@@ -875,7 +878,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const groupId = z.string().uuid().optional().parse(await this.ctx.storage.get('runtime.browser.account.group:cloud'));
     if (!groupId) return;
     await holdersChanged({ storage: this.ctx.storage, workspaceId: identity.workspaceId, runtime: () => this.getRuntime(identity), browser: { source: 'cloud', pairingId: null, groupId, name: 'Cloud browser' },
-      before: RuntimeBrowserHolderSchema.array().parse(holders), after: [], acting: () => false, page: () => undefined, note });
+      before: RuntimeBrowserHolderSchema.array().parse(holders), after: [], acting: () => false, page: () => undefined, owner: null, note });
     this.liveNotify([{ ...workspaceLiveKey(identity.workspaceId, 'browsers', identity.projectId), version: Date.now() }]);
   }
 
@@ -884,19 +887,20 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     return (await this.getRuntime(RuntimeIdentitySchema.parse(raw))).secureInputOpen(questionId, requestId);
   }
 
-  /** A person declined request `record` on its page: its question is answered declined, with `reason`. */
-  async secureInputDeclined(raw: unknown, record: SecureInputRecord, reason: string): Promise<void> {
+  /** `by` declined request `record` on its page: its question is answered declined, with `reason`. */
+  async secureInputDeclined(raw: unknown, record: SecureInputRecord, reason: string, by: RuntimeTurnStarter): Promise<void> {
     const identity = RuntimeIdentitySchema.parse(raw);
     if (record.projectId !== identity.projectId || record.workspaceId !== identity.workspaceId) throw new Error('Secure-input request belongs to another workspace');
-    await (await this.getRuntime(identity)).secureInputSettled(record.questionId, record.id, { outcome: 'declined', reason });
+    await (await this.getRuntime(identity)).secureInputSettled(record.questionId, record.id, { outcome: 'declined', reason }, by);
   }
 
   /**
    * A person answered request `record` on its page with `value`: while its question is still open, the workspace fills
    * the value into the request's tab (`secureFillTab`), on your Chrome only while its origin is still an approved site,
-   * and answers the question provided, or declined with why the fill refused. The value is used for this call only.
+   * and answers the question provided, or declined with why the fill refused, as `by`, whose turn goes on with it. The
+   * value is used for this call only.
    */
-  async secureInputFill(raw: unknown, record: SecureInputRecord, value: string): Promise<RuntimeSecureFillResult> {
+  async secureInputFill(raw: unknown, record: SecureInputRecord, value: string, by: RuntimeTurnStarter): Promise<RuntimeSecureFillResult> {
     const identity = RuntimeIdentitySchema.parse(raw);
     if (record.projectId !== identity.projectId || record.workspaceId !== identity.workspaceId) throw new Error('Secure-input request belongs to another workspace');
     const runtime = await this.getRuntime(identity);
@@ -910,7 +914,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     } catch (error) {
       result = { refused: `The fill did not run: ${error instanceof Error ? error.message : String(error)}` };
     }
-    await runtime.secureInputSettled(record.questionId, record.id, 'filled' in result ? { outcome: 'provided' } : { outcome: 'declined', reason: `GitSpace did not fill it: ${result.refused}`.slice(0, 500) });
+    await runtime.secureInputSettled(record.questionId, record.id, 'filled' in result ? { outcome: 'provided' } : { outcome: 'declined', reason: `GitSpace did not fill it: ${result.refused}`.slice(0, 500) }, by);
     return result;
   }
 
@@ -1405,8 +1409,9 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const runtime = await this.getRuntime(input);
     const deviceId = actor.deviceId ?? undefined;
     await this.emitPrompterNotice(runtime, input, input.requestId, actor);
-    const submit = async () => runtime.submit({ ...input, text: await withCaptureSummaries(input.text, workspaceDrive(this.env, input), this.ctx.storage) }, deviceId);
-    const { result, audit } = await recordPrompt(this.ctx.storage, runtime, { requestId: input.requestId, text: input.text, steer: input.whenBusy === 'steer', actor, projectId: input.projectId, workspaceId: input.workspaceId },
+    const whenBusy = input.whenBusy === 'steer' && await this.answersAlone(runtime, input.conversationId, actor, false) ? 'followUp' : input.whenBusy;
+    const submit = async () => runtime.submit({ ...input, whenBusy, text: await withCaptureSummaries(input.text, workspaceDrive(this.env, input), this.ctx.storage) }, deviceId);
+    const { result, audit } = await recordPrompt(this.ctx.storage, runtime, { requestId: input.requestId, text: input.text, steer: whenBusy === 'steer', actor, projectId: input.projectId, workspaceId: input.workspaceId },
       input.requestId.startsWith(ASSISTANT_REQUEST_PREFIX) ? () => submitWatchedTurn(this.ctx.storage, runtime, input.requestId, submit) : submit);
     this.auditPrompt(audit, input);
     return result;
@@ -1513,26 +1518,51 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     await (await this.getRuntime(identity)).browserEvent({ kind: 'capture-replay', requestId: `capture-replay:${capture.captureId}:${at}`, sender: { id: request.pairingId, name: `Chrome "${request.browser}"` }, text: captureReplayAskedText(capture), payload: { captureId: capture.captureId, at } });
   }
   async runtimeCancel(raw: unknown) { const input = RuntimeCancelInputSchema.parse(raw); return (await this.getRuntime(input)).cancel(input); }
+  /** `by` as the starter of the turn their answer starts, null for the system. */
+  private async answerer(by: TurnActor): Promise<RuntimeTurnStarter | null> {
+    if (by.principalId === SYSTEM_TURN_ACTOR.principalId) return null;
+    const { principalId, via, deviceId } = by, bot = (await teamMember(this.env, principalId))?.kind === 'bot';
+    return { principalId, via, deviceId, ...(bot ? { bot } : {}) };
+  }
+  /** Whether a message steering a turn that somebody else, or nobody, started gets a turn of its own instead: one that
+   * answers a question, by the answers it carries (`answers`) or as the reply to what the conversation has open, runs as
+   * its sender. */
+  private async answersAlone(runtime: WorkspaceRuntime, conversationId: string | undefined, by: TurnActor, answers: boolean): Promise<boolean> {
+    if (by.principalId === SYSTEM_TURN_ACTOR.principalId || !answers && !await runtime.asks(conversationId)) return false;
+    return !await startedRunningTurn(this.ctx.storage, runtime, by.principalId);
+  }
+  /** Sends one answer of an approved batch card to its workspace as `by`, who approved it, where its turn runs as them.
+   * They answer there as they would themselves: a free workspace is claimed for them, and one they may not drive refuses. */
+  private async deliverProjectAnswer(projectId: string, workspace: { id: string; name: string }, answer: DeliveredAnswer, by: RuntimeTurnStarter): Promise<ProjectAnswerOutcome> {
+    const refused = await principalRefusal(this.env, by.principalId, projectId, 'workspace.claim');
+    if (refused !== null) throw new Error(refused);
+    await claimFreeWorkspaceHandle(this.env, this.env.ACCOUNT_ID, projectId, workspace.id, workspace.name, by.principalId);
+    const member = await teamMember(this.env, by.principalId);
+    const unheld = member === null ? null : await handleRefusal(this.env, this.env.ACCOUNT_ID, { principalId: by.principalId, accountRole: member.accountRole }, workspace.id);
+    if (unheld !== null) throw new Error(unheld);
+    return accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${workspace.id}`).projectAnswer({ projectId, workspaceId: workspace.id }, { ...answer, starter: by });
+  }
   /** Approving an agent's machine-attach question attaches that machine; the asking conversation hears when it is ready.
    * Approving a lifecycle approval card approves its scripts at the chosen scope as the answering person, who needs
    * lifecycle control, before the card records the answer and the agent hears it. Approving the batch card of the project
    * agent or a stack's head (`project-answers.ts`) sends each of its answers, as that agent's for this person, before the
    * card records the decision; that agent hears each answer's outcome. Only an open question takes an answer. A
-   * lifecycle approval and a decided plan write their approver's audit row (best effort, Q-A6). `automationsRefusal`:
-   * why the person may not switch an automation on, which approving its card does. */
-  async runtimeAnswer(raw: unknown, actor: { deviceId: string; principalId: string; kind: LifecycleActor['kind']; canApprove: boolean; lifecycleControl: boolean; automationsRefusal: string | null }) {
+   * lifecycle approval and a decided plan write their approver's audit row (best effort, Q-A6), and the turn the answer
+   * starts runs as whoever gave it. `automationsRefusal`: why the person may not switch an automation on, which
+   * approving its card does. */
+  async runtimeAnswer(raw: unknown, actor: { deviceId: string; principalId: string; via: string | null; kind: LifecycleActor['kind']; canApprove: boolean; lifecycleControl: boolean; automationsRefusal: string | null }) {
     const input = RuntimeAnswerInputSchema.parse(raw);
     const runtime = await this.getRuntime(input);
     const asked = (await runtime.snapshot()).questions.find(item => item.id === input.questionId);
     const open = asked !== undefined && questionState(asked) === 'open';
-    // A machine answers for no person: its answer closes no other question as replied.
-    const person = actor.kind !== 'machine';
+    // A machine answers for no person: its answer closes no other question as replied, and its turn runs as nobody.
+    const starter = actor.kind === 'machine' ? null : await this.answerer(actor);
     if (open && asked.kind === 'lifecycle-approval' && asked.lifecycle) {
       const choice = RuntimeLifecycleApprovalAnswerSchema.parse(input.answer);
-      if (choice === 'not-now') return runtime.answer(input, { deviceId: actor.deviceId, canApprove: actor.lifecycleControl, person });
+      if (choice === 'not-now') return runtime.answer(input, { deviceId: actor.deviceId, canApprove: actor.lifecycleControl, starter });
       const hashes = asked.lifecycle.scripts.map(script => script.hash);
       await approveExecutionsAsPerson(this, input, { executionHashes: hashes, scope: choice, person: { deviceId: actor.deviceId, principalId: actor.principalId, kind: actor.kind, lifecycleControl: actor.lifecycleControl } });
-      const result = await runtime.answer(input, { deviceId: actor.deviceId, canApprove: actor.lifecycleControl, person });
+      const result = await runtime.answer(input, { deviceId: actor.deviceId, canApprove: actor.lifecycleControl, starter });
       this.auditPrompt({ actor: actor.principalId, action: 'approval.lifecycle', subject: null, viaDevice: actor.deviceId, projectId: input.projectId, workspaceId: input.workspaceId, detail: { executions: hashes, scope: choice } }, input);
       return result;
     }
@@ -1542,8 +1572,8 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       if (!decision.success) throw new Error('An approval answer is { approved, note }');
       const { profile } = await principalObject(this.env.USER_SETTINGS, actor.principalId).get(actor.deviceId);
       const text = await settleProjectAnswers({ questionId: asked.id, card: asked.tool.args, decision: decision.data, person: profile.displayName.trim() || profile.handle || 'the user',
-        deliver: (workspaceId, answer) => accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${workspaceId}`).projectAnswer({ projectId: input.projectId, workspaceId }, answer) });
-      return runtime.answer(input, { deviceId: actor.deviceId, canApprove: actor.canApprove, person }, text);
+        deliver: (workspace, answer) => this.deliverProjectAnswer(input.projectId, workspace, answer, { principalId: actor.principalId, via: actor.via, deviceId: actor.deviceId }) });
+      return runtime.answer(input, { deviceId: actor.deviceId, canApprove: actor.canApprove, starter }, text);
     }
     if (open && asked.tool?.name === 'space_api') {
       if (!actor.canApprove) throw new Error('Human approval capability required');
@@ -1571,7 +1601,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       }
       this.liveNotify([{ ...workspaceLiveKey(id.workspaceId, 'space-api', id.projectId), version: Date.now() }]);
       this.auditPrompt({ actor: actor.principalId, action: 'approval.space_api', subject: null, viaDevice: actor.deviceId, projectId: input.projectId, workspaceId: input.workspaceId, detail: { versionHash: payload.data.versionHash, decision: decision.data.approved ? 'approved' : note ? 'changes_requested' : 'declined' } }, input);
-      return runtime.answer(input, { deviceId: actor.deviceId, canApprove: actor.canApprove, person }, replyText);
+      return runtime.answer(input, { deviceId: actor.deviceId, canApprove: actor.canApprove, starter }, replyText);
     }
     if (open && asked.tool?.name === 'space_automations') {
       if (!actor.canApprove) throw new Error('Human approval capability required');
@@ -1601,9 +1631,9 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
           : `Codemode automation "${payload.data.name}" proposal was declined by ${personName}.`;
       }
       this.auditPrompt({ actor: actor.principalId, action: 'approval.codemode_automation', subject: null, viaDevice: actor.deviceId, projectId: input.projectId, workspaceId: input.workspaceId, detail: { automationId: payload.data.automationId, revision: String(payload.data.revision), decision: decision.data.approved ? 'approved' : note ? 'changes_requested' : 'declined' } }, input);
-      return runtime.answer(input, { deviceId: actor.deviceId, canApprove: actor.canApprove, person }, replyText);
+      return runtime.answer(input, { deviceId: actor.deviceId, canApprove: actor.canApprove, starter }, replyText);
     }
-    const result = await runtime.answer(input, { deviceId: actor.deviceId, canApprove: actor.canApprove, person });
+    const result = await runtime.answer(input, { deviceId: actor.deviceId, canApprove: actor.canApprove, starter });
     // A proposed plan is an approval question with no tool; deciding it is recorded once the runtime took the answer.
     const plan = open && asked.kind === 'approval' && asked.tool === undefined ? RuntimeApprovalAnswerSchema.safeParse(input.answer) : null;
     if (plan?.success) this.auditPrompt({ actor: actor.principalId, action: 'approval.plan', subject: null, viaDevice: actor.deviceId, projectId: input.projectId, workspaceId: input.workspaceId, detail: { question: asked?.id ?? null, decision: plan.data.approved ? 'approved' : 'rejected' } }, input);
@@ -1627,6 +1657,9 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const input = RuntimeSessionInputSchema.parse(raw), runtime = await this.getRuntime(input), by = actor.by ?? SYSTEM_TURN_ACTOR;
     const deviceId = by.deviceId ?? undefined;
     if (actor.by && input.command.type === 'setWorkspacePhase') await this.setWorkspacePhase(input, input.command.phase, input.command.expectedPhase, actor.by);
+    if (input.command.type === 'answerAsk' || input.command.type === 'dismissQuestion') {
+      return Response.json(await runtime.session(input.conversationId, input.command, actor.canApprove, deviceId, actor.by?.principalId, await this.answerer(by)));
+    }
     if (input.command.type !== 'prompt') return Response.json(await runtime.session(input.conversationId, input.command, actor.canApprove, deviceId, actor.by?.principalId));
     // A prompt sent with no request id gets one here, which its records and the conversation share. An assistant task's
     // (`assistant:`, assistant-tasks.ts) is watched, so its turn reports to the asker's thread. The notes the sender
@@ -1639,7 +1672,8 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const text = notes.length ? notesMessage(prompt.text, notes.map((note, index) => ({ writer: people.get(note.author) ?? note.author, quote: note.anchor?.quote ?? null, text: included[index]?.text ?? note.text }))) : prompt.text;
     const requestId = prompt.requestId ?? crypto.randomUUID();
     await this.emitPrompterNotice(runtime, input, requestId, by);
-    const command = { ...prompt, text, requestId };
+    const alone = prompt.streamingBehavior === 'steer' && await this.answersAlone(runtime, input.conversationId, by, prompt.answers !== undefined && prompt.answers.length > 0);
+    const command = { ...prompt, text, requestId, ...(alone ? { streamingBehavior: 'followUp' as const } : {}) };
     const submit = () => runtime.session(input.conversationId, command, actor.canApprove, deviceId, actor.by?.principalId);
     const { result, audit } = await recordPrompt(this.ctx.storage, runtime, { requestId: command.requestId, text, steer: command.streamingBehavior === 'steer', actor: by, projectId: input.projectId, workspaceId: input.workspaceId, notes: notes.map((note) => ({ noteId: note.noteId, author: note.author })) },
       command.requestId.startsWith(ASSISTANT_REQUEST_PREFIX) ? () => submitWatchedTurn(this.ctx.storage, runtime, command.requestId, submit) : submit);

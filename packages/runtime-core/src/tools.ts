@@ -13,7 +13,7 @@ import { planTodos } from './plan.js';
 import { createJobTool, finishedJob, watchProcessExit, type JobServices } from './jobs.js';
 import { finishedProcess, runBlock } from './block-runs.js';
 import { AgentDefinitionContextDoc, MAX_RUNNING_SUBAGENTS } from './subagent-state.js';
-import { isSubagentToolCallAllowed, WORKSPACE_STATES_LISTED } from '@gitspace/protocol-runtime';
+import { isSubagentToolCallAllowed, WORKSPACE_STATES_LISTED, type RuntimeTurnStarter } from '@gitspace/protocol-runtime';
 import { admitToolImages, imageLimits } from './inference/image-limits.js';
 import { postQuestion, questionPosted } from './questions.js';
 import { turnStartedByPerson } from './comments.js';
@@ -54,9 +54,10 @@ function scriptContent(value: JsonValue | undefined): z.infer<typeof RuntimeCont
 export type ToolServices = {
   /** `codemodeTools` runs a script's tool call; `codemodeDescribe` answers its `tools.describe(name, op)`. An
    * `mcp_invoke` call takes `mcpElicit`, which asks the workspace for each request its server makes for input, and
-   * `mcpTask`, a handed-off task of the server it resumes instead of calling the tool (`mcp-elicitation.ts`); neither
-   * comes from a model's arguments. */
-  invoke(input: { tool: string; args: JsonValue; conversationId: string; taskId: string; requestId: string; attemptId: string; replay: 'safe' | 'unsafe'; signal?: AbortSignal; codemodeTools?: (input: CodemodeToolCall) => Promise<CodemodeToolOutcome>; codemodeDescribe?: (name: string | null, op: string | null) => Promise<string>; mcpElicit?: RuntimeMcpElicit; mcpTask?: RuntimeMcpTaskReference }): Promise<RuntimeToolResult>;
+   * `mcpTask`, a handed-off task of the server it resumes instead of calling the tool (`mcp-elicitation.ts`), and
+   * `starter`, whose answer it goes on with, so it uses their connections (null: nobody's); none comes from a model's
+   * arguments. */
+  invoke(input: { tool: string; args: JsonValue; conversationId: string; taskId: string; requestId: string; attemptId: string; replay: 'safe' | 'unsafe'; signal?: AbortSignal; codemodeTools?: (input: CodemodeToolCall) => Promise<CodemodeToolOutcome>; codemodeDescribe?: (name: string | null, op: string | null) => Promise<string>; mcpElicit?: RuntimeMcpElicit; mcpTask?: RuntimeMcpTaskReference; starter?: RuntimeTurnStarter | null }): Promise<RuntimeToolResult>;
   prepareBrowser(input: Parameters<ToolServices['invoke']>[0]): Promise<RuntimeBrowserApprovalCard>;
   /** The conversation's pinned project instructions, built once on its first request (the `project-instructions`
    * section) and shown unchanged for the rest of the conversation. A throw leaves the section out of that request; the
