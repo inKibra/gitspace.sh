@@ -296,6 +296,19 @@ describe('signing in from a workspace', () => {
     expect(await theo.post({ op: 'answer', id, address: BACK })).toMatchObject({ status: 200, value: { outcome: 'sent' } });
   }, 60_000);
 
+  it('ends once the program has the answer, also when the audit can’t be written', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await connected(waits);
+    const source = await sent('attempt-1', 'p-theo');
+    await tell({ event: 'ask', source });
+    const id = await idOf(theo);
+    await runInDurableObject(vault(), instance => { Object.assign(instance, { appendAccountAudit: () => { throw new Error('The audit log is full'); } }); });
+    expect(await theo.post({ op: 'answer', id, address: BACK })).toMatchObject({ status: 200, value: { outcome: 'sent', ok: true } });
+    expect(await theo.rows()).toEqual([]);
+    expect(await tell({ event: 'ended', source })).toEqual({ ended: ['Sign-in at login.example: Theo sent the answer'] });
+    expect(logged.mock.calls.flat().join('\n')).toContain('audit_append_failed');
+  }, 60_000);
+
   it('only opens a page with no way back to the program', async () => {
     const source = await sent('attempt-1', 'p-theo'), url = 'https://github.example/login/device';
     await tell({ event: 'ask', source, url });

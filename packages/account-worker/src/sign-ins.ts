@@ -18,7 +18,7 @@ import { dispatchMachineSignIn } from './account-runtime-host.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, deviceAuthority, withDeviceAuthority } from './device-authority.js';
 import { refusedThere, type AdmittedMachine } from './machine-access.js';
 import { acrossRelease } from './release-worker.js';
-import { holdsWorkspace } from './turn-starters.js';
+import { appendAuditBestEffort, holdsWorkspace } from './turn-starters.js';
 
 /** A sign-in as its Needs-you row keeps it, for `principalId` alone. `command` and `why`: what an agent ran, and its own
  * words just before; both null for a terminal. `opened`: its person opened the page. */
@@ -221,7 +221,7 @@ export async function serveSignIn(request: Request, env: Env): Promise<Response>
   const { detail, projectId } = record, { link } = detail;
   if (record.state === 'expired') return failure(410, 'SIGN_IN_EXPIRED', `This sign-in waited ten minutes. Start ${named(detail)} again.`);
   if (record.state !== 'open') return failure(410, 'SIGN_IN_OVER', 'This sign-in is over');
-  const audit = (action: 'sign-in.send' | 'sign-in.decline') => vault.appendAccountAudit({ actor: principalId, via: null, viaDevice: deviceId, action, subject: null, projectId, workspaceId: detail.workspaceId, confirmedWith: null, detail: { site: link.site, program: named(detail) } });
+  const audit = (action: 'sign-in.send' | 'sign-in.decline') => appendAuditBestEffort(env, { actor: principalId, via: null, viaDevice: deviceId, action, subject: null, projectId, workspaceId: detail.workspaceId, confirmedWith: null, detail: { site: link.site, program: named(detail) } });
   if (page.data.op === 'decline') {
     // A terminal doesn't say when its program is done: its person closes a card whose page they opened, and that isn't a no.
     const closed = detail.source.kind === 'terminal' && detail.opened;
@@ -264,12 +264,9 @@ export async function serveSignIn(request: Request, env: Env): Promise<Response>
   // What failed may name the address, so none of it goes on. The program may have it.
   try { taken = await machine(answer); } catch { taken = { outcome: 'silent' }; }
   if (taken === null) { await vault.signInPutBack(detail.id); return unreachable; }
-  await audit('sign-in.send');
-  if (taken.outcome === 'taken') {
-    await vault.signInEnd(detail.id, principalId, !taken.ok ? 'failed' : answer.denied ? 'denied' : 'sent');
-    return success({ outcome: 'sent', ok: taken.ok && !answer.denied });
-  }
-  const end = taken.outcome === 'gone' || taken.outcome === 'waiting' ? 'stopped' : taken.outcome;
-  await vault.signInEnd(detail.id, SYSTEM_ACTOR, end);
-  return lost(end, detail);
+  const end = taken.outcome === 'taken' ? !taken.ok ? 'failed' : answer.denied ? 'denied' : 'sent' : taken.outcome === 'gone' || taken.outcome === 'waiting' ? 'stopped' : taken.outcome;
+  // The program may have its code by now, so the row ends before anything that can fail, and a lost audit row is logged.
+  await vault.signInEnd(detail.id, taken.outcome === 'taken' ? principalId : SYSTEM_ACTOR, end);
+  if (taken.outcome === 'taken' || taken.outcome === 'silent') await audit('sign-in.send');
+  return end === 'sent' || end === 'denied' || end === 'failed' ? success({ outcome: 'sent', ok: end === 'sent' }) : lost(end, detail);
 }
