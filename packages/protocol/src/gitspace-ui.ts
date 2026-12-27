@@ -723,7 +723,7 @@ const components = {
       caption: z.string().max(300).nullish(),
       callouts: z.array(callout).min(1).max(5).nullish().describe('What to look at, numbered on the picture with the words beside it. Only places you saw in this picture'),
     }),
-    description: 'A picture from the drive or a browser capture, inline; it opens full size.',
+    description: 'A picture from the drive or a browser capture, inline; it opens full size. `callouts` point at places in it.',
   },
   Video: {
     props: z.strictObject({
@@ -2304,9 +2304,6 @@ ${BRIEF_SHAPES.map((shape) => `- ${shape.component}${shape.options === undefined
 /** The skill's description: what an agent sees in a skill list, so it names the moments to read the skill. */
 export const UI_SKILL_DESCRIPTION = 'The reference for GitSpace blocks beyond the drawing brief: layouts with children, state and actions, refs, Sequences, every component\'s props, actions and expressions, worked examples, and example replies for common situations. Read before you draw a block the brief does not cover.';
 
-/** Props this release draws and does not tell agents of yet: a page of the release before draws an error card for them. */
-const UNTOLD_PROPS: Readonly<Record<string, string>> = { Image: 'callouts' };
-
 /** The reference for writing blocks; the body of the `gitspace-ui` skill. It adds to `UI_BLOCK_BRIEF` and repeats none of
  * it. */
 export function uiBlockPrompt(): string {
@@ -2314,10 +2311,7 @@ export function uiBlockPrompt(): string {
   const componentLines = [...componentByType].map(([name, component]) => {
     const named = component.slots?.filter((slot) => slot !== 'default') ?? [];
     const children = component.slots === undefined ? '' : ` [children${named.length > 0 ? `; slots: ${named.join(', ')}` : ''}]`;
-    const schema = z.toJSONSchema(component.props, { io: 'input' });
-    const untold = UNTOLD_PROPS[name];
-    if (untold !== undefined) delete schema.properties?.[untold];
-    return `- ${name} ${renderSchema(schema)} — ${component.description}${children}`;
+    return `- ${name} ${renderSchema(z.toJSONSchema(component.props, { io: 'input' }))} — ${component.description}${children}`;
   });
   const actionLines = [...actionByName].map(([name, action]) => `- ${name} ${renderSchema(z.toJSONSchema(action.params, { io: 'input' }))} — ${action.description}${Object.hasOwn(builtInActions, name) ? ' (built in)' : ''}`);
   const functionLines = Object.entries(functions).map(([name, fn]) => `- ${name}: ${fn.description}`);
