@@ -13,6 +13,7 @@ import { accountAccessResponse, activeAccount } from './account-access.js';
 import { AutomationEventSchema, automationEvent, type AutomationEvent, type WatchedItem } from './automation-events.js';
 import { isBotLogin, type AutomationWatchOn, type PullRequestState } from '@gitspace/protocol/automations-contract';
 import { GitHubApiError, base64url, githubRequest } from './github-api.js';
+import { answerReviewThread, readReviewThreads, type PullRequestThreads, type ReviewThreadAnswer, type ReviewThreadRequest } from './github-review-threads.js';
 import { completeGuideReaderSignIn } from './guide-shares.js';
 import { completeServiceGitHubSignIn } from './service-shares.js';
 import { githubPrivateEmail, holderRepositoryToken, personRepositoryToken } from './github-person.js';
@@ -932,6 +933,29 @@ export class GitHubAppDO extends BudgetedDurableObject {
       if (files.length < REPOSITORY_PAGE_SIZE) break;
     }
     return paths;
+  }
+
+  /** An open pull request's review threads. The caller has checked whose pull request it is, here and below. */
+  async reviewThreads(repository: string, number: number): Promise<PullRequestThreads> {
+    return readReviewThreads(await this.reviewThreadToken(repository, number, { pull_requests: 'read', metadata: 'read' }), repository, number);
+  }
+
+  /** Replies in one of its threads, resolves it, or both. GitHub lets an App resolve a thread only with a token that also
+   * writes contents (undocumented: github.com/orgs/community/discussions/204269), so only resolving asks for that. */
+  async answerReviewThread(repository: string, number: number, request: ReviewThreadRequest): Promise<ReviewThreadAnswer> {
+    const token = await this.reviewThreadToken(repository, number, { pull_requests: 'write', metadata: 'read', ...(request.resolve ? { contents: 'write' as const } : {}) });
+    return answerReviewThread(token, repository, number, request);
+  }
+
+  private async reviewThreadToken(repository: string, number: number, permissions: Readonly<Record<string, 'read' | 'write'>>): Promise<string> {
+    try {
+      return (await this.installationToken(repository, permissions, `Reaching the review threads of ${repository} #${number}`)).token;
+    } catch (error) {
+      // GitHub mints no token with a permission the installation was not granted.
+      if (!(error instanceof GitHubApiError && error.status === 422)) throw error;
+      const needed = Object.entries(permissions).filter(([name]) => name !== 'metadata').map(([name, level]) => `${name === 'contents' ? 'Contents' : 'Pull requests'}: ${level}`).join(' and ');
+      throw new Error(`The GitSpace App is missing a permission on ${repository}. This needs ${needed}; whoever manages the App on GitHub can grant it. (${error.message})`);
+    }
   }
 
   /** A pull request's state, title and link, and its head commit's check runs and commit statuses together (see

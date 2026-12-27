@@ -53,6 +53,8 @@ describe('auditSentence', () => {
       { actor: 'Maya Chen via Claude Code', text: 'Prompted slot-holds: “Run the hold-expiry tests” in Crumb' }],
     ['a phase move by an automation', { actor: 'system', action: 'phase.move', subject: null, projectId: 'ledger', detail: { workspace: 'tax-rates-2027', to: 'ship' } },
       { actor: 'GitSpace', text: 'Moved tax-rates-2027 into Ship in Ledger' }],
+    ['a review comment an agent answered on GitHub', { actor: 'maya', action: 'review-thread.answer', subject: null, projectId: 'crumb', detail: { workspace: 'receipts', pullRequest: 'crumb-co/storefront #7', did: 'replied-resolved' } },
+      { actor: 'Maya Chen', text: 'Replied to and resolved a review comment on crumb-co/storefront #7 from receipts in Crumb' }],
     ['a secure-input fill', { actor: 'theo', action: 'site-credential.use', subject: null, projectId: 'crumb', detail: { event: 'filled', origin: 'https://accounts.example.com', requestId: 'r-1', credentialId: null } },
       { actor: 'Theo Park', text: 'Filled a value for https://accounts.example.com through secure input in Crumb' }],
     ['a failed MCP tool call', { actor: 'maya', action: 'mcp.call', subject: null, projectId: 'ledger', detail: { connectionId: 'orchard', connection: 'Orchard', tool: 'pick', outcome: 'failed' } },

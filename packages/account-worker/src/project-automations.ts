@@ -930,6 +930,17 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     });
   }
 
+  /** The pull requests linked to one workspace, each with its repository as `owner/name`; one of a repository the project
+   * no longer has is left out. What an agent may do on GitHub in its own pull requests is decided by these. */
+  async workspacePullRequests(projectIdInput: string, workspaceId: string): Promise<Array<{ repository: string; number: number }>> {
+    const repositories = await this.repositories(this.ensureProject(projectIdInput));
+    return this.rows<LinkRow>("SELECT * FROM automation_links WHERE subject_key LIKE 'pr:%' AND workspace_id = ? ORDER BY linked_at DESC, subject_key", workspaceId).flatMap(row => {
+      const { number } = AutomationSubjectSchema.parse(JSON.parse(row.subject_json));
+      const repository = repositories[row.repository === null ? 0 : repositoryIndex(repositories, row.repository)];
+      return repository && number !== null ? [{ repository, number }] : [];
+    });
+  }
+
   /** A person's automation (`by`): it takes effect at once. */
   async create(input: { projectId: string; draft: AutomationDraftInput; by: EnabledBy }): Promise<AutomationOutcome<AutomationView>> {
     return settled(async () => {
