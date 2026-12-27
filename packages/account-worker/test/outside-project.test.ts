@@ -46,6 +46,7 @@ const ANSWERED = [
   'secrets.account.grant', 'secrets.account.revoke', // an Owner or Admin gives a team secret to any project
   'inference.profile.project', 'inference.assign', // an Owner or Admin chooses any project's models
   'github.install.start', 'github.request.record', // the GitHub App is the team's
+  'team.repositories.preview', 'team.repositories.decide', 'team.repositories.confirm', // an Owner or Admin decides which repository a project means
   'audit.list', 'audit.export', // the audit log is the team's
   'deployment.launch', // a release is the team's
   'scripts.approve', 'scripts.decline', 'scripts.edit', 'scripts.requestChanges', 'scripts.revoke', // a team script; one for a project is judged by its scope
