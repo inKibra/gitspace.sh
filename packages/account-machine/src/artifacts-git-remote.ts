@@ -426,13 +426,14 @@ export class ArtifactsGitRemote {
     // graph after validation or make the final push publish unchecked bytes.
     const commit = await git(input.repositoryPath, ['rev-parse', '--verify', `${input.checkpointRef}^{commit}`]);
     await checkCurrentLayers(input.repositoryPath, commit, input.headCommit, {}, watch);
+    const head = input.headCommit;
     const push = async (from: string | null, rewritten = false): Promise<void> => {
       const held = from === null ? [] : await this.boundariesOutside(input, commit, from, watch);
       await withShallowBoundary(from, held, async shallow => {
         await this.transfer(input.binding, pushToArtifacts({ repositoryPath: input.repositoryPath, refspec: `${commit}:${input.checkpointRef}`, update: 'force', rewritten, shallow, watch, lease: this.pushLease(input.binding, watch) }));
       });
+      if (head !== null) this.failedRewrites.delete(head);
     };
-    const head = input.headCommit;
     if (head === null || input.remoteHead === null) return push(head);
     /** Whether commits of `range` (as `rev-list --stdin` reads it) carry a file Artifacts cannot store: only those commits
      * are listed, and git's size filter reports oversized files with a `~` prefix. */
@@ -460,7 +461,6 @@ export class ArtifactsGitRemote {
     try { if (relinks) return await push(input.remoteHead, true); }
     catch (error) { goOn(error); }
     await push(head, true);
-    this.failedRewrites.delete(head);
   }
 
   /** The checkout's own shallow boundaries that a push of `commit` from `boundary` keeps. A forced push whose remote ref
