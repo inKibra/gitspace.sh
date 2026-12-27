@@ -141,6 +141,17 @@ Being asked again, you look only at what changed: **What changed** shows your fi
 
 Anyone who can open the workspace may say either, asked or not. Bots and agents can't. An LGTM never counts for a file that you changed while you held the handle; you are offered it for the others, and can't be asked when all of them are yours. Changes that weren't committed when the handle changed hands belong to whoever held it when they were committed.
 
+### CODEOWNERS
+
+If a repository has a `CODEOWNERS` file, **Ask for review…** picks the people it names, each with how many files they own. An owner looks only at those files. It is read as GitHub reads it: from the base branch, in `.github/`, the root or `docs/`, the first one found, and the last line that matches a file decides. Lines with a mistake are skipped, and the dialog says which. It needs no GitHub.
+
+- One owner's LGTM is enough for a file. The strip under the header says what is still missing, for whom.
+- `@login` is whoever connected that GitHub account under **Settings › Profile**; an email is whoever has it here. A GitHub team such as `@org/team`, and anybody who isn't here, is shown as written: pick somebody for those files, and their LGTM counts.
+- If only you own a file that you changed yourself, your own LGTM counts for it when your role may move work into Ship. Otherwise a Lead looks at it. GitHub never lets you approve your own pull request.
+- Files nobody owns wait for nobody.
+
+Who owns what is worked out with each version, so a change to `CODEOWNERS` on the base branch counts from the next time you ask.
+
 A review holds nothing up: you can merge without one. GitHub's own rules stay as they are, and an LGTM here isn't an approval on GitHub.
 
 ## Bots

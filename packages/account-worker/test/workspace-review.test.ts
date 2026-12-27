@@ -4,7 +4,7 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { ArtifactsCodeStore } from '@gitspace/runtime-workspace-do';
 import type { RepositoryDiffView } from '@gitspace/protocol/inspector-contract';
-import type { WorkspaceReview, WorkspaceReviewWait } from '@gitspace/protocol/rpc-contract';
+import type { WorkspaceReview, WorkspaceReviewOwners, WorkspaceReviewWait } from '@gitspace/protocol/rpc-contract';
 import { afterEach, expect, it, vi } from 'vitest';
 import { client, project, rpc, type TestClient } from './assistant-fixtures.js';
 import { index, workspaces } from './board-fixtures.js';
@@ -15,13 +15,22 @@ afterEach(() => vi.restoreAllMocks());
 const hex = (n: number): string => n.toString(16).padStart(40, '0');
 /** A repository in memory, which stands for the workspace's and the project's cloud copy. */
 function repository() {
-  const blobs = new Map<string, string>(), trees = new Map<string, Record<string, string>>(), commits = new Map<string, { tree: string; parents: string[] }>();
+  const blobs = new Map<string, string>(), trees = new Map<string, ArtifactsTreeEntry[]>(), commits = new Map<string, { tree: string; parents: string[] }>();
   let last = 0, main = '';
   const blobOf = (text: string): string => {
     const known = [...blobs].find(([, held]) => held === text)?.[0];
     if (known !== undefined) return known;
     const oid = hex(++last);
     blobs.set(oid, text);
+    return oid;
+  };
+  /** A folder's tree, and those of the folders in it. */
+  const treeOf = (files: Record<string, string>): string => {
+    const oid = hex(++last), names = Map.groupBy(Object.entries(files), ([path]) => path.split('/')[0]!);
+    trees.set(oid, [...names].map(([name, held]): ArtifactsTreeEntry => {
+      const below = held.filter(([path]) => path !== name);
+      return below.length ? { name, hash: treeOf(Object.fromEntries(below.map(([path, text]) => [path.slice(name.length + 1), text]))), mode: '040000', type: 'tree' } : { name, hash: blobOf(held[0]![1]), mode: '100644', type: 'blob' };
+    }));
     return oid;
   };
   const identity = { name: 'Fixture', email: 'fixture@example.invalid' };
@@ -33,14 +42,13 @@ function repository() {
   vi.spyOn(ArtifactsCodeStore.prototype, 'resolveRef').mockImplementation(async (_repository, ref) => ref === 'main' ? main : null);
   vi.spyOn(ArtifactsCodeStore.prototype, 'log').mockImplementation(async (_repository, start) => { const found = await readCommit(start); return found ? [found] : []; });
   vi.spyOn(ArtifactsCodeStore.prototype, 'reader').mockImplementation(() => ({
-    readTree: async (oid) => Object.entries(trees.get(oid) ?? {}).map(([name, hash]): ArtifactsTreeEntry => ({ name, hash, mode: '100644', type: 'blob' })),
+    readTree: async (oid) => trees.get(oid) ?? [],
     readBlob: async (oid) => { const text = blobs.get(oid); return text === undefined ? null : new Blob([text]); },
     readCommit, log: async () => [], close: async () => {},
   }));
   return {
     commit(files: Record<string, string>, parents: string[] = []): string {
-      const tree = hex(++last), hash = hex(++last);
-      trees.set(tree, Object.fromEntries(Object.entries(files).map(([path, text]) => [path, blobOf(text)])));
+      const tree = treeOf(files), hash = hex(++last);
       commits.set(hash, { tree, parents });
       return hash;
     },
@@ -87,6 +95,64 @@ async function reviewed() {
   const listed = async (from: TestClient) => (await call<WorkspaceReviewWait[]>(from, 'workspace.review.list', {})).filter(({ workspaceId }) => workspaceId === id);
   return { projectId, id, maya, theo, sam, code, files, start, commit, get, ask, mark, listed };
 }
+
+/** The person's GitHub account, as connecting it leaves it. */
+const connected = (person: TestClient, login: string) => runInDurableObject(env.CREDENTIALS.getByName(env.ACCOUNT_ID), (_instance, state) => {
+  state.storage.sql.exec("INSERT INTO github_person_tokens(principal_id, kind, login, sealed_json, revision, expires_at, refresh_expires_at, created_at) VALUES (?, 'fine-grained', ?, '{}', 1, NULL, NULL, 0)", person.principalId, login);
+});
+
+it('knows from the base’s CODEOWNERS who has to look at which files, and what is still missing', async () => {
+  const { id, maya, theo, sam, code, files, start, commit, get, ask, mark } = await reviewed();
+  await Promise.all([connected(maya, 'maya-bakes'), connected(theo, 'Theo-Bakes'), connected(sam, 'sam-reads')]);
+  const base = {
+    ...files, 'CODEOWNERS': '* @sam-reads\n',
+    '.github/CODEOWNERS': ['* @theo-bakes', '*.md @Sam-Reads @riverbend/writers', '/oven.ts @maya-bakes', '/menu.ts', 'src/[ab].ts @sam-reads', '/till/ @riverbend/till'].join('\n'),
+  };
+  const main = code.commit(base, [start]);
+  code.setMain(main);
+  // What the workspace itself writes into CODEOWNERS doesn't count: the base's does.
+  const first = { ...base, '.github/CODEOWNERS': '* @maya-bakes\n', 'menu.ts': 'rye 5\n', 'oven.ts': 'degrees 240\n', 'notes.md': 'Rye first.\n', 'till/sum.ts': 'sum\n' };
+  await commit(first, [main]);
+  const owners = await call<WorkspaceReviewOwners>(maya, 'workspace.review.owners', { workspaceId: id });
+  expect(owners).toMatchObject({ you: 0, byLead: 1, unowned: 1, outside: [{ owner: '@riverbend/till', fileCount: 1 }], codeowners: [{ path: '.github/CODEOWNERS', problem: null, skipped: [{ line: 5, text: 'src/[ab].ts @sam-reads' }] }] });
+  // Maya made the oven's change and may not move work into Ship: a Lead looks at it, as Theo is.
+  expect(owners.people.find(({ principalId }) => principalId === theo.principalId)).toMatchObject({ fileCount: 1 });
+  expect(owners.people.find(({ principalId }) => principalId === sam.principalId)).toMatchObject({ fileCount: 1 });
+  expect(owners.people.some(({ principalId }) => principalId === maya.principalId)).toBe(false);
+
+  await ask(maya, theo, sam);
+  expect((await get(theo)).you).toMatchObject({ toLook: 2, files: ['.github/CODEOWNERS', 'oven.ts'] });
+  expect((await get(sam)).you).toMatchObject({ toLook: 1, files: ['notes.md'] });
+  const states = async () => Object.fromEntries((await get(maya)).needs.map(({ pattern, state }) => [pattern, state]));
+  expect(await states()).toEqual({ '*': 'waiting', '*.md': 'waiting', '/oven.ts': 'waiting', '/till/': 'waiting' });
+  // One of a line's owners is enough; the author's own word isn't. Nobody of the till's team is here: anybody's counts.
+  await mark(maya, 1, 'lgtm');
+  await mark(sam, 1, 'lgtm');
+  expect(await states()).toEqual({ '*': 'waiting', '*.md': 'lgtm', '/oven.ts': 'waiting', '/till/': 'lgtm' });
+  await mark(theo, 1, 'lgtm');
+  expect(Object.values(await states())).toEqual(['lgtm', 'lgtm', 'lgtm', 'lgtm']);
+
+  // Only the notes change: Sam is asked again, Theo isn't.
+  await commit({ ...first, 'notes.md': 'Spelt first.\n' }, [main]);
+  const second = await ask(maya, theo, sam);
+  expect(second.people.find(({ principalId }) => principalId === theo.principalId)).toMatchObject({ said: { decision: 'lgtm', version: 1 }, toLook: 0 });
+  expect(second.people.find(({ principalId }) => principalId === sam.principalId)).toMatchObject({ said: null, toLook: 1 });
+  expect(await states()).toMatchObject({ '*': 'lgtm', '*.md': 'waiting' });
+});
+
+it('takes the word of a file’s only owner on their own change, when they may move work into Ship', async () => {
+  const { id, theo, sam, code, files, start, commit, get, ask, mark } = await reviewed();
+  await connected(theo, 'theo-bakes');
+  const main = code.commit({ ...files, 'CODEOWNERS': '/oven.ts @theo-bakes\n' }, [start]);
+  code.setMain(main);
+  await index().takeOverHandle({ workspaceId: id, principalId: theo.principalId });
+  await commit({ ...files, 'CODEOWNERS': '/oven.ts @theo-bakes\n', 'oven.ts': 'degrees 240\n', 'menu.ts': 'rye 5\n' }, [main]);
+  expect(await call(theo, 'workspace.review.owners', { workspaceId: id })).toMatchObject({ people: [], outside: [], you: 1, unowned: 1 });
+  await ask(theo, sam);
+  await mark(sam, 1, 'lgtm');
+  expect((await get(theo)).needs).toMatchObject([{ pattern: '/oven.ts', people: [{ principalId: theo.principalId }], state: 'waiting' }]);
+  expect((await mark(theo, 1, 'lgtm')).needs).toMatchObject([{ state: 'lgtm' }]);
+});
 
 it('asks somebody to look at what is committed, who says LGTM without the handle; the next version waits for what changed', async () => {
   const { id, maya, theo, sam, files, commit, get, ask, mark, listed } = await reviewed();

@@ -3637,6 +3637,8 @@ export type ReviewDecision = InputOf<typeof ReviewDecisionCodec>;
 export const REVIEW_NOTE_MAX = WORKSPACE_NOTE_MAX;
 /** Files a review names; `fileCount` counts them all. */
 export const REVIEW_FILES_SHOWN = 500;
+/** A repository's CODEOWNERS file. `problem`: why it wasn't read; `skipped`: lines with a mistake, which GitHub skips too. */
+const ReviewOwnersFileCodec = wire.object({ path: wire.string, problem: wire.nullable(wire.string), skipped: wire.array(wire.object({ line: wire.integer({ min: 1 }), text: wire.string, why: wire.string })) });
 /**
  * A workspace's review. A version is a set of commits, each repository's head against its base, taken when a holder asks;
  * null before the first. An LGTM of an earlier version stands while every file that person has to look at reads as it did
@@ -3650,6 +3652,10 @@ export const REVIEW_FILES_SHOWN = 500;
  * the version they last spoke of, when what they said of it no longer stands. `changed`: files whose change is another
  * than in the version, or that it doesn't have (without a version: every changed file); null when the commits could not be
  * compared, `problem` saying why. `uncommitted`: files with changes no commit has, which no version has either.
+ * `needs`: what each line of the base branch's CODEOWNERS files asks for: an LGTM of each of its files by any one of
+ * `people`, who changed none of them, or where only the author owns a file, by themself or a Lead (`byLead`); by anybody
+ * the holder picks when `people` is empty, since the line names only people and teams who are nobody here (`outside`).
+ * It is as the files were when the version was made, and holds nothing up.
  */
 export const WorkspaceReviewCodec = wire.object({
   workspaceId: wire.string,
@@ -3664,6 +3670,11 @@ export const WorkspaceReviewCodec = wire.object({
     said: wire.nullable(wire.object({ decision: ReviewDecisionCodec, version: wire.integer({ min: 1 }), at: wire.string, note: wire.nullable(wire.string), noteId: wire.nullable(wire.string), via: wire.nullable(wire.string) })),
     before: wire.nullable(wire.object({ decision: ReviewDecisionCodec, version: wire.integer({ min: 1 }) })),
   })),
+  needs: wire.array(wire.object({
+    line: wire.integer({ min: 1 }), pattern: wire.string, people: wire.array(NamedPrincipalCodec), outside: wire.array(wire.string), byLead: wire.boolean,
+    files: wire.array(wire.string), fileCount: wire.integer({ min: 1 }), state: wire.enum(['waiting', 'lgtm', 'changes']),
+  })),
+  codeowners: wire.array(ReviewOwnersFileCodec),
   you: wire.object({ ownFiles: wire.integer({ min: 0 }), toLook: wire.integer({ min: 0 }), files: wire.array(wire.string), since: wire.nullable(wire.integer({ min: 1 })) }),
   changed: wire.nullable(wire.integer({ min: 0 })),
   uncommitted: wire.integer({ min: 0 }),
@@ -3685,9 +3696,26 @@ export const sinceWorkspaceReviewContract = gitspaceRpc
   .output(RepositoryDiffViewCodec)
   .errors(reviewErrors)
   .query();
+/** Who has to look at what is committed now, by the base branch's CODEOWNERS files, before anybody is asked. `people`:
+ * owners who are here, with how many files; the caller isn't among them. `you`: files whose only owner is the caller, who
+ * changed them: their own LGTM counts; `byLead`: files whose only owners changed them and may not say so, any Lead does.
+ * `outside`: owners as written who are nobody here, a team among them, of files that name nobody else. `unowned`: files
+ * no line gives to anybody, where there is such a file. */
+export const WorkspaceReviewOwnersCodec = wire.object({
+  people: wire.array(wire.object({ principalId: wire.string, name: wire.string, fileCount: wire.integer({ min: 1 }) })),
+  outside: wire.array(wire.object({ owner: wire.string, fileCount: wire.integer({ min: 1 }) })),
+  you: wire.integer({ min: 0 }), byLead: wire.integer({ min: 0 }), unowned: wire.integer({ min: 0 }), codeowners: wire.array(ReviewOwnersFileCodec),
+});
+export type WorkspaceReviewOwners = InputOf<typeof WorkspaceReviewOwnersCodec>;
+export const ownersWorkspaceReviewContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string }))
+  .output(WorkspaceReviewOwnersCodec)
+  .errors(reviewErrors)
+  .query();
 /** A holder asks `people` to look at the workspace as it is committed now, in place of whoever was asked before; nobody
  * (`[]`) takes the request back. New commits make a new version, which everybody asked looks at as far as their files
- * changed; whoever made all of its changes can't be asked. */
+ * changed, an owner only at what they own; whoever made all of its changes can't be asked. */
 export const askWorkspaceReviewContract = gitspaceRpc
   .procedure()
   .input(wire.object({ workspaceId: wire.string, people: wire.array(wire.string) }))
@@ -5329,7 +5357,7 @@ export const gitspaceContract = gitspaceRpc.contract({
       list: listWorkspaceNotesContract, add: addWorkspaceNoteContract, edit: editWorkspaceNoteContract, delete: deleteWorkspaceNoteContract,
       reply: replyWorkspaceNoteContract, dismiss: dismissWorkspaceNoteContract, include: includeWorkspaceNoteContract, takeBack: takeBackWorkspaceNoteContract,
     },
-    review: { list: listWorkspaceReviewsContract, get: getWorkspaceReviewContract, since: sinceWorkspaceReviewContract, ask: askWorkspaceReviewContract, mark: markWorkspaceReviewContract },
+    review: { list: listWorkspaceReviewsContract, get: getWorkspaceReviewContract, since: sinceWorkspaceReviewContract, owners: ownersWorkspaceReviewContract, ask: askWorkspaceReviewContract, mark: markWorkspaceReviewContract },
   },
   terminals: {
     events: terminalEventsContract,

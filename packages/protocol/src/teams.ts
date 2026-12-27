@@ -915,6 +915,7 @@ export const PROCEDURE_POLICY = {
   'workspace.review.list': personal,
   'workspace.review.get': visible,
   'workspace.review.since': visible,
+  'workspace.review.owners': visible,
   'workspace.review.ask': drive,
   'workspace.review.mark': visible,
   // Terminals run on a ready machine already attached to the workspace (`runtimeTerminalMachine`): reading is any

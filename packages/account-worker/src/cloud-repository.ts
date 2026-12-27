@@ -13,13 +13,16 @@ import { createAccountGitLfsStore } from './git-lfs-store.js';
 import { compareCloudHistory } from './cloud-stack-status.js';
 import { gitFilePatch, type PatchSide } from './git-patch.js';
 import { GitObjects, type CachedPatch } from './git-object-cache.js';
-import type { ReviewChange, ReviewCommits } from './workspace-review.js';
+import { CODEOWNERS_MAX_BYTES, CODEOWNERS_PATHS, readCodeOwners, type CodeOwners } from './codeowners.js';
+import type { ReviewChange, ReviewCommits, ReviewOwnersFile } from './workspace-review.js';
 
 /** The same limits the cloud `read` tool enforces. */
 const CLOUD_FILE_READ_LIMIT = 8 * 1024 * 1024;
 const LFS_POINTER_LIMIT = 1024;
 /** File patches one diff request builds at once; the shared content budget still bounds their bytes. */
 const DIFF_CONCURRENCY = 8;
+/** Lines of a CODEOWNERS file that a review names as skipped. */
+const OWNERS_SKIPPED_SHOWN = 20;
 
 type FileEntry = { oid: string; mode: string };
 /** A path in one snapshot: a directory's tree, a file, or nothing. Submodule links are not files the Inspector can show, as on a machine. */
@@ -255,6 +258,40 @@ export async function reviewCommits(env: Env, source: InspectorCloudContext, hea
     const head = heads[repo.repoId]!;
     return [repo.repoId, { path: repo.path, head, base: await repositoryBase(env, source.project, repo, objects[index]!, head, projectBaseOf(source.project, repo).branch) }] as const;
   }))));
+}
+
+/** Each repository's CODEOWNERS file at the tip of its base branch in the project, from the project's copy first, which is
+ * the origin's; a repository without one is left out. `owners`: null when it could not be read, `problem` saying why. */
+export async function cloudCodeOwners(env: Env, source: InspectorCloudContext, repoIds: readonly string[]): Promise<(ReviewOwnersFile & { owners: CodeOwners | null })[]> {
+  const list = workspaceRepositories(source.workspace), store = new ArtifactsCodeStore(env.ARTIFACTS);
+  const found = await Promise.all(list.filter(repo => repoIds.includes(repo.repoId)).map(async (repo): Promise<(ReviewOwnersFile & { owners: CodeOwners | null }) | null> => {
+    let path: string = CODEOWNERS_PATHS[0];
+    try {
+      const base = projectBaseOf(source.project, repo), branch = base.branch.startsWith('origin/') ? base.branch.slice('origin/'.length) : base.branch;
+      for (const repository of branch === 'HEAD' ? [base.repository] : [base.repository, artifactsRepositoryOf(list, source.workspace.id, repo.repoId)]) {
+        const tip = await store.resolveRef(repository, branch);
+        if (!tip) continue;
+        const text = await withObjects(env, [repository], async ([held]) => {
+          const objects = held!, root = await objects.tree(await objects.commitTree(tip));
+          for (path of CODEOWNERS_PATHS) {
+            const [first, second] = path.split('/'), folder = second === undefined ? null : root.find(entry => entry.name === first && entry.type === 'tree');
+            if (folder === undefined) continue;
+            const file = (folder === null ? root : await objects.tree(folder.hash)).find(entry => entry.name === (second ?? first) && entry.type === 'blob');
+            if (!file) continue;
+            const bytes = await objects.blob(file.hash, size => { if (size >= CODEOWNERS_MAX_BYTES) throw new Error('It is 3 MB or more, which GitHub doesn’t read either'); });
+            if (!bytes) throw new Error('Its content is missing from the cloud copy');
+            return new TextDecoder().decode(bytes);
+          }
+          return null;
+        });
+        if (text === null) return null;
+        const owners = readCodeOwners(text);
+        return { repoId: repo.repoId, path: listedPathOf(repo, path), problem: null, skipped: owners.skipped.slice(0, OWNERS_SKIPPED_SHOWN), owners };
+      }
+      return null;
+    } catch (error) { return { repoId: repo.repoId, path: listedPathOf(repo, path), problem: error instanceof Error ? error.message : String(error), skipped: [], owners: null }; }
+  }));
+  return found.filter(one => one !== null);
 }
 
 /**

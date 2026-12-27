@@ -1292,6 +1292,7 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "workspace.review.list": { readOnlyHint: true, openWorldHint: false },
   "workspace.review.get": { readOnlyHint: true, openWorldHint: false },
   "workspace.review.since": { readOnlyHint: true, openWorldHint: false },
+  "workspace.review.owners": { readOnlyHint: true, openWorldHint: false },
   "workspace.review.ask": { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   "workspace.review.mark": { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   "terminals.events": {

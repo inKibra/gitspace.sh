@@ -1,4 +1,4 @@
-import type { ReviewDecision } from '@gitspace/protocol/rpc-contract';
+import type { ReviewDecision, WorkspaceReview } from '@gitspace/protocol/rpc-contract';
 
 /** "Theo", "Theo and Mina", "Theo, Mina and Sam", by first names. */
 export function firstNames(people: readonly { name: string }[]): string {
@@ -14,6 +14,12 @@ export function filesOf(count: number): string {
 export function reviewAsks(by: { name: string }, { toLook, again }: { toLook: number; again: boolean }): string {
   const who = firstNames([by]);
   return !again ? `${who} asks you to look at ${filesOf(toLook)}` : toLook ? `${who} asks you again: ${filesOf(toLook)} changed` : `${who} asks you to look again`;
+}
+
+/** Whose LGTM a line of CODEOWNERS wants, and for what: "Mina or Ines for *.css (2 files)". */
+export function needWords({ people, outside, byLead, pattern, fileCount }: WorkspaceReview['needs'][number]): string {
+  const who = byLead ? 'a Lead' : people.length ? people.map((person) => firstNames([person])).join(' or ') : `somebody for ${outside.join(' or ')}`;
+  return `${who}${byLead || people.length ? ' for' : ','} ${pattern} (${filesOf(fileCount)})`;
 }
 
 /** Where a review stands, for whoever isn't asked themself: who wants changes, else who still has to look, else who said

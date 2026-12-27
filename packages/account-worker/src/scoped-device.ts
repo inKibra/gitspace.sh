@@ -202,6 +202,7 @@ const TARGETED: Readonly<Record<string, (input: unknown) => ScopedTargets | null
   // (`account-review-rpc.ts`).
   'workspace.review.get': workspaceTarget,
   'workspace.review.since': workspaceTarget,
+  'workspace.review.owners': workspaceTarget,
   'workspace.review.ask': workspaceTarget,
   'workspace.review.mark': workspaceTarget,
 };

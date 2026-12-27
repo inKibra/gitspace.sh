@@ -629,6 +629,7 @@ export const PROCEDURE_AUDIT = {
   'workspace.review.list': null,
   'workspace.review.get': null,
   'workspace.review.since': null,
+  'workspace.review.owners': null,
   'workspace.review.ask': rpc('phase'),
   'workspace.review.mark': approval,
   'terminals.events': null,

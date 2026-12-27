@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import type { WorkspaceReview, WorkspaceReviewWait } from '@gitspace/protocol/rpc-contract';
+import type { WorkspaceReview, WorkspaceReviewOwners, WorkspaceReviewWait } from '@gitspace/protocol/rpc-contract';
 import type { WorkspacePhase } from '@gitspace/protocol-workspace';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -14,8 +14,9 @@ import { SynchronizationOwner } from './synchronization.js';
 import { SynchronizationContext } from './SynchronizationProvider.js';
 import { workspaceStatuses } from './workspace-statuses.js';
 
-const calls = vi.hoisted(() => ({ get: vi.fn(), ask: vi.fn(), mark: vi.fn(), since: vi.fn(), members: vi.fn() })), took = vi.fn(), look = vi.fn();
-vi.mock('./rpc-client.js', async (original) => ({ ...await original<object>(), rpcClient: { workspace: { review: { get: calls.get, ask: calls.ask, mark: calls.mark, since: calls.since } }, projects: { members: { list: calls.members } } } }));
+const calls = vi.hoisted(() => ({ get: vi.fn(), ask: vi.fn(), mark: vi.fn(), since: vi.fn(), owners: vi.fn(), members: vi.fn() })), took = vi.fn(), look = vi.fn();
+vi.mock('./rpc-client.js', async (original) => ({ ...await original<object>(), rpcClient: { workspace: { review: { get: calls.get, ask: calls.ask, mark: calls.mark, since: calls.since, owners: calls.owners } }, projects: { members: { list: calls.members } } } }));
+const NO_OWNERS: WorkspaceReviewOwners = { people: [], outside: [], you: 0, byLead: 0, unowned: 0, codeowners: [] };
 vi.mock('./inspector/FilesSurface.js', () => ({ PierreViewer: ({ patch }: { patch: string }) => <pre>{patch}</pre> }));
 
 let root: Root;
@@ -51,7 +52,7 @@ const said = (decision: 'lgtm' | 'changes'): NonNullable<Person['said']> => ({ d
 const NEW: WorkspaceReview['you'] = { ownFiles: 0, toLook: 9, files: [], since: null };
 /** A workspace of Maya's with nine files, as somebody reads it. */
 const review = (people: readonly Person[], extra: Partial<WorkspaceReview> = {}): WorkspaceReview => ({
-  workspaceId: 'prices', people, you: NEW, changed: 0, uncommitted: 0, problem: null,
+  workspaceId: 'prices', people, you: NEW, needs: [], codeowners: [], changed: 0, uncommitted: 0, problem: null,
   version: { n: 1, at: '2026-12-01T00:00:00.000Z', askedBy: { principalId: 'maya', name: 'Maya Ito' }, repositories: [], files: [], fileCount: 9 }, ...extra,
 });
 const ok = <T,>(value: T) => ({ status: 'ok' as const, value });
@@ -60,6 +61,7 @@ const button = (label: string): HTMLButtonElement | undefined => [...document.qu
 const click = (label: string) => act(async () => { const found = button(label); if (!found) throw new Error(`No button ${label}`); found.click(); });
 
 async function show(viewer: string, now: WorkspaceReview, { phase = 'review', waits = [], since = null }: { phase?: WorkspacePhase; waits?: readonly WorkspaceReviewWait[]; since?: string | null } = {}): Promise<void> {
+  if (!calls.owners.getMockImplementation()) calls.owners.mockResolvedValue(ok(NO_OWNERS));
   calls.get.mockResolvedValue(ok(now));
   workspaceStatuses.receive({ type: 'status', projectId: 'storefront', workspaceId: 'prices', status: idle, holders: ['maya'] });
   const sources: InboxSources = {
@@ -87,6 +89,33 @@ it('lets a holder ask people by name, and says what is not part of it', async ()
   expect(calls.ask).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'prices', people: ['theo'] });
   expect(strip()?.textContent).toContain('Waits for Theo.');
   expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it('picks the people CODEOWNERS names, and says what the holder has to see to', async () => {
+  calls.members.mockResolvedValue(ok([{ principalId: 'theo', displayName: 'Theo Lind' }, { principalId: 'mina', displayName: 'Mina Sol' }]));
+  calls.owners.mockResolvedValue(ok({ ...NO_OWNERS, people: [{ principalId: 'mina', name: 'Mina Sol', fileCount: 2 }], outside: [{ owner: '@riverbend/till', fileCount: 1 }], byLead: 1, codeowners: [{ path: '.github/CODEOWNERS', problem: null, skipped: [{ line: 5, text: 'src/[ab].ts @x', why: 'A pattern can’t have [ or ]' }] }] }));
+  calls.ask.mockResolvedValue(ok(null));
+  await show('maya', review([], { version: null, changed: 4 }));
+  await click('Ask for review…');
+  const dialog = document.querySelector('[role="dialog"]');
+  expect([...dialog?.querySelectorAll('[role="group"] button') ?? []].map((each) => [each.textContent, each.getAttribute('aria-pressed')])).toEqual([['Theo Lind', 'false'], ['Mina Sol · 2 files', 'true']]);
+  expect([...dialog?.querySelectorAll('[data-review-owners] li') ?? []].map((each) => each.textContent)).toEqual([
+    'Picked by CODEOWNERS. One owner’s LGTM is enough for each file.', '@riverbend/till owns 1 file and is nobody here: pick somebody.',
+    'Whoever owns 1 file of these made the changes: a Lead has to look.', '.github/CODEOWNERS has mistakes, which GitHub skips too:Line 5: A pattern can’t have [ or ].',
+  ]);
+  await click('Ask');
+  expect(calls.ask).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'prices', people: ['mina'] });
+});
+
+it('names what CODEOWNERS still wants, and an owner’s own files', async () => {
+  const need = (pattern: string, extra: Partial<WorkspaceReview['needs'][number]>): WorkspaceReview['needs'][number] => ({ line: 1, pattern, people: [], outside: [], byLead: false, files: [], fileCount: 1, state: 'waiting', ...extra });
+  const theo = { principalId: 'theo', name: 'Theo Lind' }, mina = { principalId: 'mina', name: 'Mina Sol' };
+  await show('theo', review([person('theo', { toLook: 4 })], {
+    you: { ...NEW, toLook: 4, files: ['menu.ts', 'oven.ts', 'hours.md', 'till.ts'] },
+    needs: [need('*.ts', { people: [theo, mina], fileCount: 3 }), need('/done/', { people: [mina], state: 'lgtm' }), need('/oven/', { byLead: true, people: [theo] }), need('/till/', { outside: ['@riverbend/till'] }), need('/a/', { people: [mina] }), need('/b/', { people: [mina] })],
+  }));
+  expect(strip()?.querySelector('[data-review-needs]')?.textContent).toBe('CODEOWNERS still wants Theo or Mina for *.ts (3 files); a Lead for /oven/ (1 file); somebody for @riverbend/till, /till/ (1 file); and 2 more.');
+  expect(strip()?.querySelector('[data-review-files]')?.textContent).toBe('menu.ts, oven.ts, hours.md and 1 more');
 });
 
 it('says LGTM only on Send, then goes on to what waits next', async () => {

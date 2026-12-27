@@ -4,12 +4,12 @@
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, ThinkingIndicator } from '@gitspace/ui';
 import type { RepositoryDiffView } from '@gitspace/protocol/inspector-contract';
 import { workspaceLiveKey } from '@gitspace/protocol/live-notice';
-import { REVIEW_NOTE_MAX, type ReviewDecision, type WorkspaceReview } from '@gitspace/protocol/rpc-contract';
+import { REVIEW_NOTE_MAX, type ReviewDecision, type WorkspaceReview, type WorkspaceReviewOwners } from '@gitspace/protocol/rpc-contract';
 import type { WorkspacePhase } from '@gitspace/protocol-workspace';
 import { createContext, lazy, Suspense, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { TookMessageContext } from './board/waits-context.js';
 import { useHandle, useHandleHolders } from './handle.js';
-import { filesOf, firstNames, reviewAsks, reviewStands } from './review-stands.js';
+import { filesOf, firstNames, needWords, reviewAsks, reviewStands } from './review-stands.js';
 import { InboxSourcesContext } from './inbox/data.js';
 import { liveState } from './live-notices.js';
 import { rpcClient } from './rpc-client.js';
@@ -21,6 +21,8 @@ export const ReviewNavigation = createContext<(() => void) | null>(null);
 
 // Loaded when a diff is shown, as the Inspector's panes are: it brings the highlighter.
 const PierreViewer = lazy(async () => ({ default: (await import('./inspector/FilesSurface.js')).PierreViewer }));
+/** How many of what CODEOWNERS still wants, and of one's files, the strip names. */
+const NEEDS_SHOWN = 3, FILES_NAMED = 3;
 
 /** Shown in Review, and wherever the viewer has a part in a review. */
 export function ReviewStrip({ projectId, workspaceId, phase }: { projectId: string; workspaceId: string; phase: WorkspacePhase | null }) {
@@ -79,7 +81,7 @@ function Strip({ projectId, review, onRead }: { projectId: string; review: Works
     : reviewStands(others.map(({ name, said }) => ({ name, said: said?.decision ?? null }))) ?? (me?.said ? null : 'Nobody is asked to look');
   const mine = me?.said ? `You said ${me.said.decision === 'lgtm' ? 'LGTM' : 'it needs changes'}` : null;
   // Somebody who drove part of it says something of the rest only.
-  const mayMark = version !== null && you.ownFiles < version.fileCount;
+  const mayMark = version !== null && you.ownFiles < version.fileCount, missing = review.needs.filter(({ state }) => state === 'waiting');
   return <section data-review-strip="" aria-label="Review" className="flex shrink-0 flex-col gap-2 border-b border-border bg-surface-2 px-4 py-2 text-[12.5px]">
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
       <p className="min-w-0 flex-1 basis-60 text-foreground [overflow-wrap:anywhere]"><span className="font-medium">{[mine, stands].filter(Boolean).join('. ')}.</span>
@@ -95,6 +97,8 @@ function Strip({ projectId, review, onRead }: { projectId: string; review: Works
         {holds && (version ? !asked.length : changed) ? <Button variant="primary" size="compact" onClick={() => setChoosing(true)}>Ask for review…</Button> : null}
       </span>
     </div>
+    {version && missing.length ? <p data-review-needs="" className="text-muted-foreground [overflow-wrap:anywhere]">CODEOWNERS still wants {missing.slice(0, NEEDS_SHOWN).map(needWords).join('; ')}{missing.length > NEEDS_SHOWN ? `; and ${missing.length - NEEDS_SHOWN} more` : ''}.</p> : null}
+    {version && waitsForMe && you.files.length && you.toLook < version.fileCount ? <p data-review-files="" className="font-mono text-caption text-muted-foreground [overflow-wrap:anywhere]">{you.files.slice(0, FILES_NAMED).join(', ')}{you.toLook > FILES_NAMED ? ` and ${you.toLook - FILES_NAMED} more` : ''}</p> : null}
     {others.map(({ principalId, name, said }) => said?.note ? <p key={principalId} data-review-said="" className="line-clamp-3 text-muted-foreground [overflow-wrap:anywhere]">{firstNames([{ name }])}: “{said.note}”</p> : null)}
     {panel && version ? <form data-review-mark={panel} className="flex flex-col gap-2" onKeyDown={(event) => { if (event.key === 'Escape') setPanel(null); }} onSubmit={(event) => { event.preventDefault(); void send(panel); }}>
       <textarea autoFocus aria-label={panel === 'changes' ? 'What has to change' : 'Note'} rows={2} value={note} maxLength={REVIEW_NOTE_MAX} placeholder={panel === 'changes' ? 'What has to change?' : 'Add a note, if you like'}
@@ -147,19 +151,25 @@ function SinceDialog({ workspaceId, onClose }: { workspaceId: string; onClose():
 /** Whom to ask: the people of the project, those asked now already picked. */
 function AskDialog({ projectId, review, me, onClose, onAsk }: { projectId: string; review: WorkspaceReview; me: string; onClose(): void; onAsk(people: readonly { principalId: string; name: string }[]): Promise<boolean> }) {
   const handle = useHandle(), toast = useStackToast();
-  const [people, setPeople] = useState<readonly { principalId: string; name: string }[] | null>(null);
+  const [people, setPeople] = useState<readonly { principalId: string; name: string }[] | null>(null), [owners, setOwners] = useState<WorkspaceReviewOwners | null>(null);
   const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set(review.people.filter(concerned).map(({ principalId }) => principalId)));
   const [sending, setSending] = useState(false), asked = review.people.some((person) => person.asked);
   useEffect(() => {
     let current = true;
-    void rpcClient.projects.members.list({ projectId }).then((answer) => {
+    void Promise.all([rpcClient.projects.members.list({ projectId }), rpcClient.workspace.review.owners({ workspaceId: review.workspaceId })]).then(([members, found]) => {
       if (!current) return;
-      if (answer.status === 'error') throw answer.error;
-      setPeople(answer.value.filter(({ principalId }) => principalId !== me && !handle?.sponsors.has(principalId)).map(({ principalId, displayName }) => ({ principalId, name: displayName ?? handle?.nameOf(principalId) ?? principalId })));
+      if (members.status === 'error') throw members.error;
+      if (found.status === 'error') toast.refused(found.error, 'Read who owns the files');
+      else {
+        setOwners(found.value);
+        // Later the holder has chosen, and the strip says what is still missing.
+        if (review.version === null) setPicked(new Set(found.value.people.map(({ principalId }) => principalId)));
+      }
+      setPeople(members.value.filter(({ principalId }) => principalId !== me && !handle?.sponsors.has(principalId)).map(({ principalId, displayName }) => ({ principalId, name: displayName ?? handle?.nameOf(principalId) ?? principalId })));
     }).catch((failure: unknown) => { if (current) { toast.refused(failure, 'Read who is in the project'); onClose(); } });
     return () => { current = false; };
-  }, [projectId]);
-  const chosen = (people ?? []).filter(({ principalId }) => picked.has(principalId));
+  }, [projectId, review.workspaceId]);
+  const chosen = (people ?? []).filter(({ principalId }) => picked.has(principalId)), owned = new Map(owners?.people.map(({ principalId, fileCount }) => [principalId, fileCount]));
   const files = review.changed || review.version?.fileCount || 0;
   return <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}><DialogContent>
     <DialogHeader>
@@ -167,8 +177,16 @@ function AskDialog({ projectId, review, me, onClose, onAsk }: { projectId: strin
       <DialogDescription>{filesOf(files)} changed{review.version && review.changed ? ' since the last time' : ''}. You keep the handle.{review.uncommitted ? ` ${filesOf(review.uncommitted)} ${review.uncommitted === 1 ? 'isn’t' : 'aren’t'} committed and won’t be part of it.` : ''}</DialogDescription>
     </DialogHeader>
     {people === null ? <p className="text-caption text-muted-foreground">Reading who is in the project…</p> : people.length === 0 ? <p className="text-caption text-muted-foreground">Nobody else is in this project.</p>
-      : <div role="group" aria-label="People" className="flex flex-wrap gap-1.5">{people.map(({ principalId, name }) => <Button key={principalId} variant="secondary" size="compact" active={picked.has(principalId)} aria-pressed={picked.has(principalId)}
-        onClick={() => setPicked((current) => { const next = new Set(current); if (!next.delete(principalId)) next.add(principalId); return next; })}>{name}</Button>)}</div>}
+      : <div role="group" aria-label="People" className="flex flex-wrap gap-1.5">{people.map(({ principalId, name }) => <Button key={principalId} variant={picked.has(principalId) ? 'primary' : 'secondary'} size="compact" aria-pressed={picked.has(principalId)}
+        onClick={() => setPicked((current) => { const next = new Set(current); if (!next.delete(principalId)) next.add(principalId); return next; })}>{name}{owned.has(principalId) ? <span className="opacity-70"> · {filesOf(owned.get(principalId)!)}</span> : null}</Button>)}</div>}
+    {owners?.codeowners.length ? <ul data-review-owners="" className="mt-2 flex flex-col gap-1 text-caption text-muted-foreground [overflow-wrap:anywhere]">
+      {owners.people.length ? <li>Picked by CODEOWNERS. One owner’s LGTM is enough for each file.</li> : null}
+      {owners.outside.map(({ owner, fileCount }) => <li key={owner}>{owner} owns {filesOf(fileCount)} and is nobody here: pick somebody.</li>)}
+      {owners.byLead ? <li>Whoever owns {filesOf(owners.byLead)} of these made the changes: a Lead has to look.</li> : null}
+      {owners.you ? <li>Only you own {filesOf(owners.you)} of these: your own LGTM counts.</li> : null}
+      {owners.codeowners.map(({ path, problem, skipped }) => problem ? <li key={path}>{path} wasn’t read. {problem}.</li>
+        : skipped.length ? <li key={path}>{path} has mistakes, which GitHub skips too:{skipped.map(({ line, why }) => <span key={line} className="block">Line {line}: {why}.</span>)}</li> : null)}
+    </ul> : null}
     <DialogFooter>
       <Button variant="ghost" onClick={onClose}>Cancel</Button>
       <Button variant="primary" loading={sending} disabled={sending || !chosen.length && !asked} onClick={() => { setSending(true); void onAsk(chosen).then((done) => { setSending(false); if (done) onClose(); }); }}>{chosen.length || !asked ? 'Ask' : 'Ask nobody'}</Button>

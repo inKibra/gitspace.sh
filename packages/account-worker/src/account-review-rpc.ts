@@ -6,15 +6,16 @@ import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import type { GitSpaceRpcContext } from '@gitspace/protocol';
 import {
-  askWorkspaceReviewContract, getWorkspaceReviewContract, listWorkspaceReviewsContract, markWorkspaceReviewContract, REVIEW_FILES_SHOWN, REVIEW_NOTE_MAX, sinceWorkspaceReviewContract, type WorkspaceReview,
+  askWorkspaceReviewContract, getWorkspaceReviewContract, listWorkspaceReviewsContract, markWorkspaceReviewContract, ownersWorkspaceReviewContract, REVIEW_FILES_SHOWN, REVIEW_NOTE_MAX, sinceWorkspaceReviewContract, type WorkspaceReview,
 } from '@gitspace/protocol/rpc-contract';
+import { locate, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import { readInspectorContext, type InspectorCloudContext } from './account-inspector-data.js';
 import { accountObject } from './account-objects.js';
-import { cloudRepositoryDiff, cloudRepositoryStatus, cloudReviewChanges, reviewCommits, withCloudCheckout, withPinnedCloudCheckout } from './cloud-repository.js';
+import { cloudCodeOwners, cloudRepositoryDiff, cloudRepositoryStatus, cloudReviewChanges, reviewCommits, withCloudCheckout, withPinnedCloudCheckout } from './cloud-repository.js';
 import { clientLabel, DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority } from './device-authority.js';
 import type { ProjectViewer } from './project-authority.js';
 import { projectRefusal } from './runtime-access.js';
-import { heldFiles, reviewStanding, reviewSummary, type ReviewAsk, type ReviewChange, type ReviewFile, type ReviewNow, type ReviewPoint } from './workspace-review.js';
+import { fileOwners, heldFiles, reviewNeeds, reviewStanding, reviewSummary, type ReviewAsk, type ReviewChange, type ReviewFile, type ReviewNow, type ReviewOwnersFile, type ReviewPoint, type ReviewTeam } from './workspace-review.js';
 import type { SpaceAuthorityDO } from './space-authority.js';
 
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
@@ -52,33 +53,73 @@ export function reviewCloudProcedures(env: Env, userId: string, deviceId: string
     catch (error) { return { changed: null, problem: message(error) }; }
   };
 
+  /** The team as CODEOWNERS and a review need it: only people who can open the project's workspaces are anybody here. */
+  const peopleOf = async (projectId: string): Promise<{ team: ReviewTeam; here: ReadonlySet<string>; nameOf(principalId: string): string }> => {
+    const [people, logins, members, roles] = await Promise.all([vault.teamPeople(), vault.githubLogins(), index.projectMembers(projectId), index.projectRoles()]);
+    const known = new Map(people.map((person) => [person.principalId, person])), roleOf = new Map(members.map((member) => [member.principalId, member.roleId]));
+    const inside = people.filter((person) => person.kind === 'person' && person.status === 'active' && (person.accountRole === 'owner' || roleOf.has(person.principalId))), here = new Set(inside.map((person) => person.principalId));
+    const ship = new Set(roles.filter((role) => role.allowed.includes('phase.ship')).map((role) => role.roleId));
+    return {
+      here,
+      team: {
+        names: new Map([
+          ...inside.flatMap((person): [string, string][] => person.email ? [[person.email.toLowerCase(), person.principalId]] : []),
+          ...logins.flatMap(({ principalId, login }): [string, string][] => here.has(principalId) ? [[`@${login.toLowerCase()}`, principalId]] : []),
+        ]),
+        leads: inside.filter((person) => person.accountRole !== 'member' || ship.has(roleOf.get(person.principalId) ?? '')).map((person) => person.principalId),
+      },
+      nameOf: (principalId) => known.get(principalId)?.displayName ?? known.get(principalId)?.email ?? principalId,
+    };
+  };
+  /** The files as they are committed now, whose each change is and who owns it. `next`: the version asking makes of them;
+   * null when the newest one holds the same. */
+  const committed = async ({ source, identity }: ReviewPlace, { version, heads, hands }: ReviewNow): Promise<{ files: readonly ReviewFile[]; codeowners: readonly ReviewOwnersFile[]; next: ReviewAsk['version'] }> => {
+    if (!Object.keys(heads).length) throw new Error('Nothing is committed here yet');
+    const repositories = await reviewCommits(env, source, heads), changes = await cloudReviewChanges(env, userId, source, repositories, version?.files ?? []);
+    if (!changes.length) throw new Error('There is nothing to look at: what is committed here is what the base has');
+    if (version && changedSince(version.files, changes) === 0) return { files: version.files, codeowners: version.codeowners, next: null };
+    const points: ReviewPoint[] = [];
+    for (const hand of hands) {
+      let fingerprints: Map<string, string> | null = null;
+      try { fingerprints = new Map((await cloudReviewChanges(env, userId, source, await reviewCommits(env, source, hand.heads), changes)).map((change) => [change.path, change.fingerprint])); }
+      catch (error) { console.error(JSON.stringify({ event: 'review_hand_unread', workspaceId: identity.workspaceId, message: message(error) })); }
+      points.push({ before: hand.before, fingerprints });
+    }
+    const [handle, found] = await Promise.all([index.workspaceHandle(identity.workspaceId, viewer), cloudCodeOwners(env, source, Object.keys(heads))]);
+    const list = workspaceRepositories(source.workspace), files = heldFiles(changes, version?.files ?? [], points, handle?.holders.map((holder) => holder.principalId) ?? []).map((file) => {
+      const at = locate(list, file.path);
+      return { ...file, rule: at ? found.find(({ repoId }) => repoId === file.repoId)?.owners?.ruleFor(at.repoPath) ?? null : null };
+    });
+    const codeowners = found.map(({ owners: _owners, ...file }) => file);
+    return { files, codeowners, next: { repositories, files, codeowners, lastHand: hands.at(-1)?.seq ?? 0 } };
+  };
+
   const view = async (place: ReviewPlace): Promise<WorkspaceReview> => {
-    const stored = await place.authority.review(place.identity), summary = reviewSummary(stored), { version, asked } = stored;
-    const [people, members, now, uncommitted] = await Promise.all([
-      vault.teamPeople(), index.projectMembers(place.projectId), compared(place.source, stored),
+    const [stored, { team, here, nameOf }] = await Promise.all([place.authority.review(place.identity), peopleOf(place.projectId)]), summary = reviewSummary(stored, team), { version, asked } = stored;
+    const [now, uncommitted] = await Promise.all([
+      compared(place.source, stored),
       // A checkout that can't be read says so in `problem`.
       withCloudCheckout(env, userId, place.source, 'current', null, async (checkout) => (await cloudRepositoryStatus(checkout, 'current', null)).length).catch(() => 0),
       summary && index.workspaceReviewed(place.identity.workspaceId, summary),
     ]);
-    const team = new Map(people.map((person) => [person.principalId, person])), inProject = new Set(members.map((member) => member.principalId));
-    const nameOf = (principalId: string): string => team.get(principalId)?.displayName ?? team.get(principalId)?.email ?? principalId;
-    const you = reviewStanding(stored, viewer.principalId);
+    const named = (principalId: string): { principalId: string; name: string } => ({ principalId, name: nameOf(principalId) }), you = reviewStanding(stored, viewer.principalId, team);
     return {
       workspaceId: place.identity.workspaceId,
       version: version && {
-        n: version.n, at: version.at, askedBy: { principalId: version.by, name: nameOf(version.by) }, fileCount: version.files.length,
+        n: version.n, at: version.at, askedBy: named(version.by), fileCount: version.files.length,
         repositories: Object.entries(version.repositories).map(([repoId, commits]) => ({ repoId, ...commits })),
         files: version.files.slice(0, REVIEW_FILES_SHOWN).map(({ path, status, additions, deletions }) => ({ path, status, additions, deletions })),
       },
       people: (summary?.people ?? []).map(({ principalId }) => {
-        const person = team.get(principalId), { said, before, own, left } = reviewStanding(stored, principalId);
+        const { said, before, own, left } = reviewStanding(stored, principalId, team);
         return {
-          principalId, name: nameOf(principalId), asked: asked.includes(principalId), ownFiles: own.length, toLook: left.length,
-          here: person?.status === 'active' && (person.accountRole === 'owner' || inProject.has(principalId)),
+          ...named(principalId), asked: asked.includes(principalId), ownFiles: own.length, toLook: left.length, here: here.has(principalId),
           said: said && { decision: said.decision, version: said.n, at: said.at, note: said.note, noteId: said.noteId, via: said.via },
           before: before && { decision: before.decision, version: before.n },
         };
       }),
+      needs: reviewNeeds(stored, team).map(({ rule, files, people, outside, byLead, state }) => ({ line: rule.line, pattern: rule.pattern, people: people.map(named), outside, byLead, files: files.slice(0, REVIEW_FILES_SHOWN), fileCount: files.length, state })),
+      codeowners: (version?.codeowners ?? []).map(({ path, problem, skipped }) => ({ path, problem, skipped })),
       you: { ownFiles: you.own.length, toLook: you.left.length, files: you.left.slice(0, REVIEW_FILES_SHOWN), since: you.before?.n ?? null },
       ...now, uncommitted,
     };
@@ -115,34 +156,15 @@ export function reviewCloudProcedures(env: Env, userId: string, deviceId: string
   });
   const ask = server.implement(askWorkspaceReviewContract).handler(async ({ input, errors }) => {
     try {
-      const place = await located(input.workspaceId), { source } = place, { version, heads, hands } = await place.authority.review(place.identity), people = [...new Set(input.people)];
-      const seen = version?.n ?? 0, asks = { seen, people, by: viewer.principalId };
+      const place = await located(input.workspaceId), stored = await place.authority.review(place.identity), people = [...new Set(input.people)];
+      const asks = { seen: stored.version?.n ?? 0, people, by: viewer.principalId };
       if (!people.length) await place.authority.reviewAsk(place.identity, { ...asks, version: null });
       else {
         await mayLook(people, place.projectId);
-        if (!Object.keys(heads).length) throw new Error('Nothing is committed here yet');
-        const repositories = await reviewCommits(env, source, heads), changes = await cloudReviewChanges(env, userId, source, repositories, version?.files ?? []);
-        if (!changes.length) throw new Error('There is nothing to look at: what is committed here is what the base has');
-        let files: readonly ReviewFile[], next: ReviewAsk['version'] = null;
-        if (version && changedSince(version.files, changes) === 0) files = version.files;
-        else {
-          const points: ReviewPoint[] = [];
-          for (const hand of hands) {
-            let fingerprints: Map<string, string> | null = null;
-            try { fingerprints = new Map((await cloudReviewChanges(env, userId, source, await reviewCommits(env, source, hand.heads), changes)).map((change) => [change.path, change.fingerprint])); }
-            catch (error) { console.error(JSON.stringify({ event: 'review_hand_unread', workspaceId: input.workspaceId, message: message(error) })); }
-            points.push({ before: hand.before, fingerprints });
-          }
-          const holders = (await index.workspaceHandle(input.workspaceId, viewer))?.holders.map((holder) => holder.principalId) ?? [];
-          files = heldFiles(changes, version?.files ?? [], points, holders);
-          next = { repositories, files, lastHand: hands.at(-1)?.seq ?? 0 };
-        }
+        const [{ files, next }, { team, nameOf }] = await Promise.all([committed(place, stored), peopleOf(place.projectId)]);
         // Their LGTM would count for nothing, and the review would wait for it.
-        const author = people.find((principalId) => files.every((file) => file.heldBy.includes(principalId)));
-        if (author !== undefined) {
-          const person = (await vault.teamPeople()).find((one) => one.principalId === author);
-          throw new Error(`${person?.displayName ?? person?.email ?? author} made all of these changes: ask somebody else`);
-        }
+        const author = people.find((principalId) => files.every((file) => file.heldBy.includes(principalId) && !fileOwners(file, team)?.people.includes(principalId)));
+        if (author !== undefined) throw new Error(`${nameOf(author)} made all of these changes: ask somebody else`);
         await place.authority.reviewAsk(place.identity, { ...asks, version: next });
       }
       return ok(await view(place));
@@ -165,12 +187,32 @@ export function reviewCloudProcedures(env: Env, userId: string, deviceId: string
   });
   const since = server.implement(sinceWorkspaceReviewContract).handler(async ({ input, errors }) => {
     try {
-      const place = await located(input.workspaceId), stored = await place.authority.review(place.identity), { left, before } = reviewStanding(stored, viewer.principalId);
+      const place = await located(input.workspaceId), [stored, { team }] = await Promise.all([place.authority.review(place.identity), peopleOf(place.projectId)]), { left, before } = reviewStanding(stored, viewer.principalId, team);
       if (!stored.version || !before) throw new Error('There is no earlier version you said something of');
       // From the head they looked at to the newest version's; a repository that came since, from its base.
       const commits = Object.fromEntries(Object.entries(stored.version.repositories).map(([repoId, { head, base }]) => [repoId, { head, base: before.repositories[repoId]?.head ?? base }]));
       return ok(await withPinnedCloudCheckout(env, place.source, commits, (checkout) => cloudRepositoryDiff(env, userId, checkout, 'base', null, new Set(left.slice(0, REVIEW_FILES_SHOWN)))));
     } catch (error) { return err(error instanceof ReviewWorkspaceMissing ? errors.WorkspaceNotFound({ workspaceId: input.workspaceId }) : errors.OperationFailed({ operation: 'read what changed since', message: message(error) })); }
   });
-  return { list, get, since, ask, mark };
+  const owners = server.implement(ownersWorkspaceReviewContract).handler(async ({ input, errors }) => {
+    try {
+      const place = await located(input.workspaceId), [stored, { team, nameOf }] = await Promise.all([place.authority.review(place.identity), peopleOf(place.projectId)]), { files, codeowners } = await committed(place, stored);
+      const people = new Map<string, number>(), outside = new Map<string, number>();
+      let unowned = 0, you = 0, byLead = 0;
+      for (const file of files) {
+        const owned = fileOwners(file, team);
+        if (!owned) { unowned++; continue; }
+        if (owned.byLead) { byLead++; continue; }
+        if (!owned.people.length) for (const owner of owned.outside) outside.set(owner, (outside.get(owner) ?? 0) + 1);
+        // Their own change, that only they own: nobody else has to be asked about it.
+        if (owned.people.includes(viewer.principalId) && file.heldBy.includes(viewer.principalId)) { you++; continue; }
+        for (const principalId of owned.people) people.set(principalId, (people.get(principalId) ?? 0) + 1);
+      }
+      return ok({
+        people: [...people].filter(([principalId]) => principalId !== viewer.principalId).map(([principalId, fileCount]) => ({ principalId, name: nameOf(principalId), fileCount })),
+        outside: [...outside].map(([owner, fileCount]) => ({ owner, fileCount })), you, byLead, unowned: codeowners.length ? unowned : 0, codeowners: codeowners.map(({ path, problem, skipped }) => ({ path, problem, skipped })),
+      });
+    } catch (error) { return err(error instanceof ReviewWorkspaceMissing ? errors.WorkspaceNotFound({ workspaceId: input.workspaceId }) : errors.OperationFailed({ operation: 'read who has to look', message: message(error) })); }
+  });
+  return { list, get, since, owners, ask, mark };
 }
