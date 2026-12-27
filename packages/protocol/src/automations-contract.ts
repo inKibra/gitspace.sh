@@ -687,6 +687,8 @@ export const AutomationProposalCodec = wire.object({
   reason: wire.string,
   tested: wire.array(AutomationTestResultCodec),
   proposedAt: wire.date,
+  /** The workspace whose agent proposed it; absent, the project agent did. */
+  by: wire.optional(wire.object({ workspaceId: wire.string, name: wire.string })),
 });
 export type AutomationProposal = InputOf<typeof AutomationProposalCodec>;
 

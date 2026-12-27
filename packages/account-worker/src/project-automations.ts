@@ -192,6 +192,8 @@ const ProposalSchema = z.object({
   reason: z.string(),
   tested: z.array(z.object({ label: z.string(), result: z.string(), runs: z.boolean() })),
   proposedAt: z.number(),
+  /** The workspace whose agent proposed it; absent, the project agent did. */
+  by: z.object({ workspaceId: z.string(), name: z.string() }).optional(),
 });
 type StoredProposal = z.infer<typeof ProposalSchema>;
 
@@ -924,7 +926,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
   /** The project agent's automation, new or a change to one: it is Proposed and does not run until a person approves
    * it. A change to an approved automation waits beside it, one at a time, and that automation goes on as it is. Its test
    * is kept with it: the coming schedule times, or what it would do with recent recorded events. */
-  async propose(input: { projectId: string; automationId?: string; draft: AutomationDraftInput; conversationId: string; asked: string; reason: string }): Promise<AutomationOutcome<AutomationView>> {
+  async propose(input: { projectId: string; automationId?: string; draft: AutomationDraftInput; conversationId: string; by?: StoredProposal['by']; asked: string; reason: string }): Promise<AutomationOutcome<AutomationView>> {
     return settled(async () => {
       const projectId = this.ensureProject(input.projectId);
       const named = input.automationId === undefined ? null : this.requiredAutomation(input.automationId);
@@ -934,7 +936,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       const now = Date.now();
       const tested = draft.trigger.kind === 'schedule' || draft.trigger.kind === 'manual' || draft.trigger.kind === 'board' ? dryRun(draft, targetName, 'a person', now).results
         : [...(await this.eventTest(projectId, { ...draft, targetName, id: '' }, null).catch((error: unknown) => ({ results: [{ label: 'Recorded events', result: `Not tested: ${errorMessage(error)}`, runs: false }] }))).results];
-      const proposal = { conversationId: input.conversationId, asked: input.asked, reason: input.reason, tested, proposedAt: now };
+      const proposal = { conversationId: input.conversationId, ...(input.by === undefined ? {} : { by: input.by }), asked: input.asked, reason: input.reason, tested, proposedAt: now };
       const id = original === null
         ? this.save({ id: named?.id ?? null, draft, targetName, proposal, createdBy: 'projectAgent', defaultKey: named?.default_key ?? null, enabledBy: null })
         : this.save({

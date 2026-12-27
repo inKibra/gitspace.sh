@@ -13,6 +13,7 @@ import { spaceContextName } from '../src/account-objects.js';
 import type { WorkspaceEnvironment } from '../src/space-environment.js';
 import { InspectorCloudArtifacts, readInspectorContext } from '../src/account-inspector-data.js';
 import { ProjectAuthorityDO } from '../src/project-authority.js';
+import { automationValue } from '../src/project-automations.js';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
 import { createDispatchSelector } from '../src/runtime-dispatch-selection.js';
 import { executorCapabilities } from '../src/runtime-attachments.js';
@@ -331,17 +332,29 @@ test('an agent whose repository instructions cannot be read still gets its proje
   }
 });
 
-test('only the project agent manages automations: a workspace agent is refused every method', async () => {
+test('the project agent manages automations, and a workspace agent asks only for scripts that write its own values', async () => {
   const draft = { name: 'Nightly audit', trigger: { kind: 'schedule', cron: '0 6 * * *' }, action: { kind: 'messageProjectAgent', instruction: 'Audit dependencies.' } };
   await runInDurableObject(env.SPACE_AUTHORITY.getByName(`automations-workspace:${crypto.randomUUID()}`), async (instance, ctx) => {
-    const { runtime, invoke, text } = await ownerFixture(instance, ctx);
+    const { runtime, invoke, text, identity } = await ownerFixture(instance, ctx);
     try {
-      const calls: Array<Record<string, JsonValue>> = [{ method: 'list' }, { method: 'test', draft }, { method: 'propose', draft, asked: 'Audit nightly', reason: 'Requested' }];
-      for (const args of calls) {
-        const refused = await invoke('space_automations', args);
-        expect(refused.status).toBe('failed');
-        expect(text(refused)).toContain('Only the project agent can change automations');
+      const only = 'may only propose a script that writes this workspace\'s own values';
+      const script = (allow: Record<string, JsonValue>) => ({ ...draft, action: { kind: 'codemode', code: 'export async function onEvent(event, state, ctx) { await ctx.data.update("ovens", () => 1); return { state }; }', allow } });
+      const asked = { asked: 'Check the ovens', reason: 'Requested' }, own = { workspaceId: identity.workspaceId, write: ['ovens'] };
+      const refused: Array<[Record<string, JsonValue>, string]> = [
+        [{ method: 'test', draft }, only], [{ method: 'propose', draft, ...asked }, only],
+        [{ method: 'propose', draft: script({ data: { ...own, workspaceId: 'storefront' } }), ...asked }, only],
+        [{ method: 'propose', draft: script({ data: own, workspaces: 'wake' }), ...asked }, only],
+        [{ method: 'propose', draft: script({ data: own, artifacts: 'read-write' }), ...asked }, only],
+        [{ method: 'propose', draft: script({ data: own }), automationId: 'someone-elses', ...asked }, 'may only change automations that use this workspace\'s own values'],
+        [{ method: 'disable', automationId: 'someone-elses' }, 'Only the project agent'], [{ method: 'delete', automationId: 'someone-elses' }, 'Only the project agent'],
+      ];
+      for (const [args, why] of refused) {
+        const answer = await invoke('space_automations', args);
+        expect(answer.status, JSON.stringify(args)).toBe('failed');
+        expect(text(answer)).toContain(why);
       }
+      const listed = await invoke('space_automations', { method: 'list' });
+      expect(JSON.parse(text(listed))).toEqual({ automations: [] });
     } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
   });
   const projectId = `automations-project-${crypto.randomUUID()}`;
@@ -351,6 +364,32 @@ test('only the project agent manages automations: a workspace agent is refused e
       const listed = await invoke('space_automations', { method: 'list' });
       expect(listed.status, text(listed)).toBe('completed');
       expect(JSON.parse(text(listed))).toEqual({ automations: [], settings: { concurrency: 2, dailyRunCap: 50, trusted: [] }, links: [], modelRoles: ['default', 'deep', 'fast', 'taste'] });
+    } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
+  });
+});
+
+test('a workspace agent proposes a check that writes its own values, and a change to it, which wait for a person', async () => {
+  const projectId = `project-${crypto.randomUUID()}`, workspaceId = `space-${crypto.randomUUID()}`;
+  const project = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`), automations = env.PROJECT_AUTOMATIONS.getByName(`${env.ACCOUNT_ID}:${projectId}`);
+  await project.bootstrap({ id: projectId, name: `Riverbend ${projectId}`, repositoryReference: null, baseBranch: 'main', createdBy: 'human' });
+  await project.putWorkspace({ id: workspaceId, projectId, kind: 'worktree', name: 'Ovens', branch: 'ovens', phase: 'code', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
+  automationValue(await automations.create({ projectId, draft: { name: 'Not theirs', trigger: { kind: 'manual' }, conditions: [], action: { kind: 'messageProjectAgent', instruction: 'Look.' }, enabled: true }, by: { principalId: 'p-maya', name: 'Maya' } }));
+  const draft = (cron: string) => ({ name: 'Oven checks', trigger: { kind: 'schedule', cron }, action: { kind: 'codemode', code: 'export async function onEvent(event, state, ctx) { await ctx.data.update("ovens", () => 1); return { state }; }', allow: { models: 'none', data: { workspaceId, write: ['ovens'] } } } });
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${workspaceId}`), async (instance, ctx) => {
+    const { runtime, invoke, text } = await ownerFixture(instance, ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId }));
+    try {
+      const propose = async (cron: string, automationId?: string) => {
+        const answer = await invoke('space_automations', { method: 'propose', draft: draft(cron), asked: 'Check the ovens', reason: 'So the page is never old', ...(automationId ? { automationId } : {}) });
+        expect(answer.status, text(answer)).toBe('completed');
+        return z.object({ id: z.string(), revision: z.number() }).loose().parse(JSON.parse(text(answer)));
+      };
+      const first = await propose('*/5 * * * *');
+      expect(first).toMatchObject({ enabled: false, awaitingApproval: true, proposal: { by: { workspaceId, name: 'Ovens' } } });
+      automationValue(await env.PROJECT_AUTOMATIONS.getByName(`${env.ACCOUNT_ID}:${projectId}`).approve({ projectId, automationId: first.id, revision: first.revision, by: { principalId: 'p-maya', name: 'Maya' } }));
+      expect(await propose('0 * * * *', first.id)).toMatchObject({ enabled: false, changes: { automationId: first.id } });
+      const listed = await invoke('space_automations', { method: 'list' });
+      expect(JSON.parse(text(listed))).toMatchObject({ automations: [{ name: 'Oven checks' }, { name: 'Oven checks' }] });
+      expect((await runtime.snapshot()).questions.map(({ prompt }) => prompt)).toEqual(['Approve codemode automation "Oven checks"?', 'Approve a new version of codemode automation "Oven checks"?']);
     } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
   });
 });
