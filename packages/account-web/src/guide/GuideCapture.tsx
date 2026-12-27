@@ -1,5 +1,6 @@
-// One intro capture of a Review Guide, shown as what it is: an image, a video, a browser capture's poster with Play, a
-// text file's first lines, or a file card. Loading shows while the read is pending; a failed read shows why, with Retry.
+// One intro capture of a Review Guide, shown as what it is: an image with the marks of its comments, which opens in the
+// viewer, a video, a browser capture's poster with Play, a text file's first lines, or a file card. Loading shows while
+// the read is pending; a failed read shows why, with Retry.
 import { guideCaptureKind, type EvidenceReference } from '@gitspace/protocol';
 import { Button, Card, CardContent, CardDescription, CardGroup, CardHeader, CardMedia, CardTitle, useShape } from '@gitspace/ui';
 import { AlertCircle, Camera01, File02, FileCode02, Image01, Play } from '@untitledui/icons';
@@ -7,6 +8,7 @@ import { useEffect, type ReactNode } from 'react';
 import { glyph } from '../glyph.js';
 import { formatBytes } from '../inspector/artifact-upload.js';
 import { artifactId, ic, type ArtifactReference, type InspectorArtifactContent, type LoadStatus } from '../inspector/inspector-shared.js';
+import { SmallMarks } from '../viewer/small-marks.js';
 
 /** How the Inspector reads a capture and what it knows of it from the drive. */
 export interface GuideCaptures {
@@ -92,7 +94,13 @@ export function GuideCapture({ reference, captures, onOpen }: {
       <Button variant="tertiary" size="compact" type="button" onClick={() => captures.load(shown)}>Retry</Button>
     </CaptureFrame>;
   } else if (shown && !content) body = <CaptureFrame icon={ic(Image01, 20)} role="status">Loading the capture…</CaptureFrame>;
-  else if (kind === 'image' && content) body = <img src={content.previewUrl} alt={reference.label} className={`w-full border border-border bg-surface-1 object-contain ${shape.container}`} />;
+  else if (kind === 'image' && content) {
+    const picture = <img src={content.previewUrl} alt={reference.label} className="block w-full" />;
+    const frame = `relative block w-full overflow-hidden border border-border bg-surface-1 ${shape.container}`;
+    body = onOpen ? <button type="button" aria-label={`Open ${reference.label}`} onClick={() => onOpen(reference)} className={`${frame} cursor-zoom-in outline-none focus-visible:ring-1 focus-visible:ring-[color:var(--focus-ring,#6B97FF)]`}>
+      {picture}<SmallMarks file={{ path: reference.url, hash: reference.hash }} />
+    </button> : <div className={frame}>{picture}</div>;
+  }
   else if (kind === 'video' && content) body = <video src={content.previewUrl} aria-label={reference.label} controls preload="metadata" playsInline className={`aspect-video w-full border border-border bg-black ${shape.container}`} />;
   else if (kind === 'browser-capture') {
     const recording = files?.recording ?? null;
