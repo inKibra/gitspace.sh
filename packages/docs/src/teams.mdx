@@ -105,7 +105,7 @@ A holder sees who asks, with the note, on their Board and under the workspace's 
 
 Questions from a held workspace's agents go to its holders; a plan goes to holders whose role may move into Work. In a free workspace they go to people whose role may assign the handle. A question that an automation's message led to goes to whoever set the automation up; if they have left, to people whose role may assign the handle. A request for a bot-held workspace goes to the bot's sponsor.
 
-Sending a message or answering in a free workspace makes it yours, if your role may claim it; the message box says so. If somebody else takes it while you write, what you wrote stays there, with who holds it.
+Sending a message, answering or commenting in a free workspace makes it yours, if your role may claim it; the box you write in says so. If somebody else takes it while you write, what you wrote stays there, with who holds it.
 
 Removing someone from a project or the team releases their handles there.
 
@@ -125,6 +125,21 @@ A holder decides what reaches the agent:
 Writers can edit or delete their own note while it is open. Holders, and people whose role may **Delete others' notes**, can delete any note; those deletions are audited. Archiving the workspace closes its open notes. A note holds up to 4,000 characters; a workspace holds up to 50 open notes.
 
 Holders don't write notes: they message the agent, and comment on its messages, the Goal, the Review Guide and drive documents. See [Comments](/agent-workflow#comment-on-what-agents-write).
+
+## Reviews
+
+A holder asks people to look at the work, and keeps the handle. In **Review**, choose **Ask for review…** under the workspace's header, pick people of the project, then **Ask**. It covers what is committed now; the dialog says how many files that is, and how many aren't committed.
+
+Whoever is asked finds the workspace on their Board under **Review**. It opens with the Review Guide, or with the changed files when there is no guide. Then they choose one of these, and send it:
+
+- **LGTM…**, with a note if they like.
+- **Needs changes…**, with what has to change. It is also a [note](#workspace-notes) in the workspace, so a holder can include it in the next message. No agent starts by itself.
+
+The holder's Board says who still has to look, who said LGTM and who wants changes. Once files changed after that, the strip says how many, and the holder can ask the same people again with one click. Nothing asks again by itself, and asking again starts over: earlier answers were about earlier files. A rebase that changes nothing in the files keeps them.
+
+Anyone who can open the workspace may say either, asked or not. Bots and agents can't. An LGTM never counts for a file that you changed while you held the handle; you are offered it for the others. Changes that weren't committed when the handle changed hands belong to whoever held it when they were committed.
+
+A review holds nothing up: you can merge without one. GitHub's own rules stay as they are, and an LGTM here isn't an approval on GitHub.
 
 ## Bots
 
@@ -159,7 +174,7 @@ Several settings pages come twice: yours, under **You**, and the team's, under *
 
 ## Needs you
 
-The **Board** opens on **Waits for you**, a list beside the workspace it is about. **Needs you** is your inbox: questions, plans, approvals, stopped agents and requests for the handle, plus team rows such as a failed automation, a blocked bot, an Environment proposal, a script or machine profile to approve, a script prompt, a bot's request to use a secret, someone who has none of a secret you asked for, or a Slack app that needs updating. Which rows you see depends on your current roles. Under it are the workspaces in **Review**, those where it is **Your turn** because the agent finished, and those that are **Merged**, which **Archive all** archives together. Work that has waited more than two weeks is folded at the end.
+The **Board** opens on **Waits for you**, a list beside the workspace it is about. **Needs you** is your inbox: questions, plans, approvals, stopped agents and requests for the handle, plus team rows such as a failed automation, a blocked bot, an Environment proposal, a script or machine profile to approve, a script prompt, a bot's request to use a secret, someone who has none of a secret you asked for, or a Slack app that needs updating. Which rows you see depends on your current roles. Under it are the workspaces in **Review**, yours and those somebody asks you to look at, those where it is **Your turn** because the agent finished, and those that are **Merged**, which **Archive all** archives together. Work that has waited more than two weeks is folded at the end.
 
 Click a row to answer in the workspace. Once your message is sent and nothing in the workspace waits for you, the next one opens by itself; **Stay**, or going on working, keeps you there. **J** opens the next one and **K** the one before. The order changes only when you open the list again. In a workspace somebody else holds you can read the question, ask for the handle or leave a note.
 
