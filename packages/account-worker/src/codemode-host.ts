@@ -58,6 +58,8 @@ export interface DueCodemodeTimer {
   readonly channel: string;
   readonly key: string;
   readonly fireAt: number;
+  /** When it was set. */
+  readonly createdAt: number;
   readonly payload: unknown;
 }
 export type LoopGuardFailureCode =
@@ -217,6 +219,7 @@ export class CodemodeStateStore {
       channel: row.channel,
       key: row.timer_key,
       fireAt: row.fire_at,
+      createdAt: row.created_at,
       payload: row.payload_json === null ? null : JSON.parse(row.payload_json),
     }));
   }
@@ -234,6 +237,7 @@ export class CodemodeStateStore {
       channel: row.channel,
       key: row.timer_key,
       fireAt: row.fire_at,
+      createdAt: row.created_at,
       payload: row.payload_json === null ? null : JSON.parse(row.payload_json),
     };
   }

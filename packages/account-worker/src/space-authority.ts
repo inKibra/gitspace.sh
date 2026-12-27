@@ -2588,6 +2588,8 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   async spaceApiApprove(identity: { projectId: string; workspaceId: string }, input: { versionHash: string; approvedBy: string }): Promise<string> {
     const { api, id } = this.spaceApiController(identity);
     const view = await api.approve(input);
+    // Timers set before it was switched off are due again.
+    await this.scheduleAlarm('space-api', api.nextTimerAt());
     this.liveNotify([{ ...workspaceLiveKey(id.workspaceId, 'space-api', id.projectId), version: Date.now() }]);
     return JSON.stringify(view);
   }
@@ -2595,6 +2597,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   async spaceApiSaveDirect(identity: { projectId: string; workspaceId: string }, input: { draft: SpaceApiDraftInput; approvedBy: string }): Promise<string> {
     const { api, id } = this.spaceApiController(identity);
     const view = await api.saveDirect(input);
+    await this.scheduleAlarm('space-api', api.nextTimerAt());
     this.liveNotify([{ ...workspaceLiveKey(id.workspaceId, 'space-api', id.projectId), version: Date.now() }]);
     return JSON.stringify(view);
   }

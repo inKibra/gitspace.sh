@@ -35,6 +35,9 @@ import { createManagedKey, ManagedKeySchema, verifyingKeys, type ManagedJwks, ty
 const SPACE_API_UNIT_ID = 'space-api';
 export const SPACE_API_OIDC_DEFAULT_TTL_S = 15 * 60;
 export const SPACE_API_OIDC_MAX_TTL_S = 60 * 60;
+/** A timer whose run failed is tried again: after a minute at the soonest, an hour at the latest. */
+const TIMER_RETRY_MIN_MS = 60_000;
+const TIMER_RETRY_MAX_MS = 60 * 60_000;
 
 type SpaceApiMetaRow = {
   id: number;
@@ -791,7 +794,9 @@ export class SpaceApiController {
     const due = this.store.dueTimers(now, SPACE_API_UNIT_ID);
     const receipts: CodemodeStepReceipt[] = [];
     for (const timer of due) {
-      this.store.deleteTimer(SPACE_API_UNIT_ID, timer.channel, timer.key);
+      // Kept for another try before it runs, twice as far off as this one was: a run that fails, or is cut off, is not its last.
+      const again = Math.min(Math.max(2 * (now - timer.createdAt), TIMER_RETRY_MIN_MS), TIMER_RETRY_MAX_MS);
+      this.store.applyTimers(SPACE_API_UNIT_ID, timer.channel, [{ key: timer.key, delayMs: again, payload: timer.payload ?? undefined }], now);
       const priorState = this.store.getState(SPACE_API_UNIT_ID, timer.channel);
       const run = await executeCodemodeUnit({
         loader: this.loader,
@@ -808,14 +813,15 @@ export class SpaceApiController {
         services,
       });
       const finishedAt = Date.now();
-      if (!run.ok) {
+      const parsed = run.ok ? CodemodeApiStepResultSchema.safeParse(run.value ?? {}) : null;
+      if (!parsed?.success) {
         const receipt: CodemodeStepReceipt = {
           id: crypto.randomUUID(),
           unitId: SPACE_API_UNIT_ID,
           channel: timer.channel,
           trigger: `timer:${timer.key}`,
           outcome: 'failed',
-          summary: `Timer failed: ${run.error}`.slice(0, 400),
+          summary: `Timer failed: ${run.ok ? `invalid onTimer return value: ${parsed?.error?.issues[0]?.message ?? 'schema mismatch'}` : run.error}`.slice(0, 400),
           durationMs: run.durationMs,
           modelCalls: run.modelCalls,
           stateChanged: false,
@@ -829,14 +835,15 @@ export class SpaceApiController {
         receipts.push(receipt);
         continue;
       }
-      const parsed = CodemodeApiStepResultSchema.safeParse(run.value ?? {});
-      const data = parsed.success ? parsed.data : { status: 200 };
+      const { data } = parsed;
       const targetChannel = (data.channel ?? timer.channel).slice(0, CODEMODE_CHANNEL_MAX);
       const directives = [...(data.timer ? [data.timer] : []), ...(data.timers ?? [])];
       const summary = data.summary ?? `Timer ${timer.key} completed`;
       let stateChanged = false;
       let nextTimerKey: string | null = null;
       this.storage.transactionSync(() => {
+        // Set again meanwhile, by a call: that one stays.
+        if (this.store.getTimer(SPACE_API_UNIT_ID, timer.channel, timer.key)?.createdAt === now) this.store.deleteTimer(SPACE_API_UNIT_ID, timer.channel, timer.key);
         if (data.state !== undefined) {
           stateChanged = this.store.setState(SPACE_API_UNIT_ID, targetChannel, data.state, summary, finishedAt);
         }
