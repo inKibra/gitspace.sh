@@ -7,9 +7,11 @@ import { executeMachineTool, type ExecutorContent, type MachineToolOptions } fro
 /** An image a tool returned, as the result carries it. */
 export type ExecutorImage = Extract<ExecutorContent[number], { type: 'image' }>;
 /** `activeChanged` fires when a command starts or ends on an attachment, so its observation can be reported.
+ * `announcing` settles once the cloud has answered that an attachment is ready, or that failed; undefined when nothing is
+ * announced. The cloud may send a call along with that answer, which then waits for it here.
  * `storeImage` stores an image a tool returned in the dispatch's workspace and answers it named by reference: a result
  * leaves this machine without image bytes. */
-export type MachineExecutorOptions = Omit<MachineToolOptions, 'call'> & { machineId: string; journal: ExecutorJournal; activeChanged?: (attachmentId: string) => void; storeImage?: (dispatch: RuntimeToolDispatch, image: ExecutorImage) => Promise<ExecutorImage> };
+export type MachineExecutorOptions = Omit<MachineToolOptions, 'call'> & { machineId: string; journal: ExecutorJournal; activeChanged?: (attachmentId: string) => void; announcing?: (attachmentId: string) => Promise<void> | undefined; storeImage?: (dispatch: RuntimeToolDispatch, image: ExecutorImage) => Promise<ExecutorImage> };
 type Run = { attachmentId: string; tool: string; controller: AbortController; done: Promise<RuntimeToolResult> };
 
 /** What a call's handler tells the journal, so a process that starts after this one ended knows how far the call got. */
@@ -48,6 +50,8 @@ export class MachineExecutor {
     const expected = createHmac('sha256', Buffer.from(local.executionSecret, 'base64url')).update(raw).digest();
     const signature = supplied && /^[A-Za-z0-9_-]+$/u.test(supplied) ? Buffer.from(supplied, 'base64url') : Buffer.alloc(0);
     if (signature.byteLength !== expected.byteLength || !timingSafeEqual(signature, expected)) return new Response('Execution authentication failed', { status: 403 });
+    // Before anything is read of the attempt, so the same dispatch sent twice still finds the one that runs.
+    await this.options.announcing?.(dispatch.attachmentId);
     const fingerprint = createHash('sha256').update(raw).digest('base64url');
     // Attempt ids are unique within a workspace, so an attempt is its attachment's.
     const attemptKey = JSON.stringify([dispatch.attachmentId, dispatch.attemptId]);

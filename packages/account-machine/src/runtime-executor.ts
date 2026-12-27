@@ -914,8 +914,13 @@ export async function createMachineExecutor(options: {
     const name = await options.machineName?.().catch(() => undefined) ?? 'this machine';
     return `[GitSpace: ${count === 1 ? '1 large file is' : `${count} large files are`} only on ${name} until ${count === 1 ? 'it is' : 'they are'} committed: ${files.slice(0, LEFT_OUT_NAMED).join(', ')}${more > 0 ? ` and ${more} more` : ''}. Everybody else has there what was last committed, or nothing.]`;
   };
+  /** Attachments being announced ready, each until the outcome is recorded here. The cloud counts one as ready before it
+   * answers, and may send a call along that arrives first, while the answer to an older report has this machine still
+   * attaching. */
+  const announcing = new Map<string, Promise<void>>();
   const executor = new MachineExecutor({
     machineId: options.machineId, journal, runCommand: runSupervisorCommand, environmentRevision: options.environmentRevision,
+    announcing: attachmentId => announcing.get(attachmentId),
     ...(options.storeImage ? { storeImage: options.storeImage } : {}),
     activeChanged: attachmentId => {
       const local = journal.attachment(attachmentId);
@@ -1242,6 +1247,12 @@ export async function createMachineExecutor(options: {
     if (updated.attachment.state === 'ready') options.attached?.(updated);
     return updated;
   };
+  /** `work` announces an attachment ready and records what came of it; calls for the attachment wait until it has. */
+  const announced = async (attachmentId: string, work: Promise<LocalAttachment>): Promise<LocalAttachment> => {
+    const settled = work.then(() => undefined, () => undefined);
+    announcing.set(attachmentId, settled);
+    try { return await work; } finally { if (announcing.get(attachmentId) === settled) announcing.delete(attachmentId); }
+  };
   const processAssignment = async (assignment: RuntimeAssignment) => {
     const { attachment } = assignment.grant;
     const prior = journal.attachment(attachment.attachmentId);
@@ -1260,7 +1271,7 @@ export async function createMachineExecutor(options: {
       if (attachment.state === 'attaching') {
         const commit = committedOf(key)?.worktreeCommit ?? assignment.source?.commit;
         if (!commit) throw new AttachmentOperationFailure('materialize', new Error('The checkout has no synced version to report'));
-        local = await announceReady(local, commit, stopping.signal).catch(failedDuring('materialize'));
+        local = await announced(attachment.attachmentId, announceReady(local, commit, stopping.signal)).catch(failedDuring('materialize'));
       }
       if (local.attachment.state === 'ready') clearMaterializeFailure(local.attachment);
       if (local.attachment.state === 'ready') await keepSyncing(local, assignment).catch(failedDuring('sync'));
@@ -1413,12 +1424,12 @@ export async function createMachineExecutor(options: {
     const live = saveCache(local, { ...cacheFor(journal.attachment(attachment.attachmentId) ?? local), state: 'live' });
     // Announcing the checkout ready is the last step of attaching it.
     enter('announcing the checkout ready');
-    const ready = await announceReady(live, commit, signal).catch((error: unknown) => {
+    const ready = await announced(attachment.attachmentId, announceReady(live, commit, signal).catch((error: unknown) => {
       // Preparing the checkout marked it ready in the journal; it is not until the cloud agrees, which a report can still say.
       const current = journal.attachment(attachment.attachmentId);
       if (current?.attachment.generation === attachment.generation && current.attachment.state === 'ready') journal.installAttachment({ ...current, attachment: { ...current.attachment, state: 'attaching' } });
       return failedAttaching(error);
-    });
+    }));
     enter('ready');
     clearMaterializeFailure(ready.attachment);
     if (setupFailure !== null) recordFailure(ready, new AttachmentOperationFailure('setup', setupFailure));

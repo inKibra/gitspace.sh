@@ -1,4 +1,5 @@
-import { afterEach, expect, test } from 'bun:test';
+import { afterEach, expect, spyOn, test } from 'bun:test';
+import { createHmac } from 'node:crypto';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -47,6 +48,10 @@ async function fleet(workspaceDeadlineMs = 60_000) {
   const hanging = new Set<string>();
   /** Workspaces whose ready announcements the cloud refuses. */
   const refusingReady = new Set<string>();
+  /** What the cloud sends along with its answer to a workspace's ready announcement; settles once it has arrived. */
+  const alongReady = new Map<string, () => Promise<void>>();
+  /** What the cloud's answers to a workspace's reports wait for; each says what the cloud knew when the report arrived. */
+  const slowReports = new Map<string, Promise<void>>();
   const never = (signal: AbortSignal | undefined) => {
     const aborted = Promise.withResolvers<never>();
     signal?.addEventListener('abort', () => aborted.reject(signal.reason), { once: true });
@@ -75,6 +80,8 @@ async function fleet(workspaceDeadlineMs = 60_000) {
       if (operation === 'runtime.attachment.ready') {
         readies.push(payload);
         const attachment = byAttachment(payload);
+        // What the cloud sends along arrives before its answer does.
+        await alongReady.get(attachment.workspaceId)?.();
         if (refusingReady.has(attachment.workspaceId)) throw new Error('internal error; reference = ready refused');
         const ready = { ...attachment, state: 'ready' as const };
         attachments.set(attachment.workspaceId, ready);
@@ -82,10 +89,12 @@ async function fleet(workspaceDeadlineMs = 60_000) {
       }
       if (operation === 'runtime.attachment.cache.request') return schema.parse({});
       if (operation === 'runtime.heartbeat') {
+        const attachment = byAttachment(payload);
         heartbeats.push(payload);
         heartbeat.resolve(payload);
         heartbeat = Promise.withResolvers();
-        return schema.parse({ attachment: byAttachment(payload) });
+        await slowReports.get(attachment.workspaceId);
+        return schema.parse({ attachment });
       }
       if (operation === 'runtime.checkouts.retired') return schema.parse({ retired: [] });
       throw new Error(`Unexpected operation: ${operation}`);
@@ -107,7 +116,7 @@ async function fleet(workspaceDeadlineMs = 60_000) {
   });
   cleanups.push(async () => { await runtime.close(); await rm(root, { recursive: true, force: true }); });
   return {
-    runtime, clock, reads, hanging, refusingReady, repositoryLists, heartbeats, readies, spaces, nextHeartbeat: () => heartbeat.promise,
+    runtime, clock, reads, hanging, refusingReady, alongReady, slowReports, repositoryLists, heartbeats, readies, spaces, nextHeartbeat: () => heartbeat.promise,
     /** Puts a checkout on disk for the workspace, one repository in each of `folders`, so its attach can complete. */
     checkout: async (workspaceId: string, folders: readonly string[] = ['.']) => {
       for (const folder of folders) {
@@ -158,6 +167,49 @@ test('a workspace read never releases another workspace\'s checkout', async () =
   expect(reads).toEqual(['workspace-2']);
   expect(local('workspace-2')).toBe('ready');
   expect(local('workspace-1')).toBe('ready');
+}, 15_000);
+
+test('a call the cloud sends along with its answer that a checkout is ready waits for that answer, once, and is refused where the announcement fails', async () => {
+  const { runtime, clock, alongReady, slowReports, refusingReady, checkout, local } = await fleet();
+  const send = async (workspace: number, attemptId: string) => {
+    const body = JSON.stringify({
+      version: 1, projectId, workspaceId: `workspace-${workspace}`, machineId: 'machine', attachmentId: `attachment-${workspace}`, generation: 0, conversationId: 'conversation', conversationKind: 'main', taskId: 'task',
+      requestId: attemptId, attemptId, tool: 'read', args: { path: 'tracked.txt' }, replay: 'safe', deadlineAt: new Date(Date.now() + 30_000).toISOString(),
+    });
+    const response = await runtime.executor.fetch(new Request('http://machine/runtime/execute', { method: 'POST', body, headers: { 'x-gitspace-execution-signature': createHmac('sha256', Buffer.from('secret', 'base64url')).update(body).digest('base64url') } }));
+    return { status: response.status, text: await response.text() };
+  };
+  // Settles once the executor has looked up the call's attachment: it takes or refuses the call in that same turn, unless it waits.
+  const arrives = () => {
+    const received = Promise.withResolvers<void>(), journal = runtime.journal, attachment = journal.attachment.bind(journal);
+    const lookup = spyOn(journal, 'attachment').mockImplementation(id => { received.resolve(); return attachment(id); });
+    return received.promise.finally(() => lookup.mockRestore());
+  };
+  const answers: Array<Promise<{ status: number; text: string }>> = [];
+  // The answer to a report sent before the announcement, which still says attaching and puts this machine back to it.
+  const olderAnswer = Promise.withResolvers<void>();
+  slowReports.set('workspace-4', olderAnswer.promise);
+  alongReady.set('workspace-4', async () => {
+    const older = Promise.withResolvers<void>(), journal = runtime.journal, install = journal.installAttachment.bind(journal);
+    const installs = spyOn(journal, 'installAttachment').mockImplementation(item => { install(item); if (item.attachment.workspaceId === 'workspace-4' && item.attachment.state === 'attaching') older.resolve(); });
+    olderAnswer.resolve();
+    await older.promise.finally(() => installs.mockRestore());
+    const received = arrives();
+    answers.push(send(4, 'along'), send(4, 'along'));
+    await received;
+  });
+  await checkout('workspace-4');
+  await clock.until(runtime.sync({ projectId, workspaceId: 'workspace-4' }), 8_000);
+  expect(local('workspace-4')).toBe('ready');
+  const [first, again] = await Promise.all(answers);
+  expect(first).toMatchObject({ status: 200, text: expect.stringContaining('workspace-4') });
+  expect(again).toEqual(first);
+
+  alongReady.set('workspace-5', () => { const received = arrives(); answers.push(send(5, 'refused')); return received; });
+  refusingReady.add('workspace-5');
+  await checkout('workspace-5');
+  await clock.until(runtime.sync({ projectId, workspaceId: 'workspace-5' }), 8_000);
+  expect(await answers[2]).toEqual({ status: 409, text: JSON.stringify({ error: 'Attachment is not ready' }) });
 }, 15_000);
 
 test('using a workspace whose assignments read timed out says which read failed, when, and that it is read again', async () => {
