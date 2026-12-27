@@ -112,7 +112,7 @@ function catalogModel(catalog: SessionCatalog, name: string): SessionCatalog['mo
 }
 /** The decisions a person (`deviceId`) sent with a prompt whose text is `text`. */
 export type HeldDecisions = { deviceId: string; text: string; decisions: RuntimeMessageDecision[] };
-export type SessionControlServices = Pick<RuntimeHarnessOptions, 'admitInference' | 'setWorkspacePhase'> & {
+export type SessionControlServices = Pick<RuntimeHarnessOptions, 'admitInference' | 'setWorkspacePhase' | 'words'> & {
   harness: Harness;
   storage: Storage;
   root: Conversation;
@@ -443,10 +443,14 @@ export function createSessionControls(services: SessionControlServices) {
       }
       case 'promoteQueuedMessage': {
         const { index } = command;
+        const queued = (await harness.snapshot(InboxDoc, target.id, ctx))?.items.filter(item => item.mode === 'followUp')[index];
+        const sent = queued && await target.commit(async tx => (await tx.submission(queued.id))?.requestId, ctx);
+        const refused = sent === undefined ? null : await services.words?.promotionRefusal(String(target.id), sent) ?? null;
+        if (refused !== null) throw new Error(refused);
         await services.lifecycle.runWhileActive(String(target.id), () => target.commit(async tx => {
           const inbox = await tx.doc(InboxDoc, target.id);
           const selected = inbox.items.filter(item => item.mode === 'followUp')[index];
-          if (!selected || selected.mode !== 'followUp') throw new Error('Queued message not found');
+          if (!selected || selected.mode !== 'followUp' || selected.id !== queued?.id) throw new Error('Queued message not found');
           // Steered in, an answer would act with the rights of whoever started the running turn, not its sender's.
           const message = (await tx.submission(selected.id))?.requestId;
           if (message !== undefined && (await tx.doc(QuestionsDoc)).items.some(question => question.message === message)) throw new Error('This message answers a question, so it gets a turn of its own, as you, when this one ends. Stop this turn to have it sooner.');

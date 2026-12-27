@@ -19,8 +19,14 @@ export type SecretKind = typeof SECRET_KINDS[number];
 export const SECRET_CHANNELS = ['script', 'connection', 'autofill', 'shell'] as const;
 export type SecretChannel = typeof SECRET_CHANNELS[number];
 
-/** The longest cleared shell, in minutes. */
-export const SHELL_MAX_MINUTES = 60;
+/** The longest cleared shell, in minutes: 12 hours. */
+export const SHELL_MAX_MINUTES = 720;
+
+/** `minutes` as people say it: “45 min”, “8 h”, “1 h 30 min”. */
+export function lengthText(minutes: number): string {
+  const hours = Math.floor(minutes / 60), rest = minutes % 60;
+  return [...hours > 0 ? [`${hours} h`] : [], ...rest > 0 ? [`${rest} min`] : []].join(' ');
+}
 
 const HOST = /^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d{1,5})?$/;
 export const DeliverySchema = z.discriminatedUnion('kind', [
@@ -192,7 +198,7 @@ export function narrowRule(bound: SecretRule, next: SecretRule, projectId: strin
   if (after.kind === 'scripts') return before.kind === 'sponsor' ? `${widened} gives it to scripts only once its sponsor approves each use` : null;
   if (after.kind === 'shell') {
     if (before.kind !== 'shell') return `${widened} doesn’t open it in a shell: you can narrow it, not widen it`;
-    return after.minutes > before.minutes ? `${widened} allows ${before.minutes} min at most: you can narrow it, not widen it` : null;
+    return after.minutes > before.minutes ? `${widened} allows ${lengthText(before.minutes)} at most: you can narrow it, not widen it` : null;
   }
   if (after.kind === 'autofill') {
     if (before.kind !== 'autofill') return `${widened} doesn’t have the browser fill it: you can narrow it, not widen it`;
@@ -259,7 +265,7 @@ export function rolesLine(secret: SecretSubject, rule: SecretRule, names: Secret
 /** How it's delivered, in a few words. */
 export function deliveryLine(delivery: Delivery): string {
   if (delivery.kind === 'scripts') return 'only to approved scripts';
-  if (delivery.kind === 'shell') return `in a cleared shell for ${delivery.minutes} min with a passkey`;
+  if (delivery.kind === 'shell') return `in a cleared shell for ${lengthText(delivery.minutes)} with a passkey`;
   if (delivery.kind === 'autofill') return `browser autofill on ${delivery.origins.join(', ')} (and approved scripts) · the agent never sees it`;
   return 'to approved scripts once its sponsor approves each use with a passkey';
 }
@@ -317,6 +323,6 @@ export function secretRefusal(input: {
   if (rule.shellForbidden) return `An Admin forbade shell delivery for ${secret.name}`;
   if (rule.delivery.kind !== 'shell') return `${secret.name}’s rule delivers it ${deliveryNoun(rule.delivery.kind)}, not in a cleared shell`;
   if (actor.device !== 'browser') return `A cleared shell for ${secret.name} opens only from the browser, with a passkey`;
-  if (use.minutes < 1 || use.minutes > rule.delivery.minutes) return `${secret.name}’s rule allows a cleared shell for 1–${rule.delivery.minutes} min`;
+  if (use.minutes < 1 || use.minutes > rule.delivery.minutes) return `${secret.name}’s rule lets it be unlocked for ${lengthText(rule.delivery.minutes)} at most`;
   return null;
 }

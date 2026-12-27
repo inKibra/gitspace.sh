@@ -28,6 +28,7 @@ import { ASSISTANT_REQUEST_PREFIX, automationTurnHooks, reconcileAutomationTurns
 import { assistantTurnChanged } from './assistant-thread.js';
 import { notifyMachines } from './machine-notices.js';
 import { notifyBrowsers } from './live-notices.js';
+import { othersWords } from './turn-words.js';
 import { workspaceLiveKey } from '@gitspace/protocol/live-notice';
 import { WORKSPACE_PREVIEW_MAX } from '@gitspace/protocol/account-directory';
 import { messagePreview } from '@gitspace/protocol/block-markdown';
@@ -329,6 +330,7 @@ export async function createAccountWorkspaceRuntime(
     schedule,
     browsers: () => workspaceBrowsersDocument(ctx.storage),
     onReport: (error, source) => { waitUntil('runtime failure', reportFailure(source, error)); },
+    words: othersWords(env, ctx.storage, identity),
     attachments: {
       seal: (secret, scope) => accountObject(env.CREDENTIALS, env.ACCOUNT_ID).sealRuntimeGrant(secret, scope),
       open: (ciphertext, scope) => accountObject(env.CREDENTIALS, env.ACCOUNT_ID).openRuntimeGrant(ciphertext, scope),

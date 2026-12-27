@@ -79,7 +79,7 @@ describe('delivery by channel', () => {
     expect(secretRefusal({ secret: project, rule: rule(DELIVERIES.autofill), actor: engineer, use: { channel: 'autofill', projectId: 'crumb', place: 'workspace', origin: 'evil.example' }, names }))
       .toBe('STAGING_LOGIN’s rule fills it only on staging.crumb.example, not evil.example');
     expect(secretRefusal({ secret: project, rule: rule(DELIVERIES.shell), actor: engineer, use: { channel: 'shell', projectId: 'crumb', place: 'workspace', minutes: 21 }, names }))
-      .toBe('STAGING_LOGIN’s rule allows a cleared shell for 1–20 min');
+      .toBe('STAGING_LOGIN’s rule lets it be unlocked for 20 min at most');
   });
   it('a forbidden shell, a client device and a value never open a shell', () => {
     expect(secretRefusal({ secret: project, rule: rule(DELIVERIES.shell, { shellForbidden: true }), actor: engineer, use: USES.shell, names })).toBe('An Admin forbade shell delivery for STAGING_LOGIN');
@@ -135,9 +135,9 @@ describe('offered deliveries and rule checks', () => {
     expect(ruleRefusal(project, rule(DELIVERIES.scripts, { projectRoles: [{ projectId: 'crumb', roles: [] }] }))).toBe('Pick at least one role: with none, nobody could use STAGING_LOGIN');
     expect(ruleRefusal(project, rule(DELIVERIES.autofill))).toBeNull();
   });
-  it('the stored shape holds shells to 1–60 minutes and sites to bare hosts', () => {
-    expect(SecretRuleSchema.safeParse(rule({ kind: 'shell', minutes: 60 })).success).toBe(true);
-    expect(SecretRuleSchema.safeParse(rule({ kind: 'shell', minutes: 61 })).success).toBe(false);
+  it('the stored shape holds shells to 1 minute to 12 hours and sites to bare hosts', () => {
+    expect(SecretRuleSchema.safeParse(rule({ kind: 'shell', minutes: 720 })).success).toBe(true);
+    expect(SecretRuleSchema.safeParse(rule({ kind: 'shell', minutes: 721 })).success).toBe(false);
     expect(SecretRuleSchema.safeParse(rule({ kind: 'shell', minutes: 0 })).success).toBe(false);
     expect(SecretRuleSchema.safeParse(rule({ kind: 'autofill', origins: ['https://x.example/login'] })).success).toBe(false);
   });

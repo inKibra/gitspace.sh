@@ -127,7 +127,7 @@ Secrets reach work only by the delivery their rule allows (`TEAMS-DESIGN.md` ›
 - **only to approved scripts**, the default for sensitive secrets: the value goes into that script's process only;
 - **browser autofill on named sites**: the browser fills the login form; the transcript reads "Filled X on site · value
   not shown";
-- **a cleared shell for 1–60 minutes with a passkey**, unless an Admin forbids it for that secret; never for bots;
+- **a cleared shell for 1 minute to 12 hours with a passkey**, unless an Admin forbids it for that secret; never for bots;
 - **for a bot's secrets**, the sponsor approves each use with a passkey through Needs you.
 
 There is no network-secret or proxy delivery. Known values are redacted from command output, best effort: values derived

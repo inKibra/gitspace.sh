@@ -101,11 +101,10 @@ export interface DeliveredSecret {
   readonly scope: 'team' | 'project' | 'personal';
   readonly value: string;
 }
-/** A cleared shell: whose, the secret it holds and where it resolved from, the place, and when it opened and closes. */
+/** A cleared shell: whose, the secret it holds and where it resolved from, the project, and when it opened and closes. */
 export interface SecretShell {
   readonly id: string;
   readonly projectId: string;
-  readonly workspaceId: string;
   readonly principalId: string;
   readonly name: string;
   readonly scope: 'team' | 'project' | 'personal';
@@ -116,19 +115,17 @@ export interface SecretShell {
 interface ShellRow extends Record<string, SqlStorageValue> {
   id: string;
   project_id: string;
-  workspace_id: string;
   principal_id: string;
   secret_scope: 'team' | 'project' | 'personal';
   secret_name: string;
   minutes: number;
   opened_at: number;
   expires_at: number;
-  closed_at: number | null;
 }
 
 function shellOf(row: ShellRow): SecretShell {
   return {
-    id: row.id, projectId: row.project_id, workspaceId: row.workspace_id, principalId: row.principal_id, name: row.secret_name, scope: row.secret_scope,
+    id: row.id, projectId: row.project_id, principalId: row.principal_id, name: row.secret_name, scope: row.secret_scope,
     openedAt: new Date(row.opened_at).toISOString(), expiresAt: new Date(row.expires_at).toISOString(),
   };
 }
@@ -374,23 +371,23 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
           updated_at TEXT NOT NULL,
           PRIMARY KEY(owner_principal, project_id, name)
         );
-        -- A cleared shell (TEAMS-DESIGN §12): one secret a person opened with a passkey in a workspace they hold, for
-        -- \`minutes\` until \`expires_at\`, unless Drop or their letting go closed it first (\`closed_at\`). \`secret_scope\`:
-        -- where the secret resolved from when it opened; each command reads its value again under its rule then.
-        CREATE TABLE IF NOT EXISTS secret_shells (
+        -- A cleared shell (TEAMS-DESIGN §12): one secret a person unlocked in a project with a passkey, for \`minutes\`
+        -- until \`expires_at\`; End now, or their leaving the project, deletes it sooner. \`secret_scope\`: where the
+        -- secret resolved from when it opened; each command reads its value again under its rule then.
+        CREATE TABLE IF NOT EXISTS secret_unlocks (
           id TEXT PRIMARY KEY,
           project_id TEXT NOT NULL,
-          workspace_id TEXT NOT NULL,
           principal_id TEXT NOT NULL,
           secret_scope TEXT NOT NULL CHECK (secret_scope IN ('team', 'project', 'personal')),
           secret_name TEXT NOT NULL,
           minutes INTEGER NOT NULL,
           opened_at INTEGER NOT NULL,
           expires_at INTEGER NOT NULL,
-          closed_at INTEGER,
           confirmed_with TEXT
         );
-        CREATE INDEX IF NOT EXISTS secret_shells_open ON secret_shells(workspace_id, principal_id, expires_at);
+        CREATE INDEX IF NOT EXISTS secret_unlocks_open ON secret_unlocks(project_id, principal_id, expires_at);
+        -- Shells of a release that opened them in one workspace, for an hour at most.
+        DROP TABLE IF EXISTS secret_shells;
       `);
       if (!this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(project_secret_config)').toArray().some((column) => column.name === 'secrets_moved_at')) {
         this.ctx.storage.sql.exec('ALTER TABLE project_secret_config ADD COLUMN secrets_moved_at TEXT');
@@ -892,12 +889,18 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     return Promise.all(rows.map(async ({ scope, row }) => ({ name: row.name, scope, value: await open(row, key) })));
   }
 
-  /** Refuses a value on its way to someone else's own computer: `keeper`, whose computer it is, must pass the secret's
-   * rule too, and a value that is `user`'s own never goes there. */
+  /** Refuses a value on its way to someone else's own computer (`keeperRefusal`). */
   private checkKeeper(entry: EffectiveRow, projectId: string, workspaceId: string | null, user: SecretUser, keeper: SecretUser, use: DeliveryUse): void {
-    if (entry.scope === 'personal') throw new Error(`${entry.row.name} is ${user.name}’s own, so it never goes to ${keeper.name}’s computer`);
+    const refused = this.keeperRefusal(entry, projectId, workspaceId, user, keeper, use);
+    if (refused !== null) throw new Error(refused);
+  }
+
+  /** Why a value doesn't go to `keeper`'s own computer, or null: its keeper must pass the secret's rule too, and a value
+   * that is `user`'s own never goes there. */
+  private keeperRefusal(entry: EffectiveRow, projectId: string, workspaceId: string | null, user: SecretUser, keeper: SecretUser, use: DeliveryUse): string | null {
+    if (entry.scope === 'personal') return `${entry.row.name} is ${user.name}’s own, so it never goes to ${keeper.name}’s computer`;
     const refused = this.refusal(entry, projectId, workspaceId, keeper, use);
-    if (refused !== null) throw new Error(`${keeper.name}’s computer gets only secrets ${keeper.name} may use. ${refused}`);
+    return refused === null ? null : `${keeper.name}’s computer gets only secrets ${keeper.name} may use. ${refused}`;
   }
 
   /** Verifies an inbound webhook HMAC-SHA256 signature directly against a project/team secret without ever returning
@@ -1025,15 +1028,15 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
       && [entry.bound, ...(entry.narrowed === null ? [] : [entry.narrowed])].some((rule) => rule.delivery.kind === 'sponsor');
   }
 
-  /** Opens a cleared shell for each of `names` for `user` in `projectId`'s workspace `workspaceId` (the project's id:
-   * its project space), for `minutes`, confirmed with `confirmedWith`: they must hold the workspace, and each secret
-   * must reach it and its rule must give them a shell that long (`secretRefusal`). One refusal opens none, naming why;
-   * so does a secret already open in a shell of theirs there. Closed and ended shells are forgotten here. */
-  openShells(input: { projectId: string; workspaceId: string; names: readonly string[]; minutes: number; user: SecretUser; confirmedWith: string | null }): SecretShell[] {
+  /** Opens a cleared shell in `projectId` for each of `names` for `user`, who asks in its workspace `workspaceId` (the
+   * project's id: its project space), for `minutes`, confirmed with `confirmedWith`: they must hold that workspace, and
+   * each secret must reach it and its rule must give them a shell that long (`secretRefusal`). One refusal opens none,
+   * naming why; so does a secret already open in a shell of theirs in the project. Ended shells are forgotten here. */
+  unlock(input: { projectId: string; workspaceId: string; names: readonly string[]; minutes: number; user: SecretUser; confirmedWith: string | null }): SecretShell[] {
     const projectId = validateProjectId(input.projectId);
     const names = [...new Set(input.names.map(validateSecretName))];
     const { actor } = input.user;
-    if (!actor.holding) throw new Error('A cleared shell opens only in a workspace you hold: claim it first');
+    if (!actor.holding) throw new Error('You unlock a secret from a workspace you hold: claim this one first');
     const place = input.workspaceId === projectId ? null : input.workspaceId;
     const rows = this.effectiveRows(projectId, place, names, actor.principalId, null);
     for (const name of names) {
@@ -1044,17 +1047,17 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     }
     const now = Date.now();
     return this.ctx.storage.transactionSync(() => {
-      this.ctx.storage.sql.exec('DELETE FROM secret_shells WHERE closed_at IS NOT NULL OR expires_at <= ?', now);
-      const open = this.ctx.storage.sql.exec<{ secret_name: string }>('SELECT secret_name FROM secret_shells WHERE workspace_id = ? AND principal_id = ?', input.workspaceId, actor.principalId).toArray();
+      this.ctx.storage.sql.exec('DELETE FROM secret_unlocks WHERE expires_at <= ?', now);
+      const open = this.ctx.storage.sql.exec<{ secret_name: string }>('SELECT secret_name FROM secret_unlocks WHERE project_id = ? AND principal_id = ?', projectId, actor.principalId).toArray();
       const already = names.find((name) => open.some((shell) => shell.secret_name === name));
-      if (already !== undefined) throw new Error(`${already} is already open in a cleared shell of yours here: drop it to open it again`);
-      if (open.length + names.length > RUNTIME_DISPATCH_SHELLS_MAX) throw new Error(`You can keep ${RUNTIME_DISPATCH_SHELLS_MAX} cleared shells open in a workspace: drop one first`);
+      if (already !== undefined) throw new Error(`You have ${already} unlocked in this project already: end that first`);
+      if (open.length + names.length > RUNTIME_DISPATCH_SHELLS_MAX) throw new Error(`You can keep ${RUNTIME_DISPATCH_SHELLS_MAX} secrets unlocked in a project: end one first`);
       return names.map((name) => {
         const scope = rows.find((candidate) => candidate.row.name === name)?.scope ?? 'project';
         return shellOf(this.ctx.storage.sql.exec<ShellRow>(`
-          INSERT INTO secret_shells(id, project_id, workspace_id, principal_id, secret_scope, secret_name, minutes, opened_at, expires_at, closed_at, confirmed_with)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?) RETURNING *
-        `, crypto.randomUUID(), projectId, input.workspaceId, actor.principalId, scope, name, input.minutes, now, now + input.minutes * 60_000, input.confirmedWith).one());
+          INSERT INTO secret_unlocks(id, project_id, principal_id, secret_scope, secret_name, minutes, opened_at, expires_at, confirmed_with)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *
+        `, crypto.randomUUID(), projectId, actor.principalId, scope, name, input.minutes, now, now + input.minutes * 60_000, input.confirmedWith).one());
       });
     });
   }
@@ -1073,58 +1076,71 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     });
   }
 
-  /** The ids of the cleared shells `principalId` has open in `workspaceId` now. */
-  liveShells(workspaceId: string, principalId: string): string[] {
-    return this.ctx.storage.sql.exec<{ id: string }>('SELECT id FROM secret_shells WHERE workspace_id = ? AND principal_id = ? AND closed_at IS NULL AND expires_at > ? ORDER BY opened_at, id', workspaceId, principalId, Date.now())
+  /** The ids of the cleared shells `principalId` has open in `projectId` now. */
+  liveShells(projectId: string, principalId: string): string[] {
+    return this.ctx.storage.sql.exec<{ id: string }>('SELECT id FROM secret_unlocks WHERE project_id = ? AND principal_id = ? AND expires_at > ? ORDER BY opened_at, id', projectId, principalId, Date.now())
       .toArray().map((row) => row.id);
   }
 
-  /** The cleared shells open in `workspaceId` now, oldest first. */
-  listShells(workspaceId: string): SecretShell[] {
-    return this.ctx.storage.sql.exec<ShellRow>('SELECT * FROM secret_shells WHERE workspace_id = ? AND closed_at IS NULL AND expires_at > ? ORDER BY opened_at, id', workspaceId, Date.now()).toArray().map(shellOf);
+  /** The cleared shells open in `projectId` now, oldest first. */
+  listShells(projectId: string): SecretShell[] {
+    return this.ctx.storage.sql.exec<ShellRow>('SELECT * FROM secret_unlocks WHERE project_id = ? AND expires_at > ? ORDER BY opened_at, id', projectId, Date.now()).toArray().map(shellOf);
   }
 
-  /** Closes `principalId`'s open shell `id` in `workspaceId`; null when they have no such shell open. Only its person
-   * drops a shell. */
-  dropShell(input: { workspaceId: string; principalId: string; id: string }): SecretShell | null {
-    const row = this.ctx.storage.sql.exec<ShellRow>('UPDATE secret_shells SET closed_at = ? WHERE id = ? AND workspace_id = ? AND principal_id = ? AND closed_at IS NULL AND expires_at > ? RETURNING *',
-      Date.now(), input.id, input.workspaceId, input.principalId, Date.now()).toArray()[0];
+  /** Ends `principalId`'s open shell `id` in `projectId`; null when they have no such shell open. Only its person drops
+   * a shell. */
+  dropShell(input: { projectId: string; principalId: string; id: string }): SecretShell | null {
+    const row = this.ctx.storage.sql.exec<ShellRow>('DELETE FROM secret_unlocks WHERE id = ? AND project_id = ? AND principal_id = ? AND expires_at > ? RETURNING *', input.id, input.projectId, input.principalId, Date.now()).toArray()[0];
     return row ? shellOf(row) : null;
   }
 
-  /** Closes every shell `principalId` has open in `workspaceId` (null: in any workspace), as when they let go of it.
-   * Answers the shells it closed. */
-  closeShells(input: { principalId: string; workspaceId: string | null }): SecretShell[] {
-    return this.ctx.storage.sql.exec<ShellRow>('UPDATE secret_shells SET closed_at = ? WHERE principal_id = ? AND (? IS NULL OR workspace_id = ?) AND closed_at IS NULL AND expires_at > ? RETURNING *',
-      Date.now(), input.principalId, input.workspaceId, input.workspaceId, Date.now()).toArray().map(shellOf);
+  /** Ends every shell `principalId` has open in `projectId` (null: in any project), as when they leave it. Answers the
+   * shells it ended. */
+  closeShells(input: { principalId: string; projectId: string | null }): SecretShell[] {
+    return this.ctx.storage.sql.exec<ShellRow>('DELETE FROM secret_unlocks WHERE principal_id = ? AND (? IS NULL OR project_id = ?) AND expires_at > ? RETURNING *',
+      input.principalId, input.projectId, input.projectId, Date.now()).toArray().map(shellOf);
+  }
+
+  /** Whether each of `user`'s cleared shells open in `projectId` reaches their commands in its workspace `workspaceId`
+   * now: `refused` says why one doesn't, null when it does. `keeper` is as in `materialize`: whose computer the values
+   * go to, when that is not `user`. */
+  shellsReach(input: { projectId: string; workspaceId: string; user: SecretUser; keeper?: SecretUser }): { id: string; name: string; refused: string | null }[] {
+    const projectId = validateProjectId(input.projectId);
+    return this.ctx.storage.sql.exec<ShellRow>('SELECT * FROM secret_unlocks WHERE project_id = ? AND principal_id = ? AND expires_at > ? ORDER BY opened_at, id', projectId, input.user.actor.principalId, Date.now())
+      .toArray().map((shell) => {
+        const found = this.shellEntry(shell, input);
+        return { id: shell.id, name: shell.secret_name, refused: typeof found === 'string' ? found : null };
+      });
+  }
+
+  /** The stored secret of `shell` as it reaches a command of its person, `user`, or why it doesn't: they must hold the
+   * workspace, and the secret must resolve from where it opened and pass its rule for a shell of its minutes as the rule
+   * reads now (opened from a browser with a passkey), for `keeper` too. */
+  private shellEntry(shell: ShellRow, input: { projectId: string; workspaceId: string; user: SecretUser; keeper?: SecretUser }): EffectiveRow | string {
+    const name = shell.secret_name, place = input.workspaceId === input.projectId ? null : input.workspaceId;
+    const user: SecretUser = { ...input.user, actor: { ...input.user.actor, device: 'browser' } };
+    if (!user.actor.holding) return `${user.name} doesn’t hold this workspace`;
+    const entry = this.effectiveRows(input.projectId, place, [name], user.actor.principalId, null).find((candidate) => candidate.scope === shell.secret_scope);
+    if (!entry) return `${name} no longer reaches this workspace as the ${shell.secret_scope} secret that was unlocked`;
+    const use: DeliveryUse = { channel: 'shell', minutes: shell.minutes };
+    const refused = this.refusal(entry, input.projectId, place, user, use)
+      ?? (input.keeper === undefined ? null : this.keeperRefusal(entry, input.projectId, place, user, { ...input.keeper, actor: { ...input.keeper.actor, device: 'browser' } }, use));
+    return refused ?? entry;
   }
 
   /** The values of a command's cleared shells `ids` in `projectId`'s workspace `workspaceId`, for `user`, the person
-   * whose shells they are. A shell closed or ended since the command was sent, or another person's or workspace's, is
-   * left out. `user` must still hold the workspace, and each secret must resolve from where it opened and pass its rule
-   * for a shell of its minutes as the rule reads now (opened from a browser with a passkey); one refusal refuses them
-   * all, naming why. `keeper` is as in `materialize`: whose computer the values go to, when that is not `user`. */
+   * whose shells they are. One that ended since the command was sent, is another person's or project's, or doesn't reach
+   * the workspace now (`shellsReach`), is left out. */
   async shellValues(input: { projectId: string; workspaceId: string; ids: readonly string[]; user: SecretUser; keeper?: SecretUser }): Promise<DeliveredSecret[]> {
     const projectId = validateProjectId(input.projectId);
     const config = this.config();
     if (!config) throw new Error('Project secrets are not configured');
-    const user: SecretUser = { ...input.user, actor: { ...input.user.actor, device: 'browser' } };
-    const keeper: SecretUser | null = input.keeper === undefined ? null : { ...input.keeper, actor: { ...input.keeper.actor, device: 'browser' } };
-    if (!user.actor.holding) throw new Error(`${user.name} no longer holds this workspace, so their cleared shells are closed`);
-    const place = input.workspaceId === projectId ? null : input.workspaceId;
-    const now = Date.now();
-    const shells = input.ids.flatMap((id) => this.ctx.storage.sql.exec<ShellRow>('SELECT * FROM secret_shells WHERE id = ?', id).toArray())
-      .filter((shell) => shell.project_id === projectId && shell.workspace_id === input.workspaceId && shell.principal_id === user.actor.principalId && shell.closed_at === null && shell.expires_at > now);
     const key = credentialProtocolBase64.decode(config.vault_key);
     const delivered: DeliveredSecret[] = [];
-    for (const shell of shells) {
-      const entry = this.effectiveRows(projectId, place, [shell.secret_name], user.actor.principalId, null).find((candidate) => candidate.scope === shell.secret_scope);
-      if (!entry) throw new Error(`${shell.secret_name} no longer reaches this workspace as the ${shell.secret_scope === 'personal' ? 'personal' : shell.secret_scope} secret its cleared shell opened`);
-      const use: DeliveryUse = { channel: 'shell', minutes: shell.minutes };
-      const refused = this.refusal(entry, projectId, place, user, use);
-      if (refused !== null) throw new Error(refused);
-      if (keeper !== null) this.checkKeeper(entry, projectId, place, user, keeper, use);
-      delivered.push({ name: shell.secret_name, scope: shell.secret_scope, value: await open(entry.row, key) });
+    for (const id of input.ids) {
+      const shell = this.ctx.storage.sql.exec<ShellRow>('SELECT * FROM secret_unlocks WHERE id = ? AND project_id = ? AND principal_id = ? AND expires_at > ?', id, projectId, input.user.actor.principalId, Date.now()).toArray()[0];
+      const entry = shell === undefined ? null : this.shellEntry(shell, input);
+      if (entry !== null && typeof entry !== 'string') delivered.push({ name: entry.row.name, scope: entry.scope, value: await open(entry.row, key) });
     }
     return delivered;
   }

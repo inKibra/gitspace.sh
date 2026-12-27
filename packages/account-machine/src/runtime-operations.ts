@@ -35,6 +35,9 @@ function checkoutRepository(local: LocalAttachment, repoId: string | undefined):
   return target;
 }
 
+/** Stands for the output of a command whose secrets this machine no longer knows, and so can't redact. */
+const OUTPUT_LEFT_OUT = '[Output left out: GitSpace restarted on this machine since the command started, and the secrets unlocked for it have ended since]\n';
+
 /** A command's cleared shells (`shells` on its dispatch, TEAMS-DESIGN §12): their secrets' values by name, which the
  * account answers by the dispatch's attempt (`runtime.dispatch.secrets`). */
 export type ShellSecrets = (attachment: CheckoutLease, attemptId: string) => Promise<Record<string, string>>;
@@ -51,6 +54,19 @@ export function machineOperationalTools(options: { environments: Pick<WorkspaceE
   // script run's, a sign-in's code), kept in memory: a command's result and any command's background logs are redacted
   // for all of them (`redactKnown`).
   const delivered = options.signIns?.delivered ?? new Set<string>();
+  /** The cleared shells whose commands' output is redacted: each value one of them was sent with is in `delivered`. */
+  const known = new Set<string>();
+  const unknown = (dispatch: RuntimeToolDispatch) => dispatch.shells?.some(id => !known.has(id)) === true;
+  /** The values of `dispatch`'s cleared shells, asked by the command `attemptId`. One picked up after GitSpace restarted
+   * here (`again`) runs with values this process may no longer be told: they ended, or their person let go. */
+  const unlocked = async (dispatch: RuntimeToolDispatch, local: LocalAttachment, attemptId: string, again: boolean): Promise<Record<string, string>> => {
+    const { shells } = dispatch;
+    if (!shells || again && !unknown(dispatch)) return {};
+    const values = await options.shells(local.attachment, attemptId).catch((error: unknown) => { if (again) return {}; throw error; });
+    for (const value of Object.values(values)) delivered.add(value);
+    if (!again || Object.keys(values).length === shells.length) for (const id of shells) known.add(id);
+    return values;
+  };
   /** Runs a command that may ask its person to sign in. How that went follows its output, for its agent. */
   const asking = async (dispatch: RuntimeToolDispatch, local: LocalAttachment, call: CommandStart | undefined, run: (runCommand: RunExecutorCommand) => Promise<ExecutorContent>): Promise<ExecutorContent> => {
     const pass = options.signIns?.pass(local.attachment.workspaceId, { kind: 'command', attemptId: dispatch.attemptId });
@@ -139,19 +155,20 @@ export function machineOperationalTools(options: { environments: Pick<WorkspaceE
           if (github?.token) delivered.add(github.token);
           // A cleared shell's secrets join this command's environment only (the supervisor writes their names to disk,
           // never their values), so the next command starts without them.
-          const shell = dispatch.shells ? await options.shells(local.attachment, dispatch.attemptId) : {};
-          for (const value of Object.values(shell)) delivered.add(value);
+          const shell = await unlocked(dispatch, local, dispatch.attemptId, call?.resume === true);
           return commitAttributionEnvironment(dispatch, { ...github ? personGitHubEnvironment(checkout, github) : checkout, ...shell }, options.commitHooks);
         },
-        redact: output => redactKnown(output, delivered),
+        redact: output => unknown(dispatch) ? OUTPUT_LEFT_OUT : redactKnown(output, delivered),
       }));
       const client = await daemonClientForProject(local.rootPath);
       const name = `exec-${createHash('sha256').update(`${args.attemptId}:0`).digest('hex').slice(0, 40)}`;
       const described = await client.request({ op: 'describe', name }, signal);
       if (described.op !== 'describe' || described.daemon.owner !== args.attemptId) throw new Error('No background command with that id in this workspace');
+      if (args.op === 'logs') await unlocked(dispatch, local, args.attemptId, true);
       const result = args.op === 'cancel' ? await client.request({ op: 'stop', name, timeoutMs: 5000 }, signal)
         : await client.request({ op: 'logs', name, lines: args.lines, head: args.head, cursor: args.cursor }, signal);
-      return [{ type: 'text', text: JSON.stringify(result, (_key, child: unknown) => typeof child === 'string' ? redactKnown(child, delivered) : child) }];
+      const hidden = result.op === 'logs' && unknown(dispatch) ? { ...result, text: OUTPUT_LEFT_OUT } : result;
+      return [{ type: 'text', text: JSON.stringify(hidden, (_key, child: unknown) => typeof child === 'string' ? redactKnown(child, delivered) : child) }];
     },
     script: (dispatch, local, signal, call) => asking(dispatch, local, call, runCommand => runApprovedScript(dispatch, local, signal, { runCommand, environmentRevision: options.environmentRevision, secrets: options.scriptSecrets, prompts: options.scriptPrompts, signIns: options.signIns, delivered, pickedUp: call?.resume })),
     proc: machineProcessOperation(options),

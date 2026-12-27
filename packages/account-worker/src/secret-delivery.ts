@@ -124,6 +124,17 @@ export async function deliverShellSecrets(env: Env, accountId: string, input: { 
   return Object.fromEntries(delivered.map((secret) => [secret.name, secret.value]));
 }
 
+/** Whether each cleared shell `principalId` has open in `projectId` reaches their commands on machine `machineId` (null:
+ * no machine yet) in its workspace `workspaceId` (`ProjectSecretsDO.shellsReach`); none when they have none open. */
+export async function shellsReaching(env: Env, input: { principalId: string; projectId: string; workspaceId: string; machineId: string | null }): Promise<{ id: string; name: string; refused: string | null }[]> {
+  const library = accountObject(env.PROJECT_SECRETS, env.ACCOUNT_ID);
+  if ((await library.liveShells(input.projectId, input.principalId)).length === 0) return [];
+  const at = { principalId: input.principalId, projectId: input.projectId, workspaceId: input.workspaceId === input.projectId ? null : input.workspaceId };
+  const [people, machine] = await Promise.all([accountObject(env.CREDENTIALS, env.ACCOUNT_ID).teamPeople(), input.machineId === null ? null : accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).machineEntry(input.machineId)]);
+  const [user, keeper] = await Promise.all([secretUserAmong(env, env.ACCOUNT_ID, people, at), keeperAmong(env, env.ACCOUNT_ID, people, { ...at, machineOwner: machine?.owner ?? null })]);
+  return onEitherRelease<{ id: string; name: string; refused: string | null }[]>(async () => library.shellsReach({ projectId: input.projectId, workspaceId: input.workspaceId, user, ...(keeper === null ? {} : { keeper }) }), () => []);
+}
+
 /** The values of approved script run `runId`'s secrets (`ProjectSecretsDO.scriptRunValues`), for its person
  * `principalId` (null: no person's), in `projectId`'s workspace `workspaceId` (the project's id: its project space),
  * pulled by machine `machineId` for the dispatch it was sent as `attemptId`. On someone else's own computer its owner

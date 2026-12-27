@@ -6,6 +6,7 @@ import { AttachmentStore, type AttachmentServices } from '@gitspace/runtime-work
 import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { afterEach, expect, test, vi } from 'vitest';
 import { z } from 'zod';
+import { secretUser } from '../src/secret-delivery.js';
 import { auditOutbox, browser, enrollPasskey, passkeyProof, type TestBrowser } from './fixtures/passkeys.js';
 import { softwareAuthenticator } from '../../protocol/test/software-authenticator.js';
 import { tenantRootPrivateKey } from './setup.js';
@@ -51,7 +52,7 @@ async function fixture() {
     return { status: response.status, json: z.looseObject({}).parse(await response.json()) };
   };
   const open = (minutes: number) => ({ op: 'open', projectId, workspaceId, names: ['TOKEN'], minutes });
-  const proof = (minutes: number) => passkeyProof(owner, passkey, secretShellStepUp({ workspaceId, names: ['TOKEN'], minutes }));
+  const proof = (minutes: number) => passkeyProof(owner, passkey, secretShellStepUp({ projectId, names: ['TOKEN'], minutes }));
   return { owner, passkey, projectId, workspaceId, secrets, rule, machine, post, open, proof };
 }
 
@@ -64,33 +65,32 @@ test('an MCP client device of the person is refused before anything is read or o
   expect(await env.CREDENTIALS.getByName(env.ACCOUNT_ID).enrollDevice({ invite, binding })).toMatchObject({ status: 'ok' });
   const refused = await f.post({ deviceId: binding.deviceId, key }, f.open(10), await f.proof(10));
   expect(refused).toMatchObject({ status: 403, json: { status: 'error', error: { code: 'RPC_FORBIDDEN' } } });
-  expect(await f.secrets.listShells(f.workspaceId)).toEqual([]);
+  expect(await f.secrets.listShells(f.projectId)).toEqual([]);
 });
 
-test('a browser opens a shell only with a passkey naming what it opens, on a machine that takes shells, within the rule; then drops it', async () => {
+test('a browser unlocks a secret only with a passkey naming what it unlocks, within the rule; it reaches every workspace of the project, and ends when they end it', async () => {
   const f = await fixture();
-  // No machine is attached, then only one from before cleared shells: each refusal says why.
-  expect(await f.post(f.owner, f.open(10), await f.proof(10))).toMatchObject({ status: 409, json: { error: { code: 'SECRET_SHELL_NO_MACHINE' } } });
-  await f.machine([]);
-  expect(await f.post(f.owner, f.open(10), await f.proof(10))).toMatchObject({ status: 409, json: { error: { code: 'SECRET_SHELL_MACHINE_OUTDATED', message: 'This workspace’s machine runs a GitSpace release that can’t take a cleared shell: update it, then open the shell' } } });
-  await f.machine(['secret-shell']);
-  // No step-up, or one confirming a different duration, opens nothing.
+  // No step-up, or one confirming a different duration, unlocks nothing.
   expect((await f.post(f.owner, f.open(10))).status).toBe(403);
   expect((await f.post(f.owner, f.open(10), await f.proof(5))).status).toBe(403);
   // Longer than its rule allows.
-  expect(await f.post(f.owner, f.open(20), await f.proof(20))).toMatchObject({ status: 403, json: { error: { code: 'SECRET_SHELL_REFUSED', message: 'TOKEN’s rule allows a cleared shell for 1–15 min' } } });
-  expect(await f.secrets.listShells(f.workspaceId)).toEqual([]);
+  expect(await f.post(f.owner, f.open(20), await f.proof(20))).toMatchObject({ status: 403, json: { error: { code: 'SECRET_SHELL_REFUSED', message: 'TOKEN’s rule lets it be unlocked for 15 min at most' } } });
+  expect(await f.secrets.listShells(f.projectId)).toEqual([]);
+  // No machine is there yet: what is unlocked waits for one, and for those of the project's other workspaces.
   const opened = await f.post(f.owner, f.open(10), await f.proof(10));
   expect(opened.status).toBe(200);
-  const [shell] = await f.secrets.listShells(f.workspaceId);
+  const [shell] = await f.secrets.listShells(f.projectId);
   expect(opened.json).toEqual({ status: 'ok', value: { opened: [shell?.id] } });
   expect(shell).toMatchObject({ principalId: env.ACCOUNT_ID, name: 'TOKEN', scope: 'project' });
   expect(Date.parse(shell?.expiresAt ?? '') - Date.parse(shell?.openedAt ?? '')).toBe(10 * 60_000);
-  // The same secret is already open.
-  expect(await f.post(f.owner, f.open(10), await f.proof(10))).toMatchObject({ status: 403, json: { error: { message: 'TOKEN is already open in a cleared shell of yours here: drop it to open it again' } } });
+  const user = await secretUser(env, env.ACCOUNT_ID, { principalId: env.ACCOUNT_ID, projectId: f.projectId, workspaceId: 'another-workspace' });
+  expect(await f.secrets.shellValues({ projectId: f.projectId, workspaceId: 'another-workspace', ids: [shell?.id ?? ''], user })).toEqual([{ name: 'TOKEN', scope: 'project', value: 'shell-secret-value' }]);
+  expect(await f.secrets.shellValues({ projectId: 'another-project', workspaceId: 'another-workspace', ids: [shell?.id ?? ''], user })).toEqual([]);
+  // The same secret is already unlocked.
+  expect(await f.post(f.owner, f.open(10), await f.proof(10))).toMatchObject({ status: 403, json: { error: { message: 'You have TOKEN unlocked in this project already: end that first' } } });
   expect(await f.post(f.owner, { op: 'drop', projectId: f.projectId, workspaceId: f.workspaceId, id: shell?.id })).toMatchObject({ status: 200, json: { value: { dropped: true } } });
   expect(await f.post(f.owner, { op: 'drop', projectId: f.projectId, workspaceId: f.workspaceId, id: shell?.id })).toMatchObject({ status: 404 });
-  expect(await f.secrets.listShells(f.workspaceId)).toEqual([]);
+  expect(await f.secrets.listShells(f.projectId)).toEqual([]);
   const rows = (await auditOutbox()).filter((row) => row.action.startsWith('secret.shell.'));
   expect(rows).toEqual([
     { action: 'secret.shell.open', actor: env.ACCOUNT_ID, subject: null, detail: { name: 'TOKEN', scope: 'project', minutes: '10' }, confirmedWith: f.passkey.credentialId },

@@ -795,10 +795,11 @@ test('a bash command is over once its machine answers, it is told to stop, or it
   });
 });
 
-test('a bash dispatch carries the cleared shells its turn\'s person has open in the workspace, never a co-holder\'s, only to a machine that takes them', async () => {
+test('a bash dispatch carries the cleared shells its turn\'s person has open that reach the workspace, never a co-holder\'s, only to a machine that takes them', async () => {
   const { identity, people } = await starterProject('starter-shells');
-  // Only the engineer has a shell open here.
-  const live = vi.spyOn(ProjectSecretsDO.prototype, 'liveShells').mockImplementation((workspaceId, principalId) => workspaceId === identity.workspaceId && principalId === people.engineer ? ['shell-engineer'] : []);
+  // Only the engineer has shells open here, one of which doesn't reach this machine.
+  vi.spyOn(ProjectSecretsDO.prototype, 'liveShells').mockImplementation((projectId, principalId) => projectId === identity.projectId && principalId === people.engineer ? ['shell-engineer', 'shell-kept'] : []);
+  vi.spyOn(ProjectSecretsDO.prototype, 'shellsReach').mockReturnValue([{ id: 'shell-engineer', name: 'NPM_TOKEN', refused: null }, { id: 'shell-kept', name: 'OWN_TOKEN', refused: 'It never goes there' }]);
   await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-shells:${crypto.randomUUID()}`), async (instance, ctx) => {
     const { runtime, root, invoke, text } = await ownerFixture(instance, ctx, identity);
     const { run } = await workspaceAdmissions(ctx, identity, heldByAll);
@@ -829,7 +830,7 @@ test('a bash dispatch carries the cleared shells its turn\'s person has open in 
       expect(await sent()).toEqual({ person: undefined, shells: undefined });
     } finally { machine.mockRestore(); await runtime.snapshot(); await runtime.harness.close(BACKGROUND_CONTEXT); }
   });
-  live.mockRestore();
+  vi.restoreAllMocks();
 });
 
 test('a note a holder included credits its writer as a co-author of the turn it starts, after the holder who sent it', async () => {

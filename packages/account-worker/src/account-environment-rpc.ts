@@ -2,9 +2,11 @@ import { accountObject } from './account-objects.js';
 import { readEnvironmentImport } from './environment-import.js';
 import { lifecycleRetired } from './machine-profiles.js';
 import type { EnvironmentRevisionChange, ProjectViewer } from './project-authority.js';
-import { acrossRelease } from './release-worker.js';
+import type { SecretShell } from './project-secrets.js';
+import { acrossRelease, onEitherRelease } from './release-worker.js';
 import { projectRefusal } from './runtime-access.js';
-import { secretUser } from './secret-delivery.js';
+import { secretUser, shellsReaching } from './secret-delivery.js';
+import { SECRET_SHELL_FEATURE } from '@gitspace/protocol/deployment';
 import {
   executionHash, browserOriginHash, projectEnvironmentState, EnvironmentError, environmentFailure, parseEnvironmentBundleJson, LifecycleMutationSchema,
   assertLifecycleCommandAuthorized, isLifecycleRunActive, parseLifecycleRunRequest, ServiceTokenRequestSchema, type LifecycleMutation, type LifecycleRunRequest, type LifecycleState,
@@ -14,7 +16,7 @@ import { ArtifactsCodeStore } from '@gitspace/runtime-workspace-do';
 import {
   getWorkspaceEnvironmentContract, approveWorkspaceEnvironmentExecutionContract,
   revokeWorkspaceEnvironmentApprovalContract,
-  getWorkspaceEnvironmentRunLogContract, cancelWorkspaceEnvironmentRunContract, type WorkspaceEnvironmentView,
+  getWorkspaceEnvironmentRunLogContract, cancelWorkspaceEnvironmentRunContract, type OpenSecretShell, type WorkspaceEnvironmentView,
   putWorkspaceEnvironmentBundleContract, setWorkspaceEnvironmentProfileContract,
   putWorkspaceEnvironmentValueContract, deleteWorkspaceEnvironmentValueContract,
   runWorkspaceEnvironmentChecksContract, runWorkspaceEnvironmentPhaseContract,
@@ -54,9 +56,32 @@ export function environmentCloudProcedures(env: Env, userId: string, deviceId: s
     const { space, identity } = await authorityFor(spaceId);
     return space.currentLifecycleState(identity);
   };
+  /** `shells`, those open in the project, as the workspace `spaceId`'s panel shows them: the viewer's own, and those of
+   * whoever else gets theirs here. A command runs on one of the workspace's machines, so one is kept from it only when
+   * every machine there is refused it. */
+  const openShells = async (projectId: string, spaceId: string, shells: readonly SecretShell[]): Promise<OpenSecretShell[]> => {
+    const at = { projectId, workspaceId: spaceId }, space = accountObject(env.SPACE_AUTHORITY, `${userId}:${spaceId}`);
+    const [people, attachments, off] = await Promise.all([
+      accountObject(env.CREDENTIALS, userId).teamPeople(), space.runtimeAttachmentRecords(at), onEitherRelease<{ principalId: string; said: string } | null>(async () => space.runtimeTurnOff(at), () => null),
+    ]);
+    const machines = attachments.filter((item) => item.state !== 'detached');
+    const outdated = machines.length > 0 && !machines.some((item) => item.capabilities.includes(SECRET_SHELL_FEATURE));
+    const reach = (await Promise.all([...new Set(shells.map((shell) => shell.principalId))].map(async (owner) =>
+      (await Promise.all((machines.length > 0 ? machines.map((item) => item.machineId) : [null]).map((machineId) => shellsReaching(env, { principalId: owner, ...at, machineId })))).flat()))).flat();
+    return shells.flatMap((shell) => {
+      const refusals = reach.filter((entry) => entry.id === shell.id).map((entry) => entry.refused);
+      const notHere = refusals.includes(null) ? outdated ? 'the workspace’s computer runs a GitSpace release that can’t take it: update it' : null : refusals[0] ?? null;
+      if (shell.principalId !== principalId && notHere !== null) return [];
+      const person = people.find((candidate) => candidate.principalId === shell.principalId);
+      return [{
+        id: shell.id, principalId: shell.principalId, person: person?.displayName ?? person?.email ?? shell.principalId, name: shell.name, scope: shell.scope, openedAt: shell.openedAt, expiresAt: shell.expiresAt,
+        notHere, off: notHere === null && off?.principalId === shell.principalId ? off.said : null,
+      }];
+    });
+  };
   /** Account values, the secret names the viewer's scripts may use there (`listEffective` by rule), whether the viewer
-   * set each value the project asks for, the cleared shells open there and the secrets the viewer may open in one from
-   * a browser (`shellOffers`) join the state; a project's base workspace has the project's id. */
+   * set each value the project asks for, what is unlocked there (`openShells`) and the secrets the viewer may unlock
+   * from a browser (`shellOffers`) join the state; a project's base workspace has the project's id. */
   const view = async (spaceId: string, lifecycle: LifecycleState): Promise<WorkspaceEnvironmentView> => {
     const workspaceId = spaceId === lifecycle.projectId ? null : spaceId;
     const secrets = accountObject(env.PROJECT_SECRETS, userId);
@@ -65,22 +90,19 @@ export function environmentCloudProcedures(env: Env, userId: string, deviceId: s
       projects.getEnvironmentValues(),
       secrets.listEffective(lifecycle.projectId, workspaceId, user),
       acrossRelease(() => secrets.askedStates(lifecycle.projectId, principalId, user.actor)),
-      acrossRelease(() => secrets.listShells(spaceId)),
+      acrossRelease(() => secrets.listShells(lifecycle.projectId)),
       acrossRelease(() => secrets.shellOffers(lifecycle.projectId, spaceId, { ...user, actor: { ...user.actor, device: 'browser' } })),
       acrossRelease(() => accountObject(env.PROJECT_AUTHORITY, `${userId}:${lifecycle.projectId}`).currentEnvironment()),
       lifecycleRetired(env, lifecycle.projectId, lifecycle),
     ]);
-    const people = shells.length > 0 ? await accountObject(env.CREDENTIALS, userId).teamPeople() : [];
+    const open = shells.length > 0 ? await openShells(lifecycle.projectId, spaceId, shells) : [];
     lifecycle.values.global = global;
     return {
       ...projectEnvironmentState(lifecycle, current?.n ?? null, retired),
       configuredSecrets: metadata.map((secret) => secret.name),
       secretMetadata: metadata,
       askedSecrets: asked,
-      shells: shells.map((shell) => {
-        const person = people.find((candidate) => candidate.principalId === shell.principalId);
-        return { id: shell.id, principalId: shell.principalId, person: person?.displayName ?? person?.email ?? shell.principalId, name: shell.name, scope: shell.scope, openedAt: shell.openedAt, expiresAt: shell.expiresAt };
-      }),
+      shells: open,
       shellOffers: offers,
     };
   };

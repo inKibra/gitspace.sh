@@ -580,13 +580,16 @@ export const BotSecretCodec = wire.object({
   rule: SecretRuleCodec,
 });
 export type BotSecret = InputOf<typeof BotSecretCodec>;
-/** A cleared shell open in a workspace (TEAMS-DESIGN §12): whose (`principalId`, and their name), the secret it holds
- * (its name and whose it is), and when it opened and closes. */
+/** A secret somebody unlocked in the workspace's project (TEAMS-DESIGN §12): whose unlock it is (`principalId`, and their
+ * name), the secret (its name and whose it is), and when it began and ends. `notHere`: why their commands in this
+ * workspace don't get it, null when they do. `off`: who else's words are in their turn running here, which goes on
+ * without it; null when none are. */
 export const OpenSecretShellCodec = wire.object({
   id: wire.string, principalId: wire.string, person: wire.string, name: wire.string, scope: wire.enum(['team', 'project', 'personal']), openedAt: wire.string, expiresAt: wire.string,
+  notHere: wire.nullable(wire.string), off: wire.nullable(wire.string),
 });
 export type OpenSecretShell = InputOf<typeof OpenSecretShellCodec>;
-/** A secret whose rule lets the viewer open it in a cleared shell in the workspace, for at most `minutes`. */
+/** A secret whose rule lets the viewer unlock it, asked in the workspace, for at most `minutes`. */
 export const SecretShellOfferCodec = wire.object({ name: wire.string, scope: wire.enum(['team', 'project', 'personal']), minutes: wire.number });
 export type SecretShellOffer = InputOf<typeof SecretShellOfferCodec>;
 /** A value the workspace's project asks the viewer for, and whether they set theirs. */

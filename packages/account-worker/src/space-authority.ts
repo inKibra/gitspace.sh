@@ -51,6 +51,7 @@ import { adoptWorkspaceMetadata, authorizeWorkspaceRuntime, createWorkspaceMetad
 import { projectProgress, startFromProject, type ProjectProgress } from './project-watch.js';
 import { ASSISTANT_REQUEST_PREFIX, cancelAutomationTurn, submitAutomationTurn, submitWatchedTurn } from './automation-turns.js';
 import { appendAuditBestEffort, formatHandleChangeNotice, formatPrompterHeader, lastHumanPrompter, principalRefusal, recordPrompt, startedRunningTurn, SYSTEM_TURN_ACTOR, teamMember, turnStartersSince, type TurnActor } from './turn-starters.js';
+import { othersWords, turnOff } from './turn-words.js';
 import { handleRefusal } from './runtime-access.js';
 import { claimFreeWorkspaceHandle } from './cloud-workspace-lifecycle.js';
 import { machineWorkRefusal } from './machine-access.js';
@@ -298,8 +299,9 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   async runtimeStartFromProject(raw: unknown, input: { name: string; from: string; requestId: string; text: string; whenBusy: 'steer' | 'followUp'; onDone: 'quiet' | 'wake'; actor?: TurnActor }): Promise<RuntimeAccepted> {
     const identity = RuntimeIdentitySchema.parse(raw);
     const runtime = await this.getRuntime(identity);
-    const prompt = { requestId: input.requestId, text: input.text, steer: input.whenBusy === 'steer', actor: input.actor ?? SYSTEM_TURN_ACTOR, ...identity };
-    return (await recordPrompt(this.ctx.storage, runtime, prompt, () => startFromProject(this.ctx.storage, runtime, RuntimeSubmitInputSchema.parse({ ...identity, requestId: input.requestId, text: input.text, whenBusy: input.whenBusy }), { name: input.name, from: input.from, onDone: input.onDone }))).result;
+    const whenBusy = input.whenBusy === 'steer' && await this.agentsWait(runtime, identity) ? 'followUp' : input.whenBusy;
+    const prompt = { requestId: input.requestId, text: input.text, steer: whenBusy === 'steer', actor: input.actor ?? SYSTEM_TURN_ACTOR, agentWrote: true as const, ...identity };
+    return (await recordPrompt(this.ctx.storage, runtime, prompt, () => startFromProject(this.ctx.storage, runtime, RuntimeSubmitInputSchema.parse({ ...identity, requestId: input.requestId, text: input.text, whenBusy }), { name: input.name, from: input.from, onDone: input.onDone }))).result;
   }
 
   /** The turn the project agent or the stack's head started here; the runtime opens only while that turn runs. */
@@ -1409,7 +1411,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const runtime = await this.getRuntime(input);
     const deviceId = actor.deviceId ?? undefined;
     await this.emitPrompterNotice(runtime, input, input.requestId, actor);
-    const whenBusy = input.whenBusy === 'steer' && await this.answersAlone(runtime, input.conversationId, actor, false) ? 'followUp' : input.whenBusy;
+    const whenBusy = input.whenBusy === 'steer' && await this.ownTurn(runtime, input, actor, false) ? 'followUp' : input.whenBusy;
     const submit = async () => runtime.submit({ ...input, whenBusy, text: await withCaptureSummaries(input.text, workspaceDrive(this.env, input), this.ctx.storage) }, deviceId);
     const { result, audit } = await recordPrompt(this.ctx.storage, runtime, { requestId: input.requestId, text: input.text, steer: whenBusy === 'steer', actor, projectId: input.projectId, workspaceId: input.workspaceId },
       input.requestId.startsWith(ASSISTANT_REQUEST_PREFIX) ? () => submitWatchedTurn(this.ctx.storage, runtime, input.requestId, submit) : submit);
@@ -1524,12 +1526,27 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const { principalId, via, deviceId } = by, bot = (await teamMember(this.env, principalId))?.kind === 'bot';
     return { principalId, via, deviceId, ...(bot ? { bot } : {}) };
   }
-  /** Whether a message steering a turn that somebody else, or nobody, started gets a turn of its own instead: one that
-   * answers a question, by the answers it carries (`answers`) or as the reply to what the conversation has open, runs as
-   * its sender. */
-  private async answersAlone(runtime: WorkspaceRuntime, conversationId: string | undefined, by: TurnActor, answers: boolean): Promise<boolean> {
-    if (by.principalId === SYSTEM_TURN_ACTOR.principalId || !answers && !await runtime.asks(conversationId)) return false;
+  /** Whether a message sent to steer the running turn gets a turn of its own instead: one no person wrote, while the
+   * turn's person has secrets unlocked in it (`agentsWait`); and one that answers a question somebody else's turn, or
+   * nobody's, asked, by the answers it carries (`answers`) or as the reply to what the conversation has open, which runs
+   * as its sender. */
+  private async ownTurn(runtime: WorkspaceRuntime, at: RuntimeIdentity & { conversationId?: string }, by: TurnActor, answers: boolean): Promise<boolean> {
+    if (by.principalId === SYSTEM_TURN_ACTOR.principalId) return this.agentsWait(runtime, at);
+    if (!answers && !await runtime.asks(at.conversationId)) return false;
     return !await startedRunningTurn(this.ctx.storage, runtime, by.principalId);
+  }
+  /** Whether what automations and other agents say waits for the turn running here to end (`othersWords`). */
+  private async agentsWait(runtime: WorkspaceRuntime, at: RuntimeIdentity & { conversationId?: string }): Promise<boolean> {
+    const conversationId = at.conversationId ?? (await runtime.snapshot()).conversations.find(item => item.parentId === null)?.id;
+    return conversationId !== undefined && othersWords(this.env, this.ctx.storage, at).waits(conversationId);
+  }
+  /** Whose turn runs here with somebody else's words in it, and who that is, for the Environment panel; null when none
+   * does. */
+  async runtimeTurnOff(raw: unknown): Promise<{ principalId: string; said: string } | null> {
+    const identity = RuntimeIdentitySchema.parse(raw);
+    if (await this.ctx.storage.get('runtime.identity') === undefined) return null;
+    const main = (await (await this.getRuntime(identity)).snapshot()).conversations.find(item => item.parentId === null);
+    return main === undefined || main.status === 'idle' ? null : turnOff(this.env, this.ctx.storage, main.id);
   }
   /** Sends one answer of an approved batch card to its workspace as `by`, who approved it.
    * They answer there as they would themselves: a free workspace is claimed for them, and one they may not drive refuses. */
@@ -1671,7 +1688,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const text = notes.length ? notesMessage(prompt.text, notes.map((note, index) => ({ writer: people.get(note.author) ?? note.author, quote: note.anchor?.quote ?? null, text: included[index]?.text ?? note.text }))) : prompt.text;
     const requestId = prompt.requestId ?? crypto.randomUUID();
     await this.emitPrompterNotice(runtime, input, requestId, by);
-    const alone = prompt.streamingBehavior === 'steer' && await this.answersAlone(runtime, input.conversationId, by, prompt.answers !== undefined && prompt.answers.length > 0);
+    const alone = prompt.streamingBehavior === 'steer' && await this.ownTurn(runtime, input, by, prompt.answers !== undefined && prompt.answers.length > 0);
     const command = { ...prompt, text, requestId, ...(alone ? { streamingBehavior: 'followUp' as const } : {}) };
     const submit = () => runtime.session(input.conversationId, command, actor.canApprove, deviceId, actor.by?.principalId);
     const { result, audit } = await recordPrompt(this.ctx.storage, runtime, { requestId: command.requestId, text, steer: command.streamingBehavior === 'steer', actor: by, projectId: input.projectId, workspaceId: input.workspaceId, notes: notes.map((note) => ({ noteId: note.noteId, author: note.author })) },
@@ -2130,8 +2147,9 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const input = RuntimeIdentitySchema.extend({ requestId: z.string().startsWith(AUTOMATION_REQUEST_PREFIX), text: z.string().min(1), role: z.string().min(1).optional(), whenBusy: z.enum(['steer', 'followUp']).default('steer') }).parse(raw);
     await this.runtimeAccess(input, true);
     const runtime = await this.getRuntime(input);
-    const prompt = { requestId: input.requestId, text: input.text, steer: input.whenBusy === 'steer', actor: SYSTEM_TURN_ACTOR, projectId: input.projectId, workspaceId: input.workspaceId };
-    return (await recordPrompt(this.ctx.storage, runtime, prompt, () => submitAutomationTurn(this.ctx.storage, runtime, { requestId: input.requestId, text: input.text, whenBusy: input.whenBusy, ...(input.role === undefined ? {} : { role: input.role }) }))).result;
+    const whenBusy = input.whenBusy === 'steer' && await this.agentsWait(runtime, input) ? 'followUp' : input.whenBusy;
+    const prompt = { requestId: input.requestId, text: input.text, steer: whenBusy === 'steer', actor: SYSTEM_TURN_ACTOR, projectId: input.projectId, workspaceId: input.workspaceId };
+    return (await recordPrompt(this.ctx.storage, runtime, prompt, () => submitAutomationTurn(this.ctx.storage, runtime, { requestId: input.requestId, text: input.text, whenBusy, ...(input.role === undefined ? {} : { role: input.role }) }))).result;
   }
 
   /** A run's batch grew while its instruction waits in the inbox, behind the running turn or for its next tool boundary:
@@ -2153,7 +2171,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   async runtimeAutomationNotice(raw: unknown) {
     const input = RuntimeIdentitySchema.extend({ requestId: z.string().startsWith(AUTOMATION_REQUEST_PREFIX), text: z.string().min(1) }).parse(raw);
     await this.runtimeAccess(input, true);
-    await (await this.getRuntime(input)).notice(input.text, input.requestId, 'GitHub');
+    await (await this.getRuntime(input)).othersNotice({ requestId: input.requestId, text: input.text, source: 'GitHub', author: SYSTEM_TURN_ACTOR.principalId });
   }
 
   async runtimeTranscript(raw: unknown, format: 'json' | 'ndjson' = 'json', range: unknown = {}): Promise<Response> {

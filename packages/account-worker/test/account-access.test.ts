@@ -521,7 +521,7 @@ describe('account lifecycle authorization', () => {
     await secrets.bootstrap({ userId: a.userId, vaultKey: credentialProtocolBase64.encode(crypto.getRandomValues(new Uint8Array(32))) });
     await secrets.put({ projectId, name: 'TOKEN', value: 'shell-secret-value', updatedBy: a.userId });
     await secrets.setRule({ target: { scope: 'project', projectId, name: 'TOKEN' }, rule: { accountRoles: ['owner', 'admin'], projectRoles: [], whileHolding: true, delivery: { kind: 'shell', minutes: 15 }, shellForbidden: false }, roleIds: [], updatedBy: a.userId });
-    const [shell] = await secrets.openShells({ projectId, workspaceId, names: ['TOKEN'], minutes: 10, confirmedWith: null, user: {
+    const [shell] = await secrets.unlock({ projectId, workspaceId, names: ['TOKEN'], minutes: 10, confirmedWith: null, user: {
       actor: { principalId: a.userId, kind: 'person', accountRole: 'owner', projectRole: 'lead', holding: true, device: 'browser' }, name: 'Owner', roleIds: [], projectName: 'Crumb', roleNames: {},
     } });
     if (!shell) throw new Error('No shell opened');
@@ -550,7 +550,7 @@ describe('account lifecycle authorization', () => {
     await keep('attempt-over', { shells: [shell.id], deadlineAt: '2026-01-01T00:00:00.000Z' });
     expect(await pull('attempt-over')).toMatchObject({ status: 'error', error: { message: 'This command has ended, so it gets no secrets any more' } });
     // Dropped: the same command's shell is no longer live.
-    await secrets.dropShell({ workspaceId, principalId: a.userId, id: shell.id });
+    await secrets.dropShell({ projectId, principalId: a.userId, id: shell.id });
     expect(await pull('attempt-shell')).toEqual({ status: 'ok', value: {} });
     // A machine that may read storage but not credentials is refused before anything is read.
     await a.vault.registerDevice(signCredentialAuthorityGrant({ ...a.grant.grant, machineId: 'storage-only', capabilities: ['storage.access', 'space.control'] }, a.root));

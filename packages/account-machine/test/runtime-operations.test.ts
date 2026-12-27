@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createHmac, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RuntimeAttachmentSchema, RuntimeToolDispatchSchema, RuntimeToolResultSchema } from '@gitspace/protocol-runtime';
@@ -284,22 +284,23 @@ test('a command sent with its person\'s cleared shells gets their secrets in its
   const asked: string[] = [];
   // The command's turn has a principal, so its environment names the hooks.
   const hooks = await CommitHooks.install(join(root, 'commit-hooks'));
-  const operations = machineOperationalTools({
+  /** GitSpace's operations on the machine, freshly started; `values`: the account's answer for an attempt's shells. */
+  const tools = (values: (lease: string) => Promise<Record<string, string>>) => machineOperationalTools({
     get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision: async () => null, get mcp() { return unexpected(); },
     get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get github() { return unexpected(); }, commitHooks: hooks,
-    // The account's answer for the attempt's shells.
-    async shells(attachment, attemptId) { asked.push(`${attachment.attachmentId}:${attachment.generation}:${attemptId}`); return { SHELL_TOKEN: secret }; },
+    shells: (attachment, attemptId) => values(`${attachment.attachmentId}:${attachment.generation}:${attemptId}`),
     get scriptSecrets() { return unexpected(); },
     get scriptPrompts() { return unexpected(); },
   });
+  let operations = tools(async lease => { asked.push(lease); return { SHELL_TOKEN: secret }; });
   const attachment = RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', attachmentId: 'cache', machineId: 'machine', generation: 1, checkout: { kind: 'shared', branch: 'main' }, state: 'ready', capabilities: [], updatedAt: new Date().toISOString() });
   const local = { attachment, rootPath: repo, executionSecret: 'secret', prerequisitesComplete: true };
-  const run = async (attemptId: string, args: object, sent: object = {}) => {
+  const run = async (attemptId: string, args: object, sent: object = {}, resume = false) => {
     const dispatch = RuntimeToolDispatchSchema.parse({
       version: 1, projectId: 'project', workspaceId: 'workspace', machineId: 'machine', attachmentId: 'cache', generation: 1, conversationId: 'conversation', conversationKind: 'main',
       taskId: 't', requestId: attemptId, attemptId, principal: { principalId: 'p-rina', git: null }, ...sent, tool: 'bash', args, deadlineAt: new Date(Date.now() + 30_000).toISOString(), replay: 'unsafe',
     });
-    const [result] = await operations.bash!(dispatch, local, new AbortController().signal);
+    const [result] = await operations.bash!(dispatch, local, new AbortController().signal, resume ? { resume, starting() {}, finished() {} } : undefined);
     return result?.type === 'text' ? result.text : '';
   };
   try {
@@ -317,6 +318,24 @@ test('a command sent with its person\'s cleared shells gets their secrets in its
     const logs = await run('read-logs', { op: 'logs', attemptId: 'with-shell' });
     expect(logs).toContain('seen=[redacted]');
     expect(logs).not.toContain(secret);
+    // GitSpace restarted on the machine and knows no value any more. A command it picks up again finishes; its output is
+    // redacted while the account still gives its values, and left out once they ended or their person let go.
+    const client = await daemonClientForProject(repo);
+    const cases: [string, Record<string, string>, string][] = [['picked-up', { SHELL_TOKEN: secret }, 'seen=[redacted]'], ['picked-up-late', {}, 'Output left out: GitSpace restarted on this machine']];
+    for (const [attemptId, values, shown] of cases) {
+      const name = `exec-${createHash('sha256').update(`${attemptId}:0`).digest('hex').slice(0, 40)}`;
+      await client.request({ op: 'start', owner: attemptId, spec: { name, application: '/bin/bash', args: ['-c', `echo seen=${secret}`], cwd: repo, inheritEnv: false, env: {}, pty: false, restart: 'no', persist: true, detached: false } });
+      operations = tools(async () => values);
+      const picked = await run(attemptId, { command: `echo seen=${secret}` }, { shells: ['shell-1'] }, true);
+      expect(picked).toContain('Exit code: 0');
+      expect(picked).toContain(shown);
+      expect(picked).not.toContain(secret);
+      // So are the logs it kept, asked of a machine that restarted since.
+      operations = tools(async () => values);
+      const kept = await run(`logs-${attemptId}`, { op: 'logs', attemptId }, { shells: ['shell-1'] });
+      expect(kept).toContain(shown);
+      expect(kept).not.toContain(secret);
+    }
   } finally {
     await (await daemonClientForProject(repo)).request({ op: 'shutdown' }).catch(() => undefined);
     chmodSync(hooks.directory, 0o755);

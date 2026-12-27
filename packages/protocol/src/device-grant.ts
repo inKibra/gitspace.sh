@@ -472,7 +472,7 @@ export const passkeyCeremonyPurposeSchema = z.enum([
   /** Change a secret's rule, or forbid or allow its cleared shell; targets: `team` and its name, or `project`, the
    * project id and its name. */
   'secret.rule.set',
-  /** Open a cleared shell (TEAMS-DESIGN §12): `secretShellStepUp`'s targets, the workspace id, the minutes and the
+  /** Unlock secrets for a while (TEAMS-DESIGN §12): `secretShellStepUp`'s targets, the project id, the minutes and the
    * secrets' names. */
   'secret.shell.open',
   /** Switch a project's base branch; targets: the project id, the new branch. */

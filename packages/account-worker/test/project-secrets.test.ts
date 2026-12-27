@@ -292,7 +292,7 @@ describe('ProjectSecretsDO', () => {
 
       expect(() => set({ ...leads, projectRoles: [] })).toThrow('Pick at least one role');
       expect(() => set({ ...leads, shellForbidden: true })).toThrow('Shell delivery is forbidden for LOCAL');
-      expect(() => set({ ...leads, delivery: { kind: 'shell', minutes: 61 } })).toThrow('The rule for LOCAL is invalid');
+      expect(() => set({ ...leads, delivery: { kind: 'shell', minutes: 721 } })).toThrow('The rule for LOCAL is invalid');
       expect(() => set({ ...leads, delivery: { kind: 'sponsor' } })).toThrow('Only a bot’s own secret waits');
       expect(() => set({ ...leads, projectRoles: [{ projectId: 'project-b', roles: ['lead'] }] })).toThrow('its rule names only its own project’s roles');
       expect(() => set({ ...leads, projectRoles: [{ projectId: 'project-a', roles: ['auditor'] }] })).toThrow('No project role auditor exists');

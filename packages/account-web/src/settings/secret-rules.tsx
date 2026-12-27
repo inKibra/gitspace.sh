@@ -7,7 +7,7 @@ import { Browser, FileCode01, Fingerprint01, Terminal } from '@untitledui/icons'
 import { useState, type ReactNode } from 'react';
 import type { StepUpAction } from '@gitspace/protocol/device-grant';
 import {
-  SHELL_MAX_MINUTES, entryReaches, namesNoRole, ruleRefusal, secretRuleSubject, withShellForbidden, type Delivery, type SecretRule, type SecretRuleTarget,
+  SHELL_MAX_MINUTES, entryReaches, lengthText, namesNoRole, ruleRefusal, secretRuleSubject, withShellForbidden, type Delivery, type SecretRule, type SecretRuleTarget,
 } from '@gitspace/protocol/secret-rules';
 import { glyph } from '../glyph.js';
 import { Term } from './frame.js';
@@ -63,7 +63,7 @@ function WhoLines({ rule, roles, team, nameOf }: { rule: SecretRule; roles: read
 }
 /** What gets it, in a few words. */
 export function givenText(delivery: Delivery): string {
-  if (delivery.kind === 'shell') return `Scripts and plugins, and a shell for ${delivery.minutes} min after a passkey`;
+  if (delivery.kind === 'shell') return `Scripts and plugins, and a shell for ${lengthText(delivery.minutes)} after a passkey`;
   if (delivery.kind === 'autofill') return `Scripts and plugins, and autofill on ${andList(delivery.origins)}`;
   return 'Scripts and plugins';
 }
@@ -207,7 +207,7 @@ export function RuleDialog({ target, rule: before, projects, roles, forbids, ste
       <ChoiceCards label="Given to" value={draft.delivery} onChange={(id) => { if (id === 'scripts' || id === 'shell' || id === 'autofill') set({ delivery: id }); }} choices={[
         { id: 'scripts', title: 'Scripts and plugins', icon: FileCode01, detail: GIVEN_HELP },
         { id: 'autofill', title: 'Those, and browser autofill on sites you name', icon: Browser, detail: 'The browser fills it in. Agents never see it.' },
-        ...(draft.forbidden ? [] : [{ id: 'shell', title: 'Those, and a shell after a passkey', icon: Terminal, detail: 'For a set number of minutes, in work that person starts.' }]),
+        ...(draft.forbidden ? [] : [{ id: 'shell', title: 'Those, and a shell after a passkey', icon: Terminal, detail: `That person unlocks it for commands in turns they start, for as long as you allow: ${lengthText(SHELL_MAX_MINUTES)} at most.` }]),
       ]} />
       {draft.delivery === 'shell' ? <Field label={`Minutes after each passkey (1 to ${SHELL_MAX_MINUTES})`} inputMode="numeric" value={draft.minutes} onChange={(minutes) => set({ minutes })} /> : null}
       {draft.delivery === 'autofill' ? <Field label="Sites it fills on" placeholder="staging.example.com" value={draft.sites} onChange={(sites) => set({ sites })} hint="Separate them with commas. https only." /> : null}

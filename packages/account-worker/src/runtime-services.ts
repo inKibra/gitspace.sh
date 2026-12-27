@@ -53,6 +53,7 @@ import { fetchInternalService, isHostedServiceHostname } from './service-access.
 import { mintServiceToken, sha256Hex } from './service-tokens.js';
 import { changeAgentWorkspace, claimFreeWorkspaceHandle, setCloudWorkspacePhase } from './cloud-workspace-lifecycle.js';
 import { appendAuditBestEffort, connectionUser, phaseRefusal, principalRefusal, turnCommitCredits } from './turn-starters.js';
+import { commandShells, offTold } from './turn-words.js';
 import { scriptDeciderIn, syncScriptAttention, tellScriptSubmitter } from './account-scripts-rpc.js';
 import { scopeOfView, scopePhrase, scriptApprovalPage, type ScriptPrompt, type ScriptResolution, type ScriptRunView } from '@gitspace/protocol/approved-scripts';
 import { RuntimeScriptArgumentsSchema, type RuntimeScriptArguments } from '@gitspace/protocol-runtime/tool-arguments';
@@ -621,6 +622,8 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     input.signal?.addEventListener('abort', abort, { once: true });
     if (input.signal?.aborted) abort();
     active.set(input.attemptId, controller);
+    /** What the agent reads after this command's output, once a turn: what its person unlocked is off for it. */
+    let shellsOff: { text: string; turnId: string } | null = null;
     try {
       if (!dispatch) {
         const runtime = options.runtime();
@@ -632,27 +635,30 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
         if (!snapshot) throw new Error('Cloud working copy is unavailable');
         const tool = input.tool === 'checkpoint_code' ? 'checkpoint' : input.tool;
         // A command commits as its turn's people on a machine that can (`COMMIT_ATTRIBUTION_FEATURE`).
-        const credits = tool === 'bash' && selected.capabilities.includes(COMMIT_ATTRIBUTION_FEATURE) && RuntimeBashCommandArgumentsSchema.safeParse(input.args).success ? await turnCommitCredits(env, ctx.storage, await actingFor(ctx.storage, input.conversationId)) : {};
+        const acting = await actingFor(ctx.storage, input.conversationId);
+        const credits = tool === 'bash' && selected.capabilities.includes(COMMIT_ATTRIBUTION_FEATURE) && RuntimeBashCommandArgumentsSchema.safeParse(input.args).success ? await turnCommitCredits(env, ctx.storage, acting) : {};
         // A command reaches GitHub by its attempt on a machine that can (`PERSON_GITHUB_FEATURE`): as its turn's person
         // with their own token, else as the team with the App's installation token (`runtimeAttemptPerson`).
-        const person = credits.principal?.principalId;
         const github = tool === 'bash' && selected.capabilities.includes(PERSON_GITHUB_FEATURE) && RuntimeBashCommandArgumentsSchema.safeParse(input.args).success ? { github: { mode: 'person' } } : {};
-        // It gets that person's cleared shells open here on a machine that can (`SECRET_SHELL_FEATURE`); the machine
-        // asks for their values by the attempt, and the account checks each again then.
-        const open = person !== undefined && selected.capabilities.includes(SECRET_SHELL_FEATURE)
-          ? await acrossRelease(() => accountObject(env.PROJECT_SECRETS, env.ACCOUNT_ID).liveShells(identity.workspaceId, person)) : [];
-        const shells = open.length > 0 ? { shells: open } : {};
+        // It gets what that person unlocked, while every word of the turn is theirs, on a machine that can
+        // (`SECRET_SHELL_FEATURE`); the machine asks for the values by the attempt, and the account checks each again then.
+        const shells = credits.principal && selected.capabilities.includes(SECRET_SHELL_FEATURE) ? await commandShells(env, ctx.storage, identity, acting, selected.machineId) : { ids: [], off: null };
+        if (shells.off !== null && acting.turnId !== null) shellsOff = { text: shells.off, turnId: acting.turnId };
         // A lifecycle run's scripts use secrets as the person who asked for it, an approved script run's as its person; a
         // machine reads it from `principal`. A process asks its turn's person to sign in (`runtimeAttemptSignIn`).
         const starter = tool === 'proc' ? await actingFor(ctx.storage, input.conversationId) : null;
         const requester = tool === 'lifecycle' ? await lifecycleRequester(ctx.storage, input.requestId, input.conversationId) : tool === 'script' ? runPerson : starter?.system === false ? starter.principalId : null;
-        dispatch = RuntimeToolDispatchSchema.parse({ version: 1, ...identity, conversationId: input.conversationId, conversationKind: conversation.root ? 'main' : 'subagent', taskId: input.taskId, machineId: selected.machineId, attachmentId: selected.attachmentId, generation: selected.generation, requestId: input.requestId, attemptId: input.attemptId, snapshot, ...credits, ...github, ...shells, ...(requester === null ? {} : { principal: { principalId: requester, git: null } }), tool, args: input.args, deadlineAt: deadline, replay: input.replay });
+        dispatch = RuntimeToolDispatchSchema.parse({ version: 1, ...identity, conversationId: input.conversationId, conversationKind: conversation.root ? 'main' : 'subagent', taskId: input.taskId, machineId: selected.machineId, attachmentId: selected.attachmentId, generation: selected.generation, requestId: input.requestId, attemptId: input.attemptId, snapshot, ...credits, ...github, ...(shells.ids.length > 0 ? { shells: shells.ids } : {}), ...(requester === null ? {} : { principal: { principalId: requester, git: null } }), tool, args: input.args, deadlineAt: deadline, replay: input.replay });
         const state = await runtime.cloudFiles.state();
         keepDispatch(dispatch, { stateVersion: state.version, repositories: state.repositories });
       } else if (dispatch.requestId !== input.requestId || dispatch.conversationId !== input.conversationId || dispatch.taskId !== input.taskId || dispatch.replay !== input.replay || dispatch.tool !== (input.tool === 'checkpoint_code' ? 'checkpoint' : input.tool) || canonicalJson(dispatch.args) !== canonicalJson(input.args)) {
         throw new Error('Attempt identity was reused for a different operation');
       }
-      const result = await options.runtime().attachments.execute(dispatch, controller.signal);
+      let result = await options.runtime().attachments.execute(dispatch, controller.signal);
+      if (shellsOff !== null && result.status === 'completed') {
+        result = { ...result, content: [...result.content, { type: 'text', text: shellsOff.text }] };
+        offTold(ctx.storage, shellsOff.turnId);
+      }
       // A machine that stopped answering may still run it, until its deadline.
       if (result.status !== 'interrupted') dispatchEnded(input.attemptId);
       return settle(result);

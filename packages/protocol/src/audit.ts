@@ -1047,10 +1047,10 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'secret.delete': said = `Deleted ${secretLabel(detail)}`; break;
     case 'secret.rule.set': said = `Changed the rule for ${secretLabel(detail)}: ${text(detail, 'rule')}`; break;
     case 'secret.use': said = text(detail, 'channel') === 'autofill' ? `Filled ${secretLabel(detail)} on ${text(detail, 'autofill')} · value not shown`
-      : text(detail, 'channel') === 'shell' ? `Delivered ${secretLabel(detail)} to a command in a cleared shell`
+      : text(detail, 'channel') === 'shell' ? `Delivered ${secretLabel(detail)}, unlocked with a passkey, to a command`
       : `Delivered ${secretLabel(detail)} to ${text(detail, 'channel') === 'connection' ? `the MCP connection ${text(detail, 'connection')}` : `the script ${text(detail, 'script')}`}`; break;
-    case 'secret.shell.open': said = `Opened a cleared shell with ${secretLabel(detail)} for ${text(detail, 'minutes')} min`; break;
-    case 'secret.shell.drop': said = `Closed the cleared shell with ${secretLabel(detail)}`; break;
+    case 'secret.shell.open': said = `Unlocked ${secretLabel(detail)} for ${text(detail, 'minutes')} min`; break;
+    case 'secret.shell.drop': said = `Ended the unlock of ${secretLabel(detail)}`; break;
     case 'secret.autofill': said = `Filled ${secretLabel(detail)} on ${text(detail, 'origin')} · value not shown`; break;
     case 'environment.revision.save': said = `Saved Environment revision ${text(detail, 'n')}: “${text(detail, 'summary')}”`; break;
     case 'environment.revision.rollback': said = `Rolled the Environment back to revision ${text(detail, 'from')} as revision ${text(detail, 'n')}`; break;

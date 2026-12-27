@@ -1,7 +1,8 @@
-// The cleared shell (TEAMS-DESIGN §12): a person who holds a workspace opens it from a signed-in GitSpace browser with
-// their passkey, naming secrets whose rule delivers them in a shell and a duration within the rule's. Until it closes,
-// agent commands of turns they start there get those secrets in their environment, redacted from the output. Drop, the
-// end of its minutes, and their letting go of the workspace close it. Only a person opens one: a bot has no passkey, and
+// The cleared shell (TEAMS-DESIGN §12), which GitSpace calls an unlock: a person unlocks secrets of a project from a
+// signed-in GitSpace browser with their passkey, for a time within each secret's rule. Until it ends, agent commands of
+// turns whose every word is theirs get those secrets in their environment, redacted from the output, in each workspace
+// of the project while they hold it. End now, the end of its minutes, and their leaving the project end it; letting go
+// of a workspace does not, since only its holder's commands get them. Only a person unlocks: a bot has no passkey, and
 // an MCP client is not a browser.
 import { z } from 'zod';
 import type { StepUpAction } from './device-grant.js';
@@ -14,8 +15,8 @@ export const SECRET_SHELL_API_PATH = '/api/secret-shell';
 export const SECRET_SHELL_MAX_NAMES = 8;
 
 const IdSchema = z.string().min(1).max(128);
-/** `open`: a shell with `names` in `workspaceId` for `minutes`, confirmed with a `secret.shell.open` step-up
- * (`secretShellStepUp`). `drop`: closes one of the person's own shells there now. */
+/** `open`: unlocks `names` in `projectId` for `minutes`, asked in its workspace `workspaceId` and confirmed with a
+ * `secret.shell.open` step-up (`secretShellStepUp`). `drop`: ends one of the person's own unlocks there now. */
 export const SecretShellRequestSchema = z.discriminatedUnion('op', [
   z.strictObject({
     op: z.literal('open'), projectId: IdSchema, workspaceId: IdSchema,
@@ -27,12 +28,12 @@ export const SecretShellRequestSchema = z.discriminatedUnion('op', [
 export type SecretShellRequest = z.infer<typeof SecretShellRequestSchema>;
 export type SecretShellOpen = Extract<SecretShellRequest, { op: 'open' }>;
 
-/** The step-up an open spends: it names the workspace, the minutes and the secrets (sorted), so a confirmation opens only
+/** The step-up an open spends: it names the project, the minutes and the secrets (sorted), so a confirmation opens only
  * what the person saw. */
-export function secretShellStepUp(open: Pick<SecretShellOpen, 'workspaceId' | 'names' | 'minutes'>): StepUpAction {
-  return { purpose: 'secret.shell.open', targets: [open.workspaceId, String(open.minutes), [...open.names].sort().join(',')] };
+export function secretShellStepUp(open: Pick<SecretShellOpen, 'projectId' | 'names' | 'minutes'>): StepUpAction {
+  return { purpose: 'secret.shell.open', targets: [open.projectId, String(open.minutes), [...open.names].sort().join(',')] };
 }
 
-/** What the API answers: the ids of the shells an open opened, one per secret; whether a drop closed one. */
+/** What the API answers: the ids of the unlocks an open opened, one per secret; whether a drop ended one. */
 export const SecretShellAnswerSchema = z.union([z.strictObject({ opened: z.array(z.string()) }), z.strictObject({ dropped: z.boolean() })]);
 export type SecretShellAnswer = z.infer<typeof SecretShellAnswerSchema>;

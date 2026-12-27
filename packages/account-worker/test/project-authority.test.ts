@@ -662,7 +662,7 @@ describe('UserProjectIndexDO', () => {
     });
   });
 
-  it('letting go of a workspace closes its person\'s cleared shells there; a take-over closes those of who it replaced; leaving the team closes all of theirs', async () => {
+  it('what a person unlocked reaches only the workspaces they hold, so letting go keeps it for when they take one back; leaving the project or the team ends it', async () => {
     const vault = await inferenceVault();
     const projectId = `shells-${crypto.randomUUID()}`, here = `${projectId}-here`, there = `${projectId}-there`;
     const index = projectEnv.USER_PROJECTS.getByName(env.ACCOUNT_ID);
@@ -672,29 +672,35 @@ describe('UserProjectIndexDO', () => {
     await secrets.bootstrap({ userId: env.ACCOUNT_ID, vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(5)) });
     await secrets.put({ projectId, name: 'TOKEN', value: 'shell-token-value', updatedBy: env.ACCOUNT_ID });
     await secrets.setRule({ target: { scope: 'project', projectId, name: 'TOKEN' }, rule: { accountRoles: ['owner', 'admin', 'member'], projectRoles: [], whileHolding: true, delivery: { kind: 'shell', minutes: 15 }, shellForbidden: false }, roleIds: [], updatedBy: env.ACCOUNT_ID });
-    const open = (principalId: string, workspaceId: string) => secrets.openShells({ projectId, workspaceId, names: ['TOKEN'], minutes: 10, confirmedWith: 'passkey', user: {
+    const open = (principalId: string, workspaceId: string) => secrets.unlock({ projectId, workspaceId, names: ['TOKEN'], minutes: 10, confirmedWith: 'passkey', user: {
       actor: { principalId, kind: 'person', accountRole: 'member', projectRole: null, holding: true, device: 'browser' }, name: principalId, roleIds: [], projectName: 'Shells', roleNames: {},
     } });
-    const openIn = async (workspaceId: string) => (await secrets.listShells(workspaceId)).map((shell) => shell.principalId);
+    const unlocked = async () => (await secrets.listShells(projectId)).map((shell) => shell.principalId);
+    /** Whether `principalId`'s reach their commands in `workspaceId`, as it is held now. */
+    const reaches = async (principalId: string, workspaceId: string) => (await secrets.shellsReach({ projectId, workspaceId, user: {
+      actor: { principalId, kind: 'person', accountRole: 'member', projectRole: null, holding: (await index.secretReach({ principalId, projectId, workspaceId, accountRole: 'member' })).holding, device: 'machine' }, name: principalId, roleIds: [], projectName: 'Shells', roleNames: {},
+    } })).map((shell) => shell.refused);
     await index.claimHandle({ workspaceId: here, principalId: 'p-rina', via: 'claim' });
     await index.assignHandle({ workspaceId: here, principalId: 'p-maya', by: 'p-rina' });
     await index.claimHandle({ workspaceId: there, principalId: 'p-rina', via: 'claim' });
     await open('p-rina', here);
     await open('p-maya', here);
-    await open('p-rina', there);
-    expect(await openIn(here)).toEqual(['p-rina', 'p-maya']);
-    // Rina lets go here: hers here closes; Maya's here and Rina's elsewhere stay open.
+    expect([await reaches('p-rina', here), await reaches('p-rina', there), await reaches('p-maya', here), await reaches('p-maya', there)]).toEqual([[null], [null], [null], ['p-maya doesn’t hold this workspace']]);
+    // Rina lets go here, and Sam takes over from Maya: neither is reached here any more, and nothing ends.
     expect((await index.releaseHandle({ workspaceId: here, principalId: 'p-rina' })).released).toBe(true);
-    expect(await openIn(here)).toEqual(['p-maya']);
-    expect(await openIn(there)).toEqual(['p-rina']);
-    expect(await secrets.liveShells(here, 'p-rina')).toEqual([]);
-    // Sam takes over from Maya.
     expect((await index.takeOverHandle({ workspaceId: here, principalId: 'p-sam' })).replaced).toEqual(['p-maya']);
-    expect(await openIn(here)).toEqual([]);
-    // Rina leaves the team.
+    expect([await reaches('p-rina', here), await reaches('p-rina', there), await reaches('p-maya', here)]).toEqual([['p-rina doesn’t hold this workspace'], [null], ['p-maya doesn’t hold this workspace']]);
+    expect(await unlocked()).toEqual(['p-rina', 'p-maya']);
+    // Maya takes it back, and it reaches her there again.
+    await index.takeOverHandle({ workspaceId: here, principalId: 'p-maya' });
+    expect(await reaches('p-maya', here)).toEqual([null]);
+    // Maya leaves the project, Rina the team.
+    await index.putProjectMember({ projectId, principalId: 'p-maya', roleId: 'engineer', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+    await index.removeProjectMember(projectId, 'p-maya');
+    expect(await unlocked()).toEqual(['p-rina']);
     await index.releaseHandles(['p-rina']);
-    expect(await openIn(there)).toEqual([]);
+    expect(await unlocked()).toEqual([]);
     const closed = (await auditOutbox(vault)).filter((row) => row.action === 'secret.shell.drop');
-    expect(closed.map(({ actor, subject, detail }) => ({ actor, subject, detail }))).toEqual(['p-rina', 'p-maya', 'p-rina'].map((subject) => ({ actor: 'system', subject, detail: { name: 'TOKEN', scope: 'project', reason: 'let-go' } })));
+    expect(closed.map(({ actor, subject, detail }) => ({ actor, subject, detail }))).toEqual(['p-maya', 'p-rina'].map((subject) => ({ actor: 'system', subject, detail: { name: 'TOKEN', scope: 'project', reason: 'left' } })));
   });
 });
