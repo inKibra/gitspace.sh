@@ -131,5 +131,6 @@ describe('board', () => {
     expect(read).toHaveLength(32);
     expect(new Set(read).size).toBe(32);
     for (const page of pages) expect(new TextEncoder().encode(JSON.stringify(procedureJsonRepresentation('board').encodeOutput(page))).byteLength).toBeLessThanOrEqual(24_100);
-  });
+    // 32 workspaces made one after another take about 5 s on a busy computer.
+  }, 20_000);
 });
