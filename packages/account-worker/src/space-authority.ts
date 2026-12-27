@@ -1321,15 +1321,22 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
         console.error(JSON.stringify({ event: 'machine_profile_readiness_failed', workspaceId: identity.workspaceId, message: error instanceof Error ? error.message : String(error) }));
       }));
       // A setup step the cloud runs again (`runParkedSetup`), or a person does after it failed, shows its run; the end of
-      // one the cloud started runs the next.
+      // one the cloud started runs the next. A runtime that never opened shows no step, and one that can't open now
+      // doesn't undo the run.
+      const shows = await this.ctx.storage.get('runtime.identity') !== undefined;
       for (const run of moved) {
         const phase = SETUP_PHASE.safeParse(run.phase);
-        if (!run.attachment || !phase.success) continue;
+        if (!shows || !run.attachment || !phase.success) continue;
         const parked = await this.ctx.storage.get(parkedSetupKey(run.id)) !== undefined;
-        const runtime = await this.getRuntime(identity);
-        if (!parked && !runtime.attachments.repeatsFailedSetup(run.attachment, phase.data, run.id)) continue;
-        runtime.attachments.recordSetupRun(run.attachment, setupStepOf(run, phase.data));
-        runtime.publish();
+        try {
+          const runtime = await this.getRuntime(identity);
+          if (parked || runtime.attachments.repeatsFailedSetup(run.attachment, phase.data, run.id)) {
+            runtime.attachments.recordSetupRun(run.attachment, setupStepOf(run, phase.data));
+            runtime.publish();
+          }
+        } catch (error) {
+          console.error(JSON.stringify({ event: 'setup_run_not_shown', workspaceId: identity.workspaceId, runId: run.id, message: error instanceof Error ? error.message : String(error) }));
+        }
         if (!parked || isLifecycleRunActive(run)) continue;
         await this.ctx.storage.delete(parkedSetupKey(run.id));
         this.ctx.waitUntil(this.runParkedSetup({ ...identity, machineId: run.machineId }).catch((error: unknown) => {
