@@ -2,6 +2,7 @@
 import { IDBFactory } from 'fake-indexeddb';
 import { act, type ReactNode } from 'react';
 import type * as React from 'react';
+import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { InspectorView } from '@gitspace/protocol';
@@ -152,6 +153,18 @@ afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
   vi.unstubAllGlobals();
+});
+
+it('keeps the first letters typed in the message box, though typing puts the workspace into Recent', async () => {
+  const box = pane('oven')?.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]');
+  // A browser runs what React has pending between two listeners of one event.
+  pane('oven')?.addEventListener('input', () => flushSync(() => {}), true);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(box, 'Six loaves');
+    box?.dispatchEvent(new InputEvent('input', { bubbles: true, data: 'Six loaves', inputType: 'insertText' }));
+  });
+  expect(box?.value).toBe('Six loaves');
+  expect(window.localStorage.getItem('gitspace.recent-sessions.v1')).toContain('oven');
 });
 
 it('shows a kept workspace again as it was left: the same page, its Inspector open, nothing read whole again', async () => {
