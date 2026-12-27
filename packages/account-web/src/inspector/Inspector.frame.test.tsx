@@ -232,7 +232,7 @@ describe('Inspector journal', () => {
 
 describe('Inspector guide captures', () => {
   it('requests a capture again when its read was cancelled before it settled', async () => {
-    const capture: EvidenceReference = { kind: 'artifact', url: 'drive://workspace/shots/after.png', hash: `sha256:${'1'.repeat(64)}`, generation: 1, label: 'After', mediaType: 'image/png' };
+    const capture: EvidenceReference = { kind: 'artifact', url: 'drive://workspace/shots/after.webm', hash: `sha256:${'1'.repeat(64)}`, generation: 1, label: 'After', mediaType: 'video/webm' };
     const guide: ChangeGuideView = { projectId: 'project', spaceId: 'space', revision: 1, headCommit: 'b'.repeat(40), baseRef: 'main', baseCommit: 'c'.repeat(40), title: 'Guide', createdAt: date, createdBy: 'author', reviewerStates: [], captures: [capture],
       sections: [{ id: 'section', title: 'Retry policy', kind: 'behavior', explanation: 'Retries once', why: '', requirementIds: [], exhibits: [] }] };
     const signals: AbortSignal[] = [];

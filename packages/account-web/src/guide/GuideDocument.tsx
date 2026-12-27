@@ -3,7 +3,7 @@
 // its steps; then the walkthrough, one section at a time. Its header plays the guide's narrated walkthrough. In the
 // workspace it is also where a person reads, accepts requirements, comments on sections, exhibits and lines, and routes
 // follow-ups; a shared guide shows the same parts read-only, without the pictures.
-import type { ChangeGuideSection, ChangeMap, EvidenceReference, RepositoryDiffView } from '@gitspace/protocol';
+import { guideCaptureKind, type ChangeGuideSection, type ChangeMap, type EvidenceReference, type RepositoryDiffView } from '@gitspace/protocol';
 import { badgeColors } from '@gitspace/ui';
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { GuideWalkthrough } from '@gitspace/protocol/guide-walkthrough';
@@ -111,9 +111,10 @@ export function GuideDocument({ guide, kicker, actions, onLoadDiff, workspace, c
   const files = new Set(guide.sections.flatMap((section) => section.exhibits.map((exhibit) => exhibit.path))).size;
   const requirementIds = new Set(guide.sections.flatMap((section) => section.requirementIds));
   const accepted = workspace?.goal?.requirements.filter((requirement) => requirementIds.has(requirement.id) && requirement.status === 'accepted').length ?? 0;
-  const artifacts = guide.captures?.filter((reference): reference is ArtifactReference => reference.kind === 'artifact') ?? [];
   const otherCaptures = guide.captures?.filter((reference) => reference.kind !== 'artifact') ?? [];
   const pictures = useMemo(() => guidePictures(guide), [guide]);
+  // An opening picture the workspace's reader has at the top is not shown again; what plays or is read stays here.
+  const artifacts = guide.captures?.filter((reference): reference is ArtifactReference => reference.kind === 'artifact' && !(workspace && guideCaptureKind(reference) === 'image')) ?? [];
   // Comments on sections and exhibits this revision no longer has: outdated, shown under the header.
   const notes = useContext(DocumentComments)?.notes;
   const orphaned = useMemo(() => [...new Set((notes ?? []).flatMap((note) => {
@@ -152,7 +153,7 @@ export function GuideDocument({ guide, kicker, actions, onLoadDiff, workspace, c
     </> : null}
 
     {/* 1. The Story: Why this change exists, the "so what", and immediate visual proof */}
-    {guide.intro || guide.captures?.length ? <>
+    {guide.intro || artifacts.length || otherCaptures.length ? <>
       <PartHeading title="Why & what changed" source={<Source by="agent" what="the why, outcome, and captures that show the change" />} />
       {guide.intro ? <div className={`text-body leading-relaxed ${MEASURE}`}><GitSpaceMarkdown>{guide.intro}</GitSpaceMarkdown></div> : null}
       {artifacts.length ? <div className={`mt-4 grid gap-4 ${artifacts.length > 1 ? 'grid-cols-2' : 'grid-cols-1'} ${MEASURE}`}>{artifacts.map((reference) => <GuideCapture key={artifactId(reference)} reference={reference} captures={captures}
