@@ -33,8 +33,9 @@ export interface ApprovalGroup { key: string; projectId: string; place: { kind: 
  * belongs to when its name says so), or a row the server's Needs you holds for the viewer (`automation`: a failing
  * automation; `api-clients`: the legacy API clients revoked soon, about no project; `environment`: an Environment
  * proposal to decide; `script-prompt`: a running approved script asks the viewer something on its prompt page;
- * `bot-secret`: a bot the viewer sponsors asks to use its own secret once; the server has already chosen who sees
- * each), or what waits for the viewer in Settings (`settings`, the same row its page shows). An alert whose newest
+ * `bot-secret`: a bot the viewer sponsors asks to use its own secret once; `sign-in`: a program in a workspace waits
+ * for the viewer to sign in on a page; the server has already chosen who sees each), or what waits for the viewer in
+ * Settings (`settings`, the same row its page shows). An alert whose newest
  * occurrence is over two days old is `stale`: folded and not counted; a paused object never is, since it blocks work. */
 export type AccountItem =
   | { key: string; kind: 'machine'; projectId: string | null; machineId: string; label: string; state: string; error: string | null; workspaces: readonly { projectId: string; workspaceId: string }[]; stale: false }
@@ -44,6 +45,7 @@ export type AccountItem =
   | { key: string; kind: 'environment'; projectId: string; item: Extract<NeedsYouItem, { kind: 'environment' }>; stale: false }
   | { key: string; kind: 'script-prompt'; projectId: string; item: Extract<NeedsYouItem, { kind: 'script-prompt' }>; stale: false }
   | { key: string; kind: 'bot-secret'; projectId: string; item: Extract<NeedsYouItem, { kind: 'bot-secret' }>; stale: false }
+  | { key: string; kind: 'sign-in'; projectId: string; item: Extract<NeedsYouItem, { kind: 'sign-in' }>; stale: false }
   | { key: string; kind: 'settings'; projectId: string | null; need: SettingsNeed; stale: false };
 
 /** One open issue: a Chatter issue topic, or the topics of the same key open in several projects, one row. Each place is
@@ -197,6 +199,8 @@ export function accountItems(sources: InboxSources, scope: Scope, now: number): 
     : item.kind === 'environment' ? [{ key: `needs-you:${item.id}`, kind: 'environment', projectId: item.projectId, item, stale: false }]
     : item.kind === 'script-prompt' ? [{ key: `needs-you:${item.id}`, kind: 'script-prompt', projectId: item.projectId, item, stale: false }]
     : item.kind === 'bot-secret' ? [{ key: `needs-you:${item.id}`, kind: 'bot-secret', projectId: item.projectId, item, stale: false }]
+    // Another person's sign-in is shown in its workspace only.
+    : item.kind === 'sign-in' ? item.signIn.ask === null || Date.parse(item.signIn.expiresAt) <= now ? [] : [{ key: `needs-you:${item.id}`, kind: 'sign-in', projectId: item.projectId, item, stale: false }]
     : [{ key: `needs-you:${item.id}`, kind: 'automation', projectId: item.projectId, item, stale: false }]);
   const settings = sources.needsYou.settings.filter(({ waitsFor, projectIds }) => waitsFor === null && (projectIds === null || projectIds.some(projectId => inScope(scope, projectId))))
     .map((need): AccountItem => ({ key: `settings:${need.id}`, kind: 'settings', projectId: need.projectIds?.length === 1 ? need.projectIds[0] ?? null : null, need, stale: false }));
@@ -244,10 +248,11 @@ export function inboxCount(sources: InboxSources, scope: Scope, cleared: (key: s
 }
 
 /** The workspaces with a counted row: Needs you lists these. A script waiting for the viewer's approval counts for the
- * workspace whose agent submitted it. */
+ * workspace whose agent submitted it, a sign-in for the one it was asked in. */
 export function needsYou(sources: InboxSources, cleared: (key: string) => boolean, now: number): Set<string> {
   const waiting = workspaceItems(sources, null, now).filter(entry => fresh(entry.item.since, now) && !cleared(entry.key)).map(entry => entry.workspaceId);
   const { items, settings } = sources.needsYou;
   const scripts = items.flatMap(item => item.kind === 'script' && item.script.workspaceId !== null && settings.some(({ id, waitsFor }) => waitsFor === null && id === `script:${item.script.scriptId}@${item.script.n}`) ? [item.script.workspaceId] : []);
-  return new Set([...waiting, ...scripts]);
+  const signIns = accountItems(sources, null, now).flatMap(item => item.kind === 'sign-in' ? [item.item.signIn.workspaceId] : []);
+  return new Set([...waiting, ...scripts, ...signIns]);
 }

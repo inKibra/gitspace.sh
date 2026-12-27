@@ -296,6 +296,21 @@ function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: Held
       </div>
     </Held></ColumnCard>;
   }
+  if (item.kind === 'sign-in') {
+    const { signIn: { ask, workspace, workspaceId, terminal }, since } = item.item;
+    return <ColumnCard tone={badgeColors.amber}><Held rowKey={item.key} held={held} now={now}>
+      <div className="flex min-w-0 items-start gap-2.5" data-needs-you={item.item.id}>
+        <KindMark icon={Key01} tone={badgeColors.amber} />
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="flex min-w-0 items-baseline justify-between gap-2"><span className="truncate text-[13.5px] font-medium text-foreground">{ask?.program ?? 'A program'} wants you to sign in at {ask?.site}</span><Waited since={since} now={now} agent={false} /></span>
+          <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">{name.project(item.projectId)} · {workspace}</span> · {terminal === null ? <>an agent runs <span className="font-mono [overflow-wrap:anywhere]">{ask?.command}</span></> : 'in your terminal'}</span>
+        </div>
+      </div>
+      <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
+        <Button variant="primary" size="compact" onClick={() => onOpen(item.projectId, workspaceId)}>Open workspace</Button>
+      </div>
+    </Held></ColumnCard>;
+  }
   if (item.kind === 'machine') {
     const first = item.workspaces[0];
     const waiting = item.workspaces.map(workspace => name.workspace(workspace.workspaceId));

@@ -1,0 +1,153 @@
+// @vitest-environment happy-dom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { NeedsYouItem } from '@gitspace/protocol/rpc-contract';
+import { SIGN_IN_API_PATH, SignInPageRequestSchema, type SignInPageRequest } from '@gitspace/protocol-runtime/sign-in';
+import { InboxSourcesContext } from './inbox/data.js';
+import type { InboxSources } from './inbox/model.js';
+import { SignInCards } from './SignInCards.js';
+
+// The card's signed fetch, answered by each test.
+const api = vi.hoisted(() => ({ handle: async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> => { throw new Error('No API in this test'); } }));
+vi.mock('./device.js', () => ({
+  DeviceRejectedError: class extends Error {}, loadDevice: async () => null,
+  createDeviceSignedFetch: () => (input: RequestInfo | URL, init?: RequestInit) => api.handle(input, init),
+}));
+vi.mock('./rpc-client.js', () => ({ rpcClient: {} }));
+
+type SignIn = Extract<NeedsYouItem, { kind: 'sign-in' }>['signIn'];
+const id = '00000000-0000-4000-8000-000000000001';
+const ask: NonNullable<SignIn['ask']> = { id, site: 'dash.cloudflare.example', way: 'address', program: 'wrangler', command: 'npx wrangler login', why: 'To deploy the menu, I need you to sign in to Cloudflare.', opened: false };
+const back = 'http://127.0.0.1:8976/oauth/callback?code=code-worth-a-login&state=s';
+let container: HTMLDivElement, root: Root;
+let requests: SignInPageRequest[];
+let reply: { status: number; body: object };
+/** The tab a click opened, as far as the card uses it. */
+let tab: { closed: boolean; opener: unknown; links: { href: string; rel: string }[] } | null;
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  requests = [];
+  tab = null;
+  reply = { status: 200, body: { status: 'ok', value: { outcome: 'open', url: 'https://dash.cloudflare.example/oauth2/auth' } } };
+  api.handle = async (input, init) => {
+    expect(String(input)).toBe(SIGN_IN_API_PATH);
+    requests.push(SignInPageRequestSchema.parse(JSON.parse(String(init?.body))));
+    return Response.json(reply.body, { status: reply.status });
+  };
+  container = document.createElement('div'); document.body.append(container); root = createRoot(container);
+});
+afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+const shown = async (change: Partial<NonNullable<SignIn['ask']>> | null = {}, place: Partial<SignIn> = {}, terminal: string | null = null) => {
+  const signIn: SignIn = { person: { principalId: 'maya', name: 'Maya' }, workspaceId: 'menu', workspace: 'Menu', machine: 'Studio', conversationId: 'main', terminal: null, expiresAt: new Date(Date.now() + 600_000).toISOString(), ask: change === null ? null : { ...ask, ...change }, ...place };
+  const item: NeedsYouItem = { id: 'row-1', kind: 'sign-in', projectId: 'storefront', since: new Date().toISOString(), updatedAt: new Date().toISOString(), count: 1, signIn };
+  const sources: InboxSources = { rows: [], directory: null, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: 'maya', managesStorage: false, needsYou: { items: [item], notices: [], settings: [], unread: [] }, sponsors: new Map() };
+  await act(async () => root.render(<InboxSourcesContext.Provider value={sources}><SignInCards workspaceId="menu" terminal={terminal} /></InboxSourcesContext.Provider>));
+};
+const text = () => container.textContent ?? '';
+const button = (label: string) => [...container.querySelectorAll('button')].find(entry => entry.textContent?.trim() === label || entry.getAttribute('aria-label') === label);
+const click = (label: string) => act(async () => { button(label)?.click(); });
+function browserOpensTabs() {
+  const opened: NonNullable<typeof tab> = { closed: false, opener: window, links: [] };
+  tab = opened;
+  vi.spyOn(window, 'open').mockImplementation(() => {
+    const page = document.implementation.createHTMLDocument('');
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { opened.links.push({ href: this.href, rel: this.rel }); });
+    return new Proxy(window, { get: (_target, name) => name === 'document' ? page : name === 'close' ? () => { opened.closed = true; } : undefined, set: (_target, name, value: unknown) => { if (name === 'opener') opened.opener = value; return true; } });
+  });
+}
+async function paste(address: string) {
+  const input = container.querySelector('input');
+  if (!input) throw new Error('No field to paste into');
+  await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, address); input.dispatchEvent(new Event('input', { bubbles: true })); });
+}
+
+it('names the command and the site, says what one gives away and quotes the agent, before anything opens', async () => {
+  await shown();
+  expect(container.querySelector('[data-sign-in-command]')?.textContent).toBe('npx wrangler login');
+  expect(container.querySelector('[data-sign-in-site]')?.textContent).toBe('dash.cloudflare.example');
+  expect(container.querySelector('[data-sign-in-why]')?.textContent).toBe('Why, in the agent’s words: “To deploy the menu, I need you to sign in to Cloudflare.”');
+  expect(text()).toContain('If you sign in there, this command can use your account there, and so can everything else that runs in Menu.');
+  expect(text()).toContain('If you’re signed in there already, opening the page can be enough.');
+  expect(container.querySelector('input')).toBeNull();
+  expect(requests).toEqual([]);
+});
+
+it('opens the page in a tab that knows nothing of GitSpace', async () => {
+  browserOpensTabs();
+  await shown();
+  await click('Open the page');
+  expect(requests).toEqual([{ op: 'open', id }]);
+  expect(tab).toEqual({ closed: false, opener: null, links: [{ href: 'https://dash.cloudflare.example/oauth2/auth', rel: 'noreferrer' }] });
+});
+
+it('closes the empty tab when the program stopped waiting, and says so', async () => {
+  browserOpensTabs();
+  reply = { status: 410, body: { status: 'error', error: { code: 'SIGN_IN_STOPPED', message: 'wrangler stopped waiting. Start it again.' } } };
+  await shown();
+  await click('Open the page');
+  expect(tab?.closed).toBe(true);
+  expect(text()).toBe('Wrangler stopped waiting. Start it again.');
+});
+
+it('links to the page when the browser stops the tab', async () => {
+  vi.spyOn(window, 'open').mockReturnValue(null);
+  await shown();
+  await click('Open the page');
+  const link = container.querySelector('a');
+  expect([link?.href, link?.rel, link?.target]).toEqual(['https://dash.cloudflare.example/oauth2/auth', 'noopener noreferrer', '_blank']);
+});
+
+it('sends the pasted address once and keeps nothing of it; a wrong one is said and the card stays', async () => {
+  await shown({ opened: true });
+  expect(text()).toContain('If the last page doesn’t load, copy its whole address and paste it here.');
+  reply = { status: 400, body: { status: 'error', error: { code: 'SIGN_IN_WRONG_ADDRESS', message: 'That address is from another sign-in.' } } };
+  await paste('http://127.0.0.1:8976/oauth/callback?code=x&state=other');
+  await click('Send');
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe('That address is from another sign-in.');
+  expect(container.querySelector('input')?.value).toBe('');
+  reply = { status: 200, body: { status: 'ok', value: { outcome: 'sent', ok: true } } };
+  await paste(back);
+  await click('Send');
+  expect(requests.at(-1)).toEqual({ op: 'answer', id, address: back });
+  expect(text()).toBe('wrangler has the answer. You can close the tab you signed in on.');
+  expect(container.innerHTML).not.toContain('code-worth-a-login');
+  await click('Close');
+  expect(text()).toBe('');
+});
+
+it('says to use a code where the answer can’t be passed on, and that a page without a way back goes on by itself', async () => {
+  await shown({ way: 'form' });
+  expect(button('Open the page')).toBeUndefined();
+  expect(text()).toContain('--use-device-code');
+  await shown({ way: 'none', opened: true });
+  expect(text()).toContain('Finish on the page that opened. wrangler goes on by itself.');
+  expect(container.querySelector('input')).toBeNull();
+});
+
+it('declines; a terminal’s card is only closed once its page was opened', async () => {
+  reply = { status: 200, body: { status: 'ok', value: { outcome: 'declined' } } };
+  await shown();
+  await click('Not now');
+  expect(requests).toEqual([{ op: 'decline', id }]);
+  expect(text()).toBe('Not signed in.');
+  await click('Close');
+  await shown({ id: '00000000-0000-4000-8000-000000000002', command: null, why: null, opened: true }, { terminal: 'shell-1', conversationId: null }, 'shell-1');
+  await click('Close');
+  expect(text()).toBe('');
+});
+
+it('everybody else reads whom the workspace waits for; a terminal’s stands at that terminal; one that is over stands nowhere', async () => {
+  await shown(null);
+  expect(text()).toBe('Waits for Maya to sign in');
+  expect(container.querySelector('button')).toBeNull();
+  await shown({ command: null, why: null }, { terminal: 'shell-1', conversationId: null });
+  expect(text()).toBe('');
+  await shown({ command: null, why: null }, { terminal: 'shell-1', conversationId: null }, 'shell-1');
+  expect(container.querySelector('[data-sign-in-command]')?.textContent).toBe('wrangler');
+  await shown({}, { workspaceId: 'another' });
+  expect(text()).toBe('');
+  await shown({}, { expiresAt: new Date(Date.now() - 1).toISOString() });
+  expect(text()).toBe('');
+});

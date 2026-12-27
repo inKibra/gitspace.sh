@@ -55,6 +55,7 @@ import { TurnTranscript } from './chat/TurnTranscript.js';
 import { VirtualTranscript } from './VirtualTranscript.js';
 import { TranscriptTurnTimeline } from './TranscriptTurnTimeline.js';
 import type { TranscriptHistory } from './useTranscriptHistory.js';
+import { SignInCards } from './SignInCards.js';
 import { WorkspaceTerminals, type WorkspaceTerminalsProps } from './WorkspaceTerminals.js';
 import { WorkspacePicker, type WorkspacePickerItem } from './WorkspacePicker.js';
 import { glyph } from './glyph.js';
@@ -591,6 +592,7 @@ function AgentCanvas({ workspace, mainAgent, sessionControls, controlsError, onR
               <AskBlockView key={standaloneAsk.id} item={standaloneAsk} plainPrompt />
             </div>
           : null}
+        {access ? null : <SignInCards workspaceId={workspace.id} terminal={null} />}
         {notes}
         {access
           ? <>
