@@ -33,7 +33,7 @@ import { LiveChatter } from './chatter/LiveChatter.js';
 import { useHandle, useHandleHolders } from './handle.js';
 import { useTakeFree } from './take-free.js';
 import { HandleRequestsMenu, HandleStrip } from './handle-requests.js';
-import { LiveNotesProvider, NoteBar, NotesStrip } from './notes.js';
+import { HeldBy, LiveNotesProvider, NoteBar, NotesStrip } from './notes.js';
 import type { ResourceRequest } from './ResourceNavigation.js';
 import type { WorkspaceTerminalMachine } from './WorkspaceTerminals.js';
 import type { RuntimeSessionCommand, SessionControlView } from '@gitspace/protocol-runtime/session-controls';
@@ -181,7 +181,7 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
   const session = useCloudSessionControls(snapshot, conversationId);
   const value = session.result?.control;
   const tookMessage = useContext(TookMessageContext);
-  const { take, missed } = useTakeFree(snapshot.workspaceId);
+  const { take, free } = useTakeFree(snapshot.workspaceId);
   const run: typeof session.run = async (...sent) => {
     const [{ type }] = sent, starts = type === 'prompt' || type === 'resume' || type === 'continue';
     if (starts) await take?.();
@@ -379,11 +379,10 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
   // window starts, which decides the current turn's notes.
   const commentsDocument = useMemo(() => CommentsDocumentSchema.safeParse(snapshot.documents['gitspace.comments']).data, [snapshot.documents]);
   const stagedAnswers = useMemo(() => commentsDocument?.answers ?? [], [commentsDocument]);
-  // Someone who does not hold a held workspace leaves notes in place of messages; whoever was writing a message as
-  // somebody else took it keeps what they wrote.
+  // Someone who does not hold a held workspace leaves notes in place of messages.
   const viewer = useHandle();
   const holders = useHandleHolders(identity.workspaceId);
-  const writing = viewer !== null && !missed && holders.length > 0 && !holders.includes(viewer.principalId) && scope.workspace.closedAt === null;
+  const writing = viewer !== null && holders.length > 0 && !holders.includes(viewer.principalId) && scope.workspace.closedAt === null;
   const deploymentError = deployment.state === 'failure' ? rpcErrorMessage(deployment.error, 'Read deployment status') : null;
   const relationsError = reads.relations.error !== null ? rpcErrorMessage(reads.relations.error, "Load this project's workspaces") : null;
   useToasts([
@@ -408,7 +407,7 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
     <InlineGuideContext.Provider value={inlineGuide}>
     <LiveNotesProvider projectId={inspection.project.id} workspaceId={identity.workspaceId} archived={scope.workspace.closedAt !== null} windowStart={commentsDocument?.window ?? null}>
     <CommentLayerProvider conversationId={conversationId} document={snapshot.documents['gitspace.comments']} rows={transcript.rows} generation={transcript.generation} request={sessionCommand}>
-    <ComposerStagingProvider answers={stagedAnswers} take={take}>
+    <ComposerStagingProvider answers={stagedAnswers} take={take} free={free}>
     <RequirementAcceptance.Provider value={acceptRequirement}>
     <SpeechProvider projectId={identity.projectId} workspaceId={identity.workspaceId}>
     {/* No onSend, so a closed composer, until the draft binding exists: text typed before it would be replaced by the workspace draft. A session command in flight only holds the send (sendPending); the box stays editable. */}
@@ -453,6 +452,7 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
       strip={<HandleStrip workspaceId={identity.workspaceId} workspaceName={scope.workspace.name} />}
       notes={<NotesStrip workspaceId={identity.workspaceId} />}
       noteBar={writing ? <NoteBar workspaceId={identity.workspaceId} workspaceName={scope.workspace.name} /> : undefined}
+      heldBy={<HeldBy workspaceId={identity.workspaceId} workspaceName={scope.workspace.name} />}
     />
     </SpeechProvider>
     </RequirementAcceptance.Provider>

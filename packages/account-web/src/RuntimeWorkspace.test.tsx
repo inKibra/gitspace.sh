@@ -28,7 +28,7 @@ vi.mock('./rpc-client.js', () => ({ rpcClient: { deployment: { status: 'deployme
 vi.mock('result-rpc/react', () => ({ useResultQuery: (procedure: string) => ({ state: 'success', value: procedure === 'projectAccess' ? mocks.access : procedure === 'deployment' ? mocks.deployment : undefined, refetch: mocks.refresh }) }));
 vi.mock('./InferenceContext.js', () => ({ useInference: () => null }));
 // The workspace's notes read the account directory, which these tests do not mount (notes.test.tsx covers them).
-vi.mock('./notes.js', () => ({ LiveNotesProvider: ({ children }: { children: ReactNode }) => children, NotesStrip: () => null, NoteBar: () => null }));
+vi.mock('./notes.js', () => ({ LiveNotesProvider: ({ children }: { children: ReactNode }) => children, NotesStrip: () => null, NoteBar: () => null, HeldBy: () => null }));
 vi.mock('./useCloudSessionControls.js', () => ({ useCloudSessionControls: () => ({ result: mocks.session.result, run: mocks.session.run, error: null }) }));
 vi.mock('./GitSpaceShell.js', () => ({ GitSpaceShell: (props: GitSpaceShellProps) => { mocks.shell = props; return <div>{props.workspaces[0]?.relations.dependsOn.join(',')}{props.renderEnvironmentStatus?.(inspectEnvironment, () => {})}{props.access?.card(inspectEnvironment)}</div>; }, EmptyState: () => null, StatusDot: ({ color }: { color: string }) => <span data-status-color={color} /> }));
 const stamp = '2026-10-03T00:00:00.000Z';

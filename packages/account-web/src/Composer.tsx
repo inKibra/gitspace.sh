@@ -191,7 +191,7 @@ export function Composer({ workspace, controls, providers, skills = [], running,
   const [attachments, setAttachments] = useState<File[]>([]);
   const [showHistory, setShowHistory] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  // A message leaves the box only once the workspace nobody held is the sender's.
+  // A message leaves the box only once the workspace is the sender's to drive.
   const [taking, setTaking] = useState(false);
   // Files already stored by an earlier attempt to send them, so sending again does not store them twice.
   const stored = useRef(new WeakMap<File, { url: string; hash: string }>());
@@ -307,6 +307,7 @@ export function Composer({ workspace, controls, providers, skills = [], running,
     if (rejection) { setSubmitError(rejection); return false; }
     setSubmitError(null);
     setJoined([]);
+    const captured = workspaceDraft?.capture();
     const go = (): void => {
       const outgoing = outbox.add({
         text,
@@ -320,7 +321,7 @@ export function Composer({ workspace, controls, providers, skills = [], running,
           return [{ link, host: preview?.page.site ?? 'Shared tab', browser: preview?.browser ?? null }];
         }),
         captures: captures.map((id) => ({ id, name: captureViews.get(id)?.capture.name ?? 'Capture' })),
-        draft: workspaceDraft?.capture(),
+        draft: captured,
       });
       // The workspace draft empties without a save of its own: the runtime clears the sent draft once it accepts the send.
       if (workspaceDraft && outgoing.draft) workspaceDraft.accepted(outgoing.draft);
@@ -333,7 +334,8 @@ export function Composer({ workspace, controls, providers, skills = [], running,
     if (!staging?.take) { go(); return true; }
     setTaking(true);
     void staging.take().then(go, (failure: unknown) => setSubmitError(rpcErrorMessage(failure, 'Send message'))).finally(() => setTaking(false));
-    return true;
+    // Not accepted yet: the box keeps what is in it until `go` empties it.
+    return false;
   };
   outbox.actions.current = {
     // The failed message's text, files, tabs and captures go back into the composer ahead of what was added since.
@@ -467,7 +469,7 @@ export function Composer({ workspace, controls, providers, skills = [], running,
       </li>;
     })}</ul> : null}
     {staging ? <StagedChips staging={staging} disabled={pending || sending || taking} /> : null}
-    {staging?.take ? <p data-take-free="" className="text-caption text-muted-foreground">Nobody holds this. Sending makes it yours.</p> : null}
+    {staging?.free ? <p data-take-free="" className="text-caption text-muted-foreground">Nobody holds this. Sending makes it yours.</p> : null}
     {controls && automationRuns.length ? <ul aria-label="Automation runs waiting" className="flex flex-col gap-1.5">{automationRuns.map(({ index, message: run }) => <AutomationQueueRow key={run.run ?? `followUp:${index}`} message={run} dismissing={run.run !== null && dismissing === run.run}
       onDeliver={() => runControl(controls.onPromoteQueuedMessage(index))}
       onDismiss={() => { if (run.run === null) runControl(controls.onRemoveQueuedMessage('followUp', index)); else dismissRun(run.run); }}

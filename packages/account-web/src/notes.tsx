@@ -171,17 +171,30 @@ export function NotesStrip({ workspaceId }: { workspaceId: string }) {
   </section>;
 }
 
-/** In place of the composer for someone who does not hold a held workspace: who holds it, with Ask for handle, and a
- * box for a note to them. */
+/** Who holds the workspace, with Ask for handle. */
+export function HeldBy({ workspaceId, workspaceName }: { workspaceId: string; workspaceName: string }) {
+  const notes = useContext(WorkspaceNotes);
+  const [asking, setAsking] = useState(false);
+  if (!notes) return null;
+  return <>
+    <p data-held-by="" className="pointer-events-auto flex flex-wrap items-center gap-x-1.5 px-0.5 text-caption text-muted-foreground">
+      <span><span className="font-medium text-foreground">{listed(notes.holders.map((principalId) => notes.nameOf(principalId)))}</span> {notes.holders.length > 1 ? 'hold' : 'holds'} this workspace</span>
+      <span aria-hidden>·</span>
+      <button type="button" onClick={() => setAsking(true)} className="font-medium text-foreground underline-offset-2 hover:underline">Ask for handle</button>
+    </p>
+    <AskHandleDialog open={asking} onClose={() => setAsking(false)} workspaceId={workspaceId} workspaceName={workspaceName} />
+  </>;
+}
+
+/** In place of the composer for someone who does not hold a held workspace: who holds it, and a box for a note to
+ * them. */
 export function NoteBar({ workspaceId, workspaceName }: { workspaceId: string; workspaceName: string }) {
   const notes = useContext(WorkspaceNotes);
   const toast = useStackToast();
   const shape = useShape();
   const [draft, setDraft] = useState('');
   const [pending, setPending] = useState(false);
-  const [asking, setAsking] = useState(false);
   if (!notes) return null;
-  const names = listed(notes.holders.map((principalId) => notes.nameOf(principalId)));
   const first = listed(notes.holders.map((principalId) => notes.nameOf(principalId).split(/\s+/u)[0] ?? ''));
   const add = (): void => {
     if (!draft.trim() || pending) return;
@@ -189,17 +202,12 @@ export function NoteBar({ workspaceId, workspaceName }: { workspaceId: string; w
     void notes.add(draft).then(() => setDraft(''), (failure: unknown) => toast.refused(failure, 'Leave a note')).finally(() => setPending(false));
   };
   return <div data-note-bar="" className={`${shape.container} pointer-events-auto flex flex-col gap-2 bg-surface-3 p-2.5 shadow-surface-3`}>
-    <p className="flex flex-wrap items-center gap-x-1.5 px-0.5 text-caption text-muted-foreground">
-      <span><span className="font-medium text-foreground">{names}</span> {notes.holders.length > 1 ? 'hold' : 'holds'} this workspace</span>
-      <span aria-hidden>·</span>
-      <button type="button" onClick={() => setAsking(true)} className="font-medium text-foreground underline-offset-2 hover:underline">Ask for handle</button>
-    </p>
+    <HeldBy workspaceId={workspaceId} workspaceName={workspaceName} />
     <form className="flex items-end gap-2" onSubmit={(event) => { event.preventDefault(); add(); }}>
       <textarea aria-label="New note" value={draft} rows={2} maxLength={WORKSPACE_NOTE_MAX} placeholder={`Leave a note for ${first}…`} disabled={!notes.posting}
         onChange={(event) => setDraft(event.currentTarget.value)} onKeyDown={(event) => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); add(); } }}
         className={`${NOTE_BOX} min-h-12 bg-background text-body`} />
       <Button variant="primary" size="compact" type="submit" className="shrink-0" disabled={pending || !draft.trim() || !notes.posting}>Add note</Button>
     </form>
-    <AskHandleDialog open={asking} onClose={() => setAsking(false)} workspaceId={workspaceId} workspaceName={workspaceName} />
   </div>;
 }

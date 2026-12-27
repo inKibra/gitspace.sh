@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { verticalSliceFixture } from '../App.js';
 import type { BlockState } from '../blocks/BlockActions.js';
 import { StandaloneComposer as Composer } from '../Composer.js';
-import type { GitSpaceShellProps } from '../GitSpaceShell.js';
+import type { GitSpaceShellProps, SessionControlsProps } from '../GitSpaceShell.js';
 import { ComposerStagingProvider, useComposerStaging, workspaceBlockActions, type ComposerStaging } from './staging.js';
 import { QuestionCardsContext, type QuestionCards } from '../QuestionCards.js';
 import { SessionControlSchema, type RuntimeSessionCommand } from '@gitspace/protocol-runtime/session-controls';
@@ -56,7 +56,7 @@ async function type(text: string) {
 }
 
 async function send() {
-  await act(async () => { container.querySelector<HTMLButtonElement>('button[aria-label="Send"]')!.click(); });
+  await act(async () => { container.querySelector<HTMLButtonElement>('button:is([aria-label="Send"], [aria-label="Queue message"])')!.click(); });
   for (let turn = 0; turn < 5; turn += 1) await act(async () => {});
 }
 
@@ -176,7 +176,7 @@ it('shows the workspace\'s staged answer as a chip with its question; a send wit
   expect(requested).toEqual([{ type: 'unstageAnswer', questionId: 'block-ask:m1:bucket' }]);
 });
 
-it('in a workspace nobody holds, keeps an answer here until Send made it the sender\'s; when somebody else was first, all of it stays and says who', async () => {
+it.each([false, true])('in a workspace nobody holds, keeps an answer here until Send made it the sender\'s; when somebody else was first, all of it stays and says who (its agent running: %s)', async (running) => {
   const steps: string[] = [];
   const onSend = vi.fn<NonNullable<GitSpaceShellProps['onSend']>>(async (text, _behavior, _draft, _decisions, _comments, answers) => { steps.push(`prompt ${text} ${answers?.map(({ questionId }) => questionId).join()}`); });
   const control = SessionControlSchema.parse({ sessionId: 'main', role: null, roleLabel: null, roles: [], provider: null, models: [], model: null, thinking: null, fastMode: false, planMode: false, context: null, cost: 0, todos: [], queue: { steering: [], followUp: [] }, historyAnchorId: null, history: [], goal: null, pendingAsk: null });
@@ -185,8 +185,13 @@ it('in a workspace nobody holds, keeps an answer here until Send made it the sen
     async request(command) { steps.push(command.type); return { control }; }, async answer() { throw new Error('no answer expected'); }, watch: () => null,
   };
   const take = vi.fn<() => Promise<void>>().mockRejectedValueOnce(new Error('Theo holds Saturday prices: ask for the handle')).mockImplementation(async () => { steps.push('take'); });
-  await act(() => root.render(<QuestionCardsContext.Provider value={cards}><ComposerStagingProvider take={take}>
-    <Probe /><Composer workspace={verticalSliceFixture.workspace} running={false} pending={false} onSend={onSend} />
+  const done = async () => undefined;
+  const controls: SessionControlsProps = {
+    value: control, onCycleRole: done, onSetModel: done, onSetThinking: done, onSetFast: done, onSetGoal: done, onCompact: done, onClearQueue: done, onStop: done, onNavigateTree: done,
+    onRemoveQueuedMessage: done, onPromoteQueuedMessage: done, onDismissAutomationRun: done,
+  };
+  await act(() => root.render(<QuestionCardsContext.Provider value={cards}><ComposerStagingProvider take={take} free>
+    <Probe /><Composer workspace={verticalSliceFixture.workspace} controls={controls} running={running} pending={false} onSend={onSend} />
   </ComposerStagingProvider></QuestionCardsContext.Provider>));
   expect(container.querySelector('[data-take-free]')?.textContent).toBe('Nobody holds this. Sending makes it yours.');
   await act(async () => { await staging?.stageAnswer('q-merge', [{ id: 'q-merge', selectedOptions: ['Merge'], customInput: null }]); });

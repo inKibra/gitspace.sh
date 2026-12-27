@@ -87,9 +87,11 @@ export interface ComposerStaging {
   /** The draft of the workspace's composer, which the composer keeps current while it is mounted (null with none). A
    * proposed plan's Approve plan reads it when pressed: its text is the approval's note. */
   draft: { current: ComposerDraft | null };
-  /** In a workspace nobody holds: makes it the sender's before their message goes, and rejects naming who holds it when
-   * somebody else was first; null anywhere else. */
+  /** Runs before a message leaves the composer: makes a workspace nobody holds the sender's, and rejects, naming who holds
+   * it, in one they may not drive; null when nothing stands in the way. */
   take: (() => Promise<void>) | null;
+  /** Nobody holds the workspace, and `take` makes it the sender's. */
+  free: boolean;
 }
 
 const SENT: Record<StagedChip['kind'], string> = { decision: 'Decided', answer: 'Answered', review: 'Review batch', message: 'Message', comment: 'Comment', question: 'Answer', note: 'Note' };
@@ -143,8 +145,9 @@ interface Staged { chip: StagedChip; block?: StagedBlock }
 
 const ComposerStagingContext = createContext<ComposerStaging | null>(null);
 
-/** `answers`: the workspace's staged answers (the snapshot's `gitspace.comments`). `take` as in `ComposerStaging`. */
-export function ComposerStagingProvider({ children, answers = NO_ANSWERS, take = null }: { children: ReactNode; answers?: readonly StagedAnswer[]; take?: ComposerStaging['take'] }) {
+/** `answers`: the workspace's staged answers (the snapshot's `gitspace.comments`). `take`, `free` as in
+ * `ComposerStaging`. */
+export function ComposerStagingProvider({ children, answers = NO_ANSWERS, take = null, free = false }: { children: ReactNode; answers?: readonly StagedAnswer[]; take?: ComposerStaging['take']; free?: boolean }) {
   const [staged, setStaged] = useState<readonly Staged[]>([]);
   const current = useRef(staged);
   current.current = staged;
@@ -192,9 +195,9 @@ export function ComposerStagingProvider({ children, answers = NO_ANSWERS, take =
 
   const stageAnswer = useCallback(async (questionId: string, answer: SentAnswer['answer']) => {
     if (!request) throw new Error('Answering is not available here.');
-    if (!take) await request({ type: 'stageAnswer', questionId, answer });
-    setHeld((current) => [...current.filter((item) => item.questionId !== questionId), ...take ? [{ questionId, answer, stagedAt: new Date().toISOString(), deviceId: null }] : []]);
-  }, [request, take]);
+    if (!free) await request({ type: 'stageAnswer', questionId, answer });
+    setHeld((current) => [...current.filter((item) => item.questionId !== questionId), ...free ? [{ questionId, answer, stagedAt: new Date().toISOString(), deviceId: null }] : []]);
+  }, [request, free]);
 
   const unstage = useCallback((key: string) => {
     if (remove && latestComments.current.some((comment) => comment.id === key)) { void remove(key); return; }
@@ -240,7 +243,7 @@ export function ComposerStagingProvider({ children, answers = NO_ANSWERS, take =
       ...(setIncludedText ? { edit: { text: note.text, set: (text: string) => setIncludedText(note.noteId, text) } } : {}),
     })),
   ], [staged, shown, comments, notes, setIncludedText]);
-  const value = useMemo<ComposerStaging>(() => ({ chips, stage, unstage, answers: every, stageAnswer, message, deliver, draft, take }), [chips, stage, unstage, every, stageAnswer, message, deliver, take]);
+  const value = useMemo<ComposerStaging>(() => ({ chips, stage, unstage, answers: every, stageAnswer, message, deliver, draft, take, free }), [chips, stage, unstage, every, stageAnswer, message, deliver, take, free]);
   return <ComposerStagingContext.Provider value={value}>{children}</ComposerStagingContext.Provider>;
 }
 
