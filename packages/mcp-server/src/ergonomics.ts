@@ -47,6 +47,7 @@ const OPTIONAL_DEFAULTS: Readonly<Record<string, Readonly<Record<string, unknown
   'inspector.resources.readPage': { sessionId: null, cursor: null, limit: 16 },
   'inspector.artifacts.readPage': { hash: null, cursor: null, limit: 16 },
   'inspector.artifacts.file': { hash: null },
+  'inspector.artifacts.versions': { before: null, limit: 10 },
   'terminals.read': { cursor: null },
 };
 

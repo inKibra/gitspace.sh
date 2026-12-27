@@ -151,6 +151,7 @@ const TARGETED: Readonly<Record<string, (input: unknown) => ScopedTargets | null
   'inspector.artifacts.read': spaceIdTarget,
   'inspector.artifacts.readPage': spaceIdTarget,
   'inspector.artifacts.file': spaceIdTarget,
+  'inspector.artifacts.versions': spaceIdTarget,
   'inspector.artifacts.write': spaceIdTarget,
   'inspector.artifacts.import': spaceIdTarget,
   'inspector.artifacts.uploadBegin': spaceIdTarget,

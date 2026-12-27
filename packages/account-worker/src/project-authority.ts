@@ -3406,6 +3406,19 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     return { scope, historyStartsAt: scope.updatedAt <= at ? null : scope.updatedAt };
   }
 
+  /** The generations of `workspaceId`'s drive scope among which the one that wrote a file at `writtenAt` stands, oldest
+   * first: those committed at that time or later (the first `limit`), led by the one before them. A write commits at
+   * its own time, or at the scope's last committed time when the writer's clock was behind it. */
+  artifactScopesAround(workspaceId: string, writtenAt: string, limit: number): CanonicalArtifactScope[] {
+    const rows = this.ctx.storage.sql.exec<ArtifactScopeHistoryRow & { scope_id: CanonicalArtifactScope['id'] }>(
+      `SELECT scope_id,generation,manifest_hash,committed_at FROM artifact_scope_history
+       WHERE scope_id=(SELECT scope_id FROM artifact_scopes WHERE workspace_id=?1)
+         AND generation>=COALESCE((SELECT MAX(generation) FROM artifact_scope_history
+           WHERE scope_id=(SELECT scope_id FROM artifact_scopes WHERE workspace_id=?1) AND committed_at<?2),0)
+       ORDER BY generation LIMIT ?3`, workspaceId, writtenAt, limit + 1).toArray();
+    return rows.map((row) => ({ id: row.scope_id, workspaceId, generation: row.generation, manifestHash: row.manifest_hash, updatedAt: row.committed_at }));
+  }
+
   /** Moves a scope to `generation`. `committedAt` is the writer's time just before this call: the times drive reads
    * are asked at come from the workspace side (scripts, transcript entries), whose clock this object does not share.
    * The scope's `updatedAt` and its history row take it, or the scope's last committed time when that is later, so a
