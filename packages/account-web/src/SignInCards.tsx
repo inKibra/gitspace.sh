@@ -150,22 +150,33 @@ function SignInCard({ signIn, ask, onEnd }: { signIn: SignIn; ask: Ask; onEnd(sa
   </div></section>;
 }
 
-/** The workspace's sign-ins, or `terminal`'s; `terminal` null: those of what its agents run. */
+/** The workspace's sign-ins, or `terminal`'s; `terminal` null: those of what its agents run, and what its approved scripts
+ * ask the viewer, each answered on the prompt's own page. */
 export function SignInCards({ workspaceId, terminal }: { workspaceId: string; terminal: string | null }) {
   const shape = useShape();
   // A card that is over here stays over until its row goes too; `said` null: its last word was read.
   const [ended, setEnded] = useState<readonly { id: string; said: string | null }[]>([]);
-  const waiting = (useContext(InboxSourcesContext)?.needsYou.items ?? []).flatMap(item => item.kind === 'sign-in' && item.signIn.workspaceId === workspaceId && item.signIn.terminal === terminal ? [item] : []);
-  const now = useNow(1_000, waiting.length > 0);
+  const rows = useContext(InboxSourcesContext)?.needsYou.items ?? [];
+  const waiting = rows.flatMap(item => item.kind === 'sign-in' && item.signIn.workspaceId === workspaceId && item.signIn.terminal === terminal ? [item] : []);
+  const prompts = terminal === null ? rows.flatMap(item => item.kind === 'script-prompt' && item.scriptPrompt.workspaceId === workspaceId ? [item] : []) : [];
+  const now = useNow(1_000, waiting.length + prompts.length > 0);
   const open = waiting.filter(({ signIn }) => Date.parse(signIn.expiresAt) > now && !ended.some(({ id }) => id === signIn.ask?.id));
   const over = ended.flatMap(({ id, said }) => said === null ? [] : [{ id, said }]);
-  if (open.length === 0 && over.length === 0) return null;
+  const asked = prompts.filter(({ scriptPrompt }) => Date.parse(scriptPrompt.expiresAt) > now);
+  if (open.length === 0 && over.length === 0 && asked.length === 0) return null;
   // Over a terminal its pane scrolls (`WorkspaceTerminals`), which can be lower than a card; the buttons stay in view.
   return <div className={`pointer-events-auto mb-2 flex flex-col gap-2 ${terminal === null ? 'max-h-[60dvh] overflow-y-auto' : ''}`} data-sign-ins>
     {over.map(({ id, said }) => <p key={id} role="status" className={`flex items-start gap-2 border border-border bg-card px-4 py-2.5 text-[13px] leading-relaxed text-foreground shadow-surface-1 ${shape.container}`}>
       <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{said}</span>
       <Button type="button" variant="ghost" size="icon-compact" aria-label="Close" onClick={() => setEnded(current => current.map(entry => entry.id === id ? { id, said: null } : entry))}><XClose width={14} height={14} strokeWidth={1.5} /></Button>
     </p>)}
+    {asked.map(({ id, scriptPrompt: prompt }) => <div key={id} role="group" aria-label={`${prompt.script} asks you`} className={`flex flex-wrap items-center gap-x-3 gap-y-2 border border-border bg-card px-4 py-2.5 shadow-surface-1 ${shape.container}`} data-script-prompt={prompt.prompt}>
+      <span className="flex min-w-0 flex-1 basis-56 flex-col gap-0.5">
+        <span className="text-[13px] font-medium text-foreground [overflow-wrap:anywhere]"><span className="font-mono">{prompt.script}</span> asks: {prompt.label}</span>
+        <span className="text-caption text-muted-foreground">It waits until {shortTime(new Date(prompt.expiresAt))}. Your answer goes only to the script.</span>
+      </span>
+      <Button type="button" variant="primary" size="sm" className="ml-auto max-sm:min-h-10" onClick={() => window.open(prompt.url, '_blank', 'noopener')}>Answer<LinkExternal01 width={13} height={13} strokeWidth={1.75} /></Button>
+    </div>)}
     {open.map(({ id, signIn }) => {
       const { ask } = signIn;
       return ask ? <SignInCard key={ask.id} signIn={signIn} ask={ask} onEnd={said => setEnded(current => [...current, { id: ask.id, said }])} />

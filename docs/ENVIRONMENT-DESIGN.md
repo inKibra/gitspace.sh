@@ -115,6 +115,7 @@ reports `script-prompts`, and older machines are refused with an update message.
 - The run **pauses** and a Needs-you row goes to the answerers: for a holder prompt, the workspace's holders (a bot's
   sponsor in its place); for a scope prompt, the project's members and the Owners. It opens GitSpace's prompt page
   beside the secure-input page; code and password answers take a passkey, choice and link answers a signed-in browser.
+  The same row stands over the composer of the workspace the script runs in (`SignInCards`).
 - **The answer goes straight to the process** that asked, never into the transcript or to the model, and later echoes
   are redacted. GitSpace records who answered and when, never the answer.
 - A decline, or 15 minutes without an answer, stops the process and ends the run as failed.

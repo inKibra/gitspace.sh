@@ -238,3 +238,21 @@ it('everybody else reads whom the workspace waits for; a terminal’s stands at 
   await shown({}, { expiresAt: new Date(Date.now() - 1).toISOString() });
   expect(text()).toBe('');
 });
+
+it('shows what an approved script asks the viewer in this workspace over the composer, until it expires, and answers it on its own page', async () => {
+  const prompt = (change: object): NeedsYouItem => ({ id: `row-${JSON.stringify(change)}`, kind: 'script-prompt', projectId: 'storefront', since: new Date().toISOString(), updatedAt: new Date().toISOString(), count: 1, scriptPrompt: {
+    runId: 'run', step: 0, script: 'aws-login', n: 1, prompt: 'AWS_CODE', label: 'The code from your phone', kind: 'code', workspaceId: 'menu', workspace: 'Menu', url: 'https://riverbend.example/secure-input/made-up/prompt', expiresAt: new Date(Date.now() + 600_000).toISOString(), ...change,
+  } });
+  const render = async (terminal: string | null) => {
+    const sources: InboxSources = { rows: [], directory: null, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: 'maya', managesStorage: false, needsYou: { items: [prompt({}), prompt({ workspaceId: 'ovens' }), prompt({ expiresAt: new Date(Date.now() - 1_000).toISOString() })], notices: [], settings: [], unread: [] }, sponsors: new Map() };
+    await act(async () => root.render(<InboxSourcesContext.Provider value={sources}><SignInCards workspaceId="menu" terminal={terminal} /></InboxSourcesContext.Provider>));
+  };
+  await render('main');
+  expect(text()).toBe('');
+  await render(null);
+  expect(container.querySelectorAll('[data-script-prompt]')).toHaveLength(1);
+  expect(text()).toContain('aws-login asks: The code from your phone');
+  const opened = vi.spyOn(window, 'open').mockReturnValue(null);
+  await click('Answer');
+  expect(opened.mock.calls).toEqual([['https://riverbend.example/secure-input/made-up/prompt', '_blank', 'noopener']]);
+});
