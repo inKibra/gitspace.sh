@@ -161,7 +161,8 @@ async function descends(repository: GitRepository, ancestor: string, commit: str
 
 const COMMIT = /^[0-9a-f]{40}$/u;
 const MAX_BLOB_BYTES = 32_000_000;
-
+/** Commits sent at most to link a branch again whose history the remote lost. */
+const RELINKED_COMMITS_MAX = 1_000;
 
 /** A repository's own shallow boundaries, each once: commits whose parents it does not hold. A workspace can write the
  * file that names them, so a line that is no commit, which git would repeat in its answer, is left out. */
@@ -481,10 +482,10 @@ export class ArtifactsGitRemote {
 
   /** `remoteHead` is a HEAD the remote already holds (the last accepted one), or null when unknown. A HEAD that shares
    * history with it, a rebased or amended one included, is a plain push: git sends only what the remote lacks and
-   * history stays linked, so the cloud finds where the branch left its base. Any other HEAD, or new commits carrying a
-   * file Artifacts cannot store, is pushed from HEAD only (a shallow boundary), and so is one not descending from
-   * `remoteHead` whose plain push is refused: a remote that holds `remoteHead` without its history lacks what git
-   * counts as sent. `watch` follows the publication. */
+   * history stays linked, so the cloud finds where the branch left its base. A remote that holds `remoteHead` without
+   * its history lacks what git counts as sent and refuses that: up to `RELINKED_COMMITS_MAX` commits are then sent with
+   * `remoteHead` as the boundary, which links the branch again. Any other HEAD, or new commits carrying a file Artifacts
+   * cannot store, is pushed from HEAD only (a shallow boundary). `watch` follows the publication. */
   async publishCheckpoint(input: Publication & { checkpointRef: string; headCommit: string | null; remoteHead: string | null }): Promise<void> {
     const { watch = {}, binding, checkpointRef, headCommit, remoteHead } = input;
     checkCheckpointRef(checkpointRef);
@@ -501,15 +502,25 @@ export class ArtifactsGitRemote {
     if (headCommit === null || remoteHead === null) return push(headCommit);
     // Fails where the two share no commit, and where `remoteHead` isn't here.
     const met = await git(input, ['merge-base', remoteHead, headCommit], {}, { signal: watch.signal }).catch((error: unknown) => { if (error instanceof ArtifactsGitError) return null; throw error; });
-    // Only the new commits are listed; git's size filter reports oversized files with a `~` prefix.
-    if (met === null || (await git(input, ['rev-list', '--objects', '--no-object-names', `--filter=blob:limit=${MAX_BLOB_BYTES + 1}`, '--filter-print-omitted', headCommit, '--not', remoteHead], {}, { signal: watch.signal })).split('\n').some(line => line.startsWith('~'))) return push(headCommit);
-    const rewritten = met !== remoteHead;
+    /** What a remote that holds `held` lacks of HEAD, as `rev-list` prints it. */
+    const lacking = (args: string[], held: readonly string[], told?: GitSettings) => git(input, ['rev-list', ...args, '--ignore-missing', '--stdin'], told, { signal: watch.signal, input: [headCommit, ...held.map(oid => `^${oid}`)].map(line => `${line}\n`).join('') });
+    // git's size filter reports files Artifacts cannot store with a `~` prefix.
+    const oversized = async (held: readonly string[], told?: GitSettings) => (await lacking(['--objects', '--no-object-names', `--filter=blob:limit=${MAX_BLOB_BYTES + 1}`, '--filter-print-omitted'], held, told)).split('\n').some(line => line.startsWith('~'));
+    if (met === null || await oversized([remoteHead])) return push(headCommit);
     // A boundary at a commit the remote holds would make it record that commit as having no parents.
-    try { await push(null, rewritten); }
-    catch (error) {
-      if (!rewritten || !(error instanceof ArtifactsGitError) || watch.signal?.aborted) throw error;
-      await push(headCommit);
-    }
+    if (met === remoteHead) return push(null);
+    // Only missing history leads on: after a dropped connection or a lapsed lease the whole push is tried again later.
+    const lacksHistory = (error: unknown): boolean => error instanceof ArtifactsGitError && (artifactsPushRefusal(error.message) === 'pack' || /Could not read [0-9a-f]{40}/u.test(error.message));
+    try { return await push(null, true); }
+    catch (error) { if (!lacksHistory(error)) throw error; }
+    // The remote holds `remoteHead` alone. What no other ref of it brings either is sent once, unless that is a whole
+    // history, or holds a file Artifacts cannot store.
+    const held = [...new Set([remoteHead, ...(await this.remoteRefs(binding, undefined, watch)).values()])];
+    const small = await withShallowCommits([remoteHead, ...await repositoryBoundaries(input)], async ({ told }) =>
+      Number(await lacking(['--count', `--max-count=${RELINKED_COMMITS_MAX + 1}`], held, told)) <= RELINKED_COMMITS_MAX && !await oversized(held, told));
+    try { if (small) return await push(remoteHead, true); }
+    catch (error) { if (!lacksHistory(error)) throw error; }
+    await push(headCommit, true);
   }
 
   /** The checkout's own shallow boundaries that a push of `commit` from `boundary` keeps: the parents of those are not

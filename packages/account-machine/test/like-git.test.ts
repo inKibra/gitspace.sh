@@ -39,7 +39,8 @@ function readPush(body: Uint8Array): Push {
   return said;
 }
 
-let root: string, server: Bun.Server<undefined>, pushes: Push[] = [];
+/** `busy`: how many of the next pushes the server can't take just now. */
+let root: string, server: Bun.Server<undefined>, pushes: Push[] = [], busy = 0;
 const folders: string[] = [];
 const ADDRESS = 'https://artifacts.invalid/repository';
 beforeAll(async () => {
@@ -50,6 +51,7 @@ beforeAll(async () => {
     // Git asks once with an empty request before it sends much.
     if (said.updates.length) {
       pushes.push(said);
+      if (busy > 0) { busy--; return new Response('busy', { status: 503 }); }
       if (new Set(said.shallow).size !== said.shallow.length) return new Response('', { headers: { 'content-type': 'application/x-git-receive-pack-result' } });
     }
     return gitBackend(root, new Request(request.url, { method: 'POST', headers: request.headers, body }));
@@ -288,21 +290,64 @@ describe('a rewritten branch and the base it left', () => {
     expect(names(there.path, base)).toEqual(['opening hours', 'prices.txt', 'menu.txt']);
   }, 120_000);
 
-  it('are sent as the new head alone to a cloud that holds the old one without its history, and go on from there', async () => {
-    const { checkout, there, before } = await branched();
+  it('are linked again in a cloud that holds the old commit without its history', async () => {
+    const { checkout, there, before, moved } = await branched();
     await publish(checkout, before, null);
     git(checkout, 'rebase', '--quiet', 'main');
     const rebased = git(checkout, 'rev-parse', 'HEAD');
     pushes = [];
     await publish(checkout, rebased, before);
-    // Git leaves out what the old head's history holds, which this cloud lacks, also when it sends whole objects. The
-    // third push names where the history ends, and none sends the history of the base, which can be a large project's.
-    expect(pushes.map(({ shallow }) => shallow)).toEqual([[], [], [rebased]]);
-    expect(git(there.path, 'rev-parse', CHECKPOINT)).toBe(rebased);
+    // Git leaves out what the old commit's history holds, which this cloud lacks, also when it sends whole objects. The
+    // third push says that this history ends there, and brings the rest.
+    expect(pushes.map(({ shallow }) => shallow)).toEqual([[], [], [before]]);
+    expect(git(there.path, 'merge-base', CHECKPOINT, moved)).toBe(moved);
+    expect(names(there.path, before)).toEqual(['hours.txt', 'prices.txt', 'menu.txt', 'menu.txt', 'menu.txt']);
     const next = await commit(checkout, 'costs.txt', 'flour 1');
+    pushes = [];
     await publish(checkout, next, rebased);
-    expect(names(there.path, rebased)).toEqual(['costs.txt']);
+    expect(pushes).toMatchObject([{ shallow: [], objects: 3 }]);
     expect(tried(there.path, ['fsck', '--connectivity-only', '--no-dangling'])).toMatchObject({ code: 0 });
+  }, 120_000);
+
+  it.each([
+    ['more than a thousand commits', async (checkout: string) => {
+      const commits = Array.from({ length: 1_002 }, (_, index) => `commit refs/heads/long\ncommitter Maya <maya@crumbco.example> ${index + 1} +0000\ndata 3\nday\n${index ? '' : 'from refs/heads/prices^0\n'}\n`);
+      expect(tried(checkout, ['fast-import', '--quiet'], {}, commits.join(''))).toMatchObject({ code: 0 });
+      git(checkout, 'reset', '--quiet', '--hard', 'long');
+    }],
+    ['a file the cloud cannot store', async (checkout: string) => {
+      await commit(checkout, 'oven.mov', randomBytes(33_000_000));
+      await rm(join(checkout, 'oven.mov'));
+      await commit(checkout, 'menu.txt', 'without the film');
+    }],
+  ])('are not linked again where that takes %s: the new head goes alone, and later commits go on from it', async (_what, make) => {
+    const { checkout, there } = await branched();
+    await make(checkout);
+    const before = await commit(checkout, 'hours.txt', '9 to 6');
+    await publish(checkout, before, null);
+    git(checkout, 'commit', '--quiet', '--amend', '-m', 'opening hours');
+    const amended = git(checkout, 'rev-parse', 'HEAD');
+    pushes = [];
+    await publish(checkout, amended, before);
+    expect(pushes.map(({ shallow }) => shallow)).toEqual([[], [], [amended]]);
+    await publish(checkout, await commit(checkout, 'costs.txt', 'flour 1'), amended);
+    expect(names(there.path, amended)).toEqual(['costs.txt']);
+    expect(tried(there.path, ['fsck', '--connectivity-only', '--no-dangling'])).toMatchObject({ code: 0 });
+  }, 120_000);
+
+  it('are not given up when the cloud can’t answer for a moment', async () => {
+    const { checkout, there, base, before, moved } = await branched();
+    await publish(checkout, base, null);
+    await publish(checkout, before, base);
+    git(checkout, 'rebase', '--quiet', 'main');
+    const rebased = git(checkout, 'rev-parse', 'HEAD');
+    pushes = [];
+    busy = 1;
+    await expect(publish(checkout, rebased, before)).rejects.toThrow('503');
+    expect(pushes).toHaveLength(1);
+    expect(git(there.path, 'rev-parse', CHECKPOINT)).toBe(before);
+    await publish(checkout, rebased, before);
+    expect(git(there.path, 'merge-base', CHECKPOINT, moved)).toBe(moved);
   }, 120_000);
 });
 
