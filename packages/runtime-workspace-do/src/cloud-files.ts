@@ -102,8 +102,9 @@ export function textPage(text: string, offset?: number, limit?: number): string 
   return lines.length > end ? `${page}\n\n[${lines.length - end} more lines; read again with offset ${end + 1}]` : page;
 }
 export class CloudPublicationUncertain extends TaggedError('CloudPublicationUncertain')<{ attemptId: string; message: string }> {}
-/** The provider proved the machine publication never reached the checkpoint ref. */
-export class MachinePublicationRejected extends TaggedError('MachinePublicationRejected')<{ attemptId: string; message: string }> {}
+/** The provider proved the machine publication never reached the checkpoint ref; `unarrived`, not even the machine's
+ * snapshot is there. */
+export class MachinePublicationRejected extends TaggedError('MachinePublicationRejected')<{ attemptId: string; message: string; unarrived?: true }> {}
 
 /** Read canonical checkpoint without constructing a runtime or waking inference. */
 export async function readCurrentCheckpoint(storage: DurableObjectStorage): Promise<Checkpoint | null> {
@@ -510,6 +511,14 @@ export class CloudFileStore {
           }
         }
       }
+      if (error instanceof MachinePublicationRejected && error.unarrived) {
+        // Nothing was sent of a publication that never planned a version: it is forgotten, and the machine told so. One
+        // that did may have landed before its commits went missing, so its row stays and says what it planned.
+        this.storage.sql.exec("DELETE FROM runtime_machine_publications WHERE id=? AND pending IS NOT NULL AND json_extract(pending,'$.planned') IS NULL", id);
+        const forgotten = this.storage.sql.exec<{ rows: number }>('SELECT changes() AS rows').one().rows > 0;
+        await this.storage.sync();
+        if (forgotten) throw error;
+      }
       throw error instanceof CloudPublicationUncertain ? error : new CloudPublicationUncertain({ attemptId: `machine:${id}`, message: error instanceof Error ? error.message : String(error) });
     }
   }
@@ -552,8 +561,10 @@ export class CloudFileStore {
     const merged = this.published(await this.code.mergeSnapshot({ repository: artifactsRepositoryOf(this.repositories(), this.workspaceId, repo.repoId), workspaceId: this.workspaceId, previous: current ?? checkpoint, base: base ?? checkpoint, machine: checkpoint, forcePublication: current === null, planned: next => this.notePlanned('runtime_machine_publications', id, next), ...save }), pending.planned);
     // The step is named in the message: the provider's own errors ("An internal error occurred.") do not say which call failed.
     if (merged.isErr()) {
+      const attemptId = `machine:${id}`;
+      if (merged.error.unarrived) throw new MachinePublicationRejected({ attemptId, message: merged.error.message, unarrived: true });
       const message = `${merged.error.operation}: ${merged.error.message}`;
-      throw merged.error.certainty === 'not-published' ? new MachinePublicationRejected({ attemptId: `machine:${id}`, message }) : new CloudPublicationUncertain({ attemptId: `machine:${id}`, message });
+      throw merged.error.certainty === 'not-published' ? new MachinePublicationRejected({ attemptId, message }) : new CloudPublicationUncertain({ attemptId, message });
     }
     const accepted = merged.value;
     this.storage.transactionSync(() => {

@@ -259,7 +259,7 @@ export class ArtifactsCodeStore {
           // made of a snapshot whose commits did not arrive.
           const { indexCommit, trackedWorktreeCommit, worktreeCommit, headCommit } = input.machine;
           const arrived = Promise.all([...new Set([indexCommit, trackedWorktreeCommit, worktreeCommit, ...(headCommit === null ? [] : [headCommit])])].map(async commit => {
-            if (!await paced.readCommit(commit)) throw new Error('Checkpoint commit was not published');
+            if (!await paced.readCommit(commit)) throw new ArtifactsSnapshotError({ operation: 'findSnapshot', certainty: 'not-published', unarrived: true, message: 'The files did not reach the cloud: Artifacts does not hold the commits of this snapshot' });
           }));
           // What the version is written after. Kept from when it was written or read, unless this workspace never did.
           const before = Promise.all([input.previous.worktreeCommit, input.previous.trackedWorktreeCommit].map(async commit => {
@@ -272,7 +272,7 @@ export class ArtifactsCodeStore {
           ]);
           return planned;
         },
-        catch: error => new ArtifactsSnapshotError({ operation: 'planSnapshotMerge', certainty: 'not-published', message: String(error) }),
+        catch: error => error instanceof ArtifactsSnapshotError ? error : new ArtifactsSnapshotError({ operation: 'planSnapshotMerge', certainty: 'not-published', message: String(error) }),
       });
       if (plan.isErr()) return plan;
       input.mark?.('plan');

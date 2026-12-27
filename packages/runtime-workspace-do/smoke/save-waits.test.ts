@@ -166,7 +166,7 @@ test('nothing is written of a snapshot any of whose commits did not arrive', asy
     const artifacts = new Artifacts(), commit = artifacts.machine[missing];
     artifacts.commits.delete(commit ?? '');
     const saved = await artifacts.save();
-    expect(saved.isErr() && { certainty: saved.error.certainty, message: saved.error.message }).toEqual({ certainty: 'not-published', message: 'Error: Checkpoint commit was not published' });
+    expect(saved.isErr() && saved.error).toMatchObject({ certainty: 'not-published', unarrived: true });
     expect(artifacts.waits.flat().filter(call => call.startsWith('write'))).toEqual([]);
     expect(artifacts.refs.get(CHECKPOINT)).toBe(artifacts.cloud.worktreeCommit);
   }

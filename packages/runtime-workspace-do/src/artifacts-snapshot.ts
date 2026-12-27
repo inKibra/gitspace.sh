@@ -61,7 +61,8 @@ export class SnapshotObjects {
   }
 }
 export interface ArtifactsFetch { (input: string, init?: RequestInit): Promise<Response> }
-export class ArtifactsSnapshotError extends TaggedError('ArtifactsSnapshotError')<{ operation: string; message: string; certainty: 'not-published' | 'unknown' }> {}
+/** `unarrived`: Artifacts answered that it does not hold the commits of the machine's snapshot. */
+export class ArtifactsSnapshotError extends TaggedError('ArtifactsSnapshotError')<{ operation: string; message: string; certainty: 'not-published' | 'unknown'; unarrived?: true }> {}
 /** Credentials for Git over HTTPS: Artifacts takes a bearer token; GitHub takes an installation token as Basic
  * `x-access-token:<token>`. Null reads a public remote. */
 export type GitHttpAuth = { kind: 'bearer'; token: string } | { kind: 'basic'; username: string; password: string };
