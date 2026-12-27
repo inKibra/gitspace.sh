@@ -2,11 +2,11 @@ import { AssistantEntry, type ConversationId, type Cursor, type EntryRecord, typ
 import type { JsonValue } from '@earendil-works/chord/json';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { z } from 'zod';
-import { RuntimeApprovalAnswerSchema, RuntimeLifecycleApprovalAnswerSchema, RuntimeSecureInputAnswerSchema, RuntimeTakeoverQuestionSchema, TAKEOVER_ANSWERS, askAnswerParts, questionState, scriptQuestionId, type RuntimeQuestionClosed, type RuntimeScriptApprovalQuestion, type RuntimeTurnStarter } from '@gitspace/protocol-runtime';
-import type { SentAnswer } from '@gitspace/protocol-runtime/comments';
+import { RuntimeApprovalAnswerSchema, RuntimeLifecycleApprovalAnswerSchema, RuntimeSecureInputAnswerSchema, RuntimeTakeoverQuestionSchema, TAKEOVER_ANSWERS, askAnswerParts, questionClosedAs, questionState, scriptQuestionId, type QuestionClosedAs, type RuntimeScriptApprovalQuestion, type RuntimeTurnStarter } from '@gitspace/protocol-runtime';
+import { STAGED_ANSWERS_MAX, type SentAnswer } from '@gitspace/protocol-runtime/comments';
 import { PendingAskAnswerSchema } from '@gitspace/protocol-runtime/session-controls';
 import { askAnswererName, openerAt, piMessageRowId, type AskAnswerer } from '@gitspace/blocks';
-import { blockAskQuestionId, requiredBlockAsks } from '@gitspace/protocol/gitspace-ui';
+import { blockAskElement, blockAskQuestionId, requiredBlockAsks } from '@gitspace/protocol/gitspace-ui';
 import { BlockAsksDoc, McpElicitationsDoc, QuestionsDoc, StagedCommentsDoc, WorkspaceDoc, type Question } from './documents.js';
 import { turnOpeners } from './transcript-rows.js';
 import { answerPlan, withdrawPlan, type PlanDecision } from './plan.js';
@@ -17,8 +17,9 @@ import type { ConversationEvent } from './conversation-lifecycle.js';
  * question (`postQuestion`) and ends the agent's turn (`questionPosted`); no call waits on a person, so no restart of the
  * workspace object can cut a waiting call off. The question closes when it is answered or dismissed (`settleQuestion`,
  * which also gives the event the asking conversation hears as its next input), when the person writes to its
- * conversation instead (`closeRepliedQuestions`), or when a person stops or resets its conversation
- * (`closeConversationQuestions`). Only an open question waits on a person and takes an answer.
+ * conversation instead (`closeRepliedQuestions`), when a person stops or resets its conversation
+ * (`closeConversationQuestions`), or when its own agent replaces or withdraws its card (`closeOwnCard`). Only an open
+ * question waits on a person and takes an answer.
  */
 
 /** How an open question closes: answered (by a person, or by the project agent for one), or dismissed by the person.
@@ -27,18 +28,27 @@ export type QuestionClosure = { answer: JsonValue; answeredBy?: AskAnswerer; tex
 
 /** Characters of a question's prompt the event about its answer repeats. */
 const PROMPT_SHOWN = 600;
-const CLOSED_BECAUSE: Record<RuntimeQuestionClosed['reason'], string> = {
+const CLOSED_BECAUSE: Record<QuestionClosedAs, string> = {
   dismissed: 'the person dismissed it',
   stopped: 'a person stopped or reset the conversation that asked it',
   expired: 'the call that asked it ended before it was answered',
   replied: 'the person wrote in the chat instead of answering it',
+  replaced: 'its agent replaced it with a newer question',
+  withdrawn: 'its agent withdrew it',
 };
 /** The takeover fields kept; older cards also stored when their call stopped waiting. */
 const TakeoverQuestionFields = z.object(RuntimeTakeoverQuestionSchema.shape);
 
-/** Why `question`, which is not open, takes no answer. */
-export function questionRefusal(question: Pick<Question, 'id' | 'answeredBy' | 'closed'>): string {
-  if (question.closed) return `Question ${question.id} is closed (${CLOSED_BECAUSE[question.closed.reason]}), so it can no longer be answered.`;
+/** Why `question`, one of `questions` that is not open, takes no answer. One the agent replaced names the question that
+ * is open in its place, for the person to answer that one. */
+export function questionRefusal(question: Question, questions: readonly Question[]): string {
+  if (question.closed?.replacedBy !== undefined) {
+    let newer = questions.find(item => item.id === question.closed?.replacedBy);
+    while (newer?.closed?.replacedBy !== undefined) { const { replacedBy } = newer.closed; newer = questions.find(item => item.id === replacedBy); }
+    const now = newer && questionState(newer) === 'open' ? ` Open in its place is question ${newer.id}: “${shownPrompt(newer.prompt)}”${newer.choices.length > 0 ? ` Its choices: ${newer.choices.join(', ')}.` : ''}` : '';
+    return `Question ${question.id} was replaced by a newer question, so this answer was not applied.${now}`;
+  }
+  if (question.closed) return `Question ${question.id} is closed (${CLOSED_BECAUSE[questionClosedAs(question.closed)]}), so it can no longer be answered.`;
   return `Question ${question.id} is already answered${question.answeredBy ? ` (by ${askAnswererName(question.answeredBy)})` : ''}; it takes no other answer.`;
 }
 
@@ -109,16 +119,51 @@ export async function blockAskPosts(storage: Storage, entries: readonly EntryRec
 /**
  * Posts `posts` in `tx` and moves `BlockAsksDoc.through` to entry `newest`. Posting again finds a question
  * (`postQuestion`). The posts and the check whether the person wrote after each reply share the commit: a reply the
- * person already wrote after (`BlockAsksDoc.replied`) posts its question closed as replied, never open.
+ * person already wrote after (`BlockAsksDoc.replied`) posts its question closed as replied, never open. A new card takes
+ * the place of its conversation's open one with the same element id (`closeOwnCard`).
  */
 export async function postBlockAsks(tx: Tx, posts: readonly BlockAskPost[], newest: number): Promise<void> {
   const doc = await tx.doc(BlockAsksDoc);
   const at = new Date().toISOString();
   for (const { entryId, question } of posts) {
     const replied = doc.replied?.[question.conversationId];
-    await postQuestion(tx, replied !== undefined && entryId <= replied ? { ...question, closed: { reason: 'replied', at } } : question);
+    const late = replied !== undefined && entryId <= replied;
+    const known = (await tx.doc(QuestionsDoc)).items.some(item => item.id === question.id);
+    await postQuestion(tx, late ? { ...question, closed: { reason: 'replied', at } } : question);
+    const element = blockAskElement(question.id);
+    if (!known && !late && element !== null) await closeOwnCard(tx, question.conversationId, element, { replacedBy: question.id });
   }
   doc.through = Math.max(doc.through ?? 0, newest);
+}
+
+/** Closes the open question cards with element id `element` that conversation `conversationId` posted, because its agent
+ * asked again (`replacedBy`, the newer question) or took it back (`withdrawn`). Nobody answered, so the conversation
+ * hears no event and no turn starts. An answer staged for one leaves the next message and is kept as taken out of it.
+ * Returns whether one was open. */
+async function closeOwnCard(tx: Tx, conversationId: string, element: string, how: { replacedBy: string } | { withdrawn: true }): Promise<boolean> {
+  const at = new Date().toISOString();
+  const closed = (await tx.doc(QuestionsDoc)).items.filter(item => item.conversationId === conversationId && questionState(item) === 'open' && blockAskElement(item.id) === element && !('replacedBy' in how && item.id === how.replacedBy));
+  for (const question of closed) question.closed = { reason: 'expired', at, ...how };
+  if (closed.length === 0) return false;
+  const staged = await tx.doc(StagedCommentsDoc);
+  const taken = (staged.answers ?? []).flatMap(({ questionId, answer }) => {
+    const question = closed.find(item => item.id === questionId);
+    return question ? [{ questionId, answer, prompt: question.prompt, why: 'withdrawn' in how ? 'withdrawn' as const : 'replaced' as const }] : [];
+  });
+  if (taken.length > 0) staged.taken = [...staged.taken ?? [], ...taken].slice(-STAGED_ANSWERS_MAX);
+  await dropStagedAnswers(tx, closed.map(item => item.id));
+  return true;
+}
+
+/** The agent of conversation `conversationId` takes back its question card `element` (`blocks` withdraw); a repeated call
+ * finds it withdrawn. One that is not open in this conversation is refused with how it ended. */
+export async function withdrawCard(tx: Tx, conversationId: string, element: string): Promise<string> {
+  const done = `Withdrew question card ${element}: nobody is asked about it any more, and no answer to it reaches you.`;
+  if (await closeOwnCard(tx, conversationId, element, { withdrawn: true })) return done;
+  const { items } = await tx.doc(QuestionsDoc);
+  const last = items.findLast(item => item.conversationId === conversationId && blockAskElement(item.id) === element);
+  if (last?.closed?.withdrawn) return done;
+  throw new Error(last ? questionRefusal(last, items) : `This conversation posted no question card ${element}`);
 }
 
 function shownPrompt(prompt: string): string {
@@ -240,11 +285,15 @@ export async function closeConversationQuestions(tx: Tx, conversations: Readonly
  * is admitted in `tx`.
  */
 export async function closeRepliedQuestions(tx: Tx, conversationId: ConversationId, answered: readonly string[] = [], message?: string): Promise<void> {
+  // An answer to a question that is over refuses the message as the questions stand, before this closes any of them.
+  const { items } = await tx.doc(QuestionsDoc);
+  const over = items.find(question => answered.includes(question.id) && questionState(question) !== 'open');
+  if (over) throw new Error(questionRefusal(over, items));
   const latest = await tx.latestEntryId(conversationId);
   const asks = await tx.doc(BlockAsksDoc);
   const at = new Date().toISOString();
   const closed: string[] = [];
-  for (const question of (await tx.doc(QuestionsDoc)).items) {
+  for (const question of items) {
     // A take-over card whose tab the person holds ends by their handback; an approved script's version is decided on
     // its approval card, whatever is said in the chat.
     if (question.conversationId !== String(conversationId) || answered.includes(question.id) || questionState(question) !== 'open' || question.takeover?.holder === 'you' || question.kind === 'script-approval') continue;
@@ -255,6 +304,11 @@ export async function closeRepliedQuestions(tx: Tx, conversationId: Conversation
   if (latest !== undefined) asks.replied = { ...asks.replied, [String(conversationId)]: Number(latest) };
   await dropStagedAnswers(tx, closed);
   await dropMcpElicitations(tx, closed);
+  // The person's message goes, and with it the notes on answers that left it.
+  if (message !== undefined) {
+    const staged = await tx.doc(StagedCommentsDoc);
+    if (staged.taken?.length) staged.taken = [];
+  }
 }
 
 /** Records that version `script.n` of approved script `script.scriptId`, which conversation `conversationId`
@@ -326,11 +380,11 @@ export async function answerFromMessage(tx: Tx, conversationId: ConversationId, 
   const decisions: PlanDecision[] = [];
   let approved = false;
   for (const { questionId, answer: given } of sent) {
-    if (!staged.answers?.some(item => item.questionId === questionId)) throw new Error('An answer in this message is no longer staged');
     const question = questions.find(item => item.id === questionId);
     if (!question) throw new Error(`Question ${questionId} is not one this workspace's agents asked`);
     if (question.conversationId !== String(conversationId)) throw new Error(`Question ${questionId} belongs to another conversation`);
-    if (questionState(question) !== 'open') throw new Error(questionRefusal(question));
+    if (questionState(question) !== 'open') throw new Error(questionRefusal(question, questions));
+    if (!staged.answers?.some(item => item.questionId === questionId)) throw new Error('An answer in this message is no longer staged');
     const answer = messageAnswer(question, given, canApprove);
     question.answer = answer;
     question.answeredAt = at;

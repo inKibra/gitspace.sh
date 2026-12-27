@@ -472,9 +472,10 @@ export function createConversationLifecycle(options: ConversationLifecycleOption
         if (!asked) throw new Error(`Question ${questionId} is not one this workspace's agents asked`);
         const conversation = await resolve(asked.conversationId);
         const value = await conversation.commit(async tx => {
-          const question = (await tx.doc(QuestionsDoc)).items.find(item => item.id === questionId);
+          const questions = (await tx.doc(QuestionsDoc)).items;
+          const question = questions.find(item => item.id === questionId);
           if (!question) throw new Error(`Question ${questionId} is not one this workspace's agents asked`);
-          if (questionState(question) !== 'open') throw new Error(questionRefusal(question));
+          if (questionState(question) !== 'open') throw new Error(questionRefusal(question, questions));
           const settled = await settle(question, tx, conversation.id);
           // An MCP server's question is answered to the call that asked: that call's result, not the answer, is what the
           // conversation hears next (`mcp-elicitation.ts`).

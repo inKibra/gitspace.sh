@@ -3,7 +3,7 @@ import { defineDoc, type CheckpointInfo } from '@earendil-works/pi-durable';
 import type { JsonValue } from '@earendil-works/chord/json';
 import type { RuntimeAttachment, RuntimeTurnStarter } from '@gitspace/protocol-runtime';
 import type { AskAnswerer } from '@gitspace/blocks';
-import type { CommentAnchor, StagedAnswer, StagedComment } from '@gitspace/protocol-runtime/comments';
+import type { CommentAnchor, StagedAnswer, StagedComment, TakenAnswer } from '@gitspace/protocol-runtime/comments';
 /** A document stores a complete base after 32 deltas, so a load replays at most 32 changes; with no base, a load
  * replays every change the document ever had. Older revisions stay stored either way. */
 export function boundedReplay(_value: unknown, _ops: unknown, info: CheckpointInfo): boolean {
@@ -58,8 +58,9 @@ export const McpElicitationsDoc = defineDoc<{ asked: Record<string, McpAsked>; c
  * block ask in a reply up to that entry was replied to before its question was posted, so it is posted closed. */
 export const BlockAsksDoc = defineDoc<{ through: number | null; replied?: Record<string, number> }>({ kind: 'gitspace.block-asks', version: 1, scope: 'session', initial: () => ({ through: null }), checkpointWhen: boundedReplay });
 /** What people staged for their next message, oldest first (comments.ts): comments, and answers to open questions (one
- * per question). Documents from before staged answers have no `answers`. */
-export const StagedCommentsDoc = defineDoc<{ items: StagedComment[]; answers?: StagedAnswer[] }>({ kind: 'gitspace.staged-comments', version: 1, scope: 'session', initial: () => ({ items: [], answers: [] }), checkpointWhen: boundedReplay });
+ * per question); `taken`: answers that left it because the agent replaced or withdrew their question. Documents from
+ * before staged answers have no `answers`, from before cards could be replaced no `taken`. */
+export const StagedCommentsDoc = defineDoc<{ items: StagedComment[]; answers?: StagedAnswer[]; taken?: TakenAnswer[] }>({ kind: 'gitspace.staged-comments', version: 1, scope: 'session', initial: () => ({ items: [], answers: [] }), checkpointWhen: boundedReplay });
 /**
  * The comment lookup, derived from the transcript and written only by `followStoredEntries` (and cleared by
  * `rebuildCommentLookup`): each sent comment's anchor and the person's message row carrying it, and each agent message

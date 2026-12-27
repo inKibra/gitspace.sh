@@ -619,7 +619,7 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
     // moves) and where the main conversation's comment window starts.
     const [staged, lookup, commentTurns] = await Promise.all([harness.snapshot(StagedCommentsDoc, BACKGROUND_CONTEXT), harness.snapshot(CommentLookupDoc, BACKGROUND_CONTEXT), commentWindow(harness, storage, runtime.root.id)]);
     lookupRevision = lookup?.revision ?? 0;
-    const comments: CommentsDocument = { staged: staged?.items ?? [], answers: staged?.answers ?? [], lookupRevision, window: commentTurns[0] ?? null };
+    const comments: CommentsDocument = { staged: staged?.items ?? [], answers: staged?.answers ?? [], taken: staged?.taken ?? [], lookupRevision, window: commentTurns[0] ?? null };
     const next = RuntimeSnapshotSchema.parse({ version: 1, ...options.identity, cursor: snapshot.cursor + 1, conversations, tasks, attachments: attachments.list(), questions: questions?.items ?? [], documents: { 'gitspace.workspace': workspace ?? null, 'gitspace.agents': subagents, 'gitspace.code': committedCode ?? null, 'gitspace.status': status, 'gitspace.draft': drafts.snapshot(), 'gitspace.comments': comments, 'gitspace.browsers': options.browsers ? await options.browsers() : null } });
     // The cursor always advances, so the projection's changes are its difference from `snapshot` at the next cursor.
     const changes = diffRevisions({ ...snapshot, cursor: next.cursor }, next);
@@ -898,14 +898,15 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
     },
     async projectAnswer(input) {
       const answer = input.answers.map(item => ({ id: item.id, selectedOptions: [...item.selectedOptions], customInput: item.customInput }));
-      const current = (await harness.snapshot(QuestionsDoc, BACKGROUND_CONTEXT))?.items.find(item => item.id === input.questionId);
+      const questions = (await harness.snapshot(QuestionsDoc, BACKGROUND_CONTEXT))?.items ?? [];
+      const current = questions.find(item => item.id === input.questionId);
       if (!current) throw new Error(`Question ${input.questionId} is not one this workspace's agents asked`);
       if (questionState(current) !== 'open') {
         // A delivery retried after the first one landed finds its own answer.
         const by = input.by.by === 'stack-head' ? input.by.workspaceId : input.by.by;
         const answeredBy = current.answeredBy?.by === 'stack-head' ? current.answeredBy.workspaceId : current.answeredBy?.by;
         if (answeredBy === by && (current.kind === 'mcp-elicitation' || JSON.stringify(current.answer) === JSON.stringify(answer))) return { delivered: true };
-        return { delivered: false, reason: questionRefusal(current) };
+        return { delivered: false, reason: questionRefusal(current, questions) };
       }
       const at = new Date().toISOString();
       await runtime.lifecycle.closeQuestion(input.questionId, input.starter, async (question, tx) => {

@@ -348,12 +348,12 @@ When the pull request is mergeable, only waiting, or can be merged anyway, and n
 {"question":"Merge #214? Customers get one receipt per order, not two. Still missing: the browser check, about 6 minutes.","options":[{"value":"auto","label":"Merge when the checks pass","description":"GitHub merges it once the browser check is green"},{"value":"not-yet","label":"Not yet","description":"It stays open; tell me what to change"}]}
 \`\`\`
 
-- **One open card for each pull request.** While an earlier one still says what is true, don't post it again. You can't withdraw a card: when its choices are no longer true (new commits, red checks, somebody merged), say so, and post a new one only if there is still something to decide. An answer to either closes both.
+- **One open card for each pull request, always with the same id.** While an earlier one still says what is true, don't post it again. When its choices are no longer true (new commits, red checks, a review came in), post it anew with that id: the new card replaces the old one, and an answer to the old one no longer counts. When there is nothing left to decide, somebody merged or closed it, take it back: \`tools.blocks({ op: 'withdraw', id: 'merge-214' })\`.
 - **An answer starts a turn as the person who gave it.** Run the query again before you act. If the card is out of date, or what is missing changed, tell them and ask again; if \`viewer.login\` isn't their login, say so, don't merge, and ask them to write it in this chat.
 
 ## After the merge
 
-1. Whoever merged, read \`state\` again: MERGED, not just queued. If somebody did it on GitHub, say who (\`mergedBy\`). Note it in the Journal (\`tools.space_journal\`, \`append\`): the merge commit, who asked, and anything that was skipped.
+1. Whoever merged, read \`state\` again: MERGED, not just queued. Withdraw your card if one is still open. If somebody did it on GitHub, say who (\`mergedBy\`). Note it in the Journal (\`tools.space_journal\`, \`append\`): the merge commit, who asked, and anything that was skipped.
 2. Close linked issues only if the pull request says it closes them and GitHub hasn't.
 3. \`tools.space_phase({ phase: 'ship' })\`. If it is refused, the person's role or the stack doesn't allow it: say so and leave the phase.
 4. Look at the first checks on the base (\`gh run list --branch <base> --commit <sha>\`), and say if this change broke one.

@@ -6,7 +6,7 @@ import { createChatAttachmentRenditions } from './chat-attachments.js';
 import { InspectorCloudArtifacts, readInspectorContext } from './account-inspector-data.js';
 import { workersAiRecording } from './dictation.js';
 import { ArtifactsCodeStore, artifactsProjectRepository, artifactsWorkspaceRepository, createWorkspaceRuntime, ExecutorNotConnected, ProjectImportRequiresMachineError, projectCode, repositoryKey, type AttachmentServices, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
-import type { RuntimeAttachment, RuntimeGitCheckpoint } from '@gitspace/protocol-runtime';
+import { questionClosedAs, type RuntimeAttachment, type RuntimeGitCheckpoint } from '@gitspace/protocol-runtime';
 import { forwardTunnelRequest } from './relay-request.js';
 import { createRuntimeServices, type RuntimeIdentity } from './runtime-services.js';
 import { runtimeFailureReporter } from './runtime-failures.js';
@@ -183,6 +183,11 @@ export async function createAccountWorkspaceRuntime(
   const automationTurns = automationTurnHooks(ctx.storage, identity, report => report.requestId.startsWith(ASSISTANT_REQUEST_PREFIX)
     ? assistantTurnChanged(env, report)
     : accountObject(env.PROJECT_AUTOMATIONS, `${env.ACCOUNT_ID}:${identity.projectId}`).runTurnChanged(report), waitUntil);
+  /** Tells the Slack threads that follow this workspace of a question that waits, or no longer does. */
+  const slackQuestion = (item: { key: string; title: string }, milestone: { kind: 'question' } | { kind: 'question-closed'; as: 'replaced' | 'withdrawn' }) => waitUntil('slack question milestone', (async () => {
+    const ws = await accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`).getWorkspace(identity.workspaceId).catch(() => null);
+    await slackNotifyThreadMilestoneBestEffort(env, { ...milestone, projectId: identity.projectId, workspaceId: identity.workspaceId, workspaceName: ws?.name ?? identity.workspaceId, itemId: item.key, question: item.title });
+  })().catch(() => {}));
   // The account's copy of this workspace's status: the sidebar's and the project agent's board. A send that fails stays
   // owed (retried, and sent again by every publication until one arrives); before, a failed send left the account on the
   // previous state, since this object's own copy already held the new one. The first publication of an instance is sent
@@ -191,15 +196,7 @@ export async function createAccountWorkspaceRuntime(
     const sent = accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).setWorkspaceStatus(payload);
     waitUntil('workspace status', sent.catch(() => {}));
     const blocking = payload.waiting?.items.find((item) => item.kind === 'ask' || item.kind === 'plan');
-    if (blocking) {
-      waitUntil('slack question milestone', (async () => {
-        const ws = await accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`).getWorkspace(identity.workspaceId).catch(() => null);
-        await slackNotifyThreadMilestoneBestEffort(env, {
-          kind: 'question', projectId: identity.projectId, workspaceId: identity.workspaceId,
-          workspaceName: ws?.name ?? identity.workspaceId, itemId: blocking.key, question: blocking.title,
-        });
-      })().catch(() => {}));
-    }
+    if (blocking) slackQuestion(blocking, { kind: 'question' });
     return sent;
   }, error => console.error('Workspace status was not sent', { workspaceId: identity.workspaceId, error }),
   undefined,
@@ -251,6 +248,12 @@ export async function createAccountWorkspaceRuntime(
       if (statusChanged || reportChanged || status.owed()) {
         status.send({ ...identity, status: summary, preview: preview.text, waiting: report.waiting, planStep: report.planStep, lastReply: report.lastReply, lastReplySource: report.lastReplySource, cursor: snapshot.cursor });
         sentPreview = preview.text;
+      }
+      // A question the agent itself replaced or withdrew waits no more: its post in Slack says so.
+      for (const item of previous?.waiting?.items ?? []) {
+        const closed = item.kind === 'ask' ? snapshot.questions.find(question => question.id === item.key)?.closed : undefined;
+        const as = closed ? questionClosedAs(closed) : null;
+        if (as === 'replaced' || as === 'withdrawn') slackQuestion(item, { kind: 'question-closed', as });
       }
       storeWorkspaceReport(ctx.storage, report);
       watch.published(report);
