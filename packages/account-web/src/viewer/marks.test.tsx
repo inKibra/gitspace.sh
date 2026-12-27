@@ -26,7 +26,7 @@ function Viewed({ file, marking }: { file: ViewedFile; marking: Partial<Marking>
   const marks = useMarks({ file: { path: PATH, hash: HASH }, focus: null, saveCutout: null, onShowVersion, ...marking });
   return <>{marks ? <MarkControls marks={marks} /> : null}<FileView file={file} source={false} width={width} marks={marks} onWidth={setWidth} /></>;
 }
-const SOURCE: Partial<Record<ViewedFile['kind'], string>> = { page: '<!doctype html><h1>Winter loaves</h1>', table: 'Loaf,Price\nRye,10.50\nHoney wheat,9\nSpelt,100', text: 'const a = 1;\nconst b = 2;\nconst c = 3;' };
+const SOURCE: Partial<Record<ViewedFile['kind'], string>> = { page: '<!doctype html><h1>Winter loaves</h1>', table: 'Loaf,Price\nRye,10.50\nHoney wheat,9\nSpelt,100', text: 'const a = 1;\nconst b = 2;\nconst c = 3;', json: '{"a/b":1,"ovens":[{"door":{"state":"fine"}},{"door":{"state":"sticks"}}]}' };
 async function show(notes: readonly CommentNote[], kind: ViewedFile['kind'] = 'picture', marking: Partial<Marking> = {}, mode: CommentLayerValue['mode'] = 'comment'): Promise<void> {
   const layer: CommentLayerValue = { conversationId: 'main', mode, notes, open: new Set(), turnOf: () => undefined, author: 'Maya', stage, edit: async () => undefined, remove: async () => undefined, showDrive: () => () => undefined };
   const file: ViewedFile = { name: 'poster.jpg', uri: PATH, kind, comments: null, content: { url: PATH, source: SOURCE[kind] ?? null, mediaType: null, previewUrl: 'https://files.example/poster.jpg' } };
@@ -204,6 +204,26 @@ it('puts a comment on a table\'s cell, row or column, which stays on its row whe
   await press('Price');
   expect(container.querySelector('tbody tr')?.textContent).toContain('Honey wheat');
   expect(container.querySelector('tbody tr [data-mark]')?.closest('[data-item]')?.getAttribute('data-item')).toBe('rows/1/1');
+});
+
+it('puts a comment on a value of a JSON file, and opens what it is in to show it', async () => {
+  const deep: CommentNote = { ...said('cm-000000000001', HASH, 'Too cold'), anchor: { document: { kind: 'drive', path: PATH, hash: HASH }, target: { kind: 'item', block: 'drive', path: '/ovens/1/door/state', label: 'ovens › 2 › door › state' }, quote: 'sticks' } };
+  await show([deep], 'json');
+  await act(async () => vi.dynamicImportSettled());
+  expect(container.querySelector('[data-mark]')).toBeNull();
+  await act(async () => container.querySelector<HTMLElement>('[data-comment-card]')?.click());
+  expect(container.querySelector('[data-mark]')?.closest('[data-item]')?.getAttribute('data-item')).toBe('/ovens/1/door/state');
+  await press('Comment');
+  await act(async () => container.querySelector<HTMLElement>('[data-item="/a~1b"]')?.click());
+  await write('Rename this');
+  await press('Comment');
+  // A name that opens and closes is marked instead.
+  await act(async () => container.querySelector<HTMLElement>('[data-item="/ovens/0"] button')?.click());
+  await write('Which one is this?');
+  expect(stage.mock.calls.map(([, target, quote]) => [target, quote])).toEqual([
+    [{ kind: 'item', block: 'drive', path: '/a~1b', label: 'a/b' }, '1'],
+    [{ kind: 'item', block: 'drive', path: '/ovens/0', label: 'ovens › 1' }, '{"door":{"state":"fine"}}'],
+  ]);
 });
 
 it('puts a comment on a text\'s line, or on the lines dragged over, and shows it under the last of them', async () => {

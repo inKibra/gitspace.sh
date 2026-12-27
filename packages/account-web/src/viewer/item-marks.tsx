@@ -1,5 +1,5 @@
-// Comments on the named parts of what is drawn, a table's rows, cells and columns: a click marks the part with that
-// `data-item`, and its comments stand in it.
+// Comments on the named parts of what is drawn, a table's rows, cells and columns or a JSON file's values: a click marks
+// the part with that `data-item`, and its comments stand in it.
 import { COMMENT_QUOTE_MAX, commentExcerpt } from '@gitspace/protocol-runtime/comments';
 import { useCallback, useContext, useEffect, useMemo, useRef, type MouseEvent, type ReactNode } from 'react';
 import { CommentLayer, type CommentNote } from '../comments/context.js';

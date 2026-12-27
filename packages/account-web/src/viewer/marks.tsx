@@ -15,8 +15,9 @@ import { MarkZoom } from './mark-zoom.js';
 import { placedNotes, type MarkedFile } from './small-marks.js';
 
 export type Area = Extract<CommentTarget, { kind: 'area' }>['area'];
-/** What a comment can be put on in what is drawn: a place of a picture or page, a table's cells, a text's lines. */
-export type Takes = 'places' | 'cells' | 'lines';
+/** What a comment can be put on in what is drawn: a place of a picture or page, a table's cells, the values of a JSON
+ * file, a text's lines. */
+export type Takes = 'places' | 'cells' | 'values' | 'lines';
 /** A place marked, the words there, and of a picture a JPEG of what is around it. */
 export interface MarkedPlace { target: CommentTarget; quote: string; cutout?(): Promise<Blob | null> }
 
@@ -144,7 +145,7 @@ export function MarkControls({ marks }: { marks: Marks }) {
 }
 
 /** How a place is marked, after "Click" or "Tap". */
-const HOW: Record<Takes, string> = { places: 'a place, or drag over an area.', cells: 'a cell, a row’s number or a column’s name.', lines: 'a line, or drag over several.' };
+const HOW: Record<Takes, string> = { places: 'a place, or drag over an area.', cells: 'a cell, a row’s number or a column’s name.', values: 'a value or its name.', lines: 'a line, or drag over several.' };
 
 /** The thing itself with the words of its comments beside it, or under it where the viewer is narrow. `what`: what people
  * call it. */
