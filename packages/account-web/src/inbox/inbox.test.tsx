@@ -7,19 +7,18 @@ import type { WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
 import type { ChatterTopic } from '@gitspace/protocol/chatter-contract';
 import type { SettingsNeed } from '@gitspace/protocol/needs-you';
 import { emptyWorkspaceStatus, type WaitingItem } from '@gitspace/protocol-workspace';
-import { AccountRows, InboxRows, InboxSourcesContext } from './index.js';
+import { ActRows, InboxSourcesContext, ReadRows, useAccountRows, type OpenWorkspace, type Scope } from './index.js';
 import { UNDO_MS } from './held.js';
 import { approvalGroups, inboxCount, needsYou, workspaceItems, type InboxSources } from './model.js';
 
 const rpc = vi.hoisted(() => ({
-  session: vi.fn(async (_input: unknown) => ({ status: 'ok', value: {} })),
   answer: vi.fn(async (_input: unknown) => ({ status: 'ok', value: { accepted: true, cursor: 1 } })),
   topicAct: vi.fn(async (_input: unknown) => ({ status: 'ok', value: {} })),
   clear: vi.fn(async (_input: unknown) => ({ status: 'ok', value: { cleared: 1 } })),
   retryRun: vi.fn(async (_input: unknown) => ({ status: 'ok', value: {} })),
   decide: vi.fn(async (_input: unknown) => ({ status: 'ok', value: {} })),
 }));
-vi.mock('../rpc-client.js', () => ({ rpcClient: { runtime: { session: rpc.session, answer: rpc.answer }, chatter: { topicAct: rpc.topicAct }, needsYou: { clear: rpc.clear }, automations: { retryRun: rpc.retryRun }, bots: { secretRequests: { decide: rpc.decide } } }, stepUpRpcClient: () => ({}) }));
+vi.mock('../rpc-client.js', () => ({ rpcClient: { runtime: { answer: rpc.answer }, chatter: { topicAct: rpc.topicAct }, needsYou: { clear: rpc.clear }, automations: { retryRun: rpc.retryRun }, bots: { secretRequests: { decide: rpc.decide } } }, stepUpRpcClient: () => ({}) }));
 
 const NOW = Date.parse('2026-11-23T12:00:00.000Z');
 const minutesAgo = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
@@ -55,7 +54,6 @@ beforeEach(() => {
   Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true);
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
   vi.setSystemTime(NOW);
-  rpc.session.mockClear();
   rpc.answer.mockClear();
   container = document.createElement('div');
   document.body.append(container);
@@ -75,52 +73,30 @@ function button(label: string | RegExp): HTMLElement {
   if (!found) throw new Error(`No button ${String(label)} in: ${document.body.textContent}`);
   return found;
 }
-function type(placeholder: string, value: string) {
-  const input = container.querySelector<HTMLInputElement>(`input[placeholder="${placeholder}"]`)!;
-  act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  });
+
+/** Every row about no single workspace, as the Board's list shows them: what waits, then what is to know. */
+function AccountRows({ scope, onOpen }: { scope: Scope; onOpen: OpenWorkspace }) {
+  const rows = useAccountRows(scope, new Set());
+  return <><ActRows rows={rows.act} onOpen={onOpen} /><ReadRows rows={rows.read} onOpen={onOpen} /></>;
 }
 
-it('answers a question in place as one message with the answer and the note, and sends nothing before Undo runs out', async () => {
-  const asked: WaitingItem = { kind: 'ask', key: 'q-hold', since: minutesAgo(14), title: 'How long should a pickup slot stay held?', characters: 40, conversation: main, choices: ['5 minutes', '10 minutes'] };
-  render(sources([row('crumb', 'slot-holds', [asked])]), <InboxRows projectId="crumb" workspaceId="slot-holds" onOpen={() => {}} />);
-  act(() => button(/^10 minutes/u).click());
-  type('Add a note (optional)…', 'Apple Pay retries take 4 minutes');
-  act(() => button('Send').click());
-  expect(container.textContent).toContain('Answered · 10 minutes');
-  await act(async () => { vi.advanceTimersByTime(UNDO_MS - 100); });
-  expect(rpc.session).not.toHaveBeenCalled();
-  await act(async () => { vi.advanceTimersByTime(200); });
-  const commands = rpc.session.mock.calls.map(([input]) => input);
-  expect(commands).toEqual([
-    expect.objectContaining({ projectId: 'crumb', workspaceId: 'slot-holds', conversationId: '1', command: { type: 'stageAnswer', questionId: 'q-hold', answer: [{ id: 'q-hold', selectedOptions: ['10 minutes'], customInput: null }] } }),
-    expect.objectContaining({ conversationId: '1', command: expect.objectContaining({ type: 'prompt', text: 'Apple Pay retries take 4 minutes', answers: [{ questionId: 'q-hold', answer: [{ id: 'q-hold', selectedOptions: ['10 minutes'], customInput: null }] }] }) }),
-  ]);
-});
-
-it('Undo takes the answer back: nothing is sent and the question shows again', async () => {
-  const plan: WaitingItem = { kind: 'plan', key: 'q-plan-undo', since: minutesAgo(31), title: 'Loyalty stamps on the order receipt', characters: 35, conversation: main, choices: [] };
-  render(sources([row('crumb', 'loyalty', [plan])]), <InboxRows projectId="crumb" workspaceId="loyalty" onOpen={() => {}} />);
-  act(() => button(/^Approve/u).click());
-  act(() => button('Send').click());
-  expect(container.textContent).toContain('Plan approved · moves to Work');
+it('holds an approval until Undo runs out: taken back, nothing is sent and it shows again', async () => {
+  render(sources([row('crumb', 'undone', [lifecycle('q-undone', [{ hash: hash('c'), fileName: 'scripts/undone.sh' }])])]), <AccountRows scope={null} onOpen={() => {}} />);
+  act(() => button('Approve for the project').click());
+  expect(container.textContent).toContain('Approved for Crumb');
   act(() => button(/^Undo/u).click());
   await act(async () => { vi.advanceTimersByTime(UNDO_MS * 2); });
-  expect(rpc.session).not.toHaveBeenCalled();
-  expect(container.textContent).toContain('Loyalty stamps on the order receipt');
+  expect(rpc.answer).not.toHaveBeenCalled();
+  expect(button('Approve for the project')).toBeTruthy();
 });
 
-it('sends a held answer at once when the page is hidden', async () => {
-  const asked: WaitingItem = { kind: 'ask', key: 'q-hidden', since: minutesAgo(5), title: 'Sync photos over cellular?', characters: 26, conversation: main, choices: ['Always', 'Wi-Fi only'] };
-  render(sources([row('crumb', 'drafts', [asked])]), <InboxRows projectId="crumb" workspaceId="drafts" onOpen={() => {}} />);
-  act(() => button(/^Wi-Fi only/u).click());
-  act(() => button('Send').click());
+it('sends a held approval at once when the page is hidden', async () => {
+  render(sources([row('crumb', 'hidden', [lifecycle('q-hidden', [{ hash: hash('d'), fileName: 'scripts/hidden.sh' }])])]), <AccountRows scope={null} onOpen={() => {}} />);
+  act(() => button('Approve for the project').click());
   Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
   await act(async () => { window.dispatchEvent(new Event('visibilitychange')); });
   Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
-  expect(rpc.session).toHaveBeenCalledTimes(2);
+  expect(rpc.answer).toHaveBeenCalledTimes(1);
 });
 
 it('Approve all declared approves every waiting workspace\'s card by content hash, each card once', async () => {
@@ -191,9 +167,6 @@ it('an agent\'s question shows to its workspace\'s holders only, and on a free w
   expect(inboxCount(lead, null, () => false, NOW)).toBe(2);
   // No holders on any row and no role sent (a solo account, an older worker): every question shows, as before teams.
   expect(asked(sources([heldRow('a', undefined, 'One?'), heldRow('b', undefined, 'Two?')], { viewer: 'principal-me' }))).toEqual(['One?', 'Two?']);
-  // Rows for a workspace render only what is addressed to the viewer.
-  render(contributor, <InboxRows projectId="crumb" workspaceId="theirs" onOpen={() => {}} />);
-  expect(container.textContent).not.toContain('Rina\'s?');
 });
 
 it('a new holder inherits the open questions, and the holder who let go no longer sees them', () => {

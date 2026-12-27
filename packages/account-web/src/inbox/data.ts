@@ -7,7 +7,6 @@ import { accountLiveKey, projectLiveKey } from '@gitspace/protocol/live-notice';
 import { whyAccount } from '@gitspace/protocol/teams';
 import type { ChatterTopic, ChatterTopicAction } from '@gitspace/protocol/chatter-contract';
 import { RuntimeIdentitySchema, type RuntimeLifecycleApprovalAnswer } from '@gitspace/protocol-runtime';
-import type { WaitingItem } from '@gitspace/protocol-workspace';
 import { rpcClient } from '../rpc-client.js';
 import { useHandle } from '../handle.js';
 import { liveState } from '../live-notices.js';
@@ -101,35 +100,9 @@ async function done<T>(call: Promise<{ status: 'ok'; value: T } | { status: 'err
   return result.value;
 }
 
-/** Answers an agent's question or plan in place, through the path the workspace's own cards use: the answer is staged,
- * then one message to its conversation carries it with the note (a plan's note goes in its decision). */
-export async function sendAnswer(input: { projectId: string; workspaceId: string; conversationId: string; questionId: string; answer: AnswerValue; text: string }): Promise<void> {
-  const identity = { ...RuntimeIdentitySchema.parse({ projectId: input.projectId, workspaceId: input.workspaceId }), conversationId: input.conversationId };
-  await done(rpcClient.runtime.session({ ...identity, command: { type: 'stageAnswer', questionId: input.questionId, answer: input.answer } }));
-  await done(rpcClient.runtime.session({ ...identity, command: { type: 'prompt', requestId: crypto.randomUUID(), text: input.text, answers: [{ questionId: input.questionId, answer: input.answer }] } }));
-}
-/** An ask's parts, or a plan's decision. */
-export type AnswerValue = { id: string; selectedOptions: string[]; customInput: string | null }[] | { approved: boolean; note: string | null };
-
 /** Answers a lifecycle card as its own buttons do. */
 export async function answerLifecycle(projectId: string, workspaceId: string, questionId: string, answer: RuntimeLifecycleApprovalAnswer): Promise<void> {
   await done(rpcClient.runtime.answer({ ...RuntimeIdentitySchema.parse({ projectId, workspaceId }), questionId, answer }));
-}
-
-/** A problem row's retry: the failed turn again, or the failed setup step run again on its machine. */
-export async function retryProblem(projectId: string, workspaceId: string, item: Extract<WaitingItem, { kind: 'failed' | 'setup-failed' }>): Promise<void> {
-  if (item.kind === 'failed') {
-    await done(rpcClient.runtime.session({ ...RuntimeIdentitySchema.parse({ projectId, workspaceId }), conversationId: item.conversation.id, command: { type: 'resume' } }));
-    return;
-  }
-  const runId = crypto.randomUUID();
-  if (item.phase === 'checks') await done(rpcClient.environment.runChecks({ spaceId: workspaceId, machineId: item.machineId, runId }));
-  else await done(rpcClient.environment.runPhase({ spaceId: workspaceId, machineId: item.machineId, runId, phase: item.phase, rerun: true }));
-}
-
-/** A failed run's log, from its start. */
-export async function runLog(workspaceId: string, runId: string): Promise<string> {
-  return (await done(rpcClient.environment.runLog({ spaceId: workspaceId, runId, offset: null }))).output;
 }
 
 export async function startMachine(machineId: string): Promise<void> {

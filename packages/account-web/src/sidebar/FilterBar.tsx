@@ -3,9 +3,9 @@ import { Check, ChevronDown, FolderClosed } from '@untitledui/icons';
 import { STATUS_COLOR } from '../GitSpaceShell.js';
 import { FILTERS, GROUP_BYS, matches, type RowItem, type SidebarFilter, type SidebarGroupBy } from './rows.js';
 
-/** The Project filter beside Group by: All projects, or any set of them, each with how many of its open workspaces pass
- * the state filter. Picking every project is All projects. */
-function ProjectFilter({ projects, items, filter, picked, onPick }: { projects: readonly { id: string; name: string }[]; items: readonly RowItem[]; filter: SidebarFilter; picked: readonly string[]; onPick(next: readonly string[]): void }) {
+/** The Project filter beside Group by, and over what waits: All projects, or any set of them, each with how many of its
+ * open workspaces pass the state filter. Picking every project is All projects. */
+export function ProjectFilter({ projects, items, filter, picked, onPick }: { projects: readonly { id: string; name: string }[]; items: readonly RowItem[]; filter: SidebarFilter; picked: readonly string[]; onPick(next: readonly string[]): void }) {
   const names = projects.filter((project) => picked.includes(project.id)).map((project) => project.name);
   const label = names.length === 0 ? 'All projects' : names.length === 1 ? names[0] : `${names.length} projects`;
   const toggle = (id: string): void => {
@@ -29,7 +29,7 @@ function ProjectFilter({ projects, items, filter, picked, onPick }: { projects: 
           {option('all', 'All projects', !picked.length, items.filter((item) => matches(item, filter)).length, () => onPick([]))}
           <div aria-hidden className="mx-2 my-1 h-px bg-border" />
           {projects.map((project) => option(project.id, project.name, picked.includes(project.id), items.filter((item) => item.workspace.projectId === project.id && matches(item, filter)).length, () => toggle(project.id)))}
-          <p className="px-2 pb-1 pt-1.5 text-[11px] text-muted-foreground">Counts follow the state filter · remembered in this browser</p>
+          <p className="px-2 pb-1 pt-1.5 text-[11px] text-muted-foreground">Remembered in this browser</p>
         </Popover.Popup>
       </Popover.Positioner>
     </Popover.Portal>

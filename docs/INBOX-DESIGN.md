@@ -213,19 +213,19 @@ workspace and has not sent yet show on that row as staged (`gitspace.comments` `
 Today:
 - `routes.ts` has `AppView` = agent, board, projects, inference, plugins, skills, automations, secrets, monitoring.
   `/` is the agent view.
-- The rail's first entry is **Board** (built, SIMPLIFICATION 339), with the orange count of workspaces that need you;
-  then projects … monitoring. Automations carries the failed-runs dot (`failedAutomationRuns`).
+- The rail's first entry is **Board** (built, SIMPLIFICATION 339), with the Inbox's count (§2, Counting); then projects
+  … monitoring. Automations carries the failed-runs dot (`failedAutomationRuns`).
 - The sidebar header's filters are All, Needs you, Running, Review, Ship. Needs you keeps rows whose colour is orange.
   `workspaceStatusColor` (`GitSpaceShell.tsx`) also makes rows orange when the holder is unknown or the status is
   stale, so today Needs you includes "status not confirmed" rows.
 
-**The Board** (built, SIMPLIFICATION 339; `account-web/src/board/`). The Inbox is not a page of its own: it is the
-first column, Needs you, of the board in State grouping. The board is the sidebar widened: dragging its edge past
-520 px reflows the list's groups into columns and releasing opens `/board`; the rail's Board entry and `B` open it too.
-`/board?group=state|phase|project&projects=<ids>&show=graph` holds its grouping, the Project filter and the graph view;
-`project` and `workspace` name the workspace open beside it. Cards lead with the workspace's goal (§9 milestone 8, now
-on the status row); Phase columns take a dragged card under the phase rule, with Undo; the Today strip has the tiles
-from existing data (decision 10 a). Spend, the per-hour chart and project health chips are not built.
+**The Board** (`account-web/src/board/`, SIMPLIFICATION 339 and 660). The Inbox is not a page of its own: it is the
+Board's first view, **Waits for you**, a list beside the open workspace. A workspace is one row (`waits.ts`), with one
+line that says why it is there, and is dealt with in the workspace; rows about no single workspace (`inbox/rows.tsx`)
+are acted on in the list, with Undo. **All work** is the sidebar's groups as columns. `/board` is the list;
+`/board?group=state|phase|project` the columns; `projects=<ids>` narrows both; `project` and `workspace` name the
+workspace open beside them. Dragging the sidebar's edge past 520 px reflows its groups into columns and releasing opens
+them; the rail's Board entry and `B` open the list. Phase columns take a dragged card under the phase rule, with Undo.
 
 Changes:
 - **`/inbox`**: a new `AppView` `inbox` with its `PRODUCT_ROUTE_LABELS` label, `PATH_BY_ROUTE` path, `NAV` entry
@@ -420,18 +420,8 @@ row. Archived projects' rows are hidden, as the sidebar hides their counts (SIMP
 
 ## 7. The Today strip
 
-| Tile | Data today | New |
-| --- | --- | --- |
-| Agents working | Sum of `status.agents.green` over the status rows, client-side | — |
-| Waiting on you, longest wait | — | Counted item heads in the status rows, and the oldest counted `since` |
-| Open approvals | Automation `proposed` only | Approval rows |
-| Problems, from alerts | — | Problem rows |
-| Machines online | `directory.machines` (`state === 'online'`), client-side (`LiveApp.tsx`) | — |
-| Spend today of budget | **None at account level.** Cost is per session (`SessionUsageReport.costUsd`, `runtime.session { type: 'usage' }`). `providers.usage` gives subscription windows, not dollars. The credit ledger is operator-only | A per-account daily usage roll-up and a budget setting |
-| Tool calls and turns per hour | **None** (no metrics store) | Hourly counters per account |
-| Project health chips | Derivable from the status rows | From the item heads per project |
-
-Decision 10 covers which of these ship first.
+Built with the first Board (decision 10 a) and removed (SIMPLIFICATION 660): its numbers led nowhere, and what waits is
+listed instead.
 
 ## 8. Ghosts and Chatter
 
@@ -613,7 +603,7 @@ the QA flood SIMPLIFICATION 43 cleaned up.
 waits on a feature not built. Resolve in the alert's own tool waits for a per-provider integration. Until then
 Acknowledge and Resolve are GitSpace's state only, and the row says so.
 
-**10. The Today strip.**
+**10. The Today strip.** Built as a, then removed: c (SIMPLIFICATION 660).
 - a. Only tiles from existing data and the Inbox's counts: agents working, waiting, approvals, problems, machines,
   project health.
 - b. Also spend today against a budget (a per-account daily usage roll-up and a budget setting), and calls and turns

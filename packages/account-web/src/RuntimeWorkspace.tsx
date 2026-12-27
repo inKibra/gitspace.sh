@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { canonicalDriveResourceUrl, parseResourceUri, resourceMediaType } from '@gitspace/protocol/resource-uri';
 import type { ResourceFile } from './resource-files.js';
 import { APPROVAL_DECISION, APPROVE, REJECT } from '@gitspace/blocks';
@@ -46,6 +46,7 @@ import { useLiveChanges } from './live-notices.js';
 import { useEventRefresh, useProjectChanges } from './SynchronizationProvider.js';
 import { RepositoryAccessCard, useRepositoryBridgeToasts } from './GitHubAccess.js';
 import { useToasts } from './toasts.js';
+import { TookMessageContext } from './board/waits-context.js';
 import { operationActive, OperationStatusLine } from './OperationProgress.js';
 import { copyProjectInAndAttach, startProjectGitHubInstall, updateProjectBase } from './project-origin.js';
 
@@ -178,7 +179,14 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
   const failureId = conversation?.messages.findLast(message => message.role === 'user' || message.role === 'assistant')?.id;
   const session = useCloudSessionControls(snapshot, conversationId);
   const value = session.result?.control;
-  const run = session.run;
+  const tookMessage = useContext(TookMessageContext);
+  const run: typeof session.run = async (...sent) => {
+    const result = await session.run(...sent);
+    // What sets the agent going again: the Board opens the next workspace that waits.
+    const [{ type }] = sent;
+    if (type === 'prompt' || type === 'resume' || type === 'continue') tookMessage(snapshot.workspaceId);
+    return result;
+  };
   const inference = useInference();
   const deployment = useResultQuery(rpcClient.deployment.status, {}, { enabled: inspection.project.role === 'gitspace-source' });
   const deploymentValue = useRetainedQueryValue(deployment, inspection.project.id);
@@ -315,8 +323,9 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
     answer: async (questionId, answer) => {
       const response = await rpcClient.runtime.answer({ ...identity, questionId, answer });
       if (response.status === 'error') throw response.error;
+      tookMessage(identity.workspaceId);
     },
-    watch: (card, onClose) => <BrowserWatchDialog identity={identity} request={sessionCommand} target={{ source: card.source, groupId: card.groupId, targetId: card.targetId, title: card.title, url: card.url, label: card.browser }} focusInChrome={card.source === 'chrome'} takeover onClose={onClose} /> }), [snapshot.questions, sessionCommand, identity]);
+    watch: (card, onClose) => <BrowserWatchDialog identity={identity} request={sessionCommand} target={{ source: card.source, groupId: card.groupId, targetId: card.targetId, title: card.title, url: card.url, label: card.browser }} focusInChrome={card.source === 'chrome'} takeover onClose={onClose} /> }), [snapshot.questions, sessionCommand, identity, tookMessage]);
   const servicesBridge = useMemo<WorkspaceServicesBridge>(() => {
     type ListedMachine = Extract<RuntimeServiceResult, { op: 'list' }>['machines'][number];
     const flatten = (machines: readonly ListedMachine[]): WorkspaceServiceRecord[] =>

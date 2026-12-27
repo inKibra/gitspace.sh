@@ -1236,7 +1236,8 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
             {chatter}
             {terminals ? <Tooltip content="Terminals" side="bottom"><Button variant="ghost" size="icon-compact" aria-label="Open terminals" aria-pressed={terminalOpen} onClick={() => setTerminalOpen((value) => !value)}><Terminal width={16} height={16} strokeWidth={1.5} /></Button></Tooltip> : null}
             {renderInspector ? <Tooltip content="Inspector" side="bottom"><Button variant="ghost" size="icon-compact" aria-label="Open Inspector" aria-pressed={inspectorOpen} onClick={() => { if (inspectorOpen && inspectorFull) setInspectorFull(false); else setInspectorOpen((value) => !value); }}><LayoutRight width={16} height={16} strokeWidth={1.5} /></Button></Tooltip> : null}
-            {beside ? <><span aria-hidden className="mx-0.5 h-4 w-px bg-border" /><Tooltip content="Close · back to the whole board" side="bottom"><Button variant="ghost" size="icon-compact" aria-label="Close workspace" onClick={beside.onClose}><XClose width={16} height={16} strokeWidth={1.5} /></Button></Tooltip></> : null}
+            {/* A phone goes back by the bar above (`PhoneBoardBar`). */}
+            {beside ? <span className="flex items-center gap-1 max-md:hidden"><span aria-hidden className="mx-0.5 h-4 w-px bg-border" /><Tooltip content="Close · back to the whole board" side="bottom"><Button variant="ghost" size="icon-compact" aria-label="Close workspace" onClick={beside.onClose}><XClose width={16} height={16} strokeWidth={1.5} /></Button></Tooltip></span> : null}
         </div>
       </SidebarInsetTopbar>
 

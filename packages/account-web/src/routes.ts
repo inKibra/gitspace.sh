@@ -131,11 +131,11 @@ export const AUTOMATIONS_PROJECT_PARAM = SETTINGS_PROJECT_PARAM;
 export const AUTOMATIONS_RUN_PARAM = 'run';
 /** The person whose page the People page opens; absent, it lists everyone. */
 export const PEOPLE_PERSON_PARAM = 'person';
-/** How the board groups its columns: `state`, `phase` or `project`. */
+/** How the board groups its columns: `state`, `phase` or `project`; absent, the board shows what waits for the viewer. */
 export const BOARD_GROUP_PARAM = 'group';
 /** The projects the board's Project filter picked, comma-separated; absent, this browser's last pick. */
 export const BOARD_PROJECTS_PARAM = 'projects';
-/** `graph`: the board shows the account's workspace graph in place of its columns. */
+/** Written while the board had a graph (`graph`); it opens the columns, and the next address drops it. */
 export const BOARD_VIEW_PARAM = 'show';
 
 function trimmedPath(pathname: string): string {
@@ -460,10 +460,15 @@ export function leaveProjectSettings(projectId: string): void {
 /** What a link into one workspace asks to see there: a message, a question's card, an Inspector panel, a capture. */
 const WORKSPACE_LINK_PARAMS = ['entry', 'question', 'panel', 'capture'];
 
+/** `url` asking nothing in particular of the workspace it opens. */
+export function withoutWorkspaceLink(url: URL): URL {
+  for (const name of WORKSPACE_LINK_PARAMS) url.searchParams.delete(name);
+  return url;
+}
+
 /** The address of a project's agent view: one of its workspaces, or the project agent's when `workspaceId` is null. */
 function inspectionUrl(projectId: string, workspaceId: string | null): URL {
-  const url = new URL(window.location.href);
-  for (const name of WORKSPACE_LINK_PARAMS) url.searchParams.delete(name);
+  const url = withoutWorkspaceLink(new URL(window.location.href));
   url.searchParams.set('project', projectId);
   if (workspaceId) url.searchParams.set('workspace', workspaceId);
   else url.searchParams.delete('workspace');

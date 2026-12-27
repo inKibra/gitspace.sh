@@ -3,7 +3,7 @@ import { CheckDone01, ChevronRight, GitBranch01, Plus } from '@untitledui/icons'
 import { useContext, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { StripVolume } from '../chatter/ChatterVolume.js';
 import { PHASE_LABEL, PHASES, StatusDot, workspaceStatusColor, workspaceStatusLabel, WorkspaceStatusDot, type WorkspaceView } from '../GitSpaceShell.js';
-import { AccountRows, InboxRows, InboxSourcesContext, useInboxCount, useWaitingSummary } from '../inbox/index.js';
+import { InboxSourcesContext, useWaitingSummary } from '../inbox/index.js';
 import { blocks } from '../sidebar/graph.js';
 import { GroupHeading, HeadTag, LabelText, PhaseTag, PrChips, StackCaption, StackMarker } from '../sidebar/parts.js';
 import type { LinkedPullRequest } from '../sidebar/project-graph.js';
@@ -45,11 +45,10 @@ function WaitingLine({ workspaceId }: { workspaceId: string }) {
 
 /** A workspace's card: its tile, its goal (its name until the workspace reports one) and under it the workspace, phase,
  * pull request, requirements met and plan step; its place in a stack and its planning labels; its status and its
- * agent's last message; and what it waits on (`waiting`): inside the Needs you and Failed columns of State, the Inbox's
- * own rows for it, elsewhere one line; nothing outside the account, where the Inbox has no sources. A stacked card shown
- * in its head's column says where its own state is. */
+ * agent's last message; and one line of what it waits on (`waiting`), not outside the account, where the Inbox has no
+ * sources. A stacked card shown in its head's column says where its own state is. */
 function WorkspaceCard({ item, items, pulls, column, waiting, selected, dimmed, onOpen, onDragStart, dragging }: {
-  item: RowItem; items: readonly RowItem[]; pulls: readonly LinkedPullRequest[]; column: RowGroup; waiting: 'rows' | 'line' | null; selected: boolean; dimmed: boolean; onOpen(item: RowItem): void;
+  item: RowItem; items: readonly RowItem[]; pulls: readonly LinkedPullRequest[]; column: RowGroup; waiting: boolean; selected: boolean; dimmed: boolean; onOpen(item: RowItem): void;
   onDragStart: ((item: RowItem, event: ReactPointerEvent<HTMLElement>) => void) | null; dragging: boolean;
 }) {
   const parent = item.stackedOn ? items.find((other) => other.id === item.stackedOn) : undefined;
@@ -95,10 +94,7 @@ function WorkspaceCard({ item, items, pulls, column, waiting, selected, dimmed, 
       {handled && !item.summary?.closedAt ? <span className="flex min-w-0 items-center"><HandleChips holders={item.handleHolders} size={18} label /></span> : null}
       {preview ? <span data-workspace-preview="" className="line-clamp-2 text-muted-foreground/90">{preview}</span> : null}
     </div>
-    {waiting === 'line' ? <WaitingLine workspaceId={item.id} /> : null}
-    {waiting === 'rows' ? <div onClick={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()} className="cursor-default empty:hidden">
-      <InboxRows projectId={item.workspace.projectId} workspaceId={item.id} onOpen={(projectId, workspaceId) => { if (workspaceId === item.id && projectId === item.workspace.projectId) onOpen(item); }} />
-    </div> : null}
+    {waiting ? <WaitingLine workspaceId={item.id} /> : null}
   </article>;
 }
 
@@ -127,19 +123,10 @@ function columnAt(x: number, y: number): string | null {
   return null;
 }
 
-/** The Needs you column's head: what the Inbox counts in the projects shown, and what it lists. */
-function InboxHeading({ tone, scope, fold }: { tone: string | undefined; scope: ReadonlySet<string>; fold?: { open: boolean; onToggle(): void } }) {
-  return <>
-    <GroupHeading tone={tone} count={useInboxCount(scope)} fold={fold}>Needs you · Inbox</GroupHeading>
-    <p className="px-2 pb-1 text-[11px] text-muted-foreground">Counts what blocks an agent or is broken · issues and mentions are listed, not counted</p>
-  </>;
-}
-
 /**
  * The board's columns: the sidebar's groups side by side. Every card sits in a project section of its column, each
- * stack one pile under its head's column. In State, Needs you is the Inbox: the account's rows head it and each waiting
- * workspace's card holds its rows. In Phase a card is dragged to another column to move its phase (`onMove`, which
- * applies the phase rule).
+ * stack one pile under its head's column. In Phase a card is dragged to another column to move its phase (`onMove`,
+ * which applies the phase rule).
  */
 export function BoardColumns({ projects, groupBy, filter, selectedId, collapsed, onToggleGroup, onOpen, onMove, onNewWorkspace }: {
   projects: readonly BoardProject[]; groupBy: SidebarGroupBy; filter: SidebarFilter; selectedId: string | null; collapsed: ReadonlySet<string>; onToggleGroup(group: string): void;
@@ -147,8 +134,7 @@ export function BoardColumns({ projects, groupBy, filter, selectedId, collapsed,
 }) {
   const [drag, setDrag] = useState<CardDrag | null>(null);
   const columns = boardColumns(projects, groupBy, filter);
-  const scope = new Set(projects.map((project) => project.id));
-  // The Inbox's sources come with the account; outside it the board shows no Inbox parts.
+  // The Inbox's sources come with the account; outside it a card says nothing of what it waits on.
   const inboxed = useContext(InboxSourcesContext) !== null;
   // Phase columns take a card by its drag: a press that moves starts it; a press that doesn't is the card's click.
   const startDrag = onMove && groupBy === 'phase' ? (item: RowItem, event: ReactPointerEvent<HTMLElement>): void => {
@@ -179,8 +165,6 @@ export function BoardColumns({ projects, groupBy, filter, selectedId, collapsed,
   const dropPhase = PHASES.find((phase) => phase === drag?.over) ?? null;
   return <div className="flex min-h-0 flex-1 gap-3 overflow-x-auto px-2 pb-2" data-board="" data-return-scroll="board">
     {columns.map(({ group, count, sections }) => {
-      const inbox = inboxed && groupBy === 'state' && group.key === 'needs-you';
-      const waiting = !inboxed ? null : groupBy === 'state' && (group.key === 'needs-you' || group.key === 'failed') ? 'rows' : 'line';
       const over = drag !== null && drag.over === group.key && group.phase !== null && group.phase !== drag.item.phase;
       const fold = groupBy === 'project' ? undefined : { open: !collapsed.has(group.key), onToggle: () => onToggleGroup(group.key) };
       // A folded column is a narrow strip: its colour, count and name, opening on a click; the others take its room.
@@ -195,20 +179,19 @@ export function BoardColumns({ projects, groupBy, filter, selectedId, collapsed,
         </button>
       </section>;
       return <section key={group.key} data-column={group.key} aria-label={group.label}
-        className={`flex min-h-0 min-w-0 flex-col rounded-2xl transition-colors duration-150 ${inbox ? 'min-w-[380px] flex-[1.7] max-md:min-w-[86vw]' : 'min-w-[260px] flex-1'} ${over ? 'bg-[#6B97FF]/8 shadow-[inset_0_0_0_1.5px_rgba(107,151,255,0.55)]' : ''}`}>
+        className={`flex min-h-0 min-w-[260px] flex-1 flex-col rounded-2xl transition-colors duration-150 ${over ? 'bg-[#6B97FF]/8 shadow-[inset_0_0_0_1.5px_rgba(107,151,255,0.55)]' : ''}`}>
         <div className="flex items-center gap-1 px-1">
-          <div className="min-w-0 flex-1">{inbox ? <InboxHeading tone={group.tone} scope={scope} fold={fold} /> : <GroupHeading tone={group.tone} count={count} fold={fold}>{group.label}</GroupHeading>}</div>
+          <div className="min-w-0 flex-1"><GroupHeading tone={group.tone} count={count} fold={fold}>{group.label}</GroupHeading></div>
           {groupBy === 'project' && onNewWorkspace ? <Tooltip content="New workspace" side="top"><button type="button" aria-label={`New workspace in ${group.label}`} onClick={() => onNewWorkspace(group.key)} className="mt-2 flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-hover hover:text-foreground"><Plus width={14} height={14} strokeWidth={1.5} /></button></Tooltip> : null}
         </div>
         <ScrollArea className="min-h-0 flex-1" viewportClassName="h-full" data-return-scroll={`board:${group.key}`}>
           <div className="flex flex-col gap-2 px-1 pb-24 pt-1">
-            {inbox ? <AccountRows scope={scope} onOpen={(projectId, workspaceId) => { const target = projects.find((project) => project.id === projectId)?.items.find((item) => item.id === workspaceId); if (target) onOpen(target); }} /> : null}
             {sections.map(({ project, runs, count: projectCount }) => <div key={project.id} className="flex flex-col gap-2">
               {groupBy === 'project' ? null : <div className="-mx-1"><GroupHeading count={projectCount}>{project.name}</GroupHeading></div>}
-              {runs.map((run) => <Pile key={run[0]?.item.id} run={run} render={(item) => <WorkspaceCard key={item.id} item={item} items={project.items} pulls={project.pullRequests[item.id] ?? []} column={group} waiting={waiting} selected={selectedId === item.id}
+              {runs.map((run) => <Pile key={run[0]?.item.id} run={run} render={(item) => <WorkspaceCard key={item.id} item={item} items={project.items} pulls={project.pullRequests[item.id] ?? []} column={group} waiting={inboxed} selected={selectedId === item.id}
                 dimmed={!matches(item, filter)} onOpen={onOpen} onDragStart={startDrag} dragging={drag?.item.id === item.id} />} />)}
             </div>)}
-            {!sections.length && !inbox ? <p className="px-2 py-6 text-center text-[12px] text-muted-foreground">Nothing {groupBy === 'phase' ? `in ${group.label}` : 'here'}</p> : null}
+            {!sections.length ? <p className="px-2 py-6 text-center text-[12px] text-muted-foreground">Nothing {groupBy === 'phase' ? `in ${group.label}` : 'here'}</p> : null}
             {over && drag ? <div className="flex h-14 items-center justify-center rounded-2xl border border-dashed border-[#6B97FF]/70 text-[12px] text-[#6B97FF]">Move {drag.item.name} to {group.label}</div> : null}
           </div>
         </ScrollArea>
