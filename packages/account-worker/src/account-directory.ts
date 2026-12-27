@@ -62,6 +62,10 @@ export class AccountDirectoryProjection {
   projectsWithoutRelations(): string[] {
     return this.storage.sql.exec<{ source_id: string }>("SELECT source_id FROM directory_sources WHERE source='project' AND json_extract(value_json,'$.relations') IS NULL").toArray().map((row) => row.source_id);
   }
+  /** The workspaces a project's stored entry names. */
+  workspacesOf(projectId: string): string[] {
+    return this.storage.sql.exec<{ id: string }>("SELECT json_extract(workspace.value,'$.id') AS id FROM directory_sources, json_each(value_json,'$.workspaces') AS workspace WHERE source='project' AND source_id=?", projectId).toArray().map((row) => row.id);
+  }
   apply(publication: DirectoryPublication): boolean {
     const id = publication.source === 'project' ? publication.project.id : publication.source === 'space' ? publication.state?.spaceId ?? publication.runtime?.workspaceId : 'fleet';
     if (id === undefined) return false;

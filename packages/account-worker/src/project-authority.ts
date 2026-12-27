@@ -1628,6 +1628,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
   publishDirectory(input: DirectoryPublication): boolean {
     const publication = directoryPublicationSchema.parse(input);
     const accepted = this.ctx.storage.transactionSync(() => {
+      const named = publication.source === 'project' ? this.directory.workspacesOf(publication.project.id) : [];
       if (!this.directory.apply(publication)) return false;
       this.committing = true;
       try {
@@ -1639,7 +1640,10 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
             else {
               const current = this.list().find((candidate) => candidate.id === project.id);
               if (!current || project.revision > current.revision) this.put(project);
-              this.ctx.storage.sql.exec('DELETE FROM workspace_projects WHERE project_id=? AND workspace_id NOT IN (SELECT value FROM json_each(?))', project.id, JSON.stringify(publication.workspaces.map((workspace) => workspace.id)));
+              // Gone is what the entry before named and this one does not. A workspace neither names was placed as it was
+              // made (`createCloudWorkspace`), after this entry was sent.
+              const kept = new Set(publication.workspaces.map((workspace) => workspace.id));
+              this.ctx.storage.sql.exec('DELETE FROM workspace_projects WHERE project_id=? AND workspace_id IN (SELECT value FROM json_each(?))', project.id, JSON.stringify(named.filter((id) => !kept.has(id))));
               for (const workspace of publication.workspaces) {
                 if (workspace.projectId !== project.id) throw new Error('Directory workspace project mismatch');
                 this.putWorkspaceLocation(workspace.id, project.id);

@@ -83,6 +83,28 @@ describe('account directory projection', () => {
     expect(await index.locateWorkspace(workspace.id, { principalId: env.ACCOUNT_ID, accountRole: 'owner' })).toBeNull();
   });
 
+  it('keeps the place of a workspace a list sent before it does not name yet, and drops one the list before named', async () => {
+    const index = env.USER_PROJECTS.getByName('directory-new-workspace'), owner = { principalId: env.ACCOUNT_ID, accountRole: 'owner' } as const;
+    await index.publishDirectory({ ...source, cursor: 1 });
+    await index.putWorkspaceLocation('made-just-now', project.id);
+    await index.publishDirectory({ ...source, cursor: 2 });
+    expect(await index.locateWorkspace('made-just-now', owner)).toBe(project.id);
+    const listed = { ...source, cursor: 3, workspaces: [workspace, { ...workspace, id: 'made-just-now' }] };
+    await index.publishDirectory(listed);
+    await index.publishDirectory({ ...source, cursor: 4 });
+    expect(await index.locateWorkspace('made-just-now', owner)).toBeNull();
+    // A list that arrives after a newer one brings nothing back.
+    expect(await index.publishDirectory(listed)).toBe(false);
+    expect(await index.locateWorkspace('made-just-now', owner)).toBeNull();
+    // One sent before a workspace was deleted and arriving after is put right by the next.
+    await index.publishDirectory({ ...listed, cursor: 5 });
+    await index.removeWorkspaceLocation('made-just-now');
+    await index.publishDirectory({ ...listed, cursor: 6 });
+    await index.publishDirectory({ ...source, cursor: 7 });
+    expect(await index.locateWorkspace('made-just-now', owner)).toBeNull();
+    expect(await index.locateWorkspace(workspace.id, owner)).toBe(project.id);
+  });
+
   it('publishes a source entry after each change with a newer version, and a failed send heals on the next change', async () => {
     const receiver = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
     const sender = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${project.id}`);
