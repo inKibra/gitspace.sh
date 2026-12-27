@@ -6,6 +6,8 @@ import { getDocument, GlobalWorkerOptions, TextLayer, type PDFDocumentProxy, typ
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useBoxSize } from '../use-box-size.js';
+import { DRIVE_ENTITY } from '../comments/document-notes.js';
+import { cutoutOf, MarkOverlay, useActivePlace, type Area } from './marks.js';
 import './pdf-text.css';
 
 GlobalWorkerOptions.workerSrc = workerUrl;
@@ -87,9 +89,38 @@ function PdfPage({ pdf, number, width, ratio }: { pdf: PDFDocumentProxy; number:
       surface.height = 0;
     };
   }, [near, page, scale]);
+  // The page of the comment looked at comes into view, at its place.
+  const place = useActivePlace();
+  const placed = place?.page === number ? JSON.stringify(place) : null;
+  useEffect(() => { if (placed) holder.current?.querySelector('[data-mark][aria-current="true"]')?.scrollIntoView({ block: 'center', inline: 'nearest' }); }, [placed]);
   const textScale: Readonly<Record<string, number>> = { '--total-scale-factor': scale };
   return <div ref={holder} data-pdf-page={number} className="relative shrink-0 bg-white shadow-surface-1" style={{ ...textScale, width, height: natural ? natural.height * scale : width * ratio }}>
     {failed ? <p role="alert" className="p-6 text-center text-caption text-neutral-600">Page {number} can’t be drawn.</p>
-      : near ? <><canvas ref={canvas} aria-label={`Page ${number}`} role="img" className="block size-full" /><div ref={text} className="pdf-text" /></> : null}
+      : near ? <><canvas ref={canvas} aria-label={`Page ${number}`} role="img" className="block size-full" /><div ref={text} className="pdf-text isolate" /></> : null}
+    <MarkOverlay page={number} describe={async (area) => ({
+      target: { kind: 'area', block: DRIVE_ENTITY, area, page: number },
+      quote: text.current && holder.current ? wordsAt(text.current, holder.current.getBoundingClientRect(), area) || `Page ${number}` : `Page ${number}`,
+      cutout: async () => canvas.current && cutoutOf(canvas.current, area),
+    })} />
   </div>;
+}
+
+/** Words further than this from a point, in pixels, are not what it is about. */
+const WORDS_NEAR = 60;
+/** The words of a page's text layer in `area` of `page`, or the nearest to it. */
+function wordsAt(layer: HTMLElement, page: DOMRect, area: Area): string {
+  const left = page.left + area.x * page.width, top = page.top + area.y * page.height;
+  const right = left + area.w * page.width, bottom = top + area.h * page.height;
+  const inside: string[] = [];
+  let nearest = '';
+  let least = WORDS_NEAR;
+  for (const span of layer.querySelectorAll('span:not(.markedContent)')) {
+    const words = span.textContent?.trim();
+    if (!words) continue;
+    const at = span.getBoundingClientRect();
+    const away = Math.hypot(Math.max(at.left - right, 0, left - at.right), Math.max(at.top - bottom, 0, top - at.bottom));
+    if (away === 0) inside.push(words);
+    if (away < least) { least = away; nearest = words; }
+  }
+  return inside.join(' ') || nearest;
 }

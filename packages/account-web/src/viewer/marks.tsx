@@ -15,9 +15,9 @@ import { MarkZoom } from './mark-zoom.js';
 import { placedNotes, type MarkedFile } from './small-marks.js';
 
 export type Area = Extract<CommentTarget, { kind: 'area' }>['area'];
-/** What a comment can be put on in what is drawn: a place of a picture or page, a table's cells, the values of a JSON
- * file, a text's lines. */
-export type Takes = 'places' | 'cells' | 'values' | 'lines';
+/** What a comment can be put on in what is drawn: a place of a picture or web page, a place on the pages of a PDF, a
+ * table's cells, the values of a JSON file, a text's lines. */
+export type Takes = 'places' | 'pages' | 'cells' | 'values' | 'lines';
 /** A place marked, the words there, and of a picture a JPEG of what is around it. */
 export interface MarkedPlace { target: CommentTarget; quote: string; cutout?(): Promise<Blob | null> }
 
@@ -145,7 +145,7 @@ export function MarkControls({ marks }: { marks: Marks }) {
 }
 
 /** How a place is marked, after "Click" or "Tap". */
-const HOW: Record<Takes, string> = { places: 'a place, or drag over an area.', cells: 'a cell, a row’s number or a column’s name.', values: 'a value or its name.', lines: 'a line, or drag over several.' };
+const HOW: Record<Takes, string> = { places: 'a place, or drag over an area.', pages: 'a place, or drag over an area.', cells: 'a cell, a row’s number or a column’s name.', values: 'a value or its name.', lines: 'a line, or drag over several.' };
 
 /** The thing itself with the words of its comments beside it, or under it where the viewer is narrow. `what`: what people
  * call it. */
@@ -212,8 +212,9 @@ function Place({ area, zoom, active, children }: { area: Area; zoom: number; act
 
 /** The marks over a picture or page, laid over the whole of it. While a place is being marked it takes the pointer, and
  * hands `onWheel` the wheel, which would have scrolled the page. `describe` says what is at a place. `layout`: the width
- * a page is laid out at; marks made at another are not where they were, so they are left out. */
-export function MarkOverlay({ layout, describe, onWheel }: { layout?: number; describe(area: Area): Promise<MarkedPlace>; onWheel?(x: number, y: number): void }) {
+ * a page is laid out at; marks made at another are not where they were, so they are left out. `page`: the page of a PDF
+ * it lies over. */
+export function MarkOverlay({ layout, page, describe, onWheel }: { layout?: number; page?: number; describe(area: Area): Promise<MarkedPlace>; onWheel?(x: number, y: number): void }) {
   const marks = useContext(MarksContext);
   const author = useContext(CommentLayer)?.author ?? 'You';
   const zoom = useContext(MarkZoom);
@@ -221,7 +222,7 @@ export function MarkOverlay({ layout, describe, onWheel }: { layout?: number; de
   const start = useRef<{ x: number; y: number; id: number } | null>(null);
   const [drawing, setDrawing] = useState<Area | null>(null);
   const onReady = marks?.onReady;
-  useEffect(() => { onReady?.('places'); return () => onReady?.(null); }, [onReady]);
+  useEffect(() => { onReady?.(page === undefined ? 'places' : 'pages'); return () => onReady?.(null); }, [onReady, page === undefined]);
   if (!marks) return null;
   const { placing, draft, active } = marks;
   const areaTo = (event: PointerEvent): Area => {
@@ -233,8 +234,8 @@ export function MarkOverlay({ layout, describe, onWheel }: { layout?: number; de
     if (Math.abs(event.clientX - from.x) < POINT_SLOP && Math.abs(event.clientY - from.y) < POINT_SLOP) return { x: part((from.x - rect.left) / rect.width), y: part((from.y - rect.top) / rect.height), w: 0, h: 0 };
     return { x, y, w: part((Math.max(from.x, event.clientX) - rect.left) / rect.width - x), h: part((Math.max(from.y, event.clientY) - rect.top) / rect.height - y) };
   };
-  const isLaidOut = (made: number | undefined): boolean => made === undefined || layout === undefined || made === layout;
-  const drafted = draft?.target.kind === 'area' && draft.on.hash === marks.hash && isLaidOut(draft.target.layout) ? draft.target.area : null;
+  const isHere = (target: Extract<CommentTarget, { kind: 'area' }>): boolean => target.page === page && (target.layout === undefined || layout === undefined || target.layout === layout);
+  const drafted = draft?.target.kind === 'area' && draft.on.hash === marks.hash && isHere(draft.target) ? draft.target.area : null;
   return <div ref={box} data-mark-overlay={placing ? 'placing' : ''} className={`absolute inset-0 ${placing ? 'pointer-events-auto cursor-crosshair touch-none' : 'pointer-events-none'}`}
     onWheel={onWheel ? (event) => onWheel(event.deltaX, event.deltaY) : undefined}
     onPointerDown={placing ? (event) => {
@@ -254,7 +255,7 @@ export function MarkOverlay({ layout, describe, onWheel }: { layout?: number; de
     }}>
     {marks.shown ? marks.here.map((note) => {
       const { target } = note.anchor;
-      if (target.kind !== 'area' || !isLaidOut(target.layout)) return null;
+      if (target.kind !== 'area' || !isHere(target)) return null;
       return <Place key={note.id} area={target.area} zoom={zoom} active={note.id === active}><MarkButton note={note} author={author} active={note.id === active} onActive={marks.onActive} /></Place>;
     }) : null}
     {drawing ?? drafted ? <Place area={drawing ?? drafted ?? { x: 0, y: 0, w: 0, h: 0 }} zoom={zoom} active><span aria-hidden className="block size-4 rounded-full border-2 border-white bg-orange-600 shadow-surface-2" /></Place> : null}
@@ -273,9 +274,9 @@ const CUTOUT_MIN = 360;
 const CUTOUT_MARGIN = 60;
 const CUTOUT_MAX = 900;
 
-/** A JPEG of what is around `area` of `image`; null where the browser won't give its pixels. */
-export async function cutoutOf(image: HTMLImageElement, area: Area): Promise<Blob | null> {
-  const { naturalWidth: width, naturalHeight: height } = image;
+/** A JPEG of what is around `area` of a picture or a drawn page; null where the browser won't give its pixels. */
+export async function cutoutOf(image: HTMLImageElement | HTMLCanvasElement, area: Area): Promise<Blob | null> {
+  const [width, height] = image instanceof HTMLImageElement ? [image.naturalWidth, image.naturalHeight] : [image.width, image.height];
   const across = Math.min(width, Math.max(CUTOUT_MIN, area.w * width + 2 * CUTOUT_MARGIN));
   const down = Math.min(height, Math.max(CUTOUT_MIN, area.h * height + 2 * CUTOUT_MARGIN));
   const left = Math.min(width - across, Math.max(0, (area.x + area.w / 2) * width - across / 2));

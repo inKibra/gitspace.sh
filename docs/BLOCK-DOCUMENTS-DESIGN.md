@@ -120,6 +120,9 @@ column by its name, as an `item` of the entity `drive`: `rows/<n>/<column>`, `ro
 with the first row under the names. The mark stands in the cell. A value of a JSON file is an `item` too, its `path` the
 JSON pointer.
 
+**A PDF's pages** (`viewer/PdfPages.tsx`) take places as a picture does, each with its `page`. The quote is the text in the
+place, or the nearest to it, from the page's text layer.
+
 **Comments on text** (`viewer/CodeText.tsx`), a file's own or the source of a drawn one, are on `lines` of the exhibit
 `drive`, side `head`, without a blob id: the drive document names the version. The mark stands under the last line.
 

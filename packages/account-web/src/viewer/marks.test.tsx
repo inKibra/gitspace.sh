@@ -6,7 +6,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { CommentLayer, type CommentLayerValue, type CommentNote } from '../comments/context.js';
 import { FileView, type ViewedFile } from './FileView.js';
-import { MarkControls, useMarks, type Marking } from './marks.js';
+import { MarkControls, Marked, MarkOverlay, useMarks, type Marking } from './marks.js';
 import { markable } from './page-marks.js';
 import type { PageWidth } from './ViewerFrame.js';
 
@@ -204,6 +204,28 @@ it('puts a comment on a table\'s cell, row or column, which stays on its row whe
   await press('Price');
   expect(container.querySelector('tbody tr')?.textContent).toContain('Honey wheat');
   expect(container.querySelector('tbody tr [data-mark]')?.closest('[data-item]')?.getAttribute('data-item')).toBe('rows/1/1');
+});
+
+it('keeps the places of a PDF on their pages', async () => {
+  const onSecond: CommentNote = { ...said('cm-000000000001', HASH, 'Add this up again'), anchor: { ...anchorAt(HASH, { x: 0, y: 0, w: 0, h: 0 }), target: { kind: 'area', block: 'drive', area: { x: 0.5, y: 0.5, w: 0, h: 0 }, page: 2 } } };
+  function Pages() {
+    const marks = useMarks({ file: { path: PATH, hash: HASH }, focus: null, saveCutout: null, onShowVersion });
+    return marks ? <><MarkControls marks={marks} /><Marked marks={marks} what="PDF">{[1, 2].map((page) => <div key={page} data-page={page}>
+      <MarkOverlay page={page} describe={async (area) => ({ target: { kind: 'area', block: 'drive', area, page }, quote: `Page ${page}` })} />
+    </div>)}</Marked></> : null;
+  }
+  const layer: CommentLayerValue = { conversationId: 'main', mode: 'comment', notes: [onSecond], open: new Set(), turnOf: () => undefined, author: 'Maya', stage, edit: async () => undefined, remove: async () => undefined, showDrive: () => () => undefined };
+  await act(async () => root.render(<CommentLayer.Provider value={layer}><Pages /></CommentLayer.Provider>));
+  expect(container.querySelector('[data-page="1"] [data-mark]')).toBeNull();
+  expect(container.querySelector('[data-page="2"] [data-mark]')).not.toBeNull();
+  await press('Comment');
+  await drag([100, 50]);
+  expect(container.querySelector('aside')?.textContent).toContain('Page 1');
+  await press('Cancel');
+  await press('Comment');
+  await press('The whole PDF');
+  await write('Send it on Monday');
+  expect(stage.mock.calls[0]?.slice(1, 3)).toEqual([{ kind: 'entity', ref: 'drive' }, 'The whole PDF']);
 });
 
 it('puts a comment on a value of a JSON file, and opens what it is in to show it', async () => {

@@ -74,7 +74,7 @@ function Media({ file, kind, marked }: { file: ViewedFile; kind: 'picture' | 'vi
 }
 
 /** What people call a file of a kind when they comment on it; "file" for the others. */
-const CALLED: Partial<Record<FileKind, string>> = { picture: 'picture', page: 'page', table: 'table' };
+const CALLED: Partial<Record<FileKind, string>> = { picture: 'picture', page: 'page', table: 'table', pdf: 'PDF' };
 
 /** A page whose places can be commented on: the marks lie over it and move as it scrolls. With them it is laid out at
  * `exact`ly its width, so that a place is the same on every screen. */
