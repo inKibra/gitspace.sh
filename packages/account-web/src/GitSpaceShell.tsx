@@ -255,6 +255,8 @@ export interface GitSpaceShellProps {
   chatter?: ReactNode;
   /** A workspace's handle: its holders and the handle menu, in the header after its status. */
   handle?: ReactNode;
+  /** What somebody asks of the workspace's holder, in a strip under the header. */
+  strip?: ReactNode;
   /** A workspace's current notes, in a strip above the composer. */
   notes?: ReactNode;
   /** In place of the composer: the note bar of someone who does not hold the workspace's handle. */
@@ -947,7 +949,7 @@ export function GitSpaceShell(props: GitSpaceShellProps) {
   return <Toasts><StackToasts><Shell {...props} /></StackToasts></Toasts>;
 }
 
-function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent, turns, transcript, history, transport, runtimeSummary, machines = [], onSend, draft, artifactUpload, sessionCommand, resolveResourceFile, sessionControls, controlsError, onRetryControls, onRetryAgent, onContinueAgent, onSetWorkspacePhase, onUpdateBase, projectOperation, sendPending = false, sendError, onSelectWorkspace, onSelectProject, onArchiveWorkspace, onCreateProject, onCreateWorkspace, onOpenSettings, onNavigateView, terminals, skills, defaultInspectorOpen = false, renderInspector, renderEnvironmentStatus, chatter, handle: handleMenu, notes, noteBar, providers, deployment, access }: GitSpaceShellProps) {
+function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent, turns, transcript, history, transport, runtimeSummary, machines = [], onSend, draft, artifactUpload, sessionCommand, resolveResourceFile, sessionControls, controlsError, onRetryControls, onRetryAgent, onContinueAgent, onSetWorkspacePhase, onUpdateBase, projectOperation, sendPending = false, sendError, onSelectWorkspace, onSelectProject, onArchiveWorkspace, onCreateProject, onCreateWorkspace, onOpenSettings, onNavigateView, terminals, skills, defaultInspectorOpen = false, renderInspector, renderEnvironmentStatus, chatter, handle: handleMenu, strip, notes, noteBar, providers, deployment, access }: GitSpaceShellProps) {
   const accountSidebar = useContext(AccountSidebarContext);
   const accountDirectory = useContext(AccountDirectoryContext);
   const openCreateWorkspace = useContext(OpenCreateWorkspaceContext);
@@ -1240,6 +1242,7 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
             {beside ? <span className="flex items-center gap-1 max-md:hidden"><span aria-hidden className="mx-0.5 h-4 w-px bg-border" /><Tooltip content="Close · back to the whole board" side="bottom"><Button variant="ghost" size="icon-compact" aria-label="Close workspace" onClick={beside.onClose}><XClose width={16} height={16} strokeWidth={1.5} /></Button></Tooltip></span> : null}
         </div>
       </SidebarInsetTopbar>
+      {strip}
 
       <div className="workspace-workbench" data-terminal-open={terminalOpen && !!terminals || undefined} style={{ '--inspector-width': `${inspectorWidth}px`, '--terminal-height': `${terminalHeight}px` } as CSSProperties}>
             <div className="workspace-content" data-inspector-full={inspectorOpen && inspectorFull && !!renderInspector || undefined}>

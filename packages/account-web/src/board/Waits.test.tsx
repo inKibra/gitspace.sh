@@ -16,9 +16,10 @@ import { closeBeside } from './location.js';
 import { PhoneBoardBar } from './WaitsBar.js';
 import { WaitsProvider } from './WaitsProvider.js';
 import { TookMessageContext } from './waits-context.js';
+import { laterChoices } from './waits.js';
 
-const { put } = vi.hoisted(() => ({ put: vi.fn() }));
-vi.mock('../rpc-client.js', async (original) => ({ ...await original<object>(), rpcClient: { secrets: { put } } }));
+const { put, putOff } = vi.hoisted(() => ({ put: vi.fn(), putOff: vi.fn() }));
+vi.mock('../rpc-client.js', async (original) => ({ ...await original<object>(), rpcClient: { secrets: { put }, needsYou: { putOff } } }));
 
 const NOW = Date.parse('2026-11-23T12:00:00.000Z');
 const ago = (minutes: number): string => new Date(NOW - minutes * 60_000).toISOString();
@@ -50,7 +51,7 @@ function account(specs: readonly Spec[], role: ProjectRole = DEFAULT_PROJECT_ROL
   }));
   const places = specs.filter((spec) => spec.id !== (spec.project ?? 'storefront'));
   const sources: InboxSources = {
-    rows, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: ME, managesStorage: false, sponsors: new Map(), needsYou: { items: [], notices: [], settings: [], unread: [] },
+    rows, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: ME, managesStorage: false, sponsors: new Map(), needsYou: { items: [], notices: [], settings: [], unread: [] }, waits: { requests: [], later: [] },
     directory: {
       projects: ids.map((id) => ({ id, name: names[id] ?? id, lifecycle: 'active', repositoryReference: null, baseBranch: 'main', role: null, source: null, revision: 1, remote: null, archivedAt: null, updatedAt: stamp, viewerRole: { id: role.id, name: role.name, allowed: [...role.allowed] } })),
       workspaces: places.map((spec) => ({ id: spec.id, projectId: spec.project ?? 'storefront', name: spec.id, branch: spec.id, phase: spec.phase ?? 'code', kind: 'worktree', sourceKind: 'base', sourceRef: '', sourceCommit: null, lifecycle: 'active', goalId: null, revision: 1, remote: null, archivedAt: null, createdAt: stamp, updatedAt: stamp, cloudRuntime: true, relations: { dependsOn: spec.dependsOn ?? [], relatedTo: [], stackedOn: null } })),
@@ -284,6 +285,61 @@ it('Stay keeps the workspace whose message went', async () => {
   await act(() => button('Stay').click());
   await pass(10_000);
   expect(open()).toBe('opening');
+});
+
+const theoAsks = (workspaceId: string, minutes: number) => ({ requestId: `r-${workspaceId}`, workspaceId, projectId: 'storefront', requester: { principalId: 'theo', name: 'Theo' }, note: 'I can finish it', createdAt: ago(minutes), expiresAt: ago(minutes - DAY) });
+const needsNumber = (): string | undefined => /^Needs you(\d+)/u.exec(container.querySelector('section[aria-label="Needs you"]')?.textContent ?? '')?.[1];
+
+it('lists who asks for a handle where the workspace waits, counted, until the request lapses', async () => {
+  const next = account([{ id: 'delivery', holders: [ME], waiting: [ask('q', 'What does a delivery cost?', 20)] }, { id: 'prices', holders: [ME], color: 'green' }]);
+  await show('/board', { ...next, sources: { ...next.sources, waits: { requests: [theoAsks('delivery', 10), theoAsks('prices', DAY - 2)], later: [] } } });
+  expect(rows('Needs you').sort()).toEqual(['delivery', 'prices']);
+  expect(row('prices').textContent).toContain('Theo asks for the handle: “I can finish it”');
+  expect(row('delivery').textContent).toContain('and 1 more');
+  expect(needsNumber()).toBe('3');
+  await pass(3 * 60_000);
+  // Its row stays only while its workspace is open.
+  expect(row('prices').textContent).toContain('Waits no longer');
+  expect(needsNumber()).toBe('2');
+});
+
+it('puts a workspace off, opens the next, and brings it back on its time, on a change, on Undo or by hand', async () => {
+  putOff.mockResolvedValue({ status: 'ok', value: { requests: [], later: [] } });
+  const until = new Date(NOW + 2 * 60 * 60_000).toISOString(), since = ago(30);
+  const aside = (later: { until: string | null; since: string }): Account => {
+    const next = account(QUESTIONS);
+    return { ...next, sources: { ...next.sources, waits: { requests: [], later: [{ workspaceId: 'opening', at: ago(0), ...later }] } } };
+  };
+  await show('/board?project=storefront&workspace=opening', account(QUESTIONS));
+  await act(() => button('Put opening off').click());
+  await act(async () => document.querySelector<HTMLElement>('[role="menuitem"][aria-label="Something changes"]')?.click());
+  expect(putOff).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'opening', later: { until: null, since } });
+  expect(open()).toBe('delivery');
+  await change(aside({ until, since }));
+  expect([rows('Needs you'), needsNumber()]).toEqual([['prices', 'delivery'], '2']);
+  await act(async () => button('Undo').click());
+  expect(putOff).toHaveBeenLastCalledWith({ workspaceId: 'opening', later: null });
+
+  await act(() => button(/^Put off1/u).click());
+  expect(rows('Put off')).toEqual(['opening']);
+  await act(async () => button('Bring opening back').click());
+  expect(putOff).toHaveBeenCalledTimes(3);
+
+  // Its time comes.
+  await pass(2 * 60 * 60_000 + 60_000);
+  expect(rows('Needs you')).toContain('opening');
+  // Put off until something changes, and its row's `since` is another.
+  await change(aside({ until: null, since }));
+  expect(rows('Needs you')).not.toContain('opening');
+  await change(aside({ until: null, since: ago(500) }));
+  expect(rows('Needs you')).toContain('opening');
+});
+
+it('offers this afternoon only in the morning, and Monday only when it isn’t tomorrow', () => {
+  const labels = (day: number, hour: number): string[] => laterChoices(new Date(2026, 10, day, hour).getTime()).map(({ label }) => label);
+  expect(labels(25, 9)).toEqual(['This afternoon', 'Tomorrow morning', 'Monday', 'Something changes']);
+  expect(labels(29, 15)).toEqual(['Tomorrow morning', 'Something changes']);
+  expect(new Date(laterChoices(new Date(2026, 10, 25, 9).getTime())[2]?.until ?? '')).toEqual(new Date(2026, 10, 30, 9));
 });
 
 it('shows a free workspace’s turn only to a role that may give it to somebody', async () => {

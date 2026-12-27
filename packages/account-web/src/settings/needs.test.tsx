@@ -42,7 +42,7 @@ async function show(rows: readonly SettingsNeed[], page: 'needs' | 'secrets' | '
   function Held() {
     const [now, setNow] = useState(rows);
     replace = setNow;
-    const sources: InboxSources = { rows: [], directory: null, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: 'theo', managesStorage: true, sponsors: new Map(), needsYou: { items: [], notices: [], settings: now, unread } };
+    const sources: InboxSources = { rows: [], directory: null, incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: 'theo', managesStorage: true, sponsors: new Map(), needsYou: { items: [], notices: [], settings: now, unread }, waits: null };
     return <InboxSourcesContext.Provider value={sources}>{page === 'needs' ? <NeedsYouPage heading={{ kicker: 'Settings', title: 'Needs you' }} projects={projects} /> : <NeedsBand page={page} projects={projects} />}</InboxSourcesContext.Provider>;
   }
   await act(() => root.render(<Held />));

@@ -22,6 +22,8 @@ export type Waits = {
   goOn(): void;
   /** Stays in the open workspace: the next one is only offered. */
   stay(): void;
+  /** Puts a workspace off, or brings it back (null). Putting the open one off opens the next. */
+  putOff(row: WaitRow, later: { until: string | null } | null): Promise<void>;
   /** Somebody's pointer moves over the list: no row comes, goes or moves. */
   still: boolean;
   /** For the element that holds the list, which tells `still`. */

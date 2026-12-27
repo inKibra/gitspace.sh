@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { useInboxSources } from '../inbox/data.js';
+import { putOffWorkspace, useInboxSources } from '../inbox/data.js';
 import { useNow, usePaneActive } from '../pane.js';
 import { ProjectGraphsContext } from '../sidebar/project-graph.js';
 import { PHONE_WIDTH, typing } from './beside.js';
@@ -153,6 +153,10 @@ export function WaitsProvider({ location, onBoard, children }: { location: URL; 
   const waits: Waits | null = listing ? {
     sources, scope, now, read, rows, todo, open, next, done, still: mode === 'still', reading: reads,
     openRow: show, goOn: () => { if (next) show(next); }, stay: () => setStayed(open),
+    putOff: async (row, later) => {
+      await putOffWorkspace(row.key, later && { until: later.until, since: sources.rows.find(({ workspaceId }) => workspaceId === row.key)?.since ?? null });
+      if (later && row.key === open && nextRow.current) show(nextRow.current);
+    },
   } : null;
   return <TookMessageContext.Provider value={tookMessage}><WaitsContext.Provider value={waits}>{children}</WaitsContext.Provider></TookMessageContext.Provider>;
 }

@@ -40,7 +40,7 @@ function sources(rows: WorkspaceStatusRow[], changes: Partial<Omit<InboxSources,
       placements: [],
       machines: [],
     },
-    incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: null, managesStorage: true, sponsors: new Map(), ...changes, needsYou: { items: [], notices: [], settings: [], unread: [], ...changes.needsYou },
+    incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: null, managesStorage: true, sponsors: new Map(), waits: null, ...changes, needsYou: { items: [], notices: [], settings: [], unread: [], ...changes.needsYou },
   };
 }
 function lifecycle(key: string, scripts: { hash: string; fileName: string }[]): WaitingItem {

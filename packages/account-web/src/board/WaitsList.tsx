@@ -1,5 +1,5 @@
-import { Button, ScrollArea, Tooltip } from '@gitspace/ui';
-import { Archive } from '@untitledui/icons';
+import { Button, DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger, MenuItem, ScrollArea, Tooltip } from '@gitspace/ui';
+import { Archive, Clock } from '@untitledui/icons';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { StatusDot, STATUS_COLOR, WorkspaceStatusDot } from '../GitSpaceShell.js';
 import { HandleChips, useHandle } from '../handle.js';
@@ -8,25 +8,26 @@ import { GroupHeading, PhaseTag, PrChips, StackCaption } from '../sidebar/parts.
 import type { LinkedPullRequest } from '../sidebar/project-graph.js';
 import type { RowItem } from '../sidebar/rows.js';
 import { stackPosition } from '../sidebar/StackChain.js';
+import { useStackToast } from '../sidebar/stack-toast.js';
 import { openBeside } from './location.js';
 import { WaitsBar } from './WaitsBar.js';
-import { waitingScripts, type ShownRow } from './waits.js';
+import { laterChoices, waitingScripts, type ShownRow } from './waits.js';
 import type { Waits } from './waits-context.js';
 
 /** What the list draws a workspace with, beyond its row: as the sidebar lists it, and its pull requests. */
 export type ListedWorkspace = { item: RowItem; pulls: readonly LinkedPullRequest[] };
 
 /** A workspace that waits: its name and how long, why it is here, and where its work stands. A click opens it beside the
- * list. A project's own agent has no phase, stack or pull request. */
-function WaitingRow({ row, listed, parent, selected, project, now, onOpen, onArchive }: {
-  row: ShownRow; listed: ListedWorkspace | undefined; parent: RowItem | undefined; selected: boolean; project: string | null; now: number; onOpen(): void; onArchive: (() => void) | null;
+ * list. A project's own agent has no phase, stack or pull request. `onLater`: puts it off, or brings it back (null). */
+function WaitingRow({ row, listed, parent, selected, project, now, onOpen, onArchive, onLater }: {
+  row: ShownRow; listed: ListedWorkspace | undefined; parent: RowItem | undefined; selected: boolean; project: string | null; now: number; onOpen(): void; onArchive: (() => void) | null; onLater: ((later: { until: string | null } | null) => void) | null;
 }) {
   const viewer = useHandle();
   const element = useRef<HTMLElement>(null);
   useEffect(() => { if (selected) element.current?.scrollIntoView({ block: 'nearest' }); }, [selected]);
   const item = listed?.item;
   const shared = item !== undefined && viewer !== null && item.handleHolders.some((holder) => holder !== viewer.principalId);
-  const waited = waitedFor(row.since, now);
+  const waited = row.group === 'later' ? row.until === null ? null : `until ${new Date(row.until).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' })}` : waitedFor(row.since, now);
   return <article ref={element} data-waits-row={row.key} aria-current={selected || undefined} className={`group/row relative flex min-w-0 flex-col gap-1 rounded-xl px-3 py-2 ${selected ? 'bg-active' : 'hover:bg-hover'}`}>
     <button type="button" aria-label={row.name} aria-describedby={`why-${row.key}`} onClick={onOpen} className="absolute inset-0 rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#6B97FF]/60" />
     <div className="pointer-events-none flex min-w-0 items-center gap-2">
@@ -44,6 +45,11 @@ function WaitingRow({ row, listed, parent, selected, project, now, onOpen, onArc
       {row.holdsUp.length ? <span className="shrink-0" title={row.holdsUp.join(', ')}>{row.holdsUp.length === 1 ? '1 waits on it' : `${row.holdsUp.length} wait on it`}</span> : null}
       {shared ? <HandleChips holders={item.handleHolders} size={16} /> : null}
       {onArchive ? <span className="ml-auto shrink-0 md:opacity-0 md:group-focus-within/row:opacity-100 md:group-hover/row:opacity-100"><Tooltip content="Archive" side="left"><Button variant="ghost" size="icon-compact" aria-label={`Archive ${row.name}`} onClick={onArchive}><Archive width={14} height={14} strokeWidth={1.5} /></Button></Tooltip></span> : null}
+      {onLater && row.group === 'later' ? <Button variant="ghost" size="compact" className="ml-auto shrink-0" aria-label={`Bring ${row.name} back`} onClick={() => onLater(null)}>Bring back</Button>
+        : onLater ? <span className="ml-auto shrink-0 has-[[aria-expanded=true]]:opacity-100 md:opacity-0 md:group-focus-within/row:opacity-100 md:group-hover/row:opacity-100"><DropdownMenu>
+          <DropdownTrigger render={<Button variant="ghost" size="icon-compact" aria-label={`Put ${row.name} off`}><Clock width={14} height={14} strokeWidth={1.5} /></Button>} />
+          <DropdownContent align="end" sideOffset={4}><DropdownLabel>Put off until</DropdownLabel>{laterChoices(Date.now()).map((choice, index) => <MenuItem key={choice.label} index={index} label={choice.label} onSelect={() => onLater(choice)} />)}</DropdownContent>
+        </DropdownMenu></span> : null}
     </div>
   </article>;
 }
@@ -69,7 +75,9 @@ export function WaitsList({ waits, workspaces, projectNames, mayArchive, onArchi
   mayArchive(projectId: string): boolean; onArchive(row: ShownRow): void; onArchiveAll(rows: readonly ShownRow[]): void; empty: ReactNode;
 }) {
   const { rows, scope, sources, now, open } = waits;
+  const toast = useStackToast();
   const [olderOpen, setOlderOpen] = useState(false);
+  const [laterOpen, setLaterOpen] = useState(false);
   const scripts = useMemo(() => waitingScripts(sources).needs, [sources]);
   const latest = useAccountRows(scope, scripts);
   const kept = useRef(latest);
@@ -77,15 +85,22 @@ export function WaitsList({ waits, workspaces, projectNames, mayArchive, onArchi
   const account = kept.current;
   const count = useInboxCount(scope);
   const openPlace = (projectId: string, workspaceId: string): void => openBeside(projectId, workspaceId === projectId ? null : workspaceId);
+  const putOff = async (row: ShownRow, later: { until: string | null } | null): Promise<void> => {
+    try {
+      await waits.putOff(row, later);
+      if (later) toast.applied(`${row.name} is put off`, () => waits.putOff(row, null));
+    } catch (failure) { toast.refused(failure, later ? 'Put it off' : 'Bring it back'); }
+  };
   const draw = (row: ShownRow): ReactNode => {
-    const listed = workspaces.get(row.key);
+    const listed = workspaces.get(row.key), ended = row.group === 'merged' || row.group === 'older';
     return <WaitingRow key={row.key} row={row} listed={listed} parent={listed?.item.stackedOn ? workspaces.get(listed.item.stackedOn)?.item : undefined} selected={open === row.key} now={now}
       project={projectNames.size > 1 ? projectNames.get(row.projectId) ?? null : null} onOpen={() => waits.openRow(row)}
-      onArchive={(row.group === 'merged' || row.group === 'older') && !row.gone && mayArchive(row.projectId) ? () => onArchive(row) : null} />;
+      onArchive={ended && !row.gone && mayArchive(row.projectId) ? () => onArchive(row) : null}
+      onLater={sources.waits !== null && !ended && !row.gone ? (later) => void putOff(row, later) : null} />;
   };
   const needs = rows.filter((row) => row.group === 'needs' && !row.stale), stale = rows.filter((row) => row.group === 'needs' && row.stale);
   const review = rows.filter((row) => row.group === 'review'), turn = rows.filter((row) => row.group === 'turn');
-  const merged = rows.filter((row) => row.group === 'merged'), older = rows.filter((row) => row.group === 'older');
+  const merged = rows.filter((row) => row.group === 'merged'), older = rows.filter((row) => row.group === 'older'), later = rows.filter((row) => row.group === 'later');
   const finished = merged.filter((row) => row.archivable && !row.gone && mayArchive(row.projectId));
   const acts = account.act.account.length + account.act.groups.length;
   const reads = account.read.older.length + account.read.issues.length + account.read.notices.length;
@@ -97,7 +112,7 @@ export function WaitsList({ waits, workspaces, projectNames, mayArchive, onArchi
     <div className="flex px-3 empty:hidden max-md:hidden"><WaitsBar /></div>
     <ScrollArea className="min-h-0 flex-1" viewportClassName="h-full" data-return-scroll="waits" {...waits.reading}>
       <div className="mx-auto flex w-full max-w-[680px] flex-col gap-1 px-1 pb-24">
-        {!waits.read ? <p className="px-3 py-6 text-[12.5px] text-muted-foreground">Reading…</p> : !rows.length && !acts ? empty : null}
+        {!waits.read ? <p className="px-3 py-6 text-[12.5px] text-muted-foreground">Reading…</p> : rows.length === later.length && !acts ? empty : null}
         {needs.length || acts ? <section aria-label="Needs you" className="flex flex-col gap-0.5">
           <GroupHeading tone={STATUS_COLOR.orange} count={count}>Needs you</GroupHeading>
           {needs.map(draw)}
@@ -116,6 +131,10 @@ export function WaitsList({ waits, workspaces, projectNames, mayArchive, onArchi
         {older.length ? <section aria-label="Older than two weeks" className="flex flex-col gap-0.5">
           <GroupHeading count={older.length} fold={{ open: olderOpen, onToggle: () => setOlderOpen((value) => !value) }}>Older than two weeks</GroupHeading>
           {olderOpen ? older.map(draw) : null}
+        </section> : null}
+        {later.length ? <section aria-label="Put off" className="flex flex-col gap-0.5">
+          <GroupHeading count={later.length} fold={{ open: laterOpen, onToggle: () => setLaterOpen((value) => !value) }}>Put off</GroupHeading>
+          {laterOpen ? later.map(draw) : null}
         </section> : null}
         {reads ? <section aria-label="To know" className="flex flex-col gap-0.5">
           <GroupHeading count={reads}>To know</GroupHeading>

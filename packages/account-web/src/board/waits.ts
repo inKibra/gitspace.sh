@@ -4,17 +4,19 @@
 // offline, an approval several workspaces share, a notice) is the Inbox's own rows, under the list.
 import type { WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
 import type { WaitingItem, WorkspacePhase } from '@gitspace/protocol-workspace';
-import { fresh, roleAllows, secretOf, workspaceItems, type InboxSources, type Scope } from '../inbox/model.js';
+import { fresh, handleRequests, putOff, roleAllows, secretOf, workspaceItems, type InboxSources, type Scope } from '../inbox/model.js';
 import type { LinkedPullRequest } from '../sidebar/project-graph.js';
 
-/** The groups, in the order the list shows them. `older`: an agent's turn that ended more than two weeks ago. */
-export const WAIT_GROUPS = ['needs', 'review', 'turn', 'merged', 'older'] as const;
+/** The groups, in the order the list shows them. `older`: an agent's turn that ended more than two weeks ago; `later`:
+ * what the person put off. */
+export const WAIT_GROUPS = ['needs', 'review', 'turn', 'merged', 'older', 'later'] as const;
 export type WaitGroup = (typeof WAIT_GROUPS)[number];
 
 /** A workspace in the list. `workspaceId`: null for a project's own agent; `key`: its workspace's id, or its project's.
  * `quoted`: `why` is the agent's last words. `more`: open items besides the one `why` names. `stale`: it has waited
  * longer than the Board's number counts. `question`: the card to open the workspace at; `environment`: open its
- * Environment panel instead. `archivable`: everything it was for is merged. */
+ * Environment panel instead. `archivable`: everything it was for is merged. `until`: when it comes back from `later`,
+ * should nothing about it change before; null for no time. */
 export type WaitRow = {
   key: string;
   name: string;
@@ -31,6 +33,7 @@ export type WaitRow = {
   question: string | null;
   environment: boolean;
   archivable: boolean;
+  until: string | null;
 };
 
 /** Each project's linked pull requests by workspace; null until read. */
@@ -89,6 +92,7 @@ export function waitRows(sources: InboxSources, pullsOf: PullsOf, scope: Scope, 
   const status = new Map(sources.rows.map((row) => [row.workspaceId, row]));
   const items = Map.groupBy(workspaceItems(sources, scope, now), (entry) => entry.workspaceId);
   const scripts = waitingScripts(sources).byWorkspace;
+  const requests = Map.groupBy(handleRequests(sources, scope, now), ({ workspaceId }) => workspaceId), later = putOff(sources, now);
   const holdsUp = new Map<string, string[]>();
   for (const workspace of directory.workspaces) for (const on of workspace.relations?.dependsOn ?? []) holdsUp.set(on, [...holdsUp.get(on) ?? [], workspace.name]);
   const rows: WaitRow[] = [];
@@ -97,16 +101,24 @@ export function waitRows(sources: InboxSources, pullsOf: PullsOf, scope: Scope, 
     if (!row) return;
     // An approval several workspaces may wait on, and a missing secret, are cards under the list, each once.
     const open = (items.get(key) ?? []).map(({ item }) => item).filter((item) => item.kind !== 'lifecycle-approval' && secretOf(item) === null);
-    const submitted = scripts.get(key) ?? [];
-    const base = { key, name: place.name, projectId: place.projectId, workspaceId: place.workspaceId, quoted: false, more: 0, stale: false, holdsUp: holdsUp.get(key) ?? [], since: row.since, question: null, environment: false, archivable: false };
+    const submitted = scripts.get(key) ?? [], asked = requests.get(key) ?? [], aside = later.get(key);
+    const base = { key, name: place.name, projectId: place.projectId, workspaceId: place.workspaceId, quoted: false, more: 0, stale: false, holdsUp: holdsUp.get(key) ?? [], since: row.since, question: null, environment: false, archivable: false, until: null };
+    const add = (waits: WaitRow): void => { rows.push(aside ? { ...waits, group: 'later', until: aside.until } : waits); };
+    const more = open.length + submitted.length + asked.length - 1;
     const first = open.find((item) => item.kind !== 'setup-failed' && 'conversation' in item && item.conversation.agent === null) ?? open[0];
     if (first) {
-      rows.push({ ...base, group: 'needs', why: asks(first), more: open.length + submitted.length - 1, since: first.since, stale: open.every((item) => !fresh(item.since, now)), question: hasCard(first) ? first.key : null, environment: first.kind === 'setup-failed' });
+      // One request keeps a workspace among what the Board counts, however long the rest has waited.
+      add({ ...base, group: 'needs', why: asks(first), more, since: first.since, stale: !asked.length && open.every((item) => !fresh(item.since, now)), question: hasCard(first) ? first.key : null, environment: first.kind === 'setup-failed' });
       return;
     }
     const script = submitted[0];
     if (script) {
-      rows.push({ ...base, group: 'needs', why: `Script to approve: ${script.name} v${script.n}`, more: submitted.length - 1 });
+      add({ ...base, group: 'needs', why: `Script to approve: ${script.name} v${script.n}`, more });
+      return;
+    }
+    const request = asked[0];
+    if (request) {
+      add({ ...base, group: 'needs', why: `${request.requester.name} asks for the handle${request.note ? `: “${line(request.note)}”` : ''}`, more, since: request.createdAt });
       return;
     }
     // Blue: the agent ended its turn.
@@ -116,13 +128,13 @@ export function waitRows(sources: InboxSources, pullsOf: PullsOf, scope: Scope, 
     const left = row.goal && row.goal.met < row.goal.total ? `${row.goal.met} of ${row.goal.total} requirements met` : null;
     // Work that goes on after a merge is in Plan or Work again: then its turn is what waits.
     if (place.phase === 'ship' && read === null || merged && (place.phase === 'ship' || place.phase === 'review')) {
-      rows.push({ ...base, group: 'merged', why: left ?? row.preview, archivable: merged && left === null });
+      add({ ...base, group: 'merged', why: left ?? row.preview, archivable: merged && left === null });
       return;
     }
     const old = row.since !== null && now - Date.parse(row.since) > OLDER_AFTER_MS;
     const failing = pulls.find(({ state, checks }) => (state === 'open' || state === 'draft') && checks === 'failing');
-    if (place.phase === 'review') rows.push({ ...base, group: old ? 'older' : 'review', ...failing ? { why: `A check fails on #${failing.number}` } : { why: row.preview, quoted: true } });
-    else rows.push({ ...base, group: old ? 'older' : 'turn', why: row.preview, quoted: true });
+    if (place.phase === 'review') add({ ...base, group: old ? 'older' : 'review', ...failing ? { why: `A check fails on #${failing.number}` } : { why: row.preview, quoted: true } });
+    else add({ ...base, group: old ? 'older' : 'turn', why: row.preview, quoted: true });
   };
   for (const project of directory.projects) {
     if (project.archivedAt !== null || project.lifecycle === 'deleting' || scope !== null && !scope.has(project.id)) continue;
@@ -153,29 +165,47 @@ export type ShownRow = WaitRow & { gone: boolean };
 
 /** The list after `live` replaced what it was made from, without moving a row under the reader: those shown keep their
  * place, new ones come at the end of their group, and those that no longer wait leave. The open workspace's row
- * (`open`) stays where it is, also when it no longer waits, until another is opened. */
+ * (`open`) stays where it is, also when it no longer waits, until another is opened. What the person puts off or brings
+ * back moves at once. */
 export function keepOrder(shown: readonly ShownRow[], live: readonly WaitRow[], open: string | null): ShownRow[] {
   const now = new Map(live.map((row) => [row.key, row]));
   const stay: ShownRow[] = [], moved: ShownRow[] = [];
   for (const row of shown) {
     const next = now.get(row.key);
     now.delete(row.key);
-    if (row.key === open) stay.push(next ? { ...next, group: row.group, gone: false } : { ...row, gone: true });
+    if (row.key === open && !(next && putOffOrBack(row, next))) stay.push(next ? { ...next, group: row.group, gone: false } : { ...row, gone: true });
     else if (next) (next.group === row.group ? stay : moved).push({ ...next, gone: false });
   }
   const added = [...moved, ...[...now.values()].map((row) => ({ ...row, gone: false }))];
   return [...stay, ...added].sort((a, b) => WAIT_GROUPS.indexOf(a.group) - WAIT_GROUPS.indexOf(b.group));
 }
 
-/** The same list with each row's words as they are now: no row comes, goes or moves. */
+/** The same list with each row's words as they are now: no row comes, goes or moves but what the person puts off or
+ * brings back. */
 export function keepRows(shown: readonly ShownRow[], live: readonly WaitRow[]): ShownRow[] {
   const now = new Map(live.map((row) => [row.key, row]));
-  return shown.map((row) => { const next = now.get(row.key); return next ? { ...next, group: row.group, gone: false } : { ...row, gone: true }; });
+  return shown.map((row) => { const next = now.get(row.key); return next ? { ...next, group: putOffOrBack(row, next) ? next.group : row.group, gone: false } : { ...row, gone: true }; });
 }
 
-/** The rows one goes through, one after the other: neither what is merged or old, nor what no longer waits. */
+function putOffOrBack(row: ShownRow, next: WaitRow): boolean {
+  return (row.group === 'later') !== (next.group === 'later');
+}
+
+/** When a workspace that is put off comes back, from `now`, unless something about it changes before. */
+export function laterChoices(now: number): { label: string; until: string | null }[] {
+  const today = new Date(now), untilMonday = (8 - today.getDay()) % 7 || 7;
+  const at = (days: number, hour: number): string => new Date(today.getFullYear(), today.getMonth(), today.getDate() + days, hour).toISOString();
+  return [
+    ...today.getHours() < 12 ? [{ label: 'This afternoon', until: at(0, 14) }] : [],
+    { label: 'Tomorrow morning', until: at(1, 9) },
+    ...untilMonday > 1 ? [{ label: 'Monday', until: at(untilMonday, 9) }] : [],
+    { label: 'Something changes', until: null },
+  ];
+}
+
+/** The rows one goes through, one after the other: neither what is merged, old or put off, nor what no longer waits. */
 export function toDo(rows: readonly ShownRow[]): readonly ShownRow[] {
-  return rows.filter((row) => !row.gone && row.group !== 'merged' && row.group !== 'older');
+  return rows.filter((row) => !row.gone && row.group !== 'merged' && row.group !== 'older' && row.group !== 'later');
 }
 
 /** What comes after `key` in `rows` (all of them, in order): the next one to do below it, else the first. Null when
