@@ -262,7 +262,7 @@ function MachinePanel({ item, project, viewerId, manager, launches, teamImage, f
     </Callout> : null}
     {machine.state === 'offline' && !cloud ? <Callout title="Offline."><span>GitSpace can’t reach it. Work saved only there stays on it until it is back.{update.outdated && update.running ? ` It runs ${update.running}, and can’t update while it is offline.` : ''}</span></Callout> : null}
     {warns ? <Callout warn={manages} title={`Command sandbox: ${commandSandboxLabel(sandbox, shared)}.`}>
-      <span>{commandSandboxDetail(sandbox, shared)}</span>
+      <span>{commandSandboxDetail(sandbox, shared, manager)}</span>
       {sandbox === 'restart' && cloud ? <span>For a cloud machine, that is Stop and then Start.</span> : null}
       {sandbox === 'earlier' ? <EarlierPrograms outside={reportedOutside(features)} runs={runs} label={label} onEnd={manager ? async () => {
         const answer = await rpcClient.machine.endEarlierPrograms({ machineId: id });

@@ -126,7 +126,7 @@ Owners and Admins choose **on**, **required** or **off** for a machine in **Sett
 
 On Linux the sandbox uses user, mount and PID namespaces with Landlock, and on macOS Seatbelt.
 
-**On a Mac the sandbox is off until somebody turns it on.** Nobody has tried it on one yet, so there commands can use every project and login on the computer, as before. When an Owner or Admin turns it on, GitSpace tries the whole sandbox first and applies it only if it holds; the panel says which. No logins can be let in on a Mac, so tools such as `aws` then start signed out. `gitspace machine check-sandbox` tries it on that Mac without turning it on.
+**On a Mac the sandbox is off until somebody turns it on.** Nobody has tried it on one yet, so commands on a Mac can use every project and login on the computer, as before. On a team Mac the list warns about that, since other people's work runs there; on your own it doesn't. When an Owner or Admin turns it on, GitSpace tries the whole sandbox first and applies it only if it holds; the panel says which. No logins can be let in on a Mac, so tools such as `aws` then start signed out. `gitspace machine check-sandbox` tries it on that Mac without turning it on.
 
 ### Letting a project use one of your logins
 

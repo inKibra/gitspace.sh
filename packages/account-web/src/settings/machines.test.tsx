@@ -391,6 +391,12 @@ it('leaves a Mac’s sandbox off without a warning until somebody turns it on, a
   await render({ ...mac, deployment: reporting('command-sandbox:full') });
   await open('studio');
   expect(section('Command sandbox')).toMatch(/Setting.*On/u);
+  // On the team's Mac other people's work runs beside everyone's files.
+  await click('Close');
+  await render({ ...mac, machines: [computer('studio', 'Studio desk')] });
+  expect(container.querySelector('[data-item="studio"]')?.textContent).toContain('Sandbox: Off');
+  await open('studio');
+  expect(panel()?.querySelector('[role="alert"]')?.textContent).toContain('Not tried on a Mac yet; you can turn it on.');
 });
 
 it('says that a busy machine updates when its work is done, and since when it waits, until the update starts', async () => {

@@ -430,9 +430,10 @@ export function commandSandboxDetail(sandbox: CommandSandboxReport | null, share
   }
 }
 /** Whether people should be warned: commands here run with nothing around them, or stopped running, or programs from
- * before still run outside, or, on a team machine (`shared`), with less around them than keeping projects apart takes. */
+ * before still run outside, or, on a team machine (`shared`), with less around them than keeping projects apart takes.
+ * A person's own Mac whose sandbox nobody turned on is no reason to. */
 export function commandSandboxWarns(sandbox: CommandSandboxReport | null, shared = false): boolean {
-  return sandbox === 'none' || sandbox === 'off' || sandbox === 'lost' || sandbox === 'earlier' || sandbox === null || (shared && (sandbox === 'partial' || sandbox === 'restricted' || sandbox === 'restart'));
+  return sandbox === 'none' || sandbox === 'off' || sandbox === 'lost' || sandbox === 'earlier' || sandbox === null || (shared && (sandbox === 'untried' || sandbox === 'partial' || sandbox === 'restricted' || sandbox === 'restart'));
 }
 /** A machine's setting: `on` sandboxes commands as far as the computer can and runs them without where it never could,
  * `required` runs them only where it applies the whole sandbox, `off` never sandboxes. One nobody chose is `on`, but on a

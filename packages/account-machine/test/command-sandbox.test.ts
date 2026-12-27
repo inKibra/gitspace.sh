@@ -208,8 +208,8 @@ test('labels say what applies, and a release that only named a kernel feature ap
   expect(commandSandboxLabel(reportedCommandSandbox(['repositories']))).toBe('Unknown');
   expect(['full', 'partial', 'restricted', 'refused', 'untried'].some(value => commandSandboxWarns(reportedCommandSandbox([`command-sandbox:${value}`])))).toBe(false);
   expect(['none', 'off'].every(value => commandSandboxWarns(reportedCommandSandbox([`command-sandbox:${value}`])))).toBe(true);
-  // Where any project's work can run, part of it is not enough.
-  expect((['full', 'partial', 'restricted'] as const).map(value => [commandSandboxLabel(value, true), commandSandboxWarns(value, true)])).toEqual([['Full', false], ['Not enough for several projects', true], ['Not enough for several projects', true]]);
+  // Where any project's work can run, part of it is not enough, nor is a Mac's that nobody turned on.
+  expect((['full', 'partial', 'restricted', 'untried'] as const).map(value => [commandSandboxLabel(value, true), commandSandboxWarns(value, true)])).toEqual([['Full', false], ['Not enough for several projects', true], ['Not enough for several projects', true], ['Off', true]]);
   // Whatever the sandbox keeps in, a program outside it doesn't.
   expect([commandSandboxLabel('earlier'), commandSandboxWarns('earlier')]).toEqual(['Not everything is inside yet', true]);
 });
