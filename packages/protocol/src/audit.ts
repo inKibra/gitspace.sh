@@ -128,6 +128,10 @@ const DIRECT_ACTIONS = {
    * (ENVIRONMENT-DESIGN §5): `script`, `n`, `runId`, `prompt` its name and `kind`; never the answer. */
   'script.prompt.answer': 'approval',
   'script.prompt.decline': 'approval',
+  /** A person sent a program in a workspace the answer of a page it opened (`sign-in.send`), or declined
+   * (`sign-in.decline`): `site` and `program`; never the address, which holds a code. */
+  'sign-in.send': 'approval',
+  'sign-in.decline': 'approval',
   /** A bot created, its profile edited, its sponsor changed (reassigned or taken over), or its sign-ins blocked when its
    * sponsor left or lost Admin. */
   'bot.create': 'bot',
@@ -1086,6 +1090,8 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'script.revoke': said = `Revoked script ${text(detail, 'script')}${text(detail, 'n') ? ` v${text(detail, 'n')}` : ''}${text(detail, 'reason') ? `: ${text(detail, 'reason')}` : ''}`; break;
     case 'script.prompt.answer': said = `Answered ${text(detail, 'prompt')} for script ${text(detail, 'script')} v${text(detail, 'n')} · answer not shown`; break;
     case 'script.prompt.decline': said = `Declined ${text(detail, 'prompt')} for script ${text(detail, 'script')} v${text(detail, 'n')}`; break;
+    case 'sign-in.send': said = `Signed in at ${text(detail, 'site')} for ${text(detail, 'program')}`; break;
+    case 'sign-in.decline': said = `Declined to sign in at ${text(detail, 'site')} for ${text(detail, 'program')}`; break;
     case 'script.run': {
       const inputs = Array.isArray(detail.inputs) ? detail.inputs : [];
       said = `Ran script ${text(detail, 'script')} v${text(detail, 'n')} on ${text(detail, 'machine')}${inputs.length > 0 ? ` with ${inputs.join(', ')}` : ''}`

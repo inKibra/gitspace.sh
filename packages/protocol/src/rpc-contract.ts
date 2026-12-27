@@ -2909,15 +2909,32 @@ export const NeedsYouItemCodec = wire.union([
       workspaceId: wire.nullable(wire.string), workspace: wire.string, use: wire.object({ kind: wire.enum(['command', 'script', 'connection']), label: wire.string }), expiresAt: wire.string,
     }),
   }),
+  /** A program in workspace `workspace` waits until `expiresAt` for `person` to sign in on a page (`sign-ins.ts` in
+   * account-worker): one an agent ran in `conversationId`, or in `terminal`. `ask`, for that person alone: the sign-in,
+   * the page's site, how the page answers the program (`way`: by an address the browser comes back to, by a form, or
+   * not through the browser), the program's name as it gives it, the agent's command and its words just before (null in
+   * a terminal), and whether they opened the page. For everybody in the project; resolved when they answer or decline,
+   * or the command ends. */
+  wire.object({
+    id: wire.string, kind: wire.literal('sign-in'), projectId: wire.string, since: wire.string, updatedAt: wire.string, count: wire.integer({ min: 1 }),
+    signIn: wire.object({
+      person: wire.object({ principalId: wire.string, name: wire.string }), workspaceId: wire.string, workspace: wire.string, machine: wire.string,
+      conversationId: wire.nullable(wire.string), terminal: wire.nullable(wire.string), expiresAt: wire.string,
+      ask: wire.nullable(wire.object({
+        id: wire.string, site: wire.string, way: wire.enum(['address', 'form', 'none']), program: wire.nullable(wire.string), command: wire.nullable(wire.string), why: wire.nullable(wire.string), opened: wire.boolean,
+      })),
+    }),
+  }),
 ]);
 export type NeedsYouItem = InputOf<typeof NeedsYouItemCodec>;
 /** The caller's Needs-you rows, oldest first, and their notices not yet cleared, newest first. Who a row is for is
  * read against the account's roles and the project's Leads now, so a new Lead sees open rows and a demoted Admin stops.
  * `settings`: what waits for them in Settings (`SettingsNeedCodec`), rows of `items` that are fixed there included.
- * `unread`: the parts of `settings` that could not be read just now. `signInLinks` as for `people.notices`. */
+ * `unread`: the parts of `settings` that could not be read just now. `signInLinks` as for `people.notices`; `signIns`:
+ * also the `sign-in` rows, which a reader from before them can't read. */
 export const listNeedsYouContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ signInLinks: wire.optional(wire.boolean) }))
+  .input(wire.object({ signInLinks: wire.optional(wire.boolean), signIns: wire.optional(wire.boolean) }))
   .output(wire.object({ items: wire.array(NeedsYouItemCodec), notices: wire.array(PrincipalNoticeCodec), settings: wire.array(SettingsNeedCodec), unread: wire.array(wire.enum(NEED_PARTS)) }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
