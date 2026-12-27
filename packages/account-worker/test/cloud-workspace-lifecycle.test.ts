@@ -758,6 +758,35 @@ describe('cloud workspace lifecycle with no machines', () => {
     expect(await parents()).toEqual(before);
   }, 60_000);
 
+  it("an archive's Undo attaches the computers the workspace had, one that is off too, and none that was detached or removed; restoring it later attaches none", async () => {
+    const { client, project, id, run } = await stacks('Archive computers', [{ name: 'Oven timers', phase: 'code' }]);
+    const workspaceId = id('Oven timers'), place = RuntimeIdentitySchema.parse({ projectId: project.id, workspaceId });
+    const space = env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${workspaceId}`), fleet = env.FLEET_CATALOG.getByName(env.ACCOUNT_ID);
+    await listComputers(['oven-mac', 'shelf-mac', 'old-mac', 'spare-mac']);
+    await listComputers(['maya-laptop'], env.ACCOUNT_ID);
+    const attached = async () => (await space.runtimeAttachedMachines()).toSorted();
+    for (const machineId of ['oven-mac', 'shelf-mac', 'old-mac', 'spare-mac', 'maya-laptop']) await space.runtimeCacheAttachmentRequest({ ...place, machineId }, undefined);
+    const spare = (await space.runtimeAttachmentRecords(place)).find(item => item.machineId === 'spare-mac');
+    if (!spare) throw new Error('spare-mac is not attached');
+    await space.runtimeDetach({ ...place, machineId: spare.machineId, attachmentId: spare.attachmentId, generation: spare.generation });
+
+    const archived = await run(client.workspace.archive({ projectId: project.id, spaceId: workspaceId, expectedGeneration: 0 }));
+    expect(await attached()).toEqual([]);
+    await runInDurableObject(fleet, (_instance, state) => { state.storage.sql.exec("DELETE FROM fleet_machines WHERE machine_id='old-mac'"); });
+    const undone = await run(client.workspace.restore({ spaceId: workspaceId, expectedGeneration: 0, undoArchive: archived.id }));
+    expect(undone).toMatchObject({ state: 'succeeded', steps: [{ state: 'succeeded' }, { state: 'succeeded' }, { state: 'succeeded' }] });
+    // None of them is connected here: each is assigned, and joins when it is back.
+    expect(await attached()).toEqual(['maya-laptop', 'oven-mac', 'shelf-mac']);
+
+    await run(client.workspace.archive({ projectId: project.id, spaceId: workspaceId, expectedGeneration: 0 }));
+    await run(client.workspace.restore({ spaceId: workspaceId, expectedGeneration: 0 }));
+    expect(await attached()).toEqual([]);
+    // It had none at its next archive: that one's Undo does not bring those of the archive before.
+    const again = await run(client.workspace.archive({ projectId: project.id, spaceId: workspaceId, expectedGeneration: 0 }));
+    await run(client.workspace.restore({ spaceId: workspaceId, expectedGeneration: 0, undoArchive: again.id }));
+    expect(await attached()).toEqual([]);
+  }, 60_000);
+
   it('a head hands its stack to a member or disbands it in one write, a phase refusal names the members in the way, and the Undo puts back only what nobody moved since', async () => {
     const { client, id, parents, named } = await stacks('Leave stack', [
       { name: 'Billing export', phase: 'ship' }, { name: 'Invoices', phase: 'code', on: 'Billing export' },

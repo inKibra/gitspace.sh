@@ -591,7 +591,8 @@ async function runWorkspaceArchive({ env, userId, authority, operation }: Queued
 
 /** Queues returning an archived workspace to active use: the workspace object accepts writes again, then tells its
  * project. Its runtime reopens on first use. With `undoArchive`, the restore is that archive's Undo: it queues behind
- * the archive while it still runs, and then puts back the stack moves the archive made that nobody changed since. */
+ * the archive while it still runs, then attaches the machines the workspace had and puts back the stack moves the
+ * archive made that nobody changed since. */
 export async function restoreCloudWorkspace(env: Env, userId: string, input: { spaceId: string; expectedGeneration: number; undoArchive?: string }): Promise<CloudProjectOperation> {
   const { authority, definition } = await requireWorktree(env, userId, input.spaceId);
   await requireReleasedPlacement(env, userId, definition.id, input.expectedGeneration);
@@ -600,13 +601,13 @@ export async function restoreCloudWorkspace(env: Env, userId: string, input: { s
   const archive = (await authority.visibleOperations()).find(operation => operation.id === input.undoArchive && operation.kind === 'workspace.archive' && operation.workspaceId === definition.id);
   if (!archive) throw new Error(`That archive of ${definition.name} can no longer be undone; restore it from Archived instead`);
   if (archive.state === 'failed' || archive.state === 'canceled') throw new Error(`Archiving ${definition.name} did not finish, so there is nothing to undo`);
-  return queueOperation(authority, { projectId: definition.projectId, workspaceId: definition.id, kind: 'workspace.restore', steps: labelled(['Restore workspace', 'Put its stack back']), summary: definition.name, request: { undoArchive: archive.id }, after: archive.id });
+  return queueOperation(authority, { projectId: definition.projectId, workspaceId: definition.id, kind: 'workspace.restore', steps: labelled(['Restore workspace', 'Attach its computers again', 'Put its stack back']), summary: definition.name, request: { undoArchive: archive.id }, after: archive.id });
 }
 
 const RestoreRequestSchema = z.object({ undoArchive: z.string().optional() });
 
-/** A restore that is an archive's Undo (`undoArchive`) puts the stack back once the workspace is active, also when an
- * earlier run restored it and was cut off. */
+/** A restore that is an archive's Undo (`undoArchive`) attaches the workspace's machines and puts the stack back once
+ * the workspace is active, also when an earlier run restored it and was cut off. */
 async function runWorkspaceRestore({ env, userId, authority, operation, request, advance }: QueuedRun): Promise<void> {
   const definition = await operationWorkspace(authority, operation);
   if (definition.lifecycle === 'archived') {
@@ -615,6 +616,8 @@ async function runWorkspaceRestore({ env, userId, authority, operation, request,
   } else if (definition.lifecycle !== 'active') throw new Error(`Workspace ${definition.name} is ${definition.lifecycle}; only an archived workspace can be restored`);
   const { undoArchive } = RestoreRequestSchema.parse(request ?? {});
   if (undoArchive === undefined) return;
+  await advance();
+  await accountObject(env.SPACE_AUTHORITY, `${userId}:${definition.id}`).attachArchivedMachines(definition);
   await advance();
   await authority.undoArchiveRestack(operation.id, undoArchive);
 }
