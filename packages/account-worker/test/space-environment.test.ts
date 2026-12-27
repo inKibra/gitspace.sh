@@ -324,6 +324,17 @@ describe('workspace environment', () => {
     expect((await p.mutate('workspace', { op: 'finish', runId: 'partial', status: 'succeeded', exitCode: 0, results: [], output: '', bindings: {} })).runs[0]?.status).toBe('interrupted');
   });
 
+  it('a setup run ends although the workspace\'s runtime, which would show it, can\'t open', async () => {
+    const p = await project();
+    const { stub, identity } = await p.space('workspace');
+    const copy: LifecycleActor = { ...machine, attachment: { attachmentId: 'copy-a', generation: 1 } };
+    await p.mutate('workspace', { op: 'claim', runId: 'copy', phase: 'workspace/materialize', profile: 'base', executionHashes: [], generation: null, attachment: { attachmentId: 'copy-a', generation: 1 }, rerun: false }, copy);
+    await p.mutate('workspace', { op: 'start', runId: 'copy' }, copy);
+    // This account has no credential vault, so nothing opens a runtime here.
+    await runInDurableObject(stub, async (_instance, context) => { await context.storage.put('runtime.identity', identity); });
+    expect((await p.mutate('workspace', { op: 'finish', runId: 'copy', status: 'succeeded', exitCode: 0, results: [], output: '', bindings: {} }, copy)).runs[0]?.status).toBe('succeeded');
+  });
+
   it('records every ended cloud/destroy run in the workspace journal with the resources the workspace recorded', async () => {
     const p = await project();
     const destroyHash = `sha256:${'b'.repeat(64)}`;

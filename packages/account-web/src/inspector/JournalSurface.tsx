@@ -5,6 +5,7 @@ import { ArrowUpRight, Check, File02, Image01, SearchMd } from '@untitledui/icon
 import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { glyph } from '../glyph.js';
 import { GitSpaceMarkdown } from '../GitSpaceMarkdown.js';
+import type { OpenEvidence } from '../goal/Evidence.js';
 import { type InspectorArtifactContent, type ArtifactReference, type LoadStatus, RuntimeAvailability, openWorkspaceFirst, ic, shortHash, formatDate, artifactId, Kicker, Placeholder } from './inspector-shared.js';
 
 const FileGlyph = glyph(File02);
@@ -55,7 +56,7 @@ export function JournalSurface({ entries, guide, artifactContent, artifactLoad, 
   artifactLoad: Readonly<Record<string, 'loading' | 'loaded' | 'error'>>;
   artifactErrors: Readonly<Record<string, string>>;
   onLoadArtifact(reference: ArtifactReference): Promise<void>;
-  onOpenEvidence(reference: EvidenceReference): void;
+  onOpenEvidence: OpenEvidence;
   onOpenSection(sectionId: string): void;
   onOpenTranscript?(transcriptId: string): void;
 }) {
@@ -143,7 +144,7 @@ export function JournalSurface({ entries, guide, artifactContent, artifactLoad, 
           </div> : null}
           {details && expanded.has(entry.id) ? <div className="flex min-w-0 flex-col gap-2">
             {entry.delta ? <div className="flex flex-wrap gap-1"><Badge size="compact"><span className="tabular-nums">{entry.delta.requirementsAdvanced.length}</span>&nbsp;requirements advanced</Badge><Badge size="compact"><span className="tabular-nums">{entry.delta.evidenceAdded.length}</span>&nbsp;evidence added</Badge><Badge size="compact"><span className="tabular-nums">{entry.delta.workflowNodesChanged.length}</span>&nbsp;workflow changes</Badge><Badge size="compact"><span className="tabular-nums">{entry.delta.threadsResolved}</span>&nbsp;threads resolved</Badge></div> : null}
-            {entry.evidence.length ? <CardGroup orientation="inline" border="outlined">{entry.evidence.map((reference, index) => <JournalEvidence reference={reference} content={reference.kind === 'artifact' ? artifactContent[artifactId(reference)] ?? null : null} status={reference.kind === 'artifact' ? artifactLoad[artifactId(reference)] : undefined} error={reference.kind === 'artifact' ? artifactErrors[artifactId(reference)] : undefined} onLoad={onLoadArtifact} onOpen={onOpenEvidence} key={`${entry.id}:${index}`} />)}</CardGroup> : null}
+            {entry.evidence.length ? <CardGroup orientation="inline" border="outlined">{entry.evidence.map((reference, index) => <JournalEvidence reference={reference} content={reference.kind === 'artifact' ? artifactContent[artifactId(reference)] ?? null : null} status={reference.kind === 'artifact' ? artifactLoad[artifactId(reference)] : undefined} error={reference.kind === 'artifact' ? artifactErrors[artifactId(reference)] : undefined} onLoad={onLoadArtifact} onOpen={() => onOpenEvidence(reference, entry.evidence)} key={`${entry.id}:${index}`} />)}</CardGroup> : null}
           </div> : null}
         </li>;
       })}</ol> : <Placeholder>{entries.length ? 'Nothing in the journal matches.' : 'The journal is empty.'}</Placeholder>}

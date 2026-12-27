@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { workspaceLiveKey } from '@gitspace/protocol/live-notice';
@@ -9,12 +9,15 @@ import type { RuntimeSessionCommand } from '@gitspace/protocol-runtime/session-c
 import { projectBrowserSettings, updateProjectBrowserSettings } from './browser-relay-client.js';
 import { liveNotices } from './live-notices.js';
 import { FRAMES_AHEAD } from './capture/CapturePlayer.js';
+import { ResourceNavigation } from './ResourceNavigation.js';
 import { BROWSER_REFRESH_MS, browserActivity, RuntimeBrowserTab, useWorkspaceBrowsers, WATCH_REFRESH_MS } from './RuntimeBrowserTab.js';
+import { liveViewId, type LiveView } from './viewer/live-view.js';
+import { LiveViewPane } from './viewer/LiveViews.js';
 
 const rpc = vi.hoisted(() => ({ session: vi.fn() }));
 vi.mock('./rpc-client.js', () => ({ rpcClient: { runtime: rpc } }));
 vi.mock('./browser-relay-client.js', () => ({ projectBrowserSettings: vi.fn(), updateProjectBrowserSettings: vi.fn() }));
-// The live Watch dialog signs its socket with this browser's device; these tests have none, so it never connects.
+// A live tab signs its socket with this browser's device; these tests have none, so it never connects.
 vi.mock('./device-session.js', () => ({ currentDevice: vi.fn(async () => null), deviceRejected: vi.fn() }));
 
 const work = '00000000-0000-4000-8000-000000000001';
@@ -55,9 +58,20 @@ function filter(label: string): HTMLElement {
   if (!element) throw new Error(`Missing filter ${label}`);
   return element;
 }
+/** What the Inspector's viewer shows now. */
+function viewer(): HTMLElement {
+  const element = document.body.querySelector<HTMLElement>('[data-viewer]');
+  if (!element) throw new Error('Nothing is open in the viewer');
+  return element;
+}
+/** The Browser tab, and beside it what it opens in the viewer. */
 function Tab({ machines, onCompose }: { machines: readonly { id: string; label: string }[]; onCompose?: (text: string) => void }) {
   const browsers = useWorkspaceBrowsers(snapshot, undefined);
-  return <RuntimeBrowserTab snapshot={snapshot} projectName="Ledger" browsers={browsers} machines={machines} onOpenEnvironment={() => {}} onCompose={onCompose} />;
+  const [view, setView] = useState<LiveView | null>(null);
+  return <ResourceNavigation.Provider value={(request) => { if ('view' in request) setView(request.view); }}>
+    <RuntimeBrowserTab snapshot={snapshot} projectName="Ledger" browsers={browsers} machines={machines} onOpenEnvironment={() => {}} onCompose={onCompose} />
+    {view ? <LiveViewPane key={liveViewId(view)} view={view} snapshot={snapshot} browsers={browsers} frame={{ projectId: 'project', spaceId: 'workspace', run: null, room: null, width: 'computer', onWidth: () => undefined }} /> : null}
+  </ResourceNavigation.Provider>;
 }
 async function render(machines: readonly { id: string; label: string }[] = [], onCompose?: (text: string) => void) { await act(async () => root.render(<Tab machines={machines} onCompose={onCompose} />)); }
 /** Lets fetches, their bodies and the renders they cause finish. */
@@ -302,7 +316,7 @@ it('marks the tab an agent acts on as Agent acting and a tab you hold as You’r
   expect(labelled('Preview of Help').textContent).not.toMatch(/Agent acting|in control/u);
 });
 
-it('opens a machine’s headless tab in the Watch dialog from its preview, reading its preview every few seconds and showing how old it is', async () => {
+it('opens a machine’s headless tab in the viewer from its preview, reading its preview every few seconds and showing how old it is', async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date(started));
   overview = { ...overview, machines: [{ machineId: 'desktop', groupId: machineGroup, tabs: [{ targetId: 'tab-m', url: 'https://app.example.com/login', title: 'Login', addedBy: null, usable: true }], error: null }] };
@@ -313,15 +327,12 @@ it('opens a machine’s headless tab in the Watch dialog from its preview, readi
   const reads = commands('browserPreview').length;
   await act(async () => labelled('Preview of Login').click());
   await settle();
-  const dialog = document.body.querySelector('[role="dialog"]')!;
-  expect(dialog.textContent).toContain('Headless browser on Desktop');
-  expect(dialog.querySelector('img[alt="Live view of Login"]')?.getAttribute('src')).toBe('data:image/jpeg;base64,aW1hZ2U=');
+  expect(viewer().textContent).toContain('Headless browser on Desktop');
+  expect(viewer().querySelector('img[alt="Live view of Login"]')?.getAttribute('src')).toBe('data:image/jpeg;base64,aW1hZ2U=');
   await act(async () => { await vi.advanceTimersByTimeAsync(WATCH_REFRESH_MS); });
-  // The dialog reads once when it opens and again after WATCH_REFRESH_MS; the tile waits for its own ten seconds.
+  // The viewer reads once when it opens and again after WATCH_REFRESH_MS; the tile waits for its own ten seconds.
   expect(commands('browserPreview')).toHaveLength(reads + 2);
-  expect(dialog.textContent).toContain(`${3 + WATCH_REFRESH_MS / 1000} s ago`);
-  await act(async () => button('Done').click());
-  expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+  expect(viewer().textContent).toContain(`${3 + WATCH_REFRESH_MS / 1000} s ago`);
 });
 
 it('counts the browsers with open tabs, and those running scripts, for the tab label and Environment', () => {
@@ -438,14 +449,13 @@ it('closes a tab of a connected Chrome\'s group or of the cloud browser from its
   expect(commands('browserCloseTab').map(([input]) => input.command)).toEqual([{ type: 'browserCloseTab', groupId: group, targetId: 'tab-a' }, { type: 'browserCloseTab', groupId: cloudGroup, targetId: 'tab-c' }]);
 });
 
-it('brings a connected Chrome\'s tab to the front from the Watch dialog, showing there why it could not', async () => {
+it('brings a connected Chrome\'s tab to the front from the viewer, showing there why it could not', async () => {
   vi.useFakeTimers();
   overview = { ...overview, chromes: chromeWithTab(), cloud: { groupId: cloudGroup, running: 0, tabs: [{ targetId: 'tab-c', url: 'https://app.example.com', title: 'App', addedBy: null, usable: true }] } };
   await render();
   await settle();
   await act(async () => labelled('Watch App').click());
-  expect([...document.body.querySelector('[role="dialog"]')!.querySelectorAll('button')].map(element => element.textContent?.trim())).not.toContain('Focus in Chrome');
-  await act(async () => button('Done').click());
+  expect([...viewer().querySelectorAll('button')].map(element => element.textContent?.trim())).not.toContain('Focus in Chrome');
 
   await act(async () => labelled('Watch Login').click());
   await act(async () => button('Focus in Chrome').click());
@@ -455,8 +465,7 @@ it('brings a connected Chrome\'s tab to the front from the Watch dialog, showing
   rpc.session.mockImplementation(async (input: { command: RuntimeSessionCommand }) => input.command.type === 'browserFocusTab' ? { status: 'error', error: new Error('The tab is no longer in this workspace’s group.') } : answer(input));
   await act(async () => button('Focus in Chrome').click());
   await settle();
-  const dialog = document.body.querySelector('[role="dialog"]');
-  expect([...dialog?.querySelectorAll('[role="alert"]') ?? []].map(alert => alert.textContent)).toContain('The tab is no longer in this workspace’s group.');
+  expect([...viewer().querySelectorAll('[role="alert"]')].map(alert => alert.textContent)).toContain('The tab is no longer in this workspace’s group.');
 });
 
 const captureId = (id: number) => `00000000-0000-4000-8000-0000000000c${id}`;
@@ -534,7 +543,7 @@ it('opens a screenshot as its image and a Chrome recording with sound as a video
   const video = document.body.querySelector('video[aria-label="Video of Demo with sound"]');
   expect(video?.getAttribute('src')).toBe('/files/demo');
   expect(video?.getAttribute('poster')).toBe('/files/demo-thumbnail');
-  expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('0:00 / 0:42');
+  expect(viewer().textContent).toContain('0:00 / 0:42');
   expect(fetch).not.toHaveBeenCalled();
 });
 
@@ -599,7 +608,7 @@ it('spans the whole capture when its screencast sent its last frame early: the l
   await render();
   await act(async () => labelled('Play Quiet page').click());
   await settle();
-  const player = document.body.querySelector<HTMLElement>('[role="dialog"]')!;
+  const player = viewer();
   expect(player.textContent).toContain('0:00 / 0:23');
   expect(labelled('Comment 1 on the timeline').style.left).toBe(`${20_000 / 23_000 * 100}%`);
 
@@ -620,7 +629,7 @@ it('spans the whole capture when its video names a shorter length', async () => 
   captures = [capture(2, { name: 'Short video', by: 'you', source: 'relay', browser: 'Work Chrome', endedAt: '2026-10-24T12:00:23.000Z', tracks: { video: { path: 'video.webm', mediaType: 'video/webm', sound: false, durationMs: 23_000 } } }, { 'video.webm': '/files/short' })];
   await render();
   await act(async () => labelled('Play Short video').click());
-  const player = document.body.querySelector<HTMLElement>('[role="dialog"]')!;
+  const player = viewer();
   const video = player.querySelector('video')!;
   Object.defineProperty(video, 'duration', { value: 13 });
   await act(async () => { video.dispatchEvent(new Event('loadedmetadata')); });
@@ -651,7 +660,7 @@ it('plays a capture with its steps and numbered comments on the timeline; a comm
   await render();
   await act(async () => labelled('Play Order a pizza').click());
   await settle();
-  const player = document.body.querySelector<HTMLElement>('[role="dialog"]')!;
+  const player = viewer();
   expect(commands('browserComments').map(([input]) => input.command)).toContainEqual({ type: 'browserComments', status: 'all', captureId: captureId(2), limit: 500 });
   expect(labelled('Comment 1 on the timeline').style.left).toBe(`${3000 / 14_000 * 100}%`);
   expect(labelled('Comment 2 on the timeline').style.left).toBe(`${9000 / 14_000 * 100}%`);
@@ -837,7 +846,7 @@ it('replies to a thread and resolves it from the tab', async () => {
   expect(container.querySelector('[aria-label="Thread by Ana"]')).toBeNull();
 });
 
-it('Show on page brings a Chrome thread’s tab forward, opens a share thread’s tab in the Watch dialog, and offers nothing for a capture', async () => {
+it('Show on page brings a Chrome thread’s tab forward, opens a share thread’s tab in the viewer, and offers nothing for a capture', async () => {
   vi.useFakeTimers();
   overview = { ...overview, chromes: chromeWithTab() };
   shares = [share(1)];
@@ -857,7 +866,7 @@ it('Show on page brings a Chrome thread’s tab forward, opens a share thread’
   expect(rows.map(row => [...row.querySelectorAll('button')].some(item => item.textContent === 'Show on page'))).toEqual([false, true]);
   await act(async () => [...rows[1]!.querySelectorAll('button')].find(item => item.textContent === 'Show on page')!.click());
   await settle();
-  expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('Work Chrome · feature-login group');
+  expect(viewer().textContent).toContain('Work Chrome · feature-login group');
   expect(commands('browserCommentShow')).toHaveLength(1);
 });
 

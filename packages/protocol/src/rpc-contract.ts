@@ -2931,6 +2931,31 @@ export const clearNeedsYouNoticesContract = gitspaceRpc
   .output(wire.object({ cleared: wire.integer({ min: 0 }) }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
+/**
+ * What the caller's list of waiting workspaces shows beside the board. `requests`: open requests for the handle of a
+ * workspace they hold, or a bot they sponsor holds, oldest first; one past `expiresAt` has lapsed, which no notice says.
+ * `later`: the workspaces they put off at `at`, each until the time `until` (null: no time) or until its board row's
+ * `since` is no longer this `since`, whichever comes first. Only in projects they see. Read again on the live notice
+ * `waits`; it reads the project index alone, so it is not part of `needsYou.list`.
+ */
+export const WorkspaceWaitsCodec = wire.object({
+  requests: wire.array(wire.object({ requestId: wire.string, workspaceId: wire.string, projectId: wire.string, requester: wire.object({ principalId: wire.string, name: wire.string }), note: wire.string, createdAt: wire.string, expiresAt: wire.string })),
+  later: wire.array(wire.object({ workspaceId: wire.string, until: wire.nullable(wire.string), since: wire.nullable(wire.string), at: wire.string })),
+});
+export type WorkspaceWaits = InputOf<typeof WorkspaceWaitsCodec>;
+export const readWorkspaceWaitsContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(WorkspaceWaitsCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+/** Puts a workspace off in the caller's own list (`WorkspaceWaitsCodec`), or brings it back (`later` null). */
+export const putOffWorkspaceContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string, later: wire.nullable(wire.object({ until: wire.nullable(wire.string), since: wire.nullable(wire.string) })) }))
+  .output(WorkspaceWaitsCodec)
+  .errors({ WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
 /** The kinds of open item a board row waits on (`WaitingItemSchema`). */
 const BOARD_WAITING_KINDS = ['ask', 'plan', 'approval', 'lifecycle-approval', 'script', 'takeover', 'secure-input', 'mcp-elicitation', 'failed', 'setup-failed', 'conflict'] as const satisfies readonly WaitingItem['kind'][];
 /**
@@ -4955,7 +4980,7 @@ export const gitspaceContract = gitspaceRpc.contract({
   bots: { create: createBotContract, update: updateBotContract, reassign: reassignBotContract, secretRequests: { list: listSponsorRequestsContract, decide: decideSponsorRequestContract } },
   board: boardContract,
   waitFor: waitForContract,
-  needsYou: { list: listNeedsYouContract, clear: clearNeedsYouNoticesContract },
+  needsYou: { list: listNeedsYouContract, clear: clearNeedsYouNoticesContract, workspaces: readWorkspaceWaitsContract, putOff: putOffWorkspaceContract },
   projects: { members: { list: listProjectMembersContract, add: addProjectMemberContract, setRole: setProjectMemberRoleContract, remove: removeProjectMemberContract, join: joinProjectContract } },
   projectRoles: { list: listProjectRolesContract, create: createProjectRoleContract, update: updateProjectRoleContract, delete: deleteProjectRoleContract },
   team: { name: { set: setTeamNameContract }, domains: { list: listAllowedDomainsContract, add: addAllowedDomainContract, remove: removeAllowedDomainContract } },

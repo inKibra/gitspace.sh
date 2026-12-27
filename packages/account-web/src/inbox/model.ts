@@ -2,9 +2,10 @@
 // its open items, the directory's machines and placements, the storage incidents and each project's open Chatter issue
 // topics. Approvals are one row per content hash across workspaces; the badge counts fresh rows that block work.
 import { waitingItemAddressed, type AccountDirectorySnapshot, type WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
+import { missingSecret } from '@gitspace/protocol-environment';
 import type { ChatterTopic } from '@gitspace/protocol/chatter-contract';
 import type { NeedPart, SettingsNeed } from '@gitspace/protocol/needs-you';
-import type { NeedsYouItem, PrincipalNotice, StorageIncidentView } from '@gitspace/protocol/rpc-contract';
+import type { NeedsYouItem, PrincipalNotice, StorageIncidentView, WorkspaceWaits } from '@gitspace/protocol/rpc-contract';
 import type { ProjectAction } from '@gitspace/protocol/teams';
 import type { WaitingItem } from '@gitspace/protocol-workspace';
 
@@ -30,13 +31,15 @@ export interface ApprovalGroup { key: string; projectId: string; place: { kind: 
 
 /** A row no one workspace owns: a machine that should be online and is not, an object the storage watchdog stopped or
  * flagged (one row per object, its newest incident with how many are open, about the workspace or project the object
- * belongs to when its name says so), or a row the server's Needs you holds for the viewer (`automation`: a failing
+ * belongs to when its name says so), a secret of a project that setup stops for (`secret`, one row however many
+ * `workspaces` wait for it), or a row the server's Needs you holds for the viewer (`automation`: a failing
  * automation; `api-clients`: the legacy API clients revoked soon, about no project; `environment`: an Environment
  * proposal to decide; `script-prompt`: a running approved script asks the viewer something on its prompt page;
  * `bot-secret`: a bot the viewer sponsors asks to use its own secret once; the server has already chosen who sees
  * each), or what waits for the viewer in Settings (`settings`, the same row its page shows). An alert whose newest
  * occurrence is over two days old is `stale`: folded and not counted; a paused object never is, since it blocks work. */
 export type AccountItem =
+  | { key: string; kind: 'secret'; projectId: string; name: string; workspaces: readonly string[]; since: string | null; stale: false }
   | { key: string; kind: 'machine'; projectId: string | null; machineId: string; label: string; state: string; error: string | null; workspaces: readonly { projectId: string; workspaceId: string }[]; stale: false }
   | { key: string; kind: 'incident'; projectId: string | null; workspaceId: string | null; incident: StorageIncidentView; count: number; paused: boolean; stale: boolean }
   | { key: string; kind: 'automation'; projectId: string; item: Extract<NeedsYouItem, { kind: 'automation' }>; stale: false }
@@ -75,6 +78,9 @@ export interface InboxSources {
   /** The viewer's Needs-you rows, notices not yet cleared and what waits for them in Settings, as the server read them.
    * `unread`: the parts of Settings it could not read. */
   needsYou: { items: readonly NeedsYouItem[]; notices: readonly PrincipalNotice[]; settings: readonly SettingsNeed[]; unread: readonly NeedPart[] };
+  /** Who asks for the handle of the viewer's workspaces, and which workspaces they put off; null before it is read, and
+   * from a server that doesn't keep it. */
+  waits: WorkspaceWaits | null;
   /** Each bot on the account to its sponsor, null while it is blocked: who a workspace only bots hold asks. */
   sponsors: ReadonlyMap<string, string | null>;
 }
@@ -167,10 +173,22 @@ function incidentPlace(name: string | null, directory: InboxSources['directory']
   return directory.projects.some(project => project.id === id) ? { projectId: id, workspaceId: null } : none;
 }
 
-/** The account's rows in the scope, in order: paused objects, no model provider connected, machines that should be
- * online and are offline or failed (with the workspaces held on them or whose setup failed there), failing automations,
- * then the alerts, newest first, stale ones last. */
+/** The secret a workspace's item waits for, when its setup stopped for want of one. */
+export function secretOf(item: WaitingItem): string | null {
+  return item.kind === 'setup-failed' ? missingSecret(item.title) : null;
+}
+
+/** The account's rows in the scope, in order: paused objects, missing secrets, no model provider connected, machines
+ * that should be online and are offline or failed (with the workspaces held on them or whose setup failed there),
+ * failing automations, then the alerts, newest first, stale ones last. */
 export function accountItems(sources: InboxSources, scope: Scope, now: number): AccountItem[] {
+  const secrets = new Map<string, Extract<AccountItem, { kind: 'secret' }>>();
+  for (const { projectId, workspaceId, item } of workspaceItems(sources, scope, now)) {
+    const name = secretOf(item);
+    if (name === null) continue;
+    const key = `secret:${projectId}:${name}`, known = secrets.get(key), workspaces = new Set([...known?.workspaces ?? [], workspaceId]);
+    secrets.set(key, { key, kind: 'secret', projectId, name, workspaces: [...workspaces], since: [known?.since ?? null, item.since].filter(each => each !== null).sort()[0] ?? null, stale: false });
+  }
   const machines: AccountItem[] = (sources.directory?.machines ?? []).flatMap(machine => {
     if (machine.desiredState !== 'online' || (machine.state !== 'offline' && machine.state !== 'error') || sources.dismissedMachines.has(machine.id)) return [];
     const held = (sources.directory?.placements ?? []).filter(placement => placement.holderId === machine.id).map(placement => ({ projectId: placement.projectId, workspaceId: placement.spaceId }));
@@ -200,13 +218,27 @@ export function accountItems(sources: InboxSources, scope: Scope, now: number): 
     : [{ key: `needs-you:${item.id}`, kind: 'automation', projectId: item.projectId, item, stale: false }]);
   const settings = sources.needsYou.settings.filter(({ waitsFor, projectIds }) => waitsFor === null && (projectIds === null || projectIds.some(projectId => inScope(scope, projectId))))
     .map((need): AccountItem => ({ key: `settings:${need.id}`, kind: 'settings', projectId: need.projectIds?.length === 1 ? need.projectIds[0] ?? null : null, need, stale: false }));
-  return [...incidents.filter(item => item.paused), ...machines, ...serverRows, ...settings, ...incidents.filter(item => !item.paused && !item.stale), ...incidents.filter(item => item.stale)];
+  return [...incidents.filter(item => item.paused), ...secrets.values(), ...machines, ...serverRows, ...settings, ...incidents.filter(item => !item.paused && !item.stale), ...incidents.filter(item => item.stale)];
 }
 
 /** The viewer's notices in the scope, newest first: listed, never counted. A notice about a workspace is in its
- * project's scope; any other is in every scope. */
+ * project's scope; any other is in every scope. A request for a handle is a row of its workspace (`handleRequests`). */
 export function noticeItems(sources: InboxSources, scope: Scope): PrincipalNotice[] {
-  return sources.needsYou.notices.filter(notice => inScope(scope, 'workspace' in notice ? notice.workspace.projectId : null));
+  return sources.needsYou.notices.filter(notice => inScope(scope, 'workspace' in notice ? notice.workspace.projectId : null) && (notice.kind !== 'handle.requested' || sources.waits === null));
+}
+
+/** The open requests at `now` for the handle of workspaces the viewer holds, or a bot they sponsor holds, oldest first. */
+export function handleRequests(sources: InboxSources, scope: Scope, now: number): WorkspaceWaits['requests'] {
+  const live = liveProjects(sources);
+  return (sources.waits?.requests ?? []).filter(({ projectId, expiresAt }) => inScope(scope, projectId) && (live === null || live.has(projectId)) && Date.parse(expiresAt) > now);
+}
+
+/** The workspaces the viewer put off that stay so at `now`: until their time comes, and only while nothing about them
+ * changed (`since` of their status row) and nobody asked for their handle since. */
+export function putOff(sources: InboxSources, now: number): ReadonlyMap<string, WorkspaceWaits['later'][number]> {
+  return new Map((sources.waits?.later ?? []).filter(({ workspaceId, until, since, at }) => (until === null || Date.parse(until) > now)
+    && since === (sources.rows.find((row) => row.workspaceId === workspaceId)?.since ?? null)
+    && !sources.waits?.requests.some((request) => request.workspaceId === workspaceId && request.createdAt > at)).map((later) => [later.workspaceId, later]));
 }
 
 /** The open issues of the projects in the scope, newest first: one per topic key, across projects. */
@@ -231,23 +263,32 @@ export function issueItems(sources: InboxSources, scope: Scope): IssueItem[] {
   }).sort((left, right) => right.at - left.at);
 }
 
+/** The scripts waiting for the viewer's approval that a workspace's agent submitted, each with its row of Settings
+ * (`key`, as `accountItems` has it). */
+function submittedScripts(sources: InboxSources): { workspaceId: string; key: string }[] {
+  const { items, settings } = sources.needsYou;
+  return items.flatMap(item => item.kind === 'script' && item.script.workspaceId !== null && settings.some(({ id, waitsFor }) => waitsFor === null && id === `script:${item.script.scriptId}@${item.script.n}`) ? [{ workspaceId: item.script.workspaceId, key: `settings:script:${item.script.scriptId}@${item.script.n}` }] : []);
+}
+
 /**
  * What the Inbox badge and Needs you count in the scope (decision 2a): every fresh row of a workspace, each approval by
- * content hash (not once per asking workspace), and the account's rows. Issue topics are listed, never counted; a row
- * waiting longer than two days, or cleared in this tab (held for Undo or sent), leaves the count.
+ * content hash (not once per asking workspace), each request for a handle, and the account's rows, a missing secret once
+ * among them. Issue topics are listed, never counted; a row waiting longer than two days, one of a workspace the viewer
+ * put off, or one cleared in this tab (held for Undo or sent), leaves the count.
  */
 export function inboxCount(sources: InboxSources, scope: Scope, cleared: (key: string) => boolean, now: number): number {
-  const items = workspaceItems(sources, scope, now).filter(entry => entry.item.kind !== 'lifecycle-approval' && fresh(entry.item.since, now) && !cleared(entry.key)).length;
+  const later = putOff(sources, now), laterScripts = new Set(submittedScripts(sources).filter(({ workspaceId }) => later.has(workspaceId)).map(({ key }) => key));
+  const items = workspaceItems(sources, scope, now).filter(entry => entry.item.kind !== 'lifecycle-approval' && secretOf(entry.item) === null && !later.has(entry.workspaceId) && fresh(entry.item.since, now) && !cleared(entry.key)).length;
+  const requests = handleRequests(sources, scope, now).filter(({ workspaceId }) => !later.has(workspaceId)).length;
   const approvals = approvalGroups(sources, scope).flatMap(group => group.entries).filter(entry => fresh(entrySince(entry), now) && !cleared(entry.key)).length;
-  const account = accountItems(sources, scope, now).filter(item => !item.stale && !cleared(item.key)).length;
-  return items + approvals + account;
+  const account = accountItems(sources, scope, now).filter(item => !item.stale && !laterScripts.has(item.key) && !cleared(item.key)).length;
+  return items + requests + approvals + account;
 }
 
 /** The workspaces with a counted row: Needs you lists these. A script waiting for the viewer's approval counts for the
  * workspace whose agent submitted it. */
 export function needsYou(sources: InboxSources, cleared: (key: string) => boolean, now: number): Set<string> {
-  const waiting = workspaceItems(sources, null, now).filter(entry => fresh(entry.item.since, now) && !cleared(entry.key)).map(entry => entry.workspaceId);
-  const { items, settings } = sources.needsYou;
-  const scripts = items.flatMap(item => item.kind === 'script' && item.script.workspaceId !== null && settings.some(({ id, waitsFor }) => waitsFor === null && id === `script:${item.script.scriptId}@${item.script.n}`) ? [item.script.workspaceId] : []);
-  return new Set([...waiting, ...scripts]);
+  const later = putOff(sources, now);
+  const waiting = workspaceItems(sources, null, now).filter(entry => fresh(entry.item.since, now) && !cleared(entry.key));
+  return new Set([...waiting, ...submittedScripts(sources), ...handleRequests(sources, null, now)].map(({ workspaceId }) => workspaceId).filter(workspaceId => !later.has(workspaceId)));
 }

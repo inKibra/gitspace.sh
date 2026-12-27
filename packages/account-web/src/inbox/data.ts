@@ -1,13 +1,12 @@
 // Where the Inbox's rows come from in the tab, and what its actions call. One `InboxProvider` reads the sources once for
 // every row, count and badge under it: the status rows the directory socket keeps, the directory, the storage
-// incidents, each live project's Chatter topics, and what needs the viewer with their notices, each read again on its
-// own live notice, and the bots' sponsors the handle read.
+// incidents, each live project's Chatter topics, what needs the viewer with their notices, and what waits in their own
+// workspaces beside the status rows, each read again on its own live notice, and the bots' sponsors the handle read.
 import { createContext, createElement, useContext, useMemo, useSyncExternalStore, type ReactNode } from 'react';
 import { accountLiveKey, projectLiveKey } from '@gitspace/protocol/live-notice';
 import { whyAccount } from '@gitspace/protocol/teams';
 import type { ChatterTopic, ChatterTopicAction } from '@gitspace/protocol/chatter-contract';
 import { RuntimeIdentitySchema, type RuntimeLifecycleApprovalAnswer } from '@gitspace/protocol-runtime';
-import type { WaitingItem } from '@gitspace/protocol-workspace';
 import { rpcClient } from '../rpc-client.js';
 import { useHandle } from '../handle.js';
 import { liveState } from '../live-notices.js';
@@ -35,6 +34,7 @@ export function useNeedsYouRead(): 'read' | 'reading' | 'failed' {
   const { value, transportError } = useSynchronizedResource(NEEDS_YOU, needsYouSource);
   return value !== undefined ? 'read' : transportError ? 'failed' : 'reading';
 }
+const waitsSource = liveState('inbox:waits', [accountLiveKey('waits')], signal => rpcClient.needsYou.workspaces({}, { signal }));
 
 /** Machines whose offline row the person dismissed, kept in this browser until the machine is online again. */
 const DISMISSED_KEY = 'gitspace.inbox.dismissed-machines';
@@ -67,6 +67,7 @@ export function InboxProvider({ children }: { children: ReactNode }) {
   const directory = useAccountDirectorySnapshot().value ?? null;
   const incidents = useSynchronizedResource('inbox:storage-incidents', incidentsSource).value;
   const needsYou = useSynchronizedResource(NEEDS_YOU, needsYouSource).value;
+  const waits = useSynchronizedResource('inbox:waits', waitsSource).value;
   const projectIds = (directory?.projects ?? []).filter(project => project.archivedAt === null && project.lifecycle === 'active').map(project => project.id).sort();
   const resource = `inbox:issues:${projectIds.join(',')}`;
   const topicsSource = useMemo(() => liveState(resource, projectIds.map(projectId => projectLiveKey(projectId, 'chatter')), async signal => {
@@ -84,8 +85,8 @@ export function InboxProvider({ children }: { children: ReactNode }) {
   const managesStorage = viewer !== null && whyAccount(viewer.accountRole, 'account.resources') === null;
   const sponsors = useHandle()?.sponsors ?? NO_SPONSORS;
   const value = useMemo((): InboxSources => ({
-    rows, directory, incidents: incidents ?? [], topics: new Map(topics ?? []), dismissedMachines: dismissed, viewer: principalId, managesStorage, needsYou: needsYou ?? NOTHING_WAITS, sponsors,
-  }), [rows, directory, incidents, topics, dismissed, principalId, managesStorage, needsYou, sponsors]);
+    rows, directory, incidents: incidents ?? [], topics: new Map(topics ?? []), dismissedMachines: dismissed, viewer: principalId, managesStorage, needsYou: needsYou ?? NOTHING_WAITS, waits: waits ?? null, sponsors,
+  }), [rows, directory, incidents, topics, dismissed, principalId, managesStorage, needsYou, waits, sponsors]);
   return createElement(InboxSourcesContext.Provider, { value }, children);
 }
 
@@ -101,35 +102,24 @@ async function done<T>(call: Promise<{ status: 'ok'; value: T } | { status: 'err
   return result.value;
 }
 
-/** Answers an agent's question or plan in place, through the path the workspace's own cards use: the answer is staged,
- * then one message to its conversation carries it with the note (a plan's note goes in its decision). */
-export async function sendAnswer(input: { projectId: string; workspaceId: string; conversationId: string; questionId: string; answer: AnswerValue; text: string }): Promise<void> {
-  const identity = { ...RuntimeIdentitySchema.parse({ projectId: input.projectId, workspaceId: input.workspaceId }), conversationId: input.conversationId };
-  await done(rpcClient.runtime.session({ ...identity, command: { type: 'stageAnswer', questionId: input.questionId, answer: input.answer } }));
-  await done(rpcClient.runtime.session({ ...identity, command: { type: 'prompt', requestId: crypto.randomUUID(), text: input.text, answers: [{ questionId: input.questionId, answer: input.answer }] } }));
+/** Saves a project's secret; the setup it stopped goes on by itself. */
+export async function saveSecret(projectId: string, name: string, value: string): Promise<void> {
+  await done(rpcClient.secrets.put({ projectId, name, value }));
 }
-/** An ask's parts, or a plan's decision. */
-export type AnswerValue = { id: string; selectedOptions: string[]; customInput: string | null }[] | { approved: boolean; note: string | null };
+
+/** Puts a workspace off in the viewer's own list, or brings it back (null); every open page of theirs hears of it. */
+export async function putOffWorkspace(workspaceId: string, later: { until: string | null; since: string | null } | null): Promise<void> {
+  await done(rpcClient.needsYou.putOff({ workspaceId, later }));
+}
+
+/** Answers a request for a workspace's handle: a holder's answer, or a bot holder's sponsor's in its place. */
+export async function decideHandleRequest(workspaceId: string, requestId: string, mode: 'add' | 'hand-over' | 'decline'): Promise<void> {
+  await done(rpcClient.workspace.handle.decide({ workspaceId, requestId, mode }));
+}
 
 /** Answers a lifecycle card as its own buttons do. */
 export async function answerLifecycle(projectId: string, workspaceId: string, questionId: string, answer: RuntimeLifecycleApprovalAnswer): Promise<void> {
   await done(rpcClient.runtime.answer({ ...RuntimeIdentitySchema.parse({ projectId, workspaceId }), questionId, answer }));
-}
-
-/** A problem row's retry: the failed turn again, or the failed setup step run again on its machine. */
-export async function retryProblem(projectId: string, workspaceId: string, item: Extract<WaitingItem, { kind: 'failed' | 'setup-failed' }>): Promise<void> {
-  if (item.kind === 'failed') {
-    await done(rpcClient.runtime.session({ ...RuntimeIdentitySchema.parse({ projectId, workspaceId }), conversationId: item.conversation.id, command: { type: 'resume' } }));
-    return;
-  }
-  const runId = crypto.randomUUID();
-  if (item.phase === 'checks') await done(rpcClient.environment.runChecks({ spaceId: workspaceId, machineId: item.machineId, runId }));
-  else await done(rpcClient.environment.runPhase({ spaceId: workspaceId, machineId: item.machineId, runId, phase: item.phase, rerun: true }));
-}
-
-/** A failed run's log, from its start. */
-export async function runLog(workspaceId: string, runId: string): Promise<string> {
-  return (await done(rpcClient.environment.runLog({ spaceId: workspaceId, runId, offset: null }))).output;
 }
 
 export async function startMachine(machineId: string): Promise<void> {

@@ -27,7 +27,8 @@ function measured(svg: string): { width: number; height: number } {
   return { width: Number(box?.[1] ?? 0), height: Number(box?.[2] ?? 0) };
 }
 
-function MermaidDiagram({ source }: { source: string }) {
+/** `source` drawn by Mermaid in the page's scheme; null while it draws. */
+export function useMermaidDrawing(source: string): Drawn | null {
   const dark = useDarkScheme();
   const id = useId().replace(/[^A-Za-z0-9_-]/gu, '');
   const [drawn, setDrawn] = useState<Drawn | null>(null);
@@ -48,6 +49,11 @@ function MermaidDiagram({ source }: { source: string }) {
     })();
     return () => { active = false; };
   }, [source, dark, id]);
+  return drawn;
+}
+
+function MermaidDiagram({ source }: { source: string }) {
+  const drawn = useMermaidDrawing(source);
   if (drawn === null) return <BlockPlaceholder />;
   if ('missing' in drawn) return <PartMissing what="This diagram" />;
   if ('error' in drawn) return <BlockErrorCard issues={[{ path: '', message: `the Mermaid diagram could not be drawn: ${drawn.error}` }]} source={source} sourceLabel="Mermaid" />;

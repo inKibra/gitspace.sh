@@ -71,6 +71,11 @@ it('shows each kind of capture as what it is once read, and loading only while t
   await act(async () => container.querySelector<HTMLElement>('[aria-label="Play Checkout capture"]')!.click());
   expect(opened).toEqual([json, recording]);
 
+  // A picture opens too, where it takes comments.
+  await show(image);
+  await act(async () => container.querySelector<HTMLElement>('[aria-label="Open After"]')!.click());
+  expect(opened).toEqual([json, recording, image]);
+
   load.mockClear();
   await show(archive);
   expect(load).not.toHaveBeenCalled();

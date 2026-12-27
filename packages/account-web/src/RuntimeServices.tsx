@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { RuntimeIdentitySchema, type RuntimeSnapshot } from '@gitspace/protocol-runtime';
 import type { RuntimeService, RuntimeServiceCommand, RuntimeServiceResult } from '@gitspace/protocol-runtime/services';
 import { Badge, Button } from '@gitspace/ui';
 import { rpcClient } from './rpc-client.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
 import { useMachineRefusals } from './machine-refusals.js';
+import { ResourceNavigation } from './ResourceNavigation.js';
 import { ServiceShareControls } from './ServiceShareControls.js';
 
 type Inventory = Extract<RuntimeServiceResult, { op: 'list' }>['machines'];
-const serviceControls = {
+/** What each state allows: `stop` also says that the service runs. */
+export const serviceControls = {
   running: { start: false, stop: true, progress: null },
   ready: { start: false, stop: true, progress: null },
   stopped: { start: true, stop: false, progress: null },
@@ -61,6 +63,7 @@ export function useRuntimeServices(snapshot: RuntimeSnapshot) {
 export function RuntimeServices({ snapshot, machines: names }: { snapshot: RuntimeSnapshot; machines: readonly { id: string; label: string }[] }) {
   const state = useRuntimeServices(snapshot);
   const refusals = useMachineRefusals()(snapshot.workspaceId);
+  const openResource = useContext(ResourceNavigation);
   return <section className="space-y-3 p-3" aria-label="Workspace services">
     <div className="flex items-center justify-between gap-2"><h3 className="text-sm font-medium">Services</h3><Button variant="secondary" size="sm" disabled={state.pending} onClick={() => void state.refresh()}>Refresh</Button></div>
     <p className="text-xs text-muted-foreground">Declared services and agent processes on each machine. A workspace URL stays the same wherever the service runs; a machine URL always reaches this machine's copy. Private links use GitSpace service login.</p>
@@ -98,7 +101,10 @@ export function RuntimeServices({ snapshot, machines: names }: { snapshot: Runti
             {port.servedBy && <p className="text-muted-foreground">Workspace URL served by {port.servedBy}</p>}
             {port.machineUrl && <a className="block break-all underline" href={port.machineUrl} target="_blank" rel="noopener noreferrer">{port.machineUrl} · This machine · Private</a>}
           </div>)}
-          <div className="flex flex-wrap gap-2">{(['start', 'stop', 'restart', 'logs'] as const).map(op => <Button key={op} variant="secondary" size="sm" className="min-h-10" disabled={!machine.available || (op === 'logs' ? state.loadingLogs : state.pending || (op === 'stop' ? stopRefusal : startRefusal) !== null || (op === 'start' ? !serviceControls[service.state].start : !serviceControls[service.state].stop))} onClick={() => void state.act({ op, name: service.name, source: service.source, machineId: machine.machineId, attachmentId: machine.attachmentId, generation: machine.generation }, label)}>{op === 'start' ? 'Start' : op === 'stop' ? 'Stop' : op === 'restart' ? 'Restart' : 'Logs'}</Button>)}</div>
+          <div className="flex flex-wrap gap-2">
+            {openResource && machine.available && serviceControls[service.state].stop ? service.ports.filter(port => port.url ?? port.machineUrl).map(port => <Button key={port.name} variant="primary" size="sm" className="min-h-10" onClick={() => openResource({ view: { kind: 'service', machineId: machine.machineId, source: service.source, name: service.name, port: service.ports.length > 1 ? port.name : null } })}>{service.ports.length > 1 ? `Open ${port.name}` : 'Open'}</Button>) : null}
+            {(['start', 'stop', 'restart', 'logs'] as const).map(op => <Button key={op} variant="secondary" size="sm" className="min-h-10" disabled={!machine.available || (op === 'logs' ? state.loadingLogs : state.pending || (op === 'stop' ? stopRefusal : startRefusal) !== null || (op === 'start' ? !serviceControls[service.state].start : !serviceControls[service.state].stop))} onClick={() => void state.act({ op, name: service.name, source: service.source, machineId: machine.machineId, attachmentId: machine.attachmentId, generation: machine.generation }, label)}>{op === 'start' ? 'Start' : op === 'stop' ? 'Stop' : op === 'restart' ? 'Restart' : 'Logs'}</Button>)}
+          </div>
         </div>)}
       </section>;
     })}

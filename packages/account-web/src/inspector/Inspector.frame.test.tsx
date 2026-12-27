@@ -23,7 +23,8 @@ const unavailable = async (): Promise<never> => { throw new Error('Unexpected ac
 /** The shell's side of full width: it holds the state and gives the Inspector the toggle. */
 function Pane({ inspector }: { inspector: InspectorProps }) {
   const [full, setFull] = useState(false);
-  return <InspectorLayout.Provider value={{ full, onFull: setFull }}><Inspector {...inspector} /></InspectorLayout.Provider>;
+  const [whole, setWhole] = useState(false);
+  return <InspectorLayout.Provider value={{ full, onFull: setFull, room: { whole, alone: false, onWhole: setWhole } }}><Inspector {...inspector} /></InspectorLayout.Provider>;
 }
 async function render(withPane = false) { await act(async () => root.render(<Toasts>{withPane ? <Pane inspector={props} /> : <Inspector {...props} />}</Toasts>)); }
 function button(label: string): HTMLButtonElement | undefined {
@@ -32,7 +33,7 @@ function button(label: string): HTMLButtonElement | undefined {
 async function click(label: string) {
   const target = button(label);
   expect(target, label).toBeDefined();
-  await act(async () => target!.click());
+  await act(async () => { target!.click(); await vi.dynamicImportSettled(); });
 }
 /** Selects an Inspector tab by the start of its label (a count may follow). */
 async function tab(label: string) {
@@ -118,22 +119,22 @@ describe('Inspector open files', () => {
 
     await click('Open file.ts');
     expect(chips()).toEqual(['file.ts']);
-    expect(container.textContent).toContain('Loading repository view');
+    expect(container.querySelector('[aria-label="Loading file.ts…"]')).not.toBeNull();
 
     await tab('Drive');
     await click('Drive');
     expect(chips()).toEqual(['file.ts']);
-    await act(async () => [...container.querySelectorAll('button')].find((node) => node.textContent?.startsWith('plan.md'))!.click());
+    await act(async () => { [...container.querySelectorAll('button')].find((node) => node.textContent?.startsWith('plan.md'))!.click(); await vi.dynamicImportSettled(); });
     expect(chips()).toEqual(['file.ts', 'plan.md']);
     expect(container.querySelector('[role="tab"][aria-selected="true"][data-open-file]')?.textContent).toBe('plan.md');
 
     await tab('Files');
     expect(chips()).toEqual(['file.ts', 'plan.md']);
-    expect(container.querySelector('[aria-label="Workspace Inspector"] header strong')?.textContent).toBe('plan.md');
+    expect(container.querySelector('[data-viewer]')?.getAttribute('aria-label')).toBe('plan.md');
 
     await click('Close plan.md');
     expect(chips()).toEqual(['file.ts']);
-    expect(container.querySelector('[aria-label="Workspace Inspector"] header strong')?.textContent).toBe('file.ts');
+    expect(container.querySelector('[data-viewer]')?.getAttribute('aria-label')).toBe('file.ts');
 
     await click('Close file.ts');
     expect(chips()).toEqual([]);
@@ -147,7 +148,7 @@ describe('Inspector open files', () => {
     expect(button('Open file.ts')?.closest('[hidden]')).not.toBeNull();
     await click('Open at full width');
     expect(button('Open file.ts')?.closest('[hidden]')).toBeNull();
-    expect(container.textContent).toContain('Loading repository view');
+    expect(container.querySelector('[aria-label="Loading file.ts…"]')).not.toBeNull();
   });
 });
 

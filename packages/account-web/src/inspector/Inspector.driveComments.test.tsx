@@ -5,6 +5,9 @@ import { SessionControlSchema, type RuntimeSessionCommand, type RuntimeSessionRe
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+// The viewer loads these with the first file opened; loaded here, a busy computer doesn't take that from a test's time.
+import './DocumentPane.js';
+import './MarkdownFileDocument.js';
 import { verticalSliceFixture } from '../App.js';
 import { ComposerStagingProvider } from '../chat/staging.js';
 import { CommentLayerProvider } from '../comments/CommentLayer.js';
@@ -84,6 +87,7 @@ async function settle(): Promise<void> {
       const { promise, resolve } = Promise.withResolvers<void>();
       setTimeout(resolve, 5);
       await promise;
+      await vi.dynamicImportSettled();
     });
   }
 }
@@ -216,7 +220,7 @@ it('draws a drive Markdown file as a block document, stages comments on a paragr
   await settle();
   expect(container.querySelector('[data-drive-earlier]')?.textContent).toContain('Is twenty minutes normal?');
   expect([...container.querySelectorAll('[data-comment-dot]')].map((dot) => dot.getAttribute('data-comment-dot'))).toEqual(['2']);
-});
+}, 20_000);
 
 it('keeps a passage comment while its own paragraph reads the same, whatever changes in the next one', async () => {
   await act(async () => draw());

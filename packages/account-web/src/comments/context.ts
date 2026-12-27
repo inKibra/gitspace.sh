@@ -14,7 +14,7 @@ export interface CommentNote {
   note: string | null;
   state: 'staged' | 'sent' | 'note';
   replies: readonly { row: string; text: string | null }[];
-  /** Who wrote a sent comment, when that isn't the message's sender. */
+  /** The name of who wrote it; absent for a note, and for a comment made before comments kept it. */
   by?: string;
 }
 

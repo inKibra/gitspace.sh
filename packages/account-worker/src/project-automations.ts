@@ -1559,8 +1559,10 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
           if (current?.state === 'running') this.finish(current, 'finished', 'Notice added; the agent stays asleep', Date.now());
           return;
         }
-        // A started workspace's first message meets no running turn.
-        await space.runtimeAutomationSubmit(run.kind === 'message' ? { ...delivery, whenBusy: run.when_busy ?? 'steer' } : delivery);
+        // A started workspace's first message meets no running turn. What it leads the agent to ask, with nobody holding
+        // the workspace, waits for whoever set the automation up.
+        const automation = { name: run.automation_name.slice(0, 80), setUpBy: this.rows<{ enabled_by: string | null }>('SELECT enabled_by FROM automations WHERE id=?', run.automation_id)[0]?.enabled_by ?? null };
+        await space.runtimeAutomationSubmit({ ...delivery, automation, ...run.kind === 'message' ? { whenBusy: run.when_busy ?? 'steer' } : {} });
         this.ctx.storage.sql.exec('UPDATE automation_runs SET submitted=1, retry_at=NULL WHERE id=?', run.id);
       } catch (error) {
         const current = this.run(run.id);

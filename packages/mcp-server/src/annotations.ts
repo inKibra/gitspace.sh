@@ -190,6 +190,8 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "waitFor": { "readOnlyHint": true, "openWorldHint": false },
   "needsYou.list": { "readOnlyHint": true, "openWorldHint": false },
   "needsYou.clear": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
+  "needsYou.workspaces": { "readOnlyHint": true, "openWorldHint": false },
+  "needsYou.putOff": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
   "projects.members.list": { "readOnlyHint": true, "openWorldHint": false },
   "projects.members.add": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
   "projects.members.setRole": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },

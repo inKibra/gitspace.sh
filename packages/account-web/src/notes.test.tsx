@@ -105,7 +105,7 @@ it('shows a holder the current turn\'s notes collapsed, and Include stages a chi
   const sent: ShownNote[][] = [];
   await act(async () => { await staging?.deliver('Go ahead', async (_message, _decisions, _comments, _answers, notes) => { sent.push([...notes]); }); });
   expect(calls.include).toHaveBeenLastCalledWith({ workspaceId: 'w-holds', noteId: 'note-1', text: 'Use slot_holds, not bookings' });
-  expect(sent).toEqual([[{ noteId: 'note-1', text: 'Use slot_holds, not bookings', writer: 'Jules Park', quote: null }]]);
+  expect(sent).toEqual([[{ noteId: 'note-1', text: 'Use slot_holds, not bookings', writer: 'Jules Park', anchor: null }]]);
 });
 
 it('gives someone without the handle the note bar, and shows a reply under their note', async () => {

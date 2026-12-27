@@ -1,5 +1,5 @@
 import { questionState, type RuntimeAttachment, type RuntimePlanStep, type RuntimeQuestion, type RuntimeSnapshot, type RuntimeWorkspaceStatus } from '@gitspace/protocol-runtime';
-import { WAITING_ITEMS_MAX, WAITING_TITLE_MAX, type WaitingItem, type WorkspacePlanStep, type WorkspaceStatusColor, type WorkspaceStatusSummary, type WorkspaceWaiting } from '@gitspace/protocol-workspace';
+import { WAITING_ITEMS_MAX, WAITING_TITLE_MAX, type WaitingAutomation, type WaitingItem, type WorkspacePlanStep, type WorkspaceStatusColor, type WorkspaceStatusSummary, type WorkspaceWaiting } from '@gitspace/protocol-workspace';
 
 type Conversation = RuntimeSnapshot['conversations'][number];
 
@@ -58,11 +58,13 @@ export function workspaceStatusSummary(agents: WorkspaceStatusSummary['agents'],
   return { primaryColor, agents, machines, sync };
 }
 
-/** What one rebuild reads to list the workspace's open items. `agents`: subagent names by conversation id. */
+/** What one rebuild reads to list the workspace's open items. `agents`: subagent names by conversation id;
+ * `automationOf`: the automation whose message a request id names, null for any other. */
 export interface WaitingSources {
   rootId: string;
   agents: ReadonlyMap<string, string>;
-  questions: readonly RuntimeQuestion[];
+  questions: readonly (RuntimeQuestion & { request?: string })[];
+  automationOf?(requestId: string): WaitingAutomation | null;
   /** The main conversation's failure. */
   failure: string | null;
   machines: RuntimeWorkspaceStatus['machines'];
@@ -74,11 +76,14 @@ function cut(text: string): { title: string; characters: number } {
   return { title: text.slice(0, WAITING_TITLE_MAX), characters: text.length };
 }
 
-function questionItem(question: RuntimeQuestion, agents: ReadonlyMap<string, string>, rootId: string): WaitingItem {
+function questionItem(question: WaitingSources['questions'][number], { agents, rootId, automationOf }: WaitingSources): WaitingItem {
   const base = { key: question.id, since: question.askedAt ?? null, ...cut(question.prompt), conversation: { id: question.conversationId, agent: question.conversationId === rootId ? null : (agents.get(question.conversationId) ?? 'Subagent').slice(0, 80) } };
   const choices = question.choices.slice(0, 9).map(choice => choice.slice(0, 80));
   switch (question.kind) {
-    case 'ask': return { kind: 'ask', ...base, choices };
+    case 'ask': {
+      const automation = question.request === undefined ? null : automationOf?.(question.request);
+      return { kind: 'ask', ...base, choices, ...automation ? { automation } : {} };
+    }
     // A plan's approval has no tool; a permission prompt names its tool.
     case 'approval': return question.tool ? { kind: 'approval', ...base, choices } : { kind: 'plan', ...base, choices };
     case 'lifecycle-approval': {
@@ -97,7 +102,7 @@ function questionItem(question: RuntimeQuestion, agents: ReadonlyMap<string, str
 /** Every open item of the workspace, oldest first (items without a time last), at most `WAITING_ITEMS_MAX`: the open
  * questions of every conversation, the main conversation's failure, failed setup steps, conflicted paths. */
 export function workspaceWaiting(sources: WaitingSources): WorkspaceWaiting {
-  const items: WaitingItem[] = sources.questions.filter(question => questionState(question) === 'open').map(question => questionItem(question, sources.agents, sources.rootId));
+  const items: WaitingItem[] = sources.questions.filter(question => questionState(question) === 'open').map(question => questionItem(question, sources));
   if (sources.failure) items.push({ kind: 'failed', key: `failed:${sources.rootId}`, since: null, ...cut(sources.failure), conversation: { id: sources.rootId, agent: null } });
   for (const machine of sources.machines) {
     const updatedAt = sources.attachments.find(attachment => attachment.attachmentId === machine.attachmentId)?.updatedAt ?? null;

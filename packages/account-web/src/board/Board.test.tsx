@@ -8,14 +8,12 @@ import { AppSidebar, type AppSidebarProps, type SidebarProject, type SidebarWork
 import { navigateProductUrl, productRouteFromLocation } from '../routes.js';
 import type { GraphRelations } from '../sidebar/project-graph.js';
 
-// The Inbox's rows are InboxRows' to test: here they mark where they render. The factory runs before the file's static
-// imports, so it loads React itself.
+// What waits is listed in Waits.test.tsx: here the board is its columns, without the list. The factory runs before the
+// file's static imports, so it loads React itself.
 vi.mock('../inbox/index.js', async () => {
   const { createContext } = await import('react');
   return {
     InboxSourcesContext: createContext({}),
-    AccountRows: () => null,
-    InboxRows: ({ workspaceId }: { workspaceId: string }) => <div data-inbox-rows={workspaceId} />,
     // The rail's badge reads the Inbox's count, not the number of orange workspaces (3 in these rows).
     useInboxCount: () => 7,
     useWaitingSummary: () => null,
@@ -147,7 +145,7 @@ it('reflows the list into columns past the snap width, opens the board on releas
   await act(() => { edge.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: 600, clientY: 10, pointerId: 1 })); });
   // The list's grouping (Project here) is the columns'.
   expect(cards('crumb')).toContain('slot-holds');
-  expect(container.textContent).toContain('Release to open the board');
+  expect(container.textContent).toContain('Release to show all work');
   expect(location().pathname).toBe('/');
   await release(edge, 600);
   expect(location().pathname).toBe('/board');
@@ -207,8 +205,6 @@ it('puts each workspace in its grouping column with its stack whole under its he
   // The stacked workspace runs, but shows with its head, saying so; Running counts it.
   expect(column('needs-you').querySelector('[data-card="slot-picker-ui"]')?.textContent).toContain('Running · with its stack');
   expect(column('running').textContent).toMatch(/Running\s*2/u);
-  // In the Needs you column each waiting workspace's card holds its Inbox rows.
-  expect(column('needs-you').querySelector('[data-card="slot-holds"] [data-inbox-rows="slot-holds"]')).not.toBeNull();
 
   await show('/board?group=phase');
   expect(cards('plan')).toEqual(['loyalty-stamps']);
@@ -223,7 +219,6 @@ it('puts each workspace in its grouping column with its stack whole under its he
   await show('/board?group=phase&projects=ledger');
   expect(cards('code')).toEqual(['invoice-pdf', 'bank-feed']);
   expect(container.querySelector('[data-card="slot-holds"]')).toBeNull();
-  expect(container.textContent).toContain('2 workspaces in 1 project');
 
   // The Needs you filter keeps a stack whole while any of it needs you, the rest faded.
   await show('/board?group=phase');
@@ -285,9 +280,9 @@ it('keeps its grouping and project pick in the URL, and the list takes them on w
   expect(button('State').getAttribute('aria-pressed')).toBe('true');
   expect(container.textContent).toContain('Ledger');
   expect(container.textContent).not.toContain('Crumb');
-  // Opening the board again starts from what the list keeps.
+  // Opening the board again keeps the pick, and starts from what waits.
   await key('b');
-  expect(location().searchParams.get('group')).toBe('state');
+  expect(location().searchParams.has('group')).toBe(false);
   expect(location().searchParams.get('projects')).toBe('ledger');
 });
 

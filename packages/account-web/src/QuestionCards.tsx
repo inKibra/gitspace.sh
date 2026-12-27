@@ -1,20 +1,18 @@
-import { createContext, type ReactNode } from 'react';
-import { questionState, type QuestionClosedAs, type RuntimeAnswerInput, type RuntimeQuestion, type RuntimeTakeoverQuestion } from '@gitspace/protocol-runtime';
+import { createContext } from 'react';
+import { questionState, type QuestionClosedAs, type RuntimeAnswerInput, type RuntimeQuestion } from '@gitspace/protocol-runtime';
 import type { RuntimeSessionCommand, RuntimeSessionResult } from '@gitspace/protocol-runtime/session-controls';
 
 /** What a transcript needs to show the question cards agents post (ask and propose_plan cards, ask_takeover,
  * ask_secure_input, an `environment` run's lifecycle approval, the requests a person's MCP server makes during a call,
  * and the approvals above the composer): the workspace's questions (each card finds its own and shows its state), the
  * conversation's session commands (an ask's answer, Dismiss, the take-over actions, a secure input's Decline, an MCP
- * request's answer), an approval's or lifecycle approval's answer, and the Watch dialog for a cloud tab. */
+ * request's answer), and an approval's or lifecycle approval's answer. */
 export interface QuestionCards {
   questions: readonly RuntimeQuestion[];
   request(command: RuntimeSessionCommand): Promise<RuntimeSessionResult>;
   /** Answers an approval (`{ approved, note }`) or a lifecycle approval as the person; approving a lifecycle approval
    * needs their lifecycle control. */
   answer(questionId: string, answer: RuntimeAnswerInput['answer']): Promise<void>;
-  /** The Watch dialog on the card's cloud tab, until `onClose`. */
-  watch(card: RuntimeTakeoverQuestion, onClose: () => void): ReactNode;
 }
 /** Absent outside a cloud workspace's transcript: ask_takeover, ask_secure_input and environment calls then show as
  * plain tool calls, a call an MCP server paused shows without its request cards, and ask cards answer through the

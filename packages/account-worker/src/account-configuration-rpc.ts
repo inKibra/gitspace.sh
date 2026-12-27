@@ -220,9 +220,18 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       return err(errors.OperationFailed({ operation: 'listSecrets', message: error instanceof Error ? error.message : String(error) }));
     }
   });
+  /** Work that stopped for want of `name` goes on, in every project (`projectId` null) or one. The secret is saved
+   * whatever becomes of it. */
+  const secretSaved = async (projectId: string | null, name: string): Promise<void> => {
+    try { await projects.secretSaved({ projectId, name }); }
+    catch (error) { console.error(JSON.stringify({ event: 'secret_saved_not_told', projectId, message: error instanceof Error ? error.message : String(error) })); }
+  };
   const putSecret = server.implement(putProjectSecretContract).handler(async ({ input, errors }) => {
     try {
-      await project(input.projectId); return ok(await secrets.put({ ...input, updatedBy: principalId }));
+      await project(input.projectId);
+      const saved = await secrets.put({ ...input, updatedBy: principalId });
+      await secretSaved(input.projectId, saved.name);
+      return ok(saved);
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'putSecret', message: error instanceof Error ? error.message : String(error) }));
     }
@@ -243,7 +252,9 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   });
   const putAccountSecret = server.implement(putAccountSecretContract).handler(async ({ input, errors }) => {
     try {
-      return ok(await secrets.putAccount({ ...input, updatedBy: principalId }));
+      const saved = await secrets.putAccount({ ...input, updatedBy: principalId });
+      await secretSaved(null, saved.name);
+      return ok(saved);
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'putAccountSecret', message: error instanceof Error ? error.message : String(error) }));
     }
@@ -257,7 +268,10 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   });
   const grantAccountSecret = server.implement(grantAccountSecretContract).handler(async ({ input, errors }) => {
     try {
-      await project(input.projectId); return ok(await secrets.grantAccount({ ...input, roleIds: await roleIds(), updatedBy: principalId }));
+      await project(input.projectId);
+      const granted = await secrets.grantAccount({ ...input, roleIds: await roleIds(), updatedBy: principalId });
+      await secretSaved(input.projectId, input.name);
+      return ok(granted);
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'grantAccountSecret', message: error instanceof Error ? error.message : String(error) }));
     }

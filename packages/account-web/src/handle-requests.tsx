@@ -1,20 +1,22 @@
-// Handle requests (TEAMS-DESIGN §6, Q-H8–Q-H10, Q11) in the workspace header's handle menu: someone who does not hold
-// a held workspace asks its holders, with a note; a holder answers each request: Add, Hand over or Decline. A bot holder
-// answers no one: its sponsor is asked and answers in its place (`handleDeciders`). Requests are read from
-// `workspace.handle.read` each time the menu opens and after each answer; the holders come on the status row.
-import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, MenuItem, Tooltip } from '@gitspace/ui';
+// Handle requests (TEAMS-DESIGN §6, Q-H8–Q-H10, Q11): in the workspace header's handle menu someone who does not hold a
+// held workspace asks its holders, with a note; a holder answers in a strip under the header: Add, Hand over or Decline.
+// A bot holder answers no one: its sponsor is asked and answers in its place (`handleDeciders`). Whether the viewer has
+// asked is read from `workspace.handle.read` each time the menu opens; what a holder answers comes with the Inbox's
+// sources, and the holders on the status row.
+import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, MenuItem } from '@gitspace/ui';
 import { handleDeciders } from '@gitspace/protocol/bots';
 import { DEFAULT_PROJECT_ROLES, whyHandle } from '@gitspace/protocol/teams';
-import { HANDLE_REQUEST_NOTE_MAX, type HandleRequest, type WorkspaceHandle } from '@gitspace/protocol/rpc-contract';
-import { useEffect, useState } from 'react';
+import { HANDLE_REQUEST_NOTE_MAX, type HandleRequest, type WorkspaceHandle, type WorkspaceWaits } from '@gitspace/protocol/rpc-contract';
+import { useContext, useEffect, useState } from 'react';
 import { Refusal } from './AppSidebar.js';
+import { TookMessageContext } from './board/waits-context.js';
 import { LiveHandleMenu, useHandle, useHandleHolders, useViewerProjectRole } from './handle.js';
 import { useHandleManage } from './handle-manage.js';
-import { formatRelativeTime } from './relative-time.js';
+import { decideHandleRequest, InboxSourcesContext } from './inbox/data.js';
+import { handleRequests } from './inbox/model.js';
+import { useNow } from './pane.js';
 import { rpcClient } from './rpc-client.js';
 import { useStackToast } from './sidebar/stack-toast.js';
-
-type RequestsDialog = 'ask' | 'decide' | null;
 
 /** "Rina", "Rina and Theo", "Rina, Theo and Maya". */
 export function listed(names: readonly string[]): string {
@@ -66,79 +68,81 @@ function ReadOnOpen({ read }: { read(): void }) {
   return null;
 }
 
-/** The header's handle menu with Ask for the handle (anyone but a holder, while it is held) and a holder's Requests,
- * then Take over, Assign and Release for roles that may (`useHandleManage`), and their dialogs. */
+/** The header's handle menu with Ask for the handle (anyone but a holder, while it is held), then Take over, Assign and
+ * Release for roles that may (`useHandleManage`), and their dialogs. */
 export function HandleRequestsMenu({ projectId, projectName, workspaceId, workspaceName }: { projectId: string; projectName: string; workspaceId: string; workspaceName: string }) {
   const handle = useHandle();
   const holders = useHandleHolders(workspaceId);
   const role = useViewerProjectRole(projectId);
-  const toast = useStackToast();
   const manage = useHandleManage({ projectId, projectName, workspaceId, workspaceName, holders, role, from: 2 });
   const [requests, setRequests] = useState<readonly HandleRequest[]>([]);
-  const [dialog, setDialog] = useState<RequestsDialog>(null);
-  const [pending, setPending] = useState(false);
-  // A free workspace has no requests (letting go cancels them); a read that fails leaves the last list shown.
-  const held = handle !== null && holders.length > 0;
+  const [asking, setAsking] = useState(false);
+  // Whoever holds it, or sponsors a bot that does, is asked, in the strip below, and asks nobody; a free workspace has
+  // nobody to ask.
+  const mayAsk = handle !== null && holders.length > 0 && !holders.some((holder) => holder === handle.principalId || handle.sponsors.get(holder) === handle.principalId);
+  // A read that fails leaves the last list shown.
   const read = (): void => {
-    if (!held) { setRequests([]); return; }
+    if (!mayAsk) { setRequests([]); return; }
     void rpcClient.workspace.handle.read({ workspaceId }).then((answer) => { if (answer.status === 'ok') setRequests(answer.value.requests); }, () => undefined);
   };
-  useEffect(read, [workspaceId, holders, held]);
+  useEffect(read, [workspaceId, holders, mayAsk]);
   if (!handle) return <LiveHandleMenu projectId={projectId} projectName={projectName} workspaceId={workspaceId} workspaceName={workspaceName} />;
 
-  // The holder the viewer answers for: themself, or a bot holder they sponsor; none for anyone else.
-  const place = holders.includes(handle.principalId) ? handle.principalId : holders.find((holder) => handle.sponsors.get(holder) === handle.principalId);
-  const bot = place !== undefined && place !== handle.principalId ? handle.nameOf(place) : null;
   const deciders = handleDeciders(holders, handle.sponsors);
   const askedNames = listed((deciders.length ? deciders : holders).map((principalId) => handle.nameOf(principalId)));
   const asked = requests.some((request) => request.requester === handle.principalId);
   // An unknown role (`undefined`) is read as Lead: only the holders refuse here, and the server checks the role.
   const refusal = asked ? `You asked · waiting on ${askedNames}`
     : whyHandle({ change: 'ask', actor: { principalId: handle.principalId, role: role ?? DEFAULT_PROJECT_ROLES.lead }, project: projectName, workspace: workspaceName, holders: holders.map((principalId) => ({ principalId, name: handle.nameOf(principalId) })) });
-  /** Answers one request; on success shows `said` and the requests left. */
-  const run = (call: Promise<{ status: 'ok'; value: WorkspaceHandle } | { status: 'error'; error: Error }>, operation: string, said: string): void => {
-    setPending(true);
-    void call.then((answer) => {
-      if (answer.status === 'error') { toast.refused(answer.error, operation); return; }
-      setRequests(answer.value.requests);
-      toast.applied(said, null);
-      if (answer.value.requests.length === 0) setDialog(null);
-    }, (failure: unknown) => toast.refused(failure, operation)).finally(() => setPending(false));
-  };
-
-  const items = <>
+  const items = mayAsk ? <>
     <ReadOnOpen read={read} />
-    {place !== undefined ? requests.length ? <MenuItem index={1} label={`Requests (${requests.length})`} onSelect={() => setDialog('decide')} /> : null
-      : holders.length ? <><MenuItem index={1} label={`Ask ${askedNames} for the handle`} disabled={refusal !== null} onSelect={() => setDialog('ask')} />{refusal ? <Refusal why={refusal} /> : null}</> : null}
-  </>;
+    <MenuItem index={1} label={`Ask ${askedNames} for the handle`} disabled={refusal !== null} onSelect={() => setAsking(true)} />{refusal ? <Refusal why={refusal} /> : null}
+  </> : null;
 
   return <>
     <LiveHandleMenu projectId={projectId} projectName={projectName} workspaceId={workspaceId} workspaceName={workspaceName} requestItems={items} manageItems={manage.items} />
     {manage.dialog}
-    <AskHandleDialog open={dialog === 'ask'} onClose={() => setDialog(null)} workspaceId={workspaceId} workspaceName={workspaceName} onAsked={(after) => setRequests(after.requests)} />
-    <Dialog open={dialog === 'decide' && place !== undefined} onOpenChange={(open) => { if (!open) setDialog(null); }}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Requests for {workspaceName}</DialogTitle>
-          <DialogDescription>{bot === null ? 'Add someone to hold it with you, hand it over (you let go), or decline.' : `You answer for ${bot}, which you sponsor: add someone to hold it with ${bot}, hand it over (${bot} lets go), or decline.`} Whoever asked is told.</DialogDescription>
-        </DialogHeader>
-        <div className="flex flex-col gap-4">
-          {requests.map((request) => {
-            const from = handle.nameOf(request.requester);
-            return <div key={request.requestId} data-request={request.requestId} className="flex min-w-0 flex-col gap-1.5">
-              <p className="text-caption text-muted-foreground"><span className="font-medium text-foreground">{from}</span> asks for the handle · {formatRelativeTime(new Date(request.createdAt), Date.now())}</p>
-              {request.note ? <p className="border-l-2 border-border pl-3 text-[12.5px] leading-relaxed text-muted-foreground">“{request.note}”</p> : null}
-              <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
-                <Button variant="ghost" size="compact" disabled={pending} onClick={() => run(rpcClient.workspace.handle.decide({ workspaceId, requestId: request.requestId, mode: 'decline' }), 'Decline', `Declined · ${from} is told`)}>Decline</Button>
-                <Tooltip content={`${bot ?? 'You'} let${bot === null ? '' : 's'} go; ${from} holds it with anyone else holding it`} side="top">
-                  <Button variant="secondary" size="compact" disabled={pending} onClick={() => run(rpcClient.workspace.handle.decide({ workspaceId, requestId: request.requestId, mode: 'hand-over' }), 'Hand over', `You handed ${workspaceName} to ${from}`)}>Hand over</Button>
-                </Tooltip>
-                <Button variant="primary" size="compact" disabled={pending} onClick={() => run(rpcClient.workspace.handle.decide({ workspaceId, requestId: request.requestId, mode: 'add' }), `Add ${from}`, `You gave ${from} the handle on ${workspaceName} · ${bot === null ? 'you hold it together' : `${from} holds it with ${bot}`}`)}>Add {from}</Button>
-              </div>
-            </div>;
-          })}
-        </div>
-      </DialogContent>
-    </Dialog>
+    <AskHandleDialog open={asking} onClose={() => setAsking(false)} workspaceId={workspaceId} workspaceName={workspaceName} onAsked={(after) => setRequests(after.requests)} />
   </>;
+}
+
+/** Under the header of a workspace whose handle somebody asks for: who, their note, and the holder's three answers, of
+ * which one is picked and then sent. Each request in turn, the oldest first; nothing for anyone who isn't asked. */
+export function HandleStrip({ workspaceId, workspaceName }: { workspaceId: string; workspaceName: string }) {
+  const sources = useContext(InboxSourcesContext), now = useNow(60_000);
+  const request = sources ? handleRequests(sources, null, now).find((open) => open.workspaceId === workspaceId) : undefined;
+  return request ? <HandleAnswer key={request.requestId} request={request} workspaceName={workspaceName} /> : null;
+}
+
+type HandleAnswerMode = 'decline' | 'hand-over' | 'add';
+function HandleAnswer({ request, workspaceName }: { request: WorkspaceWaits['requests'][number]; workspaceName: string }) {
+  const { workspaceId, requestId, requester: { name }, note } = request;
+  const handle = useHandle(), holders = useHandleHolders(workspaceId), toast = useStackToast(), tookMessage = useContext(TookMessageContext);
+  const [mode, setMode] = useState<HandleAnswerMode | null>(null);
+  const [state, setState] = useState<'open' | 'sending' | 'sent'>('open');
+  // The holder the viewer answers for is a bot they sponsor, unless they hold it themself.
+  const sponsored = handle && !holders.includes(handle.principalId) ? holders.find((holder) => handle.sponsors.get(holder) === handle.principalId) : undefined;
+  const bot = handle && sponsored !== undefined ? handle.nameOf(sponsored) : null;
+  if (state === 'sent') return null;
+  const answers: Record<HandleAnswerMode, { label: string; means: string; said: string }> = {
+    decline: { label: 'Decline', means: `${bot ?? 'You'} keep${bot === null ? '' : 's'} it, and ${name} is told.`, said: `Declined · ${name} is told` },
+    'hand-over': { label: 'Hand over', means: `${bot ?? 'You'} let${bot === null ? '' : 's'} go, and ${name} holds it.`, said: `You handed ${workspaceName} to ${name}` },
+    add: { label: `Add ${name}`, means: `${bot ?? 'You'} and ${name} hold it together.`, said: `${bot ?? 'You'} and ${name} hold ${workspaceName} together` },
+  };
+  const send = async (chosen: HandleAnswerMode): Promise<void> => {
+    setState('sending');
+    try {
+      await decideHandleRequest(workspaceId, requestId, chosen);
+      setState('sent');
+      tookMessage(workspaceId);
+      toast.applied(answers[chosen].said, null);
+    } catch (failure) { setState('open'); toast.refused(failure, 'Answer the request'); }
+  };
+  return <section data-handle-strip="" aria-label="Request for the handle" className="flex shrink-0 flex-col gap-2 border-b border-border bg-surface-2 px-4 py-2 text-[12.5px]">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+      <p className="min-w-0 flex-1 basis-60 text-foreground [overflow-wrap:anywhere]"><span className="font-medium">{name} asks for the handle{bot === null ? '' : ` from ${bot}`}.</span>{note ? <span className="text-muted-foreground"> “{note}”</span> : null}</p>
+      <span role="group" aria-label="Answer" className="flex shrink-0 flex-wrap items-center gap-1">{(['decline', 'hand-over', 'add'] as const).map((id) => <Button key={id} variant="secondary" size="compact" active={mode === id} aria-pressed={mode === id} onClick={() => setMode(mode === id ? null : id)}>{answers[id].label}</Button>)}</span>
+    </div>
+    {mode ? <div className="flex flex-wrap items-center justify-end gap-2"><span className="text-muted-foreground">{answers[mode].means}</span><Button variant="primary" size="compact" autoFocus loading={state === 'sending'} disabled={state === 'sending'} onClick={() => void send(mode)}>Send</Button></div> : null}
+  </section>;
 }

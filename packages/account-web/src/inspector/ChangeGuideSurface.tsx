@@ -1,5 +1,6 @@
 import { Button, ScrollArea } from '@gitspace/ui';
-import type { ChangeGuideRevisionSummary, ChangeGuideView, EvidenceReference, GoalRecordView, RepositoryDiffView } from '@gitspace/protocol';
+import type { ChangeGuideRevisionSummary, ChangeGuideView, GoalRecordView, RepositoryDiffView } from '@gitspace/protocol';
+import type { OpenEvidence } from '../goal/Evidence.js';
 import { File02 } from '@untitledui/icons';
 import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { CommentMarginLayout } from '../comments/CommentMargin.js';
@@ -33,7 +34,7 @@ export function ChangeGuideSurface({ guide, reviewerId, review, goal, onSetAccep
   /** The Goal whose requirements the sections show; their checkboxes accept them. */
   goal: GoalRecordView | null;
   onSetAcceptance?(requirementId: string, accepted: boolean): Promise<void>;
-  onOpenEvidence(reference: EvidenceReference): void;
+  onOpenEvidence: OpenEvidence;
   captures: GuideCaptures;
   /** The workspace the guide belongs to and its project's workspaces, for relating a follow-up to one. */
   scope?: AgentScopeView;

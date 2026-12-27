@@ -95,14 +95,17 @@ The workspace header shows its holders and a **Handle** menu:
 | **Claim the handle** | Hold a free workspace. Needs **Claim a free workspace** in your project role. |
 | **Let go of the handle** | Stop holding it. |
 | **Ask** the holders **for the handle** | Sends them a request with an optional note. Nothing changes until one of them answers. A request no one answers lapses after a day. |
-| **Requests** | For holders: **Decline**, **Hand over** (you let go) or **Add** the asker to hold it with you. |
 | **Take over** | You become the only holder. A running turn continues under the person who started it. The previous holders are told. |
 | **Assign…** | Add a project member as a holder. |
 | **Release** | Let go for someone else. |
 
 Take over, Assign and Release need those permissions in your project role (Lead by default).
 
-Questions from a held workspace's agents go to its holders; a plan goes to holders whose role may move into Work. In a free workspace they go to people whose role may assign the handle. A request for a bot-held workspace goes to the bot's sponsor.
+A holder sees who asks, with the note, on their Board and under the workspace's header. They pick **Decline**, **Hand over** (they let go) or **Add**, to hold it together, then **Send**.
+
+Questions from a held workspace's agents go to its holders; a plan goes to holders whose role may move into Work. In a free workspace they go to people whose role may assign the handle. A question that an automation's message led to goes to whoever set the automation up; if they have left, to people whose role may assign the handle. A request for a bot-held workspace goes to the bot's sponsor.
+
+Sending a message or answering in a free workspace makes it yours, if your role may claim it; the message box says so. If somebody else takes it while you write, what you wrote stays there, with who holds it.
 
 Removing someone from a project or the team releases their handles there.
 
@@ -156,11 +159,17 @@ Several settings pages come twice: yours, under **You**, and the team's, under *
 
 ## Needs you
 
-The board's **Needs you** column is your inbox: questions, plans and approvals waiting on you, plus team rows such as a failed automation, a blocked bot, an Environment proposal, a script or machine profile to approve, a script prompt, a bot's request to use a secret, someone who has none of a secret you asked for, or a Slack app that needs updating. Which rows you see depends on your current roles.
+The **Board** opens on **Waits for you**, a list beside the workspace it is about. **Needs you** is your inbox: questions, plans, approvals, stopped agents and requests for the handle, plus team rows such as a failed automation, a blocked bot, an Environment proposal, a script or machine profile to approve, a script prompt, a bot's request to use a secret, someone who has none of a secret you asked for, or a Slack app that needs updating. Which rows you see depends on your current roles. Under it are the workspaces in **Review**, those where it is **Your turn** because the agent finished, and those that are **Merged**, which **Archive all** archives together. Work that has waited more than two weeks is folded at the end.
+
+Click a row to answer in the workspace. Once your message is sent and nothing in the workspace waits for you, the next one opens by itself; **Stay**, or going on working, keeps you there. **J** opens the next one and **K** the one before. The order changes only when you open the list again. In a workspace somebody else holds you can read the question, ask for the handle or leave a note.
+
+To put a workspace off, choose the clock on its row: until this afternoon, tomorrow morning, Monday, or until something changes. It leaves your list and its count, and comes back at that time, or earlier when its agent asks or reports something new. Only you see this. What you put off is under **Put off** at the end of the list, with **Bring back**.
+
+When agents can't start because a project's secret is missing, the list asks for it once, however many workspaces wait. Paste it and choose **Save**: they all go on. If your role can't save secrets, it says who can.
 
 What waits for you in Settings is also on **Settings › Needs you**, and over the page it belongs to: a script to approve or that your agent is stuck on, a secret your projects ask you for, a plugin or a subscription to sign in to again, a model provider nobody connected for your work, a Chrome to check, a machine whose image change stopped. The menu counts it on each page. A row goes away when what it is about is dealt with, by you or by anyone else. What you asked somebody for is under **Waiting for others**, in gray, and isn't counted.
 
-Notices, such as a revoked device, a handle request or a dismissed note, show with **Got it** and don't count. An alert older than two days folds into **Older alerts**.
+Notices, such as a revoked device or a dismissed note, are at the end of the list with **Got it** and don't count. An alert older than two days folds into **Older alerts**.
 
 ## Audit log
 

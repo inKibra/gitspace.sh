@@ -1,9 +1,9 @@
 import { browserCommentPageKey, type RuntimeBrowserComment, type RuntimeBrowserCommentThread, type RuntimeBrowserCommentThreadView, type RuntimeBrowserOverview, type RuntimeBrowserShare } from '@gitspace/protocol-runtime';
 import { Badge, Button, TabsSubtle, TabsSubtleItem } from '@gitspace/ui';
 import { useId } from 'react';
-import type { BrowserWatchTarget } from './BrowserWatchDialog.js';
 import { COMMENT_PURPLE, commentAge, commentAnchorLabel, commentAuthorName, numberThreads, useThreadReply } from './comment-threads.js';
 import type { ThreadActions } from './comment-threads.js';
+import type { LiveView } from './viewer/live-view.js';
 
 /** Which threads the Browser tab lists: unresolved ones, or resolved ones. */
 export type CommentFilter = 'open' | 'resolved';
@@ -12,15 +12,15 @@ const FILTER_LABEL: Record<CommentFilter, string> = { open: 'Open', resolved: 'R
 const SOURCE_LABEL: Record<RuntimeBrowserComment['source']['kind'], string> = { share: 'from a share link', chrome: 'in Chrome', capture: 'in a capture' };
 
 /** Where Show on page shows a thread: your Chrome's tab, which its extension brings forward in comment mode with the
- * thread open; or the Watch dialog on a tab of your Chrome's group (a share's) or of the cloud browser, the thread's
- * pin highlighted on its live frame. */
+ * thread open; or the viewer, on a tab of your Chrome's group (a share's) or of the cloud browser, the thread's pin
+ * highlighted on its live picture. */
 export type CommentShowTarget =
   | { kind: 'chrome'; groupId: string; targetId: string; browser: string }
-  | { kind: 'watch'; target: BrowserWatchTarget; focusInChrome: boolean; takeover: boolean };
+  | { kind: 'watch'; view: Extract<LiveView, { kind: 'tab' }> };
 
 /** Where a thread can be shown on its page now, or null: a thread made in Chrome on its Chrome's tab of that page while
- * the Chrome is online; one made on a share in the Watch dialog on the shared tab while it is in the workspace's group;
- * otherwise in the Watch dialog on a cloud browser tab of that page. Threads on a capture are shown by its player. */
+ * the Chrome is online; one made on a share on the shared tab while it is in the workspace's group; otherwise on a cloud
+ * browser tab of that page. Threads on a capture are shown by its player. */
 export function commentShowTarget(root: RuntimeBrowserComment, overview: RuntimeBrowserOverview | null, shares: readonly RuntimeBrowserShare[] | null): CommentShowTarget | null {
   if (!overview || !root.anchor) return null;
   const key = browserCommentPageKey(root.page.url);
@@ -36,10 +36,10 @@ export function commentShowTarget(root: RuntimeBrowserComment, overview: Runtime
   const chrome = share ? overview.chromes.find(item => item.pairingId === share.pairingId && item.approved) : undefined;
   const shared = chrome?.tabs.find(tab => tab.targetId === share?.targetId && onPage(tab));
   if (chrome?.groupId && shared) {
-    return { kind: 'watch', target: { source: 'chrome', groupId: chrome.groupId, targetId: shared.targetId, title: shared.title, url: shared.url, label: `${chrome.name} · ${chrome.groupName ?? 'this workspace’s'} group` }, focusInChrome: chrome.connected, takeover: chrome.takeover };
+    return { kind: 'watch', view: { kind: 'tab', browser: 'chrome', groupId: chrome.groupId, targetId: shared.targetId, title: shared.title, url: shared.url, label: `${chrome.name} · ${chrome.groupName ?? 'this workspace’s'} group` } };
   }
   const cloud = overview.cloud.groupId ? overview.cloud.tabs.find(onPage) : undefined;
-  return overview.cloud.groupId && cloud ? { kind: 'watch', target: { source: 'cloud', groupId: overview.cloud.groupId, targetId: cloud.targetId, title: cloud.title, url: cloud.url, label: 'Cloud browser' }, focusInChrome: false, takeover: true } : null;
+  return overview.cloud.groupId && cloud ? { kind: 'watch', view: { kind: 'tab', browser: 'cloud', groupId: overview.cloud.groupId, targetId: cloud.targetId, title: cloud.title, url: cloud.url, label: 'Cloud browser' } } : null;
 }
 
 export interface BrowserCommentsProps {
@@ -111,7 +111,7 @@ function CommentThreadRow({ view: { thread, cropUrl }, n, now, actions, target, 
       {draft.error ? <p role="alert" className="text-destructive">{draft.error}</p> : null}
       <div className="flex flex-wrap items-center gap-2">
         <Button variant="ghost" size="compact" disabled={draft.busy !== null} loading={draft.busy === 'resolve'} onClick={() => draft.resolve(root.resolved !== null)}>{root.resolved ? 'Reopen' : 'Resolve'}</Button>
-        {target ? <Button variant="ghost" size="compact" disabled={pending !== null} loading={pending === `show:${root.id}`} title={target.kind === 'chrome' ? `Opens the tab in ${target.browser} with comment mode on` : `Watch ${target.target.label} with this comment’s pin`} onClick={() => onShow(target)}>Show on page</Button> : null}
+        {target ? <Button variant="ghost" size="compact" disabled={pending !== null} loading={pending === `show:${root.id}`} title={target.kind === 'chrome' ? `Opens the tab in ${target.browser} with comment mode on` : `Watch ${target.view.label} with this comment’s pin`} onClick={() => onShow(target)}>Show on page</Button> : null}
       </div>
     </div>
   </li>;

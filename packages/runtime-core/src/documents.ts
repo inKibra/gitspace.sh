@@ -31,8 +31,9 @@ export const PlanDoc = defineDoc<{ text: string; status: 'draft' | 'proposed' | 
  * it delivers the conversation's next input (`questions.ts`; an MCP server's, through the call GitSpace continues,
  * `mcp-elicitation.ts`). `answeredBy`: the project agent or the workspace's stack head answered in the person's place,
  * or an MCP client did; absent, a person answered. `closed`: it closed unanswered and takes no answer. `message`: the
- * person's message, by its request id, that answered or closed it. */
-export type Question = { id: string; conversationId: string; kind: 'ask' | 'approval' | 'takeover' | 'lifecycle-approval' | 'secure-input' | 'mcp-elicitation' | 'script-approval'; prompt: string; choices: string[]; answer: JsonValue | null; askedAt?: string; answeredAt?: string; answeredBy?: AskAnswerer; closed?: RuntimeQuestionClosed; message?: string; tool?: RuntimeQuestionTool; takeover?: RuntimeTakeoverQuestion; lifecycle?: RuntimeLifecycleApprovalQuestion; secureInput?: RuntimeSecureInputQuestion; mcpElicitation?: RuntimeMcpElicitationQuestion; script?: RuntimeScriptApprovalQuestion };
+ * person's message, by its request id, that answered or closed it. `request`: the request id of the input whose turn
+ * asked it, on a block ask posted since it is recorded. */
+export type Question = { id: string; conversationId: string; kind: 'ask' | 'approval' | 'takeover' | 'lifecycle-approval' | 'secure-input' | 'mcp-elicitation' | 'script-approval'; prompt: string; choices: string[]; answer: JsonValue | null; askedAt?: string; answeredAt?: string; answeredBy?: AskAnswerer; closed?: RuntimeQuestionClosed; message?: string; tool?: RuntimeQuestionTool; takeover?: RuntimeTakeoverQuestion; lifecycle?: RuntimeLifecycleApprovalQuestion; secureInput?: RuntimeSecureInputQuestion; mcpElicitation?: RuntimeMcpElicitationQuestion; script?: RuntimeScriptApprovalQuestion; request?: string };
 export const QuestionsDoc = defineDoc<{ items: Question[] }>({ kind: 'gitspace.questions', version: 1, scope: 'session', initial: () => ({ items: [] }), checkpointWhen: boundedReplay });
 /** A stored answer a continued MCP call gives a server's request again: the request (and, task-scoped, its input key)
  * and what the server receives. */

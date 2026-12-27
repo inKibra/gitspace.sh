@@ -21,6 +21,7 @@ vi.mock('@pierre/diffs', async (importOriginal) => {
     }
     render() { return true; }
     setThemeType() {}
+    setSelectedLines() {}
     cleanUp() { this.button.remove(); }
   }
   return { ...actual, FileDiff };
@@ -40,7 +41,7 @@ async function render() { await act(async () => root.render(<Toasts><Inspector {
 async function click(label: string) {
   const button = [...container.querySelectorAll('button')].find((node) => node.textContent === label || (node.getAttribute('role') === 'tab' && node.textContent?.includes(label)));
   expect(button).toBeDefined();
-  await act(async () => button!.click());
+  await act(async () => { button!.click(); await vi.dynamicImportSettled(); });
 }
 async function draft(text: string) {
   const textarea = container.querySelector('textarea')!;
@@ -138,7 +139,7 @@ describe('Inspector independent reads', () => {
     await click('Retry Files');
     expect(retry).toHaveBeenCalledTimes(1);
     await click('Open file.ts');
-    expect(container.textContent).toContain('Loading repository view');
+    expect(container.querySelector('[aria-label="Loading file.ts…"]')).not.toBeNull();
   });
 });
 
