@@ -232,7 +232,7 @@ describe('GitSpace MCP server on SDK v2', () => {
       const raw = await startTask(mcp(backend), 'gitspace_runtime_session', { ...identity, command: { type: 'control' } });
       expect(raw).toMatchObject({ resultType: 'complete', structuredContent: { result: { control: { sessionId: 'conversation' } } } });
     } finally { await client.close(); }
-  });
+  }, 20_000);
 
   test('a Tasks client follows a prompt to its question, answers it, and reads the result; the task survives a new connection', async () => {
     const backend = workspace();

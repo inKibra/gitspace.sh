@@ -61,7 +61,8 @@ describe('MCP tool failure detail', () => {
       }
       expect(backendCalls).toBe(0);
     } finally { await client.close(); }
-  });
+    // Listing the whole catalog, with the schema of each tool, takes the first connection about 5 s on a busy computer.
+  }, 20_000);
 
   test('lets a connection granted operator.decide decide as the person, but never reach what only a browser can do', async () => {
     const forwarded: string[] = [];
@@ -88,7 +89,7 @@ describe('MCP tool failure detail', () => {
       ] as const) await client.callTool({ name, arguments: { projectId: 'p', workspaceId: 's', ...payload } }).catch(error => error);
       expect(forwarded).toEqual(['runtime.session', 'chatter.fileIssue']);
     } finally { await client.close(); }
-  });
+  }, 20_000);
 
   test('rejects unnamed machine tools and removed APIs without forwarding, but preserves an explicit target', async () => {
     const requests: unknown[] = [];
