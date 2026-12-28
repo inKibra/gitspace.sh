@@ -66,6 +66,7 @@ const TARGETED: Readonly<Record<string, (input: unknown) => ScopedTargets | null
   'workspace.disbandStack': workspaceTarget,
   'workspace.undoStackChange': workspaceTarget,
   'workspace.stackStatus': workspaceTarget,
+  'workspace.peek': spaceTarget,
   'space.view': spaceTarget,
   'project.operation': projectTarget,
   'project.operations.retry': projectTarget,

@@ -130,7 +130,7 @@ import { githubRoute } from './github-app.js';
 import { joinRoute } from './join-route.js';
 import { GITHUB_JOIN_TABLES, GitHubJoinVault, type Admission, type AskedState, type GitHubIdentity, type Joiner, type JoinNews, type JoinNewsCopy, type JoinRule, type JoinStanding, type NewsProject, type RoleChange } from './github-joiners.js';
 import { finishLeavings } from './leaving.js';
-import { LEAVING_LEASE_MS, LEAVING_TABLES, LeavingRecords, type Leaving, type LeavingKey, type LeftItem, type TeamLeaving } from './leaving-records.js';
+import { LEAVING_LEASE_MS, LeavingRecords, makeLeavingTables, type Leaving, type LeavingKey, type LeftItem, type TeamLeaving } from './leaving-records.js';
 import { SlackApp, escaped, migrateSlackTables, slackDeviceUser, slackRoute, type SlackPost } from './slack-app.js';
 import {
   InspectorConflictError,
@@ -1044,7 +1044,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       `);
       this.ctx.storage.sql.exec(PASSKEY_TABLES);
       this.ctx.storage.sql.exec(GITHUB_JOIN_TABLES);
-      this.ctx.storage.sql.exec(LEAVING_TABLES);
+      makeLeavingTables(this.ctx.storage.sql);
       // Which browser invitations are sign-in links an Owner made for somebody without a passkey (`createSignInLink`).
       this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS sign_in_links (invite_id TEXT PRIMARY KEY, principal_id TEXT NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL)');
       this.ctx.storage.sql.exec(PENDING_CONFIRMATION_TABLES);

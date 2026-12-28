@@ -4050,6 +4050,26 @@ export const searchWorkspacesContract = gitspaceRpc
   .output(wire.array(WorkspaceFoundCodec))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
+/** What a workspace's card has no room for, read from what the cloud stores: nothing starts. `message`: its main agent's
+ * last reply in Markdown, without its gitspace-ui blocks, at most 12 000 characters. `question`: that agent's oldest
+ * question that waits, with the words beside it. `requirements`: its goal's, in order; `review` waits for a person to
+ * accept it. `files`: the 5 its first open pull request changes most, from GitHub, which the rest needn't wait for: `files`
+ * false in the input leaves them out. `computer`: the machine its commands run on now. A part that can't be read is null or
+ * empty. */
+const WorkspacePeekCodec = wire.object({
+  message: wire.nullable(wire.object({ text: wire.string, at: wire.nullable(wire.string) })),
+  question: wire.nullable(wire.object({ id: wire.string, before: wire.nullable(wire.string), choices: wire.array(wire.object({ label: wire.string, about: wire.nullable(wire.string) })) })),
+  requirements: wire.array(wire.object({ title: wire.string, state: wire.enum(['accepted', 'review', 'open']) })),
+  files: wire.array(wire.object({ path: wire.string, added: wire.integer({ min: 0 }), removed: wire.integer({ min: 0 }) })),
+  computer: wire.nullable(wire.string),
+});
+export type WorkspacePeek = InputOf<typeof WorkspacePeekCodec>;
+export const workspacePeekContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ projectId: wire.string, workspaceId: wire.string, files: wire.optional(wire.boolean) }))
+  .output(WorkspacePeekCodec)
+  .errors({ WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed })
+  .query();
 
 /** How long a workspace's newest saves of its files in the cloud took: the median and the slowest of the last few.
  * `slow`: long enough that commands stop waiting for them. */
@@ -5696,6 +5716,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     pin: pinWorkspaceContract,
     stackStatus: stackStatusContract,
     search: searchWorkspacesContract,
+    peek: workspacePeekContract,
     saves: { list: listWorkspaceSavesContract, read: readWorkspaceSavesContract },
     handle: {
       read: readWorkspaceHandleContract, claim: claimWorkspaceHandleContract, release: releaseWorkspaceHandleContract, ask: askWorkspaceHandleContract, decide: decideWorkspaceHandleContract,

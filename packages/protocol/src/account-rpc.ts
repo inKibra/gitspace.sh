@@ -471,6 +471,7 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'workspace.pin': 'cloud',
   'workspace.stackStatus': 'cloud',
   'workspace.search': 'cloud',
+  'workspace.peek': 'cloud',
   'workspace.handle.read': 'cloud',
   'workspace.handle.claim': 'cloud',
   'workspace.handle.release': 'cloud',

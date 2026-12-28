@@ -6,7 +6,7 @@ import type { RuntimeToolResult } from '@gitspace/protocol-runtime';
 import type { TranscriptEvent } from '@gitspace/protocol-runtime/session-controls';
 import type { RuntimeTranscriptRange } from '@gitspace/runtime-core/history';
 import { transcriptInputs } from '@gitspace/runtime-core/transcript-rows';
-import { BlockFixEntry, CLONED_COMPACTION_ENTRY, FORK_CONTEXT_ENTRY, SELECTED_CONTEXT_ENTRY, correctedReply, type BlockCorrection } from '@gitspace/runtime-core';
+import { ADDENDUM, BlockFixEntry, CLONED_COMPACTION_ENTRY, FORK_CONTEXT_ENTRY, SELECTED_CONTEXT_ENTRY, correctedReply, type BlockCorrection } from '@gitspace/runtime-core';
 import { z } from 'zod';
 
 export type RuntimeTranscriptEvent = TranscriptEvent & { sessionId: string };
@@ -58,13 +58,23 @@ const CHATTER_DIGEST = 'gitspace.chatter-digest';
 /** Titles of user-role entries no input placed (a retained rule's instruction, a rewind's report, a restore notice):
  * they belong to the turn they land in and show there as notices. */
 const IN_TURN_TITLE: Readonly<Record<string, string>> = { 'pi.user': 'Instruction', 'gitspace.rewind': 'Context rewound', 'gitspace.lfs-restored': 'Files restored', [FORK_CONTEXT_ENTRY]: 'Workspace context', [CLONED_COMPACTION_ENTRY]: 'Cloned summary', [SELECTED_CONTEXT_ENTRY]: 'Selected context' };
+const addendumKeys = z.object({ keys: z.array(z.string()) });
+/** What each addendum of a conversation is about, for the person who reads along. */
+const ADDENDUM_ABOUT: Readonly<Record<string, string>> = {
+  workspace: 'which workspace this is', services: 'its service addresses', asking: 'how to end a turn', skills: 'the skills that are on', canonical: 'the goal, workflow and rubric',
+  preferences: 'how the person likes agents to work', instructions: 'the project’s changed instructions', 'repository-unread': 'instructions of the repository it couldn’t read', phase: 'the phase', stack: 'the stack',
+};
 
 /** `event` as part of the turn it lands in: a user message no input placed shows as a notice instead of opening a turn. */
 function inTurn(event: TranscriptEvent, entry: EntryRecord): TranscriptEvent {
   const message = event.payload.message;
   if (event.kind !== 'message_end' || typeof message !== 'object' || message === null || !('role' in message) || message.role !== 'user') return event;
   const content = 'content' in message ? message.content : '';
-  return { ...event, payload: { ...event.payload, message: { role: 'custom', customType: MACHINE_NOTICE, display: true, title: IN_TURN_TITLE[entry.kind] ?? 'Note', content } } };
+  const keys = entry.kind === ADDENDUM ? addendumKeys.safeParse(entry.data).data?.keys ?? [] : null;
+  // What GitSpace tells the agent beside its instructions is long, and nobody's words: the row says only what it is about.
+  const shown = keys === null ? { title: IN_TURN_TITLE[entry.kind] ?? 'Note' }
+    : { title: 'Told the agent', detail: new Intl.ListFormat('en', { type: 'conjunction' }).format(keys.flatMap(key => ADDENDUM_ABOUT[key] ?? [])) || 'what changed around it' };
+  return { ...event, payload: { ...event.payload, message: { role: 'custom', customType: MACHINE_NOTICE, display: true, ...shown, content } } };
 }
 
 /** What a page reads once: the entries that open the conversation's turns (where its inputs were placed), ascending, and

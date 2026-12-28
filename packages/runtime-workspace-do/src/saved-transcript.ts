@@ -9,12 +9,12 @@ import { createTranscriptReader, transcriptResponse, type RuntimeTranscriptForma
 import { createWithdrawnNotices } from './withdrawn-notices.js';
 const ctx = BACKGROUND_CONTEXT;
 
-function hasConversationsTable(durable: DurableObjectStorage): boolean {
+export function hasConversationsTable(durable: DurableObjectStorage): boolean {
   return durable.sql.exec("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='conversations' LIMIT 1").toArray().length > 0;
 }
 
 /** Finds the workspace's main (root, unparented) conversation directly from Pi's SQLite tables without starting a runtime. */
-async function findSavedMainConversation(durable: DurableObjectStorage, storage: SqliteStorage): Promise<Conversation | null> {
+export async function findSavedMainConversation(durable: DurableObjectStorage, storage: SqliteStorage): Promise<Conversation | null> {
   if (!hasConversationsTable(durable)) return null;
   const row = durable.sql
     .exec<{ id: number }>("SELECT id FROM conversations WHERE json_extract(record,'$.parent') IS NULL ORDER BY id ASC LIMIT 1")
@@ -25,8 +25,8 @@ async function findSavedMainConversation(durable: DurableObjectStorage, storage:
   return { id: record.id as ConversationId, record } as unknown as Conversation;
 }
 
-/** Reads a saved transcript page directly from Durable Object SQLite without opening or waking the workspace runtime. */
-async function openReadOnlyStorage(durable: DurableObjectStorage): Promise<SqliteStorage> {
+/** Pi's storage over the workspace's own tables, for reads that open no runtime. */
+export async function openReadOnlyStorage(durable: DurableObjectStorage): Promise<SqliteStorage> {
   return SqliteStorage.open(new DurableObjectSqliteDatabase(durable, createStorageReads()));
 }
 

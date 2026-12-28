@@ -2,11 +2,12 @@
 // copy it runs (opened here, which approving needs), and what it can reach. Settings' side panel, the approval card and the
 // confirmation page draw these.
 import { Button } from '@gitspace/ui';
-import { CheckCircle } from '@untitledui/icons';
+import { ArrowRight, CheckCircle } from '@untitledui/icons';
 import { useEffect, useState, type ReactNode } from 'react';
 import type { OpenedScriptFile, ScriptFileView, ScriptInput, ScriptPrompt, ScriptReview, ScriptStanding, ScriptVersionView } from '@gitspace/protocol/approved-scripts';
 import { lineDiff } from '@gitspace/protocol/environment-revisions';
 import { ColouredCode, scriptLanguage, useChangedLines } from '../code-colours.js';
+import { inspectionUrl, navigateProductUrl } from '../routes.js';
 import { PanelSection } from '../settings/list.js';
 import { Callout, FlowDialog, FlowError, Hint, Summary } from '../settings/team-kit.js';
 import type { ScriptActions } from './script-actions.js';
@@ -150,6 +151,21 @@ export function ScriptUnlockWarning({ review, version }: { review: ScriptReview;
   </Callout>;
 }
 
+/** Whose agent asked for the version, and the way back to its workspace. Nothing for a version a person wrote. */
+export function ScriptOrigin({ review }: { review: ScriptReview }) {
+  const version = review.script.versions.find((entry) => entry.n === review.n);
+  if (version === undefined || version.submittedVia === null || (version.workspaceId !== null && review.workspaceName === null)) return null;
+  const url = inspectionUrl(version.projectId, version.workspaceId);
+  return <a data-script-origin="" href={url.href} className="group/origin flex items-center gap-3 rounded-xl px-3 py-2.5 shadow-[inset_0_0_0_1px_var(--border)] outline-none transition-colors duration-80 hover:bg-hover focus-visible:ring-2 focus-visible:ring-[#6B97FF]/60"
+    onClick={(event) => { if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return; event.preventDefault(); navigateProductUrl(url); }}>
+    <span className="flex min-w-0 flex-1 flex-col">
+      <span className="text-caption text-muted-foreground">{review.submittedBy === review.viewer ? 'Your agent' : `${review.submittedBy}’s agent`} asked for it in {review.projectName}</span>
+      <span className="truncate text-body font-medium text-foreground">{review.workspaceName ?? 'Project agent'}</span>
+    </span>
+    <span className="flex shrink-0 items-center gap-1 text-body font-medium text-foreground">Open<ArrowRight width={16} height={16} strokeWidth={1.75} aria-hidden className="transition-transform duration-80 group-hover/origin:translate-x-0.5" /></span>
+  </a>;
+}
+
 /** The secrets, sites and inputs of the version, and what it asks. `missing`: what the viewer can do about a secret that
  * isn't set or a value they don't have, beside its name. */
 export function ScriptReach({ review, version, missing }: { review: ScriptReview; version: ScriptVersionView; missing?(name: string): ReactNode }) {
@@ -158,6 +174,7 @@ export function ScriptReach({ review, version, missing }: { review: ScriptReview
   return <PanelSection title="What it can reach"><Summary rows={[
     ['Secrets', review.secrets.length === 0 ? 'None' : lines(review.secrets.map((secret) => <span data-script-secret={secret.name} data-secret-refused={secret.refusal === null ? undefined : ''}>
       <span className="font-mono text-caption">{secret.name}</span> <span className="text-caption text-muted-foreground">{secret.rule === null ? `not set in ${review.projectName}` : `${secret.refusal === null ? 'you can use it' : 'you can’t use it'} · for ${secret.rule}`}</span>
+      {secret.whose === undefined ? null : <span className="mt-0.5 block text-caption text-foreground">{secret.whose === 'each' ? 'Each run uses the value of the person whose agent runs it.' : `One value for ${secret.whose === 'team' ? 'the whole team' : review.projectName}: every run uses it, whoever’s agent runs it.`}</span>}
       {secret.rule === null && missing ? <div className="mt-1">{missing(secret.name)}</div> : null}</span>))],
     ...(unlocks.length === 0 ? [] : [['Unlocks', <>{lines(unlocks.map((unlock) => <span data-script-unlock={unlock.name}><span className="font-mono text-caption">{unlock.name}</span>: <span className="font-mono text-caption [overflow-wrap:anywhere]">{unlock.variables.join(', ')}</span></span>))}
       <Hint>Only these names. Until the time {listed(unlocks.map((unlock) => unlock.name))} gives it, 12 hours at most. Each person gets their own, sees it under Environment and can end it there.</Hint></>] satisfies [string, ReactNode]]),

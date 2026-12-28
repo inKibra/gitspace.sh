@@ -1068,6 +1068,11 @@ export class FleetCatalogDO extends BudgetedDurableObject {
     return machine ? this.withTelemetry(machine) : null;
   }
 
+  /** What the person calls a machine, as stored: its presence is not asked. */
+  machineLabel(machineId: string): string | null {
+    return this.storedMachine(machineId)?.label ?? null;
+  }
+
   async listMachines(): Promise<FleetMachineDefinition[]> {
     await this.confirmPresence(null);
     return this.storedMachines().map((machine) => this.withTelemetry(machine));

@@ -300,11 +300,13 @@ export function promptAnswerRefusal(prompt: ScriptPrompt, value: string): string
 
 // ── Who may approve, by secret ──
 
-/** A secret as the deciding project resolves it: its rule, and a bot's own secret's sponsor. Null: nothing by that name. */
+/** A secret as the deciding project resolves it: its rule, and a bot's own secret's sponsor. Null: nothing by that name.
+ * `whose`: the one value of the team or the project, or each person's own; left out for a bot's own. */
 export interface ScriptSecretView {
   readonly secret: SecretSubject;
   readonly rule: SecretRule;
   readonly sponsor?: string;
+  readonly whose?: 'team' | 'project' | 'each';
 }
 
 /** Why `decider` may not approve a version needing `secrets` in `projectId`: the first secret they couldn't use
@@ -492,8 +494,9 @@ export const ScriptReviewInputSchema = z.object({ scriptId: z.string().min(1).ma
  * couldn't use), null when they can; `secretBlock`: the refusal is a secret's, so they may forward it. */
 export const ScriptScopeReviewSchema = z.object({ scope: z.enum(SCRIPT_SCOPES), refusal: z.string().nullable(), secretBlock: z.boolean() }).strict();
 /** One secret the version needs, as its rule reads in the submitting project: `refusal` is why the viewer couldn't use
- * it themselves (null: they may), `rule` its rule in one line (null: nothing by that name is set). */
-export const ScriptSecretReviewSchema = z.object({ name: z.string(), refusal: z.string().nullable(), rule: z.string().nullable() }).strict();
+ * it themselves (null: they may), `rule` its rule in one line (null: nothing by that name is set), `whose` as in
+ * `ScriptSecretView`. */
+export const ScriptSecretReviewSchema = z.object({ name: z.string(), refusal: z.string().nullable(), rule: z.string().nullable(), whose: z.enum(['team', 'project', 'each']).optional() }).strict();
 /** What the approval card shows the viewer for version `n`: the script, the names it needs (the viewer's own, project,
  * workspace, submitter, whose library "For me" puts it in), each scope and secret as the viewer may decide or use it, and the
  * newest other approved version to diff against. `canForward`: they may forward it (a secret refused them, or they hold

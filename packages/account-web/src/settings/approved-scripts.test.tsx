@@ -116,6 +116,19 @@ it('says what waits for the viewer first, and on whom the rest waits', async () 
   expect(row('wait')).toContain('Waiting for a Lead');
 });
 
+it('leads back to the workspace whose agent asked, and says whether every run uses the same value of a secret', async () => {
+  const shared = { secrets: [{ name: 'DATABASE_URL', refusal: null, rule: 'Leads in Crumb', whose: 'team' as const }, { name: 'MY_KEY', refusal: null, rule: 'Leads in Crumb', whose: 'each' as const }] };
+  await show('yours', [crumb], { query: 'item=s-photos', review: async (_id, n) => reviewOf(crumb, n ?? 2, ['project'], shared) });
+  const back = container.querySelector<HTMLAnchorElement>('[data-script-origin]');
+  expect(back?.textContent).toBe('Sam’s agent asked for it in CrumbMenuOpen');
+  expect(panel()).toContain('One value for the whole team: every run uses it');
+  expect(panel()).toContain('Each run uses the value of the person whose agent runs it.');
+  await act(async () => back?.click());
+  expect(Object.fromEntries(new URL(window.location.href).searchParams)).toMatchObject({ project: 'crumb', workspace: 'menu' });
+  await show('yours', [crumb], { query: 'item=s-photos', review: async (_id, n) => reviewOf({ ...crumb, versions: crumb.versions.map((version) => ({ ...version, submittedVia: null })) }, n ?? 2, []) });
+  expect(container.querySelector('[data-script-origin]')).toBeNull();
+});
+
 it('gives a Member no way to change a team script, and says who can', async () => {
   await show('yours', [team], { query: 'item=s-seed' });
   expect(panel()).toContain('An Owner or an Admin can change or stop it.');

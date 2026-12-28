@@ -11,3 +11,4 @@ export { GitDiscoveryError, gitAuthorizationHeaders, readAdvertisedRefs, type Gi
 export { snapshotEntries, readSnapshotText, resolveSnapshotConflictText } from './artifacts-merge.js';
 export { readConflict, unsettledConflict } from './conflicts.js';
 export { readSavedTranscriptPage, readSavedTranscriptContent, readSavedTranscriptResponse } from './saved-transcript.js';
+export { readSavedPeek, type SavedPeek } from './saved-peek.js';

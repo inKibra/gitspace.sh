@@ -29,6 +29,7 @@ import { createContext, Fragment, useContext, useEffect, useRef, useState, type 
 import { glyph } from './glyph.js';
 import { RELEASE_TARGETS, workspaceRelease, type LaunchTrack, type ReleaseLine } from './release.js';
 import { ReleaseNotice, ReleaseRow } from './ReleaseLine.js';
+import { PeekDetailsContext } from './board/WorkPeek.js';
 import { PRODUCT_ROUTE_LABELS, type AppView, type ProductRoute, type SettingsPageId } from './routes.js';
 import { operationActive } from './OperationProgress.js';
 import { PHASE_LABEL, PHASES, STATUS_COLOR, StatusDot, workspaceStatusLabel, WorkspaceStatusDot, type AgentScopeView, type ProjectAgentView, type ProjectLifecycleView, type WorkspaceCreationState, type WorkspaceView } from './GitSpaceShell.js';
@@ -465,6 +466,8 @@ function WorkspaceRow({ work, now, project, inset, fold, dimmed, kin, selected, 
   const { item, state } = work, { summary } = item, archived = !!summary?.closedAt;
   // Chips only where the account gives the handle (not in pickers and previews outside it).
   const handled = useHandle() !== null;
+  // The panel beside a row says all its title does.
+  const peeks = useContext(PeekDetailsContext) !== null;
   const tone = kin === 'upstream' ? UPSTREAM_TONE : kin === 'downstream' ? DOWNSTREAM_TONE : null;
   const freshness = summary?.freshness ?? (summary?.status ? 'fresh' : 'unknown');
   const source = target?.role === 'source', quiet = state === 'quiet' && (!target || override === null);
@@ -494,9 +497,9 @@ function WorkspaceRow({ work, now, project, inset, fold, dimmed, kin, selected, 
     </span> : null}
     {target?.role === 'choice' ? <Ring chosen={target.chosen} /> : null}
   </>;
-  return <SidebarMenuSubItem data-workspace={shortcutSection ? undefined : item.id} data-workspace-shortcut={shortcutSection ? item.id : undefined} data-shortcut-section={shortcutSection} data-relation={kin} data-card={shortcutSection ? undefined : item.id}>
+  return <SidebarMenuSubItem data-workspace={shortcutSection ? undefined : item.id} data-workspace-shortcut={shortcutSection ? item.id : undefined} data-shortcut-section={shortcutSection} data-relation={kin} data-card={shortcutSection ? undefined : item.id} className="data-[peeked]:rounded-[10px] data-[peeked]:shadow-[inset_0_0_0_1.5px_#6B97FF]">
     {renaming ? <div className={className} style={style}>{body}</div>
-      : <button type="button" aria-label={`${work.chip.label}: ${work.says}, ${item.name}`} aria-current={selected && !target ? 'page' : undefined} title={title} aria-description={summary?.detail ?? undefined} data-pick={target?.role}
+      : <button type="button" aria-label={`${work.chip.label}: ${work.says}, ${item.name}`} aria-current={selected && !target ? 'page' : undefined} title={peeks && !target ? undefined : title} aria-description={summary?.detail ?? undefined} data-pick={target?.role}
         draggable={drag?.draggable} onDragStart={drag ? (event) => { event.dataTransfer.setData('text/plain', item.id); drag.start(); } : undefined}
         onDragOver={drag ? (event) => event.preventDefault() : undefined} onDrop={drag ? (event) => { event.preventDefault(); drag.drop(); } : undefined} onDragEnd={drag?.end}
         onMouseEnter={() => onHover(item.id)} onMouseLeave={() => onHover(null)} onFocus={() => onHover(item.id)} onBlur={() => onHover(null)} onClick={onClick}

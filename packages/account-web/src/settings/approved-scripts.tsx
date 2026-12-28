@@ -13,7 +13,7 @@ import { formatRelativeTime } from '../relative-time.js';
 import { SETTINGS_ITEM_PARAM, SETTINGS_PROJECT_PARAM, settingsUrl } from '../routes.js';
 import { liveScriptActions, type RevokeInput, type ScriptActions } from '../scripts/script-actions.js';
 import { allowedScopes, approvedFor, decidesScope, runners, ScopeChoice, ScriptDecision } from '../scripts/ScriptDecision.js';
-import { Code, listed, ScriptReach, ScriptRuns, shortHash, unread, useScriptVersion } from '../scripts/ScriptVersion.js';
+import { Code, listed, ScriptOrigin, ScriptReach, ScriptRuns, shortHash, unread, useScriptVersion } from '../scripts/ScriptVersion.js';
 import type { SettingsPageProps } from './props.js';
 import { useViewer } from '../SynchronizationProvider.js';
 import { useDifference } from './difference.js';
@@ -192,6 +192,7 @@ function ScriptPanel({ script, viewerId, library, belongs, nameOf, actions, onDo
     </>}
     {keeps && use ? <Button variant="ghost" size="compact" className="ml-auto text-destructive" onClick={() => onFlow({ kind: 'stop', script, review })}>Stop agents running it…</Button> : null}
   </> : undefined}>
+    <ScriptOrigin review={review} />
     {callouts}
     {lacks ? <Callout title="Your agents can’t run it."><span>It needs {lacks.name}, which {lacks.rule === null ? `isn’t set in ${review.projectName}` : 'you can’t use'}.</span></Callout> : null}
     <ScriptRuns read={read} review={review} version={version} decides={decides || wider.length > 0} />

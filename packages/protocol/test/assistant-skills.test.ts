@@ -59,7 +59,7 @@ describe('default skills', () => {
     expect(validateMarkdownBlocks(merge)).toEqual([]);
     const [card, ...others] = requiredBlockAsks(merge);
     expect(others).toEqual([]);
-    expect(card).toMatchObject({ id: 'merge-214', choices: ['Merge when the checks pass', 'Not yet'] });
+    expect(card).toMatchObject({ id: 'merge-214', choices: [{ label: 'Merge when the checks pass' }, { label: 'Not yet' }] });
     expect(card?.prompt.length).toBeLessThanOrEqual(200);
     const outside = DEFAULT_SKILLS['working-with-workspaces'] ?? '';
     expect(listed('working-with-workspaces')).toMatchObject({ scope: 'all', enabled: true });

@@ -337,6 +337,15 @@ describe('messages delivered on others\' behalf', () => {
     ]);
   });
 
+  it('folds a long notice to the agent under what it is about, or under its first line, and shows a short one whole', () => {
+    const long = `Ending a turn: people may not be reading along.\n${'- A person must decide something: end with a question card.\n'.repeat(8)}`;
+    const notice = (ordinal: number, message: object) => ({ sessionId: 's1', ordinal, kind: 'message_end', payload: { message: { role: 'custom', customType: 'gitspace.machine-notice', display: true, ...message } } });
+    const [turn] = reduceTranscriptToTurns([notice(1, { title: 'Told the agent', detail: 'how to end a turn', content: long }), notice(2, { title: 'Machine', content: long }), notice(3, { title: 'Machine', content: 'Desktop is online.' })]);
+    expect(turn?.items.map((item) => item.type === 'interruption' ? [item.title, item.detail, item.body] : null)).toEqual([
+      ['Told the agent', 'how to end a turn', long], ['Machine', 'Ending a turn: people may not be reading along.', long], ['Machine', 'Desktop is online.', undefined],
+    ]);
+  });
+
   it('shows a turn\'s Chatter digest as one card: what it holds, the digest folded underneath, never as the user', () => {
     const digest = 'Chatter since your last turn (times UTC):\nAlways heard\nschema change:\n  10:02 Accounts (code, discovery): The users table gains a tenant column. [its stack\'s head]\n2 other posts in 2 topics — chatter_read';
     const turns = reduceTranscriptToTurns([

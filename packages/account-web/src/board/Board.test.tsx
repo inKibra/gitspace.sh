@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { cloudWorkspaceDefinitionSchema } from '@gitspace/protocol/project-authority';
+import type { WorkspacePeek } from '@gitspace/protocol/rpc-contract';
 import type { WorkspacePhase, WorkspaceStatusColor } from '@gitspace/protocol-workspace';
 import { SidebarProvider } from '@gitspace/ui';
 import { act, useEffect, useState } from 'react';
@@ -8,6 +9,8 @@ import { afterEach, beforeEach, expect, it, vi, type Mock } from 'vitest';
 import { AppSidebar, type AppSidebarProps, type SidebarProject, type SidebarWorkspace } from '../AppSidebar.js';
 import { navigateProductUrl, productRouteFromLocation } from '../routes.js';
 import type { GraphRelations } from '../sidebar/project-graph.js';
+import { peekSource } from './LivePeekDetails.js';
+import { PeekDetailsContext, type PeekSource } from './WorkPeek.js';
 
 // The Inbox has its own tests (inbox/). The factory runs before the file's static imports, so it loads React itself.
 vi.mock('../inbox/index.js', async () => {
@@ -26,6 +29,7 @@ let shownProjects: readonly SidebarProject[] = [];
 let onSetPhase: Mock<NonNullable<AppSidebarProps['onSetPhase']>>;
 let onSetPinned: Mock<NonNullable<AppSidebarProps['onSetPinned']>>;
 let onSelectWorkspace: Mock<AppSidebarProps['onSelectWorkspace']>;
+let peeks: PeekSource | null = null;
 
 function status(color: WorkspaceStatusColor) {
   return { primaryColor: color, agents: { green: color === 'green' ? 1 : 0, blue: 0, orange: color === 'orange' ? 1 : 0, red: color === 'red' ? 1 : 0 }, machines: { attached: 1, online: 1, ready: 1 }, sync: { conflicts: 0, problems: 0 } };
@@ -67,10 +71,10 @@ function Frame() {
   const url = new URL(href);
   const route = productRouteFromLocation(url);
   const projectId = url.searchParams.get('project');
-  return <SidebarProvider persist={false} width="19rem">
+  return <PeekDetailsContext.Provider value={peeks}><SidebarProvider persist={false} width="19rem">
     <AppSidebar view={route === 'settings' ? 'agent' : route} onView={() => undefined} selected={projectId ? { projectId, workspaceId: url.searchParams.get('workspace') } : null}
       projects={shownProjects} machines={[]} onSelectWorkspace={onSelectWorkspace} onSetPhase={onSetPhase} onSetPinned={onSetPinned} />
-  </SidebarProvider>;
+  </SidebarProvider></PeekDetailsContext.Provider>;
 }
 
 async function show(path: string): Promise<void> {
@@ -324,4 +328,33 @@ it('closes the phone’s sheet for whatever is picked in it', async () => {
   await open();
   await act(async () => sheet()?.querySelector<HTMLElement>('button[aria-label="People"]')?.click());
   await vi.waitFor(() => expect(sheet()).toBeNull());
+});
+
+it('says more beside a card the pointer rests on, reads it once, and opens with what is known when that fails', async () => {
+  const details: WorkspacePeek = { message: { text: 'The slots hold for ten minutes.', at: NOW }, question: null, requirements: [{ title: 'Two people can’t take one slot', state: 'review' }], files: [], computer: 'Darktop' };
+  const read = vi.fn(async (_projectId: string, workspaceId: string, _files: boolean) => { if (workspaceId === 'checkout') throw new Error('No answer'); return details; });
+  peeks = peekSource(read);
+  vi.useFakeTimers();
+  try {
+    await show('/board');
+    const card = (id: string) => column(id === 'checkout' ? 'ship' : 'code').querySelector(`[data-card="${id}"]`);
+    const rest = async (id: string, ms: number) => act(async () => { card(id)?.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: 5, clientY: 5, pointerType: 'mouse' })); await vi.advanceTimersByTimeAsync(ms); });
+    const panel = () => document.querySelector('[data-peek]');
+    await rest('slot-holds', 100);
+    await rest('bank-feed', 100);
+    expect(read).not.toHaveBeenCalled();
+    await rest('slot-holds', 500);
+    for (const words of ['The slots hold for ten minutes.', 'Two people can’t take one slot', 'on Darktop', 'Its stack']) expect(panel()?.textContent).toContain(words);
+    await key('Escape');
+    expect(panel()).toBeNull();
+    await rest('checkout', 500);
+    expect(panel()?.textContent).toContain('checkout is at work');
+    await key('Escape');
+    await rest('slot-holds', 500);
+    expect(panel()?.textContent).toContain('The slots hold for ten minutes.');
+    expect(read.mock.calls.filter(([, id]) => id === 'slot-holds')).toEqual([['crumb', 'slot-holds', false]]);
+  } finally {
+    vi.useRealTimers();
+    peeks = null;
+  }
 });

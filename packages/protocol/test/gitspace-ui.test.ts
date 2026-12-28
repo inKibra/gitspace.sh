@@ -299,9 +299,9 @@ describe('Block ids, refs, Sequences and asks', () => {
   it('requires an id on an element with a required ask, and reads the choices its block offers', () => {
     expect(paths(validateUiSpec({ root: 'card', elements: { card: { type: 'Card', props: {}, children: [], ask: { required: true } } } }))).toEqual(['/elements/card/ask']);
     const choice = UI_BLOCK_EXAMPLES.find((example) => example.title === 'A choice for the person');
-    expect(requiredBlockAsks(`Pick one:\n${fence}gitspace-ui\n${choice?.body ?? ''}\n${fence}`)).toEqual([{ id: 'cache-choice', prompt: 'Which cache keeps the replies?', choices: ['Workers KV', 'Durable Object'] }]);
+    expect(requiredBlockAsks(`Pick one:\n${fence}gitspace-ui\n${choice?.body ?? ''}\n${fence}`)).toMatchObject([{ id: 'cache-choice', prompt: 'Which cache keeps the replies?', choices: [{ label: 'Workers KV', about: 'Eventually consistent, cheap reads' }, { label: 'Durable Object', about: 'Strongly consistent, one region' }] }]);
     const card = { type: 'AskCard', id: 'q', ask: { required: true }, props: { questionId: 'q', question: 'Ship it?', prompt: 'Ship?', options: [{ value: 'y', label: 'Yes' }, { value: 'n', label: 'No' }], value: '' }, children: [] };
-    expect(requiredBlockAsks(markdownFence({ root: 'q', elements: { q: card } }))).toEqual([{ id: 'q', prompt: 'Ship it?', choices: ['Yes', 'No'] }]);
+    expect(requiredBlockAsks(markdownFence({ root: 'q', elements: { q: card } }))).toEqual([{ id: 'q', prompt: 'Ship it?', detail: 'Ship?', choices: [{ label: 'Yes', about: null }, { label: 'No', about: null }] }]);
     expect(requiredBlockAsks(markdownFence({ root: 'q', elements: { q: { ...card, ask: { required: false } } } }))).toEqual([]);
   });
 });
@@ -324,7 +324,7 @@ describe('Short-form blocks', () => {
     const card = JSON.stringify({ question: 'Which cache keeps replies?', options: [{ value: 'kv', label: 'Workers KV' }, { value: 'do', label: 'Durable Object' }] });
     const required = `Pick one:\n${fence}gitspace-ui AskCard id=cache ask=required\n${card}\n${fence}`;
     expect(validateMarkdownBlocks(required)).toEqual([]);
-    expect(requiredBlockAsks(required)).toEqual([{ id: 'cache', prompt: 'Which cache keeps replies?', choices: ['Workers KV', 'Durable Object'] }]);
+    expect(requiredBlockAsks(required)).toEqual([{ id: 'cache', prompt: 'Which cache keeps replies?', detail: null, choices: [{ label: 'Workers KV', about: null }, { label: 'Durable Object', about: null }] }]);
     expect(requiredBlockAsks(`${fence}gitspace-ui AskCard id=cache ask\n${card}\n${fence}`)).toEqual([]);
     expect(paths(validateMarkdownBlocks(`${fence}gitspace-ui AskCard ask=required\n${card}\n${fence}`))).toEqual(['block 1/elements/block/ask']);
   });
@@ -368,7 +368,7 @@ describe('Example replies', () => {
 
   it('ends the decision reply with its required question, and answers each comment with its own Reply', () => {
     const decision = UI_REPLY_EXAMPLES.find((example) => example.title === 'Options compared, then the person decides')?.reply ?? '';
-    expect(requiredBlockAsks(decision)).toEqual([{ id: 'reminder-channel', prompt: 'How should borrowers hear about overdue books?', choices: ['Daily digest email', 'One email per book', 'SMS'] }]);
+    expect(requiredBlockAsks(decision)).toMatchObject([{ id: 'reminder-channel', prompt: 'How should borrowers hear about overdue books?', choices: [{ label: 'Daily digest email' }, { label: 'One email per book' }, { label: 'SMS' }] }]);
     expect(decision.endsWith(fence)).toBe(true);
     const comments = UI_REPLY_EXAMPLES.find((example) => example.title === 'Answering the person\'s comments')?.reply ?? '';
     expect(blockReplies(comments).map((reply) => reply.comment)).toEqual(['cm-4f1a9c2e7b30', 'cm-9d03b6e1a57c']);

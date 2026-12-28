@@ -48,6 +48,7 @@ import { workspaceFrom } from './command-chat.js';
 import { CommandKModal } from './CommandKModal.js';
 import { HandleProvider, useHandle, useHandleHolders } from './handle.js';
 import { ChatterVolumesProvider } from './chatter/ChatterVolume.js';
+import { LivePeekDetails } from './board/LivePeekDetails.js';
 import type { StackRestack } from '@gitspace/protocol-workspace';
 import { accountHandleFromUrl, browserInvitationStatus, canConnectBrowser, cancelBrowserInvitation, createBrowserInvitation, enrollmentTokenForLocation, joinTokenFromLocation, prepareBrowserInvitation, recoverAccountBrowser } from './browser-enrollment.js';
 import { AccountConnectPage, JoinTeamPage } from './AccountConnectPage.js';
@@ -708,7 +709,7 @@ function AccountFrame({ children }: { children: ReactNode }) {
     {graphReaders}
     {/* Settings covers the frame, which stays mounted and quiet under it, as a hidden pane does. */}
     <PaneContext.Provider value={fullPage ? COVERED_FRAME : null}><RegionShown.Provider value={!fullPage}><SidebarProvider className={fullPage ? 'hidden' : 'gitspace-shell'} inert={fullPage} shortcut={fullPage ? null : undefined} persist={false} width="19rem">
-      <ChatterVolumesProvider projectIds={sidebarProjects.map((project) => project.id)}>
+      <ChatterVolumesProvider projectIds={sidebarProjects.map((project) => project.id)}><LivePeekDetails>
       <AppSidebar {...(live ?? globalSidebar)} release={release} view={frameView} onView={navigate} selected={route === 'agent' && projectId ? { projectId, workspaceId } : null} projects={sidebarProjects} machines={(machineValues ?? []).filter((machine) => machine.state === 'online' && machine.rpcEndpoint !== null).map(({ id, label }) => ({ id, label }))} onSelectProject={(id) => selectInspection(id, null)} onSelectWorkspace={(workspace) => selectInspection(workspace.projectId, workspace.id)} onOpenCommandK={() => setCommandKOpen(true)} onOpenSettings={(page) => navigateProductUrl(settingsUrl(page ?? null))}
         releasePendingSpaceId={releasePendingSpaceId}
         onReleaseMachines={async (spaceId) => {
@@ -731,7 +732,7 @@ function AccountFrame({ children }: { children: ReactNode }) {
         onChangeStack={changeStack}
         onUndoStackChange={undoStackChange}
       />
-      </ChatterVolumesProvider>
+      </LivePeekDetails></ChatterVolumesProvider>
       {/* The board and the Inbox have the whole page. */}
       <SidebarInset className={`min-w-0 overflow-hidden ${route === 'board' || route === 'inbox' ? 'hidden' : ''}`}>
         {!live ? <SidebarInsetTopbar><nav aria-label="Location" className="min-w-0"><span aria-current="page" className="truncate text-body font-medium">{frameView === 'agent' || frameView === 'board' ? projectValues.find((project) => project.id === projectId)?.name ?? 'Your account' : PRODUCT_ROUTE_LABELS[frameView]}</span></nav></SidebarInsetTopbar> : null}

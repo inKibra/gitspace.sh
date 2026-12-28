@@ -109,7 +109,7 @@ export async function blockAskPosts(storage: Storage, entries: readonly EntryRec
         const opener = openerAt(openers, entryId);
         if (opener === undefined) continue;
         const row = piMessageRowId(conversationId, opener, entryId, index, part), request = requests[String(opener)];
-        for (const ask of asks) posts.push({ entryId, question: { id: blockAskQuestionId(row, ask.id), conversationId, kind: 'ask', prompt: ask.prompt, choices: ask.choices, ...request === undefined ? {} : { request } } });
+        for (const ask of asks) posts.push({ entryId, question: { id: blockAskQuestionId(row, ask.id), conversationId, kind: 'ask', prompt: ask.prompt, choices: ask.choices.map(({ label }) => label), ...request === undefined ? {} : { request } } });
       }
     }
   }

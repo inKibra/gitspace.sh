@@ -462,6 +462,27 @@ describe('objects of the release before', () => {
     expect((await audited('handle.release')).map((row) => [row.actor, row.subject])).toEqual([['system', theo.principalId]]);
   });
 
+  it('opens a vault whose leavings name no organization, and keeps them', async () => {
+    const [owner, theo] = [await caller('owner'), await caller('member', 'Theo')];
+    await runInDurableObject(vault(), async (_instance, state) => {
+      state.storage.sql.exec(`
+        DROP TABLE team_leavings;
+        CREATE TABLE team_leavings (
+          principal_id TEXT NOT NULL, project_id TEXT NOT NULL, left_at INTEGER NOT NULL, actor TEXT NOT NULL,
+          unfinished_json TEXT NOT NULL, attempts INTEGER NOT NULL, busy_until INTEGER NOT NULL, retry_at INTEGER,
+          PRIMARY KEY(principal_id, project_id)
+        );
+      `);
+      state.storage.sql.exec("INSERT INTO team_leavings VALUES (?, '', ?, ?, '[]', 1, 0, NULL)", theo.principalId, Date.now(), env.ACCOUNT_ID);
+      state.storage.sql.exec("UPDATE principals SET status = 'removed' WHERE principal_id = ?", theo.principalId);
+      new CredentialVaultDO(state, env);
+      await state.blockConcurrencyWhile(async () => {});
+      // GitHub removes somebody: nobody did it, an organization is named.
+      state.storage.sql.exec("INSERT INTO team_leavings(principal_id, project_id, left_at, actor, organization, unfinished_json, attempts, busy_until, retry_at) VALUES ('p-ines', '', 1, NULL, 'riverbend', '[]', 0, 0, NULL)");
+    });
+    expect(await leftBy(owner, theo.principalId)).toMatchObject({ name: 'Theo', organization: null, by: { principalId: env.ACCOUNT_ID } });
+  });
+
   it('opens an index and a project without what leavings and links record', async () => {
     await caller('owner');
     const place = await project('Storefront', 'summer-menu');
