@@ -430,16 +430,20 @@ export function EventCard({ item }: { item: InterruptionBlock }) {
 const NOTICE_SOURCE_COLOR: Record<string, string> = { Stack: badgeColors.gray, 'Told the agent': badgeColors.gray, Blocks: badgeColors.amber, 'Chatter since its last turn': badgeColors.blue };
 
 /** One of GitSpace's own notices to the agent (a machine, the stack, an invalid block, the workspace board, a Chatter
- * digest), a quiet line; the agent reads it on its next turn. A notice longer than its line folds the rest underneath. */
+ * digest), a quiet line; the agent reads it on its next turn. One that says more than its line unfolds when clicked; of
+ * a failure two lines stay in sight. */
 export function NoticeRow({ item }: { item: InterruptionBlock }) {
   const text = item.detail ?? '';
   const color = NOTICE_SOURCE_COLOR[item.title]
     ?? (/\b(fail(ed|s)?|error|conflict|could not|not published|offline)\b/iu.test(text) ? badgeColors.red
       : /\b(ready|attached|online|published|restored|connected)\b/iu.test(text) ? badgeColors.green : badgeColors.gray);
+  const says = <><span className="font-medium text-foreground/80">{item.title}</span> · {text}</>;
   return <div data-notice={item.title} className="flex min-w-0 items-start gap-2 px-1 text-caption text-muted-foreground">
     <span className="status-dot mt-1 shrink-0" style={{ color }} />
-    <span className="min-w-0 flex-1 whitespace-pre-line [overflow-wrap:anywhere]"><span className="font-medium text-foreground/80">{item.title}</span> · {text}
-      {item.body ? <details className="mt-1"><summary className="cursor-pointer">Show all</summary><pre className="mt-1 max-h-80 overflow-auto whitespace-pre-wrap break-words font-mono text-caption">{item.body}</pre></details> : null}</span>
+    {item.body ? <details className="group/notice min-w-0 flex-1"><summary className="flex cursor-pointer list-none items-start gap-1 hover:text-foreground [&::-webkit-details-marker]:hidden">
+      <span className={`min-w-0 [overflow-wrap:anywhere] group-open/notice:line-clamp-none ${color === badgeColors.red ? 'line-clamp-2' : 'line-clamp-1'}`}>{says}</span><ChevronRight width={14} height={14} strokeWidth={1.5} aria-hidden className="mt-0.5 shrink-0 transition-transform duration-80 group-open/notice:rotate-90" />
+    </summary><pre className="mt-1 max-h-80 overflow-auto whitespace-pre-wrap break-words font-mono text-caption">{item.body}</pre></details>
+      : <span className="min-w-0 flex-1 whitespace-pre-line [overflow-wrap:anywhere]">{says}</span>}
     <ItemTime at={item.at} className="mt-px" />
   </div>;
 }
