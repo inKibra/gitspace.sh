@@ -28,6 +28,7 @@ import {
   type TenantDesired,
 } from '@gitspace/protocol/deployment';
 import worker, { TenantReleasesDO, UserRelayDO } from '../src/index.js';
+import * as LiveNotices from '../src/live-notices.js';
 import { backToDefault, launchHeldRelease } from '../src/application.js';
 import { network } from './network.js';
 import { askLaunch } from './machines.js';
@@ -1016,6 +1017,21 @@ describe('tenant releases', () => {
     await launchHeldRelease(env, userId, 'canonical-old', ['worker', 'machine', 'frontend']);
     expect(await launchEnded(userId)).toMatchObject({ defaultRelease: 'canonical-old', desired: { worker: 'canonical-old', machine: 'canonical-old', frontend: 'canonical-old' }, launch: { status: 'succeeded' } });
     expect(deployed).toEqual(['canonical-old', 'canonical-new', 'canonical-old']);
+  });
+
+  it('tells the open tabs when a launch starts and ends, and nobody when the status is only read', async () => {
+    const { userId, control } = await tenant();
+    platformDeploys();
+    await control('deploy.stage', canonicalInput('canonical-one'));
+    const told = vi.spyOn(LiveNotices, 'notifyBrowsers').mockResolvedValue([]);
+    onTestFinished(() => told.mockRestore());
+    // A call tells before it answers.
+    const tells = (): number => told.mock.calls.splice(0).filter(([, notices]) => notices.some(({ resource }) => resource === 'deployment')).length;
+    await launchHeldRelease(env, userId, 'canonical-one', ['frontend']);
+    expect((await launchEnded(userId)).launch?.status).toBe('succeeded');
+    expect(tells()).toBeGreaterThanOrEqual(2);
+    for (let reads = 0; reads < 3; reads++) await control('deploy.status', {});
+    expect(tells()).toBe(0);
   });
 
   it('says a release from before the storage the running one made can’t be launched, and refuses it for any part before anything changes', async () => {

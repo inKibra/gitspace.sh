@@ -26,7 +26,9 @@ import {
   workerStartupWarning,
 } from '@gitspace/protocol/deployment';
 import { z } from 'zod';
+import { accountLiveKey } from '@gitspace/protocol/live-notice';
 import { GITSPACE_SOURCE_REPOSITORY } from '@gitspace/protocol/project-authority';
+import { notifyBrowsers } from './live-notices.js';
 import { notifyMachines } from './machine-notices.js';
 import { publishedFrontendTreeHash, publishedRelease } from './channel.js';
 import { deployReleaseWorker, restartObjectsForRelease } from './release-worker.js';
@@ -332,6 +334,7 @@ export class TenantReleasesDO extends BudgetedDurableObject {
       'INSERT INTO latest_launch(id, machine_id, record_json) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET machine_id = excluded.machine_id, record_json = excluded.record_json',
       machineId, JSON.stringify(progress),
     );
+    this.tellBrowsers();
     return true;
   }
 
@@ -348,6 +351,7 @@ export class TenantReleasesDO extends BudgetedDurableObject {
     const message = failed ? record.error ?? 'Release activation failed' : `worker=${record.status.worker} machine=${targets.includes('machine') ? 'pending' : 'skipped'} frontend=${record.status.frontend}`;
     const finished = launchProgressSchema.parse({ ...launch, phase: failed ? 'failed' : 'launched', message, status: failed ? 'failed' : 'succeeded', error: failed ? message : null, updatedAt: new Date().toISOString() });
     this.ctx.storage.sql.exec('UPDATE latest_launch SET record_json = ? WHERE id = 1', JSON.stringify(finished));
+    this.tellBrowsers();
   }
 
   /** A launch that deploys the Worker replaces the code serving it, so the old version may never answer the launch
@@ -422,6 +426,7 @@ export class TenantReleasesDO extends BudgetedDurableObject {
   private endLaunch(launch: LaunchProgress, message: string): void {
     const ended = launchProgressSchema.parse({ ...launch, phase: 'failed', message, status: 'failed', error: message, updatedAt: new Date().toISOString() });
     this.ctx.storage.sql.exec('UPDATE latest_launch SET record_json = ? WHERE id = 1', JSON.stringify(ended));
+    this.tellBrowsers();
   }
 
   private latestLaunch(): LaunchProgress | null {
@@ -535,6 +540,7 @@ export class TenantReleasesDO extends BudgetedDurableObject {
       'INSERT INTO release_selection(id, worker_sha, machine_sha, frontend_sha, updated_at) VALUES (1, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET worker_sha = excluded.worker_sha, machine_sha = excluded.machine_sha, frontend_sha = excluded.frontend_sha, updated_at = excluded.updated_at',
       desired.worker, desired.machine, desired.frontend, desired.updatedAt,
     );
+    this.tellBrowsers();
   }
 
   /** The last launch of a Worker that is not live yet: its other targets, which count as selected once it is
@@ -930,6 +936,20 @@ export class TenantReleasesDO extends BudgetedDurableObject {
   }
 
   private saveRecord(record: ReleaseRecord): void {
-    this.ctx.storage.sql.exec('UPDATE releases SET record_json = ? WHERE sha = ?', JSON.stringify(record), record.sha);
+    const json = JSON.stringify(record);
+    // A read of the status may save what it read: an open tab that is told reads again, so only a change is told.
+    if (this.ctx.storage.sql.exec('UPDATE releases SET record_json = ? WHERE sha = ? AND record_json <> ?', json, record.sha, json).rowsWritten > 0) this.tellBrowsers();
+  }
+
+  private telling = false;
+  /** The account's open tabs read the release again. What one call changes is told once, after it. */
+  private tellBrowsers(): void {
+    if (this.telling) return;
+    this.telling = true;
+    this.ctx.waitUntil((async () => {
+      await Promise.resolve();
+      this.telling = false;
+      await notifyBrowsers(this.env, [{ ...accountLiveKey('deployment'), version: Date.now() }]);
+    })());
   }
 }
