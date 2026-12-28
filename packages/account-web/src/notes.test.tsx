@@ -182,19 +182,33 @@ async function renderChat(viewer: string, holders: readonly string[]) {
 }
 
 /** A window wide enough for the margin column, with the earlier answer at 40 px and the current one at 400 px. */
-function wideMargin(): void {
+function wideMargin(width = 2000): void {
   vi.stubGlobal('ResizeObserver', class implements ResizeObserver {
     constructor(private readonly callback: ResizeObserverCallback) {}
     observe(): void { this.callback([], this); }
     unobserve(): void {}
     disconnect(): void {}
   });
-  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(2000);
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(width);
   const TOPS: Readonly<Record<string, number>> = { 'a:answer': 40, 'b:answer': 400 };
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
     return new DOMRect(0, TOPS[this.getAttribute('data-comment-target') ?? ''] ?? 0, 100, 20);
   });
 }
+
+it('keeps the text in the middle of the page, and moves it only by what a margin with comments in it lacks', async () => {
+  // 1,100 px: 190 free on each side of the 720 px column, 82 less than the margin needs.
+  wideMargin(1100);
+  calls.list.mockResolvedValue(listed([]));
+  await renderChat('principal-maya', ['principal-maya']);
+  const row = () => container.querySelector<HTMLElement>('[data-comment-row]');
+  expect([row()?.style.maxWidth, row()?.style.left, container.querySelector('[data-comment-margin]')]).toEqual(['720px', '', null]);
+  await act(() => root.unmount());
+  root = createRoot(container);
+  calls.list.mockResolvedValue(listed([note('note-old', 'principal-ada', 'Was KV right?', { turn: { conversationId: 'c', turnId: EARLIER } })]));
+  await renderChat('principal-maya', ['principal-maya']);
+  expect([row()?.style.maxWidth, row()?.style.left]).toEqual(['720px', '-82px']);
+});
 
 it('shows a note on an older turn as a margin pill beside that turn\'s answer, and a current one only in the strip', async () => {
   wideMargin();

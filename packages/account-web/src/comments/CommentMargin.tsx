@@ -5,9 +5,10 @@
 // staged comment is edited or removed in its opened card; a sent one is read-only, with the agent's reply under it. A
 // workspace note is a violet pill whose opened card is the note's own, with its thread (notes.tsx).
 //
-// The margin's space is kept from the start where it fits, so the first comment moves nothing; the column and the
-// margin are centred together. Where it does not fit (a narrow window, the Inspector open) a 28 px strip right of the
-// column is kept instead, and the comments are dots at its right edge, each opening its comments beside its anchor. The
+// The column stands in the middle of the page, over the message box, and the margin hangs in the free space right of it.
+// Where that is too narrow, the column gives way by what is missing, once there are comments. Where column and margin
+// don't fit beside each other (a narrow window, the Inspector open) a 28 px strip right of the column is kept instead,
+// and the comments are dots at its right edge, each opening its comments beside its anchor. The
 // comment icons of paragraphs, items and tool rows go in the gutter right of the column (CommentLayer.tsx), never over
 // the text: the gap before the margin, or the strip's left part. The margin also paints the passages the comments quote
 // (CSS Custom Highlight API) and marks the paragraphs commented as a whole.
@@ -208,8 +209,8 @@ export function CommentCards({ notes, active = null, onActive }: { notes: readon
   </div>;
 }
 
-/** A document's column with its comment margin. `columnMax` is the column's widest; with the margin beside it, the two
- * are centred together. `notes`: the comments it shows (the Goal's or a Guide revision's); the chat's when absent. */
+/** A document's column with its comment margin. `columnMax` is the column's widest; it stands in the middle, and the
+ * margin hangs beside it. `notes`: the comments it shows (the Goal's or a Guide revision's); the chat's when absent. */
 export function CommentMarginLayout({ columnMax, notes: shownNotes, children }: { columnMax: number; notes?: readonly CommentNote[]; children: ReactNode }) {
   const layer = useContext(CommentLayer);
   const id = useId();
@@ -367,10 +368,15 @@ export function CommentMarginLayout({ columnMax, notes: shownNotes, children }: 
     })}
   </div> : null;
 
+  // Half of what is left of the page is free on each side of the column; what the margin lacks there, the column gives
+  // way by, and only once there are comments to show.
+  const lacks = reserved && shown ? Math.max(0, MARGIN_WIDTH + MARGIN_GAP - (width - columnMax) / 2) : 0;
+  const strip = edge ? { paddingRight: EDGE_GUTTER, paddingLeft: width >= columnMax + 2 * EDGE_GUTTER ? EDGE_GUTTER : undefined } : undefined;
+
   return <div ref={outer} className="w-full min-w-0">
-    <div ref={row} data-comment-row="" className={reserved ? 'mx-auto flex w-full items-stretch' : 'relative w-full'} style={reserved ? { maxWidth: columnMax + MARGIN_WIDTH + MARGIN_GAP } : edge ? { paddingRight: EDGE_GUTTER } : undefined}>
-      {reserved ? <div className="min-w-0 flex-1">{column}</div> : <>{column}{dots}</>}
-      {reserved ? <aside data-comment-margin="wide" aria-label="Comments" className="relative shrink-0" style={{ width: MARGIN_WIDTH, marginLeft: MARGIN_GAP }}>
+    <div ref={row} data-comment-row="" className={reserved ? 'relative mx-auto w-full' : 'relative w-full'} style={reserved ? { maxWidth: columnMax, left: lacks ? -lacks : undefined } : strip}>
+      {column}{reserved ? null : dots}
+      {reserved && shown ? <aside data-comment-margin="wide" aria-label="Comments" className="absolute inset-y-0 left-full" style={{ width: MARGIN_WIDTH, marginLeft: MARGIN_GAP }}>
         {groups.map((group, index) => <div key={group.key} ref={measure(group.key)} className="absolute inset-x-0 flex flex-col gap-1.5 transition-[top] duration-150" style={{ top: placed[index] ?? group.anchorTop }}>
           {groupOpen(group) ? group.notes.map((note) => note.id === active
             ? <Card key={note.id} note={note} author={author} onHover={(on) => setHover(on ? note.id : null)} onClose={() => setFocus(null)} />
