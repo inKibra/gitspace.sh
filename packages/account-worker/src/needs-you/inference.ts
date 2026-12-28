@@ -58,7 +58,7 @@ export const inferenceNeeds: NeedsSource = {
       if (whole || at) {
         if (reader.staff) faults.push({
           id: `profile:${profile.id}`, page: 'inference', item: profile.id, projectIds, ...(whole ? { title: `${whole.title.replace(/\.$/u, '')} in ${profile.name}`, text: whole.stuck, action: { label: 'Fix it', does: whole.part } } : {
-            title: `The team’s ${at?.provider.name ?? 'provider'} is out in ${profile.name}`, text: `${at?.fault.badge ?? 'Not connected'}. ${at?.fault.stuck ?? ''}`, action: { label: 'Fix it', does: 'connections' },
+            title: `The team’s ${at?.provider.name ?? 'provider'} is out in ${profile.name}`, text: `${at?.fault.badge ?? 'Not connected'}. ${at?.fault.stuck ?? ''}`, action: { label: 'Fix it', does: 'models' },
           }),
         });
         if (whole || reader.staff) continue;
@@ -81,7 +81,7 @@ export const inferenceNeeds: NeedsSource = {
       const said = providers.size > 4 ? 'a model provider' : listed([...providers.values()], 'or'), [only, ...others] = providers.keys(), where = places(projectIds.map((id) => projects.get(id)?.name ?? id));
       return {
         id: `connect:${key}`, projectIds, title: `Connect ${said}`,
-        ...(reader.staff ? { page: 'inference', item: profile.id, text: `Agents in ${where} can’t run until it is connected${people ? ', for the team or by each person' : ' for the team'}.`, action: { label: 'Connect…', does: 'connections' } }
+        ...(reader.staff ? { page: 'inference', item: profile.id, text: `Agents in ${where} can’t run until it is connected${people ? ', for the team or by each person' : ' for the team'}.`, action: { label: 'Connect…', does: 'models' } }
           : { page: 'my-inference', text: `Your agents in ${where} can’t run until you do.`, action: { label: 'Connect…', does: only !== undefined && others.length === 0 ? `connect:${only}` : 'read' } }),
       };
     });

@@ -3,7 +3,7 @@
 // OpenAI's API, and an empty list of enabled models allows every model.
 import { z } from 'zod';
 import { companyProvider, connectionProvider, isSubscriptionProvider, providersNamed } from '@gitspace/protocol-runtime/model-providers';
-import { MODEL_ROLE_LABELS, SERVICE_OFF, applyInferenceSettings, extractInferenceSettings, inferenceSettingsSchema, isRecord, parseModelRoleSelector, standIn, type InferenceProfile } from './inference.js';
+import { MIN_CONTEXT_LIMIT, MODEL_ROLE_LABELS, SERVICE_OFF, applyInferenceSettings, contextLimitsSchema, extractInferenceSettings, inferenceSettingsSchema, isRecord, parseModelRoleSelector, standIn, type InferenceProfile } from './inference.js';
 import type { RuntimeSettingValue } from './user-settings.js';
 
 type Settings = InferenceProfile['settings'];
@@ -85,6 +85,36 @@ export type ModelProvider = z.infer<typeof modelProvidersSchema>['providers'][nu
 export function allowsModel(settings: Settings, provider: string, id: string): boolean {
   return strings(settings.enabledModels).some(pattern => patternAllows(pattern, provider, id));
 }
+/** How much of its model's window a role reads at once. `percent`: of whichever model it runs on; null for a limit saved
+ * in tokens by a release before percentages, which counts as it is until somebody changes it. `tokens`: the limit in
+ * tokens, for a percentage at the model the role had when it was set. */
+export interface ContextLimit { percent: number | null; tokens: number }
+/** The percentages, at `providers.contextPercents`. The releases before them refuse a settings root they don't know, and
+ * a limit in `contextLimits` that is no count of tokens, but keep whatever is under `providers`. So the tokens stay
+ * where those releases read them. A list, since a role called "token" would be a key they take for a credential. */
+const contextPercentsSchema = z.array(z.object({ role: z.string(), percent: z.number().int().min(1).max(99), tokens: z.number().int() }));
+/** The context limits of a profile, by role. A percentage counts while the tokens are the ones it was saved with: when
+ * they differ, a release before percentages has changed the limit since. */
+export function contextLimitsOf(settings: Settings): Readonly<Record<string, ContextLimit>> {
+  const { contextLimits, providers } = rootSettings(settings), percents = contextPercentsSchema.catch([]).parse(isRecord(providers) ? providers.contextPercents : []);
+  return Object.fromEntries(Object.entries(contextLimitsSchema.catch({}).parse(contextLimits ?? {})).map(([role, tokens]) =>
+    [role, { percent: percents.find(entry => entry.role === role && entry.tokens === tokens)?.percent ?? null, tokens }]));
+}
+/** `settings` with exactly these context limits. */
+export function withContextLimits(settings: Settings, limits: Readonly<Record<string, ContextLimit>>): Settings {
+  const { contextLimits: _limits, providers, ...others } = rootSettings(settings), { contextPercents: _percents, ...rest } = isRecord(providers) ? providers : {};
+  const entries = Object.entries(limits), contextPercents = entries.flatMap(([role, { percent, tokens }]) => percent === null ? [] : [{ role, percent, tokens }]);
+  const kept = { ...rest, ...(contextPercents.length ? { contextPercents } : {}) };
+  return {
+    ...others, ...(entries.length ? { contextLimits: Object.fromEntries(entries.map(([role, { tokens }]) => [role, tokens])) } : {}),
+    ...(Object.keys(kept).length ? { providers: kept } : {}),
+  };
+}
+/** The tokens a limit leaves of a model that reads `window`, never under the least a conversation needs. */
+export function limitTokens({ percent, tokens }: ContextLimit, window: number): number {
+  return percent === null ? tokens : Math.max(MIN_CONTEXT_LIMIT, Math.round(window * percent / 100));
+}
+
 /** Whether a list of allowed models has anything of `provider`; a pattern that names models only may. */
 export function allowsProvider(settings: Settings, provider: string): boolean {
   return strings(settings.enabledModels).some(pattern => { const slash = pattern.indexOf('/'); return slash < 0 || glob(pattern.slice(0, slash)).test(provider); });

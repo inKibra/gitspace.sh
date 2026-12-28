@@ -1,10 +1,10 @@
 // Team › Inference. The list of the team's inference profiles, which project uses which, and what the GitSpace assistant
-// answers with. A profile opens as a page of its own (`?item=`): the models it allows, its roles, what the team connected
-// in it, its other models and its projects. A project's own settings pick its profile with the same menu
+// answers with. A profile opens as a page of its own (`?item=`): the projects that use it, its providers with their models
+// and accounts, its roles and its other models. A project's own settings pick its profile with the same menu
 // (`ProjectProfile`).
-import { Badge, Button, Switch } from '@gitspace/ui';
-import { ArrowLeft, Plus } from '@untitledui/icons';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Badge, Button, DropdownContent, DropdownMenu, DropdownTrigger, MenuItem, Switch } from '@gitspace/ui';
+import { ChevronDown, Plus } from '@untitledui/icons';
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { EmptyState } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
 import { useInference } from '../InferenceContext.js';
@@ -15,13 +15,15 @@ import { useDesk, type Desk, type OpenProfile } from './inference-desk.js';
 import { InferenceDialogs, moveProject, profileChoices } from './inference-flows.js';
 import { Choose, ModelSelect, ModelText, Warned } from './inference-kit.js';
 import { allowedModels, allows, connectionFault, defaultProfile, listedProviders, mainModel, places, plural, profileFault, profileOfProject, providerOf, roleIds, runsOn } from '@gitspace/protocol/inference-model';
-import { AllowedModels, ConnectionRows, RolesTable, WhoPays, ownServer, roleAnchor, useTeamConnections, type InferenceFlow } from './inference-parts.js';
+import type { TeamProfile } from '@gitspace/protocol/inference-profiles';
+import { RolesTable, ownServer, roleAnchor, useTeamConnections, type InferenceFlow } from './inference-parts.js';
+import { Providers } from './inference-providers.js';
 import { useNeedAction } from './needs.js';
 import { OtherModels, useServiceSpending } from './inference-services.js';
 import { ItemList, useOpenItem, type ListColumn, type ListItem } from './list.js';
 import { Callout, FlowError, Note, refusalOf, Row, Rows, Section } from './team-kit.js';
 import { whyAccount } from '@gitspace/protocol/teams';
-import { SETTINGS_ITEM_PARAM, SETTINGS_PART_PARAM, navigateProductUrl } from '../routes.js';
+import { SETTINGS_ITEM_PARAM, SETTINGS_PART_PARAM, navigateProductUrl, projectSettingsUrl } from '../routes.js';
 import { useViewer } from '../SynchronizationProvider.js';
 
 /** The menu of a project's profile, which asks before something in the project stops. */
@@ -78,8 +80,9 @@ function ProfilesList({ desk, project, onOpen, onFlow }: { desk: Desk; project: 
   ];
   return <>
     {project !== null && at ? <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl bg-muted px-3 py-2 text-body">
-      <span><b className="font-medium">{desk.nameOf(project)}</b> uses</span><ProfileMenu desk={desk} projectId={project} onFlow={onFlow} />
-      {desk.usedIn(at.id).length > 1 || at.id === team.defaultProfileId ? <Button variant="tertiary" size="compact" className="ml-auto max-md:ml-0" onClick={() => onFlow({ kind: 'new', from: at.id, copy: false, name: desk.nameOf(project), projectIds: [project], change: null })}>Give {desk.nameOf(project)} its own…</Button> : null}
+      <span className="min-w-0 flex-[1_1_16rem]">Only the profile <b className="font-medium">{desk.nameOf(project)}</b> uses is shown. {team.assignments.find(({ projectId }) => projectId === project)?.followsDefault ? 'It follows the team default.' : 'It was given this profile.'}</span>
+      <ProfileMenu desk={desk} projectId={project} onFlow={onFlow} />
+      {desk.usedIn(at.id).length > 1 || at.id === team.defaultProfileId ? <Button variant="tertiary" size="compact" onClick={() => onFlow({ kind: 'new', from: at.id, copy: false, name: desk.nameOf(project), projectIds: [project], change: null })}>Give {desk.nameOf(project)} its own…</Button> : null}
     </div> : null}
     <ItemList label="Inference profiles" nameLabel="Profile" columns={columns} groups={[{ title: null, items }]} openId={null} onOpen={onOpen} />
     <AssistantRow desk={desk} />
@@ -111,20 +114,46 @@ function AssistantRow({ desk }: { desk: Desk }) {
   </Row></Rows></section>;
 }
 
+/** The path over a profile: the list, then this profile, which opens the others. */
+type ProfilePath = Required<Pick<Parameters<typeof SettingsCanvas>[0], 'kicker' | 'picker'>>;
+function ProfilePicker({ desk: { team }, profileId, onPick }: { desk: Desk; profileId: string; onPick(id: string): void }) {
+  const name = team.profiles.find(({ id }) => id === profileId)?.name ?? '';
+  return <DropdownMenu>
+    <DropdownTrigger render={<button type="button" className="-ml-1 flex h-7 max-w-full items-center gap-1 rounded px-1 text-caption font-medium text-foreground hover:bg-hover" aria-label={`Profile: ${name}`}><span className="truncate">{name}</span><ChevronDown className="shrink-0" width={14} height={14} strokeWidth={1.5} /></button>} />
+    <DropdownContent align="start" className="w-[240px] min-w-[240px]">
+      {team.profiles.map(({ id, name: label }, index) => <MenuItem key={id} index={index} label={label} checked={id === profileId} onSelect={() => onPick(id)} />)}
+    </DropdownContent>
+  </DropdownMenu>;
+}
+
+/** The projects that use a profile and why each does, as links to their settings. One the viewer isn't in has no page to
+ * open for them, so it is named only. */
+function UsedBy({ desk, profileId, projects, onFlow }: { desk: Desk; profileId: string; projects: readonly { id: string }[]; onFlow(flow: InferenceFlow): void }) {
+  const used = desk.team.assignments.filter((assignment) => assignment.profileId === profileId);
+  const groups = [{ why: 'follows the team default', whys: 'follow the team default', of: used.filter(({ followsDefault }) => followsDefault) }, { why: 'given this profile', whys: 'given this profile', of: used.filter(({ followsDefault }) => !followsDefault) }].filter(({ of }) => of.length);
+  const link = (projectId: string) => {
+    const name = desk.nameOf(projectId);
+    if (!projects.some(({ id }) => id === projectId)) return name;
+    const url = projectSettingsUrl(projectId, 'inference');
+    return <a href={`${url.pathname}${url.search}`} data-project={projectId} className="text-foreground underline decoration-border underline-offset-[3px] hover:decoration-current"
+      onClick={(event) => { if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return; event.preventDefault(); navigateProductUrl(url); }}>{name}</a>;
+  };
+  return <span data-used-by="" className="flex flex-col gap-0.5 [overflow-wrap:anywhere]">
+    {profileId === desk.team.defaultProfileId ? <span>The team’s default profile.</span> : null}
+    {groups.length ? groups.map(({ why, whys, of }, group) => <span key={why}>{group === 0 ? 'Used by ' : 'and by '}{of.map(({ projectId }, index) => <Fragment key={projectId}>{index ? ', ' : ''}{link(projectId)}</Fragment>)} · {of.length > 1 ? whys : why}</span>) : <span>No project uses it.</span>}
+    {desk.team.profiles.length > 1 ? <span><Button variant="tertiary" size="compact" className="mt-1.5" onClick={() => onFlow({ kind: 'projects' })}>Choose projects…</Button></span> : null}
+  </span>;
+}
+
 /** One profile, on one page. */
-function ProfilePage({ desk, open, heading, picker, line, onClose, onFlow }: { desk: Desk; open: OpenProfile; heading: SettingsHeading; picker: ReactNode; line: ReactNode; onClose(): void; onFlow(flow: InferenceFlow): void }) {
+function ProfilePage({ desk, open, projects, path, line, onFlow }: { desk: Desk; open: OpenProfile; projects: readonly { id: string }[]; path: ProfilePath; line: ReactNode; onFlow(flow: InferenceFlow): void }) {
   const { stored, profile, read } = open, { id: profileId, name } = stored, used = desk.usedIn(profileId), main = profileId === desk.team.defaultProfileId;
   const automations = useAutomations(used), known = automations.read?.automations ?? [];
   const connections = useTeamConnections(desk, open);
-  const fault = profileFault(profile), providers = listedProviders(profile);
+  const fault = profileFault(profile);
   const jump = (id: string) => { const target = document.getElementById(id); target?.scrollIntoView({ block: 'start' }); target?.focus({ preventScroll: true }); };
-  const parts = [
-    { id: 'models', label: `Allowed models · ${allowedModels(profile).length}` }, { id: 'roles', label: `Roles · ${roleIds(profile).length}` },
-    { id: 'connections', label: `Connections · ${providers.filter(({ provider }) => read.accounts.some((account) => account.provider === provider.id)).length} of ${providers.length}` },
-    { id: 'services', label: 'Other models · 7' }, { id: 'projects', label: `Projects · ${used.length}` },
-  ];
-  return <SettingsCanvas {...heading} title={name} learnMore={undefined} line={line} description={main ? 'The team’s default profile.' : used.length ? `Used in ${places(used.map(desk.nameOf))}.` : 'No project uses it.'}
-    picker={<>{picker}<span aria-hidden>/</span><button type="button" className="-ml-1 flex h-7 items-center gap-1 rounded px-1 text-caption font-medium text-foreground hover:bg-hover" onClick={onClose}><ArrowLeft width={14} height={14} strokeWidth={1.5} />Profiles</button></>}
+  const parts = [{ id: 'models', label: 'Providers and models' }, { id: 'roles', label: `Roles · ${roleIds(profile).length}` }, { id: 'services', label: 'Other models · 7' }];
+  return <SettingsCanvas {...path} title={name} line={line} description={<UsedBy desk={desk} profileId={profileId} projects={projects} onFlow={onFlow} />}
     actions={<div className="flex max-w-[calc(100vw-2rem)] flex-wrap gap-2">
       {main ? null : <Button variant="tertiary" onClick={() => onFlow({ kind: 'default', profileId })}>Make it the team default…</Button>}
       <Button variant="tertiary" onClick={() => onFlow({ kind: 'new', from: profileId, copy: true, name: `${name} copy`, projectIds: [], change: null })}>Copy…</Button>
@@ -134,23 +163,19 @@ function ProfilePage({ desk, open, heading, picker, line, onClose, onFlow }: { d
     {fault ? <div className="mb-4"><Callout warn={used.length > 0} title={fault.title} actions={fault.part === 'models' ? <Button variant="primary" size="compact" onClick={() => onFlow({ kind: 'allow', profileId })}>Add a provider…</Button> : <Button variant="primary" size="compact" onClick={() => jump(roleAnchor('default'))}>Choose one</Button>}><span>{fault.stuck}</span></Callout></div> : null}
     <PartIndex parts={parts} />
     <div className="flex flex-col gap-11">
-      <Section part="models" title="Allowed models" actions={<Button variant="tertiary" leadingIcon={glyph(Plus)} onClick={() => onFlow({ kind: 'allow', profileId })}>Add a provider…</Button>}><AllowedModels desk={desk} open={open} ready={automations.ready} onFlow={onFlow} /></Section>
-      <Section part="roles" title="Roles" actions={<Button variant="primary" leadingIcon={glyph(Plus)} onClick={() => onFlow({ kind: 'role', profileId, mode: 'new', role: null })}>New role…</Button>}><RolesTable desk={desk} open={open} automations={known} ready={automations.ready} onFlow={onFlow} /></Section>
-      <Section part="connections" title="Connections"><ConnectionRows desk={desk} open={open} connections={connections} automations={known} onFlow={onFlow} /><WhoPays desk={desk} open={open} /></Section>
-      <Section part="services" title="Other models"><OtherModels profileId={profileId} profile={profile} read={read} ai={desk.inference.ai ?? null} save={(text, change) => void desk.save(profileId, text, change)} onFast={() => jump(roleAnchor('fast'))} /></Section>
-      <Section part="projects" title="Projects">
-        {used.length ? <ul className="flex flex-col">{used.map((projectId) => <li key={projectId} className="flex items-center justify-between gap-4 border-t border-border py-2 text-body first:border-t-0"><span className="text-foreground">{desk.nameOf(projectId)}</span>
-          <span className="text-caption text-muted-foreground">{desk.team.assignments.find((entry) => entry.projectId === projectId)?.followsDefault ? 'Follows the team default' : 'Given this profile'}</span></li>)}</ul> : <Note>No project uses it.</Note>}
-        {desk.team.profiles.length > 1 ? <div><Button variant="tertiary" size="compact" onClick={() => onFlow({ kind: 'projects' })}>Choose projects…</Button></div> : null}
+      <Section part="models" title="Providers and models" description="What agents in this profile may use."><Providers desk={desk} open={open} connections={connections} automations={known} ready={automations.ready} onFlow={onFlow} /></Section>
+      <Section part="roles" title="Roles" actions={<Button variant="primary" leadingIcon={glyph(Plus)} onClick={() => onFlow({ kind: 'role', profileId, mode: 'new', role: null })}>New role…</Button>}>
+        <RolesTable desk={desk} open={open} automations={known} ready={automations.ready} onFlow={onFlow} />
         <Rows label="Own models"><Row title="People may choose their own model for a role" description="For their own work, from the allowed models."><Switch label="People may choose their own model for a role" className="[&>span:last-child]:sr-only" checked={profile.ownModels}
           onToggle={() => { const on = !profile.ownModels; void desk.save(profileId, on ? `People may choose their own models in ${name}.` : `Everyone uses ${name} as it is.`, (form) => ({ ...form, ownModels: on })); }} /></Row></Rows>
       </Section>
+      <Section part="services" title="Other models"><OtherModels profileId={profileId} profile={profile} read={read} ai={desk.inference.ai ?? null} save={(text, change) => void desk.save(profileId, text, change)} onFast={() => jump(roleAnchor('fast'))} /></Section>
     </div>
     {connections.dialogs}
   </SettingsCanvas>;
 }
 
-const PROFILE_PARTS: readonly string[] = ['models', 'roles', 'connections', 'services', 'projects'];
+const PROFILE_PARTS: readonly string[] = ['models', 'roles', 'services'];
 
 /** Team › Inference. */
 export function InferencePage({ heading, projects }: Pick<SettingsPageProps, 'projects'> & { heading: SettingsHeading }) {
@@ -163,14 +188,22 @@ export function InferencePage({ heading, projects }: Pick<SettingsPageProps, 'pr
   const part = useAddressParam(SETTINGS_PART_PARAM), shown = useRef(false), listed = desk !== null && item === null, defaultId = desk?.team.defaultProfileId ?? null;
   // A row of Needs you names the part of the profile that fixes it.
   useNeedAction((does) => {
-    if (!PROFILE_PARTS.includes(does)) return false;
+    if (!PROFILE_PARTS.includes(does) && does !== 'connections') return false;
     const url = new URL(window.location.href);
     url.searchParams.set(SETTINGS_PART_PARAM, does);
     navigateProductUrl(url, 'replace');
     return true;
   });
   useEffect(() => {
-    if (!listed || part === null) return;
+    if (part === null) return;
+    // Connections were a part of their own before they stood with their models.
+    if (part === 'connections') {
+      const url = new URL(window.location.href);
+      url.searchParams.set(SETTINGS_PART_PARAM, 'models');
+      navigateProductUrl(url, 'replace');
+      return;
+    }
+    if (!listed) return;
     // A part without a profile (an old `?tab=providers`) is the default profile's.
     if (PROFILE_PARTS.includes(part) && defaultId !== null) {
       const url = new URL(window.location.href);
@@ -207,12 +240,17 @@ export function InferencePage({ heading, projects }: Pick<SettingsPageProps, 'pr
     if (url.href !== window.location.href) navigateProductUrl(url, 'replace');
     open(id);
   };
+  // A profile is the team's, not a project's: inside one the path goes on to the other profiles, and picks no project.
+  const path = ({ id }: TeamProfile): ProfilePath => ({
+    kicker: <button type="button" className="-mx-1 flex h-7 items-center rounded px-1 text-caption hover:bg-hover hover:text-foreground" onClick={() => show(null)}>{heading.title}</button>,
+    picker: <ProfilePicker desk={desk} profileId={id} onPick={show} />,
+  });
   const reading = desk.reads.error ? <div className="mb-3 flex flex-wrap items-center gap-2"><FlowError>{desk.reads.error}</FlowError><Button variant="ghost" size="compact" onClick={() => { for (const { id } of desk.team.profiles) if (!desk.reads.reads.has(id)) void desk.reads.refresh(id); }}>Try again</Button></div> : null;
   const team = defaultProfile(desk.team), blank = team ? desk.open(team.id) : null, unset = blank !== null && !listedProviders(blank.profile).length;
   const dialogs = <InferenceDialogs desk={desk} flow={flow} own={flow?.kind === 'server' && flow.provider !== null && opened !== null && ownServer(opened, flow.provider)} onFlow={setFlow} onOpen={show} />;
   if (profile) return <>
-    {opened ? <ProfilePage key={profile.id} desk={desk} open={opened} heading={heading} picker={picker} line={line} onClose={() => show(null)} onFlow={setFlow} />
-      : <SettingsCanvas {...heading} title={profile.name} picker={picker} line={line}>{reading ?? <EmptyState title="Loading its models and connections…" />}</SettingsCanvas>}
+    {opened ? <ProfilePage key={profile.id} desk={desk} open={opened} projects={projects} path={path(profile)} line={line} onFlow={setFlow} />
+      : <SettingsCanvas {...path(profile)} title={profile.name} line={line}>{reading ?? <EmptyState title="Loading its models and connections…" />}</SettingsCanvas>}
     {dialogs}
   </>;
   return <SettingsCanvas {...heading} picker={picker} line={line} actions={unset && team ? <Button variant="primary" onClick={() => { show(team.id); setFlow({ kind: 'allow', profileId: team.id }); }}>Set up the default profile…</Button> : <div className="flex max-w-[calc(100vw-2rem)] flex-wrap gap-2">

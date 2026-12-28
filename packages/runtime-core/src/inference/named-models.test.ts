@@ -40,7 +40,13 @@ describe('what a list of selectors runs on', () => {
     const settings = { contextLimits: { default: 120_000 }, modelRoles: { default: ['claude-subscription/opus', 'openai/gpt'] } };
     const found = namedModels(settings, rows).first(settings.modelRoles.default, ({ provider }) => provider !== 'claude-subscription');
     if (!found) throw new Error('Nothing found');
-    expect(withinRoleLimit(settings, { ...found, role: 'default' })).toMatchObject({ model: { provider: 'openai', contextWindow: 120_000 }, at: [{ contextWindow: 120_000 }] });
-    expect(withinRoleLimit(settings, { ...found, role: 'deep' }).model.contextWindow).toBe(1_000_000);
+    const own = () => 1_000_000;
+    expect(withinRoleLimit(settings, { ...found, role: 'default' }, own)).toMatchObject({ model: { provider: 'openai', contextWindow: 120_000 }, at: [{ contextWindow: 120_000 }] });
+    expect(withinRoleLimit(settings, { ...found, role: 'deep' }, own).model.contextWindow).toBe(1_000_000);
+    // A percentage is of what the model it ended up on reads itself, which its row may have lowered already.
+    const percent = { ...settings, contextLimits: { default: 800_000 }, providers: { contextPercents: [{ role: 'default', percent: 80, tokens: 800_000 }] } };
+    const lowered = { ...found.model, contextWindow: 160_000 };
+    expect(withinRoleLimit(percent, { ...found, model: lowered, role: 'default' }, () => 200_000).model.contextWindow).toBe(160_000);
+    expect(withinRoleLimit(percent, { ...found, role: 'default' }, () => 200_000).model.contextWindow).toBe(160_000);
   });
 });

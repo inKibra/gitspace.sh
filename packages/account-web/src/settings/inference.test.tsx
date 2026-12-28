@@ -75,7 +75,7 @@ async function type(label: string, value: string) {
 }
 async function fromMenu(menu: string, action: string) {
   await press(menu);
-  const found = document.body.querySelector<HTMLElement>(`[role="menuitem"][aria-label="${action}"]`);
+  const found = document.body.querySelector<HTMLElement>(`[role^="menuitem"][aria-label="${action}"]`);
   if (!found) throw new Error(`No action ${action}`);
   await act(() => found.click());
   await settle();
@@ -116,6 +116,7 @@ it('shows whose connections pay in a profile from before, and lets somebody chan
   const settings = { enabledModels: ['claude-subscription/*', 'anthropic/*'], modelRoles: { default: ['claude-subscription/claude-opus-5-5', 'anthropic/claude-opus-5-5'] }, search: ['claude-subscription/claude-haiku-5-5', 'anthropic/claude-haiku-5-5'], providers: { personal: [] } };
   const now = team();
   await open('/settings?page=inference&item=main', { accounts: { main: { anthropic: [account('studio', 'oauth', 'studio@crumbco.example'), account('key', 'api_key', 'API key')] } }, team: { ...now, profiles: now.profiles.map((profile) => profile.id === 'main' ? { ...profile, settings } : profile) } });
+  await press('Accounts and more of Claude subscription');
   expect(text()).toContain('Only the team’s connections are used here, not people’s own.');
   expect(text()).toContain('Goes on with the Anthropic API when that has run out.');
   await pick('People’s own connections', 'Used first');
@@ -130,11 +131,11 @@ it('shows whose connections pay in a profile from before, and lets somebody chan
   expect(named('Connect your own Claude subscription…')).toBeUndefined();
 });
 
-it('ticks a model at once, keeps what the other providers have, and takes it back over what somebody saved since', async () => {
+it('adds a model at once, keeps what the other providers have, and takes it back over what somebody saved since', async () => {
   await open('/settings?page=inference&item=main');
   const before = patterns();
-  await press('Claude Opus 5.5 · Anthropic API');
-  expect(patterns()).toEqual(['claude-subscription/*', 'amazon-bedrock/anthropic.claude-opus-5-5', 'google/gemini-flash', 'anthropic/*']);
+  await pick('Add a model of Anthropic API', 'Claude Opus 5.5');
+  expect(patterns()).toEqual(['claude-subscription/*', 'amazon-bedrock/anthropic.claude-opus-5-5', 'google/gemini-flash', 'anthropic/claude-opus-5-5', 'anthropic/claude-sonnet-5-5', 'anthropic/claude-haiku-5-5']);
   expect(line()).toContain('Claude Opus 5.5 · Anthropic API is allowed in Default.');
   // Somebody else saves the profile, which is a revision further than this page knows.
   const [main] = server.world.team.profiles;
@@ -148,17 +149,21 @@ it('ticks a model at once, keeps what the other providers have, and takes it bac
 
 it('asks before a model goes that an automation runs on, and says the connection stays', async () => {
   await open('/settings?page=inference&item=main', { accounts: { main: { anthropic: [account('studio', 'oauth', 'studio@crumbco.example')] } }, automations: [automation('notes', 'riverbend', 'Release notes draft', 'writer')] });
-  await press('All of Claude subscription');
-  expect(dialog()?.textContent).toContain('Stop allowing all of Claude subscription?');
+  await press('Take out Claude Sonnet 5.5 · Anthropic API');
+  expect(patterns()).not.toContain('anthropic/claude-sonnet-5-5');
+  await press('Only some of Claude subscription');
+  for (const model of ['Claude Haiku 5.5', 'Claude Sonnet 5.5']) { await press(`Take out ${model} · Claude subscription`); await press('Stop allowing it'); }
+  const saves = calls('inference.profile.save').length;
+  await press('Take out Claude Opus 5.5 · Claude subscription');
+  expect(dialog()?.textContent).toContain('Stop allowing Claude Opus 5.5 · Claude subscription?');
   expect(dialog()?.textContent).toContain('Default is used in Riverbend Bakery.');
   expect(dialog()?.textContent).toContain('Mainuses Claude Opus 5.5 · Amazon Bedrock');
   expect(dialog()?.textContent).toContain('Release notes draftcan’t run');
   expect(dialog()?.textContent).toContain('The team’s connection to Claude subscription stays');
-  expect(calls('inference.profile.save')).toEqual([]);
+  expect(calls('inference.profile.save')).toHaveLength(saves);
   await press('Stop allowing it');
   expect(dialog()).toBeUndefined();
-  expect(container.querySelector('[data-account="studio"]')?.textContent).toContain('Not on the list now');
-  expect(named('Disconnect Claude subscription, studio@crumbco.example…')).toBeDefined();
+  expect(container.querySelector('[data-provider="claude-subscription"]')?.textContent).toContain('1 account · nothing of it is allowed');
 });
 
 it('changes a role’s model for one project at once, and asks who it is for when several use the profile', async () => {
@@ -219,6 +224,7 @@ it('shows why a key was refused, can be closed, and says so on the page', async 
   await type('Gemini API key', 'made-up-key');
   await press('Connect');
   expect(line()).toContain('The team’s Gemini API key is connected.');
+  await press('Accounts and more of Gemini API');
   expect(container.querySelector('[data-account="google-key"]')?.textContent).toContain('Connected');
 });
 
@@ -249,7 +255,9 @@ it('makes a profile, connects in it, and moves its projects last', async () => {
   expect(dialog()?.textContent).toContain('Another inference profile has that name.');
   await type('Name', 'Storefront');
   await press('Next');
-  await press('All of OpenAI API, 0 of 3 now', dialog());
+  expect(dialog()?.textContent).not.toContain('OpenAI API');
+  await pick('Add a provider', 'OpenAI API');
+  expect(dialog()?.querySelector('[data-provider="openai"]')?.textContent).toContain('connected in a later step');
   await press('Next');
   await press('Create profile');
   expect(dialog()?.textContent).toContain('Choose the main model.');
@@ -271,10 +279,103 @@ it('chooses what the assistant answers with, and opens the default profile for a
   expect(calls('inference.assistant.set')).toEqual([{ profileId: 'shop', model: null }]);
   await open('/settings?page=inference&part=connections');
   expect(new URLSearchParams(window.location.search).get('item')).toBe('main');
+  expect(new URLSearchParams(window.location.search).get('part')).toBe('models');
   expect(container.querySelector('h1')?.textContent).toBe('Default');
-  await press('Profiles');
+  await press('Team inference');
   expect(container.querySelector('h1')?.textContent).toBe('Team inference');
   expect(window.location.search).toBe('?page=inference');
+});
+
+it('goes from profile to profile inside one, where no project is picked, and says which projects use it and why', async () => {
+  await open('/settings?page=inference&item=main&for=riverbend');
+  expect(document.body.querySelector('[aria-label^="Project:"]')).toBeNull();
+  const used = () => container.querySelector('[data-used-by]');
+  expect(used()?.textContent).toContain('Used by Riverbend Bakery · follows the team default');
+  expect(new URL(used()?.querySelector('a')?.getAttribute('href') ?? '', window.location.href).searchParams.get('project')).toBe('riverbend');
+  await fromMenu('Profile: Default', 'Ovens and shop');
+  expect(container.querySelector('h1')?.textContent).toBe('Ovens and shop');
+  expect(used()?.textContent).toContain('Used by Oven Ops, Storefront · given this profile');
+  await press('Choose projects…');
+  expect(dialog()?.textContent).toContain('Which profile each project uses');
+  await press('Cancel');
+  await press('Team inference');
+  expect(text()).toContain('Only the profile Riverbend Bakery uses is shown. It follows the team default.');
+  expect(document.body.querySelector('[aria-label^="Project:"]')).not.toBeNull();
+});
+
+/** A profile with a subscription of five, two of them signed out, one with two models picked, and a key switched off. */
+function threeProviders(limits: Record<string, number> = {}) {
+  const now = team();
+  const settings = { enabledModels: ['claude-subscription/*', 'chatgpt-subscription/gpt-6', 'chatgpt-subscription/gpt-6-mini', 'amazon-bedrock/*'], modelRoles: { default: 'claude-subscription/claude-sonnet-5-5', deep: ['claude-subscription/claude-opus-5-5', 'chatgpt-subscription/gpt-6'] }, contextLimits: limits };
+  const claude = ['maya', 'theo', 'mina', 'studio', 'shop'].map((name, index) => account(name, 'oauth', `${name}@crumbco.example`, index < 2 ? { outReason: 'The provider refused its sign-in' } : {}));
+  const key = account('bedrock', 'api_key', 'API key', { disabled: true });
+  return { team: { ...now, profiles: now.profiles.map((profile) => profile.id === 'main' ? { ...profile, settings } : profile) }, accounts: { main: { anthropic: claude, 'amazon-bedrock': [key] }, shop: { 'amazon-bedrock': [{ ...key, id: 'shop-bedrock' }] } } };
+}
+const card = (id: string) => container.querySelector<HTMLElement>(`[data-provider="${id}"]`);
+
+it('shows each provider as a card: its accounts, what is wrong, the roles that use it and its models', async () => {
+  await open('/settings?page=inference&item=main', threeProviders());
+  expect([...container.querySelectorAll<HTMLElement>('[data-provider]')].map(({ dataset }) => dataset.provider)).toEqual(['claude-subscription', 'chatgpt-subscription', 'amazon-bedrock']);
+  expect(card('claude-subscription')?.textContent).toContain('5 accounts · 2 need you to sign in again · used by Main, Deep');
+  expect(named('All models of Claude subscription')?.getAttribute('aria-checked')).toBe('true');
+  expect(card('chatgpt-subscription')?.textContent).toContain('not connected · people connect their own · used by Deep');
+  expect([...card('chatgpt-subscription')?.querySelectorAll('[data-model]') ?? []].map((tag) => tag.textContent)).toEqual(['GPT-6', 'GPT-6 mini']);
+  expect(card('amazon-bedrock')?.textContent).toBe('Amazon Bedrockkey switched off · no role uses itSwitch onRemove…');
+  await press('Accounts and more of Claude subscription');
+  expect(card('claude-subscription')?.querySelectorAll('[data-account]')).toHaveLength(5);
+  await press('Switch on Amazon Bedrock');
+  expect(calls('providers.account.enable')).toEqual([{ profileId: 'main', providerId: 'amazon-bedrock', credentialId: 'bedrock' }]);
+  expect(named('Only some of Amazon Bedrock')).toBeDefined();
+  await press('Undo');
+  expect(named('Switch on Amazon Bedrock')).toBeDefined();
+});
+
+it('removes a provider with its models and connections in this profile alone, in two clicks', async () => {
+  await open('/settings?page=inference&item=main', threeProviders());
+  const shop = patterns('shop');
+  await press('Remove Amazon Bedrock…');
+  expect(dialog()?.textContent).toContain('Its connection is deleted here. Other profiles keep theirs.');
+  expect(server.world.calls.filter(({ path }) => path !== 'providers.usage')).toEqual([]);
+  await press('Remove', dialog());
+  expect(dialog()).toBeUndefined();
+  expect(card('amazon-bedrock')).toBeNull();
+  expect(patterns()).toEqual(['claude-subscription/*', 'chatgpt-subscription/gpt-6', 'chatgpt-subscription/gpt-6-mini']);
+  expect(calls('providers.account.remove')).toEqual([{ profileId: 'main', providerId: 'amazon-bedrock', credentialId: 'bedrock' }]);
+  expect(patterns('shop')).toEqual(shop);
+  expect(server.world.accounts.shop?.['amazon-bedrock']).toHaveLength(1);
+  // One without a connection comes back whole.
+  await press('Accounts and more of ChatGPT subscription');
+  await press('Remove from this profile…');
+  expect(dialog()?.textContent).toContain('Deeploses what it falls back to');
+  await press('Remove', dialog());
+  expect(patterns()).toEqual(['claude-subscription/*']);
+  await press('Undo');
+  expect(patterns()).toEqual(['claude-subscription/*', 'chatgpt-subscription/gpt-6', 'chatgpt-subscription/gpt-6-mini']);
+});
+
+it('starts with the models its roles use when only some of a provider are allowed', async () => {
+  await open('/settings?page=inference&item=main', threeProviders());
+  await press('Only some of Claude subscription');
+  expect(patterns()).toEqual(['chatgpt-subscription/gpt-6', 'chatgpt-subscription/gpt-6-mini', 'amazon-bedrock/*', 'claude-subscription/claude-opus-5-5', 'claude-subscription/claude-sonnet-5-5']);
+  expect(line()).toContain('Only 2 models of Claude subscription are allowed in Default.');
+  await press('All models of Claude subscription');
+  expect(patterns()).toContain('claude-subscription/*');
+});
+
+it('shows and saves a context limit as a percentage, which a new model of the role keeps', async () => {
+  await open('/settings?page=inference&item=main', threeProviders({ default: 400_000 }));
+  const limit = () => document.body.querySelector('[aria-label="Context limit for Main"]')?.textContent;
+  const saved = () => server.world.team.profiles[0]?.settings;
+  expect(limit()).toContain('40% · 400k');
+  await pick('Context limit for Main', '80% · 800k');
+  expect(line()).toContain('Main reads up to 80% of what its model can in Default.');
+  expect(saved()).toMatchObject({ contextLimits: { default: 800_000 }, providers: { contextPercents: [{ role: 'default', percent: 80, tokens: 800_000 }] } });
+  await pick('Model for Main', 'Claude Haiku 5.5');
+  expect(limit()).toContain('80% · 160k');
+  expect(saved()).toMatchObject({ contextLimits: { default: 160_000 } });
+  await pick('Context limit for Main', '100% · 200k');
+  expect(saved()?.contextLimits).toBeUndefined();
+  expect(saved()?.providers).toBeUndefined();
 });
 
 it('lets a Member pick their own model where they may, and change nothing of the team’s', async () => {
@@ -310,7 +411,7 @@ it('connects the viewer’s own key, and says what stops when it goes', async ()
 
 it('opens the part of the profile a row of Needs you names, and connecting or replacing the viewer’s own', async () => {
   await open('/settings?page=inference&item=shop&do=connections');
-  expect(window.location.search).toBe('?page=inference&item=shop&part=connections');
+  expect(window.location.search).toBe('?page=inference&item=shop&part=models');
   expect(container.querySelector('h1')?.textContent).toBe('Ovens and shop');
   await open('/settings?page=my-inference&do=connect:openai', { accounts: {} }, 'yours');
   expect(dialog()?.textContent).toContain('Connect your OpenAI API key');

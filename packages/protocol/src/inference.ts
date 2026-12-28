@@ -22,7 +22,9 @@ export const BUILT_IN_MODEL_ROLES = ['default', 'deep', 'fast', 'taste'] as cons
 export const MODEL_ROLE_LABELS: Readonly<Record<string, string>> = { default: 'Main', deep: 'Deep', fast: 'Fast', taste: 'Taste' };
 /** Below this a role's context limit leaves too little room for a working conversation. */
 export const MIN_CONTEXT_LIMIT = 32_000;
-/** Per-role context limits: the window a role's model is used with; compaction keeps conversations below it. */
+/** Per-role context limits in tokens: the window a role's model is used with; compaction keeps conversations below it. A
+ * limit set as a percentage has it beside this (`ContextLimit` in `inference-profiles.ts`), where these are its tokens
+ * at the model the role had then. */
 export const contextLimitsSchema = z.record(z.string(), z.number().int().min(MIN_CONTEXT_LIMIT));
 export const modelRoleThinkingSchema = RuntimeSubagentRecordSchema.shape.thinking;
 /** `standIn`: the selector counts only while nothing before it in its list has an account that is on. One without it is

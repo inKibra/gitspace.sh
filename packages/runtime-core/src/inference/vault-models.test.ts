@@ -263,6 +263,20 @@ describe('vault-bound provider dispatch', () => {
     expect(await test.pins.read(providerId)).toBeNull();
   });
 
+  it('takes a percentage of whatever the role\'s model reads, once, also of a pinned model the catalog no longer lists', async () => {
+    const percents = (role: string, percent: number, tokens: number) => ({ contextLimits: { [role]: tokens }, providers: { contextPercents: [{ role, percent, tokens }] } });
+    const large = { ...chat, id: 'large', contextWindow: 200_000 };
+    // Saved while the role had a model of a million tokens.
+    const test = await fixture({ chats: [chat, large], settings: { modelRoles: { default: `${providerId}/large` }, ...percents('default', 80, 800_000) } });
+    const limited = test.models.getModel(providerId, 'large');
+    if (!limited) throw new Error('Limited model missing');
+    expect([limited.contextWindow, test.models.ownWindow(limited)]).toEqual([160_000, 200_000]);
+    const retired = { ...chat, id: 'retired', contextWindow: 160_000 };
+    const gone = await fixture({ settings: { modelRoles: { default: `${providerId}/retired` }, ...percents('default', 80, 160_000) } });
+    const view = await gone.models.scope({ pins: served(), pinnedModels: [retired] });
+    expect(view.getModel(providerId, 'retired')?.contextWindow).toBe(160_000);
+  });
+
   it('starts every conversation of a workspace on one account and another workspace on the other', async () => {
     // Each catalog here stands for one conversation's view.
     const conversations = await Promise.all([fixture({ workspaceId: 'workspace-b' }), fixture({ workspaceId: 'workspace-b' }), fixture({ workspaceId: 'workspace-a' })]);

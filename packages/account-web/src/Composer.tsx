@@ -434,7 +434,7 @@ export function Composer({ workspace, controls, providers, skills = [], running,
     } : null,
     selectedProvider && !selectedProvider.hasAuth ? {
       key: `provider-auth:${selectedProvider.id}`, tone: 'warning', persistent: true, message: `${selectedProvider.name} isn’t connected in this inference profile`,
-      action: { label: 'Connect', onClick: () => { const url = settingsUrl('inference'); if (profile) url.searchParams.set(SETTINGS_ITEM_PARAM, profile.id); url.searchParams.set(SETTINGS_PART_PARAM, 'connections'); navigateProductUrl(url); } },
+      action: { label: 'Connect', onClick: () => { const url = settingsUrl('inference'); if (profile) url.searchParams.set(SETTINGS_ITEM_PARAM, profile.id); url.searchParams.set(SETTINGS_PART_PARAM, 'models'); navigateProductUrl(url); } },
     } : null,
   ]);
 

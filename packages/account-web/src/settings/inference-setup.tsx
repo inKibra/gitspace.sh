@@ -12,7 +12,8 @@ import { useDesk, type Desk, type OpenProfile } from './inference-desk.js';
 import { InferenceDialogs } from './inference-flows.js';
 import { ModelSelect } from './inference-kit.js';
 import { all, allowedModels, allowing, listedProviders, paysText, roleOf, runsOn, withRoleModel } from '@gitspace/protocol/inference-model';
-import { AllowedModels, ConnectionRows, useTeamConnections, type InferenceFlow } from './inference-parts.js';
+import { useTeamConnections, type InferenceFlow } from './inference-parts.js';
+import { Providers } from './inference-providers.js';
 import { FlowError, Hint, refusalOf, Row, Rows, Section } from './team-kit.js';
 
 /** What setup waits for on its Inference step. */
@@ -49,14 +50,11 @@ function Setup({ desk, open, onFlow }: { desk: Desk; open: OpenProfile; onFlow(f
   };
   return <>
     {credits && !connected(GITSPACE_PROVIDER) ? <Rows label="GitSpace’s models"><Row title="Use GitSpace’s models" description="Nothing to connect. The team pays from its GitSpace credits: the free ones first, then its balance."><Button variant="primary" loading={busy} disabled={busy} onClick={() => void runOnCredits()}>Use GitSpace’s models</Button></Row></Rows> : null}
-    <Section title="Connections" description={paysText(profile)}>
-      {has.size || read.accounts.length ? <ConnectionRows desk={desk} open={open} connections={connections} automations={[]} /> : null}
-      <Rows label="Providers to connect">{[
-        ...offered.map((provider) => <Row key={provider.id} title={provider.name} description={provider.connect.signIn ? 'Somebody signs in to it for the team.' : 'With an API key of the team’s.'}><Button variant="tertiary" size="compact" aria-label={`Connect ${provider.name} for the team…`} onClick={() => connections.connect(provider.id)}>Connect…</Button></Row>),
-        <Row key="more" title="Another provider" description="Or a model server of your own."><Button variant="tertiary" size="compact" onClick={() => onFlow({ kind: 'allow', profileId: stored.id })}>Add a provider…</Button></Row>,
-      ]}</Rows>
+    <Section title="Providers and models" description={`What agents may use. ${paysText(profile)}`}>
+      <Providers desk={desk} open={open} connections={connections} automations={[]} ready={automations.ready} onFlow={onFlow}>
+        {offered.length ? <Rows label="Providers to connect">{offered.map((provider) => <Row key={provider.id} title={provider.name} description={provider.connect.signIn ? 'Somebody signs in to it for the team.' : 'With an API key of the team’s.'}><Button variant="tertiary" size="compact" aria-label={`Connect ${provider.name} for the team…`} onClick={() => connections.connect(provider.id)}>Connect…</Button></Row>)}</Rows> : null}
+      </Providers>
     </Section>
-    {has.size ? <Section title="Allowed models" description="What agents may use. You can change it later."><AllowedModels desk={desk} open={open} ready={automations.ready} onFlow={onFlow} /></Section> : null}
     {has.size ? <Section title="Main model" description="For every conversation, unless it asks for another role."><div className="w-80 max-w-full"><ModelSelect label="Main model" value={main ?? ''} models={allowedModels(profile)} catalog={catalog} none="Choose a model…" can={open.on}
       onChange={(model) => void desk.save(stored.id, `Main uses ${catalog.full(model)}.`, withRoleModel('default', model))} /></div></Section> : null}
     {connections.dialogs}

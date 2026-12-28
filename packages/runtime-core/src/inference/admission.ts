@@ -1,7 +1,7 @@
 import { createProvider, isModelType, type Api, type AnyModel, type Model, type Models, type Provider, type ProviderStreams } from '@earendil-works/pi-ai';
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all';
-import { BUILT_IN_MODEL_ROLES, applyInferenceSettings, contextLimitsSchema, inferenceSettingsSchema, serviceSelectorsOf, type InferenceProfile } from '@gitspace/protocol/inference';
-import { patternAllows } from '@gitspace/protocol/inference-profiles';
+import { BUILT_IN_MODEL_ROLES, applyInferenceSettings, inferenceSettingsSchema, serviceSelectorsOf, type InferenceProfile } from '@gitspace/protocol/inference';
+import { contextLimitsOf, limitTokens, patternAllows } from '@gitspace/protocol/inference-profiles';
 import { z } from 'zod';
 import { applyProviderCatalog } from './catalog.js';
 import type { ModelSelectionIntent } from '@gitspace/protocol-runtime/session-controls';
@@ -175,16 +175,16 @@ export function resolveProfileModel(settings: InferenceProfile['settings'], mode
   return selected;
 }
 
-const limitsOf = (settings: InferenceProfile['settings']): Readonly<Record<string, number>> =>
-  z.object({ contextLimits: contextLimitsSchema.optional() }).parse(applyInferenceSettings({}, inferenceSettingsSchema.parse(settings))).contextLimits ?? {};
 /**
  * The window each chat model of a profile is used with: its own, lowered to the lowest context limit set on a role whose
  * own model it is (an unset role resolves through Default, as admission does). Every conversation on a model shares its
- * window, at whichever of its company's providers it runs, so two roles on one model share the lower limit.
+ * window, at whichever of its company's providers it runs, so two roles on one model share the lower limit. `admitted`:
+ * models listed as a request was admitted with them, whose window a limit has lowered already: a percentage of that
+ * would lower it twice.
  */
-export function contextWindowLimits(settings: InferenceProfile['settings'], models: Models): (model: Model<Api>) => number {
+export function contextWindowLimits(settings: InferenceProfile['settings'], models: Models, admitted: readonly AnyModel[] = []): (model: Model<Api>) => number {
   const byModel = new Map<string, number>(), key = (model: Model<Api>) => `${companyProvider(model.provider)}/${model.id}`;
-  for (const [role, limit] of Object.entries(limitsOf(settings))) {
+  for (const [role, set] of Object.entries(contextLimitsOf(inferenceSettingsSchema.parse(settings)))) {
     let model: Model<Api>;
     try { model = resolveProfileModel(settings, models, role).model; }
     catch (error) {
@@ -192,15 +192,18 @@ export function contextWindowLimits(settings: InferenceProfile['settings'], mode
       if (error instanceof Error && error.message === `Inference profile has no admitted model for role ${role}`) continue;
       throw error;
     }
+    const lowered = set.percent !== null && admitted.some(({ provider, id }) => provider === model.provider && id === model.id);
+    const limit = lowered ? model.contextWindow : limitTokens(set, model.contextWindow);
     byModel.set(key(model), Math.min(byModel.get(key(model)) ?? limit, limit));
   }
   return model => Math.min(model.contextWindow, byModel.get(key(model)) ?? model.contextWindow);
 }
-/** `selected` as a conversation in `role` uses it: under the role's own limit, whichever model of its list it ended up on. */
-export function withinRoleLimit<T extends RunnableModel & { role?: string }>(settings: InferenceProfile['settings'], selected: T): T {
-  const limit = selected.role === undefined ? undefined : limitsOf(settings)[selected.role];
-  if (limit === undefined) return selected;
-  const under = (model: Model<Api>): Model<Api> => model.contextWindow <= limit ? model : { ...model, contextWindow: limit };
+/** `selected` as a conversation in `role` uses it: under the role's own limit, whichever model of its list it ended up on.
+ * `ownWindow`: what a model reads before any limit, which a percentage is of (`ProfileModels.ownWindow`). */
+export function withinRoleLimit<T extends RunnableModel & { role?: string }>(settings: InferenceProfile['settings'], selected: T, ownWindow: (model: Model<Api>) => number): T {
+  const set = selected.role === undefined ? undefined : contextLimitsOf(inferenceSettingsSchema.parse(settings))[selected.role];
+  if (set === undefined) return selected;
+  const under = (model: Model<Api>): Model<Api> => { const limit = limitTokens(set, ownWindow(model)); return model.contextWindow <= limit ? model : { ...model, contextWindow: limit }; };
   return { ...selected, model: under(selected.model), at: selected.at.map(under) };
 }
 
