@@ -200,6 +200,8 @@ import {
   type LaunchResult,
 } from './tenant-releases.js';
 import { BudgetedDurableObject, WORKER_VERSION } from './storage-quarantine.js';
+import type { MovePolicy } from './object-move.js';
+import { ASLEEP, isAsleep } from './asleep.js';
 import { isStorageQuarantined, WORKSPACE_PAUSED_CODE } from '@gitspace/protocol/storage-breaker';
 
 // Pi's variable-specifier Bedrock import cannot run inside a Worker bundle. The literal import this registers is
@@ -807,6 +809,10 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       console.error(JSON.stringify({ event: 'relay_credentials_recheck_failed', message: error instanceof Error ? error.message : String(error) }));
     }));
     this.ctx.waitUntil(notifyMachines(this.env, 'all', ['devices']));
+  }
+  /** A vault that moved still gives the storage keys it has, for the files its account stored last. */
+  protected override movePolicy(): MovePolicy {
+    return { addresses: { service_token_urls: ['hostname'] }, answers: ['storedScopeKey', 'scopeKeyRow', 'openScopeKey', 'scopeWrapKey', 'config'] };
   }
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -4867,6 +4873,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   /** Reads an account's own model list when its stored one is older than 6 hours (5 minutes after a failed read), or
    * on `refresh`. A failed read keeps the last list and records why. */
   private async readAccountModels(profileId: string, credentialId: string, refresh: boolean): Promise<void> {
+    // Reading the list refreshes the login (its token rotates).
+    if (isAsleep(this.env)) return;
     const now = Date.now();
     const cached = this.ctx.storage.sql.exec<{ observed_at: number; error: string | null }>('SELECT observed_at, error FROM credential_models WHERE profile_id = ? AND credential_id = ?', profileId, credentialId).toArray()[0];
     if (!refresh && cached && now - cached.observed_at < (cached.error === null ? ACCOUNT_MODELS_TTL_MS : ACCOUNT_MODELS_RETRY_MS)) return;
@@ -5402,6 +5410,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   }
 
   private refreshProfileCredential(profileId: string, rowId: number): Promise<void> {
+    // The account still works elsewhere with this login: a refresh here would end it there.
+    if (isAsleep(this.env)) return Promise.reject(new Error(ASLEEP));
     return this.singleFlight(this.profileRefreshes, `${profileId}:${rowId}`, async () => {
       this.assertProfileAccess(profileId);
       const config = this.config();
@@ -5534,6 +5544,16 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     }
     const row = this.scopeKeyRow(scope);
     if (!row) throw new Error('Storage scope key is unavailable');
+    return this.openScopeKey(scope, row);
+  }
+
+  /** The key of a scope that has one, null for any other: it makes none, and a vault that moved still answers. */
+  async storedScopeKey(scope: string): Promise<Uint8Array | null> {
+    const row = this.unguardedStorage(() => this.scopeKeyRow(scope));
+    return row ? this.openScopeKey(scope, row) : null;
+  }
+
+  private async openScopeKey(scope: string, row: { wrapped: ArrayBuffer; root_version: number }): Promise<Uint8Array> {
     const wrapped = new Uint8Array(row.wrapped);
     const key = await crypto.subtle.decrypt(
       { name: 'AES-GCM', iv: wrapped.subarray(0, 12), additionalData: new TextEncoder().encode(scope) },
@@ -5554,7 +5574,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
 
   /** Root wrap keys never leave this object; rotating one is a new version and a rewrap of every row. */
   private async scopeWrapKey(version: number): Promise<CryptoKey> {
-    const config = this.config();
+    const config = this.unguardedStorage(() => this.config());
     const label = SCOPE_KEY_ROOT_LABELS[version];
     if (!config || !label) throw new Error('The team’s credential vault is unavailable');
     const root = await crypto.subtle.importKey('raw', ownedBuffer(credentialProtocolBase64.decode(config.vault_key)), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);

@@ -1,4 +1,5 @@
 import { BudgetedDurableObject } from './storage-quarantine.js';
+import type { MovePolicy } from './object-move.js';
 
 export type UserStorageState = 'provisioning' | 'ready' | 'failed' | 'deleting';
 
@@ -21,6 +22,8 @@ interface StorageRow extends Record<string, SqlStorageValue> {
 }
 
 export class UserStorageDO extends BudgetedDurableObject {
+  protected override movePolicy(): MovePolicy { return { addresses: { user_storage: ['bucket_name'] } }; }
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {

@@ -27,6 +27,7 @@ import { LiveChanges } from './live-changes.js';
 import { notifyBrowsers } from './live-notices.js';
 import { notifyMachines } from './machine-notices.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
+import type { MovePolicy } from './object-move.js';
 
 const EMPTY_SHA256 = 'sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' as const;
 export class SettingsRevisionConflict extends Error {
@@ -84,6 +85,8 @@ interface SettingsChangedEvent { type: 'settings.changed'; userRevision: number;
 
 export class UserSettingsDO extends BudgetedDurableObject {
   private readonly changes: LiveChanges;
+  /** The team's handle, and the address a bot's commits are signed with. */
+  protected override movePolicy(): MovePolicy { return { addresses: { user_settings: ['settings_json'] } }; }
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.changes = new LiveChanges(ctx.storage, (notices) => { ctx.waitUntil(notifyBrowsers(env, notices)); });

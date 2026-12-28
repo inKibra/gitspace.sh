@@ -1,4 +1,5 @@
 import { accountObject, personalObjectName, principalObject } from './account-objects.js';
+import { ASLEEP, ASLEEP_CODE, isAsleep } from './asleep.js';
 import { accountRpcAuthority, rpcCallTarget } from '@gitspace/protocol/account-rpc';
 import { DEVICE_AUTHORITY_UNAVAILABLE, DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority, withDeviceAuthority, type DeviceVerdict, type DeviceVerifier } from './device-authority.js';
 import { AgentIncidentChangeSchema } from '@gitspace/protocol-agent';
@@ -1059,6 +1060,8 @@ export async function handleAccountCloudRpc(request: Request, env: Env, userId: 
   if (!asked) return { kind: 'response', response: transportError(400, 'RPC_ENVELOPE_INVALID', 'RPC request envelope is invalid') };
   const procedures = [...new Set(asked.items.map((item) => item.path))];
   const reject = (status: number, code: string, text: string): AccountRpcRoute => ({ kind: 'response', response: transportError(status, code, text), procedures });
+  // Only what reads is answered on an install that is asleep; a machine's own calls have no machine there.
+  if (isAsleep(env) && asked.items.some(item => gitspaceContract.procedures.get(item.path)?._def.kind === 'mutation' || accountRpcAuthority(item.path) === 'machine')) return reject(503, ASLEEP_CODE, ASLEEP);
   for (const item of asked.items) {
     if (!accountRpcAuthority(item.path)) return reject(404, 'RPC_PROCEDURE_UNKNOWN', `Unknown procedure ${item.path}`);
   }

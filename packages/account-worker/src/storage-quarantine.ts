@@ -9,6 +9,9 @@ import { serverRpc } from 'result-rpc/server';
 import { acrossRelease, RELEASE_RESTART } from './release-worker.js';
 import type { ProjectViewer } from './project-authority.js';
 import { whyAccount } from '@gitspace/protocol/teams';
+import { ObjectMoveStepSchema } from '@gitspace/protocol/account-move';
+import { closeWhileAsleep, isAsleep } from './asleep.js';
+import { ObjectMove, type MovePolicy } from './object-move.js';
 
 declare const GITSPACE_WORKER_SHA: string | undefined;
 
@@ -48,22 +51,77 @@ function inspectValue(value: unknown): string {
 }
 
 /** Every Durable Object class of the account. The storage breaker is installed before the class touches its storage;
- * the object can be inspected, quarantined and resumed by its id. */
+ * the object can be inspected, quarantined and resumed by its id, and moved to the same object of another install. */
 export abstract class BudgetedDurableObject extends DurableObject<Env> {
   readonly #breaker: StorageBreaker;
   readonly #identity: { objectId: string; className: string; name: string | null };
+  readonly #move: ObjectMove;
+  /** Classes whose methods ask first whether the object works (`#askFirst`). */
+  static readonly #asking = new WeakSet<object>();
 
   constructor(ctx: DurableObjectState, env: Env, options?: { storageBreakerRows?: number }) {
+    closeWhileAsleep(env);
     super(ctx, env);
     const object = { objectId: ctx.id.toString(), className: new.target.name, name: ctx.id.name ?? null };
     this.#identity = object;
+    this.#move = new ObjectMove(ctx, env, () => this.movePolicy());
     this.#breaker = installDurableObjectBreaker(ctx, {
       ...(options?.storageBreakerRows === undefined ? {} : { limit: options.storageBreakerRows }),
+      refusal: () => this.#move.refusal(),
       onTrip: status => {
         console.error(JSON.stringify({ event: 'storage_quarantined', ...object, ...status }));
         this.#recordQuarantine(status);
       },
     });
+    if (isAsleep(env) || this.#move.refusal()) BudgetedDurableObject.#askFirst(new.target.prototype);
+  }
+
+  /** What a move to another install does with this class's storage besides copying it. */
+  protected movePolicy(): MovePolicy { return {}; }
+
+  /** One step of this object's move, as JSON (`ObjectMoveStep`), and its answer. An install has it only while it is
+   * deployed with a move's operator key. */
+  async accountMove(step: string): Promise<string> {
+    if (!this.env.ACCOUNT_MOVE_KEY) throw new Error('This install is not being moved (ACCOUNT_MOVE_KEY)');
+    const answer = JSON.stringify(await this.#move.run(ObjectMoveStepSchema.parse(JSON.parse(step))));
+    if (this.#move.refusal()) BudgetedDurableObject.#askFirst(Object.getPrototypeOf(this));
+    return answer;
+  }
+
+  /**
+   * Has every method of a class, inherited ones included, refuse while its object left, arrives or is only a rehearsal,
+   * and its alarm do nothing on an install that is asleep. Changed once for a class, and only in an isolate that needs
+   * it, so an account that never moves pays nothing. The storage refuses besides (the breaker's `refusal`), which ends
+   * work that was under way.
+   */
+  static #askFirst(prototype: object): void {
+    for (let level = prototype; level !== BudgetedDurableObject.prototype && !BudgetedDurableObject.#asking.has(level); level = Object.getPrototypeOf(level)) {
+      BudgetedDurableObject.#asking.add(level);
+      for (const name of Object.getOwnPropertyNames(level)) {
+        const method: unknown = Object.getOwnPropertyDescriptor(level, name)?.value;
+        // `movePolicy` is what the refusal itself asks.
+        if (name === 'constructor' || name === 'movePolicy' || typeof method !== 'function') continue;
+        Object.defineProperty(level, name, {
+          configurable: true, writable: true,
+          value(this: BudgetedDurableObject, ...args: unknown[]): unknown {
+            if (!this.#breaker.exempt()) {
+              if (name === 'alarm' && this.#move.keepsAlarm()) return undefined;
+              const refusal = this.#move.refusal();
+              if (refusal && !this.movePolicy().answers?.includes(name)) return BudgetedDurableObject.#refused(name, refusal, args);
+            }
+            return Reflect.apply(method, this, args);
+          },
+        });
+      }
+    }
+  }
+
+  static #refused(name: string, refusal: Error, args: readonly unknown[]): unknown {
+    if (name === 'fetch') return Response.json({ status: 'error', error: { code: 'ACCOUNT_MOVED', message: refusal.message } }, { status: 503, headers: { 'cache-control': 'no-store' } });
+    if (!name.startsWith('webSocket')) throw refusal;
+    const [socket] = args;
+    if (name === 'webSocketMessage' && socket instanceof WebSocket) socket.close(1012, 'This GitSpace account moved');
+    return undefined;
   }
 
   #recordQuarantine(status: StorageBreakerStatus): void {

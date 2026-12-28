@@ -48,6 +48,11 @@ interface Env {
   /** `true` on an inkibra Cell install: contexts and browser sessions whose names are past Cell's 160-character key limit
    * are called by their compact ones (`compactObjectName`). Unset on Cloudflare, which calls them by their old names. */
   CELL_OBJECT_KEYS?: string;
+  /** The public half of a move's operator key (base64, Ed25519), while the account is moved from or to this install
+   * (`account-move.ts`). Unset otherwise: nothing can be exported or imported. */
+  ACCOUNT_MOVE_KEY?: string;
+  /** `true` on an install that does nothing by itself and changes nothing (`asleep.ts`). */
+  ACCOUNT_ASLEEP?: string;
   /** GitSpace's platform (`host.ts` `platformHost`); with `PLATFORM_TOKEN`, bound on a hosted account only. */
   PLATFORM_URL?: string;
   DEFAULT_ACCOUNT_RELEASE?: string;

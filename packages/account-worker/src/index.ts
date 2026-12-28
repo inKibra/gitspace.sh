@@ -86,7 +86,11 @@ import { workspaceDrive } from './workspace-drive.js';
 import { RuntimeBrowserNameSchema, RuntimeBrowserNoteSchema, RuntimeIdentitySchema, RuntimeProjectBrowserPreferencesSchema, type RuntimeAccountBrowserAuthorization, type RuntimeBrowserTrust } from '@gitspace/protocol-runtime';
 import { notifyBrowsers } from './live-notices.js';
 import { BudgetedDurableObject, platformStorageControl } from './storage-quarantine.js';
+import type { MovePolicy } from './object-move.js';
 import { accountHost } from './host.js';
+import { ACCOUNT_MOVE_PATH } from '@gitspace/protocol/account-move';
+import { asleepRefusal, closeWhileAsleep, isAsleep } from './asleep.js';
+import { serveAccountMove } from './account-move.js';
 export {
   AccountStateDO, CredentialVaultDO, FleetCatalogDO, GitHubAppDO, HostedRouteRegistryDO,
   ProjectAuthorityDO, ProjectAutomationsDO, ProjectSecretsDO, SpaceAuthorityDO,
@@ -579,6 +583,9 @@ export class UserRelayDO extends BudgetedDurableObject {
   private alarmLine: Promise<void> = Promise.resolve();
   /** When machine presence is next reconciled against the live sockets, after a restart. */
   private presenceCheckAt: number | null = null;
+
+  /** A login to a service URL is a cookie of the hostname it was made for. */
+  protected override movePolicy(): MovePolicy { return { left: { keys: ['service-session:', 'service-ticket:'] } }; }
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -1270,6 +1277,10 @@ export class UserRelayDO extends BudgetedDurableObject {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    closeWhileAsleep(env);
+    if (url.pathname === ACCOUNT_MOVE_PATH || url.pathname.startsWith(`${ACCOUNT_MOVE_PATH}/`)) return serveAccountMove(request, env);
+    const asleep = asleepRefusal(request, env);
+    if (asleep) return asleep;
     if (url.pathname === '/mcp') return handleMcpRequest(request, env, (signed) => application.fetch(signed, env));
     if (url.origin === new URL(env.ACCOUNT_URL).origin
       && (url.pathname.startsWith('/.well-known/oauth-') || url.pathname.startsWith('/oauth/') || url.pathname.startsWith('/v1/mcp-oauth/'))) {
@@ -1785,6 +1796,9 @@ export default {
     return env.RELAY.getByName(env.RELAY_NAME).fetch(relayRequest(request, headers));
   },
   async email(message: unknown, env: Env): Promise<void> {
-    await handleInboundEmail(message as InboundEmailMessage, env);
+    const inbound = message as InboundEmailMessage;
+    // Mail to a copy is not taken: the sender's server tells them.
+    if (isAsleep(env)) inbound.setReject('This GitSpace account is being moved. Send it again later.');
+    else await handleInboundEmail(inbound, env);
   },
 } satisfies ExportedHandler<Env>;

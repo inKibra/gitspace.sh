@@ -52,6 +52,8 @@ export interface StorageBreaker {
    * Synchronous only, so no other event of the object can run inside it; its writes still count.
    */
   unguarded<T>(work: () => T): T;
+  /** Whether the object is still starting, so nothing is refused yet. */
+  exempt(): boolean;
 }
 
 interface BreakerCursor { readonly rowsWritten: number; toArray(): unknown[] }
@@ -71,6 +73,8 @@ export interface StorageBreakerOptions {
   onTrip?(status: StorageBreakerStatus): void;
   /** While true, a quarantine refuses nothing (calls are still counted). */
   exempt?(): boolean;
+  /** Why every storage call is refused, besides a quarantine; null while none is. */
+  refusal?(): Error | null;
 }
 
 /** Calls `method` on `target` with `args`; the result stays unknown. */
@@ -140,7 +144,12 @@ export function installStorageBreaker(storage: BreakerStorage, options: StorageB
   };
   let bypassing = false;
   // A write statement has run in full when `exec` returns, so its cursor's `rowsWritten` is final.
-  const guard = () => { if (held && !bypassing && !options.exempt?.()) throw new StorageQuarantinedError(held.reason, held.since); };
+  const guard = () => {
+    if (bypassing || options.exempt?.()) return;
+    const refusal = options.refusal?.() ?? null;
+    if (refusal) throw refusal;
+    if (held) throw new StorageQuarantinedError(held.reason, held.since);
+  };
   const count = (rows: number) => {
     if (rows <= 0) return;
     const minute = Math.floor(now() / MINUTE_MS);
@@ -219,6 +228,7 @@ export function installStorageBreaker(storage: BreakerStorage, options: StorageB
         return result;
       } finally { bypassing = false; }
     },
+    exempt: () => options.exempt?.() ?? false,
   };
 }
 

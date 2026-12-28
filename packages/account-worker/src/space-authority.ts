@@ -38,7 +38,7 @@ import { RuntimeSessionInputSchema, type PendingAskAnswer } from '@gitspace/prot
 import { HistorySearchRequestSchema, RuntimeTranscriptRangeSchema, type HistoryWorkspaceHits } from '@gitspace/runtime-core/history';
 import { RuntimeDraftSaveInputSchema } from '@gitspace/protocol-runtime/draft';
 import { RuntimeServiceInputSchema } from '@gitspace/protocol-runtime/services';
-import { RuntimeSyncRequestInputSchema, RuntimeSyncRequestResultSchema, WorkspaceContextHandoffSchema, type RuntimeSyncRequestResult, type WorkspaceContextHandoff } from '@gitspace/protocol-runtime/tool-arguments';
+import { RuntimeSyncMachineStatusSchema, RuntimeSyncRequestInputSchema, RuntimeSyncRequestResultSchema, WorkspaceContextHandoffSchema, type RuntimeSyncRequestResult, type WorkspaceContextHandoff } from '@gitspace/protocol-runtime/tool-arguments';
 import type { ExportedWorkspaceContext } from '@gitspace/runtime-core';
 import { runtimeServiceControl } from './runtime-service-control.js';
 import { ensureGuideCommits, importRefThroughBaseMachine } from './runtime-ref-import.js';
@@ -77,6 +77,8 @@ import { LifecycleRunRequestSchema, LifecycleRunSchema, emptyLifecycleState, env
 import { forwardPosition } from './cloud-stack-status.js';
 import { cloudRemote, originAccess, originReadCredentials } from './origin-access.js';
 import { BudgetedDurableObject, WORKER_VERSION, type ReleaseRestart } from './storage-quarantine.js';
+import type { MovePolicy } from './object-move.js';
+import type { WorkspaceSave, WorkspaceWork } from '@gitspace/protocol/account-move';
 import { createRuntimeStarts, RuntimeStartWaiting, START_SETTLE_MS, type RuntimeStarts } from './runtime-starts.js';
 import { SpaceApiController, type SpaceApiInvokeRequest, type SpaceApiInvokeResult, type SpaceApiDryRunResult, type VerifiedOidcCaller } from './space-api.js';
 import { createProjectCodemodeServices, type CodemodeHostServices } from './codemode-host.js';
@@ -165,6 +167,9 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   private readonly liveNotify = (notices: LiveNotice[]) => { this.ctx.waitUntil(notifyBrowsers(this.env, notices)); };
   /** GitSpace settles of this workspace's requests the platform has not taken yet; alarm owner `credit-settles`. */
   private readonly creditSettles: CreditSettleOutbox;
+  /** Code search and history search fill themselves from the repository and the transcript when they find none of their
+   * tables. Credits are the install's, and a start still counted as running (`runtime-starts.ts`) ran there. */
+  protected override movePolicy(): MovePolicy { return { rebuilt: ['code_search_', 'history_search_'], left: { tables: ['credit_settle_outbox', 'runtime_starts'] } }; }
   constructor(ctx: DurableObjectState, env: Env) {
     // Large monorepos (~45k+ files) write >2M FTS5 shadow-table rows during initial code-search indexing.
     super(ctx, env, { storageBreakerRows: 15_000_000 });
@@ -1917,6 +1922,52 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       machineLabel: async machineId => (await fleet.getMachine(machineId))?.label ?? machineId,
     });
   }
+  /** Before the account moves (`account-move.ts`): the turns that run here, and the programs on this workspace's computers
+   * besides its declared services, which are started again anywhere. An idle workspace without computers is not opened. */
+  async moveWork(raw: unknown): Promise<WorkspaceWork> {
+    const identity = RuntimeIdentitySchema.parse(raw), turns = this.publishedStatus()?.agents.green ?? 0;
+    const attached = (await this.storedAttachments()).filter(item => item.state !== 'detached');
+    const machines = attached.map(item => ({ machineId: item.machineId, online: isAttachmentOnline(item) }));
+    if (!machines.some(machine => machine.online)) return { turns, programs: [], machines, unread: [] };
+    const listed = await runtimeServiceControl(await this.getRuntime(identity), { ...identity, command: { op: 'list' } });
+    if (listed.op !== 'list') throw new Error('A list of services was answered with something else');
+    return {
+      turns, machines,
+      programs: listed.machines.flatMap(({ machineId, services }) => services.filter(({ source, state }) => source === 'process' && state !== 'stopped' && state !== 'exited' && state !== 'failed').map(({ name }) => ({ machineId, name }))),
+      unread: listed.machines.flatMap(({ machineId, error }) => error !== null && machines.some(machine => machine.machineId === machineId && machine.online) ? [`${machineId}: ${error}`] : []),
+    };
+  }
+
+  /** Stops what `moveWork` lists, as a person's Stop does: what the agents did so far is kept. */
+  async moveStopWork(raw: unknown): Promise<void> {
+    const identity = RuntimeIdentitySchema.parse(raw);
+    await this.runtimeStopTurns(identity);
+    if (!(await this.storedAttachments()).some(item => item.state !== 'detached' && isAttachmentOnline(item))) return;
+    const runtime = await this.getRuntime(identity), listed = await runtimeServiceControl(runtime, { ...identity, command: { op: 'list' } });
+    if (listed.op !== 'list') return;
+    for (const { machineId, attachmentId, generation, services } of listed.machines) {
+      for (const { name, source, state } of services) {
+        if (source !== 'process' || state === 'stopped' || state === 'exited' || state === 'failed') continue;
+        await runtimeServiceControl(runtime, { ...identity, command: { op: 'stop', name, source, machineId, attachmentId, generation } });
+      }
+    }
+  }
+
+  /** Has one computer send its checkout's changes to the cloud, and says what is still only there. */
+  async moveSave(raw: unknown, machineId: string): Promise<WorkspaceSave> {
+    const identity = RuntimeIdentitySchema.parse(raw);
+    try {
+      await this.runtimeSync({ ...identity, requestId: `move:${crypto.randomUUID()}`, args: { method: 'now', on: machineId } });
+      const status = await (await this.getRuntime(identity)).manage({ tool: 'sync', requestId: `sync:move:${crypto.randomUUID()}`, args: { method: 'status', on: machineId } });
+      if (status.status !== 'completed') throw new Error(status.status === 'failed' ? status.error.message : 'The computer did not say what it still holds');
+      const { unsent, unsentTruncated, onlyHere = [], problem } = RuntimeSyncMachineStatusSchema.parse(JSON.parse(status.content.flatMap(item => item.type === 'text' ? [item.text] : []).join('')));
+      const unsaved = [...unsent.map(({ path }) => path), ...onlyHere, ...unsentTruncated ? ['… and more'] : []];
+      return { machineId, saved: unsaved.length === 0 && problem === null, unsaved, reason: problem };
+    } catch (error) {
+      return { machineId, saved: false, unsaved: [], reason: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
   /** A person's sync action runs the `sync` tool once per request id as a call of the main conversation. */
   async runtimeSync(raw: unknown): Promise<RuntimeSyncRequestResult> {
     const input = RuntimeSyncRequestInputSchema.parse(raw);

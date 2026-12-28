@@ -8,6 +8,7 @@ import { CreditSettleOutbox } from './gitspace-credits.js';
 import { accountLiveKey } from '@gitspace/protocol/live-notice';
 import { notifyBrowsers } from './live-notices.js';
 import { BudgetedDurableObject, StorageIncidentReportSchema, StorageIncidentSchema, type StorageIncident, type StorageIncidentReport } from './storage-quarantine.js';
+import type { MovePolicy } from './object-move.js';
 import { FiledIssueListInputSchema, FiledIssueResolveInputSchema, FiledIssueSchema, type FiledIssue, type FiledIssueListInput, type FiledIssueResolveInput } from '@gitspace/protocol-runtime/workspace-controls';
 import type { WorkspaceSaveSpeed } from '@gitspace/protocol/rpc-contract';
 
@@ -60,6 +61,8 @@ export interface AccountRecord {
   lastError: string | null;
 }
 export class AccountStateDO extends BudgetedDurableObject {
+ /** What the platform said, credits owed to it, and incidents, which name objects by the ids they have at this install. */
+ protected override movePolicy(): MovePolicy { return { left: { tables: ['credit_settle_outbox'], keys: ['platform-authority', 'storage-incidents', 'storage-alert-snoozes'] } }; }
  private authorityCheck: Promise<AccountAuthorization> | null = null;
 
  async authorization(userId: string): Promise<AccountAuthorization> {

@@ -387,6 +387,21 @@ export async function verifyArtifactsGitUpload(repositoryPath: string, commit: s
   await checkCurrentLayers(repositoryPath, commit, headCommit);
 }
 
+/** Where one git invocation reaches an Artifacts repository, and the git environment carrying its token: never in an
+ * argument or a URL, which other processes and git's own messages show. */
+export function artifactsLeaseEnvironment(remote: string, token: string): Record<string, string> {
+  return {
+    GIT_CONFIG_COUNT: '3', GIT_CONFIG_KEY_0: `http.${remote}.extraHeader`, GIT_CONFIG_VALUE_0: `Authorization: Bearer ${token}`,
+    GIT_CONFIG_KEY_1: 'http.followRedirects', GIT_CONFIG_VALUE_1: 'false', GIT_CONFIG_KEY_2: 'credential.helper', GIT_CONFIG_VALUE_2: '', GIT_TERMINAL_PROMPT: '0',
+  };
+}
+
+/** Sets `ref` of an Artifacts repository to what it is in `repositoryPath`, with all the history held there, in as many
+ * pushes as its limit needs (`pushToArtifacts`). For moving a repository to another install. */
+export function pushWholeRef(input: { repositoryPath: string; ref: string; lease: <T>(run: (lease: PushLease) => Promise<T>) => Promise<T>; watch?: ArtifactsWatch }): Promise<void> {
+  return pushToArtifacts({ repositoryPath: input.repositoryPath, refspec: `${input.ref}:${input.ref}`, update: 'force', shallow: {}, watch: input.watch ?? {}, lease: input.lease });
+}
+
 /** A lease is renewed this long before it expires, so no git operation starts with a token about to lapse. */
 const LEASE_RENEWAL_MS = 60_000;
 /** A push starts only with a lease this long from expiring: pushes of a large publication run for minutes, and a token
@@ -679,10 +694,7 @@ export class ArtifactsGitRemote {
     if (remote.protocol !== 'https:' || remote.username || remote.password || remote.search || remote.hash) throw new ArtifactsGitError('credentials', 'Invalid credential-free repository URL');
     if (Date.parse(credential.expiresAt) <= Date.now() + LEASE_RENEWAL_MS || !Number.isFinite(Date.parse(credential.expiresAt))) throw new ArtifactsGitError('credentials', 'Repository token expires too soon');
     if (!credential.plaintext || /[\r\n]/u.test(credential.plaintext)) throw new ArtifactsGitError('credentials', 'Invalid repository token');
-    const lease = { remote: remote.href, expiresAt: Date.parse(credential.expiresAt), environment: {
-      GIT_CONFIG_COUNT: '3', GIT_CONFIG_KEY_0: `http.${remote.href}.extraHeader`, GIT_CONFIG_VALUE_0: `Authorization: Bearer ${credential.plaintext}`,
-      GIT_CONFIG_KEY_1: 'http.followRedirects', GIT_CONFIG_VALUE_1: 'false', GIT_CONFIG_KEY_2: 'credential.helper', GIT_CONFIG_VALUE_2: '', GIT_TERMINAL_PROMPT: '0',
-    } };
+    const lease = { remote: remote.href, expiresAt: Date.parse(credential.expiresAt), environment: artifactsLeaseEnvironment(remote.href, credential.plaintext) };
     this.leases.set(key, { ...this.leases.get(key), [scope]: lease });
     return lease;
   }

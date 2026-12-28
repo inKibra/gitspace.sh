@@ -156,6 +156,7 @@ export function accountProject(config: InstallConfig, release: { pin: string; me
     ACCOUNT_SOURCES[source.data]?.(target, resource, install);
   }
   setVar(target, 'DEFAULT_ACCOUNT_RELEASE', releasePinSchema.parse(release.pin));
+  if (config.cellObjectKeys) setVar(target, 'CELL_OBJECT_KEYS', 'true');
   for (const [name, value] of Object.entries(config.vars)) setVar(target, name, value);
   for (const name of config.secrets) if (name in target.vars) throw new Error(`${target.name}: secret ${name} is already a var`);
   target.routes = [

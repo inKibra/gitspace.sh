@@ -28,3 +28,15 @@ test('the budget is a rolling window: writes that age out of it no longer count'
   expect(breaker.status()).toMatchObject({ quarantined: true, rowsWritten: 1_200 });
   expect(() => target.sql.exec('SELECT 1')).toThrow(StorageQuarantinedError);
 });
+
+test('an owner refuses its storage for a reason of its own, and lifts it', async () => {
+  let reason: Error | null = null;
+  const target = storage(() => 1);
+  installStorageBreaker(target, { refusal: () => reason });
+  target.sql.exec('INSERT a');
+  reason = new Error('It moved');
+  expect(() => target.sql.exec('INSERT b')).toThrow('It moved');
+  await expect((async () => target.getAlarm())()).rejects.toThrow('It moved');
+  reason = null;
+  expect(target.sql.exec('INSERT c').rowsWritten).toBe(1);
+});

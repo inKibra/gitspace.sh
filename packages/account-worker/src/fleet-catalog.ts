@@ -18,6 +18,7 @@ import { DirectoryPublisher, type DirectoryPublication } from './account-directo
 import type { FleetMachineDefinition } from '@gitspace/protocol/account-directory';
 import { needsYouChanged } from './needs-you/reader.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
+import type { MovePolicy } from './object-move.js';
 import { MachineProfileStore } from './machine-profiles.js';
 import { acrossRelease } from './release-worker.js';
 import type { MachineProfile, MachineProfileDecisionInput, MachineProfileReadiness, MachineProfilesView, ProfileApproverRole, ProfileDecider, ProfileMachine, ProfileProposalView, ProjectMachineProfile } from '@gitspace/protocol-environment';
@@ -152,6 +153,8 @@ export class FleetCatalogDO extends BudgetedDurableObject {
   private readonly presenceConfirmedAt = new Map<string, number>();
   /** Ephemeral host telemetry per machine (kept strictly in memory — never written to SQLite). */
   private readonly machineTelemetry = new Map<string, { current: MachineTelemetrySample; history: number[] }>();
+  /** Where each machine is reached, through the install's relay. */
+  protected override movePolicy(): MovePolicy { return { addresses: { fleet_machines: ['definition_json'] } }; }
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.changes = new LiveChanges(ctx.storage, (notices) => { ctx.waitUntil(notifyBrowsers(env, notices)); });

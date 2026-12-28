@@ -55,6 +55,7 @@ import { BoardWatches, type BoardAutomation, type WaitCaller, type WaitReply, ty
 import { z } from 'zod';
 import { WorkspaceJournalLinesSchema, type WorkspaceJournalLine } from '@gitspace/protocol-runtime';
 import { BudgetedDurableObject } from './storage-quarantine.js';
+import type { MovePolicy } from './object-move.js';
 import { acrossRelease } from './release-worker.js';
 import { ReviewSummarySchema, type ReviewSummary } from './workspace-review.js';
 import type { WorkspaceServiceUrl } from './workspace-service-urls.js';
@@ -585,6 +586,8 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
   private readonly watches: BoardWatches;
   /** What a search of workspaces looks in. */
   private readonly words: WorkspaceWordsKept;
+  /** The service URLs people share, and where the directory says each machine is reached. */
+  protected override movePolicy(): MovePolicy { return { addresses: { service_sharers: ['hostname'], directory_sources: ['value_json'] } }; }
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.directory = new AccountDirectoryProjection(ctx.storage);
@@ -2281,6 +2284,9 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
   private readonly changes: LiveChanges;
   private readonly directory: DirectoryPublisher;
   private readonly lfs: GitLfsRetention;
+  protected override movePolicy(): MovePolicy {
+    return { addresses: { hosted_routes: ['hostname'], hosted_pointers: ['hostname', 'pointer_json'], hosted_ingress: ['hostname'] } };
+  }
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     const notify = (notices: LiveNotice[]) => { ctx.waitUntil(notifyBrowsers(env, notices)); };

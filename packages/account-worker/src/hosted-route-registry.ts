@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { hostedServicePointerSchema, hostedServiceRouteSchema, hostedServiceUrlKind, type HostedRouteLease, type HostedServicePointer, type HostedServiceRoute } from '@gitspace/protocol';
 import { HostedIngressCredentialSchema, ServiceIngressRouteSchema, serviceIngressMatches, type HostedIngressCredential, type IssuedServiceToken, type ServiceIngressRoute } from '@gitspace/protocol-environment';
 import { BudgetedDurableObject } from './storage-quarantine.js';
+import type { MovePolicy } from './object-move.js';
 import { ManagedKeySchema, verifyingKeys, type ManagedIngressCredential, type ManagedKey, type ManagedRefreshRecord, type ManagedTokenRecord } from './service-tokens.js';
 import { ServiceShareModeSchema, type ServiceShareMode } from '@gitspace/protocol/service-access';
 
@@ -188,6 +189,10 @@ function targets(pointer: HostedServicePointer, route: HostedServiceRoute): bool
 
 /** One hostname. A machine URL is leased by its one machine; a workspace URL by the machine its stored pointer names. */
 export class HostedRouteRegistryDO extends BudgetedDurableObject {
+  protected override movePolicy(): MovePolicy {
+    return { addresses: { active_route: ['route_json'], pointer: ['pointer_json'], ingress: ['routes_json', 'credentials_json'], managed: ['issuer'] } };
+  }
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {

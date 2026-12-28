@@ -113,6 +113,8 @@ describe('the checkout\'s projects', () => {
     ['every Durable Object class is bound', () => account.durable_objects?.bindings.map(binding => binding.class_name), metadata.durableObjects.map(binding => binding.className)],
     ['migrations are the account Worker\'s', () => account.migrations?.map(migration => migration.tag), metadata.migrations.map(migration => migration.tag)],
     ['config vars are added', () => accountProject(configOf({ vars: { COMPOSIO_REGION: 'eu' } }), { pin: PIN, metadata }).vars.COMPOSIO_REGION, 'eu'],
+    ['CELL_OBJECT_KEYS is set for a runtime with Cell\'s key limit', () => accountProject(configOf({ cellObjectKeys: true }), { pin: PIN, metadata }).vars.CELL_OBJECT_KEYS, 'true'],
+    ['CELL_OBJECT_KEYS is unset on any other', () => account.vars.CELL_OBJECT_KEYS, undefined],
     ['the sandbox\'s PROVIDER_ACCOUNT_ID is the derived account id', () => sandbox.vars.PROVIDER_ACCOUNT_ID, ACCOUNT_ID],
     ['the sandbox reports the release\'s image', () => sandbox.vars.PROVIDER_IMAGE, IMAGE],
     ['the sandbox runs one container of the configured image and size', () => sandbox.containers, [{ class_name: 'GitSpaceSandbox', image: IMAGE, instance_type: 'standard-1', max_instances: 20 }]],
@@ -130,6 +132,7 @@ describe('the checkout\'s projects', () => {
   it.each<[string, Record<string, unknown>, RegExp]>([
     ['a config var the release binds', { vars: { ACCOUNT_ID: 'u-other' } }, /ACCOUNT_ID is bound twice/],
     ['a config var the kit binds', { vars: { DEFAULT_ACCOUNT_RELEASE: 'x' } }, /DEFAULT_ACCOUNT_RELEASE is bound twice/],
+    ['the key limit as a config var beside its field', { cellObjectKeys: true, vars: { CELL_OBJECT_KEYS: 'true' } }, /CELL_OBJECT_KEYS is bound twice/],
     ['a secret the release binds as a var', { secrets: ['TENANT_ID'] }, /secret TENANT_ID is already a var/],
   ])('refuses %s', (_name, overrides, message) => {
     expect(() => accountProject(configOf(overrides), { pin: PIN, metadata })).toThrow(message);

@@ -69,6 +69,10 @@ export const InstallConfigSchema = z.object({
   vars: z.record(bindingNameSchema, z.string()).default({}),
   /** Names copied from the secrets file to the account Worker as secrets. */
   secrets: z.array(bindingNameSchema).default([]),
+  /** Whether the runtime refuses Durable Object names past Cell's key limit (`CELL_OBJECT_KEYS`): `true` on inkibra
+   * Cell. It decides under which name a long-named workspace's record is kept, so it is set before the first deploy and
+   * stays as it is. */
+  cellObjectKeys: z.boolean().default(false),
   /** The wrangler command the kit runs: `bunx wrangler` on Cloudflare, Cell's own under Cell. */
   wrangler: z.string().min(1).default('bunx wrangler'),
 }).strict().superRefine((config, context) => {

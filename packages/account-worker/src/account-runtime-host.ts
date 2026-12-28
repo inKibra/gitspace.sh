@@ -1,4 +1,5 @@
 import { accountObject, principalObject } from './account-objects.js';
+import { isAsleep } from './asleep.js';
 import { spaceContext } from './space-context-move.js';
 import { attributedPrincipals } from './device-authority.js';
 import type { WorkspaceEnvironment } from './space-environment.js';
@@ -381,6 +382,8 @@ export async function createAccountWorkspaceRuntime(
       dispatch: input => dispatchRuntimeAttachment(env, input),
     },
   });
+  // On an install that is asleep a workspace opens to be read: what it left unfinished goes on where the account works.
+  if (isAsleep(env)) return runtime;
   waitUntil('wake', runtime.wake());
   waitUntil('project watch', reconcileProjectWatch(ctx.storage, runtime, watch).catch((error: unknown) => console.error('Project watch was not reconciled', { workspaceId: identity.workspaceId, error })));
   waitUntil('automation turns', reconcileAutomationTurns(ctx.storage, runtime, automationTurns).catch((error: unknown) => console.error('Automation turns were not reconciled', { workspaceId: identity.workspaceId, error })));

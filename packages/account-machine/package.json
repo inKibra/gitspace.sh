@@ -7,7 +7,9 @@
   },
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./artifacts-git": "./src/artifacts-git-remote.ts",
+    "./git-hardening": "./src/git-hardening.ts"
   },
   "scripts": {
     "start": "bun src/runtime.ts",
