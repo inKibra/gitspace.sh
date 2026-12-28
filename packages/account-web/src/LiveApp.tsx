@@ -12,6 +12,8 @@ import { ResultRpcProvider, useResultMutation, useResultQuery } from 'result-rpc
 import { CreateWorkspaceDialog, EmptyState, OpenCreateWorkspaceContext, PageCanvas, PageHeader, type CreateWorkspaceLaunch, type GitSpaceShellProps } from './GitSpaceShell.js';
 import { AccountWorkPages } from './AccountWorkPages.js';
 import { appUpdate, watchFrontend } from './app-update.js';
+import { reloadHeld, useHoldReload, watchWriting } from './reload-holds.js';
+import { useReleaseLine } from './useReleaseLine.js';
 import { rpcClient, stepUpRpcClient } from './rpc-client.js';
 import { currentDevice, DEVICE_REJECTED_EVENT, deviceRejected, setCurrentDevice } from './device-session.js';
 import { enrollDevice, type BrowserDevice } from './device.js';
@@ -689,8 +691,14 @@ function AccountFrame({ children }: { children: ReactNode }) {
     return whyPhaseMove({ accountRole: viewer.accountRole, projectRole }, projectName, phase);
   }, [viewer, directoryProjects]);
   const projectAllows = useCallback((permittedId: string, action: ProjectAction) => directoryProjects?.find((candidate) => candidate.id === permittedId)?.viewerRole?.allowed.includes(action) ?? true, [directoryProjects]);
-  useEffect(watchFrontend, []);
   const joining = useIsJoining();
+  const release = useReleaseLine(machineValues ?? [], !joining);
+  useEffect(() => {
+    const ends = [watchWriting(), watchFrontend(reloadHeld)];
+    return () => { for (const end of ends) end(); };
+  }, []);
+  // Settings and joining have steps that go on in another tab, such as a sign-in.
+  useHoldReload(route === 'settings' || joining);
   // Somebody new sees nothing else until they are through, whatever address they opened.
   if (joining && settingsValue) return <HandleProvider><InboxProvider><JoiningPage settings={settingsValue} projects={projectValues} creates={createsIn !== null} onSettings={async () => { await settings.refetch(); }} onDone={(to) => {
     if (to.kind === 'create' && createsIn !== null) openCreateWorkspace({ projectId: createsIn });
@@ -701,7 +709,7 @@ function AccountFrame({ children }: { children: ReactNode }) {
     {/* Settings covers the frame, which stays mounted and quiet under it, as a hidden pane does. */}
     <PaneContext.Provider value={fullPage ? COVERED_FRAME : null}><RegionShown.Provider value={!fullPage}><SidebarProvider className={fullPage ? 'hidden' : 'gitspace-shell'} inert={fullPage} shortcut={fullPage ? null : undefined} persist={false} width="19rem">
       <ChatterVolumesProvider projectIds={sidebarProjects.map((project) => project.id)}>
-      <AppSidebar {...(live ?? globalSidebar)} view={frameView} onView={navigate} selected={route === 'agent' && projectId ? { projectId, workspaceId } : null} projects={sidebarProjects} machines={(machineValues ?? []).filter((machine) => machine.state === 'online' && machine.rpcEndpoint !== null).map(({ id, label }) => ({ id, label }))} onSelectProject={(id) => selectInspection(id, null)} onSelectWorkspace={(workspace) => selectInspection(workspace.projectId, workspace.id)} onOpenCommandK={() => setCommandKOpen(true)} onOpenSettings={(page) => navigateProductUrl(settingsUrl(page ?? null))}
+      <AppSidebar {...(live ?? globalSidebar)} release={release} view={frameView} onView={navigate} selected={route === 'agent' && projectId ? { projectId, workspaceId } : null} projects={sidebarProjects} machines={(machineValues ?? []).filter((machine) => machine.state === 'online' && machine.rpcEndpoint !== null).map(({ id, label }) => ({ id, label }))} onSelectProject={(id) => selectInspection(id, null)} onSelectWorkspace={(workspace) => selectInspection(workspace.projectId, workspace.id)} onOpenCommandK={() => setCommandKOpen(true)} onOpenSettings={(page) => navigateProductUrl(settingsUrl(page ?? null))}
         releasePendingSpaceId={releasePendingSpaceId}
         onReleaseMachines={async (spaceId) => {
           if (releasePendingSpaceId) return;
@@ -1697,7 +1705,7 @@ function AccountUsage() {
 function AccountProductRoute() {
   const location = useProductLocation();
   const route = productRouteFromLocation(location);
-  const updated = useSyncExternalStore(appUpdate.subscribe, appUpdate.current);
+  const { unreadable } = useSyncExternalStore(appUpdate.subscribe, appUpdate.current);
   const projectSettings = projectSettingsFromLocation(location);
   useEffect(() => {
     // An old Settings address (`/inference`, `?section=`) becomes `/settings?page=`; a global page drops the selection,
@@ -1719,7 +1727,8 @@ function AccountProductRoute() {
       : route === 'automations' ? <AccountAutomations />
         : route === 'monitoring' ? <MonitoringPage />
           : <GitSpaceProduct />;
-  useToasts([updated ? { key: `app-updated:${updated.release ?? ''}`, tone: 'info', persistent: true, message: 'GitSpace was updated. Reload to load the new version.', action: { label: 'Reload', onClick: () => window.location.reload() } } : null]);
+  // Any other newer release waits beside the person's name, or loads while nobody looks.
+  useToasts([unreadable ? { key: 'app-updated', tone: 'info', persistent: true, message: 'GitSpace was updated. Reload to load the new version.', action: { label: 'Reload', onClick: () => window.location.reload() } } : null]);
   return page;
 }
 

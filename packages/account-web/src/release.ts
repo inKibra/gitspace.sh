@@ -79,25 +79,40 @@ export function machinesUpdating(status: DeploymentStatusView | null | undefined
   return Object.values(status?.machineExecution ?? {}).some(({ update }) => update?.state === 'updating');
 }
 
-/**
- * Whether the fleet is still moving toward `desired`: a launched target has
- * not applied yet, or a current fleet member that reported in still runs another
- * sha and has not failed the swap. Historical results do not add fleet members.
- */
-export function converging(status: DeploymentStatusView): boolean {
-  for (const target of ['worker', 'frontend'] as const) {
-    const sha = status.desired[target] ?? status.defaultRelease;
-    const record = sha === null ? null : status.releases.find((release) => release.sha === sha);
-    if (record?.status[target] === 'pending') return true;
-    if (target === 'worker' && status.current.worker.sha !== sha && record?.status.worker !== 'failed') return true;
+/** The release beside the person's name. `still`: what runs, or an update that waits for a computer; `moving`: one on its
+ * way; `ready`: a newer page to load; `failed`: one that ended without. */
+export interface ReleaseLine { text: string; tone: 'still' | 'moving' | 'ready' | 'failed' }
+
+/** `ready`: a newer frontend than this page's is there. `online`: the computers that can follow a release now; one that is
+ * off does so when it is back, and nobody waits for it. */
+export function releaseLine(status: DeploymentStatusView, ready: boolean, online: readonly { id: string; label: string }[]): ReleaseLine {
+  const name = (sha: string | null): string => sha === null ? 'the published release' : releaseLabel(status, sha).replace(/^v\d+\.\d+\.\d+-(?=rc\.)/u, '');
+  const { launch } = status;
+  if (launch?.status === 'running') {
+    const built = launch.source.kind === 'release' ? null : latestLaunchProgress(launchTrackFrom(launch));
+    return { tone: 'moving', text: built ? launchPhaseLabel(built) : `Updating to ${name(launch.sha ?? (launch.source.kind === 'release' ? launch.source.sha : null))}…` };
   }
-  const sha = status.desired.machine ?? status.defaultRelease;
-  const record = sha === null ? null : status.releases.find((release) => release.sha === sha);
-  for (const [machineId, running] of Object.entries(status.current.machines)) {
-    const state = record?.status.machines[machineId];
-    if (state !== 'failed' && (running.sha !== sha || state === 'pending')) return true;
+  const wanted = (target: ReleaseTarget): string | null => status.desired[target] ?? status.defaultRelease;
+  if (ready) return { tone: 'ready', text: `${name(wanted('frontend'))} is ready` };
+  if (launch?.status === 'failed') return { tone: 'failed', text: 'Update failed' };
+  const record = (target: ReleaseTarget): ReleaseRecordView | undefined => status.releases.find(({ sha }) => sha === wanted(target));
+  const applying = record('worker')?.status.worker === 'pending' || record('frontend')?.status.frontend === 'pending'
+    || (status.current.worker.sha !== wanted('worker') && record('worker') !== undefined && record('worker')?.status.worker !== 'failed');
+  const computers = online.flatMap(({ id, label }) => {
+    const running = status.current.machines[id];
+    if (!running) return [];
+    const update = machineUpdate(status, id), followed = running.sha === wanted('machine');
+    return [{ label, followed, failed: !followed && (update.state === 'failed' || record('machine')?.status.machines[id] === 'failed'), waits: update.waitingSince !== null }];
+  });
+  const behind = computers.filter(({ followed, failed }) => !followed && !failed), failed = computers.filter((computer) => computer.failed);
+  if (!applying && behind.length > 0 && behind.every(({ waits }) => waits)) {
+    return { tone: 'still', text: behind.length === 1 ? `${behind[0]?.label} updates when its work is done` : `${behind.length} computers update when their work is done` };
   }
-  return false;
+  if (applying || behind.length > 0) {
+    return { tone: 'moving', text: `Updating to ${name(wanted(applying ? 'worker' : 'machine'))}…${behind.length ? ` ${computers.length - behind.length} of ${computers.length} computers` : ''}` };
+  }
+  if (failed.length > 0) return { tone: 'failed', text: failed.length === 1 ? `${failed[0]?.label} couldn’t update` : `${failed.length} computers couldn’t update` };
+  return { tone: 'still', text: name(status.current.worker.sha) };
 }
 
 /** One progress line of a launch, as the `deployment` fact events deliver it. */
@@ -168,18 +183,4 @@ export function launchPhaseLabel(entry: LaunchLogEntry): string {
     return target ? `Building ${RELEASE_TARGET_LABEL[target].toLowerCase()}…` : 'Building…';
   }
   return LAUNCH_PHASE_LABEL[entry.phase] ?? `${entry.phase}…`;
-}
-
-/** Current fleet machines whose complete host generation matches the selection; a fleet with no machines has converged. */
-export function machineConvergence(status: DeploymentStatusView): { applied: number; total: number } {
-  const desired = status.desired.machine ?? status.defaultRelease;
-  const machines = Object.values(status.current.machines);
-  return { applied: machines.filter((machine) => machine.sha === desired).length, total: machines.length };
-}
-
-/** Label of the release the account's Worker runs, or `published default` for a Worker with no release record. */
-export function runningLabel(status: DeploymentStatusView): string {
-  const sha = status.current.worker.sha;
-  if (sha === null) return 'published default';
-  return status.releases.find((release) => release.sha === sha)?.label ?? shortSha(sha);
 }

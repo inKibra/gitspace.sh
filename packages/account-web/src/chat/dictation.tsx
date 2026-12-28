@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState, type MouseEvent, type Pointer
 import { signDeviceRequest } from '../device.js';
 import { currentDevice } from '../device-session.js';
 import { usePaneActive } from '../pane.js';
+import { useHoldReload } from '../reload-holds.js';
 
 /**
  * Dictation in the composer: the microphone's audio, as 16 kHz mono PCM16 from an AudioWorklet, goes to the account's
@@ -215,6 +216,7 @@ export function useDictation(identity: RuntimeDictationQuery, onFinal: (text: st
   // Leaving the workspace ends the recording as Stop does: what was said still goes into this draft.
   const active = usePaneActive();
   useEffect(() => { if (!active) stop(); }, [active, stop]);
+  useHoldReload(view.phase !== 'idle');
   return { view, start, stop };
 }
 

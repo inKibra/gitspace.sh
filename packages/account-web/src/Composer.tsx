@@ -12,6 +12,7 @@ import { connectedTabText, TabChip } from './connected-tab.js';
 import { CaptureChip } from './capture-chip.js';
 import { glyph } from './glyph.js';
 import type { AgentScopeView, GitSpaceShellProps, ProviderAuthView, SessionControlsProps } from './GitSpaceShell.js';
+import { useHoldReload } from './reload-holds.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
 import { SessionTreeExplorer } from './SessionTreeExplorer.js';
 import { ModelCombobox, modelOptions } from './ModelCombobox.js';
@@ -200,6 +201,8 @@ export function Composer({ workspace, controls, providers, skills = [], running,
   const sharing = sessionCommand !== undefined;
   // Share links pasted into the draft, swapped out of its text into tab chips.
   const [tabs, setTabs] = useState<readonly ShareLink[]>([]);
+  // The text survives a reload; what is beside it, and a message on its way, do not.
+  useHoldReload(attachments.length > 0 || tabs.length > 0 || sending || taking);
   const [shareChips, setShareChips] = useState<ReadonlyMap<string, ShareChip>>(new Map());
   // The tabs the last message connected, for the line confirming they joined.
   const [joined, setJoined] = useState<readonly RuntimeBrowserConnectedTab[]>([]);

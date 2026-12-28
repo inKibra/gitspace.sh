@@ -92,6 +92,8 @@ The team selects three active release targets independently: Worker, frontend, a
 
 **Settings › Releases** (Owners and Admins; Owners launch) shows what runs now, which machines are behind and why, and every release the team has. The default release is what each part, and every new computer, follows. A part on another release is a trial, and **Back to default…** ends every trial.
 
+Above your name in the sidebar stands the release that runs. During an update it says how many computers have followed, and which one waits for its work to end. A tab you aren't looking at loads the new version by itself, unless something there would be lost, such as an open terminal or an upload. In the tab you use, the line offers **Reload**.
+
 **Launch…** on an older release launches it again, to every part or to the ones you choose. It is built already, so no machine builds it. A release can't be launched any more once the team's storage has changed in a way its Worker doesn't know; the page then says so in place of the offer. An install that upgrades by its own deploy launches to machines only.
 
 Machine updates drain and replace the machine process. A machine that is copying a project or preparing a checkout waits for that work to end, for 30 minutes at most. **Settings › Machines**, the **Machines** page and **Releases** then say **Updates when its work is done**. An older native-v1 host needs the existing authenticated recovery/bootstrap path before it can accept native-v2. Selecting the new release does not make that predecessor capable of activating it.

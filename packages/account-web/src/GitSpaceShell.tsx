@@ -1,3 +1,4 @@
+import { useHoldReload } from './reload-holds.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
 import type { AskBlock, TransportBlock, TurnBlock } from '@gitspace/blocks';
 import type { SessionControlView, StackStatus } from '@gitspace/protocol';
@@ -254,7 +255,7 @@ export interface GitSpaceShellProps {
   onDeleteProject?: (projectId: string, expectedRevision: number, proof: string | null) => void | Promise<void>;
   onDeleteWorkspace?: (workspaceId: string) => void | Promise<void>;
   terminals?: WorkspaceTerminalsProps;
-  /** Opens Settings on `page` (the Source pill opens `source`, repository access opens `github`). */
+  /** Opens Settings on `page` (repository access opens `github`). */
   onOpenSettings?: (page?: SettingsPageId) => void;
   onNavigateView?: (view: AppView) => void;
   skills?: readonly LibrarySkill[];
@@ -279,7 +280,7 @@ export interface GitSpaceShellProps {
   heldBy?: ReactNode;
   /** Machine-local model provider auth state; drives the composer's not-connected notice. */
   providers?: readonly ProviderAuthView[];
-  /** Self-development: drives the sidebar's Source pill, launched badges, and launch actions. */
+  /** Self-development: drives the sidebar's launched badges and launch actions. */
   deployment?: SidebarDeploymentProps | null;
   /** Shown in place of the transcript while the project's agent cannot read its repository and no machine bridges it;
    * the composer waits under `access.notice`. `card` gets the action that opens the Inspector's Environment, where a
@@ -1053,6 +1054,7 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
   const [inspectorWidth, setInspectorWidth] = useState(storedInspectorWidth);
   usePaneReturn(() => setInspectorWidth(storedInspectorWidth()));
   const [terminalOpen, setTerminalOpen] = useState(false);
+  useHoldReload(terminalOpen);
   const [requestedTerminal, setRequestedTerminal] = useState<{ spaceId: string; name: string } | null>(null);
   const [terminalHeight, setTerminalHeight] = useState(300);
   /** The new-workspace dialog's project and phase, and the ghost's draft its composer gets once it exists. */

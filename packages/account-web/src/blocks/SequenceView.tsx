@@ -13,6 +13,7 @@ import { ChevronLeft, ChevronRight, Maximize01, PauseCircle, Play, PlayCircle, V
 import { useContext, useEffect, useId, useMemo, useState, type KeyboardEvent } from 'react';
 import type { z } from 'zod';
 import { usePaneActive } from '../pane.js';
+import { useHoldReload } from '../reload-holds.js';
 import { SpeechContext } from '../speech.js';
 import { renderRichInlineCode } from '../GitSpaceMarkdownRenderer.js';
 import { BlockRendering, DocumentRefs, SequenceFrame, SequenceStart, conforms } from './BlockDocument.js';
@@ -94,6 +95,7 @@ function SequencePlayer({ title, frames, large, startAt, autoPlay, onExpand }: S
   const speech = useContext(SpeechContext);
   const [index, setIndex] = useState(startAt);
   const [playing, setPlaying] = useState(autoPlay);
+  useHoldReload(playing);
   const [started, setStarted] = useState(autoPlay || startAt > 0);
   const [speed, setSpeed] = useState('1×');
   const [muted, setMuted] = useState(false);

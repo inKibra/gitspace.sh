@@ -32,7 +32,7 @@ async function answered<T extends z.ZodType>(value: T, response: Response): Prom
   const body = z.object({ status: z.literal('ok'), value: z.unknown() }).safeParse(await response.json());
   const result = body.success ? value.safeParse(body.data.value) : body;
   if (result.success) return result.data;
-  appUpdate.seen();
+  appUpdate.unreadable();
   throw new Error('GitSpace was updated since this page loaded. Reload to see your Chromes.');
 }
 export async function accountBrowserStatus() {

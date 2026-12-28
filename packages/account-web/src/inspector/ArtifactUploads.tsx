@@ -1,6 +1,7 @@
 import type { EvidenceReference } from '@gitspace/protocol';
 import { Button, Card, CardContent, CardDescription, CardFooter, CardGroup, CardHeader, CardTitle, useShape } from '@gitspace/ui';
 import { useEffect, useRef, useState } from 'react';
+import { useHoldReload } from '../reload-holds.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
 import { ArtifactUploadRejected, formatBytes, isTransientUploadError, uploadArtifactFile, uploadRejection, type ArtifactUploadClient, type ArtifactUploadSession } from './artifact-upload.js';
 
@@ -50,6 +51,7 @@ export function useArtifactUploads(client: ArtifactUploadClient | undefined): Ar
   const [rows, setRows] = useState<ArtifactUploadRow[]>([]);
   const [uploaded, setUploaded] = useState<readonly UploadedArtifact[]>([]);
   const [highlighted, setHighlighted] = useState<readonly string[]>([]);
+  useHoldReload(rows.length > 0);
   const pending = useRef(new Map<string, PendingUpload>());
   const partQueue = useRef<Promise<unknown>>(Promise.resolve());
   const update = (id: string, patch: Partial<ArtifactUploadRow>): void => setRows((current) => current.map((row) => row.id === id ? { ...row, ...patch } : row));

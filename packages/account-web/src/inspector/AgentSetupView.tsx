@@ -3,6 +3,7 @@ import { Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitl
 import { RefreshCcw01 } from '@untitledui/icons';
 import { useEffect, useState } from 'react';
 import { EmptyState } from '../GitSpaceShell.js';
+import { useHoldReload } from '../reload-holds.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
 
 export interface InspectorAgentSetupState {
@@ -37,6 +38,7 @@ export function AgentSetupView({ state, onDirtyChange }: { state: InspectorAgent
   const [saveErrors, setSaveErrors] = useState<Record<string, string>>({});
   const [saved, setSaved] = useState<string | null>(null);
   const dirty = Object.keys(drafts).length > 0;
+  useHoldReload(dirty);
   useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
   useEffect(() => {
     if (!dirty) return;

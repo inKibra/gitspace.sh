@@ -14,11 +14,9 @@ import {
   SidebarMenu,
   SidebarMenuAction,
   SidebarMenuActions,
-  SidebarMenuButton,
   SidebarMenuItem,
   SidebarMenuSubItem,
   SidebarUserFooter,
-  ThinkingIndicator,
   Tooltip,
   useSidebar,
   DropdownLabel,
@@ -29,7 +27,8 @@ import { Archive, ArrowDown, ArrowUp, BarChart07, Check, ChevronRight, DotsHoriz
 import { AnimatePresence, motion } from 'framer-motion';
 import { createContext, Fragment, useContext, useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import { glyph } from './glyph.js';
-import { converging, latestLaunchProgress, launchPhaseLabel, machineConvergence, RELEASE_TARGETS, runningLabel, workspaceRelease, type LaunchTrack } from './release.js';
+import { RELEASE_TARGETS, workspaceRelease, type LaunchTrack, type ReleaseLine } from './release.js';
+import { ReleaseNotice, ReleaseRow } from './ReleaseLine.js';
 import { PRODUCT_ROUTE_LABELS, type AppView, type ProductRoute, type SettingsPageId } from './routes.js';
 import { operationActive } from './OperationProgress.js';
 import { PHASE_LABEL, PHASES, STATUS_COLOR, StatusDot, workspaceStatusLabel, WorkspaceStatusDot, type AgentScopeView, type ProjectAgentView, type ProjectLifecycleView, type WorkspaceCreationState, type WorkspaceView } from './GitSpaceShell.js';
@@ -76,7 +75,7 @@ const NAV: ReadonlyArray<{ view: Exclude<ProductRoute, 'agent' | 'board'>; icon:
 ];
 
 
-/** Self-development surface for the sidebar: the Source pill, launched-row badges, and launch actions. */
+/** Self-development surface for the sidebar: launched-row badges and launch actions. */
 export interface SidebarDeploymentProps {
   status: DeploymentStatusView;
   /** The launch this browser follows (in flight or the last one), or null when none is known. */
@@ -221,8 +220,10 @@ export interface AppSidebarProps {
   onNewProject?(): void;
   /** Opens the global Cmd+K search & ask GitSpace palette. */
   onOpenCommandK?(): void;
-  /** Opens Settings on `page` (Profile when absent), e.g. `source` from the pill. */
+  /** Opens Settings on `page` (Profile when absent), e.g. `source` from the release's line. */
   onOpenSettings?(page?: SettingsPageId): void;
+  /** The account's release and what goes on with it, above the person's name; null until read. */
+  release?: ReleaseLine | null;
   /** Null or absent when this install has no deployment status (not a GitSpace tenant). */
   deployment?: SidebarDeploymentProps | null;
   /** Writes a workspace's relations over `expected`, what the list last read (the server refuses, by throwing, when they
@@ -336,40 +337,6 @@ function ProjectOperationsGlyph({ operations }: { operations: readonly CloudProj
   const summary = `Operations: ${[running ? `${running} running` : null, failed ? `${failed} failed` : null].filter(Boolean).join(', ')}`;
   return <span className="ml-1.5 inline-flex shrink-0 items-center" role="img" title={summary} aria-label={summary}><StatusDot color={failed ? 'red' : 'blue'} pulse={!failed} /></span>;
 }
-
-/**
- * Source pill: what this machine runs, or the launch phase while one is in
- * flight. Failures stick until the next launch replaces the track.
- */
-function SourcePill({ deployment, onOpenSettings }: { deployment: SidebarDeploymentProps } & Pick<AppSidebarProps, 'onOpenSettings'>) {
-  const { status, launch } = deployment;
-  const running = launch?.status === 'running';
-  const failed = launch?.status === 'failed';
-  const progress = running && launch ? latestLaunchProgress(launch) : null;
-  let label = runningLabel(status);
-  if (progress) label = launchPhaseLabel(progress);
-  else if (failed) label = 'Launch failed';
-  else if (converging(status)) {
-    const machines = machineConvergence(status);
-    label = machines.applied < machines.total
-      ? `converging ${machines.applied}/${machines.total} machines`
-      : 'Applying releases…';
-  }
-  const tooltip = `Worker ${status.current.worker.version ?? 'unknown'}`;
-  return <SidebarMenu>
-    <SidebarMenuItem>
-      <Tooltip content={tooltip} side="top">
-        <SidebarMenuButton size="sm" icon={LaunchGlyph} aria-label={`Source · ${label}`} data-launch={running ? 'running' : failed ? 'failed' : undefined} className={failed ? 'text-destructive [&_span]:text-destructive' : undefined} onClick={() => onOpenSettings?.('source')}>
-          <span className="flex min-w-0 items-center gap-1.5">
-            <span className="truncate">{label}</span>
-            {running ? <ThinkingIndicator size="compact" className="shrink-0 p-0 [&>span[aria-hidden]]:hidden" /> : null}
-          </span>
-        </SidebarMenuButton>
-      </Tooltip>
-    </SidebarMenuItem>
-  </SidebarMenu>;
-}
-
 
 /** Left inset of a first-level row (its stack's fold stands there), of a row in a stack, and of a shortcut; the x of the
  * line that leads from a head to its stack. */
@@ -651,7 +618,7 @@ export function AppSidebar(props: AppSidebarProps) {
     onNewProject={leaving(props.onNewProject)} onOpenCommandK={leaving(props.onOpenCommandK)} onOpenSettings={leaving(props.onOpenSettings)} onOpenProjectSettings={leaving(props.onOpenProjectSettings)} onOpenProjectAutomations={leaving(props.onOpenProjectAutomations)} />}</WithWaits></StackToasts>;
 }
 
-function SidebarBody({ view, onView, selected, selectedSummary, projects, onSelectProject, onSelectWorkspace, onReleaseMachines, releasePendingSpaceId = null, onArchive, onRestore, onDelete, onRename, onNewWorkspace, onNewProject, onOpenCommandK, onOpenSettings, onOpenProjectSettings, onOpenProjectAutomations, failedAutomationRuns = 0, deployment, onSetRelations, onSetPhase, onChangeStack, onUndoStackChange, onSetPinned, waits }: AppSidebarProps & { waits: Waits | null }) {
+function SidebarBody({ view, onView, selected, selectedSummary, projects, onSelectProject, onSelectWorkspace, onReleaseMachines, releasePendingSpaceId = null, onArchive, onRestore, onDelete, onRename, onNewWorkspace, onNewProject, onOpenCommandK, onOpenSettings, onOpenProjectSettings, onOpenProjectAutomations, failedAutomationRuns = 0, release: releaseLine = null, deployment, onSetRelations, onSetPhase, onChangeStack, onUndoStackChange, onSetPinned, waits }: AppSidebarProps & { waits: Waits | null }) {
   const [folded, setFolded] = useState(readFoldedPhases);
   const [stacks, setStacks] = useState(readStacks);
   const [filter, setFilter] = useState(readWorkFilter);
@@ -1087,7 +1054,7 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
               onReveal={() => scroller.current?.querySelector(`[data-workspace="${CSS.escape(mode.id)}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' })} /> : null}
           </AnimatePresence>
         </div>
-        {board || inbox ? <BoardHeader onSidebarView={isMobile ? null : toList} /> : null}
+        {board || inbox ? <BoardHeader notice={releaseLine && <ReleaseNotice line={releaseLine} onOpen={() => onOpenSettings?.('source')} />} onSidebarView={isMobile ? null : toList} /> : null}
       </div>
     </SidebarHeader>
 
@@ -1097,7 +1064,7 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
         {filters}
         {page}
         <SidebarFooter>
-          {deployment ? <SourcePill deployment={deployment} onOpenSettings={onOpenSettings} /> : null}
+          {releaseLine ? <ReleaseRow line={releaseLine} onOpen={() => onOpenSettings?.('source')} /> : null}
           <SidebarUserFooter
             name={userName}
             avatar={<span className="flex size-5 items-center justify-center rounded-full bg-muted-foreground text-[10px] font-semibold text-background">{userName.slice(0, 1).toUpperCase()}</span>}

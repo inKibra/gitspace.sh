@@ -16,7 +16,10 @@ const signedFetch = createDeviceSignedFetch(currentDevice, deviceRejected);
 export const rpcClient = createBrowserClient({
   contract: gitspaceContract,
   transport: readsRefusals(createRoutedTransport({ homeUrl: homeRpcUrl, fetch: signedFetch })),
-  onEvent: event => { if (event.type === 'skew') appUpdate.seen(); },
+  onEvent: event => {
+    if (event.type === 'skew') appUpdate.changed();
+    else if (event.type === 'failure' && event.tag === 'client/stale') appUpdate.unreadable();
+  },
 });
 
 /** A client whose calls carry one passkey step-up (`x-gitspace-step-up`), for the one change the proof names. */

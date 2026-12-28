@@ -3,8 +3,9 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { CloudWorkspaceDefinition } from '@gitspace/protocol/project-authority';
 import { verticalSliceFixture } from './App.js';
-import { AppSidebar, type AppSidebarProps, type SidebarDeploymentProps, type SidebarProject, type SidebarWorkspace } from './AppSidebar.js';
+import { AppSidebar, type AppSidebarProps, type SidebarProject, type SidebarWorkspace } from './AppSidebar.js';
 import { HandleContext, type HandleApi } from './handle.js';
+import { ReleaseNotice } from './ReleaseLine.js';
 import { rowItem } from './sidebar/rows.js';
 import type { GraphRelations } from './sidebar/project-graph.js';
 
@@ -17,17 +18,16 @@ const base: AppSidebarProps = {
   onSelectWorkspace: () => undefined,
 };
 
-function render(deployment: SidebarDeploymentProps | null): string {
-  return renderToStaticMarkup(<SidebarProvider persist={false}><AppSidebar {...base} deployment={deployment} /></SidebarProvider>);
-}
-
-describe('AppSidebar Source pill', () => {
-  it('is absent without deployment status', () => {
-    const html = render(null);
-    expect(html).not.toContain('aria-label="Source ·');
+describe('AppSidebar', () => {
+  it('says what goes on with the release in every project, and where the name is not only when there is something', () => {
+    const row = (release: AppSidebarProps['release']) => renderToStaticMarkup(<SidebarProvider persist={false}><AppSidebar {...base} release={release} /></SidebarProvider>);
+    const still = { tone: 'still', text: 'rc.171' } as const, ready = { tone: 'ready', text: 'rc.172 is ready' } as const;
+    expect(row(null)).not.toContain('data-release');
+    expect(row(still)).toContain('>rc.171</span>');
+    expect(row(ready)).toMatch(/>rc\.172 is ready<\/span><span[^>]*>Reload<\/span>/u);
+    expect(renderToStaticMarkup(<ReleaseNotice line={still} onOpen={() => undefined} />)).toBe('');
+    expect(renderToStaticMarkup(<ReleaseNotice line={ready} onOpen={() => undefined} />)).toContain('rc.172 is ready');
   });
-
-
 
   it('reserves the collapsed disclosure for archived spaces', () => {
     if (verticalSliceFixture.workspace.kind !== 'workspace') throw new Error('Expected workspace fixture');

@@ -194,8 +194,8 @@ only when idle. Instead:
   runs on the code that applied the release, so the restart covers releases applied by code that has it: the release
   that adds it is still served stale for up to five minutes.
 - **Calls to new methods.** A request that calls a method a recent release added to another object goes through
-  `acrossRelease` (`release-worker.ts`): "does not implement the method" ran nothing, so it is retried after 0.25, 0.5,
-  1 and 2 s, then fails with "GitSpace is finishing an update. Try again in a minute." (`ReleaseUpdatingError`; the
+  `acrossRelease` (`release-worker.ts`): "does not implement the method" ran nothing, so it is retried for about 20 s,
+  which ends before a browser gives up on its call, then fails with "GitSpace is finishing an update. Try again in a minute." (`ReleaseUpdatingError`; the
   passkey routes answer 503 `RELEASE_UPDATING`). Used for the vault's `passkeyRequest`, `passkeySignInOptions`,
   `passkeySignIn` and `secureInputRecord`. A read that a request does not need goes off the request path instead, as
   the directory's relations backfill does (SIMPLIFICATION 315).

@@ -53,8 +53,9 @@ export class ReleaseUpdatingError extends Error {
   constructor() { super(RELEASE_UPDATING); }
 }
 
-/** Waits before each retry; the restart after a release lands an object on the new code within a second. */
-const RELEASE_RETRY_DELAYS_MS = [250, 500, 1_000, 2_000];
+/** Waits before each retry; the restart after a release lands an object on the new code within a second, seldom later. All
+ * of them end before a browser gives up on its call (30 s). */
+const RELEASE_RETRY_DELAYS_MS = [250, 500, 1_000, 2_000, 4_000, 6_000, 6_000];
 /** Waits before a read is repeated on an object that failed by itself. */
 const FAILURE_RETRY_DELAYS_MS = [100, 400, 1_000];
 
@@ -83,8 +84,8 @@ export function objectFailed(error: unknown): boolean {
 /**
  * Calls a method of another Durable Object that a recent release added. Right after a release the object can still
  * run the previous code, whose RPC receiver answers "does not implement the method" without running anything, so the
- * call is safe to repeat: it is retried a few times, then fails with `ReleaseUpdatingError`. Any other error is thrown
- * at once. What a machine asks never waits here (`onEitherRelease`): an object can stay on the previous code for minutes.
+ * call is safe to repeat: it is retried for about 20 seconds, then fails with `ReleaseUpdatingError`. Any other error is
+ * thrown at once. What a machine asks never waits here (`onEitherRelease`): an object can stay on the previous code for minutes.
  */
 export async function acrossRelease<T>(call: () => Promise<T>): Promise<T> {
   for (const delay of [...RELEASE_RETRY_DELAYS_MS, null]) {

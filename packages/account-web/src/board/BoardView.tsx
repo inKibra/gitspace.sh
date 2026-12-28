@@ -1,5 +1,6 @@
 import { Button, Tooltip, useIcon } from '@gitspace/ui';
 import { Columns03 } from '@untitledui/icons';
+import type { ReactNode } from 'react';
 
 /** The rail's first entry: the Board; active while it is open. */
 export function BoardRailButton({ active, onClick }: { active: boolean; onClick(): void }) {
@@ -11,10 +12,12 @@ export function BoardRailButton({ active, onClick }: { active: boolean; onClick(
   </Tooltip>;
 }
 
-/** At the right of the rail on the Board and in the Inbox: the way back to the list, where there is one beside a workspace. */
-export function BoardHeader({ onSidebarView }: { onSidebarView: (() => void) | null }) {
+/** At the right of the rail on the Board and in the Inbox: `notice`, what goes on with the release, since the person's name
+ * isn't there; then the way back to the list, where there is one beside a workspace. */
+export function BoardHeader({ notice, onSidebarView }: { notice: ReactNode; onSidebarView: (() => void) | null }) {
   const PanelLeft = useIcon('panel-left');
-  return <div className="flex min-w-0 flex-1 justify-end">
+  return <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
+    {notice}
     {onSidebarView ? <Tooltip content="Sidebar view" side="bottom"><Button variant="ghost" size="icon-compact" aria-label="Sidebar view" onClick={onSidebarView}><PanelLeft /></Button></Tooltip> : null}
   </div>;
 }

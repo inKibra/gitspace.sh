@@ -93,8 +93,14 @@ describe('calling a method a recent release added', () => {
 
   it('says GitSpace is finishing an update when the object stays on older code, and passes any other error at once', async () => {
     let calls = 0;
-    await expect(acrossRelease(async () => { calls += 1; throw outdated('secureInputRecord'); })).rejects.toThrow(ReleaseUpdatingError);
-    expect(calls).toBe(5);
+    vi.useFakeTimers();
+    try {
+      const refused = expect(acrossRelease(async () => { calls += 1; throw outdated('secureInputRecord'); })).rejects.toThrow(ReleaseUpdatingError);
+      // Within the 30 s a browser waits for an answer.
+      await vi.advanceTimersByTimeAsync(25_000);
+      await refused;
+    } finally { vi.useRealTimers(); }
+    expect(calls).toBe(8);
     calls = 0;
     await expect(acrossRelease(async () => { calls += 1; throw new TypeError('Cannot read properties of undefined'); })).rejects.toThrow('Cannot read properties of undefined');
     expect(calls).toBe(1);
@@ -112,5 +118,5 @@ describe('calling a method a recent release added', () => {
     const stale = await signInOptions();
     expect(stale.status).toBe(503);
     expect(await stale.json()).toMatchObject({ error: { code: 'RELEASE_UPDATING', message: 'GitSpace is finishing an update. Try again in a minute.' } });
-  });
+  }, 60_000);
 });
