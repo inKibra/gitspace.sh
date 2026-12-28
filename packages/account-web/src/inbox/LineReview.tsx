@@ -24,7 +24,9 @@ function SayToAgent({ workspaceId, pull, onSay }: { workspaceId: string; pull: L
     setError(null);
     try {
       const words = { lgtm: 'LGTM.', changes: 'This needs changes.', merge: pull ? `LGTM. Merge #${pull.number}.` : 'LGTM. Merge it.' }[says];
-      const line = pull ? await reviewOnGitHub(workspaceId, null, says === 'changes' ? 'changes' : 'lgtm', [note.trim(), ...comments.map((comment) => comment.note)].filter(Boolean).join('\n\n') || null) : null;
+      // GitHub gets their note only: a comment says little without its place. It takes no "changes" without words.
+      const onGitHub = note.trim() || (says === 'changes' ? 'My comments are in GitSpace.' : null);
+      const line = pull ? await reviewOnGitHub(workspaceId, null, says === 'changes' ? 'changes' : 'lgtm', onGitHub) : null;
       await onSay(note.trim() ? `${words}\n\n${note.trim()}` : words, comments);
       setSent([{ lgtm: 'Your agent has your LGTM.', changes: 'Your agent works on it.', merge: 'Your agent merges it, or says why not.' }[says], line].filter(Boolean).join(' '));
       setSays(null);

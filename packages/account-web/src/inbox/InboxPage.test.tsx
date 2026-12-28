@@ -125,5 +125,6 @@ it('sends the comments they made on the review with it, which are words enough',
   expect(container.textContent).toContain('Your comment goes with it.');
   await click(button('Send'));
   expect(onSay).toHaveBeenCalledExactlyOnceWith('This needs changes.', [{ id: 'c1', note: 'Bigger numbers' }]);
-  expect(github).toHaveBeenLastCalledWith({ workspaceId: 'prices', version: null, decision: 'changes', note: 'Bigger numbers' });
+  // On GitHub a comment would stand without what it is about.
+  expect(github).toHaveBeenLastCalledWith({ workspaceId: 'prices', version: null, decision: 'changes', note: 'My comments are in GitSpace.' });
 });
