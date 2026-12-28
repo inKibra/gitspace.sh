@@ -502,6 +502,8 @@ function WorkspaceRow({ work, now, project, inset, fold, dimmed, kin, selected, 
   const freshness = summary?.freshness ?? (summary?.status ? 'fresh' : 'unknown');
   const source = target?.role === 'source', quiet = state === 'quiet' && (!target || override === null);
   const under = state === 'needs' && work.title !== work.says ? work.title : work.note;
+  // The volume indicator stands at the end of the row's last line, which ends before it. Touch leaves room for the menu.
+  const beforeVolume = volume && !renaming && !target ? 'pr-5 [@media(hover:none)]:pr-0' : '';
   const className = `${ROW} ${target ? 'pr-8' : 'group-hover/menu-sub-item:pr-8 [@media(hover:none)]:pr-9'} ${target ? target.role === 'refused' ? 'opacity-45' : 'cursor-pointer hover:bg-hover' : `${selected ? 'bg-active' : 'hover:bg-hover'} ${kin === 'unrelated' || dimmed ? 'opacity-40' : ''}`}`;
   const style = { paddingLeft: inset, ...(source ? { background: `color-mix(in oklab, ${ACCENT} 12%, transparent)`, boxShadow: `inset 0 0 0 1px color-mix(in oklab, ${ACCENT} 45%, transparent)` } : {}) };
   const body = <>
@@ -517,8 +519,8 @@ function WorkspaceRow({ work, now, project, inset, fold, dimmed, kin, selected, 
       <span className="ml-auto flex shrink-0 items-center gap-1.5 pl-1">{renaming || target || !handled || archived || onlyMine(item) ? null : <HandleChips holders={item.handleHolders} />}{work.since ? <span className="tabular-nums">{sinceText(work.since, now)}</span> : null}</span>
     </span>
     {renaming ? <RenameInline name={item.name} onDone={renaming.onDone} />
-      : <span onDoubleClick={onStartRename && !target ? (event) => { event.preventDefault(); onStartRename(); } : undefined} className={`relative text-[13.5px] leading-[1.33] [overflow-wrap:anywhere] ${quiet || archived ? 'line-clamp-1 text-muted-foreground' : `line-clamp-2 text-foreground ${state === 'needs' || selected || source ? 'font-semibold' : 'font-medium'}`}`}>{work.says}</span>}
-    {override || !quiet && !archived ? <span className="relative flex min-h-[16px] min-w-0 items-center gap-1.5 overflow-hidden text-[12px] text-muted-foreground">
+      : <span onDoubleClick={onStartRename && !target ? (event) => { event.preventDefault(); onStartRename(); } : undefined} className={`relative text-[13.5px] leading-[1.33] [overflow-wrap:anywhere] ${quiet || archived ? `line-clamp-1 text-muted-foreground ${beforeVolume}` : `line-clamp-2 text-foreground ${state === 'needs' || selected || source ? 'font-semibold' : 'font-medium'}`}`}>{work.says}</span>}
+    {override || !quiet && !archived ? <span className={`relative flex min-h-[16px] min-w-0 items-center gap-1.5 overflow-hidden text-[12px] text-muted-foreground ${beforeVolume}`}>
       {override ?? <>{under ? <span data-workspace-preview="" className="min-w-16 flex-1 truncate">{under}</span> : <span className="flex-1" />}{meta}</>}
     </span> : null}
     {target?.role === 'choice' ? <Ring chosen={target.chosen} /> : null}
