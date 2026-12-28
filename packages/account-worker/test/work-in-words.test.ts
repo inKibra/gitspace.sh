@@ -29,6 +29,13 @@ it('keeps what a person last wrote themselves: no agent’s words, no client’s
     expect(lastWords(storage, [said('The checks passed.', 5), said('Go on.', 6)])).toEqual({ by: 'p-maya', text: 'Show people what their bread costs.' });
     prompt('four', 'p-theo', null, 9);
     expect(lastWords(storage, [said('And the total.', 9)])).toEqual({ by: 'p-theo', text: 'And the total.' });
+    // What GitSpace told the agent meanwhile is nobody's words, also where an earlier release kept it as such.
+    const event = '<gitspace-event kind="app" source="Oven plan">\nThe page has an error.\n</gitspace-event>';
+    prompt('five', 'p-maya', null, 12);
+    expect(lastWords(storage, [said(event, 12), said('Bigger numbers, please.', 13)])).toEqual({ by: 'p-maya', text: 'Bigger numbers, please.' });
+    storage.sql.exec('UPDATE last_words SET text=?', event);
+    expect(lastWords(storage, [said(event, 12)])).toBeNull();
+    expect(lastWords(storage, [said(event, 12), said('Bigger numbers, please.', 13)])).toEqual({ by: 'p-maya', text: 'Bigger numbers, please.' });
   });
 });
 

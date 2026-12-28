@@ -8,6 +8,7 @@ import type { AccountDirectorySnapshot } from '@gitspace/protocol/account-direct
 import type { WorkspaceFound, WorkspaceFoundIn } from '@gitspace/protocol/workspace-search';
 import { withoutChatAttachments } from '@gitspace/protocol-runtime/chat-attachments';
 import { accountObject } from './account-objects.js';
+import { isEventText } from './last-words.js';
 import type { ProjectViewer } from './project-authority.js';
 import type { SubjectLink } from './project-automations.js';
 import { acrossRelease } from './release-worker.js';
@@ -28,16 +29,19 @@ const WordsSchema = z.object({ goal: z.string().nullable(), message: z.string().
 export type SearchWords = z.infer<typeof WordsSchema>;
 type Workspace = AccountDirectorySnapshot['workspaces'][number];
 
-/** The first message of a workspace's main conversation, read from its storage without opening its runtime; null before
- * one. What a message carries beside the words (answers, comments, files) stands after them and is left out. */
+/** The first message a person or another agent wrote in a workspace's main conversation, read from its storage without
+ * opening its runtime; null before one. What GitSpace told the agent before that is no message, and what a message
+ * carries beside the words (answers, comments, files) stands after them and is left out. */
 export function firstMessage(sql: SqlStorage): string | null {
   if (sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('conversations','entries')").toArray().length < 2) return null;
-  const row = sql.exec<{ content: string | null }>(`SELECT json_extract(record,'$.model[0].content') AS content FROM entries
-    WHERE conversation_id=(SELECT id FROM conversations WHERE json_extract(record,'$.parent') IS NULL ORDER BY id LIMIT 1) AND json_extract(record,'$.kind')='pi.user' ORDER BY id LIMIT 1`).toArray()[0];
-  if (!row?.content) return null;
-  const parts = row.content.startsWith('[') ? MessagePartsSchema.safeParse(JSON.parse(row.content)) : null;
-  const text = parts?.success ? parts.data.flatMap((part) => part.type === 'text' && part.text ? [part.text] : []).join('\n') : row.content;
-  return withoutChatAttachments(text).split('\n~~~')[0]?.replace(/\s+/gu, ' ').trim().slice(0, TEXT_KEPT) || null;
+  for (const { content } of sql.exec<{ content: string | null }>(`SELECT json_extract(record,'$.model[0].content') AS content FROM entries
+    WHERE conversation_id=(SELECT id FROM conversations WHERE json_extract(record,'$.parent') IS NULL ORDER BY id LIMIT 1) AND json_extract(record,'$.kind')='pi.user' ORDER BY id LIMIT 20`)) {
+    if (!content) continue;
+    const parts = content.startsWith('[') ? MessagePartsSchema.safeParse(JSON.parse(content)) : null;
+    const text = parts?.success ? parts.data.flatMap((part) => part.type === 'text' && part.text ? [part.text] : []).join('\n') : content;
+    if (!isEventText(text)) return withoutChatAttachments(text).split('\n~~~')[0]?.replace(/\s+/gu, ' ').trim().slice(0, TEXT_KEPT) || null;
+  }
+  return null;
 }
 const MessagePartsSchema = z.array(z.looseObject({ type: z.string(), text: z.string().optional() }));
 
