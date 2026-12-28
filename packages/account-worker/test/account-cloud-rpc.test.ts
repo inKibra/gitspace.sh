@@ -1312,17 +1312,18 @@ describe('account routing of machine work', () => {
 
   it('asks a person to wait while the fleet catalog cannot record what they ask a team machine, which never hears of it', async () => {
     const { fixture, held, reached } = await fleet();
-    vi.spyOn(FleetCatalogDO.prototype, 'beginMachineTask').mockImplementation(() => { throw new TypeError('The RPC receiver does not implement the method "beginMachineTask".'); });
-    // The server tries again for about 20 seconds.
-    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    // The server tries again for about 20 seconds: from the first try on, only its waits are left, which last nothing here.
+    const wait = globalThis.setTimeout;
+    const begin = vi.spyOn(FleetCatalogDO.prototype, 'beginMachineTask').mockImplementation(() => {
+      vi.stubGlobal('setTimeout', (run: () => void) => wait(run, 0));
+      throw new TypeError('The RPC receiver does not implement the method "beginMachineTask".');
+    });
     try {
-      let answered = false;
-      const asked = SELF.fetch(fixture.request(single('deployment.launch', { machineId: 'machine-b', source: { kind: 'workspace', workspaceId: held.spaceId }, targets: ['worker'] }))).finally(() => { answered = true; });
-      while (!answered) await vi.advanceTimersToNextTimerAsync();
-      const response = await asked;
+      const response = await SELF.fetch(fixture.request(single('deployment.launch', { machineId: 'machine-b', source: { kind: 'workspace', workspaceId: held.spaceId }, targets: ['worker'] })));
       expect(response.status).toBe(503);
       expect(await response.json()).toMatchObject({ error: { code: 'RELEASE_UPDATING', message: 'GitSpace is finishing an update. Try again in a minute.' } });
-    } finally { vi.useRealTimers(); }
+    } finally { vi.unstubAllGlobals(); }
+    expect(begin.mock.calls.length).toBeGreaterThan(1);
     expect(reached).toEqual([]);
   });
 
