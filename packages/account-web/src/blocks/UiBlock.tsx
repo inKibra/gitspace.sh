@@ -80,15 +80,13 @@ function DrawnBlock({ spec, refs }: { spec: Spec; refs: readonly string[] }) {
     required: 'required' in element.ask && element.ask.required === true,
     prompt: 'prompt' in element.ask && typeof element.ask.prompt === 'string' ? element.ask.prompt : null,
   }] : []), [spec, refs]);
-  const asked = useMemo((): AskQuestion | null => {
-    if (messageId === null || !cards) return null;
-    for (const ask of asks) {
-      if (!ask.required || ask.id === null) continue;
-      const question = cards.questions.find((candidate) => candidate.id === blockAskQuestionId(messageId, ask.id ?? ''));
-      if (question) return { ask: { ...ask, id: ask.id }, question };
-    }
-    return null;
-  }, [asks, messageId, cards]);
+  const posted = useMemo((): AskQuestion[] => messageId === null || !cards ? [] : asks.flatMap((ask) => {
+    const { id } = ask;
+    const question = !ask.required || id === null ? undefined : cards.questions.find((candidate) => candidate.id === blockAskQuestionId(messageId, id));
+    return question && id !== null ? [{ ask: { ...ask, id }, question }] : [];
+  }), [asks, messageId, cards]);
+  // The question the block's choice answers: the first that is still open.
+  const asked = posted.find(({ question }) => questionState(question) === 'open') ?? posted[0] ?? null;
   // While its question is open, the block's choice stages an answer to it for the person's next message (the
   // workspace's staged answers), which answers it; elsewhere the choice stages in the composer as a chip of its own.
   const staging = useComposerStaging();
@@ -98,11 +96,18 @@ function DrawnBlock({ spec, refs }: { spec: Spec; refs: readonly string[] }) {
   // Once its question closed unanswered (the person replied in chat, dismissed it, stopped the conversation, or the agent
   // replaced or withdrew it), the block is locked: it says why, and none of its choices takes an answer or stages one.
   const closed = asked?.question.closed ? CLOSED_REASON[questionClosedAs(asked.question.closed)] : null;
+  // An answered one takes no second answer either, which would only go along as loose words, unless the block offers
+  // something else beside it.
+  const over = asked !== null && questionState(asked.question) === 'answered' && posted.length === asks.length;
   const actions = useMemo((): BlockActions | null => {
+    if (over) {
+      const refuse = (): never => { throw new Error('this question is already answered'); };
+      return { ...surface, stage: refuse, answer_question: refuse, record_decision: refuse };
+    }
     if (!stagesAnswer || !asked || !staging) return surface;
     const pick = (label: string): Promise<void> => staging.stageAnswer(asked.question.id, [{ id: asked.ask.id, selectedOptions: [label], customInput: null }]);
     return { ...surface, stage: (params) => pick(params.label), answer_question: (params) => pick(params.label), record_decision: (params) => pick(params.choice) };
-  }, [surface, asked, staging, stagesAnswer]);
+  }, [surface, asked, over, staging, stagesAnswer]);
   const actionsRef = useRef(actions);
   useEffect(() => { actionsRef.current = actions; }, [actions]);
   const store = useMemo(() => createStateStore(structuredClone(spec.state ?? {})), [spec]);
@@ -142,7 +147,7 @@ function DrawnBlock({ spec, refs }: { spec: Spec; refs: readonly string[] }) {
       </>}
         expanded={<div className="mx-auto flex w-full min-w-0 max-w-5xl flex-col gap-1.5"><div inert={closed !== null} className="min-w-0"><Renderer spec={spec} registry={registry} /></div><Notices /></div>}>
         <div data-gitspace-block="gitspace-ui" data-comment-block={comments?.key} data-comment-kind={comments?.kind} data-comment-ask={comments?.asks ? '' : undefined} className="flex min-w-0 flex-col gap-1.5">
-          {asks.length > 0 ? <AskMarkers asks={asks} asked={asked} /> : null}
+          {asks.length > 0 ? <AskMarkers asks={asks} posted={posted} /> : null}
           <div inert={closed !== null} className="min-w-0"><Renderer spec={spec} registry={registry} /></div>
           <Notices />
           <BlockMarker />
@@ -154,24 +159,25 @@ function DrawnBlock({ spec, refs }: { spec: Spec; refs: readonly string[] }) {
 
 /**
  * What a block asks of the person, above it. A required ask reads "Needs your answer" while its workspace question is
- * open with no answer staged (or, with no question, until the block's own choice is staged), "Answer in your message"
- * while one waits for the person's next message, and why when the question closed unanswered. An optional ask is a
- * quiet invitation.
+ * open with no answer staged, "Answer in your message" while one waits for the person's next message, and why when the
+ * question closed unanswered. One no question stands for (a reply that broke off, a Goal or a Review Guide) waits for
+ * nobody: it is a quiet invitation, as an optional ask is, until the block's own choice is staged.
  */
-function AskMarkers({ asks, asked }: { asks: readonly BlockAsk[]; asked: AskQuestion | null }) {
+function AskMarkers({ asks, posted }: { asks: readonly BlockAsk[]; posted: readonly AskQuestion[] }) {
   const answered = useStateValue<unknown>('/answered');
   const sent = useStateValue<unknown>('/sent');
   const staged = useStateValue<unknown>('/staged');
-  const stagedAnswer = useContext(BlockStagedAnswer);
+  const answers = useComposerStaging()?.answers;
   const [anySent, anyStaged] = [sent, staged].map((value) => typeof value === 'object' && value !== null && Object.values(value).some((entry) => entry !== null && entry !== undefined && entry !== ''));
-  const local = answered || anySent ? 'answered' : anyStaged ? 'staged' : 'open';
+  const local = answered || anySent ? 'answered' : anyStaged ? 'staged' : 'invited';
   return <div className="flex flex-col gap-1">{asks.map((ask, index) => {
-    if (!ask.required) return ask.prompt ? <p key={index} className="flex items-center gap-1.5 px-1 text-caption text-muted-foreground"><MessageQuestionCircle width={13} height={13} className="shrink-0" />{ask.prompt}</p> : null;
-    const question = asked?.ask.id === ask.id ? asked.question : null;
-    const stored = question ? questionState(question) : local;
-    const state = stored === 'open' && question && stagedAnswer !== null ? 'staged' : stored;
-    if (state === 'answered' || answered) return null;
+    const question = posted.find((each) => each.ask.id === ask.id)?.question;
+    const stored = question ? questionState(question) : ask.required ? local : 'invited';
+    // A block with one question shows it answered as soon as the message is sent; of several, each waits for its own.
+    if (stored === 'answered' || ask.required && answered && posted.length < 2) return null;
+    if (stored === 'invited') return ask.prompt ? <p key={index} className="flex items-center gap-1.5 px-1 text-caption text-muted-foreground"><MessageQuestionCircle width={13} height={13} className="shrink-0" />{ask.prompt}</p> : null;
     if (question?.closed) return <div key={index} data-block-ask="closed" className="flex flex-wrap items-center gap-2 px-1"><Badge size="compact" variant="dot" color="gray">{CLOSED_REASON[questionClosedAs(question.closed)]}</Badge></div>;
+    const state = stored === 'open' && question && answers?.some(({ questionId }) => questionId === question.id) ? 'staged' : stored;
     return <div key={index} data-block-ask={state} className="flex flex-wrap items-center gap-2 px-1">
       <Badge size="compact" variant="dot" color={state === 'open' ? 'orange' : 'amber'}>{state === 'open' ? 'Needs your answer' : 'Answer in your message · send it to finish'}</Badge>
       {ask.prompt && state === 'open' ? <span className="text-caption text-foreground">{ask.prompt}</span> : null}

@@ -260,7 +260,8 @@ export function ComposerStagingProvider({ children, answers = NO_ANSWERS, taken 
     }
     current.current = current.current.filter((item) => !going.includes(item));
     setStaged(current.current);
-    setHeld((held) => held.filter((answer) => !carried.waiting.includes(answer)));
+    // What the message carried goes, and so do the notes on answers whose question the agent took back meanwhile.
+    setHeld((held) => held.filter((answer) => !carried.waiting.includes(answer) && latestWaiting.current.includes(answer)));
   }, [flushEdits, request]);
 
   const chips = useMemo(() => [

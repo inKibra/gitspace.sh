@@ -76,6 +76,12 @@ export function workspaceStatusSummary(agents: WorkspaceStatusSummary['agents'],
   return { primaryColor, ...(runs && primaryColor === 'green' ? { runs } : {}), agents, machines, sync };
 }
 
+/** What conversation `id` is stuck on: its last failure, unless its agent works again. The failed reply stays the newest
+ * one until the next is stored, which can take minutes. */
+export function standingFailure(id: string, conversations: LiveAgents['conversations'], activity: ReadonlyMap<string, AgentActivity>): string | null {
+  return activity.get(id) === 'working' ? null : conversations.find(conversation => conversation.id === id)?.failure ?? null;
+}
+
 /** What one rebuild reads to list the workspace's open items. `agents`: subagent names by conversation id;
  * `automationOf`: the automation whose message a request id names, null for any other; `setupApproval`: the scripts a
  * setup step's run waits on, and since when, null when it waits on none; `setupEnded`: when a setup step's run ended.
@@ -89,7 +95,7 @@ export interface WaitingSources {
   setupApproval?(runId: string): { since: string; scripts: readonly WaitingScript[] } | null;
   setupEnded?(runId: string): string | null;
   repliedAt?: string | null;
-  /** The main conversation's failure. */
+  /** What the main conversation is stuck on (`standingFailure`). */
   failure: string | null;
   machines: RuntimeWorkspaceStatus['machines'];
   attachments: readonly Pick<RuntimeAttachment, 'attachmentId' | 'updatedAt'>[];

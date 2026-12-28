@@ -40,6 +40,8 @@ export interface LifecycleTransitionFacts {
   profileMachine?: { label: string; personal: boolean };
 }
 
+/** Why a claim is refused whose scripts or checks nobody approved yet. */
+export const SCRIPTS_UNAPPROVED = 'Awaiting human approval for execution content';
 /** Why a machine may not claim the checks and setup of profiles `names` yet, and who approves them where. */
 function profileApprovalRequired(names: readonly string[], machine: LifecycleTransitionFacts['profileMachine']): string {
   const team = 'On team machines an Owner or Admin approves it in Settings › Machine profiles';
@@ -422,7 +424,7 @@ export function transitionLifecycle(facts: LifecycleTransitionFacts, candidate: 
       const fromProfile = new Map(state.executions.filter((execution) => execution.id.startsWith(PROFILE_EXECUTION_PREFIX)).map((execution) => [execution.hash, execution.label]));
       const unapprovedProfile = executionHashes.filter((hash) => fromProfile.has(hash) && facts.profileApprovals?.[hash] !== true);
       if (unapprovedProfile.length) throw new EnvironmentError('ApprovalRequired', profileApprovalRequired([...new Set(unapprovedProfile.flatMap((hash) => fromProfile.get(hash) ?? []))], facts.profileMachine));
-      if (executionHashes.some((hash) => !fromProfile.has(hash) && !state.approvals.some((approval) => approval.executionHash === hash))) throw new EnvironmentError('ApprovalRequired', 'Awaiting human approval for execution content');
+      if (executionHashes.some((hash) => !fromProfile.has(hash) && !state.approvals.some((approval) => approval.executionHash === hash))) throw new EnvironmentError('ApprovalRequired', SCRIPTS_UNAPPROVED);
       if (input.phase === 'checks' && input.interactive) throw new EnvironmentError('InvalidConfiguration', 'Environment checks cannot run interactively');
       const deadlineAt = new Date(input.deadlineAt === undefined ? Date.parse(now) + DEFAULT_LIFECYCLE_TIMEOUT_MS : Date.parse(input.deadlineAt)).toISOString();
       if (deadlineAt <= now) throw new EnvironmentError('DeadlineExceeded', 'Lifecycle deadline has already elapsed', { deadlineAt });

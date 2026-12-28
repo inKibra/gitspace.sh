@@ -23,7 +23,8 @@ function todoPosition(todos: SessionControlView['todos']): { stepId: string } | 
 
 const STATUS_LABEL: Record<Plan['steps'][number]['status'], string | null> = { completed: 'Done', active: 'In progress', pending: null };
 
-export function PlanSection({ plan, todos, requirements }: { plan: Plan | null; todos: SessionControlView['todos']; requirements: readonly GoalRequirement[] }): ReactElement {
+/** `waits`: the plan's card is open for the person to approve. */
+export function PlanSection({ plan, waits, todos, requirements }: { plan: Plan | null; waits: boolean; todos: SessionControlView['todos']; requirements: readonly GoalRequirement[] }): ReactElement {
   const shape = useShape();
   const [open, setOpen] = useState<string | null>(null);
   if (!plan || !plan.steps.length) return <p className="text-body text-muted-foreground">No plan yet. The agent proposes one with its steps; you approve it on its card in the conversation.</p>;
@@ -34,7 +35,7 @@ export function PlanSection({ plan, todos, requirements }: { plan: Plan | null; 
     <header className="flex flex-col gap-1.5 border-b border-border px-4 pb-3 pt-3.5">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-caption text-muted-foreground">Plan · written by the agent{plan.revision ? ` · revision ${plan.revision}` : ''}</span>
-        {plan.status === 'proposed' ? <Badge variant="dot" size="compact" color="amber">Awaiting your approval</Badge> : plan.status === 'rejected' ? <Badge variant="dot" size="compact" color="red">Rejected</Badge> : null}
+        {plan.status === 'proposed' ? <Badge variant="dot" size="compact" color={waits ? 'amber' : 'gray'}>{waits ? 'Awaiting your approval' : 'Not approved'}</Badge> : plan.status === 'rejected' ? <Badge variant="dot" size="compact" color="red">Rejected</Badge> : null}
         <span className="ml-auto text-caption tabular-nums text-muted-foreground">{done} of {plan.steps.length} steps done</span>
       </div>
       {plan.summary.trim() ? <GitSpaceMarkdown className="text-body">{plan.summary}</GitSpaceMarkdown> : null}

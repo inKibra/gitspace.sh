@@ -4,7 +4,7 @@
 // lifecycle tool, each once, and the attachment's setup steps show those runs.
 import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { signRpcRequest, STEP_UP_HEADER } from '@gitspace/protocol';
-import { applyMachineProfiles, executionHash, machineProfileHash, type LifecycleActor, type LifecycleExecution } from '@gitspace/protocol-environment';
+import { applyMachineProfiles, executionHash, machineProfileHash, SCRIPTS_UNAPPROVED, type LifecycleActor, type LifecycleExecution } from '@gitspace/protocol-environment';
 import { RuntimeAttachmentSchema, RuntimeLifecycleDispatchArgumentsSchema, type RuntimeCacheObservation, type RuntimeToolDispatch } from '@gitspace/protocol-runtime';
 import { RuntimeHeartbeatInputSchema } from '@gitspace/protocol-runtime/machine-controls';
 import { procedureStepUp } from '@gitspace/protocol/teams';
@@ -98,7 +98,7 @@ async function parkedWorkspace(machineId: string, profileId: string, holder: str
   const runIdOf = (phase: SetupPhase) => `attachment:${attachmentId}:1:${phase}`;
   const machineActor: LifecycleActor = { actorId: machineId, machineId, kind: 'machine', lifecycleControl: false, attachment: { attachmentId, generation: 1 } };
   await space.mutateLifecycleState(identity, { op: 'configure', bundleJson: JSON.stringify({ version: 1, profiles: { base: {} } }), executions }, machineActor);
-  const waiting = (phase: SetupPhase): RuntimeCacheObservation['setup'][number] => ({ phase, state: 'waiting-for-approval', runId: runIdOf(phase), error: 'not approved for this machine' });
+  const waiting = (phase: SetupPhase): RuntimeCacheObservation['setup'][number] => ({ phase, state: 'waiting-for-approval', runId: runIdOf(phase), error: script ? SCRIPTS_UNAPPROVED : 'not approved for this machine' });
   const cache: RuntimeCacheObservation = { state: 'live', platform: 'darwin', lastSyncAt: null, unsent: 0, syncProblem: null, setup: script ? [waiting('workspace/materialize')] : [waiting('machine/prepare'), waiting('checks')] };
   const attachment = RuntimeAttachmentSchema.parse({ ...identity, attachmentId, machineId, generation: 1, state: 'ready', checkout: { kind: 'shared', branch: 'review' }, capabilities: [], updatedAt: new Date().toISOString(), online: true, cache });
   await catalog().attachMachineWorkspace(machineId, identity);
@@ -209,4 +209,22 @@ it('a setup that waits for a script says so, and the script\'s approval lets it 
   await parked.finish(parked.runIdOf('workspace/materialize'));
   await vi.waitFor(async () => expect(await parked.steps()).toEqual([['workspace/materialize', 'succeeded']]));
   expect(parked.sent()).toHaveLength(1);
+});
+
+it('a setup whose scripts were all approved before anybody looked goes on once', async () => {
+  const admin = await caller('admin'), name = `Till ${crypto.randomUUID().slice(0, 6)}`;
+  const saved = await catalog().saveMachineProfile({ name, summary: '', image: null, note: '', ...content(name) }, admin.principalId, admin.principalId);
+  const machineId = `bakery-node-${saved.id}`, command = '#!/bin/bash\necho till\n', hash = await executionHash({ kind: 'script', command });
+  await machine(machineId, null);
+  const parked = await parkedWorkspace(machineId, saved.id, null, { id: 'workspace/materialize/20-till.sh', kind: 'script', label: '20-till.sh', hash, command, content: command, phase: 'workspace/materialize', fileName: '20-till.sh' });
+  await parked.approve(hash, 'project');
+  const once = [[parked.runIdOf('workspace/materialize'), 'workspace/materialize']];
+  await vi.waitFor(() => expect(parked.sent()).toEqual(once));
+  // The machine still reports the step waiting, as it saw it.
+  await parked.heartbeat();
+  await parked.heartbeat();
+  expect(parked.sent()).toEqual(once);
+  expect(await parked.waits()).toEqual([]);
+  await parked.finish(parked.runIdOf('workspace/materialize'));
+  await vi.waitFor(async () => expect(await parked.steps()).toEqual([['workspace/materialize', 'succeeded']]));
 });

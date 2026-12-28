@@ -38,7 +38,7 @@ import { measureEntries, measureTables, openWakeRecord, type WakeRecord } from '
 import { linkImportedDrives, stubCodemodeChildren } from './entry-migrations.js';
 import { isolateRuntimes, openIsolateRuntime, type IsolateRuntime } from './isolate-runtimes.js';
 import { createStoredRetry } from './stored-retry.js';
-import { agentActivity, agentCounts, conversationStatus, workspacePlanStep, workspaceRuns, workspaceStatusSummary, workspaceTodo, workspaceWaiting } from './workspace-status.js';
+import { agentActivity, agentCounts, conversationStatus, standingFailure, workspacePlanStep, workspaceRuns, workspaceStatusSummary, workspaceTodo, workspaceWaiting } from './workspace-status.js';
 import { createToolResultStore, type WorkspaceToolResults } from './tool-results.js';
 import { createMessageDecisions, type SentDecisions } from './message-decisions.js';
 export type { SentDecisions } from './message-decisions.js';
@@ -668,13 +668,13 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
       replica.commit(next.cursor, placeholder ? null : JSON.stringify(event));
       placeholder = false;
     }
-    const root = conversationViews.get(rootId);
+    const root = conversationViews.get(rootId), failure = standingFailure(rootId, views, activity);
     const [agent, controls, plan, todos] = await Promise.all([runtime.root.agent(BACKGROUND_CONTEXT), harness.snapshot(SessionControlsDoc, runtime.root.id, BACKGROUND_CONTEXT), harness.snapshot(PlanDoc, runtime.root.id, BACKGROUND_CONTEXT), harness.snapshot(TodosDoc, runtime.root.id, BACKGROUND_CONTEXT)]);
     const waiting = workspaceWaiting({
       rootId, agents: new Map(views.flatMap((view): [string, string][] => view.id === rootId ? [] : [[view.id, view.title]])), questions: questions?.items ?? [],
       automationOf: options.automationOf,
       setupApproval: options.setupApproval, setupEnded: options.setupEnded, repliedAt: root?.messages.findLast(message => message.role === 'assistant')?.createdAt ?? null,
-      failure: root?.failure ?? null, machines: status.machines, attachments: attachments.list(), conflicts: status.cloud.conflicts,
+      failure, machines: status.machines, attachments: attachments.list(), conflicts: status.cloud.conflicts,
     });
     const replied = root?.messages.findLast(message => message.role === 'assistant' && message.content.length > 0);
     const reply = replied?.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n') ?? null;
@@ -683,7 +683,7 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
     options.published?.(publishedSnapshot, {
       summary: status.summary, phase: workspace?.phase ?? null,
       waiting, planStep: workspacePlanStep(plan), todo: workspaceTodo(todos?.items ?? []), repliedAt: replied?.createdAt ?? null,
-      failure: root?.failure ?? null,
+      failure,
       lastReply: reply ? reply.slice(0, 280) : null,
       lastReplySource: reply && replyEntry !== undefined && replyIndex !== undefined ? { conversationId: rootId, ordinal: replyEntry * 1024 + replyIndex, characters: reply.length } : null,
       lastActivityAt: views.flatMap(view => view.messages.map(message => message.createdAt)).sort().at(-1) ?? null,

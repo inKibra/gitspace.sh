@@ -305,4 +305,25 @@ describe('a required ask in a stored message', () => {
     expect(container.querySelector('[data-block-ask="closed"]')?.textContent).toBe(label);
     expect(container.querySelector('[inert]')?.textContent).toContain('Hold it');
   });
+
+  it('waits for nobody without a workspace question for it: a reply that broke off asks no longer', async () => {
+    await draw([], async () => { throw new Error('no command expected'); }, []);
+    expect(container.querySelector('[data-block-ask]')).toBeNull();
+    expect(container.textContent).not.toContain('Needs your answer');
+    expect(container.textContent).toContain('Ship the cache today?');
+  });
+
+  it('says for each of several questions whether that one still waits', async () => {
+    const button = (id: string) => ({ type: 'Button', id, ask: { required: true, prompt: `Ship ${id}?` }, props: { label: `Ship ${id}` }, on: { press: { action: 'stage', params: { kind: 'review', label: `Ship ${id}` } } }, children: [] });
+    const both = { root: 'both', elements: { both: { type: 'Stack', props: {}, children: ['bread', 'cakes'] }, bread: button('bread'), cakes: button('cakes') } };
+    const asked = (id: string, answer: RuntimeQuestion['answer']): RuntimeQuestion => ({ ...question(answer), id: blockAskQuestionId('message-1', id), prompt: `Ship ${id}?` });
+    const show = async (questions: readonly RuntimeQuestion[]) => {
+      const cards: QuestionCards = { questions, request: async () => { throw new Error('no command expected'); }, answer: async () => { throw new Error('no answer expected'); } };
+      await act(async () => root.render(<QuestionCardsContext.Provider value={cards}><MessageBlockDocument messageId="message-1" text="" pending={false}><UiBlock spec={both} /></MessageBlockDocument></QuestionCardsContext.Provider>));
+      return [...container.querySelectorAll('[data-block-ask]')].map((node) => [node.getAttribute('data-block-ask'), node.textContent]);
+    };
+    expect(await show([asked('bread', [{ selectedOptions: ['Ship bread'], customInput: null }]), asked('cakes', null)])).toEqual([['open', 'Needs your answerShip cakes?']]);
+    const replied = { closed: { reason: 'replied' as const, at: '2026-11-16T10:00:00.000Z' } };
+    expect(await show([{ ...asked('bread', null), ...replied }, { ...asked('cakes', null), ...replied }])).toEqual([['closed', 'You replied in chat'], ['closed', 'You replied in chat']]);
+  });
 });

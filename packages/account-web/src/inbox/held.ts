@@ -12,6 +12,8 @@ export interface HeldAction { label: string; about: string; at: number; run(): P
 export class HeldActions {
   private readonly held = new Map<string, HeldAction & { timer: number }>();
   private readonly sent = new Set<string>();
+  /** Of the sent keys, those the sources still reported after their call went. */
+  private readonly standing = new Set<string>();
   private readonly failed = new Map<string, string>();
   private readonly listeners = new Set<() => void>();
   private version = 0;
@@ -72,6 +74,15 @@ export class HeldActions {
   /** Held or sent: the row does not count, and shows only as cleared or not at all. */
   cleared(key: string): boolean {
     return this.held.has(key) || this.sent.has(key);
+  }
+
+  /** `reported`: the rows the sources report now. A row whose call went and that they no longer report is over, so the
+   * same thing happening again (a computer that goes off a second time) shows again. */
+  settle(reported: ReadonlySet<string>): void {
+    for (const key of this.sent) {
+      if (reported.has(key)) this.standing.add(key);
+      else if (this.standing.delete(key)) this.sent.delete(key);
+    }
   }
 
   subscribe = (listener: () => void): (() => void) => {

@@ -10,7 +10,7 @@ import { emptyWorkspaceStatus, type WaitingItem, type WorkspacePhase } from '@gi
 import type { LinkedPullRequest } from '../sidebar/project-graph.js';
 import { InboxSourcesContext } from './data.js';
 import { AccountRow, ApprovalGroupCard, ReadRows, useReadRows, type OpenWorkspace } from './rows.js';
-import { UNDO_MS } from './held.js';
+import { HeldActions, UNDO_MS } from './held.js';
 import { inboxOf, type PullsOf } from './lines.js';
 import { accountItems, approvalGroups, workspaceItems, type InboxSources, type Scope } from './model.js';
 
@@ -115,6 +115,18 @@ it('sends a held approval at once when the page is hidden', async () => {
   await act(async () => { window.dispatchEvent(new Event('visibilitychange')); });
   Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
   expect(rpc.answer).toHaveBeenCalledTimes(1);
+});
+
+it('shows what happens again after it was dealt with, and hides it until its source noticed the first time', async () => {
+  const held = new HeldActions(), offline = new Set(['machine:oven']);
+  held.hold('machine:oven', { label: 'Starting oven', about: 'Team', run: async () => {} });
+  await act(async () => { held.flush(); });
+  // The account still lists it, until the computer is back.
+  held.settle(offline);
+  expect(held.cleared('machine:oven')).toBe(true);
+  held.settle(new Set());
+  held.settle(offline);
+  expect(held.cleared('machine:oven')).toBe(false);
 });
 
 it('Approve all approves every waiting workspace\'s card by content hash, each card once', async () => {

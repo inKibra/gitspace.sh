@@ -76,9 +76,16 @@ describe('Goal tab', () => {
     await render();
     expect(container.textContent).toContain('No plan yet');
     props.controls = control([], { ...plan, status: 'proposed', revision: 0 });
-    await render();
+    const proposal: RuntimeQuestion = { id: 'plan-1', conversationId: 'main', kind: 'approval', prompt: 'Move the queue to the new store.', choices: ['Approve', 'Reject'], answer: null };
+    const show = (question: RuntimeQuestion) => act(async () => root.render(<QuestionCardsContext.Provider value={{ questions: [question], request: unexpected, answer: unexpected }}><GoalSurface {...props} /></QuestionCardsContext.Provider>));
+    await show(proposal);
     expect(container.textContent).toContain('Awaiting your approval');
     expect(container.textContent).toContain('Needs you: approve the proposed plan');
+    // Answered in the chat instead: the plan stays proposed, and the agent revises it.
+    await show({ ...proposal, closed: { reason: 'replied', at } });
+    expect(container.textContent).toContain('Not approved');
+    expect(container.textContent).not.toContain('Awaiting your approval');
+    expect(container.textContent).not.toContain('approve the proposed plan');
   });
 
   it('approves the proposed plan at once, with nothing staged, and says why it could not', async () => {

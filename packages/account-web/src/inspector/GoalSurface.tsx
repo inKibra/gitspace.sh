@@ -89,11 +89,6 @@ export function GoalSurface({ overview, scope, conversationId, controls, journal
   const accepted = required.filter(requirement => requirement.status === 'accepted').length;
   const toAccept = requirements.filter(requirement => requirement.status === 'review').length;
   const stepsDone = plan?.steps.filter(step => step.status === 'completed').length ?? 0;
-  const needsYou = [
-    ...plan?.status === 'proposed' ? ['approve the proposed plan'] : [],
-    ...controls?.pendingAsk ? ['answer the agent’s question'] : [],
-    ...toAccept ? [`accept ${toAccept} requirement${toAccept === 1 ? '' : 's'} with evidence to check`] : [],
-  ];
   // A secret an agent asks for is typed only on its secure-input page, which each one links to; an MCP server's request
   // is answered on its card in the chat.
   const cards = useContext(QuestionCardsContext);
@@ -101,6 +96,13 @@ export function GoalSurface({ overview, scope, conversationId, controls, journal
   const questions = allQuestions.filter((question) => questionState(question) === 'open');
   // This conversation's plans only, by the rule the chat approves by (`waitingPlan`): the one waiting, else the last.
   const waiting = conversationId === undefined ? undefined : waitingPlan(allQuestions, conversationId);
+  // What the person is asked for is what is open now: a plan they answered in the chat stays proposed, and waits for the
+  // agent.
+  const needsYou = [
+    ...waiting ? ['approve the proposed plan'] : [],
+    ...questions.some((question) => question.kind === 'ask' && question.conversationId === conversationId) ? ['answer the agent’s question'] : [],
+    ...toAccept ? [`accept ${toAccept} requirement${toAccept === 1 ? '' : 's'} with evidence to check`] : [],
+  ];
   const latestPlanProposal = waiting ?? allQuestions.findLast((question) => isPlan(question, conversationId) && question.prompt.trim().length > 0) ?? null;
   const [approval, setApproval] = useState<{ submitting: boolean; error: string | null }>({ submitting: false, error: null });
   const secrets = questions.flatMap((question) => question.kind === 'secure-input' && question.secureInput ? [question.secureInput] : []);
@@ -165,7 +167,7 @@ export function GoalSurface({ overview, scope, conversationId, controls, journal
           ) : null}
         </div>
       ) : null}
-      <PlanSection plan={plan} todos={controls?.todos ?? []} requirements={requirements} />
+      <PlanSection plan={plan} waits={waiting !== undefined} todos={controls?.todos ?? []} requirements={requirements} />
     </Part>
     <Part number={4} title="Requirements and evidence" detail="Each points at the evidence that shows it and the guide section that explains it.">
       <RequirementsSection requirements={requirements} guide={overview.changeGuide} viewerId={viewerId} onSetAcceptance={onSetAcceptance} onOpenEvidence={onOpenEvidence} onOpenGuideSection={onOpenGuideSection} />

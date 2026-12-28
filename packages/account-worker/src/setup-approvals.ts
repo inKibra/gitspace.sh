@@ -37,8 +37,9 @@ export function hasSetupApprovals(storage: DurableObjectStorage): boolean {
   return storage.sql.exec('SELECT 1 FROM setup_approvals LIMIT 1').toArray().length > 0;
 }
 
-/** A setup step a machine reports waiting for approval; `online`: the machine is there to run it. */
-export interface WaitingSetupStep { runId: string; phase: string; machineId: string; online: boolean }
+/** A setup step a machine reports waiting for approval; `online`: the machine is there to run it; `forScripts`: a script
+ * without approval refused it (`SCRIPTS_UNAPPROVED`); `tried`: its approval let it go on once already. */
+export interface WaitingSetupStep { runId: string; phase: string; machineId: string; online: boolean; forScripts: boolean; tried: boolean }
 
 /** Keeps what `steps`, all the workspace's waiting setup steps, need approved in `state`. `changed`: an open item came,
  * went or names other scripts; `ready`: the machines that are there and hold a step whose scripts got approved. */
@@ -50,8 +51,12 @@ export function recordSetupApprovals(storage: DurableObjectStorage, steps: reado
     const known = before.get(step.runId);
     before.delete(step.runId);
     const scripts: WaitingScript[] = unapprovedExecutions(state, step.phase).map(({ hash, label, fileName, phase }) => ({ hash, label: label.slice(0, 80), fileName: fileName?.slice(-160) ?? null, phase }));
-    // It waits for something else: a machine profile's version, or a run under way.
-    if (!known && !scripts.length) continue;
+    if (!known && !scripts.length) {
+      // Its scripts were approved before this first looked. Anything else it waits for (a machine profile's version, a
+      // run under way) lets it go on itself.
+      if (step.forScripts && step.online && !step.tried) ready.add(step.machineId);
+      continue;
+    }
     const now = JSON.stringify(scripts);
     if (known?.scripts !== now) changed = true;
     if (!scripts.length && step.online) {

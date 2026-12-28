@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { askedItem } from '@gitspace/protocol-workspace';
 import { RuntimeSnapshotSchema, RuntimeWorkspaceStatusSchema, type RuntimeWorkspaceStatus } from '@gitspace/protocol-runtime';
-import { agentActivity, agentCounts, conversationStatus, workspacePlanStep, workspaceRuns, workspaceStatusSummary, workspaceTodo, workspaceWaiting, type LiveAgents } from '../src/workspace-status.js';
+import { agentActivity, agentCounts, conversationStatus, standingFailure, workspacePlanStep, workspaceRuns, workspaceStatusSummary, workspaceTodo, workspaceWaiting, type LiveAgents } from '../src/workspace-status.js';
 
 const noMachines: Pick<RuntimeWorkspaceStatus, 'cloud' | 'machines'> = { cloud: { version: null, conflicts: [] }, machines: [] };
 const main = { id: 'main', parentId: null, failure: null };
@@ -76,7 +76,12 @@ test('a failed main conversation is red until a task runs again; a failed subage
   const red = summarize({ conversations: [failed], tasks: [], questions: [] });
   expect(red.summary.primaryColor).toBe('red');
   expect(red.statuses).toEqual({ main: 'failed' });
-  expect(summarize({ conversations: [failed], tasks: [{ conversationId: 'main', background: false }], questions: [] }).summary.primaryColor).toBe('green');
+  const working: LiveAgents = { conversations: [failed], tasks: [{ conversationId: 'main', background: false }], questions: [] };
+  expect(summarize(working).summary.primaryColor).toBe('green');
+  // Its failed reply is still the newest one, but it is stuck no more; with a question open it still is.
+  expect(standingFailure('main', [failed], agentActivity(working))).toBeNull();
+  expect(standingFailure('main', [failed], agentActivity({ ...working, tasks: [] }))).toBe('The model request failed');
+  expect(standingFailure('main', [failed], agentActivity({ ...working, questions: [{ conversationId: 'main', kind: 'ask', answer: null }] }))).toBe('The model request failed');
   expect(summarize({ conversations: [main, { ...child, failure: 'The model request failed' }], tasks: [], questions: [] }).summary).toMatchObject({ primaryColor: 'blue', agents: { blue: 1, red: 0 } });
 });
 

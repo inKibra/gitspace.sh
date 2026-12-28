@@ -26,7 +26,7 @@ import { settleProjectAnswers, type DeliveredAnswer } from './project-answers.js
 import { acrossRelease } from './release-worker.js';
 import { retireWorkspaceMailbox } from './account-mail-rpc.js';
 import { attachmentOutOfStep, questionState, RuntimeCacheObservationSchema, RuntimeScriptDispatchArgumentsSchema, type BrowserSitesSource, type RuntimeSecureFillResult, type RuntimeTurnStarter, type WorkspaceState, type WorkspaceStatePin } from '@gitspace/protocol-runtime';
-import { approvedBrowserSites, browserOriginHash, browserOriginMatches } from '@gitspace/protocol-environment';
+import { approvedBrowserSites, browserOriginHash, browserOriginMatches, SCRIPTS_UNAPPROVED } from '@gitspace/protocol-environment';
 import { secureFillTab, type SecureInputRecord } from './secure-input.js';
 import { lastWords, signInCommand } from './sign-ins.js';
 import { createAccountWorkspaceRuntime, dispatchRuntimeAttachment, ensureProjectCodeRepository } from './account-runtime-host.js';
@@ -102,6 +102,8 @@ const PendingPresenceSchema = z.record(z.string(), z.boolean());
 const SETUP_PHASE = RuntimeCacheObservationSchema.shape.setup.element.shape.phase;
 /** Marks the run of a setup step the cloud runs again once approved (`runParkedSetup`) until the run ends. */
 const parkedSetupKey = (runId: string) => `parked-setup:${runId}`;
+/** Marks a setup step whose approved scripts let it go on: a step still refused then is not tried at every report. */
+const triedSetupKey = (runId: string) => `tried-setup:${runId}`;
 /** The setup step of `phase` as its lifecycle run `run` stands. */
 function setupStepOf(run: LifecycleRun, phase: z.infer<typeof SETUP_PHASE>) {
   const state = lifecycleRunOutcome(run);
@@ -1324,13 +1326,17 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
    * item (`setupApproval`), and one whose scripts are all approved by now, here or for the project, runs. Every report of
    * a machine with such a step asks this, so an approval another workspace gave is found too. */
   private async refreshSetupApprovals(identity: { projectId: string; workspaceId: string }, runtime: WorkspaceRuntime): Promise<void> {
-    const steps = runtime.attachments.list().flatMap(item => item.state === 'detached' ? [] : (item.cache?.setup ?? []).flatMap(step => step.state === 'waiting-for-approval' && step.runId !== null
-      ? [{ runId: step.runId, phase: step.phase, machineId: item.machineId, online: isAttachmentOnline(item) }] : []));
-    if (!steps.length && !hasSetupApprovals(this.ctx.storage)) return;
+    const waiting = runtime.attachments.list().flatMap(item => item.state === 'detached' ? [] : (item.cache?.setup ?? []).flatMap(step => step.state === 'waiting-for-approval' && step.runId !== null
+      ? [{ runId: step.runId, phase: step.phase, machineId: item.machineId, online: isAttachmentOnline(item), forScripts: step.error === SCRIPTS_UNAPPROVED }] : []));
+    if (!waiting.length && !hasSetupApprovals(this.ctx.storage)) return;
     try {
-      const { changed, ready } = recordSetupApprovals(this.ctx.storage, steps, await this.getLifecycleState(identity));
+      const tried = await this.ctx.storage.get(waiting.map(step => triedSetupKey(step.runId)));
+      const { changed, ready } = recordSetupApprovals(this.ctx.storage, waiting.map(step => ({ ...step, tried: tried.has(triedSetupKey(step.runId)) })), await this.getLifecycleState(identity));
       if (changed) runtime.publish('report');
-      for (const machineId of ready) await this.runParkedSetup({ ...identity, machineId });
+      for (const machineId of ready) {
+        await this.ctx.storage.put(Object.fromEntries(waiting.flatMap(step => step.machineId === machineId ? [[triedSetupKey(step.runId), true]] : [])));
+        await this.runParkedSetup({ ...identity, machineId });
+      }
     } catch (error) {
       console.error(JSON.stringify({ event: 'setup_approvals_not_read', workspaceId: identity.workspaceId, message: error instanceof Error ? error.message : String(error) }));
     }
