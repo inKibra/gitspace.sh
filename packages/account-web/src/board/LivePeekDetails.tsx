@@ -2,7 +2,7 @@
 import type { WorkspacePeek } from '@gitspace/protocol/rpc-contract';
 import { useState, type ReactNode } from 'react';
 import { rpcClient } from '../rpc-client.js';
-import { PeekDetailsContext, stampOf, type PeekSource } from './WorkPeek.js';
+import { knownOf, PeekDetailsContext, stampOf, type PeekSource } from './WorkPeek.js';
 import type { Work } from './work.js';
 
 /** What was read of a workspace stands this long while nothing about its card changes. */
@@ -24,9 +24,11 @@ function kept<T>(read: (work: Work) => Promise<T>): (work: Work) => Promise<T> {
 /** `peek`: reads one workspace, with its pull request's files or without. */
 export function peekSource(peek: (projectId: string, workspaceId: string, files: boolean) => Promise<WorkspacePeek>): PeekSource {
   return {
-    read: kept(async ({ item }) => {
-      const { message, question, requirements, computer } = await peek(item.workspace.projectId, item.id, false);
-      return { message: message && { text: message.text, at: message.at === null ? null : new Date(message.at) }, question, requirements, computer };
+    read: kept(async (work) => {
+      const { item } = work, { message, question, requirements, computer } = await peek(item.workspace.projectId, item.id, false);
+      const read = { requirements, computer, question, message: message && { text: message.text, at: message.at === null ? null : new Date(message.at) } };
+      // A workspace still on the release before answers neither, right after an update: what the card has stays.
+      return message || question ? read : { ...knownOf(work), requirements, computer };
     }),
     // GitHub answers later than the rest, and only an open pull request has files to show.
     files: kept(async ({ item, pulls }) => pulls.some(({ state }) => state === 'open' || state === 'draft') ? (await peek(item.workspace.projectId, item.id, true)).files : []),

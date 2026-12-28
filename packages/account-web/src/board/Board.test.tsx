@@ -332,7 +332,7 @@ it('closes the phone’s sheet for whatever is picked in it', async () => {
 
 it('says more beside a card the pointer rests on, reads it once, and opens with what is known when that fails', async () => {
   const details: WorkspacePeek = { message: { text: 'The slots hold for ten minutes.', at: NOW }, question: null, requirements: [{ title: 'Two people can’t take one slot', state: 'review' }], files: [], computer: 'Darktop' };
-  const read = vi.fn(async (_projectId: string, workspaceId: string, _files: boolean) => { if (workspaceId === 'checkout') throw new Error('No answer'); return details; });
+  const read = vi.fn(async (_projectId: string, workspaceId: string, _files: boolean) => { if (workspaceId === 'checkout') throw new Error('No answer'); return workspaceId === 'bank-feed' ? { ...details, message: null } : details; });
   peeks = peekSource(read);
   vi.useFakeTimers();
   try {
@@ -349,6 +349,9 @@ it('says more beside a card the pointer rests on, reads it once, and opens with 
     expect(panel()).toBeNull();
     await rest('checkout', 500);
     expect(panel()?.textContent).toContain('checkout is at work');
+    await key('Escape');
+    await rest('bank-feed', 500);
+    expect(panel()?.textContent).toContain('bank-feed is at work');
     await key('Escape');
     await rest('slot-holds', 500);
     expect(panel()?.textContent).toContain('The slots hold for ten minutes.');
