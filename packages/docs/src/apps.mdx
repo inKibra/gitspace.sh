@@ -9,7 +9,7 @@ icon: app-window
 
 An app is a page an agent builds into its workspace. It opens as the first tab of the Inspector, shows live data, and can have buttons that do things. You describe it in a sentence; the agent writes it, and changes it when you ask.
 
-![An app beside the chat of its workspace: a bakery's four ovens, how far each loaf is, and what was baked today](/images/inspector-app.webp)
+![An app that watches six servers: one takes no orders because its disk is full, with a button that repairs it, and its agent explains it in the chat beside it](/images/inspector-servers.webp)
 
 ## Ask for one
 
@@ -47,7 +47,9 @@ A button acts as the person who presses it, with their rights:
 
 - Send a message to the workspace's agent.
 - Start a workspace, message another workspace's agent, move it to another phase, rename it, put it off or archive it. Only in the app's own project.
-- Run one of the project's [approved scripts](/approvals) with inputs, and show how it ended. This is how a **Repair** or **Add capacity** button works.
+- Run one of the project's [approved scripts](/approvals) with inputs, and show how it ended. This is how the **Repair** button above works. After the click, the next check finds the server answering again:
+
+  ![The same app after the repair: all six servers are fine](/images/inspector-servers-repaired.webp)
 - Save a value that everybody sees.
 
 An automation can do the same without anybody pressing a button, as whoever switched it on, if its card says so. It can't move work into Ship.
