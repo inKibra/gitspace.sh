@@ -182,10 +182,8 @@ it('keeps the width the list is dragged to, and becomes the board where no works
 it('is always by phase: every phase stands there, an empty one too, with who needs you first', async () => {
   await show('/board');
   expect([...container.querySelectorAll<HTMLElement>('section[data-column]')].map(({ dataset }) => dataset.column)).toEqual(['plan', 'code', 'review', 'ship']);
-  expect(cards('code').slice(0, 2).toSorted()).toEqual(['bank-feed', 'slot-holds']);
-  expect(cards('code').slice(2).toSorted()).toEqual(['invoice-pdf', 'slot-picker-ui']);
+  expect(cards('code')).toEqual(['bank-feed', 'slot-holds', 'invoice-pdf']);
   expect(column('code').textContent).toMatch(/Work2 need you, 2 running/u);
-  expect(container.querySelector('[data-card="slot-picker-ui"]')?.textContent).toContain('On slot-holds');
   // A card says its agent's last words, or the command it left running.
   expect(['slot-holds', 'invoice-pdf'].map((id) => container.querySelector(`[data-card="${id}"] [data-workspace-preview]`)?.textContent)).toEqual(['slot-holds is at work', 'Runs: bun run render']);
   await show('/board?projects=ledger');
@@ -197,12 +195,48 @@ it('filters by what the work is doing, the counts of the projects shown, and rem
   const running = () => [...container.querySelectorAll<HTMLButtonElement>('[aria-label="Filter workspaces"] button')].find((candidate) => candidate.textContent?.startsWith('Running'));
   expect(running()?.textContent).toBe('Running2');
   await act(() => running()?.click());
-  expect(['plan', 'code', 'review', 'ship'].map((phase) => cards(phase).length)).toEqual([0, 2, 0, 0]);
+  // The stack stays whole, its head faded; the running member is in its pile.
+  expect(cards('code')).toEqual(['invoice-pdf', 'slot-holds']);
+  expect(container.querySelector('[data-card="slot-holds"]')?.className).toContain('opacity-40');
   await act(() => root.unmount());
   root = createRoot(container);
   await show('/');
   expect(running()?.getAttribute('aria-pressed')).toBe('true');
-  expect(cards('code').toSorted()).toEqual(['invoice-pdf', 'slot-picker-ui']);
+  expect(cards('code')).toEqual(['invoice-pdf', 'slot-holds', 'slot-picker-ui']);
+});
+
+it('keeps a stack together in its head\'s column: a pile that unfolds into cards, remembered here, with whoever needs somebody always out', async () => {
+  shownProjects = [project('ovens', 'Ovens', [
+    { id: 'oven-core', phase: 'review', color: 'blue' }, { id: 'oven-api', phase: 'code', color: 'green', stackedOn: 'oven-core' }, { id: 'oven-docs', phase: 'code', color: 'orange', stackedOn: 'oven-core' }, { id: 'oven-ui', phase: 'plan', color: 'blue', stackedOn: 'oven-api' },
+  ])];
+  await show('/board');
+  const chips = () => [...container.querySelectorAll<HTMLElement>('[data-pile-chip]')].map((chip) => chip.dataset.pileChip);
+  // Its own phase is Work, and Work counts it, but it stands with its stack and says so.
+  expect(cards('review')).toEqual(['oven-core', 'oven-docs']);
+  expect(container.querySelector('[data-card="oven-docs"]')?.textContent).toContain('In Work');
+  expect([cards('code'), column('code').textContent]).toEqual([[], 'Work1 needs you, 1 running']);
+  expect(chips()).toEqual(['oven-ui', 'oven-api']);
+  await act(() => button('Expand oven-core\'s stack').click());
+  expect([cards('review'), chips()]).toEqual([['oven-core', 'oven-api', 'oven-ui', 'oven-docs'], []]);
+  await act(() => root.unmount());
+  root = createRoot(container);
+  await show('/board');
+  expect(cards('review')).toHaveLength(4);
+  await act(() => button('Collapse oven-core\'s stack').click());
+  expect(cards('review')).toEqual(['oven-core', 'oven-docs']);
+  await act(() => container.querySelector<HTMLElement>('[data-pile-chip="oven-api"]')?.click());
+  expect(onSelectWorkspace).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'oven-api' }));
+  // Dropped where it stands, a member keeps its phase.
+  await dragCard('oven-docs', 'review');
+  expect(onSetPhase).not.toHaveBeenCalled();
+});
+
+it('takes the stack along with a pinned head', async () => {
+  shownProjects = [project('ovens', 'Ovens', [{ id: 'oven-watch', phase: 'code', color: 'blue', pinned: true }, { id: 'oven-alarm', phase: 'code', color: 'orange', stackedOn: 'oven-watch' }, { id: 'oven-log', phase: 'code', color: 'green', stackedOn: 'oven-watch' }])];
+  await show('/board');
+  expect(cards('pinned')).toEqual(['ovens', 'oven-watch', 'oven-alarm']);
+  expect(container.querySelector('[data-pile-chip="oven-log"]')).not.toBeNull();
+  expect([cards('code'), column('code').textContent]).toEqual([[], 'Work']);
 });
 
 it('pins a card dropped beside the project agent, and a pinned one dropped on a phase goes back there; both with Undo', async () => {
@@ -225,6 +259,7 @@ it('pins a card dropped beside the project agent, and a pinned one dropped on a 
 
 it('moves a card dragged to another Phase column, with Undo, and refuses a move the phase rule forbids', async () => {
   await show('/board');
+  await act(() => button('Expand slot-holds\'s stack').click());
   await dragCard('slot-picker-ui', 'review');
   expect(onSetPhase).not.toHaveBeenCalled();
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('Stacked on slot-holds');
@@ -271,6 +306,8 @@ it('is the page itself on a phone, with the workspaces and the way to every othe
   // The kit's own sidebar is hidden under this width; the board isn't in it.
   expect(board?.className).not.toMatch(/max-md:hidden|(^| )hidden/u);
   expect(cards('code')).toContain('slot-holds');
+  // Under each other the furthest phase is on top.
+  expect([...container.querySelectorAll<HTMLElement>('section[data-column]')].map(({ dataset }) => dataset.column)).toEqual(['ship', 'review', 'code', 'plan']);
   expect(board?.querySelector('nav[aria-label="Navigate"]')).not.toBeNull();
   expect(container.querySelector('button[aria-label="Sidebar view"]')).toBeNull();
 });

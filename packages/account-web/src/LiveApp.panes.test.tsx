@@ -249,11 +249,14 @@ it.each([['member', false], ['owner', true]] as const)('offers New project to a 
   else expect(offers()).toBe(false);
 });
 
-it('gives Starred and Recent their own height in the sidebar, which the projects below never squeeze', async () => {
+it('keeps Starred and Recent over the list while it scrolls, at their own height, each row with the menu every row has', async () => {
   rpc.answers.set('people.stars', () => ({ workspaceIds: ['oven', 'till'] }));
   await reopen(`/?project=${project.id}&workspace=oven`);
   await vi.waitFor(() => expect(container.querySelector('[data-sidebar-sticky-shortcuts]')?.textContent).toContain('Workspace till'));
-  expect(container.querySelector('[data-sidebar-sticky-shortcuts]')?.classList).toContain('shrink-0');
+  expect([...container.querySelector('[data-sidebar-sticky-shortcuts]')?.classList ?? []]).toEqual(expect.arrayContaining(['shrink-0', 'sticky', 'max-h-[38vh]']));
+  const shortcut = container.querySelector('[data-workspace-shortcut="till"]');
+  expect(shortcut?.querySelector('button[aria-label="Space actions for Workspace till"]')).not.toBeNull();
+  expect(shortcut?.querySelector('button[aria-label^="Remove star"], button[aria-label^="Star "]')).toBeNull();
 });
 
 it('keeps a hidden workspace current and quiet: its toast waits for it, and the address bar’s message is not its own', async () => {

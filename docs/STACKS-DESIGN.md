@@ -2,7 +2,7 @@
 
 How workspaces relate to each other: what a stack is, the phase rule that keeps one in order, the state each member
 shows, how the sidebar draws it (step 1), how a stack's head leads its stack (step 2), how archiving a workspace
-reorganizes its stack (step 3), and how a head leaves or disbands its stack (§9).
+reorganizes its stack (step 3), and how a head leaves, disbands or collapses its stack (§9).
 
 ## 1. Two kinds of relation
 
@@ -92,13 +92,17 @@ Restack is a hint: it changes what "behind" is measured against and never touche
 - A row: what it does (a chip), its project and since when; what it asks or is about; then its last words, "↳ on X", the
   pull request, the stack state ("3 behind", "base rewritten", "merged — restack onto main", "ahead of
   its parent" as a warning), "↑ waits on X" / "↓ blocks Y", and the last-message preview.
-- Always by phase, on the Board too (SIMPLIFICATION 765): each workspace stands in its own phase, so a stack is not
-  drawn as one block. The parent, the distance and what builds on it are a line of the row and the card, and pointing at
-  one lights its stack.
+- Always by phase (SIMPLIFICATION 765), from Ship down to Plan. Each stack stands whole under its head's phase; a heading
+  counts only the workspaces whose own phase matches it, so it agrees with the filters. Filters keep a stack whole while
+  any member matches, the rest faded. Within a phase a stack stands where its most urgent member would. A pinned head
+  takes its stack along; a pinned member heads what sits on it.
+- On the Board, from Plan to Ship side by side, a stack is a pile in its head's column until it is unfolded (`stood`):
+  the head's card, under it the cards of the members that need somebody, and the others in the tray of §9. Unfolded, all
+  stand under the head as cards. A member in another phase than its head says which.
 - Stack on…, Remove from stack, Restack, Waits on… and Related to… pick in the list itself: a mode bar takes the nav
-  slot, rows show refusals with reasons and rings, a stack applies on click (or a drop), and
+  slot, rows show refusals with reasons and rings, a stack applies on click (or a drop) with a landing preview, and
   waits-on and related are a draft that Done applies. Each change shows an Undo toast.
-- A head's menu adds Leave the stack… and Disband the stack (§9).
+- A head's menu adds Leave the stack…, Disband the stack and Collapse the stack (§9).
 - The phase controls (row menu and the pane header) list every phase and say why a refused one is refused before it is
   chosen.
 - The Relations card has a Stack section (Stacked on, Stacked on this) and a Planning labels section (Waits on, Blocks,
@@ -229,10 +233,11 @@ The pill then says "Billing export restored" or "Billing export restored. Not pu
 Restoring later from Archived brings the workspace back alone: it keeps what it was stacked on, and its old members stay
 where the archive put them.
 
-## 9. Leaving and disbanding a stack
+## 9. Leaving, disbanding and collapsing a stack
 
-A head's row menu offers two more items while it heads a stack (§7: stacked on nothing, with an open member):
-**Leave the stack…** and **Disband the stack**. Members and workspaces in no stack have neither. Both are a person's sidebar actions; agents' `space_workspace` has neither.
+A head's menu offers three more items while it heads a stack (§7: stacked on nothing, with an open member):
+**Leave the stack…**, **Disband the stack** and **Collapse the stack** (Expand once collapsed). Members and workspaces
+in no stack have none of them. Leave and Disband are a person's sidebar actions; agents' `space_workspace` has neither.
 
 ### Leave the stack
 
@@ -280,3 +285,22 @@ disbanded. Invoices, Ledger and Refunds are at the top level.", with Undo.
   `workspace.undoStackChange`).
 - `archiveRestack`, `leaveStack` and `disbandStack` share their moves: a head promoted to stacked on nothing first, then
   the others onto it (`handOver`), so no write on the way closes a stack loop.
+
+### Collapse the stack
+
+- A head row has a fold chevron left of its words (`StackFold`, the group heading's chevron), and the menu item
+  "Collapse the stack" / "Expand the stack".
+- Collapsed, the head row keeps its place and its members' rows give way to a pile under it (`StackPile`): a rounded
+  tray with two edges behind it, holding "+N" (the members hidden) and a chip for each member.
+- Chips are ordered by status: what needs you first (red, then orange, then blue), then what works (green), then the
+  rest (`pileOf`, `PILE_ORDER`). Up to three chips carry a status dot and a name; past three, the first two do and
+  the rest are status dots, each named in its title.
+- Clicking the tray expands the stack. Clicking a chip opens that workspace and leaves the stack collapsed; its chip is
+  ringed while it is open.
+- Opening a hidden member any other way (its URL, search, a pill, the board) expands its stack.
+- Filters keep the pile whole: chips that match are bright and the rest faded, as rows fade (§6).
+- While choosing in the list (Stack on…, Leave…), every stack shows its rows, so no choice sits in a pile. A dragged row
+  changes no line of the list: the browser ends a drag whose row moves away.
+- The state is this browser's, in `localStorage` (`gitspace.sidebar.collapsedStacks`, `<projectId>/<headId>`). The
+  Board keeps the stacks it unfolds, in the same form, in `gitspace.board.openStacks`.
+- A workspace with no open member has nothing to collapse: no chevron, no menu item.

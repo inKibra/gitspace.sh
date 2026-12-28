@@ -29,7 +29,7 @@ async function show(id: string, summary: Partial<SidebarSpaceSummary>, question:
   const line: InboxLine[] = question ? [{ key: id, kind: 'question', label: null, title: question, projectId: 'crumb', workspaceId: id, workspace: id, about: null, since: null, holdsUp: [], more: 0, bodies: [] }] : [];
   const [work] = workOf([{ name: 'Crumb & Co', items: [item], pullRequests: {} }], { lines: line, asks: new Map(question ? [[id, { questionId: 'q1', choices: ['Raise them', 'Leave them'] }]] : []) }, null, NOW);
   if (!work) throw new Error('No work');
-  await act(() => root.render(<WorkCard work={work} now={NOW} project="Crumb & Co" stack={null} menu={null} volume={null} lifted={false} kin={false} onAct={onAct} />));
+  await act(() => root.render(<WorkCard work={work} now={NOW} project="Crumb & Co" stack={null} menu={null} volume={null} lifted={false} kin={false} elsewhere={false} onAct={onAct} />));
 }
 const press = async (label: string) => { const found = [...container.querySelectorAll('button')].find((candidate) => candidate.textContent === label); if (!found) throw new Error(`No ${label}`); await act(async () => found.click()); };
 

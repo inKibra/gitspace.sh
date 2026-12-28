@@ -4,7 +4,9 @@
 import type { WorkspacePull } from '@gitspace/protocol/account-directory';
 import { LINE_KINDS, type InboxLine } from '../inbox/lines.js';
 import type { CardAsk, Waits } from '../inbox/useWaits.js';
-import { PHASE_LABEL, PHASES, type WorkspaceView } from '../GitSpaceShell.js';
+import { PHASE_LABEL, PHASES, workspaceStatusColor, type WorkspaceView } from '../GitSpaceShell.js';
+import { stackTree, type WorkspaceStatusColor } from '@gitspace/protocol-workspace';
+import type { PileChip } from '../sidebar/parts.js';
 import type { LinkedPullRequest } from '../sidebar/project-graph.js';
 import { agentLine, type RowItem } from '../sidebar/rows.js';
 
@@ -141,25 +143,72 @@ export function byWork(a: Work, b: Work): number {
   return WORK_STATES.indexOf(a.state) - WORK_STATES.indexOf(b.state) || kind(a) - kind(b) || (b.since?.getTime() ?? 0) - (a.since?.getTime() ?? 0) || a.item.name.localeCompare(b.item.name);
 }
 
-/** A phase with its work in order: a column, or a heading of the list. `loud` has cards; `quiet` lines at its end. */
-export interface WorkPhase { key: WorkspaceView['phase'] | 'unknown'; label: string; loud: readonly Work[]; quiet: readonly Work[] }
+/** A stack as it is drawn: its head, then everything stacked on it, depth-first, the furthest phase first; a workspace in
+ * no stack stands alone. `key` names it in this browser. `lead`: the most urgent of those the filter shows, by which it is
+ * ordered. */
+export interface Run { key: string; head: Work; members: readonly Work[]; lead: Work }
 
-/** The four phases, always, and Phase unknown while any workspace has none. Picking Quiet shows those as what is there. */
+/** The stacks with anything the filter shows, whole, the most urgent first. A pinned workspace heads its own. */
+export function runsOf(works: readonly Work[], filter: WorkFilter): Run[] {
+  const runs: Work[][] = [], byId = new Map(works.map((work) => [work.item.id, work]));
+  for (const { item, stacked } of stackTree(works.map(({ item: { id, name, phase, stackedOn, pinned } }) => ({ id, name, phase, stackedOn: pinned ? null : stackedOn })))) {
+    const work = byId.get(item.id);
+    if (work && stacked && runs.length) runs.at(-1)?.push(work);
+    else if (work) runs.push([work]);
+  }
+  return runs.flatMap(([head, ...members]): Run[] => {
+    const [lead] = [...head ? [head] : [], ...members].filter((work) => shows(work, filter)).sort(byWork);
+    return head && lead ? [{ key: `${head.item.workspace.projectId}/${head.item.id}`, head, members, lead }] : [];
+  }).sort((a, b) => byWork(a.lead, b.lead));
+}
+
+/** The pile's order: what needs somebody (red, then orange, then blue), then what works (green), then the rest. */
+const PILE_ORDER: Record<WorkspaceStatusColor, number> = { red: 0, orange: 1, blue: 2, green: 3, dim: 4 };
+
+/** A folded stack's members as chips, what needs somebody first. */
+export function pileOf(members: readonly Work[], filter: WorkFilter): PileChip[] {
+  return members.map((work): PileChip => {
+    const { summary } = work.item, color = work.state === 'needs' ? work.chip.tone === 'stuck' ? 'red' : 'orange' : summary ? workspaceStatusColor(summary) : 'dim';
+    return { id: work.item.id, name: work.title, color, dimmed: !shows(work, filter) };
+  }).toSorted((a, b) => PILE_ORDER[a.color] - PILE_ORDER[b.color]);
+}
+
+/** A phase: a column, or a heading of the list, with the stacks whose head is in it. `loud` has cards; `quiet`, where the
+ * whole stack is, lines at its end. `own`: the workspaces in the phase itself, wherever their stack is drawn, which its
+ * heading counts. */
+export interface WorkPhase { key: WorkspaceView['phase'] | 'unknown'; label: string; loud: readonly Run[]; quiet: readonly Run[]; own: readonly Work[] }
+
+/** The four phases, always, and Phase unknown while any workspace has none. */
 export function phasesOf(works: readonly Work[], filter: WorkFilter): WorkPhase[] {
-  const phased = works.filter(({ item }) => !item.pinned), shown = phased.filter((work) => shows(work, filter)).sort(byWork);
+  const runs = runsOf(works, filter).filter(({ head }) => !head.item.pinned), phased = runsOf(works, 'all').flatMap(({ head, members }) => head.item.pinned ? [] : [head, ...members]);
   const phase = (key: WorkPhase['key'], label: string): WorkPhase => {
-    const held = shown.filter(({ item }) => (item.phase ?? 'unknown') === key);
-    return { key, label, loud: held.filter(({ state }) => state !== 'quiet'), quiet: held.filter(({ state }) => state === 'quiet') };
+    const held = runs.filter(({ head }) => (head.item.phase ?? 'unknown') === key), quiet = ({ head, members }: Run): boolean => [head, ...members].every(({ state }) => state === 'quiet');
+    return { key, label, loud: held.filter((run) => !quiet(run)), quiet: held.filter(quiet), own: phased.filter((work) => (work.item.phase ?? 'unknown') === key && shows(work, filter)) };
   };
   return [...PHASES.map((key) => phase(key, PHASE_LABEL[key])), ...phased.some(({ item }) => item.phase === null) ? [phase('unknown', 'Phase unknown')] : []];
 }
 
-/** What stands over the phases of a project: its agent (null where the filter leaves it out), then its pinned workspaces. */
-export interface Standing { id: string; name: string; agent: Work | null; pinned: readonly Work[]; /** An operation runs on it, or it could not be read: its agent keeps a line of its own. */ marked: boolean }
+/** The phases under each other, in the list and on a phone: Ship first, as the furthest is the nearest to done. */
+export const downward = (phases: readonly WorkPhase[]): WorkPhase[] => phases.toSorted((a, b) => Number(a.key === 'unknown') - Number(b.key === 'unknown') || phases.indexOf(b) - phases.indexOf(a));
+
+/** Where stacking `source` onto `onto` (or `top`, the top level) would put it in the list: after which row or heading, and
+ * at which level; null when it is there already, or pinned. */
+export function landing(works: readonly Work[], source: string, onto: string): { after: string; stacked: boolean } | null {
+  const target = onto === 'top' ? null : onto, before = works.find(({ item }) => item.id === source);
+  if (!before || before.item.stackedOn === target) return null;
+  const entries = downward(phasesOf(works.map((work) => work.item.id === source ? { ...work, item: { ...work.item, stackedOn: target } } : work), 'all'))
+    .flatMap(({ key, loud, quiet }) => [{ key: `heading-${key}`, stacked: false }, ...[...loud, ...quiet].flatMap(({ head, members }) => [{ key: head.item.id, stacked: false }, ...members.map(({ item }) => ({ key: item.id, stacked: true }))])]);
+  const index = entries.findIndex(({ key }) => key === source), at = entries[index], previous = entries[index - 1];
+  return at && previous ? { after: previous.key, stacked: at.stacked } : null;
+}
+
+/** What stands over the phases of a project: its agent (null where the filter leaves it out), then its pinned workspaces, each
+ * with its stack. */
+export interface Standing { id: string; name: string; agent: Work | null; pinned: readonly Run[]; /** An operation runs on it, or it could not be read: its agent keeps a line of its own. */ marked: boolean }
 
 /** What stands beside a phase's name. */
 export function matters(phase: WorkPhase): { needs: string | null; rest: string } {
-  const count = (state: WorkState): number => phase.loud.filter((work) => work.state === state).length, needs = count('needs');
+  const count = (state: WorkState): number => phase.own.filter((work) => work.state === state).length, needs = count('needs');
   return { needs: needs ? `${needs} ${needs === 1 ? 'needs' : 'need'} you` : null, rest: (['running', 'waiting', 'finished'] as const).flatMap((state) => count(state) ? [`${count(state)} ${state}`] : []).join(', ') };
 }
 

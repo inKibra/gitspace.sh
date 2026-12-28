@@ -252,8 +252,35 @@ const rowOf = (html: string, id: string) => {
 };
 
 describe('AppSidebar stacks', () => {
-  it('says on a row what it is stacked on, how far behind, and its pull request', () => {
+  it('nests each stack under the workspace it builds on, depth-first through a fork, never deeper than one level', () => {
+    const html = renderStacks(stackedProject);
+    // Each row in sidebar order with its left inset.
+    expect([...html.matchAll(/data-workspace="([^"]+)"[^>]*><button[^>]*?style="padding-left:(\d+)px"/gu)].map((match) => [match[1], Number(match[2])]))
+      .toEqual([['bakery-payments', 16], ['bakery-core', 16], ['bakery-admin', 32], ['bakery-api', 32], ['bakery-web', 32], ['bakery-stock', 16]]);
+    expect(html).toContain('title="Stacked on bakery-core: it merges after it');
+    expect(html).toContain('title="Stacked on bakery-api: it merges after it');
+    // Its open pull request with failing checks first, the merged one counted after it.
+    expect(html).toMatch(/data-pr-state="open"[^>]*>#42<svg[^>]*aria-label="checks fail"/u);
+    expect(html).toContain('+1');
+    expect(html).not.toContain('#40');
+  });
+
+  it('orders the workspaces stacked on the same one furthest phase first (Ship, Review, Work, Plan), then by name', () => {
+    const workspace = (id: string, name: string, phase: 'plan' | 'code' | 'review' | 'ship') => ({ id, projectId: 'oven', name, branch: `feature/${id}`, closedAt: null, phase, summary: { holder: { kind: 'cloud' as const }, closedAt: null, freshness: 'unknown' as const, stateSince: new Date() } });
+    // Ids run against the names, so only the names can put Apple pie before Bagels.
+    const html = renderStacks({ id: 'oven', name: 'Oven',
+      workspaces: [workspace('w1', 'Rye', 'plan'), workspace('w2', 'Bagels', 'code'), workspace('w3', 'Oven core', 'ship'), workspace('w4', 'Croissants', 'review'), workspace('w5', 'Apple pie', 'code'), workspace('w6', 'Scones', 'plan')],
+      graph: { baseBranch: 'develop', pullRequests: {}, relations: {
+        w1: stackedOn('w3'), w2: stackedOn('w3'), w4: stackedOn('w3'), w5: stackedOn('w3'), w6: stackedOn('w2'),
+      } } });
+    // Oven core, then Croissants (Review), Apple pie and Bagels (Work; Scones on Bagels), Rye (Plan).
+    expect([...html.matchAll(/data-workspace="([^"]+)"/gu)].map((match) => match[1])).toEqual(['w3', 'w4', 'w5', 'w2', 'w6', 'w1']);
+  });
+
+  it('tags the head of a stack that has members, and says on a row what it is stacked on, how far behind, and its pull request', () => {
     const html = renderStacks(stackedProject), api = rowOf(html, 'bakery-api');
+    expect(rowOf(html, 'bakery-core')).toContain('>head</span>');
+    for (const id of ['bakery-api', 'bakery-web', 'bakery-payments', 'bakery-stock']) expect(rowOf(html, id)).not.toContain('>head</span>');
     expect(api).toContain('>on bakery-core</span>');
     expect(api).toMatch(/title="Stacked on bakery-core: it merges after it\. 2 commits behind bakery-core\. to take it in: git rebase feature\/bakery-core"/u);
     expect(api).toContain('title="2 commits behind bakery-core">2 behind</span>');
@@ -294,11 +321,12 @@ describe('AppSidebar stacks', () => {
     }
   });
 
-  it('keeps a member of an archived merged parent on its parent, asking to restack', () => {
+  it('lists a member of an archived merged parent at the top level, still on its parent and asking to restack', () => {
     const archivedParent = { id: 'bakery-old', projectId: 'stacks', name: 'bakery-old', branch: 'feature/bakery-old', closedAt: new Date('2026-11-01T00:00:00.000Z'), phase: 'ship' as const };
     const html = renderStacks({ ...stackedProject, workspaces: [...stackedProject.workspaces, archivedParent], graph: { baseBranch: 'develop', pullRequests: {}, relations: {
       'bakery-api': stackedOn('bakery-old', { position: position('bakery-old', 0, { parentMerged: 'merged' }) }),
     } } });
+    expect(html).toMatch(/data-workspace="bakery-api"[^>]*><button[^>]*?style="padding-left:16px"/u);
     const api = rowOf(html, 'bakery-api');
     expect(api).toContain('>on bakery-old</span>');
     expect(api).toContain('>merged — restack onto develop</span>');

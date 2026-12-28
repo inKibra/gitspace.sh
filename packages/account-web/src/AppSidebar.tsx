@@ -25,7 +25,7 @@ import {
   DropdownSeparator,
   type IconComponent,
 } from '@gitspace/ui';
-import { Archive, ArrowDown, ArrowUp, BarChart07, Check, ChevronRight, DotsHorizontal, Edit03, FolderClosed, GitBranch01, Globe02, Hourglass03, LayersThree01, Link03, Lock01, LogOut04, Pin01, Plus, RefreshCcw01, Rocket02, SearchMd, Server01, Settings01, Square, Star01, Trash01, Users01, Zap, Activity } from '@untitledui/icons';
+import { Archive, ArrowDown, ArrowUp, BarChart07, Check, ChevronRight, DotsHorizontal, Edit03, FolderClosed, GitBranch01, Globe02, Hourglass03, LayersThree01, Link03, Lock01, LogOut04, Maximize01, Minimize01, Pin01, Plus, RefreshCcw01, Rocket02, SearchMd, Server01, Settings01, Square, Star01, Trash01, Users01, Zap, Activity } from '@untitledui/icons';
 import { AnimatePresence, motion } from 'framer-motion';
 import { createContext, Fragment, useContext, useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import { glyph } from './glyph.js';
@@ -35,22 +35,22 @@ import { operationActive } from './OperationProgress.js';
 import { PHASE_LABEL, PHASES, STATUS_COLOR, StatusDot, workspaceStatusLabel, WorkspaceStatusDot, type AgentScopeView, type ProjectAgentView, type ProjectLifecycleView, type WorkspaceCreationState, type WorkspaceView } from './GitSpaceShell.js';
 import { StripVolume } from './chatter/ChatterVolume.js';
 import { CHATTER_PROJECT_STRIP } from '@gitspace/protocol/chatter-contract';
-import { blocks, lit, relation, type Relation } from './sidebar/graph.js';
-import { ACCENT, DOWNSTREAM_TONE, LabelText, PrChips, StackCaption, StackMarker, UPSTREAM_TONE } from './sidebar/parts.js';
+import { blocks, lit, relation, type Lit, type Relation } from './sidebar/graph.js';
+import { ACCENT, DOWNSTREAM_TONE, HeadTag, LabelText, PhaseTag, PrChips, StackCaption, StackFold, StackMarker, UPSTREAM_TONE } from './sidebar/parts.js';
 import type { ProjectGraph } from './sidebar/project-graph.js';
 import { baseResetPosition, stackPosition, type StackPosition } from './sidebar/StackChain.js';
 import { headRefusal, phaseRefusal, pickRefusal, type PickKind } from './sidebar/stack-rules.js';
 import { StackToasts, useStackToast, type StackToastApi } from './sidebar/stack-toast.js';
 import { useNow, usePaneActive } from './pane.js';
 import { FilterBar } from './sidebar/FilterBar.js';
-import { readFoldedPhases, relationsOf, restackItems, rowItem, storeFoldedPhases, type RowItem } from './sidebar/rows.js';
+import { readFoldedPhases, readStacks, relationsOf, restackItems, rowItem, storeFoldedPhases, storeStacks, type RowItem } from './sidebar/rows.js';
 import { HandleChips, useHandle } from './handle.js';
 import { useMachineRefusals } from './machine-refusals.js';
 import { ProjectPermissionContext } from './project-permission.js';
 import { typing } from './board/beside.js';
-import { WorkBoard, type Destination } from './board/WorkBoard.js';
+import { WorkBoard, type Destination, type RowPlace } from './board/WorkBoard.js';
 import { onlyMine, StateChip, type StackLine } from './board/WorkCard.js';
-import { byWork, readWorkFilter, sinceText, storeWorkFilter, workOf, shows, type Standing, type Work, type WorkFilter } from './board/work.js';
+import { byWork, landing, readWorkFilter, runsOf, sinceText, shows, storeWorkFilter, workOf, type Standing, type Work, type WorkFilter } from './board/work.js';
 import { BoardHeader, BoardRailButton } from './board/BoardView.js';
 import { SidebarEdge } from './board/Edge.js';
 import { foldBoard, openBoard, readBoardProjects, readPicked, setBoard, storePicked } from './board/location.js';
@@ -144,6 +144,8 @@ const UnstackGlyph = glyph(ArrowUp);
 const WaitsGlyph = glyph(Hourglass03);
 const RelatedGlyph = glyph(Link03);
 const LeaveGlyph = glyph(LogOut04);
+const CollapseGlyph = glyph(Minimize01);
+const ExpandGlyph = glyph(Maximize01);
 const PinGlyph = glyph(Pin01);
 const DisbandGlyph = glyph(LayersThree01);
 
@@ -369,7 +371,11 @@ function SourcePill({ deployment, onOpenSettings }: { deployment: SidebarDeploym
 }
 
 
-const ROW = 'relative flex w-full min-w-0 select-none flex-col gap-0.5 rounded-[10px] px-2 py-1.5 text-left outline-none transition-[opacity,background-color] duration-150 focus-visible:ring-2 focus-visible:ring-[#6B97FF]/50';
+/** Left inset of a first-level row (its stack's fold stands there), of a row in a stack, and of a shortcut; the x of the
+ * line that leads from a head to its stack. */
+const INSET = { first: 16, stacked: 32, shortcut: 8 };
+const STACK_GUIDE = 8;
+const ROW = 'relative flex w-full min-w-0 select-none flex-col gap-0.5 rounded-[10px] py-1.5 pr-2 text-left outline-none transition-[opacity,background-color] duration-150 focus-visible:ring-2 focus-visible:ring-[#6B97FF]/50';
 
 /** What the pill says of stack moves: a workspace stacked on nothing with members after the moves reads "Billing
  * emails is the head now; Billing docs is on it" (its own members count too), one without "… is at the top level now";
@@ -429,6 +435,9 @@ function stackPutBackText(head: string, leaving: boolean, restack: StackRestack)
   return restack.kept.length ? `${back}. Not put back: ${restack.kept.map((kept) => kept.reason).join('; ')}.` : back;
 }
 
+/** Where a workspace's menu is opened: on its row, its row among the starred or recent ones, or its card. */
+type Section = 'row' | 'starred' | 'recent' | 'card';
+
 /** The list choosing for one workspace: what it stacks on (applied on a pick), its waits-on or related set (`draft`,
  * applied by Done), or, for a head leaving its stack (`head`), who heads it next (applied on a pick). */
 type Mode = { kind: PickKind | 'head'; projectId: string; id: string; draft: readonly string[] };
@@ -478,8 +487,8 @@ function Ring({ chosen }: { chosen: boolean }) {
  * its last line and right edge change: the source says what the change would make of it, a refused row says why, a choice
  * shows its ring.
  */
-function WorkspaceRow({ work, now, project, kin, selected, meta, override, flags, title, target, actions, volume, renaming, onStartRename, onHover, onClick, drag, shortcutSection }: {
-  work: Work; now: number; project: string | null; kin: Relation; selected: boolean; meta: ReactNode; override: ReactNode; flags: ReactNode; title: string;
+function WorkspaceRow({ work, now, project, inset, fold, dimmed, kin, selected, meta, override, flags, title, target, actions, volume, renaming, onStartRename, onHover, onClick, drag, shortcutSection }: {
+  work: Work; now: number; project: string | null; inset: number; kin: Relation; /** Only there to keep its stack whole under a filter. */ dimmed: boolean; /** A head's stack fold (`StackFold`), left of its words; outside the row's button, which it would otherwise nest in. */ fold: ReactNode; selected: boolean; meta: ReactNode; override: ReactNode; flags: ReactNode; title: string;
   target: Target | null; actions: ReactNode; renaming?: { onDone(name: string | null): void }; onStartRename?(): void; onHover(id: string | null): void; onClick(): void;
   drag?: { draggable: boolean; start(): void; drop(): void; end(): void };
   shortcutSection?: 'starred' | 'recent';
@@ -491,14 +500,15 @@ function WorkspaceRow({ work, now, project, kin, selected, meta, override, flags
   const handled = useHandle() !== null;
   const tone = kin === 'upstream' ? UPSTREAM_TONE : kin === 'downstream' ? DOWNSTREAM_TONE : null;
   const freshness = summary?.freshness ?? (summary?.status ? 'fresh' : 'unknown');
-  const source = target?.role === 'source', quiet = state === 'quiet' && !target;
+  const source = target?.role === 'source', quiet = state === 'quiet' && (!target || override === null);
   const under = state === 'needs' && work.title !== work.says ? work.title : work.note;
-  const className = `${ROW} ${target ? 'pr-8' : 'group-hover/menu-sub-item:pr-8 [@media(hover:none)]:pr-9'} ${target ? target.role === 'refused' ? 'opacity-45' : 'cursor-pointer hover:bg-hover' : selected ? 'bg-active' : 'hover:bg-hover'}`;
-  const style = source ? { background: `color-mix(in oklab, ${ACCENT} 12%, transparent)`, boxShadow: `inset 0 0 0 1px color-mix(in oklab, ${ACCENT} 45%, transparent)` } : undefined;
+  const className = `${ROW} ${target ? 'pr-8' : 'group-hover/menu-sub-item:pr-8 [@media(hover:none)]:pr-9'} ${target ? target.role === 'refused' ? 'opacity-45' : 'cursor-pointer hover:bg-hover' : `${selected ? 'bg-active' : 'hover:bg-hover'} ${kin === 'unrelated' || dimmed ? 'opacity-40' : ''}`}`;
+  const style = { paddingLeft: inset, ...(source ? { background: `color-mix(in oklab, ${ACCENT} 12%, transparent)`, boxShadow: `inset 0 0 0 1px color-mix(in oklab, ${ACCENT} 45%, transparent)` } : {}) };
   const body = <>
+    {inset === INSET.stacked ? <span aria-hidden className="pointer-events-none absolute inset-y-0 w-px bg-border" style={{ left: STACK_GUIDE }} /> : null}
     {tone ? <>
-      <span aria-hidden className="pointer-events-none absolute inset-0 rounded-[10px]" style={{ background: `linear-gradient(90deg, color-mix(in oklab, ${tone} 16%, transparent), transparent 75%)` }} />
-      <span aria-hidden className="pointer-events-none absolute inset-y-1 left-0 w-0.5 rounded-full" style={{ background: tone, boxShadow: `0 0 8px color-mix(in oklab, ${tone} 60%, transparent)` }} />
+      <span aria-hidden className="pointer-events-none absolute inset-y-0 right-0 rounded-[10px]" style={{ left: Math.max(inset - 6, 0), background: `linear-gradient(90deg, color-mix(in oklab, ${tone} 16%, transparent), transparent 75%)` }} />
+      <span aria-hidden className="pointer-events-none absolute inset-y-1 w-0.5 rounded-full" style={{ left: Math.max(inset - 6, 0), background: tone, boxShadow: `0 0 8px color-mix(in oklab, ${tone} 60%, transparent)` }} />
     </> : null}
     <span className="relative flex min-h-[18px] min-w-0 items-center gap-1.5 text-[11.5px] text-muted-foreground" data-freshness={freshness}>
       {archived ? <ArchiveGlyph size={13} strokeWidth={1.5} /> : <StateChip chip={work.chip} small />}
@@ -509,7 +519,7 @@ function WorkspaceRow({ work, now, project, kin, selected, meta, override, flags
     {renaming ? <RenameInline name={item.name} onDone={renaming.onDone} />
       : <span onDoubleClick={onStartRename && !target ? (event) => { event.preventDefault(); onStartRename(); } : undefined} className={`relative text-[13.5px] leading-[1.33] [overflow-wrap:anywhere] ${quiet || archived ? 'line-clamp-1 text-muted-foreground' : `line-clamp-2 text-foreground ${state === 'needs' || selected || source ? 'font-semibold' : 'font-medium'}`}`}>{work.says}</span>}
     {override || !quiet && !archived ? <span className="relative flex min-h-[16px] min-w-0 items-center gap-1.5 overflow-hidden text-[12px] text-muted-foreground">
-      {override ?? <>{under ? <span data-workspace-preview="" className="min-w-0 flex-1 truncate">{under}</span> : <span className="flex-1" />}{meta}</>}
+      {override ?? <>{under ? <span data-workspace-preview="" className="min-w-16 flex-1 truncate">{under}</span> : <span className="flex-1" />}{meta}</>}
     </span> : null}
     {target?.role === 'choice' ? <Ring chosen={target.chosen} /> : null}
   </>;
@@ -520,9 +530,23 @@ function WorkspaceRow({ work, now, project, kin, selected, meta, override, flags
         onDragOver={drag ? (event) => event.preventDefault() : undefined} onDrop={drag ? (event) => { event.preventDefault(); drag.drop(); } : undefined} onDragEnd={drag?.end}
         onMouseEnter={() => onHover(item.id)} onMouseLeave={() => onHover(null)} onFocus={() => onHover(item.id)} onBlur={() => onHover(null)} onClick={onClick}
         className={className} style={style}>{body}</button>}
+    {fold}
     {renaming || target ? null : volume}
     {renaming || target ? null : <SidebarMenuActions showOnHover className="top-1 rounded-md bg-gradient-to-l from-background via-background/95 to-transparent pl-4 pr-0.5 [@media(hover:none)]:bg-none">{actions}</SidebarMenuActions>}
   </SidebarMenuSubItem>;
+}
+
+/** The source as it would sit after the stack being previewed: faint, at its new level, saying what it would be on. */
+function Ghost({ source, parent, carried, stacked }: { source: RowItem; parent: RowItem | undefined; carried: number; stacked: boolean }) {
+  return <motion.li initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.14 }} className="relative list-none overflow-hidden" aria-hidden data-landing={source.id}>
+    {stacked ? <span className="pointer-events-none absolute inset-y-0 w-px bg-border" style={{ left: STACK_GUIDE }} /> : null}
+    <div className="relative my-0.5 flex min-h-[38px] items-center gap-1.5 rounded-[10px] border border-dashed pr-2" style={{ marginLeft: (stacked ? INSET.stacked : INSET.first) - 6, paddingLeft: 5, borderColor: `color-mix(in oklab, ${ACCENT} 60%, transparent)`, background: `color-mix(in oklab, ${ACCENT} 6%, transparent)` }}>
+      <span className="flex min-w-0 flex-col">
+        <span className="truncate text-body" style={{ color: ACCENT }}>{source.name}</span>
+        <span className="truncate text-[11px] text-muted-foreground">{parent ? `↳ on ${parent.name}` : 'top level'}{carried ? ` · +${carried} stacked on it` : ''}</span>
+      </span>
+    </div>
+  </motion.li>;
 }
 
 /**
@@ -571,6 +595,7 @@ function PickerBar({ mode, source, items, restack, hover, onHover, onReveal, onT
 const ARCHIVED_PROJECT: Record<string, true> = { archived: true, deleting: true };
 
 const NOTHING: ReadonlySet<string> = new Set();
+const ALONE: RowPlace = { stacked: false, fold: null, dimmed: false, elsewhere: false };
 
 /** The narrowest a workspace may get beside the list: with less left for it, the list becomes the Board. */
 const ROOM_BESIDE = 420;
@@ -624,6 +649,7 @@ export function AppSidebar(props: AppSidebarProps) {
 
 function SidebarBody({ view, onView, selected, selectedSummary, projects, onSelectProject, onSelectWorkspace, onReleaseMachines, releasePendingSpaceId = null, onArchive, onRestore, onDelete, onRename, onNewWorkspace, onNewProject, onOpenCommandK, onOpenSettings, onOpenProjectSettings, onOpenProjectAutomations, failedAutomationRuns = 0, deployment, onSetRelations, onSetPhase, onChangeStack, onUndoStackChange, onSetPinned, waits }: AppSidebarProps & { waits: Waits | null }) {
   const [folded, setFolded] = useState(readFoldedPhases);
+  const [stacks, setStacks] = useState(readStacks);
   const [filter, setFilter] = useState(readWorkFilter);
   const now = useNow(60_000);
   const viewer = useHandle();
@@ -704,6 +730,24 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
   const leave = (): void => { setMode(null); setPickHover(null); };
   // The workspace being chosen for left the list (archived, deleted): nothing is left to choose for.
   useEffect(() => { if (mode && !source) leave(); });
+  // A stack collapsed in the list stays so while its member opened from the pile (`keepFolded`), or collapsed while selected,
+  // shows; a member opened any other way (its URL, search, a pill, the Board) expands its stack.
+  const keepFolded = useRef<string | null>(null);
+  const everyRun = runsOf(everyWork, 'all');
+  const foldStack = (key: string, open: boolean, where: 'list' | 'board'): void => {
+    const next = { collapsed: new Set(stacks.collapsed), open: new Set(stacks.open) };
+    if (where === 'list') { if (open) next.collapsed.delete(key); else { next.collapsed.add(key); keepFolded.current = selected?.workspaceId ?? null; } }
+    else if (open) next.open.add(key);
+    else next.open.delete(key);
+    setStacks(next);
+    storeStacks(next);
+  };
+  const hiddenIn = everyRun.find(({ key, members }) => stacks.collapsed.has(key) && members.some(({ item }) => item.id === selected?.workspaceId))?.key ?? null;
+  useEffect(() => {
+    if (!selected?.workspaceId || keepFolded.current === selected.workspaceId) return;
+    keepFolded.current = null;
+    if (hiddenIn) foldStack(hiddenIn, true, 'list');
+  }, [selected?.workspaceId, hiddenIn]);
   const edit: EditRelations | null = onSetRelations ? (item, after, text) => {
     const before = relationsOf(item);
     void onSetRelations(item.id, after, before).then(
@@ -868,7 +912,8 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
     else move(item, to);
   } : null;
 
-  const [renaming, setRenaming] = useState<string | null>(null);
+  // A name is edited where its menu was opened; a card has no field for it, so its row shows for that while.
+  const [renaming, setRenaming] = useState<{ id: string; section: Section } | null>(null);
   const [archivedShown, setArchivedShown] = useState(false);
   const restack = modeProject ? restackItems(modeProject) : [];
   // Leaving, the member archiving would promote: the first of the head's open direct members in sibling order.
@@ -896,22 +941,22 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
     return text === null ? null : <span className="truncate" style={{ color: ACCENT }}>{text}</span>;
   };
   /** Where a workspace stands against its parent's branch, or its base's; and the names around it. */
-  const placeOf = (item: RowItem): { parent: string | null; position: StackPosition | null; above: readonly string[]; waits: readonly string[]; blocks: readonly string[] } => {
+  const placeOf = (item: RowItem): { parent: string | null; position: StackPosition | null; waits: readonly string[]; blocks: readonly string[] } => {
     const project = shown.find(({ id }) => id === item.workspace.projectId), others = itemsOf(item), nameOf = (id: string) => others.find((other) => other.id === id)?.name ?? [];
     const under = item.stackedOn === null ? undefined : project?.workspaces.find(({ id }) => id === item.stackedOn);
-    return { parent: under?.name ?? null, position: under ? stackPosition(item.position, under) : baseResetPosition(item.position), above: others.filter((other) => other.stackedOn === item.id).map(({ name }) => name),
+    return { parent: under?.name ?? null, position: under ? stackPosition(item.position, under) : baseResetPosition(item.position),
       // The stack says it already where a parent is waited on too.
       waits: item.dependsOn.filter((id) => id !== item.stackedOn).flatMap(nameOf), blocks: blocks(others, item.id).filter((id) => others.find((other) => other.id === id)?.stackedOn !== item.id).flatMap(nameOf) };
   };
   const stackLine = ({ item }: Work): StackLine | null => {
-    const { parent, position, above, waits, blocks } = placeOf(item);
-    if (!parent && !above.length && !position && !waits.length && !blocks.length && !item.aheadOfParent) return null;
-    return { text: [parent ? `On ${parent}` : null, above.length ? `${above.length === 1 ? above[0] : `${above.length} workspaces`} ${above.length === 1 ? 'builds' : 'build'} on it` : null].filter(Boolean).join(' · '), position, ahead: item.aheadOfParent, waits, blocks };
+    const { parent, position, waits, blocks } = placeOf(item);
+    if (!parent && !position && !waits.length && !blocks.length && !item.aheadOfParent) return null;
+    return { text: parent ? `On ${parent}` : '', position, ahead: item.aheadOfParent, waits, blocks };
   };
   const kinOf = ({ item }: Work): ReadonlySet<string> => { const light = lit(itemsOf(item), item.id); return new Set([...light?.upstream ?? [], ...light?.downstream ?? []]); };
 
-  const startRename = (item: RowItem) => onRename && !item.summary?.creation ? () => setRenaming(item.id) : undefined;
-  const menuOf = (item: RowItem, archivedRow = false): ReactNode => {
+  const startRename = (item: RowItem, section: Section) => onRename && !item.summary?.creation ? () => setRenaming({ id: item.id, section }) : undefined;
+  const menuOf = (item: RowItem, section: Section, archivedRow = false): ReactNode => {
     const editable = !archivedRow && item.known, projectId = item.workspace.projectId;
     const restackOnto = item.stackedOn && item.position?.parentMerged === 'merged' ? item.position.baseBranch : null;
     const stack: StackAction[] = edit && editable ? [
@@ -921,69 +966,84 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
       { key: 'waits', label: 'Waits on…', icon: WaitsGlyph, act: () => picker.start(item, 'waits') },
       { key: 'related', label: 'Related to…', icon: RelatedGlyph, act: () => picker.start(item, 'related') },
     ] : [];
-    // A head also hands its stack on, or disbands it.
+    // A head also hands its stack on, disbands it, and collapses it to a pile.
     const head = !(item.stackedOn && everyById.has(item.stackedOn)) && itemsOf(item).some((other) => other.stackedOn === item.id);
     if (head && change && editable) stack.push({ key: 'leave', label: 'Leave the stack…', icon: LeaveGlyph, act: () => picker.start(item, 'head') }, { key: 'disband', label: 'Disband the stack', icon: DisbandGlyph, act: () => change(item, null) });
+    const run = archivedRow ? undefined : everyRun.find((each) => each.head.item.id === item.id && each.members.length > 0);
+    if (run) {
+      const where = section === 'card' ? 'board' : 'list', open = where === 'board' ? stacks.open.has(run.key) : !stacks.collapsed.has(run.key);
+      stack.push({ key: 'fold', label: open ? 'Collapse the stack' : 'Expand the stack', icon: open ? CollapseGlyph : ExpandGlyph, act: () => foldStack(run.key, !open, where) });
+    }
     const phase: PhaseSection | undefined = move && editable ? { current: item.pinned ? null : item.phase, refusal: (next) => phaseWhy(item, next), onSet: (next) => move(item, next) } : undefined;
-    // A card has no field for its name: renaming is done in the list.
-    return <SpaceMenu space={item.workspace} projectId={projectId} kind="workspace" summary={item.summary} deployment={deployment} onReleaseMachines={onReleaseMachines} releasePendingSpaceId={releasePendingSpaceId} onArchive={archive} onRestore={onRestore} onDelete={onDelete} onRename={startRename(item)} starred={item.starred} onToggleStar={starsEnabled && !archivedRow ? () => toggleStar(item.id) : undefined} pinned={item.pinned} onTogglePin={pin && !archivedRow ? () => pin(item, !item.pinned) : undefined} phase={phase} stack={stack} />;
+    return <SpaceMenu space={item.workspace} projectId={projectId} kind="workspace" summary={item.summary} deployment={deployment} onReleaseMachines={onReleaseMachines} releasePendingSpaceId={releasePendingSpaceId} onArchive={archive} onRestore={onRestore} onDelete={onDelete} onRename={startRename(item, section)} starred={item.starred} onToggleStar={starsEnabled && !archivedRow ? () => toggleStar(item.id) : undefined} pinned={item.pinned} onTogglePin={pin && !archivedRow ? () => pin(item, !item.pinned) : undefined} phase={phase} stack={stack} />;
   };
-  const row = (work: Work, archivedRow = false, shortcut?: 'starred' | 'recent'): ReactNode => {
+  const row = (work: Work, { archived: archivedRow = false, shortcut, place = ALONE }: { archived?: boolean; shortcut?: 'starred' | 'recent'; place?: RowPlace } = {}): ReactNode => {
     const { item } = work, { summary } = item, projectId = item.workspace.projectId, choosing = shortcut ? null : targetOf(item, archivedRow), { parent, position, waits, blocks } = placeOf(item);
-    const released = summary?.holder.kind === 'released' && !summary.closedAt, editable = !archivedRow && item.known && !shortcut, rename = shortcut ? undefined : startRename(item);
-    const kin = shortcut || mode || focus === null || selected?.workspaceId === item.id && hovered === null ? 'none' : relation(focus, item.id);
+    const released = summary?.holder.kind === 'released' && !summary.closedAt, editable = !archivedRow && item.known && !shortcut, section = shortcut ?? 'row', rename = startRename(item, section), runKey = `${projectId}/${item.id}`;
+    const near = shortcut || mode || focus?.projectId !== projectId ? 'none' : relation(focus.light, item.id), kin = near === 'focus' || near === 'unrelated' && !focus?.fades ? 'none' : near;
     const title = choosing?.role === 'refused' ? choosing.why : [item.name, `${item.branch} · ${summary ? summaryLabel(summary) : 'Status unknown'}${released ? ' · released' : ''}`,
       parent ? `on ${parent}${position?.short ? ` · ${position.short}` : ''}` : position ? `${position.short}: ${position.text}. To move it: ${position.command}` : null].filter(Boolean).join(' · ');
-    return <WorkspaceRow key={`${shortcut ?? ''}${item.id}`} work={work} now={now} project={scoped.length > 1 || archivedRow && !scoped.some(({ id }) => id === projectId) ? work.project : null} kin={kin === 'unrelated' || kin === 'focus' ? 'none' : kin} selected={selected?.workspaceId === item.id} title={title} target={choosing} shortcutSection={shortcut}
+    return <WorkspaceRow key={`${shortcut ?? ''}${item.id}`} work={work} now={now} project={scoped.length > 1 || archivedRow && !scoped.some(({ id }) => id === projectId) ? work.project : null} inset={shortcut ? INSET.shortcut : place.stacked ? INSET.stacked : INSET.first} dimmed={place.dimmed} kin={kin} selected={selected?.workspaceId === item.id} title={title} target={choosing} shortcutSection={shortcut}
+      fold={place.fold && !mode ? <StackFold name={item.name} open={place.fold.open} onToggle={() => foldStack(runKey, !place.fold?.open, 'list')} /> : null}
       onHover={(id) => { if (shortcut) return; setHovered(id); if (mode) setPickHover(id && choosing?.role === 'choice' ? id : null); }}
       onClick={() => { if (!mode) onSelectWorkspace(item.workspace); else if (!shortcut) picker.pick(item.id); }}
-      meta={archivedRow ? null : <>{parent ? <StackCaption parent={parent} position={position} /> : null}<PrChips pulls={work.pulls} /><StackMarker position={position} ahead={item.aheadOfParent} /><LabelText waits={waits} blocks={blocks} /></>}
-      override={choosingLine(item, choosing)}
-      renaming={!shortcut && renaming === item.id && onRename ? { onDone: (name) => { setRenaming(null); if (name !== null && name !== item.name) void onRename(item.id, name); } } : undefined} onStartRename={rename}
+      meta={archivedRow ? null : <>{parent ? <StackCaption parent={parent} position={position} /> : null}<PrChips pulls={work.pulls} /><StackMarker position={position} ahead={item.aheadOfParent} /><LabelText waits={waits} blocks={blocks} />{shortcut || place.elsewhere ? <PhaseTag phase={item.phase} /> : null}</>}
+      override={dragging !== null && (archivedRow || work.state === 'quiet') ? null : choosingLine(item, choosing)}
+      renaming={renaming?.id === item.id && (renaming.section === section || renaming.section === 'card' && !shortcut) && onRename ? { onDone: (name) => { setRenaming(null); if (name !== null && name !== item.name) void onRename(item.id, name); } } : undefined} onStartRename={rename}
       volume={archivedRow || shortcut ? null : <StripVolume projectId={projectId} strip={item.id} name={item.name} phase={item.phase} className="absolute bottom-[6px] right-2 z-10 flex" />}
-      drag={edit && editable ? { draggable: !mode && renaming !== item.id, start: () => { setDragging(item.id); picker.start(item, 'stack'); }, drop: () => { if (dragging) picker.pick(item.id); setDragging(null); }, end: () => { setDragging(null); if (dragging) leave(); } } : undefined}
-      flags={<>{item.starred && shortcut !== 'starred' ? <Star01 width={11} height={11} strokeWidth={2} className="shrink-0 fill-amber-400 text-amber-500" aria-label="Starred" /> : null}{item.workspace.definition?.remote?.behind ? <BehindOriginGlyph branch={item.branch} /> : null}{launchedFrom(deployment, item.id) ? <LaunchedGlyph /> : null}{released ? <span className="shrink-0 text-muted-foreground/70">released</span> : null}</>}
-      actions={shortcut ? <SidebarMenuAction aria-label={item.starred ? `Remove star from ${item.name}` : `Star ${item.name}`} title={item.starred ? 'Remove star' : 'Star workspace'} onClick={() => toggleStar(item.id)}><Star01 width={13} height={13} strokeWidth={1.75} className={item.starred ? 'fill-amber-400 text-amber-500' : ''} /></SidebarMenuAction> : menuOf(item, archivedRow)} />;
+      drag={edit && editable ? { draggable: !mode && renaming?.id !== item.id, start: () => { setDragging(item.id); picker.start(item, 'stack'); }, drop: () => { if (dragging) picker.pick(item.id); setDragging(null); }, end: () => { setDragging(null); if (dragging) leave(); } } : undefined}
+      flags={<>{place.fold ? <HeadTag /> : null}{item.starred && shortcut !== 'starred' ? <Star01 width={11} height={11} strokeWidth={2} className="shrink-0 fill-amber-400 text-amber-500" aria-label="Starred" /> : null}{item.workspace.definition?.remote?.behind ? <BehindOriginGlyph branch={item.branch} /> : null}{launchedFrom(deployment, item.id) ? <LaunchedGlyph /> : null}{released ? <span className="shrink-0 text-muted-foreground/70">released</span> : null}</>}
+      actions={menuOf(item, section, archivedRow)} />;
   };
-  // What the row under the pointer, else the open workspace, sits on and holds up.
-  const focusItem = everyById.get(hovered ?? selected?.workspaceId ?? '');
-  const focus = mode || !focusItem ? null : lit(itemsOf(focusItem), focusItem.id);
+  // The row under the pointer lights what it sits on and holds up and fades its project's other rows; the open workspace
+  // only tints them, so working inside a stack fades nothing. One with nothing around it lights nothing.
+  const lightOf = (id: string | null | undefined, fades: boolean): { projectId: string; light: Lit; fades: boolean } | null => {
+    const item = everyById.get(id ?? ''), light = item && !mode ? lit(itemsOf(item), item.id) : null;
+    return item && light && light.upstream.size + light.downstream.size > 0 ? { projectId: item.workspace.projectId, light, fades } : null;
+  };
+  const focus = lightOf(hovered, true) ?? lightOf(selected?.workspaceId, false);
 
   const projectMenu = (project: SidebarProject, archivedProject = false): ReactNode => <SpaceMenu space={project.base ?? project} projectId={project.id} kind="project" summary={project.baseSummary ?? project.base} deployment={deployment} onReleaseMachines={onReleaseMachines} releasePendingSpaceId={releasePendingSpaceId} onArchive={archive} onRestore={onRestore}
     onInspect={onSelectProject ? () => onSelectProject(project.id) : undefined} onNewWorkspace={onNewWorkspace && !archivedProject ? () => onNewWorkspace(project.id) : undefined} onOpenProjectSettings={onOpenProjectSettings ? () => onOpenProjectSettings(project.id) : undefined} onOpenAutomations={onOpenProjectAutomations ? () => onOpenProjectAutomations(project.id) : undefined} />;
   const agentRow = (project: SidebarProject, archivedProject = false): ReactNode => <ProjectAgentRow key={project.id} project={project} archived={archivedProject} selected={selected?.workspaceId === null && selected.projectId === project.id && !mode} onOpen={() => { if (!mode) onSelectProject?.(project.id); }} actions={projectMenu(project, archivedProject)} />;
   // Each project shown has its agent on top, with its pinned workspaces; under a filter, those of them it shows.
   const agentWork = new Map(active.flatMap((project) => workOf([{ name: project.name, items: [{ ...rowItem({ id: project.id, projectId: project.id, name: 'Project agent', branch: project.base?.branch ?? '', closedAt: null, ...((project.baseSummary ?? project.base) ? { summary: project.baseSummary ?? project.base } : {}) }, undefined, viewer, starredIds), pinned: true }], pullRequests: {} }], waits, viewer?.nameOf ?? null, now).map((work): [string, Work] => [project.id, work])));
+  const shownRuns = runsOf(works, filter);
   const standing = scoped.flatMap((project): Standing[] => {
-    const agent = agentWork.get(project.id) ?? null, pinned = works.filter((work) => work.item.pinned && work.item.workspace.projectId === project.id && shows(work, filter)).sort(byWork), here = agent && shows(agent, filter) ? agent : null;
+    const agent = agentWork.get(project.id) ?? null, pinned = shownRuns.filter(({ head: { item } }) => item.pinned && item.workspace.projectId === project.id), here = agent && shows(agent, filter) ? agent : null;
     return here || pinned.length ? [{ id: project.id, name: project.name, agent: here, pinned, marked: Boolean(project.operations?.length || project.error) }] : [];
   });
   const archivedOf = (project: SidebarProject): Work[] => workOf([{ name: project.name, items: project.workspaces.filter((workspace) => !!workspace.closedAt || !!ARCHIVED_PROJECT[project.lifecycle ?? '']).map((workspace) => rowItem(workspace, undefined, viewer, starredIds)), pullRequests: {} }], waits, null, now);
   const archivedWorks = scoped.flatMap(archivedOf), archivedOpenRows = archivedShown || archivedWorks.some(({ item }) => item.id === selected?.workspaceId);
   const fold = (label: string, count: number, open: boolean, onToggle: () => void): ReactNode => <button type="button" aria-expanded={open} onClick={onToggle} className="flex w-full items-center gap-2 rounded-[10px] px-2 py-1.5 text-left text-[12.5px] text-muted-foreground hover:bg-hover hover:text-foreground"><ArchiveGlyph size={14} strokeWidth={1.5} /><span>{label}</span><span className="tabular-nums">{count}</span></button>;
-  const shortcuts = starredItems.length || recentItems.length ? <div data-sidebar-sticky-shortcuts className="flex shrink-0 flex-col gap-1 border-b border-border pb-2">
-    {starredItems.length ? <section aria-label="Starred"><h3 className="px-2 pb-0.5 pt-1 text-[12px] font-semibold text-muted-foreground">Starred</h3><ul>{starredItems.flatMap((item) => { const work = workById.get(item.id); return work ? [row(work, false, 'starred')] : []; })}</ul></section> : null}
+  // A short window has no room to hold these above the phases: they scroll away with the list.
+  const shortcuts = starredItems.length || recentItems.length ? <div data-sidebar-sticky-shortcuts className="sticky top-0 z-20 flex max-h-[38vh] shrink-0 flex-col gap-1 overflow-y-auto border-b border-border bg-background pb-1.5 shadow-[0_6px_14px_-6px_rgba(0,0,0,0.45)] [@media(max-height:600px)]:static [@media(max-height:600px)]:max-h-none">
+    {starredItems.length ? <section aria-label="Starred"><h3 className="px-2 pb-0.5 pt-1 text-[12px] font-semibold text-muted-foreground">Starred</h3><ul>{starredItems.flatMap((item) => { const work = workById.get(item.id); return work ? [row(work, { shortcut: 'starred' })] : []; })}</ul></section> : null}
     {recentItems.length ? <section aria-label="Recent"><div className="flex items-center justify-between px-2 pb-0.5 pt-1"><h3 className="text-[12px] font-semibold text-muted-foreground">Recent</h3>
       <select aria-label="Recent sessions limit" value={recentState.limit} onChange={(event) => { const next = RECENT_LIMIT_OPTIONS.find((count) => count === Number(event.target.value)); if (next) setRecentLimit(next); }} className="h-5 rounded bg-transparent px-1 text-[11px] text-muted-foreground hover:bg-hover hover:text-foreground focus:outline-none">
         {RECENT_LIMIT_OPTIONS.map((count) => <option key={count} value={count}>Last {count}</option>)}
-      </select></div><ul>{recentItems.flatMap(({ item }) => { const work = workById.get(item.id); return work ? [row(work, false, 'recent')] : []; })}</ul></section> : null}
+      </select></div><ul>{recentItems.flatMap(({ item }) => { const work = workById.get(item.id); return work ? [row(work, { shortcut: 'recent' })] : []; })}</ul></section> : null}
   </div> : null;
   const openWork = ({ item }: Work): void => { if (item.id === item.workspace.projectId) onSelectProject?.(item.id); else onSelectWorkspace(item.workspace); };
-  // While a menu's choice is made, the list is that project's rows, all of them. A dragged row keeps the list as it is.
-  const choosing = mode !== null && dragging === null, renamingRow = renaming !== null;
-  const page = <WorkBoard key={board ? 'board' : 'list'} works={choosing ? everyWork.filter(({ item }) => item.workspace.projectId === mode.projectId) : works} filter={choosing ? 'all' : filter} whole={choosing} projects={scoped.length > 1}
-    stage={choosing || renamingRow ? 'rows' : isMobile ? board ? 'cards' : 'rows' : undefined} firstWidth={board ? typeof window === 'undefined' ? 1280 : window.innerWidth : 300} selectedId={board ? null : selected?.workspaceId ?? null}
-    folded={choosing ? NOTHING : folded} onFold={toggleGroup} onOpen={openWork} onAct={(work) => { if (work.line && inboxed) openInboxLine(work.line.key); else openWork(work); }}
-    onMove={boardMove} refusal={({ item }, to) => to === 'pinned' ? pin ? null : 'Workspaces can’t be pinned here' : phaseWhy(item, to)} stackOf={stackLine} kinOf={kinOf} menu={({ item }) => { const project = active.find(({ id }) => id === item.id); return project ? projectMenu(project) : menuOf(item); }} volume={({ item }) => <StripVolume projectId={item.workspace.projectId} strip={item.id === item.workspace.projectId ? CHATTER_PROJECT_STRIP : item.id} name={item.name} phase={item.phase} />} row={(work) => row(work)}
-    before={board || choosing ? null : shortcuts} standing={choosing ? works.some(({ item }) => item.pinned && item.workspace.projectId === mode.projectId) ? standing.filter(({ id }) => id === mode.projectId).map((project) => ({ ...project, agent: null, pinned: works.filter(({ item }) => item.pinned && item.workspace.projectId === mode.projectId) })) : [] : standing}
+  // While a menu's choice is made, the list is that project's rows, all of them, no stack folded. A dragged row keeps the
+  // list as it is, line for line: the browser ends a drag whose row moves away under the pointer.
+  const choosing = mode !== null && dragging === null, renamingCard = renaming?.section === 'card';
+  const spot = mode?.kind === 'stack' && source && pickHover ? landing(everyWork.filter(({ item }) => item.workspace.projectId === mode.projectId), source.id, pickHover) : null;
+  const page = <WorkBoard key={board ? 'board' : 'list'} works={choosing ? everyWork.filter(({ item }) => item.workspace.projectId === mode.projectId) : works} filter={choosing ? 'all' : filter} whole={choosing || renamingCard} projects={scoped.length > 1}
+    stage={choosing || renamingCard ? 'rows' : isMobile ? board ? 'cards' : 'rows' : undefined} firstWidth={board ? typeof window === 'undefined' ? 1280 : window.innerWidth : 300} selectedId={board ? null : selected?.workspaceId ?? null}
+    folded={choosing || renamingCard ? NOTHING : folded} onFold={toggleGroup} onOpen={openWork} onAct={(work) => { if (work.line && inboxed) openInboxLine(work.line.key); else openWork(work); }}
+    onMove={boardMove} refusal={({ item }, to) => to === 'pinned' ? pin ? null : 'Workspaces can’t be pinned here' : phaseWhy(item, to)} stackOf={stackLine} kinOf={kinOf} menu={({ item }) => { const project = active.find(({ id }) => id === item.id); return project ? projectMenu(project) : menuOf(item, 'card'); }} volume={({ item }) => <StripVolume projectId={item.workspace.projectId} strip={item.id === item.workspace.projectId ? CHATTER_PROJECT_STRIP : item.id} name={item.name} phase={item.phase} />} row={(work, place) => row(work, { place })}
+    stacks={choosing ? { collapsed: NOTHING, open: stacks.open } : stacks} onStack={foldStack} onPile={(work) => { keepFolded.current = work.item.id; openWork(work); }}
+    landing={spot && source ? { after: spot.after, ghost: <Ghost key="landing" source={source} parent={modeItems.find(({ id }) => id === pickHover)} carried={stackBelow(modeItems, source.id).length} stacked={spot.stacked} /> } : null}
+    before={board || choosing ? null : shortcuts} standing={choosing ? works.some(({ item }) => item.pinned && item.workspace.projectId === mode.projectId) ? standing.filter(({ id }) => id === mode.projectId).map((project) => ({ ...project, agent: null, pinned: everyRun.filter(({ head: { item } }) => item.pinned && item.workspace.projectId === mode.projectId) })) : [] : standing}
     agentRow={({ id, agent }) => { const project = active.find((candidate) => candidate.id === id); return agent && project ? agentRow(project) : null; }}
     after={board || choosing ? null : <div className="mt-3 flex flex-col">
       {archivedWorks.length ? fold('Archived', archivedWorks.length, archivedOpenRows, () => setArchivedShown((value) => !value)) : null}
-      {archivedOpenRows ? <ul>{archivedWorks.map((work) => row(work, true))}</ul> : null}
+      {archivedOpenRows ? <ul>{archivedWorks.map((work) => row(work, { archived: true }))}</ul> : null}
       {archivedProjects.length && !pickedIds.length ? fold('Archived projects', archivedProjects.length, archivedOpen, () => setShowArchivedProjects((value) => !value)) : null}
       {archivedOpen && !pickedIds.length ? <ul>{archivedProjects.map((project) => { const open = openArchivedProjects.has(project.id) || selected?.projectId === project.id; return <Fragment key={project.id}>
         <ProjectAgentRow project={project} archived selected={false} open={open} onToggle={() => collapseArchivedProject(project.id, open)} actions={projectMenu(project, true)} />
-        {open ? <>{agentRow(project, true)}{archivedOf(project).map((work) => row(work, true))}</> : null}
+        {open ? <>{agentRow(project, true)}{archivedOf(project).map((work) => row(work, { archived: true }))}</> : null}
       </Fragment>; })}</ul> : null}
     </div>} />;
   const filters = <FilterBar page={board} projects={active} works={works} everyWork={everyWork} filter={filter} onFilter={chooseFilter} picked={pickedIds} onPick={pick} resting={choosing}

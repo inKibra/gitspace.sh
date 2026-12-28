@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { answerAsk } from '../inbox/useWaits.js';
 import { useHeldActions } from '../inbox/held.js';
 import { HandleChips, useHandle } from '../handle.js';
+import { PHASE_LABEL } from '../GitSpaceShell.js';
 import { LabelText, PrChips, StackMarker } from '../sidebar/parts.js';
 import type { StackPosition } from '../sidebar/StackChain.js';
 import { pullSays, sinceText, type Work, type WorkChip } from './work.js';
@@ -45,9 +46,10 @@ function CardActs({ work, onAct }: { work: Work; onAct(): void }) {
 /**
  * A workspace's card: what it is doing and since when; what it asks, largest, with the answers, over what it is about;
  * or what it is about, over what goes on. Then its steps and requirements, its pull request, its stack in one line, and
- * small, its name, its project (`project` null: one is picked) and who holds it.
+ * small, its name, its project (`project` null: one is picked) and who holds it. `elsewhere`: it stands with its stack, in another
+ * phase than its own, and says its own.
  */
-export function WorkCard({ work, now, project, stack, menu, volume, lifted, kin, onAct }: { work: Work; now: number; project: string | null; stack: StackLine | null; menu: ReactNode; volume: ReactNode; lifted: boolean; kin: boolean; onAct(): void }) {
+export function WorkCard({ work, now, project, stack, menu, volume, lifted, kin, elsewhere, onAct }: { work: Work; now: number; project: string | null; stack: StackLine | null; menu: ReactNode; volume: ReactNode; lifted: boolean; kin: boolean; elsewhere: boolean; onAct(): void }) {
   const { item, state } = work, goal = item.summary?.goal ?? null, handled = useHandle() !== null, needs = state === 'needs', step = goal?.step ?? null, todo = item.summary?.work?.todo ?? null, picture = item.summary?.picture ?? null;
   const says = work.pulls[0] ? pullSays(work.pulls[0], item.summary?.pulls ?? []) : [];
   return <div className={`flex min-w-0 flex-col rounded-[14px] border px-3.5 pb-2.5 pt-3 transition-[border-color,opacity] duration-150 ${needs ? 'border-foreground/20 bg-card shadow-[0_8px_20px_-14px_rgba(0,0,0,0.35)]' : state === 'running' ? 'border-border bg-card' : 'border-border'} ${kin ? 'border-dashed border-foreground/45' : 'hover:border-foreground/35'} ${lifted ? 'opacity-30' : ''}`}>
@@ -68,7 +70,7 @@ export function WorkCard({ work, now, project, stack, menu, volume, lifted, kin,
     </div> : null}
     {step ? <p className="mt-2 text-[12.5px] leading-[1.4] text-muted-foreground"><span className="font-semibold text-foreground">Step {step.index} of {step.count}</span> {step.title}</p> : null}
     <div className="mt-2 flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] text-muted-foreground empty:hidden">
-      <PrChips pulls={work.pulls} />{says.map(({ text, bad }) => <span key={text} className={bad ? 'font-medium text-destructive' : ''}>{text}</span>)}
+      {elsewhere ? <span className="font-medium text-foreground">{item.phase ? `In ${PHASE_LABEL[item.phase]}` : 'Phase unknown'}</span> : null}<PrChips pulls={work.pulls} />{says.map(({ text, bad }) => <span key={text} className={bad ? 'font-medium text-destructive' : ''}>{text}</span>)}
       {goal?.total ? <span className="inline-flex shrink-0 items-center gap-1 tabular-nums" title="Requirements accepted"><CheckDone01 width={11} height={11} strokeWidth={1.75} />{goal.met} of {goal.total}{goal.ready ? `, ${goal.ready} ready` : ''}</span> : null}
       {stack ? <><StackMarker position={stack.position} ahead={stack.ahead} /><LabelText waits={stack.waits} blocks={stack.blocks} /></> : null}
     </div>
@@ -91,12 +93,12 @@ export function AgentChip({ project }: { project: string | null }) {
 /** The project's agent, or a pinned workspace, over the phases: what it is called and what goes on, in two lines; what it
  * asks, with the answers, when it needs the person. */
 export function StandingCard({ work, now, agent, project, menu, volume, lifted, onAct }: { work: Work; now: number; agent: boolean; project: string | null; menu: ReactNode; volume: ReactNode; lifted: boolean; onAct(): void }) {
-  const { state } = work, needs = state === 'needs', at = state === 'standing' ? null : work.since;
+  const { state } = work, needs = state === 'needs', at = state === 'standing' || needs ? null : work.since;
   return <div className={`flex min-w-0 flex-col rounded-[12px] border bg-card px-3 pb-2 pt-2 transition-[border-color,opacity] duration-150 hover:border-foreground/35 ${needs ? 'border-foreground/20' : 'border-border'} ${lifted ? 'opacity-30' : ''}`}>
     <div className="flex h-6 min-w-0 items-center gap-1.5">
       {agent ? <Cube01 width={13} height={13} strokeWidth={1.75} aria-hidden className="shrink-0 text-muted-foreground" /> : <Pin01 width={12} height={12} strokeWidth={1.75} aria-hidden className="shrink-0 text-muted-foreground" />}
       <h3 className="min-w-0 truncate text-[13.5px] font-semibold tracking-[-0.01em] text-foreground">{agent ? 'Project agent' : work.title}</h3>
-      {project === null ? null : <span className="max-w-[45%] shrink truncate text-[12px] text-muted-foreground">{project}</span>}
+      {project === null || needs ? null : <span className="max-w-[45%] shrink truncate text-[12px] text-muted-foreground">{project}</span>}
       <span className="ml-auto flex shrink-0 items-center gap-1.5">{state === 'standing' ? null : <StateChip chip={work.chip} small />}{at ? <span className="text-[11.5px] tabular-nums text-muted-foreground">{sinceText(at, now)}</span> : null}{volume}
         <span className="relative -mr-1.5 flex size-6 items-center justify-center opacity-0 group-focus-within/work:opacity-100 group-hover/work:opacity-100 [@media(hover:none)]:opacity-100">{menu}</span></span>
     </div>

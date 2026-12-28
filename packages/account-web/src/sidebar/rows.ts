@@ -63,6 +63,29 @@ export function storeFoldedPhases(phases: ReadonlySet<string>): void {
   try { window.localStorage.setItem(FOLDED_KEY, JSON.stringify({ state: [], phase: [...phases] })); } catch { /* private mode */ }
 }
 
+const COLLAPSED_STACKS_KEY = 'gitspace.sidebar.collapsedStacks';
+/** On the Board a stack is a pile until it is unfolded. */
+const OPEN_STACKS_KEY = 'gitspace.board.openStacks';
+
+/** The stacks this browser collapsed in the list, and unfolded on the Board, as `<projectId>/<headId>`; missing, malformed
+ * or unreadable storage names none. */
+export function readStacks(): { collapsed: ReadonlySet<string>; open: ReadonlySet<string> } {
+  const read = (key: string): ReadonlySet<string> => {
+    if (typeof window === 'undefined') return new Set();
+    let parsed: unknown = null;
+    try { parsed = JSON.parse(window.localStorage.getItem(key) ?? 'null'); } catch { /* private mode or malformed */ }
+    return new Set(Array.isArray(parsed) ? parsed.filter((entry: unknown): entry is string => typeof entry === 'string') : []);
+  };
+  return { collapsed: read(COLLAPSED_STACKS_KEY), open: read(OPEN_STACKS_KEY) };
+}
+
+export function storeStacks({ collapsed, open }: ReturnType<typeof readStacks>): void {
+  try {
+    window.localStorage.setItem(COLLAPSED_STACKS_KEY, JSON.stringify([...collapsed]));
+    window.localStorage.setItem(OPEN_STACKS_KEY, JSON.stringify([...open]));
+  } catch { /* private mode */ }
+}
+
 /** Every workspace of a project as a stack change reads it, archived ones included (closed), so the list computes the
  * same moves as the server. */
 export function restackItems(project: Pick<SidebarProject, 'workspaces' | 'graph'>): RestackItem[] {
