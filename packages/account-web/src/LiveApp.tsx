@@ -1688,7 +1688,7 @@ function AccountUsage() {
   return <UsagePage profiles={usage} error={inference?.error ?? null} credits={credits} workspaces={snapshot?.workspaces ?? []} projects={snapshot?.projects ?? []} now={Date.now()} nameOf={(principalId) => handle?.nameOf(principalId) ?? 'Someone'}
     onOpenInference={(profileId) => {
       const url = settingsUrl('inference');
-      if (profileId) { url.searchParams.set(SETTINGS_ITEM_PARAM, profileId); url.searchParams.set(SETTINGS_PART_PARAM, 'connections'); }
+      if (profileId) { url.searchParams.set(SETTINGS_ITEM_PARAM, profileId); url.searchParams.set(SETTINGS_PART_PARAM, 'models'); }
       navigateProductUrl(url);
     }}
     onOpenProject={(projectId) => selectInspection(projectId, null)} />;

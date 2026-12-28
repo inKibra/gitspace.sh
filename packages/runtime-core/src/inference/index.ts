@@ -76,8 +76,9 @@ const SpendingSchema = z.object({ usage: z.object({ input: z.number(), output: z
 /** A profile's models as one request uses them, with web search by a model's built-in search tool on the profile's
  * accounts (chosen, refreshed and rotated as for its requests), which throws naming the provider's refusal. `ready`
  * says which of them an account serves now, so a role goes on to what it falls back to while its first model is out.
- * `among(at)`: the same models, where a request for the model of `at` uses the accounts of each provider there. */
-export type ProfileModels = Models & { webSearch(model: Model<Api>, search: WebSearchRequest, signal?: AbortSignal): Promise<WebSearchAnswer>; ready(): Promise<ReadyModel>; among(at: readonly AnyModel[]): ProfileModels };
+ * `among(at)`: the same models, where a request for the model of `at` uses the accounts of each provider there.
+ * `ownWindow`: what a model reads at its provider, before the roles' context limits lower it. */
+export type ProfileModels = Models & { webSearch(model: Model<Api>, search: WebSearchRequest, signal?: AbortSignal): Promise<WebSearchAnswer>; ready(): Promise<ReadyModel>; among(at: readonly AnyModel[]): ProfileModels; ownWindow(model: Model<Api>): number };
 /** A profile's catalog (served with `pins`, never in fast mode) and the views its requests share it through. */
 export type VaultModels = ProfileModels & {
   /** A view of this catalog for one request: its own credential pins, serving mode, Claude Code session and pinned
@@ -145,7 +146,7 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
   };
   // Every chat model carries the window its roles' context limits allow, published and pinned models too: roles are
   // resolved again over the catalog each refresh publishes.
-  const limits = (list: readonly Provider[]) => contextWindowLimits(settings, catalog(list));
+  const limits = (list: readonly Provider[], admitted: readonly AnyModel[] = []) => contextWindowLimits(settings, catalog(list), admitted);
   let limit = limits(listed);
   const limited = (model: Model<Api>) => limit(model);
   const providers = listed.map(provider => limitContextWindows(provider, limited));
@@ -174,7 +175,7 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
     // Roles resolve as they do over the catalog unless a pinned model has left it, when a limited role may resolve to it.
     const listedModel = (model: AnyModel) => { const provider = listed.find(candidate => candidate.id === model.provider); return !provider || rows(provider).some(row => rowKey(row) === rowKey(model)); };
     if (pinnedModels.every(listedModel)) return pinned.map((provider, index) => provider === listed[index] ? providers[index]! : limitContextWindows(provider, limited));
-    const ownLimit = limits(pinned);
+    const ownLimit = limits(pinned, pinnedModels);
     return pinned.map(provider => limitContextWindows(provider, ownLimit));
   }
   /** The catalog as one request uses it: `list`'s models, dispatched with `pins` and Claude Code's request shape; with
@@ -541,6 +542,7 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
         return model => accounts.some(account => account.provider === model.provider && !account.signIn && accountOut(account, model.id, now) === null);
       },
       among: facadeAt,
+      ownWindow: model => listed.find(provider => provider.id === model.provider)?.getModels().find(row => row.id === model.id)?.contextWindow ?? model.contextWindow,
       getAllAvailable: available,
       getAuth: async (provider, overrides) => { rejectOverrides(overrides); const id = typeof provider === 'string' ? provider : provider.provider; if (typeof provider !== 'string') canonical(provider); const candidate = (await orderedAccounts({ ...options, provider: id }))[0]!; const models = await bound(id, { credentialId: candidate.id }); return typeof provider === 'string' ? models.getAuth(companyProvider(provider)) : models.getAuth(companyModel(provider)); },
       login: async () => { throw new Error('Login requires the signed profile management endpoint'); },

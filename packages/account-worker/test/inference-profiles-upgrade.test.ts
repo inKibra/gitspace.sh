@@ -185,7 +185,7 @@ describe('roles and people’s own models', () => {
   it('renames and deletes a role with everything that names it, and counts a choice only where it may', async () => {
     await runInDurableObject(vault(), async (instance, state) => {
       state.storage.sql.exec("INSERT INTO inference_assignments(project_id, profile_id, revision, follows_default) VALUES ('oven-ops', 'default', 0, 1)");
-      const settings = { enabledModels: ['anthropic/*'], modelRoles: { default: ['anthropic/claude-opus-5-5', 'pi/writer:low'], writer: 'anthropic/claude-sonnet-5' }, contextLimits: { writer: 64_000 } };
+      const settings = { enabledModels: ['anthropic/*'], modelRoles: { default: ['anthropic/claude-opus-5-5', 'pi/writer:low'], writer: 'anthropic/claude-sonnet-5' }, contextLimits: { writer: 800_000 }, providers: { contextPercents: [{ role: 'writer', percent: 80, tokens: 800_000 }] } };
       const saved = await instance.saveProfile({ profileId: 'default', expectedRevision: (await instance.teamInference()).profiles[0]!.revision, name: 'Default', form: { settings, roleNotes: { writer: 'When writing.' }, ownModels: true } });
       if (saved.status !== 'ok') throw new Error('not saved');
       instance.setPersonModel('maya', { projectId: null, role: 'writer', model: 'anthropic/claude-haiku-4-5' });
@@ -193,7 +193,7 @@ describe('roles and people’s own models', () => {
       const renamed = await instance.changeProfileRole({ profileId: 'default', expectedRevision: saved.value.profiles[0]!.revision, role: 'writer', to: 'menu-writer' });
       if (renamed.status !== 'ok') throw new Error('not renamed');
       expect(renamed.value.projects).toEqual(['oven-ops']);
-      expect(renamed.value.team.profiles[0]).toMatchObject({ roleNotes: { 'menu-writer': 'When writing.' }, settings: { modelRoles: { default: ['anthropic/claude-opus-5-5', 'pi/menu-writer:low'], 'menu-writer': 'anthropic/claude-sonnet-5' }, contextLimits: { 'menu-writer': 64_000 } } });
+      expect(renamed.value.team.profiles[0]).toMatchObject({ roleNotes: { 'menu-writer': 'When writing.' }, settings: { modelRoles: { default: ['anthropic/claude-opus-5-5', 'pi/menu-writer:low'], 'menu-writer': 'anthropic/claude-sonnet-5' }, contextLimits: { 'menu-writer': 800_000 }, providers: { contextPercents: [{ role: 'menu-writer', percent: 80, tokens: 800_000 }] } } });
       expect((await instance.resolveCloudInference('oven-ops', undefined, 'maya')).choices).toEqual({ 'menu-writer': 'anthropic/claude-haiku-4-5', default: 'anthropic/claude-haiku-4-5' });
       expect((await instance.resolveCloudInference('oven-ops', undefined, 'theo')).choices).toEqual({});
       instance.setPersonModel('maya', { projectId: 'oven-ops', role: 'menu-writer', model: 'project' });

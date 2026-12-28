@@ -193,7 +193,7 @@ function toastButton(toast: HTMLElement | undefined, label: string): HTMLButtonE
   return found;
 }
 
-it('reports a disconnected provider as a toast whose Connect opens Inference → Connections', async () => {
+it('reports a disconnected provider as a toast whose Connect opens Inference → Providers and models', async () => {
   const rejects = async (): Promise<never> => { throw new Error('not called'); };
   const sessionControls: NonNullable<GitSpaceShellProps['sessionControls']> = {
     value: { sessionId: 'session-a', role: null, roleLabel: null, roles: [], provider: 'anthropic', models: [{ provider: 'anthropic', id: 'claude', name: 'Claude', contextWindow: null, unavailable: null }], model: 'claude', thinking: null, fastMode: false, planMode: false, context: null, cost: 0, todos: [], queue: { steering: [], followUp: [] }, pendingAsk: null, goal: null, history: [], historyAnchorId: null },
@@ -204,7 +204,7 @@ it('reports a disconnected provider as a toast whose Connect opens Inference →
   expect(toast?.getAttribute('data-tone')).toBe('warning');
   await act(() => toastButton(toast, 'Connect').click());
   const opened = new URL(window.location.href);
-  expect([opened.pathname, opened.searchParams.get('page'), opened.searchParams.get('part')]).toEqual(['/settings', 'inference', 'connections']);
+  expect([opened.pathname, opened.searchParams.get('page'), opened.searchParams.get('part')]).toEqual(['/settings', 'inference', 'models']);
   await act(() => root.render(<GitSpaceShell {...verticalSliceFixture} sessionControls={sessionControls} providers={[{ id: 'anthropic', name: 'Anthropic', hasAuth: true }]} />));
   expect(toasts().some((item) => item.textContent?.includes('isn’t connected'))).toBe(false);
 });

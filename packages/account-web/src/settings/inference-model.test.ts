@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { allowsModel, type ProfileForm } from '@gitspace/protocol/inference-profiles';
+import type { ProviderAccount } from '@gitspace/protocol';
 import { PROVIDERS, account, profile, providerViews, team } from './inference-fixture.js';
 import {
-  accountState, accountsIn, afterLosing, all, allowing, catalogOf, connectedBy, connectionFault, credentialName, held, limitChoices, listedProvider, listedProviders, lostTo, outWhy, ownPays, paysText, roleIdOf, roleOf, runsOn, stopsIn, ticked, tries, triesFor, undoing,
+  accountState, accountsIn, afterLosing, all, allowing, catalogOf, connectedBy, connectionFault, credentialName, held, limitChoices, limitPercent, listedProvider, listedProviders, lostTo, outWhy, ownPays, paysText, percentLimit, providerState, roleIdOf, roleOf, rolesAt, runsOn, someModels, stopsIn, ticked, tries, triesFor, undoing,
   withModels, withOwnFirst, withRoleBack, withRoleLimit, withRoleModel, withRoleNote, withRoleThinking, type RoleAutomation,
 } from '@gitspace/protocol/inference-model';
 
@@ -69,12 +70,12 @@ describe('a role', () => {
   const start = formOf(['*'], { default: 'openai/gpt-6', deep: ['claude-subscription/claude-opus-5-5:high', 'anthropic/claude-opus-5-5:high', 'openai/gpt-6:high'] }, settings);
 
   it('shows the first two of what it tries, and how many are behind them', () => {
-    expect(roleOf(read(start), 'deep')).toEqual({ model: 'claude-subscription/claude-opus-5-5', thinking: 'high', back: 'anthropic/claude-opus-5-5', backStandsIn: false, more: 1, limit: 100_000 });
+    expect(roleOf(read(start), 'deep')).toEqual({ model: 'claude-subscription/claude-opus-5-5', thinking: 'high', back: 'anthropic/claude-opus-5-5', backStandsIn: false, more: 1, limit: { percent: null, tokens: 100_000 } });
     expect(roleOf(read(start), 'taste').model).toBeNull();
   });
   it('keeps its fallbacks, thinking and limit when its model or note changes', () => {
     const next = all(withRoleModel('deep', 'openai/gpt-6-mini'), withRoleNote('deep', '  For long proofs. '))(start);
-    expect(roleOf(read(next), 'deep')).toEqual({ model: 'openai/gpt-6-mini', thinking: 'high', back: 'anthropic/claude-opus-5-5', backStandsIn: false, more: 1, limit: 100_000 });
+    expect(roleOf(read(next), 'deep')).toEqual({ model: 'openai/gpt-6-mini', thinking: 'high', back: 'anthropic/claude-opus-5-5', backStandsIn: false, more: 1, limit: { percent: null, tokens: 100_000 } });
     expect(next.roleNotes).toEqual({ deep: 'For long proofs.' });
   });
   it('keeps apart what it falls back to and what only stands in for a model that is not connected', () => {
@@ -105,10 +106,20 @@ describe('a role', () => {
   it('falls back to Main when it gets its first model', () => {
     expect(withRoleModel('taste', 'openai/gpt-6-mini')(start).settings.modelRoles).toMatchObject({ taste: ['openai/gpt-6-mini', 'pi/default'] });
   });
-  it('offers limits in tenths, never under 32,000 tokens, with the one it has', () => {
-    expect(limitChoices(200_000, null)).toEqual([null, 180_000, 160_000, 140_000, 120_000, 100_000, 80_000, 60_000, 40_000]);
-    expect(limitChoices(128_000, 50_000)).toContain(50_000);
+  it('offers limits in steps of ten percent, never under 32,000 tokens, with the one it has', () => {
+    expect(limitChoices(200_000, null)).toEqual([null, 90, 80, 70, 60, 50, 40, 30, 20]);
+    expect(limitChoices(128_000, 39)).toEqual([null, 90, 80, 70, 60, 50, 40, 39, 30]);
     expect(roleOf(read(withRoleLimit('deep', null)(start)), 'deep').limit).toBeNull();
+  });
+  it('keeps its percentage with another model, and reads one saved in tokens as the nearest', () => {
+    const set = withRoleLimit('deep', percentLimit(80, 1_000_000))(start), moved = withRoleModel('deep', 'claude-subscription/claude-haiku-5-5', 200_000)(set);
+    expect(roleOf(read(moved), 'deep').limit).toEqual({ percent: 80, tokens: 160_000 });
+    expect([400_000, 120_000, 1_000].map((tokens) => limitPercent({ percent: null, tokens }, 1_000_000))).toEqual([40, 12, 1]);
+    expect(limitPercent({ percent: null, tokens: 100_000 }, null)).toBeNull();
+  });
+  it('goes back to the limit it had, and leaves the others somebody set since', () => {
+    const set = withRoleLimit('deep', percentLimit(80, 200_000)), after = set(start), since = withRoleLimit('fast', percentLimit(50, 400_000))(after), undone = read(undoing(start, after)(since));
+    expect(undone.limits).toEqual({ deep: { percent: null, tokens: 100_000 }, fast: { percent: 50, tokens: 200_000 } });
   });
   it('is asked for by a name of lower-case letters, digits and dashes', () => {
     expect(roleIdOf('  Bakery Writer! ')).toBe('bakery-writer');
@@ -162,6 +173,18 @@ describe('connections', () => {
     expect([why('The key was refused.'), why('Sign-in refused'), why('The provider refused its sign-in')]).toEqual([null, null, null]);
     expect(why('The provider refused its sign-in (invalid_grant)')).toBe('The provider refused its sign-in (invalid_grant)');
     expect(why('Its weekly limit is used up.', '2026-01-03T00:00:00.000Z')).toBe('Its weekly limit is used up');
+  });
+  it('says in one line how many a provider has, what is wrong with them, and which roles use it', () => {
+    const now = Date.parse('2026-01-02T12:00:00Z'), until = '2026-01-02T17:00:00Z', profile = read(formOf(['*'], { default: 'claude-subscription/claude-opus-5-5', fast: ['pi/default', 'claude-subscription/claude-haiku-5-5'], deep: 'openai/gpt-6' }));
+    const says = (company: string, provider: string, ...own: ProviderAccount[]) => { const { kind, says: line } = providerState(profile, accountsIn(providerViews({ [company]: own })), provider, now); return [kind, ...line]; };
+    const refused = { outReason: 'Sign-in refused' }, limit = { outUntil: until, outReason: 'Its 5-hour usage limit reached' }, time = new Date(until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    expect(says('anthropic', 'claude-subscription', account('a', 'oauth', 'maya'), account('b', 'oauth', 'theo', refused), account('c', 'oauth', 'mina', refused))).toEqual(['wrong', '3 accounts', '2 need you to sign in again']);
+    expect(says('anthropic', 'claude-subscription', account('a', 'oauth', 'maya', limit))).toEqual(['wrong', '1 account', `at its limit until ${time}`]);
+    expect(says('anthropic', 'claude-subscription', account('a', 'oauth', 'maya'), account('b', 'oauth', 'theo', { ...limit, outReason: 'HTTP 529' }))).toEqual(['ok', '2 accounts', `1 out until ${time}`]);
+    expect(says('openai', 'openai', account('k', 'api_key', 'API key', { disabled: true }))).toEqual(['none', 'key switched off']);
+    expect(says('openai', 'openai')).toEqual(['none', 'not connected', 'people connect their own']);
+    expect([rolesAt(profile, 'claude-subscription'), rolesAt(profile, 'openai'), rolesAt(profile, 'google')]).toEqual([['default', 'fast'], ['deep'], []]);
+    expect([someModels(profile, 'claude-subscription'), someModels(profile, 'google')]).toEqual([['claude-opus-5-5', 'claude-haiku-5-5'], ['gemini-pro', 'gemini-flash']]);
   });
 });
 

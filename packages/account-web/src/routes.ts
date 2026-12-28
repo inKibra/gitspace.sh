@@ -108,7 +108,7 @@ const SETTINGS_PAGE_STATE = [SETTINGS_PART_PARAM, SETTINGS_ITEM_PARAM, SETTINGS_
 /** The paths these pages had before Settings held them. They open the page in Settings. */
 const LEGACY_PAGE_PATHS: Readonly<Record<string, SettingsPageId>> = { '/inference': 'inference', '/plugins': 'plugins', '/skills': 'skills', '/secrets': 'secrets' };
 /** The tabs a profile had on Inference before it was one page, each with the part it became. */
-const INFERENCE_TABS: Readonly<Record<string, string>> = { models: 'models', providers: 'connections', services: 'services' };
+const INFERENCE_TABS: Readonly<Record<string, string>> = { models: 'models', providers: 'models', services: 'services' };
 /** Names other pages had, in `?page=` and in `?section=`, which named Settings' tabs before its pages and still does in
  * GitHub's callbacks. The default machine, on Defaults before, is set on the machine. */
 const FORMER_PAGES: Readonly<Record<string, SettingsPageId>> = { connections: 'passkeys', hostnames: 'domains', defaults: 'my-machines' };

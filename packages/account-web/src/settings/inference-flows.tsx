@@ -8,10 +8,12 @@ import { changed, type Desk, type OpenProfile } from './inference-desk.js';
 import { TextArea } from './fields.js';
 import { AllowList, AutomationsNote, Choose, FindModel, Labelled, LostList, ModelSelect, StopsNote } from './inference-kit.js';
 import {
-  all, aliasOf, allowedModels, allowing, defaultProfile, held, isBuiltInRole, limitChoices, limitOf, listed, listedProvider, listedProviders, mainModel, paysText, places, plural, profileOfProject, roleIdOf, roleIds, roleNote, roleOf, roleSelector, runsOn, sameElsewhere, stopsIn,
+  all, aliasOf, allowedModels, allowing, defaultProfile, held, isBuiltInRole, listed, listedProvider, listedProviders, mainModel, paysText, percentLimit, places, plural, profileOfProject, roleIdOf, roleIds, roleNote, roleOf, roleSelector, runsOn, sameElsewhere, stopsIn,
   withRoleBack, withRoleLimit, withRoleModel, withRoleNote, withRoleThinking, type ProfileChange, type RoleAutomation, type Running, type Thinking,
 } from '@gitspace/protocol/inference-model';
-import { ConnectionRows, THINKING, backChoices, limitLabel, thinkingOf, usesOf, useTeamConnections, type InferenceFlow } from './inference-parts.js';
+import { useRefreshNeedsYou } from '../inbox/data.js';
+import { THINKING, backChoices, limitMenu, losing, thinkingOf, usesOf, useTeamConnections, type InferenceFlow } from './inference-parts.js';
+import { ConnectionRows, DraftProviders } from './inference-providers.js';
 import { SERVER_APIS, serverConfig, serverForm, serverOf, withServer, type ServerErrors, type ServerForm } from './inference-server.js';
 import { ActionDialog, ChipPicker, ChoiceCards, Facts, Field, FlowDialog, FlowError, Hint, refusalOf, Row, Rows } from './team-kit.js';
 
@@ -153,7 +155,32 @@ function UntickDialog({ desk, flow: { profileId, what, text, change, lost, gone 
   const used = desk.usedIn(profileId), name = desk.team.profiles.find(({ id }) => id === profileId)?.name ?? '';
   return <ActionDialog id="stop-allowing" title={`Stop allowing ${what}?`} label="Stop allowing it" act={() => closing(desk.save(profileId, text, change), onClose)} onClose={onClose}>
     {lost.length ? <>{used.length ? <Text>{name} is used in {places(used.map(desk.nameOf))}.</Text> : null}<LostList title="What this changes" lost={lost} /></> : <Hint>No role uses it now.</Hint>}
-    {gone ? <Text>The team’s connection to {gone} stays, and nothing uses it. You can disconnect it under Connections.</Text> : null}
+    {gone ? <Text>The team’s connection to {gone} stays, and nothing uses it. You can remove it from the profile with its connections.</Text> : null}
+  </ActionDialog>;
+}
+/** Takes a provider out of a profile: its models leave the list first, so that nothing starts on it any more, then its
+ * connections go. Deleting a connection can't be undone, so only one that had none comes with an Undo. */
+function DropProviderDialog({ desk, flow: { profileId, provider: id }, onClose }: DialogProps<'dropProvider'>) {
+  const used = desk.usedIn(profileId), { read } = useAutomations(used), refreshNeeds = useRefreshNeedsYou(), open = desk.open(profileId);
+  if (!open) return null;
+  const { stored, profile } = open, { name, connect } = profile.catalog.provider(id), change = allowing(profile.catalog.providers, id, []);
+  const accounts = open.read.accounts.filter((account) => account.provider === id), lost = losing(desk, open, change, read?.automations ?? []), text = `${name} is removed from ${stored.name}.`;
+  const act = async (): Promise<string | null> => {
+    if (!accounts.length) return closing(desk.save(profileId, text, change), onClose);
+    const refusal = await desk.act(async () => {
+      try {
+        if (listedProviders(profile).some(({ provider }) => provider.id === id)) await desk.inference.save(profileId, change);
+        const store = teamAccounts(profileId);
+        for (const account of accounts) await store.remove(account);
+      } finally { await Promise.all([desk.reads.refresh(profileId), desk.inference.refresh()]); void refreshNeeds(); }
+    }, text);
+    if (refusal === null) onClose();
+    return refusal;
+  };
+  return <ActionDialog id="drop-provider" title={`Remove ${name} from ${stored.name}?`} label="Remove" act={act} onClose={onClose}>
+    {lost.length ? <>{used.length ? <Text>{stored.name} is used in {places(used.map(desk.nameOf))}.</Text> : null}<LostList title="What this changes" lost={lost} /></> : <Hint>No role uses it now.</Hint>}
+    {accounts.length ? <Text>{connect.credits ? 'The team’s credits are turned off here. The balance stays.' : `${accounts.length === 1 ? 'Its connection is' : `Its ${accounts.length} connections are`} deleted here. Other profiles keep theirs.`}</Text> : null}
+    {used.length ? <AutomationsNote read={read} nameOf={desk.nameOf} /> : null}
   </ActionDialog>;
 }
 
@@ -193,7 +220,7 @@ function ServerDialog({ desk, flow: { profileId, provider: id }, own, onClose }:
     if (refusal !== null) return refusal;
     if (id === null && key.trim()) {
       try { await teamAccounts(profileId).setKey(slug, key.trim()); }
-      catch (cause) { desk.failed(`${name} is allowed, but its key wasn’t saved: ${refusalOf(cause, 'Save the key')} Connect it under Connections.`); }
+      catch (cause) { desk.failed(`${name} is allowed, but its key wasn’t saved: ${refusalOf(cause, 'Save the key')} Connect it under Providers and models.`); }
     }
     await desk.reads.refresh(profileId);
     onClose();
@@ -231,14 +258,16 @@ function RoleDialog({ desk, flow: { profileId, mode, role }, onClose }: DialogPr
   const [limit, setLimit] = useState(was?.limit ?? null);
   const [errors, setErrors] = useState<{ name?: string | null; when?: string | null; model?: string | null }>({});
   if (!open) return null;
-  const { profile, stored } = open, { catalog } = profile, id = edit ? role : roleIdOf(name), window = model && aliasOf(model) === null ? catalog.model(model).window : null, choice = limitOf(window, limit);
+  const { profile, stored } = open, { catalog } = profile, id = edit ? role : roleIdOf(name), window = model && aliasOf(model) === null ? catalog.model(model).window : null, limits = limitMenu(window, limit);
+  // A percentage is of the model chosen here, which may be another than the one it was set with.
+  const kept = limit === null || limit.percent === null || window === null ? limit : percentLimit(limit.percent, window);
   const follows = model !== '' && aliasOf(model) !== null;
   // Only what was changed is changed: a role may hold more behind its fallback than the dialog shows.
   const change: ProfileChange = edit && !model ? all(withRoleModel(id, null), withRoleNote(id, when)) : all(
-    ...(was === null || !edit || model !== was.model ? [withRoleModel(id, model)] : []),
+    ...(was === null || !edit || model !== was.model ? [withRoleModel(id, model, window)] : []),
     ...(!edit || was === null || was.model === null || back !== (was.back ?? '') ? [withRoleBack(id, back || null)] : []),
     ...(!edit || thinking !== (was?.thinking ?? 'auto') ? [withRoleThinking(id, thinkingOf(thinking))] : []),
-    ...(!edit || limit !== (was?.limit ?? null) ? [withRoleLimit(id, limit)] : []),
+    ...(!edit || kept?.percent !== was?.limit?.percent || kept?.tokens !== was?.limit?.tokens ? [withRoleLimit(id, kept)] : []),
     withRoleNote(id, when),
   );
   const act = async () => {
@@ -260,7 +289,7 @@ function RoleDialog({ desk, flow: { profileId, mode, role }, onClose }: DialogPr
       <Labelled label="Model" error={errors.model}><ModelSelect label="Model" value={model} models={allowedModels(profile)} catalog={catalog} none={builtIn && id !== 'default' ? 'Same as Main' : 'Choose a model…'} first={[...(builtIn && id !== 'default' ? [{ value: '', label: 'Same as Main' }] : []), ...(follows ? [{ value: model, label: `Same as ${roleLabel(aliasOf(model) ?? '')}` }] : [])]} onChange={(value) => { setModel(value); setErrors((now) => ({ ...now, model: null })); }} /></Labelled>
       <Labelled label="If it can’t be used, use"><ModelSelect label="If it can’t be used, use" value={back} disabled={!model} models={allowedModels(profile).filter((entry) => entry.id !== model)} catalog={catalog} none="Nothing" first={backChoices(profile, edit ? id : null)} onChange={setBack} /></Labelled>
       <Labelled label="Thinking"><Choose<Thinking | 'auto'> label="Thinking" value={thinking} disabled={!model} choices={THINKING} onChange={setThinking} /></Labelled>
-      <Labelled label="Context limit"><Choose label="Context limit" value={String(choice ?? '')} disabled={!model} choices={limitChoices(window, choice).map((tokens) => ({ id: String(tokens ?? ''), label: limitLabel(window, tokens) }))} onChange={(value) => setLimit(value ? Number(value) : null)} /></Labelled>
+      <Labelled label="Context limit"><Choose label="Context limit" value={limits.value} disabled={!model} choices={limits.choices} onChange={(value) => setLimit(limits.picked(value))} /></Labelled>
     </div>
     {uses.length ? <Hint>Used by {listed(uses)}.</Hint> : null}
     <StopsNote lines={lines} />
@@ -318,13 +347,13 @@ function DropRoleDialog({ desk, flow: { profileId, role }, onClose }: DialogProp
 }
 
 // ── Setting a profile up ──
-const STEPS = ['Name', 'Allowed models', 'Roles', 'Connections', 'Projects'] as const;
+const STEPS = ['Name', 'Providers and models', 'Roles', 'Connections', 'Projects'] as const;
 const BUILT_IN: readonly string[] = ['default', 'deep', 'fast', 'taste'];
 
 /** The profile just made, connecting for it. */
 function ConnectStep({ desk, open }: { desk: Desk; open: OpenProfile }) {
   const connections = useTeamConnections(desk, open);
-  return <><Hint>{paysText(open.profile)}</Hint><ConnectionRows desk={desk} open={open} connections={connections} automations={[]} />{connections.dialogs}</>;
+  return <><Hint>{paysText(open.profile)}</Hint><ConnectionRows open={open} connections={connections} />{connections.dialogs}</>;
 }
 /** A profile in five steps. It is made after the third, so that something can be connected in it, and its projects move
  * last, once what they need is there. */
@@ -335,7 +364,6 @@ function NewDialog({ desk, flow, onClose, onMade }: DialogProps<'new'> & { onMad
   const [from, setFrom] = useState(flow.from ?? '');
   const startOf = (id: string): ProfileForm => { const source = desk.open(id)?.stored; const form = source ? { settings: source.settings, roleNotes: source.roleNotes, ownModels: source.ownModels } : EMPTY; return flow.change ? flow.change.change(form) : form; };
   const [form, setForm] = useState<ProfileForm>(() => startOf(flow.from ?? ''));
-  const [find, setFind] = useState('');
   const [made, setMade] = useState<string | null>(null);
   const [projects, setProjects] = useState<ReadonlySet<string>>(new Set(flow.projectIds));
   const [busy, setBusy] = useState(false);
@@ -377,10 +405,7 @@ function NewDialog({ desk, flow, onClose, onMade }: DialogProps<'new'> & { onMad
       {flow.change ? <Hint>A copy of {desk.open(from)?.stored.name}, where {flow.change.text}.</Hint> : flow.copy ? null : <Labelled label="Start from"><Choose label="Start from" value={from} choices={[{ id: '', label: 'Nothing' }, ...desk.team.profiles.map((profile) => ({ id: profile.id, label: `A copy of ${profile.name}` }))]} onChange={(id) => { setFrom(id); setForm(startOf(id)); }} /></Labelled>}
       {from ? <Hint>A copy has the same models and roles, but no connections.</Hint> : null}
     </> : null}
-    {step === 1 ? <>
-      <FindModel models={catalog.providers.reduce((sum, { models: has }) => sum + has.length, 0)} value={find} onChange={setFind} />
-      <div className="max-h-[45dvh] overflow-y-auto pr-1"><AllowList tidy groups={catalog.providers.map(({ id }) => listedProvider(draft, id))} find={find} onTick={(id, _model, on) => { setError(null); setForm(allowing(catalog.providers, id, on)); }} /></div>
-    </> : null}
+    {step === 1 ? <DraftProviders profile={draft} onChange={(change) => { setError(null); setForm(change); }} /> : null}
     {step === 2 ? <>
       {BUILT_IN.map((role) => {
         const now = roleOf(draft, role), twin = now.back !== null && aliasOf(now.back) === null ? now.back : null, alias = now.model !== null && aliasOf(now.model) !== null ? [{ value: now.model, label: `Same as ${roleLabel(aliasOf(now.model) ?? '')}` }] : [];
@@ -388,7 +413,7 @@ function NewDialog({ desk, flow, onClose, onMade }: DialogProps<'new'> & { onMad
           setError(null);
           // The same model at another provider is what stands in best, where the role had nothing of its own yet.
           const stand = value && (now.back === null || now.model === null) ? sameElsewhere(draft, value) : null;
-          setForm(all(withRoleModel(role, value || null), ...(stand ? [withRoleBack(role, stand)] : [])));
+          setForm(all(withRoleModel(role, value || null, catalog.model(value).window), ...(stand ? [withRoleBack(role, stand)] : [])));
         }} /></Labelled>;
       })}
       {extra.length ? <Hint>Also {listed(extra.map(roleLabel))}, from {desk.open(from)?.stored.name}.</Hint> : null}
@@ -419,6 +444,7 @@ export function InferenceDialogs({ desk, flow, own, onFlow, onOpen }: { desk: De
     case 'projects': return <ProjectsDialog desk={desk} flow={flow} onClose={onClose} />;
     case 'split': return <SplitDialog desk={desk} flow={flow} onClose={onClose} onFlow={onFlow} />;
     case 'untick': return <UntickDialog desk={desk} flow={flow} onClose={onClose} />;
+    case 'dropProvider': return <DropProviderDialog desk={desk} flow={flow} onClose={onClose} />;
     case 'server': return <ServerDialog key={flow.provider} desk={desk} flow={flow} own={own} onClose={onClose} />;
     case 'role': return <RoleDialog desk={desk} flow={flow} onClose={onClose} />;
     case 'renameRole': return <RenameRoleDialog desk={desk} flow={{ ...flow, kind: 'renameRole' }} onClose={onClose} />;

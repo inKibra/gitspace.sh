@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
-import { formerSettings, patternAllows, upgradedSettings, withFormerEdits, withOwnModels } from '../src/inference-profiles.js';
-import type { InferenceProfile } from '../src/inference.js';
+import { contextLimitsOf, formerSettings, patternAllows, upgradedSettings, withContextLimits, withFormerEdits, withOwnModels } from '../src/inference-profiles.js';
+import { inferenceSettingsSchema, type InferenceProfile } from '../src/inference.js';
 
 type Settings = InferenceProfile['settings'];
 const known = () => ['claude-subscription', 'anthropic', 'chatgpt-subscription', 'openai', 'openrouter', 'amazon-bedrock'];
@@ -104,5 +104,16 @@ describe('going back to a former release', () => {
     expect(withFormerEdits(form, shown, shown, ['openrouter'])).toEqual(form);
     // Emptied there, it means every model again.
     expect(withFormerEdits(form, shown, { ...shown, enabledModels: [] }, ['openrouter']).enabledModels).toEqual(expect.arrayContaining(['openrouter/*', 'claude-subscription/*']));
+  });
+
+  it('finds a limit in percent as the tokens it was, and what it changes there counts here', () => {
+    const form = withContextLimits({ enabledModels: ['anthropic/*'], modelRoles: { default: 'anthropic/claude-opus-5-5', token: 'anthropic/claude-haiku-4-5' } }, { default: { percent: 80, tokens: 800_000 }, token: { percent: null, tokens: 64_000 } });
+    const shown = formerSettings(form, known);
+    // What those releases check a stored profile with refuses a setting it does not know, and a key named like a credential.
+    expect(inferenceSettingsSchema.safeParse(shown).success).toBe(true);
+    expect(shown.contextLimits).toEqual({ default: 800_000, token: 64_000 });
+    expect(contextLimitsOf(withFormerEdits(form, shown, shown, ['anthropic']))).toEqual(contextLimitsOf(form));
+    const edited = withFormerEdits(form, shown, { ...shown, contextLimits: { default: 500_000, token: 64_000 } }, ['anthropic']);
+    expect(contextLimitsOf(edited)).toEqual({ default: { percent: null, tokens: 500_000 }, token: { percent: null, tokens: 64_000 } });
   });
 });

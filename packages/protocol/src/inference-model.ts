@@ -3,8 +3,8 @@
 // changes. Nothing here asks the server. A change is a function from a profile's form to the next, so it can be made
 // again on whatever the form is by then.
 import type { ProviderView } from './index.js';
-import { BUILT_IN_MODEL_ROLES, MIN_CONTEXT_LIMIT, contextLimitsSchema, isRecord, parseModelRoleSelector, serviceSelectorsOf, standIn, type ModelRoleSelector } from './inference.js';
-import { BUILT_IN_ROLE_NOTES, SAME_AS_PROJECT, allowsModel, patternAllows, personalKinds, roleLabel, rootSettings, type ModelProvider, type PersonModel, type ProfileForm, type TeamInference, type TeamProfile } from './inference-profiles.js';
+import { BUILT_IN_MODEL_ROLES, MIN_CONTEXT_LIMIT, isRecord, parseModelRoleSelector, serviceSelectorsOf, standIn, type ModelRoleSelector } from './inference.js';
+import { BUILT_IN_ROLE_NOTES, SAME_AS_PROJECT, allowsModel, contextLimitsOf, limitTokens, patternAllows, personalKinds, roleLabel, rootSettings, withContextLimits, type ContextLimit, type ModelProvider, type PersonModel, type ProfileForm, type TeamInference, type TeamProfile } from './inference-profiles.js';
 import { GITSPACE_PROVIDER } from './credits.js';
 import { MODEL_PROVIDER_NAMES, companyProvider, connectionProvider, isSubscriptionProvider, providersNamed } from '@gitspace/protocol-runtime/model-providers';
 
@@ -51,7 +51,7 @@ export function credentialName(provider: ModelProvider, type: Account['type']): 
 // ── A profile, read ──
 /** A profile's form read by the catalog it is shown with. `roles`: each set role's selectors, in the order tried. `own`:
  * the kinds of people's own accounts that pay (`personalKinds`); null for any of an allowed provider. */
-export interface Held { name: string; settings: Settings; own: readonly string[] | null; roles: Readonly<Record<string, readonly string[]>>; limits: Readonly<Record<string, number>>; notes: Readonly<Record<string, string>>; ownModels: boolean; catalog: Catalog }
+export interface Held { name: string; settings: Settings; own: readonly string[] | null; roles: Readonly<Record<string, readonly string[]>>; limits: Readonly<Record<string, ContextLimit>>; notes: Readonly<Record<string, string>>; ownModels: boolean; catalog: Catalog }
 
 const strings = (value: Settings[string] | undefined): string[] => typeof value === 'string' ? [value] : Array.isArray(value) ? value.filter((entry) => typeof entry === 'string') : [];
 const unique = (values: readonly string[]): string[] => [...new Set(values)];
@@ -60,7 +60,7 @@ const record = (value: Settings[string] | undefined): Record<string, Settings[st
 export function held(name: string, form: ProfileForm, catalog: Catalog): Held {
   const settings = rootSettings(form.settings);
   const roles = Object.fromEntries(Object.entries(record(settings.modelRoles)).map(([role, value]): [string, string[]] => [role, strings(value).filter(Boolean)]).filter(([, chain]) => chain.length));
-  return { name, settings, own: personalKinds(settings), roles, limits: contextLimitsSchema.catch({}).parse(settings.contextLimits ?? {}), notes: form.roleNotes, ownModels: form.ownModels, catalog };
+  return { name, settings, own: personalKinds(settings), roles, limits: contextLimitsOf(settings), notes: form.roleNotes, ownModels: form.ownModels, catalog };
 }
 
 /** Whether people's own accounts of `provider` pay in a profile, before the team's; `type`: of one kind only. */
@@ -147,7 +147,11 @@ export function withModels(patterns: readonly string[], known: readonly ModelPro
   return [...next, ...lost];
 }
 
-const withSettings = (form: ProfileForm, change: Settings): ProfileForm => ({ ...form, settings: { ...rootSettings(form.settings), ...change } });
+/** `limits`: the context limits then; they stay as they are without. */
+function withSettings(form: ProfileForm, change: Settings, limits?: Readonly<Record<string, ContextLimit>>): ProfileForm {
+  const settings = { ...rootSettings(form.settings), ...change };
+  return { ...form, settings: limits === undefined ? settings : withContextLimits(settings, limits) };
+}
 /** Allows exactly `on` of a provider. An image or decision model the profile's services use at it stays allowed. */
 export function allowing(known: readonly ModelProvider[], provider: string, on: readonly string[] | 'all'): ProfileChange {
   return (form) => {
@@ -177,9 +181,8 @@ export const roleSelector = (role: string): string => `pi/${role}`;
 
 /** A role as the table shows it. `model`: a model, another role's selector, or null while it uses Main's. `back`: what it
  * falls back to, likewise; null for nothing, and `backStandsIn` when it is used only while nothing before it is connected.
- * `more`: how many further ones are tried after that. `limit`: tokens; null
- * for all its model reads. */
-export interface RoleView { model: string | null; thinking: Thinking | null; back: string | null; backStandsIn: boolean; more: number; limit: number | null }
+ * `more`: how many further ones are tried after that. `limit`: null for all its model reads. */
+export interface RoleView { model: string | null; thinking: Thinking | null; back: string | null; backStandsIn: boolean; more: number; limit: ContextLimit | null }
 export function roleOf(profile: Held, role: string): RoleView {
   const chain = profile.roles[role] ?? [];
   const [first, second, ...rest] = chain.map(parseModelRoleSelector);
@@ -195,18 +198,19 @@ export function selectorName(profile: Held, selector: string): string {
 const leveled = (selector: string, thinking: Thinking | null): string => thinking === null || aliasOf(selector) !== null ? selector : `${selector}:${thinking}`;
 /** Puts `chain` in a role's place; an empty one unsets it, and its limit with it: an unset role's limit would be Main's. */
 function withChain(form: ProfileForm, role: string, chain: readonly string[]): ProfileForm {
-  const settings = rootSettings(form.settings);
-  const { [role]: _was, ...roles } = record(settings.modelRoles), { [role]: _limit, ...limits } = record(settings.contextLimits);
+  const settings = rootSettings(form.settings), { [role]: _was, ...roles } = record(settings.modelRoles);
   const [only, ...rest] = chain;
-  if (only === undefined) return withSettings(form, { modelRoles: roles, ...(settings.contextLimits === undefined ? {} : { contextLimits: limits }) });
+  if (only === undefined) { const { [role]: _limit, ...limits } = contextLimitsOf(settings); return withSettings(form, { modelRoles: roles }, limits); }
   return withSettings(form, { modelRoles: { ...record(settings.modelRoles), [role]: rest.length ? [only, ...rest] : only } });
 }
 const chainIn = (form: ProfileForm, role: string): string[] => strings(record(rootSettings(form.settings).modelRoles)[role]).filter(Boolean);
 /** Gives a role another model, or Main's (null). Its thinking level, fallback and limit stay; what only stood in for the
- * model it had goes with it. */
-export function withRoleModel(role: string, model: string | null): ProfileChange {
-  return (form) => {
-    if (model === null) return withChain(form, role, []);
+ * model it had goes with it. `window`: what the new model reads, which a limit in percent is of from then on. */
+export function withRoleModel(role: string, model: string | null, window: number | null = null): ProfileChange {
+  return (given) => {
+    if (model === null) return withChain(given, role, []);
+    const percent = contextLimitsOf(given.settings)[role]?.percent ?? null;
+    const form = percent === null || window === null ? given : withRoleLimit(role, percentLimit(percent, window))(given);
     const [first, ...rest] = chainIn(form, role), thinking = first === undefined ? null : parseModelRoleSelector(first).thinking;
     // A role that used Main's model by name keeps Main behind its new one.
     const behind = first === roleSelector('default') && !rest.length ? [first] : first === undefined && role !== 'default' ? [roleSelector('default')] : rest;
@@ -224,11 +228,11 @@ export function withRoleBack(role: string, back: string | null): ProfileChange {
 export function withRoleThinking(role: string, thinking: Thinking | null): ProfileChange {
   return (form) => withChain(form, role, chainIn(form, role).map((value) => { const { selector, standIn: only } = parseModelRoleSelector(value), next = leveled(selector, thinking); return only ? standIn(next) : next; }));
 }
-/** Sets how many tokens a role reads at once, or all its model can (null). */
-export function withRoleLimit(role: string, limit: number | null): ProfileChange {
+/** Sets how much of its model's window a role reads at once, or all of it (null). */
+export function withRoleLimit(role: string, limit: ContextLimit | null): ProfileChange {
   return (form) => {
-    const { [role]: _was, ...others } = record(rootSettings(form.settings).contextLimits);
-    return withSettings(form, { contextLimits: limit === null ? others : { ...others, [role]: limit } });
+    const { [role]: _was, ...others } = contextLimitsOf(form.settings);
+    return withSettings(form, {}, limit === null ? others : { ...others, [role]: limit });
   };
 }
 /** Says when agents use a role; an empty note goes back to GitSpace's own. */
@@ -245,18 +249,25 @@ export const all = (...changes: readonly ProfileChange[]): ProfileChange => (for
 export function roleIdOf(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9]+/gu, '-').replace(/^-+/u, '').slice(0, 40).replace(/-+$/u, '');
 }
-/** Tokens as people read them: 200k, 1M. */
+/** Tokens as people read them: 200k, 1M, 1.05M. */
 export function tokensText(tokens: number): string {
-  return tokens >= 1_000_000 && tokens % 100_000 === 0 ? `${tokens / 1_000_000}M` : `${Math.round(tokens / 1_000)}k`;
+  return tokens >= 1_000_000 ? `${Number((tokens / 1_000_000).toFixed(2))}M` : `${Math.round(tokens / 1_000)}k`;
 }
-/** The limits a role can have: tenths of what its model reads, never under the least a conversation needs, with the one it
- * has. Nothing below the model's own is no limit (null). */
+/** A limit of `percent` of a model that reads `window`. */
+export const percentLimit = (percent: number, window: number): ContextLimit => ({ percent, tokens: limitTokens({ percent, tokens: 0 }, window) });
+/** A role's limit in percent of what its model reads. One saved in tokens is the nearest percentage of them; null where
+ * the model's window isn't known. */
+export function limitPercent(limit: ContextLimit, window: number | null): number | null {
+  return limit.percent ?? (window === null ? null : Math.min(99, Math.max(1, Math.round(limit.tokens / window * 100))));
+}
+/** The percentages a role's limit can be: in steps of ten, never under the least a conversation needs, with the one it
+ * has. All of it is no limit (null). */
 export function limitChoices(window: number | null, now: number | null): (number | null)[] {
-  const tenths = window === null ? [] : [9, 8, 7, 6, 5, 4, 3, 2, 1].map((tenth) => Math.round(window * tenth / 10)).filter((tokens) => tokens >= MIN_CONTEXT_LIMIT);
-  return [null, ...[...new Set([...tenths, ...(now === null ? [] : [now])])].sort((left, right) => right - left)];
+  const tens = window === null ? [] : [90, 80, 70, 60, 50, 40, 30, 20, 10].filter((percent) => window * percent / 100 >= MIN_CONTEXT_LIMIT);
+  return [null, ...[...new Set([...tens, ...(now === null ? [] : [now])])].sort((left, right) => right - left)];
 }
 /** A role's limit where it counts: one its model doesn't reach is none. */
-export const limitOf = (window: number | null, limit: number | null): number | null => limit !== null && window !== null && limit >= window ? null : limit;
+export const limitOf = (window: number | null, limit: ContextLimit | null): ContextLimit | null => limit !== null && window !== null && limitTokens(limit, window) >= window ? null : limit;
 
 /** The allowed models a role tries, in order: its own, then what it falls back to; `standsIn` for one tried only while
  * nothing before it is connected. Main without a model tries every allowed one, as the server does. */
@@ -307,10 +318,18 @@ export function undoing(before: ProfileForm, after: ProfileForm): ProfileChange 
     }
     return next;
   };
-  const was = rootSettings(before.settings), then = rootSettings(after.settings);
+  // A limit is two settings, its tokens and its percentage, and goes back as one. `providers` holds things of several
+  // changes, so only what this one changed in it does.
+  const parts = (settings: Settings) => ({ limits: contextLimitsOf(settings), rest: withContextLimits(settings, {}) });
+  const was = parts(before.settings), then = parts(after.settings);
   return (form) => {
-    const now = rootSettings(form.settings), inside = Object.fromEntries(['modelRoles', 'contextLimits'].filter((path) => !same(was[path], then[path])).map((path) => [path, back(record(now[path]), record(was[path]), record(then[path]))]));
-    return { settings: { ...back(now, was, then), ...inside }, roleNotes: back(form.roleNotes, before.roleNotes, after.roleNotes), ownModels: before.ownModels === after.ownModels ? form.ownModels : before.ownModels };
+    const now = parts(form.settings), next = back(now.rest, was.rest, then.rest);
+    for (const path of ['modelRoles', 'providers']) {
+      if (same(was.rest[path], then.rest[path])) continue;
+      const inside = back(record(now.rest[path]), record(was.rest[path]), record(then.rest[path]));
+      if (Object.keys(inside).length || was.rest[path] !== undefined) next[path] = inside; else delete next[path];
+    }
+    return { settings: withContextLimits(next, back(now.limits, was.limits, then.limits)), roleNotes: back(form.roleNotes, before.roleNotes, after.roleNotes), ownModels: before.ownModels === after.ownModels ? form.ownModels : before.ownModels };
   };
 }
 
@@ -430,6 +449,45 @@ export function afterLosing(profile: Held, accounts: readonly Account[], account
     return { who: roleLabel(role), then: next ? `uses ${profile.catalog.full(next)}` : tries(profile, role).some((model) => ownPays(profile, providerOf(model))) ? 'only with a connection of one’s own' : 'can’t run', stops: next === null };
   });
   return { same: false, lost: [...roles, ...automations.filter(({ role }) => uses(role) && runsOn(profile, left, role) === null).map(({ name }): Lost => ({ who: name, then: 'can’t run', stops: true }))] };
+}
+
+/** The roles that name an allowed model of a provider themselves, first or to fall back to. Main without a model of its
+ * own is at the provider of the one it takes. */
+export function rolesAt(profile: Held, provider: string): string[] {
+  return roleIds(profile).filter((role) => {
+    const chain = profile.roles[role] ?? (role === 'default' ? tries(profile).slice(0, 1) : []);
+    return chain.some((value) => { const { selector } = parseModelRoleSelector(value); return aliasOf(selector) === null && providerOf(selector) === provider && allows(profile, selector); });
+  });
+}
+/** The models a provider's list starts with once only some are allowed: those its roles use, or all it has now. */
+export function someModels(profile: Held, provider: string): string[] {
+  const { models } = profile.catalog.provider(provider), named = new Set(Object.values(profile.roles).flat().map((value) => parseModelRoleSelector(value).selector));
+  const used = models.filter(({ id }) => named.has(`${provider}/${id}`)), start = used.length ? used : models;
+  return start.map(({ id }) => id);
+}
+
+/** A provider's accounts in one line. `says`: how many of which kind, then what is wrong with them. `kind`: `none` with
+ * no account that is on, `wrong` when some want a person or none of them works now. */
+export interface ProviderState { kind: 'ok' | 'wrong' | 'none'; says: string[] }
+export function providerState(profile: Held, accounts: readonly Account[], id: string, now = Date.now()): ProviderState {
+  const { connect } = profile.catalog.provider(id), own = accounts.filter((account) => account.provider === id);
+  if (!own.length) return { kind: 'none', says: connect.credits ? ['not turned on'] : ['not connected', ...(ownPays(profile, id) ? ['people connect their own'] : [])] };
+  const signedIn = own.filter(({ type }) => type === 'oauth').length, keys = own.length - signedIn, one = own.length === 1;
+  const states = own.map((account) => ({ account, state: accountState(account, now) }));
+  const refused = states.filter(({ state }) => state.kind === 'refused'), refusedKeys = refused.filter(({ account }) => account.type === 'api_key').length, signIns = refused.length - refusedKeys;
+  const paused = states.flatMap(({ account, state }) => state.kind === 'paused' ? [{ account, until: state.until }] : []), off = states.filter(({ state }) => state.kind === 'off').length;
+  // An account can also be out for a moment after the provider failed, which is no limit.
+  const soonest = [...paused].sort((left, right) => left.until.getTime() - right.until.getTime())[0], limited = paused.every(({ account }) => /limit/iu.test(account.outReason ?? ''));
+  const out = soonest === undefined ? [] : [`${one ? '' : `${paused.length} `}${!limited ? 'out' : paused.length > 1 ? 'at their limit' : 'at its limit'} until ${untilText(soonest.until, now)}`];
+  return {
+    kind: off === own.length ? 'none' : refused.length || paused.length + off === own.length ? 'wrong' : 'ok',
+    says: [
+      // One key that doesn't work says so in the words that name it.
+      ...(connect.credits ? ['paid from the team’s credits'] : one && keys && (refused.length || off) ? [] : [listed([...(signedIn ? [plural(signedIn, 'account')] : []), ...(keys ? [plural(keys, 'API key')] : [])])]),
+      ...(signIns ? [one ? 'needs you to sign in again' : `${signIns} ${signIns > 1 ? 'need' : 'needs'} you to sign in again`] : []), ...(refusedKeys ? [refusedKeys > 1 ? `${refusedKeys} keys refused` : 'key refused'] : []), ...out,
+      ...(off === 0 ? [] : [off < own.length ? `${off} switched off` : !one ? 'all switched off' : keys && !connect.credits ? 'key switched off' : 'switched off']),
+    ],
+  };
 }
 
 // ── What is wrong ──

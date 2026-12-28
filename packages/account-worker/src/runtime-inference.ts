@@ -248,7 +248,7 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
     // A role runs its first model an account serves now, in the order the profile gives; never one it does not name.
     const chosen = inherited && !intent ? { model: inherited.model, at: inherited.at, thinking: inherited.thinking, role: inherited.role }
       : withinRoleLimit(resolved.profile.settings, selection.kind === 'default' || (selection.kind === 'role' && selection.role === 'default') ? { ...await resolveAvailableProfileModel(resolved.profile.settings, admissionModels), role: 'default' }
-        : await resolveModelSelection(resolved.profile.settings, admissionModels, selection));
+        : await resolveModelSelection(resolved.profile.settings, admissionModels, selection), models.ownWindow);
     return { profile: resolved.profile, former: resolved.former, assignmentRevision: resolved.assignmentRevision, selection, ...chosen };
   }
   /** `admission` as its turn starts (`TurnActors.started`): admitted again when it runs as somebody else by now. */

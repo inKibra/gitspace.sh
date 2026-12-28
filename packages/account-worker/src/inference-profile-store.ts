@@ -9,8 +9,8 @@ import { z } from 'zod';
 import { connectionProvider } from '@gitspace/protocol-runtime/model-providers';
 import { BUILT_IN_MODEL_ROLES, DEFAULT_INFERENCE_PROFILE_ID, inferenceProfileSchema, inferenceSettingsSchema, isRecord, parseModelRoleSelector, serviceSelectorsOf, standIn, type InferenceProfile } from '@gitspace/protocol/inference';
 import {
-  SAME_AS_PROJECT, allowsProvider, formerSettings, personalKinds, personModelInputSchema, personModelSchema, profileCreateInputSchema, profileDefaultInputSchema, profileFormSchema,
-  profileProjectInputSchema, profileSaveInputSchema, roleChangeInputSchema, rootSettings, upgradedSettings, withFormerEdits,
+  SAME_AS_PROJECT, allowsProvider, contextLimitsOf, formerSettings, personalKinds, personModelInputSchema, personModelSchema, profileCreateInputSchema, profileDefaultInputSchema, profileFormSchema,
+  profileProjectInputSchema, profileSaveInputSchema, roleChangeInputSchema, rootSettings, upgradedSettings, withContextLimits, withFormerEdits,
   type ModelIds, type PersonModel, type ProfileForm, type TeamInference,
 } from '@gitspace/protocol/inference-profiles';
 
@@ -221,7 +221,7 @@ export class InferenceProfileStore {
     if (BUILT_IN_MODEL_ROLES.some(builtIn => builtIn === role)) throw new Error('Every profile has this role: it can’t be renamed or deleted.');
     const projects = this.team().assignments.filter(assignment => assignment.profileId === profileId).map(({ projectId }) => projectId);
     const written = this.edit(profileId, expectedRevision, ({ form }) => {
-      const settings = rootSettings(form.settings), roles = isRecord(settings.modelRoles) ? settings.modelRoles : {}, limits = isRecord(settings.contextLimits) ? settings.contextLimits : {};
+      const settings = rootSettings(form.settings), roles = isRecord(settings.modelRoles) ? settings.modelRoles : {};
       const named = new Set([...BUILT_IN_MODEL_ROLES, 'main', ...Object.keys(roles), ...Object.keys(form.roleNotes)]);
       if (!Object.hasOwn(roles, role) && !Object.hasOwn(form.roleNotes, role)) throw new Error('This profile has no such role.');
       if (to !== null && named.has(to)) throw new Error('This profile has a role with that name.');
@@ -235,7 +235,7 @@ export class InferenceProfileStore {
       // Main has nothing to fall back to in place of a deleted role.
       const chain = (id: string, value: z.infer<typeof selectorsSchema>) => typeof value === 'string' ? selector(value) : [...new Set(value.map(selector))].filter(name => id !== 'default' || parseModelRoleSelector(name).selector !== 'pi/default');
       const modelRoles = Object.fromEntries(Object.entries(moved(roles)).map(([id, value]) => [id, chain(id, selectorsSchema.parse(value))]));
-      return { form: { ...form, roleNotes: moved(form.roleNotes), settings: inferenceSettingsSchema.parse({ ...settings, modelRoles, ...(settings.contextLimits === undefined ? {} : { contextLimits: moved(limits) }) }) } };
+      return { form: { ...form, roleNotes: moved(form.roleNotes), settings: inferenceSettingsSchema.parse(withContextLimits({ ...settings, modelRoles }, moved(contextLimitsOf(settings)))) } };
     });
     if (written.status === 'conflict') return written;
     if (to !== null) this.renameChoices(profileId, role, to, projects);

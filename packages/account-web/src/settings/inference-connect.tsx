@@ -123,9 +123,11 @@ export interface Connections {
   connect(provider: string): void;
   /** Opens signing in to an account again, or replacing its key. */
   fix(account: Account): void;
-  /** An account's row. `more`: further menu entries. `note`: what else to say. `warn`: what its fault stops. `offList`:
-   * the profile allows nothing of its provider, so it can only be disconnected. */
-  row(account: Account, options?: { more?: readonly MoreAction[]; note?: ReactNode; warn?: string | null; offList?: boolean }): ReactElement;
+  /** Turns accounts on again, with an Undo. */
+  turnOn(accounts: readonly Account[]): Promise<void>;
+  /** An account's row. `more`: further menu entries. `note`: what else to say. `within`: it stands under its provider's
+   * name already, so the row is called after the account. */
+  row(account: Account, options?: { more?: readonly MoreAction[]; note?: ReactNode; within?: boolean }): ReactElement;
   /** When usage was read, and reading it again; null while no account reports any. */
   usageLine: ReactNode;
   dialogs: ReactNode;
@@ -168,12 +170,16 @@ export function useConnections({ store, catalog, accounts, whose, where = null, 
     said(text, undo);
     return null;
   };
-  const turn = async (account: Account, to: 'on' | 'off'): Promise<void> => { await (to === 'on' ? store.enable(account) : store.disable(account)); await changed(); };
-  const turnOn = async (account: Account): Promise<void> => {
-    setBusy((now) => new Set(now).add(account.id));
-    try { await turn(account, 'on'); said(`${own(account)} is on again.`, () => turn(account, 'off')); }
+  const turn = async (these: readonly Account[], to: 'on' | 'off'): Promise<void> => {
+    try { for (const account of these) await (to === 'on' ? store.enable(account) : store.disable(account)); } finally { await changed(); }
+  };
+  const turnOn = async (these: readonly Account[]): Promise<void> => {
+    const [first] = these;
+    if (!first) return;
+    setBusy((now) => new Set([...now, ...these.map(({ id }) => id)]));
+    try { await turn(these, 'on'); said(these.length > 1 ? `${these.length} accounts of ${catalog.provider(first.provider).name} are on again.` : `${own(first)} is on again.`, () => turn(these, 'off')); }
     catch (cause) { failed(refusalOf(cause, 'Turn it on')); }
-    finally { setBusy((now) => { const next = new Set(now); next.delete(account.id); return next; }); }
+    finally { setBusy((now) => new Set([...now].filter((id) => !these.some((account) => account.id === id)))); }
   };
   const fix = (account: Account) => { if (account.type === 'oauth') signIn.start(account.company, account.id); else setOpen({ kind: 'connect', provider: account.provider, account, by: 'apiKey' }); };
   const connect = (id: string) => {
@@ -188,23 +194,19 @@ export function useConnections({ store, catalog, accounts, whose, where = null, 
     return names.length ? <Hint>{listed(names)} {names.length > 1 ? 'have' : 'has'} it already. Profiles don’t share connections; the same {thing} works here.</Hint> : null;
   };
 
-  const row: Connections['row'] = (account, { more = [], note, warn, offList = false } = {}) => {
+  const row: Connections['row'] = (account, { more = [], note, within = false } = {}) => {
     const provider = catalog.provider(account.provider), state = accountState(account), refused = state.kind === 'refused', again = account.type === 'oauth' ? 'Sign in again…' : 'Replace its key…';
-    const name = `${credentialName(provider, account.type)}${account.email ? `, ${account.email}` : ''}`, isCredits = provider.connect.credits;
-    if (offList) return <Row key={account.id} title={provider.name} description={<span data-account={account.id}>Not on the list now, so nothing uses it{account.type === 'oauth' && account.label ? ` · ${account.label}` : ''}</span>}>
-      <Button variant="tertiary" size="compact" aria-label={`Disconnect ${name}…`} disabled={busy.has(account.id)} onClick={() => setOpen({ kind: 'drop', account })}>Disconnect…</Button>
-    </Row>;
+    const name = `${credentialName(provider, account.type)}${account.email ? `, ${account.email}` : ''}`, isCredits = provider.connect.credits, person = account.type === 'oauth' ? account.label : '';
     const report = usage?.reports.find((entry) => entry.credentialId === account.id), problem = usage?.errors.find((entry) => entry.credentialId === account.id);
     const actions: MoreAction[] = [
       ...(refused || isCredits ? [] : [{ label: again, run: () => fix(account) }]),
-      state.kind === 'off' ? { label: 'Turn on', run: () => void turnOn(account) } : { label: 'Turn off…', run: () => setOpen({ kind: 'off', account }) },
+      state.kind === 'off' ? { label: 'Turn on', run: () => void turnOn([account]) } : { label: 'Turn off…', run: () => setOpen({ kind: 'off', account }) },
       ...more, { label: 'Disconnect…', run: () => setOpen({ kind: 'drop', account }) },
     ];
     const why = outWhy(account);
-    return <Row key={account.id} title={provider.name} description={<span className="flex flex-col gap-0.5" data-account={account.id}>
-      <span className="flex flex-wrap items-center gap-x-1.5">{refused || state.kind === 'paused' ? <StatusDot color="orange" /> : null}<span className={refused || state.kind === 'paused' ? 'text-foreground' : ''}>{stateText(account)}</span>{account.type === 'oauth' && account.label ? <span>· {account.label}</span> : null}</span>
+    return <Row key={account.id} title={!within || isCredits ? provider.name : person || (account.type === 'oauth' ? 'Signed-in account' : 'API key')} description={<span className="flex flex-col gap-0.5" data-account={account.id}>
+      <span className="flex flex-wrap items-center gap-x-1.5">{refused || state.kind === 'paused' ? <StatusDot color="orange" /> : null}<span className={refused || state.kind === 'paused' ? 'text-foreground' : ''}>{stateText(account)}</span>{person && !within ? <span>· {person}</span> : null}</span>
       {why ? <span>{why}.</span> : null}
-      {warn ? <span className="text-foreground">{warn}</span> : null}
       {note ? <span>{note}</span> : null}
       {isCredits && credits ? <span>{credits}</span> : null}
     </span>} extra={state.kind === 'off' ? null : report ? <span className="mt-2 flex w-full max-w-80 flex-col gap-2">{report.limits.map((limit) => <UsageMeter key={limit.id} limit={limit} now={Date.now()} />)}{report.notes.map((line) => <Hint key={line}>{line}</Hint>)}</span>
@@ -228,7 +230,7 @@ export function useConnections({ store, catalog, accounts, whose, where = null, 
         act={(key) => act(() => store.setKey(provider.company, key), connected(provider, 'api_key', account !== null))} onClose={close} />;
     })() : null}
     {open?.kind === 'off' ? <ActionDialog id="account-off" title={`Turn off ${WHOSE[whose]} ${credentialName(catalog.provider(open.account.provider), open.account.type)}?`} description={open.account.type === 'oauth' ? open.account.label : undefined} label="Turn off"
-      act={() => act(() => store.disable(open.account), `${own(open.account)} is off.`, () => turn(open.account, 'on'))} onClose={close}>
+      act={() => act(() => store.disable(open.account), `${own(open.account)} is off.`, () => turn([open.account], 'on'))} onClose={close}>
       {losing(open.account)}<Hint>It stays connected. You can turn it on again.</Hint>
     </ActionDialog> : null}
     {open?.kind === 'drop' ? <ActionDialog id="account-drop" title={`Disconnect ${WHOSE[whose]} ${credentialName(catalog.provider(open.account.provider), open.account.type)}?`} description={open.account.type === 'oauth' ? open.account.label : undefined} label="Disconnect"
@@ -243,5 +245,5 @@ export function useConnections({ store, catalog, accounts, whose, where = null, 
   const usageLine = !reports ? null : <p className="text-caption text-muted-foreground">
     {times.length ? `Usage as of ${new Date(Math.min(...times)).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : reading ? 'Reading usage…' : 'No usage was reported'} · <button type="button" className="rounded-sm underline underline-offset-2 disabled:opacity-60" disabled={reading} onClick={() => void readUsage(true)}>Check again</button>
   </p>;
-  return { connect, fix, row, usageLine, dialogs };
+  return { connect, fix, turnOn, row, usageLine, dialogs };
 }

@@ -98,7 +98,7 @@ describe('Settings addresses', () => {
   it('lands the old Inference, Plugins, Skills and Secrets addresses on their Settings page, with what they named', () => {
     expect(productRouteFromLocation({ pathname: '/plugins/', search: '?project=project-a' })).toBe('settings');
     expect(canonical('/inference?profile=client-a')).toBe('/settings?page=inference&item=client-a');
-    expect(canonical('/inference?section=providers&profile=client-a')).toBe('/settings?page=inference&item=client-a&part=connections');
+    expect(canonical('/inference?section=providers&profile=client-a')).toBe('/settings?page=inference&item=client-a&part=models');
     expect(canonical('/settings?page=inference&tab=models')).toBe('/settings?page=inference&part=models');
     expect(canonical('/plugins?tab=browsers&manage=pairing-a')).toBe('/settings?manage=pairing-a&page=my-browsers');
     expect(canonical('/plugins/?project=project-a&workspace=space-a')).toBe('/settings?page=plugins');
