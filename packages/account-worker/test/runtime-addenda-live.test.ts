@@ -97,6 +97,20 @@ test('the sender\'s preferences arrive as a message on their first turn, never i
   });
 }, 30_000);
 
+test('what a request adds is the system\'s in the snapshot, not a message somebody wrote', async () => {
+  const { projectId, workspaceId } = await project();
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`live-words:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, turn } = await fixture(instance, ctx, { projectId, workspaceId });
+    try {
+      expect(await turn(`ada-${crypto.randomUUID()}`)).toContain('This workspace is in this phase now');
+      const messages = (await runtime.snapshot()).conversations.find(({ parentId }) => parentId === null)?.messages ?? [];
+      const by = (wanted: string) => messages.filter(({ role }) => role === wanted).map(({ content }) => content.flatMap(part => part.type === 'text' ? [part.text] : []).join(''));
+      expect(by('user')).toEqual(['Bake the menu.']);
+      expect(by('system').join('\n')).toContain('Workspace Menu; project Crumb & Co');
+    } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
+  });
+}, 30_000);
+
 test('a bot\'s turn uses the bot\'s own preferences, none while it has none, never its sponsor\'s', async () => {
   const { projectId, workspaceId } = await project();
   const sponsor = `sponsor-${crypto.randomUUID()}`, bot = `bot-${crypto.randomUUID()}`;

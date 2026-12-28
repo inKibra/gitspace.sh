@@ -11,6 +11,8 @@ import { boundedReplay } from './documents.js';
  * again only when it changes. A compaction summarizes them away: the summary ends with the current set.
  */
 export type Addendum = { key: string; version: string; text: string };
+/** The kind of the entry that holds what a request added. */
+export const ADDENDUM = 'gitspace.addendum';
 /** What a source reads about the request: its conversation, whether it is a subagent's, the system sections the
  * conversation currently shows (its pinned instructions among them), and the version of each key it was told and still
  * has in its context (so a source can say once that something it told no longer holds). */
@@ -60,7 +62,7 @@ export async function addendaForRequest(harness: Harness, conversationId: Conver
   const message: UserMessage = { role: 'user', content: added.map(item => item.text).join('\n\n'), timestamp: Date.now() };
   await harness.commit(async tx => {
     const doc = await tx.doc(ContextAddendaDoc, conversationId);
-    const entry = await tx.appendEntry(conversationId, { kind: 'gitspace.addendum', data: { keys: added.map(item => item.key) }, model: [message] });
+    const entry = await tx.appendEntry(conversationId, { kind: ADDENDUM, data: { keys: added.map(item => item.key) }, model: [message] });
     for (const item of added) {
       doc.told[item.key] = item.version;
       doc.at[item.key] = Number(entry.id);
