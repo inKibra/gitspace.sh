@@ -12,6 +12,7 @@ import {
   type CodemodeStepReceipt,
 } from '@gitspace/protocol/codemode-unit';
 import { WORKSPACE_ACT_TEXT } from '@gitspace/protocol/workspace-acts';
+import { useChangedLines } from '../code-colours.js';
 import { formatRelativeTime } from '../relative-time.js';
 import { AccountDirectoryContext } from '../useAccountDirectory.js';
 
@@ -185,6 +186,7 @@ export function CodemodeInspector({
     () => (previousCode && previousCode !== code ? computeSimpleDiff(previousCode, code) : null),
     [previousCode, code],
   );
+  const draw = useChangedLines(previousCode ?? '', code, 'typescript');
   const activeSet = useMemo(() => {
     const ids = new Set(activeNodeIds);
     if (ids.size === 0 && receipts[0]?.branchNodeId) ids.add(receipts[0].branchNodeId);
@@ -315,13 +317,13 @@ export function CodemodeInspector({
           </div> : null}
         </div>
         {codeTab === 'diff' && diffRows ? <pre className="max-h-64 overflow-auto rounded bg-surface-2 p-2.5 font-mono text-[11px] leading-relaxed">
-          {diffRows.map((row, idx) => <div key={idx} className={row.kind === 'add' ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : row.kind === 'del' ? 'bg-red-500/15 text-red-700 dark:text-red-300' : 'text-muted-foreground'}>
-            <span className="mr-2 select-none opacity-60">{row.kind === 'add' ? '+' : row.kind === 'del' ? '-' : ' '}</span>{row.line}
+          {diffRows.map((row, idx) => <div key={idx} className={`text-foreground ${row.kind === 'add' ? 'bg-emerald-500/15' : row.kind === 'del' ? 'bg-red-500/15' : ''}`}>
+            <span className="mr-2 select-none opacity-60">{row.kind === 'add' ? '+' : row.kind === 'del' ? '-' : ' '}</span>{draw(row.line)}
           </div>)}
         </pre> : <pre className="max-h-64 overflow-auto rounded bg-surface-2 p-2.5 font-mono text-[11px] leading-relaxed text-foreground">
           {code.split('\n').map((line, idx) => <div key={idx} className="flex gap-2.5">
             <span className="w-6 shrink-0 select-none text-right text-muted-foreground tabular-nums">{idx + 1}</span>
-            <span className="min-w-0 whitespace-pre">{line}</span>
+            <span className="min-w-0 whitespace-pre">{draw(line)}</span>
           </div>)}
         </pre>}
       </section> : null}

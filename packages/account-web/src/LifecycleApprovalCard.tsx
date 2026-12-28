@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { LIFECYCLE_APPROVAL_CHOICES, questionState, RuntimeLifecycleApprovalAnswerSchema, type RuntimeLifecycleApprovalAnswer, type RuntimeLifecycleApprovalQuestion, type RuntimeLifecycleApprovalScript, type RuntimeQuestion } from '@gitspace/protocol-runtime';
 import { Badge, Button, useShape } from '@gitspace/ui';
+import { ColouredCode, scriptLanguage, useChangedLines } from './code-colours.js';
 import { GitSpaceMarkdown } from './GitSpaceMarkdown.js';
 import { CLOSED_REASON, type QuestionCards } from './QuestionCards.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
@@ -48,6 +49,8 @@ function ScriptContent({ script }: { script: RuntimeLifecycleApprovalScript }) {
   const name = script.fileName ?? script.label;
   const previous = script.previous;
   const lines = previous ? lineDiff(previous.content, script.content) : null;
+  const language = scriptLanguage(script.content, script.fileName ?? undefined);
+  const draw = useChangedLines(previous?.content ?? '', script.content, previous ? language : null);
   const approver = previous === null ? null
     : viewer && previous.approvedBy === viewer.owner.principalId && viewer.owner.name ? viewer.owner.name
     : previous.approvedBy === viewer?.principalId ? 'you' : previous.approvedBy;
@@ -58,8 +61,8 @@ function ScriptContent({ script }: { script: RuntimeLifecycleApprovalScript }) {
     </p>
     <pre aria-label={lines ? `Changes to ${name}` : `Content of ${name}`} className={`max-h-72 overflow-auto bg-surface-2 px-3 py-2 font-mono text-caption leading-relaxed ${shape.item}`}>
       {lines
-        ? lines.map((line, index) => <span key={index} data-diff={line.kind} className={`block whitespace-pre-wrap break-words ${line.kind === 'added' ? 'text-success' : line.kind === 'removed' ? 'bg-destructive-light text-destructive' : 'text-muted-foreground'}`}>{line.kind === 'added' ? '+ ' : line.kind === 'removed' ? '- ' : '  '}{line.text}</span>)
-        : <span className="block whitespace-pre-wrap break-words text-foreground">{script.content}</span>}
+        ? lines.map((line, index) => <span key={index} data-diff={line.kind} className={`block whitespace-pre-wrap break-words text-foreground ${line.kind === 'added' ? 'bg-[color-mix(in_oklab,#17b26a_16%,transparent)]' : line.kind === 'removed' ? 'bg-[color-mix(in_oklab,#f04438_14%,transparent)]' : ''}`}>{line.kind === 'added' ? '+ ' : line.kind === 'removed' ? '- ' : '  '}{draw(line.text)}</span>)
+        : <span className="block whitespace-pre-wrap break-words text-foreground"><ColouredCode text={script.content} language={language} /></span>}
     </pre>
   </div>;
 }

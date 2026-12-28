@@ -6,6 +6,7 @@ import { CheckCircle } from '@untitledui/icons';
 import { useEffect, useState, type ReactNode } from 'react';
 import type { OpenedScriptFile, ScriptFileView, ScriptInput, ScriptPrompt, ScriptReview, ScriptStanding, ScriptVersionView } from '@gitspace/protocol/approved-scripts';
 import { lineDiff } from '@gitspace/protocol/environment-revisions';
+import { ColouredCode, scriptLanguage, useChangedLines } from '../code-colours.js';
 import { PanelSection } from '../settings/list.js';
 import { Callout, FlowDialog, FlowError, Hint, Summary } from '../settings/team-kit.js';
 import type { ScriptActions } from './script-actions.js';
@@ -59,24 +60,27 @@ export function listed(names: readonly string[]): string {
 }
 
 const CODE = 'max-h-[60vh] overflow-auto whitespace-pre-wrap rounded-[10px] bg-muted font-mono text-[12px] leading-relaxed text-foreground [overflow-wrap:anywhere]';
-/** Lines wrap: whoever approves a script reads all of each. */
-export function Code({ children }: { children: string }) {
-  return <pre className={`${CODE} px-3 py-2`}>{children}</pre>;
+/** Lines wrap: whoever approves a script reads all of each. `language`: a shell script's unless its first line says
+ * otherwise; null draws it plain. */
+export function Code({ children, language = scriptLanguage(children) }: { children: string; language?: string | null }) {
+  return <pre className={`${CODE} px-3 py-2`}><ColouredCode text={children} language={language} /></pre>;
 }
 export const shortHash = (hash: string): string => `#${hash.replace('sha256:', '').slice(0, 8)}`;
 
 /** Longer texts are shown whole: comparing them line by line would hold the page up. */
 const DIFF_MAX = 100_000;
-/** What changed between `before` and `after`, with the whole of `after` a click away. */
-function Changes({ before, after, whole }: { before: string; after: string; whole: string }) {
+/** What changed between `before` and `after`, with the whole of `after` a click away. `path`: the file's, for its language. */
+function Changes({ before, after, whole, path }: { before: string; after: string; whole: string; path?: string }) {
+  const language = scriptLanguage(after, path);
+  const draw = useChangedLines(before, after, language);
   const [all, setAll] = useState(false);
   const ends = before.endsWith('\n') && after.endsWith('\n');
   const lines = (text: string) => (ends ? text.slice(0, -1) : text).split('\n');
   return <>
     <pre data-script-diff="" className={`${CODE} py-2`}>{lineDiff(lines(before), lines(after)).map((line, index) => <span key={index}
-      className={`block pl-7 pr-3 -indent-4 ${line.startsWith('+') ? 'bg-[color-mix(in_oklab,#17b26a_16%,transparent)]' : line.startsWith('-') ? 'bg-[color-mix(in_oklab,#f04438_14%,transparent)]' : ''}`}>{line}{'\n'}</span>)}</pre>
+      className={`block pl-7 pr-3 -indent-4 ${line.startsWith('+') ? 'bg-[color-mix(in_oklab,#17b26a_16%,transparent)]' : line.startsWith('-') ? 'bg-[color-mix(in_oklab,#f04438_14%,transparent)]' : ''}`}>{line.slice(0, 2)}{draw(line.slice(2))}{'\n'}</span>)}</pre>
     <div><Button variant="tertiary" size="compact" aria-expanded={all} onClick={() => setAll(!all)}>{all ? `Hide ${whole}` : `Show ${whole}`}</Button></div>
-    {all ? <Code>{after}</Code> : null}
+    {all ? <Code language={language}>{after}</Code> : null}
   </>;
 }
 
@@ -115,8 +119,8 @@ export function ScriptRuns({ read, review, version, decides }: { read: ScriptVer
       footer={<Button variant="primary" onClick={() => setFile(null)}>Close</Button>}>
       {file.opened === null ? <Hint>Opening…</Hint> : typeof file.opened === 'string' ? <FlowError>{file.opened}</FlowError>
         : file.opened.before !== null && file.opened.before !== file.opened.text && review.previous && file.opened.before.length + file.opened.text.length < DIFF_MAX
-          ? <><Hint>Changes since v{review.previous.n}</Hint><Changes before={file.opened.before} after={file.opened.text} whole="the whole file" /></>
-          : <Code>{file.opened.text}</Code>}
+          ? <><Hint>Changes since v{review.previous.n}</Hint><Changes before={file.opened.before} after={file.opened.text} whole="the whole file" path={file.path} /></>
+          : <Code language={scriptLanguage(file.opened.text, file.path)}>{file.opened.text}</Code>}
     </FlowDialog> : null}
   </PanelSection>;
 }

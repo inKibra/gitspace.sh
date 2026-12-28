@@ -1,11 +1,10 @@
 // Blocks the `blocks` builders make from real data: lines of a file, a command's run, a test run, a change's files.
 import type { gitspaceUiCatalog } from '@gitspace/protocol/gitspace-ui';
 import { Badge, badgeColors } from '@gitspace/ui';
-import { getSharedHighlighter, type ThemedToken } from '@pierre/diffs';
 import { ChevronRight } from '@untitledui/icons';
-import { useContext, useEffect, useState } from 'react';
+import { useContext, useState } from 'react';
 import type { z } from 'zod';
-import { useDarkScheme } from '../appearance.js';
+import { CodeTokens, fileLanguage, useCodeTokens } from '../code-colours.js';
 import { repoUri } from '../resource-files.js';
 import { ResourceNavigation } from '../ResourceNavigation.js';
 
@@ -20,28 +19,9 @@ function duration(ms: number): string {
 
 // ── CodeExcerpt ──
 
-/** The highlighter's language for a file extension; a file whose extension is not here is drawn plain. */
-const LANGUAGES: Readonly<Record<string, string>> = {
-  ts: 'typescript', mts: 'typescript', cts: 'typescript', tsx: 'tsx', js: 'javascript', mjs: 'javascript', cjs: 'javascript', jsx: 'jsx',
-  py: 'python', go: 'go', rs: 'rust', java: 'java', kt: 'kotlin', swift: 'swift', rb: 'ruby', sql: 'sql', sh: 'shell', bash: 'shell',
-  json: 'json', css: 'css', html: 'html', md: 'markdown', yml: 'yaml', yaml: 'yaml', toml: 'toml',
-};
-
 export function CodeExcerptView({ path, startLine, lines, commit, highlight, note }: Props<'CodeExcerpt'>) {
   const open = useContext(ResourceNavigation);
-  const dark = useDarkScheme();
-  const lang = LANGUAGES[path.split('.').at(-1)?.toLowerCase() ?? ''];
-  const code = lines.join('\n');
-  const [tokens, setTokens] = useState<ThemedToken[][] | null>(null);
-  useEffect(() => {
-    if (!lang) return;
-    let live = true;
-    const theme = dark ? 'github-dark' : 'github-light';
-    getSharedHighlighter({ themes: [theme], langs: [lang] })
-      .then((highlighter) => { if (live) setTokens(highlighter.codeToTokens(code, { lang, theme }).tokens); })
-      .catch(() => { if (live) setTokens(null); });
-    return () => { live = false; };
-  }, [code, lang, dark]);
+  const tokens = useCodeTokens(lines.join('\n'), fileLanguage(path));
   const marked = new Set(highlight ?? []);
   const last = startLine + lines.length - 1;
   const label = `${path}:${startLine}${last > startLine ? `–${last}` : ''}`;
@@ -57,7 +37,7 @@ export function CodeExcerptView({ path, startLine, lines, commit, highlight, not
         const lineTokens = tokens?.[index];
         return <div key={index} data-line={number} className="flex min-w-max whitespace-pre pr-3" style={marked.has(number) ? { background: `color-mix(in oklab, ${badgeColors.amber} 16%, transparent)`, boxShadow: `inset 2px 0 0 ${badgeColors.amber}` } : undefined}>
           <span className="w-12 shrink-0 select-none pr-3 text-right text-muted-foreground/70">{number}</span>
-          {lineTokens ? <span>{lineTokens.map((token, tokenIndex) => <span key={tokenIndex} style={{ color: token.color, fontStyle: token.fontStyle === 1 ? 'italic' : undefined }}>{token.content}</span>)}</span> : <span className="text-foreground">{line}</span>}
+          {lineTokens ? <span><CodeTokens tokens={lineTokens} /></span> : <span className="text-foreground">{line}</span>}
         </div>;
       })}
     </div>

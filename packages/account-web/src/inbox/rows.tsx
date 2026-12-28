@@ -370,7 +370,7 @@ function ScriptCode({ entry }: { entry: ApprovalEntry }) {
   if (environment.state !== 'success') return <p className="text-caption text-muted-foreground">Reading the script…</p>;
   const execution = environment.value.executions.find(({ hash }) => hash === entry.hash);
   if (!execution) return <p className="text-caption text-muted-foreground">It has changed since. The new version asks by itself.</p>;
-  return <Code>{execution.kind === 'ingress' ? execution.label : execution.content}</Code>;
+  return execution.kind === 'ingress' ? <Code language={null}>{execution.label}</Code> : <Code>{execution.content}</Code>;
 }
 
 /** One script: its code, and the approval. `named`: its line above names only some of it, so it says which script this is.

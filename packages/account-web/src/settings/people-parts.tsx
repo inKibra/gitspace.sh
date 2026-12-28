@@ -9,6 +9,7 @@ import { conditionPhrase } from '../automations/automation-formatters.js';
 import { accountBrowserStatus } from '../browser-relay-client.js';
 import { isManager, type PeopleScene } from './people-scene.js';
 import { personName, type InviteProject } from './team-flows.js';
+import { ColouredCode } from '../code-colours.js';
 import { FlowDialog, FlowError, Hint, Row, Rows, Summary, refusalOf } from './team-kit.js';
 
 /** The choice of a menu that picks nothing. */
@@ -81,7 +82,7 @@ export function AutomationReview({ automation, project }: { automation: Automati
   return <div className="flex flex-col gap-2" data-automation-review={automation.id}>
     <Summary rows={[['When', describeAutomationTrigger(automation.trigger)], ...(automation.conditions.length ? [['Only', automation.conditions.map((condition) => conditionPhrase(condition, 'the bot')).join(', ')] satisfies [string, string]] : []), ['It does', describeAutomationAction(action)], ['Project', project]]} />
     <span className="text-caption text-muted-foreground">{action.kind === 'codemode' ? 'Its code' : 'What it tells the agent'}</span>
-    <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-lg bg-muted p-3 font-mono text-caption [overflow-wrap:anywhere]">{action.kind === 'codemode' ? action.code : action.instruction}</pre>
+    <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-lg bg-muted p-3 font-mono text-caption [overflow-wrap:anywhere]">{action.kind === 'codemode' ? <ColouredCode text={action.code} language="typescript" /> : action.instruction}</pre>
   </div>;
 }
 /** Whether two readings of an automation run the same. */

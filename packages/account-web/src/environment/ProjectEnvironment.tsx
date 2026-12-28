@@ -13,6 +13,7 @@ import {
 } from '@gitspace/protocol/environment-revisions';
 import { PageCanvas, PageHeader } from '../GitSpaceShell.js';
 import { rpcClient } from '../rpc-client.js';
+import { ColouredCode, scriptLanguage } from '../code-colours.js';
 import { Field, FlowDialog, FlowError, FlowSuccess, Hint, Note, Pill, Row, Rows, Section, Summary, refusalOf } from '../settings/team-kit.js';
 import { ProjectProfiles } from './ProjectProfiles.js';
 import { environmentRevisionFromUrl } from '../routes.js';
@@ -106,7 +107,7 @@ function ImportNotes({ imported }: { imported: EnvironmentImport }) {
       {secrets.length ? <Summary rows={[['Secret names', secrets.join(', ')]]} /> : null}
       {scripts.map((script) => <div key={`${script.phase}/${script.fileName}`} className="flex flex-col gap-1">
         <span className="text-caption text-muted-foreground">Setup script {script.phase}/{script.fileName}</span>
-        <pre aria-label={`Script ${script.phase}/${script.fileName}`} className="max-h-40 overflow-auto rounded-lg bg-muted px-3 py-2 font-mono text-caption">{script.content}</pre>
+        <pre aria-label={`Script ${script.phase}/${script.fileName}`} className="max-h-40 overflow-auto rounded-lg bg-muted px-3 py-2 font-mono text-caption"><ColouredCode text={script.content} language={scriptLanguage(script.content, script.fileName)} /></pre>
       </div>)}
     </Labelled> : null}
     {skipped.length ? <Labelled label="Not imported"><Summary rows={skipped.map((entry): [string, string] => [entry.what, entry.why])} /></Labelled> : null}

@@ -4,9 +4,8 @@ import type { gitspaceUiCatalog } from '@gitspace/protocol/gitspace-ui';
 import { Button, Tooltip, badgeColors } from '@gitspace/ui';
 import { useActions } from '@json-render/react';
 import { ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight, PauseCircle, PlayCircle } from '@untitledui/icons';
-import { getSharedHighlighter, type ThemedToken } from '@pierre/diffs';
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { useDarkScheme } from '../appearance.js';
+import { CodeTokens, useCodeTokens } from '../code-colours.js';
 import type { z } from 'zod';
 import { ResourceNavigation } from '../ResourceNavigation.js';
 import { formatChartValue } from './ChartView.js';
@@ -36,22 +35,10 @@ function guideContinues(lines: Props<'CallDiff'>['lines'], index: number, level:
 
 export function CallDiffView({ title, language, lines }: Props<'CallDiff'>) {
   const open = useContext(ResourceNavigation);
-  const dark = useDarkScheme();
-  const code = lines.map((line) => line.code).join('\n');
-  const lang = language ?? 'typescript';
   /** Each line's tokens, highlighted together so a construct spanning lines reads right; plain until the grammar loads. */
-  const [tokens, setTokens] = useState<ThemedToken[][] | null>(null);
+  const tokens = useCodeTokens(lines.map((line) => line.code).join('\n'), language ?? 'typescript');
   const [activeStep, setActiveStep] = useState<number | null>(null);
   const [playing, setPlaying] = useState(false);
-
-  useEffect(() => {
-    let live = true;
-    const theme = dark ? 'github-dark' : 'github-light';
-    getSharedHighlighter({ themes: [theme], langs: [lang] })
-      .then((highlighter) => { if (live) setTokens(highlighter.codeToTokens(code, { lang, theme }).tokens); })
-      .catch(() => { if (live) setTokens(null); });
-    return () => { live = false; };
-  }, [code, lang, dark]);
 
   useEffect(() => {
     if (!playing) return;
@@ -97,7 +84,7 @@ export function CallDiffView({ title, language, lines }: Props<'CallDiff'>) {
           <span className="w-4 shrink-0 text-center" style={{ color: isCurrent ? activeTone : tone ?? 'var(--muted-foreground)' }}>{isCurrent ? '▸' : line.change === 'added' ? '+' : line.change === 'removed' ? '−' : ''}</span>
           <span className="text-muted-foreground/60">{guides.join('')}</span>
           <span className={line.change === 'removed' ? 'opacity-70' : undefined}>
-            {lineTokens ? lineTokens.map((token, tokenIndex) => <span key={tokenIndex} style={{ color: token.color, fontStyle: token.fontStyle === 1 ? 'italic' : undefined }}>{token.content}</span>) : <span className="text-foreground">{line.code}</span>}
+            {lineTokens ? <CodeTokens tokens={lineTokens} /> : <span className="text-foreground">{line.code}</span>}
           </span>
           {line.note ? <span className={`pl-3 ${isCurrent ? 'font-medium text-foreground' : 'text-muted-foreground'}`}># {line.note}</span> : null}
           {line.path ? <span className="pl-2 text-muted-foreground/70">↗</span> : null}

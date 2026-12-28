@@ -12,10 +12,11 @@ import { TextArea } from './fields.js';
 import { PanelSection } from './list.js';
 import { PasskeyDialog } from './passkey-dialog.js';
 import { useConfirmedChange } from './team-flows.js';
+import { ColouredCode, scriptLanguage } from '../code-colours.js';
 import { ActionDialog, Callout, Field, FlowDialog, FlowError, FlowSuccess, Hint, Summary, refusalOf } from './team-kit.js';
 
 function Code({ children }: { children: string }) {
-  return <pre className="overflow-x-auto whitespace-pre-wrap rounded-lg bg-muted px-3 py-2 font-mono text-caption [overflow-wrap:anywhere]">{children}</pre>;
+  return <pre className="overflow-x-auto whitespace-pre-wrap rounded-lg bg-muted px-3 py-2 font-mono text-caption [overflow-wrap:anywhere]"><ColouredCode text={children} language={scriptLanguage(children)} /></pre>;
 }
 
 /** A version's checks, its setup script and its teardown script. */
