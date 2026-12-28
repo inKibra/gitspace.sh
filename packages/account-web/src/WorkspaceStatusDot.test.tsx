@@ -44,6 +44,7 @@ for (const { name, chip, summary, color } of cases) {
     const row = container.querySelector(`button[title^="${workspace.name} · "] [data-state-chip]`)?.textContent;
     await act(async () => container.querySelector<HTMLElement>('[aria-label^="New workspace"]')!.click());
     await act(async () => document.querySelector<HTMLElement>(`[role="menuitem"][aria-label="${workspace.projectName}"]`)?.click());
+    await act(async () => document.body.querySelector<HTMLElement>('[aria-controls="create-workspace-extra"]')!.click());
     // A picker card's accessible name sits on its overlay button; the dot is in the card around it.
     const picker = dot(document.body.querySelector(`[aria-label="Pick ${workspace.name}"]`)?.parentElement);
     expect({ header, row, picker }).toEqual({ header: color, row: chip, picker: color });
