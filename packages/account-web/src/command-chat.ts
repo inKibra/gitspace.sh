@@ -6,6 +6,7 @@ import type { ChatEntry, ChatEvent, ChatHit, ChatPage, ChatPlace } from '@gitspa
 import type { WorkspaceFound } from '@gitspace/protocol/workspace-search';
 import { rpcClient } from './rpc-client.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
+import { branchFrom, nameFrom } from './workspace-name.js';
 
 /** What the dialog asks GitSpace. Tests and the mock page bring their own. */
 export interface ChatClient {
@@ -49,13 +50,10 @@ export interface Writing { status: string | null; round: number; text: string }
 const FOLLOW_TRIES = 4;
 const FOLLOW_PAUSE_MS = 1_500;
 
-const NAME_CHARACTERS = 60;
 /** What a workspace started from `entry` is called and first told, for the person to change before they create it. */
 export function workspaceFrom(entry: Pick<ChatEntry, 'question' | 'answer'>): { name: string; branch: string; prompt: string } {
-  const asked = entry.question.replace(/\s+/gu, ' ').replace(/[\s?!.…]+$/u, '');
-  const name = asked.length <= NAME_CHARACTERS ? asked : asked.slice(0, NAME_CHARACTERS).replace(/\s+\S*$/u, '');
-  const branch = name.normalize('NFKD').toLowerCase().replace(/[\u0300-\u036f'’]/gu, '').replace(/[^a-z0-9]+/gu, '-').replace(/^-+|-+$/gu, '');
-  return { name, branch, prompt: entry.answer === null ? entry.question : `${entry.question}\n\nWhen I asked GitSpace this, it answered:\n\n${entry.answer}` };
+  const name = nameFrom(entry.question);
+  return { name, branch: branchFrom(name), prompt: entry.answer === null ? entry.question : `${entry.question}\n\nWhen I asked GitSpace this, it answered:\n\n${entry.answer}` };
 }
 
 export interface CommandChatState {

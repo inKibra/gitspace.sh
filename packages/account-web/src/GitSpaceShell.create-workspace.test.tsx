@@ -32,8 +32,11 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-function render(repositories: ProjectLifecycleView['repositories'], error: string | null = null) {
-  return act(() => root.render(<CreateWorkspaceDialog projectId="alpha" repositories={repositories} workspaces={[]} pending={false} error={error} onOpenChange={vi.fn()} onSubmit={onSubmit} />));
+const extra = () => document.body.querySelector<HTMLButtonElement>('[aria-controls="create-workspace-extra"]')!;
+/** With everything under "Extra" in sight. */
+async function render(repositories: ProjectLifecycleView['repositories'], error: string | null = null) {
+  await act(() => root.render(<CreateWorkspaceDialog projectId="alpha" repositories={repositories} workspaces={[]} pending={false} error={error} onOpenChange={vi.fn()} onSubmit={onSubmit} />));
+  if (extra().getAttribute('aria-expanded') === 'false') await act(() => extra().click());
 }
 const checkbox = (label: string) => document.body.querySelector<HTMLElement>(`[role="checkbox"][aria-label="${label}"]`);
 const createButton = () => [...document.body.querySelectorAll<HTMLButtonElement>('button')].find((candidate) => candidate.textContent === 'Create workspace')!;
@@ -113,6 +116,20 @@ it('disables pull request, tag and commit sources while several repositories are
   expect(createButton().disabled).toBe(false);
   await act(() => checkbox('payments')!.click());
   expect(createButton().disabled).toBe(true);
+});
+
+it('creates from what the person wants alone, on a branch no other workspace has', async () => {
+  const taken = { id: 'loaves', projectId: 'alpha', name: 'Loaves', branch: 'every-tenth-loaf-is-free', holder: { kind: 'unknown' as const } };
+  await act(() => root.render(<CreateWorkspaceDialog projectId="alpha" repositories={two} workspaces={[taken]} pending={false} error={null} onOpenChange={vi.fn()} onSubmit={onSubmit} />));
+  expect(createButton().disabled).toBe(true);
+  const box = document.body.querySelector<HTMLTextAreaElement>('#create-workspace-prompt')!, words = 'Every tenth loaf is free. Show people how many stamps they have.';
+  await act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box, words);
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(extra().textContent).toBe('ExtraPlan · from the base branch · 2 repositories · every-tenth-loaf-is-free-2');
+  await submit();
+  expect(onSubmit).toHaveBeenCalledExactlyOnceWith({ projectId: 'alpha', name: 'Every tenth loaf is free', branch: 'every-tenth-loaf-is-free-2', phase: 'plan', sourceKind: 'base', sourceRef: '', dependsOn: [], repositories: ['origin', 'payments'], prompt: words });
 });
 
 it('shows the server’s refusal as it is', async () => {

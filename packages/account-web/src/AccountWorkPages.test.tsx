@@ -102,6 +102,7 @@ it.each([
 ])('shows and submits $expectedLabel when initialPhase is $initialPhase', async ({ initialPhase, expectedPhase, expectedLabel }) => {
   const create = vi.fn();
   await act(() => root.render(<CreateWorkspaceDialog projectId="alpha" workspaces={[]} initialPhase={initialPhase} pending={false} error={null} onOpenChange={vi.fn()} onSubmit={create} />));
+  await act(() => { document.body.querySelector<HTMLButtonElement>('[aria-controls="create-workspace-extra"]')!.click(); });
   expect(document.body.querySelector('[aria-label="Phase"]')?.textContent).toContain(expectedLabel);
   await act(() => {
     const inputs = document.body.querySelectorAll<HTMLInputElement>('#create-workspace-form input');

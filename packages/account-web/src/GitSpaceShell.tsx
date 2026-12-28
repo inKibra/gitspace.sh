@@ -71,6 +71,7 @@ import { ResourceLink, ResourceNavigation } from './ResourceNavigation.js';
 import { requestFromShowParam, SHOW_PARAM, type ViewRequest } from './viewer/live-view.js';
 import { ResourceFiles, type ResourceFile } from './resource-files.js';
 import type { WorkspaceDraftBinding, WorkspaceDraftCapture } from './workspace-draft.js';
+import { branchFrom, nameFrom } from './workspace-name.js';
 import { PrChips, StatusBadge } from './sidebar/parts.js';
 import { ProjectGraphsContext } from './sidebar/project-graph.js';
 import { githubRepositoryOf, type GitHubRemoteReach } from '@gitspace/protocol/github';
@@ -771,8 +772,6 @@ export function CreateProjectDialog({ open, onOpenChange, onSubmit, pending, err
 /** Source kinds that name one repository's object; a workspace of several repositories cannot start from them. */
 const SINGLE_REPOSITORY_SOURCES: Record<CreateWorkspaceInput['sourceKind'], boolean> = { base: false, branch: false, workspace: false, 'pull-request': true, tag: true, commit: true };
 
-/** The "Create from source" dialog. A project of several repositories (`repositories`) gets a checklist of them, every
- * one checked at first, each with the folder `workspaceLayoutOf` gives it; the selection is sent as `repositories`. */
 /** Parses comma/space-separated entry IDs and inclusive ranges like `12, 18-24` into `entries` tuples. */
 function parseSelectedEntries(raw: string): Array<number | [number, number]> {
   const out: Array<number | [number, number]> = [];
@@ -793,6 +792,10 @@ function parseSelectedEntries(raw: string): Array<number | [number, number]> {
   return out;
 }
 
+/** The "New workspace" dialog: what the person wants, which is enough, and under "Extra" all else, with a line of what it
+ * is while folded. Without a name of its own the workspace has one from their words, and a branch from its name. A
+ * project of several repositories (`repositories`) gets a checklist of them, every one checked at first, each with the
+ * folder `workspaceLayoutOf` gives it; the selection is sent as `repositories`. */
 export function CreateWorkspaceDialog({ projectId, repositories = [], workspaces, initialPhase = 'plan', initialSourceKind = 'base', initialSourceRef = '', initialContextChoice = 'none', words, note, onOpenChange, onSubmit, pending, error }: { projectId: string | null; /** The project's repositories; a checklist shows when there are several. */ repositories?: ProjectLifecycleView['repositories']; workspaces: readonly WorkspacePickerItem[]; initialPhase?: WorkspaceView['phase']; initialSourceKind?: CreateWorkspaceInput['sourceKind']; initialSourceRef?: string; initialContextChoice?: 'none' | 'clone' | 'select'; /** What its name, branch and first prompt start as. */ words?: CreateWorkspaceLaunch['words']; /** A line under the title, such as where a ghost's draft goes. */ note?: string; onOpenChange(open: boolean): void; onSubmit(input: CreateWorkspaceInput): Promise<void>; pending: boolean; error: string | null }) {
   const [form, setForm] = useState<Record<'name' | 'branch' | 'sourceRef', string>>({ name: words?.name ?? '', branch: words?.branch ?? '', sourceRef: initialSourceRef });
   const [sourceKind, setSourceKind] = useState<CreateWorkspaceInput['sourceKind']>(initialSourceKind);
@@ -801,6 +804,8 @@ export function CreateWorkspaceDialog({ projectId, repositories = [], workspaces
   const [entriesInput, setEntriesInput] = useState('');
   const [includeCompaction, setIncludeCompaction] = useState(true);
   const [initialPrompt, setInitialPrompt] = useState(words?.prompt ?? '');
+  /** Whether they opened or closed the extras; null until they did. */
+  const [extra, setExtra] = useState<boolean | null>(null);
   const [dependsOn, setDependsOn] = useState<string[]>([]);
   const [chosen, setChosen] = useState<string[]>(() => repositories.map((entry) => entry.id));
   const checklist = repositories.length > 1;
@@ -815,18 +820,42 @@ export function CreateWorkspaceDialog({ projectId, repositories = [], workspaces
   // Only the source workspace limits the phase: it becomes the stack parent, and a workspace is never ahead of its
   // parent. Waits-on is a planning label and never does.
   const ahead = source && source.phase != null && PHASES.indexOf(source.phase) < PHASES.indexOf(phase) ? source : null;
-  const canCreate = !pending && ahead === null && (!checklist || selected.length > 0) && !blockedSource;
+  const fits = ahead === null && (!checklist || selected.length > 0) && !blockedSource;
+  const prompt = initialPrompt.trim(), name = form.name.trim() || nameFrom(prompt);
+  const branch = form.branch.trim() || branchFrom(name, workspaces.flatMap((workspace) => workspace.projectId === projectId ? [workspace.branch] : []));
+  const canCreate = !pending && fits && name !== '';
+  // What was refused, or doesn't go together, is put right among the extras.
+  const extras = !fits || (extra ?? error !== null);
+  const start = sourceKind === 'base' ? 'from the base branch' : sourceKind === 'workspace' ? `on ${source?.name ?? 'another workspace'}` : `from ${sourceKind === 'pull-request' ? `#${form.sourceRef.replace(/^#/u, '')}` : form.sourceRef}`;
+  const talk = sourceKind !== 'base' && sourceKind !== 'workspace' || contextChoice === 'none' ? [] : [`with ${contextChoice === 'clone' ? '' : 'parts of '}${sourceKind === 'base' ? 'the project agent’s' : 'its'} conversation`];
+  const facts = [PHASE_LABEL[phase], start, ...talk, ...checklist ? [selected.length === repositories.length ? `${selected.length} repositories` : `${selected.length} of ${repositories.length} repositories`] : [], ...waitsOn.length ? [`waits on ${waitsOn.map((workspace) => workspace.name).join(', ')}`] : [], ...name ? [branch] : []];
   const singleSourceReason = 'Pull request, tag and commit sources name one repository’s object; with several repositories, start from the base branch, a branch or another workspace.';
+  const create = (): void => {
+    if (projectId === null || !canCreate) return;
+    const parsedEntries = parseSelectedEntries(entriesInput);
+    const context: CreateWorkspaceInput['context'] = talk.length === 0 ? undefined : contextChoice === 'clone' ? { mode: 'clone' } : { mode: 'select', ...(includeCompaction ? { compaction: true } : {}), ...(parsedEntries.length ? { entries: parsedEntries } : {}), ghostRef: true };
+    void onSubmit({ projectId, name, branch, phase, sourceKind, sourceRef: sourceKind === 'base' ? '' : form.sourceRef, dependsOn: dependsOn.filter((id) => id !== source?.id), ...checklist ? { repositories: selected } : {}, ...context ? { context } : {}, ...prompt ? { prompt } : {} });
+  };
   return <Dialog open={projectId !== null} onOpenChange={(next) => { if (!pending) onOpenChange(next); }}>
     <DialogContent>
-      <DialogHeader><DialogTitle>Create from source</DialogTitle><DialogDescription>Start a workspace from a branch, pull request, tag, commit, or another workspace.</DialogDescription></DialogHeader>
+      <DialogHeader><DialogTitle>New workspace</DialogTitle><DialogDescription>Say what you want. An agent starts on it as soon as you create it.</DialogDescription></DialogHeader>
       {note ? <p role="note" className="text-caption text-muted-foreground">{note}</p> : null}
-      <form id="create-workspace-form" className="flex flex-col gap-4" onSubmit={(event) => { event.preventDefault(); if (projectId && canCreate) { const supportsContext = sourceKind === 'workspace' || sourceKind === 'base'; const parsedEntries = parseSelectedEntries(entriesInput); const context: CreateWorkspaceInput['context'] = !supportsContext || contextChoice === 'none' ? undefined : contextChoice === 'clone' ? { mode: 'clone' } : { mode: 'select', ...(includeCompaction ? { compaction: true } : {}), ...(parsedEntries.length ? { entries: parsedEntries } : {}), ghostRef: true }; const trimmedPrompt = initialPrompt.trim(); void onSubmit({ projectId, name: form.name, branch: form.branch, phase, sourceKind, sourceRef: sourceKind === 'base' ? '' : form.sourceRef, dependsOn: dependsOn.filter((id) => id !== source?.id), ...checklist ? { repositories: selected } : {}, ...context ? { context } : {}, ...trimmedPrompt ? { prompt: trimmedPrompt } : {} }); } }}>
+      <form id="create-workspace-form" className="flex flex-col gap-4" onSubmit={(event) => { event.preventDefault(); create(); }}>
+        <textarea id="create-workspace-prompt" rows={4} autoFocus aria-label="What you want" placeholder="What do you want?" value={initialPrompt} onChange={(event) => setInitialPrompt(event.target.value)}
+          onKeyDown={(event) => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); create(); } }}
+          className="w-full resize-y rounded-[8px] border border-border bg-surface-1 px-3 py-2 text-body text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none" />
+        <button type="button" aria-expanded={extras} aria-controls="create-workspace-extra" disabled={!fits} onClick={() => setExtra(!extras)} className="flex min-w-0 items-center gap-1.5 text-left text-caption text-muted-foreground hover:text-foreground">
+          <ChevronDown width={13} height={13} strokeWidth={1.75} aria-hidden className={extras ? 'shrink-0' : 'shrink-0 -rotate-90'} />
+          <span className="shrink-0 font-medium">Extra</span>
+          {extras ? null : <span data-extra-facts="" className="min-w-0 truncate">{facts.join(' · ')}</span>}
+        </button>
+        {extras ? <div id="create-workspace-extra" className="flex flex-col gap-4">
         <InputGroup>
-          <InputField index={0} label="Name" value={form.name} onChange={set('name')} required autoFocus />
-          <InputField index={1} label="Branch" placeholder="feature/my-change" value={form.branch} onChange={set('branch')} required />
-          <InputField index={2} label="Source reference" placeholder="main, workspace id, PR number, tag, or SHA" value={form.sourceRef} onChange={set('sourceRef')} error={checklist ? undefined : error ?? undefined} />
+          <InputField index={0} label="Name" placeholder={name || 'What you call it'} value={form.name} onChange={set('name')} />
+          <InputField index={1} label="Branch" placeholder={name ? branch : 'feature/my-change'} value={form.branch} onChange={set('branch')} />
+          <InputField index={2} label="Source reference" placeholder="main, workspace id, PR number, tag, or SHA" value={form.sourceRef} onChange={set('sourceRef')} />
         </InputGroup>
+        {prompt ? null : <p className="text-caption text-muted-foreground">With no words above, give it a name. It then waits for your first message.</p>}
         <div className="grid grid-cols-2 gap-3 max-sm:grid-cols-1">
           <Select value={sourceKind} onValueChange={(value) => setSourceKind(value as CreateWorkspaceInput['sourceKind'])}><SelectTrigger aria-label="Source" />{selectOptions([{ value: 'base', label: 'Base branch' }, { value: 'branch', label: 'Branch' }, { value: 'workspace', label: 'Workspace' }, { value: 'pull-request', label: 'Pull request', disabled: several }, { value: 'tag', label: 'Tag', disabled: several }, { value: 'commit', label: 'Commit', disabled: several }])}</Select>
           <Select value={phase} onValueChange={(value) => setPhase(value as WorkspaceView['phase'])}><SelectTrigger aria-label="Phase" />{selectOptions(PHASES.map((item) => ({ value: item, label: PHASE_LABEL[item] })))}</Select>
@@ -844,7 +873,6 @@ export function CreateWorkspaceDialog({ projectId, repositories = [], workspaces
             </div>;
           })}
           {selected.length ? null : <p className="text-caption text-destructive">Choose at least one repository.</p>}
-          {error ? <p role="alert" className="text-caption text-destructive">{error}</p> : null}
         </section> : null}
         {sourceKind === 'workspace' ? <section className="flex flex-col gap-2">
           <span className="text-caption font-medium text-muted-foreground">{source ? <>Stacked on <strong className="text-foreground">{source.name}</strong> · <span className="font-mono">{source.branch}</span></> : 'Stacked on'}</span>
@@ -878,10 +906,6 @@ export function CreateWorkspaceDialog({ projectId, repositories = [], workspaces
                 : 'Starts with an empty conversation.'}
           </p>
         </section> : null}
-        <section className="flex flex-col gap-1.5">
-          <label htmlFor="create-workspace-prompt" className="text-caption font-medium text-muted-foreground">Initial prompt · optional</label>
-          <textarea id="create-workspace-prompt" rows={3} placeholder="Send a first prompt once the workspace is ready…" value={initialPrompt} onChange={(event) => setInitialPrompt(event.target.value)} className="w-full resize-y rounded-[8px] border border-border bg-surface-1 px-3 py-2 text-body text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none" />
-        </section>
         <section className="flex flex-col gap-2">
           <span className="flex flex-wrap items-center gap-1 text-caption font-medium text-muted-foreground">Waits on{waitsOn.length ? null : <span className="font-normal"> · nothing</span>}
             {waitsOn.map((dependency) => <span key={dependency.id} className="inline-flex items-center gap-0.5">
@@ -890,8 +914,10 @@ export function CreateWorkspaceDialog({ projectId, repositories = [], workspaces
             </span>)}
           </span>
           <WorkspacePicker workspaces={candidates} exclude={[...dependsOn, ...(source ? [source.id] : [])]} onPick={(id) => setDependsOn((current) => [...current, id])} label="Add a waits-on" placeholder="Search workspaces it waits on" limit={4} empty="No other open workspaces." />
-          {ahead ? <p className="text-caption text-destructive">{PHASE_LABEL[phase]} is ahead of {ahead.name} ({workspacePhaseLabel(ahead.phase)}), which it would be stacked on; a workspace is never in a later phase than its parent.</p> : null}
         </section>
+        </div> : null}
+        {ahead ? <p className="text-caption text-destructive">{PHASE_LABEL[phase]} is ahead of {ahead.name} ({workspacePhaseLabel(ahead.phase)}), which it would be stacked on; a workspace is never in a later phase than its parent.</p> : null}
+        {error ? <p role="alert" className="text-caption text-destructive">{error}</p> : null}
       </form>
       <DialogFooter>
         <Button variant="secondary" type="button" disabled={pending} onClick={() => onOpenChange(false)}>Cancel</Button>

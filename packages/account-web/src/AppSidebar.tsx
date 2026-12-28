@@ -480,8 +480,8 @@ function Ring({ chosen }: { chosen: boolean }) {
 }
 
 /**
- * A workspace as a row of the list: what it is doing, its project (null while one is picked) and since when; what it
- * asks or is about; then, small, what it is about or what goes on, its pull request and where it stands in its stack. A
+ * A workspace as a row of the list: what it is doing, its project (null while one is picked) and since when; its name and
+ * what it asks or is about; then, small, what it is about or what goes on, its pull request and where it stands in its stack. A
  * focused workspace lights what it sits on or waits on (violet edge) and what sits on it or waits on it (teal edge).
  * While `renaming`, a field takes the place of its words; double-clicking them starts it. While choosing (`target`), only
  * its last line and right edge change: the source says what the change would make of it, a refused row says why, a choice
@@ -501,7 +501,9 @@ function WorkspaceRow({ work, now, project, inset, fold, dimmed, kin, selected, 
   const tone = kin === 'upstream' ? UPSTREAM_TONE : kin === 'downstream' ? DOWNSTREAM_TONE : null;
   const freshness = summary?.freshness ?? (summary?.status ? 'fresh' : 'unknown');
   const source = target?.role === 'source', quiet = state === 'quiet' && (!target || override === null);
-  const under = state === 'needs' && work.title !== work.says ? work.title : work.note;
+  const under = state === 'needs' && work.title !== work.says ? work.title === item.name ? null : work.title : work.note;
+  // Words that begin with the name, as those it was named after do, go on from it.
+  const after = work.says.toLowerCase().startsWith(item.name.toLowerCase()) ? work.says.slice(item.name.length) : `: ${work.says}`;
   // The volume indicator stands at the end of the row's last line, which ends before it. Touch leaves room for the menu.
   const beforeVolume = volume && !renaming && !target ? 'pr-5 [@media(hover:none)]:pr-0' : '';
   const className = `${ROW} ${target ? 'pr-8' : 'group-hover/menu-sub-item:pr-8 [@media(hover:none)]:pr-9'} ${target ? target.role === 'refused' ? 'opacity-45' : 'cursor-pointer hover:bg-hover' : `${selected ? 'bg-active' : 'hover:bg-hover'} ${kin === 'unrelated' || dimmed ? 'opacity-40' : ''}`}`;
@@ -519,7 +521,7 @@ function WorkspaceRow({ work, now, project, inset, fold, dimmed, kin, selected, 
       <span className="ml-auto flex shrink-0 items-center gap-1.5 pl-1">{renaming || target || !handled || archived || onlyMine(item) ? null : <HandleChips holders={item.handleHolders} />}{work.since ? <span className="tabular-nums">{sinceText(work.since, now)}</span> : null}</span>
     </span>
     {renaming ? <RenameInline name={item.name} onDone={renaming.onDone} />
-      : <span onDoubleClick={onStartRename && !target ? (event) => { event.preventDefault(); onStartRename(); } : undefined} className={`relative text-[13.5px] leading-[1.33] [overflow-wrap:anywhere] ${quiet || archived ? `line-clamp-1 text-muted-foreground ${beforeVolume}` : `line-clamp-2 text-foreground ${state === 'needs' || selected || source ? 'font-semibold' : 'font-medium'}`}`}>{work.says}</span>}
+      : <span onDoubleClick={onStartRename && !target ? (event) => { event.preventDefault(); onStartRename(); } : undefined} className={`relative text-[13.5px] leading-[1.33] [overflow-wrap:anywhere] ${quiet || archived ? `line-clamp-1 text-muted-foreground ${beforeVolume}` : `${state === 'needs' ? 'line-clamp-3' : 'line-clamp-2'} text-foreground`}`}><span className={quiet || archived ? 'font-medium' : 'font-semibold'}>{item.name}</span>{after}</span>}
     {override || !quiet && !archived ? <span className={`relative flex min-h-[16px] min-w-0 items-center gap-1.5 overflow-hidden text-[12px] text-muted-foreground ${beforeVolume}`}>
       {override ?? <>{under ? <span data-workspace-preview="" className="min-w-16 flex-1 truncate">{under}</span> : <span className="flex-1" />}{meta}</>}
     </span> : null}

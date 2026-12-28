@@ -291,7 +291,7 @@ describe('AppSidebar stacks', () => {
     const payments = rowOf(html, 'bakery-payments');
     expect(payments).toMatch(/data-pr-state="open"[^>]*>#42<svg[^>]*aria-label="checks fail"/u);
     expect(payments).toContain('+1');
-    expect(payments).toContain('>Card payments at checkout</span>');
+    expect(payments).toContain('>bakery-payments</span>: Card payments at checkout</span>');
   });
 
   it('marks a merged parent before a rewritten base before commits behind, and a legacy member ahead of its parent as a warning', () => {
