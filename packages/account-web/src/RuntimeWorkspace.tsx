@@ -193,8 +193,11 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, inspectionSaved = 
     return session.run(...sent);
   };
   const inference = useInference();
-  const deployment = useResultQuery(rpcClient.deployment.status, {}, { enabled: inspection.project.role === 'gitspace-source' });
-  const deploymentValue = useRetainedQueryValue(deployment, inspection.project.id);
+  // Another project gets none, though the line beside the person's name reads the same query (`useReleaseLine`).
+  const launches = inspection.project.role === 'gitspace-source';
+  const deployment = useResultQuery(rpcClient.deployment.status, {}, { enabled: launches });
+  const deploymentRead = useRetainedQueryValue(deployment, inspection.project.id);
+  const deploymentValue = launches ? deploymentRead : undefined;
   const launch = useRuntimeLaunch(deploymentValue, deployment.refetch);
   const [launchRequest, setLaunchRequest] = useState<{ source: LaunchSourceView; targets: readonly ReleaseTarget[] } | null>(null);
   // A direct install upgrades by deploying: it launches to machines only and has no Back to default.
@@ -398,7 +401,7 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, inspectionSaved = 
     } : null,
     deploymentError ? { key: `deployment-status:${deploymentError}`, tone: 'error', persistent: true, message: deploymentError, action: { label: 'Retry deployment status', onClick: () => void deployment.refetch() } } : null,
     // The account keeps its latest launch after it ends: only one still running, or one that failed, is news.
-    launch.launch && !launch.open && launch.launch.status !== 'succeeded' ? { key: `launch-progress:${launch.launch.launchId}:${launch.launch.status}`, tone: launch.launch.status === 'failed' ? 'error' : 'info', persistent: true, message: launch.launch.status === 'failed' ? launch.launch.error ?? 'The launch did not finish.' : 'A launch is running.', action: { label: 'Show launch progress', onClick: () => launch.setOpen(true) } } : null,
+    launch.launch && launch.own && !launch.open && launch.launch.status !== 'succeeded' ? { key: `launch-progress:${launch.launch.launchId}:${launch.launch.status}`, tone: launch.launch.status === 'failed' ? 'error' : 'info', persistent: true, message: launch.launch.status === 'failed' ? launch.launch.error ?? 'The launch did not finish.' : 'A launch is running.', action: { label: 'Show launch progress', onClick: () => launch.setOpen(true) } } : null,
     launch.mark ? { key: `launched:${launch.mark.sha}`, tone: 'info', persistent: true, message: <>Now running <strong>{launch.mark.label}</strong></>, ...(install ? {} : { action: { label: 'Back to default', onClick: () => void perform(launch.backToDefault) } }), onDismiss: launch.dismiss } : null,
     relationsError ? { key: `workspace-relations:${relationsError}`, tone: 'error', persistent: true, message: relationsError, action: { label: 'Retry', onClick: () => void reads.relations.refetch() } } : null,
     relationValue?.statusError ? { key: `workspace-statuses:${relationValue.statusError}`, tone: 'warning', persistent: true, message: `Workspace statuses are unavailable: ${relationValue.statusError}`, action: { label: 'Retry', onClick: () => void reads.relations.refetch() } } : null,
@@ -475,7 +478,7 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, inspectionSaved = 
     </QuestionCardsContext.Provider>
     {launchRequest?.source.kind === 'workspace' ? <LaunchMachineDialog key={launchRequest.source.workspaceId} projectId={props.projectId} workspaceId={launchRequest.source.workspaceId} machines={inspection.machines} machinesOnly={install} onClose={() => setLaunchRequest(null)} onLaunch={async machineId => { await launch.start(launchRequest.source, machineId, launchRequest.targets); setLaunchRequest(null); }} /> : null}
     {launchRequest?.source.kind === 'canonical' ? <CanonicalLaunchDialog canonical={launchRequest.source} machines={inspection.machines} machinesOnly={install} onClose={() => setLaunchRequest(null)} onLaunch={async machineId => { await launch.start(launchRequest.source, machineId, launchRequest.targets); setLaunchRequest(null); }} /> : null}
-    {launch.launch ? <LaunchSheet launch={launch.launch} open={launch.open && !launchRequest} onOpenChange={launch.setOpen} onRetry={() => {
+    {launch.launch ? <LaunchSheet launch={launch.launch} open={launch.open && launch.own && !launchRequest} onOpenChange={launch.setOpen} onRetry={() => {
       const { source, targets: asked } = launch.launch!;
       if (source.kind !== 'release') setLaunchRequest({ source, targets: install ? targets : asked });
       // Before the account named its default release, only Back to default can have failed.

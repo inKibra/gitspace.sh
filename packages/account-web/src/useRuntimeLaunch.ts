@@ -9,6 +9,9 @@ import { rpcErrorMessage } from './rpc-error-message.js';
 const reloadFrontend = () => window.location.reload();
 export interface RuntimeLaunch {
   launch: LaunchTrack | null;
+  /** Whether this page started it. One started elsewhere is only shown: the page is in use, and the line beside the
+   * person's name offers the newer one. */
+  own: boolean;
   open: boolean;
   setOpen(open: boolean): void;
   mark: LaunchedMark | null;
@@ -30,6 +33,8 @@ export interface RuntimeLaunch {
  * neither asks for progress nor reloads the page; it goes on once it shows. */
 export function useRuntimeLaunch(status: DeploymentStatusView | null | undefined, refresh: () => unknown, reload = reloadFrontend): RuntimeLaunch {
   const [launch, setLaunch] = useState<LaunchTrack | null>(null);
+  const [ownId, setOwnId] = useState<string | null>(null);
+  const own = launch !== null && launch.launchId === ownId;
   const [open, setOpen] = useState(false);
   const [mark, setMark] = useState(() => readLaunchedMark(window.sessionStorage, Date.now()));
   const followed = useRef<string | null>(null);
@@ -73,11 +78,12 @@ export function useRuntimeLaunch(status: DeploymentStatusView | null | undefined
     if (launch.targets.includes('frontend') && (status.desired.frontend !== launch.sha || status.releases.find(release => release.sha === launch.sha)?.status.frontend !== 'applied')) return;
     if (launch.targets.includes('worker') && status.current.worker.sha !== launch.sha) return;
     reloaded.current = launch.launchId;
+    setLaunch(previous => previous && appendLaunchProgress(previous, { phase: 'reload', message: own ? 'Reloading the launched frontend' : 'Launched', at }));
+    if (!own) return;
     const nextMark = { sha: launch.sha, label: status.releases.find(release => release.sha === launch.sha)?.label ?? shortSha(launch.sha), at: Date.now() };
-    setLaunch(previous => previous && appendLaunchProgress(previous, { phase: 'reload', message: 'Reloading the launched frontend', at }));
     window.sessionStorage.setItem(LAUNCHED_STORAGE_KEY, JSON.stringify(nextMark));
     reload();
-  }, [active, status, launch, reload]);
+  }, [active, status, launch, own, reload]);
   /** Starts a launch with `request` and follows the progress it answers; a refusal shows as a failed launch. */
   const run = async (source: LaunchSourceView, targets: readonly ReleaseTarget[], action: string, request: () => Promise<LaunchProgressView>) => {
     const token = ++operation.current;
@@ -88,10 +94,12 @@ export function useRuntimeLaunch(status: DeploymentStatusView | null | undefined
       const progress = await request();
       if (operation.current !== token) return;
       followed.current = progress.launchId;
+      setOwnId(progress.launchId);
       accept(progress);
     } catch (error) {
       if (operation.current === token) {
         const message = rpcErrorMessage(error, action);
+        setOwnId(`rejected:${token}`);
         setLaunch({ launchId: `rejected:${token}`, source, targets: [...targets], sha: null, status: 'failed', error: message, log: [{ phase: 'failed', message, at: new Date().toISOString() }] });
       }
       throw error;
@@ -125,5 +133,5 @@ export function useRuntimeLaunch(status: DeploymentStatusView | null | undefined
     await refreshRef.current();
   };
   const dismiss = () => { window.sessionStorage.removeItem(LAUNCHED_STORAGE_KEY); setMark(null); };
-  return { launch, open, setOpen, mark, dismiss, start, backToDefault, launchRelease, discard };
+  return { launch, own, open, setOpen, mark, dismiss, start, backToDefault, launchRelease, discard };
 }

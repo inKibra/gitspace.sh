@@ -172,18 +172,19 @@ it('says what this page now runs after a launch reload in a toast whose Back to 
   expect(toasts().some(toast => toast.textContent?.includes('Now running'))).toBe(false);
 });
 
-it('says a launch is running only while it runs or after it failed, not for the finished launch the account keeps', async () => {
+// The line beside the person's name reads the same status in every project, so a workspace has it without asking.
+it('says nothing over a workspace of a launch started elsewhere, whether it runs, ended or failed', async () => {
   const finished = {
     desired: { worker: 'a'.repeat(40), machine: 'a'.repeat(40), frontend: 'a'.repeat(40), updatedAt: stamp }, defaultRelease: 'a'.repeat(40),
     current: { worker: { sha: 'a'.repeat(40), version: 'a'.repeat(40) }, machines: {} }, machineExecution: {}, releases: [], canonical: null,
     launch: { launchId: 'launch-1', source: { kind: 'canonical', repository: 'https://example.com/r.git', branch: 'main', commit: 'a'.repeat(40) }, targets: ['worker'], sha: 'a'.repeat(40), phase: 'launched', message: '', status: 'succeeded', error: null, startedAt: stamp, updatedAt: stamp },
   };
-  mocks.deployment = finished;
-  await act(render);
-  expect(toasts().some(toast => toast.textContent?.includes('launch'))).toBe(false);
-  mocks.deployment = { ...finished, launch: { ...finished.launch, launchId: 'launch-2', status: 'failed', error: 'Upload rejected' } };
-  await act(render);
-  expect(toasts().some(toast => toast.textContent?.includes('Upload rejected'))).toBe(true);
+  for (const launch of [finished.launch, { ...finished.launch, launchId: 'launch-2', phase: 'launch', status: 'running' }, { ...finished.launch, launchId: 'launch-3', status: 'failed', error: 'Upload rejected' }]) {
+    mocks.deployment = { ...finished, launch };
+    await act(render);
+    expect(toasts().map(toast => toast.textContent).filter(text => /launch|Upload rejected/u.test(text ?? ''))).toEqual([]);
+    expect(document.body.querySelector('[aria-label="Launch progress"]')).toBeNull();
+  }
 });
 
 it('opens Inspector Environment from the single environment chip instead of a machines dialog', async () => {

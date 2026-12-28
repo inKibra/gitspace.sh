@@ -41,6 +41,9 @@ afterEach(async () => { await act(() => root.unmount()); container.remove(); vi.
 it('retains launch history and polls through restart until the selected frontend is ready', async () => {
   let status = initial();
   await act(() => root.render(<View status={status} />));
+  rpc.launch.mockResolvedValue({ status: 'ok', value: status.launch });
+  await act(async () => { await state.start(status.launch!.source, 'builder', status.launch!.targets); });
+  refresh.mockClear();
   expect(container.querySelector('[aria-label="Launch progress"]')).not.toBeNull();
   await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
   expect(refresh).toHaveBeenCalledTimes(1);
@@ -71,6 +74,22 @@ it('retains launch history and polls through restart until the selected frontend
   await act(() => root.render(<View status={status} />));
   expect(container.textContent).toContain('Now running');
   expect(reload).toHaveBeenCalledTimes(1);
+});
+it('shows a launch started elsewhere to its end, and leaves the page that is in use alone', async () => {
+  let status = initial();
+  await act(() => root.render(<View status={status} />));
+  expect(state.launch?.status).toBe('running');
+  expect(state.own).toBe(false);
+  const sha = state.launch?.sha ?? '';
+  status = {
+    ...status, launch: { ...status.launch!, status: 'succeeded', phase: 'launched' }, desired: { ...status.desired, frontend: sha },
+    current: { worker: { ...status.current.worker, sha }, machines: Object.fromEntries(Object.entries(status.current.machines).map(([machineId, machine]) => [machineId, { ...machine, sha }])) },
+    releases: status.releases.map(release => release.sha === sha ? { ...release, status: { ...release.status, frontend: 'applied' as const } } : release),
+  };
+  await act(() => root.render(<View status={status} />));
+  expect(state.launch?.log.at(-1)?.phase).toBe('reload');
+  expect(reload).not.toHaveBeenCalled();
+  expect(sessionStorage.getItem(LAUNCHED_STORAGE_KEY)).toBeNull();
 });
 it('shows failures and retries the original workspace and targets without inventing completion', async () => {
   let status = initial();
