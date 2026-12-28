@@ -119,7 +119,7 @@ it('disables pull request, tag and commit sources while several repositories are
 });
 
 it('creates from what the person wants alone, on a branch no other workspace has', async () => {
-  const taken = { id: 'loaves', projectId: 'alpha', name: 'Loaves', branch: 'every-tenth-loaf-is-free', holder: { kind: 'unknown' as const } };
+  const taken = { id: 'loaves', projectId: 'alpha', name: 'Loaves', branch: 'every-tenth-loaf-is-free', closedAt: null, holder: { kind: 'unknown' as const } };
   await act(() => root.render(<CreateWorkspaceDialog projectId="alpha" repositories={two} workspaces={[taken]} pending={false} error={null} onOpenChange={vi.fn()} onSubmit={onSubmit} />));
   expect(createButton().disabled).toBe(true);
   const box = document.body.querySelector<HTMLTextAreaElement>('#create-workspace-prompt')!, words = 'Every tenth loaf is free. Show people how many stamps they have.';
