@@ -3,6 +3,7 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { emptyWorkspaceStatus } from '@gitspace/protocol-workspace';
 import type { RuntimeSnapshot } from '@gitspace/protocol-runtime';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
+import { commentsMessage } from '@gitspace/protocol-runtime/comments';
 import { expect, it } from 'vitest';
 import { lastWords } from '../src/last-words.js';
 
@@ -29,6 +30,9 @@ it('keeps what a person last wrote themselves: no agent’s words, no client’s
     expect(lastWords(storage, [said('The checks passed.', 5), said('Go on.', 6)])).toEqual({ by: 'p-maya', text: 'Show people what their bread costs.' });
     prompt('four', 'p-theo', null, 9);
     expect(lastWords(storage, [said('And the total.', 9)])).toEqual({ by: 'p-theo', text: 'And the total.' });
+    // A comment they sent along is for the agent, not what they wrote here.
+    prompt('comment', 'p-theo', null, 10);
+    expect(lastWords(storage, [said(commentsMessage('This needs changes.', [{ id: 'cm-0641069290a1', note: 'Bigger numbers', anchor: { document: { kind: 'drive', path: 'drive://workspace/shots/order.png', hash: 'sha256:1' }, target: { kind: 'block', id: 'drive' }, quote: 'order.png' } }]), 10)])).toEqual({ by: 'p-theo', text: 'This needs changes.' });
     // What GitSpace told the agent meanwhile is nobody's words, also where an earlier release kept it as such.
     const event = '<gitspace-event kind="app" source="Oven plan">\nThe page has an error.\n</gitspace-event>';
     prompt('five', 'p-maya', null, 12);
