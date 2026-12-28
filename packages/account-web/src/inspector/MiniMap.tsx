@@ -11,6 +11,7 @@ import { usePaneActive, usePaneReturn } from '../pane.js';
 import { useResourceFile } from '../resource-files.js';
 import { rpcClient } from '../rpc-client.js';
 import { serviceControls } from '../RuntimeServices.js';
+import { useEventRefresh, useProjectChanges } from '../SynchronizationProvider.js';
 import type { ViewRequest } from '../viewer/live-view.js';
 import { FileIcon, newestInDrive, type DriveFileView, type InspectorDrive } from './DriveSurface.js';
 import { permanentTabs, type InspectorPermanentView } from './Inspector.js';
@@ -104,6 +105,12 @@ export function MiniMap({ shown, snapshot, files, live, generation, onOutdated, 
     }, () => { if (!controller.signal.aborted) setDrawn((current) => ({ ...current, visit })); });
     return () => controller.abort();
   }, [reading, visit, drawn.visit]);
+  // An app an agent makes meanwhile is listed at once: a write to a drive is a change of its project, as for the open
+  // Inspector. The files stay as they were arranged.
+  useEventRefresh(useProjectChanges(projectId), async () => {
+    const result = await rpcClient.inspector.artifacts.list({ spaceId: workspaceId, expectedGeneration: generation });
+    if (result.status === 'ok') setDrawn((current) => ({ ...current, apps: drawFiles(result.value.artifacts, own).apps }));
+  }, reading);
 
   // Only a machine that is connected is asked for its services, so none is woken: when the card shows, when a machine
   // comes or goes, and when the agent's turn ends.

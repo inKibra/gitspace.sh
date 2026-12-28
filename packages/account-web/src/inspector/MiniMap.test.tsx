@@ -12,6 +12,7 @@ import { GitSpaceShell, type GitSpaceShellProps } from '../GitSpaceShell.js';
 import { InboxSourcesContext } from '../inbox/index.js';
 import type { InboxSources } from '../inbox/model.js';
 import { PaneContext } from '../pane.js';
+import type * as Synchronization from '../SynchronizationProvider.js';
 import type { DriveFileView } from './DriveSurface.js';
 import { inspectorWaits, InspectorWaitsProvider } from './InspectorWaits.js';
 import { keepLastPage } from './mini-map.js';
@@ -19,6 +20,8 @@ import { MiniMap } from './MiniMap.js';
 
 const listFiles = vi.hoisted(() => vi.fn());
 const values = vi.hoisted(() => ({ known: 0, asked: 0 }));
+const project = vi.hoisted(() => ({ changes: null as number | null }));
+vi.mock('../SynchronizationProvider.js', async (importOriginal) => ({ ...await importOriginal<typeof Synchronization>(), useProjectChanges: () => project.changes }));
 vi.mock('../rpc-client.js', () => ({ homeRpcUrl: '/rpc', rpcClient: { inspector: { artifacts: { list: listFiles } }, workspace: { data: { list: 'values' } } }, stepUpRpcClient: () => ({}) }));
 // What an open Inspector read of the workspace's values, if it did; `asked`: how often the card asked for them itself.
 vi.mock('result-rpc/react', () => ({ useResultQuery: (_procedure: unknown, _input: unknown, options?: { enabled?: boolean }) => {
@@ -74,7 +77,7 @@ beforeEach(() => {
   Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1440 });
   window.localStorage.clear();
   listFiles.mockReset(); listServices.mockReset(); listServices.mockResolvedValue([]); resolveFile.mockClear(); inspector.mockClear();
-  files = [file('notes/plan.md')]; sources = inbox([]); snapshot = snapshotOf(); onScreen = true; values.known = 0; values.asked = 0;
+  files = [file('notes/plan.md')]; sources = inbox([]); snapshot = snapshotOf(); onScreen = true; values.known = 0; values.asked = 0; project.changes = null;
   container = document.createElement('div'); document.body.append(container); root = createRoot(container);
 });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -168,6 +171,24 @@ it('keeps the order of the files while an agent works, until the workspace is op
   listFiles.mockResolvedValue({ status: 'ok', value: { artifacts: files, scopes: [] } });
   onScreen = false; await show(); onScreen = true; await show();
   expect(lines()).toEqual(['Open Goal', 'second.md', 'first.md']);
+});
+
+it('lists an app an agent makes while the Inspector is closed, and leaves the files where they are', async () => {
+  files = [file('notes/first.md')];
+  await show();
+  expect(lines()).toEqual(['Open Goal', 'first.md']);
+  listFiles.mockResolvedValue({ status: 'ok', value: { artifacts: [file('apps/oven-fleet.html'), file('notes/second.md', { writtenAt: '2026-12-27T10:00:00.000Z' }), ...files], scopes: [] } });
+  // Its write to the drive is a change of the project.
+  project.changes = 1;
+  await show();
+  expect(lines()).toEqual(['Open Goal', 'Oven fleet', 'first.md']);
+  await show();
+  expect(listFiles).toHaveBeenCalledTimes(1);
+  // Folded, the card reads nothing until it is folded out.
+  await press('Fold away');
+  project.changes = 2;
+  await show();
+  expect(listFiles).toHaveBeenCalledTimes(1);
 });
 
 it('asks no machine that is not connected, and asks again when a turn ends', async () => {
