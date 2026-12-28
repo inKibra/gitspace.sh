@@ -173,7 +173,7 @@ describe('user artifact flows', () => {
     const picture = (path: string, size = 5_000) => artifacts.write(`drive://workspace/${path}`, { bytes: new Uint8Array(size).fill(path.length), mediaType: 'image/png' });
     await picture('shots/first.png');
     await picture('shots/menu.png');
-    for (const [path, size] of [['uploads/whiteboard.png', 5_000], ['browser/comments/cut.png', 5_000], ['browser/captures/1/thumbnail.png', 5_000], ['shots/dot.png', 178]] as const) await picture(path, size);
+    for (const [path, size] of [['uploads/whiteboard.png', 5_000], ['browser/comments/cut.png', 5_000], ['comments/cut.jpg', 5_000], ['browser/captures/1/thumbnail.png', 5_000], ['shots/dot.png', 178]] as const) await picture(path, size);
     await artifacts.write('drive://workspace/notes.md', { bytes: new Uint8Array(5_000).fill(97), mediaType: 'text/markdown' });
     expect(await shown()).toBe('drive://workspace/shots/menu.png');
     await artifacts.delete(['drive://workspace/shots/menu.png']);

@@ -102,7 +102,7 @@ const PICTURE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/avif', 'i
 /** Whether a drive file shows what a workspace made: a picture that nobody uploaded, that is no comment's cutout and no
  * small copy of another. */
 export function isWorkPicture({ path, mediaType, size }: { path: string; mediaType: string | null; size: number }): boolean {
-  return mediaType !== null && PICTURE_TYPES.includes(mediaType) && size >= WORK_PICTURE_BYTES && !/^(?:uploads|browser\/comments)\//u.test(path) && !/(?:^|\/)thumbnail\.[^/]+$/u.test(path);
+  return mediaType !== null && PICTURE_TYPES.includes(mediaType) && size >= WORK_PICTURE_BYTES && !/^(?:uploads|comments|browser\/comments)\//u.test(path) && !/(?:^|\/)thumbnail\.[^/]+$/u.test(path);
 }
 
 /** Drive files: per-scope names in the tenant store (see `DriveFiles`), encrypted at rest under the scope's key. */
