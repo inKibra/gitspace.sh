@@ -221,7 +221,7 @@ it('reviews a version as its card shows it to each viewer: a Designer holding th
       { scope: 'project', refusal: `Only ${place.name}’s Leads, and Owners and Admins, approve for the project`, secretBlock: false },
       { scope: 'team', refusal: 'Only Owners and Admins approve for the team', secretBlock: false },
     ],
-    secrets: [{ name: 'DATABASE_URL', refusal, rule: `Leads and Engineers in ${place.name} · whoever holds · only to approved scripts` }],
+    secrets: [{ name: 'DATABASE_URL', refusal, rule: `Leads and Engineers in ${place.name} · whoever holds · only to approved scripts`, whose: 'project' }],
   });
   expect(await value(lead, 'scripts.review', target)).toMatchObject({
     canForward: false,

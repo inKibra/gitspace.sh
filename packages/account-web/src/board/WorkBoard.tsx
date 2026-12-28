@@ -4,6 +4,7 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type K
 import { PHASE_LABEL, type WorkspaceView } from '../GitSpaceShell.js';
 import { useNow } from '../pane.js';
 import { AgentChip, QuietLine, StandingCard, WorkCard, type StackLine } from './WorkCard.js';
+import { WorkPeek } from './WorkPeek.js';
 import { StackPile } from '../sidebar/parts.js';
 import { downward, matters, phasesOf, pileOf, shows, stageOf, tracks, type Run, type Stage, type Standing, type Work, type WorkFilter, type WorkPhase } from './work.js';
 
@@ -203,7 +204,7 @@ export function WorkBoard({ works, filter, whole, projects, stage: fixed, firstW
   };
   const placed = (work: Work, children: ReactNode, carries = true, shape = 'rounded-[14px]', dimmed = false): ReactNode => <article key={work.item.id} data-card={work.item.id} data-state={work.state} aria-label={work.item.name} aria-current={selectedId === work.item.id || undefined} tabIndex={0}
     onClick={(event) => { if (onCard(event)) onOpen(work); }} onKeyDown={(event) => keys(work, event)} onPointerDown={carries ? (event) => carry(work, event) : undefined} onPointerEnter={() => setHovered(work.item.id)} onPointerLeave={() => setHovered(null)}
-    className={`group/work relative min-w-0 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-[#6B97FF]/60 ${shape} ${dimmed ? 'opacity-40' : ''}`}>{children}</article>;
+    className={`group/work relative min-w-0 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-[#6B97FF]/60 data-[peeked]:after:pointer-events-none data-[peeked]:after:absolute data-[peeked]:after:inset-0 data-[peeked]:after:rounded-[inherit] data-[peeked]:after:shadow-[inset_0_0_0_1.5px_#6B97FF] ${shape} ${dimmed ? 'opacity-40' : ''}`}>{children}</article>;
   const card = (work: Work, head: Work): ReactNode => placed(work, <WorkCard work={work} now={now} project={projects ? work.project : null} stack={stackOf(work)} menu={menu(work)} volume={volume(work)} lifted={carried?.work.item.id === work.item.id} kin={kin.has(work.item.id) && hovered !== work.item.id} elsewhere={!head.item.pinned && work.item.phase !== head.item.phase} onAct={() => onAct(work)} />, true, undefined, !shows(work, filter));
 
   const inPile = (run: Run, piled: readonly Work[], inset: number, guides: readonly number[], where: 'list' | 'board'): ReactNode => <StackPile head={run.head.item.name} members={pileOf(piled, filter)} inset={inset} guides={guides} selectedId={selectedId}
@@ -308,5 +309,6 @@ export function WorkBoard({ works, filter, whole, projects, stage: fixed, firstW
       <span className="line-clamp-2 text-[14.5px] font-semibold tracking-tight text-foreground">{carried.work.says}</span>
       <span className="text-[12.5px] font-medium text-[#6B97FF]">{carried.why ?? (over && over !== from && over !== carried.stands ? over === 'pinned' ? 'Drop to pin it beside the project agent' : `Drop to move to ${PHASE_LABEL[over]}` : from === 'pinned' ? 'Pinned' : from ? `In ${PHASE_LABEL[from]}` : 'Phase unknown')}</span>
     </div> : null}
+    <WorkPeek root={root} works={works} enabled={carried === null} now={now} onOpen={onOpen} onAct={onAct} />
   </div>;
 }

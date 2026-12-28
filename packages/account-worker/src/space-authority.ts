@@ -21,7 +21,7 @@ import { readCapture } from './browser-capture.js';
 import { workspaceDrive } from './workspace-drive.js';
 import { refreshCloudEnvironment } from './cloud-environment.js';
 import { askMachineProfileDecisions, lifecycleRetired, machineProfileClaimFacts, projectMachineProfiles, recordRunReadiness } from './machine-profiles.js';
-import { ArtifactsCodeStore, AttachmentStore, artifactsProjectRepository, artifactsWorkspaceRepository, createToolResultStore, isAttachmentOnline, isAttachmentReady, isSupportedBranchName, CloudPublicationUncertain, projectCode, readCurrentCheckpoint, readRuntimeLfsRoots, readSavedTranscriptContent, readSavedTranscriptPage, readSavedTranscriptResponse, readWorkspaceState, reconcileRuntimeLfsSources, repositoryKey, SaveTimes, type ProjectAnswerOutcome, type ProjectQuestion, type RuntimeAccepted, type SaveClock, type SaveTime, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
+import { ArtifactsCodeStore, AttachmentStore, artifactsProjectRepository, artifactsWorkspaceRepository, createToolResultStore, isAttachmentOnline, isAttachmentReady, isSupportedBranchName, CloudPublicationUncertain, projectCode, readCurrentCheckpoint, readRuntimeLfsRoots, readSavedPeek, readSavedTranscriptContent, readSavedTranscriptPage, readSavedTranscriptResponse, readWorkspaceState, reconcileRuntimeLfsSources, repositoryKey, SaveTimes, type ProjectAnswerOutcome, type ProjectQuestion, type RuntimeAccepted, type SaveClock, type SavedPeek, type SaveTime, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
 import { settleProjectAnswers, type DeliveredAnswer } from './project-answers.js';
 import { acrossRelease } from './release-worker.js';
 import { retireWorkspaceMailbox } from './account-mail-rpc.js';
@@ -2419,6 +2419,14 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const headers = new Headers(saved.response.headers);
     headers.set('x-gitspace-conversation-id', saved.conversationId);
     return new Response(saved.response.body, { status: saved.response.status, headers });
+  }
+
+  /** The main agent's last reply and the question it waits on, from storage alone: the runtime is not opened, so no turn
+   * goes on. */
+  async runtimePeek(raw: unknown): Promise<SavedPeek> {
+    const identity = RuntimeIdentitySchema.parse(raw);
+    authorizeWorkspaceRuntime(await this.metadata(identity), identity, false);
+    return readSavedPeek(this.ctx.storage, identity.workspaceId);
   }
 
   /** This workspace's part of a `history_search` (its index, and a scan of what the index does not cover yet). */

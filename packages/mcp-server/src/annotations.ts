@@ -1293,6 +1293,7 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "openWorldHint": false
   },
   "workspace.search": { readOnlyHint: true, openWorldHint: false },
+  "workspace.peek": { readOnlyHint: true, openWorldHint: true },
   "workspace.handle.read": { readOnlyHint: true, openWorldHint: false },
   "workspace.handle.claim": { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   "workspace.handle.release": { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },

@@ -223,6 +223,18 @@ test('the project agent\'s workspace board shows as a notice inside the person\'
   });
 });
 
+test('what GitSpace tells the agent beside its instructions shows as one line that says what it is about', async () => {
+  await fixture(async (_harness, storage, root) => {
+    const told = `Ending a turn: people may not be reading along.\n\nEnabled skills:\n${'- workspace-merge: how to merge\n'.repeat(20)}`;
+    await root.commit(async tx => {
+      await input(tx, root, [{ role: 'user', content: 'Carry on.', timestamp: 1 }]);
+      await tx.appendEntry(root.id, { kind: 'gitspace.addendum', data: { keys: ['asking', 'skills'] }, model: [{ role: 'user', content: told, timestamp: 2 }] });
+    }, context);
+    const { rows } = await createTranscriptReader(storage, none).page(root.id, { generation: null, before: null, after: null, around: null });
+    expect(rows.at(-1)?.item).toMatchObject({ type: 'interruption', title: 'Told the agent', detail: 'how to end a turn and the skills that are on', body: told });
+  });
+});
+
 test('a compaction shows where it happened, counting the turns before the first entry it kept, with its summary', async () => {
   await fixture(async (_harness, storage, root) => {
     const say = (text: string, timestamp: number) => root.commit(async tx => {

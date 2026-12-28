@@ -8,7 +8,7 @@ import { FlowSuccess, Pill } from '../settings/team-kit.js';
 import { STANDALONE_PAGE } from '../standalonePage.js';
 import { liveScriptActions, type ScriptActions } from './script-actions.js';
 import { approvedFor, ScriptDecision } from './ScriptDecision.js';
-import { ScriptReach, ScriptRuns, ScriptUnlockWarning, useScriptVersion, type ScriptVersionRead } from './ScriptVersion.js';
+import { ScriptOrigin, ScriptReach, ScriptRuns, ScriptUnlockWarning, useScriptVersion, type ScriptVersionRead } from './ScriptVersion.js';
 
 export const VERSION_STATE: Readonly<Record<ScriptVersionState, string>> = { pending: 'Waiting for approval', approved: 'Approved', declined: 'Declined', changes: 'Changes asked', revoked: 'Stopped' };
 
@@ -56,7 +56,7 @@ export function ScriptApprovalPage({ scriptId, n, actions = liveScriptActions }:
         <CardDescription>A command an agent runs by name once a person approves it.</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
-        {read.review !== null ? <ScriptApprovalCard read={read} review={read.review} actions={actions} />
+        {read.review !== null ? <><ScriptOrigin review={read.review} /><ScriptApprovalCard read={read} review={read.review} actions={actions} /></>
           : read.error !== null ? <p role="alert" className="text-body text-destructive [overflow-wrap:anywhere]">{read.error}</p>
             : <p role="status" className="text-body text-muted-foreground">Loading the script…</p>}
       </CardContent>

@@ -1621,7 +1621,7 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     const names = this.scriptSecretNames(user, input.people, projectId);
     const secrets = version.manifest.secrets.map((name) => {
       const view = this.scriptSecretView(input.by, { projectId, workspaceId, submittedBy }, name);
-      return { name, refusal: refusal({ secrets: [name], projectId, workspaceId, submittedBy }), rule: view === null ? null : ruleLine(view.secret, view.rule, names) };
+      return { name, refusal: refusal({ secrets: [name], projectId, workspaceId, submittedBy }), rule: view === null ? null : ruleLine(view.secret, view.rule, names), ...(view?.whose === undefined ? {} : { whose: view.whose }) };
     });
     const secretBlock = refusal({ secrets: version.manifest.secrets, projectId, workspaceId, submittedBy });
     const model = scriptOfView(script);
@@ -1673,13 +1673,12 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
       const sponsor = by.sponsors[submittedBy];
       return { secret: subject, rule: this.storedRule(subject) ?? botSecretRule(), ...(sponsor === undefined ? {} : { sponsor }) };
     }
-    const entry = this.effectiveRows(projectId, workspaceId, [name], by.user.actor.principalId, null)[0];
+    const entry = this.effectiveRows(projectId, workspaceId, [name], by.user.actor.principalId, null)[0], ask = this.askRule(projectId, name);
     if (entry !== undefined && entry.scope !== 'personal') {
       const target: SecretRuleTarget = entry.scope === 'team' ? { scope: 'team', name } : { scope: 'project', projectId, name };
-      return { secret: secretRuleSubject(target), rule: this.ruleView(target, by.user.roleIds).rule };
+      return { secret: secretRuleSubject(target), rule: this.ruleView(target, by.user.roleIds).rule, whose: ask === null ? target.scope : 'each' };
     }
-    const ask = this.askRule(projectId, name);
-    return ask === null ? null : { secret: secretRuleSubject({ scope: 'project', projectId, name }), rule: ask };
+    return ask === null ? null : { secret: secretRuleSubject({ scope: 'project', projectId, name }), rule: ask, whose: 'each' };
   }
 
   /** Why the secrets a version needs refuse `by`, as its rules read now in the version's project: the first one they

@@ -1098,8 +1098,9 @@ function checkSpec(spec: unknown): SpecCheck {
   return check;
 }
 
-/** A required ask of a block element: the element's id, what it asks, and the choices the block offers for it. */
-export interface RequiredBlockAsk { id: string; prompt: string; choices: string[] }
+/** A required ask of a block element: the element's id, what it asks, the words its AskCard has beside the question
+ * (Markdown; null when it only repeats it), and the choices the block offers for it, each with its description. */
+export interface RequiredBlockAsk { id: string; prompt: string; detail: string | null; choices: { label: string; about: string | null }[] }
 
 /** Actions whose button stages or gives the person's answer: its label is one of the block's choices. */
 const CHOICE_ACTIONS: Record<string, true> = { stage: true, answer_question: true, record_decision: true };
@@ -1126,21 +1127,25 @@ export function requiredBlockAsks(markdown: string): RequiredBlockAsk[] {
     const { elements, state = {} } = spec;
     for (const element of Object.values(elements)) {
       if (!isRecord(element) || typeof element.id !== 'string' || !isRecord(element.ask) || element.ask.required !== true) continue;
-      const choices: string[] = [];
-      let asked: string | null = null;
+      const choices = new Map<string, string | null>();
+      const offer = (label: string, about: unknown): void => { if (!choices.has(label)) choices.set(label, typeof about === 'string' && about.trim() ? about : null); };
+      let asked: string | null = null, beside: string | null = null;
       const seen = new Set<string>();
       const visit = (node: Record<string, unknown>): void => {
         const props = isRecord(node.props) ? node.props : {};
-        if (asked === null && node.type === 'AskCard' && typeof props.question === 'string') asked = props.question;
+        if (asked === null && node.type === 'AskCard' && typeof props.question === 'string') {
+          asked = props.question;
+          beside = typeof props.prompt === 'string' ? props.prompt.trim() : null;
+        }
         const options = isRecord(props.options) && typeof props.options.$state === 'string' ? readState(state, props.options.$state) : props.options;
         if (Array.isArray(options)) {
-          for (const choice of options) if (isRecord(choice) && typeof choice.label === 'string') choices.push(choice.label);
+          for (const choice of options) if (isRecord(choice) && typeof choice.label === 'string') offer(choice.label, choice.description);
         }
         // A button that stages a literal label gives that label; one whose label is computed from a pick adds nothing.
         const press = isRecord(node.on) ? node.on.press : undefined;
         const params = isRecord(press) && typeof press.action === 'string' && CHOICE_ACTIONS[press.action] && isRecord(press.params) ? press.params : null;
         const given = params === null ? null : typeof params.label === 'string' ? params.label : typeof params.choice === 'string' ? params.choice : null;
-        if (node.type === 'Button' && given !== null) choices.push(given);
+        if (node.type === 'Button' && given !== null) offer(given, null);
         for (const child of childReferences(node)) {
           const next = elements[child.key];
           if (seen.has(child.key) || !isRecord(next)) continue;
@@ -1152,7 +1157,8 @@ export function requiredBlockAsks(markdown: string): RequiredBlockAsk[] {
       const props = isRecord(element.props) ? element.props : {};
       const titled = typeof props.question === 'string' ? props.question : typeof props.title === 'string' ? props.title : null;
       const prompt = typeof element.ask.prompt === 'string' ? element.ask.prompt : asked ?? titled ?? `Answer the block "${element.id}"`;
-      asks.push({ id: element.id, prompt, choices: [...new Set(choices)] });
+      const detail = beside && ![prompt, asked].some((said) => said?.trim() === beside) ? beside : null;
+      asks.push({ id: element.id, prompt, detail, choices: [...choices].map(([label, about]) => ({ label, about })) });
     }
   }
   return asks;

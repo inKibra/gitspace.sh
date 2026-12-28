@@ -7,7 +7,7 @@ import { isLeftStep, LEFT_STEPS, type LeftStep } from '@gitspace/protocol/people
 import type { AuditChange } from '@gitspace/protocol/audit';
 import { z } from 'zod';
 
-export const LEAVING_TABLES = `
+const LEAVING_TABLES = `
   -- project_id: '' when they left the team. busy_until: a worker is at it until then. retry_at: when the alarm tries it
   -- again, null once it is finished or the alarm gave up.
   CREATE TABLE IF NOT EXISTS team_leavings (
@@ -21,6 +21,20 @@ export const LEAVING_TABLES = `
     PRIMARY KEY(principal_id, project_id, what, item_key)
   );
 `;
+
+/** Makes the tables of leavings. The first release of `team_leavings` had no `organization`, and an `actor` that must be
+ * there, which nobody is when GitHub removes somebody: that one is made anew with what it holds. */
+export function makeLeavingTables(sql: SqlStorage): void {
+  const columns = sql.exec<{ name: string }>('PRAGMA table_info(team_leavings)').toArray().map((column) => column.name);
+  const first = columns.length > 0 && !columns.includes('organization');
+  if (first) sql.exec('ALTER TABLE team_leavings RENAME TO team_leavings_first');
+  sql.exec(LEAVING_TABLES);
+  if (first) sql.exec(`
+    INSERT INTO team_leavings(principal_id, project_id, left_at, actor, organization, unfinished_json, attempts, busy_until, retry_at)
+      SELECT principal_id, project_id, left_at, actor, NULL, unfinished_json, attempts, busy_until, retry_at FROM team_leavings_first;
+    DROP TABLE team_leavings_first;
+  `);
+}
 
 /** How long a worker has for a leaving before another takes it over. */
 export const LEAVING_LEASE_MS = 2 * 60_000;

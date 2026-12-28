@@ -1094,6 +1094,16 @@ export class GitHubAppDO extends BudgetedDurableObject {
     return paths;
   }
 
+  /** The `count` files a pull request changes most, by lines added and removed, of the first page GitHub lists; read as
+   * `pullRequestFiles` reads them. */
+  async mostChangedFiles(repository: string, number: number, projectId: string, count: number): Promise<{ path: string; added: number; removed: number }[]> {
+    const own = await this.ownNumber(repository, projectId);
+    const { token } = await this.installationToken(repository, own, { pull_requests: 'read', metadata: 'read' }, `Reading the files of ${repository} pull request #${number}`);
+    const files = await githubRequest(`${addressOf(repository, own)}/pulls/${number}/files?per_page=${REPOSITORY_PAGE_SIZE}`, { token, schema: z.array(z.object({ filename: z.string(), additions: z.number().int().nonnegative(), deletions: z.number().int().nonnegative() })) });
+    return files.map((file) => ({ path: file.filename, added: file.additions, removed: file.deletions }))
+      .sort((left, right) => right.added + right.removed - left.added - left.removed).slice(0, count);
+  }
+
   /** Reviews pull requests on GitHub as `principalId`, with a token they connected; null when they connected none. The
    * caller has checked that they are `projectId`'s. */
   async reviewAsPerson(principalId: string, projectId: string, pulls: readonly ReviewedPull[], decision: ReviewDecision, note: string | null): Promise<PullReviewOutcome[] | null> {

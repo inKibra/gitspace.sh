@@ -48,6 +48,9 @@ function contentText(content: unknown): string {
   }).join('');
 }
 
+/** A notice this long shows whole. */
+const NOTICE_SHOWN = 240;
+
 const IMAGE_MIME_TYPES: readonly MessageImage['mimeType'][] = ['image/png', 'image/jpeg', 'image/webp'];
 
 /** A stored image's data is a `gs-image:` reference; a row names it with its type until the workspace resolves it. */
@@ -491,8 +494,12 @@ export class TranscriptProjector {
         return;
       }
       const turn = this.#ensureTurn(event);
+      // GitSpace's notices to the agent. A long one shows what it is about (`detail`), else its first line; all of it folds
+      // underneath.
       if (message.role === 'custom' && message.customType === 'gitspace.machine-notice' && message.display === true) {
-        this.#write({ id: `${turn.id}:machine:${event.ordinal}`, type: 'interruption', reason: 'machine', title: typeof message.title === 'string' ? message.title : 'Machine', detail: contentText(message.content), ...createdAt(event) });
+        const text = contentText(message.content), about = typeof message.detail === 'string' ? message.detail : null;
+        const detail = about ?? (text.length <= NOTICE_SHOWN ? text : text.split('\n', 1).join('').slice(0, NOTICE_SHOWN));
+        this.#write({ id: `${turn.id}:machine:${event.ordinal}`, type: 'interruption', reason: 'machine', title: typeof message.title === 'string' ? message.title : 'Machine', detail, ...(detail === text ? {} : { body: text }), ...createdAt(event) });
         return;
       }
       // The project agent's workspace board: its first line shows, the whole board folds underneath.

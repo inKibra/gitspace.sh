@@ -427,7 +427,7 @@ export function EventCard({ item }: { item: InterruptionBlock }) {
   </div>;
 }
 
-const NOTICE_SOURCE_COLOR: Record<string, string> = { Stack: badgeColors.gray, Blocks: badgeColors.amber, 'Chatter since its last turn': badgeColors.blue };
+const NOTICE_SOURCE_COLOR: Record<string, string> = { Stack: badgeColors.gray, 'Told the agent': badgeColors.gray, Blocks: badgeColors.amber, 'Chatter since its last turn': badgeColors.blue };
 
 /** One of GitSpace's own notices to the agent (a machine, the stack, an invalid block, the workspace board, a Chatter
  * digest), a quiet line; the agent reads it on its next turn. A notice longer than its line folds the rest underneath. */
