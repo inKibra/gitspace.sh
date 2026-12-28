@@ -2,6 +2,7 @@ import { WORKSPACE_WORDS_MAX, type WorkspaceWords } from '@gitspace/protocol/acc
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import type { RuntimeSnapshot } from '@gitspace/protocol-runtime';
 import { withoutChatAttachments } from '@gitspace/protocol-runtime/chat-attachments';
+import { withoutComments } from '@gitspace/protocol-runtime/comments';
 
 /** A message is placed in its conversation a moment after its prompt was recorded, or when its turn comes. */
 const PLACED_MS = 1_000;
@@ -22,7 +23,7 @@ export function lastWords(storage: DurableObjectStorage, messages: RuntimeSnapsh
     const written = messages.flatMap(({ role, createdAt, content }) => role === 'user' && Date.parse(createdAt) >= latest.at - PLACED_MS ? [content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n')] : [])
       .find(said => !isEventText(said));
     // What a message carries beside the words (chosen answers, comments, files) stands after them.
-    const text = withoutChatAttachments(written ?? '').split('\n~~~')[0]?.replace(/\s+/gu, ' ').trim().slice(0, WORKSPACE_WORDS_MAX);
+    const text = withoutChatAttachments(withoutComments(written ?? '')).split('\n~~~')[0]?.replace(/\s+/gu, ' ').trim().slice(0, WORKSPACE_WORDS_MAX);
     if (text) {
       storage.sql.exec('INSERT OR REPLACE INTO last_words(id,principal_id,text,at) VALUES(1,?,?,?)', latest.principal_id, text, latest.at);
       return { by: latest.principal_id, text };
