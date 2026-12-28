@@ -1266,7 +1266,7 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
   const line = part === null ? null : <div data-line-part={part} className="flex min-w-0 flex-col gap-5">
     {part === 'environment' ? alone('environment') : <>
       <ReviewNavigation.Provider value={null}><div className="overflow-hidden rounded-xl border border-border empty:hidden">{strip}</div></ReviewNavigation.Provider>
-      {part === 'message' ? canvas : <LineReview spaceId={workspace.id} generation={workspace.generation} pull={pullRequests.find(({ state }) => state === 'open')} onSay={noteBar === undefined && onSend ? async (text) => { await onSend(text); } : null} guide={() => alone('guide')} message={canvas} changes={() => alone('files')} />}
+      {part === 'message' ? canvas : <LineReview spaceId={workspace.id} generation={workspace.generation} pull={pullRequests.find(({ state }) => state === 'open')} onSay={noteBar === undefined && onSend ? async (text, comments) => { await onSend(text, undefined, undefined, undefined, comments); } : null} guide={() => alone('guide')} message={canvas} changes={() => alone('files')} />}
     </>}
     {inspectorOpen && renderInspector ? <Dialog open onOpenChange={(open) => { if (!open) closeInspector(); }}><DialogContent className="flex h-[88dvh] w-[min(1100px,94vw)] max-w-none flex-col overflow-hidden p-0">
       <DialogTitle className="sr-only">{workspaceName}</DialogTitle>

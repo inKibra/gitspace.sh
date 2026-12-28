@@ -1,6 +1,8 @@
 import { Button } from '@gitspace/ui';
 import { useResultQuery } from 'result-rpc/react';
-import { useState, type ReactNode } from 'react';
+import type { CarriedComment } from '@gitspace/protocol-runtime/comments';
+import { useContext, useState, type ReactNode } from 'react';
+import { CommentLayer } from '../comments/context.js';
 import { reviewOnGitHub } from '../review-on-github.js';
 import { rpcClient } from '../rpc-client.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
@@ -10,17 +12,20 @@ type Says = 'lgtm' | 'changes' | 'merge';
 
 /** What a holder says of their own agent's work: a message to it, sent with the second click, and their review on GitHub.
  * That comes first, so the agent finds it there when it merges. */
-function SayToAgent({ workspaceId, pull, onSay }: { workspaceId: string; pull: LinkedPullRequest | undefined; onSay(text: string): Promise<void> }) {
+function SayToAgent({ workspaceId, pull, onSay }: { workspaceId: string; pull: LinkedPullRequest | undefined; onSay(text: string, comments: readonly CarriedComment[]): Promise<void> }) {
+  // The comments they made here go with it, as with a message in the chat.
+  const comments = (useContext(CommentLayer)?.notes ?? []).flatMap(({ id, note, state }): CarriedComment[] => state === 'staged' && note !== null ? [{ id, note }] : []);
   const [says, setSays] = useState<Says | null>(null), [note, setNote] = useState(''), [sending, setSending] = useState(false), [error, setError] = useState<string | null>(null), [sent, setSent] = useState<string | null>(null);
   const label = { lgtm: 'LGTM…', changes: 'Needs changes…', merge: 'Merge…' };
+  const empty = says === 'changes' && !note.trim() && comments.length === 0;
   const send = async (): Promise<void> => {
-    if (says === null || says === 'changes' && !note.trim()) return;
+    if (says === null || empty) return;
     setSending(true);
     setError(null);
     try {
       const words = { lgtm: 'LGTM.', changes: 'This needs changes.', merge: pull ? `LGTM. Merge #${pull.number}.` : 'LGTM. Merge it.' }[says];
-      const line = pull ? await reviewOnGitHub(workspaceId, null, says === 'changes' ? 'changes' : 'lgtm', note.trim() || null) : null;
-      await onSay(note.trim() ? `${words}\n\n${note.trim()}` : words);
+      const line = pull ? await reviewOnGitHub(workspaceId, null, says === 'changes' ? 'changes' : 'lgtm', [note.trim(), ...comments.map((comment) => comment.note)].filter(Boolean).join('\n\n') || null) : null;
+      await onSay(note.trim() ? `${words}\n\n${note.trim()}` : words, comments);
       setSent([{ lgtm: 'Your agent has your LGTM.', changes: 'Your agent works on it.', merge: 'Your agent merges it, or says why not.' }[says], line].filter(Boolean).join(' '));
       setSays(null);
       setNote('');
@@ -38,9 +43,9 @@ function SayToAgent({ workspaceId, pull, onSay }: { workspaceId: string; pull: L
         onKeyDown={(event) => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); void send(); } }}
         className="w-full resize-y rounded-md border border-border bg-background p-2 text-body text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-[color:var(--focus-ring,#6B97FF)]" />
       <span className="flex flex-wrap items-center justify-end gap-2">
-        <span className="min-w-0 flex-1 basis-52 text-caption text-muted-foreground">{says === 'merge' ? `Your agent merges ${pull ? `#${pull.number}` : 'it'}.` : 'Goes to your agent, as your message.'}</span>
+        <span className="min-w-0 flex-1 basis-52 text-caption text-muted-foreground">{says === 'merge' ? `Your agent merges ${pull ? `#${pull.number}` : 'it'}.` : 'Goes to your agent, as your message.'}{comments.length ? ` Your ${comments.length === 1 ? 'comment goes' : `${comments.length} comments go`} with it.` : null}</span>
         <Button variant="ghost" size="compact" onClick={() => setSays(null)}>Cancel</Button>
-        <Button variant="primary" size="compact" type="submit" loading={sending} disabled={sending || says === 'changes' && !note.trim()}>{says === 'lgtm' ? 'Send LGTM' : says === 'merge' ? 'Merge' : 'Send'}</Button>
+        <Button variant="primary" size="compact" type="submit" loading={sending} disabled={sending || empty}>{says === 'lgtm' ? 'Send LGTM' : says === 'merge' ? 'Merge' : 'Send'}</Button>
       </span>
     </form> : null}
     {error ? <p role="alert" className="text-caption text-destructive">{error}</p> : null}
@@ -53,7 +58,7 @@ function SayToAgent({ workspaceId, pull, onSay }: { workspaceId: string; pull: L
  * whose review the bar over it takes.
  */
 export function LineReview({ spaceId, generation, pull, onSay, guide, message, changes }: {
-  spaceId: string; generation: number; pull: LinkedPullRequest | undefined; onSay: ((text: string) => Promise<void>) | null; guide(): ReactNode; message: ReactNode; changes(): ReactNode;
+  spaceId: string; generation: number; pull: LinkedPullRequest | undefined; onSay: ((text: string, comments: readonly CarriedComment[]) => Promise<void>) | null; guide(): ReactNode; message: ReactNode; changes(): ReactNode;
 }) {
   const overview = useResultQuery(rpcClient.inspector.overview, { spaceId, expectedGeneration: generation });
   const [open, setOpen] = useState<'message' | 'changes' | null>(null);

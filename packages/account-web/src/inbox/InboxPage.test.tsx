@@ -4,6 +4,7 @@ import { emptyWorkspaceStatus } from '@gitspace/protocol-workspace';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { CommentLayer, type CommentLayerValue } from '../comments/context.js';
 import { InboxSourcesContext } from './data.js';
 import { InboxPage } from './InboxPage.js';
 import { LineReview } from './LineReview.js';
@@ -104,7 +105,7 @@ it('sends what the holder says of a review to their agent with the second click,
   await click(button('Merge…'));
   expect(onSay).not.toHaveBeenCalled();
   await click(button('Merge'));
-  expect(onSay).toHaveBeenCalledExactlyOnceWith('LGTM. Merge #7.');
+  expect(onSay).toHaveBeenCalledExactlyOnceWith('LGTM. Merge #7.', []);
   // Their approval is on GitHub before the agent merges.
   expect(github).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'prices', version: null, decision: 'lgtm', note: null });
   expect(github.mock.invocationCallOrder[0]).toBeLessThan(onSay.mock.invocationCallOrder[0] ?? 0);
@@ -114,4 +115,15 @@ it('sends what the holder says of a review to their agent with the second click,
   // Without a guide the agent's last message says what was done.
   await review(false);
   expect(container.textContent).toContain('The last message');
+});
+
+it('sends the comments they made on the review with it, which are words enough', async () => {
+  const onSay = vi.fn(async () => {}), note = (id: string, text: string, state: 'staged' | 'sent') => ({ id, note: text, state, anchor: {}, replies: [] });
+  const layer = { notes: [note('c1', 'Bigger numbers', 'staged'), note('c2', 'Said before', 'sent')] } as unknown as CommentLayerValue;
+  await act(async () => root.render(<CommentLayer.Provider value={layer}><LineReview spaceId="prices" generation={1} pull={{ number: 7, title: 'Prices', url: null, state: 'open', checks: 'passing' }} onSay={onSay} guide={() => null} message={null} changes={() => null} /></CommentLayer.Provider>));
+  await click(button('Needs changes…'));
+  expect(container.textContent).toContain('Your comment goes with it.');
+  await click(button('Send'));
+  expect(onSay).toHaveBeenCalledExactlyOnceWith('This needs changes.', [{ id: 'c1', note: 'Bigger numbers' }]);
+  expect(github).toHaveBeenLastCalledWith({ workspaceId: 'prices', version: null, decision: 'changes', note: 'Bigger numbers' });
 });
