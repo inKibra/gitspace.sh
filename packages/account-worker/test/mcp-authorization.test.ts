@@ -370,12 +370,19 @@ describe('OAuth for /mcp', () => {
       },
     }));
     try {
-      const page = await call(authorizeUrl({ response_type: 'code', client_id: DOCUMENT, redirect_uri: 'https://agents.example/callback', code_challenge: (await pkce()).challenge, code_challenge_method: 'S256' }));
+      const { challenge } = await pkce();
+      // Each tries for about 20 s before it says so (`acrossRelease`), so all are asked at once.
+      const [page, registered, refreshed, viewed] = await Promise.all([
+        call(authorizeUrl({ response_type: 'code', client_id: DOCUMENT, redirect_uri: 'https://agents.example/callback', code_challenge: challenge, code_challenge_method: 'S256' })),
+        register({ redirect_uris: ['https://app.example/cb'] }),
+        token({ grant_type: 'refresh_token', refresh_token: 'gsor_spent', client_id: DOCUMENT }),
+        consent(laptop, 'view', { requestId: crypto.randomUUID() }),
+      ]);
       expect(page.status).toBe(503);
       expect(await page.text()).toContain('briefly unavailable');
-      expect(await register({ redirect_uris: ['https://app.example/cb'] })).toMatchObject({ status: 503, json: { error: 'temporarily_unavailable' } });
-      expect(await token({ grant_type: 'refresh_token', refresh_token: 'gsor_spent', client_id: DOCUMENT })).toMatchObject({ status: 503, json: { error: 'temporarily_unavailable' } });
-      expect(await consent(laptop, 'view', { requestId: crypto.randomUUID() })).toMatchObject({ status: 503, json: { error: { code: 'MCP_OAUTH_UNAVAILABLE' } } });
+      expect(registered).toMatchObject({ status: 503, json: { error: 'temporarily_unavailable' } });
+      expect(refreshed).toMatchObject({ status: 503, json: { error: 'temporarily_unavailable' } });
+      expect(viewed).toMatchObject({ status: 503, json: { error: { code: 'MCP_OAUTH_UNAVAILABLE' } } });
       expect((await call(`${ORIGIN}/.well-known/oauth-authorization-server`)).status).toBe(200);
     } finally { stale.mockRestore(); }
   }, 60_000);
