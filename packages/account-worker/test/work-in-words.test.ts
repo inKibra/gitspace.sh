@@ -36,6 +36,8 @@ it('keeps what a person last wrote themselves: no agent’s words, no client’s
     storage.sql.exec('UPDATE last_words SET text=?', event);
     expect(lastWords(storage, [said(event, 12)])).toBeNull();
     expect(lastWords(storage, [said(event, 12), said('Bigger numbers, please.', 13)])).toEqual({ by: 'p-maya', text: 'Bigger numbers, please.' });
+    storage.sql.exec('UPDATE last_words SET text=?', 'Phase: Work. This workspace is in this phase now; it replaces any earlier phase line.');
+    expect(lastWords(storage, [])).toBeNull();
   });
 });
 

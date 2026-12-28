@@ -20,7 +20,7 @@ export { commentLookup, commentWindow } from './comments.js';
 export type { WorkspaceBase } from './workspace-base.js';
 export { PROJECT_INSTRUCTIONS_SECTION, REPOSITORY_INSTRUCTIONS_SECTION } from './harness.js';
 export type { Addendum, AddendumInput, AddendumSource } from './addenda.js';
-export { addendaAfterCompaction } from './addenda.js';
+export { ADDENDUM, addendaAfterCompaction } from './addenda.js';
 export type { DirectoryChain, DirectoryChainService } from './working-directory.js';
 export {
   FORK_CONTEXT_ENTRY,

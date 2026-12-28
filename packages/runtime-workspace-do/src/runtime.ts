@@ -14,7 +14,7 @@ import { AttachmentStore, isAttachmentOnline, isAttachmentReady, type Attachment
 import { applyInferenceThinking, createSessionControls, SessionControlsDoc, type SessionControlServices } from '@gitspace/runtime-core/session-controls';
 import type { PendingAskAnswer, RuntimeSessionCommand, RuntimeSessionResult } from '@gitspace/protocol-runtime/session-controls';
 import { filesLeftOnMachines, filesLeftText, RuntimeSnapshotCommitInputSchema, type RuntimeBrowsersDocument, type RuntimeProcessExitedInput, type RuntimeSecureInputAnswer, type RuntimeSnapshotCommitInput, type RuntimeSnapshotCommitResult } from '@gitspace/protocol-runtime';
-import { commandsLeftRunning, createAutomationRequests, PlanDoc, TodosDoc, UNANSWERED_INPUT, type RuntimeAutomationInput, type RuntimeRequestStatus } from '@gitspace/runtime-core';
+import { ADDENDUM, commandsLeftRunning, createAutomationRequests, PlanDoc, TodosDoc, UNANSWERED_INPUT, type RuntimeAutomationInput, type RuntimeRequestStatus } from '@gitspace/runtime-core';
 import type { JsonValue } from '@earendil-works/chord/json';
 import { createSessionHistory } from './session-history.js';
 import { boundSnapshotMessages, createReplicaStore, replicaEvents } from './replica-store.js';
@@ -480,7 +480,7 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
       if (fixing && (BlockFixEntry.is(entry) || AssistantEntry.is(entry) || ToolResultEntry.is(entry))) return [];
       const correctionId = corrections[String(entry.id)];
       const correction = correctionId === undefined ? undefined : correctedReply(entry, entries.find(item => Number(item.id) === correctionId));
-      return [{ id: entry.id, model: correction?.model ?? entry.model ?? [] }];
+      return [{ id: entry.id, kind: entry.kind, model: correction?.model ?? entry.model ?? [] }];
     });
     // A rejected model request leaves an empty assistant message; its error is the user's only explanation.
     const latest = shown.flatMap(entry => entry.model).findLast(message => message.role === 'assistant');
@@ -500,7 +500,8 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
       // The snapshot paints the conversation until its transcript page loads, which draws tool results and long rows
       // from stored entries. Dropping tool results and bounding message text keeps the snapshot well under the 1 MB
       // response limit even when large user events (like background command completions) land in the transcript.
-      messages: boundSnapshotMessages(shown.flatMap(entry => entry.model.flatMap<RuntimeSnapshot['conversations'][number]['messages'][number]>((message, index) => message.role === 'toolResult' ? [] : [{ id: `${entry.id}:${index}`, role: message.role, content: typeof message.content === 'string' ? [{ type: 'text', text: message.content }] : message.content.flatMap(block => block.type === 'text' ? [{ type: 'text', text: block.text }] : []), createdAt: new Date(message.timestamp).toISOString() }]))),
+      // An addendum reaches the model as a user message, and is nobody's: here it is the system's.
+      messages: boundSnapshotMessages(shown.flatMap(entry => entry.model.flatMap<RuntimeSnapshot['conversations'][number]['messages'][number]>((message, index) => message.role === 'toolResult' ? [] : [{ id: `${entry.id}:${index}`, role: entry.kind === ADDENDUM ? 'system' : message.role, content: typeof message.content === 'string' ? [{ type: 'text', text: message.content }] : message.content.flatMap(block => block.type === 'text' ? [{ type: 'text', text: block.text }] : []), createdAt: new Date(message.timestamp).toISOString() }]))),
     };
   }
   async function refreshConversations(): Promise<void> {
