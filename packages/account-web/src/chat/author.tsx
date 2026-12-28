@@ -12,7 +12,7 @@ export function AuthorFace({ by }: { by: MessageAuthor }) {
   const name = person === null ? 'Another agent' : you && handle.viewerName !== null ? handle.viewerName : handle.nameOf(person.principalId);
   const said = `${name}${you && handle.viewerName !== null ? ' (you)' : ''}${person?.via ? `, through ${person.via}` : ''}`;
   return <Tooltip content={said} side="top">
-    <span role="img" aria-label={`Written by ${said}`} data-message-author={person?.principalId ?? 'agent'} className="inline-flex size-[18px] shrink-0 cursor-default items-center justify-center rounded-full bg-muted text-[8px] font-semibold text-foreground">
+    <span role="img" aria-label={`Written by ${said}`} data-message-author={person?.principalId ?? 'agent'} className="inline-flex size-5 shrink-0 cursor-default items-center justify-center rounded-full bg-muted-foreground text-[9px] font-semibold text-background">
       {person === null ? <Cube01 width={11} height={11} strokeWidth={1.75} aria-hidden /> : initials(name)}
     </span>
   </Tooltip>;
